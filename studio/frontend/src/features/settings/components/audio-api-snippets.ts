@@ -8,10 +8,6 @@ import {
   audioCppModelFor,
   audioCppWorkflowsFor,
   isAudioCppFolderId,
-  isCloneAndConvertFamilyId,
-  isCloneOnlyFamilyId,
-  isConvertOnlyFamilyId,
-  isSpeakAndCloneFamilyId,
 } from "../../audio/audio-cpp-catalog";
 import { EDIT_ADAPTERS } from "../../audio/edit-adapters";
 import type {
@@ -54,12 +50,14 @@ export function audioApiKey(
     scope: KeylessApiAccessScope;
     exposure: KeylessApiAccessExposure | null;
   },
+  example?: AudioApiExample,
 ): string {
   if (apiKey) return apiKey;
-  // Keyless access admits the audio routes only at its "everything else" scope.
+  // The inference scope admits only built-in voice speech; the other audio routes need "everything else".
   const keyless =
     !server.tunnel &&
-    server.scope === "full" &&
+    (server.scope === "full" ||
+      (server.scope === "inference" && example === "speak")) &&
     keylessBaseEligible(server.base, server.scope, server.exposure);
   return keyless ? KEYLESS_KEY_PLACEHOLDER : KEY_PLACEHOLDER;
 }
@@ -116,7 +114,6 @@ export function audioApiModelFits(
   return !!listed && canRun(listed, example);
 }
 
-// The row's advertised workflows decide; else the audio.cpp catalog, then family hints for unknown repos.
 function canRun(model: AudioApiModel, example: AudioApiExample): boolean {
   if (model.workflows?.length) return model.workflows.includes(example);
   if (example === "transcribe") {
@@ -124,19 +121,7 @@ function canRun(model: AudioApiModel, example: AudioApiExample): boolean {
   }
   if (model.task !== "text-to-speech") return false;
   const known = audioCppModelFor(model.id);
-  if (known) return audioCppWorkflowsFor(known).includes(example);
-  switch (example) {
-    case "speak":
-      return !isCloneOnlyFamilyId(model.id) && !isConvertOnlyFamilyId(model.id);
-    case "clone":
-      return isCloneOnlyFamilyId(model.id) || isSpeakAndCloneFamilyId(model.id);
-    case "convert":
-      return (
-        isCloneAndConvertFamilyId(model.id) || isConvertOnlyFamilyId(model.id)
-      );
-    default:
-      return false;
-  }
+  return known ? audioCppWorkflowsFor(known).includes(example) : example === "speak";
 }
 
 const CATALOG_ORDER = new Map(
@@ -410,7 +395,7 @@ client = OpenAI(base_url=f"{BASE}/v1", api_key=KEY)`;
   }
   if (studio) {
     out += `${sdk ? "\n" : ""}
-# Uploads, saved voices and workflow runs are Studio routes the OpenAI SDK has no method for.
+# Uploads, saved voices and workflow runs are Unsloth routes the OpenAI SDK has no method for.
 studio = httpx.Client(base_url=BASE, headers={"Authorization": f"Bearer {KEY}"}, timeout=None)
 
 
@@ -453,7 +438,7 @@ const client = new OpenAI({ baseURL: BASE + "/v1", apiKey: KEY });`;
   if (studio) {
     out += `
 
-// Uploads, saved voices and workflow runs are Studio routes the OpenAI SDK has no method for.
+// Uploads, saved voices and workflow runs are Unsloth routes the OpenAI SDK has no method for.
 async function studio(path, init = {}) {
   const response = await fetch(BASE + path, {
     ...init,

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Teardown from atexit must not log to closed streams; the tracebacks bury the pytest summary."""
-
 import io
 import logging
 import os
@@ -26,13 +24,11 @@ def _stub() -> LlamaCppBackend:
 
 
 class _Unterminable:
-    """Stands in for a loaded server without a Popen; a backend torn down mid-start holds partial state."""
+    """No Popen: a backend torn down mid-start holds partial state."""
 
 
 class _RecordingLogger:
-    """Stands in for the module logger, which is a structlog bound logger rather
-    than a stdlib one -- caplog never sees it, so an assertion against caplog would
-    hold however loudly this warned."""
+    """The module logger is structlog, so caplog never sees its warnings."""
 
     def __init__(self):
         self.warnings = []
@@ -82,7 +78,7 @@ def test_a_process_that_cannot_be_terminated_is_not_an_error(monkeypatch, tmp_pa
 
 
 class _RaisingLogger:
-    """Must raise on write like structlog's PrintLogger, since stdlib logging prints a traceback instead."""
+    """Raises on write like structlog's PrintLogger; stdlib logging only prints."""
 
     def __getattr__(self, name):
         def boom(*a, **k):
@@ -100,9 +96,6 @@ def test_a_logger_that_raises_does_not_escape_the_atexit_handler(monkeypatch):
 
 
 def test_the_atexit_handler_quiets_stdlib_loggers_too(monkeypatch, capsys):
-    """Other libraries install stdlib loggers that fire during teardown, and those
-    print their own traceback about a closed handler rather than raising, so the
-    except above never sees them."""
     stream = io.StringIO()
     handler = logging.StreamHandler(stream)
     stream.close()
@@ -112,7 +105,7 @@ def test_the_atexit_handler_quiets_stdlib_loggers_too(monkeypatch, capsys):
 
     ran = []
 
-    # **_kw: _cleanup passes teardown=True and swallows a TypeError from a stale signature
+    # _cleanup passes teardown=True and swallows the TypeError of a stale signature.
     def kill_and_log(**_kw):
         ran.append(1)
         other.warning("something a dependency logs at exit")
@@ -129,8 +122,6 @@ def test_the_atexit_handler_quiets_stdlib_loggers_too(monkeypatch, capsys):
 
 
 class _StubbornProcess:
-    """A llama-server that ignores SIGTERM, which is what SIGKILL is for."""
-
     def __init__(self):
         self.killed = False
 
@@ -146,7 +137,6 @@ class _StubbornProcess:
 
 
 def test_sigkill_still_happens_when_the_log_write_fails(monkeypatch):
-    """SIGKILL must still be sent when the warning's log write raises, or the process is left running."""
     monkeypatch.setattr(mod, "logger", _RaisingLogger())
     backend = _stub()
     proc = _StubbornProcess()
@@ -155,23 +145,17 @@ def test_sigkill_still_happens_when_the_log_write_fails(monkeypatch):
     try:
         backend._kill_process()
     except ValueError:
-        # the write still fails; what matters is that it failed after the kill
         pass
 
     assert proc.killed, "SIGKILL was skipped because the warning raised first"
 
 
 class _UnkillableProcess(_StubbornProcess):
-    """Ignores SIGKILL too, e.g. stuck in an uninterruptible wait."""
-
     def wait(self, timeout = None):
         raise subprocess.TimeoutExpired("llama-server", timeout)
 
 
 def test_an_unkillable_server_is_still_reported(monkeypatch):
-    """The second wait raises from inside the handler it was raised from, so it is
-    not caught there and escapes. If the warning came after it, the one case an
-    operator most needs to see would be reported by nothing at all."""
     recorder = _RecordingLogger()
     monkeypatch.setattr(mod, "logger", recorder)
     backend = _stub()
@@ -186,8 +170,6 @@ def test_an_unkillable_server_is_still_reported(monkeypatch):
 
 
 def test_the_handler_leaves_raise_exceptions_as_it_found_it(monkeypatch):
-    """Only atexit gets the quiet treatment; a live run must still surface a
-    broken logging handler."""
     monkeypatch.setattr(logging, "raiseExceptions", True)
     backend = _stub()
     backend._process = _Unterminable()
@@ -198,7 +180,6 @@ def test_the_handler_leaves_raise_exceptions_as_it_found_it(monkeypatch):
 
 
 def test_a_failing_kill_does_not_escape_the_atexit_handler(monkeypatch):
-    """atexit swallows it anyway, and there is nowhere left to report it."""
     backend = _stub()
 
     raised = []
@@ -241,16 +222,12 @@ def test_a_raising_logger_still_closes_the_attempt_log_and_names_a_crash(monkeyp
 
 
 class _SlowToReapProcess(_StubbornProcess):
-    """Exits after SIGKILL, but only once the driver has released its memory."""
-
     def wait(self, timeout = None):
         if not self.killed or (timeout or 0) < 10:
             raise subprocess.TimeoutExpired("llama-server", timeout)
 
 
 def test_a_killed_server_gets_time_to_release_its_memory(monkeypatch):
-    """A reload on a busy GPU failed with "timed out after 5 seconds" while the killed
-    server was still releasing a large model."""
     monkeypatch.setattr(mod, "logger", _RecordingLogger())
     backend = _stub()
     proc = _SlowToReapProcess()

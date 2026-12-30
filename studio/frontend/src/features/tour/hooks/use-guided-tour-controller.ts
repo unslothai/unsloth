@@ -16,8 +16,7 @@ export type TourOpenDetail = {
   id?: string;
 };
 
-// Pages can mount controllers behind a gate or disable them while loading; the menu must not
-// offer a tour nothing answers.
+// The menu must not offer a tour that no mounted controller answers.
 const listening = new Map<string, number>();
 const listeningSubscribers = new Set<() => void>();
 
@@ -37,6 +36,10 @@ function subscribeToListening(notify: () => void): () => void {
   return () => {
     listeningSubscribers.delete(notify);
   };
+}
+
+export function isTourListening(id: string): boolean {
+  return listening.has(id);
 }
 
 export function useTourAvailable(id: string | null): boolean {
@@ -89,7 +92,7 @@ export function useGuidedTourController({
     };
   }, [enabled, hasRuntime, id, steps.length]);
 
-  // Keyed on `enabled` alone so an inactive page drops the tour instead of restarting it.
+  // Keyed on `enabled` alone so an inactive page drops the tour, not restarts it.
   useEffect(() => {
     if (!enabled) return;
     return () => setOpen(false);

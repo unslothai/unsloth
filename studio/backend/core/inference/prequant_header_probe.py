@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Reads a safetensors checkpoint's format and metadata, never its weights; never opens .pt; never
-raises, fails open with None if unknown"""
-
 from __future__ import annotations
 
 import json
@@ -12,7 +9,6 @@ import threading
 import time
 from typing import Any, Callable, Optional
 
-# Above this many bytes read, the probe gives up (answers None) rather than turn into a download.
 MAX_PROBE_BYTES = 64 * 1024 * 1024
 TIMEOUT_SECONDS = 20.0
 
@@ -23,14 +19,12 @@ class _ProbeBudgetExceeded(Exception):
     pass
 
 
-# Bounded by bytes AND structure before ``json.loads``; real headers are <= 2.9 MB, so >= 4x headroom.
 MAX_SAFETENSORS_HEADER_BYTES = 16 * 1024 * 1024
 MAX_JSON_STRUCTURE = 1_000_000
 
 
 def _json_within(raw: Any) -> bool:
-    """Whether ``raw`` (bytes or str) is small enough in bytes and structure to hand to ``json.loads``.
-    Counted on the raw text, so a nested JSON string inside it is counted too, before either parse."""
+    """Whether raw is small enough for json.loads; counted on raw text, so nested JSON strings count too."""
     if isinstance(raw, str):
         raw = raw.encode("utf-8", "surrogatepass")
     if len(raw) > MAX_SAFETENSORS_HEADER_BYTES:
@@ -65,15 +59,12 @@ def _from_safetensors(read_range: ReadRange, size: int) -> Optional[dict]:
     meta = json.loads(inner)
     if not isinstance(fmt, str):
         return None
-    # An Unsloth header whose metadata is not an object is malformed, not unreadable: the loader refuses it.
+    # The loader refuses an Unsloth header whose metadata is not an object, so report it.
     return {"format": fmt, "metadata": meta, "container": "safetensors"}
 
 
 def read_checkpoint_header(name: str, read_range: ReadRange, size: int) -> Optional[dict]:
-    """``{"format", "metadata", "container", "bytes_read"}`` of a checkpoint named ``name``, or None.
-
-    Only a ``.safetensors`` name is read; any other is None with nothing read. Never raises; reads at
-    most ``MAX_PROBE_BYTES``."""
+    """Reads only .safetensors names, at most MAX_PROBE_BYTES, and never raises; None means unknown."""
     counted = [0]
 
     def _counted(start: int, end: int) -> bytes:
@@ -84,7 +75,6 @@ def read_checkpoint_header(name: str, read_range: ReadRange, size: int) -> Optio
         return data
 
     if not str(name).lower().endswith(".safetensors"):
-        # A pickle checkpoint is never read here: unknown, without a single byte fetched.
         return None
     try:
         out = _from_safetensors(_counted, size)
@@ -114,7 +104,6 @@ def read_local_checkpoint_header(path: str) -> Optional[dict]:
 
 
 def _hub_range_reader(url: str, headers: dict, deadline: float) -> ReadRange:
-    """Ranged GETs against ``url``; anything but a 206 of exactly the asked length raises."""
     from huggingface_hub.utils import get_session
 
     from .diffusion_compat import _interrupt_read, _iter_body, _ranged_stream
@@ -174,8 +163,7 @@ def hub_file_revision(
     revision: Optional[str] = None,
     timeout_seconds: float = TIMEOUT_SECONDS,
 ) -> Optional[tuple]:
-    """``(etag, commit)`` the Hub serves for ``filename`` now (one HEAD, no body), ``MISSING`` on a definite
-    404, or None if unanswerable."""
+    """(etag, commit) the Hub serves now, MISSING on a definite 404, None if unanswerable."""
     try:
         from huggingface_hub import get_hf_file_metadata, hf_hub_url
         meta = get_hf_file_metadata(
@@ -196,7 +184,7 @@ def read_hub_checkpoint_header(
     revision: Optional[str] = None,
     timeout_seconds: float = TIMEOUT_SECONDS,
 ) -> tuple:
-    """``(header or None, exists)`` via HTTP range requests; ``exists`` is False only on a definite 404."""
+    """(header or None, exists); exists is False only on a definite 404."""
     try:
         from huggingface_hub import get_hf_file_metadata, hf_hub_url
         from huggingface_hub.utils import build_hf_headers
@@ -214,6 +202,12 @@ def read_hub_checkpoint_header(
     size = getattr(meta, "size", None)
     if not size:
         return None, True
+    etag = getattr(meta, "etag", None)
+    cached = _header_cache_get(etag, filename, int(size))
+    if cached is not None:
+        cached["size"] = int(size)
+        cached["commit"] = getattr(meta, "commit_hash", None)
+        return cached, True
     url = hf_hub_url(repo_id, filename, revision = getattr(meta, "commit_hash", None) or revision)
     try:
         headers = dict(build_hf_headers(token = token))
@@ -221,6 +215,83 @@ def read_hub_checkpoint_header(
         return None, True
     out = read_checkpoint_header(filename, _hub_range_reader(url, headers, deadline), int(size))
     if out is not None:
+        _header_cache_put(etag, filename, int(size), out)
         out["size"] = int(size)
         out["commit"] = getattr(meta, "commit_hash", None)
     return out, True
+
+
+# "0" makes every fresh process read a hosted header over the network again.
+HEADER_CACHE_ENV = "UNSLOTH_DIFFUSION_HEADER_CACHE"
+_HEADER_CACHE_NAME = "prequant_header_cache.json"
+_HEADER_CACHE_MAX = 64
+_HEADER_CACHE_ENTRY_MAX = 512 * 1024
+_HEADER_CACHE_KEYS = ("format", "metadata", "container")
+_HEADER_CACHE_LOCK = threading.Lock()
+
+
+def _header_cache_file() -> Optional[Any]:
+    import os
+    if (os.environ.get(HEADER_CACHE_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return None
+    try:
+        from pathlib import Path
+
+        from utils.paths.storage_roots import cache_root
+        return Path(cache_root()) / _HEADER_CACHE_NAME
+    except Exception:  # noqa: BLE001 - no resolvable root: read over the network as before
+        return None
+
+
+def _header_cache_key(etag: Any, filename: str, size: int) -> Optional[str]:
+    """Keyed by content ETag, so repos hosting the same file share an entry."""
+    if not isinstance(etag, str) or not etag.strip('"'):
+        return None
+    return f"{etag.strip(chr(34))}|{filename.rsplit('/', 1)[-1]}|{int(size)}"
+
+
+def _header_cache_get(etag: Any, filename: str, size: int) -> Optional[dict]:
+    key = _header_cache_key(etag, filename, size)
+    path = _header_cache_file() if key else None
+    if path is None:
+        return None
+    try:
+        with _HEADER_CACHE_LOCK:
+            table = json.loads(path.read_text(encoding = "utf-8")) if path.is_file() else {}
+        hit = table.get(key) if isinstance(table, dict) else None
+    except Exception:  # noqa: BLE001 - unreadable or corrupt: a miss
+        return None
+    if not isinstance(hit, dict) or not isinstance(hit.get("format"), str):
+        return None
+    if not all(k in hit for k in _HEADER_CACHE_KEYS):
+        return None
+    return {**{k: hit[k] for k in _HEADER_CACHE_KEYS}, "bytes_read": 0}
+
+
+def _header_cache_put(etag: Any, filename: str, size: int, header: dict) -> None:
+    import os
+
+    key = _header_cache_key(etag, filename, size)
+    path = _header_cache_file() if key else None
+    if path is None:
+        return
+    try:
+        entry = {k: header.get(k) for k in _HEADER_CACHE_KEYS}
+        if len(json.dumps(entry, default = str)) > _HEADER_CACHE_ENTRY_MAX:
+            return
+        with _HEADER_CACHE_LOCK:
+            try:
+                table = json.loads(path.read_text(encoding = "utf-8")) if path.is_file() else {}
+            except Exception:  # noqa: BLE001
+                table = {}
+            if not isinstance(table, dict):
+                table = {}
+            table.pop(key, None)
+            table = dict(list(table.items())[-(_HEADER_CACHE_MAX - 1) :])
+            table[key] = entry
+            path.parent.mkdir(parents = True, exist_ok = True)
+            tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            tmp.write_text(json.dumps(table, default = str), encoding = "utf-8")
+            os.replace(tmp, path)
+    except Exception:  # noqa: BLE001 - persistence is best-effort
+        pass

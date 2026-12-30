@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Invariants for Studio's copy of the torchao ``safe_int_mm`` fix, none of which raise on their own."""
-
 from __future__ import annotations
 
 import ast
@@ -34,7 +32,12 @@ _ENTRYPOINTS = [
     _CORE / "training" / "diffusion_train_common.py",
 ]
 
-_SHARED_FUNCTIONS = ("_is_fake_tensor", "_make_safe_int_mm", "_patch_torchao_intmm_module")
+_SHARED_FUNCTIONS = (
+    "_is_fake_tensor",
+    "_int_mm_tn_parity",
+    "_make_safe_int_mm",
+    "_patch_torchao_intmm_module",
+)
 
 
 def _install_call_linenos(node) -> list[int]:
@@ -96,8 +99,6 @@ def _fake_intmm_module(safe_int_mm) -> types.ModuleType:
 
 
 def test_patch_leaves_an_already_patched_module_alone():
-    """Why the two copies do not fight: both mark their replacement ``__unsloth_patched__``."""
-
     def already_patched(input, mat2):
         return None
 
@@ -119,7 +120,7 @@ def test_patch_refuses_an_unrecognised_body():
 
 
 def test_finder_answers_for_both_torchao_homes(monkeypatch):
-    """torchao main moved ``safe_int_mm`` into the int8 workflow module (pytorch/ao#4718), probe intact."""
+    """torchao main moved safe_int_mm into the int8 workflow module (pytorch/ao#4718)."""
     import importlib.machinery
     import importlib.util
 
@@ -180,12 +181,49 @@ def test_real_torchao_int_mm_is_patched_and_bit_identical():
     cases = [
         (randint8(64, 64), randint8(64, 64)),
         (randint8(40, 24), randint8(24, 72)),
-        # mat2 non-contiguous: torchao silently returns a wrong answer without the .contiguous()
+        # mat2 non-contiguous: torchao is silently wrong without .contiguous()
         (randint8(64, 64), randint8(64, 64).t().contiguous().t()),
-        # j = 20 is not a nonzero multiple of 8, so cuBLAS is skipped for the fallback path
+        # j = 20 is not a nonzero multiple of 8, so cuBLAS is skipped
         (randint8(40, 20), randint8(20, 64)),
     ]
     for a, b in cases:
         assert torch.equal(
             patched(a, b), original(a, b)
         ), f"patched safe_int_mm diverged from torchao's on {tuple(a.shape)} x {tuple(b.shape)}"
+
+
+def _capturing_safe_int_mm():
+    seen = []
+
+    def original(input, mat2):
+        return None
+
+    module = _fake_intmm_module(original)
+    module.out_dtype = lambda op, dtype, a, b: seen.append(b) or a
+    from core.inference.diffusion_torchao_patches import _make_safe_int_mm
+
+    return _make_safe_int_mm(module, original), seen
+
+
+def test_transposed_weight_reaches_the_gemm_without_a_row_major_copy():
+    torch = pytest.importorskip("torch")
+    patched, seen = _capturing_safe_int_mm()
+    a = torch.empty((1184, 7168), dtype = torch.int8, device = "meta")
+    weight = torch.empty((5376, 7168), dtype = torch.int8, device = "meta")
+    mat2 = weight.t()
+    patched(a, mat2)
+    assert seen[-1] is mat2
+    assert seen[-1].stride() == (1, 7168)
+
+
+def test_row_major_and_strided_mat2_keep_their_handling():
+    torch = pytest.importorskip("torch")
+    patched, seen = _capturing_safe_int_mm()
+    a = torch.empty((64, 64), dtype = torch.int8, device = "meta")
+    row_major = torch.empty((64, 32), dtype = torch.int8, device = "meta")
+    patched(a, row_major)
+    assert seen[-1] is row_major
+    strided = torch.empty((64, 64), dtype = torch.int8, device = "meta")[:, ::2]
+    assert not strided.is_contiguous() and not strided.t().is_contiguous()
+    patched(a, strided)
+    assert seen[-1] is not strided and seen[-1].is_contiguous()

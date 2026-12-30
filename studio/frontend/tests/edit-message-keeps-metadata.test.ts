@@ -6,7 +6,9 @@ import test from "node:test";
 
 import { MessageRepository } from "@assistant-ui/core/internal";
 import type { ThreadMessage } from "@assistant-ui/react";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
+import * as claudeSteps from "../src/features/chat/claude-steps.ts";
+import * as geminiReplay from "../src/features/chat/gemini-thought-replay.ts";
 import type { MessageRecord } from "../src/features/chat/types.ts";
 import * as researchSync from "../src/features/chat/utils/research-message-sync.ts";
 import * as savedUsage from "../src/features/chat/utils/saved-context-usage.ts";
@@ -16,6 +18,7 @@ import {
   revisionTotal,
   threadBranchRecords,
 } from "../src/features/chat/utils/saved-context-usage.ts";
+import { copyJson } from "../src/features/chat/utils/json-values.ts";
 import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -82,12 +85,12 @@ const hydration = ["cloneContent", "cloneAttachments", "toThreadMessage"].map((n
   assert.ok(declaration, `${name} was not found`);
   return declaration.getText(provider);
 }).join("\n");
-const hydrateUser = new Function(ts.transpileModule(
+const hydrateUser = new Function("copyJson", ts.transpileModule(
   `${hydration}\nreturn toThreadMessage;`,
   { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } },
-).outputText)() as (record: MessageRecord) => ThreadMessage;
+).outputText)(copyJson) as (record: MessageRecord) => ThreadMessage;
 
-function harness(persist?: () => Promise<void>) {
+function harness(persist?: () => Promise<void>, savedRevision?: number) {
   const saved: Record<string, unknown>[] = [];
   const module = loadWithStubs<Module>(
     new URL(
@@ -99,9 +102,11 @@ function harness(persist?: () => Promise<void>) {
         saveChatMessage: async (record: Record<string, unknown>) => {
           saved.push(record);
           await persist?.();
-          return record;
+          return savedRevision === undefined ? record : { ...record, metadata: { revision: savedRevision } };
         },
       },
+      "../claude-steps": claudeSteps,
+      "../gemini-thought-replay": geminiReplay,
       "./delete-thread-message": RECORD_MODULE,
       "./research-message-sync": researchSync,
       "./saved-context-usage": savedUsage,
@@ -164,6 +169,19 @@ async function save(
   return h.saved[0];
 }
 
+test("an edit adopts the revision assigned by storage before the next snapshot", async () => {
+  const h = harness(undefined, 3);
+  let open = thread([{ type: "text", text: "the original reply" }]);
+  await h.module.updateThreadMessage({
+    thread: { export: () => open, import: (updated) => { open = updated; } },
+    messageId: "a0",
+    remoteId: "remote-1",
+    newText: "the edited reply",
+    isIncognito: false,
+  });
+  assert.equal((open.messages[1].message.metadata as { custom: { revision: number } }).custom.revision, 3);
+});
+
 function withoutRevision(metadata: unknown): Record<string, unknown> {
   const { revision, ...kept } = metadata as Record<string, unknown>;
   assert.equal(revision, 1);
@@ -182,6 +200,8 @@ test("saving a reply unchanged does not mark it revised, however the parts were 
     [{ type: "reasoning", text: "\nlet me think\n" }, { type: "text", text: "the reply" }],
     [{ type: "text", text: "one" }, { type: "text", text: "two" }],
     [{ type: "text", text: "the reply", status: { type: "complete" } }],
+    [{ type: "text", text: "the reply </THINK> verbatim" }],
+    [{ type: "reasoning", text: "a </THINK> inside" }, { type: "text", text: "the reply" }],
   ]) {
     const h = harness();
     const exported = thread(content);

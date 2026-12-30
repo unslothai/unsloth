@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""No ML framework is imported at top level, so these run on CUDA, MLX and CPU-only hosts alike."""
-
 import platform
 import sys
 import types
@@ -40,7 +38,6 @@ from utils.utils import format_error_message, is_hf_authentication_error
 
 
 def _actual_device() -> str:
-    """Return the real device string for the current machine."""
     if HAS_TORCH and torch.cuda.is_available():
         return "cuda"
     if is_apple_silicon() and HAS_MLX:
@@ -49,14 +46,11 @@ def _actual_device() -> str:
 
 
 def _reset_and_detect():
-    """Reset the cached DEVICE global and re-run detection."""
     _hw_module.DEVICE = None
     return detect_hardware()
 
 
 class TestGetDevice:
-    """Tests for get_device() — should agree with the real hardware."""
-
     def setup_method(self):
         self._saved_device = _hw_module.DEVICE
 
@@ -91,7 +85,7 @@ class TestGetDevice:
 
     @needs_torch
     def test_device0_probe_failure_is_logged_with_allocator_config(self, monkeypatch):
-        # failed CUDA initialization can crash later, so log its cause at error rather than debug
+        # Both device probes fail here, to cover the NVIDIA and ROCm branches.
         monkeypatch.delenv("PYTORCH_CUDA_ALLOC_CONF", raising = False)
         monkeypatch.delenv("PYTORCH_HIP_ALLOC_CONF", raising = False)
         monkeypatch.setenv("PYTORCH_ALLOC_CONF", "expandable_segments:maybe")
@@ -102,6 +96,7 @@ class TestGetDevice:
             patch("utils.hardware.hardware._has_torch", return_value = True),
             patch("torch.cuda.is_available", return_value = True),
             patch("torch.cuda.device_count", return_value = 1),
+            patch("utils.hardware.nvidia.get_cuda_device_info", side_effect = error),
             patch("torch.cuda.get_device_properties", side_effect = error),
             patch.object(_hw_module, "logger") as logger,
         ):
@@ -149,8 +144,6 @@ class TestIsAppleSilicon:
 
 
 class TestClearGpuCache:
-    """clear_gpu_cache() must never raise, regardless of platform."""
-
     def test_does_not_raise(self):
         clear_gpu_cache()
 
@@ -167,7 +160,6 @@ class TestClearGpuCache:
 
     @needs_mlx
     def test_mlx_does_not_raise(self):
-        """MLX cache clear is a no-op — should just succeed."""
         with patch("utils.hardware.hardware.get_device", return_value = DeviceType.MLX):
             clear_gpu_cache()
 
@@ -177,8 +169,7 @@ class TestClearGpuCache:
 
     @needs_torch
     def test_clears_mps_on_apple_silicon_without_mlx(self):
-        """An Apple Silicon host with a broken MLX stack reports CPU, but diffusion and video
-        still run on Metal, so the MPS allocator has to be released on that path too."""
+        """With broken MLX the host reports CPU, but diffusion still uses Metal, so MPS must be freed."""
         with (
             patch("utils.hardware.hardware.get_device", return_value = DeviceType.CPU),
             patch("utils.hardware.hardware.is_apple_silicon", return_value = True),
@@ -211,8 +202,7 @@ class TestGetGpuMemoryInfo:
         assert "backend" in get_gpu_memory_info()
 
     def test_backend_matches_device(self):
-        # _backend_label swaps "cuda" for "rocm" on AMD hosts; elsewhere it
-        # equals get_device().value.
+        # _backend_label maps cuda to rocm on AMD.
         from utils.hardware.hardware import _backend_label
         result = get_gpu_memory_info()
         assert result["backend"] == _backend_label(get_device())
@@ -293,9 +283,6 @@ class TestGetGpuMemoryInfo:
         assert abs(busy["free_gb"] - 6.0) < 0.01
 
     def test_mlx_free_reads_the_working_set_on_pre_0_30_mlx(self):
-        """The stack gate accepts mlx >= 0.22.0, and mlx below 0.30 spells this
-        mx.metal.device_info(). Reading only mx.device_info() left the cap
-        unapplied on an M1 running mlx 0.29.3, which the gate calls usable."""
         legacy = self._mlx_memory_info(available_gb = 15, recommended_gb = 11, legacy_mlx = True)
         current = self._mlx_memory_info(available_gb = 15, recommended_gb = 11)
 
@@ -309,7 +296,7 @@ class TestGetGpuMemoryInfo:
         assert abs(result["free_gb"] - 6.0) < 0.01
 
     def test_mlx_utilization_device_publishes_the_same_free_as_the_summary(self):
-        """Utilization must report free itself; total minus used overstates unified memory by 14.8 GB."""
+        """Total minus used overstates free unified memory, so utilization must report free itself."""
         from utils.hardware.hardware import get_visible_gpu_utilization
 
         with self._mlx_machine(available_gb = 6, recommended_gb = 11):
@@ -332,8 +319,6 @@ class TestGetGpuMemoryInfo:
             patch("torch.cuda.get_device_properties", return_value = mock_props),
             patch("torch.cuda.memory_allocated", return_value = 4 * (1024**3)),
             patch("torch.cuda.memory_reserved", return_value = 6 * (1024**3)),
-            # Driver truth from a context-free SMI/sysfs probe: another process
-            # and torch's cache leave only 9 of 16 GiB free.
             patch(
                 "utils.hardware.hardware._context_free_cuda_memory_info",
                 return_value = 9 * (1024**3),
@@ -373,8 +358,7 @@ class TestGetGpuMemoryInfo:
         ):
             result = get_gpu_memory_info()
 
-        # Reserved includes allocated, so the fallback bound is 16 - 6, not
-        # the old allocated-only 12.
+        # Reserved counts allocated: free is total - reserved, not total - allocated.
         assert abs(result["free_gb"] - 10.0) < 0.01
 
     @needs_torch
@@ -406,7 +390,6 @@ class TestGetGpuMemoryInfo:
         assert abs(result["free_gb"] - 98.0) < 0.01
 
     def _xpu_torch(self, mem_get_info):
-        """A torch stub exposing only what the XPU branch touches."""
         props = types.SimpleNamespace(total_memory = 16 * (1024**3), name = "Intel Arc A770")
         xpu = types.SimpleNamespace(
             current_device = lambda: 0,
@@ -425,8 +408,6 @@ class TestGetGpuMemoryInfo:
         return get_gpu_memory_info()
 
     def test_xpu_free_comes_from_the_driver(self, monkeypatch):
-        # 12 of 16 GiB free system-wide, against 2 GiB allocated by this process:
-        # the old total - allocated would have claimed 14.
         result = self._xpu_result(monkeypatch, lambda _o: (12 * (1024**3), 16 * (1024**3)))
         assert abs(result["free_gb"] - 12.0) < 0.01
         assert abs(result["total_gb"] - 16.0) < 0.01
@@ -439,8 +420,7 @@ class TestGetGpuMemoryInfo:
         assert abs(result["free_gb"] - 13.0) < 0.01
 
     def test_xpu_falls_back_on_a_torch_without_mem_get_info(self, monkeypatch):
-        # torch.xpu.mem_get_info is newer than the floor this backend supports,
-        # so its absence must degrade, not raise.
+        # torch.xpu.mem_get_info postdates the floor; its absence must degrade, not raise.
         result = self._xpu_result(monkeypatch, None)
         assert abs(result["free_gb"] - 13.0) < 0.01
 
@@ -532,20 +512,16 @@ class TestGetPackageVersions:
 
 
 class TestCudaDeviceOrder:
-    """Importing the hardware module pins CUDA_DEVICE_ORDER=PCI_BUS_ID when unset,
-    but setdefault keeps an explicit user override, so nvidia-smi indices, torch
-    ordinals, and CUDA_VISIBLE_DEVICES agree on a mixed-GPU host."""
-
     @staticmethod
     def _order_after_fresh_import(preset):
-        # Fresh interpreter so the module-level setdefault runs against a clean env.
+        # A fresh interpreter runs the module-level setdefault against a clean env.
         import os, subprocess, sys
         from pathlib import Path
 
         env = os.environ.copy()
         backend = str(Path(__file__).resolve().parents[1])
         existing = env.get("PYTHONPATH", "")
-        # Avoid a trailing os.pathsep (empty entry -> cwd on sys.path) when unset.
+        # Avoid a trailing os.pathsep: an empty entry puts cwd on sys.path.
         env["PYTHONPATH"] = (backend + os.pathsep + existing) if existing else backend
         if preset is None:
             env.pop("CUDA_DEVICE_ORDER", None)
@@ -572,9 +548,6 @@ class TestCudaDeviceOrder:
 
 
 class TestPrintCudaDeviceList:
-    """The startup console lists every CUDA GPU with its index, not just
-    device 0, so a multi-GPU host shows the full available set."""
-
     @needs_torch
     def test_lists_all_devices_when_multi_gpu(self, capsys):
         props = [
@@ -713,9 +686,7 @@ class TestSafeErrorDetailNamesAMetalFailure:
         ids = ["malloc", "command-buffer"],
     )
     def test_an_allocation_failure_says_memory_and_leaves_the_queue_alive(self, message):
-        """mlx wraps this like a watchdog kill, but recovers from it."""
         from utils.utils import is_metal_queue_dead, safe_error_detail
-
         assert not is_metal_queue_dead(Exception(message))
         assert safe_error_detail(Exception(message)) == (
             "Ran out of memory. Try a smaller model or shorter input."
@@ -730,13 +701,10 @@ class TestSafeErrorDetailNamesAMetalFailure:
 
 
 class TestAuthSafeRedirectHandler:
-    """A Hub token must not follow a redirect off the configured origin; scheme cases skip sockets."""
-
     TOKEN = "Bearer hf_FAKE_TOKEN_FOR_TESTS"
 
     @staticmethod
     def _serve(plan):
-        """A throwaway loopback server that records the Authorization it was sent."""
         import http.server
         import threading
 
@@ -765,7 +733,7 @@ class TestAuthSafeRedirectHandler:
 
         class _Server(http.server.HTTPServer):
             def server_bind(self):
-                # server_bind calls socket.getfqdn(), unpatched by conftest; it can stall on Windows.
+                # server_bind calls socket.getfqdn(), which can stall on Windows.
                 import socketserver
 
                 socketserver.TCPServer.server_bind(self)
@@ -780,7 +748,6 @@ class TestAuthSafeRedirectHandler:
 
     @staticmethod
     def _stop(*servers):
-        """Stop the loop AND close the listening socket, which shutdown() does not."""
         for srv in servers:
             srv.shutdown()
             srv.server_close()
@@ -802,7 +769,6 @@ class TestAuthSafeRedirectHandler:
         assert hop2 and hop2[0]["auth"] == self.TOKEN
 
     def test_cross_origin_redirect_drops_the_token(self):
-        """Another port on the same host is another origin, and gets no token."""
         dest = self._serve(lambda p: (200, None))
         src = self._serve(lambda p: (302, f"http://127.0.0.1:{dest.server_port}/final"))
         try:
@@ -859,7 +825,6 @@ class TestAuthSafeRedirectHandler:
         assert new.headers.get("Authorization") is None
 
     def test_the_strip_lands_on_the_redirected_request_not_the_callers(self):
-        """So a caller that reuses its Request still has a token to send."""
         import urllib.request
         from utils.utils import AuthSafeRedirectHandler
 
@@ -873,7 +838,6 @@ class TestAuthSafeRedirectHandler:
         assert req.headers.get("Authorization") == self.TOKEN
 
     def test_a_refused_redirect_reaches_the_caller_as_an_http_error(self):
-        """Returning None from the redirect handler raises HTTPError on the 3xx; the refusal is stubbed."""
         import urllib.error
         import urllib.request
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""A quote in UNSLOTH_NOTEBOOKS_VIEW_DIR made the generated jupyter config a SyntaxError."""
-
 from __future__ import annotations
 
 import os
@@ -24,7 +22,6 @@ behavioural = pytest.mark.skipif(shutil.which("bash") is None, reason = "needs b
 
 @pytest.fixture(scope = "module")
 def generator() -> str:
-    """The `python - >> ... <<'PY' ... PY` block, verbatim from the script."""
     source = LAUNCH.read_text(encoding = "utf-8")
     match = re.search(
         r"^\s*UNSLOTH_VIEW_REL=.*?\n\s*python - >> .*?<<'PY'\n(.*?)\nPY$",
@@ -49,8 +46,6 @@ def _render(generator: str, rel: str, view: str) -> str:
 
 
 def _load(config_text: str):
-    """Execute the config the way Jupyter does, and hand back what it set."""
-
     class _Node(types.SimpleNamespace):
         pass
 
@@ -107,12 +102,6 @@ def test_the_generator_does_not_interpolate_the_paths_in_the_shell(generator: st
 
 @behavioural
 def test_the_heredoc_form_this_replaced_really_was_broken(tmp_path: Path):
-    """Pin the premise, so the test above is not guarding a hypothetical.
-
-    Reproduces the previous construct exactly: an unquoted heredoc interpolating
-    the value into a Python string literal. With a double quote in the path the
-    generated config does not parse, which is JupyterLab failing to start.
-    """
     name = 'My "Special" Notebooks'
     script = tmp_path / "old.sh"
     script.write_text(

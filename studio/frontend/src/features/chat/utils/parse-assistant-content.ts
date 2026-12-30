@@ -7,6 +7,48 @@ type ContentPart = NonNullable<ChatModelRunResult["content"]>[number];
 
 const THINK_OPEN_TAG = "<think>";
 const THINK_CLOSE_TAG = "</think>";
+// U+FDD0 replaces a literal tag's "<" one for one, keeping raw offsets aligned.
+const LITERAL_TAG_MARK = "\uFDD0";
+const LITERAL_TAG = /<(?=\/?think>)/g;
+const PENDING_TAG = /<(?=\/?(?:t(?:h(?:i(?:nk?)?)?)?)?$)/;
+
+/** `pending: false` keeps a trailing fragment, which inline parsing may complete. */
+export function markLiteralThinkTags(
+  text: string,
+  { pending = true }: { pending?: boolean } = {},
+): string {
+  const marked = text.replace(LITERAL_TAG, LITERAL_TAG_MARK);
+  return pending ? markPendingThinkTag(marked) : marked;
+}
+
+export function markPendingThinkTag(text: string): string {
+  return text.replace(PENDING_TAG, LITERAL_TAG_MARK);
+}
+
+export function unmarkLiteralThinkTags(text: string): string {
+  return text.includes(LITERAL_TAG_MARK)
+    ? text.replaceAll(LITERAL_TAG_MARK, "<")
+    : text;
+}
+
+// OpenRouter sends reasoning in delta.reasoning_details[] for any provider.
+export function deltaReasoningText(delta: unknown): string {
+  if (!delta || typeof delta !== "object") return "";
+  const { reasoning_content: content, reasoning_details: details } = delta as {
+    reasoning_content?: unknown;
+    reasoning_details?: unknown;
+  };
+  const fromDetails = Array.isArray(details)
+    ? details
+        .map((part) => {
+          if (!part || typeof part !== "object") return "";
+          const text = (part as { text?: unknown }).text;
+          return typeof text === "string" ? text : "";
+        })
+        .join("")
+    : "";
+  return (typeof content === "string" ? content : "") + fromDetails;
+}
 
 export function extractDeltaText(delta: unknown): {
   text: string;
@@ -77,7 +119,7 @@ export function extractDeltaText(delta: unknown): {
     } else if (obj.type === "thinking" || obj.type === "reasoning") {
       const thinking = extractReasoningText(obj);
       if (thinking) {
-        text += `${THINK_OPEN_TAG}${thinking}${THINK_CLOSE_TAG}`;
+        text += `${THINK_OPEN_TAG}${markLiteralThinkTags(thinking)}${THINK_CLOSE_TAG}`;
         structuredReasoningContinues = true;
         hasStructuredReasoning = true;
       }
@@ -86,9 +128,10 @@ export function extractDeltaText(delta: unknown): {
   return { text, structuredReasoningContinues, hasStructuredReasoning };
 }
 
-// ContentPart fields are readonly (TS2540), so replace the last element instead.
+// ContentPart fields are readonly, so replace the last element.
 
 export function appendTextPart(parts: ContentPart[], text: string): void {
+  text = unmarkLiteralThinkTags(text);
   if (!text) return;
   const last = parts.at(-1);
   if (last?.type === "text") {
@@ -99,6 +142,7 @@ export function appendTextPart(parts: ContentPart[], text: string): void {
 }
 
 export function appendReasoningPart(parts: ContentPart[], text: string): void {
+  text = unmarkLiteralThinkTags(text);
   if (!text) return;
   const last = parts.at(-1);
   if (last?.type === "reasoning") {
@@ -158,7 +202,7 @@ export type ThinkTagTracker = {
   endsInsideThink(): boolean;
 };
 
-/** Tracks `hasUnclosedThinkTag` incrementally; reading the buffer per arrival is O(reply^2). */
+/** Incremental: reading the buffer per arrival is O(reply^2). */
 export function createThinkTagTracker(): ThinkTagTracker {
   let length = 0;
   let lastOpen = -1;

@@ -24,8 +24,11 @@ if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
 from core.inference.tool_loop_controller import (
+    restore_replayed_tool_results,
     UNPARSED_ARGUMENTS_KEY,
+    ToolCallDecision,
     ToolLoopController,
+    _noop_result,
     append_deferred_nudges,
     canonical_tool_call_key,
     coerce_arguments_by_schema,
@@ -36,8 +39,16 @@ from core.inference.tool_loop_controller import (
     tool_call_limit_nudge,
     tool_event_provenance,
 )
-from core.inference.tool_call_parser import TOOL_ERROR_NUDGE, parse_tool_calls_from_text
+from core.inference import tool_facts
+from core.inference.tool_call_parser import (
+    TOOL_ERROR_NUDGE,
+    parse_tool_calls_from_text,
+    repeated_result_message,
+)
 from core.inference.tools import (
+    _PAGE_READ_ON_NOTICE,
+    _timed_out_result,
+    _truncate,
     ALL_TOOLS,
     MAX_TOOL_TEXT_CHARS,
     _mcp_specs_for_server,
@@ -182,7 +193,7 @@ def test_successful_duplicate_is_internal_noop_and_keeps_remaining_tools():
     )
     assert "previous tool request" not in duplicate_nudge.lower()
     assert "already completed successfully" in duplicate_nudge
-    assert "different enabled tool" in duplicate_nudge
+    assert "call a different tool only if" in duplicate_nudge
     assert completion.model_message()["role"] == "user"
     _shared_setup_1(controller)
 
@@ -229,36 +240,117 @@ def test_truncated_web_search_args_keep_the_unparsed_sentinel():
     assert "cut off" in execute_tool("web_search", decision.arguments)
 
 
-def test_web_search_url_mode_ignores_unused_args_for_duplicate_key():
+def test_a_page_read_again_for_the_same_thing_is_a_duplicate():
     controller = ToolLoopController(tools = [_tool("web_search")])
+    page, looked_for = "https://example.com/page", "opening hours"
     first = controller.prepare_call(
         _call(
-            "web_search",
-            {
-                "url": "https://example.com/page",
-                "query": "unused",
-                "image_queries": ["unused"],
-            },
-            "call_a",
+            "web_search", {"url": page, "query": looked_for, "image_queries": ["unused"]}, "call_a"
         )
     )
-    assert first.arguments == {"url": "https://example.com/page"}
-    controller.record_result(first, "page")
+    assert first.arguments == {"url": page, "query": looked_for}
+    controller.record_result(first, "page" + _PAGE_READ_ON_NOTICE.format(90_000, 4000))
 
-    duplicate = controller.prepare_call(
-        _call(
-            "web_search",
-            {
-                "href": "https://example.com/page",
-                "query": "different",
-                "image_queries": ["different"],
-            },
-            "call_b",
-        )
-    )
+    def again(query):
+        arguments = {"href": page, "query": query, "image_queries": ["different"]}
+        return controller.prepare_call(_call("web_search", arguments, "call_b"))
+
+    duplicate = again(looked_for)
     assert duplicate.action == "duplicate"
     assert duplicate.arguments == first.arguments
     assert duplicate.key == first.key
+    # A page that was cut shows other passages for other words.
+    assert again("ticket prices").action == "execute"
+
+
+def test_a_page_shown_whole_is_not_shown_again_for_other_words():
+    controller = ToolLoopController(tools = [_tool("web_search")])
+    page = {"url": "https://example.com/page"}
+
+    def read(call_id, **more):
+        return controller.prepare_call(_call("web_search", {**page, **more}, call_id))
+
+    controller.record_result(read("call_a", query = "opening hours"), "All of a short page")
+    assert read("call_b", query = "ticket prices").action == "duplicate"
+    assert read("call_c").action == "duplicate"
+    assert read("call_d", start = 4000).action == "execute"
+
+
+@pytest.mark.parametrize(
+    "cut",
+    [
+        _PAGE_READ_ON_NOTICE.format(90_000, 4000),
+        "\n\n... (truncated, 90000 chars total)",
+        "\n\n... (truncated to 400 chars for the model; 90000 chars total.)",
+        "(output omitted: 90000 chars, no context room left)",
+    ],
+)
+def test_a_page_that_was_cut_can_be_read_for_other_words(cut):
+    controller = ToolLoopController(tools = [_tool("web_search")])
+    first = {"url": "https://example.com/page", "query": "opening hours"}
+    controller.record_result(controller.prepare_call(_call("web_search", first, "a")), "Page" + cut)
+    again = controller.prepare_call(_call("web_search", {**first, "query": "prices"}, "b"))
+    assert again.action == "execute"
+
+
+def test_the_end_of_a_cut_page_is_not_all_of_it():
+    controller = ToolLoopController(tools = [_tool("web_search")])
+    page = {"url": "https://example.com/page"}
+
+    def read(call_id, **more):
+        return controller.prepare_call(_call("web_search", {**page, **more}, call_id))
+
+    cut = "Page" + _PAGE_READ_ON_NOTICE.format(9000, 4000)
+    controller.record_result(read("call_a", query = "opening hours"), cut)
+    controller.record_result(read("call_b", start = 4000), "The end of the page")
+    assert read("call_c", query = "ticket prices").action == "execute"
+    assert read("call_d", query = "opening hours").action == "duplicate"
+
+
+def test_a_whole_page_that_comes_back_cut_can_be_read_for_other_words():
+    controller = ToolLoopController(tools = [_tool("web_search")])
+
+    def read(call_id, query):
+        arguments = {"url": "https://example.com/page", "query": query}
+        return controller.prepare_call(_call("web_search", arguments, call_id))
+
+    controller.record_result(read("call_a", "opening hours"), "All of the page")
+    controller.messages_to_send([])
+    again = read("call_b", "ticket prices")
+    assert again.action == "execute"
+    cut = controller.record_result(again, "Page" + _PAGE_READ_ON_NOTICE.format(9000, 4000))
+    assert read("call_c", "parking").action == "execute"
+    assert read("call_d", "ticket prices").action == "duplicate"
+    # Its own result is gone and the new one quotes the page for other words.
+    controller.messages_to_send([cut.model_message()])
+    assert read("call_e", "opening hours").action == "execute"
+
+
+def test_a_whole_page_clipped_to_fit_the_prompt_can_be_read_for_other_words():
+    from routes.inference import _clip_text, _shorten_tool_result
+    text = "All of the page. " * 100
+    for clipped, action in (
+        (text, "duplicate"),
+        (_clip_text(text, 400), "execute"),
+        (_shorten_tool_result(text), "execute"),
+    ):
+        controller = ToolLoopController(tools = [_tool("web_search")])
+        page = {"url": "https://example.com/page", "query": "opening hours"}
+        first = controller.prepare_call(_call("web_search", page, "call_a"))
+        shown = controller.record_result(first, text).model_message()
+        controller.messages_to_send([{**shown, "content": clipped}])
+        again = _call("web_search", {**page, "query": "ticket prices"}, "call_b")
+        assert controller.prepare_call(again).action == action
+
+
+def test_reading_on_from_the_same_place_is_a_duplicate_whatever_is_looked_for():
+    controller = ToolLoopController(tools = [_tool("web_search")])
+    page = {"url": "https://example.com/page", "start": 4000}
+    first = controller.prepare_call(_call("web_search", {**page, "query": "hours"}, "call_a"))
+    assert first.arguments == page
+    controller.record_result(first, "the rest of the page")
+    again = controller.prepare_call(_call("web_search", {**page, "query": "prices"}, "call_b"))
+    assert again.action == "duplicate"
 
 
 def test_repeated_successful_duplicate_becomes_terminal_after_one_recovery_nudge():
@@ -278,8 +370,250 @@ def test_repeated_successful_duplicate_becomes_terminal_after_one_recovery_nudge
 
     assert duplicate_two.action == "duplicate"
     assert "already completed successfully" in completion_two.model_message()["content"]
+    assert "different tool" not in completion_two.model_message()["content"]
     assert controller.force_final_answer
     assert controller.active_tools() == []
+
+
+def test_duplicate_note_is_reworded_only_where_its_result_was_dropped():
+    controller = ToolLoopController(tools = [_tool("web_search"), _tool("python")])
+    search = _call("web_search", {"query": "gpu prices"}, "call_0")
+    run = _call("python", {"code": "print(1)"}, "call_0")
+    ran = [controller.record_result(controller.prepare_call(call), "ok") for call in (search, run)]
+    notes = [
+        controller.record_noop(controller.prepare_call(call)).model_message()
+        for call in (search, run)
+    ]
+    exchange = [
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [c.decision.as_assistant_tool_call()],
+            },
+            c.tool_message(),
+        ]
+        for c in ran
+    ]
+    folded = {**exchange[1][1], "content": exchange[1][1]["content"] + "\n\n" + notes[1]["content"]}
+    full = [{"role": "user", "content": "go"}, *exchange[0], exchange[1][0], folded, notes[0]]
+
+    assert controller.messages_to_send(full) is full
+    assert "so its result above still holds" in notes[0]["content"]
+
+    quoted = {"role": "assistant", "content": notes[0]["content"]}
+    compacted = [{"role": "user", "content": "go"}, exchange[1][0], folded, quoted, notes[0]]
+    sent = controller.messages_to_send(compacted)
+    assert sent[3] is quoted
+    assert "result above" not in sent[-1]["content"]
+    assert "dropped to save space" in sent[-1]["content"]
+    assert "do not guess it" in sent[-1]["content"]
+    assert sent[2] is folded
+    assert compacted[-1] is notes[0]
+
+    controller.begin_batch()
+    again = controller.record_result(controller.prepare_call({**search, "id": "call_1"}), "ok")
+    longer = [*compacted, again.model_message()]
+    assert controller.messages_to_send(longer) == [*sent, longer[-1]]
+    note = controller.record_noop(controller.prepare_call({**search, "id": "call_2"}))
+    assert controller.messages_to_send([*longer, note.model_message()])[-1] == note.model_message()
+
+
+@pytest.mark.parametrize("final", [False, True])
+def test_dropped_wording_never_outgrows_the_fitted_note(final):
+    shown = _noop_result("duplicate", "web_search", final = final)
+    dropped = _noop_result("duplicate", "web_search", final = final, result_shown = False)
+    assert len(dropped) <= len(shown)
+
+
+def test_final_duplicate_note_is_reworded_once_its_result_is_dropped():
+    controller = ToolLoopController(tools = [_tool("web_search")])
+    call = _call("web_search", {"query": "gpu prices"}, "call_0")
+    controller.record_result(controller.prepare_call(call), "ok")
+    controller.record_noop(controller.prepare_call(call))
+    final = controller.record_noop(controller.prepare_call(call)).model_message()
+    assert controller.force_final_answer
+
+    sent = controller.messages_to_send([{"role": "user", "content": "go"}, final])
+    assert "result above" not in sent[-1]["content"]
+    assert "dropped to save space" in sent[-1]["content"]
+    assert "Provide the final answer now" in sent[-1]["content"]
+
+
+def test_repeat_runs_again_once_when_the_sent_prompt_lacked_its_result():
+    controller = ToolLoopController(tools = [_tool("web_search")])
+    call = _call("web_search", {"query": "gpu prices"}, "call_0")
+    first = controller.record_result(controller.prepare_call(call), "ok")
+    sent = [{"role": "user", "content": "go"}, first.tool_message()]
+    controller.messages_to_send(sent)
+    assert controller.prepare_call(call).action == "duplicate"
+
+    controller.messages_to_send(sent[:1])
+    again = controller.prepare_call(_call("web_search", {"query": "gpu prices"}, "call_1"))
+    assert again.action == "execute"
+    second = controller.record_result(again, "ok")
+    assert controller.prepare_call(call).action == "duplicate"
+
+    controller.messages_to_send([*sent[:1], second.tool_message()])
+    controller.messages_to_send(sent[:1])
+    assert controller.prepare_call(call).action == "duplicate"
+
+
+def test_only_reads_run_again_and_only_while_the_last_prompt_lacks_the_result(monkeypatch):
+    create = "mcp__crm__create_item"
+    monkeypatch.setattr(tool_facts, "_mcp_reads", {create})
+    names = ("web_search", "terminal", create, "search_knowledge_base", "view_image")
+    controller = ToolLoopController(tools = [_tool(n) for n in names])
+    search = _call("web_search", {"query": "gpu prices"}, "call_0")
+    append = _call("terminal", {"command": "echo x >> log"}, "call_1")
+    item = _call(create, {"title": "x"}, "call_2")
+    kb = _call("search_knowledge_base", {"query": "refunds"}, "call_3")
+    image = _call("view_image", {"path": "a.png"}, "call_4")
+    done = [
+        controller.record_result(controller.prepare_call(c), "ok")
+        for c in (search, append, item, kb, image)
+    ]
+    full = [{"role": "user", "content": "go"}, *(c.tool_message() for c in done)]
+
+    controller.messages_to_send(full[:1])
+    for skipped in (append, item, kb, image):
+        assert controller.prepare_call(skipped).action == "duplicate"
+    assert controller.prepare_call(search).action == "execute"
+    controller.messages_to_send(full)
+    assert controller.prepare_call(search).action == "duplicate"
+
+
+def test_an_empty_result_is_not_mistaken_for_a_later_one_under_the_same_id():
+    controller = ToolLoopController(tools = [_tool("web_search")])
+    first = _call("web_search", {"query": "a"}, "call_0")
+    controller.record_result(controller.prepare_call(first), "")
+    later = controller.record_result(
+        controller.prepare_call(_call("web_search", {"query": "b"}, "call_0")), "found b"
+    )
+    empty = {**later.tool_message(), "content": ""}
+    controller.messages_to_send([{"role": "user", "content": "go"}, empty, later.tool_message()])
+    assert controller.prepare_call(first).action == "duplicate"
+    controller.messages_to_send([{"role": "user", "content": "go"}, later.tool_message()])
+    assert controller.prepare_call(first).action == "execute"
+
+
+def test_the_rerun_goes_to_one_call_per_batch_until_one_has_run():
+    controller = ToolLoopController(tools = [_tool("web_search")])
+    first = _call("web_search", {"query": "gpu prices"}, "call_0")
+    controller.record_result(controller.prepare_call(first), "ok")
+    controller.messages_to_send([{"role": "user", "content": "go"}])
+
+    granted = controller.prepare_call(_call("web_search", {"query": "gpu prices"}, "call_1"))
+    assert granted.action == "execute"
+    assert controller.reprepare_call(granted).action == "execute"
+    again = _call("web_search", {"query": "gpu prices"}, "call_2")
+    assert controller.prepare_call(again).action == "duplicate"
+
+    controller.messages_to_send([{"role": "user", "content": "go"}])
+    granted = controller.prepare_call(again)
+    assert granted.action == "execute"
+    controller.record_result(granted, "ok")
+    assert controller.prepare_call(again).action == "duplicate"
+
+
+def test_a_clipped_result_still_counts_as_shown():
+    from routes import inference
+
+    controller = ToolLoopController(tools = [_tool("web_search")])
+    call = _call("web_search", {"query": "gpu prices"}, "call_0")
+    shown = controller.record_result(controller.prepare_call(call), "".join(map(str, range(400))))
+    text = shown.tool_message()["content"]
+    for clipped in (
+        inference._shorten_tool_result(text),
+        inference._clip_text(text, inference._CLIPPED_RESULT_MIN_CHARS),
+    ):
+        assert clipped != text
+        controller.messages_to_send([{**shown.tool_message(), "content": clipped}])
+        assert controller.prepare_call(call).action == "duplicate"
+    controller.messages_to_send([{**shown.tool_message(), "content": text[:300]}])
+    assert controller.prepare_call(call).action == "execute"
+
+
+def test_a_dropped_result_can_be_fetched_again_each_time_the_run_got_further():
+    controller = ToolLoopController(tools = [_tool("web_search"), _tool("terminal")])
+    page = _call("web_search", {"url": "https://example.com/spec"}, "call_page")
+
+    def run(call):
+        decision = controller.prepare_call(call)
+        if decision.action == "execute":
+            controller.record_result(decision, "ok")
+        controller.messages_to_send([{"role": "user", "content": "go"}])
+        return decision.action
+
+    assert run(page) == "execute"
+    for step in range(5):
+        assert run(_call("web_search", {"query": f"part {step}"}, f"call_{step}")) == "execute"
+        assert run(page) == "execute"
+        assert run(page) == "duplicate"
+    for epoch in range(3):
+        _run_command(controller, f"epoch {epoch}")
+        controller.messages_to_send([{"role": "user", "content": "go"}])
+        assert run(page) == "execute"
+
+
+def test_a_failed_rerun_uses_up_the_one_rerun():
+    controller = ToolLoopController(tools = [_tool("web_search")])
+    call = _call("web_search", {"query": "gpu prices"}, "call_0")
+    controller.record_result(controller.prepare_call(call), "ok")
+    controller.messages_to_send([{"role": "user", "content": "go"}])
+    controller.record_result(controller.prepare_call(call), "Error: timed out")
+    controller.messages_to_send([{"role": "user", "content": "go"}])
+    assert controller.prepare_call(call).action == "duplicate"
+
+
+def test_repeat_of_a_call_earlier_in_the_same_batch_still_points_above():
+    controller = ToolLoopController(tools = [_tool("web_search")])
+    call = _call("web_search", {"query": "gpu prices"}, "call_0")
+    controller.messages_to_send([{"role": "user", "content": "go"}])
+    ran = controller.record_result(controller.prepare_call(call), "ok")
+    note = controller.record_noop(controller.prepare_call(call)).model_message()
+    sent = controller.messages_to_send(
+        [{"role": "user", "content": "go"}, ran.tool_message(), note]
+    )
+    assert "so its result above still holds" in sent[-1]["content"]
+
+
+def test_kept_results_hold_no_image_bytes():
+    from core.inference import mcp_images
+
+    controller = ToolLoopController(tools = [_tool("web_search"), _tool("computer")])
+    payload = "QUJD" * 50_000
+    envelope = mcp_images.SENTINEL + json.dumps([{"data": payload, "mimeType": "image/png"}])
+    done = {}
+    for name in ("web_search", "computer"):
+        call = _call(name, {"q": name}, "call_0")
+        done[name] = controller.record_result(controller.prepare_call(call), "seen\n" + envelope)
+        assert payload in done[name].result
+    assert payload not in json.dumps(controller._results)
+
+    search = _call("web_search", {"q": "web_search"}, "call_1")
+    note = controller.record_noop(controller.prepare_call(search)).model_message()
+    sent = [{"role": "user", "content": "go"}, done["web_search"].tool_message(), note]
+    assert controller.messages_to_send(sent) is sent
+
+
+def test_repeat_after_the_rounds_end_in_the_same_batch_also_asks_for_the_answer():
+    controller = ToolLoopController(tools = [_tool("web_search"), _tool("python")])
+    for query in ("a", "b"):
+        controller.record_result(
+            controller.prepare_call(_call("web_search", {"query": query}, f"call_{query}")),
+            "ok",
+        )
+    controller.record_noop(controller.prepare_call(_call("web_search", {"query": "a"}, "call_a2")))
+
+    controller.record_noop(controller.prepare_call(_call("web_search", {"query": "a"}, "call_a3")))
+    later = controller.record_noop(
+        controller.prepare_call(_call("web_search", {"query": "b"}, "call_b2"))
+    )
+
+    assert controller.force_final_answer
+    assert "different tool" not in later.model_message()["content"]
+    assert "final answer now" in later.model_message()["content"]
 
 
 def test_deduplication_can_be_disabled():
@@ -320,8 +654,7 @@ def test_command_can_run_again_after_a_file_edit():
 
     controller.record_noop(controller.prepare_call(run))
     assert not controller.force_final_answer
-    # Replaying the identical edit is a block repeating itself; a non-idempotent call
-    # would land twice.
+    # Identical replays are duplicates: a non-idempotent edit would otherwise land twice.
     assert controller.prepare_call(edit).action == "duplicate"
     assert controller.prepare_call(search).action == "duplicate"
 
@@ -415,8 +748,81 @@ def test_disabled_tool_is_internal_noop_not_visible_tool_error():
     assert not decision.emit_visible_events
     assert completion.model_message()["role"] == "user"
     assert "not enabled" in completion.model_message()["content"]
+    # One wrong name is a slip: the model hears which tools it has and goes on.
+    assert "The tools you have are: web_search." in completion.model_message()["content"]
+    assert not controller.force_final_answer
+    assert [t["function"]["name"] for t in controller.active_tools()] == ["web_search"]
+
+
+def _wrong_names(controller, *names):
+    controller.begin_batch()
+    return [
+        controller.record_noop(controller.prepare_call(_call(name, {"command": "ls"})))
+        for name in names
+    ]
+
+
+def test_only_replies_that_keep_asking_for_missing_tools_end_the_run():
+    controller = ToolLoopController(tools = [_tool("terminal"), _tool("web_search")])
+    # Several wrong names in one reply are one slip.
+    _wrong_names(controller, "bash", "shell", "bash", "run")
+    _wrong_names(controller, "bash")
+    assert not controller.force_final_answer
+    # A call that runs starts the count again.
+    controller.begin_batch()
+    controller.record_result(controller.prepare_call(_call("terminal", {"command": "ls"})), "a.py")
+    for _ in range(2):
+        _wrong_names(controller, "bash")
+    assert not controller.force_final_answer
+    last = _wrong_names(controller, "bash")[0]
     assert controller.force_final_answer
-    assert controller.active_tools() == []
+    assert "Provide the final answer now" in last.model_message()["content"]
+
+
+def test_a_reply_that_also_calls_a_real_tool_does_not_end_the_run():
+    controller = ToolLoopController(tools = [_tool("terminal")])
+    for _ in range(2):
+        _wrong_names(controller, "bash")
+    calls = [_call("bash", {"command": "ls"}), _call("terminal", {"command": "ls"})]
+    controller.begin_batch(calls)
+    controller.record_noop(controller.prepare_call(calls[0]))
+    controller.record_result(controller.prepare_call(calls[1]), "a.py")
+    assert not controller.force_final_answer
+
+
+def test_a_wrong_name_is_answered_with_a_bounded_list():
+    controller = ToolLoopController(tools = [_tool(f"tool_{i}") for i in range(200)])
+    text = _wrong_names(controller, "bash")[0].model_message()["content"]
+    assert "tool_29 and 170 more" in text and "tool_30" not in text
+
+
+def test_a_finished_one_shot_tool_is_not_offered_again():
+    controller = ToolLoopController(tools = [_tool("render_html"), _tool("web_search")])
+    controller.begin_batch()
+    controller.record_result(
+        controller.prepare_call(_call("render_html", {"code": "<p>x</p>"})), "ok"
+    )
+    text = _wrong_names(controller, "bash")[0].model_message()["content"]
+    assert "The tools you have are: web_search." in text
+
+
+def test_after_a_refused_change_no_picture_tool_is_offered_in_that_reply():
+    from core.inference.media_chat_tools import CANNOT_EDIT
+
+    names = ["generate_image", "edit_picture", "web_search"]
+    controller = ToolLoopController(tools = [_tool(name) for name in names])
+    offered = lambda: [t["function"]["name"] for t in controller.active_tools()]  # noqa: E731
+    controller.begin_batch()
+    edit = controller.prepare_call(_call("edit_picture", {"picture": "newest", "prompt": "night"}))
+    controller.record_result(edit, "Generated a 64x64 image and saved it as a.png. Prompt used: x")
+    assert offered() == names
+    assert controller.record_result(edit, CANNOT_EDIT).result == CANNOT_EDIT
+    assert offered() == ["web_search"]
+    # The model asked for it before it read the refusal.
+    assert controller.prepare_call(_call("generate_image", {"prompt": "a bus"})).action == "execute"
+    alone = ToolLoopController(tools = [_tool(name) for name in names[:2]])
+    alone.record_result(alone.prepare_call(_call("edit_picture", {"prompt": "x"})), CANNOT_EDIT)
+    assert alone.active_tools() == [] and not alone.has_active_tools()
 
 
 def test_forced_mismatch_keeps_the_required_tool_active():
@@ -461,8 +867,6 @@ def test_strip_result_for_model_removes_frontend_image_sentinel():
 
 
 def test_a_result_that_only_quotes_the_image_or_source_marker_is_kept_whole():
-    """Only a structurally valid trailing envelope is stripped, the way
-    `_strip_files_sentinel` and `_strip_mcp_image_suffix` beside it already are."""
     quoted = 'tools.py:16134:        out += f"\\n__IMAGES__:{_json.dumps(images)}"\nsecond hit\nthird hit'
     for name in (None, "terminal", "mcp__fs__read"):
         assert strip_result_for_model(quoted, name) == quoted
@@ -487,9 +891,7 @@ def test_a_result_that_only_quotes_the_image_or_source_marker_is_kept_whole():
 
 
 def test_two_plots_in_one_code_execution_turn_replay_no_base64():
-    """A Gemini `code_execution` turn that draws two figures stacks one envelope per
-    `inlineData` part (external_provider re-appends to the result it just emitted), so
-    peeling once would hand the model the earlier plot's whole data URI."""
+    """Gemini code_execution can stack one image envelope per figure, so peel more than once."""
     first = "data:image/png;base64," + "A" * 64
     second = "data:image/png;base64," + "B" * 64
     stacked = (
@@ -542,9 +944,7 @@ def test_a_large_source_map_is_still_taken_off_the_result():
 
 
 def test_a_large_plot_is_still_taken_off_the_result():
-    """The image payload has no length bound on purpose: a figure Gemini renders at high
-    DPI is a data URI of whatever size it chose, and leaving it in for being large is the
-    base64 leak this stripper exists to prevent."""
+    """No length bound on images on purpose: keeping a large data URI would leak base64 to the model."""
     big = 'output\n__IMAGES__:["data:image/png;base64,' + "A" * (12 << 20) + '"]'
     assert len(big) > 8 << 20
     assert strip_result_for_model(big, "code_execution") == "output"
@@ -569,8 +969,7 @@ def test_only_the_tools_that_emit_an_envelope_have_one_taken_off():
 
 
 def test_the_card_text_keeps_digits_the_browser_would_round():
-    """`JSON.parse` reads 9007199254740993 back as ...992, so a card that re-encodes the
-    parsed arguments in the browser would show a record the tool is not being run with."""
+    """`JSON.parse` rounds 9007199254740993 to ...992."""
     exact = 9007199254740993
     controller = ToolLoopController(tools = [_tool("del_rec")])
     decision = controller.prepare_call(_call("del_rec", {"id": exact}))
@@ -683,6 +1082,48 @@ def test_a_malformed_container_is_repaired_only_when_healing(text, repaired):
     assert at_seam(False) == text
 
 
+def _held_write_call(
+    monkeypatch,
+    sent,
+    held = True,
+):
+    from core.inference import tool_loop_controller as controller_mod
+
+    name = "mcp__srv1__write"
+    text = {"type": "string"}
+    spec = {"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}
+    spec["function"]["parameters"]["properties"] = {
+        "sha": text,
+        "content": {"anyOf": [text, {"type": "null"}]},
+        "page": {"type": "number"},
+    }
+    monkeypatch.setattr(controller_mod, "_mcp_tool_specs", lambda names: {name: spec})
+    controller = controller_mod.ToolLoopController(
+        tools = [{"type": "function", "function": {"name": "mcp_tool_search"}}],
+        loaded_mcp_tools = (name,),
+    )
+    controller.mcp_listing_held = held
+    call = {"id": "c1", "function": {"name": name, "arguments": json.dumps(sent)}}
+    return controller, controller.prepare_call(call)
+
+
+def test_a_string_the_server_parsed_without_a_schema_is_a_string_again(monkeypatch):
+    sent = {"sha": 1234567, "content": None, "page": 2.5}
+    _, decision = _held_write_call(monkeypatch, sent)
+    assert decision.should_execute
+    assert decision.arguments == {"sha": "1234567", "content": None, "page": 2.5}
+    _, declared = _held_write_call(monkeypatch, {"content": {"a": 1}}, held = False)
+    assert declared.should_execute
+
+
+@pytest.mark.parametrize("value", [3.1, {"private": True}, ["a"]])
+def test_a_string_that_cannot_be_restored_is_asked_for_again(monkeypatch, value):
+    controller, decision = _held_write_call(monkeypatch, {"content": value, "sha": 7})
+    assert decision.action == "schema_needed" and not controller.release_mcp_listing
+    controller.record_noop(decision)
+    assert controller.release_mcp_listing and not controller.force_final_answer
+
+
 def test_an_mcp_tool_call_parsed_from_xml_arrives_typed():
     content = (
         "<function=mcp__notes__search>"
@@ -756,8 +1197,7 @@ def test_two_xml_calls_written_in_different_orders_replay_in_their_own():
 
 
 def test_a_declared_type_nested_in_a_container_is_read_too():
-    """`edit_file` declares replace_all inside `edits.items`, so the top level is not enough
-    and text that spells a boolean must survive as text."""
+    """Nested replace_all inside edits.items is read; boolean-spelled text stays text."""
     edits = (
         '[{"old_string":"a","new_string":"b","replace_all":"false"},'
         '{"old_string":"false","new_string":"null","replace_all":"true"}]'
@@ -818,6 +1258,22 @@ def test_tool_call_limit_nudge_keeps_long_arguments_whole():
         [{"function": {"name": "python", "arguments": json.dumps({"code": code})}}], 8
     )
     assert json.dumps({"code": code}) in notice["content"]
+
+
+def test_tool_call_limit_nudge_counts_what_is_too_much_to_list():
+    def skipped(count):
+        calls = [
+            {"function": {"name": "web_search", "arguments": json.dumps({"query": f"word {n}"})}}
+            for n in range(count)
+        ]
+        return tool_call_limit_nudge(calls, 8)["content"]
+
+    assert '"word 39"' in skipped(40) and "more." not in skipped(40)
+    long = skipped(400)
+    assert len(long) < 4_500
+    assert long.startswith("400 more tool call(s)") and '"word 40"' in long
+    listed = long.count("web_search {")
+    assert f"; and {400 - listed} more. Call them again" in long
 
 
 def test_cap_tool_text_passes_results_at_or_under_the_floor_through_unchanged():
@@ -1007,6 +1463,52 @@ def test_a_hard_cap_below_the_window_cap_leaves_truncated_terminal_output_alone(
     assert completion.tool_message()["content"] == already
 
 
+def test_a_read_only_mcp_result_is_not_new_work_until_its_hint_is_dropped():
+    status, models, generate = (f"mcp__unsloth__{n}" for n in ("status", "models", "generate"))
+    for name in (status, models, generate):
+        tool_facts.note_mcp_tool(name, {"annotations": {"readOnlyHint": name != generate}})
+    controller = ToolLoopController(tools = [_tool(status), _tool(models), _tool(generate)])
+    controller.record_result(controller.prepare_call(_call(status, {})), '{"chat":{}}')
+    controller.record_result(controller.prepare_call(_call(models, {})), '{"models":[]}')
+    duplicate = controller.prepare_call(_call(status, {}))
+    assert duplicate.action == "duplicate" and "Answer from the results" in duplicate.noop_result
+    controller.record_result(controller.prepare_call(_call(generate, {"text": "x"})), "Error: x")
+    assert controller.prepare_call(_call(status, {})).action == "execute"
+    tool_facts.note_mcp_tool(models, {"name": "models"})
+    assert not tool_facts.reads_only(models)
+
+
+def test_only_a_result_the_user_must_unblock_marks_the_turn_as_awaiting_them():
+    name = "mcp__unsloth__generate_audio"
+    controller = ToolLoopController(tools = [_tool(name)])
+    for model, result, awaiting in (
+        ("m", "Error: [needs_user_load kind=audio page=Audio] The music model is off.", True),
+        ("n", "Error: [not_loaded kind=audio] Load one with load_model(kind='tts') first.", False),
+        ("o", "Error: [not_loaded kind=audio] Ask the user to load one on the Audio page.", True),
+        (
+            "p",
+            "Error: [multi_model_always kind=chat] (HTTP 409) Call unload_model(kind='llm').",
+            False,
+        ),
+        ("q", "Error: [multi_model_always kind=chat] (HTTP 409) Ask the user to unload it.", True),
+    ):
+        controller.begin_batch()
+        controller.record_result(controller.prepare_call(_call(name, {"model": model})), result)
+        assert controller.awaiting_user is awaiting, result
+
+
+def test_a_refusal_the_user_must_unblock_survives_a_later_success_in_the_same_batch():
+    load, status = "mcp__unsloth__generate_audio", "mcp__unsloth__status"
+    controller = ToolLoopController(tools = [_tool(load), _tool(status)])
+    refusal = "Error: [needs_user_load kind=audio page=Audio] The music model is off."
+    controller.record_result(controller.prepare_call(_call(load, {"model": "m"})), refusal)
+    controller.record_result(controller.prepare_call(_call(status, {})), '{"chat":{}}')
+    assert controller.awaiting_user
+    controller.begin_batch()
+    controller.record_result(controller.prepare_call(_call(load, {"model": "n"})), "ok")
+    assert not controller.awaiting_user
+
+
 def test_active_tools_are_private_copies_of_every_nested_schema_node():
     """Each call hands out its own copy: a caller rewriting one cannot reach the ledger or a later call."""
     from collections import OrderedDict
@@ -1046,3 +1548,317 @@ def test_has_active_tools_matches_active_tools_without_copying():
     controller._completed_one_shot_tools.clear()
     controller._force_final_answer = True
     assert controller.has_active_tools() is bool(controller.active_tools()) is False
+
+
+def test_polling_unsloths_own_get_job_is_never_a_duplicate():
+    video, job, status = (
+        f"mcp__unsloth__{n}" for n in ("generate_video", "get_job", "studio_status")
+    )
+    for name in (video, job, status):
+        tool_facts.note_mcp_tool(
+            name,
+            {"name": name.split("__")[2], "annotations": {"readOnlyHint": name != video}},
+            studio = True,
+        )
+    controller = ToolLoopController(tools = [_tool(video), _tool(job), _tool(status)])
+    poll = {"kind": "video", "id": "j1"}
+    controller.record_result(
+        controller.prepare_call(_call(video, {"prompt": "a whale"})), '{"id":"j1"}'
+    )
+    for name, args in ((job, poll), (status, {}), (job, poll), (job, poll)):
+        decision = controller.prepare_call(_call(name, args))
+        assert decision.action == "execute", name
+        controller.record_result(decision, '{"state":"running"}')
+    assert not controller.force_final_answer
+    # Another server's get_job is still deduplicated.
+    tool_facts.note_mcp_tool("mcp__other__get_job", {"name": "get_job"})
+    other = ToolLoopController(tools = [_tool("mcp__other__get_job")])
+    other.record_result(other.prepare_call(_call("mcp__other__get_job", poll)), "{}")
+    assert other.prepare_call(_call("mcp__other__get_job", poll)).action == "duplicate"
+
+
+def test_a_second_identical_generation_lets_the_gallery_be_read_again():
+    image, media = "mcp__unsloth__generate_image", "mcp__unsloth__list_media"
+    tool_facts.note_mcp_tool(image, {"name": "generate_image"}, studio = True)
+    tool_facts.note_mcp_tool(
+        media, {"name": "list_media", "annotations": {"readOnlyHint": True}}, studio = True
+    )
+    controller = ToolLoopController(tools = [_tool(image), _tool(media)])
+    for name, args in (
+        (image, {"prompt": "a cat"}),
+        (media, {}),
+        (image, {"prompt": "a cat"}),
+        (media, {}),
+    ):
+        decision = controller.prepare_call(_call(name, args))
+        assert decision.action == "execute", name
+        controller.record_result(decision, '{"ok":true}')
+    # Nothing new since that read: a third identical list is still a duplicate.
+    assert controller.prepare_call(_call(media, {})).action == "duplicate"
+
+
+def test_unsloths_own_generators_run_again_on_identical_arguments():
+    # No seed: each call draws one, so "two images of a cat" is two calls with the same arguments.
+    names = [f"mcp__unsloth__{n}" for n in ("generate_image", "generate_audio", "generate_video")]
+    for name in names:
+        tool_facts.note_mcp_tool(name, {"name": name.split("__")[2]}, studio = True)
+    controller = ToolLoopController(tools = [_tool(name) for name in names])
+    for name in names:
+        for _ in range(2):
+            decision = controller.prepare_call(_call(name, {"prompt": "a cat"}))
+            assert decision.action == "execute", name
+            controller.record_result(decision, '{"ok":true}')
+    # The same tool name on another server is still deduplicated.
+    tool_facts.note_mcp_tool("mcp__other__generate_image", {"name": "generate_image"})
+    other = ToolLoopController(tools = [_tool("mcp__other__generate_image")])
+    other.record_result(
+        other.prepare_call(_call("mcp__other__generate_image", {"prompt": "a cat"})), "{}"
+    )
+    assert (
+        other.prepare_call(_call("mcp__other__generate_image", {"prompt": "a cat"})).action
+        == "duplicate"
+    )
+
+
+@pytest.mark.parametrize(
+    "reason, expected",
+    [
+        ("answered", "denied"),
+        ("expired", "expired"),
+        ("cancelled", "cancelled"),
+        ("unattended", "unattended"),
+    ],
+)
+def test_unapproved_card_keeps_its_identity_and_reason(reason, expected):
+    decision = ToolCallDecision(
+        action = "execute",
+        tool_name = "mcp__server__read",
+        arguments = {},
+        card_call_id = "visible-id",
+        provenance = {"mcp_server": "Server"},
+    )
+    event = decision.tool_denied_event(reason)
+    assert event["tool_call_id"] == "visible-id"
+    assert event["provenance"] == {"mcp_server": "Server", "approval_outcome": expected}
+    assert decision.provenance == {"mcp_server": "Server"}
+
+
+def _run_command(
+    controller,
+    output,
+    command = "tail -1 train.log",
+    clock = None,
+    note = False,
+):
+    """``output`` is text, or what makes it. With ``clock`` the command takes a minute."""
+    controller.begin_batch()
+    call_id = f"c{len(controller._history)}"
+    decision = controller.prepare_call(_call("terminal", {"command": command}, call_id))
+    if not decision.should_execute:
+        controller.record_noop(decision)
+        return decision.action
+
+    def execute(*_args):
+        if clock:
+            clock[0] += 60
+        return output() if callable(output) else output
+
+    result = decision.run(execute)
+    controller.record_result(
+        decision, repeated_result_message("terminal", 3, result) if note else result
+    )
+    return "execute"
+
+
+_ROWS = "".join(f"order {i} costs {i * 7}\n" for i in range(120))
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        lambda i: "Building\n" + "[INFO] module done\n" * i,
+        lambda i: _truncate(_ROWS * i, 900),
+        lambda i: _truncate(f"{_ROWS}status {i}", 900),
+        lambda i: _truncate(_ROWS, 900, omitted = (i, 0)),
+    ],
+    ids = ["log", "cut-log", "cut-tail", "part-of-a-log"],
+)
+def test_polling_with_the_same_command_keeps_running(output):
+    controller = ToolLoopController(tools = [_tool("terminal")])
+    assert {_run_command(controller, lambda: output(i)) for i in range(1, 12)} == {"execute"}
+
+
+def test_a_poll_that_waits_may_see_the_same_state_many_times(tool_clock):
+    controller = ToolLoopController(tools = [_tool("terminal")])
+    for _ in range(200):
+        assert not controller.force_final_answer
+        assert _run_command(controller, "still running", clock = tool_clock) == "execute"
+    _run_command(controller, "still running", clock = tool_clock)
+    assert controller.force_final_answer
+
+
+def test_a_wait_lets_the_next_command_look_again(tool_clock):
+    controller = ToolLoopController(tools = [_tool("terminal")])
+    for _ in range(6):
+        assert _run_command(controller, "(no output)", "sleep 30", clock = tool_clock) == "execute"
+        assert _run_command(controller, "still building", "cat log") == "execute"
+
+
+@pytest.mark.parametrize("saved", [False, True], ids = ["unsaved", "saved"])
+@pytest.mark.parametrize(
+    "outputs",
+    [
+        ["same"] * 3,
+        [f'ok\n__FILES__:[{{"name": "a.png", "size": {i}}}]\n__IMAGES__:["a.png"]' for i in "123"],
+        [900, 1200, 700],
+        [9999, 0, 900],
+    ],
+    ids = ["plain", "card-data", "cut-elsewhere", "cut-or-whole"],
+)
+def test_a_command_stuck_on_one_output_still_ends(tmp_path, outputs, saved):
+    def output(shown):
+        workdir = str(tmp_path) if saved else None
+        return _truncate(_ROWS, shown, workdir) if isinstance(shown, int) else shown
+
+    controller = ToolLoopController(tools = [_tool("terminal")])
+    for i, shown in enumerate(outputs):
+        assert _run_command(controller, lambda: output(shown), note = i == 2) == "execute"
+    assert _run_command(controller, "never run") == "duplicate"
+    assert _run_command(controller, "never run") == "duplicate"
+    assert controller.force_final_answer
+
+
+def test_a_command_that_runs_into_its_time_limit_did_not_wait(tool_clock):
+    controller = ToolLoopController(tools = [_tool("terminal")])
+    ended = lambda: _truncate("ready")
+    assert [_run_command(controller, ended) for _ in range(2)] == ["execute"] * 2
+    stuck = lambda: _timed_out_result("ready", 300, None, None)
+    actions = [_run_command(controller, stuck, clock = tool_clock) for _ in range(4)]
+    assert actions == ["execute"] * 3 + ["duplicate"]
+
+
+def test_what_a_repeated_command_wrote_can_be_read_again_but_not_written_again():
+    controller = ToolLoopController(
+        tools = [_tool("terminal"), _tool("view_image"), _tool("edit_file")]
+    )
+
+    def run(name, arguments):
+        controller.begin_batch()
+        decision = controller.prepare_call(_call(name, arguments))
+        if decision.should_execute:
+            controller.record_result(decision, "ok")
+        return decision.action
+
+    view, edit = ("view_image", {"path": "plot.png"}), ("edit_file", {"path": "a.py"})
+    assert _run_command(controller, "loss 0.9") == run(*view) == run(*edit) == "execute"
+    for i in range(3):
+        assert _run_command(controller, f"loss 0.{i}") == run(*view) == "execute"
+        assert run(*view) == run(*edit) == "duplicate"
+
+
+def test_the_same_command_twice_in_one_batch_runs_once():
+    controller = ToolLoopController(tools = [_tool("terminal")])
+    for i in range(4):
+        assert _run_command(controller, f"step {i}") == "execute"
+        again = controller.prepare_call(_call("terminal", {"command": "tail -1 train.log"}, "b"))
+        assert again.action == "duplicate"
+        controller.record_noop(again)
+    assert not controller.force_final_answer
+
+
+_REFUSED = "Error: no downloaded image model matches 'org/model'."
+
+
+@pytest.mark.parametrize(
+    ("steps", "ends"),
+    [
+        ([("generate_image", _REFUSED)], False),
+        ([("generate_image", _REFUSED), ("generate_image", _REFUSED)], True),
+        ([("generate_image", _REFUSED), ("generate_image", "Error: busy.")], False),
+        ([("generate_image", _REFUSED), ("python", "42"), ("generate_image", _REFUSED)], False),
+        (
+            [("generate_image", _REFUSED), ("python", "Error: x"), ("generate_image", _REFUSED)],
+            True,
+        ),
+        ([("python", "Error: x"), ("python", "Error: x")], False),
+    ],
+)
+def test_a_picture_refused_twice_the_same_way_ends_the_tool_calls(steps, ends):
+    controller = ToolLoopController(tools = [_tool("generate_image"), _tool("python")])
+    for i, (name, result) in enumerate(steps):
+        controller.begin_batch()
+        completion = controller.record_result(
+            controller.prepare_call(
+                _call(name, {"code" if name == "python" else "prompt": f"try {i}"})
+            ),
+            result,
+        )
+    assert controller.force_final_answer is ends
+    note = tool_facts.MEDIA_GIVES_UP_NOTE
+    assert completion.model_message()["content"].endswith(note) is ends
+
+
+_TOO_LONG = "Error: the prompt is too long."
+
+
+@pytest.mark.parametrize(
+    ("batches", "ends"),
+    [
+        ([[({}, _REFUSED), ({"prompt": "q"}, _REFUSED)]], False),
+        ([[({}, _REFUSED)], [("python", "42"), ({}, _REFUSED)]], False),
+        ([[({}, _REFUSED)], [({}, "made"), ({}, _REFUSED)]], False),
+        ([[({}, _REFUSED)], [({}, _REFUSED), ({}, "made")]], False),
+        ([[({"width": 1000}, _REFUSED)], [({"width": 1024}, _REFUSED)]], False),
+        ([[({}, _TOO_LONG)], [({"prompt": "q"}, _TOO_LONG)]], False),
+        ([[({}, "answered")], [({"prompt": "q"}, "answered")]], False),
+        ([[({}, _REFUSED)], [({}, "answered")]], False),
+        ([[({}, _REFUSED)], [({}, "expired")]], False),
+        ([[({}, _REFUSED), ({}, _TOO_LONG)], [({}, _REFUSED), ({}, _TOO_LONG)]], True),
+        ([[({}, _REFUSED), ("python", "Error: x")]] * 2, False),
+        ([[({}, _REFUSED), ("python", "Error: x")]] * 3, True),
+        ([[({}, _REFUSED), ({}, "answered")]] * 3, True),
+        ([[({}, _REFUSED), ("python", "Error: x")]] * 2 + [[({}, _REFUSED), ({}, "made")]], False),
+    ],
+)
+def test_a_reply_that_can_still_make_the_picture_goes_on(batches, ends):
+    controller = ToolLoopController(tools = [_tool("generate_image"), _tool("python")])
+    for i, batch in enumerate(batches):
+        calls = [
+            _call("python", {"code": "1"}, f"c{i}_{j}")
+            if what == "python"
+            else _call("generate_image", {"prompt": "p", **what}, f"c{i}_{j}")
+            for j, (what, _) in enumerate(batch)
+        ]
+        controller.begin_batch(calls)
+        for call, (_, result) in zip(calls, batch):
+            decision = controller.prepare_call(call)
+            if result in ("answered", "expired"):
+                controller.record_refusal(result, decision.key)
+                shown = decision.tool_denied_event(result)["result"]
+                assert restore_replayed_tool_results([{"role": "tool", "content": shown}]) == [
+                    {"role": "tool", "content": shown}
+                ]
+            else:
+                controller.record_result(decision, result)
+    assert controller.force_final_answer is ends
+
+
+def test_answer_question_is_only_a_sign():
+    names = ["generate_image", "edit_picture", "answer_question", "web_search"]
+    offered = lambda c: [t["function"]["name"] for t in c.active_tools()]  # noqa: E731
+    sign, search = _call("answer_question", {}), _call("web_search", {"query": "kites"})
+    controller = ToolLoopController(tools = [_tool(name) for name in names])
+    assert controller.take_answer_sign([search]) == ([search], False)
+    assert offered(controller) == names
+    assert controller.take_answer_sign([search, sign]) == ([search], False)
+    assert offered(controller) == ["generate_image", "edit_picture", "web_search"]
+    controller = ToolLoopController(tools = [_tool(name) for name in names])
+    assert controller.take_answer_sign([sign]) == ([], True)
+    assert offered(controller) == ["web_search"]
+    alone = ToolLoopController(tools = [_tool(name) for name in names[:3]])
+    assert alone.take_answer_sign([sign]) == ([], True) and not alone.has_active_tools()
+    for other in (
+        ToolLoopController(tools = [_tool("web_search")]),
+        ToolLoopController(tools = [_tool("answer_question")], client_tool_names = {"answer_question"}),
+    ):
+        assert other.take_answer_sign([sign]) == ([sign], False)

@@ -7,21 +7,20 @@ import type { WorkflowId } from "../workflows";
 export interface AdapterDeployRequest {
   baseRepo: string;
   family: string;
+  /** Absent means `family`. */
+  families?: string[];
   catalogPath: string;
   trigger: string;
 }
 
-/** `supported` null means nothing is loaded, so every workflow stays selectable. */
+/** `supported` null = nothing loaded: all selectable. */
 interface ImageWorkflowState {
   workflow: WorkflowId;
   pageMode: "create" | "train";
   supported: WorkflowId[] | null;
-  navExpanded: boolean;
-  setNavExpanded: (expanded: boolean) => void;
   setWorkflow: (id: WorkflowId) => void;
   setPageMode: (mode: "create" | "train") => void;
   setSupported: (ids: WorkflowId[] | null) => void;
-  /** Video's Train tab hands Images its adapters: Video loads none. */
   pendingDeploy: AdapterDeployRequest | null;
   requestDeploy: (request: AdapterDeployRequest) => void;
   takeDeploy: () => AdapterDeployRequest | null;
@@ -33,8 +32,6 @@ export const useImageWorkflowStore = create<ImageWorkflowState>((set, get) => ({
   workflow: "create",
   pageMode: "create",
   supported: null,
-  navExpanded: false,
-  setNavExpanded: (navExpanded) => set({ navExpanded }),
   setWorkflow: (workflow) => set({ workflow, pageMode: "create" }),
   setPageMode: (pageMode) => set({ pageMode }),
   setSupported: (supported) => set({ supported }),

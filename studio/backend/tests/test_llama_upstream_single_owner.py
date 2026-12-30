@@ -46,6 +46,9 @@ class _Backend:
     def _request_reasoning_kwargs(self, *_args, **_kwargs):
         return None
 
+    def _window_thinking_budget(self, *_args, **_kwargs):
+        return None
+
     def count_chat_tokens(self, *_args, **_kwargs):
         return 2
 
@@ -415,12 +418,16 @@ class _BlockedRespawnBackend(_Backend):
             self.finished.set()
 
 
+# Only a cap: 1 s was too short for loaded xdist runners.
+_UNTIL_TIMEOUT_S = 15
+
+
 async def _until(predicate):
     async def poll():
         while not predicate():
             await asyncio.sleep(0.005)
 
-    await asyncio.wait_for(poll(), timeout = 1)
+    await asyncio.wait_for(poll(), timeout = _UNTIL_TIMEOUT_S)
 
 
 _STREAM_ROUTES = [_ROUTES[i] for i in (0, 3, 4, 6)]

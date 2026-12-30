@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keystroke sampling waits until input settles, since a fixed delay drops the slowest keystrokes."""
+"""Poll until input settles: a fixed delay drops the slowest keystrokes."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from studiobench.scene.actions import keystroke  # noqa: E402
 
 INPUT_JS = Path(__file__).resolve().parents[1] / "input.js"
 
-# Paints resolve only when the driver says so, so in-flight-at-drain is deterministic.
+# Paints resolve only when the driver says, so in-flight-at-drain is deterministic.
 DRIVER = """
 import fs from "node:fs";
 let now = 0;
@@ -103,9 +103,6 @@ def _run(tmp_path: Path, mode: str) -> dict:
 
 @pytest.mark.skipif(_node() is None, reason = "node is not installed")
 def test_a_fixed_wait_loses_the_slowest_keystroke(tmp_path):
-    """THE DEFECT, against the shipped instrument. Eleven keystrokes paint in 20 ms and the
-    twelfth takes 500 ms; a flat 200 ms drain collects only the eleven fast ones."""
-
     got = _run(tmp_path, "fixed")
 
     assert got["samples"] == 11
@@ -151,8 +148,6 @@ class _Page:
 
 
 class _Instrument:
-    """The input instrument, with the reading it will return dictated by the test."""
-
     def __init__(
         self,
         reading: dict,
@@ -217,10 +212,6 @@ def test_a_healthy_reading_still_passes():
 
 
 def test_a_jammed_page_that_coalesced_most_of_its_keystrokes_still_passes():
-    """A LOW SAMPLE COUNT IS NOT A FAULT, it is the finding. On a jammed page most keystrokes
-    arrive behind a paint that has not finished, and the slow paint that swallowed them IS
-    measured. What matters is that every input is accounted for."""
-
     result = _run_keystroke(_Instrument(_reading(samples = 3, coalesced = 9, p95_ms = 480.0)))
 
     assert result.expect_ok is True
@@ -238,9 +229,6 @@ def test_a_reading_with_a_keystroke_still_unpainted_is_not_quotable():
 
 
 def test_a_keystroke_that_never_reached_the_instrument_is_not_quotable():
-    """`grew_by` is satisfied by a textarea whose value is right; it says nothing about which
-    keystrokes were measured on the way in."""
-
     result = _run_keystroke(_Instrument(_reading(samples = 8, inputs_seen = 8, coalesced = 0)))
 
     assert result.expect_ok is False
@@ -249,8 +237,6 @@ def test_a_keystroke_that_never_reached_the_instrument_is_not_quotable():
 
 
 def test_the_composer_check_still_reports_its_own_failure():
-    """The control: the pre-existing reason is unchanged when it is the one that failed."""
-
     result = _run_keystroke(_Instrument(_reading(grew_by = 4, text_length = 4)))
 
     assert result.expect_ok is False

@@ -21,6 +21,8 @@ import {
   DEFAULT_PRESET_NAME,
   configKey,
   getBuiltinVariantName,
+  hydratedParams,
+  storedByUntouchedPage,
 } from "./preset-policy";
 import type {
   MediaGenerationKind,
@@ -44,6 +46,11 @@ export interface MediaGenerationPresetsOptions<Params extends object> {
   currentParams: Params;
   applyParams: (params: Params) => Params;
   normalizeParams?: (params: Params) => unknown;
+  // false: reopening loads the active named preset, not unsaved edits.
+  restoreWorkingParams?: boolean;
+  untouchedIsFresh?: boolean;
+  // An unconfirmed pick can temporarily replace the recipe on the form.
+  deferRecipeSave?: () => boolean;
 }
 
 export function useMediaGenerationPresets<Params extends object>({
@@ -52,6 +59,9 @@ export function useMediaGenerationPresets<Params extends object>({
   currentParams,
   applyParams,
   normalizeParams,
+  restoreWorkingParams = true,
+  untouchedIsFresh = false,
+  deferRecipeSave,
 }: MediaGenerationPresetsOptions<Params>) {
   const paramsKey = useCallback(
     (params: Params) =>
@@ -65,7 +75,7 @@ export function useMediaGenerationPresets<Params extends object>({
   const [hydrationSource, setHydrationSource] = useState<
     "pending" | "fresh" | "saved" | "claiming" | "claimed" | "unreadable"
   >("pending");
-  // Settled, not readable: load-state controls only need an answer, not a readable store.
+  // `hydrated` means settled, not that the store was readable.
   const hydrated = hydrationSource !== "pending";
   // Model defaults must not seed over a stored recipe.
   const storedRecipe = hydrationSource === "saved";
@@ -74,6 +84,7 @@ export function useMediaGenerationPresets<Params extends object>({
     hydrationSource === "saved" ||
     hydrationSource === "claimed";
   const currentParamsRef = useRef(currentParams);
+  const emptyParams = useRef(currentParams);
   const latestSettingsRef = useRef<MediaGenerationPresetState<Params> | null>(
     null,
   );
@@ -89,12 +100,14 @@ export function useMediaGenerationPresets<Params extends object>({
   const defaultParamsRef = useRef(defaultParams);
   const applyParamsRef = useRef(applyParams);
   const paramsKeyRef = useRef(paramsKey);
+  const restoreWorkingParamsRef = useRef(restoreWorkingParams);
   useLayoutEffect(() => {
     currentParamsRef.current = currentParams;
     activePresetRef.current = activePreset;
     applyParamsRef.current = applyParams;
     defaultParamsRef.current = defaultParams;
     paramsKeyRef.current = paramsKey;
+    restoreWorkingParamsRef.current = restoreWorkingParams;
   }, [
     activePreset,
     applyParams,
@@ -102,6 +115,7 @@ export function useMediaGenerationPresets<Params extends object>({
     defaultParams,
     hydrated,
     paramsKey,
+    restoreWorkingParams,
   ]);
 
   const presets = useMemo(
@@ -160,8 +174,12 @@ export function useMediaGenerationPresets<Params extends object>({
       };
       baselineParamsRef.current = definition.params;
       setActivePreset(definition.name);
-      // Unconditional: the store answers first, then model defaults fill the rest.
-      applyParamsRef.current(settings.currentParams);
+      const restored = hydratedParams(
+        settings.currentParams,
+        definition,
+        restoreWorkingParamsRef.current,
+      );
+      if (restored) applyParamsRef.current(restored);
       setHydrationSource("saved");
     },
     [],
@@ -174,7 +192,7 @@ export function useMediaGenerationPresets<Params extends object>({
         if (cancelled) {
           return;
         }
-        if (!settings.saved) {
+        if (!settings.saved || (untouchedIsFresh && storedByUntouchedPage(settings, emptyParams.current))) {
           hydrateLocalSettings("fresh", settings.customPresets ?? []);
           return;
         }
@@ -191,7 +209,7 @@ export function useMediaGenerationPresets<Params extends object>({
     return () => {
       cancelled = true;
     };
-  }, [hydrateLocalSettings, hydrateSavedSettings, kind]);
+  }, [hydrateLocalSettings, hydrateSavedSettings, kind, untouchedIsFresh]);
 
   // A failed load gives ownership back unless a newer form action superseded the pick.
   const claimRecipe = useCallback(() => {
@@ -242,7 +260,6 @@ export function useMediaGenerationPresets<Params extends object>({
     };
   }, [hydrateSavedSettings]);
 
-  // A pick compares this later: a changed value means something newer owns the form.
   const formClaimId = useCallback(() => formClaim.current, []);
 
   const settings = useMemo<MediaGenerationPresetState<Params>>(
@@ -253,8 +270,9 @@ export function useMediaGenerationPresets<Params extends object>({
     [activePreset, currentParams],
   );
   useLayoutEffect(() => {
-    latestSettingsRef.current = settings;
-  }, [settings]);
+    // The unload flush must use the same snapshot as the timed save.
+    if (!deferRecipeSave?.()) latestSettingsRef.current = settings;
+  }, [deferRecipeSave, settings]);
 
   // One write at a time, or an older snapshot could land last and win.
   const queueWrite = useCallback((write: () => Promise<unknown>) => {
@@ -264,7 +282,7 @@ export function useMediaGenerationPresets<Params extends object>({
   }, []);
 
   useEffect(() => {
-    if (!presetsReady) {
+    if (!presetsReady || deferRecipeSave?.()) {
       return;
     }
     const timer = window.setTimeout(() => {
@@ -275,7 +293,7 @@ export function useMediaGenerationPresets<Params extends object>({
       );
     }, 400);
     return () => window.clearTimeout(timer);
-  }, [kind, presetsReady, queueWrite, settings]);
+  }, [deferRecipeSave, kind, presetsReady, queueWrite, settings]);
 
   useEffect(() => {
     if (!presetsReady) {
@@ -368,7 +386,7 @@ export function useMediaGenerationPresets<Params extends object>({
     [customPresets, kind, presetsReady],
   );
 
-  // Always select Default after delete; form values follow only if this delete still owns it.
+  // Form values reset to defaults only if this delete still owns the form.
   const restoreDefaultAfterDelete = useCallback(
     (paramsBeforeDelete: Params, ownsForm: boolean) => {
       const formUnchanged =

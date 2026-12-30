@@ -13,38 +13,48 @@ import pytest
 import utils.hardware.hardware as hw
 
 try:
-    # Before the fixture spoofs sys.platform: multiprocess picks its contexts at import time.
+    # Import before the fixture spoofs sys.platform: multiprocess picks contexts at import.
     import multiprocess  # noqa: F401
 except ImportError:
     pass
 
-# The real one, read before anything can lie about it.
 _HOST_PLATFORM = sys.platform
 
 
 @pytest.fixture(autouse = True)
 def _fork_platform(monkeypatch):
-    """Pin Linux: dataset_map_num_proc returns None on win32 and darwin, so count assertions need it."""
+    """dataset_map_num_proc returns None on win32 and darwin."""
     monkeypatch.setattr(sys, "platform", "linux")
 
 
 @pytest.fixture(autouse = True)
 def _memory_headroom(monkeypatch):
-    """Pin the affordable-worker count, since free RAM would otherwise clamp every asserted count."""
+    """Free RAM would otherwise clamp every asserted worker count."""
     policy = hw._shared_policy()
     if policy is None:
         return
     monkeypatch.setattr(policy, "_affordable_workers", lambda: 64)
 
 
+def _trainer_or_skip():
+    # Not importorskip: unsloth_zoo raises NotImplementedError on hosts with no accelerator.
+    try:
+        import core.training.trainer as trainer
+    except Exception as error:
+        pytest.skip(
+            f"core.training.trainer is not importable here: {type(error).__name__}: {error}"
+        )
+    return trainer
+
+
 def _require_fork(multiprocess):
-    """Skip without fork: spawn pools fail for unrelated reasons (WinError 10038, missing os.WNOHANG)."""
+    """Spawn pools fail for unrelated reasons (WinError 10038, missing os.WNOHANG)."""
     if _HOST_PLATFORM == "win32" or "fork" not in multiprocess.get_all_start_methods():
         pytest.skip("needs fork to build a real worker pool")
 
 
 def _policy_or_skip():
-    """Use this repo's policy, not unsloth_zoo.dataset_num_proc: that import skipped every case on CI."""
+    """Not unsloth_zoo.dataset_num_proc: importing it skips every case on CI."""
     policy = hw._shared_policy()
     if policy is None:
         pytest.skip("no dataset_num_proc policy on this installation")
@@ -62,7 +72,6 @@ def _patch_device(
 
 
 def _torch_module(monkeypatch):
-    """A stand-in torch is needed: ImportError would read as untouched runtime and no-op the XPU guard."""
     try:
         import torch
         return torch
@@ -73,7 +82,6 @@ def _torch_module(monkeypatch):
 
 
 def _patch_runtime(monkeypatch, name, *, is_initialized):
-    """Fake torch.<name>.is_initialized(): a bool, or a callable that raises to model a failing probe."""
     torch = _torch_module(monkeypatch)
 
     if callable(is_initialized):
@@ -85,7 +93,6 @@ def _patch_runtime(monkeypatch, name, *, is_initialized):
 
 
 def test_dataset_map_num_proc_parallelizes_on_initialized_cuda(monkeypatch):
-    """Initialized CUDA must not disable workers: 300 forked map() runs showed no failures."""
     _patch_device(monkeypatch, hw.DeviceType.CUDA)
     _patch_runtime(monkeypatch, "cuda", is_initialized = True)
     assert hw.dataset_map_num_proc(4) == 4
@@ -112,7 +119,6 @@ def test_dataset_map_num_proc_parallel_before_xpu_init(monkeypatch):
 
 @pytest.mark.parametrize("platform", ["win32", "darwin"])
 def test_dataset_map_num_proc_none_on_spawn_platforms(monkeypatch, platform):
-    # Must be None and never 1: datasets >= 4.1 builds a Pool(1) for num_proc=1.
     monkeypatch.setattr(sys, "platform", platform)
     assert hw.dataset_map_num_proc(4) is None
 
@@ -123,7 +129,6 @@ def test_dataset_map_num_proc_cpu_host_parallelizes(monkeypatch):
 
 
 def test_none_builds_no_pool_but_a_count_does(monkeypatch):
-    """None must mean no pool in the installed datasets, while a count builds one."""
     datasets = pytest.importorskip("datasets")
     multiprocess = pytest.importorskip("multiprocess")
     _require_fork(multiprocess)
@@ -150,7 +155,6 @@ def test_none_builds_no_pool_but_a_count_does(monkeypatch):
 
 
 def test_num_proc_one_is_not_a_disable_sentinel():
-    """Only None is in-process on both datasets 3.x and 4.x; num_proc=1 builds a Pool(1) on 4.x."""
     datasets = pytest.importorskip("datasets")
     multiprocess = pytest.importorskip("multiprocess")
     _require_fork(multiprocess)
@@ -189,7 +193,6 @@ def test_num_proc_one_is_not_a_disable_sentinel():
 
 
 def test_a_low_memory_host_gets_no_workers(monkeypatch):
-    """Direct callers need the shared policy: a 2GB container with 8 cores otherwise gets 8 workers."""
     _patch_device(monkeypatch, hw.DeviceType.CPU)
     policy = _policy_or_skip()
     monkeypatch.setattr(policy, "_affordable_workers", lambda: 0)
@@ -219,7 +222,6 @@ def test_the_env_override_reaches_these_callers(monkeypatch):
 
 
 def test_an_older_unsloth_zoo_keeps_the_previous_behaviour(monkeypatch):
-    # Lazy, guarded import: hardware detection must not depend on the training package.
     import builtins
 
     real_import = builtins.__import__
@@ -235,7 +237,6 @@ def test_an_older_unsloth_zoo_keeps_the_previous_behaviour(monkeypatch):
 
 
 def test_the_cap_no_longer_advertises_an_override_it_cannot_honour():
-    """safe_num_proc cannot express in-process, so it must not advertise UNSLOTH_DATASET_NUM_PROC."""
     import ast
     import inspect
 
@@ -252,7 +253,6 @@ def test_the_cap_no_longer_advertises_an_override_it_cannot_honour():
 
 
 def test_a_serial_request_survives_the_config_round_trip(monkeypatch):
-    """The audio paths ask for 1; the config layer must still see a request for 1."""
     _policy_or_skip()
     _patch_device(monkeypatch, hw.DeviceType.CPU)
     assert hw.dataset_map_num_proc(1, serial_as_none = False) == 1
@@ -260,7 +260,6 @@ def test_a_serial_request_survives_the_config_round_trip(monkeypatch):
 
 
 def test_the_config_value_is_still_in_process_after_the_layer_reads_it(monkeypatch):
-    """End to end: what Unsloth stores, read back the way the SFT config layer reads it."""
     policy = _policy_or_skip()
     _patch_device(monkeypatch, hw.DeviceType.CPU)
 
@@ -271,7 +270,6 @@ def test_the_config_value_is_still_in_process_after_the_layer_reads_it(monkeypat
 
 
 def test_xpu_initialized_stays_serial_through_a_config(monkeypatch):
-    """Initialized XPU must stay serial via config: forking corrupts the Level-Zero context."""
     _patch_device(monkeypatch, hw.DeviceType.XPU)
     _patch_runtime(monkeypatch, "xpu", is_initialized = True)
     assert hw.dataset_map_num_proc(4, serial_as_none = False) == 1
@@ -280,13 +278,12 @@ def test_xpu_initialized_stays_serial_through_a_config(monkeypatch):
 
 @pytest.mark.parametrize("platform", ["win32", "darwin"])
 def test_spawn_platforms_keep_none_at_either_layer(monkeypatch, platform):
-    """Store None, not 1: a Pool(1) on spawn platforms re-imports the user's __main__ in its child."""
+    """A Pool(1) on spawn platforms re-imports __main__ in its child."""
     monkeypatch.setattr(sys, "platform", platform)
     assert hw.dataset_map_num_proc(4, serial_as_none = False) is None
 
 
 def test_every_other_caller_keeps_the_map_site_default(monkeypatch):
-    """Only the config boundary opts in; the seven map-site callers must not."""
     _policy_or_skip()
     _patch_device(monkeypatch, hw.DeviceType.CPU)
     assert hw.dataset_map_num_proc(1) is None
@@ -294,7 +291,6 @@ def test_every_other_caller_keeps_the_map_site_default(monkeypatch):
 
 
 def test_the_trainer_config_asks_for_the_config_sentinel():
-    """SFTConfig must pass serial_as_none = False; dropping it silently gives audio paths workers."""
     import ast
     from pathlib import Path
 
@@ -330,7 +326,6 @@ def _unexpected_auto_sizing(desired = None):
 
 
 def test_an_auto_request_is_sized_by_the_policy_not_by_the_host_cpu_count(monkeypatch):
-    """Leave auto requests to the policy: cpu_count ignores the affinity mask and cgroup quota."""
     policy = _policy_or_skip()
     _patch_device(monkeypatch, hw.DeviceType.CPU)
     monkeypatch.setattr(policy, "multiprocessing_start_method", lambda: "fork")
@@ -342,7 +337,6 @@ def test_an_auto_request_is_sized_by_the_policy_not_by_the_host_cpu_count(monkey
 
 
 def test_studio_caps_still_apply_to_a_policy_chosen_count(monkeypatch):
-    """The multi-GPU fork-deadlock cap is knowledge the policy does not have."""
     policy = _policy_or_skip()
     _patch_device(monkeypatch, hw.DeviceType.CUDA, visible_gpus = 2)
     monkeypatch.setattr(policy, "multiprocessing_start_method", lambda: "fork")
@@ -353,7 +347,6 @@ def test_studio_caps_still_apply_to_a_policy_chosen_count(monkeypatch):
 
 @pytest.mark.parametrize("platform", ["win32", "darwin"])
 def test_the_override_is_honoured_on_spawn_platforms(monkeypatch, platform):
-    """An explicit UNSLOTH_DATASET_NUM_PROC overrides the spawn-platform veto, or the remedy is a no-op."""
     policy = _policy_or_skip()
     policy.reset_warning_state()
     monkeypatch.setattr(sys, "platform", platform)
@@ -365,7 +358,6 @@ def test_the_override_is_honoured_on_spawn_platforms(monkeypatch, platform):
 
 
 def test_the_override_is_not_capped_by_the_studio_heuristics(monkeypatch):
-    """Uncapped by contract, including by the multi-GPU cap Unsloth adds after."""
     policy = _policy_or_skip()
     policy.reset_warning_state()
     _patch_device(monkeypatch, hw.DeviceType.CUDA, visible_gpus = 4)
@@ -374,7 +366,6 @@ def test_the_override_is_not_capped_by_the_studio_heuristics(monkeypatch):
 
 
 def test_an_older_zoo_falls_back_to_the_unsloth_copy(monkeypatch):
-    """Use unsloth's copy only if already imported; importing it here would patch torch."""
     import builtins
 
     calls = []
@@ -404,7 +395,6 @@ def test_an_older_zoo_falls_back_to_the_unsloth_copy(monkeypatch):
 
 
 def test_no_policy_anywhere_keeps_the_previous_behaviour(monkeypatch):
-    """Neither module importable: the pre-policy Unsloth count, not a crash."""
     import builtins
 
     monkeypatch.delitem(sys.modules, "unsloth", raising = False)
@@ -421,7 +411,6 @@ def test_no_policy_anywhere_keeps_the_previous_behaviour(monkeypatch):
 
 
 def test_the_override_is_honoured_after_xpu_init(monkeypatch):
-    """The override is honoured after XPU init too: the user has accepted the fork risk it names."""
     policy = _policy_or_skip()
     policy.reset_warning_state()
     _patch_device(monkeypatch, hw.DeviceType.XPU)
@@ -437,7 +426,6 @@ def test_the_override_is_honoured_after_xpu_init(monkeypatch):
 
 @pytest.mark.parametrize("raw", ["-1", "not-a-number"])
 def test_an_ignored_override_does_not_skip_the_studio_caps(monkeypatch, raw):
-    """Ignored override values must not skip the multi-GPU fork-deadlock cap; only valid ones do."""
     policy = _policy_or_skip()
     policy.reset_warning_state()
     monkeypatch.setattr(policy, "multiprocessing_start_method", lambda: "fork")
@@ -449,7 +437,7 @@ def test_an_ignored_override_does_not_skip_the_studio_caps(monkeypatch, raw):
 
 
 def test_the_trainer_leaves_the_ordinary_case_to_the_policy():
-    """Pass None, not a cpu_count-derived number: any integer skips the policy's CPU affinity and quota."""
+    """Trainer passes None: any integer skips the policy's CPU affinity and quota."""
     import ast
     from pathlib import Path
 
@@ -475,3 +463,106 @@ def test_the_trainer_leaves_the_ordinary_case_to_the_policy():
             f"policy can see it: {requested}"
         )
         assert requested.rstrip().endswith("None"), requested
+
+
+def _config_num_proc_call():
+    import ast
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "core" / "training" / "trainer.py").read_text(
+        encoding = "utf-8"
+    )
+    tree = ast.parse(source)
+    calls = [
+        value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Dict)
+        for key, value in zip(node.keys, node.values)
+        if isinstance(key, ast.Constant)
+        and key.value == "dataset_num_proc"
+        and isinstance(value, ast.Call)
+        and ast.unparse(value.func) == "dataset_map_num_proc"
+    ]
+    assert len(calls) == 1, "the SFTConfig dataset_num_proc entry moved; re-check this guard"
+    return tree, calls[0]
+
+
+def test_a_trainer_too_big_to_fork_tokenizes_in_process():
+    import ast
+
+    tree, call = _config_num_proc_call()
+    serial_test = ast.unparse(call.args[0].test)
+    assert "fork_veto" in serial_test, serial_test
+    assigned = [
+        ast.unparse(node.value)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign) and any(ast.unparse(t) == "fork_veto" for t in node.targets)
+    ]
+    assert assigned and all(
+        "host_memory_fork_veto(" in a and "_block_swap_engaged(self)" in a for a in assigned
+    )
+
+
+@pytest.mark.parametrize(
+    "layers, swapper, expected",
+    [
+        (0, None, 0),
+        (28, None, 28),
+        (28, object(), 28),
+        ("auto", None, 0),
+        ("auto", object(), "auto"),
+        (0, object(), "auto"),
+    ],
+)
+def test_block_swap_counts_for_the_veto_only_when_it_offloads(layers, swapper, expected):
+    from types import SimpleNamespace
+
+    _block_swap_engaged = _trainer_or_skip()._block_swap_engaged
+
+    model = SimpleNamespace() if swapper is None else SimpleNamespace(_unsloth_block_swap = swapper)
+    assert _block_swap_engaged(SimpleNamespace(_offload_layers = layers, model = model)) == expected
+    assert _block_swap_engaged(SimpleNamespace()) == 0
+
+
+def test_the_batched_packing_pool_asks_the_same_veto(monkeypatch):
+    _policy_or_skip()
+    _patch_device(monkeypatch, hw.DeviceType.CPU)
+    monkeypatch.delenv("UNSLOTH_DATASET_NUM_PROC", raising = False)
+    from types import SimpleNamespace
+
+    _trainer_or_skip()
+    from core.training import multi_lora_trainer
+    import utils.datasets.online_tokenization as online
+
+    monkeypatch.setattr(online, "host_memory_snapshot", lambda: (40 << 30, 8 << 30))
+    tight = SimpleNamespace(_offload_layers = 0, model = SimpleNamespace())
+    assert multi_lora_trainer._pack_num_proc(None, tight) is None
+    monkeypatch.setattr(online, "host_memory_snapshot", lambda: (1 << 30, 1 << 40))
+    assert multi_lora_trainer._pack_num_proc(None, tight) == multi_lora_trainer._pack_num_proc(None)
+
+
+def test_the_escape_hatch_still_beats_a_host_memory_serial_request(monkeypatch):
+    _policy_or_skip()
+    _patch_device(monkeypatch, hw.DeviceType.CPU)
+    monkeypatch.setenv("UNSLOTH_DATASET_NUM_PROC", "3")
+    assert hw.dataset_map_num_proc(1, serial_as_none = False) == 3
+    monkeypatch.delenv("UNSLOTH_DATASET_NUM_PROC")
+    assert hw.dataset_map_num_proc(1, serial_as_none = False) == 1
+
+
+def test_a_multi_gpu_rank_maps_in_process(monkeypatch):
+    """Forked map workers can deadlock on a lock held by this rank's CUDA or NCCL threads."""
+    monkeypatch.delenv("UNSLOTH_DATASET_NUM_PROC", raising = False)
+    monkeypatch.setattr(hw, "get_device", lambda: hw.DeviceType.CUDA)
+    monkeypatch.setenv("UNSLOTH_STUDIO_PARALLEL_WORLD", "2")
+    assert hw.dataset_map_num_proc(4) is None
+    assert hw.dataset_map_num_proc(None, serial_as_none = False) == 1
+    assert hw.light_map_num_proc(object(), 4) is None
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_PARALLEL_WORLD", "1")
+    assert hw.dataset_map_num_proc(4) not in (None, 1)
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_PARALLEL_WORLD", "2")
+    monkeypatch.setenv("UNSLOTH_DATASET_NUM_PROC", "3")
+    if hw._num_proc_override_is_set():
+        assert hw.dataset_map_num_proc(4) == 3

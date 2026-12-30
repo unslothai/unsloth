@@ -1,19 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fused int8 weight-only GEMV for small-M Linears (AdaLN modulations, M = batch).
-
-torchao's weight-only linear materialises a bf16 copy of the whole weight per call; this reads the int8 codes and
-scales directly with one float32 accumulate. Per-row and per-group symmetric scales only; anything else keeps
-torchao's forward. Opaque to Inductor and M is the batch, so no recompiles or CUDA-graph re-captures.
-"""
+"""Fused int8 weight-only GEMV for small-M Linears (M = batch), symmetric per-row or per-group scales only."""
 
 from __future__ import annotations
 
+import contextlib
 import os
 import threading
 from functools import lru_cache
 from typing import Any, Optional
+
+from .triton_closure_globals import publishes_closure_globals
 
 INT8_GEMV_ENV = "UNSLOTH_DIFFUSION_INT8_GEMV"
 # Above this many rows the stock dequant + GEMM is faster.
@@ -23,13 +21,14 @@ OUTLIER_IDX = "outlier_idx"
 OUTLIER_WEIGHT = "outlier_weight"
 _OP_NAMESPACE = "unsloth_studio"
 _OP_NAME = "int8_wo_gemv"
-# (BLOCK_N, BLOCK_K, warps, stages), first that launches wins; the first needs ~40 KB smem, the second fits any card.
+# (BLOCK_N, BLOCK_K, warps, stages): first that launches wins; the first needs ~40 KB smem.
 _CONFIGS = ((128, 128, 8, 3), (64, 64, 4, 2))
+# (device index, scale group or 0 per row) -> index into _plans of the plan that launched
 _DEVICE_CFG: dict = {}
+GROUP_TILES_ENV = "UNSLOTH_DIFFUSION_INT8_GEMV_GROUP_TILES"
 _LOCK = threading.Lock()
-# Engagement evidence for benches.
 COUNTS = {"gemv": 0, "fallback": 0}
-# Resolved once by ``install``, outside any trace.
+# Resolved by install, outside any trace.
 _OP_HANDLE: Any = None
 
 
@@ -39,6 +38,7 @@ def gemv_enabled() -> bool:
 
 
 @lru_cache(maxsize = 1)
+@publishes_closure_globals
 def _kernel() -> Any:
     try:
         import triton
@@ -46,7 +46,8 @@ def _kernel() -> Any:
     except Exception:  # noqa: BLE001 - no Triton: stock path
         return None
 
-    @triton.jit
+    # M and KO only bound masks
+    @triton.jit(do_not_specialize = ["M", "KO"])
     def i8_wo_gemv(
         x_ptr,
         q_ptr,
@@ -64,6 +65,7 @@ def _kernel() -> Any:
         stride_sn,
         stride_on,
         stride_ym,
+        GS,
         HAS_BIAS: tl.constexpr,  # bias present
         HAS_OUT: tl.constexpr,  # bf16 outlier columns present
         GROUPED: tl.constexpr,  # per-group weight scales
@@ -86,7 +88,8 @@ def _kernel() -> Any:
             # int8 -> bf16 is exact and bf16 x bf16 products are exact in the float32 accumulator
             part = tl.dot(x, tl.trans(q.to(tl.bfloat16)), out_dtype = tl.float32)
             if GROUPED:
-                s = tl.load(s_ptr + rn * stride_sn + k0 // BLOCK_K, mask = n_ok, other = 0.0)
+                # GS (the scale group) is a multiple of BLOCK_K
+                s = tl.load(s_ptr + rn * stride_sn + k0 // GS, mask = n_ok, other = 0.0)
                 acc += part * s.to(tl.float32)[None, :]
             else:
                 acc += part
@@ -129,7 +132,7 @@ def reference(
     oidx: Any = None,
     ow: Any = None,
 ) -> Any:
-    """Same math in torch (float32 accumulate, one bf16 rounding): the CPU / no-Triton body of the op."""
+    """CPU / no-Triton body of the op: float32 accumulate, one bf16 rounding."""
     import torch
 
     n, k = q.shape
@@ -150,6 +153,27 @@ def reference(
     return y.to(torch.bfloat16)
 
 
+def _group_tiles() -> bool:
+    return (os.environ.get(GROUP_TILES_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def _plans(group: int) -> tuple:
+    """Tiles in order; grouped: one group per K tile first, then the _CONFIGS K tiles that divide the group."""
+    if not group:
+        return _CONFIGS
+    whole = tuple((bn, group, w, st) for bn, _bk, w, st in _CONFIGS)
+    if not _group_tiles():
+        return whole
+    return whole + tuple(
+        (bn, bk, w, st) for bn, bk, w, st in _CONFIGS if group > bk and group % bk == 0
+    )
+
+
 def _launch(x: Any, q: Any, s2: Any, bias: Any, oidx: Any, ow: Any, cfg: tuple) -> Any:
     import torch
 
@@ -157,37 +181,39 @@ def _launch(x: Any, q: Any, s2: Any, bias: Any, oidx: Any, ow: Any, cfg: tuple) 
     block_n, block_k, warps, stages = cfg
     m, k = x.shape
     n, groups = s2.shape
-    if groups > 1:
-        block_k = k // groups
     ko = 0 if oidx is None else int(oidx.numel())
     y = torch.empty((m, n), device = x.device, dtype = torch.bfloat16)
-    fn[(triton.cdiv(n, block_n),)](
-        x,
-        q,
-        s2,
-        bias if bias is not None else y,
-        oidx if ko else y,
-        ow if ko else y,
-        y,
-        m,
-        n,
-        k,
-        ko,
-        x.stride(0),
-        q.stride(0),
-        s2.stride(0),
-        ow.stride(0) if ko else 0,
-        y.stride(0),
-        HAS_BIAS = bias is not None,
-        HAS_OUT = ko > 0,
-        GROUPED = groups > 1,
-        # tl.dot wants >= 16 rows: the masked pad rows load zeros and are never stored
-        BLOCK_M = 16,
-        BLOCK_N = block_n,
-        BLOCK_K = block_k,
-        num_warps = warps,
-        num_stages = stages,
-    )
+    # Triton launches on the current device, not the tensor's
+    other_card = x.is_cuda and x.device.index != torch.cuda.current_device()
+    with torch.cuda.device(x.device) if other_card else contextlib.nullcontext():
+        fn[(triton.cdiv(n, block_n),)](
+            x,
+            q,
+            s2,
+            bias if bias is not None else y,
+            oidx if ko else y,
+            ow if ko else y,
+            y,
+            m,
+            n,
+            k,
+            ko,
+            x.stride(0),
+            q.stride(0),
+            s2.stride(0),
+            ow.stride(0) if ko else 0,
+            y.stride(0),
+            k // groups,
+            HAS_BIAS = bias is not None,
+            HAS_OUT = ko > 0,
+            GROUPED = groups > 1,
+            # tl.dot wants >= 16 rows: the masked pad rows load zeros and are never stored
+            BLOCK_M = 16,
+            BLOCK_N = block_n,
+            BLOCK_K = block_k,
+            num_warps = warps,
+            num_stages = stages,
+        )
     return y
 
 
@@ -205,13 +231,15 @@ def _run(
     block_k = k // groups if groups > 1 else _CONFIGS[-1][1]
     ko = 0 if oidx is None else int(oidx.numel())
     index = x.device.index if x.is_cuda else None
-    start = _DEVICE_CFG.get(index, 0)
+    key = (index, block_k if groups > 1 else 0)
+    plans = _plans(key[1])
+    start = _DEVICE_CFG.get(key, 0)
     if (
         index is None
         or _kernel() is None
-        or start >= len(_CONFIGS)
+        or start >= len(plans)
         or k % block_k
-        or (groups == 1 and k % _CONFIGS[start][1])
+        or (groups == 1 and k % plans[start][1])
         or q.stride(-1) != 1
         or block_k & (block_k - 1)
         or block_k < 16
@@ -224,22 +252,21 @@ def _run(
     s2 = s.reshape(n, groups)
     if s2.stride(-1) != 1:
         s2 = s2.contiguous()
-    for pos in range(start, len(_CONFIGS)):
+    for pos in range(start, len(plans)):
         try:
-            y = _launch(x, q, s2, bias, oidx, ow, _CONFIGS[pos])
+            y = _launch(x, q, s2, bias, oidx, ow, plans[pos])
         except Exception:  # noqa: BLE001 - a tile this card cannot hold (shared memory): the next, smaller one
             continue
-        _DEVICE_CFG[index] = pos
+        _DEVICE_CFG[key] = pos
         COUNTS["gemv"] += 1
         return y
-    _DEVICE_CFG[index] = len(_CONFIGS)
+    _DEVICE_CFG[key] = len(plans)
     COUNTS["fallback"] += 1
     return reference(x, q, s, bias, oidx, ow)
 
 
 @lru_cache(maxsize = 1)
 def _op() -> Any:
-    """``unsloth_studio::int8_wo_gemv`` (opaque to Inductor), or None."""
     try:
         import torch
     except Exception:  # noqa: BLE001
@@ -269,7 +296,7 @@ def _op() -> Any:
 
 
 def weight_only_parts(w: Any) -> Optional[tuple]:
-    """(int8 [N, K], scale [N, K / G]) of a symmetric weight-only torchao ``Int8Tensor`` (per row or per group)."""
+    """(int8 [N, K], scale [N, K / G]) of a symmetric weight-only torchao Int8Tensor, else None."""
     if type(w).__name__ != "Int8Tensor":
         return None
     if (
@@ -310,7 +337,7 @@ def _forward(self: Any, x: Any) -> Any:
         or parts[0].device != x.device
         or (oidx is not None and (oidx.device != x.device or ow.device != x.device))
     ):
-        # stock torchao weight-only forward, plus the dense outlier columns (exact: their codes are zero)
+        # Stock forward plus the dense outlier columns (exact: their int8 codes are zero).
         y = F.linear(x, w, self.bias)
         if oidx is not None:
             y = y + F.linear(
@@ -338,9 +365,7 @@ def is_gemv_linear(module: Any) -> bool:
 
 
 def split_outliers_(module: Any, channels: Any) -> int:
-    """Before quantize_: move the weight columns of ``channels`` into a dense ``outlier_weight`` buffer and zero them
-    in the weight, so ``x @ W.T == x @ W_rest.T + x[:, idx] @ W_out.T`` exactly while the int8 scales only see the
-    rest. Returns how many columns moved (0 leaves the module untouched)."""
+    """Call before quantize_: x @ W.T == x @ W_rest.T + x[:, idx] @ W_out.T, so int8 scales skip the outliers."""
     import torch
 
     if channels is None or not len(channels) or len(channels) > MAX_OUTLIERS:
@@ -354,15 +379,13 @@ def split_outliers_(module: Any, channels: Any) -> int:
     rest = w.clone()
     rest[:, idx] = 0
     module.weight.data = rest
-    # swapped now, not at install: from here on only this forward adds the columns back (dense or quantized weight)
+    # Swapped now, not at install: only this forward adds the outlier columns back.
     module.__class__ = gemv_linear_class()
     return int(idx.numel())
 
 
 def prepare_outlier_buffers(transformer: Any, state_dict: Any) -> int:
-    """Before ``load_state_dict(strict = True, assign = True)`` of an artifact built with outlier columns: give each
-    named Linear placeholder buffers of the stored shapes and the GEMV forward, so the strict load assigns them and the
-    forward adds them back. A key naming no Linear is left alone (the strict load then refuses the artifact)."""
+    """Call before a strict, assigning load_state_dict of an artifact with outlier columns."""
     import torch
     from torch import nn
 
@@ -390,9 +413,7 @@ def prepare_outlier_buffers(transformer: Any, state_dict: Any) -> int:
 
 
 def timestep_outlier_channels(transformer: Any, count: int) -> tuple:
-    """The ``count`` input channels with the largest |SiLU(temb)| over the whole timestep range, from the model's own
-    ``time_text_embed`` (Qwen-Image: the modulations' only input is SiLU of it, a function of the timestep alone, so
-    this needs no prompts). () when the transformer has no such embedder or anything fails."""
+    """Channels with the largest |SiLU(temb)| over all timesteps; Qwen-Image modulations see only SiLU(temb)."""
     if count <= 0:
         return ()
     try:
@@ -427,8 +448,7 @@ def install(
     *,
     logger: Any = None,
 ) -> int:
-    """Swap the named weight-only Linears onto the GEMV forward (class swap, no hook); returns how many. A Linear
-    carrying outlier columns is swapped even with the kernel off: its forward is what adds them back."""
+    """Linears with outlier columns are swapped even with the kernel off: the GEMV forward adds the columns back."""
     from torch import nn
 
     global _OP_HANDLE

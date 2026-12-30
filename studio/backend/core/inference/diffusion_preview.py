@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Live denoise previews: async pinned copies, JPEG off-thread, planned per step; denoise thread
-never syncs; latent only read, so final image unchanged; UNSLOTH_DIFFUSION_PREVIEW=0 disables"""
+"""Live denoise previews: the denoise thread never syncs and only reads latents, so the final image is unchanged."""
 
 from __future__ import annotations
 
@@ -25,12 +24,29 @@ MAX_SIDE = 256
 MIN_INTERVAL_S = 0.25
 MAX_SNAPSHOTS = 24
 JPEG_QUALITY = 80
+WATCH_WINDOW_S = 5.0
+
+# kind ("image" / "video") -> monotonic time of the newest poll that asked for the preview.
+_last_watch: dict = {}
+
+
+def note_preview_watch(kind: str, now: Optional[float] = None) -> None:
+    _last_watch[kind] = time.monotonic() if now is None else float(now)
+
+
+def preview_watched(
+    kind: str,
+    since: float,
+    now: float,
+    window_s: float = WATCH_WINDOW_S,
+) -> bool:
+    seen = _last_watch.get(kind)
+    return seen is not None and seen >= since and now - seen <= window_s
 
 
 @dataclass(frozen = True)
 class LatentRGB:
-    """layout: "tokens" (B, N, D) | "bchw" | "bcthw"; down: output px per grid cell; patch: RGB px per
-    cell side (2 for 2x2 packed tokens); weight: D rows of 3*patch*patch outputs ordered (dy, dx, rgb)."""
+    """weight: D rows of 3*patch*patch outputs ordered (dy, dx, rgb); down: output px per grid cell."""
 
     layout: str
     down: int
@@ -53,20 +69,53 @@ def preview_wanted(requested: Optional[bool]) -> bool:
     return True if requested is None else bool(requested)
 
 
+def _device_ready(device: Any) -> Optional[str]:
+    import torch
+
+    kind = torch.device(device).type
+    if kind == "cuda" and torch.cuda.is_available():
+        return kind
+    if kind == "mps" and torch.backends.mps.is_available() and hasattr(torch.mps, "Event"):
+        return kind
+    return None
+
+
 def preview_available(family: Optional[str], device: Any) -> bool:
-    """Mirrors ``LatentPreviewer.create``: kill switch off, a fitted map, and CUDA (no event to poll elsewhere)."""
-    if not env_enabled() or factors_for(family) is None:
+    """Must mirror ``LatentPreviewer.create``."""
+    spec = factors_for(family)
+    if not env_enabled() or (spec is None and not _tiny_family(family)):
         return False
     try:
-        import torch
-        return torch.device(device).type == "cuda" and torch.cuda.is_available()
+        kind = _device_ready(device)
     except Exception:  # noqa: BLE001 - a status read must never fail on this
         return False
+    return kind == "cuda" or (kind == "mps" and spec is not None)
+
+
+def _tiny_family(family: Optional[str]) -> bool:
+    try:
+        from . import video_tiny_vae
+        return video_tiny_vae.enabled() and video_tiny_vae.family_supported(family)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _tiny_decoder(family: Optional[str], device: Any) -> Any:
+    if not _tiny_family(family):
+        return None
+    try:
+        from . import video_tiny_vae
+        return video_tiny_vae.get_decoder(
+            family, video_tiny_vae.family_latent_channels(family), device
+        )
+    except Exception as exc:  # noqa: BLE001 - previews are optional
+        logger.debug("diffusion.preview: tiny decoder unavailable (%s)", exc)
+        return None
 
 
 @functools.lru_cache(maxsize = 64)
 def factors_for(family: Optional[str]) -> Optional[LatentRGB]:
-    """Cached so a family keeps one object, and its device copy is uploaded once per process."""
+    """One object per family, so its device copy is uploaded once per process."""
     if not family:
         return None
     from .diffusion_preview_factors import FACTORS, FAMILY_FACTORS
@@ -85,11 +134,13 @@ def factors_for(family: Optional[str]) -> Optional[LatentRGB]:
 
 
 def latent_grid(latents: Any, spec: LatentRGB, height: int, width: int) -> Any:
-    """First image / frame as a (gh, gw, D) view, or None. Packed tokens take their grid from the render
-    size, which must tile the sequence exactly."""
+    """Packed tokens take their grid from the render size, which must tile the sequence exactly."""
     if spec.layout == "tokens":
+        if latents.ndim == 2 and latents.shape[-1] == spec.channels:
+            # Unbatched packed sequence [N, D] (MiniMax-H3).
+            latents = latents.unsqueeze(0)
         if latents.ndim == 4 and latents.shape[1] == spec.channels:
-            # The same packed channels kept spatial (MOSS-Image runs FLUX.2 latents as [B, 128, h, w]).
+            # Packed channels kept spatial: [B, 128, h, w] (MOSS-Image).
             return latents[0].permute(1, 2, 0)
         gh, gw = int(height) // spec.down, int(width) // spec.down
         if latents.ndim != 3 or latents.shape[-1] != spec.channels or gh <= 0 or gw <= 0:
@@ -120,13 +171,12 @@ def project(grid: Any, weight: Any, bias: Any, patch: int) -> Any:
 
 
 def smooth_patch_grid(rgb: Any) -> Any:
-    """[1, 2, 1]^2 / 16 blur: zero response at Nyquist, so it removes the period-2 grid that per-pixel
-    row mismatches of a 2x2 packed-token map print, and barely softens the rest."""
+    """Zero response at Nyquist removes the period-2 grid printed by 2x2 packed-token maps."""
     import torch
     import torch.nn.functional as F
 
     chw = rgb.permute(2, 0, 1).unsqueeze(1)
-    # Built on the device from scalars: a host tensor would be a pageable copy, which synchronises.
+    # A host tensor would be a pageable copy, which synchronises.
     kernel = torch.full((1, 1, 3, 3), 1.0 / 16.0, device = rgb.device, dtype = rgb.dtype)
     kernel[..., 1, :] *= 2.0
     kernel[..., :, 1] *= 2.0
@@ -160,16 +210,21 @@ def _device_map(spec: LatentRGB, device: Any) -> tuple:
         hit = _DEVICE_MAPS.get(key)
         if hit is not None and hit[0] is spec.weight:
             return hit[1], hit[2]
-    w = torch.tensor(spec.weight, dtype = torch.float32).pin_memory().to(device, non_blocking = True)
-    b = torch.tensor(spec.bias, dtype = torch.float32).pin_memory().to(device, non_blocking = True)
+
+    def upload(values):
+        host = torch.tensor(values, dtype = torch.float32)
+        if device.type == "cuda":
+            host = host.pin_memory()
+        return host.to(device, non_blocking = True)
+
+    w, b = upload(spec.weight), upload(spec.bias)
     with _DEVICE_MAPS_LOCK:
         _DEVICE_MAPS[key] = (spec.weight, w, b)
     return w, b
 
 
 def x0_estimate(prev: Any, cur: Any, pair: Optional[tuple]) -> Any:
-    """Euler x0 of the previous step: ``prev * (1 + c) - cur * c``, ``c = s_prev / (s_cur - s_prev)``.
-    Weights sum to 1, so it commutes with the affine map. ``pair`` may be 0-dim device tensors (never read back)."""
+    """Euler x0 of the previous step: ``prev * (1 + c) - cur * c``, ``c = s_prev / (s_cur - s_prev)``."""
     if prev is None or pair is None:
         return cur
     s_prev, s_cur = pair
@@ -197,7 +252,7 @@ def _hold_off():
 
 
 def _sigma_pair(scheduler: Any) -> Optional[tuple]:
-    """(s_prev, s_cur) for the step that just ran; a device sigmas tensor is indexed, never read."""
+    """A device sigmas tensor is indexed, never read back."""
     sigmas = getattr(scheduler, "sigmas", None)
     idx = getattr(scheduler, "_step_index", None)
     if sigmas is None or not isinstance(idx, int) or idx < 1:
@@ -213,11 +268,11 @@ def _sigma_pair(scheduler: Any) -> Optional[tuple]:
 
 
 class LatentPreviewer:
-    """``on_step`` runs on the denoise thread after each scheduler step; it never raises or blocks."""
+    """``on_step`` runs on the denoise thread: it must never raise or block."""
 
     def __init__(
         self,
-        spec: LatentRGB,
+        spec: Optional[LatentRGB],
         *,
         height: int,
         width: int,
@@ -228,33 +283,43 @@ class LatentPreviewer:
         min_interval_s: float = MIN_INTERVAL_S,
         max_snapshots: int = MAX_SNAPSHOTS,
         clock: Callable[[], float] = time.monotonic,
+        tiny: Any = None,
+        watch: Optional[str] = None,
     ) -> None:
         import torch
 
         self.spec = spec
+        self._watch = watch
+        self.tiny = tiny
+        self.tiny_decodes = 0
         self.height, self.width = int(height), int(width)
         self._alloc_size = (self.height, self.width)
         self.device = torch.device(device)
         self.max_side = int(max_side)
         self.min_interval_s = float(min_interval_s)
         self._clock = clock
+        self._born = clock()
+        self.skipped_unwatched = 0
         self._publish = publish
-        self._weight, self._bias = _device_map(spec, self.device)
-        # Pre-sized (with a margin for pipelines that round the size up): nothing is allocated in the loop.
-        side_h = (self.height // spec.down + 2) * spec.patch
-        side_w = (self.width // spec.down + 2) * spec.patch
-        # to_uint8 output never exceeds the input or max_side on either side, whatever divisor it picks.
+        self._weight, self._bias = _device_map(spec, self.device) if tiny is None else (None, None)
+        if tiny is None:
+            side_h = (self.height // spec.down + 2) * spec.patch
+            side_w = (self.width // spec.down + 2) * spec.patch
+        else:
+            side_h, side_w = self.height + 32, self.width + 32
         cap = min(side_h, self.max_side) * min(side_w, self.max_side) * 3
         total = max(1, int(total_steps or 1))
-        # One slot per planned snapshot: with the host far ahead every one can be in flight at once.
+        # One slot per planned snapshot: all may be in flight when the host is far ahead.
         self.stride = max(1, math.ceil(total / max(1, int(max_snapshots))))
         n_slots = total // self.stride + 2
-        # Pinned even on an integrated GPU: a few MB, and an unpinned copy would make the denoise thread wait each snapshot.
-        pinned = torch.empty(n_slots * cap, dtype = torch.uint8, pin_memory = True)
+        # An unpinned copy would make the denoise thread wait on each snapshot.
+        on_mps = self.device.type == "mps"
+        pinned = torch.empty(n_slots * cap, dtype = torch.uint8, pin_memory = not on_mps)
+        new_event = torch.mps.Event if on_mps else torch.cuda.Event
         self._slots = [
             {
                 "host": pinned[i * cap : (i + 1) * cap],
-                "event": torch.cuda.Event(),
+                "event": new_event(),
                 "state": "free",  # free -> copying -> encoding -> free
                 "shape": None,
                 "step": 0,
@@ -291,19 +356,30 @@ class LatentPreviewer:
         if not preview_wanted(requested):
             return None
         spec = factors_for(family)
-        if spec is None or not height or not width:
+        if (spec is None and not _tiny_family(family)) or not height or not width:
             return None
         try:
             import torch
 
             dev = torch.device(device)
-            if dev.type != "cuda" or not torch.cuda.is_available():
-                # No event to poll off CUDA, so a preview would block.
+            kind = _device_ready(dev)
+            if kind is None:
+                return None
+            tiny = _tiny_decoder(family, dev) if kind == "cuda" else None
+            if spec is None and tiny is None:
                 return None
             with _hold_off() as clear:
                 if not clear:
                     return None
-                return cls(spec, height = height, width = width, device = dev, publish = publish, **kwargs)
+                return cls(
+                    spec,
+                    height = height,
+                    width = width,
+                    device = dev,
+                    publish = publish,
+                    tiny = tiny,
+                    **kwargs,
+                )
         except Exception as exc:  # noqa: BLE001 - previews are optional
             logger.debug("diffusion.preview: disabled for this render (%s)", exc)
             return None
@@ -316,6 +392,12 @@ class LatentPreviewer:
     ) -> None:
         if self.failed or latents is None:
             return
+        if self._watch is not None and not preview_watched(self._watch, self._born, self._clock()):
+            # Drop the stale partner so a resumed preview waits for a fresh pair.
+            self._prev = None
+            self._prev_index = None
+            self.skipped_unwatched += 1
+            return
         try:
             self._on_step(latents, scheduler, final)
         except Exception as exc:  # noqa: BLE001 - a preview must never fail a render
@@ -323,9 +405,7 @@ class LatentPreviewer:
             logger.debug("diffusion.preview: stopped after an error (%s)", exc)
 
     def set_render_size(self, height: int, width: int) -> None:
-        """The size the NEXT steps denoise at, for a multi-stage render (LTX-2.5 runs its first stage at half size):
-        packed tokens take their grid from it. Never above the size the slots were sized for; a new stage also drops
-        the previous step, whose grid no longer matches."""
+        """Ignored above the size the slots were allocated for."""
         height, width = int(height), int(width)
         if height <= 0 or width <= 0:
             return
@@ -338,26 +418,35 @@ class LatentPreviewer:
 
     def _on_step(self, latents: Any, scheduler: Any, final: bool) -> None:
         import torch
-        if getattr(latents, "device", None) is None or latents.device.type != "cuda":
+        if getattr(latents, "device", None) is None or latents.device.type != self.device.type:
             return
         with _hold_off() as clear:
             if not clear:
                 self.skipped_capture += 1
                 self._prev = None
                 return
-            grid = latent_grid(latents, self.spec, self.height, self.width)
-            if grid is None:
-                self.failed = True
-                return
+            if self.tiny is not None:
+                if latents.ndim != 5 or latents.shape[1] != self.tiny.latent_channels:
+                    self.failed = True
+                    return
+                grid = None
+            else:
+                grid = latent_grid(latents, self.spec, self.height, self.width)
+                if grid is None:
+                    self.failed = True
+                    return
             with torch.no_grad():
-                cur = project(grid, self._weight, self._bias, self.spec.patch)
+                if grid is None:
+                    # First latent frame, copied: the x0 estimate is linear in it, the decode is not.
+                    cur = latents[:1, :, :1].to(torch.float32, copy = True)
+                else:
+                    cur = project(grid, self._weight, self._bias, self.spec.patch)
                 index = getattr(scheduler, "_step_index", None)
                 prev, prev_index = self._prev, self._prev_index
                 self._prev, self._prev_index = cur, index
                 if not isinstance(index, int) or prev_index != index - 1:
                     prev = None
                 if prev is None and not final and _sigma_pair(scheduler) is not None:
-                    # No partner yet: skip rather than open on the raw noisy latent.
                     return
                 self._steps_seen += 1
                 if not final and (self._steps_seen - 1) % self.stride:
@@ -367,14 +456,21 @@ class LatentPreviewer:
                     return
                 pair = _sigma_pair(scheduler) if prev is not None else None
                 shown = x0_estimate(prev, cur, pair)
-                if self.spec.patch > 1:
+                if self.tiny is not None:
+                    p = next(self.tiny.parameters())
+                    shown = self.tiny.decode(shown.to(p.dtype))[0, :, 0].permute(1, 2, 0).float()
+                    self.tiny_decodes += 1
+                elif self.spec.patch > 1:
                     shown = smooth_patch_grid(shown)
                 img = to_uint8(shown, self.max_side)
                 n = img.numel()
                 if n > slot["host"].numel():
                     return
                 slot["host"][:n].copy_(img.view(-1), non_blocking = True)
-                slot["event"].record(torch.cuda.current_stream(self.device))
+                if self.device.type == "mps":
+                    slot["event"].record()
+                else:
+                    slot["event"].record(torch.cuda.current_stream(self.device))
                 slot["shape"] = tuple(img.shape)
                 slot["step"] = self._seq = self._seq + 1
                 slot["state"] = "copying"
@@ -403,7 +499,6 @@ class LatentPreviewer:
         return ready
 
     def finish(self, timeout: float = 1.0) -> None:
-        """One last pass for landed copies, then stop the worker; an in-flight copy is dropped."""
         self._prev = None
         self._stop.set()
         self._wake.set()
@@ -411,7 +506,6 @@ class LatentPreviewer:
             self._worker.join(timeout = timeout)
 
     def _run(self, poll_s: float = 0.05) -> None:
-        """Publish the newest landed snapshot at most every ``min_interval_s``; drop older ones unencoded."""
         while True:
             stopping = self._stop.is_set()
             try:
@@ -470,7 +564,6 @@ def encode_jpeg(
 
 @contextlib.contextmanager
 def scheduler_step_preview(pipe: Any, previewer: Optional[LatentPreviewer]):
-    """Feed ``previewer`` from ``scheduler.step`` for pipelines without a step callback (HunyuanVideo-1.5)."""
     scheduler = getattr(pipe, "scheduler", None)
     original = getattr(scheduler, "step", None)
     if previewer is None or scheduler is None or not callable(original):

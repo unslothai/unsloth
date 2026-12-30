@@ -123,7 +123,6 @@ def _install_lightweight_backend_stubs(monkeypatch):
         "core/inference/model_ids.py",
         monkeypatch,
     )
-
     utils_pkg = types.ModuleType("utils")
     utils_pkg.__path__ = []
     utils_paths = types.ModuleType("utils.paths")
@@ -150,6 +149,7 @@ def _install_lightweight_backend_stubs(monkeypatch):
     )
     utils_utils.canonical_model_repo_id = lambda value: value
     utils_utils.anonymous_and_offline = lambda _hf_token: False
+    utils_utils.hf_env_offline = lambda: False
     utils_utils.safe_error_detail = lambda value: str(value)
     monkeypatch.setitem(sys.modules, "utils.utils", utils_utils)
     utils_security = types.ModuleType("utils.security")
@@ -221,6 +221,8 @@ def _install_lightweight_backend_stubs(monkeypatch):
         "ConvertQ4NXRequest",
         "ExportDiffusionLoRARequest",
         "ExportLoRAAdapterRequest",
+        "ExportRunRequest",
+        "ExportRunStatus",
         "LlmCompressorExportProbeResponse",
         "ExportDecisionInfoResponse",
         "MoeInfoResponse",
@@ -233,10 +235,10 @@ def _install_lightweight_backend_stubs(monkeypatch):
     for name in (
         "BrowseEntry",
         "BrowseFoldersResponse",
+        "BrowsePlace",
         "ExportSizeResponse",
         "GgufVariantDetail",
         "GgufVariantsResponse",
-        "ScanFolderInfo",
         "AddScanFolderRequest",
     ):
         setattr(models_models, name, object)
@@ -349,7 +351,8 @@ def test_gguf_export_keeps_a_gguf_it_could_not_relocate(tmp_path, monkeypatch):
     assert output_path is None
     roots = list(save_dir.glob("_tmp_model_*"))
     assert len(roots) == 1
-    assert (roots[0] / "model_gguf" / "converted.gguf").read_bytes() == b"gguf"
+    kept = list(roots[0].glob("*_gguf/converted.gguf"))
+    assert [path.read_bytes() for path in kept] == [b"gguf"]
 
 
 def test_gguf_export_fails_when_owned_output_has_no_gguf(tmp_path, monkeypatch):
@@ -437,7 +440,7 @@ def test_gguf_export_survives_real_owned_temp_cleanup_failure(tmp_path, monkeypa
     assert (save_dir / "converted.gguf").read_bytes() == b"gguf"
     assert len(locked_dirs) == 1
     model_tmp_root = locked_dirs[0].parent
-    assert not (model_tmp_root / "model_gguf").exists()
+    assert not list(model_tmp_root.glob("*_gguf"))
     assert (locked_dirs[0] / "model.safetensors").read_bytes() == b"weights"
     assert list(save_dir.glob("_tmp_model_*")) == [model_tmp_root]
 
@@ -573,7 +576,8 @@ def test_gguf_export_rejects_symlink_inside_its_owned_temp_tree(tmp_path, monkey
     assert not (save_dir / "converted.gguf").exists()
     roots = list(save_dir.glob("_tmp_model_*"))
     assert len(roots) == 1
-    assert (roots[0] / "model_gguf" / "converted.gguf").is_symlink()
+    kept = list(roots[0].glob("*_gguf/converted.gguf"))
+    assert len(kept) == 1 and kept[0].is_symlink()
 
 
 def test_gguf_export_relocates_only_reported_files_from_outside_the_owned_root(
@@ -811,16 +815,15 @@ def test_export_details_does_not_register_contained_exports(tmp_path, monkeypatc
     assert export_route._export_details(str(output)) == {"output_path": "model-gguf"}
 
 
-def test_registered_absolute_export_folder_is_discoverable(tmp_path, monkeypatch):
-    _install_lightweight_backend_stubs(monkeypatch)
-    models_route = _load_module("test_routes_models", "routes/models.py", monkeypatch)
+def test_registered_absolute_export_folder_is_discoverable(tmp_path):
+    from hub.services.models.local_inventory import _scan_models_dir
 
     export_dir = tmp_path / "Gemma4_26B_gguf"
     export_dir.mkdir()
     gguf_file = export_dir / "Gemma4_26B.BF16-00001-of-00002.gguf"
     gguf_file.write_bytes(b"gguf")
 
-    found = models_route._scan_models_dir(export_dir)
+    found = _scan_models_dir(export_dir)
 
     assert len(found) == 1
     assert found[0].path == str(gguf_file)

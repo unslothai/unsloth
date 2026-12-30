@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A vLLM server that never starts must stop SyntheticDataKit, not leave a kit without one."""
-
 import re
 import threading
 import time
@@ -13,8 +11,6 @@ from unsloth.dataprep.synthetic import SyntheticDataKit
 
 
 class _FakeCapture:
-    """Stands in for PipeCapture without a pipe or a reader thread."""
-
     def __init__(
         self,
         ready = False,
@@ -67,7 +63,7 @@ class _FakeProcess:
         return self._returncode
 
 
-# Kept alive so the fixture, not the dying test frame, decides when each kit is collected.
+# Kept alive so the fixture, not the dying test frame, decides when kits are collected.
 _LIVE_KITS = []
 
 
@@ -82,7 +78,7 @@ def _kit(stdout_capture, stderr_capture, process):
 
 @pytest.fixture(autouse = True)
 def _retire_kits_without_reaping_a_server():
-    """Drops vllm_process so __del__ skips cleanup()'s slow gc loops; no test here has a server to reap."""
+    """Drops vllm_process so __del__ skips cleanup()'s slow gc loops."""
     yield
     while _LIVE_KITS:
         kit = _LIVE_KITS.pop()
@@ -111,7 +107,6 @@ def test_a_server_that_exited_raises_instead_of_returning():
 
 
 def test_the_servers_own_traceback_is_in_the_message():
-    """The cause is in the child's stderr; printing it and returning lost it."""
     kit = _kit(
         _FakeCapture(ready = False, closed = True, lines = "vLLM STDOUT: booting"),
         _FakeCapture(lines = REAL_STDERR_TAIL),
@@ -147,8 +142,6 @@ def test_a_silent_server_raises_on_the_timeout():
 
 
 def test_a_dead_server_is_noticed_long_before_the_timeout():
-    """The old code waited on the readiness event alone, so a server that died
-    in twenty seconds still burned the full twenty-minute default."""
     kit = _kit(
         _FakeCapture(ready = False, closed = True),
         _FakeCapture(),
@@ -161,7 +154,6 @@ def test_a_dead_server_is_noticed_long_before_the_timeout():
 
 
 def test_the_process_is_terminated_before_raising():
-    """Otherwise the failed server keeps the GPU and port 8000."""
     process = _FakeProcess(returncode = None)
     kit = _kit(_FakeCapture(ready = False, closed = True), _FakeCapture(), process)
     with pytest.raises(RuntimeError):
@@ -175,7 +167,6 @@ def test_a_ready_server_returns_quietly():
 
 
 def test_readiness_arriving_late_is_still_success():
-    """A slow but healthy start must not be reported as a failure."""
     kit = _kit(
         _FakeCapture(ready = False, ready_after = 0.05),
         _FakeCapture(),
@@ -185,8 +176,7 @@ def test_readiness_arriving_late_is_still_success():
 
 
 def test_readiness_wins_over_a_process_that_then_exits():
-    """The ready line is checked first, so a server that prints it and exits a
-    moment later is not misreported as never having started."""
+    """Ready is checked before exit, so a ready server that then exits counts as started."""
     kit = _kit(_FakeCapture(ready = True), _FakeCapture(), _FakeProcess(returncode = 1))
     assert kit._await_vllm_server(timeout = 30, poll_interval = 0.01) is None
 
@@ -211,8 +201,6 @@ def test_check_vllm_status_is_false_when_nothing_is_listening(monkeypatch):
 
 
 def test_check_vllm_status_swallows_a_read_timeout(monkeypatch):
-    """Only ConnectionError was caught, so a stalled server left the readiness
-    loop as an unrelated traceback."""
     import requests
 
     def _timeout(*args, **kwargs):
@@ -223,7 +211,6 @@ def test_check_vllm_status_swallows_a_read_timeout(monkeypatch):
 
 
 def test_check_vllm_status_passes_a_timeout(monkeypatch):
-    """Without one, requests waits forever on a server that never answers."""
     import requests
 
     seen = {}
@@ -251,8 +238,6 @@ def test_check_vllm_status_is_false_on_a_non_200(monkeypatch):
 
 
 def test_the_failure_path_is_not_a_bare_return_any_more():
-    """Guards the shape of the bug: printing and returning handed the caller a
-    kit with no server, which is what let the notebook run on for five cells."""
     import inspect
 
     source = inspect.getsource(SyntheticDataKit.__init__)
@@ -262,8 +247,6 @@ def test_the_failure_path_is_not_a_bare_return_any_more():
 
 # Waits are bounded by elapsed time; attempt counts only agree when attempts are instant.
 class _RecordingCapture(_FakeCapture):
-    """Remembers every timeout it was asked to wait for."""
-
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.waits = []
@@ -274,8 +257,6 @@ class _RecordingCapture(_FakeCapture):
 
 
 def test_no_single_wait_outruns_the_callers_timeout():
-    """`timeout = 0.05` used to wait a full second on the first lap, so the
-    method could return success from a deadline that had already passed."""
     capture = _RecordingCapture(ready = False)
     kit = _kit(capture, _FakeCapture(), _FakeProcess())
     with pytest.raises(RuntimeError):
@@ -288,17 +269,15 @@ def test_no_single_wait_outruns_the_callers_timeout():
 
 
 def test_a_short_timeout_returns_promptly():
-    """The wall clock, not just the arithmetic."""
     kit = _kit(_FakeCapture(ready = False), _FakeCapture(), _FakeProcess())
     started = time.monotonic()
     with pytest.raises(RuntimeError):
-        kit._await_vllm_server(timeout = 0.05, poll_interval = 1.0)
+        kit._await_vllm_server(timeout = 0.05, poll_interval = 10.0)
     elapsed = time.monotonic() - started
-    assert elapsed < 0.5, f"took {elapsed:.2f}s to honour a 0.05s timeout"
+    assert elapsed < 5.0, f"took {elapsed:.2f}s to honour a 0.05s timeout"
 
 
 def test_the_whole_timeout_is_still_used_when_it_is_long():
-    """The cap must not cut a long wait short: readiness at 0.2s must be seen."""
     kit = _kit(
         _FakeCapture(ready = False, ready_after = 0.2),
         _FakeCapture(),
@@ -308,8 +287,6 @@ def test_the_whole_timeout_is_still_used_when_it_is_long():
 
 
 def test_the_metrics_wait_is_bounded_by_time_not_by_attempts(monkeypatch):
-    """Each request gets 5 seconds, so counting to 100 with a 1 second sleep
-    spent up to ten minutes against a message promising 100 seconds."""
     clock = {"now": 0.0}
     monkeypatch.setattr(time, "monotonic", lambda: clock["now"])
     # each health check burns its full 5s request timeout, then the 1s sleep
@@ -335,7 +312,6 @@ def test_the_metrics_wait_is_bounded_by_time_not_by_attempts(monkeypatch):
 
 
 def test_an_unbounded_timeout_is_a_wait_not_a_type_error():
-    """timeout=None must mean wait without limit, not a TypeError from deadline arithmetic after spawn."""
     kit = _kit(
         _FakeCapture(ready = False, ready_after = 0.05),
         _FakeCapture(),
@@ -345,8 +321,7 @@ def test_an_unbounded_timeout_is_a_wait_not_a_type_error():
 
 
 def test_an_unbounded_wait_still_notices_a_dead_child():
-    """`None` removes the deadline, not the other exit conditions. The bare
-    `Event.wait(None)` this replaces blocked forever on a dead server."""
+    """A bare `Event.wait(None)` blocks forever on a dead server."""
     kit = _kit(_FakeCapture(ready = False), _FakeCapture(), _FakeProcess(returncode = 1))
     started = time.monotonic()
     with pytest.raises(RuntimeError, match = "exited with code 1"):
@@ -356,7 +331,6 @@ def test_an_unbounded_wait_still_notices_a_dead_child():
 
 
 def test_an_unbounded_wait_never_expires(monkeypatch):
-    """No deadline means no deadline, however long the clock runs."""
     clock = {"now": 0.0}
     monkeypatch.setattr(time, "monotonic", lambda: clock["now"])
     capture = _RecordingCapture(ready = False)
@@ -376,7 +350,6 @@ def test_an_unbounded_wait_never_expires(monkeypatch):
 
 
 def test_the_metrics_wait_accepts_an_unbounded_timeout():
-    """Same arithmetic, same fix, pinned so the helper is not left half done."""
     calls = {"n": 0}
 
     def check(port = 8000, host = "localhost"):

@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Startup order for #14068: the resident model's defaults can land before the settings response
-// restores a custom preset, so that model loaded under the placeholder Default. Hydration has to
-// treat it as loaded under the preset, or its first edit files the preset as the model's tuning.
+// #14068: defaults can load before settings restore a custom preset; hydration must count it as that preset.
 
 import assert from "node:assert/strict";
 import { register } from "node:module";
@@ -52,6 +50,7 @@ test("a model resident before hydration restores a custom preset as a preset loa
       response: { inference: { temperature: 1, top_p: 0.9, top_k: 64 }, is_gguf: true, context_length: 8192 },
       modelId: QWEN,
       presetSource: store.activePresetSource,
+      presetEditedKeys: store.presetEditedKeys,
       loadedContextLength: 8192,
     }),
     { fromModelDefaults: true, maxTokensCap: 8192 },

@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Drive-root alias of the workdir (DefineDosDeviceW, like subst) so Git can resolve its cwd in MXC;
-it only respells the path, and MXC still grants only the canonical folder."""
+"""Drive-letter alias of the workdir so Git can resolve its cwd in MXC; MXC grants only the canonical folder."""
 
 from __future__ import annotations
 
@@ -25,7 +24,7 @@ DDD_EXACT_MATCH_ON_REMOVE = 0x4
 _lock = threading.Lock()
 # normcase(target) -> [letter, target, lease count]; the leases this process holds.
 _active: dict[str, list] = {}
-# Mappings shadowed by another definition; removed by exact match on last lease, so ours never resurfaces once the other goes
+# Mappings shadowed by another definition; removed on last lease so ours never resurfaces.
 _shadowed: dict[tuple[str, str], list] = {}
 _host = None
 
@@ -63,7 +62,7 @@ class _Win32:
         return int(self._kernel32.GetLogicalDrives())
 
     def definitions(self, letter: str) -> list[str]:
-        """Every definition of the letter, the one in effect first."""
+        """The definition in effect comes first."""
         buffer = self._ctypes.create_unicode_buffer(32768)
         size = self._kernel32.QueryDosDeviceW(f"{letter}:", buffer, len(buffer))
         if not size:
@@ -165,7 +164,6 @@ def _save_record(aliases: dict[str, dict]) -> bool:
 
 @contextmanager
 def _transaction():
-    """The alias record, locked across Studio processes; yields None when it cannot be locked."""
     from filelock import FileLock, Timeout
 
     path = record_path()
@@ -184,7 +182,7 @@ def _transaction():
 
 
 def _reclaim(host, aliases: dict[str, dict], own_pid: int) -> None:
-    """Drop records whose owner is gone, removing the mapping only while it still names that target."""
+    """Removes the mapping only while it still names the recorded target."""
     for letter, entry in list(aliases.items()):
         pid, created = entry.get("pid"), entry.get("pid_create_time")
         if not isinstance(pid, int) or not isinstance(created, (int, float)):
@@ -236,7 +234,6 @@ class AliasLease:
 
 
 def acquire(workdir: str) -> AliasLease | None:
-    """A drive letter naming ``workdir`` for one launch, or None when Studio cannot map one safely."""
     if not _on_windows() or not enabled():
         return None
     target = os.path.abspath(workdir)

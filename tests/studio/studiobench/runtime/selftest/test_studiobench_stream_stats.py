@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Stats for every planned turn are kept and checked, so an under-streamed cell fails by name."""
-
 from __future__ import annotations
 
 import json
@@ -28,8 +26,6 @@ FOLLOW = ("r" * 300, "c" * 1_200)
 
 
 def _consume(pacer: Pacer, *, stop_after_bytes: int | None = None) -> None:
-    """Read one stream off the wire. `stop_after_bytes` closes the socket mid-reply, which is what
-    an interrupted opening reply looks like from the pacer's side."""
     conn = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     conn.settimeout(60)
     conn.connect((pacer.host, pacer.port))
@@ -62,9 +58,6 @@ def _consume(pacer: Pacer, *, stop_after_bytes: int | None = None) -> None:
 
 
 class _Page:
-    """Just enough page for `send_turn`: a composer, a keyboard, and an `isRunning` that is true
-    for as long as the follow-up's client is draining the stream."""
-
     def __init__(self, pacer: Pacer) -> None:
         self.pacer = pacer
         self.running = False
@@ -127,9 +120,6 @@ def _ctx(page, pacer, queue, cursor) -> ActionContext:
 
 
 def test_send_turn_keeps_the_stats_of_every_turn_before_it():
-    """THE BUG, at the level it lives at. An opening reply that under-delivered, then two
-    follow-ups that did not. Before the fix the pacer held one stream at the end of this."""
-
     pacer = Pacer().start()
     try:
         pacer.reset()
@@ -210,9 +200,7 @@ def test_a_turn_that_never_reached_the_pacer_fails_the_check():
 
 
 def test_the_stop_actions_throwaway_turn_is_extra_and_not_a_failure():
-    """`stop_generation` sends its own turn against whatever script is loaded and cancels it, so a
-    second stream carries the tag of the turn before it. Matching takes the FIRST stream per tag,
-    and the aborted throwaway is reported as `extra` rather than failing the cell."""
+    """stop_generation's cancelled turn reuses the previous tag, so the first stream per tag is matched."""
 
     streams = [
         {"tag": "c1", "chars_sent": 100, "completed": True, "disconnected": False},
@@ -259,9 +247,6 @@ class _CellPage:
 
 
 class _RecordedPacer:
-    """A pacer whose streams are dictated by the test, so the cell path can be driven over both
-    outcomes without a socket."""
-
     def __init__(self, streams: list[dict]) -> None:
         self.streams = streams
 
@@ -282,8 +267,6 @@ class _RecordedPacer:
 
 
 class _SceneRunner:
-    """One `send_turn` that ran, so the cell has a follow-up to demand of the pacer."""
-
     def __init__(self, **kwargs) -> None:
         self.kwargs = kwargs
 
@@ -363,7 +346,7 @@ def cell_runner(monkeypatch, tmp_path):
                     thread_id = "t1",
                     seconds = 0.5,
                     messages = 0,
-                    # Both markers present as None: the readiness gate reads last_marker unconditionally.
+                    # Both markers must exist: the readiness gate reads last_marker unconditionally.
                     first_marker = None,
                     last_marker = None,
                 ),
@@ -385,10 +368,6 @@ def _cell():
 
 
 def test_a_cell_whose_opening_reply_under_delivered_does_not_complete(cell_runner):
-    """THE CONSEQUENCE. The follow-up finished, so the UI is idle and the drain check passes; the
-    opening reply delivered 4,624 of 10,000 characters. Before the fix this row read
-    `completed: true`."""
-
     runner = cell_runner(
         [
             {"tag": CELL_ID, "chars_sent": 4_624, "completed": False, "disconnected": True},
@@ -414,8 +393,6 @@ def test_a_cell_whose_opening_reply_under_delivered_does_not_complete(cell_runne
 
 
 def test_a_cell_that_streamed_every_planned_turn_still_completes(cell_runner):
-    """The control. An unremarkable multi-turn cell is untouched, and every turn is on the row."""
-
     runner = cell_runner(
         [
             {"tag": CELL_ID, "chars_sent": 10_000, "completed": True, "disconnected": False},
@@ -436,8 +413,6 @@ def test_a_cell_that_streamed_every_planned_turn_still_completes(cell_runner):
 
 
 def _scene_with(rows: list[dict]):
-    """A scene runner that emits exactly the action rows given."""
-
     class _Fixed:
         def __init__(self, **kwargs) -> None:
             self.kwargs = kwargs
@@ -471,10 +446,6 @@ SEND_TURN_THAT_FAILED = {
 
 
 def test_a_follow_up_that_was_sent_but_never_streamed_fails_the_cell(cell_runner, monkeypatch):
-    """`ran = True, expect_ok = False` is an ATTEMPTED turn that did not stream, not an unattempted
-    one. Skipping it let the cell pass the stream check with `planned_turns: 1`, complete, and
-    score against a thread one turn short of its rung."""
-
     monkeypatch.setattr(session_mod, "SceneRunner", _scene_with([SEND_TURN_THAT_FAILED]))
     runner = cell_runner(
         [{"tag": CELL_ID, "chars_sent": 10_000, "completed": True, "disconnected": False}]
@@ -491,10 +462,6 @@ def test_a_follow_up_that_was_sent_but_never_streamed_fails_the_cell(cell_runner
 def test_a_follow_up_that_streamed_but_never_joined_the_thread_fails_the_cell(
     cell_runner, monkeypatch
 ):
-    """The other half. The pacer served every byte, so the stream check alone passes; the thread
-    did not grow, so every later action, the peak census and the equivalence mirror still read a
-    thread one turn short."""
-
     monkeypatch.setattr(session_mod, "SceneRunner", _scene_with([SEND_TURN_THAT_FAILED]))
     runner = cell_runner(
         [
@@ -517,8 +484,6 @@ def test_a_follow_up_that_streamed_but_never_joined_the_thread_fails_the_cell(
 
 
 def test_an_ordinary_action_whose_assertion_failed_does_not_fail_the_cell(cell_runner, monkeypatch):
-    """An action whose assertion failed voids only its own timing; it does not fail the cell."""
-
     monkeypatch.setattr(
         session_mod,
         "SceneRunner",
@@ -562,10 +527,6 @@ def test_an_ordinary_action_whose_assertion_failed_does_not_fail_the_cell(cell_r
 
 
 def test_a_send_turn_that_did_not_run_is_not_demanded_of_the_pacer(cell_runner, monkeypatch):
-    """The other control, and the reason the planned list is built from the ACTION rows. At the
-    small rungs the queue is empty and `send_turn` reports NOT RUN; nothing was streamed for it and
-    nothing must be required of it."""
-
     class _NoTurn(_SceneRunner):
         def run(self, scene, t0) -> list:
             row = {
@@ -595,8 +556,6 @@ def test_a_send_turn_that_did_not_run_is_not_demanded_of_the_pacer(cell_runner, 
 
 
 class _WirePage:
-    """A fake page whose sends read a real pacer stream, so isRunning is true only while bytes arrive."""
-
     def __init__(self, pacer: Pacer) -> None:
         self.pacer = pacer
         self.running = False
@@ -652,9 +611,6 @@ class _WirePage:
 
 
 class _RealSendTurnScene:
-    """The film, reduced to the two `send_turn` slots that matter here, running the SHIPPED action
-    against the shipped base_args the session builds."""
-
     def __init__(self, **kwargs) -> None:
         self.kwargs = kwargs
 
@@ -685,10 +641,6 @@ class _RealSendTurnScene:
 
 
 def test_a_healthy_multi_turn_cell_passes_the_check_over_real_wire_bytes(monkeypatch, tmp_path):
-    """The control the fix most needs: a cell that streamed everything it planned, with the pacer,
-    the action and the check all real, must still complete. The dictated-stream tests above prove
-    the failure path; this proves the ordinary path was not broken to get it."""
-
     from studiobench.runtime.session import CellRunner, Session
     from studiobench.runtime.types import BenchContext, Paths, Recorder
 
@@ -728,7 +680,7 @@ def test_a_healthy_multi_turn_cell_passes_the_check_over_real_wire_bytes(monkeyp
                     thread_id = "t1",
                     seconds = 0.5,
                     messages = 0,
-                    # Both markers present as None: the readiness gate reads last_marker unconditionally.
+                    # Both markers must exist: the readiness gate reads last_marker unconditionally.
                     first_marker = None,
                     last_marker = None,
                 ),

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Page-rounded video pin pricing and the late encoder prefix pin."""
-
 import types
 
 import pytest
@@ -43,7 +41,7 @@ class _Pipe:
 
 def _encoder():
     torch.manual_seed(0)
-    # 4,500,000 bytes of bf16 weight per Linear: 8 MiB as a power of two, 1099 pages registered
+    # 4,500,000 bytes per Linear: 8 MiB as a power of two, 1099 pages registered.
     return torch.nn.Sequential(*[torch.nn.Linear(1500, 1500) for _ in range(4)]).to(torch.bfloat16)
 
 
@@ -116,7 +114,6 @@ def test_the_late_cap_reads_the_budget_at_pin_start_less_what_earlier_pinners_ow
 
 
 def test_an_earlier_pinner_owes_its_unplaced_groups_once(monkeypatch):
-    """Placed groups already leave the unpinned sum: the cap must not subtract them a second time."""
     monkeypatch.setattr(torch.Tensor, "is_pinned", lambda self: getattr(self, "_fake_pin", False))
     groups, srcs = [], []
     for _ in range(2):
@@ -126,14 +123,12 @@ def test_an_earlier_pinner_owes_its_unplaced_groups_once(monkeypatch):
         srcs.append(src)
     pinner = dm._GroupPinner(torch.nn.Module(), groups, torch.device("cpu"))
     assert pinner.outstanding_bytes() == 8 << 20
-    srcs[0]._fake_pin = True  # the first group is placed
+    srcs[0]._fake_pin = True
     pinner.pinned = 4 << 20
     assert pinner.outstanding_bytes() == 4 << 20
     capped = dm._GroupPinner(torch.nn.Module(), groups, torch.device("cpu"), byte_cap = 6 << 20)
     capped.pinned = 4 << 20
-    assert (
-        capped.outstanding_bytes() == 2 << 20
-    )  # what the cap has left, not the whole remaining group
+    assert capped.outstanding_bytes() == 2 << 20
 
 
 def test_a_callable_cap_is_read_when_the_pinner_runs(monkeypatch):
@@ -248,7 +243,7 @@ def test_the_streaming_tier_pins_a_video_encoder_that_fits_its_registered_bytes(
     x = torch.randn(4, 1500, dtype = torch.bfloat16, device = "cuda")
     with torch.no_grad():
         ref = _encoder().to("cuda")(x)
-    host(20)  # 18 MiB registered + a few KiB of blocks fit; the 32 MiB power-of-two price did not
+    host(20)
     pipe = _streaming_video_pipe()
     dm._apply_streaming_offload(pipe, "cuda", None)
     assert dm.start_background_pins(pipe) == 2
@@ -266,11 +261,11 @@ def test_the_streaming_tier_pins_the_prefix_free_at_pin_start(host, monkeypatch)
     x = torch.randn(4, 1500, dtype = torch.bfloat16, device = "cuda")
     with torch.no_grad():
         ref = _encoder().to("cuda")(x)
-    host(2)  # the plan: the blocks fit, the encoder does not
+    host(2)
     pipe = _streaming_video_pipe()
     dm._apply_streaming_offload(pipe, "cuda", None)
     assert not any(t.is_pinned() for t in _host_copies(pipe.text_encoder))
-    host(10)  # once the load returned: two 4.3 MiB weight groups (and their bias pages) fit
+    host(10)
     assert dm.start_background_pins(pipe) == 2
     dm.finish_background_pins(pipe)
     pinned = [t.is_pinned() for t in _host_copies(pipe.text_encoder)]
@@ -303,7 +298,6 @@ class _Writes:
 
 
 def _plan_only(monkeypatch, mib):
-    """CPU: run the pin plan of a video load with every device-side step stubbed; returns the deferred pins."""
     pytest.importorskip("diffusers.hooks")
     import sys
 
@@ -371,20 +365,52 @@ def _te_deferrals(pipe, deferred):
     return [cap for module, cap in deferred if module is pipe.text_encoder]
 
 
-@pytest.mark.parametrize("tier", ["group", "streaming"])
-def test_a_first_load_writing_its_cast_cache_pins_no_encoder_prefix(monkeypatch, tier):
-    deferred = _plan_only(
-        monkeypatch, 10
-    )  # 18 MiB registered, 32 MiB power-of-two: neither fits whole
-    pipe = _streaming_video_pipe()
-    dm.note_cast_cache_writes(pipe, _Writes(finished = False))
+def _plan_video(pipe, tier):
     if tier == "group":
         dm._apply_group_offload(
             pipe, "cuda", None, stream_text_encoders = True, stream_transformer = True
         )
     else:
         dm._apply_streaming_offload(pipe, "cuda", None)
-    assert _te_deferrals(pipe, deferred) == []  # what main does: the encoder streams unpinned
+
+
+@pytest.mark.parametrize("tier", ["group", "streaming"])
+def test_a_first_load_writing_its_cast_cache_pins_the_encoder_prefix_late(monkeypatch, tier):
+    deferred = _plan_only(
+        monkeypatch, 10
+    )  # 18 MiB registered, 32 MiB power-of-two: neither fits whole
+    pipe = _streaming_video_pipe()
+    dm.note_cast_cache_writes(pipe, _Writes(finished = False))
+    _plan_video(pipe, tier)
+    caps = _te_deferrals(pipe, deferred)
+    # The cap is read at pinner start, against host RAM free once the load has returned.
+    assert len(caps) == 1 and callable(caps[0])
+
+
+@pytest.mark.parametrize("tier", ["group", "streaming"])
+@pytest.mark.parametrize("env", ["VIDEO_FIRST_LOAD_PREFIX_ENV", "VIDEO_EXACT_PIN_PLAN_ENV"])
+def test_the_first_load_prefix_kill_switches(monkeypatch, tier, env):
+    deferred = _plan_only(monkeypatch, 10)
+    monkeypatch.setenv(getattr(dm, env), "0")
+    pipe = _streaming_video_pipe()
+    dm.note_cast_cache_writes(pipe, _Writes(finished = False))
+    _plan_video(pipe, tier)
+    assert _te_deferrals(pipe, deferred) == []
+
+
+@pytest.mark.parametrize("tier", ["group", "streaming"])
+def test_a_first_load_cap_returns_the_freed_heap_before_reading_the_budget(monkeypatch, tier):
+    deferred = _plan_only(monkeypatch, 10)
+    order = []
+    monkeypatch.setattr(dm, "trim_host_heap_after_load", lambda *a, **k: order.append("trim"))
+    monkeypatch.setattr(
+        dm, "_streamed_pin_leftover_mib", lambda *a, **k: order.append("budget") or 7
+    )
+    pipe = _streaming_video_pipe()
+    dm.note_cast_cache_writes(pipe, _Writes(finished = False))
+    _plan_video(pipe, tier)
+    (cap,) = _te_deferrals(pipe, deferred)
+    assert cap() == 7 << 20 and order == ["trim", "budget"]
 
 
 @pytest.mark.parametrize("tier", ["group", "streaming"])
@@ -401,7 +427,7 @@ def test_a_returning_load_pins_the_encoder_prefix(monkeypatch, tier, writes):
     else:
         dm._apply_streaming_offload(pipe, "cuda", None)
     caps = _te_deferrals(pipe, deferred)
-    assert len(caps) == 1 and callable(caps[0])  # the late prefix cap
+    assert len(caps) == 1 and callable(caps[0])
 
 
 def test_the_pending_write_gate_reads_done_and_survives_a_broken_record():

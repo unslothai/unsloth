@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unreadable samples are None, never 0.0, so no fabricated floor reaches rss_growth_mb."""
+"""Unreadable samples are None, never 0.0, so rss_growth_mb gets no fake floor."""
 
 from __future__ import annotations
 
@@ -30,7 +30,6 @@ def snapshot_children(root_pid: int) -> dict:
 
 
 def new_roots(root_pid: int, before: dict) -> list:
-    """Processes under `root_pid` that were not there in `before`, topmost first."""
     if psutil is None:
         return []
     after = snapshot_children(root_pid)
@@ -65,9 +64,7 @@ def tree_rss_mb(roots: list) -> Optional[float]:
 
 
 class RssSampler:
-    """Samples on a THREAD, because the driver is blocked inside Playwright's sync API for the
-    whole run and cannot sample anything itself. Touches no Playwright object, only psutil, so it
-    is safe alongside the sync API's greenlet."""
+    """Thread because the sync API blocks the driver; safe as it touches only psutil."""
 
     def __init__(
         self,
@@ -114,9 +111,6 @@ class RssSampler:
         return usable[-1] if usable else None
 
     def growth_mb(self) -> Optional[float]:
-        """Peak minus the FIRST reading of this run, not minus zero. A browser that is already up
-        carries a base footprint that has nothing to do with the thread, and the run before this
-        one in the same browser leaves its own. What is claimed is what this run ADDED."""
         usable = [v for _, v in self.samples if v is not None]
         if len(usable) < 2:
             return None

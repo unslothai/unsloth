@@ -1,23 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Chat pins survive browser lifecycle changes and synchronize between clients.
-
-Loads the production store and lifecycle hook through Vite, with browser requests
-served by the real chat-settings routes against temporary SQLite. No model or
-running Unsloth installation is required, and no existing user data is touched.
-The delayed-read cases put an optimistic edit behind an in-flight request; merely
-adding keepalive to the eventual write cannot make those cases pass.
-
-Prerequisites: frontend npm dependencies, Chromium installed by Playwright, and
-Python packages playwright, fastapi, httpx, pyjwt, argon2-cffi, cryptography, huggingface_hub,
-python-multipart, and structlog. Run from any directory:
-
-    python tests/studio/playwright_pinned_chat_persistence.py
-
-PLAYWRIGHT_CHROMIUM_EXECUTABLE optionally selects an already installed browser.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -87,8 +70,7 @@ window.ready = true;
 
 
 def settings_client(home: Path):
-    # Import the actual route file without importing routes/__init__.py, whose
-    # application-wide registry eagerly loads unrelated training dependencies.
+    # Import the route file directly: routes/__init__.py eagerly loads training deps.
     os.environ["UNSLOTH_STUDIO_HOME"] = str(home)
     os.environ["UNSLOTH_STUDIO_DISABLE_DEVICE_PROBE"] = "1"
     sys.path.insert(0, str(BACKEND))
@@ -153,7 +135,7 @@ async def exercise_browser(url: str, client) -> list[str]:
                         await state["release"].wait()
                     if state["old_backend"]:
                         if urlsplit(request.url).path.startswith("/api/chat/pins"):
-                            # Reverse proxies and older servers may return plain text.
+                            # Proxies and older servers may return plain text.
                             await route.fulfill(
                                 status = missing_route_status,
                                 body = "Missing endpoint",
@@ -192,7 +174,7 @@ async def exercise_browser(url: str, client) -> list[str]:
                         content = request.post_data,
                         headers = {"Content-Type": "application/json"},
                     )
-                    # Reload/signout can abort the intentionally delayed read.
+                    # Reload/signout can abort the delayed read.
                     try:
                         await route.fulfill(
                             status = response.status_code,
@@ -206,8 +188,7 @@ async def exercise_browser(url: str, client) -> list[str]:
                 await page.route("**/api/chat/settings**", serve)
                 await page.route("**/api/chat/pins**", serve)
                 page.on("pageerror", lambda error: errors.append(str(error)))
-                # Supported older WebKit versions lack these static helpers.
-                # Keep every lifecycle scenario on that API feature floor.
+                # Older WebKit lacks these AbortSignal helpers.
                 await page.add_init_script("""
                   Object.defineProperty(AbortSignal, 'any', {value: undefined, configurable: true});
                   Object.defineProperty(AbortSignal, 'timeout', {value: undefined, configurable: true});
@@ -286,8 +267,7 @@ async def exercise_browser(url: str, client) -> list[str]:
                 assert server_pins() == expected
             passed.append("queued pin and unpin survive reload")
 
-            # A component cleanup is not itself a session change (StrictMode
-            # and remounts also run it), so an unconfirmed edit must survive.
+            # Unmount cleanup is not a session change; unconfirmed edits must survive remounts.
             await delay_focus_read(page, state)
             await page.evaluate(
                 "window.pins.usePinnedChatsStore.getState().togglePin('survives-remount'); window.unmountSync()"
@@ -326,8 +306,7 @@ async def exercise_browser(url: str, client) -> list[str]:
             )
             passed.append("focus refresh synchronizes isolated browser clients")
 
-            # Same-origin session changes use storage events instead of the
-            # in-document auth events emitted by clearAuthTokens.
+            # Same-origin changes use storage events, not clearAuthTokens' in-document events.
             sibling = await context.new_page()
             await sibling.goto(url)
             await sibling.wait_for_function("window.ready === true")
@@ -345,8 +324,6 @@ async def exercise_browser(url: str, client) -> list[str]:
             )
             passed.append("cross-tab session changes reset and rehydrate pins")
 
-            # A supported old backend initially preserves local pins. Once it
-            # is upgraded, the open page must resume shared persistence.
             _, compatible, compatibility = await new_client(
                 legacy = ["local-before-upgrade"], old_backend = True, missing_route_status = 405
             )
@@ -361,9 +338,7 @@ async def exercise_browser(url: str, client) -> list[str]:
             assert "after-server-upgrade" in server_pins()
             passed.append("old-server fallback resumes synchronization after upgrade")
 
-            # Downgrading after reading server pins must preserve that baseline.
-            # Keep explicit local changes across reload, then replay against the
-            # upgraded server's newer list without replacing another client edit.
+            # A downgrade must keep the server baseline; local changes replay onto the newer list.
             save_server_pins(["downgrade-a", "downgrade-b"])
             _, downgraded, downgrade = await new_client()
             await mount(downgraded)
@@ -392,9 +367,7 @@ async def exercise_browser(url: str, client) -> list[str]:
                 "downgrade preserves server pins and reload replays ordered offline changes after upgrade"
             )
 
-            # Browser pin migration can beat the independent legacy thread
-            # import. Retry the original IDs after import, while tombstones keep
-            # an explicit unpin from being undone by later refreshes or reloads.
+            # Pin migration can beat legacy thread import; retry IDs, and tombstones keep unpins.
             save_server_pins([])
             _, delayed_import, _ = await new_client(legacy = ["legacy-imported-later"])
             await mount(delayed_import)
@@ -430,9 +403,7 @@ async def exercise_browser(url: str, client) -> list[str]:
                 "legacy pins migrate after delayed thread import and explicit unpins do not resurrect"
             )
 
-            # Pre-session-mark auth storage must gain a stable scope before a
-            # durable intent is saved. Hourly token rotation preserves that
-            # scope, including while navigation interrupts a pending request.
+            # A durable intent needs a stable auth scope that survives token rotation.
             _, old_auth, old_auth_state = await new_client()
             await old_auth.evaluate("localStorage.removeItem('unsloth_auth_session_mark')")
             await mount(old_auth)

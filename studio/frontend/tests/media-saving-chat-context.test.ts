@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// While a media load POST is pending the backend may save the chat context first, and the toast
-// says so. Every other phase then describes the PREVIOUS model, so only the save is rendered.
+// The backend may save chat context during a media load; other phases describe the previous model.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -66,11 +65,9 @@ for (const [path, read] of [
     const source = readSrc(path);
     for (const pin of [
       'if (p.phase === "saving_chat_context") {',
-      'title="Saving chat context…"',
-      `message="Saving the chat model's context so it can resume after this load."`,
-      // The same toast id, keeping Cancel, fenced on a cancel or a newer load.
-      "if (startSeq === cancelSeq.current && startLoad === loadSeq.current && loadToastId.current != null) {",
-      "toast(null, loadToastArgs(SAVING_PROGRESS, loadToastId.current, cancelLoadFromToast));",
+      'title: "Saving chat context…",',
+      `message: "Saving the chat model's context so it can resume after this load.",`,
+      "if (startSeq === cancelSeq.current && startLoad === loadSeq.current) {\n          loadToast.update(SAVING_PROGRESS);",
     ]) {
       assert.ok(source.includes(pin), `missing: ${pin}`);
     }
@@ -78,7 +75,7 @@ for (const [path, read] of [
       source.indexOf("const handleLoad = useCallback("),
     );
     const order = [
-      "loadToastId.current = toast(",
+      "loadToast.open(IDLE_PROGRESS, pickToast.take(pickToastId));",
       `const savePoll = watchSavingPhase(${read}, () => {`,
       "const answer = await startRequest;",
       "savePoll.stop();",

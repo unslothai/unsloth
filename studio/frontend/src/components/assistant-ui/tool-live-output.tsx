@@ -3,28 +3,21 @@
 
 "use client";
 
-import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
-import { useToolOutputFor, useToolPaneScope } from "@/features/chat";
+import { useToolOutput } from "@/features/chat";
 import { stripAnsi, tailToolOutput } from "@/lib/strip-ansi";
 import { useEffect, useMemo, useRef } from "react";
+import { ToolOutputText } from "./tool-output-text";
 
-/** Fed by `tool_output` SSE events; mounted only while running. */
 export function ToolLiveOutput({ toolCallId }: { toolCallId: string }) {
-  const paneScope = useToolPaneScope();
-  const output = useToolOutputFor(
-    useChatRuntimeStore((s) => s.toolLiveOutput),
-    paneScope,
-    toolCallId,
-  );
+  const output = useToolOutput("toolLiveOutput", toolCallId);
   return output ? <ToolLiveOutputPane output={output} /> : null;
 }
 
-/** Presentational production pane, exported so browser smoke tests this exact path. */
 export function ToolLiveOutputPane({ output }: { output: string }) {
   const scrollRef = useRef<HTMLPreElement>(null);
   const pinnedToBottom = useRef(true);
 
-  // The stream can reach hundreds of KB; render only the clean tail while live.
+  // Live output can reach hundreds of KB; render only the clean tail.
   const visible = useMemo(
     () => tailToolOutput(stripAnsi(output)).visible,
     [output],
@@ -54,7 +47,7 @@ export function ToolLiveOutputPane({ output }: { output: string }) {
         onScroll={handleScroll}
         className="mt-1 max-h-60 overflow-auto whitespace-pre-wrap break-words font-mono text-xs"
       >
-        {visible}
+        <ToolOutputText text={visible} />
       </pre>
     </div>
   );

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""gc.freeze() scope around Trainer.train(): CPU only, the module is loaded by path (no unsloth import)."""
-
 import ast
 import gc
 import importlib.util
@@ -26,11 +24,13 @@ def _load_scope():
 @pytest.fixture
 def scope(monkeypatch):
     monkeypatch.delenv("UNSLOTH_GC_FREEZE", raising = False)
-    if gc.get_freeze_count() != 0:
-        pytest.skip("something in this process already froze the heap")
+    was_frozen = gc.get_freeze_count() != 0
+    gc.unfreeze()
     module = _load_scope()
     yield module
     gc.unfreeze()
+    if was_frozen:
+        gc.freeze()
     assert module._depth == 0
 
 
@@ -56,6 +56,16 @@ def test_frozen_during_train_unfrozen_after(scope):
     t = Trainer()
     assert t.train() == "done"
     assert t.seen > 0
+    assert gc.get_freeze_count() == 0
+
+
+def test_frozen_after_an_earlier_collection(scope):
+    # Python 3.12 counts its own immortal objects as frozen: not a caller's freeze.
+    gc.collect()
+    Trainer = _make_trainer(scope)
+    t = Trainer()
+    t.train()
+    assert t.seen > 2048
     assert gc.get_freeze_count() == 0
 
 
@@ -91,7 +101,6 @@ def test_nested_train_freezes_once(scope, monkeypatch):
 
     def body(self, depth = 0):
         if depth < 2:
-            # Same shape as the RL resume guard / per-instance wrappers: call train() again.
             type(self).train(self, depth + 1)
             inner_after[depth] = gc.get_freeze_count()
         return depth
@@ -99,7 +108,6 @@ def test_nested_train_freezes_once(scope, monkeypatch):
     Trainer = _make_trainer(scope, body)
     Trainer().train()
     assert calls == {"freeze": 1, "unfreeze": 1}
-    # The inner returns must not have unfrozen the outer scope.
     assert inner_after[0] > 0 and inner_after[1] > 0
     assert gc.get_freeze_count() == 0
 
@@ -132,17 +140,46 @@ def test_wrapper_captured_after_install_freezes_once(scope, monkeypatch):
     assert gc.get_freeze_count() == 0
 
 
-def test_external_freeze_is_left_alone(scope):
+def test_external_freeze_is_left_alone(scope, monkeypatch):
     gc.collect()
     gc.freeze()
-    before = gc.get_freeze_count()
-    assert before > 0
+    assert gc.get_freeze_count() > 0
+    calls = {"collect": 0, "freeze": 0, "unfreeze": 0}
+    for name in calls:
+
+        def spy(
+            *args,
+            _real = getattr(gc, name),
+            _name = name,
+            **kwargs,
+        ):
+            calls[_name] += 1
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(scope.gc, name, spy)
     Trainer = _make_trainer(scope)
     t = Trainer()
     t.train()
-    # Not ours: still frozen after train(), and train() did not freeze anything on top.
-    assert t.seen == before
-    assert gc.get_freeze_count() == before
+    # A frozen object freed by refcount lowers the count, so it is not compared.
+    assert calls == {"collect": 0, "freeze": 0, "unfreeze": 0}
+    assert t.seen > 0
+    assert gc.get_freeze_count() > 0
+
+
+def test_freeze_count_falls_when_a_frozen_object_is_freed():
+    was_frozen = gc.get_freeze_count() != 0
+    gc.unfreeze()
+    try:
+        gc.collect()
+        held = [[] for _ in range(8)]
+        gc.freeze()
+        before = gc.get_freeze_count()
+        del held
+        assert gc.get_freeze_count() < before
+    finally:
+        gc.unfreeze()
+        if was_frozen:
+            gc.freeze()
 
 
 def test_gc_enabled_state_preserved(scope):
@@ -179,7 +216,6 @@ def test_install_is_idempotent(scope):
     class Sub(Trainer):
         pass
 
-    # A subclass without its own train() is covered through the base; nothing to wrap.
     assert scope.patch_trainer_train_gc_scope(Sub) is False
     assert "train" not in Sub.__dict__
 
@@ -189,7 +225,7 @@ def test_cycle_dropped_after_train_is_collected(scope):
     ref = weakref.ref(obj)
 
     def body(self):
-        # While frozen, a dropped pre-existing cycle is not collectable: this is why we must unfreeze.
+        # While frozen, a dropped pre-existing cycle is not collectable.
         holder = self.holder
         self.holder = None
         del holder
@@ -202,7 +238,6 @@ def test_cycle_dropped_after_train_is_collected(scope):
     del obj
     t.train()
     assert t.alive_while_frozen
-    # Notebook pattern after training: `del model; gc.collect()` must free it.
     gc.collect()
     assert ref() is None
 
@@ -210,8 +245,7 @@ def test_cycle_dropped_after_train_is_collected(scope):
 def test_utils_installs_on_transformers_trainer_at_import():
     with open(_UTILS_PATH, encoding = "utf-8") as f:
         tree = ast.parse(f.read())
-    # A module-level call, so it runs before llama.py's PatchFastRL captures `train` for the
-    # RL resume guard (a later install would be bypassed by that captured reference).
+    # Must be module-level, to run before llama.py's PatchFastRL captures `train`.
     found = False
     for node in tree.body:
         if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
@@ -219,3 +253,66 @@ def test_utils_installs_on_transformers_trainer_at_import():
             if isinstance(func, ast.Name) and func.id == "_patch_trainer_train_gc_scope":
                 found = ast.unparse(node.value.args[0]) == "transformers.trainer.Trainer"
     assert found
+
+
+def _callback_trainer_class():
+    class CallbackTrainer:
+        def __init__(self, steps = 3):
+            self.callbacks = []
+            self.steps = steps
+            self.freeze_counts = []
+
+        def add_callback(self, callback):
+            self.callbacks.append(callback)
+
+        def remove_callback(self, callback):
+            self.callbacks.remove(callback)
+
+        def train(self):
+            self.freeze_at_start = gc.get_freeze_count()
+            for _ in range(self.steps):
+                self.junk = [_Cycle() for _ in range(1000)]
+                for callback in self.callbacks:
+                    callback.on_step_end(None, None, None)
+                self.freeze_counts.append(gc.get_freeze_count())
+            return "done"
+
+    return CallbackTrainer
+
+
+def test_heap_refrozen_after_first_step(scope):
+    pytest.importorskip("transformers")
+    Trainer = _callback_trainer_class()
+    assert scope.patch_trainer_train_gc_scope(Trainer) is True
+    t = Trainer()
+    assert t.train() == "done"
+    first, second, third = t.freeze_counts
+    assert first >= t.freeze_at_start + 1000
+    # Refcount frees shrink the frozen count.
+    assert third <= second <= first
+    assert gc.get_freeze_count() == 0
+    assert t.callbacks == []
+
+
+def test_after_step_opt_out(scope, monkeypatch):
+    pytest.importorskip("transformers")
+    monkeypatch.setenv("UNSLOTH_GC_FREEZE_AFTER_STEP", "0")
+    Trainer = _callback_trainer_class()
+    assert scope.patch_trainer_train_gc_scope(Trainer) is True
+    t = Trainer()
+    t.train()
+    assert max(t.freeze_counts) <= t.freeze_at_start
+    assert gc.get_freeze_count() == 0
+
+
+def test_after_step_needs_an_owned_freeze(scope):
+    assert scope.freeze_after_first_step() is False
+    gc.freeze()
+    try:
+        Trainer = _callback_trainer_class()
+        scope.patch_trainer_train_gc_scope(Trainer)
+        t = Trainer()
+        t.train()
+        assert t.callbacks == [] and max(t.freeze_counts) <= t.freeze_at_start
+    finally:
+        gc.unfreeze()

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Patched TRL configs must stay picklable by `torch.save`, and the file must load without Unsloth."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -26,7 +24,7 @@ def patched():
 
 
 def _make(config_class, output_dir):
-    """Pins CPU, since TRL turns bf16=None into True and transformers refuses without an accelerator."""
+    """Pins CPU: TRL turns bf16=None into True, which transformers refuses without an accelerator."""
     kwargs = {"output_dir": str(output_dir)}
     declared = (
         {field.name for field in dataclasses.fields(config_class)}
@@ -79,8 +77,6 @@ def test_torch_save_load_round_trip(patched, tmp_path, use_pristine):
 
 
 def test_checkpoint_loads_without_unsloth(patched, tmp_path):
-    """The whole point of pickling under the TRL name: a checkpoint written here
-    has to open on a machine that only has transformers and TRL."""
     torch = pytest.importorskip("torch")
 
     path = tmp_path / "training_args.bin"
@@ -121,9 +117,7 @@ def test_checkpoint_loads_without_unsloth(patched, tmp_path):
 
 
 def test_training_arguments_conversion_keeps_unsloth_fields(patched, tmp_path):
-    """TRL converts a plain `TrainingArguments` with `args = SFTConfig(**dict_args)`.
-    That has to land on the Unsloth subclass, or the config reaches the trainer
-    without the fields the patched trainer reads (unslothai/unsloth#3931)."""
+    """unslothai/unsloth#3931"""
     pytest.importorskip("transformers")
     from transformers import TrainingArguments
 
@@ -156,7 +150,6 @@ def test_training_arguments_conversion_keeps_unsloth_fields(patched, tmp_path):
 
 
 def test_every_patched_config_pickles_portably(tmp_path):
-    """Sweep: no patched config may pickle under a compiled-cache module."""
     import trl
     import unsloth  # noqa: F401
 
@@ -179,8 +172,6 @@ def test_every_patched_config_pickles_portably(tmp_path):
 
 
 def _assert_the_patch_applied(patched):
-    """Names the patcher on failure: a failed patch leaves trl.SFTConfig pristine and the tests
-    misreport."""
     assert getattr(patched, "_unsloth_patched_rl_config", False), (
         f"trl.SFTConfig is {patched.__name__!r} from {patched.__module__!r} but carries "
         "no _unsloth_patched_rl_config, so Unsloth's RL patch fell back and these tests "
@@ -190,8 +181,6 @@ def _assert_the_patch_applied(patched):
 
 
 def test_patched_config_still_subclasses_the_pristine_one(patched):
-    """The generated class is renamed onto TRL's name, which must not tempt a
-    later patching pass into making it its own base."""
     _assert_the_patch_applied(patched)
     base = patched.__mro__[1]
     assert base is not patched
@@ -201,7 +190,6 @@ def test_patched_config_still_subclasses_the_pristine_one(patched):
 
 
 def test_reducer_registration_is_idempotent(patched, tmp_path):
-    """Patching can run more than once; it must not stack reducers or recurse."""
     import copyreg
 
     from unsloth.models.rl import _patch_trl_rl_trainers
@@ -217,7 +205,6 @@ def test_reducer_registration_is_idempotent(patched, tmp_path):
 
 
 def test_a_displaced_sibling_wrapper_is_covered(patched, tmp_path):
-    """TRL's shim configs are siblings of the patched class, so a subclass-only guard misses them."""
     import copyreg
 
     from unsloth.models.rl import (
@@ -247,8 +234,6 @@ def test_a_displaced_sibling_wrapper_is_covered(patched, tmp_path):
 
 
 def test_an_unrelated_class_is_not_reduced_through_the_patched_one(patched):
-    """Unrelated classes must not be rebuilt as the patched class, which would silently drop their
-    fields."""
     import copyreg
 
     from unsloth.models.rl import _register_config_pickle_fallback
@@ -260,7 +245,7 @@ def test_an_unrelated_class_is_not_reduced_through_the_patched_one(patched):
     assert _Unrelated not in copyreg.dispatch_table
 
 
-# trl -> config -> unsloth ordering needs a fresh subprocess; unsloth is already imported here.
+# trl -> config -> unsloth ordering needs a fresh subprocess.
 
 _PRISTINE_PROBE = r"""
 import json, os, pickle, sys, tempfile
@@ -324,10 +309,8 @@ def pristine_probe(tmp_path_factory):
 
 
 def test_config_captured_before_patching_still_pickles(pristine_probe):
-    """The reported regression, in the order it was reported."""
     assert pristine_probe["pickle"] == "ok", pristine_probe["pickle"]
 
 
 def test_config_captured_before_patching_survives_torch_save(pristine_probe):
-    """Mirrors `Trainer._save`, which is where the crash surfaced."""
     assert pristine_probe["torch_round_trip"] == "ok", pristine_probe["torch_round_trip"]

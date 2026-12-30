@@ -85,8 +85,7 @@ def _patch_installer_popen(
     captured_kwargs = None,
     spawned = None,
 ):
-    """Patches Popen for the installer only, delegating the rest so the pid identity lookup keeps
-    working."""
+    """Patch Popen only for the installer; other calls pass through so the pid lookup works."""
 
     def _popen(cmd, **kw):
         if spawned is not None:
@@ -623,7 +622,7 @@ def test_start_update_reports_full_release_tag(monkeypatch, tmp_path):
         time.sleep(0.05)
     assert job["state"] == "success", job
     assert job["to_tag"] == "b9596-mix-e6f2453"
-    assert "Updated llama.cpp to b9596-mix-e6f2453." in job["message"]
+    assert "Updated Unsloth optimized llama.cpp to b9596-mix-e6f2453." in job["message"]
 
 
 def test_an_update_that_kept_the_existing_install_does_not_claim_a_new_release(
@@ -647,10 +646,97 @@ def test_an_update_that_kept_the_existing_install_does_not_claim_a_new_release(
     job = _run_start_update_to_completion()
     assert job["state"] == "success", job
     assert job["to_tag"] == "b9595-mix-aaaaaaa"
-    assert "Updated llama.cpp to" not in job["message"], job["message"]
+    assert "Updated Unsloth optimized llama.cpp to" not in job["message"], job["message"]
     assert "up to date" not in job["message"], job["message"]
     assert "could not be updated" in job["message"], job["message"]
     assert "Try again later" in job["message"], job["message"]
+
+
+def _kept_existing_setup(monkeypatch, tmp_path):
+    install_dir = tmp_path / "llama.cpp"
+    binary = _write_install(install_dir, "b9595", release_tag = "b9595-mix-aaaaaaa")
+    monkeypatch.setattr(upd, "_find_binary", lambda: binary)
+    monkeypatch.setattr(upd, "_installer_script", lambda: tmp_path / "install_llama_prebuilt.py")
+    monkeypatch.setattr(
+        freshness,
+        "_fetch_latest_release_tag",
+        lambda repo, timeout = 5.0: "b9596-mix-e6f2453",
+    )
+    monkeypatch.setattr(upd.sys, "platform", "darwin")
+    return install_dir
+
+
+def test_a_kept_existing_install_names_the_installers_reason(monkeypatch, tmp_path):
+    """#21397: the installer logs why it kept the old build; "Try again later" alone hides it."""
+    _kept_existing_setup(monkeypatch, tmp_path)
+    _patch_installer_popen(
+        monkeypatch,
+        lines = [
+            "[llama-prebuilt] prebuilt update unavailable; keeping the existing complete install\n",
+            "[llama-prebuilt] prebuilt update reason: staged prebuilt validation passed but "
+            "activation failed; restored previous install (disk quota exceeded)\n",
+        ],
+        on_start = lambda cmd: None,
+    )
+
+    job = _run_start_update_to_completion()
+    assert job["state"] == "success", job
+    assert "existing b9595-mix-aaaaaaa install was kept" in job["message"], job["message"]
+    assert "disk quota exceeded" in job["message"], job["message"]
+    assert "Try again later" in job["message"], job["message"]
+
+
+def test_a_busy_install_folder_gets_its_own_message(monkeypatch, tmp_path):
+    """#21397: installer exit 3 (EXIT_BUSY) means the tree is in use and was left as it was."""
+    _kept_existing_setup(monkeypatch, tmp_path)
+    _patch_installer_popen(
+        monkeypatch,
+        returncode = 3,
+        lines = [
+            "[llama-prebuilt] prebuilt install path is blocked by an in-use llama.cpp install\n",
+            "[llama-prebuilt] prebuilt busy reason: the existing install could not be moved "
+            "aside ([Errno 16] Device or resource busy)\n",
+        ],
+        on_start = lambda cmd: None,
+    )
+
+    job = _run_start_update_to_completion()
+    assert job["state"] == "error", job
+    text = f"{job['message']} {job['error']}"
+    assert "install folder is in use" in text, job
+    assert "existing install was kept" in text, job
+    assert "Device or resource busy" in text, job
+
+
+@pytest.mark.parametrize("in_container", [True, False])
+def test_a_docker_update_says_it_lasts_until_the_container_is_recreated(
+    monkeypatch, tmp_path, in_container
+):
+    """#21397: the image's /opt/unsloth/llama.cpp is reset when the container is recreated."""
+    from utils.paths import file_manager
+
+    install_dir = tmp_path / "llama.cpp"
+    binary = _write_install(install_dir, "b9595")
+    monkeypatch.setattr(upd, "_find_binary", lambda: binary)
+    monkeypatch.setattr(upd, "_installer_script", lambda: tmp_path / "install_llama_prebuilt.py")
+    monkeypatch.setattr(
+        freshness,
+        "_fetch_latest_release_tag",
+        lambda repo, timeout = 5.0: "b9596-mix-e6f2453",
+    )
+    monkeypatch.setattr(upd, "_DOCKER_LLAMA_DIR", Path(os.path.realpath(install_dir)))
+    monkeypatch.setattr(file_manager, "_in_container", lambda: in_container)
+    _patch_installer_popen(
+        monkeypatch,
+        on_start = lambda cmd: _write_install(install_dir, "b9596", release_tag = "b9596-mix-e6f2453"),
+    )
+
+    job = _run_start_update_to_completion()
+    assert job["state"] == "success", job
+    assert "Updated Unsloth optimized llama.cpp to b9596-mix-e6f2453." in job["message"], job[
+        "message"
+    ]
+    assert ("until the container is recreated" in job["message"]) is in_container, job["message"]
 
 
 def _run_start_update_to_completion():
@@ -977,7 +1063,7 @@ def test_start_update_already_running_refuses(monkeypatch, tmp_path):
     res = upd.start_update()
     assert res["started"] is False
     assert res["reason"] == "already_running"
-    assert res["message"] == "Another llama.cpp install is already running."
+    assert res["message"] == "Another Unsloth optimized llama.cpp install is already running."
 
 
 def test_start_update_installer_missing_refuses(monkeypatch, tmp_path):
@@ -1495,3 +1581,82 @@ def test_update_changelog_ignores_a_pair_from_a_different_install(monkeypatch, t
 
     assert result["installed_tag"] == "b10698"
     assert result["latest_tag"] == "b10800-mix-newer"
+
+
+def test_the_installer_logs_the_cpu_fallback_notice_the_update_reads():
+    from utils.prebuilt.update_flow import CPU_FALLBACK_NOTICE
+    source = (_BACKEND.parent / "install_llama_prebuilt.py").read_text(encoding = "utf-8")
+    assert source.count(CPU_FALLBACK_NOTICE) >= 2
+
+
+@pytest.mark.parametrize("notice", [True, False])
+def test_an_update_that_leaves_llama_on_the_cpu_says_so(monkeypatch, tmp_path, notice):
+    install_dir = tmp_path / "llama.cpp"
+    binary = _write_install(install_dir, "b9595")
+    monkeypatch.setattr(upd, "_find_binary", lambda: binary)
+    monkeypatch.setattr(upd, "_installer_script", lambda: tmp_path / "install_llama_prebuilt.py")
+    monkeypatch.setattr(
+        freshness, "_fetch_latest_release_tag", lambda repo, timeout = 5.0: "b9596-mix-e6f2453"
+    )
+    lines = [
+        "[llama-prebuilt] CUDA runtime wheel install failed (exit 1); llama.cpp will run on the CPU\n"
+    ]
+    _patch_installer_popen(
+        monkeypatch,
+        lines = lines if notice else [],
+        on_start = lambda cmd: _write_install(install_dir, "b9596", release_tag = "b9596-mix-e6f2453"),
+    )
+    job = _run_start_update_to_completion()
+    assert job["state"] == "success", job
+    assert "Updated Unsloth optimized llama.cpp to b9596-mix-e6f2453." in job["message"]
+    assert ("Repair installation" in job["message"]) is notice
+
+
+def _backend_move_update(monkeypatch, tmp_path, new_asset):
+    install_dir = tmp_path / "llama.cpp"
+    binary = _write_install(
+        install_dir,
+        "b13146",
+        asset = "llama-b13146-bin-win-vulkan-x64.zip",
+        release_tag = "b13146-mix-b2e591c",
+        llama_backend = "auto",
+    )
+    monkeypatch.setattr(upd, "_find_binary", lambda: binary)
+    monkeypatch.setattr(upd, "_installer_script", lambda: tmp_path / "install_llama_prebuilt.py")
+    monkeypatch.setattr(
+        freshness,
+        "_fetch_latest_release_tag",
+        lambda repo, timeout = 5.0: "b13171-mix-8dc11a8",
+    )
+
+    def _on_start(cmd):
+        _write_install(
+            install_dir,
+            "b13171",
+            asset = new_asset,
+            release_tag = "b13171-mix-8dc11a8",
+            llama_backend = "auto",
+        )
+
+    _patch_installer_popen(monkeypatch, on_start = _on_start)
+    job = _run_start_update_to_completion()
+    assert job["state"] == "success", job
+    return job
+
+
+def test_an_update_that_moves_the_backend_says_so(monkeypatch, tmp_path):
+    """#24472: Automatic detection on update landed ROCm where Vulkan ran; the job must name it."""
+    job = _backend_move_update(monkeypatch, tmp_path, "llama-b13171-bin-win-hip-gfx1151-x64.zip")
+    assert "Updated Unsloth optimized llama.cpp to b13171-mix-8dc11a8." in job["message"], job[
+        "message"
+    ]
+    assert "from Vulkan to ROCm" in job["message"], job["message"]
+    assert "choose Vulkan in Settings" in job["message"], job["message"]
+
+
+def test_an_update_on_the_same_backend_adds_no_note(monkeypatch, tmp_path):
+    job = _backend_move_update(monkeypatch, tmp_path, "llama-b13171-bin-win-vulkan-x64.zip")
+    assert "Updated Unsloth optimized llama.cpp to b13171-mix-8dc11a8." in job["message"], job[
+        "message"
+    ]
+    assert "Automatic backend selection" not in job["message"], job["message"]

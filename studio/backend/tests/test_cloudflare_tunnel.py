@@ -7,6 +7,7 @@ import ast
 import errno
 import importlib.util
 import io
+import logging
 import os
 import ssl
 import sys
@@ -19,6 +20,7 @@ from pathlib import Path
 from typing import Optional
 
 import pytest
+from own_thread_sleep import own_thread_sleep
 
 _BACKEND = Path(__file__).resolve().parent.parent
 _CT_PY = _BACKEND / "cloudflare_tunnel.py"
@@ -467,6 +469,8 @@ def test_reader_ignores_api_endpoint_failure_line():
 
 
 class _FakeResponse:
+    status = 200
+
     def __init__(self, body):
         self._body = body
 
@@ -551,7 +555,7 @@ def test_wait_for_dns_delays_first_query(monkeypatch):
         return _FakeResponse(b'{"Status":0,"Answer":[{"data":"104.16.0.1"}]}')
 
     _patch_urlopen(monkeypatch, handler)
-    monkeypatch.setattr(ct.time, "sleep", lambda s: order.append(("sleep", s)))
+    monkeypatch.setattr(ct.time, "sleep", own_thread_sleep(lambda s: order.append(("sleep", s))))
     ct._wait_for_dns("words.trycloudflare.com", ct.time.monotonic() + 30)
     assert ct._DNS_INITIAL_GRACE >= 1.0
     assert order[0] == ("sleep", ct._DNS_INITIAL_GRACE)
@@ -568,7 +572,9 @@ def test_wait_for_dns_is_capped_below_the_probe_deadline(monkeypatch):
 
     _patch_urlopen(monkeypatch, handler)
     monkeypatch.setattr(ct.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(ct.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    monkeypatch.setattr(
+        ct.time, "sleep", own_thread_sleep(lambda s: clock.__setitem__(0, clock[0] + s))
+    )
     ct._wait_for_dns("words.trycloudflare.com", 300.0)
     assert calls
     assert clock[0] <= ct._DNS_WAIT_MAX + ct._DNS_POLL_DELAY
@@ -710,6 +716,36 @@ def test_edge_probe_selects_the_tunnel_by_sni(monkeypatch):
     assert b"Host: words.trycloudflare.com\r\n" in seen["request"]
 
 
+def _long_health_body() -> bytes:
+    # ModelScope hub source: /api/health carries a ~20 KB page map after the leading fields.
+    return (
+        b'{"status":"healthy","service":"Unsloth UI Backend","modelscope_pages":{"aliases":"'
+        + b"x" * 20000
+        + b'"}}'
+    )
+
+
+def test_edge_probe_accepts_a_health_body_longer_than_the_read_limit(monkeypatch):
+    _fake_edge(monkeypatch, _edge_response(b"200 OK", _long_health_body()))
+    assert ct._probe_edge("104.16.0.1", "words.trycloudflare.com") is True
+
+
+def test_the_marker_in_a_cut_off_body_is_not_taken_from_another_service():
+    assert ct._is_studio_health(_long_health_body()[: ct._PUBLIC_PROBE_READ_LIMIT]) is True
+    assert ct._is_studio_health(b'{"service":"something else","x":"' + b"y" * 5000) is False
+    assert ct._is_studio_health(b"<html>error 1033</html>") is False
+    assert ct._is_studio_health(b'{"service":"something else"}') is False
+
+
+def test_verify_public_url_accepts_a_long_health_body(monkeypatch):
+    _patch_urlopen(
+        monkeypatch, lambda req: _FakeResponse(_long_health_body()[: ct._PUBLIC_PROBE_READ_LIMIT])
+    )
+    monkeypatch.setattr(ct, "_verify_through_edge", lambda *_a: False)
+    monkeypatch.setattr(ct, "_wait_for_dns", lambda *_a: None)
+    assert ct.verify_public_url("https://words.trycloudflare.com") is True
+
+
 def test_edge_probe_rejects_the_cloudflare_error_page(monkeypatch):
     _fake_edge(monkeypatch, _edge_response(b"530 ", b"<html>error 1033</html>"))
     assert ct._probe_edge("104.16.0.1", "words.trycloudflare.com") is False
@@ -782,7 +818,9 @@ def test_edge_verification_stops_at_the_deadline_mid_pass(monkeypatch):
     monkeypatch.setattr(ct, "_edge_addresses", lambda: ["104.16.0.1", "104.16.0.2"])
     monkeypatch.setattr(ct, "_probe_edge", probe)
     monkeypatch.setattr(ct.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(ct.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    monkeypatch.setattr(
+        ct.time, "sleep", own_thread_sleep(lambda s: clock.__setitem__(0, clock[0] + s))
+    )
     assert ct._verify_through_edge("words.trycloudflare.com", 3.0) is False
     assert timeouts == [3.0]
 
@@ -792,11 +830,40 @@ def test_edge_verification_leaves_the_fallback_room_in_the_deadline(monkeypatch)
     monkeypatch.setattr(ct, "_edge_addresses", lambda: ["104.16.0.1"])
     monkeypatch.setattr(ct, "_probe_edge", lambda *_a: False)
     monkeypatch.setattr(ct.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(ct.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    monkeypatch.setattr(
+        ct.time, "sleep", own_thread_sleep(lambda s: clock.__setitem__(0, clock[0] + s))
+    )
     assert ct._verify_through_edge("words.trycloudflare.com", 300.0) is False
     assert clock[0] <= ct._EDGE_WAIT_MAX + ct._EDGE_PROBE_RETRY_DELAY
     left = ct._PUBLIC_PROBE_TIMEOUT - ct._EDGE_WAIT_MAX - ct._DNS_WAIT_MAX
     assert left >= 5 * ct._PUBLIC_PROBE_RETRY_DELAY
+
+
+def test_edge_that_starts_serving_35s_after_registration_verifies(monkeypatch):
+    clock = [0.0]
+
+    def probe(
+        _address,
+        _host,
+        _timeout = None,
+    ):
+        clock[0] += 0.2
+        return clock[0] >= 35.0
+
+    def dns(_host, deadline):
+        clock[0] = min(deadline, clock[0] + ct._DNS_WAIT_MAX)
+
+    monkeypatch.setattr(ct, "_edge_addresses", lambda: ["104.16.0.1"])
+    monkeypatch.setattr(ct, "_probe_edge", probe)
+    monkeypatch.setattr(ct, "_wait_for_dns", dns)
+    _patch_urlopen(
+        monkeypatch, lambda req: (_ for _ in ()).throw(OSError("Name or service not known"))
+    )
+    monkeypatch.setattr(ct.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        ct.time, "sleep", own_thread_sleep(lambda s: clock.__setitem__(0, clock[0] + s))
+    )
+    assert ct.verify_public_url("https://words.trycloudflare.com") is True
 
 
 def test_blocked_edge_falls_back_to_the_hostname(monkeypatch):
@@ -1170,6 +1237,47 @@ def _no_url_stub(
     return _Stub
 
 
+def _rate_limited_stub(attempts):
+    class _Stub:
+        def __init__(
+            self,
+            port,
+            binary,
+            protocol = None,
+            origin_host = "localhost",
+        ):
+            self.url = None
+            attempts.append(protocol)
+
+        def start(self):
+            pass
+
+        def wait_for_ready(self, timeout):
+            return None
+
+        def stop(self):
+            pass
+
+        def output_tail(self):
+            return "quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed"
+
+    return _Stub
+
+
+def test_a_rate_limited_start_is_reported_as_such_and_not_retried(monkeypatch):
+    attempts, slept = [], []
+    monkeypatch.setattr(ct, "ensure_cloudflared", lambda: "/bin/cloudflared")
+    monkeypatch.setattr(ct, "CloudflareTunnel", _rate_limited_stub(attempts))
+    monkeypatch.setattr(ct, "_wait_before_retry", lambda d: slept.append(d) or False)
+    try:
+        assert ct.start_studio_tunnel(8080) is None
+        assert attempts == [None]
+        assert slept == []
+        assert ct.get_studio_tunnel_status()["error"] == ct.RATE_LIMITED_ERROR
+    finally:
+        ct.stop_studio_tunnel()
+
+
 def test_start_studio_tunnel_retries_when_no_url(monkeypatch):
     attempts, slept = [], []
     monkeypatch.setattr(ct, "ensure_cloudflared", lambda: "/bin/cloudflared")
@@ -1388,6 +1496,7 @@ def _run_print_cloudflare_line(
         "_cloudflare_url": cloudflare_url,
         "_public_reachable": public_reachable,
         "_cloudflare_requested": cloudflare_requested,
+        "_cloudflare_pending": False,
         "_cloudflare_flag": cloudflare_flag,
         "print": lambda *a, **k: captured.append(" ".join(str(x) for x in a)),
     }
@@ -1646,8 +1755,7 @@ def test_download_does_not_retry_a_timeout(monkeypatch, tmp_path):
 
 
 def test_download_does_not_retry_a_permanent_4xx(monkeypatch, tmp_path):
-    """A 404 for this platform's asset is the same 404 on the next attempt. Retrying
-    it three times with pauses only delays the launch banner for nothing."""
+    """A 404 for this platform's asset repeats on retry, so retrying only delays the launch."""
     import urllib.error
     import urllib.request
 
@@ -1659,7 +1767,7 @@ def test_download_does_not_retry_a_permanent_4xx(monkeypatch, tmp_path):
         raise urllib.error.HTTPError(req.full_url, 404, "Not Found", None, None)
 
     monkeypatch.setattr(urllib.request, "urlopen", missing)
-    monkeypatch.setattr(ct.time, "sleep", slept.append)
+    monkeypatch.setattr(ct.time, "sleep", own_thread_sleep(slept.append))
     assert ct._download("https://github.com/cloudflare/cloudflared/x", tmp_path / "cf") is False
     assert len(calls) == 1
     assert slept == []
@@ -1722,7 +1830,7 @@ def test_download_does_not_retry_an_unresolvable_host(monkeypatch, tmp_path):
         )
 
     monkeypatch.setattr(urllib.request, "urlopen", offline)
-    monkeypatch.setattr(ct.time, "sleep", slept.append)
+    monkeypatch.setattr(ct.time, "sleep", own_thread_sleep(slept.append))
     assert ct._download("https://github.com/cloudflare/cloudflared/x", tmp_path / "cf") is False
     assert len(calls) == 1
     assert slept == []
@@ -1753,8 +1861,7 @@ def test_download_retries_a_temporary_resolver_failure(monkeypatch, tmp_path):
 
 
 def test_download_does_not_retry_a_chain_it_cannot_verify(monkeypatch, tmp_path):
-    """A stale CA bundle, a wrong clock and a TLS-intercepting proxy are configuration, not
-    a transfer that can go better."""
+    """A stale CA bundle, wrong clock or TLS proxy is configuration that retrying cannot fix."""
     import urllib.error
     import urllib.request
 
@@ -1770,15 +1877,14 @@ def test_download_does_not_retry_a_chain_it_cannot_verify(monkeypatch, tmp_path)
         )
 
     monkeypatch.setattr(urllib.request, "urlopen", unverifiable)
-    monkeypatch.setattr(ct.time, "sleep", slept.append)
+    monkeypatch.setattr(ct.time, "sleep", own_thread_sleep(slept.append))
     assert ct._download("https://github.com/cloudflare/cloudflared/x", tmp_path / "cf") is False
     assert len(calls) == 1
     assert slept == []
 
 
 def test_download_retries_a_tls_stream_that_broke_mid_body(monkeypatch, tmp_path):
-    """A bad record after some bytes is a transfer that died partway, so the half already
-    written must not be published."""
+    """A TLS stream broken mid-body is a dead transfer; its partial file must not be published."""
     import io
     import urllib.request
 
@@ -1809,7 +1915,7 @@ def test_download_does_not_retry_an_unwritable_cache(monkeypatch, tmp_path):
 
     slept = []
     opened = []
-    monkeypatch.setattr(ct.time, "sleep", slept.append)
+    monkeypatch.setattr(ct.time, "sleep", own_thread_sleep(slept.append))
     monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: opened.append(1))
 
     # Raised rather than chmod'd: a read-only directory still accepts writes on Windows.
@@ -1824,8 +1930,7 @@ def test_download_does_not_retry_an_unwritable_cache(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("fails_on", ["write", "close", "publish"])
 def test_download_does_not_retry_a_disk_that_fills_mid_transfer(monkeypatch, tmp_path, fails_on):
-    """The temporary file is buffered, so a full volume surfaces at the write, at the close
-    that flushes it, or at the rename. None of the three gains space on a retry."""
+    """Full-disk errors surface at write, close or rename; a retry gains no space."""
     import io
     import pathlib
     import urllib.request
@@ -1860,7 +1965,7 @@ def test_download_does_not_retry_a_disk_that_fills_mid_transfer(monkeypatch, tmp
                 self._no_space()
 
     monkeypatch.setattr(urllib.request, "urlopen", responding)
-    monkeypatch.setattr(ct.time, "sleep", slept.append)
+    monkeypatch.setattr(ct.time, "sleep", own_thread_sleep(slept.append))
     monkeypatch.setattr(tempfile, "NamedTemporaryFile", lambda **k: _FullDisk())
     if fails_on == "publish":
 
@@ -1892,8 +1997,7 @@ def test_download_retries_an_empty_body(monkeypatch, tmp_path):
 
 
 def test_download_does_not_retry_when_a_reset_unwinds_into_a_full_disk(monkeypatch, tmp_path):
-    """The caller sees the full disk the reset unwound into, and it is just as full next
-    time. Identity picks the error that replaced the transfer's."""
+    """The disk is still full on retry, so the full-disk error must not be retried."""
     import pathlib
     import tempfile
     import urllib.request
@@ -1929,7 +2033,7 @@ def test_download_does_not_retry_when_a_reset_unwinds_into_a_full_disk(monkeypat
         return _Reset()
 
     monkeypatch.setattr(urllib.request, "urlopen", responding)
-    monkeypatch.setattr(ct.time, "sleep", slept.append)
+    monkeypatch.setattr(ct.time, "sleep", own_thread_sleep(slept.append))
     monkeypatch.setattr(tempfile, "NamedTemporaryFile", lambda **k: _FullOnClose())
     assert ct._download("https://github.com/cloudflare/cloudflared/x", tmp_path / "cf") is False
     assert len(calls) == 1
@@ -1937,13 +2041,13 @@ def test_download_does_not_retry_when_a_reset_unwinds_into_a_full_disk(monkeypat
 
 
 def test_download_retries_share_one_deadline(monkeypatch, tmp_path):
-    """A transfer that stalls for most of the budget and then resets gets what is left,
-    not a fresh budget. Three fresh budgets would hold the launch banner for minutes."""
     import urllib.request
 
     clock = [1000.0]
     monkeypatch.setattr(ct.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(ct.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    monkeypatch.setattr(
+        ct.time, "sleep", own_thread_sleep(lambda s: clock.__setitem__(0, clock[0] + s))
+    )
     timeouts = []
 
     def stalls_then_resets(req, timeout = None):
@@ -1964,7 +2068,9 @@ def test_download_later_attempts_get_only_the_remaining_time(monkeypatch, tmp_pa
 
     clock = [1000.0]
     monkeypatch.setattr(ct.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(ct.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    monkeypatch.setattr(
+        ct.time, "sleep", own_thread_sleep(lambda s: clock.__setitem__(0, clock[0] + s))
+    )
     timeouts = []
 
     def quick_resets(req, timeout = None):
@@ -1978,3 +2084,305 @@ def test_download_later_attempts_get_only_the_remaining_time(monkeypatch, tmp_pa
         is False
     )
     assert timeouts == [60.0, 48.5, 35.5]
+
+
+def test_edge_addresses_try_ipv4_when_ipv6_records_come_first(monkeypatch):
+    import socket as socket_module
+
+    resolved = [
+        (socket_module.AF_INET6, 1, 6, "", ("2606:4700::6810:e684", 443, 0, 0)),
+        (socket_module.AF_INET6, 1, 6, "", ("2606:4700::6810:e784", 443, 0, 0)),
+        (socket_module.AF_INET, 1, 6, "", ("104.16.230.132", 443)),
+        (socket_module.AF_INET, 1, 6, "", ("104.16.231.132", 443)),
+    ]
+    monkeypatch.setattr(socket_module, "getaddrinfo", lambda *_a, **_kw: resolved)
+    assert ct._edge_addresses() == ["2606:4700::6810:e684", "104.16.230.132"]
+
+
+def test_edge_addresses_keep_one_frontend_when_only_ipv4_resolves(monkeypatch):
+    import socket as socket_module
+
+    resolved = [
+        (socket_module.AF_INET, 1, 6, "", ("104.16.230.132", 443)),
+        (socket_module.AF_INET, 1, 6, "", ("104.16.231.132", 443)),
+    ]
+    monkeypatch.setattr(socket_module, "getaddrinfo", lambda *_a, **_kw: resolved)
+    assert ct._edge_addresses() == ["104.16.230.132"]
+
+
+def test_edge_probe_notes_why_the_edge_did_not_answer(monkeypatch):
+    _fake_edge(monkeypatch, b"", connect_error = "Network is unreachable")
+    assert ct._probe_edge("2606:4700::6810:e684", "words.trycloudflare.com") is None
+    assert ct._last_probe() == (
+        "edge 2606:4700::6810:e684 unreachable (OSError: Network is unreachable)"
+    )
+
+    _fake_edge(monkeypatch, _edge_response(b"530 Origin Unreachable", b"error code: 1033"))
+    assert ct._probe_edge("104.16.0.1", "words.trycloudflare.com") is False
+    assert ct._last_probe() == "edge 104.16.0.1 answered HTTP 530 without Studio's health reply"
+
+
+def test_verify_public_url_logs_why_it_failed(monkeypatch, caplog):
+    def probe(
+        address,
+        host,
+        _timeout = None,
+    ):
+        ct._note_probe(f"edge {address} unreachable (OSError: Network is unreachable)")
+        return None
+
+    def handler(req):
+        raise OSError("Temporary failure in name resolution")
+
+    clock = [0.0]
+    monkeypatch.setattr(ct, "_edge_addresses", lambda: ["104.16.0.1"])
+    monkeypatch.setattr(ct, "_probe_edge", probe)
+    monkeypatch.setattr(ct, "_wait_for_dns", lambda *a, **kw: None)
+    monkeypatch.setattr(ct.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        ct.time, "sleep", own_thread_sleep(lambda s: clock.__setitem__(0, clock[0] + s))
+    )
+    _patch_urlopen(monkeypatch, handler)
+    with caplog.at_level(logging.WARNING, logger = ct.__name__):
+        assert ct.verify_public_url("https://words.trycloudflare.com", timeout = 3) is False
+    messages = [r.getMessage() for r in caplog.records if "did not verify" in r.getMessage()]
+    assert messages == [
+        "Cloudflare URL https://words.trycloudflare.com did not verify within 3s: "
+        "edge probe: edge 104.16.0.1 unreachable (OSError: Network is unreachable); "
+        "hostname probe: OSError: Temporary failure in name resolution"
+    ]
+
+
+def test_verify_public_url_logs_a_wrong_answer_from_the_hostname(monkeypatch, caplog):
+    _patch_urlopen(monkeypatch, lambda req: _FakeResponse(b"<html>error 1033</html>"))
+    monkeypatch.setattr(ct.time, "sleep", lambda _s: None)
+    with caplog.at_level(logging.WARNING, logger = ct.__name__):
+        assert ct.verify_public_url("https://words.trycloudflare.com", timeout = 0.05) is False
+    messages = [r.getMessage() for r in caplog.records if "did not verify" in r.getMessage()]
+    assert len(messages) == 1
+    assert "edge probe: could not resolve trycloudflare.com" in messages[0]
+    assert "hostname probe: HTTP 200 without Studio's health reply" in messages[0]
+
+
+class _SlowNameTunnel:
+    made: list = []
+
+    def __init__(self, *_args, **_kwargs):
+        self.url, self.error, self.running = "https://words.trycloudflare.com", None, True
+        self.made.append(self)
+
+    def start(self):
+        pass
+
+    def wait_for_ready(self, _timeout):
+        return self.url
+
+    def is_running(self):
+        return self.running
+
+    def stop(self):
+        self.running = False
+        return True
+
+    def set_on_exit(self, _callback):
+        pass
+
+    def _publish_if_running(self, callback):
+        callback()
+        return True
+
+
+@pytest.fixture
+def slow_name(monkeypatch):
+    monkeypatch.setattr(_SlowNameTunnel, "made", [])
+    monkeypatch.setattr(ct, "ensure_cloudflared", lambda: "/bin/cloudflared")
+    monkeypatch.setattr(ct, "CloudflareTunnel", _SlowNameTunnel)
+    monkeypatch.setattr(ct, "verify_public_url", lambda _url: False)
+    monkeypatch.setattr(ct, "_edge_addresses", lambda: ["2606:4700::1", "104.16.0.1"])
+    monkeypatch.setattr(ct, "_ADDRESS_POLL_DELAY", 0.0)
+    monkeypatch.setattr(ct, "_name_exists", lambda _host: True)
+    yield _SlowNameTunnel.made
+    ct.stop_studio_tunnel()
+
+
+def test_a_slow_name_keeps_the_same_tunnel_until_it_answers(monkeypatch, slow_name):
+    # One good answer, then an error again: only two good ones in a row count.
+    answers = iter([None, False, None, True, None, False, None, True, None, True])
+    seen, waits = [], []
+
+    def _probe(_address, host, *_a):
+        seen.append((host, ct.get_studio_tunnel_status()))
+        return next(answers)
+
+    monkeypatch.setattr(ct, "_probe_edge", _probe)
+    url = ct.start_studio_tunnel(8080, address_wait = 60, on_address_wait = lambda: waits.append(1))
+    assert url == "https://words.trycloudflare.com"
+    assert next(answers, "all asked") == "all asked"
+    assert len(slow_name) == 1 and slow_name[0].running and waits == [1]
+    assert {host for host, _status in seen} == {"words.trycloudflare.com"}
+    assert all(
+        s["state"] == "starting" and s["waiting_for_address"] and s["url"] is None for _h, s in seen
+    )
+    status = ct.get_studio_tunnel_status()
+    assert (status["state"], status["waiting_for_address"]) == ("online", False)
+
+
+@pytest.mark.parametrize("doh", ["answers", "blocked"])
+def test_the_edge_is_not_asked_for_a_name_that_does_not_exist_yet(monkeypatch, slow_name, doh):
+    exists, asked = iter([False, False, True, True]), []
+
+    def _name_exists(_host):
+        if doh == "blocked":
+            raise OSError("no route")
+        return next(exists)
+
+    def _probe(_address, host, *_a):
+        asked.append(host)
+        return host == "words.trycloudflare.com"
+
+    monkeypatch.setattr(ct, "_name_exists", _name_exists)
+    monkeypatch.setattr(ct, "_probe_edge", _probe)
+    assert ct.start_studio_tunnel(8080, address_wait = 60) == "https://words.trycloudflare.com"
+    early = [] if doh == "blocked" else ["trycloudflare.com"] * 4
+    assert asked == early + ["words.trycloudflare.com"] * 4
+
+
+def test_a_stop_ends_the_wait_for_a_slow_name(monkeypatch, slow_name):
+    monkeypatch.setattr(ct, "_ADDRESS_POLL_DELAY", 60.0)
+    monkeypatch.setattr(ct, "_probe_edge", lambda *_a: pytest.fail("asked after a stop"))
+    waiting, result = _real_threading.Event(), []
+    worker = _real_threading.Thread(
+        target = lambda: result.append(
+            ct.start_studio_tunnel(8080, address_wait = 600, on_address_wait = waiting.set)
+        )
+    )
+    worker.start()
+    assert waiting.wait(10)
+
+    def _slow_stop():
+        worker.join(10)
+        slow_name[0].running = False
+        return True
+
+    slow_name[0].stop = _slow_stop
+    ct.stop_studio_tunnel()
+    assert not worker.is_alive() and result == [None] and not slow_name[0].running
+    status = ct.get_studio_tunnel_status()
+    assert (status["state"], status["error"], status["waiting_for_address"]) == ("off", None, False)
+
+
+@pytest.mark.parametrize("reason", ["deadline", "blocked", "exited"])
+def test_the_wait_for_a_slow_name_ends_as_an_error(monkeypatch, slow_name, reason):
+    asked = []
+
+    def _probe(*_a):
+        asked.append(1)
+        slow_name[0].running = reason != "exited"
+        return None if reason == "blocked" else False
+
+    monkeypatch.setattr(ct, "_probe_edge", _probe)
+    wait = 0.2 if reason == "deadline" else 600
+    assert ct.start_studio_tunnel(8080, address_wait = wait) is None
+    status = ct.get_studio_tunnel_status()
+    assert (status["state"], status["error"]) == ("error", "Cloudflare URL was not reachable")
+    assert status["waiting_for_address"] is False and len(slow_name) == 1
+    if reason == "blocked":
+        assert len(asked) == 2 * ct._ADDRESS_MAX_UNREACHABLE
+
+
+def test_a_stop_during_the_wait_is_the_only_one_that_closes_the_tunnel(monkeypatch, slow_name):
+    monkeypatch.setattr(ct, "_ADDRESS_POLL_DELAY", 60.0)
+    waiting, closers = _real_threading.Event(), []
+    worker = _real_threading.Thread(
+        target = lambda: ct.start_studio_tunnel(8080, address_wait = 600, on_address_wait = waiting.set)
+    )
+    worker.start()
+    assert waiting.wait(10)
+    slow_name[0].stop = lambda: closers.append(_real_threading.current_thread()) or True
+    ct.stop_studio_tunnel()
+    worker.join(10)
+    assert closers == [_real_threading.current_thread()]
+
+
+def test_a_stop_while_the_url_is_checked_is_the_only_one_that_closes_the_tunnel(
+    monkeypatch, slow_name
+):
+    checking, closers = _real_threading.Event(), []
+
+    def _verify(_url):
+        checking.set()
+        ct._cancel_retry.wait(10)
+        return False
+
+    monkeypatch.setattr(ct, "verify_public_url", _verify)
+    worker = _real_threading.Thread(target = lambda: ct.start_studio_tunnel(8080, address_wait = 600))
+    worker.start()
+    assert checking.wait(10)
+
+    def _stop():
+        closers.append(_real_threading.current_thread())
+        worker.join(10)
+        return True
+
+    slow_name[0].stop = _stop
+    ct.stop_studio_tunnel()
+    worker.join(10)
+    assert closers == [_real_threading.current_thread()]
+
+
+@pytest.mark.parametrize("refusal", ["502 Bad Gateway", "403 Forbidden"])
+def test_the_wait_goes_through_the_proxy_when_the_edge_is_not_reachable(
+    monkeypatch, slow_name, refusal
+):
+    import http.server
+    import urllib.request
+
+    asked = []
+
+    class _Proxy(http.server.BaseHTTPRequestHandler):
+        def do_CONNECT(self):
+            asked.append(self.path)
+            code, reason = refusal.split(" ", 1)
+            self.send_response(int(code), reason)
+            self.end_headers()
+
+        def log_message(self, *_a):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Proxy)
+    _real_threading.Thread(target = server.serve_forever, daemon = True).start()
+    proxy = f"http://127.0.0.1:{server.server_port}"
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {"https": proxy})
+    monkeypatch.setattr(urllib.request, "_opener", None)
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _host: False)
+    monkeypatch.setattr(ct, "_probe_edge", lambda *_a: None)
+    real_probe = ct._probe_hostname
+    monkeypatch.setattr(
+        ct, "_probe_hostname", lambda url: (True, "") if len(asked) >= 9 else real_probe(url)
+    )
+    try:
+        url = ct.start_studio_tunnel(8080, address_wait = 60)
+    finally:
+        server.shutdown()
+        server.server_close()
+    blocked = refusal.startswith("403")
+    assert url == (None if blocked else "https://words.trycloudflare.com")
+    assert len(asked) == (ct._ADDRESS_MAX_UNREACHABLE if blocked else 9)
+
+
+@pytest.mark.parametrize("code, expected", [(530, False), (502, False), (403, None), (407, None)])
+def test_a_proxy_block_page_is_not_a_slow_name(monkeypatch, code, expected):
+    import urllib.error
+    import urllib.request
+
+    def _open(req, **_kw):
+        raise urllib.error.HTTPError(req.full_url, code, "answer", None, None)
+
+    monkeypatch.setattr(urllib.request, "urlopen", _open)
+    assert ct._probe_hostname("https://words.trycloudflare.com")[0] is expected
+
+
+def test_without_a_wait_a_slow_name_still_fails_at_once(monkeypatch, slow_name):
+    monkeypatch.setattr(ct, "_probe_edge", lambda *_a: pytest.fail("waited"))
+    assert ct.start_studio_tunnel(8080) is None
+    assert ct.get_studio_tunnel_status()["error"] == "Cloudflare URL was not reachable"

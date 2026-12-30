@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { gpuMemoryTotalsGb, sharesHostMemoryDevice } from "./gpu-vram.ts";
 import type { GpuDevice, SystemGpuInfo } from "./use-system";
 
 export function hasSharedMemoryHeadroom(device: GpuDevice): boolean {
   return device.index_kind === "vulkan" && device.shared_memory === true;
 }
 
-/** A usage device whose whole budget is host RAM (Apple unified memory, CUDA integrated): its free reading is headroom. */
 export function hasUnifiedPoolHeadroom(device: GpuDevice): boolean {
   const total = device.memory_total_gb ?? 0;
   const hostBacked = device.shared_memory_host_backed_gb;
@@ -32,16 +32,46 @@ export function sharedMemoryAvailableGb(devices: GpuDevice[]): number | null {
     )
   )
     return null;
-  // Multiple iGPUs are views of the same host pool, not additive capacity.
+  // Multiple iGPUs are views of one host pool, not additive capacity.
   return Math.max(...devices.map((device) => device.vram_free_gb as number));
 }
 
-/** Presentation only. Keep allocation budgets and model-fit capacity unchanged. */
+export function sharedMemoryDetail(
+  availableGb: number | null,
+  label: string,
+  estimate: (gb: number) => string,
+): string {
+  return availableGb === null ? label : `${label}\n${estimate(availableGb)}`;
+}
+
+function parkableSharedDevice(device: GpuDevice): boolean {
+  if (!sharesHostMemoryDevice(device)) return false;
+  const { dedicated, shared } = gpuMemoryTotalsGb([device]);
+  return shared > 0 && dedicated < shared;
+}
+
+function parkedSharedDevices(
+  devices: GpuDevice[],
+  aggregate: number | null | undefined,
+): GpuDevice[] {
+  if (Number.isFinite(aggregate)) return [];
+  const rest = devices.filter((device) => !hasSharedMemoryHeadroom(device));
+  const unread = rest.filter((device) => !Number.isFinite(device.vram_used_gb));
+  return unread.length > 0 &&
+    unread.every(parkableSharedDevice) &&
+    rest.some((device) => !sharesHostMemoryDevice(device))
+    ? unread
+    : [];
+}
+
 export function gpuMemoryDisplay(gpu: SystemGpuInfo | null | undefined) {
   const devices = gpu?.devices ?? [];
-  const sharedDevices = devices.filter(hasSharedMemoryHeadroom);
+  const parked = parkedSharedDevices(devices, gpu?.vram_used_gb_aggregate);
+  const sharedDevices = devices.filter(
+    (device) => hasSharedMemoryHeadroom(device) || parked.includes(device),
+  );
   const usageDevices = devices.filter(
-    (device) => !hasSharedMemoryHeadroom(device),
+    (device) => !sharedDevices.includes(device),
   );
   return {
     sharedDevices,
@@ -55,7 +85,7 @@ export function gpuMemoryDisplay(gpu: SystemGpuInfo | null | undefined) {
       ? {
           ...gpu,
           devices: usageDevices,
-          // A host aggregate cannot be attributed to a filtered subset of its devices.
+          // A host aggregate cannot be attributed to a subset of devices.
           vram_used_gb_aggregate: sharedDevices.length
             ? null
             : gpu.vram_used_gb_aggregate,

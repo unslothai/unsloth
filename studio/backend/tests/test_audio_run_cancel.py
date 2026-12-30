@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""POST /audio/cancel stops the one /audio/run sent with that cancel_id, and nothing else."""
-
 from __future__ import annotations
 
 import asyncio
@@ -39,7 +37,6 @@ use_backend = _extras.use_backend
 
 
 def _blocking_backend():
-    """Each run waits for its cancel event or ``release``; ``started`` names the runs under way."""
     started = {RUN_A: threading.Event(), RUN_B: threading.Event(), EARLY: threading.Event()}
     release = threading.Event()
 
@@ -82,6 +79,27 @@ def test_cancel_by_id_stops_only_that_run(use_backend):
     assert stopped == {"cancelled": 1}
     assert done_a.status_code == 499
     assert done_b.status_code == 200 and len(done_b.json()["clips"]) == 1
+
+
+def test_stopping_the_callers_generation_ticket_stops_the_run(use_backend):
+    from core.inference.generation_ticket import GenerationTicket, generation_ticket
+
+    backend, started, release = _blocking_backend()
+    use_backend(backend)
+
+    async def scenario():
+        transport = httpx.ASGITransport(app = app_for(ALICE))
+        async with httpx.AsyncClient(transport = transport, base_url = "http://t") as client:
+            body = {"workflow": "speak", "text": RUN_A, "cancel_id": RUN_A}
+            with generation_ticket(ticket := GenerationTicket()):
+                run = asyncio.create_task(client.post("/api/inference/audio/run", json = body))
+            assert await asyncio.to_thread(started[RUN_A].wait, 10) and ticket.stop() is True
+            try:
+                return await asyncio.wait_for(asyncio.shield(run), 10)
+            finally:
+                release.set()
+
+    assert asyncio.run(scenario()).status_code == 499
 
 
 def test_an_early_cancel_is_kept_for_the_run_that_follows(use_backend):
@@ -189,7 +207,6 @@ def test_a_cancel_id_already_running_is_refused(use_backend):
             finally:
                 release.set()
             done = await asyncio.wait_for(first, 10)
-            # The id is free again once its run ends.
             again = await client.post("/api/inference/audio/run", json = body)
             return second, done, again
 

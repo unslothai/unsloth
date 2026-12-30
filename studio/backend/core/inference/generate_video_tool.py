@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Chat tool: a clip on the loaded video model, as POST /v1/videos does; never loads/switches/unloads"""
+"""Chat tool: a clip on the loaded video model; never loads, switches or unloads one."""
 
 from __future__ import annotations
 
@@ -26,6 +26,10 @@ BUSY_MSG = "Error: another video is rendering in Unsloth Studio; try again when 
 STOPPED_MSG = "Error: video generation was stopped."
 STILL_RENDERING_MSG = (
     "Error: the video is still rendering; find it on the Video page when it finishes."
+)
+STILL_RENDERING_TEMPORARY_MSG = (
+    "Error: the video is still rendering. This chat is temporary, so the Video page lists the clip "
+    "only after the chat is saved."
 )
 OTHER_ACCOUNT_MSG = (
     "Error: another account is generating on the video model. Try again when it finishes."
@@ -103,7 +107,6 @@ def run_generate_video(
     cancel_event = None,
     timeout: Optional[float] = None,
 ) -> str:
-    """Render one clip; always returns the tool result text, never raises."""
     try:
         return _run(
             arguments if isinstance(arguments, dict) else {}, workdir, cancel_event, timeout
@@ -111,6 +114,11 @@ def run_generate_video(
     except Exception as exc:  # noqa: BLE001 - a tool result, never a crashed tool loop
         logger.warning("generate_video failed: %s", exc, exc_info = True)
         return f"Error: video generation failed: {exc}"
+
+
+def _still_rendering() -> str:
+    from core.inference.temporary_media import temporary_chat
+    return STILL_RENDERING_MSG if temporary_chat.get() is None else STILL_RENDERING_TEMPORARY_MSG
 
 
 def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) -> str:
@@ -134,48 +142,44 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
         return NOT_LOADED_MSG
 
     fields: dict = {"prompt": prompt}
-    if arguments.get("seconds") is not None:
+    # Some models write 0 for what they leave out; a seed of 0 is one.
+    if arguments.get("seconds"):
         fields["seconds"] = _number_text(arguments["seconds"])
     width, height = arguments.get("width"), arguments.get("height")
-    if width is not None and height is not None:
+    if width and height:
         fields["size"] = f"{_number_text(width)}x{_number_text(height)}"
-    seed = arguments.get("seed")
-    if seed is not None and _seed_supported():
-        fields["seed"] = int(seed)
-    else:
-        seed = None
+    if arguments.get("seed") not in (None, "") and _seed_supported():
+        fields["seed"] = arguments["seed"]
     body = VideoJobCreateRequest(**fields)
 
     cap = _DEFAULT_TIMEOUT_S if timeout is None or timeout >= 9999 else float(timeout)
     deadline = time.monotonic() + cap
 
     async def _create():
-        from routes.video import _create_openai_video
+        from routes.video import _create_or_queue_chat_video
 
         await media_keepwarm.begin_request(VIDEO)
         created = False
         try:
             # No model named: the auto-switch returns at once, so the subject is never consulted.
-            job = await _create_openai_video(body, None, acct.username or "", None)
+            job = await _create_or_queue_chat_video(body, acct.username or "", None)
             created = True
             return job
         finally:
             media_keepwarm.end_request(VIDEO, counted = created)
 
     future = asyncio.run_coroutine_threadsafe(arun_as(acct, _create()), loop)
-    # Never cancel a create in flight: past the backend's begin_generate the job already runs,
-    # and a cancel there would leave it rendering with no record on the Video page.
+    # Never cancel a create in flight: the job may already run and would render with no record.
     create_by = time.monotonic() + min(_CREATE_TIMEOUT_S, max(cap, 1.0))
     while not future.done():
         if cancel_event is not None and cancel_event.is_set():
             concurrent.futures.wait([future], timeout = _STOP_WAIT_S)
             if not future.done():
-                # Stop the job as soon as the create hands one back.
-                future.add_done_callback(lambda f: _cancel_created_job(acct, f))
+                future.add_done_callback(lambda f: _cancel_created_job(acct, f, loop))
                 return STOPPED_MSG
             break
         if time.monotonic() >= create_by:
-            return STILL_RENDERING_MSG
+            return _still_rendering()
         concurrent.futures.wait([future], timeout = 0.25)
     try:
         job = future.result()
@@ -191,36 +195,67 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
             return NOT_LOADED_MSG
         return f"Error: {message}"
 
-    return _await_job(acct, job.id, workdir, prompt, seed, cancel_event, deadline)
+    return _await_job(
+        acct, job.id, workdir, prompt, getattr(body, "seed", None), cancel_event, deadline, loop
+    )
 
 
-def _cancel_created_job(acct, future) -> None:
-    """Done-callback (server loop): stop the job a create finished after the user pressed Stop."""
-    if future.cancelled() or future.exception() is not None:
-        return
+def _stop_job(acct, video_id: str, loop) -> None:
+    from routes.video import _cancel_queued_or_running
+    from utils.account_context import arun_as
 
-    def _cancel(video_id: str) -> None:
-        from core.inference.video import get_video_backend
-        from utils.account_context import run_as
+    from fastapi import HTTPException
+
+    deadline = time.monotonic() + _STOP_WAIT_S
+    while True:
         try:
-            run_as(
-                acct,
-                get_video_backend().cancel_generate,
-                expected_video_id = video_id,
-                expected_account = acct.account_id,
-            )
+            asyncio.run_coroutine_threadsafe(
+                arun_as(acct, _cancel_queued_or_running(video_id)), loop
+            ).result(_STOP_WAIT_S)
+            return
+        except HTTPException as exc:
+            # 409 while its start is still in flight: stop it once the start lands.
+            if exc.status_code != 409 or time.monotonic() >= deadline:
+                logger.warning("generate_video: stopping job %s failed: %s", video_id, exc)
+                return
+            time.sleep(0.25)
         except Exception as exc:  # noqa: BLE001
             logger.warning("generate_video: stopping job %s failed: %s", video_id, exc)
-
-    # Off the loop thread: the backend cancel takes its lock.
-    threading.Thread(target = _cancel, args = (future.result().id,), daemon = True).start()
+            return
 
 
-def _await_job(acct, video_id: str, workdir: str, prompt: str, seed, cancel_event, deadline) -> str:
+def _cancel_created_job(
+    acct,
+    future,
+    loop = None,
+) -> None:
+    if future.cancelled() or future.exception() is not None:
+        return
+    if loop is None:
+        from core.inference.media_chat_tools import server_loop
+        loop = server_loop()
+    # Off the loop thread: the stop waits on the loop, and the backend cancel takes its lock.
+    threading.Thread(target = _stop_job, args = (acct, future.result().id, loop), daemon = True).start()
+
+
+def _await_job(
+    acct,
+    video_id: str,
+    workdir: str,
+    prompt: str,
+    seed,
+    cancel_event,
+    deadline,
+    loop = None,
+) -> str:
     from core.inference import video_gallery
-    from core.inference.video import get_video_backend
+    from core.library import chat_copy_name
     from routes.video import _lookup_video
     from utils.account_context import run_as
+
+    if loop is None:
+        from core.inference.media_chat_tools import server_loop
+        loop = server_loop()
 
     while True:
         view = run_as(acct, _lookup_video, video_id)
@@ -232,12 +267,7 @@ def _await_job(acct, video_id: str, workdir: str, prompt: str, seed, cancel_even
             message = view.error.message if view.error else "video generation failed."
             return f"Error: {message}"
         if cancel_event is not None and cancel_event.is_set():
-            run_as(
-                acct,
-                get_video_backend().cancel_generate,
-                expected_video_id = video_id,
-                expected_account = acct.account_id,
-            )
+            _stop_job(acct, video_id, loop)
             stop_by = time.monotonic() + _STOP_WAIT_S
             while time.monotonic() < stop_by:
                 view = run_as(acct, _lookup_video, video_id)
@@ -249,7 +279,7 @@ def _await_job(acct, video_id: str, workdir: str, prompt: str, seed, cancel_even
                 return STOPPED_MSG
             break
         if time.monotonic() >= deadline:
-            return STILL_RENDERING_MSG
+            return _still_rendering()
         if cancel_event is not None:
             cancel_event.wait(_POLL_S)
         else:
@@ -260,7 +290,7 @@ def _await_job(acct, video_id: str, workdir: str, prompt: str, seed, cancel_even
         return "Error: the finished video is missing from the Video page."
     root = os.path.realpath(workdir)
     os.makedirs(root, exist_ok = True)
-    name = f"generated-video-{video_id.removeprefix('video_')[:8]}.mp4"
+    name = chat_copy_name("video", video_id)
     target = os.path.join(root, name)
     shutil.copyfile(source, target)
     shown = " ".join(prompt.split())

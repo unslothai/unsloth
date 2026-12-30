@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Frames' tri-clock gate: a window where rAF, timer and screencast disagree by over 20% is excluded."""
-
 from __future__ import annotations
 
 import threading
@@ -15,7 +13,6 @@ from . import register_instrument
 
 _HERE = Path(__file__).resolve().parent
 
-# Declared design threshold, not tuned.
 CLOCK_DISAGREEMENT_LIMIT = 0.20
 
 
@@ -25,8 +22,6 @@ def _js(name: str) -> str:
 
 
 class _PageInstrument(Instrument):
-    """Shared plumbing: install an init script once, drain a page function per window."""
-
     script_name = ""
     read_expr = ""
 
@@ -83,9 +78,6 @@ class FramesInstrument(_PageInstrument):
         self._arm_screencast()
 
     def _arm_screencast(self) -> None:
-        """CDP presented frames: the only one of the three clocks that is not the page's own
-        opinion of itself. A page whose main thread is wedged reports nothing from rAF and nothing
-        from a timer; the compositor still presents, or visibly does not."""
         ctx = self.ctx
         if ctx is None or ctx.cdp is None:
             return
@@ -118,8 +110,7 @@ class FramesInstrument(_PageInstrument):
             self._screencast_on = False
 
     def calibrate(self, idle_ms: int = 1200) -> dict:
-        """Calibrate only in an enforced idle window: a loaded page's load would be read as the
-        timer floor."""
+        """Calibrate only in an idle window, or page load reads as the timer floor."""
         if self.page is None:
             self.clamp = {"clampMs": None, "reason": "no page"}
             return self.clamp
@@ -154,8 +145,6 @@ class FramesInstrument(_PageInstrument):
         return out
 
     def _clock_agreement(self, out: dict, presented: int, elapsed_ms: float) -> dict:
-        """Screencast is liveness only, as it emits on visual change; agreement is rAF against the
-        1ms timer."""
         raf = out.get("frames")
         lag_ticks = out.get("lag_ticks")
         clamp = out.get("clamp_ms")
@@ -177,8 +166,7 @@ class FramesInstrument(_PageInstrument):
                 "against and frame counts rest on the page's own report alone"
             )
             return result
-        # The rAF clock has no sound expectation headless, so clocks_agree is null with a reason.
-        # timer_clock_ratio is the load-bearing availability signal.
+        # rAF has no sound expectation headless, so clocks_agree is None.
         result["timer_clock_ratio"] = round(lag_ticks / expected_ticks, 3)
         result["clocks_agree"] = None
         result["clocks_reason"] = (
@@ -206,9 +194,6 @@ def _input():
 
 
 class InputInstrument(_PageInstrument):
-    """Armed and drained by the keystroke action rather than per window: a window that contained
-    no typing has nothing to report, and reporting a zero for it would be a bare zero."""
-
     name = "input"
     level = 0
     script_name = "input.js"
@@ -220,8 +205,6 @@ class InputInstrument(_PageInstrument):
         }
 
     def settled(self) -> dict:
-        """Whether a keystroke's paint is still in flight. `None` when the page cannot answer, so
-        a caller polling on it stops rather than looping to its bound."""
         return self._eval("() => window.__sb.input.settled()")
 
     def collect(self, expected: int) -> dict:
@@ -241,8 +224,7 @@ def _glass():
 
 
 class GlassInstrument(_PageInstrument):
-    """Level 1: it wraps hot accessors on Element.prototype and perturbs what it measures. The
-    headline numbers come from level 0, where it is not installed at all."""
+    """Level 1 hooks perturb timing; headline numbers come from level 0."""
 
     name = "glass"
     level = 1

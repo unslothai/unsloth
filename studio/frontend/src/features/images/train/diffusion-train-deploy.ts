@@ -1,7 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import type { DiffusionTrainableFamily } from "../api";
+import type {
+  DiffusionTrainableFamily,
+  DiffusionTrainingRunSummary,
+  DiffusionTrainingStatus,
+} from "../api";
+import type { AdapterDeployRequest } from "../stores/image-workflow-store";
+
+export type DiffusionDeployRun = Pick<
+  DiffusionTrainingRunSummary,
+  "base_model" | "family" | "catalog_path" | "instance_prompt"
+>;
 
 function normalizedRepo(repo: string): string {
   return repo.trim().toLowerCase();
@@ -26,10 +36,40 @@ export function resolveDiffusionDeployBase(
   return trainedBase;
 }
 
-/**
- * Training base paired with a loaded inference checkpoint, or null. Distilled variants are not
- * trainable, so an exact match would fall back to the wrong base (Klein 4B).
- */
+export function diffusionDeployRequest(
+  families: DiffusionTrainableFamily[] | undefined,
+  run: DiffusionDeployRun,
+): AdapterDeployRequest | null {
+  if (!run.base_model) return null;
+  const family = run.family || "";
+  const rec = families?.find((f) => f.name === family);
+  return {
+    baseRepo: resolveDiffusionDeployBase(rec, run.base_model),
+    family,
+    families: rec?.lora_families ?? [family],
+    catalogPath: run.catalog_path || "",
+    trigger: run.instance_prompt?.trim() || "",
+  };
+}
+
+// Prefer the job's trigger: the form may be edited or empty.
+export function liveDeployRun(
+  status: Pick<DiffusionTrainingStatus, "base_model" | "family" | "catalog_path" | "instance_prompt">,
+  record: DiffusionDeployRun | null,
+  form: { baseModel: string; family: string; trigger: string },
+): DiffusionDeployRun {
+  return {
+    base_model: status.base_model || form.baseModel,
+    family: status.family || form.family,
+    catalog_path: status.catalog_path,
+    instance_prompt:
+      status.instance_prompt !== undefined
+        ? status.instance_prompt
+        : record ? record.instance_prompt : form.trigger,
+  };
+}
+
+/** Distilled variants are not trainable. */
 export function resolveDiffusionTrainingBase(
   family: DiffusionTrainableFamily | undefined,
   loadedBase: string,
@@ -45,7 +85,6 @@ export function resolveDiffusionTrainingBase(
     (repo) => normalizedRepo(repo) === normalizedRepo(trainingRepo),
   );
   if (exact) return exact;
-  // A mirror keeps the upstream repo NAME, so fold to it; only an offered base is returned.
   const name = normalizedRepo(trainingRepo.split("/").pop() ?? "");
   if (!name) return null;
   return (
@@ -55,12 +94,11 @@ export function resolveDiffusionTrainingBase(
   );
 }
 
-// The catalog id is the file stem, or the full name when a same-stem file of the other format exists.
 export function catalogFileName(catalogPath: string): string {
   return catalogPath.split(/[\\/]/).pop() ?? catalogPath;
 }
 
-// Same format only (a stale run must not pick a same-stem GGUF), stem before full name (`x.safetensors.safetensors`).
+// Match format too: a stale run must not pick a same-stem GGUF.
 export function matchCatalogId(
   loras: { id: string; format: string }[],
   fileName: string,

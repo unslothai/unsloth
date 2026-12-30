@@ -6,6 +6,7 @@ import {
   getHfEndpoint,
   hasDatasetsServer,
 } from "@/lib/hf-endpoint";
+import type { ImageCheckpointFile } from "../download-manager/required-assets";
 import { LruMap } from "./lru-map";
 import { fetchWithTimeout } from "./network";
 import { fingerprintToken } from "./token-fingerprint";
@@ -28,7 +29,7 @@ interface DatasetSizeApiResponse {
   };
 }
 
-// Transient misses cache briefly; "longlived" covers datasets-server 404; "permanent" a missing repo.
+// "longlived" covers datasets-server 404; "permanent" a missing repo.
 const TRANSIENT_MISS_TTL_MS = 60_000;
 const LONGLIVED_MISS_TTL_MS = 24 * 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 10_000;
@@ -79,7 +80,7 @@ function fetchCachedSize<T>(
     return Promise.resolve(entry.kind === "value" ? entry.value : null);
   }
   const existing = inflight.get(cacheKey);
-  if (existing) return attachInflight(existing, signal);
+  if (existing && !existing.cancelledByConsumers) return attachInflight(existing, signal);
 
   let timedOut = false;
   const controller = new AbortController();
@@ -98,6 +99,7 @@ function fetchCachedSize<T>(
   inflightEntry.promise = (async (): Promise<T | null> => {
     try {
       const result = await load(controller.signal);
+      if (inflightEntry.cancelledByConsumers) return null;
       if ("value" in result) {
         cache.set(cacheKey, { kind: "value", value: result.value });
         return result.value;
@@ -135,7 +137,7 @@ function fetchCachedSize<T>(
     } finally {
       clearTimeout(timeout);
       inflightEntry.settled = true;
-      inflight.delete(cacheKey);
+      if (inflight.get(cacheKey) === inflightEntry) inflight.delete(cacheKey);
     }
   })();
 
@@ -234,7 +236,6 @@ export function fetchDatasetSize(
         FETCH_TIMEOUT_MS,
       );
       if (!res.ok) {
-        // datasets-server 404 often means "not processed yet".
         return { miss: res.status === 404 ? "longlived" : "transient" };
       }
       const data = (await res.json()) as DatasetSizeApiResponse;
@@ -259,9 +260,13 @@ export function fetchDatasetSize(
 export interface ModelSizeInfo {
   totalBytes: number | null;
   weightsBytes: number | null;
+  revision?: string;
+  imageCheckpointCandidates?: ImageCheckpointFile[];
 }
 
 interface ModelInfoApiResponse {
+  sha?: string;
+  config?: { diffusers?: { _class_name?: string } };
   siblings?: Array<{
     rfilename?: string;
     size?: number;
@@ -275,13 +280,12 @@ const SNAPSHOT_WEIGHT_FILE_RE =
 const SNAPSHOT_NON_BIN_WEIGHT_FILE_RE =
   /\.(safetensors|pt|pth|ckpt|h5|msgpack|npz)$/i;
 const SNAPSHOT_BIN_WEIGHT_PREFIX_RE = /^(model|pytorch_model|adapter_model).*\.bin$/i;
-// [0-9], not \d, to match the backend's SHARDED_SAFETENSORS_RE in snapshot_filters.py.
+// [0-9], not \d, to match SHARDED_SAFETENSORS_RE in snapshot_filters.py.
 const SHARDED_SAFETENSORS_RE = /^model[-_][0-9]+-of-[0-9]+\.safetensors$/;
 const SAFETENSORS_INDEX = "model.safetensors.index.json";
 const DUPLICATE_WEIGHT_FORMAT_RE =
   /^(?:(?:original|metal|coreml)\/|(?:tf_model.*\.h5|flax_model.*\.msgpack)$|(?:tf_model\.h5|flax_model\.msgpack)\.index\.json$|rust_model\.ot$)/s;
-// Mirrors redundant_torch_bin_files in snapshot_filters.py: a dtype variant is redundant only when
-// the same variant ships as safetensors. Both shard layouts are recognised.
+// Mirrors redundant_torch_bin_files in snapshot_filters.py.
 const BIN_WEIGHT_RES = [
   /^pytorch_model(?:\.([A-Za-z0-9_]+))?(?:[-_][0-9]+-of-[0-9]+)?\.bin$/,
   /^pytorch_model[-_][0-9]+-of-[0-9]+\.([A-Za-z0-9_]+)\.bin$/,
@@ -314,6 +318,47 @@ function redundantTorchBinFiles(names: string[]): Set<string> {
       variant = index[1] ?? index[2];
     }
     if (variantShipsAsSafetensors(names, variant)) out.add(name);
+  }
+  return out;
+}
+
+// Mirrors pipeline_pickle_files (diffusers_safetensors.py); a root pickle with no safetensors twin stays.
+const PIPELINE_MANIFESTS = ["model_index.json", "modular_model_index.json"];
+const NEVER_READ_PICKLE_RE = /\.(pt|pth|ckpt|pkl|pickle)$/i;
+// Mirrors _MODEL_SAFETENSORS: only non-variant weights make a component's .bin redundant.
+const MODEL_SAFETENSORS_RE =
+  /^(diffusion_pytorch_model|model)(-\d+-of-\d+)?\.safetensors(\.index\.json)?$/;
+
+function folderOf(name: string): string {
+  const slash = name.lastIndexOf("/");
+  return slash >= 0 ? name.slice(0, slash) : "";
+}
+
+function diffusersPickleFiles(names: string[]): Set<string> {
+  const out = new Set<string>();
+  if (!names.some((n) => PIPELINE_MANIFESTS.includes(n))) return out;
+  const safetensorsFolders = new Set(
+    names
+      .filter((n) => MODEL_SAFETENSORS_RE.test(basename(n)))
+      .map(folderOf),
+  );
+  const safetensorsStems = new Set(
+    names
+      .filter((n) => n.toLowerCase().endsWith(".safetensors"))
+      .map((n) => n.slice(0, -".safetensors".length).toLowerCase()),
+  );
+  for (const n of names) {
+    const lower = n.toLowerCase();
+    if (NEVER_READ_PICKLE_RE.test(lower)) {
+      if (folderOf(n) !== "" || safetensorsStems.has(lower.slice(0, lower.lastIndexOf(".")))) {
+        out.add(n);
+      }
+    } else if (
+      (lower.endsWith(".bin") || lower.endsWith(".bin.index.json")) &&
+      safetensorsFolders.has(folderOf(n))
+    ) {
+      out.add(n);
+    }
   }
   return out;
 }
@@ -380,6 +425,7 @@ function isSnapshotIgnored(
   skipDuplicateFormats: boolean,
   redundantBins: Set<string>,
   precisionFolders: Set<string> = new Set(),
+  pipelinePickles: Set<string> = new Set(),
 ): boolean {
   const lower = filename.toLowerCase();
   const folder = filename.includes("/") ? filename.slice(0, filename.indexOf("/")) : "";
@@ -390,12 +436,15 @@ function isSnapshotIgnored(
     lower.startsWith("openvino/") ||
     lower.startsWith("mlx/") ||
     lower.endsWith(".bin.index.json.bak") ||
+    pipelinePickles.has(filename) ||
     (skipConsolidated && lower.startsWith("consolidated")) ||
     (skipDuplicateFormats &&
       (DUPLICATE_WEIGHT_FORMAT_RE.test(filename) || redundantBins.has(filename) ||
         precisionFolders.has(folder)))
   );
 }
+
+export const IMAGE_CHECKPOINT_PATH_RE = /^(?:[^/\\.][^/\\]*\/)*[^/\\]+\.safetensors$/i;
 
 const modelCache = new LruMap<string, SizeCacheEntry<ModelSizeInfo>>(128);
 const modelInflight = new Map<string, InflightSizeEntry<ModelSizeInfo>>();
@@ -426,13 +475,27 @@ export function fetchModelSize(
       }
       const data = (await res.json()) as ModelInfoApiResponse;
       const siblings = data.siblings ?? [];
+      const names = siblings.map((s) => s.rfilename ?? "");
+      // SDXL repos can ship alternate whole checkpoints beside component folders.
+      const checkpointRe = data.config?.diffusers?._class_name === "StableDiffusionXLPipeline"
+        ? /^[^/\\]+\.safetensors$/i
+        : !names.includes("model_index.json") && !names.includes("config.json")
+          ? IMAGE_CHECKPOINT_PATH_RE
+          : null;
+      const imageCheckpointCandidates = checkpointRe
+        ? siblings.flatMap(({ rfilename, size }) =>
+            rfilename && checkpointRe.test(rfilename) && !/[-_]\d+-of-\d+\./i.test(rfilename)
+              ? [{ filename: rfilename, bytes: size ?? null }]
+              : [],
+          )
+        : [];
       const skipConsolidated = shipsTransformersWeights(siblings);
       const skipDuplicateFormats = shipsRootSafetensors(siblings);
-      const names = siblings.map((s) => s.rfilename ?? "");
       const redundantBins = redundantTorchBinFiles(names);
       const precisionFolders = names.includes("config.json")
         ? precisionVariantFolders(names)
         : new Set<string>();
+      const pipelinePickles = diffusersPickleFiles(names);
       let total = 0;
       let weights = 0;
       for (const s of siblings) {
@@ -446,6 +509,7 @@ export function fetchModelSize(
             skipDuplicateFormats,
             redundantBins,
             precisionFolders,
+            pipelinePickles,
           )
         ) {
           continue;
@@ -459,6 +523,7 @@ export function fetchModelSize(
         value: {
           totalBytes: total > 0 ? total : null,
           weightsBytes: weights > 0 ? weights : null,
+          ...(imageCheckpointCandidates.length ? { imageCheckpointCandidates, revision: data.sha } : {}),
         },
       };
     },

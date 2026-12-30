@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Layer split planner (core/inference/diffusion_layer_split_plan.py), CPU only, fake card memory.
-
-The pure packer is driven with card limits directly; the post-load refinement through ``refine_plan_for_multigpu``
-with patched loaded sizes, block layouts and secondary limits; the engine is a recording fake."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -34,7 +29,6 @@ def _env(monkeypatch):
 
 
 def _check(split, limits):
-    """Every card within its limit, every block placed exactly once in contiguous ranges."""
     for o, req in split.card_required_mib:
         assert req <= limits[o], (o, req, limits[o])
     for name in dict.fromkeys(r.denoiser for r in split.ranges):
@@ -548,7 +542,7 @@ def test_a_dit_that_fits_one_card_keeps_todays_plan(monkeypatch, engine):
         stream_transformer = False,
         stream_text_encoders = True,
     )
-    _cards(monkeypatch, sec_limit = 1000)  # no companion assignment either
+    _cards(monkeypatch, sec_limit = 1000)
     assert _refine(streamed_te)[0] is streamed_te
     assert engine.placed == []
 
@@ -841,7 +835,7 @@ def test_image_guard_checks_every_other_card_running_blocks(monkeypatch, engine)
         ),
     )
     kw = {"width": 1024, "height": 1024, "family": "flux2"}
-    assert D._guard_layer_cards(pipe, object(), kw) == 0  # not placed: nothing to check
+    assert D._guard_layer_cards(pipe, object(), kw) == 0
     lsp.apply_layer_split_plan(pipe, plan, placement = "cuda:0")
     assert D._guard_layer_cards(pipe, object(), kw) == 1
     free["mib"] = 10
@@ -868,15 +862,15 @@ def test_two_denoisers_that_fit_only_jointly_are_cut_jointly():
     assert per_card[0] <= 3 and per_card[1] <= 3
     for name, layout in denoisers.items():
         mine = sorted((r.start, r.stop) for r in split.ranges if r.denoiser == name)
-        assert mine[0][0] == 0 and mine[-1][1] == len(layout.block_mib)  # every block placed once
+        assert mine[0][0] == 0 and mine[-1][1] == len(layout.block_mib)
         assert any(r.card != 0 for r in split.ranges if r.denoiser == name)
-    assert lsp._search_cuts([(1, 1), (1, 2, 1)], [2, 2]) is None  # truly infeasible stays declined
+    assert lsp._search_cuts([(1, 1), (1, 2, 1)], [2, 2]) is None
 
 
 def test_dual_denoisers_may_keep_one_wholly_on_the_primary():
-    # A fits only on the primary, B only on the secondary: forcing both to cut would decline a valid placement
+    # A fits only the primary, B only the secondary: forcing both to cut would decline a valid placement.
     assert lsp._search_cuts([(2, 2), (3, 3)], [4, 6]) == [[0, 2, 2], [0, 0, 2]]
-    assert lsp._search_cuts([(2, 2), (3, 3)], [10, 0]) is None  # nothing off the primary: no split
+    assert lsp._search_cuts([(2, 2), (3, 3)], [10, 0]) is None
     split, reason = lsp.plan_layer_split(
         denoisers = {"transformer": L(0, (2, 2)), "transformer_2": L(0, (3, 3))},
         companions = {},
@@ -926,7 +920,7 @@ def test_failed_placement_drops_fused_records_left_on_another_card(monkeypatch):
         is False
     )
     assert "_unsloth_fused_qkv" not in dit.stale.__dict__
-    assert "_unsloth_fused_qkv" in dit.intact.__dict__  # still on its parts' device: kept
+    assert "_unsloth_fused_qkv" in dit.intact.__dict__
 
 
 def test_an_arch_pinned_attention_backend_keeps_blocks_off_other_architectures(monkeypatch, engine):
@@ -941,7 +935,7 @@ def test_an_arch_pinned_attention_backend_keeps_blocks_off_other_architectures(m
     setattr(pipe.transformer, ATTENTION_BACKEND_ATTR, "_flash_3_hub")
     plan = _plan()
     refined, _ = _refine(plan, pipe = pipe, ordinals = (0, 1))
-    assert refined is plan  # the only secondary is another architecture: no split
+    assert refined is plan
     assert "attention backend _flash_3_hub" in lsp._DECLINES[pipe]
     refined, _ = _refine(plan, pipe = pipe, ordinals = (0, 1, 2))
     assert refined.layer_split is not None and 1 not in refined.layer_split.cards
@@ -952,7 +946,7 @@ def test_an_arch_pinned_attention_backend_keeps_blocks_off_other_architectures(m
     assert refined.layer_split is not None and 1 in refined.layer_split.cards
 
 
-# ROCm: real classifiers (utils.hardware's unified test, rocm_bf16's gfx table) over fake device properties.
+# Real ROCm classifiers run over fake device properties.
 _RX7900 = ("gfx1100", 0)  # 7900 XTX, discrete
 _MI300 = ("gfx942", 0)
 _RX6900 = ("gfx1030", 0)  # RDNA2: no native bf16
@@ -974,7 +968,7 @@ def _rocm_host(monkeypatch, cards):
         )
 
     monkeypatch.setattr(torch.cuda, "get_device_properties", props)
-    # the per-card SDPA probe spawns HIP children; every card has a fused kernel unless a test says otherwise
+    # The SDPA probe spawns HIP children, so fake it: every card is fused unless a test says otherwise.
     from core.inference import diffusion_attention as da
 
     monkeypatch.setattr(da, "sdpa_math_only", lambda target: False)
@@ -988,7 +982,7 @@ def test_rocm_two_discrete_cards_plan_the_same_split_as_cuda(monkeypatch, engine
     assert rocm.layer_split is not None
     assert rocm.layer_split.ranges == cuda.layer_split.ranges
     assert rocm.layer_split.card_required_mib == cuda.layer_split.card_required_mib
-    assert lsp.layer_split_status(pipe) is None  # no decline recorded
+    assert lsp.layer_split_status(pipe) is None
 
 
 def test_rocm_two_apus_decline_with_the_unified_reason(monkeypatch, engine):
@@ -1009,7 +1003,7 @@ def test_rocm_unified_primary_plan_records_why_and_cuda_stays_silent(monkeypatch
     plan = dataclasses.replace(_plan(), device_memory = unified)
     monkeypatch.setenv(lsp.LAYER_SPLIT_ENV, "force")
     refined, pipe = _refine(plan)
-    assert refined is plan and lsp.layer_split_status(pipe) is None  # CUDA: unchanged
+    assert refined is plan and lsp.layer_split_status(pipe) is None
     _rocm_host(monkeypatch, {0: _STRIX_HALO, 1: _STRIX_HALO})
     refined, pipe = _refine(plan)
     assert refined is plan and engine.placed == []
@@ -1042,7 +1036,7 @@ def test_rocm_mixed_arch_selection_compares_dtype_not_gfx_order(monkeypatch):
     monkeypatch.setattr(mg, "_capability", lambda o: {0: (11, 0), 1: (9, 4), 2: (10, 3)}[int(o)])
     assert mg.make_selection(0, [0, 1]) == mg.MultiGpuSelection(primary = 0, secondaries = (1,))
     assert mg.make_selection(1, [1, 0]) == mg.MultiGpuSelection(primary = 1, secondaries = (0,))
-    # a bf16 primary keeps no RDNA2 card (it would emulate the primary's dtype); an fp16 primary keeps any
+    # A bf16 primary keeps no RDNA2 card, which would emulate bf16; an fp16 primary keeps any.
     assert mg.make_selection(0, [0, 2]) is None
     assert mg.make_selection(2, [2, 0, 1]) == mg.MultiGpuSelection(primary = 2, secondaries = (0, 1))
 
@@ -1073,15 +1067,12 @@ def test_rocm_mixed_arch_native_sdpa_splits_and_flash_stays_on_the_primary_targe
     setattr(pipe.transformer, ATTENTION_BACKEND_ATTR, "flash")
     probed.clear()
     refined, _ = _refine(_plan(), pipe = pipe, ordinals = (0, 1, 2))
-    assert probed == [
-        (2, torch.bfloat16)
-    ]  # the same-target card is probed; the MI300 never reaches the probe
-    assert refined.layer_split is None  # flash failed on cuda:2: no secondary left
+    assert probed == [(2, torch.bfloat16)]  # The MI300 never reaches the probe.
+    assert refined.layer_split is None
 
 
 def test_windows_rocm_secondary_budget_uses_the_capped_free(monkeypatch):
-    """WDDM: mem_get_info reports free ~ total whatever is resident; the secondary is priced from what torch has not
-    reserved there (utils.hardware.trusted_mem_get_info)."""
+    """WDDM mem_get_info reports free ~ total, so the secondary is priced from what torch has not reserved."""
     import sys
 
     from utils.hardware import hardware as hw
@@ -1101,7 +1092,7 @@ def test_windows_rocm_secondary_budget_uses_the_capped_free(monkeypatch):
 
 
 def test_rocm_apu_without_the_integrated_flag_gets_no_blocks(monkeypatch, engine):
-    # Windows gfx1153 Krackan Point 2 on a runtime that leaves is_integrated 0: still an APU by its gfx target
+    # gfx1153 on Windows may leave is_integrated 0: still an APU by its gfx target.
     _cards(monkeypatch)
     _rocm_host(monkeypatch, {0: _RX7900, 1: ("gfx1153", 0), 2: _RX7900})
     refined, _ = _refine(_plan(), ordinals = (0, 1, 2))
@@ -1112,7 +1103,7 @@ def test_rocm_apu_without_the_integrated_flag_gets_no_blocks(monkeypatch, engine
 
 
 def test_rocm_math_only_secondary_gets_no_blocks_beside_a_fused_primary(monkeypatch, engine):
-    # mixed gfx, native SDPA: cuda:1 has no fused kernel at bf16, so math SDPA would hold the full score matrix there
+    # cuda:1 has no fused bf16 SDPA kernel, so math SDPA would hold the full score matrix there.
     _cards(monkeypatch)
     _rocm_host(monkeypatch, {0: _RX7900, 1: _MI300, 2: _RX7900})
     pipe = _Pipe()
@@ -1128,7 +1119,7 @@ def test_rocm_math_only_secondary_gets_no_blocks_beside_a_fused_primary(monkeypa
     refined, _ = _refine(_plan(), pipe = pipe, ordinals = (0, 1, 2))
     assert refined.layer_split is not None and 1 not in refined.layer_split.cards
     assert 2 in refined.layer_split.cards
-    assert ("cuda:1", torch.bfloat16) in probed  # probed per card at the denoiser's dtype
+    assert ("cuda:1", torch.bfloat16) in probed
     refined, pipe = _refine(_plan(), pipe = pipe, ordinals = (0, 1))
     assert refined.layer_split is None
     declined = lsp.layer_split_status(pipe)["declined"]
@@ -1165,14 +1156,13 @@ def test_rocm_second_expert_moves_only_to_a_card_that_runs_the_attention_backend
     _cards(monkeypatch, sizes = _TWO_EXPERTS, sec_limit = 16000)
     plan = _plan()
     cuda, _ = _refine(plan)
-    # the component split moves the expert
     assert "transformer_2" in (cuda.secondary_components or ())
     _rocm_host(monkeypatch, {0: _RX7900, 1: _MI300})
     pipe = _Pipe()
     pipe.transformer = torch.nn.Linear(2, 2).to(torch.bfloat16)
     pipe.transformer_2 = torch.nn.Linear(2, 2).to(torch.bfloat16)
     rocm, _ = _refine(_plan(), pipe = pipe)
-    assert "transformer_2" in (rocm.secondary_components or ())  # native SDPA, fused on both cards
+    assert "transformer_2" in (rocm.secondary_components or ())
     for tag in ("flash", "aiter"):  # pinned to gfx1100: the gfx942 card must not run the expert
         setattr(pipe.transformer, ATTENTION_BACKEND_ATTR, tag)
         setattr(pipe.transformer_2, ATTENTION_BACKEND_ATTR, tag)
@@ -1183,3 +1173,317 @@ def test_rocm_second_expert_moves_only_to_a_card_that_runs_the_attention_backend
     monkeypatch.setattr(da, "sdpa_math_only", lambda t: t.torch_device == "cuda:1")
     rocm, _ = _refine(_plan(), pipe = pipe)
     assert "transformer_2" not in (rocm.secondary_components or ())
+
+
+@pytest.fixture
+def _real_rocm_sdpa_probe(monkeypatch):
+    """Real probe, guard and switches; only ROCm detection and child answers are faked."""
+    from core import _torchao_stub
+    from core.inference import diffusion_attention as da
+
+    switches = (
+        (torch.backends.cuda.flash_sdp_enabled, torch.backends.cuda.enable_flash_sdp),
+        (
+            torch.backends.cuda.mem_efficient_sdp_enabled,
+            torch.backends.cuda.enable_mem_efficient_sdp,
+        ),
+    )
+    before = [read() for read, _ in switches]
+    for _, write in switches:
+        write(True)
+    caches = (da._SDPA_PROBE_CACHE, da._ROCM_GUARD_DISABLED, da._ROCM_PROBE_INCOMPLETE)
+    for cache in caches:
+        cache.clear()
+    monkeypatch.delenv(da.ROCM_FUSED_SDPA_ALLOW_ENV, raising = False)
+    monkeypatch.setattr(_torchao_stub, "_module_is_rocm", lambda t: True)
+    monkeypatch.setattr(
+        da,
+        "_run_rocm_sdpa_children",
+        lambda device, dtype: (
+            (da.SDPA_MATH, da.SDPA_FLASH, da.SDPA_MEM_EFFICIENT)
+            if device == "cuda:0"
+            else (da.SDPA_MATH,)
+        ),
+    )
+    yield lambda: tuple(read() for read, _ in switches)
+    for (_, write), value in zip(switches, before):
+        write(value)
+    for cache in caches:
+        cache.clear()
+
+
+def test_rocm_secondary_probe_leaves_the_primary_sdpa_switches_alone(_real_rocm_sdpa_probe):
+    # A rejected math-only secondary must not turn fused SDPA off process-wide.
+    from types import SimpleNamespace
+
+    from core.inference import diffusion_attention as da
+
+    flags = _real_rocm_sdpa_probe
+    pipe = _Pipe()
+    pipe.transformer = torch.nn.Linear(2, 2).to(torch.bfloat16)
+    assert lsp._rocm_drop_math_only(pipe, 0, (1,)) == ()
+    assert flags() == (True, True)
+    assert lsp._rocm_drop_math_only(pipe, 0, (1,)) == ()
+    assert flags() == (True, True)
+    assert not da.sdpa_math_only(
+        SimpleNamespace(device = "cuda", torch_device = "cuda:0", dtype = torch.bfloat16)
+    )
+    assert da.guard_rocm_fused_sdpa(
+        SimpleNamespace(device = "cuda", torch_device = "cuda:1", dtype = torch.bfloat16)
+    ) == (da.SDPA_FLASH, da.SDPA_MEM_EFFICIENT)
+    assert flags() == (False, False)
+
+
+def test_rocm_kept_secondary_still_gets_the_fused_sdpa_guard(_real_rocm_sdpa_probe, monkeypatch):
+    # cuda:1 is kept despite a failed flash launch, so flash goes off process-wide.
+    from core.inference import diffusion_attention as da
+
+    flags = _real_rocm_sdpa_probe
+    monkeypatch.setattr(
+        da,
+        "_run_rocm_sdpa_children",
+        lambda device, dtype: (
+            (da.SDPA_MATH, da.SDPA_FLASH, da.SDPA_MEM_EFFICIENT)
+            if device == "cuda:0"
+            else (da.SDPA_MATH, da.SDPA_MEM_EFFICIENT)
+        ),
+    )
+    pipe = _Pipe()
+    pipe.transformer = torch.nn.Linear(2, 2).to(torch.bfloat16)
+    assert lsp._rocm_drop_math_only(pipe, 0, (1,)) == (1,)
+    assert flags() == (False, True)
+    assert lsp._rocm_drop_math_only(pipe, 0, (1,)) == (1,)
+    assert flags() == (False, True)
+
+
+def test_rocm_kept_secondaries_share_a_fused_sdpa_kernel(_real_rocm_sdpa_probe, monkeypatch):
+    # Keeping both would leave only math in common; cuda:2 goes.
+    from core.inference import diffusion_attention as da
+
+    flags = _real_rocm_sdpa_probe
+    answers = {
+        "cuda:0": (da.SDPA_MATH, da.SDPA_FLASH, da.SDPA_MEM_EFFICIENT),
+        "cuda:1": (da.SDPA_MATH, da.SDPA_FLASH),
+        "cuda:2": (da.SDPA_MATH, da.SDPA_MEM_EFFICIENT),
+    }
+    monkeypatch.setattr(da, "_run_rocm_sdpa_children", lambda device, dtype: answers[device])
+    pipe = _Pipe()
+    pipe.transformer = torch.nn.Linear(2, 2).to(torch.bfloat16)
+    assert lsp._rocm_drop_math_only(pipe, 0, (1, 2)) == (1,)
+    assert flags() == (True, False)
+    assert lsp._rocm_drop_math_only(pipe, 0, (1, 2)) == (1,)
+    assert flags() == (True, False)
+
+
+class _MixedPrecisionDiT(torch.nn.Module):
+    """MiniMax-H3: fp32 input stem before bf16 attention blocks."""
+
+    def __init__(self):
+        super().__init__()
+        self.proj_in = torch.nn.Linear(2, 4)
+        attn = torch.nn.Module()
+        attn.to_q = torch.nn.Linear(4, 4).to(torch.bfloat16)
+        self.blocks = torch.nn.ModuleList([torch.nn.ModuleDict({"attn": attn})])
+
+
+def test_rocm_probe_runs_at_the_attention_dtype_not_an_fp32_stem(monkeypatch):
+    from core.inference import diffusion_attention as da
+
+    pipe = _Pipe()
+    pipe.transformer = _MixedPrecisionDiT()
+    assert next(pipe.transformer.parameters()).dtype == torch.float32
+    assert lsp._rocm_attention_dtype(pipe) == torch.bfloat16
+    probed = []
+    monkeypatch.setattr(
+        da,
+        "sdpa_math_only",
+        lambda t: probed.append(t.dtype) or t.dtype == torch.float32 or t.torch_device == "cuda:1",
+    )
+    assert lsp._rocm_drop_math_only(pipe, 0, (1,)) == ()
+    assert set(probed) == {torch.bfloat16}
+
+
+class _PackedLinear(torch.nn.Linear):
+    """Mimics diffusers' GGUFLinear: packed uint8 weight, compute_dtype, no bias."""
+
+    def __init__(
+        self,
+        fin,
+        fout,
+        compute_dtype = None,
+    ):
+        super().__init__(fin, fout, bias = False)
+        self.compute_dtype = compute_dtype
+        self.weight = torch.nn.Parameter(
+            torch.zeros(fout, fin, dtype = torch.uint8), requires_grad = False
+        )
+
+
+def _pack_attention(model, compute_dtype):
+    for module in list(model.modules()):
+        for attr in ("to_q", "to_k", "to_v", "to_gate", "to_qkv"):
+            linear = getattr(module, attr, None)
+            if isinstance(linear, torch.nn.Linear):
+                packed = _PackedLinear(linear.in_features, linear.out_features, compute_dtype)
+                setattr(module, attr, packed)
+    return model
+
+
+def _math_at_fp32_and_on_cuda1(monkeypatch):
+    from core.inference import diffusion_attention as da
+
+    probed = []
+    monkeypatch.setattr(
+        da,
+        "sdpa_math_only",
+        lambda t: probed.append(t.dtype) or t.dtype == torch.float32 or t.torch_device == "cuda:1",
+    )
+    return probed
+
+
+@pytest.fixture(scope = "session")
+def krea2():
+    # Must import before the 8-card fixture: xformers / torchao device checks fail against it.
+    return pytest.importorskip("diffusers.models.transformers.transformer_krea2")
+
+
+def _tiny_krea2(krea2):
+    model = krea2.Krea2Transformer2DModel(
+        in_channels = 4,
+        num_layers = 2,
+        attention_head_dim = 16,
+        num_attention_heads = 2,
+        num_key_value_heads = 1,
+        intermediate_size = 32,
+        timestep_embed_dim = 8,
+        text_hidden_dim = 8,
+        num_text_layers = 2,
+        text_num_attention_heads = 2,
+        text_num_key_value_heads = 2,
+        text_intermediate_size = 16,
+        num_layerwise_text_blocks = 1,
+        num_refiner_text_blocks = 1,
+        axes_dims_rope = (4, 6, 6),
+    ).to(torch.bfloat16)
+    for name, module in model.named_modules():
+        if name and any(k in name.split(".")[-1] for k in model._keep_in_fp32_modules):
+            module.to(torch.float32)
+    return model
+
+
+def test_rocm_probe_reads_a_quantized_projection_not_its_fp32_qk_norm(monkeypatch, krea2):
+    model = _tiny_krea2(krea2)
+    attn = next(m for m in model.modules() if getattr(m, "to_q", None) is not None)
+    assert attn.norm_q.weight.dtype == torch.float32
+    pipe = _Pipe()
+    pipe.transformer = _pack_attention(model, torch.bfloat16)
+    assert lsp._rocm_attention_dtype(pipe) == torch.bfloat16
+    probed = _math_at_fp32_and_on_cuda1(monkeypatch)
+    assert lsp._rocm_drop_math_only(pipe, 0, (1,)) == ()
+    assert set(probed) == {torch.bfloat16}
+
+
+def test_rocm_probe_dtype_skips_fp32_pinned_modules_when_projections_carry_no_dtype(
+    monkeypatch, krea2
+):
+    pipe = _Pipe()
+    pipe.transformer = _pack_attention(_tiny_krea2(krea2), None)
+    assert lsp._attention_dtype(pipe.transformer) is None
+    assert lsp._rocm_attention_dtype(pipe) == torch.bfloat16
+    probed = _math_at_fp32_and_on_cuda1(monkeypatch)
+    assert lsp._rocm_drop_math_only(pipe, 0, (1,)) == ()
+    assert set(probed) == {torch.bfloat16}
+
+
+def test_rocm_probe_dtype_packed_projection_with_fp32_norm_synthetic():
+    attn = torch.nn.Module()
+    attn.norm_q = torch.nn.RMSNorm(4)
+    attn.to_q = _PackedLinear(4, 4, torch.bfloat16)
+    dit = torch.nn.Module()
+    dit.attn = attn
+    pipe = _Pipe()
+    pipe.transformer = dit
+    assert lsp._rocm_attention_dtype(pipe) == torch.bfloat16
+
+
+def _refine_rocm_split(monkeypatch, limit_mib):
+    monkeypatch.setattr(lsp, "_is_rocm", lambda: True)
+    monkeypatch.setattr(lsp, "engine_available", lambda: True)
+    monkeypatch.setattr(
+        lsp, "_rocm_discrete_secondaries", lambda pipe, primary, cards, logger: (1,)
+    )
+    monkeypatch.setattr(
+        lsp,
+        "_denoiser_layouts",
+        lambda pipe: {"transformer": L(1000, (1000,) * 23)},
+    )
+    pipe = _Pipe()
+    pipe.transformer = torch.nn.Linear(2, 2).to(torch.bfloat16)
+    plan = _plan()
+    return plan, lsp.refine_plan_for_layer_split(
+        pipe,
+        plan,
+        selection = mg.make_selection(0, [0, 1]),
+        sizes = {"transformer": (24_000, "dit")},
+        primary_limit_mib = limit_mib,
+        secondary_limit_mib = lambda _o: limit_mib,
+        headroom_mib = 2000,
+        overhead_mib = 500,
+    )
+
+
+def test_rocm_split_declined_on_memory_keeps_the_primarys_fused_sdpa(
+    _real_rocm_sdpa_probe, monkeypatch
+):
+    # cuda:1 lacks flash, but the split does not fit, so the one-card load keeps flash on.
+    from core.inference import diffusion_attention as da
+
+    flags = _real_rocm_sdpa_probe
+    monkeypatch.setattr(
+        da,
+        "_run_rocm_sdpa_children",
+        lambda device, dtype: (
+            (da.SDPA_MATH, da.SDPA_FLASH, da.SDPA_MEM_EFFICIENT)
+            if device == "cuda:0"
+            else (da.SDPA_MATH, da.SDPA_MEM_EFFICIENT)
+        ),
+    )
+    plan, refined = _refine_rocm_split(monkeypatch, 4000)
+    assert refined is plan
+    assert flags() == (True, True)
+    plan, refined = _refine_rocm_split(monkeypatch, 20_000)
+    assert refined is not plan and refined.layer_split.cards == (0, 1)
+    assert flags() == (False, True)
+
+
+def test_an_idle_race_render_never_releases_the_serving_graphs_for_another_card(
+    monkeypatch, engine
+):
+    from core.inference import diffusion as D
+    from core.inference import diffusion_batch_idle_race as idle_race
+    from core.inference.diffusion_batch_race import MemoryRefused
+
+    plan, pipe = _layer_plan(monkeypatch, engine)
+    monkeypatch.setattr(
+        D,
+        "reclaimable_snapshot_device_memory",
+        lambda target: dm.DeviceMemory(
+            backend = "cuda",
+            device = "cuda",
+            memory_kind = "discrete_vram",
+            free_mib = 10,
+            total_mib = 102400,
+        ),
+    )
+    resets: list = []
+    monkeypatch.setattr(D.cuda_graph, "reset_all", lambda h: resets.append(h))
+    monkeypatch.setattr(D.cuda_graph, "releasable_pool_bytes", lambda h, device = None: 1 << 50)
+    lsp.apply_layer_split_plan(pipe, plan, placement = "cuda:0")
+    kw = {"width": 1024, "height": 1024, "family": "flux2"}
+    token = idle_race._RACING.set(True)
+    try:
+        with pytest.raises(MemoryRefused):
+            D._guard_layer_cards(pipe, object(), kw, handles = ("g",))
+    finally:
+        idle_race._RACING.reset(token)
+    assert resets == []

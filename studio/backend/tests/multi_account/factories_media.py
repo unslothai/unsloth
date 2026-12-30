@@ -15,6 +15,7 @@ MODEL_ID = "media-local-model-Q4_K_M"
 IMAGE_LINK_QUERY: dict[str, str] = {}
 VIDEO_LINK_QUERY: dict[str, str] = {}
 AUDIO_LINK_QUERY: dict[str, str] = {}
+AUDIO_INPUT_LINK_QUERY: dict[str, str] = {}
 
 
 def _image_meta() -> dict:
@@ -43,6 +44,28 @@ def seed_image(account) -> dict[str, str]:
     record = run_as(account, image_gallery.save, image, _image_meta())
     IMAGE_LINK_QUERY["token"] = run_as(account, _sign_image_id, record["id"])
     return {"image_id": record["id"]}
+
+
+@seeder("media-image-edit")
+def seed_image_edit(account) -> dict[str, str]:
+    import base64
+    import io
+
+    from PIL import Image
+
+    from core.inference import image_gallery, image_sources
+    from utils.account_context import run_as
+
+    def save() -> str:
+        image = Image.new("RGB", (8, 8), (10, 20, 30))
+        buf = io.BytesIO()
+        image.save(buf, "PNG")
+        sources = image_sources.record(
+            image_gallery.gallery_dir(), init_image = base64.b64encode(buf.getvalue()).decode()
+        )
+        return image_gallery.save(image, {**_image_meta(), "sources": sources})["id"]
+
+    return {"image_id": run_as(account, save), "slot": "init"}
 
 
 # Seeded in both accounts so only the item lookup can refuse, not a missing project.
@@ -168,6 +191,7 @@ def seed_audio_input(account) -> dict[str, str]:
     import hashlib
 
     from core.inference import audio_inputs
+    from routes import inference
     from utils.account_context import run_as
 
     data = _wav_bytes()
@@ -184,7 +208,11 @@ def seed_audio_input(account) -> dict[str, str]:
             upload.unlink(missing_ok = True)
         return record
 
-    return {"input_id": run_as(account, save)["id"]}
+    input_id = run_as(account, save)["id"]
+    AUDIO_INPUT_LINK_QUERY["token"] = run_as(
+        account, inference._sign_audio_id, input_id, inference._AUDIO_INPUT_LINK_SECRET
+    )
+    return {"input_id": input_id}
 
 
 @seeder("media-audio-voice")
@@ -320,6 +348,16 @@ def seed_monitor(account) -> dict[str, str]:
     return {"entry_id": entry_id}
 
 
+@seeder("media-monitor-finished")
+def seed_finished_monitor(account) -> dict[str, str]:
+    from core.inference.api_monitor import api_monitor
+    from utils.account_context import run_as
+
+    params = seed_monitor(account)
+    run_as(account, api_monitor.finish, params["entry_id"])
+    return params
+
+
 @seeder("media-model")
 def seed_model(account) -> dict[str, str]:
     import struct
@@ -343,6 +381,25 @@ def seed_model(account) -> dict[str, str]:
     return {"model_id": MODEL_ID}
 
 
+@seeder("media-queue-job")
+def seed_queue_job(account) -> dict[str, str]:
+    """A waiting image job, placed straight in the queue so no worker renders it."""
+    import uuid
+
+    from core.inference.image_queue import ImageJob
+    from models.inference import DiffusionGenerateRequest
+    from routes import inference
+
+    job = ImageJob(
+        id = uuid.uuid4().hex[:12],
+        account_id = account.account_id,
+        account = account,
+        request = DiffusionGenerateRequest(prompt = SENTINEL),
+    )
+    inference._get_image_queue()._jobs.append(job)
+    return {"job_id": job.id}
+
+
 _LINK_IS_THE_CREDENTIAL = (
     "the signed link is the credential rather than the bearer, so every holder of it is served "
     "while the minting account is active"
@@ -351,6 +408,17 @@ _LINK_IS_THE_CREDENTIAL = (
 FACTORIES = {
     "routes.inference:GET:/images/gallery/{image_id}/file": Factory(
         "media-image", fragment = SENTINEL
+    ),
+    "routes.inference:GET:/images/gallery/{image_id}/source/{slot}": Factory(
+        "media-image-edit", fragment = "PNG"
+    ),
+    "routes.inference:GET:/images/gallery/{image_id}/versions": Factory(
+        "media-image",
+        fragment = SENTINEL,
+        absent = SENTINEL,
+        owner = (200,),
+        wrong = (200,),
+        reason = "an id outside the account's gallery answers with an empty list",
     ),
     "routes.inference:GET:/images/gallery/{image_id}/file-signed": Factory(
         "media-image",
@@ -368,11 +436,25 @@ FACTORIES = {
         "media-image", {"archived": True}, fragment = SENTINEL
     ),
     "routes.inference:DELETE:/images/gallery/{image_id}": Factory("media-image"),
+    "routes.inference:POST:/images/queue/{job_id}/cancel": Factory(
+        "media-queue-job", fragment = "cancelled"
+    ),
+    "routes.inference:POST:/images/queue/{job_id}/move": Factory(
+        "media-queue-job", body = {"index": 0}, fragment = SENTINEL
+    ),
     "routes.inference:POST:/images/gallery/{image_id}/move": Factory(
         "media-image", {"after_id": None}, fragment = SENTINEL
     ),
     "routes.inference:POST:/images/gallery/{image_id}/project": Factory(
         "media-image-project", {"project_id": MEDIA_PROJECT_ID}, fragment = "sandbox"
+    ),
+    "routes.audio_tools:GET:/audio/gallery/{audio_id}": Factory("media-audio", fragment = SENTINEL),
+    "routes.audio_tools:GET:/audio/gallery/{audio_id}/download": Factory("media-audio"),
+    "routes.audio_tools:POST:/audio/gallery/{audio_id}/process/preview": Factory(
+        "media-audio", {"effect": "phone"}
+    ),
+    "routes.audio_tools:POST:/audio/gallery/{audio_id}/process": Factory(
+        "media-audio", {"effect": "phone"}, fragment = SENTINEL
     ),
     "routes.inference:GET:/audio/gallery/{audio_id}/file": Factory("media-audio"),
     "routes.inference:GET:/audio/gallery/{audio_id}/signed-url": Factory(
@@ -399,6 +481,17 @@ FACTORIES = {
         "media-audio-project", {"project_id": MEDIA_PROJECT_ID}, fragment = "sandbox"
     ),
     "routes.inference:GET:/audio/inputs/{input_id}/file": Factory("media-audio-input"),
+    "routes.inference:GET:/audio/inputs/{input_id}/signed-url": Factory(
+        "media-audio-input", fragment = "file-signed"
+    ),
+    "routes.inference:GET:/audio/inputs/{input_id}/file-signed": Factory(
+        "media-audio-input",
+        query = AUDIO_INPUT_LINK_QUERY,
+        owner = (200,),
+        wrong = (200,),
+        unauthenticated = (200,),
+        reason = _LINK_IS_THE_CREDENTIAL,
+    ),
     "routes.inference:DELETE:/audio/inputs/{input_id}": Factory("media-audio-input"),
     "routes.inference:POST:/audio/inputs/{input_id}/transcribe": Factory(
         "media-audio-input",
@@ -459,6 +552,9 @@ FACTORIES = {
         "media-search-image", fragment = SENTINEL
     ),
     "routes.inference:GET:/monitor/{entry_id}": Factory("media-monitor", fragment = SENTINEL),
+    "routes.inference:DELETE:/monitor/{entry_id}": Factory(
+        "media-monitor-finished", fragment = '"removed":true'
+    ),
     "routes.inference:GET:/models/{model_id:path}": Factory("media-model", fragment = MODEL_ID),
     "routes.inference:GET:/sandbox/{session_id}": Factory(
         "media-sandbox",
@@ -493,7 +589,30 @@ SKIPPED = {
         "launches the backend host's default app for the file and is owner-only "
         "(require_installation_owner), so no account other than the installation's own reaches it"
     ),
+    "routes.npu:DELETE:/checkpoints/{checkpoint}": _NPU_INSTALLATION_MODEL,
     "routes.npu:DELETE:/models/{model_id}": _NPU_INSTALLATION_MODEL,
     "routes.npu:POST:/models/{model_id}/download": _NPU_INSTALLATION_MODEL,
     "routes.npu:GET:/models/{model_id}/download": _NPU_INSTALLATION_MODEL,
+    "routes.npu:POST:/models/{model_id}/download/cancel": _NPU_INSTALLATION_MODEL,
+    "routes.inference:GET:/cancel/{cancel_id}": (
+        "reads the in-memory cancel registry, not a stored object, so there is nothing to seed; "
+        "the id is namespaced per account (test_active_generation_and_cancel_id_routes_are_scoped)"
+    ),
+    "routes.inference:POST:/chat/completions/resume/{stream_id}": (
+        "in-memory resumable stream registry, nothing to seed; scoped to its (account, subject) "
+        "(tests/test_resumable_streams.py)"
+    ),
+    "routes.inference:GET:/chat/completions/resume/{stream_id}": (
+        "in-memory resumable stream registry, nothing to seed; scoped to its (account, subject) "
+        "(tests/test_resumable_streams.py)"
+    ),
+    "routes.inference:DELETE:/chat/completions/resume/{stream_id}": (
+        "in-memory resumable stream registry, nothing to seed; scoped to its (account, subject) "
+        "(tests/test_resumable_streams.py)"
+    ),
+    "routes.video_restyle:GET:/video/restyle/{job_id}/{kind}.mp4": (
+        "serves the in-memory restyle runner's current job, not a stored object, so there is "
+        "nothing to seed; media_path answers only the job's own account "
+        "(test_runner_hides_another_accounts_job)"
+    ),
 }

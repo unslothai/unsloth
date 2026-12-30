@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+export const UNSLOTH_STUDIO_TOOLS_MCP_URL = "http://127.0.0.1/mcp/studio-tools";
+
 const HTTP_AUTHORITY =
   /^[hH][tT][tT][pP]:\/\/(?:[^/?#]*@)?(\[[^\]]+\]|[^/:?#]+)(?::[^/?#]*)?(?=\/|[?#]|$)/;
 
@@ -33,7 +35,7 @@ function isStudioLoopbackHost(host: string): boolean {
   }
 }
 
-// mcp_servers has no UNIQUE(url); normalize loopback spellings so presets reuse old rows.
+// Normalize Studio's own MCP URLs so rows saved under old ports still match.
 export function normalizeMcpUrl(url: string): string {
   const trimmed = (url || "").trim().replace(/\/+$/, "");
   const comparable = trimmed.replace(/[\t\n\r]/g, "");
@@ -45,6 +47,9 @@ export function normalizeMcpUrl(url: string): string {
       .replace(/\/+$/, "");
     if (rawPath === "/mcp/decisions") {
       return "studio:decisions";
+    }
+    if (rawPath === "/mcp/studio-tools") {
+      return "studio:tools";
     }
   }
   return trimmed.toLowerCase();

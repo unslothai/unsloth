@@ -1,20 +1,5 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""CLI and backend must agree on UNSLOTH_HOME, or studio.db is written where the CLI never looks."""
 
 from __future__ import annotations
 
@@ -140,7 +125,6 @@ def test_the_cli_exports_the_llama_cpp_path_the_backend_will_use(tmp_path):
 
 
 def test_the_cli_recovers_a_recorded_master_root_for_the_setup_subprocess(tmp_path):
-    # The backend recovers the root from the note, so the CLI must export it to setup too.
     master = tmp_path / "portable"
     studio = master / "studio"
     (studio / "share").mkdir(parents = True)
@@ -264,7 +248,6 @@ print(json.dumps(calls))
 
 
 def test_a_whitespace_studio_home_does_not_defeat_the_export(tmp_path):
-    """Export guard must strip whitespace too: every resolver treats a whitespace-only value as unset."""
     home = tmp_path / "home"
     conf = home / ".unsloth" / "studio" / "share" / "studio.conf"
     conf.parent.mkdir(parents = True)
@@ -345,7 +328,6 @@ def _main_probe(env_overrides: dict) -> dict:
 
 
 def test_main_marks_the_same_llama_cpp_path_run_py_exports(tmp_path):
-    # Under run.py main.py would mark the wrong path managed, unlike a direct uvicorn launch.
     master = tmp_path / "portable"
     result = _main_probe({"UNSLOTH_HOME": str(master)})
 

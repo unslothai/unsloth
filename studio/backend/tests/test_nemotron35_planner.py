@@ -1,23 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Memory planning for NVIDIA Nemotron 3.5 Bolt and Super (arch nemotron_h_moe).
-
-Measured on llama.cpp b11642 + ggml-org#30520 against Studio's estimates:
-
-- The offload layout raised on the per-layer ``head_count_kv`` array and, past that,
-  would have charged all 88 layers a KV cache and no Mamba state.
-- The embedded NextN head (2987 MiB on Super UD-IQ2_XXS) is never loaded without
-  ``--spec-type draft-mtp``, but the context fit priced it anyway.
-- The routed experts run in ``moe_latent_size`` (1024), not n_embd (4096), so Super's
-  compute width was over-priced; Bolt's per-layer ``expert_used_count`` was read as
-  missing, which dropped the expert term and left Bolt's compute 6 MiB short.
-- The DSpark draft context re-reserves a flat 528.5 MiB block graph that the drafter
-  compute estimate missed, leaving Bolt + DSpark 177-332 MiB short.
-
-Every other architecture must price exactly as before.
-"""
-
 from __future__ import annotations
 
 import sys
@@ -103,7 +86,7 @@ def test_nemotron_layout_charges_kv_only_to_attention_layers():
     assert layout.complete
     assert layout.n_attention_layers == 2
     assert layout.kv_bytes_per_token_f16 == (2 + 2) * (128 + 128) * 2
-    # Layers 0, 3, 6 carry neither attention nor an FFN: the Mamba layers.
+    # Layers 0, 3, 6 are the Mamba layers.
     assert layout.recurrent_bytes == _recurrent_bytes(3)
     assert layout.n_expert_used == 9
 
@@ -118,10 +101,7 @@ def test_nemotron_layout_leaves_the_nextn_block_out_of_the_trunk():
 
 
 def test_per_layer_kv_heads_on_other_archs_still_abstain():
-    """Only Nemotron-H's array is interpreted; any other arch still raises here, which
-    layout_from_gguf turns into an abstention, exactly as before."""
     from core.inference.offload_layout import _layout_from_reader
-
     fields = _nemotron_fields(arch = "jamba")
     with pytest.raises(TypeError):
         _layout_from_reader(_StubReader(fields, _tensors(8)))
@@ -174,7 +154,6 @@ def test_latent_moe_width_uses_the_latent_size():
     )
     latent = _backend(moe_latent_size = 1024, **common)._compute_activation_width()
     assert latent == 22 * (2 * 1024 + 3 * 2688) + 3 * 5376
-    # No latent key: the formula every other MoE arch gets, unchanged.
     plain = _backend(**common)._compute_activation_width()
     assert plain == 22 * (2 * 4096 + 3 * 2688) + 3 * 5376
 
@@ -232,6 +211,8 @@ def _nextn_gguf(tmp_path, arch, nextn):
         kv,
         [
             ("token_embd.weight", 256),
+            # Untied head: a tied one is priced twice on GPU offload (#19824).
+            ("output.weight", 256),
             ("blk.0.attn_norm.weight", 64),
             ("blk.1.ffn_up_exps.weight", 512),
             ("blk.2.nextn.eh_proj.weight", 1024),
@@ -241,16 +222,32 @@ def _nextn_gguf(tmp_path, arch, nextn):
     return str(path)
 
 
-def test_unloaded_nextn_bytes_are_the_head_block_only(tmp_path):
+@pytest.mark.parametrize("arch", ["nemotron_h_moe", "qwen35", "qwen35moe", "glm5-next", "glm5next"])
+def test_unloaded_nextn_bytes_are_the_head_block_only(tmp_path, arch):
     from core.inference.llama_cpp import LlamaCppBackend
 
-    path = _nextn_gguf(tmp_path, "nemotron_h_moe", 1)
+    path = _nextn_gguf(tmp_path, arch, 1)
     b = LlamaCppBackend(manages_processes = False)
     b._read_gguf_metadata(path)
     assert b._unloaded_nextn_bytes(path) == 4 * (1024 + 2048)
 
 
-@pytest.mark.parametrize("arch, nextn", [("qwen35moe", 1), ("glm4moe", 1), ("nemotron_h_moe", 0)])
+@pytest.mark.parametrize(
+    "arch, kept", [("qwen35", True), ("qwen35moe", True), ("glm5-next", False)]
+)
+def test_builds_before_the_nextn_skip_keep_the_block(tmp_path, monkeypatch, arch, kept):
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    path = _nextn_gguf(tmp_path, arch, 1)
+    b = LlamaCppBackend(manages_processes = False)
+    b._read_gguf_metadata(path)
+    monkeypatch.setattr(LlamaCppBackend, "probe_build_number", classmethod(lambda cls, *a: 10211))
+    assert b._unloaded_nextn_bytes(path) == (0 if kept else 4 * (1024 + 2048))
+    monkeypatch.setattr(LlamaCppBackend, "probe_build_number", classmethod(lambda cls, *a: 10212))
+    assert b._unloaded_nextn_bytes(path) == 4 * (1024 + 2048)
+
+
+@pytest.mark.parametrize("arch, nextn", [("glm4moe", 1), ("nemotron_h_moe", 0), ("qwen35", 0)])
 def test_unloaded_nextn_bytes_are_zero_elsewhere(tmp_path, arch, nextn):
     from core.inference.llama_cpp import LlamaCppBackend
 
@@ -258,6 +255,97 @@ def test_unloaded_nextn_bytes_are_zero_elsewhere(tmp_path, arch, nextn):
     b = LlamaCppBackend(manages_processes = False)
     b._read_gguf_metadata(path)
     assert b._unloaded_nextn_bytes(path) == 0
+
+
+@pytest.mark.parametrize("engages", [False, True])
+def test_estimate_drops_the_nextn_block_unless_mtp_engages(tmp_path, monkeypatch, engages):
+    from types import SimpleNamespace
+
+    import routes.inference as ri
+
+    path = _nextn_gguf(tmp_path, "qwen35", 1)
+    config = SimpleNamespace(
+        identifier = "local/model", gguf_file = path, is_gguf = True, gguf_mmproj_file = None
+    )
+    file_bytes = Path(path).stat().st_size
+    monkeypatch.setattr(ri, "_gguf_resident_file_gb", lambda cfg, **kw: file_bytes / 1024**3)
+    monkeypatch.setattr(ri, "_embedded_mtp_engages", lambda *a, **k: engages)
+    ri._estimate_files_cache.clear()
+    b = ri._gguf_memory_breakdown(config, path, n_ctx = 512, speculative_type = "off")
+    assert b.weights_bytes == file_bytes - (0 if engages else 4 * (1024 + 2048))
+
+
+def test_a_bare_draft_file_keeps_the_nextn_block_priced(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import routes.inference as ri
+    from core.inference.llama_cpp import _draft_file_may_infer_mtp
+
+    path = _nextn_gguf(tmp_path, "qwen35", 1)
+    assert _draft_file_may_infer_mtp(["-md", path])
+    assert not _draft_file_may_infer_mtp(["-md", path, "--spec-type", "draft-simple"])
+    monkeypatch.setenv("LLAMA_ARG_SPEC_DRAFT_MODEL", path)
+    assert not _draft_file_may_infer_mtp([])
+    config = SimpleNamespace(
+        identifier = "local/model", gguf_file = path, is_gguf = True, gguf_mmproj_file = None
+    )
+    file_bytes = Path(path).stat().st_size
+    monkeypatch.setattr(ri, "_gguf_resident_file_gb", lambda cfg, **kw: file_bytes / 1024**3)
+    monkeypatch.setattr(ri, "_embedded_mtp_engages", lambda *a, **k: False)
+    monkeypatch.setattr(ri, "_charged_drafter_path", lambda *a, **k: None)
+    ri._estimate_files_cache.clear()
+    b = ri._gguf_memory_breakdown(
+        config, path, n_ctx = 512, speculative_type = "off", llama_extra_args = ["-md", path]
+    )
+    assert b.weights_bytes == file_bytes
+
+
+@pytest.mark.parametrize(
+    "arch, engages", [("glm5-next", True), ("glm5next", True), ("deepseek2", False)]
+)
+def test_auto_keeps_a_fast_mla_head_engaged(monkeypatch, arch, engages):
+    from types import SimpleNamespace
+
+    import routes.inference as ri
+
+    monkeypatch.delenv("UNSLOTH_MLA_MTP_ENABLED", raising = False)
+    monkeypatch.setattr(
+        ri.LlamaCppBackend,
+        "probe_server_capabilities",
+        classmethod(lambda cls, *a, **k: {"found": True, "mtp_token": True}),
+    )
+    probe = SimpleNamespace(_nextn_predict_layers = 1, _kv_lora_rank = 512, _architecture = arch)
+    config = SimpleNamespace(identifier = "org/Big-100B-GGUF")
+    assert ri._embedded_mtp_engages(probe, config, "auto", []) is engages
+
+
+@pytest.mark.parametrize(
+    "identifier, kv_lora_rank",
+    [("unsloth/Qwen3.5-0.8B-GGUF", None), ("unsloth/GLM-4.7-Flash-GGUF", 512)],
+)
+def test_a_trained_head_stays_engaged_in_auto(monkeypatch, tmp_path, identifier, kv_lora_rank):
+    import json
+    from types import SimpleNamespace
+
+    import routes.inference as ri
+
+    monkeypatch.delenv("UNSLOTH_MLA_MTP_ENABLED", raising = False)
+    monkeypatch.setattr(
+        ri.LlamaCppBackend,
+        "probe_server_capabilities",
+        classmethod(lambda cls, *a, **k: {"found": True, "mtp_token": True}),
+    )
+    probe = SimpleNamespace(
+        _nextn_predict_layers = 1, _kv_lora_rank = kv_lora_rank, _architecture = "qwen35"
+    )
+    gguf = tmp_path / "model.Q4_K_M.gguf"
+    gguf.write_bytes(b"GGUF")
+    config = SimpleNamespace(identifier = identifier, gguf_file = str(gguf))
+    assert not ri._embedded_mtp_engages(probe, config, "auto", [])
+    (tmp_path / "drafter.json").write_text(
+        json.dumps({"strategy": "mtp", "mtp_trained": True, "files": []})
+    )
+    assert ri._embedded_mtp_engages(probe, config, "auto", [], gguf_path = str(gguf))
 
 
 def test_tensor_scan_is_unchanged_without_also(tmp_path):
@@ -277,6 +365,9 @@ class _Draft:
     def _compute_activation_width(self):
         return 0
 
+    def _qsa_compute_bytes_per_cell(self, ub, **kwargs):
+        return 0
+
 
 @pytest.mark.parametrize("architecture, floored", [("dflash", True), ("qwen35", False)])
 def test_dflash_draft_compute_is_floored(architecture, floored):
@@ -291,7 +382,7 @@ def test_dflash_draft_compute_is_floored(architecture, floored):
         assert got == unfloored
 
 
-# Draft graph + target verify graph a DFlash drafter adds, measured on llama.cpp b11642 (MiB).
+# Draft plus target verify graph a DFlash drafter adds, llama.cpp b11642 (MiB).
 _DFLASH_MEASURED_COMPUTE_MIB = {
     "Bolt DSpark, block 8": 528.5 + 44.0,
     "Bolt LiLiCorr, block 8, SWA 1024": 307.0 + 60.1,
@@ -300,9 +391,7 @@ _DFLASH_MEASURED_COMPUTE_MIB = {
 
 @pytest.mark.parametrize("drafter", sorted(_DFLASH_MEASURED_COMPUTE_MIB))
 def test_dflash_compute_reserve_covers_the_measurement_without_double_counting(drafter):
-    """The separate _MTP_DRAFT_COMPUTE_BYTES floor rides beside the DFlash floor, so the two
-    together must cover the measurement, but charging the full measurement again on top of it
-    (572 MiB) priced Bolt + LiLiCorr 224 MiB over what llama.cpp allocates."""
+    """Charging the measured memory twice overpriced Bolt + LiLiCorr."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     reserve = (
@@ -311,3 +400,88 @@ def test_dflash_compute_reserve_covers_the_measurement_without_double_counting(d
     measured = _DFLASH_MEASURED_COMPUTE_MIB[drafter]
     assert reserve >= measured
     assert reserve - max(_DFLASH_MEASURED_COMPUTE_MIB.values()) < 8
+
+
+@pytest.fixture
+def nextn_estimate(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import core.inference.offload_layout as ol
+    import routes.inference as ri
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    arch, path = "qwen35moe", tmp_path / "qwen35moe.gguf"
+    kv = {f"{arch}.block_count": 5, f"{arch}.embedding_length": 64}
+    kv.update({f"{arch}.nextn_predict_layers": 1, f"{arch}.expert_count": 8})
+    kv[f"{arch}.expert_used_count"] = 2
+    tensors = [("token_embd.weight", 4096), ("output.weight", 4096)]
+    for block in range(4):
+        tensors += [(f"blk.{block}.attn_norm.weight", 64), (f"blk.{block}.ffn_up_exps.weight", MIB)]
+    tensors += [("blk.4.nextn.eh_proj.weight", 8192), ("blk.4.ffn_up_exps.weight", 2 * MIB)]
+    _write_gguf(path, arch, kv, tensors)
+    config = SimpleNamespace(
+        identifier = "local/model", gguf_file = str(path), is_gguf = True, gguf_mmproj_file = None
+    )
+    file_bytes = path.stat().st_size
+    monkeypatch.setattr(ri, "_gguf_resident_file_gb", lambda cfg, **kw: file_bytes / 1024**3)
+    monkeypatch.setattr(ri, "_estimate_host_has_no_gpu", lambda: False)
+    monkeypatch.setattr(LlamaCppBackend, "probe_build_number", classmethod(lambda cls, *a: 10300))
+    # Scaled down with the model: the real block is hundreds of MiB against a 64 MiB slack.
+    monkeypatch.setattr(ri, "_TENSOR_TABLE_HEADER_SLACK", MIB)
+    place_weights, placements = ol.place_weights, []
+
+    def place(*args, **kwargs):
+        placements.append(place_weights(*args, **kwargs))
+        return placements[-1]
+
+    monkeypatch.setattr(ol, "place_weights", place)
+
+    def estimate(
+        extras = (),
+        n_cpu_moe = None,
+        gpu_layers = 99,
+        mtp = False,
+    ):
+        monkeypatch.setattr(ri, "_embedded_mtp_engages", lambda *a, **k: mtp)
+        ri._estimate_files_cache.clear()
+        breakdown = ri._gguf_memory_breakdown(
+            config,
+            str(path),
+            n_ctx = 512,
+            speculative_type = "draft-mtp" if mtp else "off",
+            gpu_memory_mode = "manual",
+            gpu_layers = gpu_layers,
+            llama_extra_args = list(extras),
+            n_cpu_moe = n_cpu_moe,
+        )
+        return breakdown, placements[-1]
+
+    return estimate
+
+
+@pytest.mark.parametrize("extras, n_cpu_moe", [(["-ot", "exps=CPU"], None), ([], 4)])
+def test_a_skipped_nextn_block_keeps_the_expert_placement(nextn_estimate, extras, n_cpu_moe):
+    """With MTP off, skipped NextN bytes in the tensor table once left CPU experts unplaced."""
+    placed, _ = nextn_estimate(extras, n_cpu_moe)
+    assert not placed.placement_unmodelled
+    # 16 MiB of trunk experts go to the host; 4 MiB is staged back for prompt processing.
+    assert nextn_estimate()[0].gpu_bytes - placed.gpu_bytes == 12 * MIB
+
+
+_HEAD, _TRUNK, _NEXTN = 4 * 4096, 4 * (64 + MIB), 4 * (8192 + 2 * MIB)
+
+
+@pytest.mark.parametrize(
+    "mtp, gpu_layers, expected",
+    [
+        (False, 2, _HEAD),
+        (False, 3, _HEAD + _TRUNK),
+        (True, 2, _HEAD + _NEXTN),
+        (True, 6, _HEAD + _NEXTN + 4 * _TRUNK),
+    ],
+)
+def test_the_nextn_block_takes_a_gpu_layer_and_weighs_only_with_mtp(
+    nextn_estimate, mtp, gpu_layers, expected
+):
+    _, placement = nextn_estimate(gpu_layers = gpu_layers, mtp = mtp)
+    assert placement.device_bytes == expected

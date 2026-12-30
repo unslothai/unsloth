@@ -68,6 +68,124 @@ test("tables become GFM tables with escaped pipes and ragged rows padded", () =>
   );
 });
 
+test("a button that is all a heading or a table cell says keeps its words", () => {
+  const sort = (name: string) => el("th", el("div", el("button", name, el("svg", "arrow"))));
+  const body = el(
+    "body",
+    el("h3", el("button", "Can I cancel any time?")),
+    el("p", "Yes."),
+    el(
+      "table",
+      el("thead", el("tr", sort("Country"), sort("Population 2026"))),
+      el("tbody", el("tr", el("th", el("button", el("span", "India"), el("span", "Show details"))), el("td", el("button", "1,476,625,576")))),
+    ),
+  );
+  assert.equal(
+    htmlNodeToMarkdown(body),
+    [
+      "### Can I cancel any time?",
+      "",
+      "Yes.",
+      "",
+      "| Country | Population 2026 |",
+      "| --- | --- |",
+      "| India Show details | 1,476,625,576 |",
+    ].join("\n"),
+  );
+});
+
+test("a button's value stays in one piece, and its words apart", () => {
+  const says = (...parts: (string | PasteNode)[]) =>
+    htmlNodeToMarkdown(el("h2", el("button", ...parts.map((part) => (typeof part === "string" ? el("span", part) : part)))));
+  const kept = (value: string) => el("span", { style: "white-space: pre-wrap" }, value);
+  assert.equal(says("1", ",", "234"), "## 1,234");
+  assert.equal(says(kept("1,234"), kept(".56")), "## 1,234.56");
+  assert.equal(says("$", "10", "/mo"), "## $10/mo");
+  assert.equal(says("12", ":", "30"), "## 12:30");
+  assert.equal(says("-", "5", "%"), "## -5%");
+  assert.equal(says(kept("Total"), kept("2026")), "## Total 2026");
+  assert.equal(says("In 2024,", "25 people"), "## In 2024, 25 people");
+  assert.equal(says("1", "234"), "## 1 234");
+  assert.equal(says("1234.", "56"), "## 1234.56");
+  assert.equal(says("$", "1000,", "50/mo"), "## $1000,50/mo");
+  assert.equal(says("In 12024,", "25"), "## In 12024, 25");
+  assert.equal(says("2024.", "25 people"), "## 2024. 25 people");
+  assert.equal(says("Step 1.", "2 minutes"), "## Step 1. 2 minutes");
+  assert.equal(says("Total $1,", "234"), "## Total $1,234");
+  assert.equal(says("1.", "5 million"), "## 1.5 million");
+  assert.equal(says("12:", "30 pm"), "## 12:30 pm");
+  assert.equal(says("3:", "10 rules"), "## 3: 10 rules");
+  const flex = { style: "display: flex; gap: 8px;" };
+  const label = (...parts: (string | PasteNode)[]) => htmlNodeToMarkdown(el("h2", el("button", ...parts)));
+  assert.equal(htmlNodeToMarkdown(el("h2", el("button", flex, "Total", el("span", "2026")))), "## Total 2026");
+  assert.equal(label(el("span", flex, el("span", "Open"), el("span", "now"))), "## Open now");
+  assert.equal(label("Un", el("b", "sloth")), "## Unsloth");
+  assert.equal(says("Weights:", "All"), "## Weights: All");
+  assert.equal(says("Any fees?", "See prices"), "## Any fees? See prices");
+  assert.equal(says("New", " ", "York"), "## New York");
+});
+
+test("a table cell of several buttons is a toolbar, and an icon button beside a heading's is not counted", () => {
+  const body = el(
+    "table",
+    el("tr", el("th", el("button", "File"), el("button", el("svg", "sort"))), el("th")),
+    el("tr", el("td", "a.txt"), el("td", el("button", "Copy"), el("button", "Delete"))),
+  );
+  assert.equal(htmlNodeToMarkdown(body), "| File |  |\n| --- | --- |\n| a.txt |  |");
+});
+
+test("a button that opens a section keeps its words, and other buttons are dropped", () => {
+  const expander = (name: string, more: Record<string, string> = {}) => el("button", { "aria-expanded": "false", ...more }, name);
+  const body = el(
+    "body",
+    el("nav", expander("Products"), el("h3", expander("Pricing")), el("a", { href: "https://x.com/docs" }, "Docs")),
+    el("header", el("div", expander("Theme")), el("table", el("tr", el("td", expander("Region")), el("td", "EU")))),
+    el("div", el("b", "Plan"), expander("Do you offer refunds?"), "Within 30 days."),
+    el("div", el("button", { "aria-expanded": "true" }, el("span", "1,234"), el("span", ".56"), el("span", "dollars"))),
+    "Alpha", el("h2"), "Beta",
+    el("div", "Code", el("button", "Copy"), el("button", "Share"), expander("More", { "aria-haspopup": "menu" })),
+    el("h2", "Results", el("button", "Copy link"), expander("hide")),
+    el("table", el("tr", el("th", "Pro", el("button", "Get started")), el("td", "$10"), el("td", el("nav", expander("Plans"))))),
+    el("footer", expander("English")),
+  );
+  assert.equal(
+    htmlNodeToMarkdown(body),
+    [
+      "[Docs](https://x.com/docs)",
+      "",
+      "|  | EU |",
+      "| --- | --- |",
+      "",
+      "**Plan** Do you offer refunds? Within 30 days.",
+      "",
+      "1,234.56 dollars",
+      "",
+      "Alpha",
+      "",
+      "Beta",
+      "",
+      "Code",
+      "",
+      "## Results",
+      "",
+      "| Pro | $10 |  |",
+      "| --- | --- | --- |",
+    ].join("\n"),
+  );
+});
+
+test("a section's own header keeps its question, and the page's header does not", () => {
+  const question = (name: string) => el("button", { "aria-expanded": "false" }, name);
+  const body = el(
+    "body",
+    el("header", el("section", el("header", question("Theme")))),
+    el("article", el("header", el("h2", question("How long is shipping?"))), el("p", "Two days.")),
+    el("main", el("section", el("header", question("Is it free?")), "Yes.", el("footer", el("nav", question("Share")), el("button", "Copy")))),
+    el("footer", question("English")),
+  );
+  assert.equal(htmlNodeToMarkdown(body), "## How long is shipping?\n\nTwo days.\n\nIs it free?\n\nYes.");
+});
+
 test("merged cells keep the other values under their own headers", () => {
   const body = el(
     "body",
@@ -161,4 +279,197 @@ test("a table caption and line breaks inside code survive", () => {
     htmlNodeToMarkdown(el("pre", "def f():", el("br"), "    return 1")),
     "```\ndef f():\n    return 1\n```",
   );
+});
+
+test("text styled to keep its whitespace keeps its line breaks and indentation", () => {
+  const body = el(
+    "body",
+    el("p", el("b", "x"), " question"),
+    el("div", { style: "white-space: pre-wrap" }, "Call ", el("code", "f"), ":\ndef f():\n    return 1\n\n\ndef g():\n\treturn 2"),
+  );
+  assert.equal(htmlNodeToMarkdown(body), "**x** question\n\nCall `f`:\ndef f():\n    return 1\n\n\ndef g():\n\treturn 2");
+});
+
+test("Google Docs code lines keep their indentation", () => {
+  const line = (text: string) => el("p", el("span", { style: "font-family:'Courier New';white-space:pre;white-space:pre-wrap;" }, text));
+  const body = el("body", el("b", { style: "font-weight:normal;" }, line("def f():"), line("    return 1")));
+  assert.equal(htmlNodeToMarkdown(body), "def f():\n\n    return 1");
+});
+
+test("non-breaking space indents survive, and blank non-breaking paragraphs do not", () => {
+  const body = el("body", el("p", el("b", "Retry")), el("p", " "), el("p", "def f():"), el("p", "    return 1"));
+  assert.equal(htmlNodeToMarkdown(body), "**Retry**\n\ndef f():\n\n    return 1");
+});
+
+test("Google Docs bold, italic and links keep valid Markdown around their spaces", () => {
+  const docs = "white-space:pre;white-space:pre-wrap;";
+  const span = (text: string, style = "") => el("span", { style: style + docs }, text);
+  const body = el(
+    "body",
+    el(
+      "b",
+      { style: "font-weight:normal;" },
+      el("p", span("This is "), span("bold ", "font-weight:700;"), span("and"), span(" italic", "font-style:italic;")),
+      el("p", el("a", { href: "https://x.com" }, span("https://x.com")), span(" and "), el("a", { href: "https://y.com" }, span("site "))),
+    ),
+  );
+  assert.equal(htmlNodeToMarkdown(body), "This is **bold** and *italic*\n\nhttps://x.com and [site](https://y.com)");
+});
+
+test("preformatted edge whitespace is restored once, and bold code keeps its indent", () => {
+  const docs = "white-space:pre;white-space:pre-wrap;";
+  const body = el(
+    "body",
+    el("b", { style: "font-weight:normal;" }, el("p", el("span", { style: docs }, "    if x:")), el("p", el("span", { style: `${docs}font-weight:700` }, "        return 1"))),
+  );
+  const plain = "    if x:\n        return 1";
+  const data = { types: ["text/html"], getData: (type: string) => (type === "text/html" ? "<b>x</b>" : plain) };
+  assert.equal(richPasteMarkdown(data, () => body), "    if x:\n\n        **return 1**");
+});
+
+test("a non-breaking space inside code is kept as data", () => {
+  const body = el("body", el("pre", el("code", "s = 'a\u00a0b'")));
+  assert.equal(htmlNodeToMarkdown(body), "```\ns = 'a\u00a0b'\n```");
+});
+
+test("a descendant that resets white-space collapses its own text again", () => {
+  const body = el("body", el("div", { style: "white-space:pre-wrap" }, el("b", "Q"), ":\n", el("span", { style: "white-space: normal" }, "hello\n    world")));
+  assert.equal(htmlNodeToMarkdown(body), "**Q**:\nhello world");
+});
+
+test("blank lines in a list item survive adjacent preformatted spans", () => {
+  const pre = { style: "white-space:pre-wrap" };
+  const body = el("body", el("ul", el("li", el("span", pre, "a\nb"), el("span", pre, "c\n\nd"))));
+  assert.equal(htmlNodeToMarkdown(body), "- a\n  bc\n\n  d");
+});
+
+test("pre-line keeps line breaks but collapses spaces", () => {
+  const body = el("body", el("div", { style: "white-space:pre-line" }, el("b", "Note"), el("br"), el("br"), "    run  fast\n  next"));
+  assert.equal(htmlNodeToMarkdown(body), "**Note**\n\nrun fast\nnext");
+});
+
+test("pre-line keeps runs of blank lines", () => {
+  const body = el("body", el("div", { style: "white-space:pre-line" }, el("b", "Code"), '\nmessage = """first\n\n\nfourth"""'));
+  assert.equal(htmlNodeToMarkdown(body), '**Code**\nmessage = """first\n\n\nfourth"""');
+});
+
+test("long whitespace runs convert in linear time", () => {
+  const run = (ch: string) => `a${ch.repeat(60_000)}b`;
+  const bodies = [
+    el("body", el("p", el("b", "x"), run(" "))),
+    el("body", el("div", { style: "white-space:pre-wrap" }, el("b", run(" ")))),
+    el("body", el("table", el("tr", el("td", { style: "white-space:pre-wrap" }, run(" ")), el("td", run("\u00a0"))))),
+    el("body", el("div", { style: "white-space:pre-wrap" }, el("b", "a\n\n".repeat(20_000)))),
+  ];
+  const start = performance.now();
+  for (const body of bodies) htmlNodeToMarkdown(body);
+  const plain = run(" ");
+  richPasteMarkdown({ types: ["text/html"], getData: (type: string) => (type === "text/html" ? "<b>x</b>" : plain) }, () => el("body", el("b", "q")));
+  assert.ok(performance.now() - start < 1000);
+});
+
+test("layout non-breaking spaces in preformatted spans become spaces", () => {
+  const body = el("body", el("div", { style: "white-space:pre-wrap" }, el("b", "Run"), ":\nx\u00a0=\u00a01"));
+  assert.equal(htmlNodeToMarkdown(body), "**Run**:\nx = 1");
+});
+
+test("a non-breaking space inside inline code is kept as data", () => {
+  const body = el("body", el("p", el("b", "Check:"), " ", el("code", "ord('\u00a0') == 160")));
+  assert.equal(htmlNodeToMarkdown(body), "**Check:** `ord('\u00a0') == 160`");
+});
+
+test("emphasis closes and reopens around preserved paragraph breaks", () => {
+  const body = el("body", el("div", { style: "white-space:pre-wrap" }, el("b", "first\n\nsecond"), " tail"));
+  assert.equal(htmlNodeToMarkdown(body), "**first**\n\n**second** tail");
+});
+
+test("splitting emphasis across a preserved blank-line run leaks no marker", () => {
+  const body = el("body", el("b", { style: "white-space:pre-line" }, "first\n\n\nsecond"));
+  assert.equal(htmlNodeToMarkdown(body), "**first**\n\n\n**second**");
+});
+
+test("a non-breaking space in inline code inside a table cell is kept", () => {
+  const body = el("body", el("table", el("tr", el("th", "k")), el("tr", el("td", el("code", "ord(' ')")))));
+  assert.equal(htmlNodeToMarkdown(body), "| k |\n| --- |\n| `ord(' ')` |");
+});
+
+test("random nested markup never leaks internal markers", () => {
+  let seed = 7;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  const pick = <T>(items: T[]) => items[Math.floor(rnd() * items.length)];
+  const atoms = ["a", " ", "  ", "\n", "\n\n", "\n\n\n", "\t", " ", "    x", "`", "|", "*"];
+  const styles = ["", "white-space:pre-wrap", "white-space:pre-line", "white-space:normal", "font-weight:700", "font-style:italic"];
+  const tags = ["b", "i", "s", "span", "p", "div", "code", "a", "br", "ul", "li", "table", "tr", "td", "caption", "pre", "blockquote", "h2"];
+  const gen = (depth: number): Child =>
+    depth <= 0 || rnd() < 0.3
+      ? Array.from({ length: 1 + Math.floor(rnd() * 3) }, () => pick(atoms)).join("")
+      : el(pick(tags), { style: pick(styles), href: "https://x.com" }, ...Array.from({ length: Math.floor(rnd() * 4) }, () => gen(depth - 1)));
+  for (let i = 0; i < 3000; i++) {
+    const out = htmlNodeToMarkdown(el("body", gen(5)));
+    assert.doesNotMatch(out, /[\u0001-\u0003]/);
+  }
+});
+
+test("emphasis around a code block never enters the code", () => {
+  const body = el("body", el("del", el("p", "before"), el("pre", el("code", "x = 1\n\ny = 2")), el("p", "after")));
+  assert.equal(htmlNodeToMarkdown(body), "~~before~~\n\n```\nx = 1\n\ny = 2\n```\n\n~~after~~");
+});
+
+test("preserved text starting with a backtick still splits emphasis at paragraphs", () => {
+  const body = el("body", el("b", { style: "white-space:pre-wrap" }, "`x`\n\nsecond"));
+  assert.equal(htmlNodeToMarkdown(body), "**`x`**\n\n**second**");
+});
+
+test("internal marker characters in copied text are dropped", () => {
+  const body = el("body", el("p", el("b", "a\u0002b"), el("code", "c\u0003d")), el("pre", "e\u0004f\u0005"));
+  assert.equal(htmlNodeToMarkdown(body), "**ab**`cd`\n\n```\nef\n```");
+});
+
+test("list items and table cells that reset white-space collapse their text", () => {
+  const body = el(
+    "body",
+    el("ul", { style: "white-space:pre-wrap" }, el("li", { style: "white-space:normal" }, "first\n    second")),
+    el("table", { style: "white-space:pre-wrap" }, el("tr", el("th", "k")), el("tr", el("td", { style: "white-space:normal" }, el("b", "a\n    b")))),
+  );
+  assert.equal(htmlNodeToMarkdown(body), "- first second\n\n| k |\n| --- |\n| **a b** |");
+});
+
+test("a preserved link label is split into one link per paragraph", () => {
+  const body = el("body", el("a", { href: "https://x.com", style: "white-space:pre-wrap" }, "first\n\nsecond"));
+  assert.equal(htmlNodeToMarkdown(body), "[first](https://x.com)\n\n[second](https://x.com)");
+});
+
+test("a link around only a code block keeps its destination", () => {
+  const body = el("body", el("a", { href: "https://x.com/s.py" }, el("pre", "x = 1")));
+  assert.equal(htmlNodeToMarkdown(body), "```\nx = 1\n```\n\nhttps://x.com/s.py");
+});
+
+test("table section and row white-space resets reach their cells", () => {
+  const body = el(
+    "body",
+    el("table", { style: "white-space:pre-wrap" }, el("tbody", { style: "white-space:normal" }, el("tr", el("th", "k")), el("tr", el("td", el("b", "a    b"))))),
+  );
+  assert.equal(htmlNodeToMarkdown(body), "| k |\n| --- |\n| **a b** |");
+});
+
+test("code lines drawn as blocks keep their line breaks", () => {
+  const code = "```python\na = 1  # x\n\n\nb = 2\n```";
+  const pre = (...lines: Child[]) => el("body", el("pre", { class: "language-python" }, el("code", ...lines)));
+  for (const [tag, attrs] of [
+    ["span", { class: "block before:w-6" }],
+    ["span", { class: "line" }],
+    ["span", { style: "color: red; display: block;" }],
+    ["div", {}],
+    ["li", {}],
+    ["tr", {}],
+  ] as [string, Record<string, string>][]) {
+    const line = (...kids: Child[]) => el(tag, attrs, ...kids);
+    const lines = [line(el("span", "a = 1"), "  # x"), line("\n"), line("\n"), line("b = 2")];
+    assert.equal(htmlNodeToMarkdown(pre(...lines)), code, `${tag} ${JSON.stringify(attrs)}`);
+    const spaced = [line("a = 1  # x"), "\n", line(), "\n", line(), "\n", line("b = 2"), "\n"];
+    assert.equal(htmlNodeToMarkdown(pre(...spaced)), code, `${tag} with line breaks between`);
+  }
+  assert.equal(htmlNodeToMarkdown(pre(el("div", "a = 1"), el("div", el("br")), el("div", "b = 2"), "c = 3")), "```python\na = 1\n\nb = 2\nc = 3\n```");
+  const added = [el("span", { class: "token prefix" }, "+"), el("span", { class: "token inserted line" }, "a = "), el("span", { style: "display: inline-block" }, "1")];
+  assert.equal(htmlNodeToMarkdown(pre(...added)), "```python\n+a = 1\n```");
 });

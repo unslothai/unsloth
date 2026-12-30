@@ -27,7 +27,10 @@ import {
   sanitizeScope,
   sanitizeStrength,
   sanitizeStrengths,
+  glassStrengthVars,
 } from "./model";
+import { startGlassMotion } from "./glass-motion";
+import { softwareCompositing } from "./software-compositing";
 import { useChatWelcomeShown } from "./welcome";
 
 export const MATERIAL_STORAGE_KEY = "unsloth_window_material";
@@ -44,7 +47,7 @@ const guardedLocalStorage: StateStorage = {
     try {
       window.localStorage.setItem(name, value);
     } catch {
-      // stays in memory for this session
+      // stays in memory
     }
   },
   removeItem: (name) => {
@@ -74,7 +77,6 @@ export const useMaterialStore = create<{
   strength: GlassStrengths;
   lens: LensMode;
   scope: BackgroundScope;
-  /** Not persisted: whether the current route is inside scope, set by WindowMaterialMount. */
   here: boolean;
   setMaterial: (material: WindowMaterial) => void;
   setEnabled: (enabled: boolean) => void;
@@ -146,7 +148,6 @@ export const useMaterialStore = create<{
           menus: typeof stored?.menus === "boolean" ? stored.menus : true,
           strength: sanitizeStrengths(stored?.strength),
           lens: sanitizeLens(stored?.lens),
-          // Glass applied everywhere before the setting existed.
           scope: sanitizeScope(stored?.scope, "all"),
         };
       },
@@ -159,9 +160,13 @@ async function setNativeVibrancy(enabled: boolean): Promise<boolean> {
   return invoke<boolean>("set_native_vibrancy", { enabled });
 }
 
-/** The material drawn on this route: solid outside the glass scope. */
 export function useAppliedMaterial(): WindowMaterial {
   return useMaterialStore((s) => (s.here ? s.material : "solid"));
+}
+
+export function useThreadGlassCover(): boolean {
+  const material = useAppliedMaterial();
+  return material !== "solid" && material !== "transparent" && material !== "macos" && softwareCompositing();
 }
 
 export function useGlassStrength(): number {
@@ -171,16 +176,12 @@ export function useGlassStrength(): number {
 
 let nativeApplied = false;
 
-// WebKit repaints a glass surface's blurred shadows and backdrop whenever anything inside it
-// changes, and on CPU painting that dominates scrolling and typing. Its children get their own
-// layers there (index.css, data-glass-layers); Chromium composites these already.
+// WebKit repaints blurred glass on inner changes; index.css layers children.
 const WEBKIT_LAYERS =
   typeof navigator !== "undefined" &&
   /AppleWebKit/.test(navigator.userAgent) &&
   !/Chrom|Edg|Android/i.test(navigator.userAgent);
-// WebKitGTK (the Linux app) also runs every backdrop-filter again on each composite, on the CPU, so
-// there glass drops its live blur except the sidebar's (index.css, data-glass-cpu). macOS WebKit
-// composites backdrops on the GPU and keeps real frosted glass.
+// WebKitGTK paints on CPU: index.css swaps out Frosted grain and Liquid 3D glows.
 const WEBKIT_GTK =
   typeof navigator !== "undefined" &&
   isWebKitGTK(navigator.platform, navigator.userAgent);
@@ -191,7 +192,6 @@ export function WindowMaterialMount({ route }: { route?: BackgroundRoute }) {
   const scope = useMaterialStore((s) => s.scope);
   const welcome = useChatWelcomeShown();
   const strength = useGlassStrength();
-  // What the native shell settled on; the attribute also needs this route to be in scope.
   const [shown, setShown] = useState<WindowMaterial>("solid");
   const here =
     !route || inScope(scope, route === "chat" && welcome ? "newChat" : route);
@@ -201,23 +201,21 @@ export function WindowMaterialMount({ route }: { route?: BackgroundRoute }) {
   useEffect(() => {
     const root = document.documentElement;
     const applied = shown === "solid" || !here ? null : shown;
-    // Transparent is the plain theme with see-through fills, so it takes none of the frosted glass rules.
     if (applied && applied !== "transparent") root.setAttribute("data-glass", applied);
     else root.removeAttribute("data-glass");
     root.toggleAttribute("data-glass-clear", applied === "transparent");
   }, [shown, here]);
   useEffect(() => {
     const root = document.documentElement;
-    const blur =
-      strength <= 50 ? 0.2 + (0.8 * strength) / 50 : 1 + (strength - 50) / 50;
-    const opacity =
-      strength <= 50 ? 0.35 + (0.65 * strength) / 50 : 1 + (strength - 50) / 50;
+    const { blur, opacity } = glassStrengthVars(strength);
     if (material === "solid" || strength === 50) {
       root.style.removeProperty("--glass-strength");
       root.style.removeProperty("--glass-opacity");
+      root.style.removeProperty("--glass-level");
     } else {
       root.style.setProperty("--glass-strength", blur.toFixed(3));
       root.style.setProperty("--glass-opacity", opacity.toFixed(3));
+      root.style.setProperty("--glass-level", (strength / 100).toFixed(2));
     }
     if (material === "transparent") {
       root.style.setProperty("--glass-fill-alpha", `${strength}%`);
@@ -228,7 +226,7 @@ export function WindowMaterialMount({ route }: { route?: BackgroundRoute }) {
   useEffect(() => {
     document.documentElement.toggleAttribute(
       "data-glass-menus",
-      menus && material !== "solid" && material !== "transparent" && here,
+      menus && material !== "solid" && here,
     );
   }, [menus, material, here]);
   useEffect(() => {
@@ -244,6 +242,21 @@ export function WindowMaterialMount({ route }: { route?: BackgroundRoute }) {
     );
   }, [material, here]);
   useEffect(() => {
+    // Pause only under software compositing; transparent blurs only on Windows Desktop.
+    const root = document.documentElement;
+    const clearBlur =
+      material === "transparent" &&
+      root.classList.contains("tauri") &&
+      root.classList.contains("client-windows");
+    const on =
+      material !== "solid" &&
+      (material !== "transparent" || clearBlur) &&
+      here &&
+      softwareCompositing();
+    document.documentElement.toggleAttribute("data-glass-motion", on);
+    return on ? startGlassMotion().stop : undefined;
+  }, [material, here]);
+  useEffect(() => {
     const root = document.documentElement;
     const wantsNative = material === "macos" && nativeMaterialAvailable();
     let cancelled = false;
@@ -255,11 +268,11 @@ export function WindowMaterialMount({ route }: { route?: BackgroundRoute }) {
       }
       return;
     }
-    // A transparent page over an opaque window would show the webview's blank fill.
+    // Transparent pages on opaque windows look blank.
     void setNativeVibrancy(true)
       .then((applied) => {
         if (cancelled) {
-          // Switched away while the shell was applying it: undo a late success unless macOS is back.
+          // Undo late native success unless macOS is reselected.
           if (!applied) return;
           if (useMaterialStore.getState().material === "macos") nativeApplied = true;
           else void setNativeVibrancy(false).catch(() => undefined);

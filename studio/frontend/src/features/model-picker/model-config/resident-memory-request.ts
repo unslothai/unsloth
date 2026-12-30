@@ -7,6 +7,8 @@ import type { MemoryEstimateRequest } from "../api/memory-estimate.ts";
 type ResidentState = Pick<
   ReturnType<typeof useChatRuntimeStore.getState>,
   | "modelLoading"
+  | "loadedEngramPrecision"
+  | "loadedEffectiveKvCacheDtype"
   | "loadedKvCacheDtype"
   | "loadedNParallel"
   | "loadedNBatch"
@@ -21,7 +23,9 @@ type ResidentState = Pick<
   | "loadedGpuLayers"
   | "loadedNCpuMoe"
   | "loadedGpuIds"
+  | "loadedSplitRatio"
   | "loadedLlamaExtraArgs"
+  | "loadedLoadMode"
   | "loadedCpuFallback"
   | "specFallbackReason"
   | "mmprojFallbackReason"
@@ -43,7 +47,8 @@ export function selectResidentEstimateSettings(state: ResidentState) {
     return null;
   }
   return {
-    cacheTypeKv: state.loadedKvCacheDtype,
+    engramPrecision: state.loadedEngramPrecision,
+    cacheTypeKv: state.loadedEffectiveKvCacheDtype ?? state.loadedKvCacheDtype,
     nParallel: state.loadedNParallel,
     nBatch: state.loadedNBatch,
     nUbatch: state.loadedNUbatch,
@@ -60,18 +65,19 @@ export function selectResidentEstimateSettings(state: ResidentState) {
         : null,
     nCpuMoe: state.loadedNCpuMoe,
     selectedGpuIds: state.loadedGpuIds,
+    tensorSplit: state.loadedSplitRatio,
     llamaExtraArgs: state.loadedLlamaExtraArgs,
+    loadMode: state.loadedLoadMode,
   };
 }
 
-/** Copy only source identity from the pending request. `mlx`: the resident is an MLX load,
- *  which reads its window from maxSeqLength and its cache width from mlxKvQuant, not nCtx, and
- *  is priced at the offload it applied rather than what Auto would pick now. */
+/** MLX residents read maxSeqLength and mlxKvQuant, not nCtx, and price the applied offload. */
 export function resolveResidentEstimateRequest(
   source: MemoryEstimateRequest | null,
   settings: ReturnType<typeof selectResidentEstimateSettings>,
   context: number | null,
   mlx?: {
+    loadIn4bit?: boolean;
     kvQuant: string | null;
     pleOffload?: number | null;
     expertOffload?: number | null;
@@ -95,6 +101,7 @@ export function resolveResidentEstimateRequest(
     ...(mlx
       ? {
           maxSeqLength: Math.floor(context),
+          ...(mlx.loadIn4bit === undefined ? {} : { loadIn4bit: mlx.loadIn4bit }),
           mlxKvQuant: mlx.kvQuant,
           mlxPleOffload: mlx.pleOffload ?? "off",
           mlxExpertOffload: mlx.expertOffload ?? "off",

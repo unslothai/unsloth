@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Probe the installed transformers for renaming scope; dev version numbers do not mark the defect."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -19,7 +17,7 @@ _ROOT = Path(__file__).resolve().parent.parent
 _IMPORT_FIXES_PATH = _ROOT / "unsloth" / "import_fixes.py"
 _PYPROJECT_PATH = _ROOT / "pyproject.toml"
 
-# Used only to document the window and check pyproject, never as the detector's input.
+# These only document the window and check pyproject; the detector never reads them.
 BROKEN_RELEASES = ["5.4.0", "5.5.0", "5.5.1", "5.5.2", "5.5.3", "5.5.4"]
 GOOD_RELEASES = ["4.57.6", "5.2.0", "5.3.0", "5.6.0", "5.6.2", "5.14.1", "5.17.0"]
 
@@ -45,9 +43,8 @@ def _install(
     conversion_mapping = None,
     core_model_loading = None,
 ):
-    """Put a fake `transformers` in sys.modules for the duration of one test."""
     fake = types.ModuleType("transformers")
-    # `from transformers import X` falls back to sys.modules, so pin every submodule (None raises).
+    # `from transformers import X` falls back to sys.modules, so pin every submodule.
     for name, submodule in (
         ("conversion_mapping", conversion_mapping),
         ("core_model_loading", core_model_loading),
@@ -67,12 +64,10 @@ def _module(name, **attrs):
 
 
 def _build_4x(monkeypatch):
-    """transformers 4.x: no conversion_mapping module at all, so nothing to correct."""
     _install(monkeypatch)
 
 
 def _build_pre_recursion(monkeypatch):
-    """5.x before 5.4.0: a conversion_mapping, but no per-submodule extraction."""
     _install(
         monkeypatch,
         conversion_mapping = _module("transformers.conversion_mapping"),
@@ -81,8 +76,6 @@ def _build_pre_recursion(monkeypatch):
 
 
 def _build_broken(monkeypatch):
-    """5.4.0 to 5.5.4: recursion, and no way to say where a submodule's mapping belongs."""
-
     def extract_weight_conversions_for_model(model):
         return []
 
@@ -107,8 +100,6 @@ def _build_broken(monkeypatch):
 
 
 def _build_fixed_model_prefix(monkeypatch):
-    """5.6 to 5.9 as PR #45567 first spelled it: a `model_prefix` argument."""
-
     def extract_weight_conversions_for_model(model, model_prefix = ""):
         return []
 
@@ -123,8 +114,6 @@ def _build_fixed_model_prefix(monkeypatch):
 
 
 def _build_fixed_with_submodel_prefix(monkeypatch):
-    """The same range, reached through `PrefixChange.with_submodel_prefix`."""
-
     def extract_weight_conversions_for_model(model):
         return []
 
@@ -143,8 +132,6 @@ def _build_fixed_with_submodel_prefix(monkeypatch):
 
 
 def _build_fixed_scope_prefix(monkeypatch):
-    """5.10 and later: every transform carries `scope_prefix`."""
-
     def extract_weight_conversions_for_model(model):
         return []
 
@@ -164,7 +151,7 @@ def _build_fixed_scope_prefix(monkeypatch):
 
 
 def _build_broken_without_core_model_loading(monkeypatch):
-    """Not observed upstream; the signature check is the backstop if the two modules ever split."""
+    """Not observed upstream; covers a split of the two modules."""
 
     def extract_weight_conversions_for_model(model):
         return []
@@ -180,8 +167,6 @@ def _build_broken_without_core_model_loading(monkeypatch):
 
 
 def _build_fixed_without_core_model_loading(monkeypatch):
-    """The same split, fixed: `model_prefix` alone is enough to clear the build."""
-
     def extract_weight_conversions_for_model(model, model_prefix = ""):
         return []
 
@@ -196,7 +181,6 @@ def _build_fixed_without_core_model_loading(monkeypatch):
 
 
 def _build_no_transformers(monkeypatch):
-    """transformers is not installed."""
     for name in (
         "transformers",
         "transformers.conversion_mapping",
@@ -232,8 +216,6 @@ def test_healthy_build_is_not_flagged(import_fixes, monkeypatch, build):
 
 
 def test_an_unrecognisable_build_is_left_alone(import_fixes, monkeypatch):
-    """Guessing wrong towards "broken" would warn every future build. Answer healthy."""
-
     class Hostile:
         def __getattr__(self, name):
             raise RuntimeError("no introspection here")
@@ -250,8 +232,7 @@ def test_an_unrecognisable_build_is_left_alone(import_fixes, monkeypatch):
 
 
 def test_the_detector_never_reads_a_version(import_fixes, monkeypatch):
-    """Main was 5.3.0.dev0 when broken and 5.6.0.dev0 when fixed: the answer must not
-    move when the reported version does."""
+    """Main was 5.3.0.dev0 when broken and 5.6.0.dev0 when fixed."""
     for reported in ("5.3.0.dev0", "5.6.0.dev0", "5.17.0", "4.57.6", "not-a-version"):
         monkeypatch.setattr(
             import_fixes, "importlib_version", lambda name, reported = reported: reported
@@ -263,7 +244,6 @@ def test_the_detector_never_reads_a_version(import_fixes, monkeypatch):
 
 
 def test_a_git_main_build_carrying_the_defect_is_warned(import_fixes, monkeypatch, caplog):
-    """5.3.0.dev0 with the defect: the old version window let this through silently."""
     monkeypatch.setattr(import_fixes, "importlib_version", lambda name: "5.3.0.dev0")
     monkeypatch.delenv("UNSLOTH_SKIP_TRANSFORMERS_QUANT_STATE_CHECK", raising = False)
     _build_broken(monkeypatch)
@@ -273,7 +253,6 @@ def test_a_git_main_build_carrying_the_defect_is_warned(import_fixes, monkeypatc
 
 
 def test_a_fixed_nightly_is_not_told_it_is_broken(import_fixes, monkeypatch, caplog):
-    """5.6.0.dev0 with the fix: the old version window warned this one falsely."""
     monkeypatch.setattr(import_fixes, "importlib_version", lambda name: "5.6.0.dev0")
     monkeypatch.delenv("UNSLOTH_SKIP_TRANSFORMERS_QUANT_STATE_CHECK", raising = False)
     _build_fixed_scope_prefix(monkeypatch)
@@ -283,7 +262,6 @@ def test_a_fixed_nightly_is_not_told_it_is_broken(import_fixes, monkeypatch, cap
 
 
 def _uninstall_runtime_repair(import_fixes, monkeypatch):
-    """Restore the unpatched function, so the message under test shows only when the repair is absent."""
     try:
         from transformers import conversion_mapping
     except Exception:
@@ -345,7 +323,6 @@ def test_missing_transformers_never_raises(import_fixes, monkeypatch, caplog):
 
 
 def test_the_check_is_warn_only(import_fixes, monkeypatch):
-    """A text-only or unquantized run must not be broken by this."""
     monkeypatch.delenv("UNSLOTH_SKIP_TRANSFORMERS_QUANT_STATE_CHECK", raising = False)
     for build in DEFECTIVE_BUILDS + HEALTHY_BUILDS:
         build(monkeypatch)
@@ -374,8 +351,7 @@ def _transformers_requirements():
 
 
 def test_pyproject_still_allows_a_working_version():
-    """unsloth_zoo caps transformers at 5.5.0 and `loader.py` needs >= 5.5.0 for Gemma 4,
-    so excluding 5.5.0 here resolves DOWN to 5.3.0 and takes Gemma 4 with it."""
+    """unsloth_zoo caps transformers at 5.5.0 and Gemma 4 needs >= 5.5.0, so never exclude it."""
     reqs = _transformers_requirements()
     assert reqs, "no transformers requirement found in pyproject.toml"
     for req in reqs:
@@ -389,8 +365,7 @@ def test_pyproject_still_allows_a_working_version():
 
 
 def test_the_check_runs_after_the_torchaudio_guard():
-    """The probe imports transformers, and `disable_torchaudio_if_cuda_mismatched` exists
-    because reaching torchaudio before it runs takes the whole `import unsloth` down."""
+    """The probe imports transformers: disable_torchaudio_if_cuda_mismatched must run first."""
     import ast
 
     source = (_ROOT / "unsloth" / "_gpu_init.py").read_text(encoding = "utf-8")
@@ -410,7 +385,6 @@ def test_the_check_runs_after_the_torchaudio_guard():
 
 
 def test_warning_is_silent_once_the_runtime_repair_is_installed(import_fixes, monkeypatch, caplog):
-    """Telling a user to downgrade away from a version we just repaired is worse than silence."""
     import logging as _logging
 
     monkeypatch.setattr(import_fixes, "importlib_version", lambda name: "5.5.4")
@@ -433,7 +407,7 @@ def test_warning_is_silent_once_the_runtime_repair_is_installed(import_fixes, mo
 
 
 def test_the_check_is_called_once_and_after_the_repair():
-    """Run the check once, after the composite prefix repair, since a logged warning cannot be retracted."""
+    """Run after the composite prefix repair, since a logged warning cannot be retracted."""
     import ast
 
     source = (_ROOT / "unsloth" / "_gpu_init.py").read_text(encoding = "utf-8")
@@ -454,7 +428,6 @@ def test_the_check_is_called_once_and_after_the_repair():
 
 
 def _install_repaired(monkeypatch, import_fixes, flag_name):
-    """An affected build whose conversion mapping already carries a repair mark."""
     _build_broken(monkeypatch)
     import sys as _sys
 
@@ -472,7 +445,7 @@ def _install_repaired(monkeypatch, import_fixes, flag_name):
     ["_COMPOSITE_PREFIX_RENAMING_FLAG", "_ZOO_COMPOSITE_PREFIX_RENAMING_FLAG"],
 )
 def test_either_repair_silences_the_warning(import_fixes, monkeypatch, caplog, flag_name):
-    """When unsloth_zoo installs first, ours yields and only the zoo mark is on the function."""
+    """When unsloth_zoo installs first, only the zoo mark is on the function."""
     monkeypatch.setattr(import_fixes, "importlib_version", lambda name: "5.5.4")
     monkeypatch.delenv("UNSLOTH_SKIP_TRANSFORMERS_QUANT_STATE_CHECK", raising = False)
     _install_repaired(monkeypatch, import_fixes, flag_name)
@@ -482,7 +455,6 @@ def test_either_repair_silences_the_warning(import_fixes, monkeypatch, caplog, f
 
 
 def test_an_unmarked_wrapper_does_not_count_as_repaired(import_fixes, monkeypatch, caplog):
-    """Negative control: a wrapper carrying neither mark must still warn."""
     monkeypatch.setattr(import_fixes, "importlib_version", lambda name: "5.5.4")
     monkeypatch.delenv("UNSLOTH_SKIP_TRANSFORMERS_QUANT_STATE_CHECK", raising = False)
     _build_broken(monkeypatch)

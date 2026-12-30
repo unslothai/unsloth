@@ -110,8 +110,7 @@ def test_can_resume_run_rejects_errored_run_without_checkpoint(monkeypatch):
 
 
 def test_can_resume_run_allows_errored_run_at_final_step(monkeypatch):
-    # A save-time crash records final_step == total_steps; resuming re-runs the
-    # final-save path from the checkpoint.
+    # A save-time crash records final_step == total_steps; resume re-runs the final save.
     monkeypatch.setattr(resume, "has_resume_state", lambda _path: True)
 
     run = _stopped_run(status = "error", final_step = 10, total_steps = 10)
@@ -408,8 +407,7 @@ def test_running_continuation_blocks_older_resume(monkeypatch, tmp_path):
 
 
 def test_stop_save_checkpoint_failure_keeps_error_status(monkeypatch, tmp_path):
-    # A stop-and-save whose checkpoint write failed must finalize as an error so
-    # history explains the missing resume state (keep_error_status flag).
+    # keep_error_status: a failed stop-and-save stays an error.
     from core.training.training import TrainingBackend
 
     studio_db = _shared_setup_2(monkeypatch, tmp_path)
@@ -508,8 +506,7 @@ def test_user_stop_error_without_checkpoint_ack_is_blocked(monkeypatch, tmp_path
 
 
 def test_terminal_fallback_keeps_resumable_when_current_checkpoint_landed(monkeypatch, tmp_path):
-    # Worker died before its terminal event, but a valid current-step checkpoint
-    # is on disk: the fallback must keep the run resumable, not block it.
+    # Valid current-step checkpoint: stays resumable.
     from core.training.training import TrainingBackend
 
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))

@@ -4,9 +4,18 @@
 // eslint-disable-next-line no-restricted-imports
 import { useBrowserPrefsStore } from "@/features/browser/prefs-store";
 // eslint-disable-next-line no-restricted-imports
+import { useMaterialStore } from "@/features/chat-background/material";
+// eslint-disable-next-line no-restricted-imports
 import { startChatBackgroundSync } from "@/features/chat-background/sync";
 // eslint-disable-next-line no-restricted-imports
+import {
+  CHARACTER_PREFERENCE_DEFAULTS,
+  useCharacterPreferences,
+} from "@/features/characters/preferences-store";
+// eslint-disable-next-line no-restricted-imports
 import { useChatPreferencesStore } from "@/features/chat/stores/chat-preferences-store";
+// eslint-disable-next-line no-restricted-imports
+import { useGlobalSystemPromptStore } from "@/features/chat/stores/global-system-prompt-store";
 // eslint-disable-next-line no-restricted-imports
 import { usePlusMenuPrefsStore } from "@/features/chat/stores/plus-menu-prefs-store";
 import {
@@ -32,8 +41,12 @@ import {
   useInterfaceScaleStore,
 } from "../stores/interface-scale-store";
 import {
+  addPending,
+  clearSent,
+  forcedFields,
   markPending,
   type Pending,
+  type PendingFields,
   PENDING_SECTIONS,
   readPending,
 } from "../lib/client-prefs-pending";
@@ -64,14 +77,20 @@ export function prefsFromRemote(remote: Prefs, defaults: Prefs): Prefs {
   );
 }
 
-// The notification needs this browser's permission; the files panel is layout state.
+const LOCAL_BROWSER_PREFS = new Set(["chatSide", "dockWidth"]);
 const LOCAL_CHAT_PREFS = new Set(["notifyWhenReplyFinishes", "filesPanelCollapsed"]);
+const LOCAL_MATERIAL = new Set(["nativeFailed", "here"]);
+// Only exampleDialogue syncs: scheduled runs read it on the server.
+const LOCAL_CHARACTER_PREFS = new Set(
+  Object.keys(CHARACTER_PREFERENCE_DEFAULTS).filter((key) => key !== "exampleDialogue"),
+);
 
 type Section = {
   field: keyof ClientPreferencesChanges;
   fallback: unknown;
   read: () => unknown;
   apply: (remote: unknown) => void;
+  afterLoad?: (remote: unknown) => void;
   subscribe: (listener: () => void) => () => void;
 };
 
@@ -89,6 +108,7 @@ function storeSection<S extends object>(
   field: Section["field"],
   store: PersistedStore<S>,
   skip?: ReadonlySet<string>,
+  afterLoad?: Section["afterLoad"],
 ): Section {
   const fallback = prefsOf(store.getInitialState(), skip);
   return {
@@ -96,7 +116,7 @@ function storeSection<S extends object>(
     fallback,
     read: () => prefsOf(store.getState(), skip),
     apply: (remote) => {
-      // merge() resets absent fields to defaults; a field the record lacks keeps this browser's value.
+      // merge() resets absent fields, so fill those from this browser's values.
       const saved = {
         ...prefsOf(store.getState(), skip),
         ...prefsFromRemote(remote as Prefs, fallback),
@@ -105,6 +125,7 @@ function storeSection<S extends object>(
         store.persist.getOptions().merge?.(saved, store.getState()) ?? saved;
       store.setState(prefsOf(next, skip) as Partial<S>);
     },
+    afterLoad,
     subscribe: store.subscribe,
   };
 }
@@ -119,9 +140,12 @@ function sections(): Record<keyof Pending, Section> {
         useInterfaceScaleStore.getState().setScale(remote as number),
       subscribe: useInterfaceScaleStore.subscribe,
     },
-    browser: storeSection("browser", useBrowserPrefsStore),
+    browser: storeSection("browser", useBrowserPrefsStore, LOCAL_BROWSER_PREFS),
     chat: storeSection("chat", useChatPreferencesStore, LOCAL_CHAT_PREFS),
-    plusMenu: storeSection("plusMenu", usePlusMenuPrefsStore),
+    plusMenu: storeSection("plusMenu", usePlusMenuPrefsStore, undefined, (remote) =>
+      usePlusMenuPrefsStore.getState().upgradeSyncedLayout(remote),
+    ),
+    material: storeSection("material", useMaterialStore, LOCAL_MATERIAL),
     timeFormat: {
       field: "timeFormat",
       fallback: "system",
@@ -136,10 +160,39 @@ function sections(): Record<keyof Pending, Section> {
       apply: (remote) => setSpellCheck(remote as boolean),
       subscribe: subscribeSpellCheck,
     },
+    globalSystemPrompt: storeSection(
+      "globalSystemPrompt",
+      useGlobalSystemPromptStore,
+    ),
+    characters: storeSection("characters", useCharacterPreferences, LOCAL_CHARACTER_PREFS),
   };
 }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+const isPrefs = (value: unknown): value is Prefs =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+function changedFields(prev: unknown, next: unknown): PendingFields {
+  if (!isPrefs(prev) || !isPrefs(next)) return true;
+  return [...new Set([...Object.keys(prev), ...Object.keys(next)])].filter(
+    (key) => !same(prev[key], next[key]),
+  );
+}
+
+function withStyle(fields: PendingFields, next: unknown): PendingFields {
+  return fields !== true &&
+    fields.includes("material") &&
+    isPrefs(next) &&
+    next.material !== "solid"
+    ? addPending(fields, ["style"])
+    : fields;
+}
+
+function pendingValue(value: unknown, fields: PendingFields): unknown {
+  if (fields === true || !isPrefs(value)) return value;
+  return Object.fromEntries(fields.filter((key) => key in value).map((key) => [key, value[key]]));
+}
 
 export function startClientPreferencesSync(): () => void {
   const all = sections();
@@ -149,14 +202,15 @@ export function startClientPreferencesSync(): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const touched = readPending();
   let edits = 0;
-  const touch = (section: keyof Pending) => {
-    touched[section] = true;
+  const touch = (section: keyof Pending, fields: PendingFields = true) => {
+    // A menu record without its layout stamp is reset on the next load.
+    if (section === "plusMenu") fields = addPending(fields, ["layout"]);
+    touched[section] = addPending(touched[section], fields);
     edits++;
-    markPending([section], true);
+    markPending([section], fields);
   };
 
   const account = localStorage.getItem(BROWSER_ACCOUNT_KEY);
-  // Another tab's switch clears these keys and a queued request outlives this one's: neither is this account's.
   const switched = () => accountTransitionPending() || !sameBrowserAccount(account);
 
   let saving: Promise<void> = Promise.resolve();
@@ -166,16 +220,24 @@ export function startClientPreferencesSync(): () => void {
       saving = saving
         .then(async () => {
           const sent = edits;
-          const edited = PENDING_SECTIONS.filter((section) => touched[section]);
+          const edited = PENDING_SECTIONS.filter(
+            (section) => touched[section] !== false,
+          );
+          const masks = Object.fromEntries(
+            edited.map((section) => [section, touched[section] as PendingFields]),
+          );
           if (edited.length === 0 || switched()) return;
           await saveClientPreferences(
             Object.fromEntries(
-              edited.map((section) => [all[section].field, all[section].read()]),
+              edited.map((section) => [
+                all[section].field,
+                pendingValue(all[section].read(), masks[section]),
+              ]),
             ),
           );
           if (edits === sent && !switched()) {
             for (const section of edited) touched[section] = false;
-            markPending(edited, false);
+            clearSent(masks);
           }
         })
         .catch(() => undefined);
@@ -187,10 +249,14 @@ export function startClientPreferencesSync(): () => void {
     last[section] = all[section].read();
     return all[section].subscribe(() => {
       const next = all[section].read();
-      if (applying || same(next, last[section])) return;
+      const forced = forcedFields(section);
+      if (applying || (!forced && same(next, last[section]))) return;
       if (switched()) return;
+      let fields = addPending(forced, changedFields(last[section], next));
+      if (section === "material") fields = withStyle(fields, next);
       last[section] = next;
-      touch(section);
+      if (fields !== true && fields.length === 0) return;
+      touch(section, fields);
       if (loaded) pushAll();
     });
   });
@@ -200,20 +266,49 @@ export function startClientPreferencesSync(): () => void {
       if (cancelled || switched()) return;
       loaded = true;
       applying = true;
+      const shared = readPending();
       for (const section of PENDING_SECTIONS) {
         const value = remote[all[section].field];
-        if (value != null && !touched[section]) all[section].apply(value);
+        const pending = shared[section]
+          ? addPending(touched[section], shared[section])
+          : touched[section];
+        if (value != null && pending !== true) {
+          all[section].apply(
+            pending && isPrefs(value)
+              ? Object.fromEntries(
+                  Object.entries(value).filter(([key]) => !pending.includes(key)),
+                )
+              : value,
+          );
+        }
         last[section] = all[section].read();
       }
       applying = false;
       for (const section of PENDING_SECTIONS) {
-        if (
-          remote[all[section].field] == null &&
-          !same(last[section], all[section].fallback)
-        )
-          touch(section);
+        const value = remote[all[section].field];
+        if (value != null && touched[section] !== true) all[section].afterLoad?.(value);
       }
-      if (PENDING_SECTIONS.some((section) => touched[section])) pushAll();
+      for (const section of PENDING_SECTIONS) {
+        const value = remote[all[section].field];
+        const local = last[section];
+        const fallback = all[section].fallback;
+        if (value == null) {
+          if (!same(local, fallback)) touch(section);
+        } else if (isPrefs(value) && isPrefs(local) && isPrefs(fallback)) {
+          const missing = Object.keys(local).filter(
+            (key) => value[key] == null && !same(local[key], fallback[key]),
+          );
+          if (
+            section === "material" &&
+            missing.includes("style") &&
+            value.material == null &&
+            !missing.includes("material")
+          )
+            missing.push("material");
+          if (missing.length > 0) touch(section, withStyle(missing, local));
+        }
+      }
+      if (PENDING_SECTIONS.some((section) => touched[section] !== false)) pushAll();
     })
     .catch(() => {
       loaded = true;

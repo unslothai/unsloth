@@ -103,8 +103,7 @@ def test_glm_arg_value_with_literal_less_than():
 
 
 def test_glm_4_7_no_newlines_between_name_and_arg_key():
-    """GLM 4.7 strips the ``\\n`` after the name (``{{- ... -}}`` in the
-    template) so ``<arg_key>`` follows directly. Parser must accept both."""
+    """GLM 4.7 strips the newline after the name."""
     text = (
         "<tool_call>get_weather"
         "<arg_key>city</arg_key><arg_value>London</arg_value>"
@@ -149,8 +148,6 @@ def test_kimi_dotted_namespace_keeps_full_dotted_name():
 
 
 def test_kimi_two_sections_in_one_stream_both_parse():
-    """Outer loop walks every ``<|tool_calls_section_begin|>...end|>``
-    so vLLM / SGLang parity holds even on multi-section streams."""
     text = (
         "<|tool_calls_section_begin|>"
         "<|tool_call_begin|>functions.a:0"
@@ -173,8 +170,7 @@ def test_kimi_two_sections_in_one_stream_both_parse():
 
 
 def test_kimi_bare_counter_id_is_dropped():
-    """Bare-digit id (``3``) is dropped (matches vLLM); SGLang infers
-    name from schema, which we don't have at parse time."""
+    """Bare-digit id is dropped to match vLLM; SGLang infers the name from a schema we lack."""
     text = (
         "<|tool_calls_section_begin|>"
         "<|tool_call_begin|>3"
@@ -187,17 +183,13 @@ def test_kimi_bare_counter_id_is_dropped():
 
 
 def test_deepseek_v3_1_huge_truncated_body_is_linear():
-    """Adversarial input: DeepSeek envelope with no JSON brace and a long
-    body. A regex-based ``[^\\n<]+?`` name capture is O(N^2) here; the
-    parser uses ``str.find`` on the sep marker so it stays linear."""
+    """A regex name capture is O(N^2) on a long body with no brace, so the parser uses str.find."""
     build = lambda n: "<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>fn<｜tool▁sep｜>" + "x" * n
     assert assert_linear(parse_tool_calls_from_text, build, "V3", 50_000) == []
 
 
 def test_deepseek_r1_huge_fenceless_body_is_linear():
-    """R1 detection used a greedy ``([^\\n]+)\\n```json`` regex that is O(N^2) on a
-    fence-less body of repeated ``function<sep>`` tokens. The parser now scans with
-    ``str.find``."""
+    """A greedy newline-capture regex was O(N^2) on fence-less R1 bodies; the parser now uses str.find."""
     build = lambda n: "<｜tool▁calls▁begin｜>" + "function<｜tool▁sep｜>a" * n
     assert assert_linear(parse_tool_calls_from_text, build, "R1", 10_000) == []
 
@@ -209,9 +201,7 @@ def test_deepseek_r1_fenceless_body_with_one_distant_object_is_linear():
 
 
 def test_glm_unclosed_body_many_arg_keys_is_linear():
-    """An unclosed GLM ``<tool_call>`` body runs to EOF; a lazy-group ``finditer``
-    over many bare ``<arg_key>`` tokens was O(N^2). The parser now walks pairs with
-    ``str.find``."""
+    """A lazy-group finditer over an unclosed GLM body was O(N^2)."""
     build = lambda n: "<tool_call>foo\n" + "<arg_key>k" * n
     assert_linear(parse_tool_calls_from_text, build, "GLM", 10_000)
 

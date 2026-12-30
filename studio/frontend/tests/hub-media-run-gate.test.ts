@@ -108,7 +108,6 @@ test("an audio model the Audio page runs opens there, the rest keep their chat R
       model,
       taskForMediaPick(model.pipelineTag, model.task),
     );
-  // A cached audio runtime GGUF carries its header task and no Hub tag.
   assert.equal(
     opensAudio(
       audio({
@@ -138,7 +137,6 @@ test("an audio model the Audio page runs opens there, the rest keep their chat R
     ),
     true,
   );
-  // Tagged audio, but nothing here decodes it: Run stays where it was.
   assert.equal(
     opensAudio(
       audio({
@@ -174,7 +172,6 @@ test("an audio model the Audio page runs opens there, the rest keep their chat R
     ),
     false,
   );
-  // A filesystem row has no Hub id to hand Audio, so it keeps its chat Run.
   assert.equal(
     opensAudio({
       ...mediaModel("text-to-speech", "local", "models_dir"),
@@ -184,8 +181,7 @@ test("an audio model the Audio page runs opens there, the rest keep their chat R
   );
 });
 
-// #13775: NVIDIA's own Magpie GGUF (arch magpietts) and the VoxCPM2 safetensors are tagged
-// text-to-speech but only their audio.cpp builds run; Run opened them in chat, which failed.
+// #13775: Magpie GGUF and VoxCPM2 safetensors run only on audio.cpp, so chat Run failed.
 test("Run refuses an audio model neither Audio nor chat can run", () => {
   const audio = (overrides: Partial<SelectedModelView>): SelectedModelView => ({
     ...mediaModel(undefined, "cache"),
@@ -224,7 +220,6 @@ test("Run refuses an audio model neither Audio nor chat can run", () => {
     ),
     true,
   );
-  // What Audio runs opens there, and the refusal never fires for it.
   assert.equal(
     refused(
       audio({
@@ -248,7 +243,7 @@ test("Run refuses an audio model neither Audio nor chat can run", () => {
     ),
     false,
   );
-  // An Orpheus fine-tune GGUF named for no family loads in llama.cpp, and chat speaks it.
+  // An Orpheus GGUF named for no family still loads in llama.cpp, and chat speaks it.
   assert.equal(
     refused(
       audio({
@@ -266,7 +261,7 @@ test("Run refuses an audio model neither Audio nor chat can run", () => {
     false,
   );
   assert.equal(refused({ ...magpie, libraryName: undefined }), false);
-  // The codec vocabulary is a speech exemption: a music GGUF Audio cannot run is refused.
+  // The codec vocabulary exempts speech only.
   assert.equal(
     refused(
       audio({
@@ -281,7 +276,6 @@ test("Run refuses an audio model neither Audio nor chat can run", () => {
     ),
     true,
   );
-  // llama.cpp has no CSM decoder, whatever library the card names.
   assert.equal(
     refused(
       audio({
@@ -296,7 +290,6 @@ test("Run refuses an audio model neither Audio nor chat can run", () => {
     ),
     true,
   );
-  // Chat models, transcription and filesystem rows keep their chat Run.
   assert.equal(
     refused(
       audio({ hubRepoId: "unsloth/Qwen3-8B", pipelineTag: "text-generation" }),
@@ -335,7 +328,6 @@ test("a cached separation GGUF opens Separate: its audio type reaches the gate",
   };
   const task = taskForMediaPick(model.pipelineTag, model.task);
   assert.equal(hubModelRunsOnAudioPage(model, task), true);
-  // Any other audio-to-audio row (enhancers, codecs) still keeps its chat Run.
   assert.equal(
     hubModelRunsOnAudioPage({ ...model, audioType: null }, task),
     false,
@@ -370,7 +362,6 @@ test("an offline cached curated audio GGUF still opens Audio from its catalog ta
   const task = taskForMediaPick(model.pipelineTag, model.task);
   assert.equal(hubAudioTask(model, task), "text-to-speech");
   assert.equal(hubModelRunsOnAudioPage(model, task), true);
-  // A chat GGUF with the same generic task keeps its chat Run.
   const chat = {
     ...model,
     id: "unsloth/Qwen3-8B-GGUF",

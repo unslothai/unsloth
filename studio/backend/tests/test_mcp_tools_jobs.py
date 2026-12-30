@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""get_job(wait_s): one call follows a job until it finishes or moves on; and the training and load kinds."""
-
 import asyncio
 import threading
 import time
@@ -89,13 +87,12 @@ def test_a_wait_returns_on_a_status_change(monkeypatch, fast_polls):
         monkeypatch, {VIDEO: handler}, "get_job", {"kind": "video", "id": "vid-1", "wait_s": 30}
     )
     assert result["structuredContent"]["status"] == "in_progress"
-    # It moved on, so the next wait can start at once.
     assert result["structuredContent"]["poll_after_s"] == 0
     assert len(reads) == 2
 
 
 def test_an_export_wait_returns_on_a_phase_change(monkeypatch, fast_polls):
-    # Export has no percent: a wait ends when the job moves to its next step.
+    # Export has no percent: a wait ends on a step change.
     job = register_export_job(phase = "loading")
     threading.Timer(0.1, lambda: setattr(job, "phase", "exporting")).start()
     with session(monkeypatch, fake_studio({})) as call:
@@ -227,7 +224,6 @@ def test_a_recipe_wait_reads_its_rows_once(monkeypatch, fast_polls):
         monkeypatch, studio, "get_job", {"kind": "recipe", "id": "rec-1", "rows": 5, "wait_s": 30}
     )
     assert result["structuredContent"]["status"] == "completed"
-    # The first read and the answer; none of the polls between.
     assert len(pages) == 2
 
 
@@ -252,9 +248,9 @@ def test_a_status_read_that_stalls_never_holds_a_wait_past_wait_s(monkeypatch, f
 
 
 def test_a_first_read_that_stalls_ends_with_a_retry_hint(monkeypatch):
-    from studio_mcp.tools import jobs
+    from studio_mcp import jobs as job_reads
 
-    monkeypatch.setattr(jobs, "FIRST_READ_S", 0.2)
+    monkeypatch.setattr(job_reads, "FIRST_READ_S", 0.2)
     studio = fake_studio({VIDEO: slow(_video("in_progress", 10), 10)})
     started = time.monotonic()
     result, _studio = run_tool(monkeypatch, studio, "get_job", {"kind": "video", "id": "vid-1"})
@@ -264,8 +260,7 @@ def test_a_first_read_that_stalls_ends_with_a_retry_hint(monkeypatch):
 
 
 def test_the_wait_bound_holds_while_max_wait_is_shortened(monkeypatch):
-    # get_job's annotations are lazy: the schema is built on first use, which can be inside a test that has
-    # shortened MAX_WAIT_S to 0.1. An int field bounded by that float cannot be built at all.
+    # get_job's schema is built lazily, maybe under a shortened MAX_WAIT_S that can't bound an int field.
     import typing
 
     from pydantic import TypeAdapter, ValidationError

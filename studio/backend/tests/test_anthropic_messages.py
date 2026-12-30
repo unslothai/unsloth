@@ -4,8 +4,10 @@
 """Tests for Anthropic Messages API schemas and translation layer (no server/GPU)."""
 
 import contextlib
+import contextvars
 import sys
 import os
+import itertools
 import json
 import threading
 import time
@@ -56,6 +58,8 @@ import asyncio
 import base64 as _b64
 from io import BytesIO as _BytesIO
 from types import SimpleNamespace
+
+from ._loop_probe import LoopProbe
 
 
 def _chunk(finish_reason = None, **delta):
@@ -193,6 +197,19 @@ def test_anthropic_emitter_reasoning_only_becomes_thinking_block():
     assert '"signature": ""' in thinking_start
 
 
+def test_anthropic_emitter_new_pass_status_reopens_thinking():
+    # The final-answer retry (#18802) starts a fresh pass without a tool_end.
+    emitter = AnthropicStreamEmitter()
+    events = emitter.start("msg_1", "m")
+    events += emitter.feed({"type": "content", "text": "<think>First.</think>"})
+    events += emitter.feed({"type": "status", "text": "", "new_pass": True})
+    events += emitter.feed({"type": "content", "text": "<think>Second.</think>Answer."})
+    events += emitter.finish()
+
+    assert _emitter_client_thinking(events) == "First.Second."
+    assert _emitter_client_text(events) == "Answer."
+
+
 def test_anthropic_emitter_splits_think_from_answer():
     emitter = AnthropicStreamEmitter()
     events = emitter.start("msg_1", "m")
@@ -249,6 +266,17 @@ def test_think_parsing_expected_gates_on_capability_and_request():
     assert (
         _think_parsing_expected(_EffortBackend(), _basic_payload(reasoning_effort = "none")) is False
     )
+
+    # Inkling's thought still arrives at effort none.
+    from routes.inference import _responses_should_parse_think_markers
+
+    inkling = _EffortBackend()
+    inkling.is_loaded = True
+    inkling._chat_template = "<|message_model|><|content_thinking|>{{ r }}<|end_message|>"
+    off = _basic_payload(reasoning_effort = "none")
+    assert _think_parsing_expected(inkling, off) is True
+    # Responses re-reads text the chat route already split, so it keeps the effort rule.
+    assert _responses_should_parse_think_markers(off, inkling) is False
 
     # _coerce_reasoning_effort rewrites 'none' to 0, so 0 reads as off.
     class _NumericEffortBackend(_Backend):
@@ -333,8 +361,7 @@ def test_thinking_effort_matrix_reaches_enable_thinking_templates(thinking_type,
     from routes.inference import _anthropic_reasoning_args, _reasoning_template_kwargs
 
     class _QwenStyleBackend:
-        """Mirrors LlamaCppBackend._request_reasoning_kwargs for reasoning_style
-        'enable_thinking': the boolean is the only dial, effort is ignored."""
+        """Mirrors LlamaCppBackend._request_reasoning_kwargs; keep both in sync."""
 
         def _request_reasoning_kwargs(self, enable_thinking, reasoning_effort, preserve_thinking):
             kwargs = {}
@@ -406,8 +433,6 @@ def test_replayed_thinking_preserved_only_when_requested():
 
 
 def test_the_current_turns_thinking_survives_without_preservation():
-    # Templates render reasoning after the last real query, so an agent's tool rounds keep theirs;
-    # dropping it made every round re-read the previous one's reasoning.
     from core.inference.anthropic_compat import anthropic_messages_to_openai
 
     def _round(trace, call_id):
@@ -1106,8 +1131,7 @@ class TestAnthropicMessagesToOpenAI:
         assert parts[1]["type"] == "image_url"
 
     def test_tool_results_fold_into_user_turns_for_a_toolless_template(self):
-        """Gemma 2 / 3 have no `tool` role and check alternation by parity, so a
-        tool message makes llama-server 400 the whole request."""
+        """Gemma 2/3 lack a tool role and check alternation by parity, so tool messages fail."""
         from core.inference.anthropic_compat import fold_tool_results_into_user
 
         msgs = [
@@ -1204,9 +1228,7 @@ class TestAnthropicMessagesToOpenAI:
         assert _sanitize_anthropic_openai_messages(msgs, object()) == msgs
 
     def test_folding_follows_the_passthrough_capability_not_the_tool_loop_one(self):
-        """DiffusionGemma reports supports_tools=False to stay out of the agentic
-        loop, but its template renders tool roles and client tools dispatch on
-        supports_tool_passthrough; folding on the former strips that framing."""
+        """Fold on supports_tool_passthrough; supports_tools=False would strip tool framing."""
         from routes.inference import _sanitize_anthropic_openai_messages, _template_supports_tools
 
         class DiffusionGemma:
@@ -1298,6 +1320,51 @@ class TestAnthropicMessagesToOpenAI:
         ]
         result = anthropic_messages_to_openai(msgs)
         assert result[0]["content"] == "Line 1\nLine 2"
+
+    def test_claude_tool_search_result_exposes_the_registered_client_tool(self):
+        tool_name = "mcp__scratch__lookup_mineral_code"
+        schema = {
+            "type": "object",
+            "properties": {"name": {"type": "string"}},
+            "required": ["name"],
+        }
+        payload = AnthropicMessagesRequest(
+            model = "local",
+            tools = [
+                {"name": "ToolSearch", "input_schema": {"type": "object"}},
+                {"name": tool_name, "input_schema": schema, "defer_loading": True},
+            ],
+            messages = [
+                {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "toolu_search",
+                            "name": "ToolSearch",
+                            "input": {},
+                        },
+                    ],
+                },
+                _tool_result_turn(
+                    tool_use_id = "toolu_search",
+                    content = [
+                        {"type": "tool_reference", "tool_name": tool_name},
+                        {"type": "tool_reference", "tool_name": "unknown"},
+                        {"type": "text", "text": "Ready."},
+                    ],
+                ),
+            ],
+        )
+        from routes.inference import _anthropic_chat_fields
+
+        fields = _anthropic_chat_fields(payload, reads_images = False)
+        result = fields["messages"][-1]
+        assert result["tool_call_id"] == "toolu_search"
+        assert result["content"] == (
+            f"Tool loaded: {tool_name}. Its schema is available in the tools list.\nReady."
+        )
+        assert fields["tools"][-1]["function"]["parameters"] == schema
 
     @pytest.mark.parametrize(
         "content, expected",
@@ -1446,6 +1513,148 @@ class TestAnthropicMessagesToOpenAI:
         ]
         result = anthropic_messages_to_openai(msgs)
         assert result[0]["content"] == f"Title: Handbook\nContext: Internal\n{body}"
+
+    @pytest.mark.parametrize("tool_result_images", [True, False])
+    def test_tool_result_pdf_document_reaches_the_model_as_text(self, tool_result_images):
+        import pymupdf
+
+        with pymupdf.open() as doc:
+            doc.new_page().insert_text((72, 100), "Invoice total 4242 EUR")
+            pdf = _b64.b64encode(doc.tobytes()).decode()
+        request = AnthropicMessagesRequest(
+            messages = [
+                {"role": "user", "content": "What is the invoice total in inv.pdf?"},
+                {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "tu_1",
+                            "name": "Read",
+                            "input": {"file_path": "/work/inv.pdf"},
+                        }
+                    ],
+                },
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": "tu_1",
+                            "content": [
+                                {
+                                    "type": "text",
+                                    "text": "PDF file read: /work/inv.pdf (597 bytes)",
+                                },
+                                {
+                                    "type": "document",
+                                    "source": {
+                                        "type": "base64",
+                                        "media_type": "application/pdf",
+                                        "data": pdf,
+                                    },
+                                },
+                            ],
+                        }
+                    ],
+                },
+            ],
+        )
+        result = anthropic_messages_to_openai(
+            [m.model_dump() for m in request.messages],
+            tool_result_images = tool_result_images,
+        )
+        tool_message = next(m for m in result if m["role"] == "tool")
+        assert "Invoice total 4242 EUR" in tool_message["content"]
+        assert DOCUMENT_OMITTED not in tool_message["content"]
+
+    def test_warmed_pdf_document_converts_while_indexing_holds_the_mupdf_lock(self):
+        import pymupdf
+        from core.inference import anthropic_compat
+        from core.inference.anthropic_compat import warm_anthropic_pdf_documents
+        from core.rag.parsers import MUPDF_LOCK
+
+        with pymupdf.open() as doc:
+            doc.new_page().insert_text((72, 100), "Quarterly revenue 42 million")
+            pdf = _b64.b64encode(doc.tobytes()).decode()
+        msgs = [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "tu_1",
+                        "content": [
+                            {
+                                "type": "document",
+                                "source": {
+                                    "type": "base64",
+                                    "media_type": "application/pdf",
+                                    "data": pdf,
+                                },
+                            }
+                        ],
+                    }
+                ],
+            }
+        ]
+        anthropic_compat._PDF_TEXTS.clear()
+        warm_anthropic_pdf_documents(AnthropicMessagesRequest(messages = msgs).messages)
+        held, release, result = threading.Event(), threading.Event(), []
+
+        def indexer():
+            with MUPDF_LOCK:
+                held.set()
+                release.wait(10)
+
+        holder = threading.Thread(target = indexer, daemon = True)
+        holder.start()
+        held.wait(5)
+        try:
+            converter = threading.Thread(
+                target = lambda: result.append(anthropic_messages_to_openai(msgs)),
+                daemon = True,
+            )
+            converter.start()
+            converter.join(5)
+            assert result, "conversion waited on MUPDF_LOCK"
+        finally:
+            release.set()
+            holder.join(5)
+        assert "Quarterly revenue 42 million" in str(result[0])
+
+    def test_warmed_pdf_text_survives_cache_eviction(self, monkeypatch):
+        import pymupdf
+        from core.inference import anthropic_compat, tools
+        from core.inference.anthropic_compat import warm_anthropic_pdf_documents
+
+        def pdf(i):
+            with pymupdf.open() as doc:
+                doc.new_page().insert_text((72, 100), f"Report {i}")
+                return _b64.b64encode(doc.tobytes()).decode()
+
+        msgs = [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "document",
+                        "source": {
+                            "type": "base64",
+                            "media_type": "application/pdf",
+                            "data": pdf(i),
+                        },
+                    }
+                ],
+            }
+            for i in range(12)
+        ]
+        request = AnthropicMessagesRequest(messages = msgs)
+        warm_anthropic_pdf_documents(request.messages)
+        anthropic_compat._PDF_TEXTS.clear()
+        monkeypatch.setattr(tools, "_extract_pdf_text", lambda data: pytest.fail("reparsed"))
+        result = str(anthropic_messages_to_openai([m.model_dump() for m in request.messages]))
+        assert all(f"Report {i}" in result for i in range(12))
 
     def test_top_level_search_result_and_document_reach_the_user_turn(self):
         request = AnthropicMessagesRequest(
@@ -2005,25 +2214,25 @@ class TestAnthropicToolNonStreaming:
     def test_complete_response_build_keeps_event_loop_responsive(self, helper, event):
         loop_thread = threading.current_thread()
         generator_threads = []
+        probe = LoopProbe()
 
         def _run_gen():
             generator_threads.append(threading.current_thread())
-            time.sleep(0.08)
+            probe.block()
             yield event
 
         async def _run():
             task = asyncio.create_task(helper(_connected_request(), _run_gen, "msg_1", "m"))
-            await asyncio.sleep(0)
-            heartbeat_ticks = 0
-            while not task.done():
-                heartbeat_ticks += 1
-                await asyncio.sleep(0.005)
-            return await task, heartbeat_ticks
+            ticker = asyncio.create_task(probe.tick())
+            try:
+                return await task
+            finally:
+                ticker.cancel()
 
-        response, heartbeat_ticks = asyncio.run(_run())
+        response = asyncio.run(_run())
 
         assert response.status_code == 200
-        assert heartbeat_ticks > 0
+        assert probe.loop_stayed_free
         assert len(generator_threads) == 1
         assert generator_threads[0] is not loop_thread
 
@@ -2031,11 +2240,12 @@ class TestAnthropicToolNonStreaming:
         import routes.inference as inf_mod
 
         reduction_threads = []
+        probe = LoopProbe()
         real_strip = inf_mod._strip_tool_xml_for_display
 
         def _slow_strip(*args, **kwargs):
             reduction_threads.append(threading.current_thread())
-            time.sleep(0.08)
+            probe.block()
             return real_strip(*args, **kwargs)
 
         monkeypatch.setattr(inf_mod, "_strip_tool_xml_for_display", _slow_strip)
@@ -2048,17 +2258,16 @@ class TestAnthropicToolNonStreaming:
             task = asyncio.create_task(
                 _anthropic_tool_non_streaming(_connected_request(), _run_gen, "msg_1", "m")
             )
-            await asyncio.sleep(0)
-            heartbeat_ticks = 0
-            while not task.done():
-                heartbeat_ticks += 1
-                await asyncio.sleep(0.005)
-            return await task, heartbeat_ticks
+            ticker = asyncio.create_task(probe.tick())
+            try:
+                return await task
+            finally:
+                ticker.cancel()
 
-        response, heartbeat_ticks = asyncio.run(_run())
+        response = asyncio.run(_run())
 
         assert response.status_code == 200
-        assert heartbeat_ticks > 0
+        assert probe.loop_stayed_free
         assert len(reduction_threads) == 1
         assert reduction_threads[0] is not threading.current_thread()
         assert reduction_threads[0].daemon is True
@@ -2378,6 +2587,51 @@ class TestAnthropicPassthroughEmitter:
         delta_event = [ev for ev in events if "message_delta" in ev][0]
         parsed = self._parse(delta_event)
         assert parsed["delta"]["stop_reason"] == "end_turn"
+
+    @pytest.mark.parametrize(
+        "argument_tail, expected",
+        [('"query":"hello"}', "tool_use"), (None, "end_turn")],
+        ids = ["complete", "cut_by_stop_sequence"],
+    )
+    def test_tool_call_finished_with_stop(self, argument_tail, expected):
+        e = AnthropicPassthroughEmitter()
+        e.start("msg_1", "m")
+        call = {"index": 0, "id": "c1", "type": "function"}
+        e.feed_chunk(
+            _chunk(tool_calls = [{**call, "function": {"name": "lookup", "arguments": "{"}}])
+        )
+        if argument_tail is not None:
+            e.feed_chunk(
+                _chunk(tool_calls = [{"index": 0, "function": {"arguments": argument_tail}}])
+            )
+        e.feed_chunk({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+        delta_event = [ev for ev in e.finish() if "message_delta" in ev][0]
+        assert self._parse(delta_event)["delta"]["stop_reason"] == expected
+
+    def test_tool_call_cut_by_length_keeps_max_tokens(self):
+        e = AnthropicPassthroughEmitter()
+        e.start("msg_1", "m")
+        e.feed_chunk(
+            _chunk(
+                tool_calls = [
+                    {"index": 0, "id": "c1", "function": {"name": "Bash", "arguments": "{"}}
+                ]
+            )
+        )
+        e.feed_chunk({"choices": [{"delta": {}, "finish_reason": "length"}]})
+        delta_event = [ev for ev in e.finish() if "message_delta" in ev][0]
+        assert self._parse(delta_event)["delta"]["stop_reason"] == "max_tokens"
+
+    @pytest.mark.parametrize("finish_reason", [None, "content_filter"])
+    def test_tool_call_not_finished_with_stop_is_not_tool_use(self, finish_reason):
+        e = AnthropicPassthroughEmitter()
+        e.start("msg_1", "m")
+        call = {"index": 0, "id": "c1", "function": {"name": "Bash", "arguments": "{"}}
+        e.feed_chunk(_chunk(tool_calls = [call]))
+        if finish_reason:
+            e.feed_chunk({"choices": [{"delta": {}, "finish_reason": finish_reason}]})
+        delta_event = [ev for ev in e.finish() if "message_delta" in ev][0]
+        assert self._parse(delta_event)["delta"]["stop_reason"] == "end_turn"
 
     def test_finish_reason_length_sets_max_tokens(self):
         e = AnthropicPassthroughEmitter()
@@ -2704,8 +2958,7 @@ class TestAnthropicPassthroughStreamAdapter:
     def test_stream_forwards_reasoning_to_llama_server(
         self, monkeypatch, reasoning_kwargs, expected
     ):
-        """Without this the reasoning request is dropped and the model stays in
-        its load-time default -- thinking can never be switched on."""
+        """Without it the reasoning request is dropped and thinking can never be switched on."""
         import routes.inference as inf_mod
 
         captured = {}
@@ -2862,10 +3115,6 @@ class TestAnthropicPassthroughStreamAdapter:
 
 
 class TestReasoningContentReachesTheClient:
-    """llama-server puts the thinking trace in `reasoning_content`, not `content`.
-    Reading only `content` drops it and the model looks like it never thought --
-    which is what every Claude Code turn hit, since tool turns always split."""
-
     def test_stream_emits_thinking_block(self):
         from core.inference.anthropic_compat import AnthropicPassthroughEmitter
 
@@ -2890,9 +3139,7 @@ class TestReasoningContentReachesTheClient:
         assert "thinking_delta" in blob and "only" in blob
 
     def test_stream_reasoning_reconstructed_as_text_when_thinking_off(self):
-        """Thinking effectively off: llama-server may still shunt a literal
-        <think> example into reasoning_content; the client asked for those
-        bytes, so they come back as text with the tags restored."""
+        """A literal <think> may land in reasoning_content; the client wants those bytes as text."""
         from core.inference.anthropic_compat import AnthropicPassthroughEmitter
 
         emitter = AnthropicPassthroughEmitter(reasoning_as_thinking = False)
@@ -2912,8 +3159,7 @@ class TestReasoningContentReachesTheClient:
         assert text == "<think>like this</think> is the syntax"
 
     def test_stream_reconstruction_closes_before_same_chunk_content(self):
-        """One chunk can carry the final reasoning fragment AND content; the
-        closing tag must land between them, not after."""
+        """One chunk can carry final reasoning and content; the closing tag goes between them."""
         from core.inference.anthropic_compat import AnthropicPassthroughEmitter
 
         emitter = AnthropicPassthroughEmitter(reasoning_as_thinking = False)
@@ -2953,8 +3199,7 @@ class TestReasoningContentReachesTheClient:
 
 
 class TestAnthropicReasoningArgs:
-    """`/v1/messages` must accept Anthropic's `thinking` block and the
-    x-unsloth reasoning fields instead of silently swallowing them."""
+    """Accepts the thinking block and x-unsloth reasoning fields instead of ignoring them."""
 
     @staticmethod
     def _payload(**kwargs):
@@ -2997,8 +3242,7 @@ class TestAnthropicReasoningArgs:
 
     @pytest.mark.parametrize("thinking_type", ["adaptive", "auto", "high", "future_tier"])
     def test_unknown_thinking_type_never_400s(self, thinking_type):
-        """A strict Literal here regressed real Claude Code traffic to a 400:
-        `thinking.type: Input should be 'enabled' or 'disabled'`."""
+        """A strict Literal on thinking.type once returned 400 to Claude Code."""
         payload = self._payload(thinking = {"type": thinking_type})
         assert payload.resolved_enable_thinking() is True
 
@@ -3009,8 +3253,7 @@ class TestAnthropicReasoningArgs:
         assert payload.resolved_enable_thinking() is True
 
     def test_replayed_thinking_blocks_are_accepted(self):
-        """Anthropic's tool-use protocol makes clients replay thinking blocks
-        with tool results. Rejecting them 422s turn 2 of every thinking session."""
+        """Clients replay thinking blocks with tool results; rejecting them 422s turn 2."""
         from core.inference.anthropic_compat import anthropic_messages_to_openai
         from models.inference import AnthropicMessagesRequest
 
@@ -3367,8 +3610,7 @@ class TestAnthropicMessagesToolRouting:
     def test_client_tool_passthrough_sends_the_resolved_preserve_thinking(
         self, monkeypatch, stream
     ):
-        # Claude Code brings its own tools, so its turns ride the passthrough: a thinking-off
-        # follow-up must replay the empty think blocks generation would, or every turn re-reads.
+        # Thinking-off follow-ups must replay the empty think blocks generation writes.
         import routes.inference as inf_mod
         from fastapi.responses import JSONResponse
 
@@ -3776,8 +4018,7 @@ class TestAnthropicMessagesToolRouting:
         assert [t["function"]["name"] for t in seen["tools"]] == expected
 
     def test_replayed_thinking_keeps_the_callers_preserve_setting(self, monkeypatch):
-        # Conversion drops thinking it does not preserve, so the resolver must not read that
-        # history as reasoning-free and swap real thoughts for empty think blocks.
+        # Conversion drops unpreserved thinking, so history must not look reasoning-free.
         import routes.inference as inf_mod
         from fastapi.responses import JSONResponse
 
@@ -3866,8 +4107,7 @@ class TestAnthropicMessagesToolRouting:
         assert _replay_preserve_thinking(_Backend(), payload, []) is False
 
     def test_server_tool_count_prices_the_restored_failed_result(self, monkeypatch):
-        # The server-tool loop renders a replayed failure with the nudge the model saw, so the
-        # count has to price the same bytes.
+        # The count must price the replayed failure with the same nudge the model saw.
         from core.inference.tool_call_parser import TOOL_ERROR_NUDGE
         from routes.inference import anthropic_count_tokens
 
@@ -4496,10 +4736,88 @@ class TestAnthropicMessagesToolRouting:
         _drive(anthropic_messages(payload, request = None, current_subject = "t"))
         assert backend.calls[0][0] == "plain"
 
-    def test_disable_tools_policy_overrides_server_tool_alias(self, monkeypatch):
+    def test_disable_tools_policy_refuses_a_declared_server_tool(self, monkeypatch):
         backend = _mock_backend(monkeypatch)
         set_tool_policy(False)
         payload = _basic_payload(
+            tools = [{"type": "web_search_20250305", "name": "web_search", "max_uses": 8}],
+        )
+
+        with pytest.raises(HTTPException) as exc:
+            _drive(anthropic_messages(payload, request = None, current_subject = "t"))
+        assert exc.value.status_code == 400
+        assert "Tools are disabled on this server" in json.dumps(exc.value.detail)
+        assert backend.calls == []
+
+    @pytest.mark.parametrize(
+        "kept,policy,tool,extra,runs",
+        [
+            (True, None, "web_search", {}, True),
+            (False, None, "web_search", {}, False),
+            (True, False, "web_search", {}, False),
+            (True, None, "python", {}, False),
+            (True, None, "web_search", {"enabled_tools": ["python"]}, False),
+            (True, None, "web_search", {"enable_tools": True}, False),
+            (True, None, "web_search", {"rag_scope": {"kb_id": "kb"}}, False),
+        ],
+    )
+    def test_claude_desktops_key_may_only_search_the_web(
+        self, monkeypatch, kept, policy, tool, extra, runs
+    ):
+        import routes.inference as inf_mod
+        from state.tool_policy import force_disable_tools_for_request
+
+        counted = []
+        backend = _mock_backend(
+            monkeypatch,
+            count_chat_tokens = lambda _messages, _system, tools, **_: counted.append(tools) or 2,
+        )
+        set_tool_policy(policy)
+        type_ = {"web_search": "web_search_20250305", "python": "python"}[tool]
+        payload = _basic_payload(tools = [{"type": type_, "name": tool}], **extra)
+
+        def call():
+            force_disable_tools_for_request(keep_web_search = kept)
+            _drive(anthropic_messages(payload, request = None, current_subject = "t"))
+
+        def count():
+            force_disable_tools_for_request(keep_web_search = kept)
+            _drive(
+                inf_mod.anthropic_count_tokens(
+                    payload, request = self._Request(), current_subject = "t"
+                )
+            )
+
+        context = contextvars.copy_context()
+        if runs:
+            context.run(call)
+            assert backend.calls[0][0] == "tools"
+            offered = {t["function"]["name"] for t in backend.calls[0][1]["tools"]}
+            assert offered == {"web_search"}
+            contextvars.copy_context().run(count)
+            assert [t["function"]["name"] for t in counted[-1]] == ["web_search"]
+        else:
+            with pytest.raises(HTTPException) as exc:
+                context.run(call)
+            assert "Tools are disabled on this server" in json.dumps(exc.value.detail)
+            assert backend.calls == []
+
+    def test_disable_tools_policy_keeps_a_request_opt_out_plain(self, monkeypatch):
+        backend = _mock_backend(monkeypatch)
+        set_tool_policy(False)
+        payload = _basic_payload(
+            enable_tools = False,
+            tools = [{"type": "web_search_20250305", "name": "web_search"}],
+        )
+
+        _drive(anthropic_messages(payload, request = None, current_subject = "t"))
+        assert backend.calls[0][0] == "plain"
+
+    def test_disable_tools_policy_keeps_tool_choice_none_plain(self, monkeypatch):
+        backend = _mock_backend(monkeypatch)
+        set_tool_policy(False)
+        payload = _basic_payload(
+            tool_choice = {"type": "none"},
             tools = [{"type": "web_search_20250305", "name": "web_search"}],
         )
 
@@ -4863,8 +5181,7 @@ class TestAnthropicMessagesToolRouting:
 
 
 def test_resumed_session_thinking_and_null_content_do_not_400():
-    # A resumed session replays assistant turns with `thinking` (and sometimes null)
-    # content. Those must be accepted, not 400ed.
+    # Resumed sessions replay thinking or null content; both must be accepted, not 400.
     from pydantic import ValidationError
 
     req = AnthropicMessagesRequest(
@@ -4953,7 +5270,7 @@ def test_user_unknown_block_rejected_not_silently_dropped():
 @pytest.mark.parametrize(
     "source",
     [
-        {"type": "base64", "media_type": "application/pdf", "data": "JVBERi0="},
+        {"type": "base64", "media_type": "text/plain", "data": "aGk="},
         {"type": "url", "url": "https://example.com/a.pdf"},
         {"type": "file", "file_id": "file_1"},
     ],
@@ -5267,9 +5584,6 @@ def test_parallel_disabled_dropped_call_output_emits_rate_limited_keepalives(mon
 
 
 def test_plain_stream_emits_keepalive_during_prompt_stall(monkeypatch):
-    """No-tool Anthropic stream must emit SSE keepalives while a long prompt
-    prefill blocks next(gen), matching the tool stream (finding 5). The old
-    single unbounded to_thread(next, ...) could sit silent past a proxy idle cap."""
     import threading as _threading
     import time as _time
 
@@ -5311,7 +5625,7 @@ def test_plain_stream_closes_generator_on_disconnect():
 
     class _FakeGen:
         def __init__(self):
-            self._items = iter(["tok0", "tok1", "tok2", "tok3"])
+            self._items = (f"tok{i}" for i in itertools.count())
 
         def __next__(self):
             return next(self._items)
@@ -5437,8 +5751,7 @@ def _parse_anthropic_sse(lines):
 
 
 def assert_anthropic_stream_conformant(lines):
-    """Checks the Anthropic stream grammar: message_start first, gapless block indices, then
-    message_stop."""
+    """Checks message_start first, gapless block indices, message_stop last."""
     events = _parse_anthropic_sse(lines)
     assert events, "no events emitted"
     assert events[0][0] == "message_start", f"first event was {events[0][0]}"
@@ -5453,8 +5766,7 @@ def assert_anthropic_stream_conformant(lines):
     for name, data in events[1:]:
         assert data.get("type") == name, f"event {name} carries data.type {data.get('type')}"
         if name in ("ping", "tool_result"):
-            # tool_result is Unsloth's own event for a server-executed tool; real
-            # SDKs ignore it, and it must never claim a content block index.
+            # SDKs ignore Unsloth's tool_result event, which must never claim a block index.
             assert "index" not in data, "tool_result must not consume a block index"
             continue
         if name == "content_block_start":
@@ -5564,8 +5876,7 @@ class TestAnthropicStreamGrammar:
         [False, True],
     )
     def test_tool_blocks_keep_the_index_sequence(self, extra_first):
-        """A tool call must take the next index, and text after it another one --
-        whether or not text preceded it."""
+        """A tool call and later text each take the next index, even when text came first."""
         tool = [
             {
                 "type": "tool_start",
@@ -5621,9 +5932,7 @@ class TestAnthropicStreamGrammar:
 
 
 class TestThinkTagSplitAcrossDeltas:
-    """A <think> tag can be cut at any offset by tokenisation, so the emitter
-    holds a trailing partial tag back. Sweeping every split position is the only
-    way to know the hold-back never leaks markup or eats prose."""
+    """Tokenisation can split a <think> tag anywhere; hold back a partial tag."""
 
     TEXT = "<think>abc</think>def"
 
@@ -5651,8 +5960,7 @@ class TestThinkTagSplitAcrossDeltas:
 
     @pytest.mark.parametrize("cut", range(1, len("<think>")))
     def test_a_partial_tag_at_end_of_stream_is_literal_text(self, cut):
-        """The model stopped mid-way through something that looked like a tag;
-        those bytes are output, not markup, and must not be swallowed."""
+        """A partial tag cut at stream end is literal output, not markup, and must be kept."""
         held = "<think>"[:cut]
         blocks = assert_anthropic_stream_conformant(
             _drive_emitter(["answer " + held], {"wrapped": 0, "wraps": []})
@@ -5693,8 +6001,7 @@ class TestWhitespaceOnlyThinkingIsNotABlock:
         assert streamed == reduced
 
     def test_a_trace_that_merely_starts_with_whitespace_is_kept_verbatim(self):
-        """Only an entirely blank trace is dropped; real reasoning keeps its
-        leading newlines so the rendered thought matches the model's output."""
+        """Only a fully blank trace is dropped; real reasoning keeps its leading newlines."""
         trace = "\n\nWorking through it"
         provenance = {"wrapped": 1, "wraps": [{"len": len(trace)}]}
         blocks = assert_anthropic_stream_conformant(
@@ -5778,8 +6085,6 @@ class TestReasoningSurvivesTheWholeChain:
         assert "just thinking" in blocks[0][1]
 
     def test_a_literal_think_tag_in_content_stays_text(self, monkeypatch):
-        """No reasoning_content, so the generator wraps nothing and provenance
-        stays at zero -- the model merely quoted the tag."""
         blocks = self._run(
             monkeypatch,
             [
@@ -5809,8 +6114,6 @@ class TestReasoningSurvivesTheWholeChain:
         assert blocks == [("text", "plain answer")]
 
     def test_a_blank_reasoning_trace_does_not_open_a_thinking_block(self, monkeypatch):
-        """Qwen3 with thinking off renders "<think>\\n\\n</think>" and llama-server
-        reports it as reasoning_content, on every single reply."""
         blocks = self._run(
             monkeypatch,
             [
@@ -5949,8 +6252,7 @@ class TestReasoningProvenanceIsBoundToItsSynthesisTurn:
 
     @staticmethod
     def _norm(blocks):
-        """The stream conformance helper accumulates a tool_use block's
-        input_json_delta, the reducer reports its name; compare the rest."""
+        """tool_use input is not reported by the helper, so its value is blanked."""
         return [(t, "" if t == "tool_use" else v) for t, v in blocks]
 
     def _literal_then_genuine(self):
@@ -5982,9 +6284,7 @@ class TestReasoningProvenanceIsBoundToItsSynthesisTurn:
         assert self._norm(streamed) == self._norm(reduced)
 
     def test_a_literal_tag_between_two_genuine_turns_keeps_both_traces(self, monkeypatch):
-        """Three turns: wrap, literal, wrap. Block-order attribution handed the
-        literal middle turn the SECOND wrap and left the third turn's real trace
-        as tagged text."""
+        """Block-order attribution gave the literal turn the second wrap; attribute by turn."""
         streams = [
             [
                 self._sse({"reasoning_content": "first I check"}),
@@ -6036,6 +6336,43 @@ class TestReasoningProvenanceIsBoundToItsSynthesisTurn:
         assert self._reduced(monkeypatch, streams) == expected
         assert self._norm(self._streamed(monkeypatch, streams)) == self._norm(expected)
 
+    def test_call_only_final_answer_retry_keeps_both_traces(self, monkeypatch):
+        """#18802: the call-only final retry must not put its trace in the answer text."""
+        call = "<|tool_call_start|>[get_weather(city='LA')]<|tool_call_end|>"
+        streams = [
+            [self._tool_call_sse("call_1", "SF"), "data: [DONE]\n"],
+            [
+                self._sse({"reasoning_content": "check LA too"}),
+                self._sse({"content": call}),
+                "data: [DONE]\n",
+            ],
+            [
+                self._sse({"reasoning_content": "answer now"}),
+                self._sse({"content": "Sunny."}),
+                "data: [DONE]\n",
+            ],
+        ]
+        monkeypatch.setattr(
+            self,
+            "_generator",
+            lambda mp, st, prov: self._backend(mp, st).generate_chat_completion_with_tools(
+                messages = [{"role": "user", "content": "weather?"}],
+                tools = self.TOOLS,
+                max_tool_iterations = 1,
+                reasoning_provenance = prov,
+            ),
+        )
+        expected = [
+            ("tool_use", "get_weather"),
+            ("thinking", "check LA too"),
+            ("thinking", "answer now"),
+            ("text", "Sunny."),
+        ]
+        assert self._reduced(monkeypatch, [list(x) for x in streams]) == expected
+        assert self._norm(self._streamed(monkeypatch, [list(x) for x in streams])) == self._norm(
+            expected
+        )
+
 
 class TestALiteralTagAfterBlankSpaceIsNotDuplicated:
     """A blank lead before a literal think tag is emitted once, not again by the literal-text fallback."""
@@ -6051,8 +6388,7 @@ class TestALiteralTagAfterBlankSpaceIsNotDuplicated:
         assert blocks == [("text", text)]
 
     def test_a_genuine_trace_after_a_blank_line_still_parses(self):
-        """Only the literal branch was doubling; the provenance-backed one
-        already dropped the consumed run."""
+        """Only the literal branch doubled; the provenance branch already dropped the run."""
         provenance = {"wrapped": 1, "wraps": [{"len": 5}]}
         blocks = assert_anthropic_stream_conformant(
             _drive_emitter(["\n\n<think>trace</think>Answer"], provenance)
@@ -6061,7 +6397,7 @@ class TestALiteralTagAfterBlankSpaceIsNotDuplicated:
 
 
 class TestPreserveThinkingHonoursTheBackendDefault:
-    """An omitted preserve_thinking must keep the loaded template's default, not coerce to False."""
+    """An omitted preserve_thinking leaves the thought in, so the template and launch value decide."""
 
     TRACE = "The user prefers metric units."
 
@@ -6083,62 +6419,18 @@ class TestPreserveThinkingHonoursTheBackendDefault:
         base.update(fields)
         return AnthropicMessagesRequest(**base)
 
-    @staticmethod
-    def _backend(default):
-        from types import SimpleNamespace
-        return SimpleNamespace(
-            supports_preserve_thinking = True,
-            preserve_thinking_default = default,
-        )
-
-    @pytest.mark.parametrize(
-        "default, override, expected",
-        [
-            # Omitted on a preserve-by-default model must keep the block.
-            (True, None, True),
-            (False, None, False),
-            (True, True, True),
-            (True, False, False),
-            (False, True, True),
-            (False, False, False),
-        ],
-    )
-    def test_resolver_is_three_valued(self, default, override, expected):
+    @pytest.mark.parametrize("override, kept", [(None, True), (True, True), (False, False)])
+    def test_only_an_explicit_off_takes_the_thought_out(self, override, kept):
         from routes.inference import _anthropic_preserve_thinking
-        resolved = _anthropic_preserve_thinking(
-            self._backend(default), self._payload(preserve_thinking = override)
-        )
-        assert resolved is expected
+        assert _anthropic_preserve_thinking(self._payload(preserve_thinking = override)) is kept
 
-    def test_none_and_explicit_false_are_distinguishable(self):
-        """`bool()` made these identical; on a default-true backend they must
-        now resolve to opposite values."""
-        from routes.inference import _anthropic_preserve_thinking
-
-        backend = self._backend(True)
-        assert _anthropic_preserve_thinking(backend, self._payload()) is True
-        assert (
-            _anthropic_preserve_thinking(backend, self._payload(preserve_thinking = False)) is False
-        )
-
-    def test_a_backend_without_the_attribute_stays_off(self):
-        """Test doubles and non-reasoning backends lack the property."""
-        from types import SimpleNamespace
-
-        from routes.inference import _anthropic_preserve_thinking
-
-        assert _anthropic_preserve_thinking(SimpleNamespace(), self._payload()) is False
-
-    @pytest.mark.parametrize("default", [True, False])
     @pytest.mark.parametrize("override", [None, True, False])
-    def test_conversion_and_counting_cannot_drift(self, default, override):
-        """Both routes resolve through the one helper, so the prompt the count
-        prices is the prompt generation renders."""
+    def test_conversion_and_counting_cannot_drift(self, override):
+        """Both routes share one helper, so the counted prompt is the one generation renders."""
         from routes.inference import _anthropic_preserve_thinking
 
         payload = self._payload(preserve_thinking = override)
-        backend = self._backend(default)
-        resolved = _anthropic_preserve_thinking(backend, payload)
+        resolved = _anthropic_preserve_thinking(payload)
 
         converted = anthropic_messages_to_openai(
             [m.model_dump() for m in payload.messages],
@@ -6148,12 +6440,12 @@ class TestPreserveThinkingHonoursTheBackendDefault:
         counted = anthropic_messages_to_openai(
             [m.model_dump() for m in payload.messages],
             payload.system,
-            preserve_thinking = _anthropic_preserve_thinking(backend, payload),
+            preserve_thinking = _anthropic_preserve_thinking(payload),
         )
         assert converted == counted
 
         assistant = next(m for m in converted if m["role"] == "assistant")
-        expected_kept = override if override is not None else default
+        expected_kept = override is not False
         assert ("reasoning_content" in assistant) is expected_kept
         if expected_kept:
             assert assistant["reasoning_content"] == self.TRACE
@@ -6161,14 +6453,12 @@ class TestPreserveThinkingHonoursTheBackendDefault:
 
     @pytest.mark.parametrize(
         "default, override, expect_block",
-        [(True, None, True), (False, None, False), (True, False, False), (False, True, True)],
+        [(True, None, True), (False, None, True), (True, False, False), (False, True, True)],
     )
     def test_the_route_hands_the_block_to_the_generator(
         self, monkeypatch, default, override, expect_block
     ):
-        """End to end over /v1/messages and /v1/messages/count_tokens against a
-        deterministic backend double: what reaches the generator is what the
-        counter prices."""
+        """Prompt sent to the generator must be what the token counter prices."""
         import asyncio
         from types import SimpleNamespace
 
@@ -6299,6 +6589,100 @@ def test_x_unsloth_effort_still_outranks_thinking_when_sent_explicitly():
     assert args["reasoning_effort"] == "high"
 
 
+_CLAUDE_CODE_UA = {"user-agent": "claude-cli/2.1.322 (external, sdk-cli)"}
+_CLAUDE_CODE_BETA = {"anthropic-beta": "interleaved-thinking-2025-05-14, claude-code-20250219"}
+
+
+class _HeaderRequest:
+    state = SimpleNamespace()
+    url = SimpleNamespace(path = "/v1/messages")
+    method = "POST"
+
+    def __init__(self, headers):
+        self.headers = headers
+
+    async def is_disconnected(self):
+        return False
+
+
+@pytest.mark.parametrize(
+    "headers, expected",
+    [
+        (_CLAUDE_CODE_UA, True),
+        (_CLAUDE_CODE_BETA, True),
+        ({"user-agent": "Anthropic/Python 0.70.0"}, False),
+        ({"anthropic-beta": "interleaved-thinking-2025-05-14"}, False),
+        ({}, False),
+    ],
+)
+def test_only_claude_code_marks_an_omitted_thinking_as_off(headers, expected):
+    from routes.inference import _mark_claude_code_thinking
+
+    payload = _basic_payload(output_config = {"effort": "high"})
+    _mark_claude_code_thinking(payload, _HeaderRequest(headers))
+    assert payload.resolved_enable_thinking() is (False if expected else None)
+
+
+@pytest.mark.parametrize(
+    "fields, expected_enable, expected_effort",
+    [
+        ({}, False, None),
+        ({"thinking": None}, False, None),
+        ({"thinking": {"type": "adaptive", "display": "omitted"}}, True, None),
+        ({"thinking": {"type": "disabled"}}, False, None),
+        ({"enable_thinking": True}, True, None),
+        ({"reasoning_effort": "high"}, True, "high"),
+    ],
+)
+def test_claude_code_omitted_thinking_is_off_below_explicit_controls(
+    fields, expected_enable, expected_effort
+):
+    from routes.inference import _anthropic_reasoning_args, _mark_claude_code_thinking
+
+    payload = _basic_payload(**fields)
+    _mark_claude_code_thinking(payload, _HeaderRequest(_CLAUDE_CODE_UA))
+    args = _anthropic_reasoning_args(payload)
+    assert args["enable_thinking"] is expected_enable
+    assert args["reasoning_effort"] == expected_effort
+
+
+@pytest.mark.parametrize("headers, expected", [(_CLAUDE_CODE_UA, False), ({}, None)])
+def test_claude_code_thinking_off_reaches_generation_and_counting(monkeypatch, headers, expected):
+    from routes.inference import anthropic_count_tokens, anthropic_messages
+
+    counted: list = []
+    backend = _mock_backend(
+        monkeypatch,
+        _request_reasoning_kwargs = lambda enable, effort, preserve: (
+            None if enable is None else {"enable_thinking": enable}
+        ),
+    )
+    backend.count_chat_tokens = lambda *args, chat_template_kwargs = None, **kwargs: (
+        counted.append(chat_template_kwargs) or 2
+    )
+
+    _drive(
+        anthropic_messages(
+            _basic_payload(output_config = {"effort": "high"}),
+            request = _HeaderRequest(headers),
+            current_subject = "t",
+        )
+    )
+    _drive(
+        anthropic_count_tokens(
+            _basic_payload(output_config = {"effort": "high"}),
+            request = _HeaderRequest(headers),
+            current_subject = "t",
+        )
+    )
+
+    [(_path, kwargs)] = backend.calls
+    assert kwargs["enable_thinking"] is expected
+    assert kwargs["reasoning_effort"] is None
+    template_kwargs = None if expected is None else {"enable_thinking": False}
+    assert counted and all(kwargs == template_kwargs for kwargs in counted)
+
+
 def test_the_anthropic_paths_promote_a_replayed_mcp_envelope():
     """Replayed MCP image envelopes must be promoted, or the model reads base64 as text."""
     import inspect
@@ -6415,8 +6799,7 @@ def test_a_text_only_anthropic_model_is_not_shown_the_envelope_either():
 
 
 def test_the_anthropic_count_refuses_a_promoted_image_rather_than_undercount():
-    """The count refuses a promoted image, since the template render would undercount its projector
-    tokens."""
+    """The count refuses a promoted image: the template would undercount its projector tokens."""
     import inspect
 
     from routes import inference
@@ -6432,10 +6815,10 @@ def test_the_anthropic_count_refuses_a_promoted_image_rather_than_undercount():
     )
     assert "Cannot count tokens for messages containing images." in count
     assert (
-        "llama_backend.is_vision\n"
-        "        and _messages_mention_mcp_images(openai_messages)\n"
-        "        and await asyncio.to_thread(_messages_have_promotable_mcp_images, openai_messages)"
-    ) in count, (
+        "llama_backend.is_vision "
+        "and _messages_mention_mcp_images(openai_messages) "
+        "and await asyncio.to_thread(_messages_have_promotable_mcp_images, openai_messages)"
+    ) in " ".join(count.split()), (
         "a text-only model has the envelope stripped and sends no pixels, so it "
         "must still be counted rather than refused"
     )
@@ -6554,8 +6937,7 @@ def test_a_real_mcp_tool_still_promotes_through_the_anthropic_naming():
 
 
 def test_repeated_anthropic_call_ids_are_paired_positionally():
-    """A conversation-wide id map renamed every earlier result with that id after the
-    newest call, suppressing an earlier MCP picture or trusting an earlier non-MCP one."""
+    """Pair results by position; an id map renamed earlier results that reused an id."""
     from routes.inference import _named_anthropic_tool_results
 
     def _call(name):
@@ -6583,8 +6965,7 @@ def test_repeated_anthropic_call_ids_are_paired_positionally():
 
 
 def test_promoted_parts_take_the_anthropic_normalizer_off_the_loop():
-    """_anthropic_has_image was read off the original blocks, so a replay-only request
-    took the synchronous branch and re-decoded up to eight promoted PNGs on the loop."""
+    """Replay-only images must take the async branch too, or PNGs decode on the loop."""
     import inspect
 
     from routes import inference
@@ -6594,9 +6975,7 @@ def test_promoted_parts_take_the_anthropic_normalizer_off_the_loop():
 
 
 def test_the_anthropic_count_refusal_is_name_aware():
-    """The names are stamped from the calls right before the check, so a client tool
-    whose output merely ends in a valid envelope -- never promoted, suffix stripped --
-    must not turn a countable prompt into a 400."""
+    """A client tool output that merely looks like an envelope must not cause a 400."""
     import inspect
     import json
 
@@ -6763,9 +7142,14 @@ class TestInProcessCountTokens:
     @pytest.mark.parametrize(
         "fields, is_mlx, status, detail",
         [
-            ({"enable_tools": True}, False, 503, "No GGUF model loaded"),
+            (
+                {"enable_tools": True},
+                False,
+                503,
+                "Token counting is not available on the transformers backend.",
+            ),
         ],
-        ids = ["not_mlx"],
+        ids = ["transformers_resident"],
     )
     def test_what_it_cannot_price_is_refused(self, monkeypatch, fields, is_mlx, status, detail):
         import routes.inference as inf
@@ -6774,7 +7158,8 @@ class TestInProcessCountTokens:
         with pytest.raises(HTTPException) as exc:
             self._count(monkeypatch, inf.anthropic_count_tokens, payload, is_mlx = is_mlx)
         assert exc.value.status_code == status
-        assert detail in json.dumps(exc.value.detail)
+        assert exc.value.detail == detail
+        assert not exc.value.headers, "no not_loaded problem code for a loaded model"
 
 
 _IP_CHUNKS = [{"delta": {"content": "hi"}}, {"delta": {}, "finish_reason": "stop"}]
@@ -6914,6 +7299,7 @@ class TestInProcessMessages:
             self._serve(monkeypatch, 0, **fields)
         sw = self.seen["switch"]
         assert sw["gguf_only"] is (reason is not None)
+        assert sw["managed_engine_ok"] is (reason is None)
         assert reason in sw["gguf_only_reason"] if reason else sw["gguf_only_reason"] is None
         assert (sw["image_preflight"] or {}).get("multiple") is multiple
 
@@ -7014,3 +7400,20 @@ class TestInProcessMessages:
             assert body["usage"]["input_tokens"] == 9 and body["stop_reason"] == "end_turn"
         tool_blocks = ["server_tool_use", "web_search_tool_result"]
         assert kinds == ["thinking", "text", *tool_blocks, "thinking", "text"]
+
+
+def test_server_tool_end_then_blank_status_still_ends_the_turn():
+    from routes.inference import _AnthropicToolEventRules
+
+    emitter = AnthropicStreamEmitter()
+    lines = list(emitter.start("msg_1", "m"))
+    rules = _AnthropicToolEventRules(emitter, None, False, None)
+    for event in (
+        {"type": "tool_start", "tool_name": "web_search", "tool_call_id": "c1", "arguments": {}},
+        {"type": "tool_end", "tool_name": "web_search", "tool_call_id": "c1", "result": "r"},
+        {"type": "status", "text": ""},
+        {"type": "metadata", "usage": {}, "finish_reason": "stop"},
+    ):
+        lines.extend(rules.feed(event))
+    lines.extend(rules.finish())
+    assert '"stop_reason": "end_turn"' in "".join(lines)

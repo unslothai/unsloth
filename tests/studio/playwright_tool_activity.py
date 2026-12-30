@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Collapse-tool-activity preference in a real browser across 13 scenes; exits non-zero on any miss."""
-
 from __future__ import annotations
 
 import argparse
@@ -30,7 +28,7 @@ PREFERENCES_KEY = "unsloth_chat_preferences"
 # Radix animates for 200ms and the scroll lock holds as long.
 SETTLE_MS = 600
 
-# Past the 60-character slice the trigger shows, so the trigger label alone cannot satisfy it.
+# Longer than the trigger's 60-character slice, so the label alone cannot satisfy it.
 APPROVAL_TAIL = "--and-then-something-nobody-can-see"
 
 CARDS = ("controlled", "uncontrolled", "approval")
@@ -78,6 +76,24 @@ def settle(page, ms: int = SETTLE_MS) -> None:
     page.wait_for_timeout(ms)
 
 
+def click_open(
+    page,
+    name: str,
+    timeout_ms: int = 5_000,
+) -> None:
+    """A fixed sleep lost the second of two quick clicks on a loaded runner."""
+    selector = f'[data-probe="{name}-trigger"]'
+    page.click(selector)
+    try:
+        page.wait_for_function(
+            "(sel) => document.querySelector(sel)?.getAttribute('aria-expanded') === 'true'",
+            arg = selector,
+            timeout = timeout_ms,
+        )
+    except Exception:  # noqa: BLE001 - the probe below records the failure
+        pass
+
+
 def open_page(
     page,
     base_url: str,
@@ -104,7 +120,6 @@ def set_pref(page, value: bool) -> None:
 
 
 def fresh(page, base_url: str, preference: bool, **kwargs) -> None:
-    """A page whose cards mounted with `preference` already in force."""
     open_page(page, base_url, **kwargs)
     page.evaluate("(v) => window.__setPreference(v)", preference)
     page.evaluate("() => window.__remount()")
@@ -116,7 +131,6 @@ def run(base_url: str, pw) -> dict:
     p = results["problems"]
     s = results["scenes"]
 
-    # `msedge` is a Chromium channel that trails Chromium by weeks.
     if ENGINE == "msedge":
         browser = pw.chromium.launch(channel = "msedge")
     else:
@@ -142,9 +156,8 @@ def run(base_url: str, pw) -> dict:
     if s["2_fresh_mount"]["answer_top"] >= s["1_baseline"]["answer_top"]:
         p.append("2: the answer did not move up when activity collapsed")
 
-    # --- 3 manual expansion ----------------------------------------------
-    page.click('[data-probe="controlled-trigger"]')
-    page.click('[data-probe="uncontrolled-trigger"]')
+    click_open(page, "controlled")
+    click_open(page, "uncontrolled")
     settle(page)
     after_expand = probe(page)
     page.evaluate("() => window.__setHasText(true)")
@@ -172,7 +185,6 @@ def run(base_url: str, pw) -> dict:
         elif after[name]["aria_expanded"] == "true":
             p.append(f"4: {name} ignored the preference turning on while mounted")
 
-    # --- 5 persistence ----------------------------------------------------
     stored = page.evaluate("(k) => window.localStorage.getItem(k)", PREFERENCES_KEY)
     open_page(page, base_url)
     scene = probe(page)
@@ -185,9 +197,8 @@ def run(base_url: str, pw) -> dict:
         if scene[card]["aria_expanded"] == "true":
             p.append(f"5: {card} is open after a reload with the preference stored")
 
-    # --- 6 scroll ---------------------------------------------------------
     def close_one_card(via: str) -> tuple[int, int]:
-        """Scroll the card, not the answer, into view: click() scrolling first faked a ~665px difference."""
+        """Scroll the card into view first: click() doing the scrolling faked a height difference."""
         fresh(page, base_url, False, query = "&only=uncontrolled")
         page.evaluate(
             """() => document.querySelector('[data-probe="uncontrolled-trigger"]')
@@ -247,7 +258,6 @@ def run(base_url: str, pw) -> dict:
         if granted[card]["aria_expanded"] == "true":
             p.append(f"7: the {card} card stayed pinned open after approval was granted")
 
-    # --- 8 strict mode ----------------------------------------------------
     fresh(page, base_url, True, query = "&strict=1")
     scene = probe(page)
     s["8_strict_mode"] = scene
@@ -258,7 +268,6 @@ def run(base_url: str, pw) -> dict:
     if loop_errors:
         p.append(f"8: React reported a render loop: {loop_errors[0]}")
 
-    # --- 9 rtl ------------------------------------------------------------
     fresh(page, base_url, True, query = "&rtl=1")
     scene = probe(page)
     s["9_rtl"] = scene
@@ -266,7 +275,6 @@ def run(base_url: str, pw) -> dict:
         if scene[card]["aria_expanded"] == "true":
             p.append(f"9: {card} is open under dir=rtl with the preference ON")
 
-    # --- 10 reduced motion ------------------------------------------------
     reduced = browser.new_context(viewport = {"width": 1200, "height": 900}, reduced_motion = "reduce")
     reduced_page = reduced.new_page()
     fresh(reduced_page, base_url, True)
@@ -291,7 +299,6 @@ def run(base_url: str, pw) -> dict:
     if scene["uncontrolled"]["aria_expanded"] != "false":
         p.append("11: the uncontrolled card did not converge after 40 preference flips")
 
-    # --- 12 storage denied -------------------------------------------------
     # Safari private browsing and blocked cookies make localStorage throw.
     denied = browser.new_context(viewport = {"width": 1200, "height": 900})
     denied.add_init_script(
@@ -331,7 +338,6 @@ def run(base_url: str, pw) -> dict:
         p.append(f"12: the page does not survive a denied localStorage: {exc}")
     denied.close()
 
-    # --- 13 malformed record -----------------------------------------------
     malformed: dict = {}
     for label, raw in [
         ('string "false"', '"false"'),
@@ -350,7 +356,6 @@ def run(base_url: str, pw) -> dict:
             if raw is None
             else '{"state":{"collapseToolActivityByDefault":' + raw + '},"version":0}'
         )
-        # add_init_script takes no arguments, so values are baked in via json.dumps.
         seeded.add_init_script(
             f"window.localStorage.setItem({json.dumps(PREFERENCES_KEY)}, {json.dumps(blob)});"
         )

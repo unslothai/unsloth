@@ -47,7 +47,7 @@ def _row(
     fits_now,
     pages = None,
 ):
-    # Catalog fields come from list_models(source="catalog"); duck-typed so the test does not pin ModelEntry.
+    # Duck-typed so the test does not pin ModelEntry.
     return SimpleNamespace(
         id = id,
         kind = kind,
@@ -126,10 +126,8 @@ def test_film_prompt_shows_fitting_models_and_free_gpu(stubbed):
     assert "a fox at dawn" in text and "about 20 seconds" in text
     assert "GPU 0 21.5 GB free of 25.8 GB" in text
     assert "unsloth/Qwen3-0.6B" in text
-    # Fitting rows only, smallest first, at most five per kind.
     assert "unsloth/Wan-big" not in text
     assert text.index("unsloth/LTX-small (12.0 GB)") < text.index("unsloth/Wan-mid (18.5 GB)")
-    # Audio rows are only the ones a film can use: music for the bed, speak for the voice-over.
     assert "- audio (music): unsloth/ACE-Step (8.0 GB)" in text
     assert "unsloth/wake-word" not in text and "unsloth/voice-clone-only" not in text
     assert 'kind="audio", workflow="music")' in text and 'kind="tts", workflow="speak")' in text
@@ -202,8 +200,7 @@ def test_long_input_stays_under_the_cap(stubbed):
 
 
 def test_film_soundtrack_call_fits_models_without_instrumental_songs(stubbed):
-    # The music page also lists sound-effect-only models (Stable Audio SFX, ControlFoley) and ones that
-    # always sing (HeartMuLa, MiniMax Music 3); the recipe says how to call those instead of only song.
+    # Some music models only make sound effects or always sing; the recipe says how to call them.
     text = _render("make_short_film", {"idea": "x" * 10_000, "length_seconds": "20"})
     assert 'refuses mode="song"' in text and 'mode="sfx"' in text
     assert "always sings, set instrumental=false and pass lyrics" in text
@@ -241,3 +238,47 @@ def test_prompts_over_http(stubbed, monkeypatch):
     assert "JSON string" not in json.dumps(listed)
     text = got["messages"][0]["content"]["text"]
     assert "unsloth/LTX-small (12.0 GB)" in text and "GPU 0 21.5 GB free" in text
+
+
+@pytest.fixture
+def list_models_off():
+    from utils import mcp_access
+    from utils.mcp_access import set_mcp_settings
+
+    mcp_access._reset_cache()
+    set_mcp_settings(disabled_tools = ["list_models"])
+    yield
+    mcp_access._reset_cache()
+
+
+def test_every_prompt_names_the_tools_it_reads():
+    assert set(prompts.PROMPT_REQUIRES) == {prompt.__name__ for prompt, _title in prompts.PROMPTS}
+    assert all(required <= _tool_names() for required in prompts.PROMPT_REQUIRES.values())
+
+
+@pytest.mark.parametrize(
+    "name, args", [("make_short_film", {"idea": "x"}), ("build_dataset_and_train", {"goal": "x"})]
+)
+def test_a_prompt_is_hidden_while_a_tool_it_reads_is_off(stubbed, list_models_off, name, args):
+    from fastmcp.exceptions import PromptError
+
+    assert asyncio.run(create_studio_mcp().list_prompts()) == []
+    with pytest.raises(PromptError, match = r"^\[tool_disabled\] The \w+ prompt needs list_models"):
+        _render(name, args)
+    assert stubbed == []
+
+
+def test_a_hidden_prompt_over_http(stubbed, list_models_off, monkeypatch):
+    with TestClient(served(create_studio_mcp(), fake_studio(), monkeypatch = monkeypatch)) as http:
+        assert _rpc(http, "prompts/list", {})["prompts"] == []
+        body = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "prompts/get",
+            "params": {"name": "make_short_film", "arguments": {"idea": "a fox"}},
+        }
+        headers = {**MCP_HEADERS, "Authorization": f"Bearer {TEST_TOKEN}"}
+        response = http.post("/mcp/", json = body, headers = headers)
+    data = [json.loads(line[5:]) for line in response.text.splitlines() if line.startswith("data:")]
+    assert "result" not in data[-1]
+    assert "[tool_disabled]" in data[-1]["error"]["message"]

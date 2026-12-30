@@ -44,7 +44,7 @@ DRAFTER_CASES = [
     ("MTP/mtp-gemma-4-E4B-it-BF16.gguf", True),
     ("foo/MTP/bar.gguf", True),
     ("gemma-4-12b-it-Q8_0.gguf", False),
-    # Baked-in Qwen MTP: the head is inside the main GGUF, so it is the model, not a companion.
+    # Baked-in Qwen MTP: the head is inside the main GGUF, so it is the model.
     ("Qwen3.6-27B-MTP-Q4_K_M.gguf", False),
     ("prompt-mtp-test.gguf", False),
     ("smtp/model.gguf", False),
@@ -78,6 +78,12 @@ DRAFTER_CASES = [
     ("model-dspark-Q8_0-00001-of-00002.gguf", True),
     ("DeepSeek-V4-Flash-Dspark-Abliterated-MXFP4-BF16-00001-of-00004.gguf", False),
 ]
+
+
+@pytest.fixture(autouse = True)
+def _auto_dflash_opt_in(monkeypatch):
+    # Auto does not promote DFlash sidecars by default; these tests cover the opted-in Auto path.
+    monkeypatch.setenv("UNSLOTH_AUTO_DFLASH", "1")
 
 
 @pytest.mark.parametrize("path,expected", DRAFTER_CASES)
@@ -165,7 +171,7 @@ BONSAI_FILES = [
 
 
 def test_bonsai_dspark_drafter_is_not_a_variant():
-    # #11259: the drafter was the smallest row, and llama-server cannot load it as a model.
+    # #11259: llama-server cannot load the DSpark drafter as a model.
     plans = build_gguf_variant_plans(
         [_sib(name, 1_000, f"sha-{i}") for i, name in enumerate(BONSAI_FILES)]
     )
@@ -296,7 +302,6 @@ def test_detect_mtp_file_finds_the_sidecar_hermes_stages_under_assets(tmp_path):
 
 
 def test_detect_dspark_file_accepts_the_suffix_naming_scheme(tmp_path):
-    """``<model>-dspark.gguf`` pairs too, the same second scheme MTP accepts."""
     weight = tmp_path / "model-Q4_K_M.gguf"
     weight.write_bytes(b"target")
     folder = tmp_path / "dspark"
@@ -308,8 +313,6 @@ def test_detect_dspark_file_accepts_the_suffix_naming_scheme(tmp_path):
 
 
 def test_detect_dspark_file_rejects_a_weight_copy_in_the_dspark_folder(tmp_path):
-    """A published drafter NAME is required even inside ``dspark/``: a weight
-    copy parked there would otherwise launch as --model-draft."""
     weight = tmp_path / "model-Q4_K_M.gguf"
     weight.write_bytes(b"target")
     folder = tmp_path / "dspark"
@@ -320,8 +323,6 @@ def test_detect_dspark_file_rejects_a_weight_copy_in_the_dspark_folder(tmp_path)
 
 
 def test_detect_dspark_file_does_not_cross_attach_a_sibling_family(tmp_path):
-    """A folder holding a model and its "-Lite" sibling must not pair across
-    them: the family has to prefix the weight at a non-alphanumeric boundary."""
     base = tmp_path / "DeepSeek-V4-Flash-Q4_K_M.gguf"
     base.write_bytes(b"target")
     lite_sidecar = tmp_path / "dspark-DeepSeek-V4-Flash-Lite-Q8_0.gguf"
@@ -335,8 +336,6 @@ def test_detect_dspark_file_does_not_cross_attach_a_sibling_family(tmp_path):
 
 
 def test_detect_dspark_file_skips_an_incomplete_split_set(tmp_path):
-    """A partial split would fail llama-server's draft startup and disable
-    speculation, so a complete lower-precision copy wins instead."""
     weight = tmp_path / "model-Q4_K_M.gguf"
     weight.write_bytes(b"target")
     (tmp_path / "dspark-model-Q8_0-00001-of-00002.gguf").write_bytes(b"x")
@@ -347,8 +346,6 @@ def test_detect_dspark_file_skips_an_incomplete_split_set(tmp_path):
 
 
 def test_detect_dspark_file_sums_shards_so_a_split_cannot_outrank_a_smaller_copy(tmp_path):
-    """Candidates are collapsed to shard 1, so size must be summed across the
-    set or a large split copy outranks a smaller single file at equal precision."""
     weight = tmp_path / "model-Q4_K_M.gguf"
     weight.write_bytes(b"target")
     folder = tmp_path / "dspark"
@@ -362,8 +359,7 @@ def test_detect_dspark_file_sums_shards_so_a_split_cannot_outrank_a_smaller_copy
 
 
 def test_detect_dspark_file_keeps_a_split_sidecar_on_its_snapshot_path(tmp_path):
-    """llama-server opens the sibling shards implicitly, and the blob target of
-    a cache symlink has no sibling shard names, so a split must NOT resolve."""
+    """Split sidecars stay on the snapshot path: blob targets lack the sibling shard names."""
     blobs = tmp_path / "blobs"
     snapshot = tmp_path / "snapshots" / "abc"
     blobs.mkdir()
@@ -648,6 +644,25 @@ def test_already_in_target_state_bounces_on_new_drafter(tmp_path):
     assert not b.adopt_load_intent_if_matched(GgufLoadIntent(**intent))
 
 
+def test_a_built_head_does_not_reload_the_model_at_every_apply(tmp_path, monkeypatch):
+    from core.inference.llama_cpp import GgufLoadIntent
+
+    monkeypatch.setattr("utils.paths.storage_roots.cache_root", lambda: tmp_path / "cache")
+    weight = tmp_path / "Qwen3.5-9B-UD-Q4_K_XL.gguf"
+    head = tmp_path / "cache" / "mtp-heads" / "mtp-Qwen3.5-9B-UD-Q4_K_XL-0.gguf"
+    head.parent.mkdir(parents = True)
+    for path in (weight, head):
+        path.write_bytes(b"x")
+    intent = dict(model_identifier = "local-gemma", n_ctx = 4096, compare_mtp_draft = True)
+    assert _loaded_backend(weight, str(head)).adopt_load_intent_if_matched(GgufLoadIntent(**intent))
+    assert _loaded_backend(weight, None).adopt_load_intent_if_matched(GgufLoadIntent(**intent))
+    other = tmp_path / "mtp-Qwen3.5-9B.gguf"
+    other.write_bytes(b"x")
+    assert not _loaded_backend(weight, str(other)).adopt_load_intent_if_matched(
+        GgufLoadIntent(**intent)
+    )
+
+
 def test_detect_gguf_model_rejects_mtp_subdir_copy(tmp_path):
     sub = tmp_path / "MTP"
     sub.mkdir()
@@ -797,7 +812,6 @@ def _seed_snapshot(tmp_path, names):
 
 
 def _hub_snapshot(tmp_path, names):
-    """A snapshot in the layout _snapshot_dir_of recognises: .../snapshots/<rev>/."""
     snap = tmp_path / "hub" / "models--unsloth--Qwen3.8-Flash-Next-GGUF" / "snapshots" / "abc"
     for rel in names:
         f = snap / rel
@@ -898,7 +912,6 @@ def _stub_hub(
     *,
     listing_fails = False,
 ):
-    """The live repo without a network, stubbed below the helper's own snapshot lookup."""
     import core.inference.llama_cpp as llama_cpp_module
     import huggingface_hub
 
@@ -917,8 +930,7 @@ def _stub_hub(
 
 
 def test_download_mtp_lists_the_repo_past_the_helpers_own_snapshot_reuse(tmp_path, monkeypatch):
-    """The helper repeats _companion_snapshot_sibling before listing, so the caller's
-    fall-through returned the same borrowing head (unsloth#10322). Uses the real helper."""
+    """unsloth#10322: the helper reuses a snapshot sibling before listing, so use the real helper here."""
     from core.inference.llama_cpp import LlamaCppBackend
     import utils.models.gguf_metadata as gm
 
@@ -1120,9 +1132,6 @@ def _dspark_download_probe(
     supports_dspark,
     cached = None,
 ):
-    """Run _download_dspark against a stubbed capability probe and an optionally
-    cached sidecar; report whether the ~11 GB fetch (and even the repo listing)
-    was reached."""
     from core.inference.llama_cpp import LlamaCppBackend
     import core.inference.llama_cpp as llama_cpp_module
 
@@ -1163,9 +1172,6 @@ def _dspark_download_probe(
 
 
 def test_download_dspark_skips_the_fetch_when_the_binary_cannot_run_it(monkeypatch):
-    """The sidecar is ~11 GB and _build_speculative_flags drops DSpark outright on
-    a binary without --spec-type draft-dspark (every prebuilt in the known-broken
-    window included), so the capability must be checked BEFORE the download."""
     got, reached = _dspark_download_probe(monkeypatch, supports_dspark = False)
     assert got is None
     assert reached is False
@@ -1178,8 +1184,6 @@ def test_download_dspark_fetches_when_the_binary_supports_it(monkeypatch):
 
 
 def test_download_dspark_records_whether_the_repo_publishes_a_sidecar(monkeypatch):
-    """The reuse check retries a failed fetch but must never retry a repo that
-    ships none, so the two "returned None" cases have to stay distinguishable."""
     from core.inference.llama_cpp import LlamaCppBackend
     import core.inference.llama_cpp as llama_cpp_module
 
@@ -1218,9 +1222,7 @@ def test_download_dspark_records_whether_the_repo_publishes_a_sidecar(monkeypatc
 
 
 def test_an_unreachable_hub_is_not_recorded_as_a_missing_sidecar(monkeypatch, tmp_path):
-    """A listing that never completed says nothing about the repo. Recording it as
-    a definitive absence would suppress the reuse check's retry, so DSpark would
-    never be fetched once connectivity returned."""
+    """An unfinished listing must not record the sidecar as absent, or the reuse retry stops."""
     from core.inference.llama_cpp import LlamaCppBackend
     import core.inference.llama_cpp as llama_cpp_module
 
@@ -1265,7 +1267,6 @@ def test_download_dspark_still_reports_a_cached_sidecar_it_cannot_run(monkeypatc
 
 @pytest.mark.parametrize("shape", ["dangling", "directory"])
 def test_detect_dspark_file_skips_a_sidecar_it_cannot_open(tmp_path, shape):
-    """A dangling symlink or directory named like a sidecar means no sidecar: the load would fail."""
     import os
 
     weight = tmp_path / "model-Q4_K_M.gguf"
@@ -1287,9 +1288,7 @@ def test_detect_dspark_file_skips_a_sidecar_it_cannot_open(tmp_path, shape):
 
 @pytest.mark.parametrize("kind", ["dspark", "mtp"])
 def test_a_release_specific_sidecar_outranks_the_base_family(tmp_path, kind):
-    """Both prefix-match a 0731 weight, and only one is really its drafter. The
-    prefix rule cannot be tightened to equality -- mtp-gemma-4-12B-it.gguf really
-    does ship beside gemma-4-12B-it-qat-*.gguf -- so ranking settles it."""
+    """The prefix rule cannot require equality, since base-family drafters ship beside qat weights."""
     weight = tmp_path / "DeepSeek-V4-Flash-0731-UD-Q4_K_XL.gguf"
     weight.write_bytes(b"target")
     base = tmp_path / f"{kind}-DeepSeek-V4-Flash-Q8_0.gguf"
@@ -1303,9 +1302,7 @@ def test_a_release_specific_sidecar_outranks_the_base_family(tmp_path, kind):
 
 
 def test_root_mtp_candidates_are_ranked_not_taken_in_directory_order(tmp_path):
-    """The root branch returns the first match it walks, so specificity has to be
-    applied before the walk: mtp-model.gguf sorts ahead of mtp-model_v2-Q8_0.gguf
-    yet only the second names this weight's family."""
+    """mtp-model.gguf sorts first but only mtp-model_v2 names this family, so rank before walking."""
     weight = tmp_path / "model_v2-Q4_K_M.gguf"
     weight.write_bytes(b"target")
     (tmp_path / "mtp-model.gguf").write_bytes(b"base")
@@ -1317,8 +1314,6 @@ def test_root_mtp_candidates_are_ranked_not_taken_in_directory_order(tmp_path):
 
 
 def test_root_mtp_ranking_spans_the_search_root(tmp_path):
-    """Same ordering hazard across the two scanned directories: the base sits in
-    the model's own folder and the exact match only in the search root."""
     home = tmp_path / "home"
     root = tmp_path / "root"
     home.mkdir()
@@ -1334,9 +1329,6 @@ def test_root_mtp_ranking_spans_the_search_root(tmp_path):
 
 
 def test_a_more_specific_subdir_drafter_beats_a_base_family_root_one(tmp_path):
-    """Specificity has to be compared across layouts, not only within one: the
-    root file names a different family, so it is not this weight's drafter at all
-    and root preference must not save it."""
     weight = tmp_path / "model_v2-Q4_K_M.gguf"
     weight.write_bytes(b"target")
     (tmp_path / "mtp-model.gguf").write_bytes(b"base")
@@ -1349,8 +1341,6 @@ def test_a_more_specific_subdir_drafter_beats_a_base_family_root_one(tmp_path):
 
 
 def test_root_still_wins_when_both_layouts_name_the_same_family(tmp_path):
-    """Negative control: equal specificity is every published layout, and there
-    the root copy keeps its long-standing preference."""
     weight = tmp_path / "model-Q4_K_M.gguf"
     weight.write_bytes(b"target")
     root = tmp_path / "mtp-model.gguf"
@@ -1363,9 +1353,6 @@ def test_root_still_wins_when_both_layouts_name_the_same_family(tmp_path):
 
 
 def test_an_unusable_candidate_does_not_win_the_tier_comparison(tmp_path):
-    """Tier order is decided by specificity, so an unusable candidate that
-    outranks everything would put its tier first and then be skipped, handing
-    back a less specific sibling instead of the usable copy next door."""
     import os
 
     weight = tmp_path / "model_v2_release-Q4_K_M.gguf"
@@ -1381,7 +1368,6 @@ def test_an_unusable_candidate_does_not_win_the_tier_comparison(tmp_path):
 
 
 def test_a_rejected_candidate_does_not_win_the_tier_comparison(tmp_path):
-    """A grant-rejected candidate must not claim its tier, or a base-family sibling goes out first."""
     weight = tmp_path / "model_v2_release-Q4_K_M.gguf"
     weight.write_bytes(b"target")
     rejected = tmp_path / "mtp-model_v2_release.gguf"
@@ -1396,9 +1382,7 @@ def test_a_rejected_candidate_does_not_win_the_tier_comparison(tmp_path):
 
 
 def test_a_qat_weight_still_pairs_with_its_base_family_drafter(tmp_path):
-    """Negative control for the ranking above: unsloth/gemma-4-12B-it-qat-GGUF
-    ships mtp-gemma-4-12B-it.gguf, so the prefix rule has to keep working when no
-    more specific sidecar exists."""
+    """unsloth/gemma-4-12B-it-qat-GGUF ships a base-family drafter, so prefix pairing must work."""
     weight = tmp_path / "gemma-4-12B-it-qat-UD-Q4_K_XL.gguf"
     weight.write_bytes(b"target")
     drafter = tmp_path / "mtp-gemma-4-12B-it.gguf"
@@ -1409,8 +1393,6 @@ def test_a_qat_weight_still_pairs_with_its_base_family_drafter(tmp_path):
 
 
 def test_detect_mtp_file_returns_first_shard_of_split_subdir_drafter(tmp_path):
-    """llama-server takes shard 1 as the model path, so a split MTP/ copy must
-    not resolve to whichever shard happens to be smallest."""
     weight = tmp_path / "model-Q4_0.gguf"
     weight.write_bytes(b"x")
     sub = tmp_path / "MTP"
@@ -1423,8 +1405,6 @@ def test_detect_mtp_file_returns_first_shard_of_split_subdir_drafter(tmp_path):
 
 
 def test_detect_mtp_file_skip_root_ignores_root_drafter(tmp_path):
-    """skip_root is how a native load recovers when the root drafter is out
-    of bounds for its grant."""
     quant_dir = tmp_path / "Q4_0"
     quant_dir.mkdir()
     weight = quant_dir / "model.gguf"
@@ -1442,8 +1422,6 @@ def test_detect_mtp_file_skip_root_ignores_root_drafter(tmp_path):
 
 
 def test_detect_mtp_file_rejects_weight_copy_inside_mtp_dir(tmp_path):
-    """Everything under MTP/ counts as a drafter for menu exclusion, but only
-    a published drafter name may be launched as --model-draft."""
     weight = tmp_path / "gemma-4-E4B-it-qat-Q4_0.gguf"
     weight.write_bytes(b"x")
     sub = tmp_path / "MTP"
@@ -1454,7 +1432,6 @@ def test_detect_mtp_file_rejects_weight_copy_inside_mtp_dir(tmp_path):
 
 
 def test_detect_mtp_file_pairs_k_quant_subdir_drafter(tmp_path):
-    """Pairing must use the full quant vocabulary, not just Q<d>_<d>/BF16/F16."""
     weight = tmp_path / "gemma-4-12b-it-Q4_0.gguf"
     weight.write_bytes(b"x")
     sub = tmp_path / "MTP"
@@ -1466,8 +1443,6 @@ def test_detect_mtp_file_pairs_k_quant_subdir_drafter(tmp_path):
 
 
 def test_detect_mtp_file_keeps_snapshot_path_for_sharded_subdir_drafter(tmp_path):
-    """A split copy stored as HF snapshot symlinks must launch from the
-    snapshot path: the blob target has no sibling shard names."""
     blobs = tmp_path / "blobs"
     snapshot = tmp_path / "snapshots" / "abc"
     sub = snapshot / "MTP"
@@ -1494,8 +1469,7 @@ def test_detect_mtp_file_keeps_snapshot_path_for_sharded_subdir_drafter(tmp_path
 
 
 def test_detect_mtp_file_pairs_sharded_old_scheme_subdir_drafter(tmp_path):
-    """An old-scheme split copy is <model>-Q8_0-MTP-00001-of-00002.gguf, whose
-    stem does not end in -mtp until the shard suffix comes off."""
+    """Old-scheme split shards end in -mtp only once the shard suffix comes off the stem."""
     weight = tmp_path / "model-Q4_0.gguf"
     weight.write_bytes(b"x")
     sub = tmp_path / "MTP"
@@ -1508,7 +1482,6 @@ def test_detect_mtp_file_pairs_sharded_old_scheme_subdir_drafter(tmp_path):
 
 
 def test_detect_mtp_file_keeps_snapshot_path_for_sharded_root_drafter(tmp_path):
-    """The root branch needs the same shard handling as the MTP/ branch."""
     blobs = tmp_path / "blobs"
     snapshot = tmp_path / "snapshots" / "abc"
     blobs.mkdir(parents = True)
@@ -1534,7 +1507,6 @@ def test_detect_mtp_file_keeps_snapshot_path_for_sharded_root_drafter(tmp_path):
 
 
 def test_detect_mtp_file_pairs_bpw_qualified_subdir_drafter(tmp_path):
-    """_extract_quant_label supports bpw-qualified names, so pairing must too."""
     weight = tmp_path / "model-Q4_0.gguf"
     weight.write_bytes(b"x")
     sub = tmp_path / "MTP"
@@ -1546,8 +1518,6 @@ def test_detect_mtp_file_pairs_bpw_qualified_subdir_drafter(tmp_path):
 
 
 def test_detect_mtp_file_skips_incomplete_split_drafter(tmp_path):
-    """An incomplete shard set fails llama-server's draft startup, so a
-    complete copy must win rather than MTP being disabled."""
     weight = tmp_path / "model-Q4_0.gguf"
     weight.write_bytes(b"x")
     sub = tmp_path / "MTP"
@@ -1560,8 +1530,6 @@ def test_detect_mtp_file_skips_incomplete_split_drafter(tmp_path):
 
 
 def test_detect_mtp_file_ranks_split_drafter_by_total_size(tmp_path):
-    """Candidates collapse to shard 1, so a split copy must be summed or it
-    outranks a smaller single file. Both sides are Q8_0: precision now outranks size."""
     weight = tmp_path / "model-Q4_0.gguf"
     weight.write_bytes(b"x")
     sub = tmp_path / "MTP"
@@ -1575,8 +1543,6 @@ def test_detect_mtp_file_ranks_split_drafter_by_total_size(tmp_path):
 
 
 def test_companion_search_root_promotes_bpw_quant_directory(tmp_path):
-    """A bpw-qualified quant directory must resolve to the repository root, or
-    the repo-root MTP/ copy is never in scope for it."""
     quant_dir = tmp_path / "IQ4_XS-3.53bpw"
     quant_dir.mkdir()
     weight = quant_dir / "model.gguf"
@@ -1592,7 +1558,6 @@ def test_companion_search_root_promotes_bpw_quant_directory(tmp_path):
 
 
 def test_companion_search_root_keeps_non_quant_directories(tmp_path):
-    """Sharing the quant vocabulary must not widen what gets promoted."""
     for name in ("DeepSeek-V3-UD-Q2_K_XL", "outputs", "Q4_0-extra", "Q4_0bpw"):
         directory = tmp_path / name
         directory.mkdir()
@@ -1626,8 +1591,6 @@ def test_dspark_drafters_are_not_quants_and_are_not_auto_fetched():
 
 
 def test_a_root_dflash_drafter_is_not_a_quant():
-    """ggml-org/Qwen3.6-27B-GGUF ships a 3 GB dflash- drafter beside the real
-    54 GB BF16; merging them hands llama.cpp the drafter as the model."""
     plans = build_gguf_variant_plans(
         [
             _sib("Qwen3.6-27B-BF16.gguf", 54_000, "bf16"),
@@ -1640,17 +1603,13 @@ def test_a_root_dflash_drafter_is_not_a_quant():
 
 
 def test_gemma_mtp_is_still_auto_downloaded():
-    """Filtering only removes drafters from the quant list; the root mtp-*.gguf
-    is still fetched with every variant so MTP speculative decoding works."""
     plans = build_gguf_variant_plans(GEMMA_SIBLINGS)
     for plan in plans.values():
         assert "mtp-gemma-4-12b-it.gguf" in plan.target_filenames
 
 
 def test_a_cached_dspark_drafter_is_never_launched_as_an_mtp_drafter(tmp_path, monkeypatch):
-    """_cached_repo_mtp_drafter uses the predicate inversely, to pick a drafter to
-    launch with --spec-type draft-mtp. DSpark needs draft-dspark, so broadening
-    that predicate must not widen what is launched."""
+    """DSpark needs --spec-type draft-dspark, so a cached one must never launch as draft-mtp."""
     import core.inference.llama_cpp as llama_cpp_module
 
     def _snapshot(files):
@@ -1680,7 +1639,6 @@ def test_a_cached_dspark_drafter_is_never_launched_as_an_mtp_drafter(tmp_path, m
 
 
 def test_cached_mtp_lookup_ranks_nested_copies_like_the_download(tmp_path, monkeypatch):
-    """Offline reuse must pick the same head as the online picker, preferring the self-contained one."""
     import core.inference.llama_cpp as llama_cpp_module
 
     published = [
@@ -1707,8 +1665,6 @@ def test_cached_mtp_lookup_ranks_nested_copies_like_the_download(tmp_path, monke
 
 
 def test_cached_mtp_lookup_rejects_non_drafters_parked_under_mtp(tmp_path, monkeypatch):
-    """Everything under MTP/ classifies as an mtp drafter: right for excluding
-    companions from menus, wrong for choosing what to launch."""
     import core.inference.llama_cpp as llama_cpp_module
 
     snap = tmp_path / "snap"
@@ -1750,7 +1706,6 @@ def test_local_scan_keeps_precision_above_the_borrow_tiebreak(tmp_path):
 
 
 def test_a_shared_head_pairs_with_its_target_in_the_local_scan(tmp_path):
-    """The -shared tag marks the head's form, not its family, so it must still pair with its target."""
     from utils.models.drafters.common import _drafter_matches_weight, _drafter_pairing_stem
     from utils.models.model_config import detect_mtp_file
 
@@ -1801,7 +1756,6 @@ def test_cached_dspark_lookup_prefers_q8_and_excludes_dflash(tmp_path, monkeypat
 
 
 def _cache_repo(tmp_path: Path, repo_id: str, names: list[str]):
-    """An HF cache repo: snapshot symlinks pointing at blobs."""
     repo_dir = tmp_path / f"models--{repo_id.replace('/', '--')}"
     snap = repo_dir / "snapshots" / "rev1"
     blobs = repo_dir / "blobs"
@@ -1831,7 +1785,6 @@ def _cache_repo(tmp_path: Path, repo_id: str, names: list[str]):
 
 
 def test_deleting_one_of_several_variants_keeps_the_dspark_drafter(tmp_path):
-    """A sibling quant still uses it, so only the last variant may reclaim it."""
     from hub.services.models.deletion import _delete_gguf_variant_from_repos
 
     repo, snap = _cache_repo(
@@ -1852,9 +1805,6 @@ def test_deleting_one_of_several_variants_keeps_the_dspark_drafter(tmp_path):
 
 
 def test_deleting_the_last_variant_reclaims_an_opt_in_dspark_drafter(tmp_path):
-    """Unsloth downloads the sidecar itself once the user opts in, and companion
-    filtering keeps it out of the variant menu, so leaving it behind is an
-    invisible ~11 GB allocation. Nothing can launch it with no main GGUF left."""
     from hub.services.models.deletion import _delete_gguf_variant_from_repos
 
     repo, snap = _cache_repo(
@@ -1871,7 +1821,6 @@ def test_deleting_the_last_variant_reclaims_an_opt_in_dspark_drafter(tmp_path):
 
 
 def test_a_suffix_scheme_sidecar_is_not_mistaken_for_a_quant(tmp_path):
-    """A -dspark suffix sidecar has no drafter marker in its basename, so it reads as a real quant."""
     from hub.services.models.deletion import _delete_gguf_variant_from_repos
 
     repo, snap = _cache_repo(
@@ -1898,8 +1847,6 @@ def test_a_suffix_scheme_sidecar_is_not_mistaken_for_a_quant(tmp_path):
 
 
 def test_deleting_the_last_variant_keeps_a_dflash_weight(tmp_path):
-    """Negative control: dflash is a family name a user picks for real weights,
-    and Unsloth never fetches it as a companion, so it is not reclaimable."""
     from hub.services.models.deletion import _delete_gguf_variant_from_repos
 
     repo, snap = _cache_repo(
@@ -1912,7 +1859,6 @@ def test_deleting_the_last_variant_keeps_a_dflash_weight(tmp_path):
 
 
 def test_deleting_the_last_variant_still_reclaims_mtp_and_mmproj(tmp_path):
-    """Positive control: those ARE fetched with every variant, so they still go."""
     from hub.services.models.deletion import _delete_gguf_variant_from_repos
 
     repo, snap = _cache_repo(
@@ -1925,8 +1871,7 @@ def test_deleting_the_last_variant_still_reclaims_mtp_and_mmproj(tmp_path):
     assert not (snap / "mmproj-F16.gguf").is_symlink()
 
 
-# DFlash is on under Auto (~1.5 GiB sidecar) and its filename names no family,
-# so discovery confirms general.architecture instead of the filename.
+# DFlash filenames name no family, so discovery confirms general.architecture.
 
 
 DFLASH_PREDICATE_CASES = [
@@ -2006,9 +1951,6 @@ def test_probe_server_capabilities_reports_dflash(tmp_path, spec_line, expected)
 
 
 def test_missing_binary_reports_no_dflash():
-    """The not-found dict is returned before any parsing, so it has to carry the
-    key: a caller reading it with .get() would otherwise treat "absent" as False
-    only by luck, and _estimate_gguf_required_gb default-denies on it."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     caps = LlamaCppBackend.probe_server_capabilities("/nonexistent/llama-server")
@@ -2060,10 +2002,8 @@ def _spec_flags(backend, **kwargs):
 
 
 def test_auto_launches_dflash_when_a_sidecar_is_present(monkeypatch):
-    """The headline behaviour: unlike DSpark, DFlash needs no opt-in. On a
-    B200 with the published 1.52 GiB sidecar this is 1.21x-1.36x decode over
-    spec-off at n_max=2, at 61-77% draft acceptance."""
     backend = _spec_backend(monkeypatch)
+    monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda binary = None: "cuda")
     flags = _spec_flags(backend, speculative_type = "auto", dflash_draft_path = "/m/dflash-kquant.gguf")
 
     assert flags == [
@@ -2072,7 +2012,7 @@ def test_auto_launches_dflash_when_a_sidecar_is_present(monkeypatch):
         "--spec-type",
         "draft-dflash",
         "--spec-draft-n-max",
-        "2",
+        "3",
     ]
     assert backend._speculative_type == "draft-dflash"
     assert backend._spec_drafter_kind == "dflash"
@@ -2095,8 +2035,6 @@ def test_a_user_draft_depth_override_reaches_dflash(monkeypatch):
 
 
 def test_auto_does_not_emit_dflash_when_the_binary_cannot_run_it(monkeypatch):
-    """A --spec-type the binary does not know aborts the launch, so the sidecar
-    being on disk is not enough. Published prebuilts predate the arch."""
     backend = _spec_backend(monkeypatch, supports_dflash = False)
     flags = _spec_flags(backend, speculative_type = "auto", dflash_draft_path = "/m/dflash-kquant.gguf")
 
@@ -2125,7 +2063,6 @@ def test_forced_dflash_without_a_sidecar_falls_back(monkeypatch):
 
 
 def test_a_dropped_unloadable_drafter_reports_its_own_reason(monkeypatch):
-    """A present but unopenable drafter must not say drafter_not_found; local loads would re-place it."""
     backend = _spec_backend(monkeypatch)
     flags = _spec_flags(
         backend,
@@ -2141,7 +2078,6 @@ def test_a_dropped_unloadable_drafter_reports_its_own_reason(monkeypatch):
 
 @pytest.mark.parametrize("mode", ["auto", "mtp"])
 def test_a_dropped_sidecar_is_explained_on_a_non_gemma_quant(monkeypatch, mode):
-    """A non-Gemma quant's sidecar is its only MTP signal; dropping it turned MTP off with no reason."""
     backend = _spec_backend(monkeypatch)
     flags = _spec_flags(
         backend,
@@ -2157,8 +2093,6 @@ def test_a_dropped_sidecar_is_explained_on_a_non_gemma_quant(monkeypatch, mode):
 
 
 def test_a_plain_quant_with_no_sidecar_at_all_is_untouched(monkeypatch):
-    """The negative: keeping the dropped sidecar as a signal must not invent MTP for a
-    model that never had any. Nothing was dropped here, so nothing is explained."""
     backend = _spec_backend(monkeypatch)
     _spec_flags(
         backend,
@@ -2171,7 +2105,6 @@ def test_a_plain_quant_with_no_sidecar_at_all_is_untouched(monkeypatch):
 
 
 def test_a_genuinely_absent_drafter_still_reports_not_found(monkeypatch):
-    """The negative: the new reason must not swallow the case it was split out of."""
     backend = _spec_backend(monkeypatch)
     _spec_flags(
         backend,
@@ -2184,9 +2117,6 @@ def test_a_genuinely_absent_drafter_still_reports_not_found(monkeypatch):
 
 
 def test_dspark_keeps_first_refusal_when_a_repo_ships_both(monkeypatch):
-    """Mirrors llama.cpp's own downloader, which ranks dspark ahead of dflash.
-    In practice a repo ships one kind or neither; this pins that adding DFlash
-    did not reorder the existing choice."""
     backend = _spec_backend(monkeypatch)
     flags = _spec_flags(
         backend,
@@ -2200,7 +2130,6 @@ def test_dspark_keeps_first_refusal_when_a_repo_ships_both(monkeypatch):
 
 
 def test_dspark_emission_is_unchanged(monkeypatch):
-    """Regression guard on the behaviour this PR must not touch."""
     backend = _spec_backend(monkeypatch)
     flags = _spec_flags(
         backend, speculative_type = "dspark", dspark_draft_path = "/m/dspark-x-Q8_0.gguf"
@@ -2217,7 +2146,6 @@ def test_dspark_emission_is_unchanged(monkeypatch):
 
 
 def test_a_dflash_sidecar_alone_does_not_change_the_mtp_or_off_paths(monkeypatch):
-    """Forced modes stay forced: a sidecar sitting on disk must not promote."""
     backend = _spec_backend(monkeypatch)
     assert _spec_flags(backend, speculative_type = "off", dflash_draft_path = "/m/d.gguf") == []
     flags = _spec_flags(backend, speculative_type = "ngram", dflash_draft_path = "/m/d.gguf")
@@ -2226,8 +2154,6 @@ def test_a_dflash_sidecar_alone_does_not_change_the_mtp_or_off_paths(monkeypatch
 
 
 def _write_gguf(path: Path, architecture: str) -> Path:
-    """A real GGUF header carrying one general.architecture string, which is
-    what detect_dflash_file confirms."""
     import struct
 
     key = b"general.architecture"
@@ -2248,9 +2174,7 @@ def test_detect_dflash_file_leaves_a_shared_assets_pool_alone(tmp_path):
 
 
 def test_detect_dflash_file_finds_the_unpaired_published_sidecar(tmp_path):
-    """The published sidecar is dflash-kquant.gguf, which names no model family,
-    so the filename pairing DSpark uses would reject the one file this exists to
-    find. The header settles it instead."""
+    """The published dflash-kquant.gguf names no model family, so only its header identifies it."""
     weight = _write_gguf(tmp_path / "Muse-Glimmer-30B-UD-Q4_K_XL.gguf", "muse-glimmer")
     sidecar = _write_gguf(tmp_path / "dflash-kquant.gguf", "dflash")
 
@@ -2258,8 +2182,6 @@ def test_detect_dflash_file_finds_the_unpaired_published_sidecar(tmp_path):
 
 
 def test_detect_dflash_file_rejects_a_real_model_that_is_merely_named_dflash(tmp_path):
-    """Two layers have to hold: the prefix rule (this file does not start with
-    dflash-) and the header check behind it."""
     weight = _write_gguf(tmp_path / "Qwen3.6-27B-Q4_K_M.gguf", "qwen3")
     _write_gguf(tmp_path / "Qwen3.6-35B-A3B-DFlash-Q4_K_M.gguf", "qwen3moe")
 
@@ -2267,8 +2189,6 @@ def test_detect_dflash_file_rejects_a_real_model_that_is_merely_named_dflash(tmp
 
 
 def test_detect_dflash_file_rejects_a_dflash_prefixed_file_of_another_architecture(tmp_path):
-    """The prefix alone is not enough: someone may name real weights that way,
-    and --model-draft on a full model is a silent 15 GB allocation."""
     weight = _write_gguf(tmp_path / "model-Q4_K_M.gguf", "llama")
     _write_gguf(tmp_path / "dflash-something-Q8_0.gguf", "llama")
 
@@ -2276,9 +2196,7 @@ def test_detect_dflash_file_rejects_a_dflash_prefixed_file_of_another_architectu
 
 
 def test_detect_dflash_file_ignores_a_dflash_directory(tmp_path):
-    """dflash/ is a folder name a user picks for the family they downloaded, so
-    unlike dspark/ it is never scanned. Reaching in would hand llama-server a
-    real weight as --model-draft."""
+    """dflash/ is a user-picked family folder, so unlike dspark/ it is never scanned."""
     weight = _write_gguf(tmp_path / "model-Q4_K_M.gguf", "llama")
     sub = tmp_path / "dflash"
     sub.mkdir()
@@ -2288,8 +2206,6 @@ def test_detect_dflash_file_ignores_a_dflash_directory(tmp_path):
 
 
 def test_detect_dflash_file_prefers_the_sidecar_that_names_this_weight(tmp_path):
-    """Both schemes are published. In a multi-model folder the family-named one
-    wins for the weight it names, so a foreign sidecar cannot attach first."""
     weight = _write_gguf(tmp_path / "Qwen3.6-27B-Q4_K_M.gguf", "qwen3")
     _write_gguf(tmp_path / "dflash-kquant.gguf", "dflash")
     paired = _write_gguf(tmp_path / "dflash-Qwen3.6-27B-Q8_0.gguf", "dflash")
@@ -2299,8 +2215,6 @@ def test_detect_dflash_file_prefers_the_sidecar_that_names_this_weight(tmp_path)
 
 @pytest.mark.parametrize("shape", ["dangling", "directory"])
 def test_detect_dflash_file_skips_a_sidecar_it_cannot_open(tmp_path, shape):
-    """Same guard as detect_dspark_file: a --model-draft llama-server cannot open
-    fails the whole load rather than falling back to no speculation."""
     import os
 
     weight = _write_gguf(tmp_path / "model-Q4_K_M.gguf", "llama")
@@ -2314,7 +2228,6 @@ def test_detect_dflash_file_skips_a_sidecar_it_cannot_open(tmp_path, shape):
 
 
 def test_model_config_reports_a_local_dflash_sidecar(tmp_path):
-    """The field the load intent and the VRAM guard both read."""
     _write_gguf(tmp_path / "Muse-Glimmer-30B-UD-Q4_K_XL.gguf", "muse-glimmer")
     sidecar = _write_gguf(tmp_path / "dflash-kquant.gguf", "dflash")
 
@@ -2386,15 +2299,12 @@ def test_download_dflash_fetches_when_the_binary_supports_it(tmp_path, monkeypat
 
 
 def test_download_dflash_skips_the_fetch_when_the_binary_cannot_run_it(tmp_path, monkeypatch):
-    """Same gate as DSpark: _build_speculative_flags drops DFlash outright on a
-    binary without --spec-type draft-dflash, so the file would never be opened."""
     got, reached = _dflash_download_probe(tmp_path, monkeypatch, supports_dflash = False)
     assert got is None
     assert reached.get("hit", False) is False
 
 
 def test_download_dflash_still_reports_a_cached_sidecar_it_cannot_run(tmp_path, monkeypatch):
-    """Skipping the fetch must still report a cached DFlash sidecar, or Apply reloads the same server."""
     cached = str(_write_gguf(tmp_path / "dflash-kquant.gguf", "dflash"))
     got, reached = _dflash_download_probe(
         tmp_path, monkeypatch, supports_dflash = False, cached = cached
@@ -2404,8 +2314,6 @@ def test_download_dflash_still_reports_a_cached_sidecar_it_cannot_run(tmp_path, 
 
 
 def test_download_dflash_records_whether_the_repo_publishes_a_sidecar(monkeypatch):
-    """Most repos publish none, and retrying that on every Apply would relaunch
-    an identical server forever; a failed fetch must still be retried."""
     from core.inference.llama_cpp import LlamaCppBackend
     import core.inference.llama_cpp as llama_cpp_module
 
@@ -2445,8 +2353,6 @@ def test_download_dflash_records_whether_the_repo_publishes_a_sidecar(monkeypatc
 
 
 def test_a_cached_dflash_drafter_is_never_launched_as_an_mtp_drafter(tmp_path, monkeypatch):
-    """Each kind needs its own --spec-type, so the offline MTP reuse scan must
-    not pick up a DFlash sidecar sitting in the same snapshot."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     snap = tmp_path / "snapshots" / "abc"
@@ -2463,7 +2369,6 @@ def test_a_cached_dflash_drafter_is_never_launched_as_an_mtp_drafter(tmp_path, m
     assert b._cached_repo_dflash_drafter("org/repo") == str(snap / "dflash-kquant.gguf")
 
 
-# Download, offline cache reuse and local detection all pair via dflash_repo_preference_key.
 _MULTI_FAMILY_LISTING = [
     "model-A-Q4_K_M.gguf",
     "model-B-Q4_K_M.gguf",
@@ -2473,7 +2378,6 @@ _MULTI_FAMILY_LISTING = [
 
 
 def _dflash_download_pick(monkeypatch, *, listing, near_path):
-    """The sidecar _download_dflash's picker chooses out of a repo listing."""
     from core.inference.llama_cpp import LlamaCppBackend
     import core.inference.llama_cpp as llama_cpp_module
 
@@ -2513,8 +2417,6 @@ def _dflash_download_pick(monkeypatch, *, listing, near_path):
 
 
 def test_download_dflash_skips_a_sidecar_named_after_another_weight(monkeypatch):
-    """Model B must get the generic sidecar, not the higher-precision one that
-    names model A."""
     assert (
         _dflash_download_pick(
             monkeypatch,
@@ -2526,8 +2428,6 @@ def test_download_dflash_skips_a_sidecar_named_after_another_weight(monkeypatch)
 
 
 def test_download_dflash_takes_the_sidecar_naming_this_weight(monkeypatch):
-    """The other direction: model A's own sidecar still wins over the generic
-    one, as it does in detect_dflash_file."""
     assert (
         _dflash_download_pick(
             monkeypatch,
@@ -2540,9 +2440,7 @@ def test_download_dflash_takes_the_sidecar_naming_this_weight(monkeypatch):
 
 @pytest.mark.parametrize("sidecar", ["dflash-kquant.gguf", "dflash-bf16.gguf"])
 def test_download_dflash_keeps_the_single_published_sidecar(monkeypatch, sidecar):
-    """The shipped unsloth/Muse-Glimmer-30B-GGUF layout. Its sidecar's stem is a
-    precision token, not a family, so nothing may treat "names no weight here"
-    as a rejection."""
+    """The published sidecar's stem is a precision token, so naming no weight must not reject it."""
     assert (
         _dflash_download_pick(
             monkeypatch,
@@ -2558,8 +2456,6 @@ def test_download_dflash_keeps_the_single_published_sidecar(monkeypatch, sidecar
 
 
 def test_cached_dflash_lookup_pairs_with_the_selected_weight(tmp_path, monkeypatch):
-    """The offline reuse must reach the same file the download would have
-    fetched, or a reload swaps drafters as soon as the cache is warm."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     snap = tmp_path / "snapshots" / "abc"
@@ -2599,9 +2495,6 @@ def test_cached_dflash_lookup_keeps_the_single_published_sidecar(tmp_path, monke
 
 
 def test_local_and_remote_dflash_pairing_agree(tmp_path):
-    """One rule, three call sites: the local scan, the download picker and the
-    cache lookup all go through dflash_repo_preference_key /
-    _drafter_names_other_weight."""
     from utils.models.drafters import dflash_repo_preference_key
 
     others = ["model-A-Q4_K_M.gguf", "model-B-Q4_K_M.gguf"]
@@ -2642,8 +2535,6 @@ def test_dflash_stays_unreclaimable_even_though_auto_now_launches_it(tmp_path):
 
 
 def test_deleting_the_last_bonsai_variant_reclaims_its_dspark_drafter(tmp_path):
-    """The menu hides <model>-dspark-<quant>.gguf as a companion, so once the last real
-    variant is deleted nothing could ever launch it; its blob must go too."""
     from hub.services.models.deletion import _delete_gguf_variant_from_repos
 
     repo, snap = _cache_repo(
@@ -2658,7 +2549,6 @@ def test_deleting_the_last_bonsai_variant_reclaims_its_dspark_drafter(tmp_path):
 
 
 def test_detect_dflash_file_skips_a_sidecar_named_for_another_weight(tmp_path):
-    """A sidecar named for another model must not attach: its real dflash header passes the arch check."""
     weight = _write_gguf(tmp_path / "Muse-Glimmer-30B-UD-Q4_K_XL.gguf", "muse-glimmer")
     _write_gguf(tmp_path / "Qwen3.6-27B-Q4_K_M.gguf", "qwen3")
     foreign = _write_gguf(tmp_path / "dflash-Qwen3.6-27B-Q8_0.gguf", "dflash")
@@ -2669,8 +2559,6 @@ def test_detect_dflash_file_skips_a_sidecar_named_for_another_weight(tmp_path):
 
 
 def test_detect_dflash_file_still_prefers_a_sidecar_that_names_this_weight(tmp_path):
-    """The skip above must not cost the paired case: a sidecar naming THIS
-    weight's family still wins over the generic one."""
     weight = _write_gguf(tmp_path / "Muse-Glimmer-30B-UD-Q4_K_XL.gguf", "muse-glimmer")
     paired = _write_gguf(tmp_path / "dflash-Muse-Glimmer-30B-Q8_0.gguf", "dflash")
     _write_gguf(tmp_path / "dflash-kquant.gguf", "dflash")
@@ -2679,7 +2567,6 @@ def test_detect_dflash_file_still_prefers_a_sidecar_that_names_this_weight(tmp_p
 
 
 def test_detect_dflash_file_ignores_the_suffix_form_the_picker_cannot_hide(tmp_path):
-    """Detection ignores the -dflash suffix form, which the quant picker cannot hide as a drafter."""
     from core.inference.llama_cpp import _is_companion_gguf_path
 
     weight = _write_gguf(tmp_path / "Muse-Glimmer-30B-UD-Q4_K_XL.gguf", "muse-glimmer")
@@ -2692,7 +2579,6 @@ def test_detect_dflash_file_ignores_the_suffix_form_the_picker_cannot_hide(tmp_p
 
 
 def test_detect_dflash_file_validates_a_candidate_before_reading_its_header(tmp_path, monkeypatch):
-    """Ask accept before reading any header: a symlink may escape the lease, and a read is irreversible."""
     import os
     import utils.models.model_config as mc
 
@@ -2721,15 +2607,10 @@ def test_detect_dflash_file_validates_a_candidate_before_reading_its_header(tmp_
 
 
 def test_detect_dflash_file_still_checks_the_header_of_an_accepted_candidate(tmp_path):
-    """The reorder must not cost the architecture check every other caller relies
-    on: an accepted candidate that is not a dflash model is still dropped."""
     weight = _write_gguf(tmp_path / "model-Q4_K_M.gguf", "llama")
     _write_gguf(tmp_path / "dflash-something-Q8_0.gguf", "llama")
 
     assert detect_dflash_file(str(weight), accept = lambda launch: True) is None
-
-
-# Validate remote candidates by GGUF header, not name, or a dflash-*.gguf weight gets downloaded.
 
 
 def _dflash_repo_download(
@@ -2739,7 +2620,6 @@ def _dflash_repo_download(
     listing,
     sibling = None,
 ):
-    """Drive _download_dflash over a repo listing whose files exist in tmp_path."""
     from core.inference.llama_cpp import LlamaCppBackend
     import core.inference.llama_cpp as llama_cpp_module
 
@@ -2786,7 +2666,6 @@ def _dflash_repo_download(
 def test_download_dflash_falls_through_a_candidate_that_is_not_a_dflash_model(
     tmp_path, monkeypatch
 ):
-    """A candidate whose header is not dflash must fall through to the next, not return None."""
     _write_gguf(tmp_path / "model-Q4_K_M.gguf", "llama")
     _write_gguf(tmp_path / "dflash-model-Q8_0.gguf", "llama")
     sidecar = _write_gguf(tmp_path / "dflash-kquant.gguf", "dflash")
@@ -2803,8 +2682,6 @@ def test_download_dflash_falls_through_a_candidate_that_is_not_a_dflash_model(
 
 
 def test_download_dflash_reports_no_sidecar_when_every_candidate_is_a_weight(tmp_path, monkeypatch):
-    """A repo whose only dflash-*.gguf is an ordinary model publishes no sidecar,
-    so the absence is recorded and the next Apply does not re-list forever."""
     _write_gguf(tmp_path / "model-Q4_K_M.gguf", "llama")
     _write_gguf(tmp_path / "dflash-model-Q8_0.gguf", "llama")
 
@@ -2820,8 +2697,6 @@ def test_download_dflash_reports_no_sidecar_when_every_candidate_is_a_weight(tmp
 
 
 def test_download_dflash_validates_the_snapshot_sibling_it_reuses(tmp_path, monkeypatch):
-    """The reuse path never downloads anything, but it hands the same file to
-    --model-draft, so it applies the same header rule and keeps scanning."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     snap = tmp_path / "models--org--repo" / "snapshots" / "abc"
@@ -2847,8 +2722,6 @@ def test_download_dflash_validates_the_snapshot_sibling_it_reuses(tmp_path, monk
 
 
 def test_cached_dflash_lookup_skips_a_prefixed_file_of_another_architecture(tmp_path, monkeypatch):
-    """The offline cache lookup ranks by name too, so a cached weight named like
-    a sidecar would be launched as the drafter with nothing left to catch it."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     snap = tmp_path / "snapshots" / "abc"
@@ -2867,8 +2740,6 @@ def test_cached_dflash_lookup_skips_a_prefixed_file_of_another_architecture(tmp_
 
 
 def test_local_and_remote_dflash_architecture_checks_agree(tmp_path):
-    """One rule, one place: detect_dflash_file and the remote paths both ask
-    is_dflash_architecture, so neither can start trusting the name alone."""
     from utils.models.drafters import is_dflash_architecture
 
     weight = _write_gguf(tmp_path / "model-Q4_K_M.gguf", "llama")
@@ -2881,8 +2752,7 @@ def test_local_and_remote_dflash_architecture_checks_agree(tmp_path):
     assert detect_dflash_file(str(weight)) == str(sidecar.resolve())
 
 
-# _download_dspark returns a cached path even if the binary cannot run it, so Auto must not
-# skip DFlash on that path alone.
+# _download_dspark returns a cached path even if the binary cannot run it.
 
 
 class _StopAfterDownloads(Exception):
@@ -2908,7 +2778,7 @@ def _dflash_fetch_during_auto_load(
     mmproj_file = None,
     disable_vision = False,
 ):
-    """Suppression sits inline in load_model's download phase, so only the real load path can pin it."""
+    """DFlash suppression is inline in load_model's download phase, so drive the real load path."""
     from core.inference.llama_cpp import LlamaCppBackend
     import core.inference.llama_cpp as llama_cpp_module
 
@@ -2938,14 +2808,15 @@ def _dflash_fetch_during_auto_load(
     monkeypatch.setattr(backend, "_find_llama_server_binary", lambda **_kwargs: "/bin/llama")
     monkeypatch.setattr(backend, "_is_vulkan_backend", lambda _binary = None: False)
     monkeypatch.setattr(backend, "_get_gpu_memory", lambda _binary = None, **_kw: [(0, 4096, 8192)])
+    # Instance, not class: a class patch here outlives conftest's gate fixture and leaks.
+    monkeypatch.setattr(backend, "_dspark_auto_build_allowed", lambda _binary = None: True)
     monkeypatch.setattr(backend, "_gguf_path_is_diffusion", lambda *_args: False)
     monkeypatch.setattr(backend, "_kill_process", lambda: None)
     monkeypatch.setattr(backend, "_download_gguf", lambda **_kwargs: model_file)
     monkeypatch.setattr(backend, "_resolve_launch_mmproj_path", lambda **_kwargs: mmproj_file)
     monkeypatch.setattr(backend, "_download_mtp", lambda **_kwargs: mtp_draft_path)
     monkeypatch.setattr(llama_cpp_module, "_mtp_drafter_loads_standalone", lambda _path: mtp_loads)
-    # Exactly what _download_dspark does for a cached sidecar on a binary that
-    # cannot run it: the path comes back regardless of the capability.
+    # Mimics _download_dspark, which returns a cached sidecar even if the binary cannot run it.
     monkeypatch.setattr(backend, "_download_dspark", lambda **_kwargs: dspark_cached)
 
     def _fetch_dflash(**_kwargs):
@@ -2997,8 +2868,6 @@ def _dflash_fetch_during_auto_load(
 
 
 def test_auto_still_fetches_dflash_when_the_binary_cannot_run_dspark(monkeypatch):
-    """The regression: a cached DSpark sidecar this binary cannot launch is not
-    a reason to skip the drafter it CAN launch."""
     seen = _dflash_fetch_during_auto_load(
         monkeypatch,
         supports_dspark = False,
@@ -3009,8 +2878,6 @@ def test_auto_still_fetches_dflash_when_the_binary_cannot_run_dspark(monkeypatch
 
 
 def test_auto_stands_down_on_dflash_for_a_dspark_it_can_launch(monkeypatch):
-    """Unchanged where the stand-down was right: DSpark takes first refusal, so
-    the ~1.5 GiB DFlash fetch would buy a file the load never opens."""
     seen = _dflash_fetch_during_auto_load(
         monkeypatch,
         supports_dspark = True,
@@ -3021,8 +2888,6 @@ def test_auto_stands_down_on_dflash_for_a_dspark_it_can_launch(monkeypatch):
 
 
 def test_auto_fetches_dflash_when_the_repo_ships_no_dspark_sidecar(monkeypatch):
-    """Positive control: nothing about the DSpark capability gates a repo that
-    publishes only the DFlash companion."""
     seen = _dflash_fetch_during_auto_load(
         monkeypatch,
         supports_dspark = True,
@@ -3055,6 +2920,31 @@ def test_auto_skips_dflash_under_tensor_split_when_mtp_is_available(
     )
     assert seen["dflash_fetched"] is False
     assert seen["dflash_promoted"] is False
+
+
+def test_auto_picks_the_layer_drafter_once_the_architecture_refused_tensor(monkeypatch):
+    import utils.models.gguf_metadata as gguf_metadata
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    monkeypatch.setattr(gguf_metadata, "read_gguf_architecture", lambda _path: "nemotron_h_moe")
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_tensor_split_arch_unsupported",
+        classmethod(lambda _cls, _binary, arch: arch == "nemotron_h_moe"),
+    )
+    kwargs = dict(
+        supports_dspark = False,
+        supports_dflash = True,
+        dspark_cached = None,
+        mtp_draft_path = _MTP,
+    )
+    layer_retry = _dflash_fetch_during_auto_load(monkeypatch, tensor_parallel = False, **kwargs)
+    cache_hit = _dflash_fetch_during_auto_load(monkeypatch, tensor_parallel = True, **kwargs)
+
+    assert layer_retry["dflash_fetched"] is True and layer_retry["dflash_promoted"] is True
+    assert cache_hit["dflash_fetched"] is True
+    assert cache_hit["dflash_promoted"] is True
+    assert not any("keeping tensor split" in m for m in cache_hit["log"])
 
 
 def test_auto_skips_dflash_under_tensor_split_from_env(monkeypatch):
@@ -3186,13 +3076,7 @@ def test_explicit_dflash_still_fetches_under_tensor_split(monkeypatch):
     assert seen["dflash_fetched"] is True
 
 
-# The grant boundary must reach discovery, since the DFlash scan opens headers before rejection.
-
-
 def test_from_identifier_hands_the_boundary_to_every_drafter_kind(tmp_path, monkeypatch):
-    """All three kinds, not only the one that reads a header: they are the same
-    discovery, and a kind that skipped the check would hand the load route a
-    sidecar it has to reject a second time."""
     import utils.models.model_config as mc
 
     weight = _write_gguf(tmp_path / "model-Q4_K_M.gguf", "llama")
@@ -3235,8 +3119,6 @@ def test_from_identifier_hands_the_boundary_to_every_drafter_kind(tmp_path, monk
 
 
 def test_from_identifier_without_a_boundary_scans_exactly_as_before(tmp_path, monkeypatch):
-    """Every caller that has no lease to impose passes nothing, and must see the
-    same candidates in the same order."""
     import utils.models.model_config as mc
 
     weight = _write_gguf(tmp_path / "model-Q4_K_M.gguf", "llama")
@@ -3259,8 +3141,6 @@ def test_from_identifier_without_a_boundary_scans_exactly_as_before(tmp_path, mo
 
 
 def test_from_identifier_never_reads_a_sidecar_outside_the_boundary(tmp_path, monkeypatch):
-    """End to end: the escaping symlink's target is never opened, and the config
-    reports no DFlash sidecar rather than one the load route would reject."""
     import os
 
     # Patch the module that resolves the name, not the re-exporter, or the patch never intercepts.
@@ -3293,9 +3173,6 @@ def test_from_identifier_never_reads_a_sidecar_outside_the_boundary(tmp_path, mo
     assert reads == []
 
 
-# Remote DFlash discovery is root level only, matching the local scan.
-
-
 @pytest.mark.parametrize(
     "path,expected",
     [
@@ -3314,18 +3191,12 @@ def test_is_root_dflash_drafter_path(path, expected):
 
 
 def test_the_basename_predicate_keeps_its_own_semantics():
-    """The root check is a separate predicate on purpose: _is_dflash_drafter_path
-    is shared with callers that only ever have a bare filename."""
     from core.inference.llama_cpp import _is_dflash_drafter_path
-
     assert _is_dflash_drafter_path("quants/dflash-kquant.gguf") is True
     assert _is_dflash_drafter_path("dflash-kquant.gguf") is True
 
 
 def test_download_dflash_never_fetches_a_nested_dflash_named_weight(tmp_path, monkeypatch):
-    """The regression: the nested file is an ordinary weight the local scan would
-    never offer, and picking it spent its entire download before the header check
-    could turn it away."""
     _write_gguf(tmp_path / "model-Q4_K_M.gguf", "llama")
 
     b, got, fetched = _dflash_repo_download(
@@ -3340,7 +3211,6 @@ def test_download_dflash_never_fetches_a_nested_dflash_named_weight(tmp_path, mo
 
 
 def test_download_dflash_still_takes_the_root_sidecar_beside_a_nested_one(tmp_path, monkeypatch):
-    """Positive control: the nested name is skipped, not the whole repo."""
     _write_gguf(tmp_path / "model-Q4_K_M.gguf", "llama")
     sidecar = _write_gguf(tmp_path / "dflash-kquant.gguf", "dflash")
 
@@ -3355,8 +3225,6 @@ def test_download_dflash_still_takes_the_root_sidecar_beside_a_nested_one(tmp_pa
 
 
 def test_cached_dflash_lookup_ignores_a_nested_dflash_named_weight(tmp_path, monkeypatch):
-    """Same rule on the offline cache scan, which hands its answer straight to
-    --model-draft with no download to be rejected first."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     snap = tmp_path / "snapshots" / "abc"
@@ -3429,8 +3297,6 @@ def test_download_companion_gguf_fetches_every_shard_of_a_split_sidecar(tmp_path
 
 
 def test_download_companion_gguf_leaves_a_single_file_sidecar_alone(tmp_path, monkeypatch):
-    """Every companion published today is one file, so the split handling must be
-    a no-op for them: exactly one fetch, same path back."""
     got, fetched = _split_companion_download(
         tmp_path, monkeypatch, ["model-Q4_K_M.gguf", "dflash-kquant.gguf"]
     )
@@ -3440,9 +3306,6 @@ def test_download_companion_gguf_leaves_a_single_file_sidecar_alone(tmp_path, mo
 
 
 def test_companion_snapshot_reuse_skips_an_incomplete_split_sidecar(tmp_path):
-    """The reuse scan is the other half: a snapshot holding shard 1 alone is not
-    a reuse. Reporting it would skip the download that completes the set and
-    leave the load with a drafter llama-server cannot open."""
     from core.inference.llama_cpp import _companion_snapshot_sibling
 
     snap = tmp_path / "models--org--repo" / "snapshots" / "abc"
@@ -3462,8 +3325,6 @@ def test_companion_snapshot_reuse_skips_an_incomplete_split_sidecar(tmp_path):
 
 
 def test_offline_companion_cache_hit_skips_an_incomplete_split(tmp_path, monkeypatch):
-    """The offline cache lookup is the third way a shard can reach --model-draft,
-    and offline there is no fetch left to complete the set."""
     from core.inference.llama_cpp import LlamaCppBackend
     import core.inference.llama_cpp as llama_cpp_module
 
@@ -3500,7 +3361,6 @@ def test_offline_companion_cache_hit_skips_an_incomplete_split(tmp_path, monkeyp
 
 
 def test_cached_dflash_lookup_skips_an_incomplete_split_set(tmp_path, monkeypatch):
-    """A lone shard as --model-draft cannot open its siblings, so an incomplete split set is skipped."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     snap = tmp_path / "snapshots" / "abc"
@@ -3519,8 +3379,6 @@ def test_cached_dflash_lookup_skips_an_incomplete_split_set(tmp_path, monkeypatc
 
 
 def test_cached_dflash_lookup_falls_through_from_a_half_split_to_a_whole_one(tmp_path, monkeypatch):
-    """Skipped, not fatal, exactly as the header check is: the half set merely
-    ranks first, and the snapshot still holds a sidecar that can be launched."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     snap = tmp_path / "snapshots" / "abc"
@@ -3541,8 +3399,6 @@ def test_cached_dflash_lookup_falls_through_from_a_half_split_to_a_whole_one(tmp
 
 
 def _dflash_hub_download(tmp_path, monkeypatch, *, listing, fetch):
-    """Drive _download_dflash through the real _download_companion_gguf, with only
-    the two Hub calls stubbed out."""
     from core.inference.llama_cpp import LlamaCppBackend
     import core.inference.llama_cpp as llama_cpp_module
 
@@ -3568,9 +3424,6 @@ def _never_fetched(*_args, **_kwargs):
 
 
 def test_download_dflash_asks_again_after_a_listing_that_never_answered(tmp_path, monkeypatch):
-    """An unreachable Hub says nothing about the repo, so recording it as "publishes
-    none" would strand the model without the sidecar it does publish."""
-
     def _listing(repo, token = None):
         raise ConnectionError("hub unreachable")
 
@@ -3582,9 +3435,6 @@ def test_download_dflash_asks_again_after_a_listing_that_never_answered(tmp_path
 
 
 def test_download_dflash_asks_again_after_a_download_that_dropped(tmp_path, monkeypatch):
-    """The listing named the file, so this repo definitely publishes one: the bytes
-    are all that is missing."""
-
     def _fetch(
         repo,
         filename,
@@ -3608,9 +3458,6 @@ def test_download_dflash_asks_again_after_a_download_that_dropped(tmp_path, monk
 
 
 def test_download_dflash_does_not_ask_again_after_a_permanent_hub_error(tmp_path, monkeypatch):
-    """A repo that is gone, gated, or being asked about offline is answered for good;
-    retrying it on every Apply would relaunch an identical server forever."""
-
     class RepositoryNotFoundError(Exception):
         pass
 
@@ -3624,9 +3471,7 @@ def test_download_dflash_does_not_ask_again_after_a_permanent_hub_error(tmp_path
 
 
 def test_download_dflash_does_not_ask_again_when_this_machine_is_the_problem(tmp_path, monkeypatch):
-    """A full disk or an unwritable cache stays that way, and the retry costs a full
-    unload plus another ~1.5 GiB attempt. Classified on errno, since the Hub client
-    raises OSError subclasses for network trouble too."""
+    """Classify by errno, since Hub network errors are also OSError."""
     import errno
 
     def _fetch(
@@ -3651,8 +3496,6 @@ def test_download_dflash_does_not_ask_again_when_this_machine_is_the_problem(tmp
 
 
 def test_download_dflash_treats_a_header_rejection_as_settled(tmp_path, monkeypatch):
-    """A header rejection is settled, not a dropped fetch: treating it as one reloads on every Apply."""
-
     def _fetch(
         repo,
         filename,
@@ -3676,10 +3519,6 @@ def test_download_dflash_treats_a_header_rejection_as_settled(tmp_path, monkeypa
 
 
 def test_download_dflash_reaches_the_real_sidecar_behind_an_impostor(tmp_path, monkeypatch):
-    """The other half of the same rule: the rejection only removes that one name from
-    the pool, so the sidecar ranked behind it is still fetched and nothing is flagged
-    for a retry."""
-
     def _fetch(
         repo,
         filename,
@@ -3707,8 +3546,6 @@ def test_download_dflash_reaches_the_real_sidecar_behind_an_impostor(tmp_path, m
 
 
 def test_variant_plans_carry_every_shard_of_a_split_dflash_sidecar():
-    """The loader refuses a companion whose split set is incomplete, so planning
-    shard 1 alone reports the variant complete and then loses DFlash."""
     plans = build_gguf_variant_plans(
         [
             _sib("model-Q4_K_M.gguf", 15_000, "main"),
@@ -3722,8 +3559,6 @@ def test_variant_plans_carry_every_shard_of_a_split_dflash_sidecar():
 
 
 def test_variant_plans_pair_dflash_with_the_weight_family_they_keep():
-    """_one_shard_family keeps the lexicographically first family, so ranking the
-    sidecar against the listing's first weight pairs the discarded one."""
     plans = build_gguf_variant_plans(
         [
             _sib("QwQ-32B.BF16-00001-of-00002.gguf", 30_000, "b1"),
@@ -3743,9 +3578,7 @@ def test_variant_plans_pair_dflash_with_the_weight_family_they_keep():
 
 
 def test_variant_plans_skip_a_dflash_prefixed_file_too_big_to_be_a_drafter():
-    """dflash- is a prefix real weights carry (Lucebox/Qwen3.6-27B-DFlash-GGUF) and a
-    listing cannot read the architecture, so size is the only bound available: a
-    drafter is a few layers of its target and cannot outweigh it."""
+    """A listing cannot read architecture, so size is the only bound on dflash- named weights."""
     plans = build_gguf_variant_plans(
         [
             _sib("Qwen3.6-27B-Q4_K_M.gguf", 15_000, "main"),
@@ -3758,7 +3591,6 @@ def test_variant_plans_skip_a_dflash_prefixed_file_too_big_to_be_a_drafter():
 
 
 def test_variant_plans_still_carry_the_published_dflash_sidecar():
-    """The Muse-Glimmer shape the feature ships for stays planned."""
     plans = build_gguf_variant_plans(
         [
             _sib("Muse-Glimmer-30B-UD-Q4_K_XL.gguf", 15_878, "main"),
@@ -3770,9 +3602,6 @@ def test_variant_plans_still_carry_the_published_dflash_sidecar():
 
 
 def test_download_dflash_skips_a_root_weight_too_big_to_be_a_drafter(monkeypatch, tmp_path):
-    """The runtime picker needs the bound the plan has: a root dflash-*.gguf that is
-    an ordinary weight passes the filename test, and the header can only answer once
-    the whole object is on disk."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     weight = tmp_path / "Qwen3.6-27B-Q4_K_M.gguf"
@@ -3796,8 +3625,6 @@ def test_download_dflash_skips_a_root_weight_too_big_to_be_a_drafter(monkeypatch
 
 
 def test_download_companion_refuses_a_listing_missing_part_of_a_split_set(monkeypatch):
-    """The snapshot and cache paths both refuse half a split companion; the download
-    path returned shard 1 and handed llama-server a set it cannot open."""
     from core.inference.llama_cpp import LlamaCppBackend
     import core.inference.llama_cpp as llama_cpp_module
     import huggingface_hub
@@ -3832,8 +3659,6 @@ def test_download_companion_refuses_a_listing_missing_part_of_a_split_set(monkey
 
 
 def test_variant_plans_skip_a_half_published_split_sidecar():
-    """Planning a set the listing only half carries reports the download complete and
-    then loses DFlash, since the loader refuses the partial set."""
     plans = build_gguf_variant_plans(
         [
             _sib("model-Q4_K_M.gguf", 15_000, "main"),
@@ -3844,8 +3669,6 @@ def test_variant_plans_skip_a_half_published_split_sidecar():
 
 
 def test_variant_plans_fall_through_to_a_usable_sidecar_behind_an_oversized_one():
-    """Both plan rules filter before the ranking, so the impostor at the top of the
-    order steps aside instead of taking the whole plan down with it."""
     plans = build_gguf_variant_plans(
         [
             _sib("model-B-Q4_K_M.gguf", 15_000, "main"),
@@ -3859,8 +3682,6 @@ def test_variant_plans_fall_through_to_a_usable_sidecar_behind_an_oversized_one(
 
 
 def test_download_dflash_sums_a_split_family_before_the_size_bound(monkeypatch, tmp_path):
-    """Each shard of a split ordinary weight can sit under the target while the set
-    does not, so bounding the picked shard alone still fetched the whole thing."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     weight = tmp_path / "model-Q4_K_M.gguf"
@@ -3890,8 +3711,6 @@ def test_download_dflash_sums_a_split_family_before_the_size_bound(monkeypatch, 
 
 
 def test_download_companion_records_an_incomplete_listing_as_settled():
-    """The completeness rejection lands after outcome["listed"] was set true, so
-    without this the caller reads a settled answer as one worth retrying forever."""
     from core.inference.llama_cpp import LlamaCppBackend
     import core.inference.llama_cpp as llama_cpp_module
     import huggingface_hub
@@ -3924,8 +3743,6 @@ def test_download_companion_records_an_incomplete_listing_as_settled():
 def test_download_dflash_reaches_the_complete_family_behind_an_incomplete_one(
     monkeypatch, tmp_path
 ):
-    """A shard from a half-published set makes _download_companion_gguf answer None,
-    which ends the loop, so the complete sidecar behind it was never reached."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     weight = tmp_path / "model-B-Q4_K_M.gguf"
@@ -3946,7 +3763,6 @@ def test_download_dflash_reaches_the_complete_family_behind_an_incomplete_one(
 
 
 def test_split_completeness_reads_shard_indices_not_a_shard_count():
-    """Completeness uses shard indices: a stray 00003-of-00002 beside shard 1 hides missing shard 2."""
     from utils.models.drafters import split_listing_is_complete
 
     names = ["model-00001-of-00002.gguf", "model-00003-of-00002.gguf"]
@@ -3958,9 +3774,6 @@ def test_split_completeness_reads_shard_indices_not_a_shard_count():
 
 
 def test_split_completeness_is_scoped_to_the_files_own_directory():
-    """A repo laid out by quant can hold half of one broken set beside half of
-    another. Matching basenames alone calls both of them one whole set, and the
-    fetch then cannot load either."""
     from utils.models.drafters import split_listing_is_complete
 
     names = ["Q4/model-00001-of-00002.gguf", "Q8/model-00002-of-00002.gguf"]
@@ -4013,15 +3826,12 @@ def test_mtp_drafter_loads_standalone(tmp_path, tensors, shared, expected):
 
 
 def test_a_lone_file_claiming_to_be_a_split_set_is_still_judged(tmp_path):
-    """split.count alone is no exemption: llama-server opens shards by filename, so judge the lone file."""
     from core.inference.llama_cpp import _mtp_drafter_loads_standalone
-
     drafter = _write_drafter_gguf(tmp_path / "mtp-model.gguf", tensors = _HEAD_EXTRACT, split_count = 2)
     assert _mtp_drafter_loads_standalone(str(drafter)) is False
 
 
 def test_a_complete_split_drafter_is_judged_across_every_shard(tmp_path):
-    """Shard 1 need not list every tensor, so the whole set answers, as for cls.*."""
     from core.inference.llama_cpp import _mtp_drafter_loads_standalone
 
     _write_drafter_gguf(
@@ -4048,9 +3858,7 @@ def test_a_complete_split_drafter_is_judged_across_every_shard(tmp_path):
 
 
 def test_an_incomplete_split_drafter_fails_open(tmp_path):
-    """A shard that is not here could hold the embeddings, so llama-server decides."""
     from core.inference.llama_cpp import _mtp_drafter_loads_standalone
-
     lone = _write_drafter_gguf(
         tmp_path / "mtp-model-00001-of-00003.gguf", tensors = _HEAD_EXTRACT, split_count = 3
     )
@@ -4058,7 +3866,6 @@ def test_an_incomplete_split_drafter_fails_open(tmp_path):
 
 
 def test_the_drafter_verdict_is_cached_per_file_version(tmp_path):
-    """The estimate route asks on every settings change; it must not reparse each time."""
     from core.inference.llama_cpp import _mtp_drafter_loads_standalone
     from utils.models import gguf_metadata
 
@@ -4086,7 +3893,6 @@ def test_the_drafter_verdict_is_cached_per_file_version(tmp_path):
 
 
 def test_mtp_drafter_loads_standalone_fails_open_on_an_unreadable_header(tmp_path):
-    """A refusal that rejects working input is worse than the crash it prevents."""
     from core.inference.llama_cpp import _mtp_drafter_loads_standalone
 
     junk = tmp_path / "mtp-model.gguf"
@@ -4277,7 +4083,6 @@ def test_forced_dflash_on_an_mrope_vision_load_still_launches_and_warns(monkeypa
 def test_download_dflash_asks_the_hub_for_sizes_only_with_a_candidate(
     monkeypatch, tmp_path, listing, sized
 ):
-    """No eligible root sidecar, no model_info(files_metadata=True) call."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     weight = tmp_path / "model-Q4_K_M.gguf"
@@ -4302,7 +4107,7 @@ def _dflash_snapshot_load(
     *,
     hub_sizes = True,
 ):
-    """``files``: name -> (architecture, bytes, on disk); the Hub lists them all or answers nothing."""
+    """files maps name to (architecture, bytes, on disk); the Hub lists all or answers nothing."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     snap = tmp_path / "models--org--repo" / "snapshots" / "abc"
@@ -4346,7 +4151,6 @@ def _dflash_snapshot_load(
 def test_download_dflash_reuses_a_cached_sidecar_without_asking_the_hub_for_sizes(
     monkeypatch, tmp_path
 ):
-    """An unreachable Hub not flagged offline otherwise stalls the load until the client timeout."""
     files = {
         "model-Q4_K_M.gguf": ("llama", 100_000, True),
         "dflash-kquant.gguf": ("dflash", 2_000, True),
@@ -4458,9 +4262,376 @@ _D, _L = "dflash", "llama"
 def test_download_dflash_local_sizes_keep_the_hub_sized_picks(
     monkeypatch, tmp_path, weight, files, expected, expected_calls, hub_sizes
 ):
-    """Picks match the Hub-sized scan; only a bound dropping an on-disk file asks, at most once."""
     got, hub_calls = _dflash_snapshot_load(
         monkeypatch, tmp_path, files, weight, hub_sizes = hub_sizes
     )
     assert got == expected[0 if hub_sizes else 1]
     assert hub_calls == expected_calls[0 if hub_sizes else 1]
+
+
+def _qwen4_files(tmp_path):
+    return {
+        "qwen4": _gguf_header(
+            tmp_path / "Qwen4-35B-A3B-UD-Q4_K_XL.gguf",
+            "qwen4exp",
+            {"general.name": "Qwen4-35B-A3B", "qwen4exp.block_count": 40},
+        ),
+        "flash_next": _gguf_header(
+            tmp_path / "Qwen3.8-Flash-Next-UD-IQ1_S.gguf",
+            "qwen4exp",
+            {"general.name": "Qwen3.8-Flash-Next", "qwen4exp.block_count": 48},
+        ),
+        "qwen4_other_arch": _gguf_header(
+            tmp_path / "Qwen4-35B-A3B-other.gguf", "qwen35moe", {"general.name": "Qwen4-35B-A3B"}
+        ),
+        "dflash": _gguf_header(tmp_path / "dflash-Qwen4-35B-A3B-Q8_0.gguf", "dflash", {}),
+    }
+
+
+def _fake_build(
+    tmp_path,
+    *,
+    lib = None,
+    server = b"\x7fELF server",
+):
+    d = tmp_path / "build"
+    d.mkdir(exist_ok = True)
+    (d / "llama-server").write_bytes(server)
+    if lib is not None:
+        (d / "libllama.so.0").write_bytes(lib)
+    return str(d / "llama-server")
+
+
+_FIXED_LIB = b"\x7fELF ... qwen4exp\x00LLAMA_DFLASH2_HC_MEAN\x00 ..."
+_OLD_LIB = b"\x7fELF ... qwen4exp\x00draft-dflash\x00 ..."
+
+
+@pytest.mark.parametrize(
+    "lib, server, expected",
+    [
+        (_FIXED_LIB, b"\x7fELF server", True),
+        (_OLD_LIB, b"\x7fELF server", False),
+        (None, b"\x7fELF server LLAMA_DFLASH2_HC_MEAN\x00", True),
+        (None, b"\x7fELF server", False),
+    ],
+)
+def test_build_has_dflash2_tap_fix(tmp_path, lib, server, expected):
+    from core.inference.llama_cpp import _llama_build_has_dflash2_tap_fix
+    assert (
+        _llama_build_has_dflash2_tap_fix(_fake_build(tmp_path, lib = lib, server = server)) is expected
+    )
+
+
+def test_build_tap_fix_probe_fails_closed(tmp_path):
+    from core.inference.llama_cpp import _llama_build_has_dflash2_tap_fix
+    assert _llama_build_has_dflash2_tap_fix(None) is False
+    assert _llama_build_has_dflash2_tap_fix(str(tmp_path / "missing" / "llama-server")) is False
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [(None, False), ("", False), ("0", False), ("1", True), (" 2 ", True), ("on", False)],
+)
+def test_dflash2_stream_mean_forced_reads_the_env_like_atoi(value, expected):
+    from core.inference.llama_cpp import _dflash2_stream_mean_forced
+    env = {} if value is None else {"LLAMA_DFLASH2_HC_MEAN": value}
+    assert _dflash2_stream_mean_forced(env) is expected
+
+
+@pytest.mark.parametrize(
+    "key, names, expected",
+    [
+        ("qwen4", (), True),
+        ("qwen4", ("unsloth/Qwen4-35B-A3B-GGUF",), True),
+        ("flash_next", (), False),
+        ("qwen4", ("unsloth/Qwen3.8-Flash-Next-GGUF",), False),
+        ("qwen4_other_arch", (), False),
+        ("missing", (), False),
+    ],
+)
+def test_qwen4_dflash2_target(tmp_path, key, names, expected):
+    from core.inference.llama_cpp import _qwen4_dflash2_target
+    files = {**_qwen4_files(tmp_path), "missing": str(tmp_path / "missing.gguf")}
+    assert _qwen4_dflash2_target(files[key], names) is expected
+
+
+def _qwen4_auto_load(
+    monkeypatch,
+    tmp_path,
+    *,
+    fixed,
+    model = "qwen4",
+    **kwargs,
+):
+    import core.inference.llama_cpp as llama_cpp_module
+
+    files = _qwen4_files(tmp_path)
+    if fixed is not None:
+        monkeypatch.setattr(llama_cpp_module, "_llama_build_has_dflash2_tap_fix", lambda _b: fixed)
+    monkeypatch.delenv("LLAMA_DFLASH2_HC_MEAN", raising = False)
+    return _dflash_fetch_during_auto_load(
+        monkeypatch,
+        supports_dspark = False,
+        supports_dflash = True,
+        dspark_cached = None,
+        model_file = files[model],
+        dflash_file = files["dflash"],
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize("raw", [None, "", "0", "off"])
+def test_auto_keeps_mtp_and_skips_the_dflash_download_by_default(monkeypatch, tmp_path, raw):
+    if raw is None:
+        monkeypatch.delenv("UNSLOTH_AUTO_DFLASH", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_AUTO_DFLASH", raw)
+    seen = _qwen4_auto_load(monkeypatch, tmp_path, fixed = True)
+    assert seen["dflash_fetched"] is False
+    assert seen["dflash_promoted"] is False
+
+
+def _qwen4_spill_load(
+    monkeypatch,
+    tmp_path,
+    *,
+    free_mib,
+    raw = None,
+    backend_kind = "cuda",
+):
+    """Qwen4-35B-A3B UD-Q4_K_XL sizes: 36.24 GB of shards, 11.52 GB host-pinned lookup table."""
+    import core.inference.llama_cpp as llama_cpp_module
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    if raw is None:
+        monkeypatch.delenv("UNSLOTH_AUTO_DFLASH", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_AUTO_DFLASH", raw)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_get_gguf_size_bytes", staticmethod(lambda _path: 36_240_000_000)
+    )
+    monkeypatch.setattr(
+        llama_cpp_module, "_host_pinned_input_bytes", lambda *_a, **_k: 11_520_000_000
+    )
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_get_gpu_free_memory",
+        staticmethod(lambda _binary = None, **_kw: [(0, free_mib)]),
+    )
+    monkeypatch.setattr(
+        LlamaCppBackend, "_mtp_draft_gpu_backend", lambda self, _binary = None: backend_kind
+    )
+    return _qwen4_auto_load(monkeypatch, tmp_path, fixed = True)
+
+
+# Device ~25.8 GB, so the 1.25 band edge falls near 19.7k MiB free.
+@pytest.mark.parametrize(
+    "free_mib, raw, backend_kind, expected",
+    [
+        (24_000, None, "cuda", True),
+        (19_700, None, "cuda", True),
+        (19_600, None, "cuda", False),
+        (15_800, None, "cuda", False),
+        (31_300, None, "cuda", False),
+        (29_500, None, "cuda", False),
+        (24_000, "0", "cuda", False),
+        (24_000, "off", "cuda", False),
+        (31_300, "1", "cuda", True),
+        (24_000, None, "rocm", False),  # spilled DFlash2 is unmeasured or slower off CUDA
+        (24_000, None, "metal", False),
+        (24_000, None, "vulkan", False),
+        (24_000, None, "unified", False),
+    ],
+    ids = [
+        "24gb",
+        "band_edge_in",
+        "band_edge_out",
+        "16gb",
+        "32gb",
+        "32gb_wddm",
+        "never",
+        "never_off",
+        "always",
+        "rocm",
+        "metal",
+        "vulkan",
+        "unified",
+    ],
+)
+def test_auto_prefers_dflash_only_where_the_qwen4_experts_spill(
+    monkeypatch, tmp_path, free_mib, raw, backend_kind, expected
+):
+    seen = _qwen4_spill_load(
+        monkeypatch, tmp_path, free_mib = free_mib, raw = raw, backend_kind = backend_kind
+    )
+    assert seen["dflash_fetched"] is expected
+    assert seen["dflash_promoted"] is expected
+
+
+def test_the_spill_prediction_skips_a_non_qwen4_target(monkeypatch, tmp_path):
+    import core.inference.llama_cpp as llama_cpp_module
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    monkeypatch.delenv("UNSLOTH_AUTO_DFLASH", raising = False)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_get_gpu_free_memory", staticmethod(lambda _b = None, **_k: [(0, 8_000)])
+    )
+    monkeypatch.setattr(LlamaCppBackend, "_mtp_draft_gpu_backend", lambda self, _b = None: "cuda")
+    files = _qwen4_files(tmp_path)
+    backend = LlamaCppBackend()
+    assert not backend._auto_dflash_spill_expected(
+        files["flash_next"], model_names = ("unsloth/Qwen3.8-Flash-Next-GGUF",)
+    )
+    predicted = llama_cpp_module._auto_dflash_spill_predicted
+    assert predicted(25 * 10**9, [24_000])
+    assert not predicted(25 * 10**9, [16_000])
+    assert not predicted(25 * 10**9, [31_300])
+    free_mib = 20_000
+    edge = int(free_mib * 1024 * 1024 * llama_cpp_module._AUTO_DFLASH_MAX_SPILL_RATIO)
+    assert predicted(edge, [free_mib])
+    assert not predicted(edge + 1, [free_mib])
+    assert not llama_cpp_module._auto_dflash_spill_predicted(25 * 10**9, [])
+
+
+@pytest.mark.parametrize("alive, expected", [(True, False), (False, True)])
+def test_the_spill_prediction_counts_our_live_servers_vram_as_free(
+    monkeypatch, tmp_path, alive, expected
+):
+    import core.inference.llama_cpp as llama_cpp_module
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    monkeypatch.delenv("UNSLOTH_AUTO_DFLASH", raising = False)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_get_gguf_size_bytes", staticmethod(lambda _path: 36_240_000_000)
+    )
+    monkeypatch.setattr(
+        llama_cpp_module, "_host_pinned_input_bytes", lambda *_a, **_k: 11_520_000_000
+    )
+    monkeypatch.setattr(
+        LlamaCppBackend, "_get_gpu_free_memory", staticmethod(lambda _b = None, **_k: [(0, 21_000)])
+    )
+    monkeypatch.setattr(LlamaCppBackend, "_mtp_draft_gpu_backend", lambda self, _b = None: "cuda")
+    monkeypatch.setattr(LlamaCppBackend, "_gguf_tensor_scan", lambda self, *_a, **_k: None)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_host_forced_table_archs", staticmethod(lambda _b = None: ())
+    )
+    files = _qwen4_files(tmp_path)
+    backend = LlamaCppBackend()
+    backend._process = SimpleNamespace(poll = lambda: None if alive else 0)
+    backend._planned_vram_mib = {0: 10_000}
+    assert (
+        backend._auto_dflash_spill_expected(
+            files["qwen4"], model_names = ("unsloth/Qwen4-35B-A3B-GGUF",)
+        )
+        is expected
+    )
+
+
+@pytest.mark.parametrize(
+    "raw, mode",
+    [
+        (None, "spill"),
+        ("", "spill"),
+        ("auto", "spill"),
+        ("1", "on"),
+        ("true", "on"),
+        ("0", "off"),
+        ("no", "off"),
+    ],
+)
+def test_the_auto_dflash_switch(monkeypatch, raw, mode):
+    import core.inference.llama_cpp as llama_cpp_module
+
+    if raw is None:
+        monkeypatch.delenv("UNSLOTH_AUTO_DFLASH", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_AUTO_DFLASH", raw)
+    assert llama_cpp_module._auto_dflash_mode() == mode
+    assert llama_cpp_module._auto_dflash_enabled() is (mode == "on")
+
+
+def test_auto_keeps_mtp_over_a_cached_dflash_sidecar_by_default(monkeypatch, tmp_path):
+    monkeypatch.delenv("UNSLOTH_AUTO_DFLASH", raising = False)
+    files = _qwen4_files(tmp_path)
+    seen = _qwen4_auto_load(
+        monkeypatch,
+        tmp_path,
+        fixed = True,
+        gguf_path = files["qwen4"],
+        dflash_draft_path = files["dflash"],
+    )
+    assert seen["dflash_promoted"] is False
+    assert any("Auto: keeping MTP" in m for m in seen["log"])
+
+
+def test_auto_uses_dflash_on_qwen4_with_the_tap_fix(monkeypatch, tmp_path):
+    seen = _qwen4_auto_load(monkeypatch, tmp_path, fixed = True)
+    assert seen["dflash_fetched"] is True
+    assert seen["dflash_promoted"] is True
+    assert not any("tap fix" in m for m in seen["log"] + seen["warnings"])
+
+
+@pytest.mark.parametrize("fixed", [False, None], ids = ["old_build", "unreadable_build"])
+def test_auto_keeps_mtp_on_qwen4_without_the_tap_fix_and_skips_the_download(
+    monkeypatch, tmp_path, fixed
+):
+    seen = _qwen4_auto_load(monkeypatch, tmp_path, fixed = fixed)
+    assert seen["dflash_fetched"] is False
+    assert seen["dflash_promoted"] is False
+    assert any("tap fix" in m for m in seen["log"])
+    assert not any("tap fix" in m for m in seen["warnings"])
+
+
+def test_auto_skips_a_cached_qwen4_dflash_sidecar_without_the_tap_fix(monkeypatch, tmp_path):
+    files = _qwen4_files(tmp_path)
+    seen = _qwen4_auto_load(
+        monkeypatch,
+        tmp_path,
+        fixed = False,
+        gguf_path = files["qwen4"],
+        dflash_draft_path = files["dflash"],
+    )
+    assert seen["dflash_promoted"] is False
+    assert any("tap fix" in m for m in seen["log"])
+
+
+def test_the_kill_switch_env_counts_as_no_tap_fix(monkeypatch, tmp_path):
+    import core.inference.llama_cpp as llama_cpp_module
+
+    monkeypatch.setattr(llama_cpp_module, "_llama_build_has_dflash2_tap_fix", lambda _b: True)
+    files = _qwen4_files(tmp_path)
+    monkeypatch.setenv("LLAMA_DFLASH2_HC_MEAN", "1")
+    seen = _dflash_fetch_during_auto_load(
+        monkeypatch,
+        supports_dspark = False,
+        supports_dflash = True,
+        dspark_cached = None,
+        model_file = files["qwen4"],
+        dflash_file = files["dflash"],
+    )
+    assert seen["dflash_fetched"] is False
+    assert seen["dflash_promoted"] is False
+
+
+def test_other_dflash_targets_ignore_the_tap_fix(monkeypatch, tmp_path):
+    seen = _qwen4_auto_load(monkeypatch, tmp_path, fixed = False, model = "flash_next")
+    assert seen["dflash_fetched"] is True
+    assert seen["dflash_promoted"] is True
+    assert not any("tap fix" in m for m in seen["log"] + seen["warnings"])
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"speculative_type": "dflash"},
+        {"extra_args": ["--spec-type", "draft-dflash", "--model-draft", "/x/dflash-q.gguf"]},
+    ],
+    ids = ["dropdown", "extra_args"],
+)
+@pytest.mark.parametrize("fixed", [False, True], ids = ["old_build", "fixed_build"])
+def test_an_explicit_dflash_choice_still_wins_with_a_warning(monkeypatch, tmp_path, kwargs, fixed):
+    seen = _qwen4_auto_load(monkeypatch, tmp_path, fixed = fixed, **kwargs)
+    if kwargs.get("speculative_type") == "dflash":
+        assert seen["dflash_fetched"] is True
+    assert not any("tap fix" in m for m in seen["log"])
+    assert any("tap fix" in m for m in seen["warnings"]) is (not fixed)

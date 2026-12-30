@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-arch eager fusions of DiT gated residuals and modulation via out-of-place torch.addcmul
-(compile-safe; in-place measured neutral and compile-unsafe); patches check signature and exact
-body lines, so a changed diffusers block stays unpatched. UNSLOTH_DIFFUSION_ARCH_PATCHES=0
-disables."""
+"""Out-of-place addcmul fusions; changed diffusers blocks stay unpatched; UNSLOTH_DIFFUSION_ARCH_PATCHES=0 disables."""
 
 from __future__ import annotations
 
@@ -26,8 +23,7 @@ def _patches_enabled() -> bool:
     return (os.environ.get(_ENV_ENABLE) or "").strip().lower() not in ("0", "off", "false", "no")
 
 
-# The shared needle guard (diffusion_autoopt.patches); the module-level name is what the resolvers below call, so a
-# test can still monkeypatch it here.
+# Module-level alias so a test can monkeypatch the shared needle guard.
 _body_has = body_has
 
 
@@ -38,8 +34,6 @@ def _qwen_modulate(
     mod_params,
     index = None,
 ):
-    """``QwenImageTransformerBlock._modulate`` with the final ``x*(1+scale)+shift`` fused to
-    ``torch.addcmul`` (both the global and per-token ``index`` branches end in it)."""
     shift, scale, gate = mod_params.chunk(3, dim = -1)
 
     if index is not None:
@@ -90,11 +84,7 @@ def _zimage_forward(
     adaln_noisy: torch.Tensor | None = None,
     adaln_clean: torch.Tensor | None = None,
 ):
-    """``ZImageTransformerBlock.forward`` with the two gated residuals ``x = x + gate * sublayer``
-    fused to ``torch.addcmul``. The shift-free ``*scale`` modulation and non-gated residuals are
-    left as-is."""
     from diffusers.models.transformers.transformer_z_image import select_per_token
-
     if self.modulation:
         seq_len = x.shape[1]
 
@@ -125,13 +115,11 @@ def _zimage_forward(
             gate_msa, gate_mlp = gate_msa.tanh(), gate_mlp.tanh()
             scale_msa, scale_mlp = 1.0 + scale_msa, 1.0 + scale_mlp
 
-        # Attention block -- fused gated residual: x + gate_msa * attention_norm2(attn_out)
         attn_out = self.attention(
             self.attention_norm1(x) * scale_msa, attention_mask = attn_mask, freqs_cis = freqs_cis
         )
         x = torch.addcmul(x, gate_msa, self.attention_norm2(attn_out))
 
-        # FFN block -- fused gated residual: x + gate_mlp * ffn_norm2(feed_forward(...))
         x = torch.addcmul(
             x, gate_mlp, self.ffn_norm2(self.feed_forward(self.ffn_norm1(x) * scale_mlp))
         )
@@ -160,7 +148,6 @@ def _spec_zimage_forward():
     return (cls, "forward", _zimage_forward)
 
 
-# Probes the hub FA4 build once per (device, dtype, head_dim) for cards with no code (sm110/sm120) and API drift; exact kernel, so bounds are tight
 def _flux_double_forward(
     self,
     hidden_states,
@@ -187,11 +174,9 @@ def _flux_double_forward(
     elif len(attention_outputs) == 3:
         attn_output, context_attn_output, ip_attn_output = attention_outputs
 
-    # fused: hidden_states + gate_msa * attn_output
     hidden_states = torch.addcmul(hidden_states, gate_msa.unsqueeze(1), attn_output)
 
     norm_hidden_states = self.norm2(hidden_states)
-    # fused: norm * (1 + scale_mlp) + shift_mlp
     norm_hidden_states = torch.addcmul(
         shift_mlp[:, None], norm_hidden_states, 1 + scale_mlp[:, None]
     )
@@ -259,7 +244,6 @@ def _flux_single_forward(
 
     hidden_states = torch.cat([attn_output, mlp_hidden_states], dim = 2)
     gate = gate.unsqueeze(1)
-    # fused: residual + gate * proj_out(hidden_states)
     hidden_states = torch.addcmul(residual, gate, self.proj_out(hidden_states))
     if hidden_states.dtype == torch.float16:
         hidden_states = hidden_states.clip(-65504, 65504)
@@ -286,7 +270,7 @@ def _spec_flux_single():
     return (cls, "forward", _flux_single_forward)
 
 
-# flux.2-klein blocks: inline modulation, fused; scale/shift/gate are [B,1,dim], so no [:, None].
+# flux.2-klein blocks: scale/shift/gate are [B,1,dim], so no [:, None].
 def _flux2_double_forward(
     self,
     hidden_states,
@@ -428,20 +412,17 @@ def _krea2_block_forward(
     image_rotary_emb,
     attention_mask = None,
 ):
-    """``Krea2TransformerBlock.forward`` with the two inline modulations
-    ``(1 + scale) * norm(x) + shift`` and the two gated residuals each fused to ``torch.addcmul``."""
+    """Norms stay inline: a named norm output stays live through attn / ff, one extra [B, S, D]."""
     modulation = temb.unflatten(-1, (6, -1)) + self.scale_shift_table
     prescale, preshift, pregate, postscale, postshift, postgate = modulation.unbind(-2)
 
-    norm1 = self.norm1(hidden_states)
     attn_out = self.attn(
-        torch.addcmul(preshift, norm1, 1 + prescale),
+        torch.addcmul(preshift, self.norm1(hidden_states), 1 + prescale),
         attention_mask = attention_mask,
         image_rotary_emb = image_rotary_emb,
     )
     hidden_states = torch.addcmul(hidden_states, pregate, attn_out)
-    norm2 = self.norm2(hidden_states)
-    ff_out = self.ff(torch.addcmul(postshift, norm2, 1 + postscale))
+    ff_out = self.ff(torch.addcmul(postshift, self.norm2(hidden_states), 1 + postscale))
     return torch.addcmul(hidden_states, postgate, ff_out)
 
 
@@ -462,7 +443,7 @@ def _spec_krea2_forward():
     return (cls, "forward", _krea2_block_forward)
 
 
-# Registry + lifecycle. Each entry is a zero-arg resolver returning (cls, attr, new_fn) or None. All COMPILE-SAFE.
+# Each entry is a zero-arg resolver returning (cls, attr, new_fn) or None. All COMPILE-SAFE.
 _SPECS: tuple[Callable[[], Optional[tuple]], ...] = (
     _spec_qwen_modulate,
     _spec_zimage_forward,
@@ -473,13 +454,10 @@ _SPECS: tuple[Callable[[], Optional[tuple]], ...] = (
     _spec_krea2_forward,
 )
 
-# (cls, attr) pairs we successfully patched, for an exact reverse.
 _patched: list[tuple] = []
 
 
 def install_arch_patches() -> int:
-    """Install the per-arch compile-safe fusions (idempotent). Returns the count applied. Safe for
-    every non-``off`` tier: they lower to plain ops and are neutral under ``torch.compile``."""
     if not _patches_enabled():
         uninstall_arch_patches()
         return 0
@@ -509,7 +487,6 @@ def install_arch_patches() -> int:
 
 
 def uninstall_arch_patches() -> None:
-    """Restore every per-arch patched method/forward (idempotent)."""
     for cls, attr in list(_patched):
         revert_patch(cls, attr)
     _patched.clear()

@@ -281,12 +281,11 @@ test("one date column picks created, last active or last modified", () => {
   assert.deepEqual(ids(sorted), [chat.id, "older"]);
   const items = readSrc("features/library/chats/chats-items.tsx");
   assert.match(items, /export function DateHeader\(/);
-  assert.doesNotMatch(items, /CREATED_COLUMN/);
 });
 
 test("Favorites draws starred chats, projects and sections as file cards, without a star", () => {
   const items = readSrc("features/library/chats/chats-items.tsx");
-  assert.match(items, /export function FavoriteSectionTile\(/);
+  assert.match(items, /export const FavoriteSectionTile = memo\(/);
   assert.match(items, /if \(!useChatsActions\(\)\.favoriteMarks\) return null;/);
   assert.match(readSrc("features/library/chats/favorites-store.ts"), /sectionIds: readIds\(saved\?\.sectionIds\)/);
   assert.match(readSrc("features/library/library-page.tsx"), /favoriteMarks=\{tab !== "favorites"\}/);
@@ -333,15 +332,16 @@ test("shift-click selects a range anchored on a chat id", () => {
   assert.match(library, /const selectionAnchor = useRef<string \| null>\(null\);/);
   assert.match(library, /range && anchor \? rangeBetween\(shownOrder, anchor, id\) : \[id\]/);
   const items = readSrc("features/library/chats/chats-items.tsx");
-  assert.match(items, /toggleSelected\(chat\.id, event\.shiftKey\)/);
+  assert.match(items, /selection\.toggle\(event\.shiftKey\)/);
 });
 
 test("a chat exports per pane with Markdown, several chats combined or per chat", () => {
   const items = readSrc("features/library/chats/chats-items.tsx");
   assert.match(items, /chatExportOptions\(\)\.map/);
-  assert.match(items, /<BulkExportItems onExport=/);
-  assert.match(readSrc("features/chat/components/bulk-export-items.tsx"), /COMBINED_EXPORT_FORMATS_LIST\.map/);
-  assert.match(items, /disabled=\{!actions\.projectChatCounts\.get\(project\.id\)\}/);
+  assert.match(items, /<ExportFormatItems\s+options=\{chatExportOptions\(\)/);
+  assert.match(items, /<BulkExportItems\s+onExport=/);
+  assert.match(readSrc("features/chat/components/bulk-export-items.tsx"), /options\(COMBINED_EXPORT_FORMATS_LIST\)/);
+  assert.match(items, /disabled=\{!stats\?\.chats\}/);
   const library = readSrc("features/library/chats/chats-library.tsx");
   assert.match(library, /for \(const id of threadIds\) await exportConversationByFormat\(id, choice\.format\);/);
 });
@@ -458,9 +458,9 @@ test("grid cards share a two-line title and a footer of contents over date", () 
   const cardOf = (start: string, end: string) =>
     items.slice(items.indexOf(start), items.indexOf(end));
   const cards = [
-    cardOf("export function ChatCard(", "export function GroupHeading("),
-    cardOf("export function ProjectCard(", "export function ProjectRow("),
-    cardOf("export function SectionCard(", "export function SectionRow("),
+    cardOf("export const ChatCard = memo(", "export function GroupHeading("),
+    cardOf("export const ProjectCard = memo(", "export const ProjectRow = memo("),
+    cardOf("export const SectionCard = memo(", "export const SectionRow = memo("),
   ];
   for (const card of cards) {
     assert.match(card, /className=\{CARD_TITLE\}/);
@@ -484,7 +484,7 @@ test("cards drop the kind tile everywhere but All, which mixes chats, projects a
   const favorites = library.slice(library.indexOf("function favoriteEntries("));
   assert.doesNotMatch(favorites.slice(0, favorites.indexOf("cards:")), /showTile/);
   const items = readSrc("features/library/chats/chats-items.tsx");
-  for (const row of ["export function ChatRow(", "export function ProjectRow(", "export function SectionRow("]) {
+  for (const row of ["export const ChatRow = memo(", "export const ProjectRow = memo(", "export const SectionRow = memo("]) {
     const body = items.slice(items.indexOf(row), items.indexOf(row) + 2500);
     assert.match(body, /showTile = true,/, row);
     assert.match(body, /\{showTile && <(ChatTile|CollectionTile)/, row);
@@ -495,7 +495,7 @@ test("cards drop the kind tile everywhere but All, which mixes chats, projects a
 
 test("project cards in the grid leave out the instructions", () => {
   const items = readSrc("features/library/chats/chats-items.tsx");
-  const card = items.slice(items.indexOf("export function ProjectCard("), items.indexOf("export function ProjectRow("));
+  const card = items.slice(items.indexOf("export const ProjectCard = memo("), items.indexOf("export const ProjectRow = memo("));
   assert.doesNotMatch(card, /instructions/);
 });
 
@@ -522,7 +522,7 @@ test("every library toolbar's search narrows with the header row, so it never re
 
 test("a library toolbar too wide for the row stacks under the title instead of covering it", () => {
   const header = readSrc("features/library/components/library-header.tsx");
-  assert.match(header, /setStacked\(needed \+ GAP_PX \+ titleRoom > bar\.clientWidth\)/);
+  assert.match(header, /setCrowded\(needed \+ GAP_PX \+ titleRoom > bar\.clientWidth\)/);
   assert.match(header, /\{stacked \? \[heading, bar\] : \[bar, heading\]\}/);
   assert.match(header, /reserve=\{covered && !stacked \? controlsWidth \+ GAP_PX : 0\}/);
 });
@@ -534,12 +534,12 @@ test("only image previews keep their own shape; video and other previews are squ
 
 test("library card columns widen with the interface zoom and text size", () => {
   const cards = readSrc("features/library/components/library-cards.tsx");
-  assert.match(cards, /useColumnCount\(container, minWidth, max, CARD_COLUMN_GAP_PX, wideMinWidth\)/);
+  assert.match(cards, /useColumnCount\(container, minWidth, max, gap, wideMinWidth\)/);
   const hooks = readSrc("features/library/hooks.ts");
   assert.match(hooks, /const scale = baseGap && gap > 0 \? gap \/ baseGap : 1;/);
   assert.match(hooks, /\(width \* scale \+ gap\)/);
   assert.match(hooks, /Math\.max\(2, Math\.min\(maxColumns, fits\(minColumnWidth\)\), wide\)/);
-  assert.match(readSrc("features/library/settings-store.ts"), /medium: \{ minWidth: 170, max: 5, wideMinWidth: 225 \}/);
+  assert.match(readSrc("features/library/settings-store.ts"), /medium: \{ minWidth: 150, max: 5, wideMinWidth: 225 \}/);
   assert.match(hooks, /subscribeLayoutScale\(measure\)/);
 });
 
@@ -561,8 +561,8 @@ test("the library header row casts a light shadow once stuck", () => {
 test("a favorite project tile uses the closed project folder, not the file folder", () => {
   const items = readSrc("features/library/chats/chats-items.tsx");
   const tile = items.slice(
-    items.indexOf("export function FavoriteProjectTile("),
-    items.indexOf("}", items.indexOf("menu={<ProjectMenu", items.indexOf("export function FavoriteProjectTile("))),
+    items.indexOf("export const FavoriteProjectTile = memo("),
+    items.indexOf("}", items.indexOf("menu={<ProjectMenu", items.indexOf("export const FavoriteProjectTile = memo("))),
   );
   assert.match(tile, /icon=\{ProjectIcon\}/);
   assert.doesNotMatch(tile, /Folder01Icon/);
@@ -632,7 +632,11 @@ test("the empty space in a Projects page row opens its chats", () => {
 
 test("filing a project in a section unpins it and shows the section", () => {
   const hook = readSrc("features/chat/hooks/use-file-project-in-section.ts");
-  assert.match(hook, /if \(pins\.pinnedIds\.includes\(project\.id\)\) pins\.unpin\(project\.id\);/);
+  // Only a pinned project is unpinned, and the unpin is recorded with the filing so it syncs (#19632).
+  assert.match(
+    hook,
+    /if \(pins\.pinnedIds\.includes\(project\.id\)\) \{\s*pins\.unpin\(project\.id\);\s*organization\.recordUnpinFilings\("project", sectionId, \[project\.id\]\);\s*\}/,
+  );
   assert.match(hook, /organization\.setSectionHidden\(sectionId, false\);/);
 });
 
@@ -662,15 +666,7 @@ test("a chat card's location has its project or section icon; menus leave out Vi
   const plain = items.slice(items.indexOf("  if (plain) {"), items.indexOf('<span className="flex min-w-0 items-center gap-3">'));
   assert.match(plain, /icon=\{projectId \? ProjectIcon : LayerIcon\}/);
   assert.match(plain, /<span className="truncate">\{projectId \? projectName : section\?\.name\}<\/span>/);
-  for (const file of [
-    "features/library/chats/chats-items.tsx",
-    "features/chat/components/project-menu-items.tsx",
-    "features/chat/projects-page.tsx",
-  ]) {
-    assert.doesNotMatch(readSrc(file), /viewChats/, file);
-  }
   assert.doesNotMatch(readSrc("features/chat/components/project-menu-items.tsx"), /onView/);
-  assert.doesNotMatch(readSrc("i18n/locales/en.ts"), /viewChats/);
 });
 
 test("the Chats library draws every project with the closed project folder", () => {
@@ -692,10 +688,10 @@ test("a chat's menu has no Open chat, and its folder sits under Export", () => {
   assert.ok(projects.indexOf("<OpenChatFolderItem item={chat} />") > projects.indexOf("Export all chats…"));
 });
 
-test("the Library's New chat is a saved chat, like the sidebar's", () => {
+test("the Library's New chat never inherits an open temporary chat, like the sidebar's", () => {
   const library = readSrc("features/library/chats/chats-library.tsx");
   const newChatIn = library.slice(library.indexOf("const newChatIn = "), library.indexOf("async function run("));
-  assert.match(newChatIn, /runtime\.setIncognito\(false\);/);
+  assert.match(newChatIn, /runtime\.setIncognito\(!id && newChatsStartTemporary\(\)\);/);
 });
 
 test("a chat among Favorites files dates from its last edit, as the Chats view does", () => {
@@ -728,7 +724,7 @@ test("a favorite chat card dates from its last edit", () => {
 
 test("a favorite section card dates as its list row does", () => {
   const items = readSrc("features/library/chats/chats-items.tsx");
-  const tile = items.slice(items.indexOf("export function FavoriteSectionTile("));
+  const tile = items.slice(items.indexOf("export const FavoriteSectionTile = memo("));
   assert.match(tile.slice(0, 800), /time=\{sectionTime\(section, stats, "modified"\)\}/);
 });
 

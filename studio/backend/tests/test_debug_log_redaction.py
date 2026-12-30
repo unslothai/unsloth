@@ -1,12 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Credentials must not reach the log viewer, and ordinary log content must
-survive untouched. The negative cases carry the weight here: over-redaction
-hides the failure the user opened the log to read."""
-
 from __future__ import annotations
 
+import json
 import re
 import sys
 from pathlib import Path
@@ -46,8 +43,24 @@ SECRETS = [
         "git clone https://dan:ghp_ABCDEFGHIJKLMNOPQRST0123@github.com/x/y",
         "ghp_ABCDEFGHIJKLMNOPQRST0123",
     ),
+    ("No vLLM version from http://dan:pa@ss99word@gpu.local:8000/v1", "ss99word"),
+    ("No vLLM version from http://dan@example.com:pass99word@gpu.local:8000/v1", "pass99word"),
+    ("GET http://:tok3nvalue@gpu.local/v1", "tok3nvalue"),
+    ("GET http://:pa@ss77word@gpu.local/v1", "ss77word"),
+    ("GET http://key88value:@gpu.local/v1", "key88value"),
+    ("GET http://user:raw#secret42@host/v1", "secret42"),
+    ("GET http://user:pa'ss#word42@host/v1", "word42"),
+    ("GET http://user:it's@private42@host/v1", "private42"),
+    ("GET https://user:s3',cret@mirror.example/x", "s3',cret"),
+    ("GET https://user:p',part=secret@host/v1", "part=secret"),
+    ("GET http://dan:123')private42@gpu.local:8000/v1", "private42"),
+    ("GET http://dan:123',part=hidden42@gpu.local:8000/v1", "hidden42"),
+    ("Client error for url 'http://alice:123',hidden42@host/v1'", "hidden42"),
+    ("Client error for url 'http://u:123','rest42@host/v1'", "rest42"),
+    ("GET http://alice:123,secret=hunter2@host/v1", "alice:123"),
+    ("""GET "http://alice',role=admin:s3cret42@127.0.0.1/v1" """, "s3cret42"),
     ("password: hunter2hunter2", "hunter2hunter2"),
-    # "_" is a word character, so a \b before the key name never fires inside an env-style name.
+    # An underscore is a word character, so \b never fires inside an env-style name.
     ("OPENAI_API_KEY=opaquevalue123456", "opaquevalue123456"),
     ("TOGETHER_API_KEY=abc123def456ghi789", "abc123def456ghi789"),
     (
@@ -56,13 +69,15 @@ SECRETS = [
     ),
     ("DATABASE_PASSWORD=hunter2hunter2", "hunter2hunter2"),
     ("training config: wandb_token='local-9f8e7d6c5b4a3210'", "local-9f8e7d6c5b4a3210"),
-    # The key/value rule captures the scheme word as the value and skips the credential after it.
+    # The key/value rule captures the scheme word, not the credential after it.
     ("Authorization: Basic dXNlcm5hbWU6c3VwZXJzZWNyZXQ=", "dXNlcm5hbWU6c3VwZXJzZWNyZXQ="),
     ("headers={'authorization': 'Basic dXNlcjpwdw=='}", "dXNlcjpwdw=="),
+    ("request headers: Authorization: Bearer letmein", "letmein"),
+    ('curl -H "Authorization: token abc123" https://x', "abc123"),
     ("Cookie: unsloth_session=8f3c9d1ab77e4f0a9c2b3d4e", "8f3c9d1ab77e4f0a9c2b3d4e"),
     ("set-cookie: refresh=8f3c9d1ab77e4f0a9c2b; HttpOnly", "8f3c9d1ab77e4f0a9c2b"),
     ("CI token glpat-ABCDEFGHIJKLMNOPQRST", "glpat-ABCDEFGHIJKLMNOPQRST"),
-    # Assembled, not written out: even an invented Slack-shaped literal trips push protection.
+    # Assembled, not written out: a Slack-shaped literal trips push protection.
     ("posting with " + _SLACK_SHAPED, _SLACK_SHAPED),
     ("refreshed ya29.a0ARrdaM9xQZ1lKjHgFdSaQwErTyUiOp", "ya29.a0ARrdaM9xQZ1lKjHgFdSaQwErTyUiOp"),
     ("password=1234567890123", "1234567890123"),
@@ -75,6 +90,10 @@ SECRETS = [
 ]
 
 KEEP = [
+    "http://gpu.local:8000?contact=a@b",
+    "http://[::1]:8000#me@example.org",
+    '{"url":"http://host:8000","email":"me@example.org"}',
+    "{'url':'http://host:8000','email':'me@example.org'}",
     "unsloth/Llama-3.2-3B-Instruct-unsloth-bnb-4bit",
     "blk.31.attn_q.weight  q4_K  [ 3072,  3072 ]",
     "/home/dan/.unsloth/studio/cache/models/models--unsloth--gemma-3-4b-it/snapshots/9a2f1c8b7e6d5c4b3a2918f7e6d5c4b3a2918f7e",
@@ -139,19 +158,33 @@ QUOTED = [
 
 @pytest.mark.parametrize("line,expected", QUOTED, ids = [q[0][:24] for q in QUOTED])
 def test_a_quoted_credential_is_masked_whole(line, expected):
-    """The value patterns used to stop at whitespace, so a quoted credential
-    containing spaces was masked only up to its first space and the rest of the
-    secret was printed next to the <redacted> marker."""
     assert redact_log_text(line) == expected
 
 
 def test_an_unterminated_quote_does_not_mask_the_next_line():
-    """\\n is outside the quoted value class, so a writer that opened a quote
-    and never closed it cannot blank the log lines that follow it."""
     text = 'password="correct horse battery\nloading model from /models/x.gguf\n'
     out = redact_log_text(text)
     assert "loading model from /models/x.gguf" in out
     assert "correct horse battery" not in out
+
+
+@pytest.mark.parametrize(
+    "line,expected",
+    [
+        (
+            '{"url":"http://dan:pa@ss@gpu.local:8000","email":"me@example.com"}',
+            '{"url":"http://<redacted>@gpu.local:8000","email":"me@example.com"}',
+        ),
+        ("GET http://dan:pa@ss@gpu.local?m=a@b", "GET http://<redacted>@gpu.local?m=a@b"),
+        ("GET http://dan:pa@ss@[::1]:8000/a@b", "GET http://<redacted>@[::1]:8000/a@b"),
+        ("GET http://gpu.local/v1/a@b", "GET http://gpu.local/v1/a@b"),
+        ("GET http://gpu.local:8000/v1", "GET http://gpu.local:8000/v1"),
+        ("GET http://[::1]:8000/a@b", "GET http://[::1]:8000/a@b"),
+    ],
+    ids = ["json", "query", "ipv6", "no-login", "no-login-port", "no-login-ipv6"],
+)
+def test_an_at_sign_after_the_host_does_not_hide_the_host(line, expected):
+    assert redact_log_text(line) == expected
 
 
 def test_an_empty_line_is_safe():
@@ -167,9 +200,6 @@ COOKIE_PROSE = [
 
 @pytest.mark.parametrize("line", COOKIE_PROSE)
 def test_a_cookie_diagnosis_is_not_mistaken_for_a_cookie(line):
-    """The cookie rule takes the whole rest of the line, so prose longer than
-    the token-length shortcut was being masked. A line explaining why a cookie
-    was not sent is the diagnosis, not the secret."""
     assert redact_log_text(line) == line
 
 
@@ -229,20 +259,18 @@ def test_a_colorized_credential_is_still_masked(line, secret):
 
 
 def test_ordinary_colorized_content_keeps_its_text():
-    """Stripping the control sequences must not eat the log line with them."""
     out = redact_log_text("\x1b[32mmodel loaded\x1b[0m from /models/qwen3-4b.gguf")
     assert out == "model loaded from /models/qwen3-4b.gguf"
 
 
 def test_a_hyperlink_escape_does_not_swallow_the_line():
-    """OSC is matched before the two-character Fe class, which covers "]" and
-    would otherwise consume only the introducer and leave the payload behind."""
+    """OSC must match before the two-character Fe class, which also matches ]."""
     out = redact_log_text("open \x1b]8;;https://example.com\x07docs\x1b]8;;\x07 for help")
     assert out == "open docs for help"
 
 
 def test_studio_s3_secret_key_spellings_are_masked():
-    """secret_access_key and secretAccessKey need key-name matching: AWS secrets have no shape prefix."""
+    """AWS secrets have no shape prefix, so these spellings need key-name matching."""
     secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
     for line in (
         f"secret_access_key={secret}",
@@ -261,7 +289,7 @@ def test_talking_about_the_s3_key_without_a_value_survives():
     assert redact_log_text(line) == line
 
 
-# The replaced lazy regex, kept verbatim as the oracle: _strip_ansi must match it on every input.
+# Lazy regex kept as the oracle: _strip_ansi must match it on every input.
 _LAZY_ANSI_RE = re.compile(
     r"\x1b\][\s\S]*?(?:\x07|\x1b\\|\x9c)"
     r"|\x1b[P^_X][\s\S]*?(?:\x1b\\|\x9c)"
@@ -328,7 +356,6 @@ _ANSI_SHAPES = [
 
 
 def test_the_strip_is_unchanged_by_the_rewrite():
-    """The rewritten _strip_ansi must match the lazy alternation it replaced, even on truncated input."""
     from utils.log_redaction import _strip_ansi
 
     lines = [
@@ -356,9 +383,6 @@ def test_the_strip_is_unchanged_by_the_rewrite():
 
 
 def test_the_strip_is_unchanged_on_random_records():
-    """The shapes above are the ones someone thought of. This covers the ones
-    nobody did, which is where every finding on this change actually came
-    from."""
     import random
 
     from utils.log_redaction import _strip_ansi
@@ -375,10 +399,7 @@ def test_the_strip_is_unchanged_on_random_records():
 
 
 def test_an_unterminated_ansi_introducer_does_not_cost_quadratic_time():
-    """Unterminated ANSI introducers must not cost quadratic time; the lazy scan rescans to end of
-    string."""
     import time
-
     shapes = [
         "\x9d",
         "\x90",
@@ -408,9 +429,7 @@ _INTRODUCERS = ("\x1b", "\x90", "\x98", "\x9b", "\x9d", "\x9e", "\x9f")
 
 
 def test_terminated_ansi_sequences_are_still_stripped():
-    """The walk must not cost the stripping the rules depend on: an escape
-    between a key and its value stops every anchored rule matching, and a
-    terminated sequence has to disappear whichever of the six forms it is."""
+    """An escape between key and value stops anchored rules: strip all six forms."""
     for text in (
         "\x1b[36mpassword\x1b[0m=hunter2secret",
         "\x1b]0;title\x1b\\api_key=abcdef123456",
@@ -425,3 +444,50 @@ def test_terminated_ansi_sequences_are_still_stripped():
         masked = redact_log_text(text)
         assert "abcdef123456" not in masked and "hunter2secret" not in masked, text
         assert REDACTED in masked, text
+
+
+def _provider_error(body: str) -> str:
+    return json.dumps({"event": "External provider returned 401: " + body})
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"api_key": None, "model": "m"},
+        {"has_secret": True, "uses_password": False},
+        {"api_key": ""},
+        {"api_key_count": 2, "api_key": 123456789},
+    ],
+)
+def test_serialized_unset_credential_fields_survive(fields):
+    line = _provider_error(json.dumps(fields))
+    assert redact_log_text(line) == line
+
+
+def test_serialized_credential_cut_by_truncation_is_masked():
+    line = _provider_error('{"error": "bad", "api_key": "opaqueVal123')
+    assert "opaqueVal123" not in redact_log_text(line)
+
+
+def test_serialized_numeric_password_is_masked():
+    line = _provider_error(json.dumps({"password": 123456789}))
+    assert "123456789" not in redact_log_text(line)
+
+
+def test_raw_utf8_native_path_beside_a_serialized_credential_is_masked(monkeypatch):
+    import utils.native_path_leases as leases
+
+    path = "/Users/é/private/model.gguf"
+    monkeypatch.setattr(leases, "_NATIVE_PATH_REDACTIONS", [path])
+    body = json.dumps({"api_key": "opaqueVal123xyz", "path": path}, ensure_ascii = False)
+    out = redact_log_text(json.dumps({"event": "x: " + body}, ensure_ascii = False))
+    assert "opaqueVal123xyz" not in out
+    assert "<native_path>" in out and "private" not in out
+
+
+def test_escaped_lone_surrogate_beside_raw_utf8_stays_encodable():
+    line = '{"event": "x: {\\"api_key\\": \\"opaqueVal123xyz\\", \\"note\\": \\"é \\ud800\\"}"}'
+    out = redact_log_text(line)
+    assert "opaqueVal123xyz" not in out
+    assert json.loads(out) == json.loads(line.replace("opaqueVal123xyz", REDACTED))
+    out.encode("utf-8")

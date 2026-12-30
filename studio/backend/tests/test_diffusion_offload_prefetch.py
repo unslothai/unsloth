@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Event-fenced prefetch: CPU checks order and window; CUDA checks bit identity, no host sync."""
-
 from __future__ import annotations
 
 import copy
@@ -136,7 +134,7 @@ def test_one_group_larger_than_the_window_still_progresses():
 
 
 class _FrozenGpu:
-    """Card whose events complete only when the host waits; tracks pinned staging buffers whose copy has not run."""
+    """Events complete only on host wait; tracks pinned staging whose copy has not run."""
 
     def __init__(self):
         self.outstanding = 0
@@ -229,8 +227,165 @@ def _frozen_gpu_prefetcher(
     return pf, groups, gpu
 
 
+@pytest.mark.parametrize("slot", [False, True])
+@pytest.mark.parametrize("failure", ["copy", "record"])
+def test_issue_restores_unpublished_group(monkeypatch, slot, failure):
+    pf, (group,), gpu = _frozen_gpu_prefetcher(monkeypatch, True, groups_n = 1)
+    for p in group.parameters:
+        p.data = group.cpu_param_dict[p]
+    if slot:
+        pf.slot_of[id(group)] = 0
+        pf.slot_buffers[id(group)] = [object() for _ in group.parameters]
+
+    def copy(dst, src):
+        if failure == "copy" and src is group.cpu_param_dict[group.parameters[1]]:
+            raise torch.OutOfMemoryError("second copy")
+        return object()
+
+    def record(self, stream):
+        raise torch.OutOfMemoryError("record")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(op, "_copy_into", copy)
+        mp.setattr(op, "_to_device", lambda src, dev: copy(None, src))
+        if failure == "record":
+            mp.setattr(gpu.Event, "record", record)
+        with pytest.raises(torch.OutOfMemoryError, match = "second copy|record"):
+            pf._issue(group)
+    assert all(p.data is group.cpu_param_dict[p] for p in group.parameters)
+    assert not pf.ready and not pf.slot_owner and pf.inflight_bytes == 0
+    monkeypatch.setattr(op, "_copy_into", lambda dst, src: None)
+    assert pf._issue(group) and id(group) in pf.ready
+
+
+def test_issue_restores_unpublished_wrapper(monkeypatch):
+    pf, (group,), gpu = _frozen_gpu_prefetcher(monkeypatch, True, groups_n = 1)
+    first = group.parameters[0]
+    host = group.cpu_param_dict[first]
+    go = types.SimpleNamespace(
+        _is_torchao_tensor = lambda t: t is first,
+        _restore_torchao_tensor = lambda t, src: setattr(t, "payload", src),
+    )
+
+    def point_at(t, buf, wrapper, swap):
+        if t is first:
+            assert wrapper
+            t.payload = buf
+        else:
+            raise RuntimeError("pointer update")
+
+    monkeypatch.setattr(op, "_go", lambda: go)
+    monkeypatch.setattr(op, "_point_at", point_at)
+    monkeypatch.setattr(op, "_to_device", lambda src, dev: object())
+    with pytest.raises(RuntimeError, match = "pointer update"):
+        pf._issue(group)
+    assert first.payload is host and group.cpu_param_dict[first] is host
+
+
+def _real_streamed_groups(monkeypatch, depth = 1):
+    import contextlib
+
+    apply_group_offloading = pytest.importorskip("diffusers.hooks").apply_group_offloading
+
+    class Stream:
+        def wait_event(self, event):
+            pass
+
+        def wait_stream(self, other):
+            pass
+
+    class Event:
+        def record(self, stream = None):
+            pass
+
+        def query(self):
+            return True
+
+        def synchronize(self):
+            pass
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda *a, **k: Stream())
+    monkeypatch.setattr(torch.cuda, "stream", lambda s: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "Event", Event)
+    monkeypatch.setattr(torch.Tensor, "pin_memory", lambda self, *a, **k: self)
+    torch.manual_seed(0)
+    net = torch.nn.Sequential(torch.nn.ModuleList(torch.nn.Linear(16, 16) for _ in range(4)))
+    net.forward = lambda x: [x := b(x) for b in net[0]][-1]
+    ref = copy.deepcopy(net)
+    cpu = torch.device("cpu")
+    apply_group_offloading(
+        net,
+        onload_device = cpu,
+        offload_device = cpu,
+        offload_type = "block_level",
+        num_blocks_per_group = 1,
+    )
+    stream = Stream()
+    groups = dm._offload_groups(net)
+    for g in groups:
+        g.stream, g.record_stream = stream, True
+        g.cpu_param_dict = {t: t.data for t in op._group_tensors(g)}
+    assert op.install_group_prefetch(net, "cuda", depth = depth) == len(groups) == 4
+    pf = op.module_prefetcher(net)
+    pf.device = cpu
+    host = {id(p): p.data for p in net.parameters()}
+    return net, ref, pf, groups, host
+
+
+def test_failed_upload_puts_a_real_group_back_on_its_host_copies(monkeypatch):
+    net, ref, pf, groups, host = _real_streamed_groups(monkeypatch)
+    calls, fail = [0], [4]  # group 1's bias: its weight already points at a fresh copy
+
+    def to_device(src, device):
+        calls[0] += 1
+        if calls[0] == fail[0]:
+            raise torch.OutOfMemoryError("CUDA out of memory (simulated)")
+        return src.detach().clone()
+
+    monkeypatch.setattr(op, "_to_device", to_device)
+    x = torch.randn(2, 16)
+    with torch.no_grad(), pytest.raises(torch.OutOfMemoryError):
+        net(x)
+    assert not pf.ready and pf.inflight_bytes == 0
+    for name, p in net.named_parameters():
+        assert (
+            p.data_ptr() == host[id(p)].data_ptr()
+        ), f"{name} still holds the failed upload's copy"
+    fail[0] = -1
+    with torch.no_grad():
+        assert torch.equal(net(x), ref(x))
+
+
+def test_failed_slot_fill_leaves_no_weight_in_a_free_slot(monkeypatch):
+    net, ref, pf, groups, host = _real_streamed_groups(monkeypatch)
+    pf.enable_slots()
+    g1, g3 = groups[1], groups[3]
+    assert pf.slot_of[id(g1)] == pf.slot_of[id(g3)]
+    real_copy, calls = op._copy_into, [0]
+
+    def copy_into(dst, src):
+        calls[0] += 1
+        if calls[0] == 2:
+            raise torch.OutOfMemoryError("CUDA out of memory (simulated)")
+        real_copy(dst, src)
+
+    monkeypatch.setattr(op, "_copy_into", copy_into)
+    with pytest.raises(torch.OutOfMemoryError):
+        pf._issue(g1)
+    assert pf.slot_owner.get(pf.slot_of[id(g1)]) is None, "the slot is free"
+    weight = g1.parameters[0] if g1.parameters else next(g1.modules[0].parameters())
+    want = host[id(weight)].clone()
+    assert pf._issue(g3)
+    assert torch.equal(
+        weight.data, want
+    ), "the failed group's weight now reads the next group's values"
+    assert weight.data_ptr() == host[id(weight)].data_ptr()
+
+
 def test_unpinned_staging_stays_in_the_window_on_a_slow_card(monkeypatch):
-    """Host a whole forward ahead of the card: unbounded, staging held the whole denoiser in pinned RAM."""
+    """Unbounded staging on a host a forward ahead held the whole denoiser in pinned RAM."""
     pf, groups, gpu = _frozen_gpu_prefetcher(monkeypatch, pinned = False)
     group_bytes = 300
     assert pf.window == 2 * group_bytes
@@ -397,7 +552,6 @@ def _streamed(
 
 
 def _count_syncs(fn):
-    """Host synchronizations torch reports (stream / device synchronize, blocking copies) while ``fn`` runs."""
     n = 0
     prev = torch.cuda.get_sync_debug_mode()
     torch.cuda.set_sync_debug_mode("warn")
@@ -437,9 +591,7 @@ def test_streamed_forward_is_bit_identical_with_no_host_sync(depth, resident_mib
 
 
 def test_dense_top_level_upload_never_waits_behind_a_block_copy(tmp_path):
-    """The dense top-level group uploads on the compute stream at the forward start. Block copies sharing the copy
-    engine with it would hold it back, and the previous forward's last offload already lets the copy stream run, so
-    the first block copies of a forward are fenced behind it: no compute-stream upload overlaps a block copy."""
+    """Block copies are fenced behind the top-level upload so they never overlap it on the copy engine."""
     _cuda()
     import json
 
@@ -473,7 +625,6 @@ def test_dense_top_level_upload_never_waits_behind_a_block_copy(tmp_path):
 
 
 def test_diffusers_stream_path_synchronizes_per_group(monkeypatch):
-    """The base this replaces: the same streamed model through diffusers' own prefetch syncs the host per group."""
     _cuda()
     monkeypatch.setenv(op.ASYNC_PREFETCH_ENV, "0")
     torch.manual_seed(0)
@@ -488,9 +639,7 @@ def test_diffusers_stream_path_synchronizes_per_group(monkeypatch):
 
 
 def test_slow_gpu_keeps_memory_in_the_window_and_reads_the_right_weights(monkeypatch):
-    """Host far ahead of the GPU: every later copy is queued before the block that frees its memory has run. The copy
-    stream's wait on the offload event keeps those copies out of blocks still being read (outputs bit-identical) and
-    the allocator never grows past the window."""
+    """The copy stream waits on the offload event, so queued copies never overwrite blocks still read."""
     _cuda()
     monkeypatch.setenv(op.PREFETCH_DEPTH_ENV, "1")
     torch.manual_seed(0)
@@ -601,7 +750,7 @@ def test_partial_residency_release_and_restore_stay_bit_identical():
 
 
 def test_unpinned_host_copies_stream_bit_identical(monkeypatch):
-    """low_cpu_mem_usage (host RAM too small to pin): each onload pins through the host allocator."""
+    """low_cpu_mem_usage (unpinned host copies): each onload pins through the host allocator."""
     _cuda()
     monkeypatch.setenv("UNSLOTH_DIFFUSION_GROUP_OFFLOAD_PIN", "0")
     torch.manual_seed(0)
@@ -620,12 +769,11 @@ def test_unpinned_host_copies_stream_bit_identical(monkeypatch):
 
 
 def test_slow_gpu_unpinned_staging_stays_in_the_window(monkeypatch):
-    """Unpinned host copies on a card slower than the host thread: pinned staging is capped, outputs bit-identical."""
     _cuda()
     monkeypatch.setenv("UNSLOTH_DIFFUSION_GROUP_OFFLOAD_PIN", "0")
     monkeypatch.setenv(op.PREFETCH_DEPTH_ENV, "1")
     torch.manual_seed(0)
-    # ~0.1 s per block on any card: the host queues the whole forward before the first blocks have run
+    # Slow enough that the host queues the whole forward before the first blocks run.
     net = _Net(width = 2048, blocks = 12, sleep_cycles = 200_000_000)
     ref = copy.deepcopy(net).cuda()
     _streamed(net, stream_text_encoders = True)
@@ -644,14 +792,13 @@ def test_slow_gpu_unpinned_staging_stays_in_the_window(monkeypatch):
     assert torch.equal(got, want)
     assert host_ahead
     block_bytes = 2048 * 2048 * 4 + 2048 * 4
-    # window (2 groups) + the group being staged; unbounded it was every block of the forward
+    # window (2 groups) + the group being staged
     assert peak <= pf.window + 2 * block_bytes, (peak, pf.window)
 
 
 @pytest.mark.parametrize("version", [None, 2])
 def test_torchao_int8_weights_stream_bit_identical(version):
-    """torchao's default int8 weight (v1 on 0.17) and ``Int8Tensor`` (version 2), whose 0.17 ``to`` drops
-    ``non_blocking`` in its common ``_to_copy``."""
+    """On torchao 0.17, Int8Tensor's `to` drops non_blocking in _to_copy."""
     _cuda()
     torchao = pytest.importorskip("torchao")
     from torchao.quantization import quantize_
@@ -677,9 +824,7 @@ def test_torchao_int8_weights_stream_bit_identical(version):
     x = torch.randn(4, 64, device = "cuda", dtype = torch.bfloat16)
     with torch.no_grad():
         ref(x)
-        want, ref_syncs = _count_syncs(
-            lambda: ref(x)
-        )  # syncs the resident int8 op does itself (torchao 0.17: 1)
+        want, ref_syncs = _count_syncs(lambda: ref(x))
         net(x)
         for _ in range(3):
             got, syncs = _count_syncs(lambda: net(x))
@@ -688,6 +833,92 @@ def test_torchao_int8_weights_stream_bit_identical(version):
             # torchao 0.17 int8 `to` drops non_blocking; offload must add no syncs
             assert syncs == ref_syncs
     assert pf.stats["prefetched"] > 0
-    go = pytest.importorskip("diffusers.hooks.group_offloading")
+    pytest.importorskip("diffusers.hooks.group_offloading")
+    from core.inference import diffusion_go_compat as go_compat
+
     # the torchao wrapper reports its onload device, so check the inner tensors
-    assert dm._placed_on(net.proj_in.weight, "cpu", go._is_torchao_tensor)
+    assert dm._placed_on(net.proj_in.weight, "cpu", go_compat.is_wrapper_or_false())
+
+
+def test_streamed_onload_of_a_compiled_wrapper_weight_does_not_swap(monkeypatch):
+    """swap_tensors refuses a weakref'd wrapper weight, as compile leaves it; none may be swapped."""
+    import weakref
+
+    two = pytest.importorskip("torch.testing._internal.two_tensor")
+    pf, groups, gpu = _frozen_gpu_prefetcher(monkeypatch, pinned = True, groups_n = 1, tensors = 1)
+    lin = torch.nn.Linear(8, 8)
+    w = lin.weight.detach().clone()
+    lin.weight = torch.nn.Parameter(two.TwoTensor(w, w.clone()), requires_grad = False)
+    torch._dynamo.reset()
+    compiled = torch.compile(lin, backend = "eager")
+    x = torch.randn(2, 8)
+    with torch.no_grad():
+        compiled(x)
+    # compile's weakref is gone by torch 2.12; hold one so swap_tensors would refuse.
+    held = weakref.ref(lin.weight)
+    assert weakref.getweakrefs(lin.weight)
+    host = two.TwoTensor(w + 1, w + 2)
+    monkeypatch.setattr(type(host), "is_pinned", lambda self: True, raising = False)
+    group = groups[0]
+    group.parameters = [lin.weight]
+    group.cpu_param_dict = {lin.weight: host}
+    monkeypatch.setattr(
+        op,
+        "_go",
+        lambda: types.SimpleNamespace(
+            _is_torchao_tensor = lambda t: isinstance(t, two.TwoTensor),
+            _swap_torchao_tensor = torch.utils.swap_tensors,
+        ),
+    )
+    param = lin.weight
+    pf._issue(group)
+    assert lin.weight is param
+    assert torch.equal(param.a, w + 1) and torch.equal(param.b, w + 2)
+    assert held() is param
+    with torch.no_grad():
+        got = compiled(x)
+    assert torch.equal(got, torch.nn.functional.linear(x, two.TwoTensor(w + 1, w + 2), lin.bias))
+    torch._dynamo.reset()
+
+
+def test_a_forward_that_raises_keeps_the_order_of_the_one_before():
+    whole, groups, _log = _cpu_prefetcher("abcdef", depth = 2)
+    _forward(whole, groups)
+    whole.stats["prefetched"] = 0
+    _forward(whole, groups)
+    pf, groups, log = _cpu_prefetcher("abcdef", depth = 2)
+    _forward(pf, groups)
+    order = list(pf.order)
+    pf.begin()
+    for g in groups[:2]:
+        pf.onload(g)
+    pf.end(aborted = True)
+    assert pf.order == order and not pf.ready and pf.inflight_bytes == 0
+    pf.stats["prefetched"] = 0
+    _forward(pf, groups)
+    assert pf.stats["prefetched"] == whole.stats["prefetched"] == 6
+    fresh, groups, _log = _cpu_prefetcher("abcdef", depth = 2)
+    fresh.begin()
+    fresh.onload(groups[0])
+    fresh.end(aborted = True)
+    assert fresh.order == []
+
+
+def test_the_hook_of_a_stream_tells_a_raise_from_an_end():
+    """torch gives an always-called hook None both on a raise and when the module returns None."""
+    seen = []
+
+    class Net(torch.nn.Module):
+        def forward(self, x):
+            if x is not None and x.sum() < 0:
+                raise ValueError
+            return x
+
+    net = Net()
+    hook = torch.compiler.disable(lambda _m, _a, out: seen.append(op.forward_raised(out)))
+    net.register_forward_hook(hook, always_call = True)
+    net(torch.ones(1))
+    with pytest.raises(ValueError):
+        net(-torch.ones(1))
+    assert net(None) is None
+    assert seen == [False, True, False]

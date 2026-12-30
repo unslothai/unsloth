@@ -608,8 +608,7 @@ test("leaving CPT does not report untouched adapter params as modified", async (
   );
 });
 
-// load_model_defaults returns {} on a YAML failure, so cptTargetModules falls back to live
-// state; the baseline must follow or the summary reports a phantom edit.
+// load_model_defaults returns {} on a YAML failure.
 test("an empty model config does not invent a modified target-modules setting", async () => {
   useTrainingConfigStore.getState().reset();
   useTrainingConfigStore

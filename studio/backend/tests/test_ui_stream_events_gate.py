@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""UI control frames are opt-in via X-Unsloth-Events: 1; strict OpenAI clients reject them."""
-
 from __future__ import annotations
 
 import ast
@@ -21,7 +19,7 @@ from core.inference.sse_control_frames import (
 )
 from routes.inference import (
     _LOCAL_TOOL_STREAM_STALL_KEEPALIVE_S,
-    UI_STREAM_EVENTS_HEADER,
+    UI_EVENTS_HEADER,
     _DroppedFrameKeepalive,
     _confirm_gate_has_no_channel,
     _launcher_tool_default_applies,
@@ -60,13 +58,13 @@ def test_no_header_means_clean_openai_stream():
 
 
 def test_header_opts_in():
-    req = _request([(UI_STREAM_EVENTS_HEADER.lower().encode(), b"1")])
+    req = _request([(UI_EVENTS_HEADER.lower().encode(), b"1")])
     assert _ui_stream_events_enabled(req) is True
 
 
 def test_other_header_values_do_not_opt_in():
     for value in (b"0", b"true", b"yes", b"", b" 1x"):
-        req = _request([(UI_STREAM_EVENTS_HEADER.lower().encode(), value)])
+        req = _request([(UI_EVENTS_HEADER.lower().encode(), value)])
         assert _ui_stream_events_enabled(req) is False, value
 
 
@@ -75,15 +73,13 @@ def test_none_request_is_refused():
 
 
 def test_background_generation_run_opts_into_control_frames():
-    # Durable runs replay SSE lines to the Studio UI, so they must carry the opt-in.
     from core.inference.chat_generation_runs import _background_request
     req = _background_request(app = None, run_id = "run-1", cancel_event = threading.Event())
     assert _ui_stream_events_enabled(req) is True
 
 
 def test_openai_stream_control_yields_are_gated():
-    # Every raw control-frame yield must sit behind the per-request opt-in; keepalive and
-    # error chunks are plain SSE and exempt.
+    # Keepalive and error chunks are exempt from the opt-in.
     src = inspect.getsource(produce_openai_chat_completions)
     lines = src.splitlines()
     control_yields = (
@@ -108,8 +104,7 @@ def test_openai_stream_control_yields_are_gated():
 
 
 def test_dropped_frames_still_pace_a_keepalive():
-    # A gated-off frame still restarts the keepalive wait; unpaced, a Cloudflare tunnel
-    # drops the stream at ~100s idle.
+    # Dropped frames must pace keepalives, or Cloudflare cuts idle streams at ~100s.
     keepalive = _DroppedFrameKeepalive(now = 0.0)
     assert keepalive.due(now = _LOCAL_TOOL_STREAM_STALL_KEEPALIVE_S - 0.01) is False
     assert keepalive.due(now = _LOCAL_TOOL_STREAM_STALL_KEEPALIVE_S) is True
@@ -118,15 +113,13 @@ def test_dropped_frames_still_pace_a_keepalive():
 
 
 def test_every_gated_frame_falls_back_to_a_keepalive():
-    # Dropping a frame must never mean writing nothing, so each opt-in branch carries the
-    # paced keepalive on its else side.
     src = inspect.getsource(produce_openai_chat_completions)
     gates = [
         node
         for node in ast.walk(ast.parse(src))
         if isinstance(node, ast.If)
         and "_ui_events" in ast.dump(node.test)
-        # Frame-emitting gates only; the opt-in also guards bookkeeping that writes nothing.
+        # The opt-in also guards bookkeeping that writes nothing.
         and any(isinstance(child, ast.Yield) for child in ast.walk(ast.Module(node.body, [])))
     ]
     assert gates, "the per-request control-frame gate disappeared from the producer"
@@ -144,7 +137,6 @@ def test_every_gated_frame_falls_back_to_a_keepalive():
 
 
 def test_control_frame_lines_are_recognised_by_type():
-    # Shared vocabulary so the passthrough relay and the local gate cannot drift.
     for frame in (
         "tool_start",
         "tool_end",
@@ -214,7 +206,6 @@ def test_a_streaming_request_that_can_never_prompt_is_not_refused():
 
 
 def test_a_request_that_can_run_no_tool_is_not_refused():
-    # The catalogue is withdrawn for tool_choice "none" or a spent budget.
     assert _confirm_gate_has_no_channel(_gate_payload(tool_choice = "none"), False) is False
     assert _confirm_gate_has_no_channel(_gate_payload(max_tool_calls_per_message = 0), False) is False
     assert _confirm_gate_has_no_channel(_gate_payload(max_tool_calls_per_message = 1), False) is True
@@ -236,8 +227,7 @@ _LIVE_SMOKE = Path(__file__).resolve().parent / "test_studio_api.py"
 
 
 def test_the_live_tool_smoke_sends_the_shape_the_examples_hand_out():
-    # Example 4 in the live smoke is the same curl the API keys tab shows, so it has to stay
-    # runnable in the same way.
+    # Live smoke example 4 is the API keys tab curl, so it must stay runnable.
     src = _LIVE_SMOKE.read_text(encoding = "utf-8")
     body = src[src.index("def test_curl_with_tools") :]
     body = body[: body.index("\ndef ")]
@@ -246,8 +236,7 @@ def test_the_live_tool_smoke_sends_the_shape_the_examples_hand_out():
 
 
 def test_the_bundled_api_examples_are_still_runnable():
-    # API keys tab snippets stream without control frames; without an explicit mode the
-    # gate would refuse them.
+    # API keys tab snippets stream without control frames, so need an explicit mode.
     src = _USAGE_EXAMPLES.read_text(encoding = "utf-8")
     tool_branches = src.count("enable_tools")
     assert tool_branches, "the tool variants disappeared from the examples"
@@ -272,25 +261,21 @@ def test_the_bundled_api_examples_are_still_runnable():
 
 
 def test_a_structured_type_field_does_not_crash_the_relay():
-    # A dict or list type value is unhashable, so the frozenset membership test would raise.
     for value in ('{"a": 1}', "[1, 2]", "3", "null", "true"):
         line = 'data: {"type": %s, "choices": []}' % value
         assert is_ui_control_sse_line(line) is False, line
 
 
 def test_the_loops_bare_status_frames_are_held_back_too():
-    # RAG autoinjection status frames carry no choices, so strict clients fail on them.
     assert is_ui_control_sse_line('data: {"type": "status", "text": "Searching: x"}') is True
     assert is_ui_control_sse_line('data: {"type": "status", "text": ""}') is True
     # usage and error are the provider's own vocabulary; a client reads them.
     assert is_ui_control_sse_line('data: {"type": "error", "error": {"message": "x"}}') is False
     assert is_ui_control_sse_line('data: {"type": "x", "usage": {"total_tokens": 3}}') is False
-    # A context_truncated chunk keeps its choices, so it is a chunk, not a frame.
     assert is_ui_control_sse_line('data: {"choices": [], "context_truncated": {}}') is False
 
 
 def test_a_call_the_server_runs_itself_is_not_offered_to_the_caller():
-    # Server-executed tool_calls relayed to a client would make it run the tool twice.
     assert (
         strip_server_executed_tool_call(
             'data: {"choices": [{"index": 0, "delta": {"tool_calls": [{"id": "c1"}]}}]}'
@@ -318,7 +303,7 @@ def test_a_call_the_server_runs_itself_is_not_offered_to_the_caller():
 
 
 def test_the_relay_only_strips_calls_the_loop_owns():
-    # On a plain proxy the calls are the caller's own, so the strip is gated on the loop.
+    # On a plain proxy the calls are the caller's own.
     src = inspect.getsource(_proxy_to_external_provider)
     assert "if not _ui_events and policy is not None:" in src
     assert "if not _ui_events and run_studio_tool_loop:" in src
@@ -337,8 +322,7 @@ def test_a_legacy_function_call_is_left_for_the_caller():
 
 
 def test_a_stop_that_only_looks_final_is_held_back_too():
-    # llama.cpp and vLLM finish good tool calls on "stop"; an empty "stop" chunk would end
-    # a client before the answer.
+    # llama.cpp and vLLM end good tool calls on stop; an empty stop chunk ends clients early.
     stripper = ServerToolCallStripper()
     call = (
         'data: {"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, '
@@ -348,7 +332,6 @@ def test_a_stop_that_only_looks_final_is_held_back_too():
     end = 'data: {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}'
 
     assert stripper.strip(call) is None
-    # Drop the closing "stop" too, or the caller ends the turn on an empty chunk.
     assert stripper.strip(end) is None
     answer = 'data: {"choices": [{"index": 0, "delta": {"content": "56088"}}]}'
     assert stripper.strip(answer) == answer
@@ -356,7 +339,7 @@ def test_a_stop_that_only_looks_final_is_held_back_too():
 
 
 def test_a_stop_the_loop_will_not_run_past_stays_final():
-    # The loop refuses to run calls cut by "length"/"content_filter", so that turn is last.
+    # The loop refuses to run calls cut by "length"/"content_filter".
     for reason in ("length", "content_filter"):
         stripper = ServerToolCallStripper()
         call = (
@@ -386,7 +369,6 @@ _ONE_CALL = [
 
 
 def test_a_call_co_emitted_with_its_finish_reason_is_still_held_back():
-    # Call and finish_reason on ONE line: raise the withheld flag before stripping.
     for reason in ("stop", "tool_calls"):
         stripper = ServerToolCallStripper()
         assert stripper.strip(_call_chunk({"tool_calls": _ONE_CALL}, reason)) is None
@@ -398,8 +380,7 @@ def test_a_call_co_emitted_with_its_finish_reason_is_still_held_back():
 
 
 def test_a_withheld_call_the_loop_never_runs_still_ends_the_stream():
-    # The loop can close without the promised turn; finish_reason is required (openai-node
-    # raises "missing finish_reason for choice 0").
+    # openai-node requires a finish_reason, even if the loop closes without the promised turn.
     stripper = ServerToolCallStripper()
     assert stripper.strip(_call_chunk({"tool_calls": _ONE_CALL})) is None
     assert stripper.strip(_call_chunk({}, "stop")) is None
@@ -413,20 +394,17 @@ def test_a_withheld_call_the_loop_never_runs_still_ends_the_stream():
 
 
 def test_an_empty_tool_calls_entry_counts_as_a_withheld_call():
-    # The strip removes the key whether or not truthy; the flag must read the same condition.
     stripper = ServerToolCallStripper()
     stripper.strip(_call_chunk({"tool_calls": []}))
     assert stripper.strip(_call_chunk({}, "stop")) is None
 
 
 def test_both_relays_send_a_finish_the_stripper_still_owes():
-    # A blanked terminal reason is only safe if something replaces it before [DONE].
     src = inspect.getsource(_proxy_to_external_provider)
     assert src.count("_tool_call_stripper.owed_terminal_chunk()") == 2
 
 
 def test_a_turn_with_no_withheld_call_keeps_its_own_stop():
-    # The state is per turn, not per stream: an ordinary turn must be relayed untouched.
     stripper = ServerToolCallStripper()
     for line in (
         'data: {"choices": [{"index": 0, "delta": {"content": "hi"}}]}',
@@ -436,8 +414,7 @@ def test_a_turn_with_no_withheld_call_keeps_its_own_stop():
 
 
 def test_a_process_wide_tools_on_flag_does_not_refuse_a_plain_request():
-    # --enable-tools fills the policy OVERRIDE slot, so the narrower default-only predicate
-    # would 400 every ordinary stream on that launcher.
+    # --enable-tools fills the OVERRIDE slot, so a default-only check would 400 plain streams.
     payload = _gate_payload(enable_tools = None, enabled_tools = None)
     for policy in (None, True):
         with mock.patch("state.tool_policy.get_tool_policy", return_value = policy):
@@ -450,14 +427,12 @@ def test_a_process_wide_tools_on_flag_does_not_refuse_a_plain_request():
 
 
 def test_a_disabled_tool_policy_can_never_prompt():
-    # --disable-tools vetoes even explicit enable_tools, so nothing can prompt.
     asked = _gate_payload(enable_tools = True, enabled_tools = ["python"])
     with mock.patch("state.tool_policy.get_tool_policy", return_value = False):
         assert _confirm_gate_has_no_channel(asked, False, ["python"]) is False
 
 
 def test_the_selected_catalog_beats_a_stale_mcp_flag():
-    # The resolved catalogue answers better than the mcp_enabled flag.
     payload = _gate_payload(mcp_enabled = True, enabled_tools = ["search_knowledge_base"])
     assert _confirm_gate_has_no_channel(payload, False) is True
     assert _confirm_gate_has_no_channel(payload, False, ["search_knowledge_base"]) is False
@@ -466,7 +441,6 @@ def test_the_selected_catalog_beats_a_stale_mcp_flag():
 
 
 def test_a_stripped_call_still_paces_a_keepalive():
-    # A long argument stream drops every fragment; the relay must still write something.
     src = inspect.getsource(_proxy_to_external_provider)
     assert src.count("_tool_call_stripper.strip(line)") == 2
     assert src.count("if line is None:") == 2
@@ -478,7 +452,6 @@ def test_a_stripped_call_still_paces_a_keepalive():
 
 
 def test_the_launcher_default_does_not_claim_a_stream_it_cannot_prompt(monkeypatch):
-    # A request that never mentions tools asked for plain chat; gating it would 400 or park.
     from state import tool_policy
 
     monkeypatch.setattr(tool_policy, "get_tool_policy", lambda: None)
@@ -496,13 +469,11 @@ def test_the_launcher_default_does_not_claim_a_stream_it_cannot_prompt(monkeypat
 
 
 def test_both_local_branches_consult_the_launcher_default_rule():
-    # The suppression has to happen where tools are switched on, or the loop still opens.
     src = inspect.getsource(produce_openai_chat_completions)
     assert src.count("_launcher_tool_default_applies(payload, _ui_events)") == 2
 
 
 def test_the_mlx_counter_honours_tool_choice_none():
-    # tool_choice "none" withdraws the catalogue, so the count must not price schemas.
     from routes import inference as inf
 
     src = inspect.getsource(inf._mlx_count_chat_tokens)
@@ -511,8 +482,7 @@ def test_the_mlx_counter_honours_tool_choice_none():
 
 
 def test_tool_choice_none_withdraws_the_catalogue_but_not_the_capability():
-    # _sf_template_tools picks the template branch READ; following tool_choice there drops
-    # tool_calls history. Withdrawal belongs to _sf_tools_on/_sf_tools_to_use.
+    # Following tool_choice in _sf_template_tools would drop tool_calls history.
     src = inspect.getsource(produce_openai_chat_completions)
     detect = src[src.index("_sf_template_tools = ") :][:400]
     assert 'payload.tool_choice != "none"' not in detect
@@ -521,7 +491,6 @@ def test_tool_choice_none_withdraws_the_catalogue_but_not_the_capability():
 
 
 def test_a_withheld_call_always_leaves_the_caller_a_finish_reason():
-    # [DONE] alone offers no finish_reason to remove; still mint one (openai-node requires it).
     stripper = ServerToolCallStripper()
     call = 'data: {"id": "c", "choices": [{"index": 0, "delta": {"tool_calls": [{"id": "x"}]}}]}'
     assert stripper.strip(call) is None
@@ -531,8 +500,6 @@ def test_a_withheld_call_always_leaves_the_caller_a_finish_reason():
 
 
 def test_a_removed_reason_owes_a_terminal_even_with_no_call_to_latch_onto():
-    # finish_reason "tool_calls" without an emitted call (llama.cpp/vLLM bugs) must still
-    # leave a debt.
     stripper = ServerToolCallStripper()
     stripper.strip('data: {"id": "c", "choices": [{"index": 0, "delta": {"content": "hi"}}]}')
     stripper.strip(
@@ -562,7 +529,6 @@ def test_a_legacy_finish_after_a_structured_call_is_withheld_too():
     )
     assert out is None or '"function_call"' not in out
 
-    # A genuine legacy call is the caller's; pending keys on "tool_calls".
     legacy = ServerToolCallStripper()
     passed = legacy.strip(
         'data: {"id": "c", "choices": [{"index": 0, "delta": {"function_call":'
@@ -577,7 +543,6 @@ def test_a_legacy_finish_after_a_structured_call_is_withheld_too():
 
 
 def test_bypass_still_exempts_a_non_streaming_request():
-    # Losing the bypass conjunct would 400 full-access non-streaming runs.
     for extra in ({}, {"permission_mode": "full"}):
         payload = _gate_payload(
             stream = False, bypass_permissions = True, confirm_tool_calls = True, **extra
@@ -628,8 +593,6 @@ def test_external_provider_relay_drops_control_frames_too():
 
 
 def test_a_safetensors_stream_that_disabled_tool_calls_opens_no_loop(monkeypatch):
-    # tool_choice "none" is exempted from needing a channel; the safetensors/MLX branch
-    # must not open the loop then, or the first high-risk call parks for the hour.
     import asyncio
 
     from core.inference.api_monitor import ApiMonitor

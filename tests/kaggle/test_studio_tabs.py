@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Each TAB_ENDPOINTS path must resolve to a declared route, since a typo 404s like a missing router."""
-
 from __future__ import annotations
 
 import ast
@@ -63,9 +61,6 @@ def test_the_assertion_exists_and_is_driven_from_the_run():
 
 
 def test_every_endpoint_resolves_to_a_route_that_exists():
-    """The rule that turns a list of strings into a check. A typo'd path 404s
-    exactly like a missing router, so the payload would go red naming a tab
-    that is perfectly fine."""
     prefixes = _mounted_prefixes()
     declared = _declared_get_paths()
     unresolved = []
@@ -85,14 +80,11 @@ def test_the_four_tabs_the_directive_names_are_all_covered():
 
 
 def test_it_does_not_use_an_endpoint_that_404s_by_design():
-    """`/jobs/current` raises 404 when no job is running. Using it would make
-    this red on correct behaviour, which is how a check gets switched off."""
+    """/api/data-recipe/jobs/current 404s by design when idle."""
     assert all(path != "/api/data-recipe/jobs/current" for _, path in _endpoints())
 
 
 def test_a_404_is_distinguished_from_other_failures():
-    """A 500 is a live route with a broken handler; a 404 is a route that does
-    not exist. They send a reader to different places."""
     func = _func("assert_tabs")
     tests = [ast.unparse(n.test) for n in ast.walk(func) if isinstance(n, ast.If)]
     assert any(t == "code == 404" for t in tests)
@@ -100,8 +92,7 @@ def test_a_404_is_distinguished_from_other_failures():
 
 
 def test_a_200_that_is_not_a_json_object_fails():
-    """Most of these are declared with a response_model, so a bare string or a
-    null means something is standing in for the real handler."""
+    """Most routes declare a response_model, so a string or null means a stub."""
     func = _func("assert_tabs")
     assert any(
         "isinstance(body, (dict, list))" in ast.unparse(n.test)
@@ -119,7 +110,6 @@ def test_an_endpoint_that_raises_is_a_failure_rather_than_a_skip():
 
 
 def test_it_runs_before_the_long_training_phase():
-    """These need only a logged-in session. Behind a 20-minute training run, a
-    training failure hides whether the tabs exist at all."""
+    """A training failure must not hide missing tabs."""
     body = _body("execute")
     assert body.index("self.assert_tabs()") < body.index("self.assert_training()")

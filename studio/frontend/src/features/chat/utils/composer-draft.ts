@@ -1,31 +1,91 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// One draft shared by every chat, so the last thing typed follows the user. The chat-draft prefix
-// is what the account switch clears (account-transition.ts).
+import { addDraftFiles, draftFiles, savedFilesAreOurs, forgetDraftFiles, hasDraftFiles, keepDraftFiles, returnDraftFiles, takeDraftFiles } from "./draft-files.ts";
+import { noteOutsideText, typedSitesIn } from "./typed-sites.ts";
+
+// account-transition.ts clears chat-draft prefix on account switch.
 const DRAFT_KEY = "chat-draft:latest";
 const PASTE_DRAFT_KEY = "chat-draft-pastes:latest";
-// Pre-upgrade per-chat drafts: adopted when their chat opens, removed with their chat.
 const LEGACY_DRAFT_PREFIX = "chat-draft:";
 const LEGACY_PASTE_DRAFT_PREFIX = "chat-draft-pastes:";
+const TYPED_SITES_PREFIX = "chat-draft-typed-sites:";
+export const NEW_CHAT_DRAFT_ID = "__new__";
+export const NEW_COMPARE_DRAFT_ID = "__compare_new__";
+export const QUERY_DRAFT_ID_PREFIX = "query-";
 
-export function composerDraftKey(): string {
-  return DRAFT_KEY;
+const TEMPORARY_DRAFT_ID_PREFIX = "temporary-";
+
+export function isQueryDraftId(threadId: string | null | undefined): threadId is string {
+  return threadId?.startsWith(QUERY_DRAFT_ID_PREFIX) ?? false;
 }
 
-// Pasted attachments live in their own slot rather than inside the text draft, so typing never
-// rewrites a paste that can run to megabytes.
-export function composerPasteDraftKey(): string {
-  return PASTE_DRAFT_KEY;
+function slotId(key: string): string {
+  return key.slice(key.indexOf(":") + 1);
+}
+
+export function isTemporaryDraft(idOrKey: string): boolean {
+  return idOrKey.startsWith(TEMPORARY_DRAFT_ID_PREFIX) || slotId(idOrKey).startsWith(TEMPORARY_DRAFT_ID_PREFIX);
+}
+
+type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+const NO_STORAGE = { getItem: () => null, setItem() {}, removeItem() {} };
+
+function storageFor(key: string): DraftStorage {
+  if (isTemporaryDraft(key)) return NO_STORAGE;
+  return isQueryDraftId(slotId(key)) ? window.sessionStorage : window.localStorage;
+}
+
+const seen = new Map<string, string | null>();
+
+export function readComposerDraft(key: string): string | null {
+  try {
+    const value = storageFor(key).getItem(key);
+    seen.set(key, value);
+    return value;
+  } catch {
+    return null;
+  }
+}
+
+function readDraftText(key: string): string {
+  const text = readComposerDraft(key) ?? "";
+  const typedSites = readComposerDraft(TYPED_SITES_PREFIX + slotId(key));
+  if (typedSites) noteOutsideText(text, parsePastes(typedSites));
+  return text;
+}
+
+function storeSlot(storage: DraftStorage, key: string, value: string | null): void {
+  if (value === null) storage.removeItem(key);
+  else storage.setItem(key, value);
+}
+
+function writeSlot(key: string, value: string | null): void {
+  storeSlot(storageFor(key), key, value);
+  seen.set(key, value);
+}
+
+function slotIsOurs(key: string): boolean {
+  try {
+    return storageFor(key).getItem(key) === (seen.get(key) ?? null);
+  } catch {
+    return true;
+  }
+}
+
+export function composerDraftKey(threadId: string, shared = false): string {
+  return shared ? DRAFT_KEY : `${LEGACY_DRAFT_PREFIX}${threadId}`;
+}
+
+export function composerPasteDraftKey(threadId: string, shared = false): string {
+  return shared ? PASTE_DRAFT_KEY : `${LEGACY_PASTE_DRAFT_PREFIX}${threadId}`;
 }
 
 export function readPasteDraft(key: string): string[] {
-  let raw: string | null = null;
-  try {
-    raw = window.localStorage.getItem(key);
-  } catch {
-    return [];
-  }
+  return parsePastes(readComposerDraft(key));
+}
+
+function parsePastes(raw: string | null): string[] {
   if (!raw) return [];
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -36,89 +96,188 @@ export function readPasteDraft(key: string): string[] {
   }
 }
 
-// This tab's pastes once it saves any, as `latest` is for its text.
 let latestPastes: string[] | null = null;
+const perChatPastes = new Map<string, string[]>();
 
-export function latestPasteDraft(): string[] {
-  return latestPastes !== null ? [...latestPastes] : readPasteDraft(PASTE_DRAFT_KEY);
+export function latestPasteDraft(key = PASTE_DRAFT_KEY): string[] {
+  if (key === PASTE_DRAFT_KEY) {
+    return latestPastes !== null ? [...latestPastes] : readPasteDraft(key);
+  }
+  if (!perChatPastes.has(key)) perChatPastes.set(key, readPasteDraft(key));
+  return [...perChatPastes.get(key)!];
 }
 
-// A quota error here leaves the text draft untouched, hence separate slots.
+export function draftTextWaits(key: string): boolean {
+  return latestDraft(key) !== "" || latestPasteDraft(composerPasteDraftKey(slotId(key))).length > 0;
+}
+
 export function writePasteDraft(key: string, pastes: readonly string[]): void {
   if (key === PASTE_DRAFT_KEY) latestPastes = [...pastes];
+  else {
+    const id = slotId(key);
+    if (deletedDraftIds.has(id)) return;
+    perChatPastes.set(key, [...pastes]);
+    if (pastes.length > 0) noteTyped(id);
+  }
   try {
-    if (pastes.length > 0) {
-      window.localStorage.setItem(key, JSON.stringify(pastes));
-    } else {
-      window.localStorage.removeItem(key);
-    }
+    writeSlot(key, pastes.length > 0 ? JSON.stringify(pastes) : null);
   } catch {
-    // ignore write failures
   }
 }
 
-// localStorage throws when unavailable or full, so all access is best-effort.
-export function readComposerDraft(key: string): string | null {
-  try {
-    return window.localStorage.getItem(key);
-  } catch {
-    return null;
-  }
+export function stageComposerDraft(key: string, text: string): void {
+  const id = slotId(key);
+  if (key === DRAFT_KEY || deletedDraftIds.has(id)) return;
+  perChatDrafts.set(key, text);
+  if (text) noteTyped(id);
+}
+
+// Staged saves must not recreate adopted or deleted slots.
+export function flushComposerDraft(key: string, text: string): void {
+  if (key !== DRAFT_KEY && perChatDrafts.get(key) !== text) return;
+  writeComposerDraft(key, text);
 }
 
 export function writeComposerDraft(key: string, text: string): void {
-  try {
-    if (text.length > 0) window.localStorage.setItem(key, text);
-    else window.localStorage.removeItem(key);
-  } catch {
-    // ignore write failures
+  if (key !== DRAFT_KEY) {
+    if (deletedDraftIds.has(slotId(key))) return;
+    perChatDrafts.set(key, text);
   }
+  try {
+    writeSlot(key, text || null);
+    const typedSites = typedSitesIn(text);
+    writeSlot(TYPED_SITES_PREFIX + slotId(key), typedSites && JSON.stringify(typedSites));
+  } catch {
+  }
+  if (text) storeMemoryOff(key);
 }
 
-// A draft saved per chat before the shared slot existed becomes the shared draft when that chat
-// opens and nothing newer is waiting, so an upgrade never loses unsent text. True if it did.
-export function adoptLegacyDraft(threadId: string | null): boolean {
-  // Text typed this session and not yet saved is newer than any old slot.
-  if (latest) return false;
-  const id = threadId ?? "__new__";
+const MEMORY_OFF_PREFIX = "chat-draft-memory-off:";
+// Storage seeds a tab once, as it does the text.
+const memoryOff = new Map<string, boolean>();
+const pendingFiles = new Map<string, Promise<readonly File[]>>();
+
+export function draftMemoryIsOff(key: string): boolean {
+  if (!memoryOff.has(key)) memoryOff.set(key, readComposerDraft(MEMORY_OFF_PREFIX + slotId(key)) !== null);
+  return memoryOff.get(key)! || pendingFiles.has(key);
+}
+
+export function keepDraftMemoryOff(key: string, off: boolean): void {
+  if (off && deletedDraftIds.has(slotId(key))) return;
+  pendingFiles.delete(key);
+  memoryOff.set(key, off);
+  storeMemoryOff(key);
+}
+
+// Store Off at once, On only over this tab's own draft: another tab may have stored a private one.
+function storeMemoryOff(key: string): void {
+  const off = memoryOff.get(key);
+  if (off === undefined || pendingFiles.has(key)) return;
+  const stored = MEMORY_OFF_PREFIX + slotId(key);
+  if (off) {
+    // A new token invalidates pending clears in other tabs.
+    try {
+      storageFor(stored).setItem(stored, String(Math.random()));
+    } catch {}
+    return;
+  }
+  const token = readComposerDraft(stored);
+  if (token === null) return;
+  void savedFilesAreOurs(key).then((filesAreOurs) => {
+    if (!filesAreOurs || readComposerDraft(stored) !== token || memoryOff.get(key) !== false) return;
+    try {
+      if ((storageFor(key).getItem(key) ?? "") !== latestDraft(key)) return;
+      const pasteKey = composerPasteDraftKey(slotId(key));
+      const pastes = parsePastes(storageFor(pasteKey).getItem(pasteKey));
+      if (JSON.stringify(pastes) === JSON.stringify(latestPasteDraft(pasteKey))) storageFor(stored).removeItem(stored);
+    } catch {}
+  });
+}
+
+/** Until files save, a tab with older ones can clear the choice, so store Off again after. */
+export async function saveDraftFiles(key: string, files: readonly File[], append = false): Promise<void> {
+  await (append ? addDraftFiles : keepDraftFiles)(key, files);
+  if (draftMemoryIsOff(key) && !pendingFiles.has(key)) keepDraftMemoryOff(key, true);
+}
+
+export function moveDraftMemoryOff(from: string, to: string): void {
+  const off = draftMemoryIsOff(from);
+  const filesOff = !off && draftMemoryIsOff(to);
+  keepDraftMemoryOff(from, false);
+  if (!filesOff) return keepDraftMemoryOff(to, off);
+  memoryOff.set(to, false);
+  const pending = draftFiles(to);
+  pendingFiles.set(to, pending);
+  void pending.then((files) => {
+    if (pendingFiles.get(to) === pending) keepDraftMemoryOff(to, files.length > 0);
+  });
+}
+
+export function pendingMemoryFiles(key: string) {
+  return pendingFiles.get(key);
+}
+
+export function adoptLegacyDraft(threadId: string | null, overwrite = false): boolean {
+  if (latest && !overwrite) return false;
+  const id = threadId ?? NEW_CHAT_DRAFT_ID;
   try {
     const storage = window.localStorage;
-    const text = storage.getItem(`${LEGACY_DRAFT_PREFIX}${id}`);
-    const pastes = storage.getItem(`${LEGACY_PASTE_DRAFT_PREFIX}${id}`);
+    const textKey = composerDraftKey(id);
+    const pasteKey = composerPasteDraftKey(id);
+    const cachedText = perChatDrafts.get(textKey);
+    const cachedPastes = perChatPastes.get(pasteKey);
+    const text = cachedText !== undefined ? cachedText || null : storageFor(textKey).getItem(textKey);
+    const pastes =
+      cachedPastes !== undefined
+        ? cachedPastes.length > 0 ? JSON.stringify(cachedPastes) : null
+        : storageFor(pasteKey).getItem(pasteKey);
     if (text === null && pastes === null) return false;
-    let adopted = false;
-    if (storage.getItem(DRAFT_KEY) === null && storage.getItem(PASTE_DRAFT_KEY) === null) {
-      if (text !== null) storage.setItem(DRAFT_KEY, text);
-      try {
-        if (pastes !== null) storage.setItem(PASTE_DRAFT_KEY, pastes);
-      } catch (error) {
-        // All or nothing: a text-only copy would make the next try skip, dropping the paste.
-        storage.removeItem(DRAFT_KEY);
-        throw error;
-      }
-      adopted = true;
-      seeded = null;
-      latestPastes = null;
+    const prevText = storage.getItem(DRAFT_KEY);
+    const prevPastes = storage.getItem(PASTE_DRAFT_KEY);
+    if (!overwrite && (prevText !== null || prevPastes !== null)) return false;
+    try {
+      storeSlot(storage, DRAFT_KEY, text);
+      storeSlot(storage, PASTE_DRAFT_KEY, pastes);
+      storeSlot(storage, TYPED_SITES_PREFIX + slotId(DRAFT_KEY), storageFor(textKey).getItem(TYPED_SITES_PREFIX + id));
+    } catch {
+      // A partial copy would block the next adoption attempt.
+      storeSlot(storage, DRAFT_KEY, prevText);
+      storeSlot(storage, PASTE_DRAFT_KEY, prevPastes);
+      return false;
     }
-    storage.removeItem(`${LEGACY_DRAFT_PREFIX}${id}`);
-    storage.removeItem(`${LEGACY_PASTE_DRAFT_PREFIX}${id}`);
-    return adopted;
+    latest = text ?? "";
+    seeded = null;
+    latestPastes = parsePastes(pastes);
+    moveDraftMemoryOff(textKey, DRAFT_KEY);
+    dropPerChatDraft(id);
+    return true;
   } catch {
     return false;
   }
 }
 
-// The chat composer stays mounted, hidden, under Compare's, so every composer publishes its text
-// here and hears the others; `latestDraft` is ahead of the debounced save. Other open tabs are
-// never heard (#15782): the saved slot only seeds a tab once, for a reload or a new tab.
 type DraftListener = (text: string, source: symbol) => void;
 const draftListeners = new Set<DraftListener>();
 let latest: string | null = null;
 let seeded: string | null = null;
+const perChatDrafts = new Map<string, string>();
+let lastTypedDraftId: string | null = null;
 
-export function latestDraft(): string {
+function noteTyped(threadId: string): void {
+  if (!isQueryDraftId(threadId) && !isTemporaryDraft(threadId)) lastTypedDraftId = threadId;
+}
+
+export function adoptCurrentDraft(): boolean {
+  return lastTypedDraftId !== null && adoptLegacyDraft(lastTypedDraftId, true);
+}
+
+export function latestDraft(key = DRAFT_KEY): string {
+  if (key !== DRAFT_KEY) {
+    if (!perChatDrafts.has(key)) perChatDrafts.set(key, readDraftText(key));
+    return perChatDrafts.get(key)!;
+  }
   if (latest !== null) return latest;
-  seeded ??= readComposerDraft(DRAFT_KEY) ?? "";
+  seeded ??= readDraftText(DRAFT_KEY);
   return seeded;
 }
 
@@ -136,12 +295,100 @@ export function subscribeDraft(source: symbol, listener: (text: string) => void)
   return () => draftListeners.delete(wrapped);
 }
 
-// A deleted chat's leftover per-chat draft; never the shared one.
+// Late autosaves must not reopen a deleted chat's slot.
+const deletedDraftIds = new Set<string>();
+
 export function clearComposerDraft(threadId: string): void {
+  deletedDraftIds.add(threadId);
+  dropPerChatDraft(threadId);
+}
+
+export function closeComposerDraft(threadId: string): void {
+  deletedDraftIds.add(threadId);
+}
+
+export function composerDraftClosed(threadId: string): boolean {
+  return deletedDraftIds.has(threadId);
+}
+
+export function reopenComposerDraft(threadId: string): void {
+  deletedDraftIds.delete(threadId);
+}
+
+function dropPerChatDraft(threadId: string): void {
+  if (lastTypedDraftId === threadId) lastTypedDraftId = null;
+  const textKey = composerDraftKey(threadId);
+  const pasteKey = composerPasteDraftKey(threadId);
+  perChatDrafts.delete(textKey);
+  perChatPastes.delete(pasteKey);
+  memoryOff.delete(textKey);
+  pendingFiles.delete(textKey);
+  void keepDraftFiles(textKey, []);
   try {
-    window.localStorage.removeItem(`${LEGACY_DRAFT_PREFIX}${threadId}`);
-    window.localStorage.removeItem(`${LEGACY_PASTE_DRAFT_PREFIX}${threadId}`);
-  } catch {
-    // ignore
+    for (const key of [textKey, pasteKey, MEMORY_OFF_PREFIX + threadId, TYPED_SITES_PREFIX + threadId]) storageFor(key).removeItem(key);
+  } catch {}
+}
+
+type Draft = { text: string; pastes: string[]; files: Promise<readonly File[]>; memoryOff: boolean };
+const beforeTemporary = new Map<string, Draft | null>();
+const RETURNED = Symbol("draft of a chat that is no longer temporary");
+
+export function temporaryDraftId(nonce: string | null | undefined): string | null {
+  return nonce && beforeTemporary.has(nonce) ? TEMPORARY_DRAFT_ID_PREFIX + nonce : null;
+}
+
+export function isSentTemporaryChat(nonce: string | null | undefined): boolean {
+  return !!nonce && beforeTemporary.get(nonce) === null;
+}
+
+export function takeDraftIntoMemory(nonce: string): void {
+  const from = isQueryDraftId(nonce) ? nonce : NEW_CHAT_DRAFT_ID;
+  const to = TEMPORARY_DRAFT_ID_PREFIX + nonce;
+  const textKey = composerDraftKey(from);
+  const pasteKey = composerPasteDraftKey(from);
+  const text = latestDraft(textKey);
+  const pastes = latestPasteDraft(pasteKey);
+  const off = draftMemoryIsOff(textKey);
+  beforeTemporary.set(nonce, { text, pastes, files: takeDraftFiles(textKey, composerDraftKey(to)), memoryOff: off });
+  writeComposerDraft(composerDraftKey(to), text);
+  writePasteDraft(composerPasteDraftKey(to), pastes);
+  if (slotIsOurs(textKey)) writeComposerDraft(textKey, "");
+  else perChatDrafts.delete(textKey);
+  if (slotIsOurs(pasteKey)) writePasteDraft(pasteKey, []);
+  else perChatPastes.delete(pasteKey);
+  if (off && perChatDrafts.has(textKey) && perChatPastes.has(pasteKey)) keepDraftMemoryOff(textKey, false);
+  else memoryOff.delete(textKey);
+  if (lastTypedDraftId === from) lastTypedDraftId = null;
+}
+
+export function returnDraftFromMemory(nonce: string, shared: boolean): boolean {
+  const before = beforeTemporary.get(nonce);
+  if (!before) return true;
+  const id = isQueryDraftId(nonce) ? nonce : NEW_CHAT_DRAFT_ID;
+  const textKey = composerDraftKey(id, shared);
+  const pasteKey = composerPasteDraftKey(id, shared);
+  const waiting = () => draftTextWaits(textKey) || hasDraftFiles(textKey);
+  if (waiting()) return false;
+  memoryOff.delete(textKey);
+  if (!(slotIsOurs(textKey) && slotIsOurs(pasteKey))) {
+    if (shared) latest = seeded = latestPastes = null;
+    perChatDrafts.delete(textKey);
+    perChatPastes.delete(pasteKey);
+    forgetDraftFiles(textKey);
   }
+  if (waiting()) return false;
+  if (before.memoryOff) keepDraftMemoryOff(textKey, true);
+  if (shared) publishDraft(before.text, RETURNED);
+  stageComposerDraft(textKey, before.text);
+  if (before.text) writeComposerDraft(textKey, before.text);
+  if (before.pastes.length > 0) writePasteDraft(pasteKey, before.pastes);
+  returnDraftFiles(textKey, before.files);
+  beforeTemporary.delete(nonce);
+  dropPerChatDraft(TEMPORARY_DRAFT_ID_PREFIX + nonce);
+  return true;
+}
+
+export function endTemporaryDraft(draftId: string): void {
+  beforeTemporary.set(draftId.slice(TEMPORARY_DRAFT_ID_PREFIX.length), null);
+  dropPerChatDraft(draftId);
 }

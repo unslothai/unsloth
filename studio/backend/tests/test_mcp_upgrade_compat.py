@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Studio's fastmcp>=4.1.5,<5 has no lockfile, so these check the installed version."""
-
 from __future__ import annotations
 
 import importlib
@@ -22,8 +20,7 @@ ENV = "UNSLOTH_STUDIO_MAX_MCP_SESSIONS"
 
 
 def test_the_old_close_name_still_works():
-    """close_stdio_sessions had no underscore, so treat it as callable from
-    outside this module even though nothing in-repo does."""
+    """close_stdio_sessions stays public for outside callers."""
     assert mcp_client.close_stdio_sessions is mcp_client.close_mcp_sessions
     mcp_client.close_stdio_sessions()
 
@@ -43,8 +40,7 @@ def test_unset_falls_back_to_the_default():
 
 
 def test_a_deployment_that_set_the_legacy_name_keeps_its_value(monkeypatch):
-    """The cap now covers HTTP too, but silently reverting someone's tuning to 32
-    would be a worse surprise than the name being stale."""
+    """A tuned value under the stale legacy env name must not reset to 32."""
     monkeypatch.setenv(LEGACY_ENV, "7")
     assert mcp_client._max_sessions_from_env() == 7
 
@@ -79,9 +75,6 @@ def test_the_transports_this_code_builds_still_exist():
 
 
 def test_only_stdio_answers_the_liveness_probe():
-    """_transport_dead is the reason the HTTP idle recheck exists. If a future
-    fastmcp gives the HTTP transports a real probe, this test fails and the
-    recheck can become cheaper."""
     from fastmcp.client.transports import SSETransport, StreamableHttpTransport
     for cls in (StreamableHttpTransport, SSETransport):
         transport = cls(url = "https://x.test/mcp")
@@ -96,23 +89,30 @@ def test_the_installed_fastmcp_meets_the_declared_floor():
     assert (major, minor) >= (4, 1), f"fastmcp {version} is below the declared >=4.1.5"
 
 
-def test_tool_errors_are_still_distinguishable_from_transport_errors():
-    """The whole keep-or-drop-the-session decision rests on this import."""
-    from fastmcp.exceptions import ToolError
+def test_the_middleware_hooks_tool_access_overrides_still_exist():
+    from fastmcp.exceptions import PromptError
+    from fastmcp.server.middleware import Middleware
 
+    from studio_mcp.tool_access import StudioToolAccess
+
+    for hook in ("on_list_tools", "on_call_tool", "on_list_prompts", "on_get_prompt"):
+        assert callable(getattr(Middleware, hook, None)), hook
+        assert hook in vars(StudioToolAccess), hook
+    assert issubclass(PromptError, Exception)
+
+
+def test_tool_errors_are_still_distinguishable_from_transport_errors():
+    from fastmcp.exceptions import ToolError
     assert mcp_client._is_tool_error(ToolError("nope")) is True
     assert mcp_client._is_tool_error(RuntimeError("stream closed")) is False
 
 
 def test_a_row_without_use_oauth_is_treated_as_non_oauth():
-    """The column was backfilled by an ALTER on an existing table, so old rows
-    can read as None rather than 0."""
+    """Old rows backfilled by ALTER can read use_oauth as None."""
     assert bool({"url": "https://x.test/mcp"}.get("use_oauth")) is False
 
 
 def test_header_identity_survives_a_rewritten_headers_dict():
-    """A row re-saved with the same headers in another key order must not look
-    like a different server and drop the live session."""
     a = mcp_client._headers_key({"Authorization": "Bearer x", "X-Trace": "1"})
     b = mcp_client._headers_key({"X-Trace": "1", "Authorization": "Bearer x"})
     assert a == b

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 Klein's hosted pre-quantized Qwen3-VL-4B text encoders: fp8 layerwise and int8 ConvRot, both variants."""
-
 from __future__ import annotations
 
 import json
@@ -42,7 +40,7 @@ def _names(stem):
 
 
 def _config():
-    """A tiny Qwen3-VL with the real 4B's TIED embedding (tie_word_embeddings: true in text_encoder/config.json)."""
+    """Tiny Qwen3-VL with a tied embedding, like the real 4B's text_encoder/config.json."""
     from transformers.models.qwen3_vl.configuration_qwen3_vl import (
         Qwen3VLConfig,
         Qwen3VLTextConfig,
@@ -121,7 +119,7 @@ def _write(
 
 
 def _int8_state(encoder):
-    """scripts/build_te_int8_convrot_checkpoint.py's layout: projections int8 + scale + comfy_quant, no lm_head."""
+    """Mirrors the layout of scripts/build_te_int8_convrot_checkpoint.py."""
     import re
 
     lin = re.compile(
@@ -152,7 +150,6 @@ def _int8_state(encoder):
 
 
 def _fp8_state(encoder):
-    # _cast_fp8 is diffusers' layerwise casting; the fp8 file it writes is what the loader is checked against.
     pytest.importorskip("diffusers.hooks")
     from core.inference.diffusion_precision import _cast_fp8
 
@@ -162,7 +159,6 @@ def _fp8_state(encoder):
 
 @pytest.fixture
 def mirror(tmp_path, monkeypatch):
-    """Both variants' files in a local mirror (one encoder, so the same bytes under each repo's names)."""
     monkeypatch.setattr(ps, "_torchao_helpers", lambda: None)
     import transformers
 
@@ -196,11 +192,12 @@ def _pipe_kwargs(
     mode,
     target = CUDA_BF16,
     logger = None,
+    base = None,
 ):
     fam = detect_family("", override = family)
     return tpq.te_prequant_pipe_kwargs(
         fam,
-        fam.base_repo,
+        base or fam.base_repo,
         te_quant_mode = mode,
         target = target,
         dtype = torch.float32,
@@ -228,23 +225,47 @@ def test_filenames_follow_the_qwen_image_2_1_pattern_per_variant(family):
     assert tpq.te_candidate_filenames(int8["text_encoder"]) == _names(stem)
     fp8 = tpq.te_prequant_sources_for_base(fam, base, te_quant_mode = "fp8", target = CUDA_BF16)
     assert tpq.te_candidate_filenames(fp8["text_encoder"]) == _names(stem)[1:]
-    # The ungated unsloth mirror of the base resolves the same artifact.
     mirror_id = base.replace("black-forest-labs/", "unsloth/")
     assert (
         tpq.te_prequant_sources_for_base(fam, mirror_id, te_quant_mode = "int8", target = CUDA_BF16)
         == int8
     )
-    # MPS takes the int8 file alone and budgets it at its own measured share.
+    # MPS takes only the int8 file and budgets it at its own measured share.
     mps = tpq.te_prequant_sources_for_base(fam, base, te_quant_mode = "int8", target = MPS_BF16)
     assert tpq.te_candidate_filenames(mps["text_encoder"]) == _names(stem)[:1]
     assert tpq.te_int8_convrot_budget_scale(fam) >= 5_247_076_320 / 8_875_719_344
 
 
 def test_one_encoder_serves_both_variants():
-    # The distilled and base text_encoder/ shards are byte-identical, so either base id validates the other's file.
+    # The distilled and base text_encoder/ shards are byte-identical.
     assert tpq.te_base_equivalent(DISTILLED, BASE)
     assert tpq.te_base_equivalent("unsloth/flux-3-image-klein-FP8", BASE)
     assert not tpq.te_base_equivalent(DISTILLED, "Qwen/Qwen-Image-2.1")
+    # Both variants' hosted file records the distilled base.
+    assert tpq.te_base_equivalent(DISTILLED, "unsloth/flux-3-image-klein-base")
+    assert tpq.te_base_equivalent("unsloth/flux-3-image-klein", "unsloth/flux-3-image-klein-base")
+    assert tpq.te_base_equivalent("unsloth/flux-3-image-klein-base", DISTILLED)
+    assert not tpq.te_base_equivalent("unsloth/flux-3-image-klein-base", "Qwen/Qwen-Image-2.1")
+
+
+_LOAD_IDS = [
+    (family, load_id)
+    for family, (base, repo, _stem) in sorted(VARIANTS.items())
+    for load_id in (base, repo, base.replace("black-forest-labs/", "unsloth/"))
+]
+
+
+@pytest.mark.parametrize("family,load_id", _LOAD_IDS)
+@pytest.mark.parametrize("mode", ["int8", "fp8"])
+def test_every_load_id_loads_the_hosted_encoder(mirror, family, load_id, mode):
+    """The loader must accept every base id the planner accepts, or the load fails."""
+    fam = detect_family("", override = family)
+    planned = tpq.te_prequant_sources_for_base(fam, load_id, te_quant_mode = mode, target = CUDA_BF16)
+    assert "text_encoder" in planned
+    log = _Log()
+    encoder = _pipe_kwargs(family, mode, logger = log, base = load_id)["text_encoder"]
+    assert getattr(encoder, tpq.TE_PREQUANT_SCHEME_ATTR) == mode
+    assert not any("checkpoint base" in line for line in log.lines), log.lines
 
 
 @pytest.mark.parametrize("family", sorted(VARIANTS))
@@ -261,7 +282,6 @@ def test_int8_convrot_encoder_loads_with_the_int8_format(mirror, family):
     layers = encoder.model.language_model.layers
     assert sum(isinstance(m, cls) for m in layers.modules()) == 2 * 7
     assert not any(isinstance(m, torch.nn.Linear) for m in layers.modules())
-    # Every hidden state FLUX.3 stacks stays close to the dense encoder's.
     ids = torch.randint(0, VOCAB, (1, 9))
     dense, got = _hidden(_encoder(seed = 3), ids), _hidden(encoder, ids)
     assert len(dense) == len(got)
@@ -279,7 +299,6 @@ def test_fp8_request_loads_the_fp8_file(mirror, family):
 def test_fp8_request_refuses_an_int8_file_and_int8_never_reports_an_fp8_file(mirror, monkeypatch):
     _base, repo, stem = VARIANTS["flux.3-klein"]
     int8_name, fp8_name, _pt = _names(stem)
-    # Swap the two files: the int8 bytes under the fp8 name, the fp8 bytes under the int8 name.
     a, b = mirror / repo / int8_name, mirror / repo / fp8_name
     tmp = a.with_suffix(".swap")
     a.rename(tmp)
@@ -288,7 +307,6 @@ def test_fp8_request_refuses_an_int8_file_and_int8_never_reports_an_fp8_file(mir
     log = _Log()
     assert _pipe_kwargs("flux.3-klein", "fp8", logger = log) == {}
     assert any("checkpoint scheme 'int8' != 'fp8'" in line for line in log.lines)
-    # An int8 request reads the int8-named file by its format tag: fp8 bytes load as fp8 and are labelled fp8.
     encoder = _pipe_kwargs("flux.3-klein", "int8")["text_encoder"]
     assert getattr(encoder, tpq.TE_PREQUANT_SCHEME_ATTR) == "fp8"
 
@@ -308,8 +326,6 @@ def test_an_invisible_repo_falls_back_to_the_dense_encoder(tmp_path, monkeypatch
     import huggingface_hub
 
     monkeypatch.setattr(huggingface_hub, "hf_hub_download", invisible)
-    # The load asked the hosted repo for the int8 file, then handed back nothing, so assembly loads the dense bf16
-    # encoder (an unknown repo ends the name chain: no fp8 name can be there either).
     assert _pipe_kwargs(family, "int8") == {}
     assert asked and asked[0] == (repo, _names(stem)[0])
     assert {r for r, _n in asked} == {repo}
@@ -323,13 +339,11 @@ def test_an_invisible_repo_falls_back_to_the_dense_encoder(tmp_path, monkeypatch
         fam, fam.base_repo, te_quant_mode = "int8", target = CUDA_BF16
     )
     assert sources
-    # Nothing resolves on the Hub, so the plan keeps the dense text_encoder/ shards.
     assert tpq.te_prequant_hub_files(sources, Invisible()) == {}
 
 
 def test_both_flux3_families_default_to_the_hosted_int8_convrot_encoder():
-    # BFL's ComfyUI templates load qwen3vl_4b_int8_convrot, so an unset request gets the hosted int8 file; "none"
-    # still reaches the released bf16 encoder.
+    # BFL's templates load qwen3vl_4b_int8_convrot, so unset resolves to int8.
     from core.inference.diffusion_families import _FAMILIES as FAMILIES
     from core.inference.diffusion_precision import resolve_te_quant_request
     for name in ("flux.3-klein", "flux.3-klein-base"):
@@ -340,8 +354,7 @@ def test_both_flux3_families_default_to_the_hosted_int8_convrot_encoder():
 
 
 def _staged_only_config(tmp_path, monkeypatch):
-    """A staged companion dir (as a cache-only load resolves under a fallback cache root) holding the encoder config
-    but no dense shards; AutoConfig finds the config only there, never under the canonical base id."""
+    """The staged dir has the encoder config but no dense shards."""
     import transformers
 
     staged = tmp_path / "fallback_root" / "snapshot"
@@ -368,7 +381,6 @@ def test_the_prequant_encoder_reads_its_config_from_the_staged_base(
     kwargs = dict(
         te_quant_mode = "int8", target = CUDA_BF16, dtype = torch.float32, local_files_only = True
     )
-    # without a config source the canonical id misses the config, and the dense fallback is refused
     with pytest.raises(RuntimeError, match = "could not be loaded"):
         tpq.te_prequant_pipe_kwargs(fam, fam.base_repo, dense_source = str(staged), **kwargs)
     asked.clear()
@@ -413,10 +425,31 @@ def test_flux3_assembly_hands_the_staged_dir_to_the_prequant_encoder(tmp_path, m
         fetch_base = "unsloth/flux-3-image-klein-FP8",
         local_files_only = True,
     )
-    # the canonical fetch id for checkpoint compatibility, the staged dir for the config, as the pipeline itself
     assert seen == {
         "base": "unsloth/flux-3-image-klein-FP8",
         "config_source": staged,
         "root": staged,
         "te": "enc",
     }
+
+
+def test_released_int8_convrot_encoder_reloads_from_its_own_file(mirror, tmp_path, monkeypatch):
+    from core.inference import diffusion_te_release as te_release
+
+    monkeypatch.delenv(te_release.SOURCE_REUSE_ENV, raising = False)
+    monkeypatch.setattr(te_release, "_MIN_RELEASE_BYTES", 0)
+    monkeypatch.setattr(te_release, "_snapshot_root", lambda: tmp_path / "snap")
+    encoder = _pipe_kwargs("flux.3-klein", "int8")["text_encoder"]
+    _base, repo, stem = VARIANTS["flux.3-klein"]
+    assert getattr(encoder, te_release.WEIGHT_FILES_ATTR) == (str(mirror / repo / _names(stem)[0]),)
+    ids = torch.randint(0, VOCAB, (1, 9))
+    before = _hidden(encoder, ids)
+    releaser = te_release.TextEncoderReleaser([("text_encoder", encoder)])
+    total = releaser.releasable_bytes
+    assert total > 0 and releaser.release() == total
+    unmatched = sorted(set(releaser._slots) - set(releaser._from_source))
+    assert unmatched == []
+    assert not any((tmp_path / "snap").rglob("*.safetensors"))
+    after = _hidden(encoder, ids)
+    assert all(torch.equal(a, b) for a, b in zip(before, after))
+    releaser.close()

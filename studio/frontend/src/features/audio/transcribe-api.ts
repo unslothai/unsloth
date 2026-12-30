@@ -2,10 +2,15 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { authFetch } from "@/features/auth";
+import {
+  sttContextBody,
+  useVoiceSettingsStore,
+} from "@/features/settings/stores/voice-settings-store";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import { AudioApiError } from "./api";
 import type { AudioSourceRef } from "./audio-run-request";
 import type { SttCapabilities } from "./transcribe-capabilities";
+import type { TranscriptContent } from "./transcript/spoken-words";
 import {
   type TranscriptProgress,
   type TranscriptRecord,
@@ -31,10 +36,16 @@ export async function transcribeSourceWithProgress(
     model: string;
     engine: string;
     device: string;
+    contextLength?: number;
     language: string;
     timestamps: boolean;
     speakers: boolean;
+    speakerAccent?: string;
+    vocabulary?: string;
+    translate?: boolean;
     providerId?: string;
+    /** False leaves the transcript out of Audio's history. */
+    persist?: boolean;
     signal: AbortSignal;
   },
   onProgress: (progress: TranscriptProgress) => void,
@@ -47,10 +58,20 @@ export async function transcribeSourceWithProgress(
       model: options.model,
       engine: options.engine || null,
       device: options.device || null,
+      ...(!options.providerId &&
+        sttContextBody(
+          options.model,
+          options.engine,
+          options.contextLength ?? useVoiceSettingsStore.getState().sttContextLength,
+        )),
       language: options.language || null,
       timestamps: options.timestamps,
       speakers: options.speakers,
+      ...(options.speakerAccent && { speaker_accent: options.speakerAccent }),
+      ...(options.vocabulary && { vocabulary: options.vocabulary }),
+      ...(options.translate && { translate: true }),
       title: title.slice(0, 255),
+      ...(options.persist === false && { persist: false }),
       ...(options.providerId && { provider_id: options.providerId }),
     }),
     signal: options.signal,
@@ -81,13 +102,25 @@ export function getTranscript(
   return fetchJson(transcriptUrl(id), { signal });
 }
 
-export function renameTranscriptSpeakers(
-  id: string,
-  names: Record<string, string | null>,
-): Promise<TranscriptRecord> {
+function patchTranscript(id: string, body: object): Promise<TranscriptRecord> {
   return fetchJson(transcriptUrl(id), {
     method: "PATCH",
     headers: JSON_HEADERS,
-    body: JSON.stringify({ speaker_names: names }),
+    body: JSON.stringify(body),
   });
 }
+
+export const renameTranscriptSpeakers = (
+  id: string,
+  names: Record<string, string | null>,
+) => patchTranscript(id, { speaker_names: names });
+
+export const saveTranscriptContent = (
+  id: string,
+  { text, segments, words }: TranscriptContent,
+) =>
+  patchTranscript(id, {
+    text,
+    ...(segments.length > 0 && { segments }),
+    ...(words.length > 0 && { words }),
+  });

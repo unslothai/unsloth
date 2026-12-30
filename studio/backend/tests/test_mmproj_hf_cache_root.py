@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hand-added projector lookup for a remote (-hf) load over its HF cache repo (#9286)."""
-
 from __future__ import annotations
 
 import struct
@@ -81,7 +79,6 @@ def test_a_plain_layout_names_no_repo_dir(tmp_path):
 
 
 def test_a_projector_beside_the_weight_is_found(tmp_path):
-    """Where Studio's own Reveal in Folder lands, so the likeliest placement."""
     _repo, weight = _hf_repo(tmp_path)
     projector = _projector(weight.parent / "mmproj-kquant.gguf")
 
@@ -89,7 +86,6 @@ def test_a_projector_beside_the_weight_is_found(tmp_path):
 
 
 def test_a_projector_at_the_repo_root_is_found(tmp_path):
-    """Found one or two levels above the snapshot."""
     repo, weight = _hf_repo(tmp_path)
     projector = _projector(repo / "mmproj-kquant.gguf")
 
@@ -114,7 +110,6 @@ def test_a_sibling_repo_and_the_cache_root_stay_out_of_reach(tmp_path):
 
 
 def test_a_projector_for_another_model_is_refused(tmp_path):
-    """Widening the walk widens what can be mispaired, so metadata still decides."""
     repo, weight = _hf_repo(tmp_path)
     _projector(repo / "mmproj-kquant.gguf", basename = "SomeOtherModel")
 
@@ -130,7 +125,6 @@ def test_the_snapshots_own_projector_wins_when_the_far_one_cannot_pair(tmp_path)
 
 
 def test_an_empty_projector_is_not_named(tmp_path):
-    """An interrupted copy is a file llama-server cannot open."""
     repo, weight = _hf_repo(tmp_path)
     (repo / "mmproj-kquant.gguf").write_bytes(b"")
 
@@ -138,7 +132,6 @@ def test_an_empty_projector_is_not_named(tmp_path):
 
 
 def test_a_local_selection_keeps_the_root_it_always_had(tmp_path):
-    """The local-selection search root is unchanged."""
     repo, weight = _hf_repo(tmp_path)
     _projector(repo / "mmproj-kquant.gguf")
 

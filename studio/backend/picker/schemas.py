@@ -3,17 +3,16 @@
 
 from typing import Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import Field, field_validator
 
-# Mirror the frontend's chat-template contract (per-model-config.ts) at the API boundary:
-# MaxBodyMiddleware only caps the whole request body, not this field. Community templates
-# reach ~230 KB (#14841); the frontend keeps overrides in a 1 MiB per-model storage budget,
-# so this stays well under it even after JSON escaping.
+from utils.lazy_model import BaseModel
+
+# Mirrors the frontend cap; MaxBodyMiddleware caps only the whole body.
 MAX_CHAT_TEMPLATE_BYTES = 512 * 1024
 
 
 def chat_template_byte_length(value: str) -> Optional[int]:
-    """UTF-8 byte length, or None for unpaired surrogates (JSON accepts, cannot encode); callers treat None as reject."""
+    """None means unpaired surrogates; reject."""
     try:
         return len(value.encode("utf-8"))
     except UnicodeEncodeError:
@@ -42,3 +41,4 @@ class ValidateChatTemplateResponse(BaseModel):
 class ModelTemplateResponse(BaseModel):
     model_name: str
     chat_template: Optional[str] = None
+    supports_reasoning: Optional[bool] = None

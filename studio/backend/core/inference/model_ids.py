@@ -1,21 +1,24 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keeps host paths out of API model ids: public_model_id maps absolute .gguf paths, leaves repo ids."""
-
 from __future__ import annotations
 
 import os
+import re
 from typing import Iterable, Optional
 
 _GGUF_SUFFIX = ".gguf"
 
+# Instruct-2507 replays think tags in history and shares templates with reasoning models.
+QWEN3_INSTRUCT_2507_RE = re.compile(
+    r"(?:^|[^a-z0-9])qwen3-(?:4b|30b-a3b|235b-a22b)-instruct-2507(?:$|[-_./\\])", re.IGNORECASE
+)
+
 
 def _looks_like_path(identifier: str) -> bool:
-    """A repo id has one slash: .gguf names, ./ or drive prefixes, and 3+ segments count as paths."""
     if identifier.lower().endswith(_GGUF_SUFFIX):
         return True
-    # An audio.cpp umbrella id names a model folder of one Hub repo; three segments, not a path.
+    # An audio.cpp id has three segments but is no path.
     if identifier.lower().startswith("audio-cpp/audio.cpp-gguf/"):
         from core.inference.audio_cpp_models import parse_identifier
         if parse_identifier(identifier) is not None:
@@ -30,19 +33,16 @@ def _looks_like_path(identifier: str) -> bool:
 
 
 def hf_cache_repo_id(path: Optional[str]) -> Optional[str]:
-    """Recovers org/name from a snapshot path, since the snapshot basename is only a commit hash."""
     if not path:
         return None
     parts = str(path).replace("\\", "/").split("/")
     for index, part in enumerate(parts):
-        # Only inside the real cache layout: a "models--" name alone is not a repo id.
         if part.startswith("models--") and parts[index + 1 : index + 2] == ["snapshots"]:
             return part[len("models--") :].replace("--", "/")
     return None
 
 
 def public_model_id(identifier: Optional[str]) -> Optional[str]:
-    """Returns a path-free public id: the repo id for HF cache paths, the stem for local GGUF files."""
     if not identifier:
         return identifier
     if not _looks_like_path(identifier):
@@ -57,8 +57,6 @@ def public_model_id(identifier: Optional[str]) -> Optional[str]:
 
 
 def _is_hub_repo_id(identifier: str) -> bool:
-    """``org/name``, including Hub repos named ``org/name.gguf``. A file reference
-    carries a repo id plus a filename, so two or more slashes."""
     if identifier.count("/") != 1:
         return False
     stem = (
@@ -70,7 +68,7 @@ def _is_hub_repo_id(identifier: str) -> bool:
 
 
 def display_model_name(identifier: Optional[str]) -> Optional[str]:
-    """Last segment of the public id; splitting the raw path would leak host layout on Windows."""
+    """Splitting the raw path would leak host layout on Windows."""
     if not identifier:
         return identifier
     if _is_hub_repo_id(identifier):
@@ -79,8 +77,16 @@ def display_model_name(identifier: Optional[str]) -> Optional[str]:
     return clean.rsplit("/", 1)[-1] or clean
 
 
+def is_qwen3_instruct_2507(identifier: Optional[str]) -> bool:
+    if identifier and identifier.lower().endswith(_GGUF_SUFFIX):
+        name = identifier.replace("\\", "/").rsplit("/", 1)[-1]
+    else:
+        name = display_model_name(identifier)
+    return bool(QWEN3_INSTRUCT_2507_RE.search(name or ""))
+
+
 def model_id_matches(requested: Optional[str], internal: Optional[str]) -> bool:
-    """Accepts the public id, and the raw internal id too for clients that cached a legacy path."""
+    """The raw internal id is accepted for clients that cached a legacy path."""
     if requested is None or internal is None:
         return False
     if requested == internal:
@@ -93,7 +99,6 @@ _BNB_SUFFIXES = ("-unsloth-bnb-4bit", "-bnb-4bit")
 
 
 def mlx_bnb_base_repo(model_name: Optional[str]) -> Optional[str]:
-    """Return the replacement base repository, or None."""
     if not isinstance(model_name, str) or not model_name.startswith("unsloth/"):
         return None
     if os.path.exists(model_name):
@@ -105,7 +110,6 @@ def mlx_bnb_base_repo(model_name: Optional[str]) -> Optional[str]:
 
 
 def mlx_host_bnb_base_repo(model_name: Optional[str]) -> Optional[str]:
-    """Return the MLX replacement, excluding diffusion models."""
     import utils.hardware.hardware as hw
     from core.inference.diffusion_families import detect_family
 
@@ -126,11 +130,24 @@ def mlx_bnb_substitutions(repos: Iterable[str]) -> list[tuple[str, str]]:
 
 
 _DEEPSEEK_OCR_ARCHITECTURES = frozenset({"DeepseekOCRForCausalLM", "DeepseekOCR2ForCausalLM"})
-# infer() tiles pages itself, so the 800 px chat cap blurs text; still bounded (many images per request).
+_DEEPSEEK_OCR_MLX_MODEL_TYPES = frozenset({"deepseekocr", "deepseekocr_2"})
+# infer() tiles pages itself, so the 800 px chat cap blurs text.
 DEEPSEEK_OCR_MAX_IMAGE_SIDE = 2048
 
 
 def is_deepseek_ocr(model) -> bool:
-    """A loaded DeepSeek-OCR model, which generates through its own infer()."""
     architectures = getattr(getattr(model, "config", None), "architectures", None) or ()
     return hasattr(model, "infer") and not _DEEPSEEK_OCR_ARCHITECTURES.isdisjoint(architectures)
+
+
+def trains_as_deepseek_ocr(model, model_name: Optional[str] = None) -> bool:
+    """mlx-vlm's OCR 2 config drops `architectures`, so model_type counts too; the name is the last resort."""
+    config = getattr(model, "config", None)
+    read = config.get if isinstance(config, dict) else lambda key: getattr(config, key, None)
+    if read("model_type") in _DEEPSEEK_OCR_MLX_MODEL_TYPES:
+        return True
+    architectures = read("architectures")
+    if architectures:
+        return not _DEEPSEEK_OCR_ARCHITECTURES.isdisjoint(architectures)
+    name = str(model_name or "").lower()
+    return "deepseek" in name and "ocr" in name

@@ -8,6 +8,7 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import {
   Select,
   SelectContent,
@@ -15,20 +16,31 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { usePlatformStore } from "@/config/env";
 import {
+  DEFAULT_HYPERPARAMS,
   LR_SCHEDULER_OPTIONS,
   MLX_OPTIMIZER_OPTIONS,
   OPTIMIZER_OPTIONS,
 } from "@/config/training";
-import { useTrainingConfigStore } from "@/features/training";
+import {
+  trainerHooksSupported,
+  trainsOnGguf,
+  useTrainingConfigStore,
+} from "@/features/training";
+import { useSystemInfo } from "@/hooks/use-system";
 import { useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactElement, useState } from "react";
+import { type ReactElement, useId, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { ParamsRow, ParamsSliderRow } from "./params-section-controls";
+import {
+  HYPERPARAMETERS_GUIDE_URL,
+  ParamsRow,
+  ParamsSliderRow,
+} from "./params-section-controls";
 import { TrainingMemoryParams } from "./training-memory-params";
 
 type HyperparameterTab = "optimization" | "schedule" | "memory";
@@ -52,6 +64,22 @@ function formatOptimizerLabel(
       return t("studio.params.optimizerOptions.adamwTorch");
     case "adamw_torch_fused":
       return t("studio.params.optimizerOptions.adamwTorchFused");
+    case "adamw_torch_8bit":
+      return t("studio.params.optimizerOptions.adamwTorch8bit");
+    case "adamw_4bit_unsloth":
+      return t("studio.params.optimizerOptions.adamw4bitUnsloth");
+    case "lion_8bit":
+      return t("studio.params.optimizerOptions.lion8bit");
+    case "paged_lion_8bit":
+      return t("studio.params.optimizerOptions.pagedLion8bit");
+    case "ademamix_8bit":
+      return t("studio.params.optimizerOptions.ademamix8bit");
+    case "paged_ademamix_8bit":
+      return t("studio.params.optimizerOptions.pagedAdemamix8bit");
+    case "muon":
+      return t("studio.params.optimizerOptions.muon");
+    case "muon_8bit":
+      return t("studio.params.optimizerOptions.muon8bit");
     default:
       return fallback;
   }
@@ -67,6 +95,10 @@ function formatSchedulerLabel(
       return t("studio.params.lrSchedulerOptions.linear");
     case "cosine":
       return t("studio.params.lrSchedulerOptions.cosine");
+    case "constant_with_warmup":
+      return t("studio.params.lrSchedulerOptions.constantWithWarmup");
+    case "constant":
+      return t("studio.params.lrSchedulerOptions.constant");
     default:
       return fallback;
   }
@@ -81,11 +113,12 @@ export function TrainingHyperparametersSection({
 }): ReactElement {
   const t = useT();
   const platformDeviceType = usePlatformStore((state) => state.deviceType);
+  const cpuTrainingHost = usePlatformStore((state) => state.isCpuTrainingHost());
+  const system = useSystemInfo();
   const store = useTrainingConfigStore(
     useShallow((state) => ({
       epochs: state.epochs,
       isDecision: state.modelType === "decision",
-      isEmbedding: state.isEmbeddingModel || state.modelType === "embeddings",
       optimizerType: state.optimizerType,
       lrSchedulerType: state.lrSchedulerType,
       batchSize: state.batchSize,
@@ -93,6 +126,10 @@ export function TrainingHyperparametersSection({
       weightDecay: state.weightDecay,
       warmupSteps: state.warmupSteps,
       saveSteps: state.saveSteps,
+      saveTotalLimit: state.saveTotalLimit,
+      asyncCheckpoint: state.asyncCheckpoint,
+      trainingGguf: state.trainingGguf,
+      selectedModel: state.selectedModel,
       evalSteps: state.evalSteps,
       earlyStoppingPatience: state.earlyStoppingPatience,
       randomSeed: state.randomSeed,
@@ -104,6 +141,8 @@ export function TrainingHyperparametersSection({
       setWarmupSteps: state.setWarmupSteps,
       setEpochs: state.setEpochs,
       setSaveSteps: state.setSaveSteps,
+      setSaveTotalLimit: state.setSaveTotalLimit,
+      setAsyncCheckpoint: state.setAsyncCheckpoint,
       setEvalSteps: state.setEvalSteps,
       setEarlyStoppingPatience: state.setEarlyStoppingPatience,
       setRandomSeed: state.setRandomSeed,
@@ -112,11 +151,26 @@ export function TrainingHyperparametersSection({
   // Only mounted in advanced mode, so start expanded.
   const [open, setOpen] = useState(true);
   const [tab, setTab] = useState<HyperparameterTab>("optimization");
+  const [checkpointLimitDraft, setCheckpointLimitDraft] = useState<
+    string | null
+  >(null);
+  const [lastCheckpointLimit, setLastCheckpointLimit] = useState(
+    DEFAULT_HYPERPARAMS.saveTotalLimit,
+  );
+  const checkpointToggleId = useId();
+  const checkpointLimitId = useId();
+  const asyncCheckpointId = useId();
+  const showAsyncCheckpoint =
+    store.saveSteps > 0 &&
+    !trainsOnGguf(store) &&
+    platformDeviceType !== "mac" &&
+    trainerHooksSupported(system, cpuTrainingHost);
+  const limitsCheckpoints = store.saveTotalLimit > 0;
   const isMac = platformDeviceType === "mac";
   const optimizerOptions = isMac ? MLX_OPTIMIZER_OPTIONS : OPTIMIZER_OPTIONS;
-  const isCudaAliasOptimizer = OPTIMIZER_OPTIONS.some(
-    (option) => option.value === store.optimizerType,
-  );
+  const isCudaAliasOptimizer =
+    OPTIMIZER_OPTIONS.some((option) => option.value === store.optimizerType) &&
+    !MLX_OPTIMIZER_OPTIONS.some((option) => option.value === store.optimizerType);
   const selectedOptimizer =
     isMac && isCudaAliasOptimizer ? "adamw" : store.optimizerType;
   const tabs = [
@@ -156,23 +210,12 @@ export function TrainingHyperparametersSection({
             {!store.isDecision && (
               <ParamsRow
                 label={t("studio.params.optimizer")}
-                tooltip={
-                  <>
-                    {t(
-                      isMac
-                        ? "studio.params.optimizerTooltipMlx"
-                        : "studio.params.optimizerTooltip",
-                    )}{" "}
-                    <a
-                      href="https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-primary underline"
-                    >
-                      {t("studio.params.readMore")}
-                    </a>
-                  </>
-                }
+                tooltip={t(
+                  isMac
+                    ? "studio.params.optimizerTooltipMlx"
+                    : "studio.params.optimizerTooltip",
+                )}
+                docsHref={HYPERPARAMETERS_GUIDE_URL}
               >
                 <Select
                   value={selectedOptimizer}
@@ -193,19 +236,8 @@ export function TrainingHyperparametersSection({
             )}
             <ParamsRow
               label={t("studio.params.lrScheduler")}
-              tooltip={
-                <>
-                  {t("studio.params.lrSchedulerTooltip")}{" "}
-                  <a
-                    href="https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-primary underline"
-                  >
-                    {t("studio.params.readMore")}
-                  </a>
-                </>
-              }
+              tooltip={t("studio.params.lrSchedulerTooltip")}
+              docsHref={HYPERPARAMETERS_GUIDE_URL}
             >
               <Select
                 value={store.lrSchedulerType}
@@ -225,19 +257,8 @@ export function TrainingHyperparametersSection({
             </ParamsRow>
             <ParamsSliderRow
               label={t("studio.params.batchSize")}
-              tooltip={
-                <>
-                  {t("studio.params.batchSizeTooltip")}{" "}
-                  <a
-                    href="https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-primary underline"
-                  >
-                    {t("studio.params.readMore")}
-                  </a>
-                </>
-              }
+              tooltip={t("studio.params.batchSizeTooltip")}
+              docsHref={HYPERPARAMETERS_GUIDE_URL}
               value={store.batchSize}
               onChange={store.setBatchSize}
               min={1}
@@ -246,19 +267,8 @@ export function TrainingHyperparametersSection({
             />
             <ParamsSliderRow
               label={t("studio.params.gradAccum")}
-              tooltip={
-                <>
-                  {t("studio.params.gradAccumTooltip")}{" "}
-                  <a
-                    href="https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-primary underline"
-                  >
-                    {t("studio.params.readMore")}
-                  </a>
-                </>
-              }
+              tooltip={t("studio.params.gradAccumTooltip")}
+              docsHref={HYPERPARAMETERS_GUIDE_URL}
               value={store.gradientAccumulation}
               onChange={store.setGradientAccumulation}
               min={1}
@@ -267,22 +277,10 @@ export function TrainingHyperparametersSection({
             />
             <ParamsRow
               label={t("studio.params.weightDecay")}
-              tooltip={
-                <>
-                  {t("studio.params.weightDecayTooltip")}{" "}
-                  <a
-                    href="https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-primary underline"
-                  >
-                    {t("studio.params.readMore")}
-                  </a>
-                </>
-              }
+              tooltip={t("studio.params.weightDecayTooltip")}
+              docsHref={HYPERPARAMETERS_GUIDE_URL}
             >
-              <Input
-                type="number"
+              <NumberInput
                 step="0.001"
                 value={store.weightDecay}
                 onChange={(event) =>
@@ -296,19 +294,8 @@ export function TrainingHyperparametersSection({
           <TabsContent value="schedule" className="mt-3 flex flex-col gap-3">
             <ParamsSliderRow
               label={t("studio.params.warmupSteps")}
-              tooltip={
-                <>
-                  {t("studio.params.warmupStepsTooltip")}{" "}
-                  <a
-                    href="https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-primary underline"
-                  >
-                    {t("studio.params.readMore")}
-                  </a>
-                </>
-              }
+              tooltip={t("studio.params.warmupStepsTooltip")}
+              docsHref={HYPERPARAMETERS_GUIDE_URL}
               value={store.warmupSteps}
               onChange={store.setWarmupSteps}
               min={0}
@@ -318,19 +305,8 @@ export function TrainingHyperparametersSection({
             {!useEpochs && (
               <ParamsSliderRow
                 label={t("studio.params.epochs")}
-                tooltip={
-                  <>
-                    {t("studio.params.scheduleEpochsTooltip")}{" "}
-                    <a
-                      href="https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-primary underline"
-                    >
-                      {t("studio.params.readMore")}
-                    </a>
-                  </>
-                }
+                tooltip={t("studio.params.scheduleEpochsTooltip")}
+                docsHref={HYPERPARAMETERS_GUIDE_URL}
                 value={store.epochs}
                 onChange={store.setEpochs}
                 min={0}
@@ -341,22 +317,10 @@ export function TrainingHyperparametersSection({
             {!store.isDecision && (
               <ParamsRow
                 label={t("studio.params.saveSteps")}
-                tooltip={
-                  <>
-                    {t("studio.params.saveStepsTooltip")}{" "}
-                    <a
-                      href="https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-primary underline"
-                    >
-                      {t("studio.params.readMore")}
-                    </a>
-                  </>
-                }
+                tooltip={t("studio.params.saveStepsTooltip")}
+                docsHref={HYPERPARAMETERS_GUIDE_URL}
               >
-                <Input
-                  type="number"
+                <NumberInput
                   value={store.saveSteps}
                   onChange={(event) =>
                     store.setSaveSteps(Number(event.target.value))
@@ -365,12 +329,78 @@ export function TrainingHyperparametersSection({
                 />
               </ParamsRow>
             )}
+            {!store.isDecision && (
+              <>
+                <ParamsRow
+                  label={t("studio.params.keepLatestCheckpoints")}
+                  htmlFor={checkpointToggleId}
+                  tooltip={t("studio.params.keepLatestCheckpointsTooltip")}
+                >
+                  <Switch
+                    id={checkpointToggleId}
+                    checked={limitsCheckpoints}
+                    onCheckedChange={(checked) => {
+                      if (!checked) {
+                        setLastCheckpointLimit(store.saveTotalLimit);
+                        setCheckpointLimitDraft(null);
+                      }
+                      store.setSaveTotalLimit(
+                        checked ? lastCheckpointLimit : 0,
+                      );
+                    }}
+                  />
+                </ParamsRow>
+                {limitsCheckpoints && (
+                  <ParamsRow
+                    label={t("studio.params.checkpointLimit")}
+                    htmlFor={checkpointLimitId}
+                  >
+                    <Input
+                      id={checkpointLimitId}
+                      type="number"
+                      inputMode="numeric"
+                      min={1}
+                      max={100}
+                      step={1}
+                      value={checkpointLimitDraft ?? store.saveTotalLimit}
+                      onChange={(event) => {
+                        const input = event.currentTarget;
+                        setCheckpointLimitDraft(input.value);
+                        if (
+                          input.validity.valid &&
+                          Number.isInteger(input.valueAsNumber)
+                        ) {
+                          store.setSaveTotalLimit(input.valueAsNumber);
+                        }
+                      }}
+                      onBlur={() => setCheckpointLimitDraft(null)}
+                      className="w-28 font-mono"
+                    />
+                  </ParamsRow>
+                )}
+                {showAsyncCheckpoint && (
+                  <ParamsRow
+                    label={t("studio.params.asyncCheckpoint")}
+                    htmlFor={asyncCheckpointId}
+                    tooltip={t("studio.params.asyncCheckpointTooltip")}
+                  >
+                    <Switch
+                      id={asyncCheckpointId}
+                      data-testid="async-checkpoint"
+                      checked={store.asyncCheckpoint}
+                      onCheckedChange={(checked) =>
+                        store.setAsyncCheckpoint(checked)
+                      }
+                    />
+                  </ParamsRow>
+                )}
+              </>
+            )}
             <ParamsRow
               label={t("studio.params.evalSteps")}
               tooltip={t("studio.params.evalStepsTooltip")}
             >
-              <Input
-                type="number"
+              <NumberInput
                 step="0.01"
                 min="0.0"
                 max="1.0"
@@ -381,13 +411,12 @@ export function TrainingHyperparametersSection({
                 className="w-28 font-mono"
               />
             </ParamsRow>
-            {!store.isDecision && !store.isEmbedding && (
+            {!store.isDecision && (
               <ParamsRow
                 label={t("studio.params.earlyStoppingPatience")}
                 tooltip={t("studio.params.earlyStoppingPatienceTooltip")}
               >
-                <Input
-                  type="number"
+                <NumberInput
                   step="1"
                   min="0"
                   max="1000"
@@ -404,8 +433,7 @@ export function TrainingHyperparametersSection({
               label={t("studio.params.seed")}
               tooltip={t("studio.params.seedTooltip")}
             >
-              <Input
-                type="number"
+              <NumberInput
                 value={store.randomSeed}
                 onChange={(event) =>
                   store.setRandomSeed(Number(event.target.value))

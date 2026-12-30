@@ -4,6 +4,8 @@
 import asyncio
 import os
 import sys
+import threading
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,6 +27,18 @@ from hub.utils import (
     hf_cache_state,
     state_dir,
 )
+
+
+# A delete narrows its scan to the one repo, as it does an HFCacheInfo: a dataclass holding hashable repos.
+class _CachedRepo(SimpleNamespace):
+    __hash__ = object.__hash__
+
+
+@dataclass
+class _CacheScan:
+    repos: list
+    delete_revisions: object
+    cache_dir: object = None
 
 
 def _shared_setup_1(monkeypatch, tmp_path):
@@ -285,8 +299,7 @@ def test_raw_dataset_cache_has_data_counts_only_real_payload(
 def test_raw_dataset_cache_has_data_counts_payload_under_a_metadata_named_dir(
     monkeypatch, tmp_path
 ):
-    """`datasets` excludes only hidden and `__`-prefixed dirs, so `license/train.parquet`
-    resolves; applying the file list to the directory hid the dataset from On Device."""
+    """The datasets lib skips only hidden and __-prefixed dirs, so license/ data counts."""
     repo_root = _dataset_snapshot(
         monkeypatch,
         tmp_path,
@@ -297,9 +310,7 @@ def test_raw_dataset_cache_has_data_counts_payload_under_a_metadata_named_dir(
 
 
 def test_raw_dataset_cache_has_data_does_not_loop_on_a_link_to_an_ancestor(monkeypatch, tmp_path):
-    """A link back inside the snapshot passes containment, so only the visited set stops the
-    descent. Linux `os.walk` declines a symlink on its own, which would make this pass either
-    way, so the walk here descends it the way Windows descends a junction."""
+    """is_symlink is faked False, as for Windows junctions, so only the visited set stops it."""
     repo_root = _dataset_snapshot(monkeypatch, tmp_path, ("README.md", "data/notes.md"))
     data = next((repo_root / "snapshots").iterdir()) / "data"
     (data / "loop").symlink_to(data, target_is_directory = True)
@@ -334,8 +345,6 @@ def test_raw_dataset_cache_has_data_does_not_loop_on_a_link_to_an_ancestor(monke
 
 
 def test_raw_dataset_cache_has_data_rejects_an_empty_payload_file(monkeypatch, tmp_path):
-    """A zero-byte file looks like payload and yields nothing, so this asks
-    `local_options._empty_payload` rather than settling for the file existing."""
     repo_root = _dataset_snapshot(monkeypatch, tmp_path, ("README.md",))
     snapshot = next((repo_root / "snapshots").iterdir())
     (snapshot / "train.jsonl").write_bytes(b"")
@@ -348,8 +357,7 @@ def test_raw_dataset_cache_has_data_rejects_an_empty_payload_file(monkeypatch, t
 
 
 def test_raw_dataset_cache_has_data_rejects_a_payload_file_with_no_rows(monkeypatch, tmp_path):
-    """Bytes are not rows: `_rowless` probes a header-only csv and a `[]` json, from which the
-    picker resolves no split. A rowless file is dropped, but it does not condemn its siblings."""
+    """Bytes are not rows: a header-only csv or [] json yields no split."""
     repo_root = _dataset_snapshot(monkeypatch, tmp_path, ("README.md",))
     snapshot = next((repo_root / "snapshots").iterdir())
     (snapshot / "train.csv").write_bytes(b"text,label\n")
@@ -363,8 +371,7 @@ def test_raw_dataset_cache_has_data_rejects_a_payload_file_with_no_rows(monkeypa
 
 
 def test_raw_dataset_cache_has_data_walks_a_redirect_instead_of_trusting_it(monkeypatch, tmp_path):
-    """Pruning a redirect hid migrated caches; taking one as proof is the opposite error, since
-    a stale redirect holds no rows. The target is walked, not assumed."""
+    """Walk the redirect target: pruning hid migrated caches, trusting it claims absent rows."""
     stale = tmp_path / "elsewhere" / "stale"
     stale.mkdir(parents = True)
     (stale / "README.md").write_bytes(b"x")
@@ -382,8 +389,7 @@ def test_raw_dataset_cache_has_data_walks_a_redirect_instead_of_trusting_it(monk
 def test_raw_dataset_cache_has_data_keeps_the_real_dir_when_an_alias_precedes_it(
     monkeypatch, tmp_path
 ):
-    """The walk never descends the alias on POSIX, so booking its target pruned the real
-    directory and lost the payload under it, on nothing but enumeration order."""
+    """On POSIX the walk never descends an alias, so booking its target pruned the real directory."""
     repo_root = _dataset_snapshot(monkeypatch, tmp_path, ("README.md", "data/train.parquet"))
     snapshot = next((repo_root / "snapshots").iterdir())
     (snapshot / "alias").symlink_to(snapshot / "data", target_is_directory = True)
@@ -408,8 +414,7 @@ def test_raw_dataset_cache_has_data_keeps_the_real_dir_when_an_alias_precedes_it
 
 
 def test_raw_dataset_cache_has_data_reads_the_suffix_chain_like_the_resolver(monkeypatch, tmp_path):
-    """`_data_suffix` drops a trailing compression suffix then walks the rest. Reading only the
-    last suffix got both directions backwards."""
+    """_data_suffix strips the compression suffix first; reading only the last one is wrong."""
     metadata_only = _dataset_snapshot(
         monkeypatch,
         tmp_path / "meta",
@@ -426,8 +431,7 @@ def test_raw_dataset_cache_has_data_reads_the_suffix_chain_like_the_resolver(mon
 
 
 def test_raw_dataset_cache_has_data_ignores_payload_links_whose_blob_is_gone(monkeypatch, tmp_path):
-    """`is_snapshot_partial` catches this on the newest snapshot, but this check judges the
-    pinned revision, so it must not depend on the two agreeing."""
+    """is_snapshot_partial checks the newest snapshot; this check judges the pinned one."""
     repo_root = _dataset_snapshot(monkeypatch, tmp_path, ("README.md",))
     snapshot = next((repo_root / "snapshots").iterdir())
     (snapshot / "train.parquet").symlink_to("../../blobs/pruned")
@@ -436,9 +440,7 @@ def test_raw_dataset_cache_has_data_ignores_payload_links_whose_blob_is_gone(mon
 
 
 def test_raw_dataset_cache_has_data_counts_a_linked_payload_directory(monkeypatch, tmp_path):
-    """A migrated or shared cache can keep its data behind a directory link. The walk must
-    not descend into one -- it can point anywhere -- but pruning it silently made the repo
-    read as metadata-only, and On Device drops every partial row."""
+    """Links are not descended, but a payload behind a directory link still counts."""
     payload = tmp_path / "elsewhere"
     payload.mkdir()
     (payload / "train-00000-of-00001.parquet").write_bytes(b"PAR1")
@@ -449,7 +451,7 @@ def test_raw_dataset_cache_has_data_counts_a_linked_payload_directory(monkeypatc
 
 
 def test_raw_dataset_cache_has_data_ignores_payload_in_an_unpinned_revision(monkeypatch, tmp_path):
-    """A payload in an unpinned sibling revision does not clear partial; refs/main decides the load path."""
+    """refs/main decides which revision loads, so other revisions do not count."""
     repo_root = _dataset_snapshot(monkeypatch, tmp_path, ("README.md",))
     (repo_root / "refs").mkdir(parents = True, exist_ok = True)
     (repo_root / "refs" / "main").write_text("abc")
@@ -474,9 +476,7 @@ def test_raw_dataset_cache_has_data_never_walks_outside_the_snapshot(monkeypatch
 def test_raw_dataset_cache_has_data_does_not_read_an_unreadable_tree_as_empty(
     monkeypatch, tmp_path
 ):
-    """`os.walk` swallows `scandir` errors unless `onerror` is given, so a cache written by
-    another user answered "no payload" rather than "could not look", and a dataset that was
-    merely uninspectable vanished from On Device."""
+    """os.walk swallows scandir errors unless onerror is set, hiding unreadable data."""
     repo_root = _dataset_snapshot(monkeypatch, tmp_path, ("README.md", "data/train.parquet"))
     locked = repo_root / "snapshots" / "abc" / "data"
     os.chmod(locked, 0o000)
@@ -497,8 +497,6 @@ def _metadata_only_raw_repo() -> SimpleNamespace:
 
 
 def test_dataset_cache_without_data_files_is_partial(monkeypatch):
-    """A snapshot holding only the dataset card passes every structural check but
-    cannot be loaded, so it must not be offered as usable On Device."""
     _shared_setup_2(monkeypatch)
     monkeypatch.setattr(cache_inventory, "_scan_processed_dataset_caches", lambda: [])
     monkeypatch.setattr(cache_inventory, "_scan_app_processed_dataset_caches", lambda: [])
@@ -510,9 +508,7 @@ def test_dataset_cache_without_data_files_is_partial(monkeypatch):
 
 
 def test_processed_cache_settles_a_partial_raw_row_without_losing_its_path(monkeypatch):
-    """The Arrow cache loads on its own, so it clears `partial`. The row must keep the hub
-    `cache_path`, which is the only handle `delete_cached_dataset_response` can scope a
-    hub-dir purge to."""
+    """Keep the hub cache_path: it is the only handle delete uses to scope the purge."""
     _shared_setup_2(monkeypatch)
     monkeypatch.setattr(
         cache_inventory,
@@ -539,8 +535,7 @@ def test_processed_cache_settles_a_partial_raw_row_without_losing_its_path(monke
 
 
 def test_app_processed_cache_never_settles_a_partial_raw_row(monkeypatch):
-    """App caches are written per snapshot commit but grouped without one, so a finished
-    cache proves nothing about the snapshot the loader will resolve."""
+    """App caches have no commit, so they cannot prove the snapshot loads."""
     _shared_setup_2(monkeypatch)
     monkeypatch.setattr(cache_inventory, "_scan_processed_dataset_caches", lambda: [])
     monkeypatch.setattr(
@@ -588,8 +583,6 @@ def test_app_processed_cache_without_raw_snapshot_is_partial(monkeypatch):
 
 
 def test_delete_cached_dataset_scopes_delete_to_selected_root(monkeypatch, tmp_path):
-    """A dataset present in the active cache and a previously selected cache is
-    deleted only from the selected root, so the other cache's copy survives."""
     calls = []
     target_hub = tmp_path / "active" / "hub"
     other_hub = tmp_path / "previous" / "hub"
@@ -604,10 +597,10 @@ def test_delete_cached_dataset_scopes_delete_to_selected_root(monkeypatch, tmp_p
             calls.append(self.label)
 
     def _cache(label: str, hub):
-        return SimpleNamespace(
+        return _CacheScan(
             cache_dir = label,
             repos = [
-                SimpleNamespace(
+                _CachedRepo(
                     repo_type = "dataset",
                     repo_id = "Org/Data",
                     repo_path = str(hub / "datasets--Org--Data"),
@@ -646,9 +639,6 @@ def test_delete_cached_dataset_scopes_delete_to_selected_root(monkeypatch, tmp_p
 
 
 def test_delete_processed_only_dataset_accepts_processed_cache_path(monkeypatch, tmp_path):
-    """A processed-only dataset row sends its Arrow cache path (<owner>___<repo>
-    under HF_DATASETS_CACHE), which is not a Hub datasets-- dir. The delete must
-    accept it and run the processed-cache delete instead of raising 400."""
     datasets_root = tmp_path / "datasets"
     processed_dir = datasets_root / "Org___Data"
     processed_dir.mkdir(parents = True)
@@ -669,9 +659,6 @@ def test_delete_processed_only_dataset_accepts_processed_cache_path(monkeypatch,
 
 
 def test_delete_processed_dataset_scopes_to_selected_root(monkeypatch, tmp_path):
-    """A dataset processed under two HF_DATASETS_CACHE roots is deleted only from
-    the selected root; the copy under the other cache home survives (real delete,
-    not stubbed)."""
     selected_root = tmp_path / "selected" / "datasets"
     other_root = tmp_path / "other" / "datasets"
     for root in (selected_root, other_root):
@@ -782,9 +769,9 @@ def test_delete_raw_path_removes_only_same_scope_app_cache(monkeypatch, tmp_path
     for entry in (first, second):
         repo_path = entry.hub_cache / "datasets--Org--Data"
         scans.append(
-            SimpleNamespace(
+            _CacheScan(
                 repos = [
-                    SimpleNamespace(
+                    _CachedRepo(
                         repo_type = "dataset",
                         repo_id = repo_id,
                         repo_path = str(repo_path),
@@ -856,9 +843,7 @@ def test_app_cache_symlinked_entry_is_not_scanned_or_deleted(monkeypatch, tmp_pa
 
 
 def test_delete_cached_dataset_purges_blob_only_repo_dir(monkeypatch):
-    """A blob-only ``datasets--owner--repo`` dir (no usable snapshot/refs) is
-    fully removable: purge_partial_repo alone clears only ``.incomplete`` files
-    and would leave the complete blobs and the row."""
+    """purge_partial_repo clears only .incomplete files, so complete blobs need removing too."""
     purged_dirs: list[str] = []
 
     monkeypatch.setattr(
@@ -1231,6 +1216,123 @@ def test_upload_dataset_response_writes_non_empty_file(monkeypatch, tmp_path):
     assert any(getattr(function, "__name__", "") == "write" for function in offloaded)
 
 
+@pytest.mark.parametrize(
+    "second_name,second_payload,reused",
+    [
+        ("train.jsonl", b'{"text":"a"}\n', True),
+        ("train.jsonl", b'{"text":"b"}\n', False),
+        ("other.jsonl", b'{"text":"a"}\n', False),
+    ],
+)
+def test_upload_reuses_only_identical_name_and_content(
+    monkeypatch, tmp_path, second_name, second_payload, reused
+):
+    async def run_inline(function, *args):
+        return function(*args)
+
+    monkeypatch.setattr(local, "DATASET_UPLOAD_DIR", tmp_path)
+    monkeypatch.setattr(local.asyncio, "to_thread", run_inline)
+
+    first = asyncio.run(local.upload_dataset_response(_Upload("train.jsonl", b'{"text":"a"}\n')))
+    second = asyncio.run(local.upload_dataset_response(_Upload(second_name, second_payload)))
+
+    assert (first.stored_path == second.stored_path) is reused
+    assert Path(second.stored_path).read_bytes() == second_payload
+    assert len(list(tmp_path.iterdir())) == (1 if reused else 2)
+
+
+def test_native_upload_reuses_identical_file(monkeypatch, tmp_path):
+    import utils.native_path_leases as leases
+
+    source = tmp_path / "picked" / "train.jsonl"
+    source.parent.mkdir()
+    source.write_bytes(b'{"text":"a"}\n')
+    uploads = tmp_path / "uploads"
+    uploads.mkdir()
+    monkeypatch.setattr(local, "DATASET_UPLOAD_DIR", uploads)
+    monkeypatch.setattr(
+        leases,
+        "verify_native_path_lease",
+        lambda *_a, **_k: SimpleNamespace(canonical_path = source, size_bytes = None),
+    )
+
+    first = local._native_upload_dataset_response("lease")
+    second = local._native_upload_dataset_response("lease")
+
+    assert first.stored_path == second.stored_path
+    assert [p.name for p in uploads.iterdir()] == [Path(first.stored_path).name]
+
+
+def test_upload_accepts_name_at_filename_limit(monkeypatch, tmp_path):
+    async def run_inline(function, *args):
+        return function(*args)
+
+    monkeypatch.setattr(local, "DATASET_UPLOAD_DIR", tmp_path)
+    monkeypatch.setattr(local.asyncio, "to_thread", run_inline)
+    name = "a" * (255 - 33 - len(".jsonl")) + ".jsonl"
+
+    response = asyncio.run(local.upload_dataset_response(_Upload(name, b'{"text":"a"}\n')))
+
+    assert Path(response.stored_path).name.endswith(f"_{name}")
+    assert [p.name for p in tmp_path.iterdir()] == [Path(response.stored_path).name]
+
+
+def test_upload_leaves_no_staged_file_when_publish_fails(monkeypatch, tmp_path):
+    async def run_inline(function, *args):
+        return function(*args)
+
+    monkeypatch.setattr(local, "DATASET_UPLOAD_DIR", tmp_path)
+    monkeypatch.setattr(local.asyncio, "to_thread", run_inline)
+    name = "a" * (256 - 33 - len(".jsonl")) + ".jsonl"
+
+    with pytest.raises(OSError):
+        asyncio.run(local.upload_dataset_response(_Upload(name, b'{"text":"a"}\n')))
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_delete_uploaded_dataset_removes_only_named_upload(monkeypatch, tmp_path):
+    upload_root = tmp_path / "uploads"
+    upload_root.mkdir()
+    target = upload_root / "train.jsonl"
+    target.write_text('{"text":"a"}\n', encoding = "utf-8")
+    outside = tmp_path / "outside.jsonl"
+    outside.write_text('{"text":"b"}\n', encoding = "utf-8")
+    (upload_root / "link.jsonl").symlink_to(outside)
+    monkeypatch.setattr(local, "DATASET_UPLOAD_DIR", upload_root)
+
+    for bad_id, status in (
+        ("../outside.jsonl", 400),
+        ("notes.txt", 400),
+        ("missing.jsonl", 404),
+        ("link.jsonl", 404),
+    ):
+        with pytest.raises(HTTPException) as excinfo:
+            local.delete_uploaded_dataset_response(bad_id)
+        assert excinfo.value.status_code == status
+
+    assert local.delete_uploaded_dataset_response("train.jsonl")["id"] == "train.jsonl"
+    assert not target.exists()
+    assert outside.exists()
+
+
+def test_delete_uploaded_dataset_waits_for_publication(monkeypatch, tmp_path):
+    target = tmp_path / "train.jsonl"
+    target.write_text('{"text":"a"}\n', encoding = "utf-8")
+    monkeypatch.setattr(local, "DATASET_UPLOAD_DIR", tmp_path)
+
+    with local._REUSE_LOCK:
+        deleter = threading.Thread(
+            target = local.delete_uploaded_dataset_response, args = ("train.jsonl",)
+        )
+        deleter.start()
+        deleter.join(0.2)
+        assert target.exists()
+    deleter.join(5)
+
+    assert not target.exists()
+
+
 def test_local_dataset_items_expose_recipe_and_upload_source(monkeypatch, tmp_path):
     recipe_root = tmp_path / "recipes"
     upload_root = tmp_path / "uploads"
@@ -1251,9 +1353,7 @@ def test_local_dataset_items_expose_recipe_and_upload_source(monkeypatch, tmp_pa
 
 
 def test_raw_dataset_cache_has_data_ignores_every_datasets_metadata_name(monkeypatch, tmp_path):
-    """The non-payload set reuses `local_options._IGNORED_DATA_FILENAMES` rather than copying
-    it, so the check and the resolver that decides whether a cache yields rows cannot drift.
-    A snapshot holding only these has no rows to load however complete it looks."""
+    """Reuses local_options._IGNORED_DATA_FILENAMES rather than a copy, so the two cannot drift."""
     repo_root = _dataset_snapshot(
         monkeypatch,
         tmp_path,

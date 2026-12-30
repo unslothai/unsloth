@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Bounded log-tail reads that seek from the end, so cost ignores file size; output is redacted."""
-
 from __future__ import annotations
 
 import base64
@@ -49,8 +47,7 @@ def encode_cursor(key: str, offset: int) -> str:
 
 
 def decode_cursor(cursor: Optional[str]) -> Optional[tuple[str, int]]:
-    """None for anything unusable: a foreign cursor is answered with a fresh
-    tail, never an error, so a poll loop cannot flash failures."""
+    """None if unusable: a foreign cursor gets a fresh tail, not an error, so polls stay quiet."""
     if not cursor or not isinstance(cursor, str) or not cursor.startswith(_CURSOR_PREFIX):
         return None
     body = cursor[len(_CURSOR_PREFIX) :]
@@ -72,7 +69,7 @@ def _split_lines(data: bytes, *, drop_partial_head: bool) -> tuple[list[str], bo
         first = data.find(b"\n")
         remainder = b"" if first == -1 else data[first + 1 :]
         if not remainder:
-            # Window inside one huge record: keep its tail rather than render an empty pane.
+            # Window inside one huge record: keep its tail, not an empty pane.
             body = data if first == -1 else data[:first]
             remainder = body[-MAX_LINE_BYTES:]
         data = remainder
@@ -84,7 +81,6 @@ def _split_lines(data: bytes, *, drop_partial_head: bool) -> tuple[list[str], bo
     lines: list[str] = []
     for line in raw:
         line = line.rstrip("\r")
-        # An enormous line is split rather than dropped, so nothing is lost.
         while len(line) > MAX_LINE_BYTES:
             lines.append(line[:MAX_LINE_BYTES])
             line = line[MAX_LINE_BYTES:]
@@ -137,7 +133,6 @@ def read_since(
     cursor: Optional[str],
     max_lines: int = DEFAULT_TAIL_LINES,
 ) -> ReadResult:
-    """Appended lines only, or a fresh tail when the cursor cannot apply."""
     decoded = decode_cursor(cursor)
     if decoded is None:
         result = read_tail(path, max_lines)
@@ -154,7 +149,6 @@ def read_since(
         result.reset_reason = "rotated"
         return result
     if offset > size:
-        # Reopened in "w" mode, or truncated underneath us.
         result = read_tail(path, max_lines)
         result.reset_reason = "truncated"
         return result
@@ -173,7 +167,6 @@ def read_since(
         handle.seek(start)
         data = handle.read(size - start)
 
-    # Stop at the last newline and leave the cursor before the partial line
     last_newline = data.rfind(b"\n")
     if last_newline == -1:
         if len(data) < MAX_LINE_BYTES:

@@ -26,9 +26,12 @@ const UNSUPPORTED: SttCapabilities = {
   aligner: null,
   cpu_only: false,
 };
-const off = { timestamps: false, speakers: false };
-const on = { timestamps: true, speakers: true };
-const switches = (over: Partial<SttCapabilities> | null, prefs = on) =>
+const off = { timestamps: false, speakers: false, speakerAccent: "", takesWords: false };
+const on = { timestamps: true, speakers: true, speakerAccent: "" };
+const switches = (
+  over: Partial<SttCapabilities> | null,
+  prefs: Parameters<typeof transcribeSwitches>[1] = on,
+) =>
   transcribeSwitches(over && { ...UNSUPPORTED, ...over }, prefs, {
     loading: false,
     hasModel: true,
@@ -36,36 +39,37 @@ const switches = (over: Partial<SttCapabilities> | null, prefs = on) =>
 const flags = (value: TranscribeSwitch) => [value.checked, value.disabled];
 
 test("unsupported: both switches off, each saying why and offering the speakers model", () => {
-  const { timestamps, speakers, request, notice } = switches({});
+  const { timestamps, speakers, request } = switches({});
   assert.deepEqual(
     [...flags(timestamps), ...flags(speakers)],
     [false, true, false, true],
   );
   assert.match(timestamps.hint, /plain text/);
-  assert.match(speakers.hint, /MOSS-Transcribe-Diarize and VibeVoice-ASR/);
+  assert.match(speakers.hint, /cannot tell speakers apart/);
+  assert.doesNotMatch(`${timestamps.hint} ${speakers.hint}`, /MOSS|VibeVoice|Qwen|Parakeet/);
   assert.equal(speakers.suggestSpeakersModel, true);
-  assert.deepEqual([request, notice], [off, null]);
+  assert.deepEqual(request, off);
 });
 
-test("on_request: opt-in timestamps that say they download the aligner and reload", () => {
+test("on_request: opt-in timestamps that say what they download", () => {
   const aligner = { downloaded: false, size_bytes: 1_100_000_000 };
   const qwen = { timestamps: "on_request", aligner } as const;
   const optedOut = switches(qwen, off);
   assert.deepEqual(flags(optedOut.timestamps), [false, false]);
-  assert.match(optedOut.timestamps.hint, /downloads it \(1\.1 GB\)/);
-  assert.deepEqual([optedOut.request, optedOut.notice], [off, null]);
+  assert.match(optedOut.timestamps.hint, /downloads what that needs \(1\.1 GB\)/);
+  assert.deepEqual(optedOut.request, off);
   const optedIn = switches(qwen);
-  assert.deepEqual(optedIn.request, { timestamps: true, speakers: false });
-  assert.match(
-    optedIn.notice ?? "",
-    /Downloads the timing aligner \(1\.1 GB\) and reloads/,
-  );
+  assert.deepEqual(optedIn.request, {
+    timestamps: true,
+    speakers: false,
+    speakerAccent: "",
+    takesWords: false,
+  });
   const loaded = switches({
     ...qwen,
     aligner: { ...aligner, downloaded: true },
   });
   assert.doesNotMatch(loaded.timestamps.hint, /downloads/);
-  assert.match(loaded.notice ?? "", /Reloads the model/);
 });
 
 test("always: timestamps read as always on, and the request only asks for speakers", () => {
@@ -75,20 +79,33 @@ test("always: timestamps read as always on, and the request only asks for speake
     [flags(result.timestamps), result.timestamps.always],
     [[true, true], true],
   );
-  assert.deepEqual(result.request, { timestamps: false, speakers: true });
+  assert.deepEqual(result.request, {
+    timestamps: false,
+    speakers: true,
+    speakerAccent: "",
+    takesWords: false,
+  });
   assert.deepEqual(switches(moss, off).request, off);
 });
 
-test("cpu_only says so before the run, after any aligner notice", () => {
-  assert.equal(
-    switches({ cpu_only: true }).notice,
-    "This model runs on the CPU.",
-  );
-  const qwen = { timestamps: "on_request", cpu_only: true } as const;
-  assert.match(
-    switches(qwen).notice ?? "",
-    /not loaded yet\. Runs on the CPU\.$/,
-  );
+test("a model that times its own words never speaks of an aligner", () => {
+  const cohere = switches({ timestamps: "on_request", aligner: null });
+  assert.equal(cohere.request.timestamps, true);
+  assert.equal(cohere.timestamps.hint, "Adds the time of each line.");
+});
+
+test("names to listen for and English come only from a model that takes them", () => {
+  const plain = switches({});
+  assert.deepEqual([plain.request.takesWords, plain.translate], [false, false]);
+  const able = switches({ vocabulary: true, translate: true });
+  assert.deepEqual([able.request.takesWords, able.translate], [true, true]);
+  for (const [model, takes] of [
+    ["whisper-1", true],
+    ["gpt-4o-transcribe-diarize", false],
+  ] as const) {
+    const result = connectionTranscribeSwitches({ timestamps: false }, model);
+    assert.deepEqual([result.request.takesWords, result.translate], [takes, false], model);
+  }
 });
 
 test("while unknown the switches wait, and without a model they say what to do", () => {
@@ -143,7 +160,12 @@ test("a connection lists its speech-to-text models and the one dictation uses", 
 
 test("on a connection, timestamps follow the switch and speakers stay off", () => {
   const result = connectionTranscribeSwitches({ timestamps: true }, "whisper-1");
-  assert.deepEqual(result.request, { timestamps: true, speakers: false });
+  assert.deepEqual(result.request, {
+    timestamps: true,
+    speakers: false,
+    speakerAccent: "",
+    takesWords: true,
+  });
   assert.equal(result.timestamps.disabled, false);
   assert.equal(result.speakers.disabled, true);
   assert.equal(result.speakers.suggestSpeakersModel, undefined);
@@ -240,4 +262,54 @@ test("the source hint names how long this model's audio can run", () => {
     connectionTranscribeSwitches({ timestamps: true }, "whisper-1").sourceHint,
     today,
   );
+});
+
+test("speaker accent: sent only to a model that takes the hint, tidied", () => {
+  const prefs = { ...off, speakerAccent: "  Chinese-accented\n  English " };
+  const qwen = switches({ engine: "mtmd", accent_hint: true }, prefs);
+  assert.equal(qwen.accent.disabled, false);
+  assert.match(qwen.accent.hint, /stays in the spoken language/);
+  assert.equal(qwen.request.speakerAccent, "Chinese-accented English");
+  assert.equal(
+    switches({ accent_hint: true }, { ...off, speakerAccent: "x".repeat(300) })
+      .request.speakerAccent.length,
+    200,
+  );
+});
+
+test("speaker accent: a model without the hint says so and sends nothing", () => {
+  const prefs = { ...off, speakerAccent: "Japanese-accented English" };
+  // An older backend omits accent_hint: the hint is never sent on a guess.
+  for (const over of [{}, { accent_hint: false }]) {
+    const { accent, request } = switches(over, prefs);
+    assert.equal(accent.disabled, true);
+    assert.match(accent.hint, /cannot use an accent hint, so none is sent/);
+    assert.equal(request.speakerAccent, "");
+  }
+  for (const loading of [true, false]) {
+    const result = transcribeSwitches(null, prefs, { loading, hasModel: true });
+    assert.deepEqual([result.accent.disabled, result.request.speakerAccent], [true, ""]);
+  }
+});
+
+test("speaker accent: a connection passes it on as the transcription prompt", () => {
+  for (const model of ["gpt-4o-transcribe", "gpt-4o-mini-transcribe"]) {
+    const result = connectionTranscribeSwitches(
+      { timestamps: false, speakerAccent: "Indian English" },
+      model,
+    );
+    assert.equal(result.accent.disabled, false);
+    assert.equal(result.request.speakerAccent, "Indian English");
+  }
+});
+
+test("speaker accent: Whisper and diarizing connection models take no prompt", () => {
+  for (const model of ["gpt-4o-transcribe-diarize", "whisper-1", "Systran/faster-whisper-small"]) {
+    const result = connectionTranscribeSwitches(
+      { timestamps: false, speakerAccent: "Indian English" },
+      model,
+    );
+    assert.equal(result.accent.disabled, true);
+    assert.equal(result.request.speakerAccent, "");
+  }
 });

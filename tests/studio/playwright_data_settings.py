@@ -96,7 +96,8 @@ FIXTURE = """(() => {
         } else if (url.pathname === '/api/chat/threads') {
             if (fixture.listFail) { status = 503; body = { detail: 'Chat list unavailable' }; }
             else body = { threads: fixture.rows };
-        } else if (url.pathname === '/api/library') body = { items: [], disk: null };
+        } else if (url.pathname.startsWith('/api/backup')) { status = 404; body = { detail: 'Not found' }; }
+        else if (url.pathname === '/api/library') body = { items: [], disk: null };
         else if (url.pathname === '/api/chat/projects') body = { projects: fixture.projects.filter(project => url.searchParams.get('include_archived') !== 'false' || !project.archived) };
         else if (url.pathname === '/api/chat/export') {
             if (fixture.holdExport) await new Promise(resolve => { fixture.releaseExport = resolve; });
@@ -312,11 +313,15 @@ def run(page):
         checks.append(f"archive-request-after-search-{shelf}")
 
     reset(holdExport = True)
+    search_to(page, "Export chat history")
+    expect_search_hit(page, "Export chat history")
     export_row = page.locator('[data-settings-label="Export chat history"]')
     export_row.get_by_role("button", name = "Export", exact = True).click()
+    # Export opens a format menu; JSON is the full backup this check holds in flight.
+    page.get_by_role("menuitem", name = "JSON", exact = True).click()
     page.wait_for_function("typeof window.__dataFixture.releaseExport === 'function'")
-    search_to(page, "Chat sandbox files")
-    expect_search_hit(page, "Chat sandbox files")
+    search_to(page, "Import chats")
+    expect_search_hit(page, "Import chats")
     expect(export_row.get_by_role("button", name = "Exporting...", exact = True)).to_be_disabled()
     with page.expect_download():
         page.evaluate("window.__dataFixture.releaseExport()")
@@ -936,10 +941,7 @@ def main():
             browser = getattr(p, engine).launch(**options)
             page = browser.new_page(viewport = {"width": 1280, "height": 1000})
             page.add_init_script(FIXTURE)
-            # The first load runs Vite's dependency optimizer and transforms the whole module graph
-            # from a cold cache, and on Windows CI two of these drivers do that at once. Module
-            # scripts run before DOMContentLoaded, so the default 30s has timed out there on a page
-            # that then loads fine; allow the same 120s the mount wait below already does.
+            # A cold Vite optimizer run on Windows CI can exceed 30s.
             page.goto(url, wait_until = "domcontentloaded", timeout = 120_000)
             page.wait_for_function("!!window.__settingsSmoke", timeout = 120000)
             output.parent.mkdir(parents = True, exist_ok = True)

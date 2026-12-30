@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Continuing from a saved adapter keeps the adapter's own LoRA shape (#13140).
-
-The run's requested rank, alpha and CPT embedding modules cannot be applied to an
-existing adapter, so the trainer must name what it ignored instead of dropping it.
-"""
+"""Continuing an adapter keeps its LoRA shape; ignored settings are named, not dropped (#13140)."""
 
 import ast
 import os
@@ -100,13 +96,17 @@ def _tokenizer_loader(fake_auto, base):
     import types
 
     tree = ast.parse(open(TRAINER, encoding = "utf-8").read())
-    fn = next(
-        n
-        for n in tree.body
-        if isinstance(n, ast.FunctionDef) and n.name == "_load_adapter_aware_tokenizer"
-    )
-    namespace = {}
-    exec(compile(ast.Module(body = [fn], type_ignores = []), TRAINER, "exec"), namespace)
+    defs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    namespace = {"_with_compat_chat_template": lambda tokenizer, *args, **kwargs: tokenizer}
+    # Exec each helper the loader reaches, so a new one is not left undefined.
+    wanted, pending = [], ["_load_adapter_aware_tokenizer"]
+    while pending:
+        name = pending.pop()
+        if name in namespace or name in (n.name for n in wanted):
+            continue
+        wanted.append(defs[name])
+        pending += [n.id for n in ast.walk(defs[name]) if isinstance(n, ast.Name) and n.id in defs]
+    exec(compile(ast.Module(body = wanted, type_ignores = []), TRAINER, "exec"), namespace)
     transformers = types.SimpleNamespace(AutoTokenizer = fake_auto)
     model_config = types.SimpleNamespace(
         get_base_model_from_lora_identifier = lambda name, token: base

@@ -29,7 +29,19 @@ function clamp(value: number, limit: number): number {
   return Math.max(-limit, Math.min(limit, value));
 }
 
-export type MediaInset = { top: number; right: number; bottom: number; left: number };
+export type MediaInset = {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+  middle?: number;
+};
+
+export function placedLeft(width: number, stage: number, { left, right, middle }: MediaInset): number {
+  const end = stage - right - width;
+  const at = middle === undefined ? (left + end) / 2 : middle - width / 2;
+  return Math.max(left, Math.min(end, at));
+}
 
 const NO_INSET: MediaInset = { top: 0, right: 0, bottom: 0, left: 0 };
 
@@ -87,6 +99,21 @@ export function MediaZoomStage({
       : null;
   useEffect(() => onFitScale(fit), [fit, onFitScale]);
 
+  const half =
+    stage && inset.middle !== undefined
+      ? Math.min(
+          inset.middle - inset.left,
+          stage.width - inset.right - inset.middle,
+        )
+      : 0;
+  const clear =
+    stage && inset.middle !== undefined && half > 0
+      ? {
+          left: inset.middle - half,
+          right: stage.width - inset.middle - half,
+        }
+      : inset;
+
   const scale = zoom === "fit" ? fit : zoom;
   const box =
     natural && scale
@@ -104,6 +131,7 @@ export function MediaZoomStage({
 
   function measure(event: SyntheticEvent) {
     const target = event.target;
+    if (target instanceof Element && target.closest("[data-edit-layer]")) return;
     const size =
       target instanceof HTMLImageElement
         ? {
@@ -212,7 +240,7 @@ export function MediaZoomStage({
     >
       <div
         ref={layerRef}
-        className="absolute flex will-change-transform"
+        className="absolute isolate flex will-change-transform"
         style={
           box && stage
             ? {
@@ -220,7 +248,7 @@ export function MediaZoomStage({
                 height: box.height,
                 left:
                   room && box.width <= room.width
-                    ? inset.left + (room.width - box.width) / 2
+                    ? placedLeft(box.width, stage.width, inset)
                     : (stage.width - box.width) / 2,
                 top:
                   room && box.height <= room.height
@@ -228,13 +256,12 @@ export function MediaZoomStage({
                     : (stage.height - box.height) / 2,
                 transform: translate(pan),
               }
-            : // Until measured, the clear area: a contained picture there already sits where fit
-              // puts it, so nothing moves once it loads. Longhands, not `inset`: React clears a
-              // removed shorthand after setting `left`, which put the picture at the left edge.
+            : // Until measured, the clear area already matches fit, so nothing moves on load.
+              // Longhands, not `inset`: React clears a removed shorthand after setting `left`.
               {
-                left: inset.left,
+                left: clear.left,
                 top: inset.top,
-                width: `calc(100% - ${inset.left + inset.right}px)`,
+                width: `calc(100% - ${clear.left + clear.right}px)`,
                 height: `calc(100% - ${inset.top + inset.bottom}px)`,
               }
         }

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Upscaler catalog holds only redistributable weights pinned by SHA-256; others are user-supplied
-in workspace upscale_models; a request never carries a path"""
+"""Catalog weights are redistributable and SHA-256 pinned; a request never carries a path."""
 
 from __future__ import annotations
 
@@ -17,7 +16,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Optional
 
 from loggers import get_logger
 
@@ -26,7 +25,7 @@ logger = get_logger(__name__)
 LATENT = "latent"
 LANCZOS = "lanczos"
 LOCAL_PREFIX = "local:"
-# A1111 "Hires upscaler" strings (modules/shared.py latent_upscale_modes, modules/upscaler.py UpscalerLanczos).
+# A1111 "Hires upscaler" strings (modules/shared.py, modules/upscaler.py).
 BUILTIN_LABELS = {LATENT: "Latent (nearest-exact)", LANCZOS: "Lanczos"}
 
 # ComfyUI ImageUpscaleWithModel tiling: 512 px tiles, 32 px overlap.
@@ -35,6 +34,7 @@ DEFAULT_OVERLAP = 32
 MIN_TILE = 64
 # ComfyUI ImageUpscaleWithModel halves the tile on an OOM and gives up below 128 px.
 OOM_MIN_TILE = 128
+INPLACE_ENV = "UNSLOTH_UPSCALER_INPLACE"
 
 DOWNLOAD_TIMEOUT_S = 600
 _SOCKET_TIMEOUT_S = 60
@@ -75,7 +75,7 @@ CATALOG: tuple[CatalogUpscaler, ...] = (
     ),
 )
 _CATALOG_BY_ID = {entry.id: entry for entry in CATALOG}
-# Loadable without pickle by spandrel and resolvable by sd.cpp --hires-upscalers-dir.
+# Suffixes that _read_state_dict reads safely and sd.cpp --hires-upscalers-dir resolves.
 LOCAL_SUFFIXES = (".pth", ".pt", ".safetensors")
 _STEM_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.+()\-]{0,127}$")
 
@@ -136,7 +136,7 @@ def model_upscalers() -> list[dict[str, Any]]:
         return []
     rows = [{"id": e.id, "label": e.label, "scale": e.scale} for e in CATALOG]
     for stem in _local_files():
-        # The scale of a drop-in file is unknown until it loads; 4 is the common case and only labels the row.
+        # A drop-in's scale is unknown until it loads; 4 only labels the row.
         rows.append({"id": LOCAL_PREFIX + stem, "label": stem, "scale": 4})
     return rows
 
@@ -149,7 +149,6 @@ def native_model_upscalers() -> list[dict[str, Any]]:
 
 
 def check_upscaler_id(upscaler_id: str) -> None:
-    """Refuse an id that is not a built-in, a catalog entry or a well-formed drop-in name (ValueError -> 400)."""
     if upscaler_id in BUILTIN_LABELS or upscaler_id in _CATALOG_BY_ID:
         return
     if upscaler_id.startswith(LOCAL_PREFIX):
@@ -163,7 +162,6 @@ def check_upscaler_id(upscaler_id: str) -> None:
 
 
 def _offline() -> bool:
-    """Every offline switch the backend honours: HF_HUB_OFFLINE, TRANSFORMERS_OFFLINE and a force_hf_offline window."""
     from utils.utils import hf_env_offline
     return hf_env_offline()
 
@@ -177,7 +175,7 @@ def _sha256(path: Path) -> str:
 
 
 _download_lock = threading.Lock()
-# (path, size, mtime) -> verified, so a resident file is hashed once per process.
+# (path, size, mtime) of verified files, so each is hashed once per process.
 _verified: set[tuple[str, int, int]] = set()
 
 
@@ -198,7 +196,7 @@ def _verified_file(path: Path, entry: CatalogUpscaler) -> bool:
 
 
 def _raise_cancelled() -> None:
-    """Stop raises the canonical message, which the generate route maps to its 409 cancellation."""
+    """The generate route maps this canonical message to its 409 cancellation."""
     from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
     raise RuntimeError(DIFFUSION_CANCELLED_MSG)
 
@@ -218,8 +216,7 @@ def _download(
             urllib.request.urlopen(request, timeout = _SOCKET_TIMEOUT_S) as response,
             part.open("wb") as handle,
         ):
-            # read1: at most one socket read per call, so Stop and the deadline are rechecked between reads even
-            # when the server trickles bytes (read(n) waits until n bytes arrive).
+            # read(n) blocks until n bytes arrive; read1 lets Stop and the deadline be rechecked on a slow server.
             read = getattr(response, "read1", None) or response.read
             while True:
                 if cancel is not None and cancel.is_set():
@@ -278,9 +275,12 @@ def resolve_model_path(upscaler_id: str, *, cancel: Any = None) -> Path:
     return dest
 
 
+def inplace_enabled() -> bool:
+    return (os.environ.get(INPLACE_ENV) or "").strip().lower() not in ("0", "off", "false", "no")
+
+
 def tile_starts(length: int, tile: int, overlap: int) -> list[int]:
-    """Start offsets covering ``[0, length)`` with windows of ``tile`` that overlap by at least ``overlap``; the last
-    window ends exactly at ``length``. One window when ``length <= tile``."""
+    """Window starts covering [0, length) with at least overlap shared; the last window ends at length."""
     if length <= tile:
         return [0]
     stride = max(1, tile - overlap)
@@ -324,10 +324,7 @@ def tiled_apply(
     cancel: Any = None,
     output_device: Any = None,
 ) -> Any:
-    """Run ``fn`` (BCHW -> BC(sH)(sW)) over overlapping tiles, blending seams linearly in float32.
-
-    The full-scale result accumulates on ``output_device`` (default: the input's device); ComfyUI's
-    ImageUpscaleWithModel keeps it on the intermediate (CPU) device the same way, so only one tile is on the GPU."""
+    """Blends BCHW tiles linearly in float32; the full result accumulates on output_device."""
     import torch
 
     _, c, h, w = image.shape
@@ -357,10 +354,12 @@ def tiled_apply(
         ys, xs = y0 * scale, x0 * scale
         out[:, :, ys : ys + piece.shape[2], xs : xs + piece.shape[3]] += piece * mask
         weight[:, :, ys : ys + piece.shape[2], xs : xs + piece.shape[3]] += mask
-    # Stop may land while the last tile runs: never hand back a result for an accepted cancel.
+    # Stop may land while the last tile runs: never return a result for an accepted cancel.
     if cancel is not None and cancel.is_set():
         _raise_cancelled()
-    return out / weight.clamp_min(1e-8)
+    if not inplace_enabled():
+        return out / weight.clamp_min(1e-8)
+    return out.div_(weight.clamp_min_(1e-8))
 
 
 _model_lock = threading.Lock()
@@ -393,11 +392,42 @@ def _pick_dtype(descriptor: Any, device: Any) -> Any:
     return torch.float32
 
 
+def _weights_only_refuses_torchscript() -> bool:
+    try:
+        import torch
+        parts = str(torch.__version__).split("+")[0].split(".")
+        return (int(parts[0]), int(parts[1])) >= (2, 6)
+    except Exception:  # noqa: BLE001 - an unreadable version is not a safe one
+        return False
+
+
+def _pinned_catalog_file(path: Path) -> bool:
+    return any(path.name == entry.filename and _verified_file(path, entry) for entry in CATALOG)
+
+
+def _read_state_dict(path: Path) -> Any:
+    """Not spandrel's load_from_file: it can run code from a TorchScript archive in a .pt or .pth."""
+    if path.suffix.lower() == ".safetensors":
+        from safetensors.torch import load_file
+        return load_file(str(path), device = "cpu")
+    import torch
+
+    if not _weights_only_refuses_torchscript() and not _pinned_catalog_file(path):
+        raise ValueError(
+            f"'{path.name}' is a pickle file, which this torch cannot read safely (needs torch 2.6 or newer). "
+            "Use a .safetensors upscaler instead."
+        )
+    return torch.load(str(path), map_location = "cpu", weights_only = True)
+
+
 def _load(path: Path, device: Any) -> tuple[Any, Any]:
     import torch
-    from spandrel import ImageModelDescriptor, ModelLoader
+    from spandrel import ImageModelDescriptor, ModelLoader, canonicalize_state_dict
 
-    descriptor = ModelLoader(device = "cpu").load_from_file(str(path))
+    # load_from_file's own two steps after the read, so architecture detection is unchanged.
+    descriptor = ModelLoader(device = "cpu").load_from_state_dict(
+        canonicalize_state_dict(_read_state_dict(path))
+    )
     if not isinstance(descriptor, ImageModelDescriptor):
         raise ValueError(f"'{path.name}' is not a single-image upscaler model.")
     if int(getattr(descriptor, "input_channels", 3)) != 3:
@@ -409,6 +439,20 @@ def _load(path: Path, device: Any) -> tuple[Any, Any]:
     descriptor.model.eval()
     descriptor.model.requires_grad_(False)
     return descriptor, dtype
+
+
+def _to_uint8_hwc(y: Any, source: Any) -> Any:
+    """In place unless y shares source's storage; inference mode because y is an inference tensor."""
+    import torch
+
+    if (
+        not inplace_enabled()
+        or y.untyped_storage().data_ptr() == source.untyped_storage().data_ptr()
+    ):
+        return (y.clamp(0, 1) * 255.0).round().to(torch.uint8)[0].permute(1, 2, 0).cpu().numpy()
+    with torch.inference_mode():
+        y.clamp_(0, 1).mul_(255.0).round_()
+        return y.to(torch.uint8)[0].permute(1, 2, 0).cpu().numpy()
 
 
 @dataclass
@@ -432,7 +476,6 @@ def upscale_with_model(
     overlap: int = DEFAULT_OVERLAP,
     cancel: Any = None,
 ) -> UpscaleOutcome:
-    """Model upscale, then resize to ``target`` on the device (ComfyUI ImageUpscaleWithModel -> ImageScale)."""
     import numpy as np
     import torch
     from PIL import Image
@@ -445,7 +488,7 @@ def upscale_with_model(
     path = resolve_model_path(upscaler_id, cancel = cancel)
     dev = torch.device(device) if not isinstance(device, torch.device) else device
     st = path.stat()
-    # The file's size and mtime too: a drop-in overwritten in place loads again (A1111 reloads on every upscale).
+    # Size and mtime are in the key so a drop-in overwritten in place loads again.
     key = (str(path), int(st.st_size), int(st.st_mtime_ns), str(dev), "auto")
     with _model_lock:
         cached = _resident.get(key)
@@ -467,8 +510,7 @@ def upscale_with_model(
         boxes = tile_boxes(x.shape[3], x.shape[2], tile, overlap)
         try:
             with torch.inference_mode():
-                # A 4x model on a 2048 px source is an 8192 px float32 result (~1 GiB with its weights): keep it in
-                # host memory, so the GPU holds the model and one tile, as in ComfyUI.
+                # The full-scale float32 result stays in host memory, so the GPU holds the model and one tile.
                 while True:
                     try:
                         y = tiled_apply(
@@ -499,9 +541,8 @@ def upscale_with_model(
                 _resident.pop(key, None)
         tw, th = int(target[0]), int(target[1])
         if (y.shape[3], y.shape[2]) != (tw, th):
-            # Resized where it accumulated (host), as ComfyUI's ImageScale after ImageUpscaleWithModel.
             y = torch.nn.functional.interpolate(y, size = (th, tw), mode = "bicubic", antialias = True)
-        out = (y.clamp(0, 1) * 255.0).round().to(torch.uint8)[0].permute(1, 2, 0).cpu().numpy()
+        out = _to_uint8_hwc(y, x)
     result = Image.fromarray(out, mode = "RGB")
     del x, y
     released = not keep_resident
@@ -515,7 +556,3 @@ def upscale_with_model(
         seconds = time.perf_counter() - t0,
         released = released,
     )
-
-
-def iter_catalog() -> Iterator[CatalogUpscaler]:
-    return iter(CATALOG)

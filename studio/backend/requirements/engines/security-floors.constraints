@@ -1,0 +1,14 @@
+# Lowest version of a package an engine lock may name: the first release without its known critical
+# and high advisories. A constraint adds no package, it only holds for the ones a lock has anyway.
+# Compile every new or refreshed lock with `--constraints` on this file. engine_compat.py records the
+# floors too, so a shared engine gets its own copy when Studio's is older.
+aiohttp>=3.14.4
+anyio>=4.14.2
+brotli>=1.2.1
+dnspython>=2.9.2
+mcp>=1.30.0
+pillow>=13.0.0
+pyasn1>=0.6.5
+python-multipart>=0.0.30
+setuptools>=78.1.1
+starlette>=1.3.1

@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Import-free so node tests can load it.
-
 export interface SttCapabilities {
   engine: string | null;
   family: string | null;
-  /** on_request: only when asked (Qwen3-ASR with its aligner); always: every run has them. */
   timestamps: "on_request" | "always" | "unsupported";
   speakers: boolean;
+  accent_hint?: boolean;
+  vocabulary?: boolean;
+  translate?: boolean;
   aligner: {
     downloaded: boolean;
     size_bytes: number;
@@ -16,7 +16,6 @@ export interface SttCapabilities {
     variant?: string;
   } | null;
   cpu_only: boolean;
-  /** The longest audio this model takes; missing from an older backend. */
   max_seconds?: number | null;
 }
 
@@ -28,12 +27,44 @@ export interface TranscribeSwitch {
   always?: boolean;
 }
 
+export interface TranscribeAccent {
+  disabled: boolean;
+  hint: string;
+}
+
 export interface TranscribeSwitches {
   timestamps: TranscribeSwitch;
   speakers: TranscribeSwitch;
-  notice: string | null;
-  request: { timestamps: boolean; speakers: boolean };
+  accent: TranscribeAccent;
+  translate: boolean;
+  request: {
+    timestamps: boolean;
+    speakers: boolean;
+    speakerAccent: string;
+    takesWords: boolean;
+  };
   sourceHint: string;
+}
+
+const ACCENT_HINT =
+  "Describe how the speaker sounds. The transcript stays in the spoken language, and the hint may not always help.";
+
+const ACCENT_UNSUPPORTED =
+  "This model cannot use an accent hint, so none is sent.";
+
+function accentFor(
+  supported: boolean,
+  speakerAccent: string,
+): { accent: TranscribeAccent; speakerAccent: string } {
+  if (!supported)
+    return {
+      accent: { disabled: true, hint: ACCENT_UNSUPPORTED },
+      speakerAccent: "",
+    };
+  return {
+    accent: { disabled: false, hint: ACCENT_HINT },
+    speakerAccent: speakerAccent.trim().replace(/\s+/g, " ").slice(0, 200),
+  };
 }
 
 export const SPEAKERS_MODEL_NAME = "MOSS-Transcribe-Diarize";
@@ -46,15 +77,12 @@ function lengthWords(seconds: number): string {
   return `${Math.floor(seconds / 60)} minutes`;
 }
 
-/** The source card's hint; without a model's limit it keeps the 30 minutes every engine takes. */
 export function transcribeSourceHint(maxSeconds?: number | null): string {
   if (maxSeconds == null)
     return "Up to 30 minutes. Drop a file, record, or reuse a clip.";
   return `Up to ${lengthWords(maxSeconds)} with this model. Drop a file, record, or reuse a clip.`;
 }
 
-/** The aligner download a timestamped run needs first, staged like any other quant so it shows in
- *  the Downloads panel; null when the run can start now. */
 export function alignerDownloadEntry(
   caps: SttCapabilities | null,
   timestamps: boolean,
@@ -89,7 +117,7 @@ const OPENAI_TRANSCRIBE_MODELS = [
   "gpt-4o-mini-transcribe",
 ];
 
-// Azure and other OpenAI-typed endpoints name models by deployment (as speak-connection-models.ts).
+// Azure and other OpenAI-typed endpoints name models by deployment.
 function isOpenAIApi(connection: { providerType: string; baseUrl?: string }): boolean {
   if (connection.providerType !== "openai") return false;
   if (!connection.baseUrl) return true;
@@ -116,20 +144,24 @@ export function connectionTranscribeModels(
     ...(connection.availableModels ?? []),
   ].filter((id) => TRANSCRIBE_MODEL_ID.test(id) && !/tts/i.test(id));
   if (dictationModel) ids.push(dictationModel);
-  // An owner-shared connection refuses any model outside the list the owner allowed (403).
+  // An owner-shared connection 403s any model outside the owner's allowed list.
   const allowed = connection.sharedByOwner ? new Set(connection.models) : null;
   return [...new Set(ids)].filter((id) => !allowed || allowed.has(id));
 }
 
-// OpenAI takes timestamp_granularities from whisper-1 only, so every GPT transcription model is untimed:
-// the aliases, their dated snapshots (gpt-4o-mini-transcribe-2025-12-15), gpt-transcribe and -diarize.
+// OpenAI takes timestamp_granularities from whisper-1 only, so GPT transcribe models are untimed.
 const OPENAI_UNTIMED_MODEL = /^gpt-(?:[\w.]+-)*transcribe(?:-[\w-]+)?$/i;
 
 export function connectionTranscribeSwitches(
-  prefs: { timestamps: boolean },
+  prefs: { timestamps: boolean; speakerAccent?: string },
   model: string,
 ): TranscribeSwitches {
   const untimed = OPENAI_UNTIMED_MODEL.test(model);
+  // Mirrors connection_takes_accent_hint in stt_capabilities.py.
+  const { accent, speakerAccent } = accentFor(
+    !/diarize|whisper/i.test(model),
+    prefs.speakerAccent ?? "",
+  );
   return {
     timestamps: untimed
       ? {
@@ -140,22 +172,29 @@ export function connectionTranscribeSwitches(
       : {
           checked: prefs.timestamps,
           disabled: false,
-          hint: "Asks the connection for the time of each line. Not every model returns them.",
+          hint: "Asks the provider for the time of each line. Not every model returns them.",
         },
     speakers: {
       checked: false,
       disabled: true,
-      hint: "A connection returns no speaker labels.",
+      hint: "A provider returns no speaker labels.",
     },
-    notice: null,
-    request: { timestamps: !untimed && prefs.timestamps, speakers: false },
+    accent,
+    translate: false,
+    request: {
+      timestamps: !untimed && prefs.timestamps,
+      speakers: false,
+      speakerAccent,
+      // Mirrors connection_takes_vocabulary in stt_capabilities.py.
+      takesWords: !/diarize/i.test(model),
+    },
     sourceHint: transcribeSourceHint(null),
   };
 }
 
 export function transcribeSwitches(
   caps: SttCapabilities | null,
-  prefs: { timestamps: boolean; speakers: boolean },
+  prefs: { timestamps: boolean; speakers: boolean; speakerAccent?: string },
   state: { loading: boolean; hasModel: boolean },
 ): TranscribeSwitches {
   if (!caps) {
@@ -168,8 +207,14 @@ export function transcribeSwitches(
     return {
       timestamps: off,
       speakers: off,
-      notice: null,
-      request: { timestamps: false, speakers: false },
+      accent: { disabled: true, hint },
+      translate: false,
+      request: {
+        timestamps: false,
+        speakers: false,
+        speakerAccent: "",
+        takesWords: false,
+      },
       sourceHint: transcribeSourceHint(null),
     };
   }
@@ -191,12 +236,13 @@ export function transcribeSwitches(
         ? {
             checked: prefs.timestamps,
             disabled: false,
-            hint: `Adds the time of each line, using a separate timing aligner.${size ? ` The first run downloads it (${size}).` : ""}`,
+            hint: `Adds the time of each line.${size ? ` The first run downloads what that needs (${size}).` : ""}`,
           }
         : {
             checked: false,
             disabled: true,
-            hint: `This model returns plain text. Timestamps need Qwen3-ASR (audio.cpp), Parakeet-TDT, ${SPEAKERS_MODEL_NAME} or VibeVoice-ASR.`,
+            // No model names: the catalog grows.
+            hint: "This model returns plain text. Timestamps need a model that supports them.",
             suggestSpeakersModel: true,
           };
   const speakers: TranscribeSwitch = caps.speakers
@@ -208,27 +254,24 @@ export function transcribeSwitches(
     : {
         checked: false,
         disabled: true,
-        hint: `Only ${SPEAKERS_MODEL_NAME} and VibeVoice-ASR can tell speakers apart.`,
+        hint: "This model cannot tell speakers apart. Speaker labels need a model that can.",
         suggestSpeakersModel: true,
       };
+  const { accent, speakerAccent } = accentFor(
+    caps.accent_hint === true,
+    prefs.speakerAccent ?? "",
+  );
   const request = {
     timestamps: onRequest && prefs.timestamps,
     speakers: speakers.checked,
+    speakerAccent,
+    takesWords: caps.vocabulary === true,
   };
-  const aligner = !request.timestamps
-    ? null
-    : size
-      ? `Downloads the timing aligner (${size}) and reloads the model.`
-      : "Reloads the model with its timing aligner if it is not loaded yet.";
-  const notice = !caps.cpu_only
-    ? aligner
-    : aligner
-      ? `${aligner} Runs on the CPU.`
-      : "This model runs on the CPU.";
   return {
     timestamps,
     speakers,
-    notice,
+    accent,
+    translate: caps.translate === true,
     request,
     sourceHint: transcribeSourceHint(caps.max_seconds),
   };

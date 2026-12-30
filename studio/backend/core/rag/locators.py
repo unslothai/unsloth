@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Highlight rects for a chunk, anchored on its leading phrase in PyMuPDF word list (survives
-ligatures); missing PyMuPDF, short anchor or no unique match yields no regions, never a guess."""
+"""Chunk highlight rects; no unique anchor match yields no regions, never a guess."""
 
 from __future__ import annotations
 
@@ -11,7 +10,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-# Anchor: up to MAX interior words from the chunk's start, shrunk toward MIN to recover a unique match.
+from .parsers import mupdf_isolated
+
+# Anchor length in words, shrunk from MAX toward MIN to recover a unique match.
 MAX_ANCHOR_WORDS = 12
 MIN_ANCHOR_WORDS = 4
 
@@ -25,14 +26,12 @@ class LocatorMatch:
 
 
 def _norm_token(token: str) -> str:
-    """Canonical match form: NFKC (decomposes ligatures), casefold, strip
-    surrounding punctuation/markdown. "" if punctuation-only."""
     token = unicodedata.normalize("NFKC", token).casefold()
     return token.strip(" \t\r\n*#`[]()_.,;:!?\"'“”‘’-–—…|/\\")
 
 
 def _anchor_tokens(page_text: str, match: LocatorMatch) -> list[str]:
-    """Drops the first and last word of the span (often cut mid-word); pipes split table cells apart."""
+    """Drops the span's end words (often cut mid-word); pipes split table cells."""
     segment = page_text[match.start : match.end]
     raw = segment.replace("|", " ").split()
     if len(raw) >= MIN_ANCHOR_WORDS + 2:
@@ -48,7 +47,6 @@ def _anchor_tokens(page_text: str, match: LocatorMatch) -> list[str]:
 
 
 def _find_subsequences(haystack: list[str], needle: list[str]) -> list[int]:
-    """Start indices where ``needle`` occurs consecutively in ``haystack``."""
     n, m = len(haystack), len(needle)
     if m == 0 or m > n:
         return []
@@ -61,7 +59,6 @@ def _find_subsequences(haystack: list[str], needle: list[str]) -> list[int]:
 
 
 def _page_tokens(page_words: list) -> tuple[list[str], list[int]]:
-    """Normalized tokens (punctuation-only words skipped) and their ``page_words`` indices."""
     tokens: list[str] = []
     idx_map: list[int] = []
     for j, w in enumerate(page_words):
@@ -91,8 +88,10 @@ def _locate(
     return ambiguous_first
 
 
-def _rects_from_words(page_words: list, indices: list[int], pw: float, ph: float):
-    """Union matched words per (block, line) into normalized page rectangles."""
+def _rects_from_words(page_words: list, indices: list[int], pw: float, ph: float, rotation_matrix):
+    """Rects are per (block, line), normalized to the displayed (rotated) page."""
+    import pymupdf
+
     lines: dict[tuple, list[float]] = {}
     for j in indices:
         w = page_words[j]
@@ -106,7 +105,9 @@ def _rects_from_words(page_words: list, indices: list[int], pw: float, ph: float
             box[2], box[3] = max(box[2], x1), max(box[3], y1)
 
     out: list[dict[str, Any]] = []
-    for x0, y0, x1, y1 in lines.values():
+    for box in lines.values():
+        # Words are in unrotated space; page.rect and the preview are rotated.
+        x0, y0, x1, y1 = pymupdf.Rect(box) * rotation_matrix
         w = x1 - x0
         h = y1 - y0
         if w <= 0 or h <= 0:
@@ -123,8 +124,7 @@ def _rects_from_words(page_words: list, indices: list[int], pw: float, ph: float
 
 
 class _PageMemo:
-    """One-page cache of words, tokens and size: chunks arrive in page order. Failed
-    reads are not cached, so the next chunk retries them."""
+    """One-page cache, as chunks arrive in page order; failed reads are not cached, so they retry."""
 
     __slots__ = ("index", "page", "words", "tokens", "size")
 
@@ -177,7 +177,7 @@ def _regions_for_match(
         pw, ph = memo.size_for(page)
         if pw <= 0 or ph <= 0:
             return []
-        rects = _rects_from_words(page_words, indices, pw, ph)
+        rects = _rects_from_words(page_words, indices, pw, ph, page.rotation_matrix)
         for r in rects:
             r["pageIndex"] = match.page_index
             r["pageNumber"] = match.page_number
@@ -186,10 +186,9 @@ def _regions_for_match(
         return []
 
 
+@mupdf_isolated(lambda pdf_path, pages, chunks: [[] for _ in chunks])
 def pdf_regions_for_chunks(pdf_path: Path, pages: list, chunks: list) -> list[list[dict[str, Any]]]:
-    """Region rects per chunk (parallel to ``chunks``), keyed off each chunk's
-    ``source_page_index`` / ``page_char_start`` / ``page_char_end``. Non-PDFs and
-    failures yield [], never an exception."""
+    """Rects parallel to chunks; non-PDFs and failures yield empty lists, never an exception."""
     pdf_path = Path(pdf_path)
     if pdf_path.suffix.lower() != ".pdf":
         return [[] for _ in chunks]

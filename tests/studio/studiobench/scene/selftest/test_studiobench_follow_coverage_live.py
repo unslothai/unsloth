@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Follow verdict must cover the whole stream; a detached latch that never cleared hid most of it."""
-
 from __future__ import annotations
 
 import sys
@@ -17,8 +15,7 @@ if str(_STUDIO_TESTS) not in sys.path:
 
 _DOM_JS = _STUDIO_TESTS / "studiobench" / "scene" / "dom.js"
 
-# The jump control's invisible class is the app's own at-bottom answer and is all
-# appSaysAtBottom() reads; without it every sample is running_unknown.
+# appSaysAtBottom() reads only the jump control's invisible class; without it samples are running_unknown.
 FIXTURE = """
 <!doctype html><meta charset="utf-8">
 <style>
@@ -95,7 +92,6 @@ def _to_top(page) -> None:
 
 
 def _settle(page, ms: int = 700) -> None:
-    """Long enough for several ticks at FOLLOW_TICK_MS (250ms)."""
     page.wait_for_timeout(ms)
 
 
@@ -104,14 +100,13 @@ def _read(page) -> dict:
 
 
 def _start_at_bottom(page) -> None:
-    """Scroll first, then reset the counters, or a pre-scroll sampler tick skews pinned_fraction."""
+    """Scroll before resetting counters, or a pre-scroll sampler tick skews pinned_fraction."""
     _to_bottom(page)
     page.wait_for_timeout(60)
     page.evaluate("() => window.__sb.follow.reset()")
 
 
 def test_the_sampler_scores_a_pinned_stream(page):
-    """The control. Without it the tests below could pass on a sampler that never counts."""
     _start_at_bottom(page)
     _settle(page)
     got = _read(page)
@@ -121,9 +116,6 @@ def test_the_sampler_scores_a_pinned_stream(page):
 
 
 def test_returning_to_the_end_reattaches_so_the_rest_of_the_stream_is_still_scored(page):
-    """THE DEFECT. A deliberate scroll used to detach the sampler permanently, so every sample for
-    the remainder of the stream -- and for every later stream in the cell -- was scored against the
-    second half of the contract and contributed nothing to the verdict."""
     _start_at_bottom(page)
     _settle(page)
     before = _read(page)["running_samples"]
@@ -144,8 +136,6 @@ def test_returning_to_the_end_reattaches_so_the_rest_of_the_stream_is_still_scor
 
 
 def test_a_gesture_that_ends_scrolled_up_does_NOT_reattach(page):
-    """The other half of the contract has to survive the fix. A user who scrolled away and stayed
-    away is detached, and any pin after that is the app yanking them down."""
     _start_at_bottom(page)
     _settle(page)
     page.evaluate("() => window.__sb.follow.suspend()")
@@ -158,7 +148,6 @@ def test_a_gesture_that_ends_scrolled_up_does_NOT_reattach(page):
 
 
 def test_the_app_pulling_the_viewport_down_on_its_own_is_not_laundered_into_a_reattachment(page):
-    """Only a deliberate gesture may re-attach; an app yanking the view to the bottom is not following."""
     _start_at_bottom(page)
     _settle(page)
     page.evaluate("() => window.__sb.follow.suspend()")
@@ -174,8 +163,6 @@ def test_the_app_pulling_the_viewport_down_on_its_own_is_not_laundered_into_a_re
 
 
 def test_the_coverage_travels_with_the_verdict(page):
-    """A fraction computed over the attached phases cannot be read without knowing how much of the
-    streaming time those phases covered. Reported beside it so the one cannot be quoted alone."""
     _start_at_bottom(page)
     _settle(page, 400)
     page.evaluate("() => window.__sb.follow.suspend()")
@@ -191,12 +178,10 @@ def test_the_coverage_travels_with_the_verdict(page):
     )
 
 
-# The film's gesture never ends at the bottom, so re-attachment comes from a new run the user
-# started, not from resume().
+# The gesture never ends at the bottom; re-attach comes from a new user run, not resume().
 
 
 def _end_run(page) -> None:
-    """The reply finishes: the stop control goes, so `isRunning()` is false."""
     page.evaluate(
         "() => { const b = document.querySelector('button[aria-label=\"Stop generating\"]');"
         " if (b) b.setAttribute('aria-label', 'idle'); }"
@@ -204,7 +189,6 @@ def _end_run(page) -> None:
 
 
 def _start_run(page) -> None:
-    """The user submits another turn: a NEW run, which the app pins to the bottom for."""
     page.evaluate(
         "() => { const b = document.querySelector('button[aria-label=\"idle\"]');"
         " if (b) b.setAttribute('aria-label', 'Stop generating'); }"
@@ -212,8 +196,6 @@ def _start_run(page) -> None:
 
 
 def test_a_run_the_user_started_reattaches_when_the_app_pins_for_it(page):
-    """THE DEFECT. The verdict covered the first few seconds of the opening stream and nothing
-    else, because every later turn of the film was scored against the yank half of the contract."""
     _start_at_bottom(page)
     _settle(page, 400)
 
@@ -239,8 +221,6 @@ def test_a_run_the_user_started_reattaches_when_the_app_pins_for_it(page):
 
 
 def test_a_new_run_the_app_does_NOT_pin_for_leaves_the_sampler_detached(page):
-    """A run start is not a free pass. The re-attachment needs the viewport to actually BE at the
-    end, so an app that leaves a scrolled-up user where they are is scored exactly as before."""
     _start_at_bottom(page)
     _settle(page, 400)
     page.evaluate("() => window.__sb.follow.suspend()")

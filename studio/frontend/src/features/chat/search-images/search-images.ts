@@ -5,11 +5,10 @@ import { findCodeBlockRegions, isInRegion } from "../../../lib/latex.ts";
 
 export const SEARCH_IMAGES_MARKER = "\n__WEB_IMAGES__:";
 export const SEARCH_IMAGE_TAG = "search-image";
-// The only tool whose result may carry the envelope; elsewhere the marker is content.
+// Only this tool's result may carry the envelope.
 export const SEARCH_IMAGE_TOOL = "web_search";
 const IMAGE_ID_RE = /^[0-9a-f]{12}$/;
 const TOKEN_RE = /\[\[img:([0-9a-f]{12})\]\]/g;
-// A token cut off mid-stream: any prefix of "[[img:xxxxxxxxxxxx]]".
 const PARTIAL_TOKEN_RE = /\[(?:\[(?:i(?:m(?:g(?::[0-9a-f]{0,12}\]?)?)?)?)?)?$/;
 
 export interface SearchImageEntry {
@@ -34,7 +33,7 @@ export function isSearchImageEntry(value: unknown): value is SearchImageEntry {
     typeof v.title === "string" &&
     typeof v.domain === "string" &&
     typeof v.source === "string" &&
-    // Re-checked so a spoofed envelope cannot put another scheme in an href.
+    // Stops spoofed envelopes putting other schemes in hrefs.
     /^https?:\/\//i.test(v.source) &&
     (v.subject === undefined || typeof v.subject === "string")
   );
@@ -105,11 +104,10 @@ export function rewriteSearchImageTokens(
   });
 }
 
-/** Strip model-written image tokens from plain-text output (clipboard, export, read-aloud). */
 export function stripSearchImageTokens(text: string): string {
   if (!text.includes("[[img:")) return text;
   const codeRegions = findCodeBlockRegions(text);
-  // One pass keeps code-region offsets valid; also drops the blank line before a token.
+  // One pass keeps code-region offsets valid.
   return text.replace(
     /\n\n[ \t]*\[\[img:[0-9a-f]{12}\]\][ \t]*(?=\n\n|\n?$)|\[\[img:[0-9a-f]{12}\]\]/g,
     (match, offset: number) => (isInRegion(offset, codeRegions) ? match : ""),
@@ -120,16 +118,14 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function tokenPlacedOutsideCode(
-  text: string,
-  id: string,
-  codeRegions: Array<[number, number]>,
-): boolean {
-  const needle = `[[img:${id}]]`;
-  for (let at = text.indexOf(needle); at !== -1; at = text.indexOf(needle, at + 1)) {
-    if (!isInRegion(at, codeRegions)) return true;
+export function placedImageTokens(text: string): string {
+  if (!text.includes("[[img:")) return "";
+  const regions = findCodeBlockRegions(text);
+  let tokens = "";
+  for (const match of text.matchAll(TOKEN_RE)) {
+    if (!isInRegion(match.index, regions)) tokens += match[0];
   }
-  return false;
+  return tokens;
 }
 
 function firstMatchOutsideCode(
@@ -150,7 +146,7 @@ function firstMatchOutsideCode(
 const LIST_MARKER_RE = /^(\s*(?:[-*+•]|\d{1,2}[.)])\s+)/;
 const HEADING_LINE_RE = /^\s*#{1,6}\s/;
 const BLOCK_BREAK_RE = /^(?:\s*$|\s*(?:[-*+•]|\d{1,2}[.)])\s|\s*#{1,6}\s|\s*(?:```|~~~))/;
-// Display math, invisible to BLOCK_BREAK_RE; bounded so an unclosed `$$` cannot scan everything.
+// BLOCK_BREAK_RE misses display math; bounded against unclosed `$$`.
 const DISPLAY_MATH_RE = /\$\$[\s\S]{0,4096}?\$\$|\\\[[\s\S]{0,4096}?\\\]/g;
 
 function findDisplayMathRegions(text: string): Array<[number, number]> {
@@ -164,7 +160,6 @@ function findDisplayMathRegions(text: string): Array<[number, number]> {
   return regions;
 }
 
-/** Models wrap list items across lines, so insert at the block end, not the first line. */
 function blockEndFrom(
   text: string,
   index: number,
@@ -194,7 +189,7 @@ export function placeSubjectImages(
   images: ReadonlyMap<string, SearchImageEntry>,
   isStreaming: boolean,
   alreadyNamed = "",
-  messageTexts: readonly string[] = [text],
+  placed?: string,
 ): string {
   if (isStreaming || images.size === 0) return text;
   const bySubject = new Map<string, SearchImageEntry>();
@@ -209,25 +204,15 @@ export function placeSubjectImages(
   const mathRegions = findDisplayMathRegions(text);
   const insertions: Array<{ at: number; chunk: string }> = [];
   const namedRegions = findCodeBlockRegions(alreadyNamed);
-  const messageParts = messageTexts.map((part) => ({
-    text: part,
-    codeRegions: findCodeBlockRegions(part),
-  }));
+  const tokens = placed ?? placedImageTokens(text);
   for (const [key, entry] of bySubject) {
-    // Outside code only: a token inside a fence renders as literal text, not a picture.
-    if (
-      messageParts.some(({ text: part, codeRegions: regions }) =>
-        tokenPlacedOutsideCode(part, entry.id, regions),
-      )
-    ) {
-      continue;
-    }
-    // Search the original text: lowercasing can change length and shift offsets.
+    if (tokens.includes(`[[img:${entry.id}]]`)) continue;
+    // Search the original text: lowercasing can shift offsets.
     const pattern = new RegExp(
       `(^|[^\\p{L}\\p{N}])${escapeRegExp(key)}(?![\\p{L}\\p{N}])`,
       "giu",
     );
-    // A mention only inside code shows no card, so it must not suppress this one.
+    // Code-only mentions show no card, so must not suppress this one.
     if (firstMatchOutsideCode(pattern, alreadyNamed, namedRegions) !== null) continue;
     const at = firstMatchOutsideCode(pattern, text, codeRegions);
     if (at === null) continue;
@@ -239,7 +224,7 @@ export function placeSubjectImages(
     if (HEADING_LINE_RE.test(line)) {
       insertions.push({ at: lineEnd, chunk: `\n\n[[img:${entry.id}]]` });
     } else if (marker) {
-      // Indented to the item's content column so the card stays inside the list item.
+      // Indented so the card stays inside the list item.
       insertions.push({
         at: blockEndFrom(text, at, mathRegions),
         chunk: `\n\n${" ".repeat(marker[1].length)}[[img:${entry.id}]]`,
@@ -261,12 +246,11 @@ export function placeSubjectImages(
   return out;
 }
 
-// Marker and body are split so whitespace quantifiers never overlap (catastrophic backtracking).
+// Split so whitespace quantifiers never overlap (backtracking).
 const LIST_ITEM_MARKER_RE = /^[ \t]*(?:\d{1,2}[.)]|[-*+•])[ \t]+/;
 const LIST_ITEM_RE =
   /^(?:\*\*|__)?[ \t\r]*([^\s*_\n][^*_\n]{0,58}?[^\s*_\n])(?:[ \t\r]*(?:\*\*|__))?[ \t\r]*(?::|[-–—][ \t\r]|\(|$)/;
-const HEADING_RE =
-  /^[ \t]*#{2,4}[ \t]+(?:\d{1,2}[.)][ \t]+)?([^\s\n#][^\n#]{0,58}?[^\s\n#])(?:[ \t\r]*#*)?[ \t\r]*$/;
+// No heading scrape (#23118): a bare heading word loses its context.
 const MAX_AUTO_SUBJECTS = 5;
 const STEP_VERBS = new Set([
   "add",
@@ -395,7 +379,26 @@ function isAbstractHead(name: string): boolean {
   return ABSTRACT_HEADS.has(name.toLowerCase().replace(/\s+/g, " ").trim());
 }
 
-/** Text parts only: a model's reasoning must never be illustrated. */
+export const EMPTY_SEARCH_IMAGES: ReadonlyMap<string, SearchImageEntry> = new Map();
+
+const SUBJECT_FILLER_WORDS = new Set(["a", "an", "and", "at", "for", "in", "of", "on", "or", "the", "to", "with"]);
+const UNSPACED_SCRIPT_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u;
+
+// Guessed subjects need every word in the page title (#23118).
+export function imageTitleNamesSubject(entry: SearchImageEntry): boolean {
+  const words = (entry.subject ?? "")
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((word) => word && !SUBJECT_FILLER_WORDS.has(word));
+  if (words.length === 0) return false;
+  const title = entry.title.toLowerCase();
+  return words.every((word) => {
+    const stem = word.length > 3 && word.endsWith("s") ? word.slice(0, -1) : word;
+    if (UNSPACED_SCRIPT_RE.test(stem)) return title.includes(stem);
+    return new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRegExp(stem)}`, "u").test(title);
+  });
+}
+
 export function answerTextFromParts(
   parts: ReadonlyArray<{ type: string; text?: unknown }>,
 ): string {
@@ -427,9 +430,7 @@ export function extractListSubjects(text: string): string[] {
     offset += line.length + 1;
     if (isInRegion(at, codeRegions)) continue;
     const marker = LIST_ITEM_MARKER_RE.exec(line);
-    const match = marker
-      ? LIST_ITEM_RE.exec(line.slice(marker[0].length))
-      : HEADING_RE.exec(line);
+    const match = marker ? LIST_ITEM_RE.exec(line.slice(marker[0].length)) : null;
     if (!match) continue;
     const name = match[1].replace(/[\s:.,;!?]+$/g, "").trim();
     const words = name.split(/\s+/);
@@ -451,7 +452,7 @@ export function extractListSubjects(text: string): string[] {
     seen.add(key);
     named.push(name);
   }
-  // Proportional, so a trailing "Choose X if:" in a comparison is not a how-to.
+  // Proportional, so a trailing "Choose X if:" is not a how-to.
   if (steps >= named.length) return [];
   return named.length >= 2 ? named.slice(0, MAX_AUTO_SUBJECTS) : [];
 }

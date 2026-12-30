@@ -755,8 +755,7 @@ def _continuation_body(monkeypatch, provider_type: str, base_url: str) -> dict:
 
 
 def test_self_hosted_providers_get_the_continuation_flags(monkeypatch):
-    """These apply the template themselves, so a trailing assistant turn alone would
-    render closed plus a fresh generation prompt and restart the answer."""
+    """Servers apply the template, so a trailing assistant turn alone would restart the reply."""
     for provider_type in ("llama_cpp", "vllm"):
         body = _continuation_body(monkeypatch, provider_type, "http://local.example/v1")
         assert body["continue_final_message"] is True, provider_type
@@ -872,9 +871,7 @@ def test_kimi_no_search_fallback_requests_usage(monkeypatch):
 
 
 def test_a_type_carried_only_by_the_sse_event_field_is_honoured(monkeypatch):
-    """Only the SSE ``event:`` line carries the type here, and a type-less frame is
-    skipped rather than fatal, so the usage would vanish silently. Built raw, since
-    _openai_sse always repeats the type in data."""
+    """Only the SSE event: line carries the type; _openai_sse would repeat it in data."""
     body = (
         b"event: response.completed\n"
         b'data: {"response":{"usage":{"input_tokens":7,"output_tokens":3}}}\n'
@@ -905,8 +902,7 @@ def test_a_type_carried_only_by_the_sse_event_field_is_honoured(monkeypatch):
 
 
 def test_an_sse_event_name_does_not_carry_past_its_blank_line(monkeypatch):
-    """Held past its blank line, a stale ``response.failed`` would claim the next
-    type-less frame, emit a 502 and break the loop before the real usage."""
+    """A stale event name would claim the next type-less frame and lose the real usage."""
     body = (
         b"event: response.failed\n"
         b"data:\n"
@@ -945,8 +941,7 @@ def test_an_sse_event_name_does_not_carry_past_its_blank_line(monkeypatch):
 
 
 def test_an_untyped_error_frame_is_surfaced_rather_than_skipped(monkeypatch):
-    """An OpenAI-compatible proxy emits its errors as a bare ``{"error": {...}}`` with no
-    ``type`` and no SSE event name, so skipping it returned zero chunks and no error."""
+    """Some proxies send bare {"error": ...} frames with no type or event name."""
     body = b'data: {"error":{"message":"you are rate limited","type":"rate_limit_error"}}\n\n'
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -1006,8 +1001,6 @@ def test_a_chat_completions_frame_on_the_responses_path_is_still_skipped(monkeyp
 
 @pytest.mark.parametrize("payload", [b"null", b"[]", b'"text"', b"7"])
 def test_a_valid_but_non_object_frame_is_skipped_not_fatal(monkeypatch, payload):
-    """`data: null` and `data: []` are valid JSON but not dicts, so the error check must
-    not call .get() on them: that raised AttributeError and killed the stream."""
     body = (
         b"data: "
         + payload

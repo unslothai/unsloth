@@ -146,6 +146,30 @@ def test_a_deleted_file_is_reported(site):
     assert "starlette/routing.py is missing" in found[0]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason = "links need a right on Windows")
+def test_a_file_missing_in_a_linked_folder_is_not_damage(site, tmp_path):
+    _make_dist(site, "npp", {"nvidia/npp/lib/a.so": b"x", "nvidia/npp/lib/b.so": b"x"})
+    _make_dist(site, "own", {"nvidia/own/lib/c.so": b"x"})
+    shared = tmp_path / "notebooks"
+    (site / "nvidia/npp/lib").rename(shared)
+    (site / "nvidia/npp/lib").symlink_to(shared)
+    (shared / "b.so").unlink()
+    assert _deps().damaged_installed_files() == []
+    (site / "nvidia/own/lib/c.so").unlink()
+    assert _deps().damaged_installed_files() == ["own: nvidia/own/lib/c.so is missing"]
+    (shared / "a.so").unlink()
+    shared.rmdir()
+    assert "npp: nvidia/npp/lib/a.so is missing" in _deps().damaged_installed_files()
+
+
+def test_a_missing_static_library_is_not_damage(site):
+    _make_dist(site, "numpy", {"numpy/lib/libnpymath.a": b"x", "numpy/core.so": b"x"})
+    (site / "numpy/lib/libnpymath.a").unlink()
+    assert _deps().damaged_installed_files() == []
+    (site / "numpy/core.so").unlink()
+    assert _deps().damaged_installed_files() == ["numpy: numpy/core.so is missing"]
+
+
 def test_deletion_is_seen_whatever_Distribution_files_does(site):
     # Distribution.files differs across CPython versions for missing files, so RECORD is parsed directly.
     import importlib.metadata as md
@@ -738,3 +762,35 @@ def test_our_own_runtime_trees_are_still_checked(site):
     (site / "unsloth_zoo" / "tests" / "helper.py").unlink()
     found = _deps().damaged_installed_files()
     assert len(found) == 1 and "unsloth_zoo/tests/helper.py is missing" in found[0]
+
+
+def test_a_launcher_restored_from_an_older_copy_is_not_damage(site):
+    # #16897: the update put back an older uv trampoline, shorter than the RECORD the newest uv wrote.
+    launcher = "../Scripts/unsloth.exe"
+    _make_dist(
+        site,
+        "unsloth",
+        {"unsloth/__init__.py": b"u\n", launcher: b"MZ" + b"\0" * 40979},
+        record_sizes = {launcher: 47104},
+    )
+    assert _deps().damaged_installed_files() == []
+
+
+def test_a_missing_launcher_is_still_damage(site):
+    launcher = "../Scripts/unsloth.exe"
+    _make_dist(site, "unsloth", {"unsloth/__init__.py": b"u\n", launcher: b"MZ" * 10})
+    (site / launcher).unlink()
+    found = _deps().damaged_installed_files()
+    assert len(found) == 1 and "Scripts/unsloth.exe is missing" in found[0]
+
+
+def test_only_the_managed_launcher_loses_its_size_check(site):
+    other = "../Scripts/hf.exe"
+    _make_dist(
+        site,
+        "huggingface_hub",
+        {"huggingface_hub/__init__.py": b"h\n", other: b"MZ" * 10},
+        record_sizes = {other: 47104},
+    )
+    found = _deps().damaged_installed_files()
+    assert len(found) == 1 and "Scripts/hf.exe is 20 bytes, expected 47104" in found[0]

@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { BrushCleaningIcon } from "@/lib/brush-cleaning-icon";
+import { ChevronLeftStandardIcon, ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { useIsAccountOwner } from "@/features/auth";
 import { resolveSettingsTab, settingsTabVisible } from "./settings-tab-visibility";
 import { Button } from "@/components/ui/button";
@@ -18,9 +19,13 @@ import { MicIcon } from "@/lib/mic-icon";
 import { cn } from "@/lib/utils";
 import { useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
 import { useScrollFades } from "@/hooks/use-scroll-fades";
+import { ListScrollbar } from "@/components/assistant-ui/composer-model-picker/list-scrollbar";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { scheduleIdleTask } from "@/lib/schedule-idle-task";
 import {
+  Download01Icon,
+  Refresh01Icon,
+  Cursor02Icon,
   ApiIcon,
   BotIcon,
   Cancel01Icon,
@@ -35,9 +40,18 @@ import {
   LibrariesIcon,
   Search01Icon,
   UserCircleIcon,
+  MaskTheater02Icon,
 } from "@hugeicons/core-free-icons";
 import { ShieldCogIcon } from "@/lib/shield-cog-icon";
-import { ChipIcon, MessageCircleIcon, Settings01Icon } from "@/lib/hugeicons-derived";
+import {
+  AssistantIcon,
+  ChipIcon,
+  FileSearchIcon,
+  MessageCircleIcon,
+  PersonalizationIcon,
+  Settings01Icon,
+} from "@/lib/hugeicons-derived";
+import { ConnectorPlugIcon } from "@/lib/plug-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { motion, useReducedMotion } from "motion/react";
 import {
@@ -45,8 +59,10 @@ import {
   type ComponentType,
   type FC,
   type ReactNode,
+  type RefObject,
   Suspense,
   lazy,
+  memo,
   useCallback,
   useDeferredValue,
   useEffect,
@@ -57,7 +73,13 @@ import {
   useSyncExternalStore,
 } from "react";
 import { DIALOG_SETTINGS_SEARCH_INDEX as SETTINGS_SEARCH_INDEX } from "./dialog-search-index";
-import { SETTINGS_SEARCH_KEYWORDS, renderedSearchEntries } from "./settings-search";
+import { foldSearchText, searchTerms } from "@/lib/search-match";
+import {
+  renderedSearchEntries,
+  searchRowMatches,
+  searchTabMatches,
+  settingsSearchRows,
+} from "./settings-search";
 import {
   type SettingsTab,
   useSettingsDialogStore,
@@ -67,7 +89,7 @@ interface SettingsPanelProps {
   searchEntry?: string;
 }
 
-// Loaded on first view so panels do not run before first paint; also drives the prefetch.
+// Panels load on first view so they do not run before first paint.
 const TAB_LOADERS = {
   accounts: () =>
     import("./tabs/accounts-tab").then((m) => ({ default: m.AccountsTab })),
@@ -80,19 +102,36 @@ const TAB_LOADERS = {
   resources: () =>
     import("./tabs/resources-tab").then((m) => ({ default: m.ResourcesTab })),
   chat: () => import("./tabs/chat-tab").then((m) => ({ default: m.ChatTab })),
+  characters: () =>
+    import("./tabs/characters-tab").then((m) => ({ default: m.CharactersTab })),
+  assistants: () =>
+    import("./tabs/assistants-tab").then((m) => ({ default: m.AssistantsTab })),
+  personalization: () =>
+    import("./tabs/personalization-tab").then((m) => ({
+      default: m.PersonalizationTab,
+    })),
   sandbox: () =>
     import("./tabs/sandbox-tab").then((m) => ({ default: m.SandboxTab })),
   browser: () =>
     import("./tabs/browser-tab").then((m) => ({ default: m.BrowserTab })),
+  "computer-use": () =>
+    import("./tabs/computer-use-tab").then((m) => ({ default: m.ComputerUseTab })),
   voice: () =>
     import("./tabs/voice-tab").then((m) => ({ default: m.VoiceTab })),
   connections: () =>
     import("./tabs/connections-tab").then((m) => ({
       default: m.ConnectionsTab,
     })),
+  connectors: () => import("@/features/connectors").then((m) => m.loadConnectorsPage()),
   library: () =>
     import("./tabs/library-tab").then((m) => ({ default: m.LibraryTab })),
   data: () => import("./tabs/data-tab").then((m) => ({ default: m.DataTab })),
+  "import-export": () =>
+    import("./tabs/import-export-tab").then((m) => ({
+      default: m.ImportExportTab,
+    })),
+  knowledge: () =>
+    import("./tabs/knowledge-tab").then((m) => ({ default: m.KnowledgeTab })),
   "keyboard-shortcuts": () =>
     import("./tabs/keyboard-shortcuts-tab").then((m) => ({
       default: m.KeyboardShortcutsTab,
@@ -109,25 +148,56 @@ const TAB_LOADERS = {
     import("./tabs/about-tab").then((m) => ({ default: m.AboutTab })),
 } satisfies Record<SettingsTab, () => Promise<{ default: FC<SettingsPanelProps> }>>;
 
-function lazyTabs<
-  T extends Record<string, () => Promise<{ default: FC<SettingsPanelProps> }>>,
->(
-  loaders: T,
-): Record<keyof T, ComponentType<SettingsPanelProps>> {
-  const out = {} as Record<keyof T, ComponentType<SettingsPanelProps>>;
-  for (const id of Object.keys(loaders) as (keyof T)[]) {
-    out[id] = lazy(loaders[id]);
+const loadedTabs: Partial<Record<SettingsTab, FC<SettingsPanelProps>>> = {};
+const tabRequests: Partial<
+  Record<SettingsTab, Promise<{ default: FC<SettingsPanelProps> }>>
+> = {};
+
+function loadTab(id: SettingsTab): Promise<{ default: FC<SettingsPanelProps> }> {
+  let request = tabRequests[id];
+  if (!request) {
+    request = TAB_LOADERS[id]().then(
+      (m) => {
+        loadedTabs[id] = m.default;
+        return m;
+      },
+      (error: unknown) => {
+        // Cleared so a failed prefetch does not become the panel's own load.
+        tabRequests[id] = undefined;
+        throw error;
+      },
+    );
+    tabRequests[id] = request;
+  }
+  return request;
+}
+
+function prefetchTab(id: SettingsTab): boolean {
+  if (loadedTabs[id] || tabRequests[id]) {
+    return false;
+  }
+  loadTab(id).catch(() => undefined);
+  return true;
+}
+
+function lazyTabs(): Record<SettingsTab, ComponentType<SettingsPanelProps>> {
+  const out = {} as Record<SettingsTab, ComponentType<SettingsPanelProps>>;
+  for (const id of Object.keys(TAB_LOADERS) as SettingsTab[]) {
+    out[id] = lazy(() => loadTab(id));
   }
   return out;
 }
 
-const LAZY_TABS = lazyTabs(TAB_LOADERS);
+const LAZY_TABS = lazyTabs();
+const shownTabs = new Set<SettingsTab>();
+const STARTUP_PREFETCH_DELAY_MS = 3000;
+const tabsLeftToPrefetch: SettingsTab[] = Object.keys(TAB_LOADERS) as SettingsTab[];
 
-/** Marks the panel that has committed, from inside Suspense: while a panel is still loading its
- *  fallback replaces this whole subtree, so the marker is absent. A hidden empty element (no box,
- *  no text) rather than an effect on the pane: the pane's ref is not attached yet when a child's
- *  layout effect runs on first open. The long-chat gate's Settings sweep waits on it. */
+/** Marks a committed panel (absent during Suspense fallback); the long-chat gate's Settings sweep waits on it. */
 function PanelCommitted({ tab, children }: { tab: SettingsTab; children: ReactNode }) {
+  useLayoutEffect(() => {
+    shownTabs.add(tab);
+  }, [tab]);
   return (
     <>
       <span hidden aria-hidden="true" data-settings-panel-ready={tab} />
@@ -148,10 +218,7 @@ interface PanelBoundaryState {
   failed: boolean;
 }
 
-/**
- * Nothing above this root dialog catches a failed panel import. Reload rather than retry: the
- * module map caches the failure (whatwg/html#6768), while no-store index.html gets new chunk names.
- */
+/** Reload, not retry: the module map caches a failed import (whatwg/html#6768). */
 class SettingsPanelBoundary extends Component<
   PanelBoundaryProps,
   PanelBoundaryState
@@ -162,7 +229,6 @@ class SettingsPanelBoundary extends Component<
     return { failed: true };
   }
 
-  // One panel's failure must not hold the other tabs.
   static getDerivedStateFromProps(
     props: PanelBoundaryProps,
     state: PanelBoundaryState,
@@ -187,6 +253,7 @@ class SettingsPanelBoundary extends Component<
             window.location.reload();
           }}
         >
+          <HugeiconsIcon icon={Refresh01Icon} className="size-3.5" />
           {this.props.reloadLabel}
         </Button>
       </div>
@@ -213,7 +280,6 @@ const TABS: TabDef[] = [
     id: "appearance",
     labelKey: "settings.tabs.appearance",
     icon: BrushCleaningIcon,
-    badgeKey: "shell.navigation.newBadge",
   },
   {
     id: "resources",
@@ -226,9 +292,30 @@ const TABS: TabDef[] = [
     icon: MessageCircleIcon,
   },
   {
+    id: "personalization",
+    labelKey: "settings.tabs.personalization",
+    icon: PersonalizationIcon,
+  },
+  {
+    id: "import-export",
+    labelKey: "settings.tabs.importExport",
+    icon: Download01Icon,
+  },
+  {
+    id: "data",
+    labelKey: "settings.tabs.data",
+    icon: DatabaseSettingIcon,
+  },
+  {
     id: "sandbox",
     labelKey: "settings.tabs.sandbox",
     icon: ShieldCogIcon,
+  },
+  {
+    id: "connectors",
+    labelKey: "settings.tabs.connectors",
+    icon: ConnectorPlugIcon,
+    badgeKey: "shell.navigation.newBadge",
   },
   {
     id: "api-keys",
@@ -236,14 +323,14 @@ const TABS: TabDef[] = [
     icon: ApiIcon,
   },
   {
-    id: "remote-lan",
-    labelKey: "settings.tabs.remoteLan",
-    icon: HomeWifiIcon,
-  },
-  {
     id: "connections",
     labelKey: "settings.tabs.connections",
     icon: CloudIcon,
+  },
+  {
+    id: "remote-lan",
+    labelKey: "settings.tabs.remoteLan",
+    icon: HomeWifiIcon,
   },
   {
     id: "accounts",
@@ -266,19 +353,34 @@ const TABS: TabDef[] = [
     icon: InternetIcon,
   },
   {
+    id: "computer-use",
+    labelKey: "computerUse.settings.title",
+    icon: Cursor02Icon,
+  },
+  {
+    id: "characters",
+    labelKey: "settings.tabs.characters",
+    icon: MaskTheater02Icon,
+  },
+  {
+    id: "assistants",
+    labelKey: "settings.tabs.assistants",
+    icon: AssistantIcon,
+  },
+  {
     id: "keyboard-shortcuts",
     labelKey: "settings.tabs.keyboardShortcuts",
     icon: EnergyRectangleIcon,
   },
   {
-    id: "data",
-    labelKey: "settings.tabs.data",
-    icon: DatabaseSettingIcon,
-  },
-  {
     id: "library",
     labelKey: "shell.navigation.library",
     icon: LibrariesIcon,
+  },
+  {
+    id: "knowledge",
+    labelKey: "settings.tabs.knowledge",
+    icon: FileSearchIcon,
   },
   {
     id: "debugging",
@@ -288,8 +390,41 @@ const TABS: TabDef[] = [
   { id: "about", labelKey: "settings.tabs.about", icon: HelpCircleIcon },
 ];
 
+export const SETTINGS_NAV_GROUPS: {
+  headingKey: TranslationKey | null;
+  ids: SettingsTab[];
+}[] = [
+  {
+    headingKey: null,
+    ids: [
+      "general",
+      "profile",
+      "appearance",
+      "resources",
+      "chat",
+      "personalization",
+      "voice",
+      "browser",
+      "keyboard-shortcuts",
+    ],
+  },
+  {
+    headingKey: "settings.navGroups.connections",
+    ids: ["connectors", "api-keys", "connections", "remote-lan", "agents"],
+  },
+  {
+    headingKey: "settings.navGroups.assistants",
+    ids: ["computer-use", "characters", "assistants"],
+  },
+  {
+    headingKey: "settings.navGroups.dataAccess",
+    ids: ["import-export", "data", "sandbox", "accounts", "library", "knowledge"],
+  },
+  { headingKey: null, ids: ["debugging", "about"] },
+];
 
-/** Stack below sm (608px: 640px less the 2rem margin) scaled by the UI. */
+
+/** 608px is sm (640px) less the 2rem margin, scaled by the UI. */
 function useStackedLayout(): boolean {
   const width = 608 * useUiSpaceScale();
   const query = `(width < ${width + 32}px)`;
@@ -305,114 +440,53 @@ function useStackedLayout(): boolean {
   return width > 1000 || narrow;
 }
 
-export function SettingsDialog() {
-  const t = useT();
-  const isOwner = useIsAccountOwner();
-  const stacked = useStackedLayout();
-  const hubSource = useHubSource();
-  const canUpgradeToFullInstall = useFullInstallUpgrade() !== null;
-  const { attach: attachRail, onScroll: onRailScroll, className: railFadeClass } = useScrollFades();
-  // The list's own scroll bar width, so the tab pills keep equal side insets with or without one.
-  const railRef = useCallback(
-    (node: HTMLElement | null) => {
-      attachRail(node);
-      if (!node) {
-        return;
-      }
-      const sync = () => {
-        const width = `${node.offsetWidth - node.clientWidth}px`;
-        if (node.style.getPropertyValue("--rail-scrollbar") !== width) {
-          node.style.setProperty("--rail-scrollbar", width);
-        }
-      };
-      sync();
-      const observer = new ResizeObserver(sync);
-      observer.observe(node);
-      return () => {
-        observer.disconnect();
-        attachRail(null);
-      };
-    },
-    [attachRail],
-  );
-  const visibleTabs = useMemo(() => TABS.filter((tab) => settingsTabVisible(tab.id, isOwner)), [isOwner]);
-  const open = useSettingsDialogStore((s) => s.open);
-  const requestedTab = useSettingsDialogStore((s) => s.activeTab);
-  const activeTab = resolveSettingsTab(requestedTab, isOwner);
-  const setActiveTab = useSettingsDialogStore((s) => s.setActiveTab);
-  const closeDialog = useSettingsDialogStore((s) => s.closeDialog);
-  const opener = useSettingsDialogStore((s) => s.opener);
-  const openerFallback = useSettingsDialogStore((s) => s.openerFallback);
-  const reduced = useReducedMotion();
-  // Deferred so the nav highlight updates before a heavy panel mounts.
-  const deferredTab = useDeferredValue(activeTab);
-  const panelTab = resolveSettingsTab(deferredTab, isOwner);
-  const Tab = LAZY_TABS[panelTab];
-  const [query, setQuery] = useState("");
+interface PendingScroll {
+  tab: SettingsTab;
+  entry: string;
+}
 
-  // Prefetch other panels on idle once opened; nothing runs while closed.
-  useEffect(() => {
-    if (!open) {
+interface SettingsPanelPaneProps {
+  activeTab: SettingsTab;
+  isOwner: boolean;
+  pendingScroll: PendingScroll | null;
+  onPendingScrollDone: () => void;
+  scrollRef: RefObject<HTMLDivElement | null>;
+}
+
+const SettingsPanelPane = memo(function SettingsPanelPane({
+  activeTab,
+  isOwner,
+  pendingScroll,
+  onPendingScrollDone,
+  scrollRef,
+}: SettingsPanelPaneProps) {
+  const t = useT();
+  const requestedTab = resolveSettingsTab(activeTab, isOwner);
+  // Deferred so the nav highlight updates first; null only for a tab's first view.
+  const deferredTab = useDeferredValue<SettingsTab | null>(
+    requestedTab,
+    shownTabs.has(requestedTab) ? undefined : null,
+  );
+  const panelTab = deferredTab === null ? null : resolveSettingsTab(deferredTab, isOwner);
+  // lazy() would suspend even on a loaded module; memoised to keep the component type stable.
+  const Tab = useMemo(
+    () => (panelTab === null ? null : (loadedTabs[panelTab] ?? LAZY_TABS[panelTab])),
+    [panelTab],
+  );
+
+  // Reset on panelTab, not activeTab, so the old panel does not jump mid-defer.
+  const scrolledTabRef = useRef(panelTab);
+  useLayoutEffect(() => {
+    const previous = scrolledTabRef.current;
+    if (previous === panelTab) {
       return;
     }
-    return scheduleIdleTask(() => {
-      for (const load of Object.values(TAB_LOADERS)) {
-        void load().catch(() => undefined);
-      }
-    });
-  }, [open]);
-
-  const results = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) {
-      return null;
+    scrolledTabRef.current = panelTab;
+    if (previous !== null) {
+      scrollRef.current?.scrollTo({ top: 0, behavior: "instant" });
     }
-    return visibleTabs.map((tab) => {
-      const tabLabel = t(tab.labelKey);
-      const entries = renderedSearchEntries(
-        SETTINGS_SEARCH_INDEX,
-        tab.id,
-        hubSource,
-        isOwner,
-        canUpgradeToFullInstall,
-      )
-        .filter((key) => {
-          if (t(key).toLowerCase().includes(q)) {
-            return true;
-          }
-          const keywordsKey = SETTINGS_SEARCH_KEYWORDS[key];
-          return keywordsKey ? t(keywordsKey).toLowerCase().includes(q) : false;
-        })
-        .map((key) => t(key));
-      const deduped = [...new Set(entries)];
-      return {
-        tab,
-        tabLabel,
-        entries: deduped,
-        tabMatches: tabLabel.toLowerCase().includes(q),
-      };
-    }).filter((r) => r.tabMatches || r.entries.length > 0);
-  }, [query, t, visibleTabs, hubSource, isOwner, canUpgradeToFullInstall]);
+  }, [panelTab, scrollRef]);
 
-  const [pendingScroll, setPendingScroll] = useState<{
-    tab: SettingsTab;
-    entry: string;
-  } | null>(null);
-  const mainScrollRef = useRef<HTMLDivElement | null>(null);
-
-  // Shared scroller: reset per tab. panelTab, not activeTab, so the old panel does not jump mid-defer.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: panelTab is the trigger, not an input.
-  useLayoutEffect(() => {
-    mainScrollRef.current?.scrollTo({ top: 0, behavior: "instant" });
-  }, [panelTab]);
-
-  const openResult = (tab: SettingsTab, entry?: string) => {
-    setActiveTab(tab);
-    setQuery("");
-    setPendingScroll(entry ? { tab, entry } : null);
-  };
-
-  // Panels render deferred and load lazily, so observe until the target row exists.
   useEffect(() => {
     if (!pendingScroll) {
       return;
@@ -421,7 +495,7 @@ export function SettingsDialog() {
     if (panelTab !== pendingScroll.tab) {
       return;
     }
-    const root = mainScrollRef.current;
+    const root = scrollRef.current;
     if (!root) {
       return;
     }
@@ -436,7 +510,7 @@ export function SettingsDialog() {
           () => target.classList.remove("settings-search-hit"),
           1600,
         );
-        setPendingScroll(null);
+        onPendingScrollDone();
         return true;
       }
       return false;
@@ -456,7 +530,195 @@ export function SettingsDialog() {
       observer.disconnect();
       window.cancelAnimationFrame(frame);
     };
-  }, [pendingScroll, panelTab]);
+  }, [pendingScroll, panelTab, scrollRef, onPendingScrollDone]);
+
+  if (panelTab === null || Tab === null) {
+    return null;
+  }
+  return (
+    <SettingsPanelBoundary
+      tab={panelTab}
+      message={t("settings.dialog.panelFailed")}
+      reloadLabel={t("settings.dialog.panelReload")}
+    >
+      <Suspense
+        fallback={
+          <div className="fade-in fill-mode-both flex flex-1 animate-in items-center justify-center text-muted-foreground text-sm delay-300 duration-150">
+            {t("common.loading")}
+          </div>
+        }
+      >
+        <PanelCommitted tab={panelTab}>
+          <Tab
+            searchEntry={
+              pendingScroll?.tab === panelTab ? pendingScroll.entry : undefined
+            }
+          />
+        </PanelCommitted>
+      </Suspense>
+    </SettingsPanelBoundary>
+  );
+});
+
+export function SettingsDialog() {
+  const t = useT();
+  const isOwner = useIsAccountOwner();
+  const stacked = useStackedLayout();
+  const hubSource = useHubSource();
+  const canUpgradeToFullInstall = useFullInstallUpgrade() !== null;
+  const { attach: attachRail, onScroll: onRailScroll, className: railFadeClass } = useScrollFades();
+  const railRef = useCallback(
+    (node: HTMLElement | null) => {
+      attachRail(node);
+      if (!node) {
+        return;
+      }
+      // Observer only (it fires once on observe): a read mid-commit forces layout.
+      const sync = () => {
+        const width = `${node.offsetWidth - node.clientWidth}px`;
+        if ((node.style.getPropertyValue("--rail-scrollbar") || "0px") !== width) {
+          node.style.setProperty("--rail-scrollbar", width);
+        }
+      };
+      const observer = new ResizeObserver(sync);
+      observer.observe(node);
+      return () => {
+        observer.disconnect();
+        attachRail(null);
+      };
+    },
+    [attachRail],
+  );
+  const visibleTabs = useMemo(() => TABS.filter((tab) => settingsTabVisible(tab.id, isOwner)), [isOwner]);
+  const navGroups = useMemo(
+    () =>
+      SETTINGS_NAV_GROUPS.map((group) => ({
+        headingKey: group.headingKey,
+        tabs: visibleTabs.filter((tab) => group.ids.includes(tab.id)),
+      })).filter((group) => group.tabs.length > 0),
+    [visibleTabs],
+  );
+  const open = useSettingsDialogStore((s) => s.open);
+  const requestedTab = useSettingsDialogStore((s) => s.activeTab);
+  const activeTab = resolveSettingsTab(requestedTab, isOwner);
+  const setActiveTab = useSettingsDialogStore((s) => s.setActiveTab);
+  const closeDialog = useSettingsDialogStore((s) => s.closeDialog);
+  const browsing = useSettingsDialogStore((s) => s.browsing);
+  const browseTabs = useSettingsDialogStore((s) => s.browseTabs);
+  const listShown = !stacked || browsing;
+  const panelShown = !stacked || !browsing;
+  const backRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (open && browsing && !stacked) {
+      setActiveTab(activeTab);
+    }
+  }, [open, browsing, stacked, activeTab, setActiveTab]);
+  const opener = useSettingsDialogStore((s) => s.opener);
+  const openerFallback = useSettingsDialogStore((s) => s.openerFallback);
+  const reduced = useReducedMotion();
+  const [query, setQuery] = useState("");
+
+  useEffect(() => {
+    let cancelIdle: (() => void) | undefined;
+    const timer = window.setTimeout(() => {
+      cancelIdle = scheduleIdleTask(() => {
+        prefetchTab(resolveSettingsTab(useSettingsDialogStore.getState().activeTab, isOwner));
+        prefetchTab("keyboard-shortcuts");
+      }, 2000);
+    }, STARTUP_PREFETCH_DELAY_MS);
+    return () => {
+      window.clearTimeout(timer);
+      cancelIdle?.();
+    };
+  }, [isOwner]);
+
+  useEffect(() => {
+    if (!open || tabsLeftToPrefetch.length === 0) {
+      return;
+    }
+    let cancel: (() => void) | undefined;
+    const next = () => {
+      for (let id = tabsLeftToPrefetch.shift(); id; id = tabsLeftToPrefetch.shift()) {
+        if (prefetchTab(id)) {
+          break;
+        }
+      }
+      if (tabsLeftToPrefetch.length > 0) {
+        cancel = scheduleIdleTask(next);
+      }
+    };
+    cancel = scheduleIdleTask(next);
+    return () => cancel?.();
+  }, [open]);
+
+  const searching = query.trim() !== "";
+  const searchTabs = useMemo(
+    () =>
+      searching
+        ? visibleTabs.map((tab) => {
+            const tabLabel = t(tab.labelKey);
+            return {
+              tab,
+              tabLabel,
+              tabHaystack: foldSearchText(tabLabel),
+              rows: settingsSearchRows(
+                renderedSearchEntries(
+                  SETTINGS_SEARCH_INDEX,
+                  tab.id,
+                  hubSource,
+                  isOwner,
+                  canUpgradeToFullInstall,
+                ),
+                tab.id,
+                t,
+              ),
+            };
+          })
+        : null,
+    [searching, t, visibleTabs, hubSource, isOwner, canUpgradeToFullInstall],
+  );
+
+  const results = useMemo(() => {
+    const tokens = searchTerms(query);
+    if (!searchTabs || tokens.length === 0) {
+      return null;
+    }
+    return searchTabs
+      .map(({ tab, tabLabel, tabHaystack, rows }) => {
+        const entries = new Set<string>();
+        for (const row of rows) {
+          if (searchRowMatches(row, tabHaystack, tokens)) {
+            entries.add(row.label);
+          }
+        }
+        return {
+          tab,
+          tabLabel,
+          entries: [...entries],
+          tabMatches: searchTabMatches(tabHaystack, tokens),
+        };
+      })
+      .filter((r) => r.tabMatches || r.entries.length > 0);
+  }, [query, searchTabs]);
+
+  const [pendingScroll, setPendingScroll] = useState<PendingScroll | null>(null);
+  const clearPendingScroll = useCallback(() => setPendingScroll(null), []);
+  const [openedResult, setOpenedResult] = useState<{
+    tab: SettingsTab;
+    entry?: string;
+  } | null>(null);
+  const mainScrollRef = useRef<HTMLDivElement | null>(null);
+
+  const openResult = (tab: SettingsTab, entry?: string) => {
+    setActiveTab(tab);
+    setOpenedResult({ tab, entry });
+    setPendingScroll(entry ? { tab, entry } : null);
+  };
+  const currentResult = openedResult?.tab === activeTab ? openedResult : null;
+  const clearSearch = () => {
+    setQuery("");
+    setOpenedResult(null);
+  };
 
   useEffect(() => {
     if (open) {
@@ -464,6 +726,7 @@ export function SettingsDialog() {
     }
     const frame = window.requestAnimationFrame(() => {
       setQuery("");
+      setOpenedResult(null);
       setPendingScroll(null);
     });
     return () => window.cancelAnimationFrame(frame);
@@ -475,13 +738,20 @@ export function SettingsDialog() {
     appearance: null,
     resources: null,
     chat: null,
+    characters: null,
+    assistants: null,
+    personalization: null,
     sandbox: null,
     browser: null,
+    "computer-use": null,
     voice: null,
     connections: null,
+    connectors: null,
     "keyboard-shortcuts": null,
     library: null,
     data: null,
+    "import-export": null,
+    knowledge: null,
     "api-keys": null,
     "remote-lan": null,
     agents: null,
@@ -489,25 +759,124 @@ export function SettingsDialog() {
     about: null,
   });
 
+  const focusTabButton = useCallback((tab: SettingsTab): boolean => {
+    const button = tabButtonRefs.current[tab];
+    if (!button) {
+      return false;
+    }
+    button.focus({ preventScroll: true });
+    if (document.activeElement !== button) {
+      return false;
+    }
+    // "nearest" moves only the list, never the panel beside it.
+    button.scrollIntoView({ block: "nearest", inline: "nearest" });
+    return true;
+  }, []);
+
   useEffect(() => {
     if (!open) {
       return;
     }
     const frame = window.requestAnimationFrame(() => {
-      const button = tabButtonRefs.current[activeTab];
-      button?.focus({ preventScroll: true });
-      // "nearest" moves only the list, never the panel beside it.
-      button?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      if (!listShown) {
+        backRef.current?.focus({ preventScroll: true });
+      } else if (document.activeElement !== tabButtonRefs.current[activeTab]) {
+        focusTabButton(activeTab);
+      }
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [open, activeTab]);
+  }, [open, activeTab, listShown, focusTabButton]);
+
+  const renderNavTab = (tab: TabDef) => {
+    const active = activeTab === tab.id;
+    return (
+      <button
+        key={tab.id}
+        // Stable handle for UI tests: the label is translated.
+        data-testid={`settings-tab-${tab.id}`}
+        ref={(node) => {
+          tabButtonRefs.current[tab.id] = node;
+        }}
+        type="button"
+        onClick={() => setActiveTab(tab.id)}
+        className={cn(
+          "relative flex h-[calc(32px*var(--ui-space-scale,1))] items-center gap-2.5 rounded-full pl-3 pr-2.5 text-ui-14p5 leading-ui-19 tracking-nav font-medium transition-colors",
+          // Otherwise the flex item shrinks to its text when the list scrolls.
+          "shrink-0",
+          "focus-visible:outline-none",
+          "group-data-stacked/settings:h-[calc(44px*var(--ui-space-scale,1))] group-data-stacked/settings:gap-3.5 group-data-stacked/settings:text-ui-16",
+          active && !stacked
+            ? "text-accent-foreground"
+            : "text-[#383835] dark:text-foreground hover:bg-accent hover:text-accent-foreground focus-visible:ring-1 focus-visible:ring-ring",
+        )}
+      >
+        {active && !stacked && (
+          <motion.span
+            layoutId="settings-active-pill"
+            className="absolute inset-0 rounded-full bg-accent"
+            transition={
+              reduced
+                ? { duration: 0 }
+                : {
+                    type: "spring",
+                    stiffness: 500,
+                    damping: 35,
+                    mass: 0.5,
+                  }
+            }
+          />
+        )}
+        {tab.iconComponent ? (
+          <tab.iconComponent className="relative z-10 size-icon" />
+        ) : tab.icon ? (
+          <HugeiconsIcon
+            icon={tab.icon}
+            strokeWidth={1.75}
+            className="relative z-10 size-icon"
+          />
+        ) : null}
+        <span className="relative z-10 min-w-0 truncate">
+          {t(tab.labelKey)}
+        </span>
+        {tab.badgeKey ? (
+          // Visual only, so the tab's accessible name stays its label.
+          <span aria-hidden="true" className="relative z-10 ml-auto rounded-full bg-control-accent/10 px-2 py-1 text-ui-10 leading-none font-semibold text-control-accent">
+            {t(tab.badgeKey)}
+          </span>
+        ) : null}
+        {stacked && (
+          <HugeiconsIcon
+            icon={ChevronRightStandardIcon}
+            strokeWidth={1.75}
+            className={cn("size-4 shrink-0 text-muted-foreground/60", !tab.badgeKey && "ml-auto")}
+          />
+        )}
+      </button>
+    );
+  };
 
   return (
     <>
       <Dialog open={open} onOpenChange={(o) => !o && closeDialog()}>
         <DialogContent
           data-settings-dialog
+          onEscapeKeyDown={(event) => {
+            const input = event.target;
+            if (input instanceof HTMLInputElement && input.hasAttribute("data-connector-search") && input.value) {
+              event.preventDefault();
+            }
+            // Escape closes the suggestion popup, not the dialog.
+            if (input instanceof HTMLInputElement && input.getAttribute("role") === "combobox" && input.getAttribute("aria-expanded") === "true") {
+              event.preventDefault();
+            }
+          }}
           showCloseButton={false}
+          // One focus move: each one restyles the page in WebKit.
+          onOpenAutoFocus={(e) => {
+            if (focusTabButton(activeTab)) {
+              e.preventDefault();
+            }
+          }}
           overlayClassName="bg-black/40"
           overlayTone="strong"
           onCloseAutoFocus={(e) => {
@@ -522,14 +891,11 @@ export function SettingsDialog() {
             }
           }}
           className={cn(
-            "settings-surface !max-w-[min(1000px,calc(100vw-2rem))] h-[min(820px,calc(100dvh-var(--studio-window-chrome-top,0px)-2rem))] w-[min(1000px,calc(100vw-2rem))] p-0 overflow-hidden",
-            // Soft shadow, no outline ring.
+            "settings-surface !max-w-[min(1060px,calc(100vw-2rem))] h-[min(820px,calc(100dvh-var(--studio-window-chrome-top,0px)-2rem))] w-[min(1060px,calc(100vw-2rem))] p-0 overflow-hidden",
             "shadow-border rounded-3xl ring-0",
-            // Same chrome-subtracted height the shared DialogContent uses at this
-            // breakpoint: a plain h-dvh wins tailwind-merge and would hang the surface
-            // (and its overflow-hidden bottom edge) below the window. 0px on web.
+            // A plain h-dvh wins tailwind-merge and would hang the surface below the window chrome.
             "max-sm:h-[calc(100dvh-var(--studio-window-chrome-top,0px))] max-sm:w-dvw max-sm:!max-w-none max-sm:rounded-none",
-            "4xl:w-[min(1160px,calc(100vw-2rem))] 4xl:!max-w-[min(1160px,calc(100vw-2rem))] 4xl:h-[min(940px,calc(100dvh-var(--studio-window-chrome-top,0px)-2rem))]",
+            "3xl:w-[min(1220px,calc(100vw-2rem))] 3xl:!max-w-[min(1220px,calc(100vw-2rem))] 3xl:h-[min(960px,calc(100dvh-var(--studio-window-chrome-top,0px)-2rem))]",
           )}
         >
           <DialogTitle className="sr-only">
@@ -540,24 +906,22 @@ export function SettingsDialog() {
           </DialogDescription>
           <div
             data-stacked={stacked || undefined}
-            className="group/settings flex h-full min-h-0 min-w-0 w-full data-stacked:flex-col"
+            className="group/settings relative flex h-full min-h-0 min-w-0 w-full data-stacked:flex-col"
           >
-            {/* Match the app shell: tabs on the sidebar fill, content on the
-                page fill, so both track the active palette. */}
             <aside
+              hidden={!listShown}
               className={cn(
-                "font-heading flex w-[min(calc(248px*var(--ui-space-scale,1)),50%)] shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground px-2 py-2 dark:border-r-0 group-data-stacked/settings:w-full group-data-stacked/settings:border-r-0 group-data-stacked/settings:border-b group-data-stacked/settings:border-sidebar-border",
+                "font-heading flex w-[min(calc(248px*var(--ui-space-scale,1)),50%)] shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground px-2 py-2 dark:border-r-0 group-data-stacked/settings:min-h-0 group-data-stacked/settings:w-full group-data-stacked/settings:flex-1 group-data-stacked/settings:border-r-0",
                 !stacked && "md:max-lg:w-[min(calc(208px*var(--ui-space-scale,1)),50%)]",
               )}
             >
-              {/* Visual only: the dialog's sr-only DialogTitle already names it. */}
               <p
                 aria-hidden={true}
-                className="shrink-0 px-3 pt-3 pb-3 text-lg font-semibold text-sidebar-foreground group-data-stacked/settings:hidden"
+                className="shrink-0 px-3 pt-3 pb-3 text-lg font-semibold text-sidebar-foreground group-data-stacked/settings:pt-2 group-data-stacked/settings:text-xl"
               >
                 {t("settings.dialog.title")}
               </p>
-              <div className="relative mx-1 mb-3 shrink-0 group-data-stacked/settings:hidden">
+              <div className="relative mx-1 mb-3 shrink-0">
                 <HugeiconsIcon
                   icon={Search01Icon}
                   strokeWidth={2}
@@ -565,11 +929,14 @@ export function SettingsDialog() {
                 />
                 <input
                   value={query}
-                  onChange={(e) => setQuery(e.target.value)}
+                  onChange={(e) => {
+                    setQuery(e.target.value);
+                    setOpenedResult(null);
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === "Escape" && query) {
                       e.stopPropagation();
-                      setQuery("");
+                      clearSearch();
                     }
                   }}
                   data-type-to-activate="settings-search"
@@ -580,7 +947,7 @@ export function SettingsDialog() {
                 {query && (
                   <button
                     type="button"
-                    onClick={() => setQuery("")}
+                    onClick={clearSearch}
                     aria-label={t("settings.dialog.closeAriaLabel")}
                     className="absolute top-1/2 right-[calc(12.5px*var(--ui-space-scale,1))] flex size-4 -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground hover:text-foreground"
                   >
@@ -589,7 +956,7 @@ export function SettingsDialog() {
                 )}
               </div>
               {results ? (
-                <div className="hover-scrollbar flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-1 group-data-stacked/settings:hidden">
+                <div className="hover-scrollbar flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-1 group-data-stacked/settings:[&_button]:h-[calc(40px*var(--ui-space-scale,1))]">
                   {results.length === 0 ? (
                     <p className="px-3 py-2 text-sm text-muted-foreground">
                       {t("settings.dialog.searchNoResults")}
@@ -600,7 +967,12 @@ export function SettingsDialog() {
                         <button
                           type="button"
                           onClick={() => openResult(tab.id)}
-                          className="flex h-[calc(30px*var(--ui-space-scale,1))] items-center gap-2.5 rounded-full pl-3 pr-2.5 text-ui-13p5 font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+                          aria-current={
+                            currentResult?.tab === tab.id && !currentResult.entry
+                              ? "true"
+                              : undefined
+                          }
+                          className="flex h-[calc(30px*var(--ui-space-scale,1))] items-center gap-2.5 rounded-full pl-3 pr-2.5 text-ui-13p5 font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground aria-[current=true]:bg-accent aria-[current=true]:text-accent-foreground"
                         >
                           {tab.iconComponent ? (
                             <tab.iconComponent className="size-icon shrink-0" />
@@ -618,7 +990,13 @@ export function SettingsDialog() {
                             key={entry}
                             type="button"
                             onClick={() => openResult(tab.id, entry)}
-                            className="flex h-[calc(30px*var(--ui-space-scale,1))] items-center rounded-full pl-10 pr-2.5 text-left text-ui-14 text-sidebar-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+                            aria-current={
+                              currentResult?.tab === tab.id &&
+                              currentResult.entry === entry
+                                ? "true"
+                                : undefined
+                            }
+                            className="flex h-[calc(30px*var(--ui-space-scale,1))] items-center rounded-full pl-10 pr-2.5 text-left text-ui-14 text-sidebar-foreground transition-colors hover:bg-accent hover:text-accent-foreground aria-[current=true]:bg-accent aria-[current=true]:text-accent-foreground"
                           >
                             <span className="min-w-0 truncate">{entry}</span>
                           </button>
@@ -632,118 +1010,87 @@ export function SettingsDialog() {
                 ref={railRef}
                 onScroll={onRailScroll}
                 className={cn(
-                  // A short window leaves the list taller than the clipped sidebar, so scroll it.
-                  // Full width, so the scroll bar sits at the panel edge; the right padding gives back
-                  // what the bar takes, and a bar wider than the inset widens the left to match.
+                  // Right padding gives back --rail-scrollbar so the scroll bar sits at the panel edge.
                   "hover-scrollbar settings-rail-fade -mx-2 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto py-1 pl-[max(calc(var(--spacing)*3),var(--rail-scrollbar,0px))] pr-[max(0px,calc(var(--spacing)*3-var(--rail-scrollbar,0px)))]",
                   railFadeClass,
-                  "group-data-stacked/settings:mx-0 group-data-stacked/settings:flex-none group-data-stacked/settings:flex-row group-data-stacked/settings:overflow-x-auto group-data-stacked/settings:px-1 group-data-stacked/settings:py-0",
-                  results !== null && "group-data-stacked/settings:flex hidden",
+                  results !== null && "hidden",
                 )}
               >
-                {visibleTabs.map((tab) => {
-                  const active = activeTab === tab.id;
+                {navGroups.map((group, index) => {
+                  const headingId = group.headingKey ? `settings-nav-group-${index}` : undefined;
                   return (
-                    <button
-                      key={tab.id}
-                      // Stable handle for UI tests: the label is translated.
-                      data-testid={`settings-tab-${tab.id}`}
-                      ref={(node) => {
-                        tabButtonRefs.current[tab.id] = node;
-                      }}
-                      type="button"
-                      onClick={() => setActiveTab(tab.id)}
-                      className={cn(
-                        "relative flex h-[calc(32px*var(--ui-space-scale,1))] items-center gap-2.5 rounded-full pl-3 pr-2.5 text-ui-14p5 leading-ui-19 tracking-nav font-medium transition-colors",
-                        // Otherwise the flex item shrinks to its text when the list scrolls.
-                        "shrink-0",
-                        "focus-visible:outline-none",
-                        active
-                          ? "text-accent-foreground"
-                          : "text-[#383835] dark:text-foreground hover:bg-accent hover:text-accent-foreground focus-visible:ring-1 focus-visible:ring-ring",
-                      )}
+                    <div
+                      key={group.headingKey ?? `group-${index}`}
+                      className="flex flex-col gap-0.5 [&:not(:first-child)]:mt-4"
                     >
-                      {active && (
-                        <motion.span
-                          layoutId="settings-active-pill"
-                          className="absolute inset-0 rounded-full bg-accent"
-                          transition={
-                            reduced
-                              ? { duration: 0 }
-                              : {
-                                  type: "spring",
-                                  stiffness: 500,
-                                  damping: 35,
-                                  mass: 0.5,
-                                }
-                          }
-                        />
-                      )}
-                      {tab.iconComponent ? (
-                        <tab.iconComponent className="relative z-10 size-icon" />
-                      ) : tab.icon ? (
-                        <HugeiconsIcon
-                          icon={tab.icon}
-                          strokeWidth={1.75}
-                          className="relative z-10 size-icon"
-                        />
+                      {headingId && group.headingKey ? (
+                        <h3
+                          id={headingId}
+                          className="px-3 pb-1 text-ui-12 font-medium text-muted-foreground"
+                        >
+                          {t(group.headingKey)}
+                        </h3>
                       ) : null}
-                      <span className="relative z-10 min-w-0 truncate">
-                        {t(tab.labelKey)}
-                      </span>
-                      {tab.badgeKey ? (
-                        // Visual only, so the tab's accessible name stays its label.
-                        <span aria-hidden="true" className="relative z-10 ml-auto rounded-full bg-control-accent/10 px-2 py-1 text-ui-10 leading-none font-semibold text-control-accent">
-                          {t(tab.badgeKey)}
-                        </span>
-                      ) : null}
-                    </button>
+                      {/* The heading stays outside the group it names, so screen readers say it once. */}
+                      <div
+                        // biome-ignore lint/a11y/useSemanticElements: a fieldset brings a default box and min-width.
+                        role="group"
+                        aria-labelledby={headingId}
+                        className="flex flex-col gap-0.5"
+                      >
+                        {group.tabs.map(renderNavTab)}
+                      </div>
+                    </div>
                   );
                 })}
               </nav>
             </aside>
 
-            <main className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-              {/* The pane is the page colour, not the dialog's card, so its dropdowns glow in --background. */}
+            <button
+              type="button"
+              onClick={closeDialog}
+              className="absolute top-3 end-3 z-10 flex size-[calc(30px*var(--ui-space-scale,1))] items-center justify-center rounded-full text-[#383835] dark:text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring group-data-stacked/settings:top-2 group-data-stacked/settings:size-[calc(40px*var(--ui-space-scale,1))]"
+              aria-label={t("settings.dialog.closeAriaLabel")}
+            >
+              <HugeiconsIcon icon={Cancel01Icon} className="size-4 group-data-stacked/settings:size-4.5" />
+            </button>
+
+            <main className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background" hidden={!panelShown}>
+              {/* Dropdowns on this page-coloured pane glow in --background, not the card colour. */}
               <DropdownGlowContext.Provider value={null}>
-                <button
-                  type="button"
-                  onClick={closeDialog}
-                  className="absolute top-3 end-3 z-10 flex size-[calc(30px*var(--ui-space-scale,1))] items-center justify-center rounded-full text-[#383835] dark:text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                  aria-label={t("settings.dialog.closeAriaLabel")}
-                >
-                  <HugeiconsIcon icon={Cancel01Icon} className="size-4" />
-                </button>
+                {stacked && (
+                  <div className="flex h-[calc(54px*var(--ui-space-scale,1))] shrink-0 items-center px-2">
+                    <button
+                      ref={backRef}
+                      type="button"
+                      onClick={browseTabs}
+                      className="flex h-[calc(40px*var(--ui-space-scale,1))] items-center gap-1 rounded-full pr-3.5 pl-2 font-heading text-ui-16 font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    >
+                      <HugeiconsIcon icon={ChevronLeftStandardIcon} strokeWidth={1.75} className="size-5" />
+                      {t("settings.dialog.title")}
+                    </button>
+                  </div>
+                )}
                 <div
                   ref={mainScrollRef}
-                  className="hover-scrollbar flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-7 py-6 [scrollbar-gutter:stable]"
+                  data-settings-main-scroll=""
+                  className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-12 py-6 group-data-stacked/settings:px-5 group-data-stacked/settings:pt-2"
                 >
-                  {/* Only a panel's first view waits, so the fallback is delayed and a
-                      promptly arriving panel never flashes it. */}
-                  <SettingsPanelBoundary
-                    tab={panelTab}
-                    message={t("settings.dialog.panelFailed")}
-                    reloadLabel={t("settings.dialog.panelReload")}
-                  >
-                    <Suspense
-                      fallback={
-                        <div className="fade-in fill-mode-both flex flex-1 animate-in items-center justify-center text-muted-foreground text-sm delay-300 duration-150">
-                          {t("common.loading")}
-                        </div>
-                      }
-                    >
-                      <PanelCommitted tab={panelTab}>
-                        <Tab
-                          searchEntry={
-                            pendingScroll?.tab === panelTab
-                              ? pendingScroll.entry
-                              : undefined
-                          }
-                        />
-                      </PanelCommitted>
-                    </Suspense>
-                  </SettingsPanelBoundary>
+                  <SettingsPanelPane
+                    activeTab={activeTab}
+                    isOwner={isOwner}
+                    pendingScroll={pendingScroll}
+                    onPendingScrollDone={clearPendingScroll}
+                    scrollRef={mainScrollRef}
+                  />
                 </div>
+                {/* Drawn: a macOS overlay bar insets its thumb and ignores ::-webkit-scrollbar. */}
+                <ListScrollbar
+                  target={mainScrollRef}
+                  flush={true}
+                  inset={2}
+                  thumbClassName="settings-scroll-thumb"
+                />
               </DropdownGlowContext.Provider>
             </main>
           </div>

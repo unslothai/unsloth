@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5's opt-in int8 ConvRot Gemma 4 encoder."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -113,7 +111,6 @@ def test_release_mapped_pages_only_drops_file_backed_pages():
     not __import__("sys").platform.startswith("linux"), reason = "MADV_DONTNEED is Linux only"
 )
 def test_host_quantize_reads_projections_out_of_the_map_without_keeping_them(tmp_path):
-    """A host build quantizes from the memory map and releases pages; codes match an in-memory quantize."""
     from safetensors.torch import load_file, save_file
 
     torch.manual_seed(0)
@@ -181,7 +178,7 @@ def test_worker_load_quantizes_only_when_asked(monkeypatch):
         def from_pretrained(cls, *args, **kwargs):
             return _TinyGemma()
 
-    # A stand-in module: the real Gemma 4 lazy import can re-register sys.modules['transformers'], dropping patches.
+    # The real Gemma 4 lazy import can re-register sys.modules['transformers'], dropping patches.
     monkeypatch.setitem(
         sys.modules,
         "transformers",
@@ -203,11 +200,14 @@ def test_worker_load_quantizes_only_when_asked(monkeypatch):
 
 
 def test_te_quant_tristate(monkeypatch):
+    from core.inference.diffusion_precision import AutoTeQuant
+
     monkeypatch.delenv(v25.LTX25_TE_QUANT_ENV, raising = False)
-    assert v25.ltx25_te_quant_scheme(None) is None
-    assert v25.ltx25_te_quant_scheme("auto") is None
-    assert v25.ltx25_te_quant_scheme("") is None
+    for mode in (None, "auto", ""):
+        picked = v25.ltx25_te_quant_scheme(mode)
+        assert picked == "int8" and isinstance(picked, AutoTeQuant)
     assert v25.ltx25_te_quant_scheme("int8") == "int8"
+    assert not isinstance(v25.ltx25_te_quant_scheme("int8"), AutoTeQuant)
     assert v25.ltx25_te_quant_scheme("none") is None
     assert v25.ltx25_te_quant_scheme("off") is None
     for scheme in ("fp8", "fp8_dynamic"):
@@ -215,10 +215,12 @@ def test_te_quant_tristate(monkeypatch):
             v25.ltx25_te_quant_scheme(scheme)
     monkeypatch.setenv(v25.LTX25_TE_QUANT_ENV, "1")
     assert v25.ltx25_te_quant_scheme(None) == "int8"
+    assert not isinstance(v25.ltx25_te_quant_scheme(None), AutoTeQuant)
     assert v25.ltx25_te_quant_scheme("auto") == "int8"
     assert v25.ltx25_te_quant_scheme("off") is None
     monkeypatch.setenv(v25.LTX25_TE_QUANT_ENV, "0")
     assert v25.ltx25_te_quant_scheme(None) is None
+    assert v25.ltx25_te_quant_scheme("auto") is None
     assert v25.ltx25_te_quant_scheme("int8") == "int8"
 
 
@@ -226,15 +228,22 @@ def test_budget_prices_the_int8_encoder(monkeypatch):
     from core.inference.diffusion_te_prequant import te_prequant_budget_scale
     from core.inference.video_families import detect_video_family
 
+    from core.inference import diffusion_te_prequant as tpq
+
     monkeypatch.delenv(v25.LTX25_TE_QUANT_ENV, raising = False)
+    monkeypatch.setattr(tpq, "te_prequant_sources_confirmed", lambda *a, **k: False)
     fam = detect_video_family("Lightricks/LTX-2.5-Diffusers")
     bf16_gb = fam.bf16_components_gb[1]
     kw = {"target": None, "base": "Lightricks/LTX-2.5-Diffusers"}
     scale = te_prequant_budget_scale(fam, te_quant_mode = "int8", **kw)
     assert scale == pytest.approx(v25.LTX25_TE_INT8_GB / bf16_gb)
     assert scale < 0.6
+    assert v25.LTX25_TE_INT8_GB * 1e9 >= 13_028_751_080
     assert te_prequant_budget_scale(fam, te_quant_mode = "none", **kw) == 1.0
     assert te_prequant_budget_scale(fam, te_quant_mode = None, **kw) == 1.0
+    monkeypatch.setattr(tpq, "te_prequant_sources_confirmed", lambda *a, **k: True)
+    assert te_prequant_budget_scale(fam, te_quant_mode = None, **kw) == scale
+    assert te_prequant_budget_scale(fam, te_quant_mode = "off", **kw) == 1.0
     monkeypatch.setenv(v25.LTX25_TE_QUANT_ENV, "1")
     assert te_prequant_budget_scale(fam, te_quant_mode = None, **kw) == scale
     monkeypatch.setenv(v25.LTX25_TE_QUANT_ENV, "0")

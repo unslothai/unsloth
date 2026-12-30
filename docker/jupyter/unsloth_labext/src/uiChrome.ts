@@ -7,10 +7,7 @@ import {
   JupyterFrontEndPlugin
 } from '@jupyterlab/application';
 
-/**
- * Hide the right activity bar by default. There is no settings key for it, so the
- * strip is hidden with CSS and the panel collapsed once on startup.
- */
+/** The right activity bar is hidden via CSS because there is no settings key for it. */
 
 const STYLE_ID = 'unsloth-ui-chrome-style';
 

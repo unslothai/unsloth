@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { authFetch, getAuthSessionEpoch } from "@/features/auth";
+import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 
 export const RECIPES_API = "/api/data-recipe/recipes";
 
@@ -31,15 +32,14 @@ export async function recipeRequest<T>(
       ...init,
       headers: init?.body ? { "Content-Type": "application/json" } : undefined,
     },
-    // A write retried after a refresh must not land in an account that signed in meanwhile.
+    // A retried write must not land in a newly signed-in user.
     { beforeRetry: () => assertSameSession(epoch) },
   );
   if (res.status === 204) return undefined as T;
   const body = await res.json().catch(() => null);
   if (!res.ok) {
-    const detail = (body as { detail?: unknown } | null)?.detail;
     throw new RecipeApiError(
-      typeof detail === "string" ? detail : `Request failed (${res.status})`,
+      formatApiErrorBody(body) ?? `Request failed (${res.status})`,
       res.status,
     );
   }

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Drafter trained after the fine-tune: request contract, worker hand-off, the phase itself (fake trainer),
-export packaging, and the llama-server / vLLM launch rules that read what the export wrote."""
-
 from __future__ import annotations
 
 import ast
@@ -22,9 +19,6 @@ if str(_BACKEND_DIR) not in sys.path:
 from models.training import DrafterTrainingConfig, TrainingStartRequest  # noqa: E402
 
 BASE = dict(model_name = "x", format_type = "auto", hf_dataset = "a/b", training_type = "LoRA/QLoRA")
-
-
-# ---------------------------------------------------------------- request contract
 
 
 def test_request_defaults_and_omission():
@@ -73,7 +67,6 @@ def test_request_rejects_out_of_range(bad):
 def test_request_rejects_unsupported_runs(extra):
     with pytest.raises(ValueError):
         TrainingStartRequest(**{**BASE, **extra}, drafter = {"enabled": True})
-    # Disabled is always accepted.
     TrainingStartRequest(**{**BASE, **extra}, drafter = {"enabled": False})
 
 
@@ -95,8 +88,7 @@ def test_route_forwards_only_enabled_drafter():
 
 
 def test_drafter_phase_is_derived_before_finalizing():
-    """The SFT step counter sits at total during the drafter phase, which _is_finalizing reads as
-    finalizing; the drafter branch must win first."""
+    """Step sits at total during the drafter, so its branch must precede _is_finalizing."""
     src = _source("routes/training.py")
     fn = next(
         ast.get_source_segment(src, n)
@@ -115,9 +107,6 @@ def test_worker_runs_the_phase_before_complete():
     # A Stop during the drafter phase keeps the saved fine-tune in the completion event.
     assert src.index("stopped_in_training = trainer.should_stop") < phase
     assert "None if stopped_in_training and not trainer.save_on_stop else output_dir" in src[phase:]
-
-
-# ---------------------------------------------------------------- examples
 
 
 def test_examples_respect_masks_and_packing():
@@ -142,8 +131,7 @@ def test_examples_respect_masks_and_packing():
 
 
 def test_examples_split_trl_packed_rows_at_seq_lengths():
-    """TRL's packed dataset keeps the boundaries in `seq_lengths` (position_ids come later, in its
-    collator): each packed document is its own drafter example and keeps its own prompt."""
+    """TRL's packed dataset has `seq_lengths` boundaries; position_ids only come later in its collator."""
     from datasets import Dataset
 
     pack_dataset = pytest.importorskip("trl.data_utils").pack_dataset
@@ -170,7 +158,6 @@ def test_examples_split_trl_packed_rows_at_seq_lengths():
         5: [-100, -100, 7, 8],
         9: [-100, -100, -100, 12, 13],
     }
-    # Regenerate finds one prompt per packed document, not one per packed row.
     assert [_prompt_end(ex["input_ids"], ex["labels"], []) for ex in out] == [
         len(ex["labels"]) - 2 for ex in out
     ]
@@ -183,9 +170,6 @@ def test_examples_split_trl_packed_rows_at_seq_lengths():
     # Lengths that do not describe the row are ignored rather than trusted.
     bad = dict(row, seq_lengths = [4, 3])
     assert len(collect_examples([bad], 100, 2048)) == 1
-
-
-# ---------------------------------------------------------------- the phase, with a fake trainer
 
 
 class _Queue(list):
@@ -327,14 +311,12 @@ def test_phase_trains_saves_and_reports(fake_zoo, tmp_path):
         ]["name_or_path"]
         == "org/base"
     )
-    # SFT optimizer state released before the drafter trained.
     assert trainer.trainer is None
     kinds = [e["type"] for e in q]
     assert "drafter_progress" in kinds and not any(e.get("type") == "progress" for e in q)
     assert all(e["message"].startswith("Training drafter") for e in q if e["type"] == "status")
     assert q[-1]["type"] == "drafter_progress" and q[-1]["state"] == "done"
     assert not (tmp_path / "drafter_tmp").exists()
-    # The trainer's own per-step accuracy reaches the manifest and the progress shown in the UI.
     assert manifest["metrics"]["eagle3_acc_0"] == 0.5
     assert q[-1]["top1"] == 0.5
     assert any(
@@ -342,6 +324,98 @@ def test_phase_trains_saves_and_reports(fake_zoo, tmp_path):
         for e in q
         if e["type"] == "drafter_progress" and e["state"] == "training"
     )
+
+
+@pytest.mark.parametrize("random_seed, expected", [(0, 0), (7, 7), (None, 3407)])
+def test_phase_trains_with_the_fine_tunes_seed(
+    fake_zoo, tmp_path, monkeypatch, random_seed, expected
+):
+    drafter, trainer = fake_zoo
+    (tmp_path / "adapter_config.json").write_text("{}")
+    seen = []
+    original = _FakeDrafterTrainer.__init__
+
+    def spy(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        seen.append(self.args.seed)
+
+    monkeypatch.setattr(_FakeDrafterTrainer, "__init__", spy)
+    config = _config()
+    config["random_seed"] = random_seed
+    drafter.run_drafter_phase(trainer, config, str(tmp_path), _Queue(), lambda eq, m: None)
+    assert seen == [expected]
+
+
+@pytest.mark.parametrize("strategy, label", [("mtp", "MTP head"), ("eagle3", "EAGLE-3")])
+def test_legacy_worker_step_survives_its_followup_status(strategy, label):
+    from core.training.training import TrainingBackend
+
+    backend = TrainingBackend()
+    step_message = f"Training drafter ({label}): step 5/10"
+    backend._handle_event(
+        {
+            "type": "drafter_progress",
+            "state": "training",
+            "strategy": strategy,
+            "step": 5,
+            "total_steps": 10,
+            "loss": 0.25,
+            "top1": 0.5,
+        }
+    )
+    backend._handle_event({"type": "status", "message": step_message})
+    assert backend._progress.status_message == step_message
+    assert backend._progress.drafter == {
+        "state": "training",
+        "strategy": strategy,
+        "step": 5,
+        "total_steps": 10,
+        "loss": 0.25,
+        "top1": 0.5,
+    }
+    backend._handle_event({"type": "status", "message": f"Training drafter ({label}): saving"})
+    assert backend._progress.drafter is None
+
+
+def test_worker_reports_batches_and_steps_to_legacy_status_readers(fake_zoo, tmp_path):
+    import torch
+    from core.training.training import TrainingBackend
+
+    drafter, trainer = fake_zoo
+    trainer.tokenizer = types.SimpleNamespace(pad_token_id = 0, eos_token_id = 1)
+    trainer.model.generate = lambda input_ids, **kw: torch.cat(
+        (input_ids, torch.full((len(input_ids), 2), 7)), dim = 1
+    )
+    events = _Queue()
+    result = drafter.run_drafter_phase(
+        trainer,
+        _config(data_source = "regenerate", max_examples = 10),
+        str(tmp_path),
+        events,
+        lambda q, msg: q.put({"type": "status", "message": msg}),
+    )
+    assert result and result["examples"] == 10
+    backend = TrainingBackend()
+    batch_counts = []
+    step_counts = []
+    stream = iter(events)
+    for event in stream:
+        backend._handle_event(event)
+        if event["type"] != "drafter_progress" or event["state"] not in ("generating", "training"):
+            continue
+        status = next(stream)
+        assert status["type"] == "status" and status["message"] == event["message"]
+        counters = backend._progress.drafter.copy()
+        backend._handle_event(status)
+        assert backend._progress.drafter == counters
+        if event["state"] == "generating":
+            assert counters["step"] == counters["completed_prompts"]
+            assert counters["total_steps"] == counters["total_prompts"]
+            batch_counts.append((counters["completed_prompts"], counters["total_prompts"]))
+        else:
+            step_counts.append(counters["step"])
+    assert batch_counts == [(0, 10), (8, 10), (10, 10)]
+    assert step_counts and step_counts[0] == 0 and step_counts[-1] > 0
 
 
 def test_phase_failure_keeps_the_fine_tune(fake_zoo, tmp_path):
@@ -423,9 +497,6 @@ def test_strategy_resolution():
     assert resolve_strategy("auto", {"supported": False, "reason": "r"}) == (None, "r")
 
 
-# ---------------------------------------------------------------- export packaging
-
-
 def _training_dir(tmp_path, strategy):
     run = tmp_path / "run"
     run.mkdir()
@@ -473,7 +544,6 @@ def test_merged_eagle3_export_copies_drafter_and_sets_verifier(tmp_path):
     )
     details = export_drafter_details(str(out))
     assert details["strategy"] == "eagle3" and details["files"] == ["eagle3"]
-    # Training copy untouched.
     assert (
         json.loads((run / "eagle3" / "config.json").read_text())["speculators_config"]["verifier"][
             "name_or_path"
@@ -500,7 +570,6 @@ def test_no_drafter_means_no_packaging(tmp_path):
     run.mkdir()
     assert package_merged(str(run), str(tmp_path)) is None
     assert package_gguf(str(run), None, str(tmp_path), []) == (None, [])
-    # A manifest whose head file is gone is not trusted.
     (tmp_path / "x").mkdir()
     mtp = _training_dir(tmp_path / "x", "mtp")
     (mtp / "mtp_head.safetensors").unlink()
@@ -518,7 +587,6 @@ def test_gguf_export_marks_trained_mtp(tmp_path):
     info, files = package_gguf(str(run), None, str(gdir), [str(gguf)])
     assert info["mtp_trained"] is True and files == [str(gdir / "drafter.json")]
     assert gguf_drafter_sidecar(str(gguf))["mtp_trained"] is True
-    # Another GGUF in the folder is not claimed.
     assert gguf_drafter_sidecar(str(gdir / "other.gguf")) is None
 
 
@@ -562,9 +630,6 @@ def test_gguf_export_converts_eagle3_beside(tmp_path, monkeypatch):
         drafter_export.package_gguf(str(run), None, str(gdir), [str(gguf)])
 
 
-# ---------------------------------------------------------------- vLLM launch
-
-
 def test_vllm_speculative_args(tmp_path):
     from core.inference.engine_adapters import vllm_speculative_args
 
@@ -576,7 +641,7 @@ def test_vllm_speculative_args(tmp_path):
         '{"method":"mtp","num_speculative_tokens":2}',
     ]
     (tmp_path / "drafter.json").write_text(json.dumps({"strategy": "eagle3"}))
-    assert vllm_speculative_args(str(tmp_path)) == []  # drafter folder missing
+    assert vllm_speculative_args(str(tmp_path)) == []
     (tmp_path / "eagle3").mkdir()
     (tmp_path / "eagle3" / "config.json").write_text("{}")
     args = vllm_speculative_args(str(tmp_path))
@@ -630,7 +695,7 @@ def test_phase_mtp_saves_head_beside_adapter(fake_zoo, tmp_path, monkeypatch, sn
     if snapshot:
         config["model_snapshot_path"] = snapshot
     manifest = drafter.run_drafter_phase(trainer, config, str(tmp_path), _Queue(), lambda *a: None)
-    # The head comes from the checkpoint this run loaded (a pinned snapshot), not the repo's tip.
+    # The head comes from the loaded checkpoint (a pinned snapshot), not the repo's tip.
     assert searched == [snapshot or "org/base"]
     assert calls == {"source": "org/base", "random_init": False}
     assert manifest["strategy"] == "mtp" and manifest["files"] == ["mtp_head.safetensors"]
@@ -639,7 +704,6 @@ def test_phase_mtp_saves_head_beside_adapter(fake_zoo, tmp_path, monkeypatch, sn
 
 
 def test_capability_refuses_without_the_zoo_drafter_trainers(monkeypatch):
-    """An unsloth_zoo without the drafter trainers must not advertise a drafter it cannot train."""
     from core.training import drafter
 
     monkeypatch.setitem(sys.modules, "unsloth_zoo.speculative.eagle3", None)
@@ -652,8 +716,6 @@ def test_capability_refuses_without_the_zoo_drafter_trainers(monkeypatch):
 
 
 class _CharTokenizer:
-    """One token per character; a ChatML-style template."""
-
     eos_token_id = 0
     pad_token_id = 0
 
@@ -675,7 +737,7 @@ class _CharTokenizer:
 
 
 def test_regenerate_finds_prompts_in_rows_trained_on_the_whole_sequence():
-    """Studio trains on full sequences by default (labels unmasked): the prompt still ends at the assistant header."""
+    """Studio trains on full sequences by default: the prompt still ends at the assistant header."""
     from core.training.drafter import _assistant_header, _prompt_end
 
     tok = _CharTokenizer()
@@ -692,7 +754,6 @@ def test_regenerate_finds_prompts_in_rows_trained_on_the_whole_sequence():
 def test_manifest_records_the_data_source_actually_used(
     fake_zoo, tmp_path, monkeypatch, answers, used
 ):
-    """A regenerate request that found nothing to answer trains on the dataset and must say so."""
     drafter, trainer = fake_zoo
     regenerated = [{"input_ids": [1, 2, 3, 4], "labels": [-100, -100, 3, 4]}] * 16
     monkeypatch.setattr(
@@ -712,7 +773,7 @@ def test_manifest_records_the_data_source_actually_used(
 
 
 def test_route_capability_probes_in_a_child_process(monkeypatch):
-    """The API server never imports unsloth_zoo for the capability (it raced the torch warm-up there)."""
+    """The API server never imports unsloth_zoo for this, as that raced the torch warm-up."""
     import subprocess
     from core.training import drafter
 
@@ -740,15 +801,14 @@ def test_route_capability_probes_in_a_child_process(monkeypatch):
     argv, kw = calls[0]
     assert argv[0] == sys.executable and "org/m" == argv[-1]
     assert kw["env"][drafter._TOKEN_ENV] == "0"  # anonymous, and never on the command line
-    assert drafter.drafter_capability("org/m", False) == cap and len(calls) == 1  # cached
+    assert drafter.drafter_capability("org/m", False) == cap and len(calls) == 1
     monkeypatch.setattr(
         subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "boom")
     )
     assert drafter.drafter_capability("org/other")["supported"] is False
 
 
-def test_capability_child_process_runs_for_real(tmp_path):
-    """The probe script itself imports and answers (local config, no network)."""
+def test_capability_child_process_runs_for_real(tmp_path, monkeypatch):
     from core.training import drafter
 
     (tmp_path / "config.json").write_text(
@@ -766,6 +826,9 @@ def test_capability_child_process_runs_for_real(tmp_path):
         )
     )
     pytest.importorskip("unsloth_zoo.speculative.eagle3")
+    # The child starts in studio/backend, and unsloth_zoo refuses to import where unsloth is not found.
+    paths = [str(_BACKEND_DIR.parents[1]), *filter(None, [os.environ.get("PYTHONPATH")])]
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(paths))
     drafter._CAPABILITY_CACHE.clear()
     cap = drafter.drafter_capability(str(tmp_path))
     assert cap["strategy"] == "eagle3" and cap["supported"], cap
@@ -790,13 +853,22 @@ def test_regenerated_rows_stay_within_max_seq_length():
     short = [ord(c) for c in "<u>hi</u><a>ok"]
     long = [ord(c) for c in "<u>" + "x" * 40 + "</u><a>ok"]
     rows = [{"input_ids": r, "labels": list(r)} for r in (short, long)]
-    out = regenerate_examples(_Model(), tok, rows, batch_size = 1, max_seq_length = 32)
-    assert len(out) == 1 and len(out[0]["input_ids"]) == 32  # the long prompt has no room left
-    assert asked == [32 - len("<u>hi</u><a>")]
+    progress = []
+    out = regenerate_examples(
+        _Model(),
+        tok,
+        rows + rows + rows,
+        batch_size = 2,
+        max_seq_length = 32,
+        on_progress = lambda done, total: progress.append((done, total)),
+    )
+    assert len(out) == 3 and all(len(row["input_ids"]) == 32 for row in out)
+    assert asked == [32 - len("<u>hi</u><a>")] * 2
+    assert progress == [(0, 3), (2, 3), (3, 3)]
 
 
 def test_regenerate_finds_prompts_in_dataset_template_rows():
-    """Rows rendered with a dataset template (Alpaca) carry "### Response:", not the chat header."""
+    """Dataset templates such as Alpaca use "### Response:", not the chat header."""
     from core.training.drafter import _prompt_end, _response_markers
 
     tok = _CharTokenizer()
@@ -830,7 +902,6 @@ def test_reused_export_folder_drops_a_previous_drafter(tmp_path):
             {"strategy": "eagle3", "ggufs": ["model.Q8_0.gguf"], "files": ["eagle3-model-F16.gguf"]}
         )
     )
-    # A manifest about other GGUFs in the folder is left alone.
     assert package_gguf(str(plain), None, str(gdir), [str(gdir / "other.gguf")]) == (None, [])
     assert (gdir / "drafter.json").is_file()
     assert package_gguf(str(plain), None, str(gdir), [str(gdir / "model.Q8_0.gguf")]) == (None, [])
@@ -969,10 +1040,8 @@ def test_managed_accounts_probe_only_their_paths_and_never_with_the_owner_token(
     assert hidden["supported"] is False and seen == []
     asyncio.run(route.get_drafter_capability("org/model", "u", False, None))
     assert seen == [("org/model", False)]
-    # The caller's own token (X-Unsloth-HF-Token) reaches the probe for a private / gated model.
     asyncio.run(route.get_drafter_capability("org/model", "u", False, "hf_mine"))
     assert seen[-1] == ("org/model", "hf_mine")
-    # A picker inventory handle is probed as the path it stands for; the answer keeps the handle.
     import models.inference as inference_models
 
     monkeypatch.setattr(
@@ -985,7 +1054,7 @@ def test_managed_accounts_probe_only_their_paths_and_never_with_the_owner_token(
 
 
 def test_adapter_base_keeps_the_anonymous_token(monkeypatch):
-    """False (managed accounts, API keys) must not become None (= the host's ambient token)."""
+    """False (managed accounts, API keys) must not become None, the host's ambient token."""
     import utils.models.model_config as model_config
     from core.training.drafter import _adapter_base
 
@@ -1018,14 +1087,13 @@ def test_lora_manifest_for_a_hub_push(tmp_path):
 
 
 def test_mtp_retraining_defaults_to_a_gentle_learning_rate():
-    """The native head is pretrained: the default must not overwrite it (1e-4 made drafts worse than stock)."""
+    """The native MTP head is pretrained: the default learning rate must not overwrite it."""
     from core.training.drafter import DEFAULT_LR
     assert DEFAULT_LR["mtp"] <= 2e-5 < DEFAULT_LR["eagle3"]
 
 
 def test_wsl_guest_paths_are_read_from_the_host(tmp_path, monkeypatch):
-    """Windows vLLM runs in WSL on /mnt/<drive>/...: the manifest is read from the Windows path,
-    the drafter path handed to vLLM stays the guest's."""
+    """Manifest is read from the host path; the drafter path for WSL vLLM stays a guest path."""
     import json
 
     from core.inference import engine_adapters
@@ -1115,7 +1183,7 @@ def test_base_exports_package_the_drafter():
 
 @pytest.mark.parametrize("adapter", [True, False])
 def test_stop_while_saving(fake_zoo, tmp_path, monkeypatch, adapter):
-    """A sidecar head is dropped; one already stitched into a full fine-tune's shards stays recorded."""
+    """A sidecar head is dropped; one already stitched into full fine-tune shards stays recorded."""
     drafter, trainer = fake_zoo
     monkeypatch.setattr(
         drafter,
@@ -1161,7 +1229,6 @@ def test_stop_while_saving(fake_zoo, tmp_path, monkeypatch, adapter):
 
 
 def test_hub_manifest_recovery_uses_the_load_credential(monkeypatch, tmp_path):
-    """A private Hub adapter's drafter files are fetched with the token the checkpoint loaded with."""
     from core.export import drafter_export
 
     calls = []
@@ -1201,7 +1268,7 @@ def test_pinned_quantized_snapshot_keeps_the_original_repo_fallback(monkeypatch)
 
 
 def test_export_reattaches_a_full_fine_tunes_stitched_head(tmp_path, monkeypatch):
-    """transformers drops the stitched mtp.* tensors on load; the export backend attaches them back."""
+    """transformers drops the stitched mtp.* tensors on load; the export backend reattaches them."""
     from core.export import export as export_module
 
     calls = []
@@ -1224,8 +1291,6 @@ def test_export_reattaches_a_full_fine_tunes_stitched_head(tmp_path, monkeypatch
 
 
 def test_export_reattaches_the_head_of_a_hub_full_fine_tune(tmp_path, monkeypatch):
-    """A full fine-tune loaded by Hub id: its manifest is read from the Hub with the load's token and
-    the head is attached from the snapshot the load cached, at the loaded commit."""
     from core.export import export as export_module
     import huggingface_hub
 
@@ -1268,7 +1333,6 @@ def test_export_reattaches_the_head_of_a_hub_full_fine_tune(tmp_path, monkeypatc
     assert snapshots == [("org/trained-full-mtp", "config.json", "abc123", "hf_secret")]
     assert downloads and all(token == "hf_secret" for _, _, token in downloads)
 
-    # No manifest on the Hub (an ordinary full checkpoint): nothing is attached.
     calls.clear()
     monkeypatch.setattr(
         huggingface_hub,
@@ -1280,8 +1344,6 @@ def test_export_reattaches_the_head_of_a_hub_full_fine_tune(tmp_path, monkeypatc
 
 
 def _hub_full_fine_tune_backend(tmp_path, monkeypatch, local_files_only):
-    """An export backend holding a full fine-tune loaded by Hub id at commit abc123, whose manifest
-    and config are cached; records every hf_hub_download call."""
     from core.export import export as export_module
     import huggingface_hub
 
@@ -1320,7 +1382,6 @@ def _hub_full_fine_tune_backend(tmp_path, monkeypatch, local_files_only):
 
 
 def test_hub_full_fine_tune_manifest_is_read_at_the_loaded_commit(tmp_path, monkeypatch):
-    """The manifest and the head's shards come from the same commit, not the branch head."""
     backend, calls, attached, snapshot = _hub_full_fine_tune_backend(tmp_path, monkeypatch, False)
     backend._attach_full_checkpoint_mtp_head("org/trained-full-mtp")
     assert attached == [str(snapshot)]
@@ -1328,7 +1389,6 @@ def test_hub_full_fine_tune_manifest_is_read_at_the_loaded_commit(tmp_path, monk
 
 
 def test_offline_hub_full_fine_tune_keeps_the_manifest_probe_offline(tmp_path, monkeypatch):
-    """A cached load chosen because the Hub is unreachable must not touch the network for drafter.json."""
     backend, calls, attached, snapshot = _hub_full_fine_tune_backend(tmp_path, monkeypatch, True)
     backend._attach_full_checkpoint_mtp_head("org/trained-full-mtp")
     assert attached == [str(snapshot)]
@@ -1353,8 +1413,6 @@ def _package_through_backend(backend, path, out):
 def test_drafter_packaging_reads_the_manifest_at_the_loaded_commit(
     tmp_path, monkeypatch, path, offline
 ):
-    """Merged, GGUF and LoRA packaging read a Hub id's manifest at the commit the load resolved
-    (not the branch head) and stay offline when the load did."""
     backend, calls, _, _ = _hub_full_fine_tune_backend(tmp_path, monkeypatch, offline)
     backend.current_checkpoint = "org/trained-full-mtp"
     info = _package_through_backend(backend, path, tmp_path / "out")
@@ -1371,8 +1429,7 @@ _ADAPTER_SHA = "a" * 40
 def test_hub_adapter_packaging_never_pins_the_base_commit(
     tmp_path, monkeypatch, path, adapter_commit
 ):
-    """A Hub LoRA adapter's current_model.config is the base's, so its _commit_hash names the base
-    repo: the adapter's manifest is read at the adapter's own commit, or unpinned when unknown."""
+    """A Hub LoRA's current_model.config is the base's, so its _commit_hash names the base repo."""
     backend, calls, _, _ = _hub_full_fine_tune_backend(tmp_path, monkeypatch, False)
     backend.current_checkpoint = "org/trained-adapter"
     backend.is_peft = True
@@ -1399,7 +1456,6 @@ def test_full_fine_tune_keeps_the_base_commit(tmp_path, monkeypatch):
 
 
 def test_hub_adapter_commit_comes_from_the_local_cache(tmp_path, monkeypatch):
-    """The adapter's commit is the cached snapshot its adapter_config.json sits in, read offline."""
     import huggingface_hub
     from core.export import export as export_module
 
@@ -1420,7 +1476,6 @@ def test_load_records_the_adapter_commit_for_a_peft_checkpoint():
 
 
 def test_drafter_packaging_without_a_hub_load_passes_no_revision(tmp_path, monkeypatch):
-    """A local checkpoint (no resolved commit, online load) calls the helpers exactly as before."""
     from core.export import drafter_export
     from core.export import export as export_module
 

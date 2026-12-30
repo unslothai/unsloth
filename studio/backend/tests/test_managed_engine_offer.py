@@ -59,7 +59,7 @@ def offer(
 @pytest.fixture(autouse = True)
 def _no_awq_or_gptq_packages():
     real = importlib.util.find_spec
-    missing = {"gptqmodel", "awq", "auto_gptq", "auto_round"}
+    missing = {"gptqmodel", "awq", "auto_gptq", "auto_round", "fbgemm_gpu"}
     with patch.object(
         importlib.util,
         "find_spec",
@@ -69,7 +69,11 @@ def _no_awq_or_gptq_packages():
 
 
 def test_a_compressed_tensors_checkpoint_is_offered_vllm():
-    assert offer(NVFP4) == {"quantization": "compressed-tensors", "engines": ["vllm", "sglang"]}
+    assert offer(NVFP4) == {
+        "quantization": "compressed-tensors",
+        "engines": ["vllm", "sglang"],
+        "names": {"vllm": "vLLM", "sglang": "SGLang"},
+    }
     # Vision checkpoints keep it under text_config.
     assert offer({"text_config": NVFP4})["engines"] == ["vllm", "sglang"]
     assert (
@@ -103,7 +107,11 @@ def test_autoround_is_not_refused_for_an_explicit_vllm_load_on_amd():
 
 def test_autoround_is_offered_vllm_only():
     # #7997: vLLM maps auto-round onto its inc method; SGLang has not been run on it.
-    assert offer(AUTOROUND) == {"quantization": "auto-round", "engines": ["vllm"]}
+    assert offer(AUTOROUND) == {
+        "quantization": "auto-round",
+        "engines": ["vllm"],
+        "names": {"vllm": "vLLM"},
+    }
     assert offer({"text_config": AUTOROUND})["engines"] == ["vllm"]
     assert offer(AUTOROUND, supported = lambda name, method: name == "sglang") is None
     with patch.object(importlib.util, "find_spec", return_value = object()):
@@ -176,6 +184,7 @@ def test_the_check_reads_the_checkpoints_own_config(tmp_path):
         assert route._managed_engine_offer_for(_config(tmp_path, NVFP4), None) == {
             "quantization": "compressed-tensors",
             "engines": ["vllm", "sglang"],
+            "names": {"vllm": "vLLM", "sglang": "SGLang"},
         }
         assert route._managed_engine_offer_for(_config(tmp_path, NVFP4, is_lora = True), None) is None
 
@@ -211,11 +220,17 @@ def test_the_response_carries_the_offer_and_defaults_to_none():
     base = {"valid": True, "message": "ok"}
     assert ValidateModelResponse(**base).managed_engine_offer is None
     response = ValidateModelResponse(
-        **base, managed_engine_offer = {"quantization": "compressed-tensors", "engines": ["vllm"]}
+        **base,
+        managed_engine_offer = {
+            "quantization": "compressed-tensors",
+            "engines": ["vllm"],
+            "names": {"vllm": "vLLM"},
+        },
     )
     assert response.model_dump()["managed_engine_offer"] == {
         "quantization": "compressed-tensors",
         "engines": ["vllm"],
+        "names": {"vllm": "vLLM"},
     }
 
 
@@ -302,3 +317,119 @@ def test_amd_offers_only_the_checkpoints_vllms_rocm_build_loads(tmp_path):
             assert engines(w8a8) == engines(w4a16) == engines(awq) == ["vllm"]
             for metadata in (fp8, nvfp4, NVFP4, gptq, AUTOROUND):
                 assert engines(metadata) is None, metadata
+
+
+def test_fbgemm_fp8_is_offered_vllm_and_plain_fp8_and_modelopt_stay_on_default():
+    for algo in ("FP8", "NVFP4"):
+        assert (
+            offer({"quantization_config": {"quant_method": "modelopt", "quant_algo": algo}}) is None
+        )
+    fbgemm = {"quantization_config": {"quant_method": "fbgemm_fp8"}}
+    assert offer(fbgemm) == {
+        "quantization": "fbgemm_fp8",
+        "engines": ["vllm"],
+        "names": {"vllm": "vLLM"},
+    }
+    assert offer({"quantization_config": {"quant_method": "fp8"}}) is None
+
+
+def test_fbgemm_fp8_is_not_offered_where_default_can_run_it():
+    real = importlib.util.find_spec
+    with patch.object(
+        importlib.util,
+        "find_spec",
+        side_effect = lambda name, *a: object() if name == "fbgemm_gpu" else real(name, *a),
+    ):
+        assert offer({"quantization_config": {"quant_method": "fbgemm_fp8"}}) is None
+
+
+def test_amd_is_not_offered_fbgemm_fp8(tmp_path):
+    amd = {"vllm": None, "sglang": "SGLang requires an NVIDIA GPU. Use vLLM on AMD GPUs."}
+    with (
+        patch("core.inference.engine_install.gpu_platform", return_value = "rocm"),
+        patch("core.inference.engine_install.support_reason", side_effect = amd.get),
+    ):
+        for method in ("fbgemm_fp8",):
+            metadata = {"quantization_config": {"quant_method": method}}
+            assert route._managed_engine_offer_for(_config(tmp_path, metadata), None) is None
+
+
+EXL3 = {"quantization_config": {"quant_method": "exl3"}}
+_NVIDIA_ONLY = "ExLlamaV3 requires a supported NVIDIA GPU."
+
+
+@pytest.mark.parametrize("reason", [_NVIDIA_ONLY, None])
+@pytest.mark.parametrize("loading", [False, True])
+def test_exl3_on_default(tmp_path, reason, loading):
+    import asyncio
+
+    from fastapi import HTTPException
+    from models.inference import LoadRequest, ValidateModelRequest
+
+    model = str(tmp_path)
+    (tmp_path / "config.json").write_text(
+        json.dumps({"model_type": "qwen3", **EXL3}), encoding = "utf-8"
+    )
+    with (
+        patch("core.inference.engine_install.support_reason", return_value = reason),
+        patch.object(
+            route, "_resolve_model_identifier_for_request", return_value = (model, model, False)
+        ),
+        patch.object(route, "get_llama_cpp_backend", return_value = SimpleNamespace(is_loaded = False)),
+        patch.object(
+            route, "get_inference_backend", return_value = SimpleNamespace(active_model_name = None)
+        ),
+        patch.object(
+            route.account_access,
+            "require_idle_other_accounts",
+            side_effect = AssertionError("load proceeded"),
+        ),
+    ):
+        if loading:
+            request = SimpleNamespace(
+                app = SimpleNamespace(state = SimpleNamespace(llama_parallel_slots = 1))
+            )
+            check = route._load_model_impl(
+                LoadRequest(model_path = model), request, current_subject = "test-user"
+            )
+        else:
+            check = route.validate_model(
+                ValidateModelRequest(model_path = model), current_subject = "test-user"
+            )
+            if reason is None:
+                assert asyncio.run(check).managed_engine_offer.engines == ["tabbyapi"]
+                return
+        with pytest.raises(HTTPException) as caught:
+            asyncio.run(check)
+        assert caught.value.status_code == 400
+        hint = reason or "Set Inference engine to ExLlamaV3 in the run settings."
+        assert caught.value.detail == f"EXL3 models do not run on the Default engine. {hint}"
+
+
+def test_exl3_in_the_selected_hub_cache_is_refused_even_if_the_probe_fails(tmp_path):
+    from fastapi import HTTPException
+
+    remote = SimpleNamespace(is_local = False, identifier = "org/model")
+    cache = tmp_path / "models--org--model"
+    (cache / "refs").mkdir(parents = True)
+    (cache / "refs/main").write_text("rev", encoding = "utf-8")
+    snapshot = cache / "snapshots/rev"
+    snapshot.mkdir(parents = True)
+    _config(snapshot, {"text_config": {"quantization_config": {"quant_method": " ExL3 "}}})
+    with (
+        patch("utils.hf_cache_settings.active_hf_hub_cache", return_value = str(tmp_path)),
+        patch("core.inference.engine_install.support_reason", side_effect = RuntimeError("probe")),
+        patch("huggingface_hub.hf_hub_download", side_effect = AssertionError("network")),
+        pytest.raises(HTTPException, match = "EXL3 models do not run on the Default engine"),
+    ):
+        route._managed_engine_offer_for(remote, None)
+
+
+def test_other_quantizations_do_not_probe_engines_on_load(tmp_path):
+    with patch("core.inference.engine_install.support_reason") as probe:
+        for metadata in (NVFP4, {"quantization_config": {"quant_method": "awq"}}, {}):
+            assert (
+                route._managed_engine_offer_for(_config(tmp_path, metadata), None, loading = True)
+                is None
+            )
+        probe.assert_not_called()

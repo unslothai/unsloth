@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""torchao < 0.15 names ``FqnToConfig`` ``ModuleFqnToConfig``; diffusers 0.41 imports the new name unguarded."""
+"""torchao < 0.15 names FqnToConfig ModuleFqnToConfig; diffusers 0.41 imports the new name."""
 
 from __future__ import annotations
 
@@ -23,13 +23,7 @@ def _loaded_packages() -> dict:
 
 @pytest.fixture(autouse = True)
 def _restore_diffusers_and_torchao_modules():
-    """Put sys.modules back exactly as it was for diffusers and torchao after every test.
-
-    Tests here import a fake ``diffusers`` from tmp_path. monkeypatch.delitem only records
-    entries that existed, so when the real diffusers had not been imported yet in this worker
-    the fake one stayed in sys.modules, and every later test there got a diffusers without
-    AutoencoderKLWan, the pipelines, and so on.
-    """
+    """monkeypatch.delitem misses modules not yet imported."""
     before = _loaded_packages()
     yield
     for name in list(_loaded_packages()):
@@ -44,7 +38,6 @@ class _ModuleFqnToConfig:
 
 @pytest.fixture
 def fake_torchao(monkeypatch):
-    """A torchao package whose quantization module has only the pre-0.15 name, at a chosen version."""
     pkg = types.ModuleType("torchao")
     quant = types.ModuleType("torchao.quantization")
     quant.ModuleFqnToConfig = _ModuleFqnToConfig
@@ -75,7 +68,7 @@ def test_an_old_torchao_gains_the_new_name(fake_torchao, version):
     from torchao.quantization import FqnToConfig
 
     assert FqnToConfig is quant.ModuleFqnToConfig
-    _torchao_stub.alias_torchao_fqn_to_config()  # idempotent
+    _torchao_stub.alias_torchao_fqn_to_config()
     assert quant.FqnToConfig is quant.ModuleFqnToConfig
 
 
@@ -103,7 +96,7 @@ def _drop_diffusers_and_torchao(monkeypatch):
 
 
 def test_an_old_torchao_is_aliased_on_the_first_diffusers_import_not_before(monkeypatch, tmp_path):
-    """run.py and every spawn child call this; importing torchao there would load torch for nothing."""
+    """run.py and every spawn child call this; importing torchao there would load torch."""
     _drop_diffusers_and_torchao(monkeypatch)
     pkg = tmp_path / "torchao"
     (pkg / "quantization").mkdir(parents = True)
@@ -158,7 +151,6 @@ def test_an_existing_fqn_to_config_is_kept(fake_torchao):
     "module", ["run", "core.inference.diffusion", "core.training.diffusion_train_common"]
 )
 def test_every_diffusers_importer_aliases_after_the_rocm_stub(module):
-    """Static order check: each module-level hook block runs the alias right after the torchao stub."""
     import importlib.util
     from pathlib import Path
 

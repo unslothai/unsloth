@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Live, persisted Hugging Face cache routing for Unsloth Studio.
-
-Hugging Face reads cache environment variables at import time.  Unsloth therefore
-owns an explicit cache snapshot for each operation instead of trying to refresh
-``huggingface_hub.constants`` in the long-running API process.
-"""
+"""Unsloth Studio passes explicit cache snapshots because HF reads cache env vars at import."""
 
 from __future__ import annotations
 
@@ -25,7 +20,7 @@ from typing import Iterator, Literal, Mapping, Optional
 CACHE_HOME_SETTING_KEY = "hugging_face_cache_home"
 CACHE_HISTORY_SETTING_KEY = "hugging_face_cache_history"
 MAX_CACHE_HISTORY = 16
-# Download to folders, kept apart from the Models folder history so neither list evicts the other.
+# Download-to folders, kept apart from the Models folder history so neither list evicts the other.
 DOWNLOAD_HOMES_SETTING_KEY = "hugging_face_download_homes"
 MAX_DOWNLOAD_HOMES = 64
 
@@ -72,6 +67,10 @@ class HuggingFaceCachePaths:
         env["HF_HUB_CACHE"] = str(self.hub_cache)
         env["HF_XET_CACHE"] = str(self.xet_cache)
         env.pop("HUGGINGFACE_HUB_CACHE", None)
+        from utils.hf_xet_fallback import xet_data_patience
+
+        # Workers call unsloth_zoo directly, which reads its stall window from env.
+        env["UNSLOTH_XET_STALL_TIMEOUT"] = str(xet_data_patience())
         return env
 
 
@@ -95,7 +94,7 @@ def _environment_paths() -> Optional[HuggingFaceCachePaths]:
     default_home = _default_cache_home()
     hf_home = _canonical(explicit_home) if explicit_home else default_home
     hub = _canonical(explicit_hub) if explicit_hub else hf_home / "hub"
-    # huggingface_hub derives HF_XET_CACHE from HF_HOME, never HF_HUB_CACHE, so a hub-only override leaves chunk and shard caches in the host home.
+    # huggingface_hub derives HF_XET_CACHE from HF_HOME, never HF_HUB_CACHE.
     xet_home = hf_home if explicit_home else (_portable_cache_home() or hf_home)
     xet = _canonical(explicit_xet) if explicit_xet else xet_home / "xet"
     controlling = next(
@@ -103,7 +102,6 @@ def _environment_paths() -> Optional[HuggingFaceCachePaths]:
         for key in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_HOME")
         if key in _EXPLICIT_CACHE_ENV
     )
-    # Explicit hub path is shown even when HF_HOME points elsewhere; Settings describes model downloads.
     display_home = (
         (hub.parent if explicit_hub and hub.name.lower() == "hub" else hub)
         if explicit_hub
@@ -113,7 +111,7 @@ def _environment_paths() -> Optional[HuggingFaceCachePaths]:
 
 
 def _absence_is_real(path: Path) -> bool:
-    """On Windows FileNotFoundError can mean a parent is a file, so absence needs a real directory above."""
+    """On Windows FileNotFoundError can mean a parent is a file."""
     current = os.path.dirname(os.fspath(path))
     while current:
         try:
@@ -131,8 +129,17 @@ def _absence_is_real(path: Path) -> bool:
 
 
 def _stored_cache_home() -> Optional[Path]:
-    # get_app_setting creates studio.db, so skip only on an observed absence (os.stat).
-    # Not Path.exists (3.14 hides EACCES/EIO) nor lstat (sqlite follows symlinks).
+    value = _stored_cache_home_value()
+    if value is None:
+        return None
+    try:
+        return _canonical(value)
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _stored_cache_home_value() -> Optional[str]:
+    # get_app_setting creates studio.db, so skip only if os.stat finds none (not Path.exists or lstat).
     try:
         if "storage.studio_db" not in sys.modules:
             from utils.paths.storage_roots import studio_db_path
@@ -152,14 +159,11 @@ def _stored_cache_home() -> Optional[Path]:
         return None
     if not isinstance(value, str) or not value.strip():
         return None
-    try:
-        return _canonical(value.strip())
-    except (OSError, RuntimeError, ValueError):
-        return None
+    return value.strip()
 
 
 def configured_cache_key() -> str:
-    """Not resolved on purpose: resolve() can block on the volume being moved off; only equality matters."""
+    """Not resolved: resolve() can block on the volume being moved off."""
     explicit = (
         _EXPLICIT_CACHE_ENV.get("HF_HUB_CACHE")
         or _EXPLICIT_CACHE_ENV.get("HUGGINGFACE_HUB_CACHE")
@@ -179,9 +183,7 @@ def configured_cache_key() -> str:
 
 
 def _portable_cache_home() -> Optional[Path]:
-    """The HF cache home a portable install uses, else None: a normal install keeps the platform
-    default so models shared with other tools are not re-downloaded. Lazy import, since
-    storage_roots reaches into this module during startup."""
+    """None unless a portable install; lazy import because storage_roots imports this module."""
     try:
         from utils.paths.storage_roots import cache_root, portable_mode
     except ImportError:
@@ -225,7 +227,7 @@ def _get_hf_cache_paths_uncached() -> HuggingFaceCachePaths:
             _canonical(xet) if xet else stored / "xet",
             "studio",
         )
-    # Ranks below env vars and Settings: portable mode is a default, not an override.
+    # Portable mode is a default: env vars and Settings outrank it.
     home = _portable_cache_home() or _default_cache_home()
     xet = _EXPLICIT_CACHE_ENV.get("HF_XET_CACHE")
     return HuggingFaceCachePaths(
@@ -237,14 +239,12 @@ def _get_hf_cache_paths_uncached() -> HuggingFaceCachePaths:
 
 
 def active_hf_hub_cache() -> str:
-    """Return the current hub cache as a string for library call kwargs."""
-
     return str(get_hf_cache_paths().hub_cache)
 
 
 @contextmanager
 def _xet_loader_barrier() -> Iterator[None]:
-    """Block while a Xet shim loader holds its process-wide env override. Never fails a spawn."""
+    """Block while a Xet shim loader holds its process-wide env override; never fails a spawn."""
     try:
         from utils.hf_xet_fallback import env_override_barrier
         barrier = env_override_barrier()
@@ -257,7 +257,7 @@ def _xet_loader_barrier() -> Iterator[None]:
 
 @contextmanager
 def child_environment_for_spawn(environment: Mapping[str, str]) -> Iterator[None]:
-    """Env must be set before spawn imports the child, since some libraries snapshot it at import."""
+    """Env must be set before spawn imports the child; some libraries snapshot it at import."""
 
     from utils.utils import hf_environment_restored_for_spawn
 
@@ -279,10 +279,8 @@ def child_environment_for_spawn(environment: Mapping[str, str]) -> Iterator[None
 
 
 def initialize_hf_cache_environment() -> HuggingFaceCachePaths:
-    """Seed import-time HF variables once during backend startup."""
-
     paths = get_hf_cache_paths()
-    # Keep an explicit HF_HOME; else credentials stay at the platform default; cache routes to the home.
+    # Keep an explicit HF_HOME; else use the platform default, where credentials stay.
     if not os.environ.get("HF_HOME", "").strip():
         os.environ["HF_HOME"] = str(_default_cache_home())
     os.environ["HF_HUB_CACHE"] = str(paths.hub_cache)
@@ -351,7 +349,7 @@ def _stored_download_homes() -> list[Path]:
     return _stored_paths(DOWNLOAD_HOMES_SETTING_KEY, MAX_DOWNLOAD_HOMES)
 
 
-def _stored_paths(setting_key: str, limit: int) -> list[Path]:
+def _stored_path_values(setting_key: str) -> list[str]:
     try:
         from storage.studio_db import get_app_setting
         from utils.account_context import OWNER, run_as
@@ -360,11 +358,13 @@ def _stored_paths(setting_key: str, limit: int) -> list[Path]:
         raw = []
     if not isinstance(raw, list):
         return []
+    return [value for value in raw if isinstance(value, str) and value.strip()]
+
+
+def _stored_paths(setting_key: str, limit: int) -> list[Path]:
     out: list[Path] = []
     seen: set[str] = set()
-    for value in raw:
-        if not isinstance(value, str) or not value.strip():
-            continue
+    for value in _stored_path_values(setting_key):
         try:
             path = _canonical(value)
         except (OSError, RuntimeError, ValueError):
@@ -409,10 +409,7 @@ def set_hf_cache_home(cache_home: Optional[str]) -> HuggingFaceCachePaths:
 
 
 def download_cache_paths(download_dir: Optional[str]) -> HuggingFaceCachePaths:
-    """Cache paths for one download: the Models folder, or a chosen folder laid out the same way.
-
-    Raises ValueError for a folder the Models folder setting would also refuse.
-    """
+    """Raises ValueError for a folder the Models setting would refuse."""
     active = get_hf_cache_paths()
     if download_dir is None or not download_dir.strip():
         return active
@@ -428,11 +425,22 @@ def download_cache_paths(download_dir: Optional[str]) -> HuggingFaceCachePaths:
     )
 
 
-def remember_cache_home(cache_home: Path) -> None:
-    """Keep a download folder among the known caches, like a previous Models folder.
+def paths_for_known_hub_cache(hub_cache: Path) -> HuggingFaceCachePaths:
+    active = get_hf_cache_paths()
+    if _canonical(active.hub_cache) == hub_cache:
+        return active
+    home = hub_cache.parent
+    xet = _EXPLICIT_CACHE_ENV.get("HF_XET_CACHE")
+    return HuggingFaceCachePaths(
+        home,
+        hub_cache,
+        _canonical(xet) if xet else home / "xet",
+        "studio",
+    )
 
-    Progress, resume, delete and the cached-model checks read only known caches. Idempotent.
-    """
+
+def remember_cache_home(cache_home: Path) -> None:
+    """Kept like a previous Models folder: progress, resume and delete read only known caches."""
     home = _canonical(cache_home)
     key = os.path.normcase(str(home))
     with _settings_lock:
@@ -453,23 +461,20 @@ def remember_cache_home(cache_home: Path) -> None:
 
 
 def _invalidate_cache_views() -> None:
-    # Inventory scans are cached independently from settings. Invalidate after
-    # persistence so the next request sees both the new active root and history.
+    # Inventory scans are cached apart from settings, so invalidate after persisting.
     from hub.utils.inventory_scan import invalidate_hf_cache_scans
 
     invalidate_hf_cache_scans()
-    # Partial resumability depends on the filesystem, so it is re-decided for the new root, not reused.
     from hub.utils.hf_cache_state import invalidate_partial_resumability
 
     invalidate_partial_resumability()
-    # And the inventory's remembered sizes, which are keyed by cache rather than by path.
     from utils.cache_inventory import invalidate_hf_rooted_sizes
 
     invalidate_hf_rooted_sizes()
 
 
 def effective_cache_home() -> Path:
-    """The real HF_HOME, not the display cache_home; the token, assets and datasets stay under it."""
+    """The real HF_HOME, not the display cache_home; token, assets and datasets stay under it."""
     live = (os.environ.get("HF_HOME") or "").strip()
     return _canonical(live) if live else _default_cache_home()
 
@@ -506,6 +511,34 @@ def _known_hf_cache_homes() -> list[Path]:
 
 def known_hf_hub_caches() -> list[Path]:
     return list(_scan_memoized("known_hf_hub_caches", _known_hf_hub_caches))
+
+
+def known_hf_hub_cache_candidates() -> list[Path]:
+    """Never resolves or touches paths (a dead mount hangs); may list one directory twice."""
+    paths = get_hf_cache_paths()
+    homes: list[Path] = []
+    if paths.source != "environment":
+        homes.append(Path(paths.cache_home))
+    elif explicit_home := _EXPLICIT_CACHE_ENV.get("HF_HOME"):
+        homes.append(Path(explicit_home).expanduser())
+    stored = _stored_cache_home_value()
+    if stored is not None:
+        homes.append(Path(stored).expanduser())
+    for setting_key, limit in (
+        (CACHE_HISTORY_SETTING_KEY, MAX_CACHE_HISTORY),
+        (DOWNLOAD_HOMES_SETTING_KEY, MAX_DOWNLOAD_HOMES),
+    ):
+        homes.extend(Path(value).expanduser() for value in _stored_path_values(setting_key)[:limit])
+    homes.append(_default_cache_home())
+    out = [Path(paths.hub_cache)]
+    seen = {os.path.normcase(os.path.normpath(str(out[0])))}
+    for home in homes:
+        hub = home / "hub"
+        key = os.path.normcase(os.path.normpath(str(hub)))
+        if key not in seen:
+            seen.add(key)
+            out.append(hub)
+    return out
 
 
 def _known_hf_hub_caches() -> list[Path]:

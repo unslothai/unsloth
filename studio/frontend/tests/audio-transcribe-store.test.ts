@@ -14,7 +14,7 @@ registerBundlerResolver();
 
 const saved = {
   source: { kind: "clip", id: "c1", name: "Interview", durationS: 61 },
-  ...{ language: "de", timestamps: true, speakers: false, view: "segments" },
+  ...{ language: "de", timestamps: true, speakers: false },
 };
 store.set(
   "unsloth_audio_transcribe_v1",
@@ -26,8 +26,19 @@ const { AUDIO_TRANSCRIBE_STORAGE_KEY, useAudioTranscribeStore } = await import(
 );
 
 test("Transcribe's settings come back after a reload and are written back under the versioned key", () => {
-  assert.deepEqual(useAudioTranscribeStore.getState(), { ...saved, connectionModel: null });
-  const next = { ...saved, connectionModel: null, source: null, view: "text" as const };
+  assert.deepEqual(useAudioTranscribeStore.getState(), {
+    ...saved,
+    speakerAccent: "",
+    vocabulary: "",
+    connectionModel: null,
+  });
+  const next = {
+    ...saved,
+    speakerAccent: "Chinese-accented English",
+    vocabulary: "Priya, propolis",
+    connectionModel: null,
+    source: null,
+  };
   useAudioTranscribeStore.setState(next);
   assert.deepEqual(
     JSON.parse(store.get(AUDIO_TRANSCRIBE_STORAGE_KEY) ?? "{}"),

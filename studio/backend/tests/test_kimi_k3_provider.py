@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Kimi K3 over the direct Moonshot API (#8735): it reaches the picker, and requests
-follow https://platform.kimi.ai/docs/guide/kimi-k3-quickstart while k2.x keep their shape."""
+"""Kimi K3 over the direct Moonshot API (#8735); requests follow https://platform.kimi.ai/docs/guide/kimi-k3-quickstart."""
 
 import asyncio
 import json
@@ -90,9 +89,9 @@ _MOONSHOT_LIVE_IDS = [
 
 
 def test_kimi_k3_reaches_the_picker():
-    kimi = PROVIDER_REGISTRY["kimi"]
-    for model_id in ("kimi-k3", "kimi-k3.1-pro", "kimi-k2.6", "kimi-k2.5"):
-        assert model_id in kimi["default_models"], model_id
+    from core.inference.providers import provider_default_models
+    listed = [*_MOONSHOT_LIVE_IDS, "kimi-k2-thinking", "moonshot-v1-8k"]
+    assert provider_default_models("kimi", {"kimi": listed}) == _MOONSHOT_LIVE_IDS
 
 
 def test_every_current_kimi_model_reaches_the_picker(monkeypatch):

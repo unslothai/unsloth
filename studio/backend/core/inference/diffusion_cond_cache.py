@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Prompt-embedding cache, off unless UNSLOTH_DIFFUSION_COND_CACHE_DIR is set; bypassed while LoRA
-adapters are attached; best-effort, any cache failure falls back to the real encode; torch
-imported lazily"""
-
 from __future__ import annotations
 
 import hashlib
@@ -20,8 +16,6 @@ _KEY_EXCLUDED_ARGS = frozenset({"device", "generator"})
 
 
 def cache_dir() -> Optional[str]:
-    """The configured cache directory, or None when the cache is off. A blank
-    value means off (matching the trainers' ``cond_cache_dir`` semantics)."""
     value = (os.environ.get(_ENV_DIR) or "").strip()
     return value or None
 
@@ -34,15 +28,11 @@ def _json_safe(value: Any) -> bool:
     return False
 
 
-# Diffusers quant schemes that cannot host ControlNet cleanly (torchao tensor subclasses); gated off like LoRA, with GGUF-via-diffusers
 _SLOT_NONE = -1
 _SLOT_TENSOR = -2
 
 
 def _flatten(result: Any) -> Optional[list]:
-    """Flatten an ``encode_prompt`` result tuple of tensors / None / tensor-lists
-    into ``[layout_tensor, *tensors]`` for the conditioning cache, or None when the
-    result holds anything else (those calls simply aren't cached)."""
     if not isinstance(result, tuple) or not result:
         return None
     layout: list[int] = []
@@ -66,8 +56,6 @@ def _flatten(result: Any) -> Optional[list]:
 
 
 def _unflatten(stored: tuple, device: Any) -> tuple:
-    """Rebuild the ``encode_prompt`` result from a cached ``_flatten`` record,
-    moving every tensor to ``device`` (dtype is preserved as stored)."""
     layout = stored[0].tolist()
     tensors = list(stored[1:])
     out: list[Any] = []
@@ -94,8 +82,6 @@ def install(
     te_quant: Any = None,
     logger: Any = None,
 ) -> bool:
-    """Instance-level wrapper of pipe.encode_prompt, so it dies with the pipe and never mutates the
-    class."""
     root = cache_dir()
     if root is None:
         return False
@@ -103,8 +89,11 @@ def install(
     if not callable(encode):
         return False
     try:
-        # Lazy: core.training imports parts of core.inference, so a module-level import would be circular.
+        # Lazy: core.training imports parts of core.inference, so a top-level import is circular.
         from core.training.diffusion_train_extras import PersistentConditioningCache
+
+        from .diffusion_te_fp32 import te_compute_tag
+
         signature = inspect.signature(encode)
         cache = PersistentConditioningCache(root, family, 0)
     except Exception as exc:  # noqa: BLE001 - cache is best-effort
@@ -127,10 +116,9 @@ def install(
 
     def cached_encode_prompt(*args: Any, **kwargs: Any) -> Any:
         try:
-            # LoRA may target the text encoders; adapters attached -> always encode.
             if getattr(pipe, "_unsloth_loras", ()):
                 return encode(*args, **kwargs)
-            # Textual-inversion embeddings applied for this generation: the text alone does not key the result.
+            # Textual inversion changes the result for the same text.
             if getattr(pipe, "__dict__", {}).get("_unsloth_embeddings"):
                 return encode(*args, **kwargs)
             bound = signature.bind(*args, **kwargs)
@@ -142,7 +130,10 @@ def install(
             }
             if not all(_json_safe(v) for v in keyed.values()):
                 return encode(*args, **kwargs)
-            payload = json.dumps({"load": load_fp, "args": keyed}, sort_keys = True, default = str)
+            # Per call: placement decides it after this install, and an overflow changes it.
+            te_compute = te_compute_tag(pipe)
+            load = {**load_fp, "te_compute": te_compute} if te_compute else load_fp
+            payload = json.dumps({"load": load, "args": keyed}, sort_keys = True, default = str)
             key = cache.text_key(
                 f"inference::{hashlib.sha256(payload.encode('utf-8')).hexdigest()}"
             )
@@ -156,7 +147,7 @@ def install(
             return encode(*args, **kwargs)
         result = encode(*args, **kwargs)
         try:
-            flat = _flatten(result)
+            flat = _flatten(result) if te_compute_tag(pipe) == te_compute else None
             if flat is not None:
                 cache.put(key, flat)
                 stats["misses"] += 1
@@ -178,8 +169,6 @@ def install(
 
 
 def _target_device(pipe: Any, bound: inspect.BoundArguments) -> Any:
-    """The device a hit's tensors must land on: the caller's explicit ``device``
-    argument when given, else the pipeline's execution device, else CPU."""
     device = bound.arguments.get("device")
     if device is not None:
         return device
@@ -196,7 +185,6 @@ def _diffusers_version() -> Optional[str]:
 
 
 def _source_revision(ref: Any) -> str:
-    """Delegates to the trainer's source_revision so both caches agree on what counts as the same source."""
     try:
         from core.training.diffusion_train_extras import source_revision  # noqa: PLC0415
         return source_revision(ref)

@@ -3,10 +3,19 @@
 
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
+import {
+  type InferenceEngineId,
+  type ManagedEngineId,
+  engineLoadsModel,
+  isStackEngine,
+  rememberEngineNames,
+} from "../../../lib/managed-engine.ts";
 
-export type InferenceEngine = "auto" | "vllm" | "sglang";
+export type InferenceEngine = InferenceEngineId;
 export interface EngineStatus {
-  engine: Exclude<InferenceEngine, "auto">;
+  engine: ManagedEngineId;
+  name?: string;
+  formats?: string[];
   version: string;
   installed_version: string | null;
   installed: boolean;
@@ -15,11 +24,9 @@ export interface EngineStatus {
   restored?: boolean;
   can_rollback: boolean;
   unsupported_reason: string | null;
-  /** Load precisions this host's build of the engine supports; absent from older backends. */
+  requires_full_install?: boolean;
   precisions?: string[];
-  /** "rocm": the engine runs on an AMD GPU. */
   platform?: "cuda" | "rocm";
-  /** "wsl": on Windows the engine runs inside Studio's own WSL2 distro. */
   host?: "local" | "wsl";
   wsl?: { state: string | null; distro: string | null };
   download_bytes?: number | null;
@@ -29,6 +36,8 @@ export interface EngineStatus {
     message: string;
     activity?: string;
     log?: string[];
+    /** Epoch seconds; null while running, absent on older backends. */
+    finished_at?: number | null;
   };
 }
 
@@ -41,18 +50,29 @@ export function isEngineReady(engine: EngineStatus | undefined): boolean {
   );
 }
 
-/** The backend says this host can run vLLM, installed or not. */
+export function enginesForModel(
+  engines: readonly EngineStatus[],
+  model: { isGguf: boolean },
+): EngineStatus[] {
+  return engines.filter((engine) => engineLoadsModel(engine, model));
+}
+
 export function vllmHostSupported(engines: readonly EngineStatus[]): boolean {
   const vllm = engines.find((engine) => engine.engine === "vllm");
   return vllm !== undefined && vllm.unsupported_reason === null;
 }
 
-/** A retained precision the newly picked engine cannot load would fail only after unloading. */
+/** Unsupported precision fails only after unloading. */
 export function precisionAfterEngineSwitch<P extends string>(
   precision: P,
   engine: EngineStatus | undefined,
 ): P | "auto" {
   return supportsPrecision(engine, precision) ? precision : "auto";
+}
+
+export function hasPrecisionChoice(engine: EngineStatus | undefined): boolean {
+  if (!engine) return false;
+  return isStackEngine(engine.engine) || (engine.precisions?.length ?? 0) > 1;
 }
 
 export function supportsPrecision(
@@ -77,7 +97,7 @@ export function wslNoticeKey(
   return "managedEngines.wslSetup";
 }
 
-/** SGLang 0.5.18 dropped --torchao-config, its only load-time INT8 / 4-bit conversion. */
+/** SGLang 0.5.18 dropped --torchao-config, its only load-time INT8/4-bit conversion. */
 export function convertsToInteger(engine: EngineStatus | undefined): boolean {
   if (engine?.engine !== "sglang") return true;
   const parts = (engine.installed_version ?? engine.version)
@@ -94,15 +114,19 @@ export async function listEngines(): Promise<EngineStatus[]> {
       await readFastApiError(response, "Could not read inference engines"),
     );
   }
-  return response.json();
+  const engines: EngineStatus[] = await response.json();
+  rememberEngineNames(engines);
+  return engines;
 }
 
 export async function changeEngine(
   engine: string,
   operation: "install" | "cancel" | "remove" | "rollback",
+  repair = false,
 ): Promise<void> {
+  const path = operation === "remove" ? "" : `/${operation}`;
   const response = await authFetch(
-    `/api/engines/${engine}${operation === "remove" ? "" : `/${operation}`}`,
+    `/api/engines/${engine}${path}${operation === "install" ? `?repair=${repair}` : ""}`,
     {
       method: operation === "remove" ? "DELETE" : "POST",
     },

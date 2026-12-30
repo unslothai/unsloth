@@ -6,7 +6,7 @@ import type * as React from "react";
 import { cn } from "@/lib/utils";
 
 const BASE_CLASSES =
-  "bg-background border-border dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] focus-visible:border-ring dark:focus-visible:border-transparent dark:focus-visible:bg-[rgb(255_255_255_/_calc(0.12*var(--contrast-wash-gain,1)))] aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 aria-invalid:border-destructive dark:aria-invalid:border-destructive/50 h-9 rounded-full border px-3.5 py-1 text-base transition-colors file:h-7 file:text-sm file:font-medium aria-invalid:ring-[3px] md:text-sm file:text-foreground placeholder:text-muted-foreground w-full min-w-0 outline-none file:inline-flex file:border-0 file:bg-transparent disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50";
+  "bg-background border-border dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] focus-visible:border-ring dark:focus-visible:border-transparent dark:focus-visible:bg-[rgb(255_255_255_/_calc(0.12*var(--contrast-wash-gain,1)))] aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 aria-invalid:border-destructive dark:aria-invalid:border-destructive/50 h-9 rounded-full border px-3.5 py-1 text-base transition-colors file:h-7 file:text-sm file:font-medium aria-invalid:ring-[3px] md:text-sm file:text-foreground placeholder:text-muted-foreground w-full min-w-0 outline-none file:inline-flex file:border-0 file:bg-transparent disabled:cursor-not-allowed disabled:opacity-50";
 
 function stepNumberInput(input: HTMLInputElement, direction: 1 | -1): void {
   if (input.disabled || input.readOnly) {
@@ -19,7 +19,7 @@ function stepNumberInput(input: HTMLInputElement, direction: 1 | -1): void {
     input.value === "" ? Number(input.placeholder) : Number(input.value);
   let next: number;
   if (Number.isFinite(current)) {
-    // Snap to the step grid anchored at min, as HTMLInputElement.stepUp/stepDown do.
+    // Snap to the step grid anchored at min, as native stepUp/stepDown do.
     const base = min ?? 0;
     const pos = (current - base) / step;
     const rounded = Math.round(pos);
@@ -31,7 +31,6 @@ function stepNumberInput(input: HTMLInputElement, direction: 1 | -1): void {
         : Math.floor(pos);
     next = base + nextPos * step;
   } else {
-    // Stepping an empty, non-numeric field starts from the minimum, matching the native spinner.
     next = min ?? direction * step;
   }
   if (min !== null) {
@@ -42,7 +41,7 @@ function stepNumberInput(input: HTMLInputElement, direction: 1 | -1): void {
   }
   const decimals = (String(step).split(".")[1] ?? "").length;
   const value = String(Number(next.toFixed(decimals)));
-  // Native setter plus an "input" event so controlled callers' onChange fires.
+  // Native setter plus "input" event so controlled callers' onChange fires.
   const setter = Object.getOwnPropertyDescriptor(
     HTMLInputElement.prototype,
     "value",
@@ -99,14 +98,11 @@ function Input({ className, type, ...props }: React.ComponentProps<"input">) {
   if (type !== "number") {
     return field;
   }
-  // Number fields swap the native spinner (hidden in index.css) for this stepper; :has() keeps
-  // it hidden when disabled.
   return (
     <span
       data-slot="number-input"
       className={cn(
-        // The wrapper is now the flex item, so mirror the field's width; carry React Flow's
-        // nodrag/nopan/nowheel so the stepper does not drag the node.
+        // nodrag/nopan/nowheel keep React Flow from dragging the node via the stepper.
         "group/number relative inline-flex items-center w-full min-w-0",
         (className ?? "")
           .split(/\s+/)
@@ -122,7 +118,7 @@ function Input({ className, type, ...props }: React.ComponentProps<"input">) {
       {field}
       <span
         aria-hidden="true"
-        className="absolute top-1/2 right-2.5 flex h-[calc(21px*var(--ui-space-scale,1))] w-4 -translate-y-1/2 flex-col overflow-hidden rounded-[5px] bg-[rgb(0_0_0_/_calc(0.07*var(--contrast-wash-gain,1)))] opacity-0 transition-opacity group-hover/number:opacity-100 group-focus-within/number:opacity-100 group-has-[input:disabled]/number:pointer-events-none group-has-[input:disabled]/number:opacity-0 dark:bg-[rgb(255_255_255_/_calc(0.12*var(--contrast-wash-gain,1)))]"
+        className="absolute top-1/2 right-2.5 flex h-[calc(21px*var(--ui-space-scale,1))] w-4 -translate-y-1/2 flex-col overflow-hidden rounded-[5px] bg-[rgb(0_0_0_/_calc(0.07*var(--contrast-wash-gain,1)))] opacity-0 transition-opacity group-hover/number:opacity-100 group-focus-within/number:opacity-100 group-has-[input:disabled]/number:pointer-events-none group-has-[input:disabled]/number:opacity-0! dark:bg-[rgb(255_255_255_/_calc(0.12*var(--contrast-wash-gain,1)))]"
       >
         <StepperButton direction={1} />
         <StepperButton direction={-1} />

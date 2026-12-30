@@ -2,23 +2,14 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { LineBox } from "@/components/ui/line-box";
-import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { cn } from "@/lib/utils";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect, useRef, useState } from "react";
 
 export function UrlPill({ url, className }: { url: string; className?: string }) {
-  const [copied, setCopied] = useState(false);
-  const copyTimer = useRef<number | null>(null);
-  useEffect(() => {
-    return () => {
-      if (copyTimer.current !== null) {
-        window.clearTimeout(copyTimer.current);
-      }
-    };
-  }, []);
+  const { copied, copy } = useCopyFeedback(1800);
   return (
     <div className={cn("relative min-w-0", className)}>
       <LineBox
@@ -31,16 +22,7 @@ export function UrlPill({ url, className }: { url: string; className?: string })
         type="button"
         aria-label={copied ? "Copied" : `Copy ${url}`}
         title={copied ? "Copied" : "Copy URL"}
-        onClick={async () => {
-          if (!(await copyToClipboard(url))) {
-            return;
-          }
-          setCopied(true);
-          if (copyTimer.current !== null) {
-            window.clearTimeout(copyTimer.current);
-          }
-          copyTimer.current = window.setTimeout(() => setCopied(false), 1800);
-        }}
+        onClick={() => void copy(url)}
         className="absolute top-1/2 right-1.5 flex size-6 -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
       >
         <HugeiconsIcon

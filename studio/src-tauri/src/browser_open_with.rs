@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-//! Open a browser file tab in another app, as ChatGPT's Open menu does. A tab holds its bytes in
-//! the webview, and another app can only open a file on disk, so each is copied out first.
+//! Tab bytes are copied to disk so another app can open them.
 
 use std::collections::HashMap;
 use std::fs;
@@ -137,9 +136,7 @@ pub fn browser_file_open(
         return Err("Programs and scripts open from their folder.".to_string());
     }
     match with {
-        None => {
-            tauri_plugin_opener::open_path(&path, None::<&str>).map_err(|error| error.to_string())
-        }
+        None => crate::process::open_detached(&path).map_err(|error| error.to_string()),
         Some(with) => open_with(&path, &with),
     }
 }

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Thread cost vs message count; measures without gating, and subtracts the ~33ms paint floor."""
-
 from __future__ import annotations
 
 import json
@@ -16,13 +14,14 @@ from playwright.sync_api import sync_playwright
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _playwright_robust import (  # noqa: E402
     chromium_launch_args,
+    delete_messages_without_asking,
     start_vite,
     stop_process,
     wait_for_smoke_page,
 )
 
 PORT = int(os.environ.get("SMOKE_PORT", "5213"))
-# rstrip("/"): a trailing slash makes the anchored /api/ route regex never match, hitting live HTTP.
+# A trailing slash stops the anchored /api/ route regex matching, so requests hit live HTTP.
 _EXTERNAL = os.environ.get("SMOKE_BASE_URL", "").strip().rstrip("/")
 BASE = _EXTERNAL or f"http://127.0.0.1:{PORT}"
 OWNS_SERVER = not _EXTERNAL
@@ -30,7 +29,7 @@ LABEL = os.environ.get("SMOKE_LABEL", "tree")
 OUT = Path(os.environ.get("PW_ART_DIR", "logs/playwright-thread-weight"))
 OUT.mkdir(parents = True, exist_ok = True)
 
-# Sorted: the growth check reads the first and last entries as smallest and largest.
+# The growth check reads the first and last sizes as smallest and largest.
 SIZES = sorted(int(n) for n in os.environ.get("SMOKE_THREAD_SIZES", "10,50,200,500").split(","))
 # 6x is the Lighthouse mobile default.
 CPU_THROTTLE_RATE = float(os.environ.get("SMOKE_CPU_THROTTLE", "6"))
@@ -39,7 +38,6 @@ SCROLL_STEPS = int(os.environ.get("SMOKE_SCROLL_STEPS", "20"))
 SCROLL_STEP_PX = int(os.environ.get("SMOKE_SCROLL_STEP_PX", "400"))
 SEED_TIMEOUT_MS = int(os.environ.get("SMOKE_SEED_TIMEOUT_MS", "180000"))
 ACTION_TIMEOUT_MS = int(os.environ.get("SMOKE_ACTION_TIMEOUT_MS", "60000"))
-# Opening the action menu at N=500 under 6x takes ~25s.
 SETTLE_TIMEOUT_MS = int(os.environ.get("SMOKE_SETTLE_TIMEOUT_MS", "90000"))
 
 OBSERVER_INIT = """
@@ -238,9 +236,6 @@ async (timeoutMs) => {
 }
 """
 
-# Delete is a button on the reply's action bar again since #13615 (#12735 had moved it into the More
-# menu). The button is found before the clock starts, so the window holds only what Delete costs: the
-# message leaving the thread.
 DELETE_JS = """
 async (timeoutMs) => {
   const api = window.__threadWeight;
@@ -296,7 +291,6 @@ def reset_long_tasks(page) -> None:
 
 
 def measure_one(context, cdp_throttle_rate: float, size: int) -> dict:
-    """Seed a fresh page to `size` messages and run the four actions on it."""
     page = context.new_page()
     result: dict = {"messages_requested": size}
     # startswith, not `"/api/" in url`: vite serves source modules under paths like /src/.../api/.
@@ -459,6 +453,7 @@ def run() -> dict:
         )
         context = browser.new_context(viewport = {"width": 1440, "height": 900})
         context.add_init_script(OBSERVER_INIT)
+        delete_messages_without_asking(context)
         # Anchored at the origin so it cannot swallow vite module URLs under src/features/**/api/.
         context.route(
             re.compile(rf"^{re.escape(BASE)}/api/"),
@@ -552,8 +547,6 @@ TABLE_ROWS = (
 
 
 def print_table(results: dict) -> None:
-    """Every recorded metric, printed. A metric that is recorded and never read is how these
-    harnesses go false-green; see tests/studio/test_autoscroll_harness_contract.py."""
     sizes = [str(n) for n in results["sizes"]]
     rows = []
     for name, pick in TABLE_ROWS:
@@ -574,7 +567,6 @@ def print_table(results: dict) -> None:
 
 
 def growth(results: dict, pick, floored: bool) -> tuple[float | None, float | None]:
-    """The metric at the smallest and largest N, with the paint floor removed when it applies."""
     sizes = [str(n) for n in results["sizes"]]
     try:
         rows = (results["by_size"][sizes[0]], results["by_size"][sizes[-1]])
@@ -589,8 +581,6 @@ def growth(results: dict, pick, floored: bool) -> tuple[float | None, float | No
         return None, None
 
 
-# At least one axis must rise with N. `floored` metrics carry the ~33ms vsync floor, subtracted
-# before the ratio.
 GROWTH_AXES = (
     ("keystroke median ms", lambda r: r["keystroke"]["median_ms"], True),
     ("scroll worst frame ms", lambda r: r["scroll"]["worst_frame_ms"], True),
@@ -605,8 +595,6 @@ GROWTH_AXES = (
 
 
 def harness_failures(results: dict) -> list[str]:
-    """Only the ways this harness can be measuring nothing. No performance budgets: see the
-    module docstring."""
     failures: list[str] = []
     layers = set()
     for size in results["sizes"]:

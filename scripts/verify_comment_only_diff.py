@@ -1,13 +1,5 @@
-# Unsloth - 2x faster, 60% less VRAM LLM training and finetuning
+# SPDX-License-Identifier: LGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Lesser General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Lesser General Public License for more details.
 
 """Verifies a git diff changes only comments/docstrings (AST compare for .py, YAML compare for .yml)."""
 
@@ -60,8 +52,7 @@ def _normalize_py(src: str) -> str:
 
 
 def _strip_shell_comments(s: str) -> str:
-    """Strip shell comments and collapse blank lines. Heuristic: skips lines
-    with an odd quote count (open string)."""
+    """Strip shell comments and blank lines; skip lines with an odd quote count (open string)."""
     out = []
     for line in s.splitlines():
         stripped = line.lstrip()

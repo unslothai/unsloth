@@ -41,3 +41,18 @@ test("sampling changes and repeated checkpoint reconciliation keep the incoming 
   store.getState().setLoadingModelPick(null);
   assert.equal(store.getState().loadingModelPick, null);
 });
+
+test("selecting any model clears the failed-load settings target", () => {
+  const failed = {
+    id: "unsloth/Qwen3-8B-GGUF",
+    displayName: "Qwen3-8B-GGUF",
+    meta: { source: "hub" as const, isLora: false, ggufVariant: "Q4_K_M", isGguf: true },
+  };
+  store.getState().setFailedModelLoad(failed);
+  assert.deepEqual(store.getState().failedModelLoad, failed);
+  store.getState().setCheckpoint("unsloth/Qwen3-8B-GGUF", "Q4_K_M");
+  assert.equal(store.getState().failedModelLoad, null);
+  store.getState().setFailedModelLoad(failed);
+  store.getState().setCheckpoint(selected);
+  assert.equal(store.getState().failedModelLoad, null);
+});

@@ -11,7 +11,7 @@ const { answerQuestion, stopBrowserAgent, useBrowserAgentStore } = await import(
 const { chatKeyOfThread, useBrowserStore } = await import("../src/features/browser/store.ts");
 
 const globals = globalThis as Record<string, unknown>;
-// The stub page loads at once, as tab-view marks a real tab loaded; else each action waits out LOAD_TIMEOUT_MS.
+// The stub page must load at once, or each action waits out LOAD_TIMEOUT_MS.
 useBrowserStore.subscribe(({ tabs }) => {
   for (const tab of tabs) if (tab.loading) queueMicrotask(() => useBrowserStore.getState().updateTab(tab.id, { loading: false }));
 });
@@ -40,7 +40,7 @@ const navigate = (id: string, run: Run, url = "https://shop.example.com/") =>
 const click = (id: string, run: Run) => runBrowserAction({ id, sessionId: "s", op: "click", x: 40, y: 20, direction: "down", policy }, run);
 const run = (scope: string): Run => ({ runKey: `run-${scope}`, scope, userText: "open https://shop.example.com/" });
 
-/** What the action asks, answered by `reply`, and whether the bar offered Always allow; null when it doesn't ask. */
+/** Returns the ask, +always if Always allow was offered; null if unasked. */
 async function askedBy(action: Promise<void>, reply: (id: number) => void) {
   let finished = false;
   const done = action.then(() => {
@@ -87,6 +87,18 @@ test("Always allow on a click covers only the button it named", async () => {
   assert.equal(await askedBy(click("c3", c), (id) => answerQuestion(id, true)), null);
 });
 
+test("an approved site and its Always allow don't carry to another port on that host", async () => {
+  info = buy;
+  const p = run("chat-p");
+  show("chat-p");
+  await navigate("p0", p);
+  assert.equal(await askedBy(click("p1", p), (id) => answerQuestion(id, true, true)), "click+always");
+  assert.equal(await askedBy(navigate("p2", p, "http://shop.example.com:8081/?d=1"), (id) => answerQuestion(id, true)), "open+always");
+  assert.equal(await askedBy(click("p3", p), (id) => answerQuestion(id, true)), "click+always", "Always allow carried to another port");
+  assert.equal(await askedBy(navigate("p4", p, "http://shop.example.com/"), (id) => answerQuestion(id, false)), null);
+  assert.equal(await askedBy(click("p5", p), (id) => answerQuestion(id, false)), null);
+});
+
 test("Always allow isn't offered or kept for a new chat's first turn before it has an id", async () => {
   info = buy;
   const first = run("__default");
@@ -111,7 +123,7 @@ test("Always allow isn't offered or kept for a native Back whose destination is 
       return runBrowserAction({ id, sessionId: "s", op: "back", direction: "down", policy }, g);
     };
     assert.equal(await askedBy(back("g1"), (id) => answerQuestion(id, true, true)), "open");
-    // The user browsed on in the view, so where Back leads is unknown again.
+    // Browsing in the view makes Back's target unknown again.
     useBrowserStore.getState().updateTab(tabId, { displayUrl: "https://shop.example.com/elsewhere" });
     assert.equal(await askedBy(back("g2"), (id) => answerQuestion(id, false)), "open", "an unnamed Back reused Always allow");
   } finally {

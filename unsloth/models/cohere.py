@@ -1,13 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
 from .llama import *
 from .llama import (
@@ -18,6 +10,8 @@ from .llama import (
     _gqa_decode_values,
     _LazyDeviceScratch,
 )
+from . import _decode_graphs
+from ._accelerate_onload import onload_offloaded, release_offloaded
 from ._utils import __version__
 from ._utils import move_to_device, per_layer_device, refresh_moved_layer_devices
 from unsloth_zoo.hf_utils import dtype_from_config
@@ -25,12 +19,14 @@ from unsloth_zoo.utils import _get_dtype, Version
 from ..utils.packing import get_packed_info_from_kwargs
 from ..context_parallel import get_cp_manager
 from ..utils.attention_dispatch import (
+    SDPA,
     AttentionConfig,
     AttentionContext,
     context_parallel_attention,
     run_attention,
     select_attention_backend,
     resolve_prefix_seg_info,
+    applies_prefix_seg_info,
 )
 
 try:
@@ -53,9 +49,6 @@ except:
             f"to obtain the latest transformers build, then restart this session."
         )
 
-from unsloth.models._attn_mask_compat import (
-    _prepare_4d_causal_attention_mask_for_sdpa,
-)
 
 # For Pytorch 2.1.1
 try:
@@ -84,7 +77,8 @@ def fast_layernorm_inference(
 
 
 # QK norm in Cohere.
-@context_parallel_attention
+@applies_prefix_seg_info
+@context_parallel_attention(rl = True)
 def CohereAttention_fast_forward(
     self,
     hidden_states: torch.Tensor,
@@ -119,13 +113,16 @@ def CohereAttention_fast_forward(
     assert n_kv_heads * n_groups == n_heads
 
     Q, K, V = getattr(self, "apply_qkv", original_apply_qkv)(self, hidden_states)
-    Q = Q.view(bsz, q_len, n_heads, head_dim).transpose(1, 2)
-    K = K.view(bsz, q_len, n_kv_heads, head_dim).transpose(1, 2)
-    V = V.view(bsz, q_len, n_kv_heads, head_dim).transpose(1, 2)
-    seq_info = get_packed_info_from_kwargs(kwargs, Q.device)
+    Q = Q.view(bsz, q_len, n_heads, head_dim)
+    K = K.view(bsz, q_len, n_kv_heads, head_dim)
+    # q_norm / k_norm weights are (heads, head_dim): normalize before the head transpose (fast decode too).
     if self.use_qk_norm:
         Q = fast_layernorm_compiled(self.q_norm, Q)
         K = fast_layernorm_compiled(self.k_norm, K)
+    Q = Q.transpose(1, 2)
+    K = K.transpose(1, 2)
+    V = V.view(bsz, q_len, n_kv_heads, head_dim).transpose(1, 2)
+    seq_info = get_packed_info_from_kwargs(kwargs, Q.device)
 
     kv_seq_len = K.shape[-2]
     if past_key_value is not None:
@@ -135,8 +132,12 @@ def CohereAttention_fast_forward(
     cp_manager = get_cp_manager()
     rope_seq_len = kv_seq_len * cp_manager.size if cp_manager is not None else kv_seq_len
 
+    rope_position_ids = position_ids if position_ids is not None else kwargs.get("position_ids")
+    sequence_tables = sequence_rope_tables(position_embeddings, bsz, q_len)
     # Extend RoPE dynamically to fit in VRAM; useful for LongRoPE.
-    if position_embeddings and (
+    if sequence_tables is not None:
+        cos, sin, rope_position_ids = sequence_tables
+    elif position_embeddings and (
         cp_manager is None or rope_seq_len <= position_embeddings[0].shape[0]
     ):
         cos, sin = position_embeddings
@@ -145,7 +146,6 @@ def CohereAttention_fast_forward(
             self.rotary_emb.extend_rope_embedding(V, seq_len = rope_seq_len)
         cos, sin = self.rotary_emb.get_cached(rope_seq_len, Q.device.index)
 
-    rope_position_ids = position_ids if position_ids is not None else kwargs.get("position_ids")
     Q, K = fast_rope_embedding(Q, K, cos, sin, rope_position_ids)
 
     if past_key_value is not None:
@@ -156,7 +156,7 @@ def CohereAttention_fast_forward(
     past_key_value = (K, V) if use_cache else None
 
     use_varlen = seq_info is not None and not had_cache
-    backend = select_attention_backend(use_varlen)
+    backend = SDPA if Q.is_cpu else select_attention_backend(use_varlen)
     attention_config = AttentionConfig(
         backend = backend,
         n_kv_heads = n_kv_heads,
@@ -211,7 +211,7 @@ def CohereDecoderLayer_fast_forward(
         out_weight = torch.empty(
             self.input_layernorm.weight.shape,
             dtype = torch.float32,
-            device = f"{DEVICE_TYPE_TORCH}:0",
+            device = hidden_states.device,
         )
 
         residual = hidden_states
@@ -278,6 +278,7 @@ def CohereAttention_fast_forward_inference(
     bsz, _, hd = hidden_states.size()
     K1, V1 = past_key_value
     dtype = Xn.dtype
+    device = Xn.device
 
     n_heads = self.config.num_attention_heads
     n_groups = self.num_key_value_groups
@@ -293,36 +294,30 @@ def CohereAttention_fast_forward_inference(
         self.paged_attention = torch.empty(
             (KV_CACHE_INCREMENT + seq_len + 1, 2, bsz, n_kv_heads, head_dim),
             dtype = dtype,
-            device = f"{DEVICE_TYPE_TORCH}:0",
+            device = device,
         )
         self.paged_attention_K = self.paged_attention[:, 0]
         self.paged_attention_V = self.paged_attention[:, 1]
         self.paged_attention_K[:seq_len] = K1.permute(2, 0, 1, 3)
         self.paged_attention_V[:seq_len] = V1.permute(2, 0, 1, 3)
-        self.temp_QA = torch.empty(
-            (2, bsz, 1, attention_size), dtype = dtype, device = f"{DEVICE_TYPE_TORCH}:0"
-        )
+        self.temp_QA = torch.empty((2, bsz, 1, attention_size), dtype = dtype, device = device)
         self.temp_KV = torch.empty(
             (2, bsz, 1, n_kv_heads * head_dim),
             dtype = dtype,
-            device = f"{DEVICE_TYPE_TORCH}:0",
+            device = device,
         )
-        self.RH_Q = torch.empty(
-            (bsz, n_heads, 1, head_dim), dtype = dtype, device = f"{DEVICE_TYPE_TORCH}:0"
-        )
+        self.RH_Q = torch.empty((bsz, n_heads, 1, head_dim), dtype = dtype, device = device)
 
         # Mistral Nemo 12b has weird dimensions.
         if attention_size != hidden_size:
-            self.temp_O = torch.empty(
-                (bsz, 1, hidden_size), dtype = dtype, device = f"{DEVICE_TYPE_TORCH}:0"
-            )
+            self.temp_O = torch.empty((bsz, 1, hidden_size), dtype = dtype, device = device)
         else:
             self.temp_O = self.temp_QA[1][:, :, :hidden_size]
 
         self.attention = torch.empty(
             (bsz, n_heads, 1, KV_CACHE_INCREMENT + seq_len + (-seq_len) % 8),
             dtype = dtype,
-            device = f"{DEVICE_TYPE_TORCH}:0",
+            device = device,
         )
         self.scalar = 1.0 / math_sqrt(self.head_dim)
         self.half_head_dim = head_dim // 2
@@ -331,12 +326,12 @@ def CohereAttention_fast_forward_inference(
             self.q_norm_out_weight = torch.empty(
                 self.q_norm.weight.shape,
                 dtype = torch.float32,
-                device = f"{DEVICE_TYPE_TORCH}:0",
+                device = device,
             )
             self.k_norm_out_weight = torch.empty(
                 self.k_norm.weight.shape,
                 dtype = torch.float32,
-                device = f"{DEVICE_TYPE_TORCH}:0",
+                device = device,
             )
         else:
             self.q_norm_out_weight = None
@@ -358,12 +353,14 @@ def CohereAttention_fast_forward_inference(
     Qn = fast_linear_forward(self.q_proj, Xn, out = self.temp_QA[0])
     Kn = fast_linear_forward(self.k_proj, Xn, out = self.temp_KV[0])
     Vn = fast_linear_forward(self.v_proj, Xn, out = self.temp_KV[1])
-    Qn = Qn.view(bsz, 1, n_heads, head_dim).transpose(1, 2)
-    Kn = Kn.view(bsz, 1, n_kv_heads, head_dim).transpose(1, 2)
-    Vn = Vn.view(bsz, 1, n_kv_heads, head_dim).transpose(1, 2)
+    Qn = Qn.view(bsz, 1, n_heads, head_dim)
+    Kn = Kn.view(bsz, 1, n_kv_heads, head_dim)
     if self.use_qk_norm:
         Qn = fast_layernorm_inference(self.q_norm, Qn, self.q_norm_out_weight)
         Kn = fast_layernorm_inference(self.k_norm, Kn, self.k_norm_out_weight)
+    Qn = Qn.transpose(1, 2)
+    Kn = Kn.transpose(1, 2)
+    Vn = Vn.view(bsz, 1, n_kv_heads, head_dim).transpose(1, 2)
 
     # rotary_seq_len (once per step from the decode loop) covers explicit positions past the KV length.
     rotary_seq_len = kwargs.get("rotary_seq_len")
@@ -419,8 +416,7 @@ def CohereAttention_fast_forward_inference(
 
     if bsz == 1:
         Qn *= self.scalar
-        # (Q * scalar) @ K beats (Q @ K) * scalar for stopping overflows; see ggerganov/llama.cpp#7805
-        # (comment 2153349963).
+        # Scale Q before Q @ K to avoid overflow; see ggerganov/llama.cpp 7805.
         A = _gqa_decode_scores(Qn, Knn, self.attention[:, :, :, :cached_len])
         A[:] = torch_nn_functional_softmax(A, dim = -1, dtype = torch.float32)
         A = _gqa_decode_values(A, Vnn, Qn)
@@ -439,11 +435,14 @@ def CohereModel_fast_forward_inference(
     past_key_values,
     position_ids,
     attention_mask = None,
+    **kwargs,
 ):
     norm_weight = self.model.layers[0].input_layernorm.weight
     out_weights = _LazyDeviceScratch(
         DEVICE_COUNT,
-        lambda device: torch.empty_like(norm_weight, dtype = torch.float32, device = device),
+        # Shape only: under FSDP2 block streaming this is still a DTensor; empty_like would copy that.
+        lambda device: torch.empty(norm_weight.shape, dtype = torch.float32, device = device),
+        self.model.layers,
     )
     input_ids = input_ids[:, : self.max_seq_length]
     hidden_states = self.model.embed_tokens(input_ids)
@@ -451,7 +450,7 @@ def CohereModel_fast_forward_inference(
     bsz, q_len, hd = hidden_states.shape
     seq_len = past_key_values[0][0].shape[-2]
     if bsz != 1:
-        attention_mask = _prepare_4d_causal_attention_mask_for_sdpa(
+        attention_mask = _decode_graphs.step_sdpa_mask(
             attention_mask,
             (bsz, q_len),
             hidden_states,
@@ -476,6 +475,7 @@ def CohereModel_fast_forward_inference(
     for idx, decoder_layer in enumerate(self.model.layers):
         if block_swap is not None:
             block_swap.enter(idx)
+        onloaded = onload_offloaded(decoder_layer)
         layer_device, device_index = per_layer_device(decoder_layer)
         hidden_states, position_ids = move_to_device(layer_device, hidden_states, position_ids)
         residual = hidden_states
@@ -496,6 +496,7 @@ def CohereModel_fast_forward_inference(
         residual += hidden_states_attention
         residual += hidden_states_mlp
         hidden_states = residual
+        release_offloaded(onloaded)
         if block_swap is not None:
             block_swap.leave(idx)
 

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Opt-in Sol-H3-VAE decoder: frame lattice, streamed decode against the unstreamed reference, checkpoint layout,
-the switch, and the fallbacks. CPU only: tiny random weights in the vendor checkpoint layout."""
-
 from __future__ import annotations
 
 import ast
@@ -29,7 +26,7 @@ def _clean_env(monkeypatch):
 
 
 def _vendor_state_dict(seed: int = 0, layers: int = LAYERS) -> dict:
-    """Random weights with the released checkpoint's keys and layouts (fused per-head qkv, SwiGLU [gate | up])."""
+    """Random weights in the released checkpoint's keys and layouts (fused per-head qkv, SwiGLU [gate | up])."""
     g = torch.Generator().manual_seed(seed)
 
     def r(*shape, scale = 0.2):
@@ -77,7 +74,6 @@ def _tiny(seed: int = 0, window: int = WINDOW):
     )
 
 
-# ------------------------------------------------------------------------------------------------------ frame math
 def test_sol_frames_are_the_h3_lattice_up_to_345():
     fam = detect_video_family("MiniMaxAI/MiniMax-H3")
     assert fam is not None and fam.name == "minimax-h3"
@@ -102,13 +98,12 @@ def test_sol_frame_count_round_trips_and_rejects_off_lattice_counts():
         S.sol_num_frames(0)
 
 
-# ------------------------------------------------------------------------------------------------------ the decoder
 @pytest.mark.parametrize(
     "T,H,W",
     [(7, 6, 9), (12, 5, 7), (3, 9, 6), (5, 4, 4), (11, 3, 17), (2, 8, 8)],
 )
 def test_streamed_decode_matches_the_unstreamed_reference(T, H, W):
-    """Edge windows on both shifts (H, W not multiples of the window), T not a multiple of 5, partial last blocks."""
+    """H, W are not multiples of the window, T not a multiple of 5, and last blocks are partial."""
     model = _tiny()
     z = torch.randn(1, 24, T, H, W, generator = torch.Generator().manual_seed(T * 100 + H))
     got = model.decode_raw(z)
@@ -124,24 +119,42 @@ def test_the_streamed_decode_holds_at_most_two_block_slots():
     held: list = []
     orig = model._slot
 
+    peak = {"n": 0}
+
     def slot(blk, x, b, s, st):
         held.append(b)
+        live = __import__("inspect").currentframe().f_back.f_locals["slots"]
+        peak["n"] = max(peak["n"], len(live) + 1)
         return orig(blk, x, b, s, st)
 
     model._slot = slot
-    peak = {"n": 0}
-    orig_window = model._window_attn
-
-    def window_attn(*args, **kwargs):
-        frame = __import__("inspect").currentframe().f_back
-        peak["n"] = max(peak["n"], len(frame.f_locals["slots"]))
-        return orig_window(*args, **kwargs)
-
-    model._window_attn = window_attn
     model.decode_raw(torch.randn(1, 24, 17, 3, 3))
     assert peak["n"] == 2
     # every block is projected once per layer
     assert len(held) == LAYERS * 4
+
+
+def test_window_attention_compiles_fullgraph_on_full_and_padded_windows():
+    model = _tiny()
+    seen: list = []
+    orig = model._window_attn
+
+    def window_attn(*args):
+        seen.append(args)
+        return orig(*args)
+
+    model._window_attn = window_attn
+    model.decode_raw(torch.randn(1, 24, 2 * model.block, model.window, model.window))
+    model.decode_raw(torch.randn(1, 24, 7, 6, 9))
+    model._window_attn = orig
+    full = next(a for a in seen if a[-2] == 0 and a[0].shape[0] == model.block and a[-1] == 0)
+    padded = next(a for a in seen if a[-1] != 0)
+    for args in (full, padded):
+        torch._dynamo.reset()
+        explain = torch._dynamo.explain(orig)(*args)
+        assert explain.graph_break_count == 0
+        assert torch.equal(torch.compile(orig, fullgraph = True, backend = "eager")(*args), orig(*args))
+    torch._dynamo.reset()
 
 
 def test_a_still_decodes_as_a_block_of_copies_keeping_the_first_frame():
@@ -163,7 +176,7 @@ def test_a_batch_decodes_each_sample_alone():
 
 
 def test_the_checkpoint_conversion_keeps_the_vendor_math():
-    """Per-head [q | k | v] rows split into to_q / to_k / to_v; SwiGLU silu(gate) * up kept after the row swap."""
+    """Per-head [q | k | v] rows split into to_q / to_k / to_v; SwiGLU is silu(gate) * up."""
     sd = _vendor_state_dict()
     model = _tiny()
     x = torch.randn(10, DIM)
@@ -192,7 +205,7 @@ def test_gemm_weights_take_the_pipeline_dtype_and_the_rest_stays_float32():
     }
     assert {p.dtype for p in (blk.norm1.weight, blk.scale1, model.x_embedder.weight, model.proj_out.weight,
                               model.register_tokens, model.norm_out.weight)} == {torch.float32}  # fmt: skip
-    # bf16 GEMMs stay close to the float32 decoder (a smoke check of the mixed-dtype path, not a quality gate)
+    # A smoke check of the mixed-dtype path, not a quality gate.
     z = torch.randn(1, 24, 7, 4, 5)
     ref = _tiny().decode_raw(z)
     got = model.decode_raw(z)
@@ -209,7 +222,6 @@ def test_the_activation_estimate_grows_with_the_clip():
     assert 7.6 < longest < 16
 
 
-# ------------------------------------------------------------------------------------------------------ the switch
 class AutoencoderKLMiniMaxH3:  # the name install_h3_sol_vae checks; a stand-in for the Diffusers VAE
     def __init__(self):
         self.config = dict(_CONFIG)
@@ -264,7 +276,10 @@ def test_switch_off_leaves_the_stock_decode_and_the_planner_alone(weights, caplo
     denoise = R.H3_STREAM_WINDOW_GB + R.H3_ACTIVATION_GB_PER_MPIXEL_FRAME * vol * (
         1 + R.H3_FRAGMENTATION_FRACTION
     )
-    assert off[1] == pytest.approx(max(3.0, denoise, R.H3_VAE_DECODE_GB) + R.H3_PHASE_OVERHEAD_GB)
+    decode = max(
+        R.H3_VAE_DECODE_GB, R.H3_VAE_DECODE_BASE_GB + R.H3_VAE_DECODE_GB_PER_MPIXEL_FRAME * vol
+    )
+    assert off[1] == pytest.approx(max(3.0, denoise, decode) + R.H3_PHASE_OVERHEAD_GB)
     monkeypatch.setenv(S.SOL_VAE_ENV, "0")
     assert S.install_h3_sol_vae(vae, device = "cpu", dtype = torch.float32) is False
     monkeypatch.setenv(S.SOL_VAE_ENV, "1")
@@ -286,7 +301,6 @@ def test_switch_on_routes_the_video_decode_through_sol(weights, caplog, monkeypa
     ).decode_raw(z)
     assert torch.allclose(out, want, atol = 1e-6)
     assert "video.h3_sol_vae: decoded 7 latent frames -> 22 frames" in caplog.text
-    # idempotent: a second install does not stack a second layer
     assert _install(vae, weights, caplog) is True
     assert len([l for l in vae.__dict__[decode_layers.LAYERS_ATTR] if l.name == S.SOL_LAYER]) == 1
 
@@ -430,5 +444,52 @@ def test_the_h3_load_installs_sol_after_the_stock_levers_and_under_the_oom_scope
         "local_files_only",
         "logger",
     }
-    # the audio VAE is never handed to it
     assert "audio_vae" not in ast.unparse(install)
+
+
+def _count_host_reads(monkeypatch) -> dict:
+    n = {"reads": 0}
+    orig_bool, orig_item = torch.Tensor.__bool__, torch.Tensor.item
+
+    def counted_bool(self):
+        n["reads"] += 1
+        return orig_bool(self)
+
+    def counted_item(self):
+        n["reads"] += 1
+        return orig_item(self)
+
+    monkeypatch.setattr(torch.Tensor, "__bool__", counted_bool)
+    monkeypatch.setattr(torch.Tensor, "item", counted_item)
+    return n
+
+
+@pytest.mark.parametrize("T,H,W", [(7, 6, 9), (10, 8, 8), (1, 8, 8)])
+def test_the_decode_reads_nothing_back_and_matches_the_old_path(monkeypatch, T, H, W):
+    """The kill switch restores the per-window mask read and must give the same bits."""
+    model = _tiny()
+    z = torch.randn(1, 24, T, H, W, generator = torch.Generator().manual_seed(T + H))
+    monkeypatch.setenv(S.SOL_LEAN_WINDOWS_ENV, "0")
+    old = model.decode_raw(z)
+    monkeypatch.delenv(S.SOL_LEAN_WINDOWS_ENV)
+    n = _count_host_reads(monkeypatch)
+    got = model.decode_raw(z)
+    assert n["reads"] == 0
+    assert torch.equal(got, old)
+
+
+def test_the_rope_tables_are_built_once_per_window_geometry():
+    model = _tiny()
+    calls: list = []
+    orig = model._rope
+
+    def rope(t0, n, H, W, s, st, device):
+        calls.append((n, s, st))
+        return orig(t0, n, H, W, s, st, device)
+
+    model._rope = rope
+    model.decode_raw(torch.randn(1, 24, 12, 8, 8, generator = torch.Generator().manual_seed(3)))
+    assert len(calls) == len(
+        set(calls)
+    )  # 3 layers, 3 blocks each: one table per (rows, shift) only
+    assert model._rope_tables is None

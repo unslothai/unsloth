@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Writes a sentinel before Control+C; if it survives, nothing was copied and no timing is reported."""
-
 from __future__ import annotations
 
 import sys
@@ -93,14 +91,10 @@ def _ctx(page, log = None) -> ActionContext:
 
 
 def _swallow_the_copy(page) -> None:
-    """An engine that does not copy, reproduced faithfully: the keystroke is delivered, a `copy`
-    event fires, and nothing reaches the clipboard."""
     page.evaluate("() => document.addEventListener('copy', (e) => { e.preventDefault(); }, true)")
 
 
 def test_a_real_copy_is_still_measured(page):
-    """THE CONTROL. Without it the guard could refuse everything and the tests below would pass on
-    an action that never reports a timing at all."""
     got = A.select_all_copy(_ctx(page))
     assert got.ran is True, got.reason
     assert got.timings.get("copy_ms") is not None
@@ -108,8 +102,6 @@ def test_a_real_copy_is_still_measured(page):
 
 
 def test_an_engine_that_does_not_copy_is_NOT_RUN_rather_than_a_timing(page):
-    """THE DEFECT. The keystroke is sent, 250ms passes, and before this the action returned that
-    250ms as `copy_ms` -- stable, plausible, and about nothing."""
     _swallow_the_copy(page)
     got = A.select_all_copy(_ctx(page))
     assert got.ran is False, got
@@ -119,8 +111,6 @@ def test_an_engine_that_does_not_copy_is_NOT_RUN_rather_than_a_timing(page):
 
 
 def test_the_refusal_says_the_number_would_have_been_the_harness_own_settle(page):
-    """The reason has to name the failure, or the next person reads NOT RUN as a flaky run and adds
-    the action to an allow-list."""
     _swallow_the_copy(page)
     said: list[str] = []
     got = A.select_all_copy(_ctx(page, said.append))
@@ -128,7 +118,6 @@ def test_the_refusal_says_the_number_would_have_been_the_harness_own_settle(page
 
 
 def _refuse_the_sentinel_write(page) -> None:
-    """Makes clipboard writeText fail while readText still works, since the write can be refused alone."""
     page.evaluate(
         """() => {
         Object.defineProperty(navigator.clipboard, "writeText", {
@@ -140,7 +129,6 @@ def _refuse_the_sentinel_write(page) -> None:
 
 
 def test_a_failed_sentinel_write_does_not_re_admit_the_unchanged_clipboard(page):
-    """A failed sentinel write must not let stale clipboard content pass as a fresh copy."""
     # Plausible stale content: an empty clipboard would already fail clipboard_chars > 0.
     page.evaluate("async () => await navigator.clipboard.writeText('x'.repeat(2400))")
     _refuse_the_sentinel_write(page)
@@ -153,9 +141,6 @@ def test_a_failed_sentinel_write_does_not_re_admit_the_unchanged_clipboard(page)
 
 
 def test_a_real_copy_is_still_measured_when_the_sentinel_could_not_be_written(page):
-    """THE CONTROL FOR THE ABOVE. The fallback must not turn a missing write permission into a dead
-    action: a copy that really happened is still a measurement, and the row says which pre-copy
-    value it was confirmed against."""
     page.evaluate("async () => await navigator.clipboard.writeText('stale')")
     _refuse_the_sentinel_write(page)
     got = A.select_all_copy(_ctx(page))
@@ -166,9 +151,6 @@ def test_a_real_copy_is_still_measured_when_the_sentinel_could_not_be_written(pa
 
 
 def test_a_refusal_names_the_cause_and_not_just_the_exception_class(page):
-    """`type(exc).__name__` is `Error` for every Playwright failure, and two complete 100K payloads
-    refused this action with a reason that said exactly that and nothing else. The browser's own
-    message is the diagnosis and has to travel with the row."""
     page.evaluate(
         """() => {
         for (const name of ["writeText", "readText"]) {
@@ -185,8 +167,6 @@ def test_a_refusal_names_the_cause_and_not_just_the_exception_class(page):
 
 
 def test_the_guard_is_on_the_clipboard_and_not_on_the_engine_name():
-    """No engine list to maintain. An engine that starts performing the copy is admitted with no
-    change here, and one that stops is refused with no change here."""
     import inspect
 
     src = inspect.getsource(A.select_all_copy)

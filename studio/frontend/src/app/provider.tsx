@@ -2,13 +2,14 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { AppReadinessBoundary } from "@/components/app-readiness";
+import { useImageViewerStore } from "@/components/image-viewer";
 import { LlamaUpdateBanner } from "@/components/llama-update-banner";
 import {
   ClosingScreen,
   StartupScreen,
 } from "@/components/tauri/startup-screen";
 import { UpdateBanner } from "@/components/tauri/update-banner";
-import { UpdateScreen } from "@/components/tauri/update-screen";
+import { UpdatePopup } from "@/components/tauri/update-popup";
 import {
   WindowTitlebar,
   shouldUseCustomWindowTitlebar,
@@ -25,7 +26,7 @@ import {
 } from "@/config/env";
 import { routeNeedsHardware } from "@/config/hardware-verdict";
 import { getTauriAuthFailure, tauriAutoAuth } from "@/features/auth";
-import { resyncInferenceStatusAfterServerModelChange } from "@/features/chat/hooks/use-chat-model-runtime";
+import { resyncInferenceStatusAfterServerModelChange } from "@/features/chat/hooks/resync-inference-status-lazy";
 import { DeepLinkHandler } from "@/features/deep-links";
 import { receiveSharedRunConfigUrls } from "@/features/model-picker/sharing/receive-link";
 import {
@@ -33,7 +34,7 @@ import {
   dismissStartToasts,
 } from "@/features/hub/download-manager";
 import { LoadedModelsIndicator } from "@/features/loaded-models";
-import { NativeIntentDrain } from "@/features/native-intents/native-intent-drain";
+import { FloatingStopReading } from "@/components/floating-stop-reading";
 import {
   NATIVE_MAC_TITLEBAR_HEIGHT_VAR,
   NATIVE_MAC_TRAFFIC_LIGHT_INSET_VAR,
@@ -48,15 +49,27 @@ import {
   applyInterfaceScale,
   useInterfaceScaleStore,
 } from "@/features/settings/stores/interface-scale-store";
+import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { notifyRendererReady } from "@/features/settings/api/gpu-rendering";
-import { usePalette, useTheme } from "@/features/settings/stores/theme-store";
+import {
+  syncBrowserThemeColor,
+  usePalette,
+  useTheme,
+} from "@/features/settings/stores/theme-store";
 import { SttDownloadPrompt } from "@/features/settings/components/stt-download-prompt";
 import { TauriRepairContext } from "@/hooks/tauri-repair-context";
-import { TauriUpdateContext } from "@/hooks/tauri-update-context";
+import {
+  TauriUpdateContext,
+  useDesktopUpdate,
+} from "@/hooks/tauri-update-context";
 import { type BackendStatus, useTauriBackend } from "@/hooks/use-tauri-backend";
 import { useTauriUpdate } from "@/hooks/use-tauri-update";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { isTauri } from "@/lib/api-base";
+import {
+  getDesktopFullscreen,
+  subscribeDesktopFullscreen,
+} from "@/lib/desktop-fullscreen";
 import { followDesktopUpdateScreen } from "@/lib/desktop-update-activity";
 import { installDismissClickStreakGuard } from "@/lib/dismiss-click-streak";
 import { useDocumentFlag } from "@/lib/document-flag";
@@ -69,8 +82,8 @@ import {
   insetPastChatSettings,
 } from "@/lib/toast-offset";
 import { Z_LAYER } from "@/lib/z-layers";
-import { useRouterState } from "@tanstack/react-router";
-import { setDesktopShellReady } from "./desktop-shell-ready";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
+import { setDesktopShellReady, setUpdatePopupOpen } from "./desktop-shell-ready";
 import {
   measureThinScrollbar,
   watchLowDeviceScale,
@@ -85,6 +98,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { MODAL_SURFACE, useSurfaceRef } from "@/lib/surface-registry";
 import {
@@ -93,6 +107,7 @@ import {
   type WindowSizeBounds,
   calculateCenteredPosition,
   calculateFirstAppWindowSize,
+  calculateOnScreenRect,
   constrainWindowSize,
   fitWindowSize,
 } from "./window-layout";
@@ -123,16 +138,12 @@ type TauriMonitor = NonNullable<
 // Keep in step with MOBILE_BREAKPOINT in hooks/use-mobile.ts.
 const MIN_DESKTOP_LAYOUT_WIDTH = 768;
 
-// Room the corner rail keeps around its cards so its overflow clip does not cut their shadows off (#9246).
-// Sized off the deepest card shadow, the dark-mode one: 0 8px 28px -6px reaches 22px to a card's left
-// and 14px above it, and a shorter gutter ends the halo on a hard line. Only those two edges show it:
-// the rail is flush with the bottom-right corner, so the clip there lands on the screen edge. Both
-// gutters come out of the cap, never out of the cards: 100dvh less 16 and 16 is the band they had.
+// Gutters keep the overflow clip from cutting card shadows (#9246), sized to the dark-mode shadow.
 const STACK_SHADOW_GUTTER_BOTTOM = 16;
 const STACK_SHADOW_GUTTER_TOP = 16;
 const STACK_SHADOW_GUTTER_LEFT = 28;
 const STACK_CARD_INSET_RIGHT = 16;
-// Rail stays flush with the corner; only its padding grows past the open Run settings panel.
+// Rail stays flush; only its padding grows past the open Run settings panel.
 const STACK_CARD_INSET_RIGHT_PAST_PANEL = `calc(${STACK_CARD_INSET_RIGHT}px + var(${CHAT_SETTINGS_INSET_VAR}, 0px))`;
 const STACK_SHADOW_GUTTER_BOTTOM_PAST_COMPOSER = `calc(${STACK_SHADOW_GUTTER_BOTTOM}px + var(${COMPOSER_CLEARANCE_VAR}, 0px))`;
 
@@ -141,7 +152,7 @@ function BlockingScreenFlag() {
   return null;
 }
 
-// macos page zoom does not change dpr; windows already includes zoom in its dpr.
+// macOS page zoom does not change dpr; Windows dpr already includes zoom.
 function logicalPerCssPx(monitorScale: number): number {
   const zoom = Math.max(1, getAppliedInterfaceZoom());
   if (typeof window === "undefined" || !(monitorScale > 0)) return zoom;
@@ -238,7 +249,6 @@ function measureTauriWindowLayout(
 
 let minimumSizeApplier: MinimumSizeApplier | null = null;
 
-// One per app: the main window is the only one sized here.
 function windowMinimumSize(win: TauriWindow): MinimumSizeApplier {
   minimumSizeApplier ??= createMinimumSizeApplier({
     isRestored: async () => {
@@ -272,7 +282,7 @@ async function placeWindow(
     await win.center();
     return;
   }
-  // Center from the requested size because GTK may still report stale geometry.
+  // GTK may still report stale geometry, so center from the requested size.
   const scaleFactor = await win.scaleFactor();
   if (!isCurrent()) return;
   const position = calculateCenteredPosition(monitor.workArea, {
@@ -280,6 +290,52 @@ async function placeWindow(
     height: Math.round(size.height * scaleFactor) + frameSize.height,
   });
   await win.setPosition(new PhysicalPosition(position.x, position.y));
+}
+
+async function keepWindowOnScreen(
+  win: TauriWindow,
+  { availableMonitors, PhysicalPosition, PhysicalSize }: WindowModule,
+  { monitor }: MeasuredWindowLayout<TauriMonitor>,
+  isCurrent: WindowLayoutGuard,
+): Promise<void> {
+  if (!monitor) return;
+  const [maximized, fullscreen, minimized] = await Promise.all([
+    win.isMaximized(),
+    win.isFullscreen(),
+    win.isMinimized(),
+  ]);
+  if (!isCurrent() || maximized || fullscreen || minimized) return;
+
+  const [position, outerSize, innerSize, monitors] = await Promise.all([
+    win.outerPosition(),
+    win.outerSize(),
+    win.innerSize(),
+    availableMonitors(),
+  ]);
+  if (!isCurrent()) return;
+  const screens = monitors.length > 0 ? monitors : [monitor];
+  const next = calculateOnScreenRect(
+    { position, size: outerSize },
+    screens.map((screen) => ({ position: screen.position, size: screen.size })),
+    monitor.workArea,
+    monitor.scaleFactor,
+  );
+  if (!next) return;
+
+  // Tauri sizes the inner rectangle but positions the outer one.
+  if (
+    next.size.width !== outerSize.width ||
+    next.size.height !== outerSize.height
+  ) {
+    await win.setSize(
+      new PhysicalSize(
+        Math.max(1, innerSize.width - (outerSize.width - next.size.width)),
+        Math.max(1, innerSize.height - (outerSize.height - next.size.height)),
+      ),
+    );
+    if (!isCurrent()) return;
+  }
+  await win.setPosition(new PhysicalPosition(next.position.x, next.position.y));
 }
 
 function windowPixelRatioSource(): PixelRatioSource | null {
@@ -295,7 +351,6 @@ function windowPixelRatioSource(): PixelRatioSource | null {
   };
 }
 
-/** Reapplies the CSS-pixel floor after a zoom change (Windows text scaling). */
 async function reapplyWindowSizeConstraints(
   isCurrent: WindowLayoutGuard,
 ): Promise<void> {
@@ -394,7 +449,7 @@ async function applyAppWindowLayout(
   if (!isCurrent()) return;
 
   const win = windowModule.getCurrentWindow();
-  // Setup-window activity can create plugin state before the full app is shown, so use a dedicated marker.
+  // Setup can create plugin state, so app layout init has its own marker.
   const [hasInitializedAppLayout, hasSavedState] = await Promise.all([
     invoke<boolean>("has_initialized_app_window_layout"),
     invoke<boolean>("has_saved_window_state"),
@@ -463,6 +518,8 @@ async function applyAppWindowLayout(
           bounds,
           requestedSize,
         ),
+      keepOnScreen: (current) =>
+        keepWindowOnScreen(win, windowModule, current, isCurrent),
       isCurrent,
     });
 
@@ -507,21 +564,39 @@ function getTauriWindowMode(
 
 function TauriUpdateLayer({
   externalServerPort,
+  stopAttachedServerAndUpdate,
+  takeUpdateIntent,
   children,
   appContent,
-  onUpdateScreenChange,
 }: {
   externalServerPort: number | null;
+  stopAttachedServerAndUpdate: () => Promise<void>;
+  takeUpdateIntent: () => boolean;
   children?: ReactNode;
   appContent: ReactNode;
-  onUpdateScreenChange: (shown: boolean) => void;
 }) {
-  const update = useTauriUpdate(externalServerPort);
+  const hookUpdate = useTauriUpdate(externalServerPort);
+  const takesOver =
+    externalServerPort !== null &&
+    hookUpdate.updatePolicyMode !== "manual_linux_package";
+  const update = useDesktopUpdate({
+    ...hookUpdate,
+    installUpdate: takesOver
+      ? stopAttachedServerAndUpdate
+      : hookUpdate.installUpdate,
+  });
+  // On our own server, the first settled check resumes or drops the requested update.
+  const { hasChecked, status: updateStatus, installUpdate } = hookUpdate;
+  useEffect(() => {
+    if (externalServerPort !== null || !hasChecked || updateStatus === "checking") {
+      return;
+    }
+    if (takeUpdateIntent() && updateStatus === "available") {
+      installUpdate().catch(console.error);
+    }
+  }, [externalServerPort, hasChecked, updateStatus, installUpdate, takeUpdateIntent]);
   const isUpdating =
-    update.status === "updating-backend" ||
-    update.status === "downloading" ||
-    update.status === "installing" ||
-    (update.status === "error" && !update.dismissed);
+    update.updating || (update.status === "error" && !update.dismissed);
 
   const wasUpdatingRef = useRef(false);
   useEffect(() => {
@@ -534,17 +609,21 @@ function TauriUpdateLayer({
     );
   }, [isUpdating]);
 
-  // Sync the parent titlebar before paint to avoid flashing sidebar chrome.
   useLayoutEffect(() => {
-    onUpdateScreenChange(isUpdating);
-    return () => onUpdateScreenChange(false);
-  }, [isUpdating, onUpdateScreenChange]);
+    if (!isUpdating) return;
+    setUpdatePopupOpen(true);
+    useSettingsDialogStore.getState().closeDialog();
+    useImageViewerStore.getState().close();
+    return () => setUpdatePopupOpen(false);
+  }, [isUpdating]);
 
   const content = isUpdating ? (
-    <UpdateScreen
+    <UpdatePopup
       status={update.status}
       logs={update.logs}
+      backendProgress={update.backendProgress}
       progress={update.progress}
+      withEngines={update.withEngines}
       error={update.error}
       onRetry={update.retryUpdate}
       onSkipRestart={update.skipAndRestart}
@@ -554,11 +633,12 @@ function TauriUpdateLayer({
     <div
       ref={cornerInsetScope}
       // Scrolls at the cap rather than spilling cards off screen; the gutter keeps the card shadows out of that clip.
-      className="pointer-events-none fixed bottom-0 right-0 flex max-h-[calc(100dvh-var(--studio-window-chrome-top,0px))] flex-col items-end gap-2 overflow-y-auto overflow-x-hidden overscroll-contain"
+      className="pointer-events-none modal-pe-live fixed bottom-0 right-0 flex max-h-[calc(100dvh-var(--studio-window-chrome-top,0px))] flex-col items-end gap-2 overflow-y-auto overflow-x-hidden overscroll-contain"
       data-testid="overlay-rail"
+      data-overlay-rail=""
       // Its cards stay clickable over a macOS browser page (native-view.ts).
       data-native-rail=""
-      // Gutters in px, never a spacing utility: those are rem, and the cards would drift off the corner.
+      // Gutters in px: rem spacing utilities would drift the cards off the corner.
       style={{
         paddingTop: STACK_SHADOW_GUTTER_TOP,
         paddingBottom: STACK_SHADOW_GUTTER_BOTTOM_PAST_COMPOSER,
@@ -568,7 +648,7 @@ function TauriUpdateLayer({
       }}
     >
       <UpdateBanner
-        status={update.status}
+        open={update.cardOpen}
         info={update.info}
         dismissed={update.dismissed}
         lastFailure={update.lastFailure}
@@ -610,18 +690,18 @@ const MAC_NATIVE_CHROME_STYLE = {
   "--studio-mac-titlebar-height": NATIVE_MAC_TITLEBAR_HEIGHT_VAR,
   "--studio-desktop-titlebar-height": NATIVE_MAC_TITLEBAR_HEIGHT_VAR,
   "--studio-titlebar-navigation-margin-top": "4px",
-  "--studio-titlebar-navigation-offset-y": "4px",
+  "--studio-titlebar-navigation-offset-y": "2px",
   "--studio-mac-traffic-light-inset": NATIVE_MAC_TRAFFIC_LIGHT_INSET_VAR,
-  "--studio-collapsed-chat-controls-inset": `calc(110px + ${NATIVE_MAC_TRAFFIC_LIGHT_INSET_VAR})`,
+  "--studio-collapsed-chat-controls-inset": `calc(108px + ${NATIVE_MAC_TRAFFIC_LIGHT_INSET_VAR})`,
   "--studio-startup-top-inset": `calc(24px + ${NATIVE_MAC_TITLEBAR_HEIGHT_VAR})`,
   "--studio-content-top-inset": "0px",
   "--studio-non-chat-content-top-inset": NATIVE_MAC_TITLEBAR_HEIGHT_VAR,
   "--studio-hidden-route-top-inset": NATIVE_MAC_TITLEBAR_HEIGHT_VAR,
-  // Chat chrome follows the UI font size; window geometry is the OS window's and does not.
+  // Chat chrome follows the UI font size; window geometry does not.
   "--studio-chat-header-height": "calc(44px * var(--ui-space-scale, 1))",
-  "--studio-chat-header-padding-top": "calc(9px * var(--ui-space-scale, 1))",
+  "--studio-chat-header-padding-top": "calc(7px * var(--ui-space-scale, 1))",
   "--studio-media-header-left-inset": "calc(0.5rem * var(--ui-space-scale, 1))",
-  "--studio-chat-control-height": "calc(33px * var(--ui-space-scale, 1))",
+  "--studio-chat-control-height": "calc(30px * var(--ui-space-scale, 1))",
   "--studio-chat-header-right-inset": "0px",
 } as CSSProperties;
 
@@ -638,22 +718,36 @@ const CUSTOM_CHROME_STYLE = {
   "--studio-non-chat-scroller-top": "34px",
   "--studio-chat-scroller-top": "34px",
   "--studio-hidden-route-top-inset": "34px",
-  // Same split as the native-mac block: chat chrome scales, window chrome does not.
-  "--studio-chat-header-height": "calc(48px * var(--ui-space-scale, 1))",
-  "--studio-chat-header-padding-top": "calc(9px * var(--ui-space-scale, 1))",
+  "--studio-chat-header-height": "calc(44px * var(--ui-space-scale, 1))",
+  "--studio-chat-header-padding-top": "calc(7px * var(--ui-space-scale, 1))",
   "--studio-media-header-left-inset": "calc(0.5rem * var(--ui-space-scale, 1))",
-  "--studio-chat-control-height": "calc(33px * var(--ui-space-scale, 1))",
+  "--studio-chat-control-height": "calc(30px * var(--ui-space-scale, 1))",
   "--studio-chat-header-right-inset": "0px",
   "--studio-window-control-inset": "138px",
 } as CSSProperties;
 
-// Mirrored onto <html>: overlays portalled into document.body cannot read the wrapper styles.
+const CUSTOM_CHROME_FULLSCREEN_STYLE = {
+  ...CUSTOM_CHROME_STYLE,
+  "--studio-custom-titlebar-height": "0px",
+  "--studio-desktop-titlebar-height": "0px",
+  "--studio-startup-top-inset": "8px",
+  "--studio-content-top-inset": "0px",
+  "--studio-non-chat-content-top-inset": "0px",
+  "--studio-non-chat-scroller-top": "0px",
+  "--studio-chat-scroller-top": "0px",
+  "--studio-hidden-route-top-inset": "0px",
+  "--studio-window-control-inset": "0px",
+} as CSSProperties;
+
+// Mirrored on <html> for overlays portalled into document.body.
 function DesktopChromeVarsEffect({
   usesCustomTitlebar,
   usesNativeMacTitlebar,
+  customTitlebarHidden,
 }: {
   usesCustomTitlebar: boolean;
   usesNativeMacTitlebar: boolean;
+  customTitlebarHidden: boolean;
 }) {
   useEffect(() => {
     const el = document.documentElement;
@@ -661,18 +755,21 @@ function DesktopChromeVarsEffect({
       value === null
         ? el.style.removeProperty(name)
         : el.style.setProperty(name, value);
-    set("--studio-custom-titlebar-height", usesCustomTitlebar ? "34px" : null);
+    const customTop = customTitlebarHidden ? "0px" : "34px";
+    set("--studio-custom-titlebar-height", usesCustomTitlebar ? customTop : null);
     set(
       "--studio-mac-titlebar-height",
       usesNativeMacTitlebar ? NATIVE_MAC_TITLEBAR_HEIGHT_VAR : null,
     );
-    set("--studio-window-control-inset", usesCustomTitlebar ? "138px" : null);
-    // The toaster renders outside the wrapper.
-    set("--studio-content-top-inset", usesCustomTitlebar ? "34px" : null);
+    set(
+      "--studio-window-control-inset",
+      usesCustomTitlebar ? (customTitlebarHidden ? "0px" : "138px") : null,
+    );
+    set("--studio-content-top-inset", usesCustomTitlebar ? customTop : null);
     set(
       "--studio-window-chrome-top",
       usesCustomTitlebar
-        ? "34px"
+        ? customTop
         : usesNativeMacTitlebar
           ? NATIVE_MAC_TITLEBAR_HEIGHT_VAR
           : null,
@@ -690,13 +787,15 @@ function DesktopChromeVarsEffect({
       set("--studio-window-chrome-top", null);
       refreshWindowChromeTop();
     };
-  }, [usesCustomTitlebar, usesNativeMacTitlebar]);
+  }, [usesCustomTitlebar, usesNativeMacTitlebar, customTitlebarHidden]);
   return null;
 }
 
 function TauriWrapper({ children }: { children: ReactNode }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const blockingScreenRef = useSurfaceRef<HTMLDivElement>(MODAL_SURFACE);
+  const [desktopAuthReady, setDesktopAuthReady] = useState(!isTauri);
+  const [appShellReady, setAppShellReady] = useState(false);
   const {
     status,
     logs,
@@ -711,21 +810,31 @@ function TauriWrapper({ children }: { children: ReactNode }) {
     closing,
     startInstall,
     retry,
+    keepCurrentInstall,
     retryInstall,
     approveElevation,
     copyDiagnostics,
     startRepair,
-  } = useTauriBackend();
+    stopAttachedServerAndUpdate,
+    takeUpdateIntent,
+  } = useTauriBackend(desktopAuthReady && appShellReady);
 
-  // Manual repair reruns the installer so a CPU-only venv is rebuilt; via ref since startRepair churns.
+  // Manual repair reruns the installer to rebuild a CPU-only venv; a ref since startRepair churns.
   const startRepairRef = useRef(startRepair);
   startRepairRef.current = startRepair;
   const [upgradingToFull, setUpgradingToFull] = useState(false);
+  const openAfterUpgradeRef = useRef<string | null>(null);
   const repairController = useMemo(
     () => ({
       repairInstall: () => {
-        setUpgradingToFull(usePlatformStore.getState().chatOnlyReason === "no_torch");
+        openAfterUpgradeRef.current = null;
+        setUpgradingToFull(false);
         return startRepairRef.current({ forceInstaller: true });
+      },
+      upgradeToFull: (openAfter?: string) => {
+        openAfterUpgradeRef.current = openAfter ?? null;
+        setUpgradingToFull(true);
+        return startRepairRef.current({ forceInstaller: true, fullInstall: true });
       },
       isExternalServer,
     }),
@@ -736,19 +845,21 @@ function TauriWrapper({ children }: { children: ReactNode }) {
   const appliedWindowModeRef = useRef<TauriWindowMode | null>(null);
   const hasEnteredAppModeRef = useRef(false);
   const windowLayoutGenerationRef = useRef(0);
-  const [desktopAuthReady, setDesktopAuthReady] = useState(!isTauri);
   const [desktopAuthRetry, setDesktopAuthRetry] = useState(0);
   const [nativeMacControlsHidden, setNativeMacControlsHidden] = useState(false);
-  const [appShellReady, setAppShellReady] = useState(false);
-  const [updateScreenShown, setUpdateScreenShown] = useState(false);
   const canMountApp = status === "running" && desktopAuthReady;
+  const navigate = useNavigate();
+  useEffect(() => {
+    const openAfter = openAfterUpgradeRef.current;
+    if (!canMountApp || !openAfter) return;
+    openAfterUpgradeRef.current = null;
+    void navigate({ to: openAfter });
+  }, [canMountApp, navigate]);
   useEffect(() => {
     if (!isTauri) return;
     setDesktopShellReady(canMountApp && appShellReady);
     return () => setDesktopShellReady(false);
   }, [canMountApp, appShellReady]);
-
-  // Readiness comes from the mounted boundary, so an obsolete async load cannot reveal us.
 
   useEffect(() => {
     if (!isTauri) return;
@@ -765,6 +876,12 @@ function TauriWrapper({ children }: { children: ReactNode }) {
   const [windowRevealRevision, setWindowRevealRevision] = useState(0);
   const usesCustomTitlebar = shouldUseCustomWindowTitlebar();
   const usesNativeMacTitlebar = shouldUseNativeMacWindowTitlebar();
+  const windowFullscreen = useSyncExternalStore(
+    subscribeDesktopFullscreen,
+    getDesktopFullscreen,
+    () => false,
+  );
+  const customTitlebarHidden = usesCustomTitlebar && windowFullscreen;
   const hidesTitlebarSidebar = HIDDEN_TITLEBAR_SIDEBAR_ROUTES.has(pathname);
 
   useEffect(() => {
@@ -890,10 +1007,9 @@ function TauriWrapper({ children }: { children: ReactNode }) {
     };
   }, [status, desktopAuthRetry]);
 
-  // Set once a backend that already answered goes away: the next one measures its hardware again.
   const servedRef = useRef(false);
   const verdictStaleRef = useRef(false);
-  // Read at reconnect time only: a navigation must not trigger another health read.
+  // A ref, so navigation does not trigger another health read.
   const pathnameRef = useRef(pathname);
   pathnameRef.current = pathname;
   useEffect(() => {
@@ -911,6 +1027,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
       force: true,
       // The open page's beforeLoad will not rerun, so it asks for detection here.
       detectHardware: routeNeedsHardware(pathnameRef.current),
+      confirmTorch: true,
     }).catch(() => undefined);
   }, [status, desktopAuthReady]);
 
@@ -941,14 +1058,12 @@ function TauriWrapper({ children }: { children: ReactNode }) {
     return (
       <>
         {children}
-        {/* Capped to the viewport: a long download list plus expanded notes would
-            push the top of the stack off screen. */}
         <div
           ref={cornerInsetScope}
           // Scrolls at the cap rather than spilling cards off screen; the gutter keeps the card shadows out of that clip.
-          className="pointer-events-none fixed bottom-0 right-0 flex max-h-[100dvh] flex-col items-end gap-2 overflow-y-auto overflow-x-hidden overscroll-contain"
+          className="pointer-events-none modal-pe-live fixed bottom-0 right-0 flex max-h-[100dvh] flex-col items-end gap-2 overflow-y-auto overflow-x-hidden overscroll-contain"
           data-testid="overlay-rail"
-          // Gutters in px, never a spacing utility: those are rem, and the cards would drift off the corner.
+          data-overlay-rail=""
           style={{
             paddingTop: STACK_SHADOW_GUTTER_TOP,
             paddingBottom: STACK_SHADOW_GUTTER_BOTTOM_PAST_COMPOSER,
@@ -966,7 +1081,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
             enabled={!WEB_UPDATE_HIDDEN_ROUTES.has(pathname)}
           />
           <DownloadManagerPanel positioned={false} />
-          {/* Last in the stack, so the persistent card sits at the corner. */}
+          <FloatingStopReading />
           <LoadedModelsIndicator positioned={false} />
         </div>
       </>
@@ -989,19 +1104,16 @@ function TauriWrapper({ children }: { children: ReactNode }) {
           <AppReadinessBoundary onReady={setAppShellReady} revealed={showApp}>
             <TauriUpdateLayer
               externalServerPort={externalServerPort}
-              onUpdateScreenChange={setUpdateScreenShown}
-              appContent={
-                <>
-                  {showApp && <NativeIntentDrain />}
-                  {children}
-                </>
-              }
+              stopAttachedServerAndUpdate={stopAttachedServerAndUpdate}
+              takeUpdateIntent={takeUpdateIntent}
+              appContent={children}
             >
               <LlamaUpdateBanner
                 positioned={false}
                 enabled={!hidesTitlebarSidebar}
               />
               <DownloadManagerPanel positioned={false} />
+              <FloatingStopReading />
               <LoadedModelsIndicator positioned={false} />
             </TauriUpdateLayer>
           </AppReadinessBoundary>
@@ -1026,6 +1138,11 @@ function TauriWrapper({ children }: { children: ReactNode }) {
             upgradingToFull={upgradingToFull}
             onInstall={startInstall}
             onRetry={retry}
+            onKeepCurrent={() => {
+              openAfterUpgradeRef.current = null;
+              setUpgradingToFull(false);
+              keepCurrentInstall();
+            }}
             onRetryInstall={retryInstall}
             onApproveElevation={approveElevation}
             onStartServer={retry}
@@ -1048,6 +1165,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
     <DesktopChromeVarsEffect
       usesCustomTitlebar={usesCustomTitlebar}
       usesNativeMacTitlebar={usesNativeMacTitlebar}
+      customTitlebarHidden={customTitlebarHidden}
     />
   );
 
@@ -1091,16 +1209,20 @@ function TauriWrapper({ children }: { children: ReactNode }) {
     );
   }
 
-  const showSidebarSurface =
-    showApp && !hidesTitlebarSidebar && !updateScreenShown;
+  const showSidebarSurface = showApp && !hidesTitlebarSidebar;
 
   return (
     <div
       className="relative h-dvh min-h-0 overflow-hidden bg-background"
-      style={CUSTOM_CHROME_STYLE}
+      style={
+        customTitlebarHidden ? CUSTOM_CHROME_FULLSCREEN_STYLE : CUSTOM_CHROME_STYLE
+      }
     >
       {chromeVars}
-      <WindowTitlebar showSidebarSurface={showSidebarSurface} />
+      <WindowTitlebar
+        showSidebarSurface={showSidebarSurface}
+        fullscreen={customTitlebarHidden}
+      />
       <div
         className={
           hidesTitlebarSidebar
@@ -1114,7 +1236,6 @@ function TauriWrapper({ children }: { children: ReactNode }) {
   );
 }
 
-/** Mirrors the appearance customization store onto <html>; colors are per resolved light/dark mode. */
 function AppearanceCustomizationEffect() {
   const { theme, resolved } = useTheme();
   const { palette } = usePalette();
@@ -1122,6 +1243,7 @@ function AppearanceCustomizationEffect() {
   const interfaceScale = useInterfaceScaleStore((s) => s.scale);
   useEffect(() => {
     applyCustomizationToDocument(customization, resolved, palette);
+    syncBrowserThemeColor();
   }, [customization, resolved, palette]);
   useEffect(() => {
     if (!isTauri) return;
@@ -1154,7 +1276,7 @@ function LowDeviceScaleEffect() {
     if (CSS.supports("selector(::-webkit-scrollbar)")) {
       gutterSheet = document.createElement("style");
       gutterSheet.textContent =
-        ":is(.aui-thread-viewport, .aui-thread-composer-dock, .compare-pane-fade, [data-side-panel-inset]):not(.chat-full-view-dock *) {}";
+        ":is(.aui-thread-viewport, .thread-glass-cover, .aui-thread-composer-dock, .compare-pane-fade, [data-side-panel-inset]):not(.chat-full-view-dock *) {}";
       document.head.append(gutterSheet);
       const rule = gutterSheet.sheet?.cssRules[0] as CSSStyleRule | undefined;
       if (rule) {

@@ -1,14 +1,5 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Lesser General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU General Public License for more details.
-# You should have received a copy of the GNU Lesser General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import functools
 import os
@@ -17,7 +8,9 @@ import triton
 import triton.language as tl
 import torch
 from ..device_type import DEVICE_COUNT, DEVICE_TYPE_TORCH
+from ..rocm_build import is_rocm_torch
 from typing import Tuple
+from torch.fx.experimental.symbolic_shapes import is_concrete_int as _is_concrete_int
 from .utils import long_indexing, next_power_of_2, torch_gpu_device, torch_device_stream
 from .rms_layernorm import (
     _BF16_TRACEABLE,
@@ -26,6 +19,7 @@ from .rms_layernorm import (
     _tag_compile_cache,
     _traced_kernel,
 )
+from .triton_launch import launch_eager
 
 
 @triton.jit
@@ -52,6 +46,7 @@ def _rope_heads_tile(
     CAST_TO_SIN: tl.constexpr,  # compute in sin dtype (fp32 gemma)
     LONG_INDEXING: tl.constexpr,  # int64 offsets past 2**31
     BACKWARD_PASS: tl.constexpr,  # backward (negated sin)
+    BF16_FMA_FP32: tl.constexpr,  # bf16 fma in fp32 (XPU aborts on bf16 tl.fma); fixed per device, one variant
 ):
     # Rotates HEADS heads of one (batch, seq) row from X into OUT (OUT may be X: each element is
     # read before it is written by the same program).
@@ -82,38 +77,49 @@ def _rope_heads_tile(
     )
     c = cos1[None, :]
     s = sin1[None, :]
-    # x0 * c - x1 * s and x1 * c + x0 * s with the contraction pinned: left to the backend it
-    # changes with the tile shape. These are the fma forms the one-head-per-program kernels got.
+    # tl.fma pins contraction across tile shapes; Triton < 3.4 rejects `A and B and C`, hence the nesting.
+    widen_bf16: tl.constexpr = (
+        BF16_FMA_FP32 and x0.dtype == tl.bfloat16
+    ) and c.dtype == tl.bfloat16
+    if widen_bf16:
+        x0 = x0.to(tl.float32)
+        x1 = x1.to(tl.float32)
+        c = c.to(tl.float32)
+        s = s.to(tl.float32)
     out0 = tl.fma(x0, c, -(x1 * s))
     if BACKWARD_PASS:
         out1 = tl.fma(x1, c, x0 * s)
     else:
         out1 = tl.fma(x0, s, x1 * c)
+    if widen_bf16:
+        out0 = out0.to(tl.bfloat16)
+        out1 = out1.to(tl.bfloat16)
     tl.store(out_ptr, out0, mask = mask)
     tl.store(out_ptr + half_head_dim * out_dim_stride, out1, mask = mask)
 
 
-def _rope_embedding_QK(
+@triton.jit
+def _rope_qk_program(
     Q,
     Q_out,
     K,
     K_out,
     q_batch_stride,
-    q_seq_stride: tl.constexpr,  # 4096 n_heads * head_dim (6144 fused QKV, 128 contiguous)
+    q_seq_stride,
     q_head_stride,
-    q_dim_stride: tl.constexpr,  # 1
+    q_dim_stride,
     qo_batch_stride,
-    qo_seq_stride: tl.constexpr,  # 4096 or 128
+    qo_seq_stride,
     qo_head_stride,
-    qo_dim_stride: tl.constexpr,  # 1
+    qo_dim_stride,
     k_batch_stride,
-    k_seq_stride: tl.constexpr,  # 1024 n_kv_heads * head_dim
+    k_seq_stride,
     k_head_stride,
-    k_dim_stride: tl.constexpr,  # 1
+    k_dim_stride,
     ko_batch_stride,
-    ko_seq_stride: tl.constexpr,  # 1024 or 128
+    ko_seq_stride,
     ko_head_stride,
-    ko_dim_stride: tl.constexpr,  # 1
+    ko_dim_stride,
     cos,
     cos_row_stride,  # runtime: a SymInt in compiled graphs
     sin,
@@ -132,13 +138,9 @@ def _rope_embedding_QK(
     HEADS_K: tl.constexpr,  # key heads per program
     BLOCK_SIZE: tl.constexpr,  # hd // 2 next pow2
     EVICT_INDICES: tl.constexpr,  # evict-first hint on position ids
+    BF16_FMA_FP32: tl.constexpr,  # bf16 fma in fp32 (XPU aborts on bf16 tl.fma); fixed per device, one variant
 ):
-    """
-    RoPE is Q * cos + rotate_half(Q) * sin; the backward is the same with -sin.
-    One program = one (batch, seq) row x a group of HEADS_Q query heads or HEADS_K key heads,
-    BLOCK_SIZE lanes over half of head_dim, read from any strides and written out of place
-    (or in place when Q_out is Q).
-    """
+    """Q * cos + rotate_half(Q) * sin (-sin backward); one program does one (batch, seq) row of a head group."""
     row_position = tl.program_id(0)
     group = tl.program_id(1)
     col_offsets = tl.arange(0, BLOCK_SIZE)
@@ -194,6 +196,7 @@ def _rope_embedding_QK(
             CAST_TO_SIN,
             LONG_INDEXING,
             BACKWARD_PASS,
+            BF16_FMA_FP32,
         )
     else:
         _rope_heads_tile(
@@ -219,24 +222,207 @@ def _rope_embedding_QK(
             CAST_TO_SIN,
             LONG_INDEXING,
             BACKWARD_PASS,
+            BF16_FMA_FP32,
         )
 
 
-# No triton.heuristics wrapper: the launcher passes real bools, and the wrapper's per-call cost
-# showed up at small (decode / short-sequence) shapes.
-_rope_embedding_QK = triton.jit(_rope_embedding_QK, do_not_specialize = ("seqlen",))
+def _rope_embedding_QK(
+    Q,
+    Q_out,
+    K,
+    K_out,
+    q_batch_stride,
+    q_seq_stride: tl.constexpr,  # fixed per model layout
+    q_head_stride,
+    q_dim_stride: tl.constexpr,  # 1
+    qo_batch_stride,
+    qo_seq_stride: tl.constexpr,  # fixed per model layout
+    qo_head_stride,
+    qo_dim_stride: tl.constexpr,  # 1
+    k_batch_stride,
+    k_seq_stride: tl.constexpr,  # fixed per model layout
+    k_head_stride,
+    k_dim_stride: tl.constexpr,  # 1
+    ko_batch_stride,
+    ko_seq_stride: tl.constexpr,  # fixed per model layout
+    ko_head_stride,
+    ko_dim_stride: tl.constexpr,  # 1
+    cos,
+    cos_row_stride,
+    sin,
+    sin_row_stride,
+    rope_embedding_indices,
+    seqlen,
+    n_heads_Q: tl.constexpr,  # query heads
+    n_heads_K: tl.constexpr,  # key heads (0 without K)
+    n_groups_Q: tl.constexpr,  # query heads per K head
+    half_head_dim: tl.constexpr,  # head_dim // 2
+    BACKWARD_PASS: tl.constexpr,  # negated sin
+    HAS_ROPE_INDICES: tl.constexpr,  # explicit position ids
+    LONG_INDEXING: tl.constexpr,  # int64 offsets past 2**31
+    CAST_TO_SIN: tl.constexpr,  # compute in sin's dtype
+    HEADS_Q: tl.constexpr,  # query heads per program
+    HEADS_K: tl.constexpr,  # key heads per program
+    BLOCK_SIZE: tl.constexpr,  # next pow2 of head_dim // 2
+    EVICT_INDICES: tl.constexpr,  # evict-first hint on position ids
+    BF16_FMA_FP32: tl.constexpr,  # bf16 fma in fp32 (XPU aborts on bf16 tl.fma); fixed per device, one variant
+):
+    """Layout strides as constexprs (fixed per model)."""
+    _rope_qk_program(
+        Q,
+        Q_out,
+        K,
+        K_out,
+        q_batch_stride,
+        q_seq_stride,
+        q_head_stride,
+        q_dim_stride,
+        qo_batch_stride,
+        qo_seq_stride,
+        qo_head_stride,
+        qo_dim_stride,
+        k_batch_stride,
+        k_seq_stride,
+        k_head_stride,
+        k_dim_stride,
+        ko_batch_stride,
+        ko_seq_stride,
+        ko_head_stride,
+        ko_dim_stride,
+        cos,
+        cos_row_stride,
+        sin,
+        sin_row_stride,
+        rope_embedding_indices,
+        seqlen,
+        n_heads_Q,
+        n_heads_K,
+        n_groups_Q,
+        half_head_dim,
+        BACKWARD_PASS,
+        HAS_ROPE_INDICES,
+        LONG_INDEXING,
+        CAST_TO_SIN,
+        HEADS_Q,
+        HEADS_K,
+        BLOCK_SIZE,
+        EVICT_INDICES,
+        BF16_FMA_FP32,
+    )
 
-# Elements of one half-head tile a program rotates: several heads per program instead of one
-# program per (row, head) with half its lanes masked off.
+
+def _rope_embedding_QK_strided(
+    Q,
+    Q_out,
+    K,
+    K_out,
+    q_batch_stride,
+    q_seq_stride,
+    q_head_stride,
+    q_dim_stride,
+    qo_batch_stride,
+    qo_seq_stride,
+    qo_head_stride,
+    qo_dim_stride,
+    k_batch_stride,
+    k_seq_stride,
+    k_head_stride,
+    k_dim_stride,
+    ko_batch_stride,
+    ko_seq_stride,
+    ko_head_stride,
+    ko_dim_stride,
+    cos,
+    cos_row_stride,
+    sin,
+    sin_row_stride,
+    rope_embedding_indices,
+    seqlen,
+    n_heads_Q: tl.constexpr,  # query heads
+    n_heads_K: tl.constexpr,  # key heads (0 without K)
+    n_groups_Q: tl.constexpr,  # query heads per K head
+    half_head_dim: tl.constexpr,  # head_dim // 2
+    BACKWARD_PASS: tl.constexpr,  # negated sin
+    HAS_ROPE_INDICES: tl.constexpr,  # explicit position ids
+    LONG_INDEXING: tl.constexpr,  # int64 offsets past 2**31
+    CAST_TO_SIN: tl.constexpr,  # compute in sin's dtype
+    HEADS_Q: tl.constexpr,  # query heads per program
+    HEADS_K: tl.constexpr,  # key heads per program
+    BLOCK_SIZE: tl.constexpr,  # next pow2 of head_dim // 2
+    EVICT_INDICES: tl.constexpr,  # evict-first hint on position ids
+    BF16_FMA_FP32: tl.constexpr,  # bf16 fma in fp32 (XPU aborts on bf16 tl.fma); fixed per device, one variant
+):
+    """Runtime layout strides, for strides that depend on seq_len (dK as [b, h, d, s])."""
+    _rope_qk_program(
+        Q,
+        Q_out,
+        K,
+        K_out,
+        q_batch_stride,
+        q_seq_stride,
+        q_head_stride,
+        q_dim_stride,
+        qo_batch_stride,
+        qo_seq_stride,
+        qo_head_stride,
+        qo_dim_stride,
+        k_batch_stride,
+        k_seq_stride,
+        k_head_stride,
+        k_dim_stride,
+        ko_batch_stride,
+        ko_seq_stride,
+        ko_head_stride,
+        ko_dim_stride,
+        cos,
+        cos_row_stride,
+        sin,
+        sin_row_stride,
+        rope_embedding_indices,
+        seqlen,
+        n_heads_Q,
+        n_heads_K,
+        n_groups_Q,
+        half_head_dim,
+        BACKWARD_PASS,
+        HAS_ROPE_INDICES,
+        LONG_INDEXING,
+        CAST_TO_SIN,
+        HEADS_Q,
+        HEADS_K,
+        BLOCK_SIZE,
+        EVICT_INDICES,
+        BF16_FMA_FP32,
+    )
+
+
+_LAYOUT_STRIDES = (
+    "q_seq_stride",
+    "q_dim_stride",
+    "qo_seq_stride",
+    "qo_dim_stride",
+    "k_seq_stride",
+    "k_dim_stride",
+    "ko_seq_stride",
+    "ko_dim_stride",
+)
+
+
+# No triton.heuristics wrapper: its per-call cost shows at small (decode) shapes.
+_rope_embedding_QK = triton.jit(_rope_embedding_QK, do_not_specialize = ("seqlen",))
+_rope_embedding_QK_strided = triton.jit(
+    _rope_embedding_QK_strided, do_not_specialize = ("seqlen",) + _LAYOUT_STRIDES
+)
+
+# Elements of one half-head tile a program rotates, across several heads.
 ROPE_TILE_ELEMENTS: int = 1024
-# None picks per GPU: 8 warps on pre-Ampere CUDA (T4 measured ~5% faster at Llama-8B shapes), else 4
-# (A100 / RTX PRO 6000 are flat between 2 and 8, a little slower at 8).
+# None picks per GPU: 8 warps on pre-Ampere CUDA, else 4.
 ROPE_NUM_WARPS = None
 
 
 @functools.lru_cache(maxsize = None)
 def _rope_num_warps_at(device_type, index):
-    if device_type == "cuda" and torch.version.hip is None:
+    if device_type == "cuda" and not is_rocm_torch(torch):
         if torch.cuda.get_device_capability(index)[0] < 8:
             return 8
     return 4
@@ -255,17 +441,33 @@ def _heads_per_program(n_heads, block_size):
     return max(1, min(next_power_of_2(n_heads), ROPE_TILE_ELEMENTS // block_size))
 
 
+def _fixed_layout(X):
+    # Seq-dependent strides as constexprs recompile per length (a guard traced, a binary eager).
+    _, _, seq_stride, dim_stride = X.stride()
+    # Plain ints (eager) skip the symbolic check: hot on every decode step.
+    if type(seq_stride) is not int or type(dim_stride) is not int:
+        if not (_is_concrete_int(seq_stride) and _is_concrete_int(dim_stride)):
+            return False
+    # Dense, the dim stride grows with seq_len only when the seq dim is the inner one.
+    if dim_stride <= seq_stride or seq_stride == 0:
+        return True
+    return X.shape[2] <= 1 or X.shape[3] <= 1
+
+
 def _rope_launch(Q, Q_out, K, K_out, cos, sin, rope_ptr, has_indices, backward, cast_to_sin, wrap):
-    # Q, K, Q_out, K_out: [batch, n_heads, seq_len, head_dim] at any strides (K may be None).
-    # Q_out may be Q itself (in place).
+    # Q, K and outputs: [batch, n_heads, seq_len, head_dim] at any strides; K may be None, Q_out may be Q.
+    # The kernel reads cos / sin rows at unit column stride; copy tables strided in the last dim.
+    if cos.stride(-1) != 1:
+        cos = cos.contiguous()
+    if sin.stride(-1) != 1:
+        sin = sin.contiguous()
     batch, n_heads_Q, seq_len, head_dim = Q.shape
     half_head_dim = head_dim // 2
     BLOCK_SIZE = next_power_of_2(half_head_dim)
     HEADS_Q = _heads_per_program(n_heads_Q, BLOCK_SIZE)
     n_groups_Q = (n_heads_Q + HEADS_Q - 1) // HEADS_Q  # also a SymInt under dynamic=True
     if K is None:
-        # No key heads: a dummy, never read or written. Not Q / Q_out, since a traced kernel would
-        # see Q_out mutated through two arguments.
+        # An unused dummy, not Q / Q_out: a traced kernel would see Q_out mutated through two arguments.
         dummy = Q.new_empty((1, 1, 1, 1))
         K, K_out, n_heads_K, HEADS_K, n_groups_K = dummy, dummy, 0, 1, 0
     else:
@@ -275,7 +477,16 @@ def _rope_launch(Q, Q_out, K, K_out, cos, sin, rope_ptr, has_indices, backward, 
     if rope_ptr is None:
         rope_ptr = cos  # never read without HAS_ROPE_INDICES
     tensors = (Q, Q_out, K, K_out, cos, sin)
-    wrap(_rope_embedding_QK)[(batch * seq_len, n_groups_Q + n_groups_K)](
+    kernel = (
+        _rope_embedding_QK
+        if _fixed_layout(Q)
+        and _fixed_layout(K)
+        and (Q_out is Q or _fixed_layout(Q_out))
+        and (K_out is K or _fixed_layout(K_out))
+        else _rope_embedding_QK_strided
+    )
+    grid = (batch * seq_len, n_groups_Q + n_groups_K)
+    args = (
         Q,
         Q_out,
         K,
@@ -305,6 +516,8 @@ def _rope_launch(Q, Q_out, K, K_out, cos, sin, rope_ptr, has_indices, backward, 
         n_heads_Q,
         n_heads_K,
         n_groups_Q,
+    )
+    constexprs = dict(
         half_head_dim = half_head_dim,
         BACKWARD_PASS = bool(backward),
         HAS_ROPE_INDICES = bool(has_indices),
@@ -314,14 +527,17 @@ def _rope_launch(Q, Q_out, K, K_out, cos, sin, rope_ptr, has_indices, backward, 
         HEADS_K = HEADS_K,
         BLOCK_SIZE = BLOCK_SIZE,
         EVICT_INDICES = _eviction_hints_ok(Q.device) if has_indices else False,
-        num_warps = _rope_num_warps(Q.device),
-        enable_fp_fusion = True,
+        BF16_FMA_FP32 = Q.device.type == "xpu",
     )
+    options = dict(num_warps = _rope_num_warps(Q.device), enable_fp_fusion = True)
+    if wrap is _eager_kernel:
+        launch_eager(kernel, grid, args, 4, constexprs, Q.device, **options)
+    else:
+        wrap(kernel)[grid](*args, **constexprs, **options)
 
 
 def _rope_rows(Q, Q_out, cos, sin, backward, wrap):
-    # Q, Q_out: [batch, seq_len, n_heads, head_dim] at any strides; Q_out may be Q (in place).
-    # Rows cast Q to sin's dtype (the QK path does not), kept for bitwise parity with before.
+    # Q, Q_out: [batch, seq_len, n_heads, head_dim] at any strides; Q_out may be Q.
     _rope_launch(
         Q.transpose(1, 2),
         Q_out.transpose(1, 2),
@@ -338,8 +554,7 @@ def _rope_rows(Q, Q_out, cos, sin, backward, wrap):
 
 
 def _bshd_buffer(X):
-    # A fresh [batch, n_heads, seq_len, head_dim] view of a contiguous [batch, seq_len, n_heads,
-    # head_dim] buffer: the layout Q.transpose(1, 2).contiguous().transpose(1, 2) produced.
+    # A [batch, n_heads, seq_len, head_dim] view of a contiguous [batch, seq_len, n_heads, head_dim] buffer.
     batch, n_heads, seq_len, head_dim = X.shape
     return torch.empty(
         (batch, seq_len, n_heads, head_dim), dtype = X.dtype, device = X.device
@@ -347,11 +562,7 @@ def _bshd_buffer(X):
 
 
 class Fast_RoPE_Embedding_QK_Positions(torch.autograd.Function):
-    """Fast_RoPE_Embedding on Q and K ([batch, n_heads, seq_len, head_dim]) in one launch each way.
-
-    Same bytes, layouts and aliasing as Fast_RoPE_Embedding.apply(X.transpose(1, 2).contiguous(),
-    cos, sin).transpose(1, 2) for X in (Q, K): in place where X.transpose(1, 2) is contiguous,
-    else into a fresh [batch, seq_len, n_heads, head_dim] buffer; gradients in that layout too."""
+    """Rotates Q and K in place where X.transpose(1, 2) is contiguous, else into fresh buffers."""
 
     @staticmethod
     def forward(ctx, Q, K, cos, sin):
@@ -380,8 +591,7 @@ class Fast_RoPE_Embedding(torch.autograd.Function):
     def forward(ctx, Q, cos, sin):
         cos, sin = cos.squeeze(), sin.squeeze()
         assert Q.shape[1] <= cos.shape[0]
-        # In place on contiguous Q (callers pass Q.transpose(1, 2).contiguous()), as before;
-        # a strided Q is written to a fresh contiguous tensor instead of being copied first.
+        # Contiguous Q is rotated in place.
         Q_out = Q if Q.is_contiguous() else torch.empty(Q.shape, dtype = Q.dtype, device = Q.device)
         with torch_gpu_device(Q.device):
             _rope_rows(Q, Q_out, cos, sin, False, _eager_kernel)
@@ -405,7 +615,7 @@ class Fast_RoPE_Embedding(torch.autograd.Function):
 @functools.lru_cache(maxsize = None)
 def _eviction_hints_ok_at(device_type, index):
     # ptxas rejects ld eviction hints below sm_70 (Maxwell, Pascal).
-    if device_type != "cuda" or torch.version.hip is not None:
+    if device_type != "cuda" or is_rocm_torch(torch):
         return True
     return torch.cuda.get_device_capability(index)[0] >= 7
 
@@ -416,7 +626,6 @@ def _eviction_hints_ok(device):
 
 
 def _rope_qk(Q, K, Q_out, K_out, cos, sin, rope_ptr, has_indices, backward, wrap):
-    # Rotates Q [batch, n_heads_Q, seq_len, head_dim] and K into Q_out / K_out, at any strides.
     _rope_launch(Q, Q_out, K, K_out, cos, sin, rope_ptr, has_indices, backward, False, wrap)
 
 
@@ -426,13 +635,11 @@ class Fast_RoPE_Embedding_QK(torch.autograd.Function):
         has_indices = rope_indices is not None
         cos, sin = cos.squeeze(), sin.squeeze()
 
-        # Contiguous inputs rotate in place; strided ones (transposed views of the projections)
-        # are read where they are and written to a fresh tensor of the same layout.
+        # Contiguous inputs rotate in place.
         Q_out = Q if Q.is_contiguous() else torch.empty_like(Q)
         K_out = K if K.is_contiguous() else torch.empty_like(K)
 
         if has_indices:
-            # TRL's rotary indices are always int32, so the cast is only for safety.
             rope_ptr = rope_indices.reshape(-1).to(dtype = torch.int32, device = Q.device).contiguous()
         else:
             rope_ptr = None
@@ -475,8 +682,7 @@ class Fast_RoPE_Embedding_QK(torch.autograd.Function):
         return (dQ_out, dK_out, None, None, None)
 
 
-# Compiled graphs take these ops: the same kernel, written out of place (the Functions may rotate
-# in place).
+# Compiled graphs use these out-of-place ops: the autograd Functions may rotate in place.
 if _TRACEABLE:
 
     @torch.library.triton_op("unsloth::rope_embedding", mutates_args = ())
@@ -497,6 +703,39 @@ if _TRACEABLE:
 
     _rope_embedding_op.register_autograd(
         _rope_embedding_op_backward, setup_context = _rope_setup_context
+    )
+
+    @torch.library.triton_op("unsloth::rope_embedding_rows_qk", mutates_args = ())
+    def _rope_embedding_rows_qk_op(
+        Q: torch.Tensor, K: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor, backward: bool
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        Q_out = torch.empty(Q.shape, dtype = Q.dtype, device = Q.device)
+        K_out = torch.empty(K.shape, dtype = K.dtype, device = K.device)
+        _rope_launch(
+            Q.transpose(1, 2),
+            Q_out.transpose(1, 2),
+            K.transpose(1, 2),
+            K_out.transpose(1, 2),
+            cos,
+            sin,
+            None,
+            False,
+            backward,
+            True,
+            _traced_kernel,
+        )
+        return Q_out, K_out
+
+    def _rope_rows_qk_setup_context(ctx, inputs, output):
+        ctx.save_for_backward(inputs[2], inputs[3])
+
+    def _rope_embedding_rows_qk_op_backward(ctx, dQ, dK):
+        cos, sin = ctx.saved_tensors
+        dQ, dK = torch.ops.unsloth.rope_embedding_rows_qk(dQ, dK, cos, sin, True)
+        return dQ, dK, None, None, None
+
+    _rope_embedding_rows_qk_op.register_autograd(
+        _rope_embedding_rows_qk_op_backward, setup_context = _rope_rows_qk_setup_context
     )
 
     @torch.library.triton_op("unsloth::rope_embedding_qk", mutates_args = ())
@@ -626,11 +865,27 @@ def _sync_if_split(Q):
     torch_device_stream(Q.device).synchronize()
 
 
+def _host_rope_embedding(Q, K, cos, sin, position_ids):
+    cos, sin = cos.reshape(-1, cos.shape[-1]), sin.reshape(-1, sin.shape[-1])
+    if position_ids is None:
+        cos, sin = cos[: Q.shape[2]][None, None], sin[: Q.shape[2]][None, None]
+    else:
+        rows = position_ids.reshape(-1, Q.shape[2]).to(cos.device)
+        cos, sin = cos[rows].unsqueeze(1), sin[rows].unsqueeze(1)
+    cos, sin = cos.to(Q.device, torch.float32), sin.to(Q.device, torch.float32)
+
+    def rotate(x):
+        first, second = x.float().chunk(2, dim = -1)
+        half = torch.cat((-second, first), dim = -1)
+        return (x.float() * cos + half * sin).to(x.dtype)
+
+    return rotate(Q), rotate(K)
+
+
 def _fast_rope_embedding_eager(Q, K, cos, sin, rope_embedding_indices):
     if rope_embedding_indices is not None:
         Q_out, K_out = Fast_RoPE_Embedding_QK.apply(Q, K, cos, sin, rope_embedding_indices)
     else:
-        # Fast_RoPE_Embedding on Q and K, fused into one launch (forward and backward).
         Q_out, K_out = Fast_RoPE_Embedding_QK_Positions.apply(Q, K, cos, sin)
     _sync_if_split(Q)
     return Q_out, K_out
@@ -638,8 +893,13 @@ def _fast_rope_embedding_eager(Q, K, cos, sin, rope_embedding_indices):
 
 _fast_rope_embedding_untraced = torch.compiler.disable(_fast_rope_embedding_eager)
 
+# UNSLOTH_COMPILED_ROPE_QK_ONE_LAUNCH=0 launches compiled RoPE once per tensor.
+COMPILED_ROPE_QK_ONE_LAUNCH = os.environ.get(
+    "UNSLOTH_COMPILED_ROPE_QK_ONE_LAUNCH", "1"
+).strip().lower() not in ("0", "false", "no", "off")
 
-# Decode RoPE in one launch instead of ~12 per layer per token; UNSLOTH_DECODE_FUSED_ROPE=0 disables it.
+
+# UNSLOTH_DECODE_FUSED_ROPE=0 disables single-launch decode RoPE.
 DECODE_FUSED_ROPE = os.environ.get("UNSLOTH_DECODE_FUSED_ROPE", "1").strip().lower() not in (
     "0",
     "false",
@@ -665,6 +925,7 @@ def decode_rope_inplace(Q, K, cos, sin, position_ids):
         return False
     if position_ids is None or position_ids.numel() != batch:
         return False
+    _check_shared_tables(cos, sin, batch, seq_len)
     cos2, sin2 = cos.squeeze(), sin.squeeze()
     if (
         cos2.dim() != 2
@@ -681,10 +942,44 @@ def decode_rope_inplace(Q, K, cos, sin, position_ids):
         return False
     # The kernel indexes positions densely; an int32 last-column slice keeps its row stride.
     rope_ptr = position_ids.reshape(-1).to(dtype = torch.int32, device = Q.device).contiguous()
-    # No host drain: cross-device copies already order after Q's stream (a drain cost split decode ~40%).
+    # No host drain: cross-device copies already order after Q's stream.
     with torch_gpu_device(Q.device):
         _rope_qk(Q, K, Q, K, cos2, sin2, rope_ptr, True, False, _eager_kernel)
     return True
+
+
+def _check_shared_tables(cos, sin, batch, seq_len):
+    # The kernels squeeze cos / sin and read one [positions, head_dim] table for the whole batch.
+    for table in (cos, sin):
+        if table.dim() > 2 and table.shape[0] > 1:
+            one_row_each = table.numel() == table.shape[0] * table.shape[-1]
+            # [positions, 1, head_dim] is a shared table; [batch, 1, head_dim] at decode is not.
+            if one_row_each and not (table.shape[0] == batch and seq_len == 1):
+                continue
+            raise ValueError(
+                "Unsloth: cos and sin must be [positions, head_dim] tables shared by the batch, got "
+                f"{tuple(cos.shape)} and {tuple(sin.shape)}. For per-sequence positions, pass the "
+                "shared table and position ids."
+            )
+
+
+def sequence_rope_tables(position_embeddings, batch, seq_len):
+    """transformers' cos / sin of [batch or 1, seq_len, head_dim] as (cos, sin, row ids), else None."""
+    if not position_embeddings or position_embeddings[0].dim() != 3:
+        return None
+    cos, sin = position_embeddings
+    rows, seq, head_dim = cos.shape
+    if seq != seq_len or (rows != 1 and rows != batch):
+        return None
+    ids = torch.arange(rows * seq, dtype = torch.int32, device = cos.device).view(rows, seq)
+    return cos.reshape(-1, head_dim), sin.reshape(-1, head_dim), ids
+
+
+def _batch_position_ids(position_ids, batch, seq_len):
+    # The kernels read one id per (batch, seq) row: [1, seq] ids would read past the tensor.
+    if position_ids is not None and batch != 1 and position_ids.numel() == seq_len:
+        return position_ids.reshape(1, seq_len).expand(batch, seq_len)
+    return position_ids
 
 
 def fast_rope_embedding(
@@ -694,6 +989,10 @@ def fast_rope_embedding(
     sin,
     rope_embedding_indices = None,
 ):
+    _check_shared_tables(cos, sin, Q.shape[0], Q.shape[2])
+    rope_embedding_indices = _batch_position_ids(rope_embedding_indices, Q.shape[0], Q.shape[2])
+    if Q.is_cpu:
+        return _host_rope_embedding(Q, K, cos, sin, rope_embedding_indices)
     if not torch.compiler.is_compiling():
         return _fast_rope_embedding_eager(Q, K, cos, sin, rope_embedding_indices)
     if (
@@ -708,6 +1007,20 @@ def fast_rope_embedding(
             rope_embedding_indices.reshape(-1).to(dtype = torch.int32, device = Q.device).contiguous()
         )
         return torch.ops.unsloth.rope_embedding_qk(Q, K, cos, sin, rope_ptr, False)
+    if (
+        COMPILED_ROPE_QK_ONE_LAUNCH
+        and K.dtype == Q.dtype
+        and K.device == Q.device
+        and K.shape[0] == Q.shape[0]
+        and K.shape[2] == Q.shape[2]
+        and K.shape[3] == Q.shape[3]
+        # The paired backward rotates both gradients: only Q or K needing one stays per tensor.
+        and Q.requires_grad == K.requires_grad
+    ):
+        Q_out, K_out = torch.ops.unsloth.rope_embedding_rows_qk(
+            Q.transpose(1, 2), K.transpose(1, 2), cos, sin, False
+        )
+        return Q_out.transpose(1, 2), K_out.transpose(1, 2)
     Q_out = torch.ops.unsloth.rope_embedding(Q.transpose(1, 2), cos, sin, False).transpose(1, 2)
     K_out = torch.ops.unsloth.rope_embedding(K.transpose(1, 2), cos, sin, False).transpose(1, 2)
     return Q_out, K_out
@@ -717,7 +1030,6 @@ class Slow_RoPE_Embedding(torch.autograd.Function):
     @staticmethod
     def forward(ctx, Q, cos, sin, position_ids):
         if position_ids is not None:
-            # The first two dimensions of cos and sin are always 1, so squeeze them.
             cos = cos.squeeze(1).squeeze(0)
             sin = sin.squeeze(1).squeeze(0)
             cos = cos[position_ids].unsqueeze(2)

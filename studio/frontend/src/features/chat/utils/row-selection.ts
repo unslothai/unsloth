@@ -8,7 +8,6 @@ export function rangeBetween(
 ): string[] {
   const from = ids.indexOf(anchorId);
   const to = ids.indexOf(targetId);
-  // A missing anchor means the list changed, so the click stands on its own.
   if (from === -1 || to === -1) return to === -1 ? [] : [targetId];
   return from <= to ? ids.slice(from, to + 1) : ids.slice(to, from + 1);
 }

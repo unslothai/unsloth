@@ -23,5 +23,6 @@ export const Route = createRoute({
 
 function DataRecipeEditorRoute(): ReactElement {
   const { recipeId } = Route.useParams();
-  return <EditRecipePage recipeId={recipeId} />;
+  // Keyed: pending saves stay per-recipe
+  return <EditRecipePage key={recipeId} recipeId={recipeId} />;
 }

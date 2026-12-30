@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Training worker installs the soundfile decoder before reading any row; it needs no optional deps."""
-
 from __future__ import annotations
 
 import ast

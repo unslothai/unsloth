@@ -45,3 +45,29 @@ export function wantsDownloadManagerStaging(x: {
   if (x.isDownloaded) return false;
   return isDownloadableHubRepo(x) || (x.source === "hub" && hasGgufSource(x));
 }
+
+const samePrecision = (a: string | null | undefined, b: string | null | undefined) =>
+  (a ?? "").toUpperCase() === (b ?? "").toUpperCase();
+
+export function engramSwitchCandidate(
+  x: { id: string; ggufVariant?: string; nativePathToken?: string; isLora?: boolean },
+  engramPrecision: string | null | undefined,
+): boolean {
+  return Boolean(
+    engramPrecision &&
+      x.ggufVariant &&
+      x.nativePathToken == null &&
+      x.isLora !== true &&
+      !isLocalModelPath(x.id),
+  );
+}
+
+export function engramTableNeedsDownload(
+  x: { id: string; ggufVariant?: string; nativePathToken?: string; isLora?: boolean },
+  engramPrecision: string | null | undefined,
+  variant: { engram_precision?: string | null; engram_ready?: string[] } | null | undefined,
+): boolean {
+  if (!engramSwitchCandidate(x, engramPrecision) || !variant?.engram_precision) return false;
+  if (samePrecision(engramPrecision, variant.engram_precision)) return false;
+  return !(variant.engram_ready ?? []).some((p) => samePrecision(p, engramPrecision));
+}

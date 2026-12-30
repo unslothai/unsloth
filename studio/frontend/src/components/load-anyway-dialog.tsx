@@ -25,10 +25,7 @@ interface PendingRetry {
   retry: () => void;
 }
 
-/**
- * Load anyway toast: the action only opens a confirmation; only Confirm retries the pick once with the
- * override. ``dismiss`` retires an open prompt when a newer pick or load begins.
- */
+/** Only the dialog's Confirm retries. */
 export function useLoadAnywayPrompt(): {
   offer: (message: string, retry: () => void) => void;
   dismiss: () => void;

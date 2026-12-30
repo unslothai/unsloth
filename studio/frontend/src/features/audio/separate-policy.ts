@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Free of app imports so the node test runner can load it directly.
-
+import type { SeparationGoal } from "./audio-cpp-catalog";
 import type { AudioGenerationPresentation } from "./audio-page-policy";
 import type { AudioSourceSelection } from "./audio-run-request";
 import type { AudioToolPanel } from "./tools/types";
+
+export const SEPARATE_EXPIRED_MESSAGE = "This recording expired. Add it again.";
 
 /** Mirrors SEPARATE_MAX_SECONDS in studio/backend/routes/inference.py. */
 export const SEPARATE_MAX_SECONDS = 600;
@@ -50,11 +51,11 @@ export function separateBlocker({
     };
   }
   if (sourceError) return { kind: "source-error", reason: sourceError };
-  if (!source) return { kind: "source", reason: "Add a track to separate." };
+  if (!source) return { kind: "source", reason: "Add a recording." };
   if (sourceExpired) {
     return {
       kind: "source-expired",
-      reason: "This track expired. Add it again.",
+      reason: SEPARATE_EXPIRED_MESSAGE,
     };
   }
   if (
@@ -63,44 +64,25 @@ export function separateBlocker({
   ) {
     return {
       kind: "too-long",
-      reason: `Separate tracks up to 10 minutes long. This one is ${clock(source.durationS)}.`,
+      reason: `Separate takes recordings up to 10 minutes long. This one is ${clock(source.durationS)}.`,
     };
   }
   return null;
 }
 
-// GPU seconds per second of audio, measured on the pinned runtime (180 s track).
-const GPU_SECONDS_PER_SECOND: Record<string, number> = {
-  htdemucs: 0.032,
-  htdemucs_6stems: 0.036,
-  bs_roformer: 0.056,
-  mel_band_roformer: 0.056,
-};
-const ROFORMER_NO_OVERLAP_SECONDS_PER_SECOND = 0.016;
+const TIMED_ON_CPU = new Set(["htdemucs", "htdemucs_6stems"]);
 
-export function estimateSeparateSeconds(
-  family: string | null | undefined,
-  durationS: number | null | undefined,
-  overlap: boolean,
-): number | null {
-  if (!family || !durationS || durationS <= 0) return null;
-  const rate =
-    ROFORMER_FAMILIES.has(family) && !overlap
-      ? ROFORMER_NO_OVERLAP_SECONDS_PER_SECOND
-      : GPU_SECONDS_PER_SECOND[family];
-  if (rate === undefined) return null;
-  return Math.max(1, Math.round(rate * durationS + durationS / 60));
-}
-
-/** RoFormers on the CPU take minutes for seconds of audio (142 s for an 8 s clip). */
 export function separateCpuWarning(
   family: string | null | undefined,
   device: string | null | undefined,
 ): string | null {
   if (device !== "cpu" || !family) return null;
-  return ROFORMER_FAMILIES.has(family)
-    ? "RoFormer models are very slow on the CPU: expect minutes for a short clip. Load into GPU when you can."
-    : "Separating on the CPU is slower; expect about a second per second of audio.";
+  if (ROFORMER_FAMILIES.has(family)) {
+    return "Very slow in CPU RAM: a short recording can take minutes. Automatic, under Load model into, uses a GPU if there is one.";
+  }
+  return TIMED_ON_CPU.has(family)
+    ? "Slower in CPU RAM: about a second for each second of sound."
+    : "Slower in CPU RAM. Automatic, under Load model into, uses a GPU if there is one.";
 }
 
 export interface OverlapValue {
@@ -120,24 +102,63 @@ export function overlapReloads(
   return (lastOverlap ?? true) !== overlap;
 }
 
+const GOAL_COPY: Record<
+  SeparationGoal,
+  { verb: string; oneFile: boolean }
+> = {
+  stems: { verb: "Separating", oneFile: false },
+  voice: {
+    verb: "Isolating the voice",
+    oneFile: true,
+  },
+  restore: {
+    verb: "Restoring",
+    oneFile: true,
+  },
+  speakers: {
+    verb: "Separating",
+    oneFile: false,
+  },
+};
+
+const goalCopy = (goal: SeparationGoal | null | undefined) =>
+  GOAL_COPY[goal ?? "stems"];
+
+export function separateVerb(goal: SeparationGoal | null | undefined): string {
+  return goalCopy(goal).verb;
+}
+
+export function separateRunOptions<T>(
+  toolOptions: Readonly<Record<string, T>> | undefined,
+  specOptions: Readonly<Record<string, T>>,
+): Record<string, T> | undefined {
+  const merged = { ...(toolOptions ?? {}), ...specOptions };
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
 export function separatePresentation(
   presentation: AudioGenerationPresentation | null,
   phase: string | null,
   reloading: boolean,
+  goal: SeparationGoal | null = null,
 ): AudioGenerationPresentation | null {
   if (!presentation) return null;
+  const verb = separateVerb(goal);
   switch (phase) {
     case "preparing":
-      return { ...presentation, status: "Preparing the track…" };
+      return { ...presentation, status: "Preparing the recording…" };
     case "generating":
       return {
         ...presentation,
         status: reloading
-          ? "Reloading the model with the new overlap, then separating…"
-          : "Separating…",
+          ? `Reloading the model with the new overlap, then ${verb.toLowerCase()}…`
+          : `${verb}…`,
       };
     case "finishing":
-      return { ...presentation, status: "Saving stems…" };
+      return {
+        ...presentation,
+        status: goalCopy(goal).oneFile ? "Saving…" : "Saving the parts…",
+      };
     case "stopping":
       return { ...presentation, status: "Stopping…" };
     default:

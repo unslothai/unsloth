@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Static contract for which model the API usage examples name, and for the
-model-auto-switch control living in exactly one place on the API keys tab."""
-
 import re
 from pathlib import Path
 
@@ -15,18 +12,15 @@ API_KEYS_TAB_TSX = SETTINGS / "tabs/api-keys-tab.tsx"
 KEYLESS_SECTION_TSX = SETTINGS / "components/keyless-api-access-section.tsx"
 KEYLESS_ELIGIBILITY_TS = SETTINGS / "components/keyless-example-eligibility.ts"
 
-# Ends the slice on the declaration below, not a comment: prose can move alone.
 AFTER_HOOK = "function canUseLocalAgentDetection(base: string): boolean {"
 
 
 def test_examples_name_a_model_the_server_can_serve():
-    # A hardcoded repo id made copied curls 404; read the servable ids from /v1/models.
     src = USAGE_EXAMPLES_TSX.read_text(encoding = "utf-8")
     assert 'from "../api/openai-models"' in src
     assert "function useExampleModelName(keylessOnly: boolean): string" in src
     hook = src[src.find("function useExampleModelName") : src.find(AFTER_HOOK)]
     assert "listOpenAIModels()" in hook
-    # Precedence: live checkpoint, then a loaded entry, then any entry if switching is on.
     assert "catalog?.find((m) => m.loaded) ??" in hook
     assert "(!keylessOnly && autoSwitch ? catalog?.[0] : undefined)" in hook
     assert "`${pick.id}:${pick.quant}`" in hook
@@ -36,14 +30,11 @@ def test_examples_name_a_model_the_server_can_serve():
 
 
 def test_examples_never_print_a_hardcoded_model_id():
-    # The catalog is tri-state: a `[]` printed a snippet before /v1/models answered.
     src = USAGE_EXAMPLES_TSX.read_text(encoding = "utf-8")
     assert "MODEL_FALLBACK" not in src
     assert re.search(r'"unsloth/[^"]+"', src) is None
     assert "function useExampleModelName(keylessOnly: boolean): string | null" in src
     assert "useState<OpenAIModel[] | null>(null)" in src
-    # No servable model: the snippet names an obvious placeholder (#14914) instead of a repo id,
-    # and the note under the pickers says why, so a copied curl cannot silently 404.
     assert 'const MODEL_PLACEHOLDER = "YOUR_MODEL";' in src
     assert "buildSnippets(base, key, toolsKey, model ?? MODEL_PLACEHOLDER, os)" in src
     assert len(re.findall(r"\bbuildSnippets\(", src)) == 2, "one definition, one call site"
@@ -59,13 +50,10 @@ def test_examples_never_print_a_hardcoded_model_id():
 
 
 def test_catalog_refresh_follows_the_loaded_model():
-    # Without these deps a finished load kept the first fetch's name; the store keeps a
-    # checkpoint across idle unloads, so it cannot gate on having none.
     src = USAGE_EXAMPLES_TSX.read_text(encoding = "utf-8")
     hook = src[src.find("function useExampleModelName") : src.find(AFTER_HOOK)]
     assert "}, [checkpoint, ggufVariant]);" in hook
     assert "needsCatalog" not in hook
-    # A finishing download moves no store state, so the fetch also retries on a timer.
     assert "CATALOG_RETRY_MS" in hook and "CATALOG_IDLE_MS" in hook
     assert "window.clearTimeout(timeoutId)" in hook
     assert "const CATALOG_RETRY_MS = 15000;" in src
@@ -73,10 +61,11 @@ def test_catalog_refresh_follows_the_loaded_model():
 
 
 def test_a_stored_checkpoint_needs_catalog_evidence():
-    # The store keeps a checkpoint across idle unloads and deletions, so it must be in the catalog.
+    # The store keeps a checkpoint across idle unloads and deletions, so check the catalog.
     src = USAGE_EXAMPLES_TSX.read_text(encoding = "utf-8")
     hook = src[src.find("function useExampleModelName") : src.find(AFTER_HOOK)]
-    assert 'const entry = catalog?.find((m) => sameBaseModelId(m.id, checkpoint ?? ""));' in hook
+    assert 'catalog?.filter((m) => sameBaseModelId(m.id, checkpoint ?? "")) ?? [];' in hook
+    assert ") ?? sameBase[0];" in hook
     assert "entry.loaded || (!keylessOnly && autoSwitch)" in hook
     assert "autoSwitch ||\n" not in hook
 
@@ -90,7 +79,7 @@ def test_idle_unload_does_not_guess_the_stashed_checkpoint():
 
 
 def test_a_failed_refresh_does_not_erase_what_the_server_holds():
-    # A failure must stay the unknown state, not [] or false, or a transient error drops the model.
+    # A failed fetch must stay unknown, not [] or false, or a transient error drops the model.
     src = USAGE_EXAMPLES_TSX.read_text(encoding = "utf-8")
     hook = src[src.find("function useExampleModelName") : src.find(AFTER_HOOK)]
     assert "listOpenAIModels().catch(() => null)" in hook
@@ -124,7 +113,7 @@ def test_usage_examples_has_no_duplicate_auto_switch_control():
 
 
 API_MONITOR_TSX = REPO / "studio/frontend/src/features/api-monitor/api-monitor-page.tsx"
-# Own module: the overlay mounts from __root.tsx, so importing the page made it eager.
+# The overlay mounts from __root.tsx, so importing the page would make it eager.
 API_MONITOR_LIFECYCLE_TS = REPO / "studio/frontend/src/features/api-monitor/lifecycle.ts"
 API_MODEL_LOAD_CONTROLS_TSX = (
     REPO / "studio/frontend/src/features/api-monitor/components/api-model-load-controls.tsx"
@@ -133,7 +122,6 @@ MONITOR_LINK_TSX = SETTINGS / "components/monitor-link.tsx"
 
 
 def test_api_monitor_history_does_not_reorder_under_the_reader():
-    # The backend reorders entries as they finish, so the page pauses polling while reading.
     src = API_MONITOR_TSX.read_text(encoding = "utf-8")
     assert "paused" in src
     assert "setPaused" in src
@@ -153,9 +141,6 @@ def test_api_monitor_renders_lifecycle_rows():
 
 
 def test_auto_switch_section_sits_below_the_monitor_link():
-    # #14455 moved the usage examples up, under the key form (api-settings-tab.test.ts pins that), and
-    # #15467 put them behind ApiExamplesPanel's tab row; the auto-switch section still follows the
-    # monitor link, whatever props the link takes.
     tab = API_KEYS_TAB_TSX.read_text(encoding = "utf-8")
 
     def at(pattern):
@@ -181,20 +166,18 @@ def test_api_monitor_renders_download_rows():
 def test_monitor_can_unload_the_loaded_model():
     src = API_MONITOR_TSX.read_text(encoding = "utf-8")
     controls = API_MODEL_LOAD_CONTROLS_TSX.read_text(encoding = "utf-8")
-    # The redesigned page (#14455) unloads through the model picker's eject, wired to the page's
-    # unloadActiveModel; the standalone always-visible button went with it.
     assert "const unloadActiveModel = async" in src
     assert "onUnloadActive={unloadActiveModel}" in src
     assert "onUnloadActive();" in controls
-    # #11223: no unload while a model loads, or while one is already unloading. Read busy= as a set
-    # of || terms, so the guard is that both stay among them, not the exact spelling.
     busy = re.search(r"const busy = ([^;]+);", controls)
     assert busy, "the load controls no longer compute busy"
     assert {"modelLoading", "unloading"} <= {term.strip() for term in busy.group(1).split("||")}
-    assert "onEject={busy ? undefined : handleEject}" in controls
-    # /unload matches on the internal id, omitted here (a host path), so read it from status.
-    assert "resolveInferenceCheckpointId(status)" in src
-    assert "unloadModel({ model_path: checkpoint })" in src
+    assert re.search(
+        r"eject: \(modelId\) => \{\s*if \(!busy\) \{\s*handleEject\(modelId\);", controls
+    )
+    # /unload matches the internal id, omitted here as a host path, so read it from status.
+    assert "servedInferenceCheckpointId(status)" in src
+    assert "unloadModel({ model_path: checkpoint, force_cancel_active:" in src
 
 
 def test_settings_still_reaches_the_monitor():
@@ -203,7 +186,6 @@ def test_settings_still_reaches_the_monitor():
 
 
 def test_auto_download_toggle_is_gated_on_auto_switch():
-    # Downloading what auto-switch cannot load fetches gigabytes nothing can serve.
     src = AUTO_SWITCH_TSX.read_text(encoding = "utf-8")
     assert "modelAutoSwitch.autoDownload" in src
     assert "settings?.autoDownloadModel ?? false" in src

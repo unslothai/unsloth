@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Explicit context above the Metal ceiling is refused, except a manual layer count or unsized KV"""
-
 from __future__ import annotations
 
 import struct
@@ -44,8 +42,14 @@ from core.inference.llama_cpp import (  # noqa: E402
 )
 
 _message = LlamaCppBackend._metal_context_overcommit_message
+# Captured at import, before conftest stubs them per test.
+_REAL_WIRED_READERS = {
+    name: LlamaCppBackend.__dict__[name]
+    for name in ("_apple_metal_wired_ceiling_bytes", "_apple_metal_wired_headroom_bytes")
+}
 _ENV = LlamaCppBackend.METAL_CTX_OVERCOMMIT_ENV
 _REAL_POPEN = subprocess.Popen
+_REAL_RUN = subprocess.run
 
 CEILING = 8192
 NATIVE = 262144
@@ -53,14 +57,11 @@ NATIVE = 262144
 
 @pytest.fixture(autouse = True)
 def _no_opt_out(monkeypatch):
-    """A real environment read, so a host that has it set must not turn every refusal
-    test silently green."""
+    """Unset for real: a host with it set would turn every refusal test silently green."""
     monkeypatch.delenv(_ENV, raising = False)
 
 
 def _write_gguf(path: Path) -> Path:
-    """The smallest header load_model will parse."""
-
     def string(value: str) -> bytes:
         data = value.encode()
         return struct.pack("<Q", len(data)) + data
@@ -71,7 +72,7 @@ def _write_gguf(path: Path) -> Path:
 
 
 def _ctx_values(cmd) -> list[str]:
-    """Every context value in argv, in order. llama.cpp takes the last."""
+    """llama.cpp takes the last context value in argv."""
     values = []
     for i, token in enumerate(cmd):
         if token in ("-c", "--ctx-size"):
@@ -105,40 +106,28 @@ def _launch(
     refuse_partial_gpu_fit = False,
     launches = None,
     wired_exhausted = False,
+    real_wired = False,
+    **intent,
 ):
-    """Drive the real load_model with no GPU enumerated (the Metal condition).
-
-    The KV estimate is a flat 1 KiB per token and the compute buffer is zeroed, so the
-    footprint check the branch runs before trusting its own ceiling passes on the tiny
-    stub GGUF and the ceiling under test is the one the fit returns.
-
-    Returns the launch capture ({"cmd": argv}, empty when nothing launched). Pass
-    ``backend`` to drive a second load through the same instance, the only way to observe
-    what a refusal does to state a previous load left behind.
-
-    ``real_fit`` leaves _fit_context_to_vram unstubbed so the branch runs against the
-    helper's actual return contract -- its 4096 floor, and its habit of handing the
-    request straight back. ``budget_bytes`` / ``weights_bytes`` / ``kv_per_token`` /
-    ``native`` then place the model against the budget, and only matter with ``real_fit``.
-    ``wired_bytes`` is the GPU wired headroom, 0 when unreadable; ``wired_exhausted`` reads
-    it as known and used up. ``ckpt_bytes`` prices each
-    SWA context checkpoint and advertises the flag, so ``--ctx-checkpoints`` is charged.
-    """
+    """Drives the real load_model with no GPU (Metal); real_fit leaves _fit_context_to_vram unstubbed."""
     monkeypatch.setattr(
         LlamaCppBackend,
         "_apple_metal_memory_budget_bytes",
         staticmethod(lambda: budget_bytes if metal else 0),
     )
-    monkeypatch.setattr(
-        LlamaCppBackend,
-        "_apple_metal_wired_ceiling_bytes",
-        staticmethod(lambda: wired_bytes if metal else 0),
-    )
-    monkeypatch.setattr(
-        LlamaCppBackend,
-        "_apple_metal_wired_headroom_bytes",
-        staticmethod(lambda: (0 if wired_exhausted else wired_bytes or None) if metal else None),
-    )
+    if not real_wired:
+        monkeypatch.setattr(
+            LlamaCppBackend,
+            "_apple_metal_wired_ceiling_bytes",
+            staticmethod(lambda: wired_bytes if metal else 0),
+        )
+        monkeypatch.setattr(
+            LlamaCppBackend,
+            "_apple_metal_wired_headroom_bytes",
+            staticmethod(
+                lambda: (0 if wired_exhausted else wired_bytes or None) if metal else None
+            ),
+        )
     if paravirtual:
         import core.inference.llama_cpp as _llama_cpp
         monkeypatch.setattr(_llama_cpp, "_metal_device_is_paravirtual", lambda: True)
@@ -218,6 +207,7 @@ def _launch(
                 extra_args = extra_args,
                 cache_type_kv = cache_type_kv,
                 is_vision = bool(mmproj_bytes),
+                **intent,
             )
         )
     captured["backend"] = backend
@@ -225,8 +215,6 @@ def _launch(
 
 
 class TestTheRefusalItself:
-    """The message, in isolation from where it is raised."""
-
     def test_a_context_above_the_ceiling_is_refused(self):
         msg = _message(32768, CEILING)
         assert msg is not None
@@ -236,8 +224,6 @@ class TestTheRefusalItself:
         assert _ENV in _message(32768, CEILING)
 
     def test_it_does_not_blame_system_ram(self):
-        """The PC advice. There is no system RAM to spill to on unified memory, and
-        saying so is what made the old warning read as survivable."""
         assert "system RAM" not in _message(32768, CEILING)
 
     @pytest.mark.parametrize("requested", [1, CEILING - 1, CEILING])
@@ -246,7 +232,6 @@ class TestTheRefusalItself:
 
     @pytest.mark.parametrize("requested,ceiling", [(0, CEILING), (32768, 0), (-1, CEILING)])
     def test_an_unusable_pair_abstains(self, requested, ceiling):
-        """No request, or no ceiling to measure against, is not a refusal."""
         assert _message(requested, ceiling) is None
 
     @pytest.mark.parametrize("value", ["1", "true", "yes", "TRUE", " 1 "])
@@ -265,7 +250,6 @@ class TestTheRefusalItself:
 
     @pytest.mark.parametrize("cache_type", ["q8_0", "q4_0"])
     def test_it_is_not_offered_once_the_cache_is_already_quantized(self, cache_type):
-        """Advice the user has already taken reads as the refusal not having noticed."""
         assert "q8_0" not in _message(32768, CEILING, cache_type)
 
 
@@ -283,13 +267,10 @@ class TestWhatLoadModelDoes:
         assert _ctx_values(captured["cmd"])[-1] == "4096"
 
     def test_the_ceiling_itself_is_allowed(self, tmp_path, monkeypatch):
-        """Off-by-one on the boundary would refuse the number the message tells the
-        user to type."""
         captured = _launch(tmp_path, monkeypatch, n_ctx = CEILING)
         assert _ctx_values(captured["cmd"])[-1] == str(CEILING)
 
     def test_auto_is_untouched(self, tmp_path, monkeypatch):
-        """The path that already worked: shrink to the ceiling, never refuse."""
         captured = _launch(tmp_path, monkeypatch, n_ctx = 0)
         assert _ctx_values(captured["cmd"])[-1] == str(CEILING)
 
@@ -299,21 +280,17 @@ class TestWhatLoadModelDoes:
         assert _ctx_values(captured["cmd"])[-1] == "32768"
 
     def test_a_fixed_manual_layer_count_is_the_callers_budget(self, tmp_path, monkeypatch):
-        """Same exemption the floor and the zero-context drop already make."""
         captured = _launch(
             tmp_path, monkeypatch, n_ctx = 32768, gpu_memory_mode = "manual", gpu_layers = 20
         )
         assert _ctx_values(captured["cmd"])[-1] == "32768"
 
     def test_an_unsizeable_kv_cache_does_not_refuse(self, tmp_path, monkeypatch):
-        """The branch falls back to a flat 4096 there. It is a guess, and refusing
-        against it would block contexts that load fine today."""
+        """Falls back to a flat 4096 guess; refusing against it would block loads that work."""
         captured = _launch(tmp_path, monkeypatch, n_ctx = 32768, can_estimate_kv = False)
         assert _ctx_values(captured["cmd"])[-1] == "32768"
 
     def test_off_metal_nothing_is_refused(self, tmp_path, monkeypatch):
-        """Linux and Windows spill to system RAM and report an error; not this guard's
-        problem, and the budget reads 0 there so the branch is never entered."""
         captured = _launch(tmp_path, monkeypatch, n_ctx = 32768, metal = False)
         assert _ctx_values(captured["cmd"])[-1] == "32768"
 
@@ -338,33 +315,25 @@ class TestAVirtualisedMetalDevice:
         assert _ctx_values(cmd)[-1] == "32768"
 
     def test_a_physical_mac_in_the_same_shape_is_still_refused(self, tmp_path, monkeypatch):
-        """Pins that the exemption is the virtualised device, not the CPU placement
-        it happens to produce."""
         with pytest.raises(RuntimeError, match = "unified"):
             _launch(tmp_path, monkeypatch, n_ctx = 32768, paravirtual = False)
 
     def test_auto_is_still_capped_there(self, tmp_path, monkeypatch):
-        """The exemption is from the refusal only. Auto still shrinks to the ceiling,
-        which is what keeps a virtualised Mac off its native context."""
         cmd = _launch(tmp_path, monkeypatch, n_ctx = 0, paravirtual = True)["cmd"]
         assert _ctx_values(cmd)[-1] == str(CEILING)
 
 
 class TestTheMessageSurvivesTheRoute:
-    """Both route rewrites must leave this message alone, or the user is told something false."""
-
     def _message(self, tmp_path, monkeypatch) -> str:
         with pytest.raises(RuntimeError) as excinfo:
             _launch(tmp_path, monkeypatch, n_ctx = 32768)
         return str(excinfo.value)
 
     def test_it_is_not_relabelled_as_an_unsupported_model(self, tmp_path, monkeypatch):
-        """Context errors must not be relabelled unsupported: the user can simply lower the context
-        instead."""
         import ast
         import re
 
-        # encoding required: the file has non-ASCII and Windows defaults to cp1252.
+        # The file has non-ASCII and Windows defaults to cp1252.
         route_src = (Path(__file__).resolve().parent.parent / "routes" / "inference.py").read_text(
             encoding = "utf-8"
         )
@@ -376,20 +345,17 @@ class TestTheMessageSurvivesTheRoute:
         assert [h for h in hints if h.lower() in message] == []
 
     def test_it_carries_nothing_for_the_path_redactor_to_eat(self, tmp_path, monkeypatch):
-        """redact_native_paths replaces any leased path with <native_path>. A message
-        with no path in it cannot be cut in half by that."""
+        """redact_native_paths replaces leased paths, so the message must contain no path."""
         message = self._message(tmp_path, monkeypatch)
         assert "/" not in message.replace("q8_0", "")
 
     def test_it_is_a_single_line_of_plain_text(self, tmp_path, monkeypatch):
-        """The route prefixes it ("Failed to load model: ...") and the UI renders the
-        detail as one string."""
         message = self._message(tmp_path, monkeypatch)
         assert "\n" not in message
 
 
 class TestWhatARefusedReloadCosts:
-    """A refused reload leaves nothing running; Phase 1 kills the resident server before the ceiling."""
+    """Phase 1 kills the resident server before the ceiling check."""
 
     def test_the_refused_reload_leaves_nothing_running(self, tmp_path, monkeypatch):
         backend = _launch(tmp_path, monkeypatch, n_ctx = 4096)["backend"]
@@ -399,8 +365,6 @@ class TestWhatARefusedReloadCosts:
         assert not backend.is_active
 
     def test_a_smaller_retry_after_a_refusal_succeeds(self, tmp_path, monkeypatch):
-        """Nothing about the refusal is sticky: no half-written request state, and no
-        dedupe that would read the retry as already loaded."""
         backend = LlamaCppBackend()
         with pytest.raises(RuntimeError, match = "unified"):
             _launch(tmp_path, monkeypatch, n_ctx = 32768, backend = backend)
@@ -429,8 +393,7 @@ class TestTheContextCanArriveByAnotherDoor:
         assert _ctx_values(cmd)[-1] == "4096"
 
     def test_a_zero_pass_through_is_floored_not_refused(self, tmp_path, monkeypatch):
-        """ "-c 0" is read as non-explicit and handled by the existing floor (#5118),
-        so it must not turn into a refusal."""
+        """The -c 0 pass-through is read as non-explicit and floored, not refused (#5118)."""
         cmd = _launch(tmp_path, monkeypatch, n_ctx = 0, extra_args = ["-c", "0"])["cmd"]
         assert _ctx_values(cmd) and _ctx_values(cmd)[-1] != "0"
 
@@ -443,18 +406,14 @@ _TIGHT_CEILING = 768
 
 
 def _named_ceiling(message: str) -> int:
-    """The ceiling the refusal quotes back, so a test can assert about it directly."""
     return int(message.split("The largest that fits is ")[1].split(" ")[0].replace(",", ""))
 
 
 class TestWhenEvenTheFitsOwnMinimumDoesNotFit:
-    """The fit floors at min_ctx, so a 4096 back means either it fits or nothing does; pins that
-    contract."""
+    """The fit floors at min_ctx, so a 4096 answer can mean it fits or that nothing does."""
 
     def test_the_premise_the_fit_hands_back_its_own_floor(self):
-        """Not a behaviour assertion -- a guard on the return contract the branch reads.
-        998 MiB of weights against a 1000 MiB budget leaves room for 2048 tokens at 1 KiB
-        each, yet asking with the default floor still answers 4096."""
+        """998 MiB of weights in 1000 MiB leaves room for 2048 tokens at 1 KiB each."""
         backend = LlamaCppBackend()
         backend._can_estimate_kv = lambda: True
         backend._estimate_kv_cache_bytes = lambda ctx, *a, **k: int(ctx) * 1024
@@ -495,8 +454,6 @@ class TestWhenEvenTheFitsOwnMinimumDoesNotFit:
             self._tight(tmp_path, monkeypatch, n_ctx = 8192)
 
     def test_auto_starts_at_what_fits_not_at_the_floor(self, tmp_path, monkeypatch):
-        """The same number the refusal names, or the UI advertises as its maximum a
-        context that is itself the over-commit."""
         cmd = self._tight(tmp_path, monkeypatch, n_ctx = 0)["cmd"]
         assert _ctx_values(cmd)[-1] == str(_TIGHT_CEILING)
 
@@ -505,8 +462,6 @@ class TestWhenEvenTheFitsOwnMinimumDoesNotFit:
         assert _ctx_values(cmd)[-1] == "512"
 
     def test_weights_over_budget_is_still_never_refused(self, tmp_path, monkeypatch):
-        """The exemption the guard shipped with: nothing was measured there, so refusing
-        would block loads that work today."""
         cmd = _launch(
             tmp_path,
             monkeypatch,
@@ -542,21 +497,17 @@ class TestAContextAboveTheModelsNativeLength:
     def test_the_load_does_not_arrive_carrying_a_warning_against_itself(
         self, tmp_path, monkeypatch
     ):
-        """The published max_context_length must match the loaded context, or a warning fires
-        against itself."""
+        """The published max_context_length must equal the loaded one, or a warning fires."""
         out = self._above(tmp_path, monkeypatch, n_ctx = self._ASKED, kv_per_token = 1024)
         loaded = int(_ctx_values(out["cmd"])[-1])
         published = out["backend"].max_context_length
         assert published == loaded
 
     def test_the_published_bound_never_runs_ahead_of_the_request(self, tmp_path, monkeypatch):
-        """The fit is bounded by the request, so the bound may rise to the context that
-        loaded and no further. A bound past it would invite a context nothing priced."""
         out = self._above(tmp_path, monkeypatch, n_ctx = self._ASKED, kv_per_token = 1024)
         assert out["backend"].max_context_length <= self._ASKED
 
     def test_the_pass_through_spelling_launches_too(self, tmp_path, monkeypatch):
-        """The spelling a RoPE-scaled request actually arrives in."""
         cmd = self._above(
             tmp_path,
             monkeypatch,
@@ -573,9 +524,6 @@ class TestAContextAboveTheModelsNativeLength:
     def test_the_refusal_names_the_measured_ceiling_not_the_native_length(
         self, tmp_path, monkeypatch
     ):
-        """A refusal that names the native length reports the wrong limit: memory holds
-        sixteen times it here, so "lower the context to 4,096" throws away a context that
-        would have loaded."""
         with pytest.raises(RuntimeError) as excinfo:
             _launch(
                 tmp_path,
@@ -592,7 +540,7 @@ class TestAContextAboveTheModelsNativeLength:
 
 
 class TestAnAboveNativeRequestOnAShortNativeModel:
-    """On a model trained at 2048, the probe's 4096 floor overstates what fits; the true ceiling is 3072."""
+    """On a 2048-native model the probe's 4096 floor overstates what fits; the true ceiling is 3072."""
 
     _NATIVE = 2048
     _FITS = 3072
@@ -611,8 +559,6 @@ class TestAnAboveNativeRequestOnAShortNativeModel:
         )
 
     def test_the_intermediate_context_launches(self, tmp_path, monkeypatch):
-        """The other half of the contradiction, and what makes the number in the
-        refusal checkable: this same load is one the guard already allows."""
         cmd = self._short(tmp_path, monkeypatch, n_ctx = self._FITS)["cmd"]
         assert _ctx_values(cmd)[-1] == str(self._FITS)
 
@@ -624,8 +570,7 @@ class TestAnAboveNativeRequestOnAShortNativeModel:
         assert f"{self._NATIVE:,}" not in message
 
     def test_the_re_probe_only_ever_raises_the_ceiling(self, tmp_path, monkeypatch):
-        """It runs on every above-native request, including ones where the floored
-        probe already fits, so it must not talk a working ceiling back down."""
+        """It runs on every above-native request, so it must never lower a working ceiling."""
         with pytest.raises(RuntimeError) as excinfo:
             _launch(
                 tmp_path,
@@ -641,7 +586,7 @@ class TestAnAboveNativeRequestOnAShortNativeModel:
 
 
 class TestWhenNothingFitsAtAll:
-    """Weights fit but no context does: the fit shrank, but its floor misses, so this state is measured."""
+    """Weights fit but no context does: the fit shrank, but its floor misses."""
 
     # Measured window ~3850-4050 MiB: fit can shrink but not afford 256 tokens.
     NOTHING_FITS = dict(
@@ -656,13 +601,10 @@ class TestWhenNothingFitsAtAll:
             _launch(tmp_path, monkeypatch, n_ctx = 8192, **self.NOTHING_FITS)
 
     def test_even_a_tiny_explicit_context_is_refused(self, tmp_path, monkeypatch):
-        """There is no floor to fall back to: 512 over-commits the same as 32768."""
         with pytest.raises(RuntimeError, match = "No context fits"):
             _launch(tmp_path, monkeypatch, n_ctx = 512, **self.NOTHING_FITS)
 
     def test_the_refusal_names_no_ceiling(self, tmp_path, monkeypatch):
-        """Naming one would be inventing a number the fit never vouched for, and the
-        user would lower to it and hit the same wall."""
         with pytest.raises(RuntimeError) as excinfo:
             _launch(tmp_path, monkeypatch, n_ctx = 8192, **self.NOTHING_FITS)
         message = str(excinfo.value)
@@ -679,7 +621,7 @@ class TestWhenNothingFitsAtAll:
         assert _ctx_values(cmd)[-1] == "8192"
 
     def test_auto_is_untouched(self, tmp_path, monkeypatch):
-        """Auto is left alone by the guard; the expected floor is _FIT_MIN_CTX, not a literal 4096."""
+        """The expected floor is _FIT_MIN_CTX, not a literal 4096."""
         cmd = _launch(tmp_path, monkeypatch, n_ctx = 0, **self.NOTHING_FITS)["cmd"]
         assert _ctx_values(cmd)[-1] == str(_FIT_MIN_CTX)
 
@@ -701,8 +643,7 @@ class TestWhenNothingFitsAtAll:
         assert _ctx_values(cmd)[-1] == "8192"
 
     def test_weights_over_budget_is_still_not_refused(self, tmp_path, monkeypatch):
-        """The neighbouring state, and the discriminator between them. Here the fit
-        cannot shrink, so nothing was measured and the host-RAM guard owns the failure."""
+        """Here the fit cannot shrink, so nothing was measured and the host-RAM guard owns the failure."""
         cmd = _launch(
             tmp_path,
             monkeypatch,
@@ -715,8 +656,6 @@ class TestWhenNothingFitsAtAll:
         assert _ctx_values(cmd)[-1] == "8192"
 
     def test_a_host_with_room_for_a_small_context_names_it(self, tmp_path, monkeypatch):
-        """The third state, so all three arms are pinned against the real helper: the
-        floor re-price finds something, and that something is what gets named."""
         with pytest.raises(RuntimeError, match = "The largest that fits"):
             _launch(
                 tmp_path,
@@ -730,7 +669,7 @@ class TestWhenNothingFitsAtAll:
 
 
 class TestAModelWhoseNativeLengthIsAtTheFloor:
-    """Read the weights-only state off the budget; two agreeing fits can coincide for unrelated reasons."""
+    """Read weights-only off the budget; two agreeing fits can coincide for unrelated reasons."""
 
     TIGHT = dict(
         real_fit = True,
@@ -747,8 +686,6 @@ class TestAModelWhoseNativeLengthIsAtTheFloor:
             _launch(tmp_path, monkeypatch, n_ctx = 8192, native = native, **self.TIGHT)
 
     def test_weights_over_budget_is_still_not_refused_at_the_floor(self, tmp_path, monkeypatch):
-        """The state the old comparison was trying to detect still has to pass through,
-        and now it is detected by asking the budget rather than by the two fits tying."""
         cmd = _launch(
             tmp_path,
             monkeypatch,
@@ -762,7 +699,6 @@ class TestAModelWhoseNativeLengthIsAtTheFloor:
         assert _ctx_values(cmd)[-1] == "8192"
 
     def test_a_roomy_host_still_launches_at_a_tiny_native_length(self, tmp_path, monkeypatch):
-        """Nothing about a small native length should refuse on its own."""
         cmd = _launch(
             tmp_path,
             monkeypatch,
@@ -777,7 +713,7 @@ class TestAModelWhoseNativeLengthIsAtTheFloor:
 
 
 class TestACpuPinnedProjectorOnUnifiedMemory:
-    """Unified memory has no host RAM to move a pinned projector to, so its bytes still count."""
+    """Unified memory has no host RAM for a pinned projector, so its bytes still count."""
 
     _COMMON = dict(real_fit = True, weights_bytes = 1024**3, kv_per_token = 32 * 1024)
 
@@ -794,9 +730,6 @@ class TestACpuPinnedProjectorOnUnifiedMemory:
             )
 
     def test_the_same_load_without_the_projector_is_allowed(self, tmp_path, monkeypatch):
-        """The control, and the whole point: 32768 fits on this machine once the
-        projector is not in the pool, so the refusal above is about those bytes and not
-        about a budget too small for anything."""
         captured = _launch(
             tmp_path,
             monkeypatch,
@@ -807,8 +740,6 @@ class TestACpuPinnedProjectorOnUnifiedMemory:
         assert _ctx_values(captured["cmd"])[-1] == "32768"
 
     def test_the_pinned_projector_is_charged_once_and_not_twice(self, tmp_path, monkeypatch):
-        """A pinned projector is charged once in the common fit total, so a second charge refuses
-        valid loads."""
         captured = _launch(
             tmp_path,
             monkeypatch,
@@ -825,7 +756,7 @@ _WIRED = 16 * 1024**3
 
 
 class TestTheGpuWiredLimitDecidesTheRefusal:
-    """#9942: a 38 GiB load refused against ~32 GB free ran fine with the opt-out."""
+    """#9942: a load refused against free memory ran fine with the opt-out."""
 
     _ROOMY = dict(real_fit = True, budget_bytes = _BUDGET, weights_bytes = 1024**3, kv_per_token = _FAT_KV)
 
@@ -1043,8 +974,6 @@ def _backend_with_embeddings(
 
 
 class TestInputEmbeddingsLeftInTheFileMapping:
-    """Exercise Metal fitting when input embeddings remain pageable on the CPU."""
-
     _COMMON = dict(real_fit = True, budget_bytes = 16 * 1024**3, weights_bytes = 12 * 1024**3)
 
     def _published(
@@ -1083,7 +1012,6 @@ class TestInputEmbeddingsLeftInTheFileMapping:
         budget_bytes = 16 * _GIB,
         **kw,
     ):
-        """``(published ceiling, launched context, argv)``."""
         kw.setdefault("embd", 6 * 1024**3)
         captured = _launch(
             tmp_path,
@@ -1101,7 +1029,6 @@ class TestInputEmbeddingsLeftInTheFileMapping:
 
     @staticmethod
     def _fit_tokens(cmd):
-        """The placement tokens this launch emitted, in order."""
         out = []
         for i, token in enumerate(cmd):
             if token in ("-ngl", "--fit") and i + 1 < len(cmd):
@@ -1112,7 +1039,6 @@ class TestInputEmbeddingsLeftInTheFileMapping:
     def test_a_discounted_ceiling_launches_pinned_to_the_measured_placement(
         self, tmp_path, monkeypatch, n_ctx
     ):
-        """A discounted launch must preserve the probe's full-offload placement."""
         from core.inference.llama_server_args import fit_is_effectively_on
 
         published, _, cmd = self._launched(tmp_path, monkeypatch, n_ctx = n_ctx)
@@ -1176,7 +1102,6 @@ class TestInputEmbeddingsLeftInTheFileMapping:
     def test_a_short_measured_ceiling_is_refused_past_rather_than_floored(
         self, tmp_path, monkeypatch
     ):
-        """A measured ceiling below the usual floor still refuses larger contexts."""
         with pytest.raises(RuntimeError, match = "unified") as refused:
             self._published(tmp_path, monkeypatch, n_ctx = 32768, kv_per_token = _FAT_KV)
         assert 0 < _named_ceiling(str(refused.value)) < _FIT_MIN_CTX
@@ -1264,8 +1189,6 @@ class TestInputEmbeddingsLeftInTheFileMapping:
 
 
 class TestWhichLoadsLeaveTheEmbeddingsInTheMapping:
-    """Cover loader and placement inputs that control the discount."""
-
     BYTES = 3 * _GIB
     DISCOUNT = BYTES - 2 * _MIB
 
@@ -1314,7 +1237,6 @@ class TestWhichLoadsLeaveTheEmbeddingsInTheMapping:
         assert self._bytes(monkeypatch, tensors = tensors, measured = measured) == 0
 
     def test_never_more_than_the_embeddings_comes_out(self, monkeypatch):
-        """Unaccounted bytes cannot increase the discount past the embeddings."""
         measured = (4 * 1024, 3 * 1024, 2)
         assert self._bytes(monkeypatch, tensors = 12 * _GIB, measured = measured) == self.BYTES
 
@@ -1447,7 +1369,7 @@ class TestWhichLoadsLeaveTheEmbeddingsInTheMapping:
         assert self._bytes(monkeypatch, layout = ModelLayout()) == 0
 
     def test_no_measurement_abstains_and_says_so(self, monkeypatch):
-        """Reads the module logger directly: the structlog stub makes caplog flaky under xdist."""
+        """Patch the module logger: the structlog stub makes caplog flaky under xdist."""
         import core.inference.llama_cpp as llama_cpp
 
         said = []
@@ -1470,8 +1392,6 @@ I common_memory_breakdown_print: |   - CPU_REPACK         |                 1400
 
 
 class TestTheMetalMemoryProbe:
-    """Parse and invoke llama-fit-params conservatively."""
-
     def test_it_reads_the_metal_and_host_model_columns(self):
         from core.inference.llama_cpp import _parse_metal_memory_breakdown
         assert _parse_metal_memory_breakdown(_E4B_TABLE) == (3025, 2288, 2)
@@ -1548,8 +1468,7 @@ def test_every_forced_full_offload_arm_owes_the_fit_on_retry():
     tree = ast.parse(textwrap.dedent(inspect.getsource(LlamaCppBackend.load_model)))
 
     def pins_full_offload(stmt):
-        """The emission as a DIRECT statement of the arm, so an enclosing `if` does
-        not also count as one."""
+        """Match only a direct statement of the arm, so an enclosing if does not also count."""
         if not isinstance(stmt, ast.Expr) or not isinstance(stmt.value, ast.Call):
             return False
         call = stmt.value
@@ -1582,11 +1501,7 @@ def test_every_forced_full_offload_arm_owes_the_fit_on_retry():
 
 
 class TestFitterKeepsTheWiredHeadroom:
-    """Weights over the budget still launch, and llama.cpp's fitter places them against
-    ggml-metal's free report: recommendedMaxWorkingSetSize minus this process's own
-    allocations, blind to what WindowServer and other apps hold. On a 24 GB Mac that
-    packs a 27B Q4 to within 1 GiB of the 16 GiB ceiling and the display starves
-    (#9279), so the launch carries the measured gap as --fit-target."""
+    """#9279: ggml-metal's free report ignores other apps' memory, so the gap is sent as --fit-target."""
 
     GiB = 1024**3
     OVER_BUDGET = dict(real_fit = True, budget_bytes = 9 * 1024**3, weights_bytes = 16 * 1024**3)
@@ -1667,7 +1582,6 @@ class TestFitterKeepsTheWiredHeadroom:
         assert not calls
 
     def test_the_floor_is_not_a_budget_price(self, tmp_path, monkeypatch, fit_caps):
-        """A VRAM slider change must not evict a Mac child over the machine's margin."""
         self._floor(monkeypatch, 2764.8)
         backend = _launch(tmp_path, monkeypatch, n_ctx = 0, **self.OVER_BUDGET)["backend"]
         assert getattr(backend, "_vram_fraction_launched", None) is None
@@ -1724,13 +1638,8 @@ class TestFitterKeepsTheWiredHeadroom:
 
 
 class TestAutoGivesUpContextBeforeLayers:
-    """Auto launches a fixed -c, so past the wired headroom llama.cpp's fitter can only
-    move layers to CPU. The context the headroom holds is already measured; Auto launches
-    at it while that stays at or above the Auto floor."""
-
     GiB = 1024**3
-    # Footprint here is 6 GiB plus 64 KiB per token: the 9 GiB budget holds 49,152,
-    # 7.5 GiB of headroom 24,576, and 6.4 GiB less than the 8,192 floor.
+    # 6 GiB + 64 KiB/token: 9 GiB fits 49,152; 7.5 GiB headroom 24,576; 6.4 GiB short of 8,192.
     FITS = dict(
         real_fit = True,
         budget_bytes = 9 * 1024**3,
@@ -1769,18 +1678,14 @@ class TestAutoGivesUpContextBeforeLayers:
         assert self._ctx(tmp_path, monkeypatch, 20)[0] == self._ctx(tmp_path, monkeypatch, 0)[0]
 
     def test_a_ceiling_under_the_auto_floor_leaves_it_to_the_fitter(self, tmp_path, monkeypatch):
-        """Under 8,192 the context is worth more than the layers the fitter would move."""
         assert self._ctx(tmp_path, monkeypatch, 6.4)[0] == self._ctx(tmp_path, monkeypatch, 0)[0]
 
     def test_a_hand_set_context_is_not_lowered(self, tmp_path, monkeypatch):
-        """The explicit path refuses against the wired limit instead (#10804)."""
         with pytest.raises(RuntimeError, match = "24,576"):
             self._ctx(tmp_path, monkeypatch, 7.5, n_ctx = 32768)
 
 
 class TestMetalAlongsideAdmission:
-    """An alongside load must report a shared-memory shortfall before spawning."""
-
     @pytest.mark.parametrize("n_ctx", [0, 32768])
     @pytest.mark.parametrize("budget_gib,wired_gib", [(9, 8), (32, 8)])
     def test_weights_over_remaining_memory_never_spawn(
@@ -1931,3 +1836,93 @@ class TestAutoOnAMacWithRoomToSpare:
     def test_a_shorter_native_window_keeps_its_own_length(self, tmp_path, monkeypatch):
         cmd = _launch(tmp_path, monkeypatch, n_ctx = 0, native = 40960, **self._ROOMY)["cmd"]
         assert _ctx_values(cmd)[-1] == "40960"
+
+
+class TestOneWiredReadingPerLoad:
+    _ROOMY = dict(real_fit = True, budget_bytes = _BUDGET, weights_bytes = 1024**3, kv_per_token = _FAT_KV)
+
+    @staticmethod
+    def _count_probes(monkeypatch, readings):
+        import core.inference.llama_cpp as _llama_cpp
+
+        calls = []
+
+        def probe():
+            calls.append(1)
+            return readings[min(len(calls), len(readings)) - 1]
+
+        monkeypatch.setattr(_llama_cpp, "_apple_wired_headroom_bytes", probe)
+        for name, reader in _REAL_WIRED_READERS.items():
+            monkeypatch.setattr(LlamaCppBackend, name, reader)
+        return calls
+
+    def _load(self, tmp_path, monkeypatch, **kwargs):
+        return _launch(
+            tmp_path,
+            monkeypatch,
+            n_ctx = 2048,
+            real_wired = True,
+            refuse_partial_gpu_fit = True,
+            **self._ROOMY,
+            **kwargs,
+        )
+
+    def test_a_placement_probes_once_and_the_next_load_probes_again(self, tmp_path, monkeypatch):
+        calls = self._count_probes(monkeypatch, [_WIRED])
+        first = self._load(tmp_path, monkeypatch)
+        assert len(calls) == 1
+        self._load(tmp_path, monkeypatch, backend = first["backend"])
+        assert len(calls) == 2
+
+    def test_the_reused_reading_places_the_load_the_same(self, tmp_path, monkeypatch):
+        import core.inference.llama_cpp as _llama_cpp
+
+        self._count_probes(monkeypatch, [17 * 1024**3 // 2])
+        memoised = self._load(tmp_path, monkeypatch)["cmd"]
+        monkeypatch.setattr(_llama_cpp, "_load_probe_memo_get", lambda kind, binary: None)
+        fresh = self._load(tmp_path, monkeypatch)["cmd"]
+        assert self._placement(memoised) == self._placement(fresh)
+
+    @staticmethod
+    def _placement(cmd):
+        flags = ("-c", "--ctx-size", "--fit", "--fit-target", "--fit-ctx", "-ngl", "--n-gpu-layers")
+        return [(t, cmd[i + 1]) for i, t in enumerate(cmd[:-1]) if t in flags]
+
+    def test_an_exhausted_or_unknown_reading_is_reused_as_is(self, monkeypatch):
+        import core.inference.llama_cpp as _llama_cpp
+        for reading, ceiling in ((0, 0), (None, 0)):
+            calls = self._count_probes(monkeypatch, [reading, _WIRED])
+            with _llama_cpp._load_probe_memo_scope():
+                _llama_cpp._arm_load_probe_memo()
+                assert LlamaCppBackend._apple_metal_wired_headroom_bytes() == reading
+                assert LlamaCppBackend._apple_metal_wired_ceiling_bytes() == ceiling
+                assert LlamaCppBackend._apple_metal_wired_headroom_bytes() == reading
+            assert len(calls) == 1
+
+    def test_outside_a_load_every_read_is_live(self, monkeypatch):
+        calls = self._count_probes(monkeypatch, [_WIRED, _WIRED // 2])
+        assert LlamaCppBackend._apple_metal_wired_headroom_bytes() == _WIRED
+        assert LlamaCppBackend._apple_metal_wired_ceiling_bytes() == _WIRED // 2
+        assert len(calls) == 2
+
+    @pytest.mark.skipif(sys.platform != "darwin", reason = "spawns the real sysctl")
+    def test_on_a_mac_a_load_spawns_sysctl_once(self, monkeypatch):
+        import core.inference.llama_cpp as _llama_cpp
+
+        spawned = []
+
+        def run(argv, *args, **kwargs):
+            spawned.append(argv[0])
+            return _REAL_RUN(argv, *args, **kwargs)
+
+        monkeypatch.setattr(subprocess, "run", run)
+        for name, reader in _REAL_WIRED_READERS.items():
+            monkeypatch.setattr(LlamaCppBackend, name, reader)
+        with _llama_cpp._load_probe_memo_scope():
+            _llama_cpp._arm_load_probe_memo()
+            first = LlamaCppBackend._apple_metal_wired_headroom_bytes()
+            for _ in range(4):
+                assert LlamaCppBackend._apple_metal_wired_headroom_bytes() == first
+        assert spawned.count("sysctl") == 1
+        LlamaCppBackend._apple_metal_wired_headroom_bytes()
+        assert spawned.count("sysctl") == 2

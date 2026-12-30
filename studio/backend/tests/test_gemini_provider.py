@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Gemini native translation: outbound body shape and inbound SSE chunks, via httpx.MockTransport."""
-
 import asyncio
 import base64
+import email.utils
 import io
 import json
+import threading
+import time
 
 import httpx
 import pytest
@@ -25,7 +26,6 @@ def _assistant_call(
     id = "call_1",
     content = "",
 ):
-    """An assistant turn whose only content is one function tool call."""
     return {
         "role": "assistant",
         "content": content,
@@ -36,7 +36,7 @@ def _assistant_call(
 
 
 def _drive(coro):
-    # Fresh loop per drive; close clients and asyncgens in it to avoid py3.13 'aclose never awaited'.
+    # Close clients and asyncgens in this loop to avoid py3.13 'aclose never awaited'.
     loop = asyncio.new_event_loop()
     try:
         result = loop.run_until_complete(coro)
@@ -51,9 +51,10 @@ def _drive(coro):
             loop.close()
 
 
-def _make_gemini_client(
-    base_url: str = "https://generativelanguage.googleapis.com/v1beta",
-) -> ExternalProviderClient:
+_GEMINI_API = "https://generativelanguage.googleapis.com/v1beta"
+
+
+def _make_gemini_client(base_url: str = _GEMINI_API) -> ExternalProviderClient:
     return ExternalProviderClient(
         provider_type = "gemini",
         base_url = base_url,
@@ -68,7 +69,6 @@ def _mock_http(monkeypatch, handler):
 
 
 def _gemini_sse(events: list[dict]) -> bytes:
-    """Encode a list of dicts as Gemini-style SSE frames (`data:` lines)."""
     chunks: list[str] = []
     for event in events:
         chunks.append(f"data: {json.dumps(event)}")
@@ -77,23 +77,19 @@ def _gemini_sse(events: list[dict]) -> bytes:
 
 
 def _tool(*, name = "f", **fields):
-    """One function tool; ``fields`` fill out the body beside its name."""
     return {"type": "function", "function": {"name": name, **fields}}
 
 
 def _tools(*, name = "f", **fields):
-    """A one-tool catalog in the OpenAI wire shape."""
     return [_tool(name = name, **fields)]
 
 
 def _function_declarations(captured):
-    """The functionDeclarations Gemini was sent, or None when the request carried no tools."""
     tools = captured["body"].get("tools") or []
     return next((t["functionDeclarations"] for t in tools if "functionDeclarations" in t), None)
 
 
 def _capture_responses_input(monkeypatch, messages):
-    """Drive one OpenAI Responses stream and return the ``input`` items it put on the wire."""
     captured: dict = {"input_items": None}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -130,7 +126,6 @@ def _event(
     usage = None,
     **candidate,
 ):
-    """One Gemini SSE event: a model turn carrying ``parts``, plus optional usage metadata."""
     event = {
         "candidates": [
             {
@@ -146,7 +141,6 @@ def _event(
 
 
 def _capture_body(monkeypatch, **kwargs) -> dict:
-    """Drive a single stream and return the captured outbound request body."""
     captured: dict = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -169,9 +163,10 @@ def _capture_body(monkeypatch, **kwargs) -> dict:
     temperature = kwargs.pop("temperature", 0.7)
     top_p = kwargs.pop("top_p", 0.95)
     max_tokens = kwargs.pop("max_tokens", 64)
+    client_kwargs = {"base_url": kwargs.pop("base_url")} if "base_url" in kwargs else {}
 
     async def run():
-        client = _make_gemini_client()
+        client = _make_gemini_client(**client_kwargs)
         async for _ in client.stream_chat_completion(
             messages = messages,
             model = model,
@@ -188,8 +183,6 @@ def _capture_body(monkeypatch, **kwargs) -> dict:
 
 
 def _collect(monkeypatch, sse_events, **kwargs) -> list[str]:
-    """Drive a stream with a custom set of SSE events and return raw lines."""
-
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             200,
@@ -240,7 +233,6 @@ def _parse_chunks(lines: list[str]) -> list[dict]:
 
 
 def test_request_body_uses_contents_and_parts_shape(monkeypatch):
-    """OpenAI messages must be translated to Gemini's `contents` shape."""
     captured = _capture_body(
         monkeypatch,
         messages = [
@@ -264,7 +256,6 @@ def test_request_body_uses_contents_and_parts_shape(monkeypatch):
 
 
 def test_request_url_targets_stream_generate_content(monkeypatch):
-    """Helper must POST to /v1beta/models/{model}:streamGenerateContent?alt=sse."""
     captured = _capture_body(monkeypatch, model = "gemini-2.5-pro")
     url = captured["url"]
     assert ":streamGenerateContent" in url, url
@@ -274,7 +265,6 @@ def test_request_url_targets_stream_generate_content(monkeypatch):
 
 
 def test_request_auth_header_uses_x_goog_api_key(monkeypatch):
-    """API key must be sent on `x-goog-api-key`, not Authorization."""
     captured = _capture_body(monkeypatch)
     hdrs = captured["headers"]
     assert hdrs.get("x-goog-api-key") == "AIza-test-key", hdrs
@@ -282,7 +272,6 @@ def test_request_auth_header_uses_x_goog_api_key(monkeypatch):
 
 
 def test_top_k_forwarded_only_when_positive(monkeypatch):
-    """top_k is opt-in; only positive integers reach the wire."""
     captured = _capture_body(monkeypatch, top_k = 40)
     assert captured["body"]["generationConfig"]["topK"] == 40
 
@@ -291,17 +280,14 @@ def test_top_k_forwarded_only_when_positive(monkeypatch):
 
 
 def test_presence_penalty_forwarded_to_generation_config(monkeypatch):
-    """A non-zero presence_penalty reaches generationConfig.presencePenalty."""
     captured = _capture_body(monkeypatch, presence_penalty = 0.7)
     assert captured["body"]["generationConfig"]["presencePenalty"] == 0.7
 
-    # Zero is omitted, matching top_k.
     captured = _capture_body(monkeypatch, presence_penalty = 0.0)
     assert "presencePenalty" not in captured["body"]["generationConfig"]
 
 
 def test_gemini25_flash_thinking_disabled_sets_budget_zero(monkeypatch):
-    """Gemini 2.5 Flash still uses thinkingBudget; 0 = off."""
     captured = _capture_body(
         monkeypatch,
         model = "gemini-2.5-flash",
@@ -312,8 +298,6 @@ def test_gemini25_flash_thinking_disabled_sets_budget_zero(monkeypatch):
 
 
 def test_gemini3_flash_thinking_disabled_uses_minimal_level(monkeypatch):
-    """Gemini 3 Flash uses thinkingLevel; "off" maps to minimal
-    (Gemini 3 cannot turn thinking fully off)."""
     captured = _capture_body(
         monkeypatch,
         model = "gemini-3.5-flash",
@@ -324,8 +308,7 @@ def test_gemini3_flash_thinking_disabled_uses_minimal_level(monkeypatch):
 
 
 def test_gemini25_pro_thinking_disabled_uses_small_budget(monkeypatch):
-    """Gemini 2.5 Pro 400s on thinkingBudget=0 ("only works in thinking
-    mode"); coerce to a small positive budget."""
+    """Gemini 2.5 Pro 400s on thinkingBudget=0, so a small positive budget is expected."""
     captured = _capture_body(
         monkeypatch,
         model = "gemini-2.5-pro",
@@ -336,8 +319,7 @@ def test_gemini25_pro_thinking_disabled_uses_small_budget(monkeypatch):
 
 
 def test_gemini3_pro_thinking_disabled_uses_low_level(monkeypatch):
-    """Gemini 3 Pro uses thinkingLevel and rejects 'minimal' (Pro tier), so
-    'off' coerces to 'low' (lowest the API accepts)."""
+    """Gemini 3 Pro's thinkingLevel rejects 'minimal', so 'off' coerces to 'low'."""
     for model in (
         "gemini-3.1-pro-preview",
         "gemini-3-pro-preview",
@@ -354,7 +336,6 @@ def test_gemini3_pro_thinking_disabled_uses_low_level(monkeypatch):
 
 
 def test_gemini25_flash_effort_levels_map_to_budgets(monkeypatch):
-    """Gemini 2.5 Flash retains the integer thinkingBudget ladder."""
     cases = {
         "minimal": 512,
         "low": 2048,
@@ -406,7 +387,19 @@ def test_gemini3_pro_passes_medium_through(monkeypatch):
         assert tc == {"thinkingLevel": "medium", "includeThoughts": True}, (model, tc)
 
 
-@pytest.mark.parametrize("model", ["gemini-3.7-flash", "gemini-3.8-flash", "gemini-4-argon"])
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gemini-3.7-flash",
+        "gemini-3.8-flash",
+        "gemini-4-argon",
+        "gemini-4-carbon",
+        "gemini-4-neon",
+        "gemini-4-hydrogen",
+        "gemini-4-pro",
+        "gemini-4.1-flash",
+    ],
+)
 @pytest.mark.parametrize(
     "kwargs",
     [
@@ -420,10 +413,268 @@ def test_new_gemini_thinking_floor(monkeypatch, model, kwargs):
     assert body["generationConfig"]["thinkingConfig"]["thinkingLevel"] == "low"
 
 
-@pytest.mark.parametrize("model", ["gemini-3.7-flash", "gemini-3.8-flash", "gemini-4-argon"])
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gemini-3.7-flash",
+        "gemini-3.8-flash",
+        "gemini-4-argon",
+        "gemini-4-carbon",
+        "gemini-4-neon",
+        "gemini-4-hydrogen",
+        "gemini-4-pro",
+        "gemini-4.1-flash",
+        "gemini-3.6-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "gemini-3-flash-preview",
+    ],
+)
 def test_new_gemini_rejects_presence_penalty(monkeypatch, model):
     body = _capture_body(monkeypatch, model = model, presence_penalty = 0.5)["body"]
     assert "presencePenalty" not in body["generationConfig"]
+
+
+def test_gemini_35_flash_still_forwards_presence_penalty(monkeypatch):
+    body = _capture_body(monkeypatch, model = "gemini-3.5-flash", presence_penalty = 0.5)["body"]
+    assert body["generationConfig"]["presencePenalty"] == 0.5
+
+
+def _drive_with_first_status(monkeypatch, model, first_error, **kwargs):
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content.decode("utf-8")))
+        if len(bodies) == 1:
+            return httpx.Response(400, json = {"error": {"code": 400, "message": first_error}})
+        return httpx.Response(
+            200,
+            content = _gemini_sse([_event([{"text": "ok"}])]),
+            headers = {"content-type": "text/event-stream"},
+        )
+
+    _mock_http(monkeypatch, handler)
+    lines: list[str] = []
+
+    async def run():
+        client = _make_gemini_client()
+        async for line in client.stream_chat_completion(
+            messages = [{"role": "user", "content": "hi"}], model = model, **kwargs
+        ):
+            lines.append(line)
+        await client.close()
+
+    _drive(run())
+    return bodies, "\n".join(lines)
+
+
+def test_gemini_retries_without_refused_presence_penalty(monkeypatch):
+    monkeypatch.setattr(ep_mod, "_gemini_penalty_refused", set())
+    bodies, out = _drive_with_first_status(
+        monkeypatch,
+        "gemini-3.1-pro-preview",
+        "Penalty is not enabled for this model",
+        presence_penalty = 0.5,
+        temperature = 0.7,
+    )
+    assert bodies[0]["generationConfig"]["presencePenalty"] == 0.5
+    assert len(bodies) == 2
+    assert "presencePenalty" not in bodies[1]["generationConfig"]
+    assert bodies[1]["generationConfig"]["temperature"] == 0.7
+    assert '"ok"' in out and "Penalty" not in out
+    assert "gemini-3.1-pro-preview" in ep_mod._gemini_penalty_refused
+    later = _capture_body(monkeypatch, model = "gemini-3.1-pro-preview", presence_penalty = 0.5)
+    assert "presencePenalty" not in later["body"]["generationConfig"]
+
+
+def test_gemini_other_400_is_not_retried(monkeypatch):
+    monkeypatch.setattr(ep_mod, "_gemini_penalty_refused", set())
+    bodies, out = _drive_with_first_status(
+        monkeypatch, "gemini-3.5-flash", "API key not valid", presence_penalty = 0.5
+    )
+    assert len(bodies) == 1
+    assert "API key not valid" in out
+    assert not ep_mod._gemini_penalty_refused
+
+
+_HIGH_DEMAND = {
+    "error": {
+        "code": 503,
+        "message": "This model is currently experiencing high demand.",
+        "status": "UNAVAILABLE",
+    }
+}
+
+
+def _drive_with_statuses(
+    monkeypatch,
+    statuses,
+    headers = None,
+):
+    sleeps: list[float] = []
+    requests: list[httpx.Request] = []
+
+    real_sleep = asyncio.sleep
+    owner = threading.get_ident()
+
+    async def fake_sleep(delay, *args, **kwargs):
+        if threading.get_ident() != owner:
+            return await real_sleep(delay, *args, **kwargs)
+        sleeps.append(delay)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        status = statuses[min(len(requests), len(statuses)) - 1]
+        if status == 200:
+            return httpx.Response(
+                200,
+                content = _gemini_sse([_event([{"text": "ok"}])]),
+                headers = {"content-type": "text/event-stream"},
+            )
+        return httpx.Response(status, json = _HIGH_DEMAND, headers = headers or {})
+
+    monkeypatch.setattr(ep_mod.asyncio, "sleep", fake_sleep)
+    _mock_http(monkeypatch, handler)
+    lines: list[str] = []
+
+    async def run():
+        client = _make_gemini_client()
+        async for line in client.stream_chat_completion(
+            messages = [{"role": "user", "content": "hi"}], model = "gemini-flash-latest"
+        ):
+            lines.append(line)
+        await client.close()
+
+    _drive(run())
+    return requests, sleeps, "\n".join(lines)
+
+
+def test_gemini_503_is_retried_until_the_stream_starts(monkeypatch):
+    requests, sleeps, out = _drive_with_statuses(monkeypatch, [503, 503, 200])
+    assert len(requests) == 3
+    assert len(sleeps) == 2 and 1.0 <= sleeps[0] <= 1.5 and 2.0 <= sleeps[1] <= 3.0
+    assert '"ok"' in out and "high demand" not in out
+
+
+def test_gemini_persistent_503_surfaces_after_bounded_retries(monkeypatch):
+    requests, sleeps, out = _drive_with_statuses(monkeypatch, [503])
+    assert len(requests) == 1 + len(ep_mod._GEMINI_RETRY_DELAYS_S)
+    assert len(sleeps) == len(ep_mod._GEMINI_RETRY_DELAYS_S)
+    assert "high demand" in out and '"code": "503"' in out
+
+
+def test_gemini_retry_after_is_honoured(monkeypatch):
+    requests, sleeps, out = _drive_with_statuses(monkeypatch, [503, 200], {"Retry-After": "3"})
+    assert len(requests) == 2 and sleeps == [3.0]
+    assert '"ok"' in out
+
+
+def test_gemini_http_date_retry_after_is_honoured(monkeypatch):
+    when = email.utils.formatdate(time.time() + 5, usegmt = True)
+    requests, sleeps, out = _drive_with_statuses(monkeypatch, [503, 200], {"Retry-After": when})
+    assert len(requests) == 2 and len(sleeps) == 1 and 3.0 <= sleeps[0] <= 5.0
+    assert '"ok"' in out
+
+
+def test_gemini_transient_retry_keeps_the_penalty_rewrite(monkeypatch):
+    monkeypatch.setattr(ep_mod, "_gemini_penalty_refused", set())
+
+    real_sleep = asyncio.sleep
+
+    async def fake_sleep(delay, *args, **kwargs):
+        return await real_sleep(0, *args, **kwargs)
+
+    monkeypatch.setattr(ep_mod.asyncio, "sleep", fake_sleep)
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content.decode("utf-8")))
+        if len(bodies) == 1:
+            return httpx.Response(
+                400, json = {"error": {"code": 400, "message": "Penalty is not enabled"}}
+            )
+        if len(bodies) == 2:
+            return httpx.Response(503, json = _HIGH_DEMAND)
+        return httpx.Response(
+            200,
+            content = _gemini_sse([_event([{"text": "ok"}])]),
+            headers = {"content-type": "text/event-stream"},
+        )
+
+    _mock_http(monkeypatch, handler)
+
+    async def run():
+        client = _make_gemini_client()
+        out = [
+            line
+            async for line in client.stream_chat_completion(
+                messages = [{"role": "user", "content": "hi"}],
+                model = "gemini-3.1-pro-preview",
+                presence_penalty = 0.5,
+            )
+        ]
+        await client.close()
+        return "\n".join(out)
+
+    out = _drive(run())
+    assert len(bodies) == 3
+    assert ["presencePenalty" in b["generationConfig"] for b in bodies] == [True, False, False]
+    assert '"ok"' in out
+
+
+def test_gemini_long_retry_after_surfaces_instead_of_waiting(monkeypatch):
+    requests, sleeps, out = _drive_with_statuses(monkeypatch, [503], {"Retry-After": "120"})
+    assert len(requests) == 1 and sleeps == []
+    assert '"retry_after": "120"' in out
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 429, 504])
+def test_gemini_non_transient_status_is_not_retried(monkeypatch, status):
+    requests, sleeps, _ = _drive_with_statuses(monkeypatch, [status, 200])
+    assert len(requests) == 1 and sleeps == []
+
+
+def test_gemini_error_inside_a_started_stream_is_not_retried(monkeypatch):
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(
+            200,
+            content = _gemini_sse([_event([{"text": "partial"}]), _HIGH_DEMAND]),
+            headers = {"content-type": "text/event-stream"},
+        )
+
+    _mock_http(monkeypatch, handler)
+
+    async def run():
+        client = _make_gemini_client()
+        out = [
+            line
+            async for line in client.stream_chat_completion(
+                messages = [{"role": "user", "content": "hi"}], model = "gemini-flash-latest"
+            )
+        ]
+        await client.close()
+        return "\n".join(out)
+
+    out = _drive(run())
+    assert len(calls) == 1
+    assert "partial" in out
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gemini-3.6-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "gemini-3-flash-preview",
+    ],
+)
+def test_gemini_no_penalty_models_keep_minimal_thinking(monkeypatch, model):
+    body = _capture_body(monkeypatch, model = model, reasoning_effort = "minimal")["body"]
+    assert body["generationConfig"]["thinkingConfig"]["thinkingLevel"] == "minimal"
 
 
 @pytest.mark.parametrize("requested,expected", [(8192, 4096), (1024, 1024)])
@@ -444,7 +695,6 @@ def test_gemini_nano_banana_search_grounding(monkeypatch):
 
 
 def test_gemini3_pro_minimal_effort_coerces_to_low(monkeypatch):
-    """Gemini 3 Pro rejects thinkingLevel="minimal", so use "low"."""
     captured = _capture_body(
         monkeypatch,
         model = "gemini-3.1-pro-preview",
@@ -465,7 +715,6 @@ def test_gemini3_flash_effort_none_maps_to_minimal(monkeypatch):
 
 
 def test_thinking_default_omits_thinking_config(monkeypatch):
-    """Google's server-side default applies when neither thinking knob is supplied."""
     captured = _capture_body(monkeypatch, model = "gemini-3.5-flash")
     gc = captured["body"]["generationConfig"]
     assert "thinkingConfig" not in gc, gc
@@ -552,7 +801,7 @@ def test_nano_banana_alias_routes_through_image_modalities(monkeypatch):
 
 
 def test_image_capable_model_without_image_pill_stays_text_only(monkeypatch):
-    """Forcing TEXT avoids billed images because Google image models default to text and image."""
+    """Forcing TEXT avoids billed images, since Google image models default to text and image."""
     captured = _capture_body(
         monkeypatch,
         model = "gemini-2.5-flash-image",
@@ -563,9 +812,6 @@ def test_image_capable_model_without_image_pill_stays_text_only(monkeypatch):
 
 
 def test_image_models_skip_thinking_config(monkeypatch):
-    """Image-tier ids have no visible thinking knob and must NOT forward
-    thinkingConfig even when stale UI state still sends `reasoning_effort` or
-    `enable_thinking=False`."""
     for model in (
         "gemini-2.5-flash-image",
         "gemini-3.1-flash-image-preview",
@@ -584,7 +830,6 @@ def test_image_models_skip_thinking_config(monkeypatch):
 
 
 def test_image_models_drop_code_execution(monkeypatch):
-    """Image-tier model ids drop codeExecution silently; only Gemini 3 image models accept googleSearch."""
     for model in (
         "gemini-2.5-flash-image",
         "gemini-3.1-flash-image-preview",
@@ -602,8 +847,6 @@ def test_image_models_drop_code_execution(monkeypatch):
 
 
 def test_gemini_35_pro_uses_thinking_level(monkeypatch):
-    """`gemini-3.5-pro` is Gemini 3 family and uses thinkingLevel (not
-    thinkingBudget). "Off" maps to "low" since Pro tier rejects "minimal"."""
     captured = _capture_body(
         monkeypatch,
         model = "gemini-3.5-pro",
@@ -614,9 +857,6 @@ def test_gemini_35_pro_uses_thinking_level(monkeypatch):
 
 
 def test_gemini3_image_models_allow_google_search(monkeypatch):
-    """Google documents Search grounding on the Gemini 3 image family
-    (gemini-3-pro-image-preview, gemini-3.1-flash-image-preview,
-    nano-banana-pro). codeExecution stays blocked on image mode."""
     for model in (
         "gemini-3-pro-image-preview",
         "gemini-3.1-flash-image-preview",
@@ -634,8 +874,6 @@ def test_gemini3_image_models_allow_google_search(monkeypatch):
 
 
 def test_legacy_image_models_block_google_search(monkeypatch):
-    """Older Gemini image ids (gemini-2.5-flash-image) still 400 on
-    `tools: [{googleSearch: {}}]`; backend keeps stripping it."""
     captured = _capture_body(
         monkeypatch,
         model = "gemini-2.5-flash-image",
@@ -645,9 +883,6 @@ def test_legacy_image_models_block_google_search(monkeypatch):
 
 
 def test_legacy_openai_base_url_normalized(monkeypatch):
-    """Saved Gemini providers with the legacy `/v1beta/openai` base (from
-    pre-PR OpenAI-compat plumbing) now point at the native endpoint without
-    the user re-saving the connection."""
     client = ExternalProviderClient(
         provider_type = "gemini",
         base_url = "https://generativelanguage.googleapis.com/v1beta/openai",
@@ -657,8 +892,7 @@ def test_legacy_openai_base_url_normalized(monkeypatch):
 
 
 def test_finish_reason_swaps_to_tool_calls_when_function_call_emitted(monkeypatch):
-    """Gemini emits finishReason="STOP" even for pure functionCall turns;
-    surface as `tool_calls` so OAI clients run the tool."""
+    """Gemini sends finishReason="STOP" even for pure functionCall turns."""
     sse = [_event([{"functionCall": {"name": "lookup", "args": {"k": "v"}}}])]
     lines = _collect(monkeypatch, sse)
     chunks = _parse_chunks(lines)
@@ -670,8 +904,6 @@ def test_finish_reason_swaps_to_tool_calls_when_function_call_emitted(monkeypatc
 
 
 def test_thought_signature_round_trips_into_gemini_function_call(monkeypatch):
-    """An assistant tool_call carrying `extra_content.google.thought_signature`
-    must echo it back as a sibling of the Gemini functionCall part."""
     captured = _capture_body(
         monkeypatch,
         messages = [
@@ -707,10 +939,71 @@ def test_thought_signature_round_trips_into_gemini_function_call(monkeypatch):
     assert fc_part.get("thoughtSignature") == "SIG-ABC", fc_part
 
 
+def _model_function_call_parts(captured) -> list[list[dict]]:
+    return [
+        [p for p in c["parts"] if "functionCall" in p]
+        for c in captured["body"]["contents"]
+        if c["role"] == "model"
+    ]
+
+
+def test_rag_autoinject_call_gets_the_dummy_thought_signature(monkeypatch):
+    """The RAG auto-inject call is Studio's own, and Gemini 3 400s on an unsigned functionCall."""
+    from core.inference.tools import build_synthetic_search_exchange
+
+    exchange = build_synthetic_search_exchange(
+        tool_name = "search_knowledge_base",
+        call_prefix = "rag_auto_",
+        status_label = "Searching documents",
+        query = "what does the file say",
+        text = "passage",
+        sources = [],
+    )
+    captured = _capture_body(
+        monkeypatch,
+        model = "gemini-3-flash-preview",
+        messages = [{"role": "user", "content": "what does the file say"}, *exchange["messages"]],
+    )
+    [[fc_part]] = _model_function_call_parts(captured)
+    assert fc_part["functionCall"]["id"].startswith("rag_auto_"), fc_part
+    assert fc_part["thoughtSignature"] == ep_mod._GEMINI_DUMMY_THOUGHT_SIGNATURE, fc_part
+
+
+def test_dummy_thought_signature_only_fills_an_unsigned_step(monkeypatch):
+    """Gemini signs only the first of parallel calls."""
+
+    def _call(call_id, sig = None):
+        call = {
+            "id": call_id,
+            "type": "function",
+            "function": {"name": "lookup", "arguments": "{}"},
+        }
+        if sig:
+            call["extra_content"] = {"google": {"thought_signature": sig}}
+        return call
+
+    def _results(*ids):
+        return [{"role": "tool", "tool_call_id": i, "name": "lookup", "content": "{}"} for i in ids]
+
+    captured = _capture_body(
+        monkeypatch,
+        messages = [
+            {"role": "user", "content": "lookup"},
+            {"role": "assistant", "content": "", "tool_calls": [_call("a", "SIG-A"), _call("b")]},
+            *_results("a", "b"),
+            {"role": "assistant", "content": "", "tool_calls": [_call("c"), _call("d")]},
+            *_results("c", "d"),
+        ],
+    )
+    signed, unsigned = _model_function_call_parts(captured)
+    assert [p.get("thoughtSignature") for p in signed] == ["SIG-A", None], signed
+    assert [p.get("thoughtSignature") for p in unsigned] == [
+        ep_mod._GEMINI_DUMMY_THOUGHT_SIGNATURE,
+        None,
+    ], unsigned
+
+
 def test_thought_signature_emitted_in_tool_call_delta(monkeypatch):
-    """A Gemini functionCall part with `thoughtSignature` must surface it on
-    the outbound OpenAI tool_calls delta via
-    `extra_content.google.thought_signature`."""
     sse = [
         _event(
             [
@@ -733,7 +1026,6 @@ def test_thought_signature_emitted_in_tool_call_delta(monkeypatch):
 
 
 def test_image_models_suppress_phantom_web_search_card(monkeypatch):
-    """Image-guard-dropped googleSearch must emit no web_search tool_start/tool_end, so no phantom card."""
     sse = [_event([{"text": "drawn"}])]
     lines = _collect(
         monkeypatch,
@@ -752,7 +1044,6 @@ def test_image_models_suppress_phantom_web_search_card(monkeypatch):
 
 
 def test_image_generation_tool_on_image_model_drops_text_tools(monkeypatch):
-    """TEXT+IMAGE responseModalities must drop codeExecution; Gemini rejects text code tools with images."""
     captured = _capture_body(
         monkeypatch,
         model = "gemini-2.5-flash-image",
@@ -767,8 +1058,6 @@ def test_image_generation_tool_on_image_model_drops_text_tools(monkeypatch):
 
 
 def test_prompt_feedback_block_reason_surfaces_as_error(monkeypatch):
-    """`promptFeedback.blockReason` with zero candidates must produce an error
-    chunk, not a silent empty assistant reply."""
     sse = [
         {
             "promptFeedback": {"blockReason": "SAFETY"},
@@ -781,7 +1070,6 @@ def test_prompt_feedback_block_reason_surfaces_as_error(monkeypatch):
 
 
 def test_usage_chunk_includes_thoughts_tokens(monkeypatch):
-    """Hidden thoughtsTokenCount is rolled into output_tokens so total_tokens reflects billable spend."""
     sse = [
         _event(
             [{"text": "ok"}],
@@ -798,7 +1086,6 @@ def test_usage_chunk_includes_thoughts_tokens(monkeypatch):
     assert usage_chunk is not None, chunks
     usage = usage_chunk["usage"]
     assert usage.get("prompt_tokens") == 10, usage
-    # candidates 5 + thoughts 20 = 25; total 35.
     assert usage.get("completion_tokens") == 25, usage
     assert usage.get("total_tokens") == 35, usage
 
@@ -827,7 +1114,6 @@ def test_omitted_tools_leaves_body_untouched(monkeypatch):
 
 
 def test_cached_content_pass_through(monkeypatch):
-    """A string cache id on enable_prompt_caching is forwarded verbatim."""
     cache_name = "cachedContents/abc123"
     captured = _capture_body(
         monkeypatch,
@@ -837,16 +1123,11 @@ def test_cached_content_pass_through(monkeypatch):
 
 
 def test_boolean_caching_does_not_set_cached_content(monkeypatch):
-    """Unsloth's existing True/False signals shouldn't fabricate a cache id."""
     captured = _capture_body(monkeypatch, enable_prompt_caching = True)
     assert "cachedContent" not in captured["body"]
 
 
-# ── image generation: request modalities + response translation ──────
-
-
 def test_image_generation_tool_sets_response_modalities_on_image_model(monkeypatch):
-    """image_generation sets responseModalities only on image-capable models; text-only models 400 on it."""
     captured = _capture_body(
         monkeypatch,
         model = "gemini-2.5-flash-image",
@@ -855,8 +1136,23 @@ def test_image_generation_tool_sets_response_modalities_on_image_model(monkeypat
     assert captured["body"]["generationConfig"]["responseModalities"] == ["TEXT", "IMAGE"]
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_native_vertex_requests_image_output_only_when_enabled(monkeypatch, enabled):
+    captured = _capture_body(
+        monkeypatch,
+        model = "gemini-3.1-flash-image",
+        base_url = "https://aiplatform.googleapis.com/v1/publishers/google",
+        enabled_tools = ["image_generation"] if enabled else [],
+    )
+    assert captured["body"]["generationConfig"]["responseModalities"] == (
+        ["TEXT", "IMAGE"] if enabled else ["TEXT"]
+    )
+    assert (
+        "/publishers/google/models/gemini-3.1-flash-image:streamGenerateContent" in captured["url"]
+    )
+
+
 def test_image_response_emits_image_b64_tool_event(monkeypatch):
-    """`inlineData` parts become a tool_end with image_b64 + image_mime."""
     fake_b64 = base64.b64encode(b"PNG-BYTES").decode()
     sse = [
         _event(
@@ -882,7 +1178,6 @@ def test_image_response_emits_image_b64_tool_event(monkeypatch):
 
 
 def test_function_call_response_translates_to_tool_calls_delta(monkeypatch):
-    """Gemini `functionCall` parts become OpenAI `tool_calls` delta chunks."""
     sse = [
         _event(
             [{"functionCall": {"name": "get_weather", "args": {"location": "Paris"}}}],
@@ -908,7 +1203,6 @@ def test_function_call_response_translates_to_tool_calls_delta(monkeypatch):
 
 
 def test_tool_message_translates_to_function_response_part(monkeypatch):
-    """role=tool follow-ups are rewritten to functionResponse parts."""
     messages = [
         {"role": "user", "content": "Weather?"},
         _assistant_call("get_weather", json.dumps({"location": "Paris"})),
@@ -938,9 +1232,7 @@ def test_tool_message_translates_to_function_response_part(monkeypatch):
 
 
 def test_parallel_function_calls_get_distinct_tool_call_indices(monkeypatch):
-    """Each emitted functionCall in one assistant turn needs its own
-    tool_calls[*].index. Hardcoding index=0 collapses parallel calls onto one
-    slot in OpenAI-style reassemblers."""
+    """A hardcoded index=0 would merge parallel calls into one slot in OpenAI-style reassemblers."""
     sse = [
         _event(
             [
@@ -967,7 +1259,6 @@ def test_parallel_function_calls_get_distinct_tool_call_indices(monkeypatch):
 
 
 def test_function_call_ids_forwarded_into_gemini_function_call_part(monkeypatch):
-    """OpenAI tool_call id rides functionCall.id so parallel calls disambiguate."""
     messages = [
         {"role": "user", "content": "x"},
         {
@@ -1015,7 +1306,6 @@ def test_function_call_ids_forwarded_into_gemini_function_call_part(monkeypatch)
 
 
 def test_parse_gemini_models_translates_native_catalog():
-    """Gemini's native /v1beta/models payload becomes OpenAI-shape entries."""
     payload = {
         "models": [
             {
@@ -1047,7 +1337,6 @@ def test_parse_gemini_models_translates_native_catalog():
 
 
 def test_code_execution_parts_translate_to_code_execution_tool_events(monkeypatch):
-    """executableCode + codeExecutionResult parts emit code_execution events."""
     sse = [
         _event(
             [
@@ -1072,12 +1361,10 @@ def test_code_execution_parts_translate_to_code_execution_tool_events(monkeypatc
     assert code_starts[0]["arguments"]["code"] == "print(2+2)"
     assert code_starts[0]["arguments"]["language"] == "python"
     assert len(code_ends) == 1, tool_events
-    # Shared tool_call_id lets the frontend pair them into one CodeExecutionToolUI block.
     assert code_starts[0]["tool_call_id"] == code_ends[0]["tool_call_id"]
 
 
 def test_code_execution_failure_outcome_surfaces_in_result(monkeypatch):
-    """OUTCOME_FAILED is prefixed onto the result text so the UI shows it."""
     sse = [
         _event(
             [
@@ -1104,7 +1391,6 @@ def test_code_execution_failure_outcome_surfaces_in_result(monkeypatch):
 
 
 def test_tool_message_recovers_name_from_tool_call_id(monkeypatch):
-    """When name is omitted, recover it from the matching tool_call_id."""
     messages = [
         {"role": "user", "content": "Weather?"},
         _assistant_call("get_weather", json.dumps({"location": "Paris"}), id = "call_xyz"),
@@ -1194,6 +1480,21 @@ def _turns_with_image(captured) -> list[bool]:
     ]
 
 
+@pytest.mark.parametrize(
+    "image_sizes, limit",
+    [([8] * 9, "8 images"), ([7_400_000, 7_400_000], "14 MiB")],
+)
+def test_an_over_budget_current_turn_does_not_reach_gemini(monkeypatch, image_sizes, limit):
+    parts = [{"type": "text", "text": "Compare these"}]
+    parts.extend(
+        _image_turns([bytes(size) for size in image_sizes])[i]["content"][1]
+        for i in range(0, len(image_sizes) * 2 - 1, 2)
+    )
+    messages = [{"role": "user", "content": parts}]
+    assert "body" not in _capture_body(monkeypatch, messages = messages)
+    assert any(limit in line for line in _collect(monkeypatch, [], messages = messages))
+
+
 def test_newest_image_survives_the_per_request_image_count_cap(monkeypatch):
     messages = _image_turns([f"JPG{idx}".encode() for idx in range(10)])
     captured = _capture_body(monkeypatch, messages = messages)
@@ -1204,9 +1505,6 @@ def test_newest_image_survives_the_per_request_image_byte_cap(monkeypatch):
     messages = _image_turns([bytes([idx]) * (5 * 1024 * 1024) for idx in range(3)])
     captured = _capture_body(monkeypatch, messages = messages)
     assert _turns_with_image(captured) == [False, True, True]
-
-
-# ── finish reason mapping ────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -1237,7 +1535,6 @@ def test_finish_reason_translation(monkeypatch, gemini_reason, openai_reason):
 
 
 def test_grounding_metadata_surfaces_as_tool_end_citations(monkeypatch):
-    """`groundingMetadata.groundingChunks[].web` -> tool_end result block."""
     sse = [
         _event(
             [{"text": "Answer with sources."}],
@@ -1271,8 +1568,6 @@ def test_grounding_metadata_surfaces_as_tool_end_citations(monkeypatch):
 
 
 def test_custom_gemini_proxy_base_url_not_rewritten():
-    """Only the Google-hosted /v1beta/openai base is normalized; a custom
-    gateway whose path ends in /openai must be left alone."""
     client = ExternalProviderClient(
         provider_type = "gemini",
         base_url = "https://proxy.example.com/team/openai",
@@ -1282,9 +1577,6 @@ def test_custom_gemini_proxy_base_url_not_rewritten():
 
 
 def test_custom_gemini_proxy_uses_openai_dispatch():
-    """Any non-Google Gemini base (LiteLLM, custom OpenAI-compat routers) must
-    route through the OpenAI-compatible forwarder, not the native translator.
-    Auth uses Authorization: Bearer ..., not x-goog-api-key."""
     for base in (
         "https://proxy.example.com/team/openai",
         "https://proxy.example.com/v1",
@@ -1302,7 +1594,6 @@ def test_custom_gemini_proxy_uses_openai_dispatch():
 
 
 def test_google_hosted_gemini_still_uses_native_dispatch():
-    """Google-hosted Gemini keeps native dispatch + x-goog-api-key auth."""
     client = ExternalProviderClient(
         provider_type = "gemini",
         base_url = "https://generativelanguage.googleapis.com/v1beta",
@@ -1314,9 +1605,7 @@ def test_google_hosted_gemini_still_uses_native_dispatch():
 
 
 def test_invalid_gemini_model_id_rejected_before_request(monkeypatch):
-    """Path-traversal model ids must be rejected before the URL is
-    interpolated, so the configured API key isn't sent to unintended Gemini
-    endpoints."""
+    """Path-traversal model ids could send the API key to unintended Gemini endpoints."""
 
     captured: list[httpx.Request] = []
 
@@ -1351,16 +1640,11 @@ def test_invalid_gemini_model_id_rejected_before_request(monkeypatch):
 
 
 def test_top_k_omitted_when_not_explicit_default_for_gemini(monkeypatch):
-    """top_k=None means "use provider default"; helper must not emit `topK` in
-    generationConfig when the caller didn't pass it."""
     captured = _capture_body(monkeypatch, top_k = None)
     assert "topK" not in captured["body"]["generationConfig"], captured["body"]
 
 
 def test_text_model_image_generation_tool_silently_dropped(monkeypatch):
-    """A stale `enabled_tools=["image_generation"]` on a text-only Gemini
-    model (e.g. gemini-2.5-flash) must NOT switch the request into image mode
-    -- Google's API 400s on responseModalities for text models."""
     captured = _capture_body(
         monkeypatch,
         model = "gemini-2.5-flash",
@@ -1371,9 +1655,6 @@ def test_text_model_image_generation_tool_silently_dropped(monkeypatch):
 
 
 def test_empty_text_part_with_thought_signature_emits_extra_content(monkeypatch):
-    """Gemini 3 can ship a content-free fragment whose only payload is
-    `thoughtSignature`. The translator must still surface it on a
-    delta.extra_content envelope so the next turn can replay it."""
     sse = [
         _event(
             [{"text": "answer"}, {"thoughtSignature": "SIG-FINAL"}],
@@ -1426,9 +1707,6 @@ def test_answer_part_boundaries_surface_even_when_unsigned(monkeypatch):
 
 
 def test_enable_prompt_caching_false_string_coerces_to_bool():
-    """Pre-PR the field was Optional[bool]; widening to Union[bool,str] must
-    preserve historical coercion so callers sending `"false"` still opt out of
-    caching."""
     from models.inference import ChatCompletionRequest
 
     msg = {"role": "user", "content": "hi"}
@@ -1461,7 +1739,6 @@ def test_enable_prompt_caching_false_string_coerces_to_bool():
 
 
 def test_legacy_google_openai_base_url_is_rewritten():
-    """The Google-hosted /v1beta/openai legacy base IS still rewritten."""
     client = ExternalProviderClient(
         provider_type = "gemini",
         base_url = "https://generativelanguage.googleapis.com/v1beta/openai",
@@ -1471,9 +1748,7 @@ def test_legacy_google_openai_base_url_is_rewritten():
 
 
 def test_remote_image_url_downloads_and_inlines_as_base64(monkeypatch):
-    """Round 14: arbitrary public HTTPS image URLs cannot be sent as Gemini
-    fileData (reserved for Files API URIs and YouTube). The translator must
-    fetch the bytes server-side and inline them as base64 inlineData."""
+    """Gemini fileData is reserved for Files API and YouTube URIs; other images are inlined."""
     image_bytes = b"FAKEPNGBYTES"
 
     async def fake_fetch(
@@ -1511,10 +1786,6 @@ def test_remote_image_url_downloads_and_inlines_as_base64(monkeypatch):
 
 
 def test_remote_image_url_dropped_when_fetch_returns_none(monkeypatch):
-    """Round 15: if the SSRF guard rejects the URL (private host, non-https,
-    oversize, non-image), the helper returns None and the image part is
-    silently dropped, not forwarded as raw bytes or a fileData fallback."""
-
     async def fake_fetch_reject(
         url,
         fallback_mime,
@@ -1544,7 +1815,6 @@ def test_remote_image_url_dropped_when_fetch_returns_none(monkeypatch):
 
 
 def test_safe_fetch_image_rejects_non_https():
-    """SSRF guard: only https URLs may be fetched."""
     res = asyncio.new_event_loop().run_until_complete(
         ep_mod._safe_fetch_image_for_gemini("http://cdn.example.com/x.png", "image/png")
     )
@@ -1552,8 +1822,6 @@ def test_safe_fetch_image_rejects_non_https():
 
 
 def test_safe_fetch_image_rejects_loopback_ip_literal():
-    """SSRF guard: refuse loopback / private IP literals before any network
-    call."""
     for url in (
         "https://127.0.0.1/x.png",
         "https://[::1]/x.png",
@@ -1568,7 +1836,6 @@ def test_safe_fetch_image_rejects_loopback_ip_literal():
 
 
 def test_safe_fetch_image_rejects_resolved_private_host(monkeypatch):
-    """SSRF guard: if a hostname resolves to a private IP, refuse."""
     import socket
 
     def fake_getaddrinfo(host, *_args, **_kwargs):
@@ -1582,9 +1849,6 @@ def test_safe_fetch_image_rejects_resolved_private_host(monkeypatch):
 
 
 def test_youtube_and_files_api_uris_stay_as_file_data(monkeypatch):
-    """Round 14: YouTube URLs and generativelanguage.googleapis.com Files API
-    URIs are the documented `fileData.fileUri` paths and must NOT be
-    downloaded; arbitrary public URLs do get fetched."""
     captured: dict = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -1638,8 +1902,6 @@ def test_youtube_and_files_api_uris_stay_as_file_data(monkeypatch):
 
 
 def test_tool_use_prompt_tokens_added_to_input_tokens(monkeypatch):
-    """`toolUsePromptTokenCount` must roll into the OpenAI prompt total --
-    else tool turns silently undercount input tokens."""
     sse = [
         _event(
             [{"text": "result"}],
@@ -1663,9 +1925,6 @@ def test_tool_use_prompt_tokens_added_to_input_tokens(monkeypatch):
 
 
 def test_usage_chunk_reasoning_tokens_surfaced(monkeypatch):
-    """thoughtsTokenCount must surface as
-    completion_tokens_details.reasoning_tokens in the emitted OpenAI usage
-    chunk."""
     sse = [
         _event(
             [{"text": "ok"}],
@@ -1682,9 +1941,6 @@ def test_usage_chunk_reasoning_tokens_surfaced(monkeypatch):
 
 
 def test_prompt_block_pairs_web_search_tool_end(monkeypatch):
-    """When `promptFeedback.blockReason` triggers after the synthetic
-    web_search tool_start, the helper must emit a matching tool_end so the UI
-    doesn't leave a "searching..." spinner stuck on screen."""
     sse = [
         {"promptFeedback": {"blockReason": "SAFETY"}},
     ]
@@ -1706,9 +1962,6 @@ def test_prompt_block_pairs_web_search_tool_end(monkeypatch):
 
 
 def test_code_execution_tool_events_stow_native_part(monkeypatch):
-    """executableCode / codeExecutionResult must round-trip native ids and
-    thoughtSignature in google.native_part so follow-up turns can replay
-    Gemini's required history shape."""
     sse = [
         _event(
             [
@@ -1756,8 +2009,6 @@ def test_code_execution_tool_events_stow_native_part(monkeypatch):
 
 
 def test_inline_image_tool_end_carries_thought_signature(monkeypatch):
-    """Inline image parts with thoughtSignature must persist it on the emitted
-    tool_end so Gemini 3 image editing can echo it back."""
     sse = [
         _event(
             [
@@ -1782,7 +2033,6 @@ def test_inline_image_tool_end_carries_thought_signature(monkeypatch):
     image_ends = [e for e in tool_events if e.get("type") == "tool_end" and e.get("image_b64")]
     assert image_ends, tool_events
     assert image_ends[0]["google"]["thought_signature"] == "SIG-IMG"
-    # Multi-turn edits replay inlineData with its thoughtSignature from google.native_part.parts.
     native = image_ends[0]["google"]["native_part"]
     image_parts = native["parts"]
     assert image_parts[0]["inlineData"]["mimeType"] == "image/png"
@@ -1791,9 +2041,6 @@ def test_inline_image_tool_end_carries_thought_signature(monkeypatch):
 
 
 def test_code_execution_plot_attaches_inline_image_native_part(monkeypatch):
-    """A code_execution turn that returns a matplotlib plot must stow the
-    plot's inlineData on the secondary tool_end so the follow-up turn can
-    replay the image alongside executableCode and codeExecutionResult."""
     plot_data = base64.b64encode(b"PLOT").decode()
     sse = [
         _event(
@@ -1821,7 +2068,6 @@ def test_code_execution_plot_attaches_inline_image_native_part(monkeypatch):
     code_ends = [
         e for e in tool_events if e.get("type") == "tool_end" and e.get("tool_call_id") == "code_a"
     ]
-    # The plot tool_end needs native inlineData so the frontend merge keeps all parts on one card.
     assert len(code_ends) == 2, code_ends
     image_end = next(
         (e for e in code_ends if "__IMAGES__:" in (e.get("result") or "")),
@@ -1835,8 +2081,6 @@ def test_code_execution_plot_attaches_inline_image_native_part(monkeypatch):
 
 
 def test_text_chunk_carries_thought_signature(monkeypatch):
-    """Text parts with thoughtSignature surface it on delta.extra_content so
-    frontend persistence can replay it on the follow-up turn."""
     sse = [
         _event(
             [{"text": "hello", "thoughtSignature": "SIG-TEXT"}],
@@ -1859,8 +2103,6 @@ def test_text_chunk_carries_thought_signature(monkeypatch):
 
 
 def test_openai_tools_translated_into_function_declarations(monkeypatch):
-    """Standard ChatCompletionRequest.tools must be forwarded into Gemini's
-    tools[].functionDeclarations envelope."""
     captured = _capture_body(
         monkeypatch,
         tools = _tools(
@@ -1888,7 +2130,6 @@ def test_openai_tools_translated_into_function_declarations(monkeypatch):
 
 
 def test_tool_choice_auto_maps_to_function_calling_mode_auto(monkeypatch):
-    """tool_choice="auto" maps to toolConfig.functionCallingConfig.mode."""
     captured = _capture_body(
         monkeypatch,
         tools = _tools(name = "noop", parameters = {"type": "object"}),
@@ -1900,8 +2141,6 @@ def test_tool_choice_auto_maps_to_function_calling_mode_auto(monkeypatch):
 
 
 def test_code_exec_inline_image_attaches_to_code_execution_card(monkeypatch):
-    """A codeExecution inline plot attaches to the code_execution tool_end card via the __IMAGES__
-    marker."""
     sse = [
         _event(
             [
@@ -1948,7 +2187,6 @@ def test_code_exec_inline_image_attaches_to_code_execution_card(monkeypatch):
 
 
 def test_code_execution_tool_call_replays_native_executable_code(monkeypatch):
-    """code_execution tool_call replays stored native_part parts, not a generic functionCall."""
     captured = _capture_body(
         monkeypatch,
         messages = [
@@ -2001,7 +2239,6 @@ def test_code_execution_tool_call_replays_native_executable_code(monkeypatch):
 
 
 def test_image_generation_tool_call_replays_native_inline_data(monkeypatch):
-    """image_generation tool_call replays its stored inlineData as a native part, not functionCall."""
     pixel = base64.b64encode(b"PNG").decode()
     captured = _capture_body(
         monkeypatch,
@@ -2051,7 +2288,7 @@ def test_image_generation_tool_call_replays_native_inline_data(monkeypatch):
 
 
 def test_assistant_text_thought_signature_replays_on_outbound_text_part(monkeypatch):
-    """Replayed thought_signature lands on the last text part; Gemini 3 rejects dropped signatures."""
+    """Gemini 3 rejects dropped thought signatures."""
     captured = _capture_body(
         monkeypatch,
         messages = [
@@ -2147,7 +2384,6 @@ def test_assistant_thought_parts_replay_exact_boundaries_before_answer(monkeypat
 
 
 def test_function_declarations_strip_openai_only_schema_keys(monkeypatch):
-    """Gemini rejects OpenAI-only schema keys like additionalProperties and $schema; they are stripped."""
     captured = _capture_body(
         monkeypatch,
         tools = [
@@ -2186,7 +2422,6 @@ def test_function_declarations_strip_openai_only_schema_keys(monkeypatch):
 
 
 def test_function_declarations_inline_local_refs_into_gemini_schema(monkeypatch):
-    """Gemini's schema subset has no $ref, so local #/$defs pointers must be inlined, not dropped to {}."""
     captured = _capture_body(
         monkeypatch,
         tools = [
@@ -2229,8 +2464,6 @@ def test_function_declarations_inline_local_refs_into_gemini_schema(monkeypatch)
 
 
 def test_function_declarations_inline_local_refs_in_anyof_and_items(monkeypatch):
-    """The recursive inliner must reach through `anyOf` branches and `items`
-    (array element schemas), not just top-level property refs."""
     captured = _capture_body(
         monkeypatch,
         tools = [
@@ -2268,7 +2501,6 @@ def test_function_declarations_inline_local_refs_in_anyof_and_items(monkeypatch)
     assert decls is not None
     params = decls[0]["parameters"]
     primary = params["properties"]["primary"]
-    # anyOf [X, null] collapses to inline X with nullable: true.
     assert primary.get("nullable") is True
     assert primary.get("type") == "object"
     assert primary.get("properties", {}).get("zip", {}).get("type") == "string"
@@ -2279,9 +2511,6 @@ def test_function_declarations_inline_local_refs_in_anyof_and_items(monkeypatch)
 
 
 def test_function_declarations_self_referential_schema_terminates(monkeypatch):
-    """Self-referential / cyclic JSON Schemas (a `Node` with `children:
-    [Node]`) must not infinite-loop. The inliner tracks the set of refs in
-    flight and short-circuits to `{}` on a cycle."""
     captured = _capture_body(
         monkeypatch,
         tools = [
@@ -2319,7 +2548,7 @@ def test_function_declarations_self_referential_schema_terminates(monkeypatch):
 
 
 def test_gemini_native_skips_orphan_function_response_for_dropped_builtin(monkeypatch):
-    """Replies to dropped synthetic builtins are dropped too, or an orphan functionResponse 400s Gemini."""
+    """An orphan functionResponse for a dropped builtin would 400 Gemini."""
     from models.inference import ChatCompletionRequest
     from routes.inference import _build_external_messages
 
@@ -2356,7 +2585,6 @@ def test_gemini_native_skips_orphan_function_response_for_dropped_builtin(monkey
 
 
 def test_gemini_native_skips_orphan_function_response_for_native_part_replay(monkeypatch):
-    """Replies to native-replayed code_execution/image_generation calls must not become functionResponse."""
     captured = _capture_body(
         monkeypatch,
         messages = [
@@ -2417,7 +2645,6 @@ def test_gemini_native_skips_orphan_function_response_for_native_part_replay(mon
 
 
 def test_gemini_native_part_falls_back_to_args_google(monkeypatch):
-    """native_part also round-trips via function.arguments.google, so replay must fall back to it."""
     import json as _json
 
     captured = _capture_body(
@@ -2466,7 +2693,6 @@ def test_gemini_native_part_falls_back_to_args_google(monkeypatch):
 
 
 def test_gemini_native_skips_synthetic_server_builtin_replay(monkeypatch):
-    """Marked server builtins without a native part must be skipped, not replayed as a fake functionCall."""
     from models.inference import ChatCompletionRequest
     from routes.inference import _build_external_messages
 
@@ -2503,7 +2729,6 @@ def test_gemini_native_skips_synthetic_server_builtin_replay(monkeypatch):
 
 
 def test_chat_message_extra_content_round_trips_through_validation():
-    """ChatMessage must declare extra_content; Pydantic otherwise drops it during validation."""
     from models.inference import ChatCompletionRequest
     from routes.inference import _build_external_messages
 
@@ -2537,7 +2762,6 @@ def test_chat_message_extra_content_round_trips_through_validation():
     )
     assistant_out = built[1]
     assert assistant_out["extra_content"] == {"google": {"thought_signature": "SIG-TEXT"}}
-    # thought_signature is Gemini-only; other providers must not get extra_content.
     built_openai = _build_external_messages(
         req.messages,
         supports_vision = True,
@@ -2555,8 +2779,6 @@ def test_chat_message_extra_content_round_trips_through_validation():
 
 
 def test_metadata_only_gemini_assistant_turn_survives_external_message_build():
-    """Gemini can finish with a signed thought summary and no visible answer.
-    Preserve that metadata-only assistant turn for the next native Gemini request."""
     from models.inference import ChatCompletionRequest
     from routes.inference import _build_external_messages
 
@@ -2608,7 +2830,6 @@ def test_metadata_only_gemini_assistant_turn_survives_external_message_build():
 
 
 def test_parallel_tool_results_group_into_one_user_block(monkeypatch):
-    """Consecutive role=tool messages merge into one user block, not separate user turns."""
     captured = _capture_body(
         monkeypatch,
         messages = [
@@ -2658,7 +2879,6 @@ def test_parallel_tool_results_group_into_one_user_block(monkeypatch):
 
 
 def test_function_schema_nullable_type_array_flattens(monkeypatch):
-    """Gemini rejects union type arrays, so a type list with null must flatten to type plus nullable."""
     captured = _capture_body(
         monkeypatch,
         tools = _tools(
@@ -2681,7 +2901,6 @@ def test_function_schema_nullable_type_array_flattens(monkeypatch):
 
 
 def test_image_picker_model_with_search_off_pill_strips_text_tools(monkeypatch):
-    """Legacy image model ids reject googleSearch and thinkingConfig even with the Images pill off."""
     captured = _capture_body(
         monkeypatch,
         model = "gemini-2.5-flash-image",
@@ -2694,8 +2913,6 @@ def test_image_picker_model_with_search_off_pill_strips_text_tools(monkeypatch):
 
 
 def test_image_models_drop_function_declarations(monkeypatch):
-    """Image-mode requests cannot mix tools with responseModalities, so
-    user-supplied function declarations must be dropped."""
     captured = _capture_body(
         monkeypatch,
         model = "gemini-2.5-flash-image",
@@ -2707,15 +2924,12 @@ def test_image_models_drop_function_declarations(monkeypatch):
 
 
 def test_safe_fetch_image_rejects_malformed_bracketed_url():
-    """Round 17: bracketed IPv6 garbage like `https://[bad/x.png` makes
-    urlparse raise ValueError. The fetch helper must catch it and drop the
-    image rather than crashing the request mid-build."""
     res = _drive(ep_mod._safe_fetch_image_for_gemini("https://[bad/x.png", "image/png"))
     assert res is None
 
 
 def test_safe_fetch_image_pins_validated_ip_no_hostname_in_request(monkeypatch):
-    """Image fetch pins the validated IP in the URL; re-resolving the hostname would allow DNS rebinding."""
+    """Re-resolving the hostname would allow DNS rebinding."""
     import socket
 
     captured: dict = {"requests": []}
@@ -2772,7 +2986,6 @@ def test_safe_fetch_image_pins_validated_ip_no_hostname_in_request(monkeypatch):
     res = _drive(ep_mod._safe_fetch_image_for_gemini("https://cdn.example.com/x.png", "image/png"))
     assert res is not None
     assert res[0] == "image/png"
-    # Must connect to the pinned IP, not re-resolve the hostname (DNS rebinding).
     assert any("8.8.8.8" in r["url"] for r in captured["requests"]), captured
     assert all("cdn.example.com" not in r["url"] for r in captured["requests"]), captured
     # Host header keeps the hostname for vhost/SNI.
@@ -2786,9 +2999,7 @@ def test_safe_fetch_image_pins_validated_ip_no_hostname_in_request(monkeypatch):
 def test_safe_fetch_image_carries_the_addresses_only_on_a_direct_request(
     monkeypatch, configured, bypassed, proxied
 ):
-    """The URL pins the first validated address and all of them reach the connection,
-    where the fallback happens; a proxied request carries none. Routing is decided on
-    the hostname, since the pinned URL's IP matches no NO_PROXY entry."""
+    """Proxy routing is decided on the hostname, since the pinned IP matches no NO_PROXY entry."""
     import socket
     import urllib.error
     import urllib.request
@@ -2824,7 +3035,7 @@ def test_safe_fetch_image_carries_the_addresses_only_on_a_direct_request(
     monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
     proxies = {"https": "http://proxy.corp:3128"} if configured else {}
     monkeypatch.setattr(urllib.request, "getproxies", lambda: proxies)
-    # Bracketed host is the pinned IP: NO_PROXY matching it but not the hostname splits urllib's decision.
+    # The bracketed host is the pinned IP; a bypass matching only it would split urllib's decision.
     monkeypatch.setattr(urllib.request, "proxy_bypass", lambda host: bypassed or host[0] == "[")
     monkeypatch.setattr("urllib.request.build_opener", fake_build_opener)
 
@@ -2840,8 +3051,6 @@ def test_safe_fetch_image_carries_the_addresses_only_on_a_direct_request(
 
 
 def test_safe_fetch_image_redirect_to_private_host_rejected(monkeypatch):
-    """Round 17: each redirect hop must re-validate the new host. A public hop
-    that redirects to an internal address must be dropped."""
     import socket
     import urllib.error
 
@@ -2893,7 +3102,6 @@ def test_safe_fetch_image_redirect_to_private_host_rejected(monkeypatch):
 
 
 def test_files_api_substring_url_not_misclassified_as_filedata(monkeypatch):
-    """A CDN URL that merely contains the Files API host text must go through safe fetch, not fileData."""
     captured_outbound: dict = {}
     fetch_calls: list[str] = []
 
@@ -2960,7 +3168,6 @@ def test_files_api_substring_url_not_misclassified_as_filedata(monkeypatch):
 
 
 def test_function_schema_anyof_null_variant_flattens_to_nullable(monkeypatch):
-    """Gemini rejects type null inside anyOf; a singleton-plus-null union must collapse to nullable true."""
     captured = _capture_body(
         monkeypatch,
         tools = _tools(
@@ -2984,7 +3191,6 @@ def test_function_schema_anyof_null_variant_flattens_to_nullable(monkeypatch):
 
 
 def test_legacy_gemini3_pro_medium_coerced_to_high(monkeypatch):
-    """Legacy Gemini 3 Pro accepted only low/high, so stale medium state must map to high."""
     captured = _capture_body(
         monkeypatch,
         model = "gemini-3-pro-preview",
@@ -3009,7 +3215,6 @@ def test_gemini_3_1_pro_medium_passes_through(monkeypatch):
 
 
 def test_tool_calls_extra_content_stripped_for_non_native_gemini():
-    """Strip Gemini thought signatures because non-native providers reject `extra_content`."""
     from models.inference import ChatCompletionRequest
     from routes.inference import _build_external_messages
 
@@ -3060,7 +3265,6 @@ def test_tool_calls_extra_content_stripped_for_non_native_gemini():
 
 
 def test_user_function_named_with_server_tool_arg_not_dropped(monkeypatch):
-    """A user function is dropped for a _server_tool argument only when its name is also a builtin name."""
     items = _capture_responses_input(
         monkeypatch,
         [
@@ -3095,8 +3299,6 @@ def test_user_function_named_with_server_tool_arg_not_dropped(monkeypatch):
 
 
 def test_builtin_named_with_server_tool_marker_dropped(monkeypatch):
-    """Round 17 control: a builtin (web_search) tagged with `_server_tool:
-    true` continues to be filtered from outbound history."""
     items = _capture_responses_input(
         monkeypatch,
         [
@@ -3112,7 +3314,6 @@ def test_builtin_named_with_server_tool_marker_dropped(monkeypatch):
 
 
 def test_gemini_tool_choice_none_disables_hosted_builtins(monkeypatch):
-    """tool_choice none must also drop hosted Google Search and code execution from the Gemini body."""
     captured = _capture_body(
         monkeypatch,
         enabled_tools = ["web_search", "code_execution"],
@@ -3122,8 +3323,6 @@ def test_gemini_tool_choice_none_disables_hosted_builtins(monkeypatch):
 
 
 def test_gemini_tool_choice_none_disables_function_declarations(monkeypatch):
-    """Round 18: `tool_choice="none"` must drop user function declarations as
-    well as hosted builtins from the Gemini body."""
     captured = _capture_body(
         monkeypatch,
         tool_choice = "none",
@@ -3133,9 +3332,7 @@ def test_gemini_tool_choice_none_disables_function_declarations(monkeypatch):
 
 
 def test_schema_anyof_multitype_with_null_keeps_anyof_and_nullable(monkeypatch):
-    """Round 18: multi-branch unions with null (e.g. `Union[str, int, None]`)
-    must keep the slim anyOf without the null branch and add `nullable: true`;
-    Gemini rejects `{"type":"null"}` inside anyOf."""
+    """Gemini rejects {"type":"null"} inside anyOf."""
     captured = _capture_body(
         monkeypatch,
         tools = _tools(
@@ -3157,9 +3354,6 @@ def test_schema_anyof_multitype_with_null_keeps_anyof_and_nullable(monkeypatch):
 
 
 def test_safe_fetch_image_redirect_malformed_url_no_crash(monkeypatch):
-    """Round 18: when the upstream 302 Location is a malformed bracketed-IPv6
-    URL, the helper must return None instead of letting a urlparse ValueError
-    abort the chat stream."""
     import socket
     import urllib.error
 
@@ -3201,14 +3395,12 @@ def test_safe_fetch_image_redirect_malformed_url_no_crash(monkeypatch):
 
 
 def test_safe_fetch_image_malformed_port_no_crash():
-    """Round 18: a URL with a non-numeric port (`https://h:bad/x.png`) must
-    not raise; urlparse's port property lazily ValueErrors."""
+    """urlparse's port property raises ValueError lazily."""
     res = _drive(ep_mod._safe_fetch_image_for_gemini("https://example.com:bad/x.png", "image/png"))
     assert res is None
 
 
 def test_safe_fetch_image_missing_content_type_uses_fallback(monkeypatch):
-    """An image response without Content-Type must use the URL-extension fallback MIME, not be dropped."""
     import socket
 
     original_getaddrinfo = socket.getaddrinfo
@@ -3261,7 +3453,6 @@ def test_safe_fetch_image_missing_content_type_uses_fallback(monkeypatch):
 
 
 def test_anthropic_translates_openai_tool_calls_into_tool_use_blocks(monkeypatch):
-    """OpenAI tool_calls must become tool_use blocks and role=tool replies become tool_result blocks."""
     captured: dict = {"messages": None}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -3322,7 +3513,6 @@ def test_anthropic_translates_openai_tool_calls_into_tool_use_blocks(monkeypatch
 
 
 def test_unmarked_user_web_search_function_survives_serialization():
-    """Unmarked user web_search function survives; only _server_tool-marked builtin cards are dropped."""
     from models.inference import ChatCompletionRequest
     from routes.inference import _build_external_messages
 
@@ -3345,7 +3535,6 @@ def test_unmarked_user_web_search_function_survives_serialization():
 
 
 def test_marked_server_builtin_dropped_from_build_external_messages():
-    """A marked image_generation card must be dropped entirely when forwarded, since an orphan call 400s."""
     from models.inference import ChatCompletionRequest
     from routes.inference import _build_external_messages
 
@@ -3356,7 +3545,6 @@ def test_marked_server_builtin_dropped_from_build_external_messages():
         "stream": True,
     }
     req = ChatCompletionRequest.model_validate(payload)
-    # Non-native providers drop marked builtin tool_calls; a message left empty disappears.
     for provider_type, base_url in [
         ("openai", None),
         ("gemini", "https://litellm.example/v1"),
@@ -3383,9 +3571,6 @@ def test_marked_server_builtin_dropped_from_build_external_messages():
 
 
 def test_openai_responses_tool_choice_none_drops_hosted_tools(monkeypatch):
-    """Round 18: `tool_choice="none"` must also drop hosted OpenAI Responses
-    builtins (web_search, code execution shell, image generation), not just
-    user function tools."""
     captured: dict = {"body": None}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -3422,9 +3607,6 @@ def test_openai_responses_tool_choice_none_drops_hosted_tools(monkeypatch):
 
 
 def test_anthropic_tool_choice_none_drops_hosted_tools(monkeypatch):
-    """Round 19: tool_choice="none" must opt out of Anthropic hosted builtins
-    (web_search, web_fetch, code_execution) like it does for Gemini and OpenAI
-    Responses."""
     captured: dict = {"body": None}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -3461,9 +3643,6 @@ def test_anthropic_tool_choice_none_drops_hosted_tools(monkeypatch):
 
 
 def test_openrouter_tool_choice_none_drops_web_plugin(monkeypatch):
-    """Round 19: tool_choice="none" must drop the OpenRouter web plugin so a
-    request that opted out of tool use doesn't still trigger hosted web
-    search."""
     captured: dict = {"body": None}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -3500,9 +3679,6 @@ def test_openrouter_tool_choice_none_drops_web_plugin(monkeypatch):
 
 
 def test_kimi_tool_choice_none_skips_web_search_helper(monkeypatch):
-    """Round 19: when tool_choice="none" plus enabled_tools=["web_search"] on
-    Kimi, the dispatcher must NOT route into `_stream_kimi_web_search`. Falling
-    through to the generic OAI-compat path is expected."""
     routed_to_helper = {"called": False}
 
     real_helper = ExternalProviderClient._stream_kimi_web_search
@@ -3556,9 +3732,6 @@ def test_kimi_tool_choice_none_skips_web_search_helper(monkeypatch):
 
 
 def test_user_code_execution_function_not_dropped():
-    """Round 19: a user-declared function literally named `code_execution` with
-    normal `code` arguments must survive `_build_external_messages` -- round
-    17's shape heuristic dropped it, breaking function-calling round-trips."""
     from models.inference import ChatCompletionRequest
     from routes.inference import _build_external_messages
 
@@ -3581,7 +3754,6 @@ def test_user_code_execution_function_not_dropped():
 
 
 def test_native_part_code_execution_treated_as_server_side():
-    """Cards with args.google.native_part and no _server_tool marker are synthetic and must be dropped."""
     from models.inference import ChatCompletionRequest
     from routes.inference import _build_external_messages
 
@@ -3612,10 +3784,34 @@ def test_native_part_code_execution_treated_as_server_side():
     assert result == [] or all(not (m.get("tool_calls") or []) for m in result), result
 
 
+def test_codex_history_drops_gemini_cards_but_keeps_local_calls():
+    """The Responses API wants an output for every function_call, and a Gemini card has none."""
+    from core.inference.openai_codex_client import _responses_input
+    from models.inference import ChatCompletionRequest
+    from routes.inference import _build_external_messages
+
+    card = json.dumps({"google": {"native_part": {"executableCode": {"code": "print(1)"}}}})
+    messages = [
+        _assistant_call("code_execution", card, id = "call_card", content = "It is 1."),
+        {"role": "tool", "tool_call_id": "call_card", "content": "1"},
+        _assistant_call("web_search", '{"query": "x"}', id = "call_local"),
+        {"role": "tool", "tool_call_id": "call_local", "content": "found"},
+    ]
+    req = ChatCompletionRequest.model_validate({"model": "gpt-5.5", "messages": messages})
+    built = _build_external_messages(req.messages, True, provider_type = "openai_codex")
+    _, items = _responses_input(built)
+    assert [i.get("call_id", i["type"]) for i in items] == ["message", "call_local", "call_local"]
+
+
+def test_gemini_accepts_builtin_named_call_with_non_object_google_argument(monkeypatch):
+    call = _assistant_call("web_search", '{"query": "x", "google": "maps"}')
+    captured = _capture_body(monkeypatch, messages = [{"role": "user", "content": "hi"}, call])
+    [part] = captured["body"]["contents"][1]["parts"]
+    assert part["functionCall"]["args"]["google"] == "maps"
+
+
 def test_remote_image_fetch_attempt_cap_includes_failures(monkeypatch):
-    """Round 19: the per-request image fetch count cap must count ATTEMPTS,
-    not just successes. Otherwise a request with 100 failing/slow URLs runs 100
-    fetches each up to the 15s timeout."""
+    """The image fetch cap counts attempts, so failing URLs cannot each run up to the timeout."""
     fetch_calls: list[str] = []
 
     async def fake_fetch(
@@ -3671,9 +3867,6 @@ def test_remote_image_fetch_attempt_cap_includes_failures(monkeypatch):
 
 
 def test_orphan_function_call_output_dropped_when_call_skipped(monkeypatch):
-    """Round 19: when a marked server-side builtin `function_call` is dropped
-    from OpenAI Responses input items, the matching role=tool follow-up must
-    also be dropped to avoid an orphan `function_call_output`."""
     items = _capture_responses_input(
         monkeypatch,
         [
@@ -3697,7 +3890,6 @@ def test_orphan_function_call_output_dropped_when_call_skipped(monkeypatch):
 
 
 def test_schema_multitype_union_with_null_preserves_anyof(monkeypatch):
-    """A type list with string, integer and null must become anyOf of both plus nullable, not one branch."""
     captured = _capture_body(
         monkeypatch,
         tools = _tools(
@@ -3718,8 +3910,6 @@ def test_schema_multitype_union_with_null_preserves_anyof(monkeypatch):
 
 
 def test_invalid_gemini_model_rejected_before_image_fetch(monkeypatch):
-    """Round 19: invalid Gemini model IDs are rejected at the top of
-    `_stream_gemini`, BEFORE any user-controlled remote image fetch runs."""
     fetch_calls: list[str] = []
 
     async def fake_fetch(
@@ -3769,7 +3959,6 @@ def test_invalid_gemini_model_rejected_before_image_fetch(monkeypatch):
 
 
 def test_empty_assistant_turn_skipped_after_synthetic_tool_calls_dropped():
-    """An empty assistant turn left after dropping synthetic builtin calls must be skipped entirely."""
     from models.inference import ChatCompletionRequest
     from routes.inference import _build_external_messages
 
@@ -3794,7 +3983,6 @@ def test_empty_assistant_turn_skipped_after_synthetic_tool_calls_dropped():
 
 
 def test_role_tool_dropped_when_matching_synthetic_call_filtered():
-    """Filtered synthetic tool_calls take their role=tool replies with them, leaving no orphan result."""
     from models.inference import ChatCompletionRequest
     from routes.inference import _build_external_messages
 
@@ -3824,10 +4012,37 @@ def test_role_tool_dropped_when_matching_synthetic_call_filtered():
     assert roles == ["user"], result
 
 
+@pytest.mark.parametrize("error", [{}, {"code": 502, "message": "Network connection lost."}])
+def test_openrouter_hosted_web_search_closes_before_provider_error(monkeypatch, error):
+    content = _gemini_sse([{"error": None}, {"error": error}]) + b"data: [DONE]\n\n"
+    _mock_http(monkeypatch, lambda _request: httpx.Response(200, content = content))
+
+    async def run():
+        client = ExternalProviderClient(
+            provider_type = "openrouter",
+            base_url = "https://openrouter.ai/api/v1",
+            api_key = "sk-or-test",
+        )
+        return [
+            json.loads(line[6:])
+            async for line in client.stream_chat_completion(
+                messages = [{"role": "user", "content": "hi"}],
+                model = "openai/gpt-5.5",
+                enabled_tools = ["web_search"],
+            )
+            if line.startswith("data: {")
+        ]
+
+    start, null_error, end, failure = _drive(run())
+    assert start["_toolEvent"]["type"] == "tool_start"
+    assert null_error == {"error": None}
+    assert end["_toolEvent"]["type"] == "tool_end"
+    assert end["_toolEvent"]["tool_call_id"] == start["_toolEvent"]["tool_call_id"]
+    assert "interrupted" in end["_toolEvent"]["result"]
+    assert failure == {"error": error}
+
+
 def test_openrouter_no_synthetic_web_search_event_on_tool_choice_none(monkeypatch):
-    """Round 20: OpenRouter dispatcher must not emit synthetic web_search
-    tool_start / tool_end events when tool_choice="none"; otherwise the chat UI
-    shows a search card for a search that never happened."""
     captured_events: list[dict] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -3879,7 +4094,6 @@ def test_openrouter_no_synthetic_web_search_event_on_tool_choice_none(monkeypatc
 
 
 def test_anthropic_role_tool_list_content_translates_to_tool_result(monkeypatch):
-    """Role=tool list content must become an Anthropic tool_result block, never a role=tool message."""
     captured: dict = {"messages": None}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -3934,9 +4148,6 @@ def test_anthropic_role_tool_list_content_translates_to_tool_result(monkeypatch)
 
 
 def test_data_url_non_image_mime_dropped(monkeypatch):
-    """Round 20: a `data:text/html;base64,...` image_url must be dropped from
-    the Gemini body, not forwarded as `inlineData.mimeType="text/html"` which
-    Gemini rejects."""
     captured = _capture_body(
         monkeypatch,
         messages = [
@@ -3959,8 +4170,6 @@ def test_data_url_non_image_mime_dropped(monkeypatch):
 
 
 def test_youtube_filedata_uses_video_mime(monkeypatch):
-    """Round 20: YouTube `fileData.fileUri` must declare a video mimeType, not
-    `image/jpeg` guessed from the URL path."""
     captured = _capture_body(
         monkeypatch,
         messages = [
@@ -3985,7 +4194,7 @@ def test_youtube_filedata_uses_video_mime(monkeypatch):
 
 
 def test_openai_responses_assistant_text_serialized_before_function_call(monkeypatch):
-    """Assistant text is serialized before its function_call, matching response.output order."""
+    """Assistant text precedes its function_call, matching response.output order."""
     items = _capture_responses_input(
         monkeypatch,
         [
@@ -4005,7 +4214,6 @@ def test_openai_responses_assistant_text_serialized_before_function_call(monkeyp
 
 
 def test_gemini_tool_choice_none_disables_image_generation(monkeypatch):
-    """tool_choice none must also disable implicit image generation, so no image output is billed."""
     captured = _capture_body(
         monkeypatch,
         model = "gemini-2.5-flash-image",
@@ -4017,7 +4225,7 @@ def test_gemini_tool_choice_none_disables_image_generation(monkeypatch):
 
 
 def test_gemini_forced_function_tool_choice_drops_hosted_builtins(monkeypatch):
-    """Forced-function tool_choice drops hosted tools too; toolConfig only constrains user functions."""
+    """Forced-function tool_choice drops hosted tools; toolConfig only constrains user functions."""
     captured = _capture_body(
         monkeypatch,
         enabled_tools = ["web_search", "code_execution"],
@@ -4034,9 +4242,119 @@ def test_gemini_forced_function_tool_choice_drops_hosted_builtins(monkeypatch):
     assert "functionDeclarations" in tool_kinds, body
 
 
+@pytest.mark.parametrize(
+    ("enabled_tools", "with_functions", "base_url", "expect_flag"),
+    [
+        (["code_execution"], True, _GEMINI_API, True),
+        (["web_search"], True, _GEMINI_API, True),
+        (["code_execution"], False, _GEMINI_API, False),
+        ([], True, _GEMINI_API, False),
+        (["code_execution"], True, "https://aiplatform.googleapis.com/v1/publishers/google", False),
+    ],
+    ids = ["code+functions", "search+functions", "code-only", "functions-only", "vertex"],
+)
+def test_gemini_hosted_tools_beside_functions_send_server_side_invocations(
+    monkeypatch, enabled_tools, with_functions, base_url, expect_flag
+):
+    """The Gemini API 400s on hosted tools plus functionDeclarations without the flag; Vertex rejects it."""
+    captured = _capture_body(
+        monkeypatch,
+        model = "gemini-3.5-flash",
+        enabled_tools = enabled_tools,
+        tools = _tools(name = "search_knowledge_base", parameters = {"type": "object"})
+        if with_functions
+        else None,
+        tool_choice = "auto" if with_functions else None,
+        base_url = base_url,
+    )
+    body = captured["body"]
+    tool_config = body.get("toolConfig") or {}
+    assert tool_config.get("includeServerSideToolInvocations", False) is expect_flag, body
+    if with_functions:
+        assert tool_config["functionCallingConfig"] == {"mode": "AUTO"}, body
+
+
+def test_studio_loop_keeps_gemini_code_output_beside_a_signed_preamble(monkeypatch):
+    """The signed preamble's native text replaces the turn's content on replay."""
+    from core.inference import studio_tool_loop as loop_mod
+    from core.inference.external_tool_transport import OAICompatTransport
+    from core.inference.studio_tool_loop import (
+        ToolLoopPolicy,
+        ToolLoopRun,
+        stream_with_studio_tools,
+    )
+
+    first = [
+        {"text": "Computing first.", "thoughtSignature": "SIG-TEXT"},
+        {
+            "executableCode": {"id": "code_a", "language": "PYTHON", "code": "print(2**61 - 1)"},
+            "thoughtSignature": "SIG-CODE",
+        },
+        {
+            "codeExecutionResult": {
+                "id": "code_a",
+                "outcome": "OUTCOME_OK",
+                "output": "2305843009213693951\n",
+            }
+        },
+        {
+            "functionCall": {"id": "call_1", "name": "web_search", "args": {"query": "M61"}},
+            "thoughtSignature": "SIG-CALL",
+        },
+    ]
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content.decode("utf-8")))
+        parts = first if len(bodies) == 1 else [{"text": "done"}]
+        return httpx.Response(
+            200, content = _gemini_sse([_event(parts)]), headers = {"content-type": "text/event-stream"}
+        )
+
+    _mock_http(monkeypatch, handler)
+    monkeypatch.setattr(loop_mod, "execute_tool", lambda name, arguments, **kwargs: "SEARCH-RESULT")
+    monkeypatch.setattr(loop_mod, "build_rag_autoinject", lambda *a, **k: None)
+    monkeypatch.setattr(loop_mod, "is_high_risk_tool_call", lambda name, args: False)
+
+    async def run():
+        client = _make_gemini_client()
+        transport = OAICompatTransport(
+            client, model = "gemini-3.5-flash", enabled_tools = ["code_execution"], stream = True
+        )
+        async for _ in stream_with_studio_tools(
+            transport,
+            run = ToolLoopRun(messages = [{"role": "user", "content": "go"}], session_id = "s1"),
+            policy = ToolLoopPolicy(
+                tools = _tools(name = "web_search", parameters = {"type": "object"}),
+                max_calls = 5,
+                timeout = 60,
+                permission_mode = "off",
+                confirm_calls = False,
+                bypass_permissions = False,
+                rag_scope = None,
+            ),
+            cancel_event = threading.Event(),
+        ):
+            pass
+        await client.close()
+
+    _drive(run())
+    assert len(bodies) == 2, bodies
+    assert bodies[1]["toolConfig"]["includeServerSideToolInvocations"] is True, bodies[1]
+    model_parts = [c for c in bodies[1]["contents"] if c["role"] == "model"][-1]["parts"]
+    assert model_parts[0] == {
+        "text": "Computing first.",
+        "thoughtSignature": "SIG-TEXT",
+    }, model_parts
+    replayed_text = "".join(p.get("text", "") for p in model_parts)
+    assert (
+        "print(2**61 - 1)" in replayed_text and "2305843009213693951" in replayed_text
+    ), model_parts
+    assert model_parts[-1]["functionCall"]["id"] == "call_1", model_parts
+    assert model_parts[-1]["thoughtSignature"] == "SIG-CALL", model_parts
+
+
 def test_gemini_forced_function_tool_choice_drops_image_generation(monkeypatch):
-    """Round 21: forced-function `tool_choice` must also flip the implicit
-    image-generation hosted tool off on image-tier models."""
     captured = _capture_body(
         monkeypatch,
         model = "gemini-2.5-flash-image",
@@ -4052,8 +4370,7 @@ def test_gemini_forced_function_tool_choice_drops_image_generation(monkeypatch):
 
 
 def test_gemini_code_execution_native_part_list_replays_per_part_signatures(monkeypatch):
-    """Each native subpart keeps its own thoughtSignature; Gemini 3 rejects a signature on the wrong
-    part."""
+    """Gemini 3 rejects a thoughtSignature on the wrong part."""
     history = [
         {"role": "user", "content": "plot 1+1"},
         {
@@ -4109,12 +4426,10 @@ def test_gemini_code_execution_native_part_list_replays_per_part_signatures(monk
     result_parts = [p for p in parts if "codeExecutionResult" in p]
     assert exec_parts and result_parts, parts
     assert exec_parts[0].get("thoughtSignature") == "SIG-EXEC", exec_parts[0]
-    # Unsigned parts must not inherit a neighbour's signature.
     assert "thoughtSignature" not in result_parts[0], result_parts[0]
 
 
 def test_gemini_code_execution_legacy_merged_signature_only_on_executable(monkeypatch):
-    """Legacy merged native_part with one top-level thoughtSignature attaches it only to executableCode."""
     history = [
         {"role": "user", "content": "plot 1+1"},
         {
@@ -4166,7 +4481,6 @@ def test_gemini_code_execution_legacy_merged_signature_only_on_executable(monkey
 
 
 def test_gemini_role_tool_list_content_flattens_to_result_text(monkeypatch):
-    """Role=tool list content flattens to plain result text inside functionResponse.response.result."""
     history = [
         {"role": "user", "content": "look up"},
         _assistant_call("lookup", json.dumps({"q": "x"})),
@@ -4193,8 +4507,6 @@ def test_gemini_role_tool_list_content_flattens_to_result_text(monkeypatch):
 
 
 def test_safe_fetch_image_threads_per_request_byte_budget(monkeypatch):
-    """The per-request byte budget reaches the image fetch so an oversize Content-Length is refused
-    early."""
     import socket
 
     captured: dict = {"reads": 0, "content_length_seen": None}
@@ -4218,7 +4530,6 @@ def test_safe_fetch_image_threads_per_request_byte_budget(monkeypatch):
 
     class _StubResp:
         status = 200
-        # Declared 5 MiB vs a 1 MiB remaining budget.
         headers = {
             "content-type": "image/png",
             "content-length": str(5 * 1024 * 1024),
@@ -4256,7 +4567,6 @@ def test_safe_fetch_image_threads_per_request_byte_budget(monkeypatch):
 
 
 def test_openai_chat_delta_type_includes_tool_calls_and_extra_content():
-    """OpenAIChatDelta in api.ts must expose tool_calls and extra_content for typed Gemini stream fields."""
     import os
 
     here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -4269,7 +4579,6 @@ def test_openai_chat_delta_type_includes_tool_calls_and_extra_content():
 
 
 def test_anthropic_forced_function_tool_choice_drops_hosted_tools(monkeypatch):
-    """Forced-function tool_choice must also drop Anthropic hosted web_search, web_fetch and code tools."""
     captured: dict = {"body": None}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -4312,9 +4621,6 @@ def test_anthropic_forced_function_tool_choice_drops_hosted_tools(monkeypatch):
 
 
 def test_openrouter_forced_function_tool_choice_drops_web_plugin(monkeypatch):
-    """Round 22: forced-function tool_choice must drop the OpenRouter web
-    plugin too — caller pinned a user function, so OpenRouter must not attach
-    the hosted web-search plugin."""
     captured: dict = {"body": None}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -4354,7 +4660,6 @@ def test_openrouter_forced_function_tool_choice_drops_web_plugin(monkeypatch):
 
 
 def test_kimi_forced_function_tool_choice_skips_web_search_helper(monkeypatch):
-    """Forced-function tool_choice on Kimi must not route into the hosted web_search helper."""
     routed_to_helper = {"called": False}
 
     async def fake_helper(self, *args, **kwargs):  # noqa: ARG001
@@ -4403,7 +4708,6 @@ def test_kimi_forced_function_tool_choice_skips_web_search_helper(monkeypatch):
 
 
 def test_openai_responses_forced_function_tool_choice_drops_hosted_tools(monkeypatch):
-    """Forced-function tool_choice on Responses drops hosted builtins but keeps user function tools."""
     captured: dict = {"body": None}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -4446,14 +4750,12 @@ def test_openai_responses_forced_function_tool_choice_drops_hosted_tools(monkeyp
     assert not (hosted_seen & hosted_types), body
     user_function_seen = any(isinstance(t, dict) and t.get("type") == "function" for t in tools)
     assert user_function_seen, body
-    # Responses API shape: {type: function, name}.
     tc = body.get("tool_choice")
     assert isinstance(tc, dict) and tc.get("type") == "function", body
     assert tc.get("name") == "lookup_record", body
 
 
 def test_strip_provider_synthetic_tool_history_drops_text_only_extra_content():
-    """Gemini-only extra_content on a text reply is stripped before a local llama-server sees it."""
     from routes.inference import _strip_provider_synthetic_tool_history
 
     messages = [
@@ -4473,7 +4775,7 @@ def test_strip_provider_synthetic_tool_history_drops_text_only_extra_content():
 
 
 def test_validate_and_resolve_host_blocks_shared_address_space():
-    """CGNAT 100.64.0.0/10 is not is_private nor is_global; the SSRF gate must check not is_global."""
+    """CGNAT 100.64.0.0/10 is neither is_private nor is_global, so check not is_global."""
     import socket as _socket
     from core.inference import tools as _tools
 
@@ -4502,7 +4804,6 @@ def test_validate_and_resolve_host_blocks_shared_address_space():
 
 
 def test_gemini_custom_oai_compat_base_skips_native_allowlist():
-    """Custom OAI-compatible Gemini bases skip the native allowlist, so proxy-prefixed model IDs survive."""
     import asyncio as _asyncio
 
     from routes import providers as _providers
@@ -4546,7 +4847,6 @@ def test_gemini_custom_oai_compat_base_skips_native_allowlist():
 
 
 def test_strip_provider_synthetic_tool_history_drops_synthetic_only():
-    """Synthetic builtin tool history is stripped before llama-server; real user-function calls are kept."""
     from routes.inference import _strip_provider_synthetic_tool_history
 
     messages = [
@@ -4604,9 +4904,7 @@ def test_strip_provider_synthetic_tool_history_drops_synthetic_only():
 
 
 def test_strip_provider_synthetic_tool_history_drops_empty_assistant():
-    """If every tool_call was synthetic and the assistant turn had no content,
-    the entire turn must be dropped (llama-server rejects empty assistant
-    messages with no tool_calls)."""
+    """llama-server rejects empty assistant messages."""
     from routes.inference import _strip_provider_synthetic_tool_history
 
     messages = [
@@ -4649,7 +4947,6 @@ def test_strip_provider_synthetic_tool_history_drops_empty_assistant():
 
 
 def test_openrouter_no_synthetic_web_search_event_on_forced_function_tool_choice(monkeypatch):
-    """Forced-function tool_choice on OpenRouter emits no synthetic web_search card, since no plugin ran."""
     captured_events: list[dict] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -4722,7 +5019,7 @@ def test_gemini_2_5_still_uses_thinking_budget(monkeypatch, model):
 
 
 def test_gemini_3_pro_floor_is_low_not_minimal(monkeypatch):
-    """Pro has no `minimal` level, so thinking off floors at `low`."""
+    """Gemini 3 Pro has no `minimal` level."""
     body = _capture_body(
         monkeypatch,
         model = "gemini-3.1-pro-preview",

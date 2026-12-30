@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** For engines whose MediaRecorder cannot encode audio: WebKitGTK yields zero-byte recordings
- *  (#9543). Raw PCM to WAV, which the STT backend forwards untouched. */
+/** WebKitGTK MediaRecorder records 0 bytes (#9543): send WAV. */
 
 export interface RecordedDataEvent {
   readonly data: Blob;
@@ -25,14 +24,10 @@ export interface SegmentRecorder {
   ): void;
 }
 
-// A container the engine can only advertise if it has a working audio encoder.
 const OPUS_MIME_TYPES = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus"];
-// Apple WebKit also advertises only audio/mp4 but does encode; the platform tells it from WebKitGTK.
+// Apple WebKit encodes but lists only audio/mp4; platform excludes WebKitGTK.
 const APPLE_WEBKIT = /iPad|iPhone|iPod|Macintosh|Mac OS X/;
 
-/** Whether this engine's MediaRecorder claims it can encode audio; `start()` may still refuse.
- *  Kept a capability test rather than a Linux check so every engine that does work keeps
- *  recording as it does today, and only the broken one takes the PCM path. */
 export function mediaRecorderCanEncodeAudio(
   isTypeSupported: (type: string) => boolean = (type) =>
     typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(type),
@@ -44,14 +39,11 @@ export function mediaRecorderCanEncodeAudio(
   return APPLE_WEBKIT.test(userAgent);
 }
 
-// Whisper's own rate: the smallest WAV that costs the backend no resample.
 const TARGET_SAMPLE_RATE = 16_000;
-// About 256ms per callback: few main-thread wakeups, yet a stop cuts promptly.
 const BUFFER_FRAMES = 4096;
 const BYTES_PER_SAMPLE = 2;
 const WAV_HEADER_BYTES = 44;
 
-/** The backend forwards a WAV untouched, so it is the cheapest and most accepted upload. */
 export function encodeWav(
   samples: Float32Array,
   sampleRate: number,
@@ -68,17 +60,16 @@ export function encodeWav(
   view.setUint32(4, 36 + dataBytes, true);
   writeAscii(8, "WAVE");
   writeAscii(12, "fmt ");
-  view.setUint32(16, 16, true); // PCM header length
-  view.setUint16(20, 1, true); // uncompressed PCM
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
   view.setUint16(22, 1, true); // mono
   view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * BYTES_PER_SAMPLE, true); // byte rate
-  view.setUint16(32, BYTES_PER_SAMPLE, true); // block align
-  view.setUint16(34, 8 * BYTES_PER_SAMPLE, true); // bits per sample
+  view.setUint32(28, sampleRate * BYTES_PER_SAMPLE, true);
+  view.setUint16(32, BYTES_PER_SAMPLE, true);
+  view.setUint16(34, 8 * BYTES_PER_SAMPLE, true);
   writeAscii(36, "data");
   view.setUint32(40, dataBytes, true);
   for (let index = 0; index < samples.length; index += 1) {
-    // Clamp: out-of-range samples wrap to the opposite sign as a loud click.
     const sample = Math.min(1, Math.max(-1, samples[index]));
     view.setInt16(
       WAV_HEADER_BYTES + index * BYTES_PER_SAMPLE,
@@ -97,18 +88,30 @@ function createAudioContext(): AudioContext {
   try {
     return new Ctx({ sampleRate: TARGET_SAMPLE_RATE });
   } catch {
-    // Some engines only open at device rate; the backend resamples, and secondsWithin() covers the size.
     return new Ctx();
   }
 }
 
-/** ScriptProcessorNode, not AudioWorklet: a worklet needs a separate module URL for little gain. */
 export class PcmRecorder implements SegmentRecorder {
   readonly mimeType = "audio/wav";
   readonly sampleRate: number;
+
+  static isSupported(): boolean {
+    return (
+      typeof window !== "undefined" &&
+      window.isSecureContext &&
+      typeof (
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: unknown })
+          .webkitAudioContext
+      ) === "function" &&
+      navigator.mediaDevices?.getUserMedia !== undefined
+    );
+  }
+  maxBytes = Number.POSITIVE_INFINITY;
   private recordingState: RecordingState = "inactive";
   private readonly context: AudioContext;
-  private readonly source: MediaStreamAudioSourceNode;
+  private source: MediaStreamAudioSourceNode;
   private readonly processor: ScriptProcessorNode;
   private readonly sink: GainNode;
   private readonly chunks: Float32Array[] = [];
@@ -127,11 +130,11 @@ export class PcmRecorder implements SegmentRecorder {
     this.processor.addEventListener("audioprocess", (event) => {
       if (this.recordingState !== "recording") return;
       const input = event.inputBuffer.getChannelData(0);
-      // getChannelData's buffer is reused for the next callback, so copy it.
+      // Copy reused buffer.
       this.chunks.push(new Float32Array(input));
       this.frames += input.length;
     });
-    // A ScriptProcessorNode only runs while it reaches a destination; route through a silent gain.
+    // A ScriptProcessorNode only runs if it reaches a destination.
     this.sink = this.context.createGain();
     this.sink.gain.value = 0;
     this.source.connect(this.processor);
@@ -143,7 +146,29 @@ export class PcmRecorder implements SegmentRecorder {
     return this.recordingState;
   }
 
-  /** Seconds that fit in `maxBytes`, less a second of slack for the buffer still in flight. */
+  get recordedSeconds(): number {
+    return this.frames / this.sampleRate;
+  }
+
+  pause(): void {
+    if (this.recordingState !== "recording") return;
+    this.recordingState = "paused";
+    this.source.disconnect();
+  }
+
+  resume(stream: MediaStream): void {
+    if (this.recordingState !== "paused") return;
+    this.source = this.context.createMediaStreamSource(stream);
+    this.source.connect(this.processor);
+    this.recordingState = "recording";
+    this.context.resume().catch(() => {
+    });
+  }
+
+  bytesFor(seconds: number): number {
+    return WAV_HEADER_BYTES + Math.ceil(seconds * this.sampleRate) * BYTES_PER_SAMPLE;
+  }
+
   secondsWithin(maxBytes: number): number {
     const bytesPerSecond = this.sampleRate * BYTES_PER_SAMPLE;
     return Math.max(
@@ -174,29 +199,29 @@ export class PcmRecorder implements SegmentRecorder {
     this.stopListeners.push({ listener, once: options?.once === true });
   }
 
-  /** `timesliceMs` is ignored; it exists only for MediaRecorder parity. */
   start(_timesliceMs?: number): void {
     if (this.recordingState !== "inactive") return;
     this.recordingState = "recording";
-    // Started before a user gesture on some engines; a suspended context delivers no audioprocess callbacks at all.
     this.context.resume().catch(() => {
-      // Already running, or resumed on its own once the mic was granted.
+      // Running or self-resumed on mic grant.
     });
   }
 
   stop(): void {
     if (this.recordingState === "inactive") return;
     this.recordingState = "inactive";
-    const samples = new Float32Array(this.frames);
+    const fit = Math.floor((this.maxBytes - WAV_HEADER_BYTES) / BYTES_PER_SAMPLE);
+    const samples = new Float32Array(Math.max(0, Math.min(this.frames, fit)));
     let offset = 0;
     for (const chunk of this.chunks) {
-      samples.set(chunk, offset);
-      offset += chunk.length;
+      if (offset >= samples.length) break;
+      const part = chunk.subarray(0, samples.length - offset);
+      samples.set(part, offset);
+      offset += part.length;
     }
     this.chunks.length = 0;
     this.frames = 0;
     this.teardown();
-    // A tap shorter than one callback yields nothing, which callers read as silence.
     const data =
       samples.length === 0
         ? new Blob([])
@@ -207,19 +232,31 @@ export class PcmRecorder implements SegmentRecorder {
     for (const listener of this.dataListeners) listener(event);
     const stopEvent = new Event("stop");
     const listeners = this.stopListeners.slice();
-    // Drop one-shot listeners before dispatch: a stop handler starts the next segment and adds more.
+    // Drop `once` listeners first: stop handlers add more.
     for (let index = this.stopListeners.length - 1; index >= 0; index -= 1) {
       if (this.stopListeners[index].once) this.stopListeners.splice(index, 1);
     }
     for (const entry of listeners) entry.listener(stopEvent);
   }
 
+  discard(): void {
+    if (this.tornDown) return;
+    this.recordingState = "inactive";
+    this.chunks.length = 0;
+    this.frames = 0;
+    this.teardown();
+  }
+
+  private tornDown = false;
+
   private teardown(): void {
+    if (this.tornDown) return;
+    this.tornDown = true;
     this.source.disconnect();
     this.processor.disconnect();
     this.sink.disconnect();
     this.context.close().catch(() => {
-      // A closing or already-closed context is harmless.
+      // Already closing or closed.
     });
   }
 }
@@ -228,9 +265,9 @@ type RecorderListener = ((event: RecordedDataEvent) => void) &
   ((event: Event) => void);
 
 let mediaRecorderRefusedStart = false;
+let pcmRefused = false;
 
-/** A MediaRecorder that becomes a PcmRecorder if `start()` is refused: WebKitGTK advertises Opus,
- *  then throws NotSupportedError without gst-plugins-bad's `uritranscodebin` (#11939). */
+/** Without uritranscodebin, WebKitGTK may offer Opus but refuse start() (#11939). */
 class StartFallbackRecorder implements SegmentRecorder {
   private recorder: SegmentRecorder;
   private readonly stream: MediaStream;
@@ -269,7 +306,7 @@ class StartFallbackRecorder implements SegmentRecorder {
     try {
       this.recorder.start(timesliceMs);
     } catch (error) {
-      // An ended stream is refused with the same error name and is not the engine's fault.
+      // Ended streams also get NotSupportedError: rethrow.
       if (
         (error as { name?: unknown } | null)?.name !== "NotSupportedError" ||
         !this.stream.active
@@ -290,14 +327,21 @@ class StartFallbackRecorder implements SegmentRecorder {
   }
 }
 
-/** A recorder for `stream`: MediaRecorder where it encodes, PCM where it does not. `mimeType`
- *  is the MediaRecorder preference and is unused on the PCM path, which always makes WAV. */
 export function createAudioRecorder(
   stream: MediaStream,
   mimeType?: string,
+  preferWav = false,
 ): SegmentRecorder {
   if (mediaRecorderRefusedStart || !mediaRecorderCanEncodeAudio()) {
     return new PcmRecorder(stream);
+  }
+  if (preferWav && !pcmRefused) {
+    try {
+      return new PcmRecorder(stream);
+    } catch {
+      // Firefox: no 16 kHz graph for a microphone with another rate.
+      pcmRefused = true;
+    }
   }
   return new StartFallbackRecorder(stream, mimeType);
 }

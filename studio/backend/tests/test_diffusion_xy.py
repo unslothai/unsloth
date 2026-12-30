@@ -63,6 +63,27 @@ def test_seed_axis_sets_each_cell_seed():
     assert [c.request.seed for c in plan.cells] == [7, 8]
 
 
+@pytest.mark.parametrize("seed_on_x", [True, False])
+def test_random_seed_axis_is_fixed_per_position_and_saved(monkeypatch, seed_on_x):
+    monkeypatch.delenv("UNSLOTH_XY_FIX_AXIS_SEEDS", raising = False)
+    seeds = {"field": "seed", "values": [-1, 0, "-1"]}
+    steps = {"field": "steps", "values": [4, 8]}
+    req = _req(xy = {"x": seeds if seed_on_x else steps, "y": steps if seed_on_x else seeds})
+    plan = diffusion_xy.expand(req, rng = random.Random(7))
+    rng = random.Random(7)
+    expected = [rng.randrange(2**32), 0, rng.randrange(2**32)]
+    for cell in plan.cells:
+        seed = expected[cell.ix if seed_on_x else cell.iy]
+        assert cell.request.seed == seed
+        assert f"Seed: {seed}" in cell.label
+    saved = plan.describe([req.xy.x, req.xy.y])["x" if seed_on_x else "y"]
+    assert saved["values"] == expected
+    assert saved["labels"] == [f"Seed: {s}" for s in expected]
+    monkeypatch.setenv("UNSLOTH_XY_FIX_AXIS_SEEDS", "0")
+    legacy = diffusion_xy.expand(req)
+    assert [c.request.seed for c in legacy.cells].count(None) == 4
+
+
 def test_sampler_axis_uses_display_labels():
     plan = diffusion_xy.expand(
         _req(xy = {"x": {"field": "sampler", "values": ["default", "euler", "dpmpp_2m"]}})
@@ -374,7 +395,8 @@ def test_string_zero_lora_weight_drops_the_adapter_and_renders_last():
             xy = {"x": {"field": "lora_weight", "index": 0, "values": ["0", "1"]}},
         )
     )
-    assert [c.request.loras for c in plan.cells][0] is None
+    # [] (none), not None: an omitted list renders with the adapters the model was loaded with.
+    assert [c.request.loras for c in plan.cells][0] == []
     assert plan.order == [1, 0]
 
 
@@ -470,3 +492,40 @@ def test_grid_stop_is_keyed_on_the_stable_account_id(monkeypatch):
     # Scope moves from None to the owner's id once the first managed account exists.
     monkeypatch.setattr(routes_inference.account_access, "account_scope", lambda: "something-else")
     assert routes_inference._stop_xy_grids() is True and ticket.cancelled()
+
+
+def test_cells_are_shrunk_off_the_event_loop(client, monkeypatch):
+    import asyncio
+
+    import core.inference.diffusion as diffusion_module
+    from PIL import Image
+
+    client.post(
+        "/api/inference/images/load",
+        json = {"model_path": "x/z-image", "gguf_filename": "q.gguf"},
+    )
+    backend = diffusion_module.get_diffusion_backend()
+    backend.generate = lambda **kwargs: {
+        "images": [Image.new("RGB", (64, 64), "gray")],
+        "seed": kwargs["seed"],
+        "repo_id": "x/z-image",
+        "workflow": "txt2img",
+    }
+    on_loop = []
+    original = diffusion_xy.fit_cell
+
+    def _fit_cell(image, plan):
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(True)
+        except RuntimeError:
+            on_loop.append(False)
+        return original(image, plan)
+
+    monkeypatch.setattr(diffusion_xy, "fit_cell", _fit_cell)
+    resp = client.post(
+        "/api/inference/images/generate",
+        json = {"prompt": "a sloth", "seed": 3, "xy": {"x": {"field": "steps", "values": [2, 4]}}},
+    )
+    assert resp.status_code == 200, resp.text
+    assert on_loop == [False, False]

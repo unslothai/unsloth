@@ -16,9 +16,11 @@ if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
 from core.inference.passthrough_healing import (  # noqa: E402
+    OpenAIChunkHealer,
     StreamToolCallHealer,
     heal_gate,
     heal_openai_message,
+    minimax_m3_format,
     nudge_enabled,
     nudge_messages,
     native_tool_format,
@@ -44,6 +46,120 @@ BASH_COMMAND_TOOL = {
 }
 XML_BASH = '<tool_call>{"name":"Bash","arguments":{"cmd":"ls"}}</tool_call>'
 XML_UNDECLARED = '<tool_call>{"name":"Nuke","arguments":{}}</tool_call>'
+
+
+@pytest.mark.parametrize("bad", [{}, {"command": False}, {"command": {"nested": 1}}, []])
+def test_invalid_arguments_are_text_in_both_modes(bad):
+    text = "<tool_call>" + json.dumps({"name": "Bash", "arguments": bad}) + "</tool_call>"
+    msg = {"content": text}
+    assert not heal_openai_message(msg, {"Bash"}, [BASH_COMMAND_TOOL])
+    healer = StreamToolCallHealer({"Bash"}, [BASH_COMMAND_TOOL])
+    events = [event for c in text for event in healer.feed(c)] + healer.finalize()
+    assert _events_text(events) == text
+
+
+@pytest.mark.parametrize(
+    "values, valid",
+    [
+        ([3.0, "px"], True),
+        ([3, None], True),
+        ([3.5, "px"], False),
+        ([3, 4], False),
+        ([3, "px", 4], False),
+    ],
+)
+def test_tuple_schema_in_both_modes(values, valid):
+    pair = {
+        "type": "array",
+        "prefixItems": [{"type": "integer"}, {"type": "string", "nullable": True}],
+        "items": False,
+    }
+    schema = {"type": "object", "properties": {"limit": pair}}
+    tools = [{"type": "function", "function": {"name": "Read", "parameters": schema}}]
+    text = f'<tool_call>{{"name":"Read","arguments":{{"limit":{json.dumps(values)}}}}}</tool_call>'
+    msg = {"content": text}
+    healer = StreamToolCallHealer({"Read"}, tools)
+    events = healer.feed(text) + healer.finalize()
+    assert heal_openai_message(msg, {"Read"}, tools) is valid
+    assert bool(_events_calls(events)) is valid
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_double_encoded_parallel_calls_every_split(wrapped):
+    args = {"command": "ls"}
+    call = {"name": "Bash", "arguments": json.dumps(json.dumps(args))}
+    if wrapped:
+        call = {"type": "function", "function": call}
+    text = ("<tool_call>" + json.dumps(call) + "</tool_call>") * 2
+    for i in range(len(text)):
+        healer = StreamToolCallHealer({"Bash"}, [BASH_COMMAND_TOOL])
+        events = healer.feed(text[:i]) + healer.feed(text[i:]) + healer.finalize()
+        assert [json.loads(c["function"]["arguments"]) for c in _events_calls(events)] == [args] * 2
+
+
+def test_stream_glued_calls_require_the_outer_close():
+    text = "<tool_call>" + json.dumps({"name": "Bash", "arguments": {"command": "pwd"}}) * 2
+    healer = StreamToolCallHealer({"Bash"}, [BASH_COMMAND_TOOL])
+    assert not healer.feed(text)
+    calls = _events_calls(healer.feed("</tool_call>") + healer.finalize())
+    assert [c["id"] for c in calls] == ["call_0", "call_1"]
+
+
+def test_nudge_requires_execution_request_and_no_prior_result():
+    reply = _upstream_message("I'll run the tests now.")
+    user = {"role": "user", "content": "Run the tests"}
+    assert nudge_should_retry(reply, {"Bash"}, messages = [user])
+    for last in [
+        dict(user, content = "Plan how to run the tests"),
+        {"role": "tool", "content": "ok"},
+    ]:
+        assert not nudge_should_retry(reply, {"Bash"}, messages = [last])
+
+
+def test_repeat_hint_requires_consecutive_identical_results():
+    from core.inference.passthrough_healing import repeated_tool_result
+
+    def pair(i, args, result):
+        call = {"id": i, "function": {"name": "Read", "arguments": args}}
+        return [
+            {"role": "assistant", "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": i, "content": result},
+        ]
+
+    first = pair("a", '{"p":"x", "offset":2}', "abc")
+    second = pair("b", '{"offset": 2, "p":"x"}', "abc")
+    assert not repeated_tool_result(first)
+    assert repeated_tool_result(first + second)
+    assert not repeated_tool_result(first + pair("b", '{"p":"y"}', "abc"))
+    assert not repeated_tool_result(first + pair("b", '{"p":"x","offset":2}', "def"))
+    assert not repeated_tool_result(first + [{"role": "user", "content": "Again"}] + second)
+    from routes.inference import _build_passthrough_payload
+
+    for stream in (True, False):
+        for enabled in (True, False):
+            body = _build_passthrough_payload(
+                first + second, TOOLS, 0, 1, 1, 256, stream, auto_heal_tool_calls = enabled
+            )
+            assert len(body["messages"]) == 4 + int(enabled)
+
+
+@pytest.mark.parametrize("field", ["reasoning_content", "reasoning"])
+@pytest.mark.parametrize("reasoning", ["", None])
+def test_prefilled_thought_with_separate_reasoning(field, reasoning):
+    closers = ("</think>",)
+    message = {field: reasoning, "content": XML_BASH}
+    assert heal_openai_message(message, {"Bash"}, TOOLS, prefilled_thought_closers = closers) == (
+        reasoning is not None
+    )
+    healer = OpenAIChunkHealer(
+        {"Bash"}, TOOLS, skip_leading_think = True, prefilled_thought_closers = closers
+    )
+    healer.transform({"choices": [{"delta": {field: reasoning}}]}, "data: {}")
+    chunk = {"choices": [{"delta": {"content": XML_BASH}, "finish_reason": "stop"}]}
+    lines = healer.transform(chunk, "data: " + json.dumps(chunk))
+    assert any(json.loads(line[6:])["choices"][0]["delta"].get("tool_calls") for line in lines) == (
+        reasoning is not None
+    )
 
 
 def _events_text(events):
@@ -115,14 +231,17 @@ class TestHealOpenaiMessage:
         msg = {"role": "assistant", "content": "just an answer"}
         assert heal_openai_message(msg, {"Bash"}) is False
 
-    def test_bare_string_arguments_use_schema_key(self):
-        msg = {
-            "role": "assistant",
-            "content": '<tool_call>{"name":"Bash","arguments":"echo hi"}</tool_call>',
-        }
+    @pytest.mark.parametrize(
+        "cmd", ["echo hi", "[ -f config.json ] && cat config.json", "{ echo hello; echo world; }"]
+    )
+    def test_bare_string_arguments_use_schema_key(self, cmd):
+        text = "<tool_call>" + json.dumps({"name": "Bash", "arguments": cmd}) + "</tool_call>"
+        msg = {"role": "assistant", "content": text}
         assert heal_openai_message(msg, {"Bash"}, [BASH_COMMAND_TOOL]) is True
-        args = json.loads(msg["tool_calls"][0]["function"]["arguments"])
-        assert args == {"command": "echo hi"}
+        healer = StreamToolCallHealer({"Bash"}, [BASH_COMMAND_TOOL])
+        (call,) = _events_calls(healer.feed(text) + healer.finalize())
+        for recovered in (msg["tool_calls"][0], call):
+            assert json.loads(recovered["function"]["arguments"]) == {"command": cmd}
 
     def test_bare_string_arguments_decline_ambiguous_schema(self):
         msg = {
@@ -165,6 +284,14 @@ class TestHealOpenaiMessage:
 
 
 class TestStreamHealer:
+    def test_partial_markers_after_unrelated_brackets(self):
+        from core.inference.passthrough_healing import _HEAL_SIGNALS
+        for marker in _HEAL_SIGNALS:
+            for i in range(1, len(marker)):
+                healer = StreamToolCallHealer({"Bash"})
+                assert healer.feed("foo<bar[" + marker[:i]) == [("text", "foo<bar[")]
+                assert healer.finalize() == [("text", marker[:i])]
+
     def test_plain_text_passes_through(self):
         healer = StreamToolCallHealer({"Bash"})
         events = healer.feed("hello ") + healer.feed("world") + healer.finalize()
@@ -617,6 +744,7 @@ class TestOpenaiNonStreamingRoute:
             assert choice["finish_reason"] == "tool_calls"
             (call,) = choice["message"]["tool_calls"]
             assert call["function"]["name"] == "lookup"
+            assert call["id"] != "call_0"
             assert json.loads(call["function"]["arguments"]) == {"q": "x"}
             assert choice["message"]["content"] is None
             assert data["usage"]["total_tokens"] == 3
@@ -846,6 +974,21 @@ GARBAGE_SIGNAL = "<tool_call>call lookup somehow???"
 
 
 class TestNudgeRetryOpenai:
+    def test_promise_retries_once_for_explicit_action(self, monkeypatch):
+        request = _payload(
+            messages = [ChatMessage(role = "user", content = "Look up this file")],
+            nudge_tool_calls = True,
+        )
+        client, data = asyncio.run(
+            _drive_non_streaming(
+                monkeypatch,
+                request,
+                [_upstream_message("I'll look up the file."), _upstream_message(LOOKUP_XML)],
+            )
+        )
+        assert len(client.posts) == 2
+        assert data["choices"][0]["finish_reason"] == "tool_calls"
+
     def test_retry_recovers_call(self, monkeypatch):
         async def _run():
             client, data = await _drive_non_streaming(
@@ -967,10 +1110,7 @@ class TestNudgeRetryOpenai:
                     cancel_event = cancel_event,
                 )
             )
-            # Both waits only bound a hang, so they are generous: reaching the retry is a whole
-            # upstream round trip plus the nudge decision, 30-60 ms idle but past 1 s on a
-            # saturated CI runner, which a 0.2 s cap turned into a TimeoutError. An absorbed
-            # cancel still fails: the task then waits on the hanging client and never raises.
+            # Timeouts only bound a hang; keep them generous for saturated CI runners.
             await asyncio.wait_for(hanging.started.wait(), 10)
             cancel_event.set()
 
@@ -1633,7 +1773,8 @@ class TestOpenaiStreamingRoute:
                 for tc in (c.get("delta") or {}).get("tool_calls") or []
             ]
             (call,) = tool_deltas
-            assert call["id"] == "call_0"
+            assert call["index"] == 0
+            assert json.loads(call["function"]["arguments"]) == {"q": "x"}
 
         asyncio.run(_run())
 
@@ -1741,6 +1882,11 @@ _MINIMAX = (
     '<minimax:tool_call><invoke name="Bash"><parameter name="command">ls</parameter></invoke>'
     "</minimax:tool_call>"
 )
+_M3_NS = "]<]minimax[>["
+_MINIMAX_M3 = (
+    f'{_M3_NS}<tool_call>\n{_M3_NS}<invoke name="Bash">{_M3_NS}<command>ls{_M3_NS}</command>'
+    f"{_M3_NS}</invoke>\n{_M3_NS}</tool_call>"
+)
 _SEED = f"<seed:tool_call>\n{_XML_BASH}\n</seed:tool_call>"
 _DEEPSEEK = (
     '<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>Bash<｜tool▁sep｜>{"command": "ls"}'
@@ -1769,7 +1915,7 @@ def _heal_native(
     tools = None,
 ):
     """Calls and text from the stream at several chunk sizes and from the message path, which agree."""
-    native = native_tool_format(_NATIVE[name][0])
+    native = native_tool_format(_NATIVE[name][0]) if isinstance(name, str) else name
     results = []
     for step in (1, 7, len(text)):
         healer = StreamToolCallHealer(set(allowed), tools, native = native)
@@ -1953,6 +2099,180 @@ class TestNativeToolFormats:
         assert heal_openai_message({"content": text}, {"Bash", "Write"}, native = native)
 
 
+def _m3(tag, value):
+    return f"{_M3_NS}<{tag}>{value}{_M3_NS}</{tag}>"
+
+
+def _m3_block(*invokes):
+    body = "".join(
+        f'{_M3_NS}<invoke name="{name}">{args}{_M3_NS}</invoke>\n' for name, args in invokes
+    )
+    return f"{_M3_NS}<tool_call>\n{body}{_M3_NS}</tool_call>"
+
+
+class TestMinimaxM3:
+    def test_m3_template_alone_cannot_opt_in_a_different_model(self, monkeypatch):
+        backend = _llama_backend()
+        backend.chat_template = _M3_NS
+        backend.passthrough_tool_format = None
+        monkeypatch.setitem(globals(), "_llama_backend", lambda: backend)
+        payload = _payload(tools = [BASH_COMMAND_TOOL])
+        _, data = asyncio.run(
+            _drive_non_streaming(monkeypatch, payload, [_upstream_message(_MINIMAX_M3)])
+        )
+        message = data["choices"][0]["message"]
+        assert message["content"] == _MINIMAX_M3 and not message.get("tool_calls")
+
+    def _heal(
+        self,
+        text,
+        tools = (BASH_COMMAND_TOOL,),
+    ):
+        native = minimax_m3_format(_M3_NS)
+        return _heal_native(native, text, {t["function"]["name"] for t in tools}, list(tools))
+
+    def test_nested_arguments_in_any_order_are_typed_by_the_schema(self):
+        tool = _client_tool(
+            "edit",
+            {
+                "path": {"type": "string"},
+                "edits": {"type": "array", "items": {"type": "object"}},
+                "replaceAll": {"type": "boolean"},
+                "count": {"type": "integer"},
+            },
+        )
+        value = f"{_M3_NS} reload the session to pick up the new MCP server\n"
+        item = _m3("item", _m3("newText", value) + _m3("oldText", "a <b>"))
+        args = _m3("count", "2") + _m3("edits", item) + _m3("replaceAll", "false")
+        args += _m3("path", "README.md")
+        calls, relayed = self._heal("Editing.\n" + _m3_block(("edit", args)), [tool])
+        assert calls == [
+            (
+                "edit",
+                {
+                    "count": 2,
+                    "edits": [{"newText": value, "oldText": "a <b>"}],
+                    "replaceAll": False,
+                    "path": "README.md",
+                },
+            )
+        ]
+        assert relayed == "Editing.\n"
+
+    def test_multiple_invocations_after_reasoning(self):
+        reasoning = f"<mm:think>{_MINIMAX_M3}</mm:think>"
+        text = reasoning + _m3_block(
+            ("Bash", _m3("command", "ls")), ("Bash", _m3("command", "pwd"))
+        )
+        assert self._heal(text) == ([_LS, ("Bash", {"command": "pwd"})], reasoning)
+
+    def test_missing_close_cannot_consume_the_next_invocation(self):
+        tool = _client_tool("Write", {"content": {"type": "string"}})
+        block = _m3_block(("Write", _m3("content", "one")), ("Write", _m3("content", "two")))
+        text = block.replace(f"{_M3_NS}</content>", "", 1)
+        assert self._heal(text, [tool]) == ([], text)
+
+    @pytest.mark.parametrize("union", ["anyOf", "oneOf"])
+    @pytest.mark.parametrize("key", ["item", "count"])
+    def test_unresolved_union_is_not_guessed(self, union, key):
+        obj = {"type": "object", "properties": {key: {"type": "integer"}}}
+        spec = {union: [{"type": "string"}, obj]}
+        tool = _client_tool("edit", {"options": spec})
+        text = _m3_block(("edit", _m3("options", _m3(key, "2"))))
+        assert self._heal(text, [tool]) == ([], text)
+
+    @pytest.mark.parametrize("union", ["anyOf", "oneOf"])
+    def test_markup_in_nullable_string_is_not_an_object(self, union):
+        spec = {union: [{"type": "string"}, {"type": "null"}]}
+        tool = _client_tool("Write", {"content": spec})
+        text = _m3_block(("Write", _m3("content", _m3("value", "hello"))))
+        assert self._heal(text, [tool]) == ([], text)
+
+    @pytest.mark.parametrize("schema", [True, {}, False])
+    def test_free_form_children(self, schema):
+        tool = _client_tool(
+            "edit",
+            {
+                "options": {"type": "object", "additionalProperties": schema},
+                "paths": {"type": "array", "items": schema},
+            },
+        )
+        args = _m3("options", _m3("key", "value")) + _m3("paths", _m3("item", "file"))
+        text = _m3_block(("edit", args))
+        expected = [("edit", {"options": {"key": "value"}, "paths": ["file"]})]
+        assert self._heal(text, [tool]) == (([], text) if schema is False else (expected, ""))
+
+    @pytest.mark.parametrize("value", ["", "true", "-12.5", "1e+20", _m3("key", "value")])
+    def test_untyped_ambiguous_values_stay_text(self, value):
+        tool = _client_tool("edit", {"options": {}})
+        text = _m3_block(("edit", _m3("options", value)))
+        assert self._heal(text, [tool]) == ([], text)
+
+    def test_empty_elements_keep_their_declared_types(self):
+        tool = _client_tool(
+            "edit",
+            {
+                "path": {"type": "string"},
+                "options": {"type": "object"},
+                "edits": {"type": "array", "items": {"type": "object"}},
+            },
+        )
+        first = _m3("path", "") + _m3("options", "") + _m3("edits", "")
+        second = _m3("edits", _m3("item", ""))
+        calls, text = self._heal(_m3_block(("edit", first), ("edit", second)), [tool])
+        assert text == ""
+        assert calls == [
+            ("edit", {"path": "", "options": {}, "edits": []}),
+            ("edit", {"edits": [{}]}),
+        ]
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            _MINIMAX_M3.replace(f"ls{_M3_NS}</command>", "ls"),
+            _MINIMAX_M3.replace("<command>", "<command x>"),
+            _MINIMAX_M3.replace("</command>", f"</command>{_m3('command', 'pwd')}"),
+            _MINIMAX_M3.replace("</invoke>\n", "</invoke>\nmore\n"),
+            _MINIMAX_M3.replace('name="Bash"', 'name="Read"'),
+            _MINIMAX_M3.removesuffix(f"{_M3_NS}</tool_call>"),
+            f"<mm:think>{_MINIMAX_M3}",
+            f"Example:\n```\n{_MINIMAX_M3}\n```",
+            f"Example:\n```xml\n{_MINIMAX_M3}",
+            _m3_block(("Bash", _m3("command", "ls")), ("Read", "")),
+        ],
+    )
+    def test_unusable_blocks_stay_text(self, text):
+        assert self._heal(text) == ([], text)
+
+    @pytest.mark.parametrize("retry", [False, True])
+    def test_openai_route_uses_the_same_format_for_nudge_and_response(self, monkeypatch, retry):
+        backend = _llama_backend()
+        backend.passthrough_tool_format = minimax_m3_format(_M3_NS)
+        monkeypatch.setitem(globals(), "_llama_backend", lambda: backend)
+        replies = [_upstream_message("<tool_call>???")] if retry else []
+        replies.append(_upstream_message(_MINIMAX_M3))
+        payload = _payload(tools = [BASH_COMMAND_TOOL], nudge_tool_calls = True)
+        client, data = asyncio.run(_drive_non_streaming(monkeypatch, payload, replies))
+        assert len(client.posts) == len(replies)
+        choice = data["choices"][0]
+        assert choice["finish_reason"] == "tool_calls"
+        assert _named(choice["message"]["tool_calls"]) == [_LS]
+
+    def test_stream_uses_launch_decision_without_rescanning(self, monkeypatch):
+        backend = _llama_backend()
+        backend.passthrough_tool_format = minimax_m3_format(_M3_NS)
+        monkeypatch.setitem(globals(), "_llama_backend", lambda: backend)
+        lines = [
+            "data: " + json.dumps({"choices": [{"delta": {"content": c}}]}) for c in _MINIMAX_M3
+        ]
+        lines += ['data: {"choices":[{"delta":{},"finish_reason":"stop"}]}', "data: [DONE]"]
+        payload = _payload(tools = [BASH_COMMAND_TOOL])
+        chunks = asyncio.run(_drive_stream(monkeypatch, payload, lines))
+        choices = [c for p in _stream_payloads(chunks) for c in p.get("choices", [])]
+        assert _named([tc for c in choices for tc in c["delta"].get("tool_calls", [])]) == [_LS]
+        assert not any(c["delta"].get("content") for c in choices)
+
+
 def _client_tool(name, properties):
     return {
         "type": "function",
@@ -1994,9 +2314,6 @@ class TestClientToolSchemaTyping:
         assert arguments == {"pattern": "false", "head_limit": 25, "multiline": False}
 
     def test_each_call_is_typed_through_its_own_tools_schema(self):
-        """One key, two declarations: `timeout` is milliseconds on Grep and a duration
-        string on WebFetch. A schema picked by position, or merged across the request, has
-        one answer for both keys and so reads one of these calls wrong."""
         call = (
             "<function=%s><parameter=%s>x</parameter><parameter=timeout>30</parameter></function>"
         )
@@ -2052,3 +2369,109 @@ def test_every_post_decode_reinterpreter_is_handed_the_request_s_own_contract():
             missing.append(node.lineno)
     assert len(calls) >= 9, f"expected 9 {names} sites, found {len(calls)}"
     assert not missing, f"heal_gate/nudge_enabled not handed the contract at {missing}"
+
+
+def _split_native_lines():
+    def line(delta, finish = None):
+        return "data: " + json.dumps(
+            {"id": "c1", "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+        )
+
+    return [
+        line({"content": LOOKUP_XML}),
+        line(
+            {
+                "tool_calls": [
+                    {
+                        "index": 0,
+                        "id": "call_native",
+                        "type": "function",
+                        "function": {"name": "lookup", "arguments": ""},
+                    }
+                ]
+            }
+        ),
+        line({"tool_calls": [{"index": 0, "function": {"arguments": '{"q":'}}]}),
+        line({"tool_calls": [{"index": 0, "function": {"arguments": '"y"}'}}]}),
+        line({}, "tool_calls"),
+        "data: [DONE]",
+    ]
+
+
+def _assembled_calls(lines):
+    calls = {}
+    for raw in lines:
+        if not raw.startswith("data: ") or raw[6:] == "[DONE]":
+            continue
+        for ch in json.loads(raw[6:]).get("choices", []):
+            for tc in (ch.get("delta") or {}).get("tool_calls") or []:
+                slot = calls.setdefault(tc["index"], {"id": None, "args": ""})
+                slot["id"] = tc.get("id") or slot["id"]
+                slot["args"] += (tc.get("function") or {}).get("arguments") or ""
+    return calls
+
+
+@pytest.mark.parametrize("parallel", [None, False])
+def test_sse_healer_keeps_remapping_split_native_call(parallel):
+    from core.inference.passthrough_healing import OpenAIChunkHealer, OpenAISSEHealer
+
+    healer = OpenAISSEHealer(
+        OpenAIChunkHealer({"lookup"}, [LOOKUP_TOOL], parallel_tool_calls = parallel)
+    )
+    out = [o for line in _split_native_lines() for o in healer.feed(line)]
+    calls = _assembled_calls(out)
+    assert json.loads(calls[0]["args"]) == {"q": "x"}
+    if parallel is False:
+        assert list(calls) == [0]
+    else:
+        assert calls[1]["id"] == "call_native"
+        assert json.loads(calls[1]["args"]) == {"q": "y"}
+
+
+@pytest.mark.parametrize("parallel", [None, False])
+def test_llama_stream_keeps_remapping_split_native_call(monkeypatch, parallel):
+    async def _run():
+        payload = _payload(stream = True, parallel_tool_calls = parallel)
+        chunks = await _drive_stream(monkeypatch, payload, _split_native_lines())
+        calls = _assembled_calls(chunk_line for c in chunks for chunk_line in c.splitlines())
+        assert json.loads(calls[0]["args"]) == {"q": "x"}
+        if parallel is False:
+            assert list(calls) == [0]
+        else:
+            assert calls[1]["id"] == "call_native"
+            assert json.loads(calls[1]["args"]) == {"q": "y"}
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("tail, runs", [("", True), (" is the format.", False)])
+def test_only_at_end_applies_to_a_native_format(tail, runs):
+    from core.inference.passthrough_healing import native_tool_format_for_parser
+
+    call = "<tool_call>lookup<arg_key>q</arg_key><arg_value>x</arg_value></tool_call>"
+    healer = StreamToolCallHealer(
+        {"lookup"}, native = native_tool_format_for_parser("glm45"), only_at_end = True
+    )
+    events = healer.feed(call + tail) + healer.finalize()
+    assert [kind for kind, _ in events] == (["tool_call"] if runs else ["text", "text"])
+    if not runs:
+        assert "".join(value for _, value in events) == call + tail
+
+
+def test_only_at_end_does_not_reparse_a_finished_call(monkeypatch):
+    from core.inference import passthrough_healing as healing
+
+    parses = []
+    parse = healing.parse_tool_calls_from_text
+    monkeypatch.setattr(
+        healing,
+        "parse_tool_calls_from_text",
+        lambda text, **kwargs: parses.append(len(text)) or parse(text, **kwargs),
+    )
+    call = '<tool_call>{"name": "lookup", "arguments": {"q": "' + "x" * 4000 + '"}}</tool_call>'
+    healer = StreamToolCallHealer({"lookup"}, only_at_end = True)
+    text = call + call
+    events = [e for i in range(0, len(text), 4) for e in healer.feed(text[i : i + 4])]
+    events += healer.finalize()
+    assert [kind for kind, _ in events] == ["tool_call", "tool_call"]
+    assert len(parses) < 10

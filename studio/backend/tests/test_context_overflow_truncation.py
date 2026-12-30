@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""truncate_middle drops middle turn-groups on overflow and never orphans a tool result."""
-
 from __future__ import annotations
 
 import json
@@ -53,7 +51,6 @@ _NICK_ERROR = (
 
 
 def _tool_turn(i: int, result_chars: int = 400) -> list[dict]:
-    """An assistant tool_calls turn paired with its tool result."""
     return [
         {
             "role": "assistant",
@@ -351,7 +348,7 @@ def test_rolling_truncation_can_drop_assistant_after_instruction(instruction_rol
 
 @pytest.fixture
 def no_compaction_headroom(monkeypatch):
-    """Sets compaction headroom to zero, so minimum-eviction tests assert the fit, not the headroom."""
+    """Without headroom, minimum-eviction tests check only that the window fits."""
     monkeypatch.setattr(context_window, "_COMPACTION_HEADROOM_RATIO", 0.0)
 
 
@@ -466,7 +463,6 @@ def test_group_turns_matches_the_unit_truncation_drops():
 
 
 def test_reserve_tokens_does_not_trim_a_prompt_that_already_fits():
-    """A prompt inside the window is untouched, so the reply reserve must never trigger eviction."""
     messages = [
         {"role": "system", "content": "system"},
         {"role": "user", "content": "short"},
@@ -540,7 +536,6 @@ def test_rolling_fit_keeps_original_when_protected_messages_still_do_not_fit():
 
 
 def test_an_irreducible_fit_serves_the_eviction_when_the_original_is_past_the_window():
-    """Use an eviction that fits the window when the original does not."""
     latest = {"role": "user", "content": "latest" * 75}
     messages = [
         {"role": "user", "content": "old" * 100},
@@ -567,7 +562,6 @@ def test_an_irreducible_fit_serves_the_eviction_when_the_original_is_past_the_wi
 
 
 def test_an_irreducible_fit_keeps_the_original_while_it_still_fits_the_window():
-    """Keep full history when only the reply reserve is exhausted."""
     messages = [
         {"role": "user", "content": "old" * 10},
         {"role": "assistant", "content": "answer" * 5},
@@ -592,7 +586,6 @@ def test_an_irreducible_fit_keeps_the_original_while_it_still_fits_the_window():
 
 
 def test_an_irreducible_fit_refuses_an_eviction_that_fills_the_window():
-    """An eviction landing on `n_ctx` exactly is refused, so it is not a rescue."""
     messages = [
         {"role": "user", "content": "o" * 300},
         {"role": "assistant", "content": "a" * 600},
@@ -617,7 +610,6 @@ def test_an_irreducible_fit_refuses_an_eviction_that_fills_the_window():
 
 
 def test_an_irreducible_fit_serves_the_eviction_when_the_original_fills_the_window():
-    """An original of exactly `n_ctx` is refused too, so an eviction under it wins."""
     latest = {"role": "user", "content": "x" * 450}
     messages = [
         {"role": "user", "content": "o" * 20},
@@ -643,7 +635,6 @@ def test_an_irreducible_fit_serves_the_eviction_when_the_original_fills_the_wind
 
 
 def test_an_irreducible_fit_refuses_a_rescue_that_leaves_no_room_to_answer():
-    """An irreducible fit refuses a rescue that leaves no reply room, rather than evicting for one token."""
     latest = {"role": "user", "content": "x" * 495}
     messages = [
         {"role": "user", "content": "o" * 300},
@@ -685,7 +676,6 @@ def test_an_irreducible_fit_refuses_a_rescue_that_leaves_no_room_to_answer():
 
 
 def test_an_irreducible_fit_says_WHOSE_turn_does_not_fit():
-    """The diagnosis names whose turn does not fit, since tool output the user cannot edit has no remedy."""
     user_turn = [
         {"role": "system", "content": "system"},
         {"role": "user", "content": "what does this file contain"},
@@ -714,8 +704,6 @@ def test_an_irreducible_fit_says_WHOSE_turn_does_not_fit():
 
 
 def test_an_irreducible_fit_survives_a_template_that_refuses_a_lone_tool_result():
-    """The diagnosis must survive templates that refuse a lone tool result, not fall back untrimmed."""
-
     def strict_counter(messages):
         if len(messages) == 1 and messages[0].get("role") == "tool":
             raise RuntimeError("a tool result must follow an assistant tool call")
@@ -743,7 +731,6 @@ def test_an_irreducible_fit_survives_a_template_that_refuses_a_lone_tool_result(
 
 
 def test_an_irreducible_fit_says_whether_the_message_or_the_history_is_at_fault():
-    """The error must say whether the latest message or the history is too big; the advice differs."""
     huge_message = [
         {"role": "system", "content": "system"},
         {"role": "user", "content": "latest" * 200},
@@ -866,8 +853,6 @@ def test_tool_loop_context_truncation_accumulates_dropped_messages():
 
 
 def test_apply_overflow_truncation_clips_giant_protected_tool_results():
-    """One giant burst (few turn-groups, all protected) must still shrink:
-    stage 2 clips oversized tool contents instead of giving up."""
     msgs = [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "task"},
@@ -941,9 +926,6 @@ def test_overflow_truncation_requested_reads_field(monkeypatch):
 
 
 def test_overflow_truncation_server_default_env(monkeypatch):
-    """UNSLOTH_CONTEXT_OVERFLOW enables the policy for clients that cannot
-    send custom body fields; an explicit per-request 'error' still wins."""
-
     class _Unset:
         context_overflow = None
 
@@ -984,7 +966,7 @@ def test_v1_models_exposes_real_context_window(monkeypatch):
 
 
 class _FakeSpillingLlamaBackend(_FakeLlamaBackend):
-    # #12571: a 100k load on a Mac whose Metal budget only fits 8k without spilling.
+    # Issue #12571: at 100k, Metal fits only 8k without spilling.
     context_length = 100000
     max_context_length = 8192
     vram_fit_context_length = 8192
@@ -1049,7 +1031,6 @@ def test_reasoning_clip_alone_prevents_middle_eviction():
 
 
 def test_compaction_headroom_does_not_trim_a_prompt_that_already_fits():
-    """Compaction headroom must never trigger eviction on a prompt that already fits."""
     messages = [
         {"role": "system", "content": "system"},
         {"role": "user", "content": "short"},
@@ -1119,7 +1100,6 @@ def _fit_with_appended(
 
 
 def test_sticky_boundary_holds_still_while_short_turns_are_appended():
-    """The sticky boundary is read back, not recomputed, so short appended turns do not slide it forward."""
     base = _long_thread()
     first = _fit_with_appended(base, 0)
     assert first is not None and first["dropped_messages"] > 0
@@ -1134,7 +1114,6 @@ def test_sticky_boundary_holds_still_while_short_turns_are_appended():
 
 
 def test_sticky_boundary_moves_again_once_the_headroom_is_used_up():
-    """It holds still, but it does not hold forever: enough new turns re-compact."""
     base = _long_thread()
     boundary = _fit_with_appended(base, 0)["dropped_messages"]
 
@@ -1150,7 +1129,6 @@ def test_sticky_boundary_moves_again_once_the_headroom_is_used_up():
 
 
 def test_sticky_boundary_never_causes_eviction_on_a_thread_that_fits():
-    """A stale boundary from a rolled-back branch must never report a compaction on a prompt that fits."""
     messages = [
         {"role": "system", "content": "system"},
         {"role": "user", "content": "short"},
@@ -1171,7 +1149,6 @@ def test_sticky_boundary_never_causes_eviction_on_a_thread_that_fits():
 
 
 def test_the_compaction_headroom_needs_a_boundary_to_be_worth_it():
-    """Extra headroom only helps where the cut is remembered; threadless requests get no boundary."""
     messages = []
     for index in range(20):
         messages.append({"role": "user", "content": f"q{index} " + "u" * 80})
@@ -1196,7 +1173,6 @@ def test_the_compaction_headroom_needs_a_boundary_to_be_worth_it():
 
 
 def test_a_request_can_override_compaction_headroom_ratio():
-    """Studio's extra-trim control is a per-request override of the process default."""
     messages = []
     for index in range(20):
         messages.append({"role": "user", "content": f"q{index} " + "u" * 80})
@@ -1283,9 +1259,7 @@ def _instruction(text = None):
 
 
 def _filler_turns(count, chars = 800):
-    """Short user nudges with long agent replies, which is the shape that produces the
-    defect: the user types "keep going", the agent writes a page, and the newest USER
-    group -- the only one the window protects -- is the nudge."""
+    """Short nudges after long agent replies leave the protected newest user group as a nudge."""
     nudges = ["continue", "keep going", "yes", "ok", "go on", "proceed"]
     out = []
     for index in range(count):
@@ -1323,8 +1297,6 @@ def test_a_governing_instruction_survives_filler_turns():
 
 
 def test_a_pinned_instruction_cannot_starve_the_window():
-    """The single enormous instruction is the thing that could starve the window, so it
-    is the thing the ceiling excludes -- not partially, at all."""
     from core.inference import instruction_pin
 
     big = [_instruction("Please " + "consider this requirement carefully. " * 95) for _ in range(3)]
@@ -1339,7 +1311,6 @@ def test_a_pinned_instruction_cannot_starve_the_window():
 
 
 def test_later_long_user_turns_crowd_out_an_older_instruction():
-    """The instruction pin is bounded, so enough later long turns still crowd out an older instruction."""
     from core.inference import instruction_pin
 
     instruction = _instruction()
@@ -1381,9 +1352,7 @@ def test_a_short_follow_up_is_never_pinned():
 
 
 def test_an_upload_is_never_treated_as_filler():
-    """A one-word message with an image attached is a request, not a nudge."""
     from core.inference import instruction_pin
-
     message = {
         "role": "user",
         "content": [
@@ -1410,7 +1379,7 @@ def test_a_thin_query_is_recognised_but_a_short_real_question_is_not():
 
 
 def test_a_self_contained_two_word_request_is_not_thin():
-    """A self-contained short request is not thin: a thin-query anchor would take the only top_k=1 slot."""
+    """A thin-query anchor would take the only top_k=1 slot."""
     from core.inference import instruction_pin
 
     for request in ("review billing", "restart nginx", "fix authentication", "ZQXVARA123?"):
@@ -1421,7 +1390,7 @@ def test_a_self_contained_two_word_request_is_not_thin():
 
 
 def test_a_pin_is_charged_for_everything_it_holds():
-    """Charge the pin for its whole group, or it overshoots the ceiling and is dropped on retry."""
+    """Charge the whole group, or the pin overshoots the ceiling and is dropped on retry."""
     from core.inference import instruction_pin
 
     instruction = _instruction()
@@ -1442,7 +1411,6 @@ def test_a_pin_is_charged_for_everything_it_holds():
 
 
 def test_a_pinned_fit_that_only_missed_the_reserve_keeps_its_pins():
-    """The pinless retry fires only on a refusal; a rescued fit is servable, so it keeps its pins."""
     from core.inference import instruction_pin, llama_cpp
 
     instruction = _instruction("A" * 300)
@@ -1457,7 +1425,7 @@ def test_a_pinned_fit_that_only_missed_the_reserve_keeps_its_pins():
     counter = lambda candidate: sum(  # noqa: E731
         len(str(message.get("content", ""))) for message in candidate
     )
-    # ctx 1000: pinned floor 920 is a rescue; the pinless floor 460 fits but must not be retried.
+    # At ctx 1000, the pinless floor 460 fits, so it must not be retried.
     assert counter(messages) == 1480
 
     calls = []
@@ -1492,7 +1460,7 @@ def test_a_pinned_fit_that_only_missed_the_reserve_keeps_its_pins():
 
 
 def test_a_pin_charges_token_dense_text_at_its_real_rate():
-    """Four characters per token undercharges CJK and emoji by 2x or more, so pins need the real rate."""
+    """Four characters per token undercharges CJK and emoji, so pins need the real rate."""
     from core.inference import instruction_pin
 
     dense_instruction = {
@@ -1513,7 +1481,7 @@ def test_a_pin_charges_token_dense_text_at_its_real_rate():
 
 
 def test_a_pin_is_not_charged_for_a_tool_exchange_it_does_not_hold():
-    """A trailing tool exchange is its own eviction unit, so the pin must not be charged for it."""
+    """A trailing tool exchange is its own eviction unit, so the pin skips it."""
     from core.inference import instruction_pin
     from core.inference.context_window import truncate_oldest_messages
 
@@ -1575,6 +1543,30 @@ def test_a_date_note_that_would_overflow_the_fit_is_not_moved():
     assert info["prompt_tokens_after"] == counter(fitted)
 
 
+@pytest.mark.parametrize("parts", [False, True])
+def test_a_named_line_is_not_what_the_user_asked(parts):
+    from core.inference import instruction_pin, tools
+    from core.inference.mcp_image import note_attached_image
+
+    rule = "Always answer in French and keep every reply under three short sentences, please."
+    asked = "What does line 24 do?"
+    text = (
+        f"{asked}\n<attachment_lines name=app.py>\nLine 24:\n<img {'x' * 100}\n</attachment_lines>"
+    )
+    chat = [
+        {"role": "user", "content": rule},
+        {"role": "user", "content": [{"type": "text", "text": text}] if parts else text},
+    ]
+    assert tools._last_user_text(chat) == asked
+    noted = note_attached_image(chat, [("server__edit", "image")])
+    assert noted != chat and tools._last_user_text(noted) == asked
+    tools.set_mcp_listing_context_tokens(8192, messages = chat)
+    assert tools._MCP_LISTING_QUERY.get() == asked
+    tools.set_mcp_listing_context_tokens(None)
+    chat.append({"role": "user", "content": "continue"})
+    assert instruction_pin.last_substantive_instruction(chat) == rule
+
+
 def test_the_date_note_neither_makes_nor_quotes_a_standing_instruction():
     from core.inference import checkpoint, instruction_pin
 
@@ -1595,3 +1587,274 @@ def test_the_date_note_neither_makes_nor_quotes_a_standing_instruction():
         evicted, max_tokens = 4096, max_items = 8, min_chars = instruction_pin.INSTRUCTION_MIN_CHARS
     )
     assert items == [long]
+
+
+def _huge_recount_thread():
+    messages = [{"role": "system", "content": "you are helpful"}]
+    for index in range(8):
+        messages += [
+            {"role": "user", "content": f"Section {index}. " + "x" * 2500},
+            {"role": "assistant", "content": f"Section {index} noted."},
+        ]
+    messages.append({"role": "user", "content": "continue"})
+    return messages
+
+
+def _recount_count(candidate):
+    return sum(max(1, len(str(message.get("content", ""))) // 4) for message in candidate)
+
+
+def test_sticky_rolling_replay_never_recounts_the_untrimmed_long_history():
+    messages = _huge_recount_thread()
+    call_sizes = []
+
+    def spy(candidate):
+        call_sizes.append(len(candidate))
+        return _recount_count(candidate)
+
+    _fitted, truncation = fit_rolling_context(
+        messages,
+        context_length = 1200,
+        max_tokens = 200,
+        count_tokens = spy,
+        sticky_dropped = 16,
+    )
+
+    assert call_sizes and all(size < len(messages) for size in call_sizes)
+    assert truncation["fits"] is True
+    assert truncation["prompt_tokens_before"] > truncation["prompt_tokens_after"]
+
+
+def test_initial_rolling_compaction_never_recounts_the_untrimmed_long_history():
+    messages = _huge_recount_thread()
+    call_sizes = []
+
+    def spy(candidate):
+        call_sizes.append(len(candidate))
+        return _recount_count(candidate)
+
+    fitted, truncation = fit_rolling_context(
+        messages,
+        context_length = 1200,
+        max_tokens = 200,
+        count_tokens = spy,
+        sticky_dropped = 0,
+    )
+
+    assert call_sizes and all(size < len(messages) for size in call_sizes)
+    assert truncation["fits"] is True
+    assert truncation["prompt_tokens_after"] == _recount_count(fitted)
+    assert truncation["prompt_tokens_before"] > truncation["prompt_tokens_after"]
+
+
+def _full_count_reference(monkeypatch, messages, **kwargs):
+    import core.inference.context_window as context_window
+    with monkeypatch.context() as patch:
+        patch.setattr(context_window, "_counted_overflow", lambda *_a, **_k: None)
+        return fit_rolling_context(messages, **kwargs)
+
+
+def test_rolling_cut_keeps_what_a_full_count_keeps_on_a_dense_tokenizer(monkeypatch):
+    messages = _huge_recount_thread()
+
+    def dense(candidate):
+        return sum(max(1, len(str(message.get("content", ""))) // 8) for message in candidate)
+
+    kwargs = dict(context_length = 1200, max_tokens = 200, count_tokens = dense)
+    fitted, truncation = fit_rolling_context(messages, **kwargs)
+    reference, reference_truncation = _full_count_reference(monkeypatch, messages, **kwargs)
+    assert fitted == reference
+    assert truncation["prompt_tokens_after"] == reference_truncation["prompt_tokens_after"]
+
+
+def test_rolling_cut_keeps_what_a_full_count_keeps_when_the_newest_turn_is_denser(monkeypatch):
+    # Cheap English prefix, expensive CJK suffix: suffix density must not price the prefix.
+    messages = [{"role": "system", "content": "s"}]
+    for index in range(4):
+        messages += [
+            {"role": "user", "content": f"q{index} " + "word " * 900},
+            {"role": "assistant", "content": f"a{index}"},
+        ]
+    messages.append({"role": "user", "content": "\u4e2d" * 100})
+
+    def count(candidate):
+        return sum(
+            len(str(m.get("content", ""))) // 9 if str(m.get("content", "")).isascii() else 100
+            for m in candidate
+        )
+
+    kwargs = dict(context_length = 1200, max_tokens = 200, count_tokens = count, keeps_boundary = True)
+    fitted, truncation = fit_rolling_context(messages, **kwargs)
+    reference, reference_truncation = _full_count_reference(monkeypatch, messages, **kwargs)
+    assert fitted == reference
+    assert truncation["prompt_tokens_after"] == reference_truncation["prompt_tokens_after"]
+
+
+@pytest.mark.parametrize(
+    "turn",
+    [
+        # The template drops past reasoning, so it costs no prompt tokens.
+        {"role": "assistant", "content": "ok", "reasoning_content": "thinking " * 4000},
+        # One token per 128 spaces, as cl100k_base packs them.
+        {"role": "assistant", "content": "a" + " " * 16384 + "b"},
+    ],
+)
+def test_a_history_that_fits_is_never_cut_by_a_character_guess(turn):
+    messages = [
+        {"role": "system", "content": "s"},
+        {"role": "user", "content": "first question"},
+        turn,
+        {"role": "user", "content": "second question"},
+    ]
+
+    def count(candidate):
+        return sum(
+            4 + len(str(m.get("content", "")).replace(" " * 128, "#")) // 4 for m in candidate
+        )
+
+    fitted, truncation = fit_rolling_context(
+        messages, context_length = 1200, max_tokens = 200, count_tokens = count
+    )
+    assert truncation is None
+    assert fitted is messages
+
+
+def test_the_rescue_decision_uses_a_real_total_not_an_extrapolated_one(monkeypatch):
+    # Cheap ASCII newest turn, dense CJK prefix: scaling the turn's density under-prices the history.
+    messages = [{"role": "system", "content": "s"}]
+    for index in range(3):
+        messages += [
+            {"role": "user", "content": "中" * 20},
+            {"role": "assistant", "content": f"文{index}"},
+        ]
+    messages.append({"role": "user", "content": "w " * 3200})
+
+    def count(candidate):
+        return sum(
+            len(str(m.get("content", ""))) * 11 // 64
+            if str(m.get("content", "")).isascii()
+            else 100
+            for m in candidate
+        )
+
+    kwargs = dict(context_length = 1200, max_tokens = 200, count_tokens = count)
+    fitted, truncation = fit_rolling_context(messages, **kwargs)
+    reference, reference_truncation = _full_count_reference(monkeypatch, messages, **kwargs)
+    assert fitted == reference
+    assert truncation["dropped_messages"] == reference_truncation["dropped_messages"] > 0
+
+
+def test_a_filler_turn_the_cut_inserts_never_proves_an_overflow():
+    from core.inference.context_window import _OMITTED_TOOL_EXCHANGE, _counted_overflow
+
+    first, last = {"role": "user", "content": "A"}, {"role": "user", "content": "B"}
+    call = {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+            {"id": "c", "type": "function", "function": {"name": "f", "arguments": "{}"}}
+        ],
+    }
+    result = {"role": "tool", "tool_call_id": "c", "content": "r"}
+    messages = [first, call, result, last]
+    cost = {id(first): 499, id(last): 499, id(call): 1, id(result): 1}
+
+    def count(candidate):
+        # The filler costs more than the tool exchange it replaces.
+        return sum(
+            cost.get(id(m), 20 if m.get("content") == _OMITTED_TOOL_EXCHANGE else 1)
+            for m in candidate
+        )
+
+    assert count(messages) == 1000
+    proof = _counted_overflow(
+        messages,
+        1000,
+        count,
+        lambda m: 5000 if m in (call, result) else 1,
+        {id(first), id(last)},
+    )
+    assert proof is None
+
+
+def test_a_counted_suffix_that_fits_is_kept_over_a_deeper_cut(monkeypatch):
+    # Dense CJK middle, cheap ASCII ends: the probe counts a fitting suffix, then an overfull window.
+    messages = [
+        {"role": "user", "content": "a" * 16000},
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": "中" * 4000},
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": "b" * 2000},
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": "c"},
+    ]
+
+    def count(candidate):
+        return sum(
+            len(c) // 8 if c.isascii() else len(c)
+            for c in (str(m.get("content", "")) for m in candidate)
+        )
+
+    kwargs = dict(context_length = 1200, max_tokens = 200, count_tokens = count)
+    fitted, truncation = fit_rolling_context(messages, **kwargs)
+    _reference, reference_truncation = _full_count_reference(monkeypatch, messages, **kwargs)
+    assert truncation["fits"] is True
+    assert truncation["prompt_tokens_after"] >= reference_truncation["prompt_tokens_after"]
+
+
+def test_an_older_tool_turn_kept_without_its_reply_is_no_overflow_proof():
+    # GPT-OSS renders a kept call's analysis once its final is cut, so history undercounts the window.
+    from core.inference.context_window import _counted_overflow
+
+    def call(index):
+        return {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": f"c{index}",
+                    "type": "function",
+                    "function": {"name": "f", "arguments": "{}"},
+                }
+            ],
+        }
+
+    pinned_user = {"role": "user", "content": "go"}
+    pinned_result = {"role": "tool", "tool_call_id": "c1", "content": "r"}
+    messages = [
+        pinned_user,
+        call(1),
+        pinned_result,
+        call(2),
+        {"role": "tool", "tool_call_id": "c2", "content": "r" * 8000},
+        {"role": "assistant", "content": "final " * 2000},
+        {"role": "user", "content": "next " * 1500},
+    ]
+    proof = _counted_overflow(
+        messages,
+        1000,
+        lambda candidate: 10**6,
+        estimate_message_tokens,
+        {id(pinned_user), id(pinned_result)},
+    )
+    assert proof is None
+
+
+def test_a_mixed_density_cut_refills_to_the_turns_that_fit(monkeypatch):
+    # The first probe overflows, so the bite, sized by density, cuts past recent turns.
+    messages = []
+    for content in ("a" * 12000, "中" * 4000, "中" * 971):
+        messages += [{"role": "user", "content": content}, {"role": "assistant", "content": "ok"}]
+    messages.append({"role": "user", "content": "next"})
+
+    def count(candidate):
+        return 10 + sum(
+            5 + (len(c) // 8 if c.isascii() else len(c))
+            for c in (str(m.get("content", "")) for m in candidate)
+        )
+
+    kwargs = dict(context_length = 1200, max_tokens = 200, count_tokens = count)
+    fitted, truncation = fit_rolling_context(messages, **kwargs)
+    _reference, reference_truncation = _full_count_reference(monkeypatch, messages, **kwargs)
+    assert truncation["fits"] is True
+    assert truncation["prompt_tokens_after"] >= reference_truncation["prompt_tokens_after"]

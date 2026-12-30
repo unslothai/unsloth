@@ -1,12 +1,9 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Tests that setup.sh finishes with the copy the update installed. The dependency pass upgrades the
-# package that ships setup.sh, and bash keeps reading the old file through its open descriptor, so
-# without the handoff every phase a release adds after that pass (the audio.cpp prebuilt, first) was
-# skipped by the update that installed it. The real start block and _setup_rerun_if_replaced are
-# sliced out of setup.sh into fake old/new/third scripts whose "dependency step" replaces the file
-# the way uv does.
+# setup.sh must finish with the copy that the update installed. The dependency pass replaces setup.sh, and
+# bash keeps reading the old file, so without the handoff phases that a release adds were skipped.
+# The real start block runs in fake old/new/third scripts.
 
 set -euo pipefail
 
@@ -45,9 +42,6 @@ assert_eq "setup.sh runs the full dependency pass from exactly one place" "1" "$
 _after=$(awk '$0 == "    install_python_stack" { getline; print; exit }' "$SETUP_SH")
 assert_eq "the rerun check directly follows that dependency pass" "    _setup_rerun_if_replaced" "$_after"
 
-# One fake setup.sh per variant. Its dependency step is driven by DEPS_<VARIANT>:
-#   none | same | unlink:<src> | rename:<src> | unlink-fail:<src>
-# "same" writes identical bytes into a new file, the strongest form of "nothing changed".
 make_variant() {
     _v="$1"
     {
@@ -83,7 +77,6 @@ EOF
 for _v in OLD NEW THIRD; do make_variant "$_v"; done
 mkdir -p "$WORK/launch dir"
 
-# Installs OLD as the package's setup.sh and runs it from a launch dir the way the CLI does.
 OUT=""
 RC=0
 run_setup() {
@@ -98,11 +91,10 @@ HANDOFF="STEP setup: the update changed setup or its Node pin; finishing with th
 
 INTERPRETERS=(bash)
 if [ "$(uname -s)" = Darwin ] && [ -x /bin/bash ]; then
-    # The CLI's `bash` on a stock Mac is 3.2, older than every array idiom we lean on.
     INTERPRETERS+=(/bin/bash)
 fi
 case "$(uname -s)" in
-    MINGW* | MSYS* | CYGWIN*) RENAME_OK=0 ;; # rename over an open file is refused on Windows
+    MINGW* | MSYS* | CYGWIN*) RENAME_OK=0 ;;
     *) RENAME_OK=1 ;;
 esac
 

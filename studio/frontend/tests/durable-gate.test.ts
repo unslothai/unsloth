@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { registerBundlerResolver } from "./helpers/kit.ts";
@@ -11,6 +12,8 @@ registerBundlerResolver();
 const {
   BROWSER_EXECUTED_TOOLS,
   isDurableRunCandidate,
+  noteRequestNotStored,
+  requestIsNotStored,
   turnRequiresLegacyStream,
 } = await import("../src/features/chat/api/durable-gate.ts");
 
@@ -53,7 +56,7 @@ test("only a browser-executed tool forces the legacy stream", () => {
 });
 
 const durableTurn = {
-  externalProvider: false,
+  externalKeyInBrowser: false,
   modelIsAudio: false,
   loadedIsDiffusion: false,
   turnCarriesMedia: false,
@@ -70,9 +73,9 @@ test("a plain text turn on a persisted thread is a durable-run candidate", () =>
 
 const legacyCases: [string, Record<string, unknown>, string][] = [
   [
-    "an external-provider turn",
-    { externalProvider: true },
-    "its own client owns that stream, so there is no server run to reattach to",
+    "a connection turn whose key lives only in this browser",
+    { externalKeyInBrowser: true },
+    "a run persists its request, so it cannot carry the browser's key",
   ],
   [
     "an audio model",
@@ -126,6 +129,42 @@ for (const [name, override, why] of legacyCases) {
   });
 }
 
+test("a connection turn whose key the server holds is a durable-run candidate", () => {
+  assert.equal(isDurableRunCandidate({ ...durableTurn, externalKeyInBrowser: false }), true);
+});
+
 test("the gate reads the turn's own media, never the thread's history", () => {
   assert.equal(isDurableRunCandidate({ ...durableTurn, turnCarriesMedia: false }), true);
+});
+
+test("a long chat the server would not store is not offered again until it is shorter", () => {
+  const sent = (length: number, size = 200_000) => ({
+    messages: Array.from({ length }, () => ({
+      role: "assistant",
+      tool_calls: [{ function: { arguments: "x".repeat(size) } }],
+    })),
+  });
+  assert.equal(requestIsNotStored("t1", sent(10)), false);
+  noteRequestNotStored("t1", sent(10));
+  assert.equal(requestIsNotStored("t1", sent(10)), true);
+  assert.equal(requestIsNotStored("t1", sent(12)), true);
+  assert.equal(requestIsNotStored("t2", sent(12)), false);
+  noteRequestNotStored("t4", sent(10));
+  assert.equal(requestIsNotStored("t4", sent(50, 100)), false);
+  assert.equal(requestIsNotStored("t1", sent(9)), false);
+  assert.equal(requestIsNotStored("t1", sent(12)), false);
+  noteRequestNotStored("t3", sent(10, 10));
+  assert.equal(requestIsNotStored("t3", sent(10, 10)), false);
+});
+
+test("a chat above the server's limit is not offered at all", () => {
+  const routes = readFileSync(new URL("../../backend/routes/chat_generation_runs.py", import.meta.url), "utf8");
+  const limit = Number(/^_ENVELOPE_MAX_JSON_CHARS = ([\d_]+)$/m.exec(routes)?.[1].replaceAll("_", ""));
+  const sent = (chars: number, char = "x") => ({
+    messages: [{ role: "assistant", tool_calls: [{ function: { arguments: char.repeat(chars) } }] }],
+  });
+  assert.equal(requestIsNotStored("new", sent(limit)), false);
+  assert.equal(requestIsNotStored("new", sent(limit + 1)), true);
+  assert.equal(requestIsNotStored("new", sent(limit, "\u{1f600}")), false);
+  assert.equal(requestIsNotStored("new", sent(limit + 1, "\u{1f600}")), true);
 });

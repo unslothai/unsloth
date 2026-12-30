@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Reading the login shell's environment must never modify its history file."""
-
 from __future__ import annotations
 
 import shutil
@@ -29,7 +27,7 @@ def _history(extended: bool) -> bytes:
     return ("\n".join(lines) + "\n").encode()
 
 
-# name: (shell, rc file, rc body, extra files, extended history, history after the fix)
+# name: (shell, rc file, rc body, extra files, extended history, fixed result)
 CASES = {
     "bash_history_s": ("bash", ".bash_profile", BASH, {}, False, "kept"),
     "bash_exit_trap": (
@@ -40,7 +38,7 @@ CASES = {
         False,
         "kept",
     ),
-    # zsh execs a lone final command and skips its save; a trap turns that off.
+    # zsh execs a lone final command, skipping its save; a trap stops that.
     "zsh_exit_trap": ("zsh", ".zshrc", ZSH + "trap true EXIT\n", {}, False, "kept"),
     "zsh_share_history_extended": (
         "zsh",
@@ -58,7 +56,6 @@ CASES = {
         False,
         "kept",
     ),
-    # Readonly HISTFILE: RCS still stops the save; the failed unset must not abort.
     "zsh_readonly_histfile_errexit": (
         "zsh",
         ".zshrc",
@@ -67,7 +64,6 @@ CASES = {
         False,
         "kept",
     ),
-    # bash has no RCS: appends as on base, but the rewriting trap no longer runs.
     "bash_readonly_histfile_errexit": (
         "bash",
         ".bash_profile",
@@ -95,7 +91,6 @@ def _home(tmp_path, monkeypatch, name, case):
     hist.write_bytes(_history(extended))
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("ZDOTDIR", str(home))
-    # Apple Terminal's session-history code, and the runner's own history settings.
     for var in (
         "HISTFILE",
         "ENV",
@@ -115,7 +110,7 @@ def test_reading_the_login_shell_leaves_its_history_alone(tmp_path, monkeypatch,
     case = CASES[name]
     extended, after = case[4], case[5]
 
-    # Control: the command as it was must damage this fixture, or the test proves nothing.
+    # Control: the unfixed command must damage this fixture.
     shell, hist = _home(tmp_path, monkeypatch, name + "_before", case)
     with monkeypatch.context() as patch:
         patch.setattr(dse, "probe_command", lambda _shell, command: command)
@@ -176,7 +171,6 @@ def test_readonly_histfile_still_reads_the_environment(tmp_path, monkeypatch, sh
 
 
 def test_a_shell_rejecting_the_probe_falls_back(tmp_path):
-    # Stands in for a non-POSIX shell missing from the list (Plan 9 rc, a renamed fish).
     shell = tmp_path / "notposix"
     shell.write_text(
         f'#!/bin/sh\ncase "$2" in if*) exit 2 ;; esac\n{SENTINEL}=1 exec /bin/sh -c "$2"\n',

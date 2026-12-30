@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Runtime OpenBLAS cap for Windows ROCm (#12942); sys.platform and ctypes' Windows entry points are faked."""
-
 import ctypes
 import os
 import sys
@@ -104,7 +102,6 @@ def _fake_torch(threads):
     return types.SimpleNamespace(get_num_threads = lambda: threads)
 
 
-# The defect: a user's OPENBLAS_NUM_THREADS never reached the loaded DLL.
 def test_user_openblas_one_reaches_the_dll(fake_windows, clean_thread_env, monkeypatch):
     monkeypatch.setitem(sys.modules, "torch", _fake_torch(12))
     monkeypatch.setenv("OPENBLAS_NUM_THREADS", "1")

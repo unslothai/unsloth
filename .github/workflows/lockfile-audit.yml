@@ -1,30 +1,24 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# Fast supply-chain audit of checked-in npm/cargo lockfiles (scripts/lockfile_supply_chain_audit.py).
-# Blocks IOC strings, known-bad pins, broken lockfiles and provenance/integrity failures; --strict blocks warnings.
 
 name: Lockfile supply-chain audit
 
-# Per-commit runs live in the Lint CI lane (same lane-lockfile-audit.sh). The nightly stays: it re-audits
-# unchanged lockfiles against newly published advisories.
+# Nightly re-audits unchanged lockfiles against new advisories.
 on:
   schedule:
     - cron: '37 5 * * *'
   workflow_dispatch:
 
 concurrency:
-  # The event is part of the group so a scheduled run and a push to main cannot
-  # coalesce. Both resolve to refs/heads/main, and the default queue: single keeps
-  # only one pending run, so without this a merge burst silently drops the nightly:
-  # cancel-in-progress protects the running run, never the pending one.
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  # Latest-only on a PR branch. On main, cancel-in-progress is false so a RUNNING run is
-  # never killed, and a newer push replaces only the PENDING one: a merge burst runs the
-  # commit already executing plus the tip. See studio-backend-ci.yml for the trade.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
+
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
 
 jobs:
   audit:

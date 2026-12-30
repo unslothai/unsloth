@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""A wrong freeze verdict is worse than no verdict, since the reader cannot doubt it."""
 
 from __future__ import annotations
 
@@ -24,7 +23,6 @@ freeze = _load()
 
 
 def verdict(samples, **kwargs):
-    """classify() with the arguments of an ordinary run, overridable one at a time."""
     n_mon = samples[-1][1] if samples else 0
     n_live = samples[-1][2] if samples else 0
     args = dict(
@@ -44,8 +42,6 @@ def verdict(samples, **kwargs):
 
 
 def healthy_samples(end = 240, warmup_lag = 60):
-    """A run that is fine: the watchdog answers from the start, the webview joins once it
-    has loaded, and from then on both keep going to the end of the window."""
     samples, mon, live = [], 0, 0
     for t in range(15, end + 1, 15):
         live += 1
@@ -56,13 +52,11 @@ def healthy_samples(end = 240, warmup_lag = 60):
 
 
 def test_cold_start_is_not_a_freeze():
-    """The webview polls late, not never. Comparing samples from before the warmup
-    boundary made every healthy candidate FROZE at about the moment it started up."""
+    """Webview polls late, not never; comparing pre-warmup samples made healthy runs FROZE."""
     assert verdict(healthy_samples()).startswith("OK")
 
 
 def test_a_real_stall_after_warmup_is_still_caught():
-    """The warmup exclusion must not blunt the thing the script is for."""
     samples, mon, live = [], 0, 0
     for t in range(15, 241, 15):
         live += 1
@@ -74,9 +68,6 @@ def test_a_real_stall_after_warmup_is_still_caught():
 
 
 def test_both_loops_going_quiet_is_not_healthy():
-    """Backend gone at 120s, shell still up. Both counters freeze together, so no
-    comparison between them can fail, and the totals from the first half are large enough
-    that every other branch declines: this used to fall through to OK."""
     samples, mon, live = [], 0, 0
     for t in range(15, 241, 15):
         if t <= 120:
@@ -87,32 +78,22 @@ def test_both_loops_going_quiet_is_not_healthy():
 
 
 def test_no_watchdog_is_a_measurement_failure_not_a_pass():
-    """The oracle is "watchdog ticking, interface silent". With no watchdog the script
-    cannot tell a frozen interface from a healthy one, so it must not claim either."""
     samples = [(t, t // 15, 0) for t in range(15, 241, 15)]
     assert verdict(samples, n_live = 0).startswith("NO SIGNAL")
 
 
 def test_interrupted_candidate_is_skipped_not_scored():
-    """Ctrl-C is documented as skipping the candidate. Scoring the truncated window puts
-    an OK (or a FROZE) into the summary for a run nobody measured."""
     result = verdict(healthy_samples(end = 120), interrupted = True, ran_for = 120)
     assert result.startswith("SKIPPED")
     assert "120s" in result
 
 
 def test_clean_exit_late_in_the_window_is_not_a_single_instance_handoff():
-    """Immediate clean exit means another copy took over; a clean exit at 200s means the
-    window was closed, and saying "another copy is already running" sends the reporter
-    hunting a copy that is not there."""
     assert verdict(healthy_samples(), exited = 0, ran_for = 200).startswith("ENDED EARLY")
     assert verdict([], exited = 0, ran_for = 15).startswith("SKIPPED")
 
 
 def test_candidate_env_drops_an_inherited_workaround():
-    """The reporter has already been told to try these by hand, so one is very likely
-    still exported. Overlaying on top of it runs the control through the workaround and
-    the report then says the control was fine."""
     base = {"GDK_BACKEND": "x11", "PATH": "/usr/bin", "DISPLAY": ":0"}
     control = freeze.candidate_env(base, {})
     assert "GDK_BACKEND" not in control
@@ -127,15 +108,13 @@ def test_candidate_env_drops_an_inherited_workaround():
 
 
 def test_display_check_reads_the_candidate_environment():
-    """With GDK_BACKEND stripped from the control, the control's display question is
-    "is there any display", not "is there an X display" inherited from the caller."""
     assert freeze._has_display({"WAYLAND_DISPLAY": "wayland-0"})
     assert not freeze._has_display({"GDK_BACKEND": "x11", "WAYLAND_DISPLAY": "wayland-0"})
     assert freeze._has_display({"GDK_BACKEND": "x11", "DISPLAY": ":0"})
 
 
 def test_the_heartbeat_survives_the_backend_keeping_its_suppressors_on():
-    """Counts the whole liveness group, since an attached backend may dedupe it into one shared bucket."""
+    """An attached backend may dedupe the liveness group into one shared bucket."""
     log = (
         '127.0.0.1 "GET /api/inference/images/status" 200\n'
         '127.0.0.1 "GET /api/inference/audio/stt/status" 200\n'
@@ -144,7 +123,6 @@ def test_the_heartbeat_survives_the_backend_keeping_its_suppressors_on():
 
 
 def test_a_silent_interface_is_not_a_freeze_when_silence_proves_nothing():
-    """A zero count cannot tell disabled polling from a freeze, so the verdict must be NO SIGNAL."""
     healthy_watchdog = [(t, 0, t // 15) for t in range(15, 241, 15)]
     result = verdict(healthy_watchdog, n_mon = 0)
     assert not result.startswith("FROZE")
@@ -152,7 +130,7 @@ def test_a_silent_interface_is_not_a_freeze_when_silence_proves_nothing():
 
 
 def test_the_heartbeat_includes_a_poll_no_preference_can_switch_off():
-    """/api/export/status always polls, with no setting or hidden-window check, so a zero is rare."""
+    """/api/export/status always polls, with no setting or hidden-window check."""
     assert freeze.INTERFACE.findall('127.0.0.1 "GET /api/export/status" 200')
     optional = (
         '127.0.0.1 "GET /api/inference/monitor" 200\n'
@@ -162,13 +140,12 @@ def test_the_heartbeat_includes_a_poll_no_preference_can_switch_off():
         '127.0.0.1 "GET /api/inference/audio/stt/status" 200\n'
     )
     assert len(freeze.INTERFACE.findall(optional)) == 5
-    # auth/status is navigation-driven, not a timer; scoring it would flatline and read FROZE.
+    # auth/status is navigation-driven, not a timer; scoring it would read as FROZE.
     assert not freeze.INTERFACE.findall('"GET /api/auth/status" 200')
     assert not freeze.INTERFACE.findall('"GET /api/liveness" 200')
 
 
 def test_the_run_widens_the_access_log_so_the_heartbeat_is_written_down():
-    """Both log suppressors are off only when the two window variables are 0, which --verbose sets."""
     env = freeze.candidate_env({"PATH": "/usr/bin"}, {})
     assert env["UNSLOTH_STUDIO_ACCESS_LOG_DEDUP_MS"] == "0"
     assert env["UNSLOTH_STUDIO_ACCESS_LOG_POLL_DEDUP_MS"] == "0"
@@ -199,15 +176,11 @@ def test_control_is_not_pinned_by_an_override_the_candidates_never_name():
 
 
 def test_the_app_marker_is_recorded_so_a_stale_claim_is_visible():
-    """UNSLOTH_WEBKIT_RENDERER_WORKAROUND decides whether the app reads a renderer
-    variable as its own output or as an instruction, so a report that omits it cannot
-    explain a launch that preserved the environment."""
     import inspect
     assert "UNSLOTH_WEBKIT_RENDERER_WORKAROUND" in inspect.getsource(freeze.exec_env)
 
 
 def test_every_setting_the_app_reads_is_one_the_reporter_clears():
-    """Reads setting names from linux_webkit.rs, so a new UNSLOTH_WEBKIT_* setting fails until listed."""
     import re
 
     source = (REPO_ROOT / "studio" / "src-tauri" / "src" / "linux_webkit.rs").read_text(
@@ -223,16 +196,13 @@ def test_every_setting_the_app_reads_is_one_the_reporter_clears():
 
 
 def test_ports_cover_the_range_the_desktop_actually_uses():
-    """desktop_candidate_ports() walks 8888..=8908. A leftover backend on any port outside
-    the checked set is neither stopped nor waited for, and the next candidate adopts it."""
     assert freeze.PORTS[0] == 8888
     assert freeze.PORTS[-1] == 8908
     assert 8889 in freeze.PORTS
 
 
 def test_renderer_workaround_comes_from_the_app_not_from_proc():
-    """/proc/<pid>/environ is the environment as it was at execve; the app applies its
-    renderer choice with set_var afterwards, so that file can never show it."""
+    """/proc/<pid>/environ is an execve snapshot, missing the app's set_var renderer choice."""
     shell_out = (
         "12:00:00 [INFO] Unsloth desktop app starting\n"
         "12:00:00 [INFO] NVIDIA on Wayland with an AppImage that cannot load GLES; "
@@ -243,8 +213,6 @@ def test_renderer_workaround_comes_from_the_app_not_from_proc():
 
 
 def test_shell_started_marker_separates_a_dead_shell_from_a_dead_backend():
-    """ "The desktop shell never started" is the one verdict that tells the reporter they
-    ran the wrong program, so it must not be reached by a shell that did start."""
     started = "12:00:00 [INFO] Unsloth desktop app starting"
     assert freeze.SHELL_STARTED.search(started)
     silent = verdict([(15, 0, 0), (30, 0, 0)], n_mon = 0, n_live = 0, preflight = "", shell_started = False)
@@ -256,8 +224,7 @@ def test_shell_started_marker_separates_a_dead_shell_from_a_dead_backend():
 
 
 def test_bare_relative_executable_is_resolved_before_launch(tmp_path, monkeypatch):
-    """Popen looks a slashless argument up on PATH, not in the current directory, so
-    `Unsloth.AppImage` typed in ~/Downloads passed validation and then failed to launch."""
+    """Popen looks a slashless argument up on PATH, not in the current directory."""
     app = tmp_path / "Unsloth.AppImage"
     app.write_text("#!/bin/sh\n")
     app.chmod(0o755)
@@ -269,9 +236,6 @@ def test_bare_relative_executable_is_resolved_before_launch(tmp_path, monkeypatc
 
 
 def test_candidate_rationale_survives_a_no_signal_result():
-    """The reason a candidate was tried is a field of the report. A no-signal run used to
-    overwrite it with the measurement-failure explanation, so the one result that most
-    needs context lost it."""
     import inspect
 
     source = inspect.getsource(freeze.run_candidate)
@@ -281,8 +245,7 @@ def test_candidate_rationale_survives_a_no_signal_result():
 
 
 def test_busy_port_is_not_taken_as_permission_to_stop_a_live_studio(monkeypatch):
-    """stop_leftover_backend() cannot tell an orphan from the backend serving the Unsloth
-    the reporter has open, so an unattended run must refuse rather than SIGTERM it."""
+    """stop_leftover_backend() cannot tell an orphan from the backend of an open Unsloth."""
     monkeypatch.delenv("UNSLOTH_FREEZE_STOP_RUNNING", raising = False)
     monkeypatch.setattr(freeze.sys, "stdin", None)
     assert freeze.confirm_stop_running_studio() is False
@@ -291,8 +254,6 @@ def test_busy_port_is_not_taken_as_permission_to_stop_a_live_studio(monkeypatch)
 
 
 def test_main_aborts_instead_of_killing_a_running_studio(monkeypatch, capsys, tmp_path):
-    """The end to end shape of the above: an Unsloth backend already answering, with nobody
-    to ask, must reach no candidate at all, so nothing is ever killed."""
     launched = []
     monkeypatch.setattr(freeze, "studio_backend_pids", lambda: [4321])
     monkeypatch.setattr(freeze, "confirm_stop_running_studio", lambda: False)
@@ -302,7 +263,6 @@ def test_main_aborts_instead_of_killing_a_running_studio(monkeypatch, capsys, tm
     app.write_text("#!/bin/sh\n")
     app.chmod(0o755)
     monkeypatch.setattr(freeze.sys, "argv", ["unsloth_freeze_report.py", str(app)])
-    # main() writes its report to the working directory.
     monkeypatch.chdir(tmp_path)
     assert freeze.main() == 2
     assert launched == []
@@ -311,7 +271,6 @@ def test_main_aborts_instead_of_killing_a_running_studio(monkeypatch, capsys, tm
 
 
 def test_a_listener_that_is_not_ours_does_not_refuse_the_run(monkeypatch, tmp_path):
-    """Only a listener this app owns should abort the run; a foreign one just gets the next free port."""
     ran = []
     monkeypatch.setattr(freeze, "studio_backend_pids", lambda: [])
     monkeypatch.setattr(freeze, "port_busy", lambda: True)
@@ -338,20 +297,16 @@ def test_a_listener_that_is_not_ours_does_not_refuse_the_run(monkeypatch, tmp_pa
 
 
 def test_the_gate_and_the_cleanup_share_one_attribution_rule():
-    """Two rules for "is this ours" is how the gate ends up refusing to run against a
-    process the cleanup would then decline to touch. stop_leftover_backend() must ask
-    studio_backend_pids() rather than re-deriving it."""
     import inspect
 
     assert "studio_backend_pids()" in inspect.getsource(freeze.stop_leftover_backend)
-    # The backend's venv python is a symlink, so /proc/<pid>/exe resolves to the system one.
+    # The venv python is a symlink, so /proc/<pid>/exe resolves to the system one.
     source = inspect.getsource(freeze.studio_backend_pids)
     assert "/cmdline" in source
     assert "{pid}/exe" not in source
 
 
 def test_exactly_three_silent_intervals_is_already_stale():
-    """Silence of exactly STALE_AFTER counts as stale, so the comparison must be inclusive."""
     samples, mon, live = [], 0, 0
     for t in range(15, 241, 15):
         if t <= 195:
@@ -367,9 +322,6 @@ def test_exactly_three_silent_intervals_is_already_stale():
 def test_a_non_executable_appimage_is_refused_with_the_command_that_fixes_it(
     monkeypatch, tmp_path, capsys
 ):
-    """An AppImage downloaded through a browser has no execute bit. Popen raises
-    PermissionError on it and nothing between run_candidate() and the candidate loop
-    catches it, so the run ended in a traceback with nothing measured and no report."""
     app = tmp_path / "Unsloth-Desktop.AppImage"
     app.write_text("#!/bin/sh\n")
     app.chmod(0o644)
@@ -386,8 +338,6 @@ def test_a_non_executable_appimage_is_refused_with_the_command_that_fixes_it(
 
 
 def test_discovery_prefers_an_appimage_that_can_actually_be_started(monkeypatch, tmp_path):
-    """Downloads/ is where a non-executable copy lands, and it is usually the newest, so
-    picking purely by mtime handed the launch a file that cannot run."""
     (tmp_path / "Downloads").mkdir()
     (tmp_path / "Applications").mkdir()
     runnable = tmp_path / "Applications" / "Unsloth-Desktop.AppImage"
@@ -413,7 +363,6 @@ if __name__ == "__main__":
 
 
 def test_one_flat_interval_that_recovers_is_not_a_freeze():
-    """A single flat window is not a freeze, since a delayed request or hiccup can cause one."""
     samples = [
         (0, 0, 0),
         (15, 3, 3),
@@ -430,7 +379,6 @@ def test_one_flat_interval_that_recovers_is_not_a_freeze():
 
 
 def test_an_interface_that_stops_and_stays_stopped_is_still_a_freeze():
-    """The other direction, so the fix above cannot be satisfied by never reporting."""
     samples = [
         (0, 0, 0),
         (15, 3, 3),
@@ -447,7 +395,6 @@ def test_an_interface_that_stops_and_stays_stopped_is_still_a_freeze():
 
 
 def test_a_stall_that_only_starts_as_the_window_closes_is_not_called_a_freeze():
-    """A stall starting on the final sample is not a freeze: the run ended before it could recover."""
     samples = [
         (0, 0, 0),
         (15, 3, 3),
@@ -466,7 +413,6 @@ def test_a_stall_that_only_starts_as_the_window_closes_is_not_called_a_freeze():
 
 
 def test_a_stall_watched_for_exactly_stale_after_is_a_freeze():
-    """A stall watched for exactly STALE_AFTER is a freeze, not a tail artefact to be refused."""
     samples = [
         (0, 0, 0),
         (15, 3, 3),
@@ -486,9 +432,6 @@ def test_a_stall_watched_for_exactly_stale_after_is_a_freeze():
 
 
 class _Clock:
-    """A monotonic clock that only moves when the code under test sleeps, so a run that
-    takes four minutes of wall time takes none here and its sample times are exact."""
-
     def __init__(self):
         self.t = 0.0
 
@@ -500,8 +443,6 @@ class _Clock:
 
 
 class _FakeApp:
-    """A launched app that answers `poll()` alive for the first `dies_after` asks."""
-
     pid = 4242
 
     def __init__(
@@ -529,9 +470,8 @@ def _drive_candidate(
     log_at_sample,
     dies_after = 10_000,
 ):
-    """Runs the real run_candidate() loop, cleanup and classify() handoff; everything else is faked."""
     proc = _FakeApp(dies_after)
-    # Before anything else: cleanup SIGTERMs the fake pid's process group, which is real.
+    # Patch first: cleanup SIGTERMs the fake pid's process group, which is real.
     signalled = []
     monkeypatch.setattr(freeze.os, "getpgid", lambda pid: pid)
     monkeypatch.setattr(freeze.os, "killpg", lambda pgid, sig: signalled.append((pgid, sig)))
@@ -561,7 +501,6 @@ def _log(
     watchdogs,
     session = 0,
 ):
-    """A cumulative access log with that many of each request in it."""
     return (
         '127.0.0.1 "GET /api/export/status" 200\n' * heartbeats
         + '127.0.0.1 "GET /api/liveness" 200\n' * watchdogs
@@ -570,7 +509,6 @@ def _log(
 
 
 def test_an_exit_seen_only_by_the_cleanup_poll_is_still_recorded(monkeypatch, tmp_path):
-    """An exit seen only by the cleanup poll must still be recorded, or a crash reads as a healthy run."""
     healthy = [_log(3 * n, 3 * n) for n in range(1, 5)]
     result = _drive_candidate(monkeypatch, tmp_path, healthy, dies_after = 4)
     assert result["samples"], "the loop must have run, or this proves nothing"
@@ -580,8 +518,7 @@ def test_an_exit_seen_only_by_the_cleanup_poll_is_still_recorded(monkeypatch, tm
 
 
 def test_signing_out_midway_is_not_reported_as_a_freeze():
-    """Sign-out stops the heartbeat like a freeze; only a webview still requesting shows it is not
-    frozen."""
+    """Sign-out stops heartbeats like a freeze; only a webview still requesting disproves it."""
     samples = [
         (0, 0, 0),
         (15, 3, 3),
@@ -603,8 +540,7 @@ def test_signing_out_midway_is_not_reported_as_a_freeze():
 
 
 def test_sign_in_traffic_from_before_the_stall_does_not_clear_a_freeze():
-    """The evidence is a request the webview made AFTER it went quiet. Every run has auth
-    traffic at startup, and if that counted, the FROZE arm would never fire again."""
+    """Only a webview request after it went quiet counts; startup auth would mask FROZE."""
     samples = [
         (0, 0, 0),
         (15, 3, 3),
@@ -623,9 +559,7 @@ def test_sign_in_traffic_from_before_the_stall_does_not_clear_a_freeze():
 
 
 def test_the_session_signal_is_the_webview_talking_not_the_shell():
-    """/api/auth/desktop-login is posted by the native shell itself
-    (src-tauri/src/desktop_auth.rs:194), so counting it would let the shell vouch for a
-    webview that is not running, which is the one thing this signal must never do."""
+    """desktop-login is posted by the native shell, not the webview."""
     assert freeze.SESSION.findall('127.0.0.1 "POST /api/auth/logout" 200')
     assert freeze.SESSION.findall('127.0.0.1 "POST /api/auth/refresh" 401')
     assert freeze.SESSION.findall('127.0.0.1 "GET /api/auth/status" 200')
@@ -635,8 +569,6 @@ def test_the_session_signal_is_the_webview_talking_not_the_shell():
 
 
 def test_the_run_records_when_the_session_was_last_asked_about(monkeypatch, tmp_path):
-    """The classifier cannot use a signal the run does not collect. This is the loop and the
-    handoff to classify() as written, not an argument list invented by a test."""
     scripted = [
         _log(3, 3),
         _log(6, 6),
@@ -653,7 +585,6 @@ def test_the_run_records_when_the_session_was_last_asked_about(monkeypatch, tmp_
 
 
 def test_an_interface_first_heard_as_the_window_closes_is_not_a_measured_run():
-    """An interface first heard as the window closes must not be reported as polling for the whole run."""
     samples, mon, live = [], 0, 0
     for t in range(15, 241, 15):
         live += 1
@@ -668,7 +599,6 @@ def test_an_interface_first_heard_as_the_window_closes_is_not_a_measured_run():
 
 
 def test_an_interface_heard_early_enough_is_still_allowed_to_be_healthy():
-    """A run that keeps polling through the whole watched window must still be allowed to say OK."""
     assert verdict(healthy_samples()).startswith("OK")
     late, mon, live = [], 0, 0
     for t in range(15, 241, 15):
@@ -682,7 +612,6 @@ def test_an_interface_heard_early_enough_is_still_allowed_to_be_healthy():
 
 
 def test_a_launch_that_fails_at_execve_does_not_end_the_whole_run(monkeypatch, tmp_path):
-    """A bad candidate binary (execve OSError) must be recorded, not end the whole diagnostic run."""
     app = tmp_path / "Unsloth-Desktop.AppImage"
     app.write_text("garbage, not an executable format\n")
     app.chmod(0o755)

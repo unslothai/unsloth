@@ -1,18 +1,5 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """No ML imports at load; torch/transformers load only after version and remote-code security gates."""
 
@@ -52,6 +39,7 @@ NATIVE_AUDIO_MODEL_TYPES = {
 
 # audio.cpp speech and music models ride the same worker path; their weights run in audiocpp_server.
 from core.inference.audio_cpp_models import AUDIO_CPP_AUDIO_TYPES  # noqa: E402
+from core.inference.stop_pacing import StopRequested, quiet_modular_stop  # noqa: E402
 
 NATIVE_AUDIO_TYPES = frozenset(NATIVE_AUDIO_MODEL_TYPES.values()) | AUDIO_CPP_AUDIO_TYPES
 REMOTE_CODE_AUDIO_TYPES = frozenset(("moss_tts_local", "moss_tts_nano", "higgs_tts3"))
@@ -418,7 +406,7 @@ def _native_audio_type(model_name: str) -> Optional[str]:
 
 def audio_cpp_audio_type(model_name: str) -> Optional[str]:
     """Looks only at umbrella, legacy or already-resolved ids, so ordinary model names cost nothing."""
-    from core.inference.audio_cpp_models import looks_like_audio_cpp, resolve
+    from core.inference.audio_cpp_models import is_chat_by_name, looks_like_audio_cpp, resolve
 
     if not looks_like_audio_cpp(model_name):
         return None
@@ -426,7 +414,9 @@ def audio_cpp_audio_type(model_name: str) -> Optional[str]:
         model = resolve(model_name, network = False)
     except Exception:  # noqa: BLE001 - a probe never fails its caller
         return None
-    return model.audio_type if model is not None else None
+    if model is None or is_chat_by_name(model, model_name):
+        return None
+    return model.audio_type
 
 
 def is_audio_cpp_audio_model(model_name: str) -> bool:
@@ -462,11 +452,26 @@ def native_audio_security_targets(
         targets.append(_higgs_tts3_codec_target(model_name, hf_token))
     else:
         targets.extend(NATIVE_AUDIO_COMPANION_REPOS.get(resolved_type, ()))
+    from utils.datasets.remote_images import is_network_share
+
+    # Hub repo ids only: touching a share makes Windows sign in to its host (NTLM); a local folder is the user's own.
+    hub_named = not Path(str(model_name).strip()).expanduser().exists()
+
+    def _refuse_share(target: str) -> str:
+        if hub_named and is_network_share(target):
+            raise ValueError(
+                f"{model_name} names a companion model on a network share ({target!r}). "
+                "Download it and load the model from a local folder instead."
+            )
+        return target
+
+    for companion in targets[1:]:
+        _refuse_share(companion)
     # A companion that is only an adapter loads its base instead, so the gates must see that base.
     for companion in targets[1:]:
         base = _companion_adapter_base(companion, hf_token)
         if base and base not in targets:
-            targets.append(base)
+            targets.append(_refuse_share(base))
     return targets
 
 
@@ -711,6 +716,31 @@ def _native_audio_repo_files(
     return required
 
 
+_GGUF_FLOAT_LABEL = re.compile(r"(?:^|[-_.])(fp(?:8|16|32))$")
+_GGUF_BPW = re.compile(r"-\d+(?:\.\d+)?bpw")
+
+
+def _gguf_quants(siblings: list[Any]) -> dict[str, set[str]]:
+    """Quant labels per GGUF model, parsed like the Hub: split parts count once, mmproj never, a codec/VAE is its own model."""
+    from hub.utils.gguf import _gguf_stem, quant_token_with_bpw
+
+    models: dict[str, set[str]] = {}
+    for sibling in siblings:
+        path = str(getattr(sibling, "rfilename", "")).strip().replace("\\", "/")
+        if not path.lower().endswith(".gguf") or "mmproj" in path.lower():
+            continue
+        stem = _gguf_stem(path).lower()
+        quant = (quant_token_with_bpw(path) or "").lower()
+        if not quant and (floating := _GGUF_FLOAT_LABEL.search(stem)):
+            quant = floating.group(1)
+        token, model = _GGUF_BPW.sub("", quant), _GGUF_BPW.sub("", stem)
+        at = model.rfind(token) if token else -1
+        if at >= 0:
+            model = model[:at] + model[at + len(token) :]
+        models.setdefault(model.strip("-_."), set()).add(quant)
+    return models
+
+
 def native_audio_download_plan(model_name: str, hf_token: Optional[str] = None) -> dict[str, Any]:
     """Native models add companion codec repos, and MiniMax skips legacy weights its index never names."""
     normalized = str(model_name or "").strip()
@@ -759,6 +789,13 @@ def native_audio_download_plan(model_name: str, hf_token: Optional[str] = None) 
         )
         if not siblings:
             raise ValueError(f"{repo_id} does not publish files required by its audio loader.")
+        # No audio loader means every file, so every quant; refused even beside a checkpoint, as a GGUF would load.
+        if audio_type is None and any(
+            len(quants) > 1 for quants in _gguf_quants(siblings).values()
+        ):
+            raise ValueError(
+                f"{repo_id} publishes several GGUF quants: pick one of its GGUF files instead of downloading all of them."
+            )
         revision = str(getattr(info, "sha", "") or "") or None
         missing_files = []
         missing_bytes = 0
@@ -819,7 +856,7 @@ def _stopping_criteria(cancel_event):
 
 def _raise_if_cancelled(cancel_event) -> None:
     if cancel_event is not None and cancel_event.is_set():
-        raise RuntimeError("Audio generation cancelled")
+        raise StopRequested("Audio generation cancelled")
 
 
 def _as_wav_bytes(audio, sample_rate: int) -> bytes:
@@ -940,8 +977,13 @@ class NativeAudioBackend:
             return min(detected, requested)
         return detected or requested
 
+    def _to_device(self, model):
+        from .diffusion_fast_load import mapped_upload
+        with mapped_upload([model], self.device):
+            return model.to(self.device)
+
     def _move(self, model):
-        model = model.to(self.device)
+        model = self._to_device(model)
         if hasattr(model, "eval"):
             model.eval()
         return model
@@ -1070,7 +1112,7 @@ class NativeAudioBackend:
         )
         audio_tokenizer = getattr(processor, "audio_tokenizer", None)
         if audio_tokenizer is not None and hasattr(audio_tokenizer, "to"):
-            processor.audio_tokenizer = audio_tokenizer.to(self.device)
+            processor.audio_tokenizer = self._to_device(audio_tokenizer)
         attention = "sdpa" if self.device == "cuda" else "eager"
         if self.device == "cuda":
             self._configure_moss_cuda_sdpa()
@@ -1160,14 +1202,20 @@ class NativeAudioBackend:
     ) -> None:
         from diffusers import ModularPipeline
 
+        quiet_modular_stop()
         token_kwargs = self._token_kwargs(hf_token)
         pipeline = ModularPipeline.from_pretrained(source, trust_remote_code = False, **token_kwargs)
-        pipeline.load_components(
+        from .diffusion_component_fetch import load_components_strict
+
+        load_components_strict(
+            pipeline,
             pretrained_model_name_or_path = source,
             dtype = self._dtype(),
             **token_kwargs,
         )
-        pipeline.to(self.device)
+        from .diffusion_fast_load import move_pipeline
+
+        move_pipeline(pipeline, self.device)
         entry.update(pipeline = pipeline, sample_rate = int(pipeline.sampling_rate))
 
     def generate_audio_response(

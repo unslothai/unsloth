@@ -12,6 +12,7 @@ import torch
 
 os.environ.setdefault("UNSLOTH_COMPILE_DISABLE", "1")
 import unsloth.models.rl as rl
+from tests._flag_blind import flag_blind
 
 
 def _hidden_then_head(model, input_ids):
@@ -24,7 +25,8 @@ def _hidden_then_head(model, input_ids):
     return out.logits
 
 
-def test_minicpm3_hidden_states_carry_the_pre_head_scaling():
+@pytest.mark.parametrize("wrapped", [True, False])
+def test_minicpm3_hidden_states_carry_the_pre_head_scaling(wrapped):
     transformers = pytest.importorskip("transformers")
     if not hasattr(transformers, "MiniCPM3ForCausalLM"):
         pytest.skip("this transformers has no MiniCPM3ForCausalLM")
@@ -49,11 +51,15 @@ def test_minicpm3_hidden_states_carry_the_pre_head_scaling():
     input_ids = torch.randint(0, 97, (2, 9))
     with torch.no_grad():
         want = model(input_ids = input_ids).logits
-    assert rl._install_grpo_hidden_states_forward_wrapper(model)
+    if wrapped:
+        assert rl._install_grpo_hidden_states_forward_wrapper(flag_blind(model))
+    elif not rl._model_supports_unsloth_return_hidden_states(model):
+        pytest.skip("this unsloth_zoo's MiniCPM3 forward does not return hidden states itself")
     hidden = _hidden_then_head(model, input_ids)
     assert hidden.shape[-1] == 32
     torch.testing.assert_close(model.lm_head(hidden), want, rtol = 1e-5, atol = 1e-5)
-    assert getattr(model, rl._UNSLOTH_GRPO_HIDDEN_STATES_VERIFIED_ATTR) is True
+    if wrapped:
+        assert getattr(model, rl._UNSLOTH_GRPO_HIDDEN_STATES_VERIFIED_ATTR) is True
 
 
 class _PreHeadScaledLM(torch.nn.Module):

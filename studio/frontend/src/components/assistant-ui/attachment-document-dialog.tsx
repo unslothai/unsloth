@@ -20,7 +20,6 @@ import {
 import { MarkdownPreview } from "@/components/markdown/markdown-preview";
 import {
   type MediaViewerActions,
-  type MediaViewerGallery,
   MediaViewer,
   ScaleMenu,
 } from "@/components/media-viewer";
@@ -43,6 +42,7 @@ import {
   type FC,
   type PropsWithChildren,
   type ReactNode,
+  type Ref,
   useContext,
   useEffect,
   useMemo,
@@ -50,7 +50,25 @@ import {
   useState,
 } from "react";
 
-/** Opens an attachment in the Library's viewer; `load` is read on click, so nothing is copied until asked. */
+export const AttachmentTrigger: FC<
+  PropsWithChildren<{ onOpen: () => void; ref?: Ref<HTMLElement> }>
+> = ({ onOpen, ref, children }) => {
+  const openInBrowser = useContext(AttachmentBrowserOpenContext);
+  return (
+    <Slot.Root
+      ref={ref}
+      onClick={() => {
+        if (openInBrowser && filesOpenInBrowser()) openInBrowser();
+        else onOpen();
+      }}
+      className="aui-attachment-preview-trigger cursor-pointer transition-colors hover:bg-accent/50"
+    >
+      {children}
+    </Slot.Root>
+  );
+};
+
+/** `load` is read on click, so nothing is copied until asked. */
 export const AttachmentViewer: FC<{
   trigger: ReactNode;
   open: boolean;
@@ -61,13 +79,11 @@ export const AttachmentViewer: FC<{
   noun: "image" | "video" | "clip" | "file";
   redactFromReload: boolean;
   load?: () => Promise<Blob>;
+  asFile?: () => Promise<File>;
   saveAs?: { name: string; contentType: string };
   flush?: boolean;
   extra?: ReactNode;
-  libraryActions?: Omit<MediaViewerActions, "primary" | "onDownload">;
   variant?: "card" | "lightbox";
-  gallery?: MediaViewerGallery;
-  itemKey?: string;
   children: ReactNode;
 }> = ({
   trigger,
@@ -79,61 +95,48 @@ export const AttachmentViewer: FC<{
   noun,
   redactFromReload,
   load,
+  asFile: givenFile,
   saveAs,
   flush = true,
   extra,
-  libraryActions,
   variant,
-  gallery,
-  itemKey,
   children,
 }) => {
   const t = useT();
   const navigate = useNavigate();
-  const openInBrowser = useContext(AttachmentBrowserOpenContext);
   // Mounted on first open: every mounted viewer's project menu refetches the project list.
   const [mounted, setMounted] = useState(open);
   if (open && !mounted) setMounted(true);
   const name = saveAs?.name ?? (source.name || "attachment");
   const contentType = saveAs?.contentType ?? source.contentType;
+  const asFile =
+    givenFile ??
+    (load && (() => load().then((blob) => new File([blob], name, { type: contentType || blob.type }))));
   const actions: MediaViewerActions = {
     primary:
-      load && !redactFromReload
+      asFile && !redactFromReload
         ? {
             label: t("library.menu.chatAboutThis"),
             icon: MessageCircleIcon,
             onClick: () =>
-              void load()
-                .then((blob) => {
-                  const file = new File([blob], name, { type: contentType || blob.type });
+              void asFile()
+                .then((file) => {
                   onOpenChange(false);
                   startLibraryChat(navigate, { files: [file] });
                 })
                 .catch(() => toast.error(`Could not read ${name}`)),
           }
         : undefined,
-    onDownload: load
+    onDownload: asFile
       ? () =>
-          void load()
-            .then((blob) => downloadFile(blob, name, contentType || undefined))
+          void asFile()
+            .then((file) => downloadFile(file, file.name, file.type || undefined))
             .catch(() => toast.error(t("library.toast.downloadFailed", { name })))
       : undefined,
-    ...libraryActions,
   };
   return (
     <>
-      <Slot.Root
-        onClick={() => {
-          if (openInBrowser && filesOpenInBrowser()) {
-            openInBrowser();
-            return;
-          }
-          onOpenChange(true);
-        }}
-        className="aui-attachment-preview-trigger cursor-pointer transition-colors hover:bg-accent/50"
-      >
-        {trigger}
-      </Slot.Root>
+      <AttachmentTrigger onOpen={() => onOpenChange(true)}>{trigger}</AttachmentTrigger>
       {mounted && (
         <MediaViewer
           open={open}
@@ -147,8 +150,6 @@ export const AttachmentViewer: FC<{
           extra={extra}
           actions={actions}
           variant={variant}
-          gallery={gallery}
-          itemKey={itemKey}
         >
           {open && children}
         </MediaViewer>
@@ -192,7 +193,7 @@ const DocumentBody: FC<{
   }
   const kind = documentKind(name, contentType);
   if (!loaded.blob || !kind) return <Spinner className="m-auto size-6" />;
-  // The Library's ceiling: a larger file was read on the server, and parsing it here blocks the main thread.
+  // Larger files were read server-side; parsing them here blocks the main thread.
   if (loaded.blob.size > MAX_DOCUMENT_PREVIEW_BYTES) {
     return <p className="m-auto text-sm text-muted-foreground">{t("library.preview.cannotPreview")}</p>;
   }
@@ -215,10 +216,11 @@ const DocumentDialog: FC<
     redactFromReload: boolean;
     textFallback?: boolean;
     page?: number;
+    quote?: string;
   }>
-> = ({ children, source, load, redactFromReload, textFallback = false, page }) => {
+> = ({ children, source, load, redactFromReload, textFallback = false, page, quote }) => {
   const [open, setOpen] = useState(false);
-  const pageTarget = useMemo(() => (page ? { page } : undefined), [page]);
+  const pageTarget = useMemo(() => (page ? { page, quote } : undefined), [page, quote]);
   const [scale, setScale] = useState(1);
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const markdown = isMarkdown(source.name, source.contentType ?? "");
@@ -242,7 +244,7 @@ const DocumentDialog: FC<
               : truncateAttachmentPreviewText(await blob.text());
           next = { blob, text, truncated };
         } else if (textFallback && blob.type.startsWith("text/")) {
-          // A File decodes as the composer does (BOM, UTF-16); a code page it refuses still shows raw.
+          // A code page the composer's decoder refuses still shows raw.
           const { text, truncated } =
             blob instanceof File
               ? await readAttachmentText(blob, source.name, blob.type).catch(async () =>
@@ -315,11 +317,10 @@ const SentOriginalDialog: FC<
   );
 };
 
-/** A file outside any message, such as a chat with files source, read on open: pages, markdown or
- *  text (a text/* blob); a PDF opens at `page` (1-based). */
+/** `page` is 1-based. */
 export const LocalFileDialog: FC<
-  PropsWithChildren<{ name: string; load: () => Promise<Blob>; page?: number }>
-> = ({ children, name, load, page }) => (
+  PropsWithChildren<{ name: string; load: () => Promise<Blob>; page?: number; quote?: string }>
+> = ({ children, name, load, page, quote }) => (
   <DocumentDialog
     source={{
       kind: "document",
@@ -336,6 +337,7 @@ export const LocalFileDialog: FC<
     redactFromReload={false}
     textFallback={true}
     page={page}
+    quote={quote}
   >
     {children}
   </DocumentDialog>

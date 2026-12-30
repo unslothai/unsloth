@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One --out holds one run: cell ids omit tier, cadence, corpus and refs, so resume must check them."""
-
 from __future__ import annotations
 
 import json
@@ -82,7 +80,6 @@ def _keystroke(cell_id, p95):
 
 
 def _record(paths, session, rows):
-    """Write `rows` through the REAL recorder, which is what appends in a live run."""
     recorder = Recorder(paths.payload_jsonl, session)
     for row in rows:
         recorder.emit(dict(row))
@@ -135,8 +132,6 @@ def test_resuming_after_changing_the_treatment_ref_is_refused(tmp_path):
 
 
 def test_resuming_a_self_managed_treatment_against_an_attached_one_is_refused(tmp_path):
-    """An --ab label does not say where its build came from; a self-managed and an attached one differ."""
-
     paths = _finished_ab(tmp_path)
     args = parse_args(
         ["--tier", "standard", "--branch", "main", "--ab", "fix"]
@@ -164,8 +159,6 @@ def test_resuming_after_changing_the_branch_is_refused(tmp_path):
 
 
 def test_resuming_a_fast_tier_payload_under_the_standard_tier_is_refused(tmp_path):
-    """The films differ: 243 s of scene against 47 s, with different budgets and headroom."""
-
     paths = _finished_ab(tmp_path, tier = "fast")
     args = parse_args(["--tier", "standard", "--branch", "main", "--ab", "fix", "--resume"])
 
@@ -195,8 +188,6 @@ def test_resuming_after_changing_the_cadence_or_the_instrument_level_is_refused(
 
 
 def test_the_refusal_happens_before_anything_is_installed_or_recorded(tmp_path):
-    """Refusals happen before any install and leave no run_meta that could reject a later resume."""
-
     paths = _finished_ab(tmp_path)
     before = paths.payload_jsonl.read_text(encoding = "utf-8")
     args = parse_args(["--tier", "standard", "--branch", "main", "--ab", "other", "--resume"])
@@ -224,8 +215,6 @@ def test_the_same_configuration_still_resumes(tmp_path):
 
 
 def test_resuming_with_more_reps_and_another_rung_is_still_a_resume(tmp_path):
-    """`--reps` and `--rungs` ADD cells; they do not reinterpret the ones already recorded."""
-
     paths = _finished_ab(tmp_path)
     args = parse_args(
         ["--tier", "standard", "--branch", "main", "--ab", "fix", "--reps", "4"]
@@ -241,9 +230,6 @@ def test_resuming_with_more_reps_and_another_rung_is_still_a_resume(tmp_path):
 
 
 def test_a_payload_that_never_recorded_an_axis_still_resumes(tmp_path):
-    """The legacy control. An older payload carries only the required `run_meta` keys, and an axis
-    it never declared cannot be a difference."""
-
     paths = Paths.under(tmp_path / "out")
     legacy = {
         "row_type": "run_meta",
@@ -273,8 +259,6 @@ def test_a_payload_that_never_recorded_an_axis_still_resumes(tmp_path):
 
 
 def test_resuming_an_ab_payload_as_a_single_build_run_is_refused(tmp_path):
-    """An A/B payload resumed as a single build is refused: its base cells would keep being reported."""
-
     paths = _finished_ab(tmp_path, treatment_url = "http://127.0.0.1:5311")
     args = parse_args(["--tier", "standard", "--branch", "main", "--resume"])
 
@@ -287,7 +271,7 @@ def test_resuming_an_ab_payload_as_a_single_build_run_is_refused(tmp_path):
 
 
 def test_resuming_a_payload_measured_by_another_instrument_version_is_refused(tmp_path):
-    """TOOL_VERSION bumps when a measured quantity changes, but cell ids do not move, so resume refuses."""
+    """TOOL_VERSION bumps when a measured quantity changes, but cell ids do not move."""
 
     paths = Paths.under(tmp_path / "upgraded")
     _record(
@@ -311,8 +295,6 @@ def test_resuming_a_payload_measured_by_another_instrument_version_is_refused(tm
 
 
 def test_a_payload_recorded_by_this_version_still_resumes(tmp_path):
-    """The control: the axis must refuse an upgrade, not every resume."""
-
     paths = Paths.under(tmp_path / "same")
     _record(
         paths,
@@ -330,9 +312,6 @@ def test_a_payload_recorded_by_this_version_still_resumes(tmp_path):
 
 
 def test_an_ab_payload_that_never_recorded_a_treatment_url_still_resumes(tmp_path):
-    """The legacy control for the newest axis: an `ab_plan` written before the URL was recorded
-    declares nothing about it, and an axis a row never declared cannot be a difference."""
-
     paths = Paths.under(tmp_path / "out")
     _record(
         paths,
@@ -363,8 +342,6 @@ def test_an_ab_payload_that_never_recorded_a_treatment_url_still_resumes(tmp_pat
 
 
 def test_resuming_a_single_build_payload_as_an_ab_is_refused(tmp_path):
-    """Single-build resumed as A/B keeps its dead cell in the report: the mode is part of identity."""
-
     paths = Paths.under(tmp_path / "out")
     _record(
         paths,
@@ -382,12 +359,7 @@ def test_resuming_a_single_build_payload_as_an_ab_is_refused(tmp_path):
 
 
 def test_a_session_that_died_before_its_first_cell_declares_no_mode(tmp_path):
-    """The control for the refusal above: it may not fire on a run that measured nothing.
-
-    `run_meta` is written after both installs and `ab_plan` after the corpus and the gates, so an
-    A/B killed in between leaves a header and no cells. There is nothing there for a later report
-    to keep in preference to this one's readings, so resuming it is a resume.
-    """
+    """run_meta is written before ab_plan, so a run killed between them has no cells and must resume."""
 
     paths = Paths.under(tmp_path / "out")
     _record(paths, "sess-1", [_run_meta("standard", "main", ["10K"])])
@@ -423,8 +395,6 @@ def _one_engine_rung(
     engine,
     name = "out",
 ) -> Paths:
-    """A payload holding one measured rung, recorded by a session that launched `engine`."""
-
     paths = Paths.under(tmp_path / name)
     _record(
         paths,
@@ -464,8 +434,6 @@ def test_resuming_under_a_changed_stream_tail_is_refused(tmp_path):
 
 
 def test_resuming_under_a_changed_dollar_setting_is_refused(tmp_path):
-    """Both directions. Dropping the flag on the resume is the likelier of the two."""
-
     on = _fixture_payload(tmp_path, "on", "sess-on", corpus_dollars = True)
     with pytest.raises(SystemExit) as excinfo:
         prepare_payload(
@@ -488,9 +456,6 @@ def test_resuming_under_a_changed_dollar_setting_is_refused(tmp_path):
 
 
 def test_a_payload_that_already_holds_two_fixtures_is_refused_either_way(tmp_path):
-    """Two sessions, two films, one file: whichever of them you ask for, the other one is still
-    in there and its cells would still be skipped."""
-
     paths = _fixture_payload(tmp_path, "mixed", "sess-1", stream_tail_chars = 6_000)
     _record(
         paths,
@@ -528,8 +493,6 @@ def test_an_unchanged_fixture_resumes_and_returns_its_completed_cells(tmp_path):
 
 
 def test_resuming_under_a_different_browser_engine_is_refused(tmp_path):
-    """The cell id does not name the browser engine that rendered every number, so a change is refused."""
-
     paths = _one_engine_rung(tmp_path, "chromium")
     args = parse_args(
         ["--tier", "standard", "--branch", "main", "--engine", "webkit"]
@@ -547,7 +510,7 @@ def test_resuming_under_a_different_browser_engine_is_refused(tmp_path):
 
 
 def test_the_engine_compared_is_the_one_that_will_launch_not_the_flag(tmp_path):
-    """Compare the engine that will launch, not the flag, since an unset --engine resolves per platform."""
+    """Compare the engine that will launch, since an unset --engine resolves per platform."""
 
     from studiobench.runtime.browser import default_engine
 
@@ -565,8 +528,6 @@ def test_the_engine_compared_is_the_one_that_will_launch_not_the_flag(tmp_path):
 
 
 def test_the_same_engine_still_resumes(tmp_path):
-    """The control: naming the engine the payload was recorded under is a resume."""
-
     paths = _one_engine_rung(tmp_path, "chromium")
     args = parse_args(
         ["--tier", "standard", "--branch", "main", "--engine", "chromium"]
@@ -583,8 +544,6 @@ def test_the_same_engine_still_resumes(tmp_path):
 
 
 def test_a_payload_from_before_the_fixture_axes_existed_resumes_exactly_as_it_did(tmp_path):
-    """A payload with no stream_tail_chars or corpus_dollars key resumes under the defaults, as before."""
-
     paths = _fixture_payload(tmp_path, "old", "sess-old")
     assert "stream_tail_chars" not in paths.payload_jsonl.read_text(encoding = "utf-8")
 
@@ -601,8 +560,6 @@ def test_a_payload_from_before_the_fixture_axes_existed_resumes_exactly_as_it_di
 
 
 def test_a_payload_from_before_the_fixture_axes_is_refused_under_a_non_default_fixture(tmp_path):
-    """Non-default --stream-tail-chars or --corpus-dollars is refused against a payload without them."""
-
     for name, flags in (
         ("tail", ["--stream-tail-chars", "24000"]),
         ("dollars", ["--corpus-dollars"]),
@@ -627,8 +584,6 @@ def test_a_payload_from_before_the_fixture_axes_is_refused_under_a_non_default_f
 
 
 def test_resuming_after_toggling_the_click_probe_is_refused(tmp_path):
-    """click_probe must be part of the identity, or resuming with --click-probe would mix two ladders."""
-
     probed = _fixture_payload(tmp_path, "probed", "sess-probed", click_probe = True)
     with pytest.raises(SystemExit) as excinfo:
         prepare_payload(
@@ -653,8 +608,7 @@ def test_resuming_after_toggling_the_click_probe_is_refused(tmp_path):
 
 
 def test_a_payload_from_before_the_probe_flag_is_refused_under_a_probed_resume(tmp_path):
-    """Absence proves the default here too. A payload with no `click_probe` key was written when
-    there was no way to ask for the probe, so it ran without it."""
+    """A payload with no click_probe key predates the flag, so it ran without the probe."""
 
     paths = _fixture_payload(tmp_path, "legacy-probe", "sess-old")
     assert "click_probe" not in paths.payload_jsonl.read_text(encoding = "utf-8")
@@ -673,9 +627,6 @@ def test_a_payload_from_before_the_probe_flag_is_refused_under_a_probed_resume(t
 
 
 def test_an_unchanged_probe_setting_resumes_and_returns_its_completed_cells(tmp_path):
-    """The control. The axis may not swallow a resume that is asking for the run it already has,
-    on either setting."""
-
     probed = _fixture_payload(tmp_path, "probed-same", "sess-probed", click_probe = True)
     assert (
         prepare_payload(
@@ -702,17 +653,13 @@ def test_an_unchanged_probe_setting_resumes_and_returns_its_completed_cells(tmp_
 
 
 def test_the_probe_flag_reaches_the_identity_this_invocation_asks_for():
-    """The identity check refuses only what it is told about, so the click_probe flag must reach it."""
-
     for flags, expected in ((("--click-probe",), True), ((), False)):
         args = parse_args(["--tier", "standard", "--branch", "main", *flags])
         assert requested_identity(args, None, CORPUS)["click_probe"] is expected
 
 
 def test_the_skip_rule_still_holds_for_an_axis_that_really_did_decline_to_say(tmp_path):
-    """The other axes keep the general rule: `run_meta` has always carried them, so a payload that
-    omits one omitted it for its own reasons and this check has nothing to say about it. Only the
-    axes that arrived with a flag of their own read absence as a value."""
+    """Only axes that came with a flag read an absent key as a value."""
 
     paths = Paths.under(tmp_path / "quiet")
     _record(
@@ -745,9 +692,6 @@ def test_the_skip_rule_still_holds_for_an_axis_that_really_did_decline_to_say(tm
 
 
 def test_a_dead_cell_is_still_re_run_and_a_missing_payload_is_still_empty(tmp_path):
-    """The refusal decides WHETHER to resume; this is what a resume then skips. A cell that died
-    is re-run, because its failure may have been the machine and not the build."""
-
     paths = Paths.under(tmp_path / "died")
     _record(
         paths,
@@ -762,8 +706,6 @@ def test_a_dead_cell_is_still_re_run_and_a_missing_payload_is_still_empty(tmp_pa
 
 
 def test_a_payload_that_never_recorded_an_engine_still_resumes(tmp_path):
-    """A payload with no engine in its header predates the field or launched nothing, so it resumes."""
-
     paths = Paths.under(tmp_path / "out")
     _record(
         paths,
@@ -789,8 +731,6 @@ def test_a_payload_that_never_recorded_an_engine_still_resumes(tmp_path):
 
 
 def test_the_report_a_mode_change_would_have_produced(tmp_path):
-    """Repairing under --ab changes the cell id, so the dead attempt is kept rather than superseded."""
-
     def _payload(name, repair_arm):
         paths = Paths.under(tmp_path / name)
         dead = _cell("r10K.A0.rep0", 10_000)
@@ -833,9 +773,6 @@ def test_a_fresh_run_moves_the_previous_payload_aside(tmp_path):
 
 
 def test_the_readme_sequence_no_longer_scores_two_runs_as_one_ladder(tmp_path):
-    """`--tier fast --attach ... --out X` then `--tier standard --branch main --out X`, the second
-    killed before its top rung. The 100K reading must not be the fast run's."""
-
     paths = Paths.under(tmp_path / "out")
     _record(
         paths,
@@ -903,8 +840,6 @@ def _ab_resume_args(*flags):
 
 
 def test_resuming_a_finished_uninjected_run_with_the_injection_on_is_refused(tmp_path):
-    """With injection on, a resume that skips every cell scores the recovery gate from uninjected cells."""
-
     paths = _injected_payload(tmp_path, "clean", "sess-1")
 
     with pytest.raises(SystemExit) as excinfo:
@@ -921,10 +856,6 @@ def test_resuming_a_finished_uninjected_run_with_the_injection_on_is_refused(tmp
 
 
 def test_resuming_an_injected_run_without_the_injection_is_refused(tmp_path):
-    """The other direction, and the likelier one: an injected A/B dies part way up the ladder and
-    the retry is typed without the flag. The rungs already done stay injected, the rungs still to
-    come are not, and the ladder the recovery fraction is computed from is half of each."""
-
     paths = _injected_payload(tmp_path, "injected", "sess-1", inject_stream_cost_ms = 3.0)
 
     with pytest.raises(SystemExit) as excinfo:
@@ -938,9 +869,6 @@ def test_resuming_an_injected_run_without_the_injection_is_refused(tmp_path):
 
 
 def test_resuming_under_a_changed_injection_amount_is_refused(tmp_path):
-    """The amount is the measurement. A ladder half of which burned 3 ms per chunk and half 40 ms
-    has no recovery fraction at all."""
-
     paths = _injected_payload(tmp_path, "amount", "sess-1", inject_stream_cost_ms = 3.0)
 
     with pytest.raises(SystemExit) as excinfo:
@@ -954,8 +882,7 @@ def test_resuming_under_a_changed_injection_amount_is_refused(tmp_path):
 
 
 def test_a_payload_from_before_the_injection_flag_resumes_under_the_default(tmp_path):
-    """THE CONTROL, and the one `HISTORICAL_DEFAULTS` exists for. A payload written before the flag
-    could not have been injected, so absence reads as off and an ordinary resume still works."""
+    """A payload written before the injection flag could not be injected, so absence reads as off."""
 
     paths = _injected_payload(tmp_path, "old", "sess-old")
     assert "inject_stream_cost_ms" not in paths.payload_jsonl.read_text(encoding = "utf-8")
@@ -973,9 +900,6 @@ def test_a_payload_from_before_the_injection_flag_resumes_under_the_default(tmp_
 
 
 def test_an_unchanged_injection_resumes(tmp_path):
-    """THE SECOND CONTROL. An injected run that died is meant to be resumable AS an injected run;
-    a refusal on every value would make the axis useless rather than safe."""
-
     paths = _injected_payload(tmp_path, "same", "sess-1", inject_stream_cost_ms = 3.0)
 
     assert (
@@ -990,7 +914,7 @@ def test_an_unchanged_injection_resumes(tmp_path):
     assert _resume_set(paths) == {"r10K.base.rep0", "r10K.treatment.rep0"}
 
 
-# SBENCH_EXTRA_INIT_SCRIPT is an env var easily left set; toggling it on resume poisons the payload.
+# SBENCH_EXTRA_INIT_SCRIPT is easily left set; toggling it on resume poisons the payload.
 
 PROBE = "probes/paint_counter.js"
 
@@ -1002,8 +926,6 @@ def _probe_resume_args():
 def test_resuming_a_clean_payload_with_the_probe_variable_still_set_is_refused(
     tmp_path, monkeypatch
 ):
-    """A leftover SBENCH_EXTRA_INIT_SCRIPT would append a probed run_meta and poison the clean cells."""
-
     paths = _fixture_payload(tmp_path, "clean", "sess-clean")
     monkeypatch.setenv("SBENCH_EXTRA_INIT_SCRIPT", PROBE)
 
@@ -1022,9 +944,6 @@ def test_resuming_a_clean_payload_with_the_probe_variable_still_set_is_refused(
 
 
 def test_resuming_a_probed_payload_with_the_variable_unset_is_refused(tmp_path, monkeypatch):
-    """The other direction. It cannot poison anything -- the payload is already unscorable -- but
-    it is a full wave of installs and rungs spent on a file no reader will ever accept."""
-
     paths = _fixture_payload(tmp_path, "probed", "sess-probed", probe_init_script = PROBE)
     monkeypatch.delenv("SBENCH_EXTRA_INIT_SCRIPT", raising = False)
 
@@ -1042,9 +961,6 @@ def test_resuming_a_probed_payload_with_the_variable_unset_is_refused(tmp_path, 
 
 
 def test_resuming_a_probed_payload_under_a_different_probe_is_refused(tmp_path, monkeypatch):
-    """Which probe is the experiment. Two scripts sample different things on different schedules,
-    so half a ladder under each is not one arm however unscorable both halves already are."""
-
     paths = _fixture_payload(tmp_path, "other", "sess-probed", probe_init_script = PROBE)
     monkeypatch.setenv("SBENCH_EXTRA_INIT_SCRIPT", "probes/layout_counter.js")
 
@@ -1059,10 +975,6 @@ def test_resuming_a_probed_payload_under_a_different_probe_is_refused(tmp_path, 
 
 
 def test_a_payload_from_before_the_probe_hook_resumes_under_the_default(tmp_path, monkeypatch):
-    """THE CONTROL, and the one `HISTORICAL_DEFAULTS` exists for. A payload with no
-    `probe_init_script` key was written when there was no way to install a probe, so absence reads
-    as clean and an ordinary resume is still an ordinary resume."""
-
     paths = _fixture_payload(tmp_path, "old", "sess-old")
     assert "probe_init_script" not in paths.payload_jsonl.read_text(encoding = "utf-8")
     monkeypatch.delenv("SBENCH_EXTRA_INIT_SCRIPT", raising = False)
@@ -1080,10 +992,6 @@ def test_a_payload_from_before_the_probe_hook_resumes_under_the_default(tmp_path
 
 
 def test_an_unchanged_probe_resumes(tmp_path, monkeypatch):
-    """THE SECOND CONTROL. A probe ladder that died is meant to be resumable AS a probe ladder.
-    The payload is not scorable either way, but a potency run is a run, and refusing every value
-    would make the axis useless rather than safe."""
-
     paths = _fixture_payload(tmp_path, "same", "sess-probed", probe_init_script = PROBE)
     monkeypatch.setenv("SBENCH_EXTRA_INIT_SCRIPT", PROBE)
 
@@ -1100,9 +1008,6 @@ def test_an_unchanged_probe_resumes(tmp_path, monkeypatch):
 
 
 def test_the_probe_variable_reaches_the_identity_this_invocation_asks_for(monkeypatch):
-    """The check can only refuse a difference it was told about, and this one is not on `args`:
-    the hook is an environment variable, so `requested_identity` reads it where it is set."""
-
     monkeypatch.setenv("SBENCH_EXTRA_INIT_SCRIPT", PROBE)
     assert requested_identity(_probe_resume_args(), None, CORPUS)["probe_init_script"] == PROBE
 
@@ -1114,8 +1019,6 @@ def test_the_probe_variable_reaches_the_identity_this_invocation_asks_for(monkey
 
 
 def test_one_probed_session_makes_the_clean_cells_beside_it_unscorable(tmp_path):
-    """One probed session makes the whole payload unscorable, and it cannot be undone by re-running."""
-
     paths = _fixture_payload(tmp_path, "mixed", "sess-clean")
     text, _ladder, _payload = build_report(paths.payload_jsonl, [10_000])
     assert text

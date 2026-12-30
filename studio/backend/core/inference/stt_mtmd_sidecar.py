@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""mtmd STT sidecar for non-Whisper ASR: one llama-server on an ephemeral 127.0.0.1 port; two GGUFs."""
-
 from __future__ import annotations
 
 import base64
@@ -14,7 +12,6 @@ import subprocess
 import threading
 import time
 import urllib.request
-import uuid
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,35 +19,37 @@ from typing import Iterator, Optional
 
 from loggers import get_logger
 
-from hub.utils.hf_errors import modelscope_missing
-from hub.utils.hf_tokens import normalize_token
+from utils import gpu_stop
+from utils.native_parts import is_installed
 from utils.process_lifetime import (
     adopt_pid,
     child_popen_kwargs,
     forget_pid,
     is_process_shutting_down,
 )
+from utils.windows_power import full_speed_without_window
 
 from core.inference.stt_ggml_sidecar import _pcm_to_wav_bytes
 from core.inference.stt_sidecar import (
     STT_KEEP_ALIVE_SECONDS,
+    SttContextSizeError,
+    SttIncompleteTranscriptionError,
     SttLoadCancelledError,
+    SttAudioDecodeError,
     SttModelBusyError,
     SttModelIdError,
     SttModelNotDownloadedError,
     SttUnavailableError,
     SttTranscriptionCancelledError,
-    _SelectedHubFile,
-    _capture_stt_hub_cache,
     _claim_stt_repository,
     _close_connection_on_cancel,
     _decode_audio_bounded,
-    _downloaded_file_bytes,
+    plain_wav,
     _fallback_revisions,
     _HF_COMMIT_SHA,
     _prepare_stt_cache_for_http,
     _read_revision_record,
-    _remember_completed_download,
+    _SttDownloadState,
     _TARGET_SAMPLE_RATE,
     _training_active,
     _write_revision_record,
@@ -60,7 +59,6 @@ from core.inference.stt_sidecar import (
 
 logger = get_logger(__name__)
 
-# Bounded so training is not stalled by a long recording.
 _ACTIVE_REQUEST_DRAIN_TIMEOUT = 30.0
 
 
@@ -72,9 +70,11 @@ class MtmdSttModel:
     label: str
     # Qwen3-ASR emits "language English<asr_text>" before the transcript.
     transcript_marker: Optional[str] = None
+    # Audio tokens/s, prompt excluded so a cold Auto start never exceeds the counted size.
+    audio_tokens_per_second: float = 0.0
 
 
-# Every entry takes Qwen3-ASR's assistant-prefill language hint; see _post_transcribe before adding another family.
+# Every entry must take Qwen3-ASR's assistant-prefill language hint (_post_transcribe).
 MTMD_STT_MODELS: dict[str, MtmdSttModel] = {
     "qwen3-asr-0.6b": MtmdSttModel(
         repo = "unslothai/Qwen3-ASR-0.6B-GGUF",
@@ -82,6 +82,7 @@ MTMD_STT_MODELS: dict[str, MtmdSttModel] = {
         mmproj_file = "mmproj-Qwen3-ASR-0.6B-Q8_0.gguf",
         label = "Qwen3-ASR 0.6B",
         transcript_marker = "<asr_text>",
+        audio_tokens_per_second = 13.0,
     ),
     "qwen3-asr-1.7b": MtmdSttModel(
         repo = "unslothai/Qwen3-ASR-1.7B-GGUF",
@@ -89,24 +90,67 @@ MTMD_STT_MODELS: dict[str, MtmdSttModel] = {
         mmproj_file = "mmproj-Qwen3-ASR-1.7B-Q8_0.gguf",
         label = "Qwen3-ASR 1.7B",
         transcript_marker = "<asr_text>",
+        audio_tokens_per_second = 13.0,
     ),
 }
-# Voxtral Mini answers audio instead of transcribing in chat mode; Parakeet and Nemotron lack llama.cpp text architectures.
+# Voxtral Mini answers audio in chat mode, not transcribes; Parakeet, Nemotron lack llama.cpp text archs.
 
 _TRANSCRIBE_PROMPT = "Transcribe the audio."
 # Generous cap; it only stops a looping model before the request timeout.
 _TRANSCRIPT_TOKENS_PER_SECOND = 30
 _MIN_TRANSCRIPT_TOKENS = 512
-# Well under trained context, which must also hold the audio; llama-server keeps its default.
+# Output allowance is reserved alongside the measured audio/prompt tokens in Auto mode.
 _MAX_TRANSCRIPT_TOKENS = 16384
+_AUTO_CONTEXT_MIN = 4096
+_MAX_CONTEXT_LENGTH = 65536
+_CONTEXT_MARGIN = 64
+# One answer must not judge a long file that is mostly silence.
+_NO_SPEECH_CHECK_SECONDS = 30.0
+_NO_SPEECH_CHECK_TOKENS = 4
+_NO_SPEECH_ANSWER = "language None"
+
+
+def _auto_start_size(hint: Optional[int]) -> int:
+    if type(hint) is int and _AUTO_CONTEXT_MIN < hint <= _MAX_CONTEXT_LENGTH and hint % 256 == 0:
+        return hint
+    return _AUTO_CONTEXT_MIN
+
+
+def _validate_context_length(value: Optional[int]) -> Optional[int]:
+    if value is not None and (
+        type(value) is not int
+        or (value != 0 and not (1024 <= value <= _MAX_CONTEXT_LENGTH and value % 256 == 0))
+    ):
+        raise SttContextSizeError(
+            "Voice context must be Auto (0) or a multiple of 256 from 1024 to 65536 tokens."
+        )
+    return value
+
+
+def _auto_context_length(input_tokens: int, output_tokens: int) -> int:
+    required = input_tokens + output_tokens + _CONTEXT_MARGIN
+    if required > _MAX_CONTEXT_LENGTH:
+        raise SttContextSizeError(
+            "This recording needs more than the model's 64K context. Split it into shorter recordings."
+        )
+    return max(_AUTO_CONTEXT_MIN, ((required + 4095) // 4096) * 4096)
 
 
 def _transcript_token_budget(audio_seconds: Optional[float]) -> int:
-    """Output cap for a clip. A fixed one silently truncated long audio."""
+    """A fixed cap would silently truncate long audio."""
     if not audio_seconds or audio_seconds <= 0:
         return _MIN_TRANSCRIPT_TOKENS
     scaled = int(audio_seconds * _TRANSCRIPT_TOKENS_PER_SECOND)
     return max(_MIN_TRANSCRIPT_TOKENS, min(scaled, _MAX_TRANSCRIPT_TOKENS))
+
+
+def _cold_start_context(model_id: str, audio_seconds: Optional[float]) -> int:
+    """Lower bound of the counted size: a short guess still resizes, never adds a start."""
+    audio_tokens = int((audio_seconds or 0) * MTMD_STT_MODELS[model_id].audio_tokens_per_second)
+    try:
+        return _auto_context_length(audio_tokens, _transcript_token_budget(audio_seconds))
+    except SttContextSizeError:
+        return _AUTO_CONTEXT_MIN
 
 
 _SERVER_START_TIMEOUT_SECONDS = 180.0
@@ -114,7 +158,6 @@ _TRANSCRIBE_TIMEOUT_SECONDS = 600.0
 
 
 def resolve_mtmd_model_id(model: Optional[str]) -> str:
-    """Validate a curated mtmd model id. Custom repos are not supported here."""
     normalized = (model or "").strip()
     if normalized in MTMD_STT_MODELS:
         return normalized
@@ -134,19 +177,14 @@ def find_llama_server_binary() -> Optional[str]:
 
 
 def is_available() -> bool:
-    """True when llama-server is installed and audio can be decoded."""
     if find_llama_server_binary() is None:
         return False
-    try:
-        import av  # noqa: F401
-    except Exception:
-        # No PyAV means every transcription 501s on decode, so offering a multi-gigabyte download here would be a waste.
+    if not is_installed("av"):
         return False
     return True
 
 
 def _llama_server_child_env(binary: str) -> dict:
-    """The chat backend's llama-server environment, for the same binary."""
     from core.inference.llama_cpp import LlamaCppBackend
     return LlamaCppBackend._llama_server_env_for_binary(binary)
 
@@ -161,8 +199,27 @@ def ensure_engine_available() -> str:
     return binary
 
 
+def _open_server_log(port: int):
+    """None on any error: logging must never block a load. Epoch first: the log list presorts by name."""
+    try:
+        from core.inference.llama_cpp import _swa_cache_path
+        from utils.log_retention import prune_log_dir
+
+        log_dir = _swa_cache_path().parent / "logs" / "llama-server"
+        log_dir.mkdir(parents = True, exist_ok = True)
+        path = log_dir / f"llama-{int(time.time())}-dictation-port-{port}.log"
+        # Append: a relaunch in the same second on the same port must not erase a crash log.
+        handle = open(path, "a", encoding = "utf-8")
+        prune_log_dir(log_dir, "llama-*.log", protect = path)
+        logger.info("dictation llama-server stdout/stderr -> %s", path)
+        return handle
+    except Exception as exc:  # noqa: BLE001 - best effort
+        logger.warning("Could not open the dictation llama-server log file: %s", exc)
+        return None
+
+
 def _reap(process: Optional[subprocess.Popen]) -> None:
-    """Waits for exit, since terminate alone returns before the child's port and VRAM are actually freed."""
+    """terminate alone returns before the child's port and VRAM are freed."""
     if process is None:
         return
     try:
@@ -217,11 +274,21 @@ def _cached_model_paths(
     hub_cache: Optional[Path] = None,
     revision: Optional[str] = None,
 ) -> Optional[tuple[str, str]]:
-    """Both cached files, or None when either is missing."""
     spec = MTMD_STT_MODELS[model_id]
-    from core.inference.stt_sidecar import _active_hf_hub_cache
+    if hub_cache is None:
+        from core.inference.model_cache_search import search_other_locations
+        from core.inference.stt_sidecar import _active_hf_hub_cache
 
-    root = hub_cache if hub_cache is not None else _active_hf_hub_cache()
+        cached = _cached_model_paths(
+            model_id, hub_cache = Path(_active_hf_hub_cache()), revision = revision
+        )
+        if cached is not None:
+            return cached
+        return search_other_locations(
+            lambda listing: _location_candidates(spec, listing, revision),
+            lambda candidate: _location_hit(model_id, candidate, revision),
+        )
+    root = hub_cache
 
     def cached_at(candidate_revision: str) -> Optional[tuple[str, str]]:
         model = _cached_file(
@@ -258,30 +325,62 @@ def _cached_model_paths(
     return None
 
 
+def _pair_in(directory: Path, spec: MtmdSttModel) -> Optional[tuple[str, str]]:
+    model, mmproj = directory / spec.model_file, directory / spec.mmproj_file
+    try:
+        if model.is_file() and mmproj.is_file():
+            return str(model), str(mmproj)
+    except OSError:
+        pass
+    return None
+
+
+def _location_candidates(
+    spec: MtmdSttModel, listing, revision: Optional[str]
+) -> list[tuple[str, Path]]:
+    found = [("cache", hub_cache) for hub_cache in listing.caches_holding(spec.repo)]
+    if revision is None:
+        found += [("loose", d) for d in listing.dirs_holding(spec.model_file, spec.mmproj_file)]
+    return found
+
+
+def _location_hit(
+    model_id: str, candidate: tuple[str, Path], revision: Optional[str]
+) -> Optional[tuple[str, str]]:
+    kind, directory = candidate
+    if kind == "cache":
+        return _cached_model_paths(model_id, hub_cache = directory, revision = revision)
+    return _pair_in(directory, MTMD_STT_MODELS[model_id])
+
+
 # The panel polls every 750ms and each probe stats the snapshot twice, so memoise briefly.
 _DOWNLOADED_PROBE_TTL_SECONDS = 2.0
 _downloaded_probe_lock = threading.Lock()
-_downloaded_probe: dict[str, tuple[float, bool]] = {}
+# Keyed by (model id, account): a copy in one account's custom folder is not another account's download.
+_downloaded_probe: dict[tuple[str, str], tuple[float, bool]] = {}
 # Bumped on every invalidation so an in-flight probe cannot overwrite a cleared entry.
 _downloaded_probe_generation = 0
 
 
 def _forget_downloaded_probe(model_id: Optional[str] = None) -> None:
-    """Drop memoised answers, for one model or all of them."""
     global _downloaded_probe_generation
     with _downloaded_probe_lock:
         _downloaded_probe_generation += 1
         if model_id is None:
             _downloaded_probe.clear()
         else:
-            _downloaded_probe.pop(model_id, None)
+            for key in [key for key in _downloaded_probe if key[0] == model_id]:
+                del _downloaded_probe[key]
 
 
 def is_model_downloaded(model_id: str) -> bool:
     if model_id not in MTMD_STT_MODELS:
         return False
+    from core.inference.model_cache_search import account_scope
+
+    key = (model_id, account_scope())
     with _downloaded_probe_lock:
-        cached = _downloaded_probe.get(model_id)
+        cached = _downloaded_probe.get(key)
         if cached is not None and time.monotonic() - cached[0] < _DOWNLOADED_PROBE_TTL_SECONDS:
             return cached[1]
         generation = _downloaded_probe_generation
@@ -289,23 +388,20 @@ def is_model_downloaded(model_id: str) -> bool:
     with _downloaded_probe_lock:
         # Timestamp now, not before the probe: a slow cache would store a near-expired entry.
         if generation == _downloaded_probe_generation:
-            _downloaded_probe[model_id] = (time.monotonic(), downloaded)
+            _downloaded_probe[key] = (time.monotonic(), downloaded)
     return downloaded
 
 
 def _hub_entry_missing(exc: BaseException) -> bool:
-    """The Hub answered that this file (or revision) does not exist, as opposed to a network, auth or gate error."""
+    """True when the Hub says the file or revision does not exist, not on network, auth or gate errors."""
     names = {cls.__name__ for cls in type(exc).__mro__}
     return bool(names & {"EntryNotFoundError", "RemoteEntryNotFoundError", "RevisionNotFoundError"})
 
 
-class _MtmdDownloadState:
-    """Tracks the two-file download of one mtmd dictation model.
+class _MtmdDownloadState(_SttDownloadState):
+    """None for specs, cached_paths or resolve keeps the dictation catalogue, looked up at call time."""
 
-    ``specs`` / ``cached_paths`` / ``resolve`` let another llama.cpp sidecar (the FLUX.3 prompt upsampler) reuse the
-    same pinned two-file download; None keeps the dictation catalogue, looked up at call time. A spec with a ``files``
-    tuple downloads those files instead of its model and projector (the Images text-to-mask segmenter).
-    """
+    _needs_size = False
 
     def __init__(
         self,
@@ -315,24 +411,13 @@ class _MtmdDownloadState:
         label: str = "mtmd STT",
         describe_error = None,
     ) -> None:
+        super().__init__()
         self._specs = specs
         self._cached_paths_fn = cached_paths
         self._resolve_fn = resolve
         self._label = label
-        # (model_id, exception or worker stderr) -> a message for the UI, or None for the generic one.
+        # (model_id, exception) -> a message for the UI, or None for the generic one.
         self._describe_error_fn = describe_error
-        self._lock = threading.Lock()
-        self._thread: Optional[threading.Thread] = None
-        self._process: Optional[subprocess.Popen] = None
-        self._model_id: Optional[str] = None
-        self._download_id: Optional[str] = None
-        self._completed_download_ids: list[str] = []
-        self._error: Optional[str] = None
-        self._total_bytes: Optional[int] = None
-        self._selected_files: tuple[_SelectedHubFile, ...] = ()
-        self._revision: Optional[str] = None
-        self._hub_cache: Optional[Path] = None
-        self._cancelled = False
 
     def _spec(self, model_id: str):
         return (self._specs if self._specs is not None else MTMD_STT_MODELS)[model_id]
@@ -340,99 +425,15 @@ class _MtmdDownloadState:
     def _resolve(self, model_id: Optional[str]) -> str:
         return (self._resolve_fn or resolve_mtmd_model_id)(model_id)
 
-    def _describe_error(self, model_id: str, error: object) -> Optional[str]:
-        if self._describe_error_fn is None:
-            return None
-        try:
-            return self._describe_error_fn(model_id, error)
-        except Exception:  # noqa: BLE001 -- the generic message still reaches the UI
-            return None
+    def _describe_error(self, name: str, exc: Exception) -> Optional[str]:
+        described = None
+        if self._describe_error_fn is not None:
+            with suppress(Exception):
+                described = self._describe_error_fn(name, exc)
+        return described or super()._describe_error(name, exc)
 
     def _cached_paths(self, model_id: str, **kwargs):
         return (self._cached_paths_fn or _cached_model_paths)(model_id, **kwargs)
-
-    def status(self) -> dict:
-        with self._lock:
-            downloading = self._thread is not None and self._thread.is_alive()
-            model_id = self._model_id
-            snapshot = {
-                "downloading": downloading,
-                "model": model_id if downloading else None,
-                "download_id": self._download_id,
-                "completed_download_ids": list(self._completed_download_ids),
-                "error": self._error,
-                "cancelled": self._cancelled,
-                # "model" goes None once the worker stops, so record which model a cancel applied to.
-                "cancelled_model": self._model_id if self._cancelled else None,
-                "bytes_total": self._total_bytes if downloading else None,
-            }
-            captured = (
-                model_id,
-                self._hub_cache,
-                self._selected_files,
-                self._revision,
-                self._total_bytes,
-            )
-        # Outside the lock: _downloaded_bytes() stats the cache, and a cancel must not queue.
-        snapshot["bytes_done"] = self._downloaded_bytes(*captured) if downloading else None
-        return snapshot
-
-    def cancel(
-        self,
-        model_id: Optional[str] = None,
-        download_id: Optional[str] = None,
-    ) -> bool:
-        """Stop an in-flight download. False when none was running."""
-        with self._lock:
-            if self._thread is None or not self._thread.is_alive():
-                return False
-            if self._download_id in self._completed_download_ids:
-                return False
-            if download_id is not None:
-                if self._download_id != download_id:
-                    return False
-            elif model_id is not None and self._model_id != model_id:
-                return False
-            self._cancelled = True
-            process = self._process
-        if process is not None and process.poll() is None:
-            from core.inference.stt_download_worker import terminate_download
-            terminate_download(process)
-        return True
-
-    def _downloaded_bytes(
-        self,
-        model_id: Optional[str] = None,
-        hub_cache: Optional[Path] = None,
-        selected_files: Optional[tuple[_SelectedHubFile, ...]] = None,
-        revision: Optional[str] = None,
-        total: Optional[int] = None,
-    ) -> Optional[int]:
-        """Counts the two selected files; values come from status() under the lock so runs cannot
-        mix totals."""
-        try:
-            model_id = model_id or self._model_id
-            hub_cache = hub_cache if hub_cache is not None else self._hub_cache
-            selected_files = selected_files if selected_files is not None else self._selected_files
-            revision = revision if revision is not None else self._revision
-            total = total if total is not None else self._total_bytes
-            if not model_id or hub_cache is None or not selected_files:
-                return None
-            repo = self._spec(model_id).repo
-            done = sum(
-                _downloaded_file_bytes(
-                    hub_cache = hub_cache,
-                    repo = repo,
-                    filename = selected.path,
-                    size = selected.size,
-                    blob_key = selected.blob_key,
-                    revision = revision,
-                )
-                for selected in selected_files
-            )
-            return min(done, total) if total is not None else done
-        except Exception:
-            return None
 
     def start(
         self,
@@ -440,36 +441,7 @@ class _MtmdDownloadState:
         hf_token: Optional[str] = None,
     ) -> str:
         model_id = self._resolve(model_id)
-        hub_cache = _capture_stt_hub_cache()
-        with self._lock:
-            if self._thread is not None and self._thread.is_alive():
-                if self._model_id == model_id:
-                    if not self._cancelled:
-                        return str(self._download_id)
-                    raise SttModelIdError(
-                        f"'{model_id}' is still cancelling; try again in a moment."
-                    )
-                raise SttModelIdError(
-                    f"Another dictation model ('{self._model_id}') is still "
-                    "downloading; wait for it to finish."
-                )
-            self._model_id = model_id
-            self._download_id = uuid.uuid4().hex
-            self._error = None
-            self._total_bytes = None
-            self._selected_files = ()
-            self._revision = None
-            self._hub_cache = hub_cache
-            self._cancelled = False
-            self._process = None
-            thread = threading.Thread(
-                target = self._run,
-                args = (model_id, hf_token),
-                daemon = True,
-            )
-            self._thread = thread
-            thread.start()
-            return str(self._download_id)
+        return self._start(model_id, model_id, hf_token)
 
     def _run(
         self,
@@ -477,138 +449,45 @@ class _MtmdDownloadState:
         hf_token: Optional[str],
         hub_cache: Optional[Path] = None,
     ) -> None:
-        if hub_cache is None:
-            from core.inference.stt_sidecar import _active_hf_hub_cache
-            hub_cache = self._hub_cache or _active_hf_hub_cache()
+        hub_cache = self._cache_root(hub_cache)
         spec = self._spec(model_id)
-        registry = None
-        owner = None
         try:
-            from huggingface_hub import get_hf_file_metadata, hf_hub_url
-
-            selected: list[_SelectedHubFile] = []
-            # A spec may pin a commit (the segmenter's variants); none, or a branch such as "main", resolves the newest.
+            # A spec may pin a commit; none, or a branch such as "main", resolves the newest.
             pinned = getattr(spec, "revision", None)
-            revision: Optional[str] = (
-                pinned if isinstance(pinned, str) and _HF_COMMIT_SHA.fullmatch(pinned) else None
-            )
-            for filename in getattr(spec, "files", None) or (spec.model_file, spec.mmproj_file):
-                try:
-                    meta = get_hf_file_metadata(
-                        hf_hub_url(spec.repo, filename, revision = revision),
-                        token = normalize_token(hf_token),
-                    )
-                except Exception as exc:
-                    fallback = getattr(spec, "fallback", None)
-                    if not fallback or not _hub_entry_missing(exc):
-                        raise
-                    # A spec whose file is not published (yet) at its revision downloads its fallback instead:
-                    # the segmenter's pre-quantized file falls back to the bf16 one.
-                    logger.info(
-                        "%s: %s is not on %s at %s (%s); downloading %s instead",
-                        self._label,
-                        filename,
-                        spec.repo,
-                        revision or "main",
-                        type(exc).__name__,
-                        fallback,
-                    )
-                    with self._lock:
-                        if self._cancelled:
-                            return
-                        self._model_id = fallback
-                    self._run(fallback, hf_token, hub_cache)
-                    return
-                if revision is None:
-                    revision = meta.commit_hash
-                    if not isinstance(revision, str) or not _HF_COMMIT_SHA.fullmatch(revision):
-                        raise RuntimeError("could not resolve an immutable mtmd revision")
-                if meta.commit_hash != revision:
-                    raise RuntimeError("could not pin both mtmd files to one revision")
-                selected.append(
-                    _SelectedHubFile(
-                        path = filename,
-                        size = max(0, int(meta.size or 0)),
-                        blob_key = meta.etag,
-                    )
+            if not isinstance(pinned, str) or not _HF_COMMIT_SHA.fullmatch(pinned):
+                pinned = None
+            filenames = getattr(spec, "files", None) or (spec.model_file, spec.mmproj_file)
+            try:
+                revision, files = self._resolve_files(spec.repo, filenames, hf_token, pinned)
+            except Exception as exc:
+                fallback = getattr(spec, "fallback", None)
+                if not fallback or not _hub_entry_missing(exc):
+                    raise
+                logger.info(
+                    "%s: %s lacks a file of %s (%s); downloading %s instead",
+                    self._label,
+                    spec.repo,
+                    model_id,
+                    exc,
+                    fallback,
                 )
-            # A cancel during metadata has no child to stop; mark it so the run does not rewrite the cache.
-            with self._lock:
-                if self._cancelled:
-                    return
-            registry, owner = _claim_stt_repository(spec.repo)
-            with self._lock:
-                if self._cancelled:
-                    return
-            _prepare_stt_cache_for_http(spec.repo, hub_cache)
-            with self._lock:
-                self._total_bytes = sum(item.size for item in selected) or None
-                self._selected_files = tuple(selected)
-                self._revision = revision
-
-            from core.inference.stt_download_worker import (
-                reap_download,
-                spawn_download,
-                terminate_download,
-            )
-
-            args = ["--repo-id", spec.repo, "--revision", revision]
-            for item in selected:
-                args.extend(("--filename", item.path))
-            process = spawn_download(args, hf_token = normalize_token(hf_token), hub_cache = hub_cache)
-            with self._lock:
-                if self._cancelled:
-                    terminate_download(process)
-                self._process = process
-            stderr = reap_download(process)
-            with self._lock:
-                if self._process is process:
-                    self._process = None
-                cancelled = self._cancelled
-            if process.returncode == 0 and not cancelled:
-                if (
-                    self._cached_paths(
-                        model_id,
-                        hub_cache = hub_cache,
-                        revision = revision,
-                    )
-                    is None
-                ):
+                with self._lock:
+                    if self._cancelled:
+                        return
+                    self._model_id = fallback
+                self._run(fallback, hf_token, hub_cache)
+                return
+            with self._reserved(
+                spec.repo, hub_cache, _claim_stt_repository, _prepare_stt_cache_for_http
+            ):
+                self._download_files(spec.repo, revision, files, hf_token, hub_cache)
+                if self._cached_paths(model_id, hub_cache = hub_cache, revision = revision) is None:
                     raise RuntimeError("downloaded mtmd files are missing from the captured cache")
                 _write_revision_record(spec.repo, revision)
-                with self._lock:
-                    _remember_completed_download(
-                        self._completed_download_ids,
-                        self._download_id,
-                        cancelled = self._cancelled,
-                    )
-                return
-            with self._lock:
-                if cancelled or process.returncode < 0:
-                    self._cancelled = True
-                    return
-            detail = stderr.decode("utf-8", "replace").strip()
-            logger.warning("%s download failed for %s: %s", self._label, model_id, detail)
-            with self._lock:
-                self._error = (
-                    self._describe_error(model_id, detail)
-                    or modelscope_missing(detail)
-                    or f"Download failed for '{model_id}'."
-                )
+                self._mark_completed()
         except Exception as exc:
-            with self._lock:
-                if not self._cancelled:
-                    logger.warning("%s download failed for %s: %s", self._label, model_id, exc)
-                    self._error = (
-                        self._describe_error(model_id, exc)
-                        or modelscope_missing(exc)
-                        or f"Download failed for '{model_id}'."
-                    )
+            self._fail(model_id, exc)
         finally:
-            # Release first: it is the half that would wedge the repository.
-            if registry is not None and owner is not None:
-                registry.release_repository_owner(spec.repo, owner)
-            # The memo is stale however this ended; dropping it now lets the next poll settle.
             _forget_downloaded_probe(model_id)
 
 
@@ -632,8 +511,6 @@ def cancel_model_download(model: Optional[str] = None, download_id: Optional[str
 
 
 class MtmdSttSidecar:
-    """One llama-server process serving the selected mtmd dictation model."""
-
     def __init__(self, keep_alive_seconds: float = STT_KEEP_ALIVE_SECONDS) -> None:
         self._lock = threading.RLock()
         # Held across a whole startup; _lock is released while llama-server boots.
@@ -658,6 +535,8 @@ class MtmdSttSidecar:
         self._generation = 0
         # Transcription runs outside _lock; the idle timer stays disarmed while requests are in flight.
         self._active_requests = 0
+        self._context_length = 0
+        self._context_preference = 0  # 0 is Auto; a positive value is a hard limit.
 
     @property
     def loaded_model(self) -> Optional[str]:
@@ -666,11 +545,18 @@ class MtmdSttSidecar:
 
     @property
     def device(self) -> Optional[str]:
-        # derived, not a second probe: two probes can straddle the publish and report a device with no model
+        # Derived: a second probe could straddle the publish and report a device with no model.
         return "llama.cpp" if self.loaded_model else None
 
+    @property
+    def context_length(self) -> Optional[int]:
+        return self._context_length if self.loaded_model else None
+
+    @property
+    def context_length_preference(self) -> int:
+        return self._context_preference
+
     def is_loading(self) -> bool:
-        # Bare bool read, for the same reason as loaded_model.
         return self._loading
 
     @property
@@ -698,7 +584,7 @@ class MtmdSttSidecar:
 
     def _idle_unload(self, generation: int) -> None:
         with self._lock:
-            if generation != self._generation:
+            if generation != self._generation or self._active_requests:
                 return
             self._release_locked()
 
@@ -709,22 +595,23 @@ class MtmdSttSidecar:
         try:
             # Reap before clearing so lock-free readers see the model until its VRAM is freed.
             _reap(process)
+            gpu_stop.wake_card_if_it_worked(f"port {self._port}")
         finally:
             self._process = None
             self._port = None
             self._api_key = None
             self._model_id = None
             self._binary_path_revision = None
+            self._context_length = 0
+            self._context_preference = 0
 
     def _drain_active_requests(self, deadline: float) -> None:
-        """Must not hold _lock: transcribe claims _active_requests under it, so the wait would block
-        itself."""
+        """Must not hold _lock: transcribe updates _active_requests under it."""
         while self._active_requests and time.monotonic() < deadline:
             time.sleep(0.1)
 
     def _holds_expected_model(self, expected: Optional[str]) -> bool:
-        """Compared under the lock: another surface can switch the resident model before the release
-        arrives."""
+        """Compared under the lock: another surface can switch the resident model first."""
         if expected is None:
             return True
         current = self._model_id
@@ -742,14 +629,13 @@ class MtmdSttSidecar:
         wait: bool = True,
         expected_model: Optional[str] = None,
     ) -> None:
-        """Busy is judged by _active_requests, since transcribe runs outside _lock; the drain is bounded."""
         if not wait and (self.is_loading() or self._active_requests):
             return
         # Bounded drain: do not kill llama-server under a live transcription, nor wait forever.
         drain_deadline = time.monotonic() + _ACTIVE_REQUEST_DRAIN_TIMEOUT
         if wait:
             self._drain_active_requests(drain_deadline)
-        # Cancel first: a startup not yet assigned _process would republish the unloaded model. Outside _lock, since load() takes _start_lock then _lock.
+        # Cancel first: a startup not yet assigned _process would republish the unloaded model.
         self.cancel_pending_load()
         self.wait_for_load_to_settle()
         while True:
@@ -774,11 +660,11 @@ class MtmdSttSidecar:
                     return
             finally:
                 self._lock.release()
-            # Drain outside the lock (draining under it would deadlock the request), then retry.
+            # Drain outside the lock: draining under it would deadlock the request.
             self._drain_active_requests(drain_deadline)
 
     def cancel_pending_load(self) -> bool:
-        """Startup runs outside _lock and _process is set only once /health answers, so use an event."""
+        """Startup runs outside _lock and _process is set only once /health answers."""
         if not self._loading:
             return False
         event = self._load_cancel_event
@@ -794,7 +680,6 @@ class MtmdSttSidecar:
         return True
 
     def _cancel_owned_load(self, owner: threading.Event) -> bool:
-        """Cancel startup only when it belongs to this transcription."""
         with self._lock:
             event = self._load_cancel_event
             if not self._loading or event is None or self._load_owner_cancel_event is not owner:
@@ -809,8 +694,7 @@ class MtmdSttSidecar:
         return True
 
     def wait_for_load_to_settle(self) -> None:
-        """Taking _start_lock is the wait: load holds it across startup and the cleanup of a
-        cancelled one."""
+        """load() holds _start_lock across startup and the cleanup of a cancelled one."""
         with self._start_lock:
             pass
 
@@ -822,8 +706,7 @@ class MtmdSttSidecar:
 
     @contextmanager
     def update_maintenance(self) -> Iterator[bool]:
-        """On Windows a live llama-server blocks the swap; the guard is published before waiting on
-        the locks."""
+        """On Windows a live llama-server blocks the swap; the guard is published before waiting on the locks."""
         self._update_in_progress = True
         try:
             with self._start_lock, self._lock:
@@ -850,11 +733,11 @@ class MtmdSttSidecar:
         model: Optional[str] = None,
         request_cancel_event: Optional[threading.Event] = None,
         device: Optional[str] = None,
+        *,
+        context_length: Optional[int] = None,
+        auto_start_context: Optional[int] = None,
     ) -> None:
-        """``device`` is the user's audio device preference; ``cpu`` starts
-        llama-server at ``-ngl 0``, the same offload training already forces."""
-        from core.inference.audio_device import audio_device_forces_cpu
-
+        _validate_context_length(context_length)
         if request_cancel_event is not None and request_cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
         self._raise_if_update_in_progress()
@@ -863,7 +746,7 @@ class MtmdSttSidecar:
 
         path_revision = custom_llama_cpp_path_revision()
         binary = ensure_engine_available()
-        # startup happens outside _lock, so this keeps two callers from each spawning a server and orphaning the first
+        # Startup runs outside _lock: this keeps two callers from each spawning a server.
         with self._start_lock:
             if request_cancel_event is not None and request_cancel_event.is_set():
                 raise SttTranscriptionCancelledError("Transcription cancelled.")
@@ -874,6 +757,8 @@ class MtmdSttSidecar:
                 request_cancel_event,
                 path_revision = path_revision,
                 device = device,
+                context_length = context_length,
+                auto_start_context = auto_start_context,
             )
 
     def _load_locked(
@@ -884,6 +769,10 @@ class MtmdSttSidecar:
         *,
         path_revision: Optional[int] = None,
         device: Optional[str] = None,
+        context_length: Optional[int] = None,
+        auto_start_context: Optional[int] = None,
+        _context_size: Optional[int] = None,
+        _active_request: bool = False,
     ) -> None:
         from core.inference.audio_device import stt_device_forces_cpu
 
@@ -891,6 +780,24 @@ class MtmdSttSidecar:
             from utils.llama_cpp_path_settings import custom_llama_cpp_path_revision
             path_revision = custom_llama_cpp_path_revision()
         with self._lock:
+            preference = (
+                self._context_preference
+                if context_length is None and self._process_alive()
+                else (context_length or 0)
+            )
+            # A preload in Auto keeps the warm window; the recording sizes it after counting.
+            context_size = (
+                _context_size
+                or preference
+                or (
+                    self._context_length
+                    if self._process_alive()
+                    and self._model_id == model_id
+                    and self._context_preference == 0
+                    else _auto_start_size(auto_start_context)
+                )
+            )
+            other_requests = self._active_requests - int(_active_request)
             # None is no opinion: a caller sending none cannot move the server.
             if device is None:
                 forced_cpu = (
@@ -898,15 +805,22 @@ class MtmdSttSidecar:
                 )
             else:
                 forced_cpu = stt_device_forces_cpu(device)
-            # Both mean "no offload", which _gpu_disabled already tracks.
             training = _training_active() or forced_cpu
             if (
                 self._process_alive()
                 and self._model_id == model_id
                 and self._binary_path_revision == path_revision
             ):
+                if other_requests > 0 and preference != self._context_preference:
+                    raise SttModelBusyError(
+                        "A transcription is using the current voice context. "
+                        "Retry after it finishes to change the context setting."
+                    )
                 # Never restart a busy server just to move it back to the GPU; the next idle load does it.
-                if self._gpu_disabled == training or self._active_requests:
+                if self._context_length == context_size and (
+                    self._gpu_disabled == training or other_requests > 0
+                ):
+                    self._context_preference = preference
                     # Recorded though nothing restarts: dropping it sends the next device-less load to the GPU.
                     self._forced_cpu = forced_cpu
                     self._schedule_idle_unload_locked()
@@ -925,7 +839,7 @@ class MtmdSttSidecar:
                 # Before the release: a 409 for an undownloaded model must not cost the current server.
                 model_path, mmproj_path = self._ensure_model_downloaded(model_id)
                 # Only guard a live server: a request against one that already died must not block recovery.
-                if self._active_requests and self._process_alive():
+                if other_requests > 0 and self._process_alive():
                     raise SttModelBusyError(
                         "A transcription is still running on the current dictation model. "
                         "Try again in a moment."
@@ -933,7 +847,6 @@ class MtmdSttSidecar:
                 self._release_locked()
                 released = True
             finally:
-                # Nothing started, so take the announcement back; past here the startup owns it.
                 if not released:
                     self._loading = False
                     self._load_cancel_event = None
@@ -952,10 +865,11 @@ class MtmdSttSidecar:
                 "127.0.0.1",
                 "--port",
                 str(port),
-                # one short request at a time, so one slot keeps the footprint down next to a loaded chat model
                 "--parallel",
                 "1",
-                # keep off the accelerator during training so a dictation load cannot reclaim VRAM training just freed
+                "--ctx-size",
+                str(context_size),
+                # Keeps a dictation load from reclaiming VRAM that training just freed.
                 "-ngl",
                 "0" if training else "99",
             ]
@@ -972,36 +886,43 @@ class MtmdSttSidecar:
                 LlamaCppBackend,
                 _llama_server_api_key_enabled,
                 _llama_server_key_launch,
+                keep_vulkan_kernels,
             )
 
             api_key = key_file = None
             key_env: dict = {}
-            # A custom build without --api-key-file would exit on the flag; it runs keyless as before.
+            # A custom build without --api-key-file would exit on the flag.
             if _llama_server_api_key_enabled() and LlamaCppBackend.probe_server_capabilities(
                 binary
             ).get("supports_api_key_file", True):
-                # Per-launch key against permissive CORS; read once at startup, so deleted once ready.
+                # Per-launch key against permissive CORS.
                 api_key = secrets.token_urlsafe(32)
                 key_argv, key_env, key_file = _llama_server_key_launch(api_key)
                 # Right after the binary: --no-mmproj-offload has to stay last.
                 cmd[1:1] = key_argv
-            process = subprocess.Popen(
-                cmd,
-                # An undrained pipe blocks llama-server once its log output fills the buffer.
-                stdout = subprocess.DEVNULL,
-                stderr = subprocess.DEVNULL,
-                stdin = subprocess.DEVNULL,
-                # bundled libs and pip CUDA runtimes on the loader path, secrets scrubbed, as the chat backend spawns
-                # the same binary
-                env = {**_llama_server_child_env(binary), **key_env},
-                # Die with Unsloth, so a crash never orphans a server on the GPU.
-                **child_popen_kwargs(),
-            )
+            env = {**_llama_server_child_env(binary), **key_env}
+            if not training:
+                keep_vulkan_kernels(env, binary)
+            # A file, never a pipe: an undrained pipe blocks llama-server once its output fills the buffer.
+            log_handle = _open_server_log(port)
+            try:
+                process = subprocess.Popen(
+                    cmd,
+                    stdout = log_handle if log_handle is not None else subprocess.DEVNULL,
+                    stderr = subprocess.STDOUT if log_handle is not None else subprocess.DEVNULL,
+                    stdin = subprocess.DEVNULL,
+                    env = env,
+                    # Die with Unsloth, so a crash never orphans a server on the GPU.
+                    **child_popen_kwargs(),
+                )
+            finally:
+                if log_handle is not None:
+                    log_handle.close()
             # Published before the wait so training can preempt a startup that is already allocating.
             with self._lock:
                 self._starting_process = process
-            adopt_pid(process.pid)  # terminate_all backstop for graceful exits
-            # Recheck once the pid is recorded (closes gate-to-record gap); _reap leaves nothing half-tracked.
+            full_speed_without_window(process)
+            adopt_pid(process.pid)
             if is_process_shutting_down():
                 _reap(process)
                 raise SttLoadCancelledError(
@@ -1014,20 +935,35 @@ class MtmdSttSidecar:
                     with suppress(OSError):
                         key_file.unlink()
             if not ready:
-                # Reap it here: _process was never assigned, so unload() cannot reach a child that ignores SIGTERM and
-                # keeps port and VRAM.
+                # Reap here: _process is unset, so unload() misses a child ignoring SIGTERM.
                 _reap(process)
                 if cancel_event.is_set():
-                    # 409 via the route, like other sidecars: expected preemption, not a broken or missing runtime (501).
+                    # Expected preemption maps to 409, not a 501 for a broken or missing runtime.
                     raise SttLoadCancelledError(
                         "Dictation model loading was cancelled so training could start."
                     )
                 raise SttUnavailableError(f"llama-server did not become ready for '{model_id}'.")
+            try:
+                actual_context = self._read_server_context(port, api_key, cancel_event = cancel_event)
+                if actual_context != context_size:
+                    raise SttContextSizeError(
+                        f"The voice runtime loaded {actual_context} context tokens instead of "
+                        f"{context_size}. Choose a supported context size or update the runtime."
+                    )
+                if cancel_event.is_set():
+                    raise SttLoadCancelledError("Dictation model loading was cancelled.")
+            except Exception as exc:
+                _reap(process)
+                if cancel_event.is_set():
+                    raise SttLoadCancelledError("Dictation model loading was cancelled.") from exc
+                raise
             with self._lock:
                 self._process = process
                 self._port = port
                 self._api_key = api_key
                 self._model_id = model_id
+                self._context_length = actual_context
+                self._context_preference = preference
                 self._binary_path_revision = path_revision
                 self._gpu_disabled = training
                 self._forced_cpu = forced_cpu
@@ -1073,40 +1009,91 @@ class MtmdSttSidecar:
         fast: bool = False,
         cancel_event: Optional[threading.Event] = None,
         on_progress = None,
+        *,
+        context_length: Optional[int] = None,
+        prompt: Optional[str] = None,
+        decoded_audio = None,
     ) -> dict:
-        """Transcribe encoded audio bytes, as the other sidecars do.
-
-        ``fast`` has no effect: decoding is greedy. A supported ``language``
-        prefills the assistant turn; otherwise the model auto-detects it.
-        """
+        """``fast`` has no effect: decoding is greedy."""
         ensure_engine_available()
         model_id = resolve_mtmd_model_id(model)
         if cancel_event is not None and cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
         # No training guard: load() already pins the server to CPU while training runs.
         self._ensure_model_downloaded(model_id)
-        decoded_audio = _decode_audio_bounded(audio, cancel_event)
+        if decoded_audio is None:
+            decoded_audio = plain_wav(audio) or _decode_audio_bounded(audio, cancel_event)
         if cancel_event is not None and cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
+        # llama-server aborts (mtmd GGML_ASSERT) on a one-sample clip.
+        if len(decoded_audio) < _TARGET_SAMPLE_RATE // 1000:
+            raise SttAudioDecodeError("Audio is too short (min 1 ms).")
         wav_bytes = _pcm_to_wav_bytes(decoded_audio)
         audio_seconds = (len(decoded_audio) / _TARGET_SAMPLE_RATE) if len(decoded_audio) else None
-        self.load(model_id, request_cancel_event = cancel_event)
+        start_context = 0 if context_length else _cold_start_context(model_id, audio_seconds)
+        self.load(
+            model_id,
+            request_cancel_event = cancel_event,
+            **({"context_length": context_length} if context_length is not None else {}),
+            **({"auto_start_context": start_context} if start_context > _AUTO_CONTEXT_MIN else {}),
+        )
         with self._lock:
             port = self._port
             api_key = self._api_key
             if port is None or not self._process_alive():
                 raise SttUnavailableError("The dictation server is not running.")
-            # Another client may have switched models since load returned; refuse rather than use it.
             if self._model_id != model_id:
                 raise SttModelBusyError(
                     "The dictation model changed while this recording was being "
                     "prepared. Try again."
                 )
-            # Disarm the idle timer: long audio can outlast the keep-alive.
+            if context_length is not None and self._context_preference != context_length:
+                raise SttModelBusyError(
+                    "The voice context changed while this recording was being prepared. Try again."
+                )
+            preference = self._context_preference if context_length is None else context_length
+            generation = self._generation
             self._active_requests += 1
             self._cancel_idle_unload_locked()
         try:
-            # Outside the lock so unload (including training's) is not blocked for the whole request.
+            payload, assistant_prefix = _transcription_payload(
+                wav_bytes, audio_seconds, language, prompt
+            )
+            input_tokens = self._count_prompt_tokens(
+                port, payload, cancel_event = cancel_event, api_key = api_key
+            )
+            with self._lock:
+                self._check_request_server(model_id, generation)
+            if preference == 0:
+                # Older supported runtimes cannot measure audio tokens, so keep their full context.
+                required_context = (
+                    _MAX_CONTEXT_LENGTH
+                    if input_tokens is None
+                    else _auto_context_length(input_tokens, payload["max_tokens"])
+                )
+                if input_tokens is None and self.context_length != required_context:
+                    logger.info(
+                        "Voice runtime has no audio token counter; Auto uses the full 64K context. "
+                        "Choose a fixed voice context to reduce memory, or update llama.cpp."
+                    )
+                self._resize_for_request(model_id, generation, required_context, cancel_event)
+            with self._lock:
+                if self._model_id != model_id or not self._process_alive():
+                    raise SttModelBusyError("The voice model changed. Try this recording again.")
+                port, api_key = self._port, self._api_key
+                capacity = self._context_length
+                if preference and capacity != preference:
+                    raise SttModelBusyError("The voice context changed. Try this recording again.")
+            available = capacity - (input_tokens or 0) - _CONTEXT_MARGIN
+            if available <= 0:
+                raise SttContextSizeError(
+                    f"This recording does not fit the selected {capacity}-token voice context. "
+                    "Choose Auto or a larger context, or use a shorter recording."
+                )
+            payload["max_tokens"] = min(payload["max_tokens"], available)
+            if assistant_prefix and audio_seconds and audio_seconds <= _NO_SPEECH_CHECK_SECONDS:
+                if not self._hears_speech(port, payload, cancel_event, api_key):
+                    return self._transcription("", language, audio_seconds, model_id)
             text = self._post_transcribe(
                 port,
                 model_id,
@@ -1114,6 +1101,7 @@ class MtmdSttSidecar:
                 audio_seconds,
                 language = language,
                 cancel_event = cancel_event,
+                payload = payload,
                 **({"api_key": api_key} if api_key else {}),
                 **({"on_progress": on_progress} if on_progress is not None else {}),
             )
@@ -1127,12 +1115,196 @@ class MtmdSttSidecar:
             with self._lock:
                 self._active_requests -= 1
                 self._schedule_idle_unload_locked()
+        return self._transcription(text, language, audio_seconds, model_id)
+
+    @staticmethod
+    def _transcription(
+        text: str, language: Optional[str], audio_seconds: Optional[float], model_id: str
+    ) -> dict:
         return {
             "text": text,
             "language": normalize_whisper_language(language),
             "duration": audio_seconds,
             "model": model_id,
         }
+
+    def _hears_speech(
+        self,
+        port: int,
+        payload: dict,
+        cancel_event: Optional[threading.Event],
+        api_key: Optional[str],
+    ) -> bool:
+        """Given a language, Qwen3-ASR invents words for silence; left open it says "language None"."""
+        probe = {
+            key: value
+            for key, value in payload.items()
+            if key not in ("continue_final_message", "add_generation_prompt")
+        }
+        probe["messages"] = [m for m in payload["messages"] if m["role"] != "assistant"]
+        probe["max_tokens"] = _NO_SPEECH_CHECK_TOKENS
+        try:
+            status, body = self._server_json(
+                port,
+                "/v1/chat/completions",
+                probe,
+                api_key = api_key,
+                cancel_event = cancel_event,
+            )
+            answer = body["choices"][0]["message"]["content"] if status == 200 else ""
+        except Exception:
+            if cancel_event is not None and cancel_event.is_set():
+                raise
+            return True
+        return not str(answer or "").startswith(_NO_SPEECH_ANSWER)
+
+    def prepare_cold_start(
+        self,
+        audio: bytes,
+        model: Optional[str] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> Optional[tuple[Optional[int], object]]:
+        try:
+            model_id = resolve_mtmd_model_id(model)
+            keeps_window = (
+                self._process_alive()
+                and self._model_id == model_id
+                and self._context_preference == 0
+            )
+            if keeps_window or not is_model_downloaded(model_id):
+                return None
+            decoded = plain_wav(audio) or _decode_audio_bounded(audio, cancel_event)
+        except Exception:  # noqa: BLE001 - transcribe re-raises it after the load
+            return None
+        if len(decoded) < _TARGET_SAMPLE_RATE // 1000:
+            return None
+        start_context = _cold_start_context(model_id, len(decoded) / _TARGET_SAMPLE_RATE)
+        return (start_context if start_context > _AUTO_CONTEXT_MIN else None), decoded
+
+    def _check_request_server(self, model_id: str, generation: int) -> None:
+        if (
+            not self._process_alive()
+            or self._model_id != model_id
+            or self._generation != generation
+        ):
+            raise SttModelBusyError(
+                "The voice model changed while preparing this recording. Try again."
+            )
+
+    def _resize_for_request(
+        self,
+        model_id: str,
+        generation: int,
+        context_size: int,
+        cancel_event: Optional[threading.Event],
+    ) -> None:
+        # Only the preparing request may replace its own server; a resize must never kill other transcriptions.
+        while not self._start_lock.acquire(timeout = 0.05):
+            if cancel_event is not None and cancel_event.is_set():
+                raise SttTranscriptionCancelledError("Transcription cancelled.")
+        try:
+            if cancel_event is not None and cancel_event.is_set():
+                raise SttTranscriptionCancelledError("Transcription cancelled.")
+            self._raise_if_update_in_progress()
+            with self._lock:
+                self._check_request_server(model_id, generation)
+                if self._context_length == context_size:
+                    return
+                if self._active_requests > 1:
+                    if self._context_length >= context_size:
+                        return
+                    raise SttModelBusyError(
+                        "Another transcription is using the voice model. Retry when it finishes "
+                        "so this recording can load a larger context."
+                    )
+            self._load_locked(
+                model_id,
+                ensure_engine_available(),
+                cancel_event,
+                context_length = 0,
+                _context_size = context_size,
+                _active_request = True,
+            )
+        finally:
+            self._start_lock.release()
+
+    @staticmethod
+    def _server_json(
+        port: int,
+        path: str,
+        payload: Optional[dict] = None,
+        *,
+        api_key: Optional[str] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> tuple[int, dict]:
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout = 60)
+        done = threading.Event()
+        if cancel_event is not None:
+            threading.Thread(
+                target = _close_connection_on_cancel,
+                args = (connection, cancel_event, done),
+                daemon = True,
+            ).start()
+        try:
+            if cancel_event is not None and cancel_event.is_set():
+                raise SttTranscriptionCancelledError("Transcription cancelled.")
+            connection.request(
+                "GET" if payload is None else "POST",
+                path,
+                body = None if payload is None else json.dumps(payload).encode("utf-8"),
+                headers = {
+                    "Content-Type": "application/json",
+                    **({"Authorization": f"Bearer {api_key}"} if api_key else {}),
+                },
+            )
+            with connection.getresponse() as response:
+                raw = response.read()
+                try:
+                    body = json.loads(raw)
+                except (ValueError, UnicodeError):
+                    body = {}
+                return response.status, body if isinstance(body, dict) else {}
+        finally:
+            done.set()
+            connection.close()
+
+    @classmethod
+    def _read_server_context(
+        cls,
+        port: int,
+        api_key: Optional[str] = None,
+        *,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> int:
+        status, body = cls._server_json(port, "/props", api_key = api_key, cancel_event = cancel_event)
+        settings = body.get("default_generation_settings") or {}
+        value = settings.get("n_ctx") if isinstance(settings, dict) else None
+        if status != 200 or type(value) is not int or value <= 0:
+            raise SttUnavailableError("Could not verify the voice runtime's context size.")
+        return value
+
+    @classmethod
+    def _count_prompt_tokens(
+        cls,
+        port: int,
+        payload: dict,
+        *,
+        cancel_event: Optional[threading.Event] = None,
+        api_key: Optional[str] = None,
+    ) -> Optional[int]:
+        status, body = cls._server_json(
+            port,
+            "/v1/chat/completions/input_tokens",
+            payload,
+            api_key = api_key,
+            cancel_event = cancel_event,
+        )
+        if status in (404, 405, 501):
+            return None
+        count = body.get("input_tokens")
+        if status != 200 or type(count) is not int or count <= 0:
+            raise SttUnavailableError("The voice runtime could not count this recording's tokens.")
+        return count
 
     def cancel_transcription(self, cancel_event: threading.Event) -> bool:
         already_cancelled = cancel_event.is_set()
@@ -1150,40 +1322,21 @@ class MtmdSttSidecar:
         cancel_event: Optional[threading.Event] = None,
         on_progress = None,
         api_key: Optional[str] = None,
+        payload: Optional[dict] = None,
     ) -> str:
         spec = MTMD_STT_MODELS[model_id]
-        payload = {
-            "messages": [
-                {
-                    "role": "user",
-                    "content": [
-                        {
-                            "type": "input_audio",
-                            "input_audio": {
-                                "data": base64.b64encode(wav_bytes).decode("ascii"),
-                                "format": "wav",
-                            },
-                        },
-                        {"type": "text", "text": _TRANSCRIBE_PROMPT},
-                    ],
-                }
-            ],
-            # Greedy: a transcript, not a sampled paraphrase.
-            "temperature": 0,
-            "max_tokens": _transcript_token_budget(audio_seconds),
-        }
-        forced_language = QWEN3_ASR_LANGUAGE_NAMES.get(normalize_whisper_language(language) or "")
-        assistant_prefix = ""
-        if forced_language:
-            assistant_prefix = f"language {forced_language}<asr_text>"
-            payload["messages"].append({"role": "assistant", "content": assistant_prefix})
-            # Explicit, so a server-wide --no-prefill-assistant cannot close the prefix as a finished turn.
-            payload.update({"continue_final_message": True, "add_generation_prompt": False})
+        if payload is None:
+            payload, assistant_prefix = _transcription_payload(wav_bytes, audio_seconds, language)
+        else:
+            payload = dict(payload)
+            last = payload["messages"][-1]
+            assistant_prefix = last["content"] if last["role"] == "assistant" else ""
         if on_progress is not None:
             payload["stream"] = True
         connection = http.client.HTTPConnection(
             "127.0.0.1", port, timeout = _TRANSCRIBE_TIMEOUT_SECONDS
         )
+        gpu_stop.begin_work(f"port {port}")
         cancel_done = threading.Event()
         if cancel_event is not None:
             threading.Thread(
@@ -1224,6 +1377,7 @@ class MtmdSttSidecar:
                             )
                         choices = event.get("choices") or []
                         if choices:
+                            _check_transcription_finish(choices[0].get("finish_reason"))
                             finished = finished or choices[0].get("finish_reason") is not None
                             text += choices[0].get("delta", {}).get("content") or ""
                             if not spec.transcript_marker or spec.transcript_marker in text:
@@ -1234,9 +1388,20 @@ class MtmdSttSidecar:
                         raise RuntimeError(
                             "The transcription server disconnected before finishing."
                         )
+                    gpu_stop.end_work(f"port {port}")
                     return _clean_transcript(text, spec.transcript_marker)
                 response_body = response.read()
+                gpu_stop.end_work(f"port {port}")
                 if not 200 <= response.status < 300:
+                    try:
+                        error = json.loads(response_body).get("error", {})
+                    except (ValueError, AttributeError):
+                        error = {}
+                    if isinstance(error, dict) and error.get("type") == "exceed_context_size_error":
+                        raise SttContextSizeError(
+                            "This recording exceeds the selected voice context. "
+                            "Choose Auto or a larger context, or use a shorter recording."
+                        )
                     raise RuntimeError(
                         f"MTMD transcription server returned HTTP {response.status}."
                     )
@@ -1245,12 +1410,60 @@ class MtmdSttSidecar:
             cancel_done.set()
             connection.close()
         choices = body.get("choices") or []
+        if choices:
+            _check_transcription_finish(choices[0].get("finish_reason"))
         text = (choices[0].get("message", {}).get("content") or "") if choices else ""
         return _clean_transcript(text, spec.transcript_marker)
 
 
+def _transcription_payload(
+    wav_bytes: bytes,
+    audio_seconds: Optional[float],
+    language: Optional[str],
+    context: Optional[str] = None,
+) -> tuple[dict, str]:
+    payload = {
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "input_audio",
+                        "input_audio": {
+                            "data": base64.b64encode(wav_bytes).decode("ascii"),
+                            "format": "wav",
+                        },
+                    },
+                    {"type": "text", "text": _TRANSCRIBE_PROMPT},
+                ],
+            }
+        ],
+        "temperature": 0,
+        "max_tokens": _transcript_token_budget(audio_seconds),
+    }
+    context = (context or "").strip()
+    if context:
+        # Qwen3-ASR reads its context (background text that biases recognition) from the system turn.
+        payload["messages"].insert(0, {"role": "system", "content": context})
+    forced_language = QWEN3_ASR_LANGUAGE_NAMES.get(normalize_whisper_language(language) or "")
+    assistant_prefix = ""
+    if forced_language:
+        assistant_prefix = f"language {forced_language}<asr_text>"
+        payload["messages"].append({"role": "assistant", "content": assistant_prefix})
+        # Explicit, so a server-wide --no-prefill-assistant cannot close the prefix as a finished turn.
+        payload.update({"continue_final_message": True, "add_generation_prompt": False})
+    return payload, assistant_prefix
+
+
+def _check_transcription_finish(reason: Optional[str]) -> None:
+    if reason == "length":
+        raise SttIncompleteTranscriptionError(
+            "Transcription stopped at a token limit and is incomplete. "
+            "Try a shorter recording, or Auto/a larger voice context if you selected a fixed size."
+        )
+
+
 def _clean_transcript(text: str, marker: Optional[str]) -> str:
-    """Drop the model's leading metadata, keeping only the transcript."""
     if marker and marker in text:
         text = text.rsplit(marker, 1)[1]
     return text.strip()

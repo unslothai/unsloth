@@ -5,8 +5,10 @@ from __future__ import annotations
 
 from core.training.account_jobs import account_path, managed_account, validate_recipe_access
 import base64
+import dataclasses
 import functools
 import hashlib
+import inspect
 import io
 import json
 import logging
@@ -20,6 +22,7 @@ from fastapi import HTTPException
 
 from utils.paths import recipe_datasets_root
 
+from .huggingface import processor_folder_name_error
 from .jsonable import _is_pandas_missing, to_jsonable
 from .local_callable_validators import (
     register_oxc_local_callable_validators,
@@ -29,6 +32,7 @@ from .text_format_validators import (
     register_text_format_local_callable_validators,
     split_text_format_local_callable_validators,
 )
+from .tiktoken_compat import tiktoken_or_stand_in
 
 _IMAGE_CONTEXT_PATCHED = False
 
@@ -147,7 +151,7 @@ def _apply_data_designer_image_context_patch() -> None:
         normalized = _normalize_image_context_value(context_value, base_path = base_path)
         if not managed_account():
             return original_auto_resolve(self, normalized, base_path)
-        # Managed image paths load under the workspace rule; with no base_path the engine never opens files.
+        # Managed image paths follow the workspace rule; without base_path the engine opens no files.
         if (
             isinstance(normalized, str)
             and not normalized.lower().startswith(("http://", "https://", "data:"))
@@ -172,7 +176,7 @@ def _allow_empty_prompt(*_args: Any, **_kwargs: Any) -> None:
     return None
 
 
-# Filters that stringify their input before finalize runs, so a missing cell would still render "None" / "nan".
+# These filters stringify before finalize runs, so a missing cell would render "None" or "nan".
 _STRINGIFYING_FILTERS = (
     "capitalize",
     "escape",
@@ -217,7 +221,7 @@ def _apply_data_designer_prompt_blank_patch() -> None:
     original_prepare = RecordBasedPromptRenderer.prepare_jinja2_multi_template_renderer
 
     def _patched_prepare(self: Any, template_name: str, *args: Any, **kwargs: Any) -> None:
-        # render() prepares on every record; only patch the env this call creates, else filter wrappers nest per row.
+        # render() prepares on every record; patch only a newly created env, or filter wrappers nest.
         already_prepared = self._template_prepared_in_multi_template_renderer(template_name)
         original_prepare(self, template_name, *args, **kwargs)
         if already_prepared:
@@ -238,8 +242,7 @@ def _is_none(value: Any) -> bool:
 
 
 def _apply_data_designer_expression_blank_patch() -> None:
-    # "" is a real text Expression value (an unanswered optional field); data-designer 0.5 fails the run on it and
-    # later releases drop the row. Number / bool dtypes keep that, since "" cannot be cast.
+    # "" is a real text Expression value that data-designer fails or drops; number/bool can't cast it.
     try:
         from data_designer.engine.column_generators.generators.expression import (  # pyright: ignore[reportMissingImports]
             ExpressionColumnGenerator,
@@ -265,6 +268,67 @@ def _apply_data_designer_expression_blank_patch() -> None:
     setattr(ExpressionColumnGenerator, "_unsloth_expression_blank_patch_applied", True)
 
 
+_TEMPLATE_CACHE_ATTR = "_unsloth_compiled_templates"
+_TEMPLATE_CACHE_MAX = 32
+
+
+def _apply_data_designer_template_cache_patch() -> None:
+    # Jinja2 never caches from_string; the cache key must cover all that the compiler bakes in.
+    try:
+        from jinja2 import Environment
+        from data_designer.engine.processing.ginja.environment import (  # pyright: ignore[reportMissingImports]
+            UserTemplateSandboxEnvironment,
+        )
+    except ImportError:
+        return
+
+    if getattr(UserTemplateSandboxEnvironment, "_unsloth_template_cache_patch_applied", False):
+        return
+    original_from_string = getattr(UserTemplateSandboxEnvironment, "from_string", None)
+    if original_from_string is not Environment.from_string or not callable(
+        getattr(UserTemplateSandboxEnvironment, "safe_render", None)
+    ):
+        return
+    try:
+        params = list(inspect.signature(original_from_string).parameters)
+    except (TypeError, ValueError):
+        return
+    if params != ["self", "source", "globals", "template_class"]:
+        return
+
+    @functools.wraps(original_from_string)
+    def _cached_from_string(
+        self: Any,
+        source: Any,
+        globals: Any = None,
+        template_class: Any = None,
+    ) -> Any:
+        if globals is not None or template_class is not None or not isinstance(source, str):
+            return original_from_string(self, source, globals, template_class)
+        try:
+            key = (
+                source,
+                self.finalize,
+                self.autoescape,
+                tuple(self.filters.items()),
+                tuple(self.tests.items()),
+            )
+            cache = self.__dict__.setdefault(_TEMPLATE_CACHE_ATTR, {})
+            template = cache.get(key)
+        except (AttributeError, TypeError):
+            return original_from_string(self, source, globals, template_class)
+        if template is None:
+            # Failed compiles aren't cached, so a broken template errors the same way every row.
+            template = original_from_string(self, source, globals, template_class)
+            if len(cache) >= _TEMPLATE_CACHE_MAX:
+                cache.clear()
+            cache[key] = template
+        return template
+
+    UserTemplateSandboxEnvironment.from_string = _cached_from_string
+    setattr(UserTemplateSandboxEnvironment, "_unsloth_template_cache_patch_applied", True)
+
+
 def _is_missing_cell(value: Any) -> bool:
     return (
         value is None
@@ -285,8 +349,7 @@ def _as_json_text(value: Any) -> Any:
 
 
 def _unify_cell_types(values: list[Any]) -> list[Any]:
-    """Make one path of a column Arrow-writable: dicts and lists recurse, and a path whose rows disagree
-    (text in one row, an object in another) is stored as JSON text instead of failing the batch."""
+    """Paths whose value types differ across rows become JSON text so Arrow can write them."""
     import pyarrow
 
     present = [value for value in values if not _is_missing_cell(value)]
@@ -317,7 +380,7 @@ def _unify_cell_types(values: list[Any]) -> list[Any]:
         return result
     elif not any(isinstance(value, (dict, list, tuple)) for value in present):
         kinds = {type(value) for value in present}
-        # Arrow infers a mixed path from its first value (a date then a datetime drops the time); int/float is safe.
+        # Arrow infers a mixed path from its first value, which can lose data; int/float is safe.
         if len(kinds) > 1 and not kinds <= {int, float}:
             return [_as_json_text(value) for value in values]
         try:
@@ -351,9 +414,7 @@ _MIXED_TYPE_WARNED: set[tuple[str, ...]] = set()
 
 
 def write_parquet_with_unified_types(dataframe: Any, path: Any, write: Any) -> Any:
-    """Run ``write(dataframe)``; if Arrow refuses a column whose rows hold different types at the same path
-    (unslothai/unsloth#5848: an LLM Structured field returned as text in one row and an object in another),
-    store those paths as JSON text and write again."""
+    """unslothai/unsloth#5848: if Arrow refuses mixed types, store those paths as JSON text and retry."""
     import pyarrow
     try:
         return write(dataframe)
@@ -434,7 +495,7 @@ def _ignore_sqlfluff_inline_config(*_args: Any, **_kwargs: Any) -> None:
 
 
 def _apply_data_designer_sql_inline_config_patch() -> None:
-    # sqlfluff applies inline "-- sqlfluff:" config from the linted text (recipe data); code_lang sets the dialect.
+    # sqlfluff applies inline "-- sqlfluff:" config from recipe data; code_lang sets the dialect.
     try:
         from data_designer.engine.validators.sql import SQLValidator  # pyright: ignore[reportMissingImports]
     except ImportError:
@@ -457,8 +518,42 @@ def _apply_data_designer_sql_inline_config_patch() -> None:
     setattr(SQLValidator, "_unsloth_sql_inline_config_patch_applied", True)
 
 
+DIFFUSION_ROUTE_KEY = "unsloth_diffusion_route"
+_studio_diffusion_aliases: set[str] = set()
+
+
+def _apply_data_designer_local_image_route_patch() -> None:
+    # Data Designer routes images only for "dall-e-" names; Studio's image models match none.
+    from data_designer.engine.models.facade import ModelFacade  # pyright: ignore[reportMissingImports]
+
+    if getattr(ModelFacade, "_unsloth_local_image_route_patch_applied", False):
+        return
+
+    original_build = ModelFacade._build_image_generation_request
+
+    @functools.wraps(original_build)
+    def _patched_build(self, prompt, multi_modal_context, kwargs):
+        request = original_build(self, prompt, multi_modal_context, kwargs)
+        # Keyed by alias, not model; an empty model lets media auto-switch keep the loaded image model.
+        if self.model_alias in _studio_diffusion_aliases:
+            return dataclasses.replace(request, model = "", messages = None)
+        return request
+
+    ModelFacade._build_image_generation_request = _patched_build
+    setattr(ModelFacade, "_unsloth_local_image_route_patch_applied", True)
+
+
+def _register_studio_diffusion_aliases(recipe: dict[str, Any]) -> None:
+    _studio_diffusion_aliases.clear()
+    for model_config in recipe.get("model_configs") or []:
+        if isinstance(model_config, dict) and model_config.get(DIFFUSION_ROUTE_KEY) is True:
+            alias = model_config.get("alias")
+            if isinstance(alias, str) and alias:
+                _studio_diffusion_aliases.add(alias)
+
+
 def _require_public_provider_endpoint(endpoint: str) -> None:
-    """Managed endpoints need HTTPS unless private switch is on; the metadata block holds even then."""
+    """Managed endpoints need HTTPS unless the private switch is on; metadata stays blocked."""
     if not managed_account():
         return
     from urllib.parse import urlsplit
@@ -497,8 +592,7 @@ def _require_public_provider_endpoint(endpoint: str) -> None:
 
 
 def install_public_egress_guard() -> None:
-    """Job subprocess only: refuses rebinding hosts at connect; with the private switch on, metadata
-    only."""
+    """Job subprocess only: refuses rebinding hosts at connect; with the private switch on, only metadata."""
     if not managed_account():
         return
     from utils.managed_provider_url_settings import get_managed_private_provider_urls_allowed
@@ -557,24 +651,23 @@ def build_model_providers(recipe: dict[str, Any]):
     return providers
 
 
-def _recipe_has_llm_columns(recipe: dict[str, Any]) -> bool:
+def _recipe_has_model_columns(recipe: dict[str, Any]) -> bool:
     for column in recipe.get("columns", []):
-        if not isinstance(column, dict):
-            continue
-        column_type = column.get("column_type")
-        if isinstance(column_type, str) and column_type.startswith("llm-"):
+        column_type = column.get("column_type") if isinstance(column, dict) else None
+        if isinstance(column_type, str) and (
+            column_type.startswith("llm-") or column_type == "image"
+        ):
             return True
     return False
 
 
 def _validate_recipe_runtime_support(recipe: dict[str, Any], model_providers: list[Any]) -> None:
-    if _recipe_has_llm_columns(recipe) and not model_providers:
+    if _recipe_has_model_columns(recipe) and not model_providers:
         raise ValueError("Add a Provider connection block before running this recipe.")
 
 
 def recipe_has_stdio_mcp(recipe: dict[str, Any]) -> bool:
-    """True when the recipe asks for a local (stdio) MCP provider, i.e. a command
-    this host would run. Routes gate on it to keep that behind a UI session."""
+    """Stdio MCP runs a command on this host; routes keep it behind a UI session."""
     providers = recipe.get("mcp_providers") or []
     if not isinstance(providers, list):
         return False
@@ -605,9 +698,7 @@ def _names_env_credential(value: Any) -> bool:
 
 
 def recipe_names_host_env_credential(recipe: Any) -> bool:
-    """True when a credential would come from this host's environment (Data Designer resolves a bare
-    variable name in api_key/token from the environment first). Only top-level local model providers
-    are exempt: the routes rewire exactly those to this server and drop their external auth."""
+    """Local top-level providers are exempt: routes rewire them to this server and drop external auth."""
     if isinstance(recipe, dict) and isinstance(recipe.get("model_providers"), list):
         rest = {key: value for key, value in recipe.items() if key != "model_providers"}
         external = [
@@ -638,7 +729,6 @@ def _hf_seed_sends_host_token_elsewhere(recipe: Any) -> bool:
 
 
 def require_ui_session_for_host_env_credentials(recipe: Any, via_api_key: bool) -> None:
-    """API key / keyless callers bring their own credentials; UI sessions keep the env lookup."""
     if via_api_key and (
         recipe_names_host_env_credential(recipe) or _hf_seed_sends_host_token_elsewhere(recipe)
     ):
@@ -650,7 +740,7 @@ def require_ui_session_for_host_env_credentials(recipe: Any, via_api_key: bool) 
 
 
 def _require_confinable_mcp_transport(provider_type: str) -> None:
-    """Refuse network MCP for managed accounts: the engine opens its own connections and cannot use chat's confined transport."""
+    """The engine opens its own connections and cannot use chat's confined transport."""
     if provider_type not in {"sse", "streamable_http"} or not managed_account():
         return
     raise HTTPException(
@@ -719,9 +809,12 @@ def _strip_frontend_model_config_metadata(recipe: dict[str, Any]) -> dict[str, A
     changed = False
     next_model_configs: list[Any] = []
     for model_config in model_configs:
-        if isinstance(model_config, dict) and "gguf_variant" in model_config:
+        if isinstance(model_config, dict) and (
+            "gguf_variant" in model_config or DIFFUSION_ROUTE_KEY in model_config
+        ):
             next_model_config = dict(model_config)
             next_model_config.pop("gguf_variant", None)
+            next_model_config.pop(DIFFUSION_ROUTE_KEY, None)
             next_model_configs.append(next_model_config)
             changed = True
             continue
@@ -737,8 +830,7 @@ def _strip_frontend_model_config_metadata(recipe: dict[str, Any]) -> dict[str, A
 
 
 def validate_recipe_names(recipe: dict[str, Any]) -> None:
-    """Processor names must be one folder: Data Designer stores them as `processors-files/<name>`
-    and neither previews nor lists a nested one. Column names are sanitized by the validator patch."""
+    """Data Designer neither previews nor lists nested processor folders."""
     processors = recipe.get("processors")
     for item in processors if isinstance(processors, list) else []:
         name = item.get("name") if isinstance(item, dict) else None
@@ -748,6 +840,13 @@ def validate_recipe_names(recipe: dict[str, Any]) -> None:
             raise ValueError(
                 f"Processor names can't contain '/' or '\\', start with a drive letter, or be '.' / '..': {name!r}"
             )
+    name_error = processor_folder_name_error(
+        item["name"]
+        for item in (processors if isinstance(processors, list) else [])
+        if isinstance(item, dict) and isinstance(item.get("name"), str)
+    )
+    if name_error:
+        raise ValueError(name_error)
 
 
 def _safe_module_name(record_id: Any, column_name: str) -> str:
@@ -832,16 +931,23 @@ def create_data_designer(recipe: dict[str, Any], *, artifact_path: str | None = 
     _apply_data_designer_image_context_patch()
     _apply_data_designer_prompt_blank_patch()
     _apply_data_designer_expression_blank_patch()
+    _apply_data_designer_template_cache_patch()
     _apply_data_designer_mixed_type_parquet_patch()
     _apply_data_designer_seed_uri_quote_patch()
     _apply_data_designer_sql_inline_config_patch()
     _apply_data_designer_python_validator_path_patch()
-    from data_designer.interface.data_designer import DataDesigner  # pyright: ignore[reportMissingImports]
+    _apply_data_designer_local_image_route_patch()
+    with tiktoken_or_stand_in():
+        from data_designer.interface.data_designer import (  # pyright: ignore[reportMissingImports]
+            DEFAULT_SEED_READERS,
+            DataDesigner,
+        )
 
     if artifact_path is None:
         # Packaged Unsloth can run with cwd=/, so pin the artifact root.
         artifact_path = str(recipe_datasets_root())
 
+    _register_studio_diffusion_aliases(recipe)
     recipe = _strip_frontend_model_config_metadata(recipe)
     model_providers = build_model_providers(recipe)
     _validate_recipe_runtime_support(recipe, model_providers)
@@ -862,6 +968,8 @@ def create_data_designer(recipe: dict[str, Any], *, artifact_path: str | None = 
         artifact_path = artifact_path,
         model_providers = model_providers,
         mcp_providers = build_mcp_providers(recipe),
+        # Fresh readers: shared defaults store the source, so concurrent validations could leak seeds.
+        seed_readers = [type(reader)() for reader in DEFAULT_SEED_READERS],
     )
 
 

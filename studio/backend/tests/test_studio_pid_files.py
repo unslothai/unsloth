@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-port PID files so unsloth studio stop finds every server; needs the Unsloth venv for run.py."""
-
 from __future__ import annotations
 
 import contextlib
@@ -33,7 +31,6 @@ if str(_BACKEND) not in sys.path:
 import run  # noqa: E402
 from utils import cache_cleanup  # noqa: E402
 
-# Captured before the autouse fixture stubs them, for the tests that exercise them.
 _REAL_IS_STUDIO_BACKEND = run._pid_is_studio_backend
 _REAL_PID_ALIVE = run._pid_alive
 
@@ -45,7 +42,6 @@ def isolated_root(tmp_path, monkeypatch):
     monkeypatch.setattr(run, "_OWN_PID_FILE", None)
     monkeypatch.setattr(run, "_pid_alive", lambda pid: True)
     monkeypatch.setattr(run, "_pid_is_studio_backend", lambda pid, created_times = (): True)
-    # Redirect the lock dir to tmp_path like everything else this file touches.
     monkeypatch.setattr(cache_cleanup, "cache_coordination_dir", lambda: tmp_path)
     monkeypatch.setattr(run, "_OWN_STARTUP_MARKERS", [])
     yield
@@ -67,7 +63,6 @@ def test_write_pid_file_records_port_and_pid(tmp_path):
 
 
 def test_write_pid_file_records_the_start_time(tmp_path):
-    # Pins the record to this process, so a reused PID isn't mistaken for it.
     pytest.importorskip("psutil")
     run._write_pid_file(8901)
 
@@ -116,8 +111,7 @@ def test_remove_pid_file_only_removes_our_own(tmp_path, monkeypatch):
 
 
 def test_the_legacy_pointer_moves_to_a_live_sibling(tmp_path):
-    # Only one server owns studio.pid. Deleting it on our way out would leave an
-    # older CLI, which reads nothing else, unable to stop the sibling still up.
+    # Older CLIs read only studio.pid, so one server's exit must not delete it.
     run._write_pid_file(8901)
     (tmp_path / "studio-8902-8600.pid").write_text("8600", encoding = "utf-8")
 
@@ -147,8 +141,7 @@ def test_remove_pid_file_leaves_a_reused_entry_alone(tmp_path):
 
 
 def test_windows_liveness_does_not_call_every_pid_alive(monkeypatch):
-    # os.kill(pid, 0) raises OSError for every pid on Windows, so without the
-    # tasklist fallback a stale record would block its port forever.
+    # os.kill(pid, 0) errors for every pid on Windows.
     import subprocess
 
     monkeypatch.setattr(run, "_pid_alive", _REAL_PID_ALIVE)
@@ -207,8 +200,7 @@ def test_read_pid_record_rejects_a_corrupt_file(tmp_path):
 
 
 def test_graceful_shutdown_drops_the_record_last(monkeypatch):
-    # Cleanup can take seconds while the server is still alive. Dropping the record
-    # first leaves a retried `stop` or a new launch unable to find it.
+    # Drop the record last: cleanup takes seconds, and a retried stop must still find it.
     order = []
     monkeypatch.setattr(run, "_remove_pid_file", lambda: order.append("remove_record"))
 
@@ -222,8 +214,6 @@ def test_graceful_shutdown_drops_the_record_last(monkeypatch):
 
 
 def test_own_studio_on_port_is_found_without_psutil(tmp_path, monkeypatch):
-    # psutil is optional; a listener scan finds nothing without it, so detection
-    # must come from our own records or we silently start a duplicate.
     monkeypatch.setitem(sys.modules, "psutil", None)
     (tmp_path / "studio-8901-8550.pid").write_text("8550\n\n127.0.0.1", encoding = "utf-8")
 
@@ -253,7 +243,6 @@ def test_a_reused_pid_is_not_treated_as_our_studio(tmp_path, monkeypatch):
 
 
 def test_an_unverifiable_record_still_blocks_a_duplicate(tmp_path, monkeypatch):
-    # Can't tell: refusing with a clear message beats a silent second instance.
     monkeypatch.setattr(run, "_pid_is_studio_backend", lambda pid, created_times = (): True)
     (tmp_path / "studio-8901-8550.pid").write_text("8550", encoding = "utf-8")
 
@@ -269,8 +258,7 @@ def test_start_time_mismatch_rejects_a_reused_pid(monkeypatch):
 
 
 def test_a_stale_record_does_not_veto_a_live_server_sharing_the_pid(monkeypatch):
-    # Crash leaves studio-8888-1234.pid, the OS reuses 1234 for a new server on
-    # another port. Keeping only the first timestamp would reject the live one.
+    # A reused PID has several timestamps; keeping only the first would reject the live server.
     monkeypatch.setattr(run, "_pid_is_studio_backend", _REAL_IS_STUDIO_BACKEND)
     monkeypatch.setattr(run, "_process_create_time", lambda pid: 999.0)
 
@@ -315,8 +303,7 @@ def test_a_bare_run_py_command_line_is_not_rejected(monkeypatch):
 
 
 def test_an_untimed_legacy_record_is_trusted(monkeypatch):
-    # `python run.py --port 8901` has no telltale argv, so guessing from the
-    # command line rejected real servers. Only a start time can disprove one.
+    # `python run.py --port 8901` has no telltale argv; only a start time can disprove a record.
     monkeypatch.setattr(run, "_pid_is_studio_backend", _REAL_IS_STUDIO_BACKEND)
     monkeypatch.setattr(run, "_process_create_time", lambda pid: 999.0)
 
@@ -325,7 +312,6 @@ def test_an_untimed_legacy_record_is_trusted(monkeypatch):
 
 
 def test_the_untimed_legacy_record_does_not_cancel_a_timed_one(monkeypatch):
-    # An untimed record carries no information, so it must not overrule a start time.
     monkeypatch.setattr(run, "_pid_is_studio_backend", _REAL_IS_STUDIO_BACKEND)
     monkeypatch.setattr(run, "_process_create_time", lambda pid: 999.0)
 
@@ -334,8 +320,7 @@ def test_the_untimed_legacy_record_does_not_cancel_a_timed_one(monkeypatch):
 
 
 def test_a_legacy_server_on_the_port_is_recognised(tmp_path, monkeypatch):
-    # Pre-upgrade servers wrote only studio.pid. Falling back past one strands it
-    # and then overwrites its record.
+    # Pre-upgrade servers wrote only studio.pid, so skipping it strands and overwrites it.
     monkeypatch.setattr(run, "_get_pid_on_port", lambda p: (8550, "python"))
     (tmp_path / "studio.pid").write_text("8550", encoding = "utf-8")
 
@@ -350,7 +335,6 @@ def test_a_legacy_record_for_a_different_listener_falls_back(tmp_path, monkeypat
 
 
 def test_an_unknowable_listener_treats_the_legacy_record_as_ours(tmp_path, monkeypatch):
-    # No psutil: _get_pid_on_port can't say. Refusing beats a silent duplicate.
     monkeypatch.setattr(run, "_get_pid_on_port", lambda p: None)
     (tmp_path / "studio.pid").write_text("8550", encoding = "utf-8")
 
@@ -366,7 +350,6 @@ def test_a_dead_legacy_record_falls_back(tmp_path, monkeypatch):
 
 
 def test_a_stale_per_port_record_does_not_mask_a_legacy_server(tmp_path, monkeypatch):
-    # A stale record for a reused PID must not count as the port already known.
     monkeypatch.setattr(run, "_pid_is_studio_backend", _REAL_IS_STUDIO_BACKEND)
     monkeypatch.setattr(run, "_process_create_time", lambda pid: 999.0)
     monkeypatch.setattr(run, "_get_pid_on_port", lambda p: (8550, "python"))
@@ -377,8 +360,7 @@ def test_a_stale_per_port_record_does_not_mask_a_legacy_server(tmp_path, monkeyp
 
 
 def test_a_current_server_elsewhere_does_not_block_a_foreign_port(tmp_path, monkeypatch):
-    # Current builds write studio.pid too. Without psutil the legacy check can't
-    # see the listener, so it must not claim our 8901 server holds jupyter's 8888.
+    # Without psutil the legacy check cannot see listeners, so it must not claim port 8888.
     monkeypatch.setattr(run, "_get_pid_on_port", lambda p: None)
     (tmp_path / "studio-8901-5000.pid").write_text("5000\n\n127.0.0.1", encoding = "utf-8")
     (tmp_path / "studio.pid").write_text("5000", encoding = "utf-8")
@@ -395,8 +377,6 @@ def test_a_per_port_record_is_preferred_over_the_legacy_one(tmp_path, monkeypatc
 
 
 def test_our_studio_on_another_bind_address_does_not_abort(tmp_path):
-    # Our server holds ::1:8889; binding 127.0.0.1:8889 is not a conflict with us,
-    # so fall through to the next port instead of refusing.
     (tmp_path / "studio-8889-8550.pid").write_text("8550\n\n::1", encoding = "utf-8")
 
     assert run._own_studio_on_port(8889, "127.0.0.1") is None
@@ -408,7 +388,6 @@ def test_address_matching(tmp_path):
     assert run._addresses_collide("127.0.0.1", "0.0.0.0", 8889) is True
     assert run._addresses_collide("127.0.0.1", "127.0.0.1", 8889) is True
     assert run._addresses_collide("::1", "127.0.0.1", 8889) is False
-    # An unrecorded address is unknown, so assume a conflict.
     assert run._addresses_collide(None, "127.0.0.1", 8889) is True
 
 
@@ -422,8 +401,6 @@ def test_every_wildcard_alias_collides_with_a_specific_bind(wildcard):
 
 
 def test_a_hostname_resolves_the_same_way_the_bind_does(tmp_path):
-    # `localhost` and the address _is_port_free actually binds must agree, or a
-    # recorded server is missed and a duplicate starts.
     recorded = ",".join(sorted(run._bind_addresses("localhost", 8889)))
 
     assert run._addresses_collide(recorded, "localhost", 8889) is True
@@ -452,7 +429,7 @@ def test_a_loopback_bind_is_not_free_while_another_process_holds_the_wildcard():
 
 @pytest.mark.skipif(sys.platform != "win32", reason = "Windows drops the SYN to a full backlog")
 def test_a_wildcard_listener_with_a_full_backlog_is_not_a_free_port():
-    # studio.txt alone does not install psutil, the only thing that tells this apart from a free port.
+    # studio.txt alone does not install psutil, which is needed to tell this from a free port.
     pytest.importorskip("psutil")
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.bind(("0.0.0.0", 0))
@@ -542,8 +519,6 @@ def test_a_free_loopback_port_is_reported_without_a_long_wait():
 
 
 def test_a_hostname_records_every_address_it_resolves_to(tmp_path):
-    # `localhost` binds 127.0.0.1 AND ::1. Recording only the first lets a later
-    # launch on the other literal miss us and start a duplicate.
     addrs = run._bind_addresses("localhost", 8889)
     recorded = ",".join(sorted(addrs))
 
@@ -628,7 +603,6 @@ def test_a_multi_address_record_matches_either_literal(tmp_path):
 
 
 def test_fallback_aborts_on_our_own_server_further_up_the_range(tmp_path, monkeypatch):
-    # jupyter holds 8888, our server holds 8889: skipping to 8890 is the duplicate.
     (tmp_path / "studio-8889-8550.pid").write_text("8550\n\n127.0.0.1", encoding = "utf-8")
     monkeypatch.setattr(run, "_is_port_free", lambda host, p: p >= 8890)
 
@@ -653,8 +627,7 @@ def test_the_requested_port_is_kept_when_it_is_free(monkeypatch):
 def test_our_own_server_on_the_requested_port_aborts_rather_than_falling_back(
     tmp_path, monkeypatch
 ):
-    # The reported bug: 8888 is ours, so falling back to 8889 is the duplicate
-    # that leaves 8888 serving with nothing recording it.
+    # With 8888 ours, falling back to 8889 leaves 8888 serving and unrecorded.
     monkeypatch.setattr(run, "_is_port_free", lambda host, p: p != 8888)
     (tmp_path / "studio-8888-8550.pid").write_text("8550\n\n127.0.0.1", encoding = "utf-8")
 
@@ -671,7 +644,7 @@ def test_a_foreign_process_on_the_requested_port_still_falls_back(monkeypatch):
 
 
 def test_a_caller_that_reads_the_port_back_keeps_the_plain_fallback(tmp_path, monkeypatch):
-    # api-only callers follow us to the new port, so aborting would only crash a working launch.
+    # api-only callers follow us to the new port, so aborting would crash a working launch.
     monkeypatch.setattr(run, "_is_port_free", lambda host, p: p != 8888)
     (tmp_path / "studio-8888-8550.pid").write_text("8550\n\n127.0.0.1", encoding = "utf-8")
 
@@ -679,7 +652,6 @@ def test_a_caller_that_reads_the_port_back_keeps_the_plain_fallback(tmp_path, mo
 
 
 def test_the_recorded_address_is_every_address_the_bind_resolves_to(tmp_path):
-    # The only test running the writer with a real host spelling.
     run._write_pid_file(8901, "localhost")
 
     record = run._read_pid_record(tmp_path / f"studio-8901-{os.getpid()}.pid")
@@ -696,8 +668,6 @@ def test_a_server_started_on_a_hostname_is_found_again_by_ip(tmp_path):
 
 
 def test_bind_addresses_keeps_every_family_a_hostname_resolves_to(monkeypatch):
-    # Independent oracle: the sibling test derives its expectation from this
-    # function's own output, so dropping a family would pass it.
     import socket
     monkeypatch.setattr(
         socket,
@@ -712,7 +682,7 @@ def test_bind_addresses_keeps_every_family_a_hostname_resolves_to(monkeypatch):
 
 
 def test_the_legacy_file_is_written_even_when_the_per_port_record_fails(tmp_path, monkeypatch):
-    # studio.pid overwrites an existing path, so it can still succeed when new entries cannot.
+    # studio.pid overwrites an existing path, so it can succeed when new entries cannot.
     blocked = tmp_path / "not-a-directory"
     blocked.write_text("", encoding = "utf-8")
     monkeypatch.setattr(
@@ -726,8 +696,7 @@ def test_the_legacy_file_is_written_even_when_the_per_port_record_fails(tmp_path
 
 
 def test_a_record_whose_pid_is_not_ascii_digits_is_discarded(tmp_path):
-    # A superscript two passes isdigit() but int() rejects it, so that gate alone
-    # let a ValueError escape into every caller of _read_pid_record.
+    # isdigit() passes superscript two, but int() raises ValueError on it.
     (tmp_path / "r.pid").write_text("²", encoding = "utf-8")
 
     assert run._read_pid_record(tmp_path / "r.pid") is None
@@ -754,8 +723,7 @@ def test_the_legacy_file_is_taken_over_from_a_dead_server(tmp_path, monkeypatch)
 @pytest.mark.parametrize(
     "filename, contents",
     [
-        # The compiled cache is install-tree relative, so a second backend of this
-        # install must not wipe it out from under the first.
+        # The compiled cache is install-tree relative, so a second backend must not wipe it.
         pytest.param(
             "studio-8888-8550.pid",
             "8550\n\n127.0.0.1",
@@ -824,8 +792,6 @@ def test_our_own_startup_marker_is_not_a_sibling(tmp_path):
 
 
 def test_a_startup_marker_is_invisible_to_the_pid_file_glob(tmp_path):
-    # Everything reading PID_FILE_GLOB expects a port in the name; a process
-    # that has not bound yet has none, so `stop` and _legacy_heir must skip it.
     (tmp_path / "studio-starting-8550.marker").write_text("8550\n", encoding = "utf-8")
 
     assert list(tmp_path.glob(run.PID_FILE_GLOB)) == []
@@ -848,7 +814,6 @@ def test_the_marker_outlives_the_early_record_drop(tmp_path):
 
 
 def test_a_bare_legacy_record_cannot_resurrect_a_reused_pid(tmp_path, monkeypatch):
-    # A timestamped record written after the bare studio.pid proves that PID's server is gone.
     monkeypatch.setattr(run, "_pid_is_studio_backend", _REAL_IS_STUDIO_BACKEND)
     monkeypatch.setattr(run, "_process_create_time", lambda pid: 999.0)
     legacy = tmp_path / "studio.pid"
@@ -862,7 +827,6 @@ def test_a_bare_legacy_record_cannot_resurrect_a_reused_pid(tmp_path, monkeypatc
 
 
 def test_an_older_timed_record_does_not_veto_a_newer_legacy_one(tmp_path, monkeypatch):
-    # The reverse order: an older timestamp describes a dead process, so it must not veto.
     monkeypatch.setattr(run, "_pid_is_studio_backend", _REAL_IS_STUDIO_BACKEND)
     monkeypatch.setattr(run, "_process_create_time", lambda pid: 999.0)
     legacy = tmp_path / "studio.pid"
@@ -876,8 +840,6 @@ def test_an_older_timed_record_does_not_veto_a_newer_legacy_one(tmp_path, monkey
 
 
 def test_a_timed_record_for_another_pid_leaves_the_legacy_one_alone(tmp_path, monkeypatch):
-    # Corroboration is per PID: a dead record for a different server says nothing
-    # about the pre-upgrade one, which is recorded in studio.pid and nowhere else.
     monkeypatch.setattr(run, "_pid_is_studio_backend", _REAL_IS_STUDIO_BACKEND)
     monkeypatch.setattr(run, "_process_create_time", lambda pid: 999.0)
     (tmp_path / "studio-8888-8551.pid").write_text("8551\n111.5\n127.0.0.1", encoding = "utf-8")
@@ -936,8 +898,6 @@ def test_a_busy_cache_lock_keeps_the_cache_without_probing(tmp_path, monkeypatch
 
 
 def test_a_lock_that_cannot_be_taken_at_all_still_clears(tmp_path, monkeypatch):
-    # An unwritable temp dir or a filesystem without flock must not mean the
-    # cache is never cleared again on that machine; fall back to the plain probe.
     blocked = tmp_path / "not-a-directory"
     blocked.write_text("", encoding = "utf-8")
     monkeypatch.setattr(cache_cleanup, "cache_coordination_dir", lambda: blocked / "lock")
@@ -968,7 +928,6 @@ def test_no_sibling_probe_clears_unconditionally(tmp_path, monkeypatch):
 
 
 def test_the_startup_marker_is_published_under_the_cache_lock(tmp_path, monkeypatch):
-    # Publication must share the section with a sibling's probe and clear.
     marker = tmp_path / f"studio-starting-{os.getpid()}.marker"
     events = []
 
@@ -1022,7 +981,6 @@ def test_a_real_unreaped_child_is_not_a_live_sibling(tmp_path):
 
 
 def test_every_record_call_can_be_repeated(tmp_path):
-    # Startup and shutdown can each run more than once, or be left half done.
     run.write_startup_marker()
     marker = tmp_path / f"studio-starting-{os.getpid()}.marker"
     published = sorted(p.name for p in tmp_path.iterdir())
@@ -1051,8 +1009,7 @@ def test_every_record_call_can_be_repeated(tmp_path):
 
 
 def test_reading_the_siblings_changes_nothing_on_disk(tmp_path):
-    # The probe runs on every startup and is a read. If it pruned or rewrote
-    # anything, one install's startup would edit another's records.
+    # The probe must not prune or rewrite, or one install's startup would edit another's records.
     (tmp_path / "studio-8888-4242.pid").write_text("4242\n111.5\n127.0.0.1", encoding = "utf-8")
     (tmp_path / "studio.pid").write_text("4243", encoding = "utf-8")
     before = {p.name: p.read_text(encoding = "utf-8") for p in tmp_path.iterdir()}
@@ -1064,7 +1021,6 @@ def test_reading_the_siblings_changes_nothing_on_disk(tmp_path):
 
 
 def test_a_busy_lock_publishes_then_waits_for_the_clear_to_finish(tmp_path, monkeypatch):
-    # Publish the marker first, then wait for the holder to finish deleting.
     marker = tmp_path / f"studio-starting-{os.getpid()}.marker"
     timeouts = []
 
@@ -1099,8 +1055,7 @@ def test_a_lock_taken_at_once_does_not_wait(tmp_path, monkeypatch):
 
 
 def test_a_clear_that_never_finishes_still_lets_the_backend_start(tmp_path, monkeypatch):
-    # Refusing to start is worse for the user than starting on a cache that may
-    # lose files, so the wait is bounded and startup continues past it.
+    # The wait is bounded: refusing to start is worse than a cache that may lose files.
     @contextlib.contextmanager
     def _lock(timeout = None):
         yield cache_cleanup.LOCK_BUSY
@@ -1114,7 +1069,7 @@ def test_a_clear_that_never_finishes_still_lets_the_backend_start(tmp_path, monk
 
 
 def test_a_filesystem_that_cannot_lock_is_not_read_as_contention(tmp_path, monkeypatch):
-    # ENOSYS means unsupported, not a sibling; reading it as busy would keep the cache forever.
+    # ENOSYS means unsupported; reading it as busy would keep the cache forever.
     def unsupported(fd):
         raise OSError(errno.ENOSYS, "flock not supported")
 
@@ -1170,7 +1125,6 @@ def test_the_real_run_server_takes_its_marker_back(tmp_path):
 
 
 def test_a_startup_that_exits_takes_its_marker_back(tmp_path, monkeypatch):
-    # SystemExit is a BaseException, and it is the one colab.py catches.
     run.write_startup_marker()
 
     def bail(*args, **kwargs):
@@ -1217,7 +1171,7 @@ def test_an_interrupt_leaves_the_marker_to_a_live_server_thread(tmp_path, monkey
 
 
 def test_a_server_thread_that_dies_after_readiness_drops_its_records(tmp_path, monkeypatch):
-    # An embedded host outlives the uvicorn thread, so the thread's finally must drop the records.
+    # An embedded host outlives the uvicorn thread, so its finally must drop the records.
     run.write_startup_marker()
     run._write_pid_file(8905, "127.0.0.1")
 
@@ -1246,7 +1200,6 @@ def test_two_cold_starts_keep_rather_than_delete_each_others_modules(tmp_path, m
 
 
 def test_a_transient_unlink_failure_is_retried_on_the_spot(tmp_path, monkeypatch):
-    # Retry a briefly held marker (Windows indexer) rather than leave it to atexit.
     run.write_startup_marker()
     marker = tmp_path / f"studio-starting-{os.getpid()}.marker"
     assert run._OWN_STARTUP_MARKERS == [marker]
@@ -1270,7 +1223,6 @@ def test_a_transient_unlink_failure_is_retried_on_the_spot(tmp_path, monkeypatch
 
 
 def test_a_marker_that_will_not_delete_stays_retryable(tmp_path, monkeypatch):
-    # After the retries, keep the path so a later cleanup can still remove the marker.
     run.write_startup_marker()
     marker = tmp_path / f"studio-starting-{os.getpid()}.marker"
     assert run._OWN_STARTUP_MARKERS == [marker]

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""adopt_load_intent_if_matched short-circuits a duplicate /load so the just-spawned server survives."""
-
 from __future__ import annotations
 
 import inspect
@@ -44,8 +42,7 @@ _httpx_stub.Client = type(
         "__exit__": lambda s, *a: None,
     },
 )
-# Stub only when httpx is not installed: setdefault ignores an un-imported real httpx, and this
-# stub lacks Response, breaking starlette.testclient for every later module.
+# Stub only without httpx: this stub lacks Response, which breaks starlette.testclient in later modules.
 try:
     import httpx  # noqa: F401
 except ImportError:
@@ -61,8 +58,6 @@ from models.inference import (
 
 
 class _FakeProcess:
-    """Stand-in for subprocess.Popen so atexit cleanup doesn't crash."""
-
     def terminate(self):
         pass
 
@@ -368,12 +363,8 @@ def test_route_checks_reasoning_budget_capabilities_before_teardown():
 
 
 class TestRepeatLoadMatchesTheEffectiveCache:
-    """A repeat /load compares effective cache types, so a cache set via env or extras is not a mismatch."""
-
     @staticmethod
     def _backend_running(effective):
-        """A backend carrying only the field the comparison reads: the per-axis
-        pair the live child was launched with."""
         from core.inference.llama_cpp import LlamaCppBackend
 
         b = LlamaCppBackend.__new__(LlamaCppBackend)
@@ -406,8 +397,6 @@ class TestRepeatLoadMatchesTheEffectiveCache:
         )
 
     def test_the_matcher_compares_the_pair_not_the_managed_scalar(self):
-        """Source-pinned: the scalar cannot describe an extras-only or env cache,
-        so reintroducing it here would bring the spurious reload back."""
         import inspect
 
         from core.inference.llama_cpp import LlamaCppBackend
@@ -417,8 +406,6 @@ class TestRepeatLoadMatchesTheEffectiveCache:
         assert "_norm(self._cache_type_kv)!=_norm(intent.cache_type_kv)" not in src
 
     def test_a_launch_time_rewrite_does_not_force_a_reload(self):
-        """Compare requested cache types, not launched ones: a launch-time f16 rewrite would force
-        reloads."""
         from core.inference.llama_cpp import (
             LlamaCppBackend,
             _effective_main_cache_types,
@@ -443,14 +430,14 @@ class TestRepeatLoadMatchesTheEffectiveCache:
         assert b._requested_cache_types == _planned_main_cache_types(None, extras)
 
     def test_the_requested_pair_is_recorded_next_to_the_effective_one(self):
-        """Both are recorded on the same success path, so one cannot drift."""
         import inspect
 
         from core.inference.llama_cpp import LlamaCppBackend
 
         load = "".join(inspect.getsource(LlamaCppBackend.load_model).split())
         assert "self._effective_cache_types=_effective_main_cache_types(" in load
-        assert "self._requested_cache_types=_planned_cache_pair" in load
+        assert "self._requested_cache_types=(_planned_main_cache_types(intent.cache_type_kv" in load
+        assert "if_as_auto_trialelse_planned_cache_pair)" in load
 
 
 @pytest.mark.parametrize("model", [LoadRequest, ValidateModelRequest])
@@ -461,15 +448,7 @@ def test_reasoning_budget_rejects_booleans(model):
     assert model(model_path = "unsloth/x", reasoning_budget = 1).reasoning_budget == 1
 
 
-def test_the_reuse_check_compares_the_request_not_the_environment():
-    """An inherited LLAMA_ARG_THINK_BUDGET* cannot be sent or cleared by any request, so comparing
-    the live EFFECTIVE value against a resolved request tore down a healthy server on every load."""
-    source = inspect.getsource(LlamaCppBackend._runtime_matches_intent)
-    assert "self._requested_reasoning_budget" in source
-    assert (
-        "resolve_reasoning_budget_with_env" not in source
-    ), "the reuse check must not fold the environment into the request"
-
+def test_launch_keeps_the_requested_budget_before_the_environment():
     launch = inspect.getsource(LlamaCppBackend.load_model)
     assert "self._requested_reasoning_budget = reasoning_budget" in launch
     # Only a conclusive 'unsupported' probe may drop the flag; the child still applies the env.
@@ -486,31 +465,111 @@ def test_requested_reasoning_budget_is_reported_separately():
     assert fields["requested_reasoning_budget_message"].default == ""
 
 
-def test_an_inherited_env_budget_does_not_force_a_reload():
-    """The live EFFECTIVE value carries LLAMA_ARG_THINK_BUDGET*, which no request can send or
-    clear. Comparing against it tore down a healthy server on every load and never converged."""
+def test_an_inherited_env_budget_does_not_force_a_reload(monkeypatch):
+    monkeypatch.setenv("LLAMA_ARG_THINK_BUDGET", "256")
     backend = _loaded_backend(
         _reasoning_budget = 512,
         _reasoning_budget_message = "from env",
         _requested_reasoning_budget = -1,
         _requested_reasoning_budget_message = "",
     )
-    assert (
-        _matches(
-            backend,
-            model_identifier = "owner/repo",
-            hf_variant = "Q4_K_M",
-            n_ctx = 8192,
-            cache_type_kv = None,
-            speculative_type = None,
-            chat_template_override = None,
-            extra_args = None,
-            is_vision = False,
-            reasoning_budget = -1,
-            reasoning_budget_message = "",
-        )
-        is True
+    assert _matches(backend, **_SAME_LOAD) is True
+    assert (backend.reasoning_budget, backend.reasoning_budget_message) == (512, "from env")
+
+
+_SAME_LOAD = dict(
+    model_identifier = "owner/repo",
+    hf_variant = "Q4_K_M",
+    n_ctx = 8192,
+    cache_type_kv = None,
+    speculative_type = None,
+    chat_template_override = None,
+    extra_args = None,
+    is_vision = False,
+)
+
+
+def _limited_backend(**overrides):
+    return _loaded_backend(
+        _reasoning_budget = 64,
+        _reasoning_budget_message = "limit",
+        _requested_reasoning_budget = 64,
+        _requested_reasoning_budget_message = "limit",
+        _launched_reasoning_budget = (64, "limit"),
+        _last_load_intent = GgufLoadIntent(
+            **_SAME_LOAD, reasoning_budget = 64, reasoning_budget_message = "limit"
+        ),
+        **overrides,
     )
+
+
+@pytest.mark.parametrize("budget,message", [(32, "limit"), (0, ""), (-1, ""), (64, "Answer now.")])
+def test_a_changed_reasoning_budget_keeps_the_running_model(budget, message):
+    backend = _limited_backend()
+    process = backend._process
+    changed = {"reasoning_budget": budget, "reasoning_budget_message": message}
+
+    assert _matches(backend, **_SAME_LOAD, **changed) is True
+
+    assert backend._process is process
+    assert (backend.reasoning_budget, backend.reasoning_budget_message) == (budget, message)
+    assert backend._requested_reasoning_budget == budget
+    respawn = backend.last_load_intent
+    assert (respawn.reasoning_budget, respawn.reasoning_budget_message) == (budget, message)
+    assert _matches(backend, **_SAME_LOAD, **changed) is True
+
+
+def test_a_reasoning_budget_changed_with_another_setting_reloads():
+    backend = _limited_backend()
+    assert _matches(backend, **{**_SAME_LOAD, "n_ctx": 4096}, reasoning_budget = 32) is False
+    assert _matches(backend, **_SAME_LOAD, reasoning_budget = 32, force_reload = True) is False
+    assert backend.reasoning_budget == 64
+    assert backend.last_load_intent.reasoning_budget == 64
+
+
+def test_a_reasoning_budget_waits_for_another_accounts_reply(monkeypatch):
+    from core.inference import gpu_arbiter
+
+    backend = _limited_backend()
+    monkeypatch.setattr(gpu_arbiter, "other_accounts_active", lambda _account: 1)
+    assert _matches(backend, **_SAME_LOAD, reasoning_budget = 32) is False
+    assert backend.reasoning_budget == 64
+
+
+def test_clearing_a_reasoning_budget_returns_to_the_environments(monkeypatch):
+    monkeypatch.setenv("LLAMA_ARG_THINK_BUDGET", "512")
+    backend = _limited_backend()
+    assert _matches(backend, **_SAME_LOAD) is True
+    assert (backend.reasoning_budget, backend._requested_reasoning_budget) == (512, -1)
+
+
+def test_failed_budget_reset_keeps_the_previous_request(monkeypatch):
+    monkeypatch.setenv("LLAMA_ARG_THINK_BUDGET", "invalid")
+    backend = _limited_backend()
+    with pytest.raises(ValueError, match = "integer"):
+        _matches(backend, **_SAME_LOAD)
+    assert (backend._requested_reasoning_budget, backend._requested_reasoning_budget_message) == (
+        64,
+        "limit",
+    )
+
+
+@pytest.mark.parametrize("build,live", [(None, False), (9981, False), (9982, True), (13729, True)])
+def test_only_engines_that_read_the_budget_per_request_keep_the_model(monkeypatch, build, live):
+    monkeypatch.setattr(
+        LlamaCppBackend, "probe_build_number", classmethod(lambda _cls, _binary = None: build)
+    )
+    assert LlamaCppBackend._requests_set_reasoning_budget("llama-server") is live
+
+
+def test_status_says_whether_a_changed_budget_keeps_the_model():
+    from routes.inference import _unsloth_serving_fields
+
+    field = "reasoning_budget_without_reload"
+    assert _limited_backend().reasoning_budget_without_reload is True
+    assert _loaded_backend().reasoning_budget_without_reload is False
+    assert _unsloth_serving_fields({"is_mlx": True})[field] is True
+    assert _unsloth_serving_fields({"is_mlx": False})[field] is False
 
 
 def test_canonical_model_identity_resolves_snapshot_to_repo():
@@ -543,9 +602,6 @@ def test_canonical_model_identity_keeps_other_local_paths():
 
 
 def test_inheritance_works_when_stored_is_snapshot_and_load_is_repo():
-    """Storing extras under a snapshot-path identifier and resolving on a JIT
-    auto-switch load of the same repo id must still inherit them.
-    """
     from routes.inference import _resolve_inherited_extra_args
 
     class FakeRequest:
@@ -582,8 +638,6 @@ def test_inheritance_works_when_stored_is_snapshot_and_load_is_repo():
 
 
 def test_inheritance_works_when_case_differs():
-    """A stored snapshot/repo with different casing than the load model_identifier
-    still inherits extras for the same Hub GGUF + same variant."""
     from routes.inference import _resolve_inherited_extra_args
 
     class FakeRequest:
@@ -620,7 +674,6 @@ def test_inheritance_works_when_case_differs():
 
 
 def test_inheritance_refuses_different_repo():
-    """Different repo ids must not inherit extras."""
     from routes.inference import _resolve_inherited_extra_args
 
     class FakeRequest:
@@ -650,7 +703,6 @@ def test_inheritance_refuses_different_repo():
 
 
 def test_inheritance_refuses_different_variant():
-    """Different variants must not inherit extras."""
     from routes.inference import _resolve_inherited_extra_args
 
     class FakeRequest:
@@ -682,7 +734,6 @@ def test_inheritance_refuses_different_variant():
 
 
 def test_explicit_empty_extras_still_clears():
-    """An explicit [] still clears extras regardless of identity match."""
     from routes.inference import _resolve_inherited_extra_args
 
     class FakeRequest:
@@ -714,8 +765,6 @@ def test_explicit_empty_extras_still_clears():
 
 
 def test_missing_extra_args_source_refuses_without_raising():
-    """Stored extras with no recorded source are not inherited, and the refusal log
-    must not index into the missing source."""
     from routes.inference import _resolve_inherited_extra_args
     import routes.inference as _routes
 

@@ -85,7 +85,7 @@ esac
 [ -n "$_UV_OVERRIDE_TMPDIR" ] && rm -rf "$_UV_OVERRIDE_TMPDIR" 2>/dev/null || true
 rm -rf "$WORK3"
 
-# _UV_OVERRIDE_TMPDIR must be cleared before the exit trap so an inherited value never reaches rm -rf.
+# Clear _UV_OVERRIDE_TMPDIR before the exit trap, so an inherited value never reaches rm -rf.
 _init_line=$(grep -n '^_UV_OVERRIDE_TMPDIR=""' "$INSTALL_SH" | head -n1 | cut -d: -f1)
 _trap_line=$(grep -n '^trap _on_install_exit EXIT' "$INSTALL_SH" | head -n1 | cut -d: -f1)
 { [ -n "$_init_line" ] && [ -n "$_trap_line" ] && [ "$_init_line" -lt "$_trap_line" ]; } \
@@ -159,7 +159,7 @@ else
         || bad "bootstrap: caller-provided UV_OVERRIDE was replaced"
     unset UV_OVERRIDE
 
-    check_bootstrap_skip() {  # label, os, arch, sibling override, skip torch
+    check_bootstrap_skip() {
         _skip_label="$1"
         OS="$2"
         _ARCH="$3"
@@ -178,6 +178,37 @@ else
     check_bootstrap_skip "no-torch install" macos arm64 "$WORK4/missing.txt" true
     check_bootstrap_skip "repository install" macos arm64 "$PACKAGED_OVERRIDE" false
     rm -rf "$WORK4"
+fi
+
+# A checkout's override file pins that checkout's transformers; released wheels then conflict on MLX.
+SELECT=$(awk '
+    /^_OVERRIDES_FILE=""$/ { grab = 1 }
+    grab { print }
+    grab && /^fi$/ { exit }
+' "$INSTALL_SH")
+if ! printf '%s' "$SELECT" | grep -q 'export UV_OVERRIDE'; then
+    bad "could not extract the checkout override selection from install.sh"
+else
+    WORK5=$(mktemp -d)
+    mkdir -p "$WORK5/studio/backend/requirements/single-env"
+    printf 'transformers==9.9.9\n' > "$WORK5/studio/backend/requirements/single-env/overrides-darwin-arm64.txt"
+    check_select() {  # label, local flag, overlay, os, arch, expect (set|unset)
+        # $0 is install.sh's own path in the block, so run it as a checkout's install.sh.
+        _res=$( env -u UV_OVERRIDE STUDIO_LOCAL_INSTALL="$2" UNSLOTH_CI_SOURCE_OVERLAY="$3" \
+                    OS="$4" _ARCH="$5" SELECT="$SELECT" \
+                    bash -c '_UV_OVERRIDE_TMPDIR=""; eval "$SELECT"; printf "%s" "${UV_OVERRIDE:-}"' \
+                    "$WORK5/install.sh" )
+        case "$6:$_res" in
+            set:*overrides-darwin-arm64.txt|unset:) ok "checkout override: $1" ;;
+            *) bad "checkout override: $1 (UV_OVERRIDE=$_res)" ;;
+        esac
+    }
+    check_select "released-wheel install ignores the checkout pins" false "" macos arm64 unset
+    check_select "--local install uses the checkout pins" true "" macos arm64 set
+    check_select "CI overlay install uses the checkout pins" false "$WORK5" macos arm64 set
+    check_select "Intel macOS never sets it" true "" macos x86_64 unset
+    check_select "Linux never sets it" true "" linux arm64 unset
+    rm -rf "$WORK5"
 fi
 
 _bootstrap_line=$(grep -n '^_bootstrap_packaged_mlx_override$' "$INSTALL_SH" | head -n1 | cut -d: -f1)

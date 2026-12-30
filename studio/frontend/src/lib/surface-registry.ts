@@ -1,14 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { type Ref, type RefCallback, useCallback } from "react";
+import { type Ref, type RefCallback, useMemo } from "react";
 
-// Shortcut checks read the elements that register here plus whatever is outside the app root
-// (third-party portals), instead of walking a long chat's whole document on every press.
-
-/** Every element that can match MODAL_BACKDROP_SELECTOR or an open dialog's content. */
 export const MODAL_SURFACE = "modal";
-/** Surfaces keyed by the selector their checks ask for. */
 export const COMPOSER_SURFACE = ".aui-composer-input";
 export const SIDEBAR_SURFACE = '[data-slot="sidebar"]';
 export const FIND_SCOPE_SURFACE = "[data-find-scope]";
@@ -16,12 +11,11 @@ export const FIND_SCOPE_SURFACE = "[data-find-scope]";
 const surfaces = new Map<string, Map<Element, number>>();
 let appRoot: Element | null = null;
 
-/** Called once by the app entry; without it every check reads the document as before. */
+/** Without this call every check reads the document. */
 export function trustSurfaceRegistry(root: Element | null): void {
   appRoot = root;
 }
 
-/** Refcounted: one element may register twice while a ref hands over. Returns the unregister. */
 export function registerSurface(key: string, element: Element): () => void {
   let elements = surfaces.get(key);
   if (!elements) {
@@ -75,9 +69,6 @@ function pushOutsideRoot(
   }
 }
 
-/** The elements `document.querySelectorAll(selector)` would return, in no particular order, read
- * from the registry under `key` plus the document outside the app root. Null when the registry is
- * not trusted, so the caller queries the document itself. */
 export function trackedSurfaces(
   key: string,
   selector: string,
@@ -97,7 +88,6 @@ export function trackedSurfaces(
   return [...out];
 }
 
-/** `document.querySelector(selector) !== null` for a selector only `key`'s producers match. */
 export function hasTrackedSurface(key: string, selector: string): boolean {
   if (typeof document === "undefined") return false;
   const found = trackedSurfaces(key, selector, true);
@@ -118,35 +108,56 @@ function attachRef<T>(ref: Ref<T> | undefined, value: T): () => void {
   return () => undefined;
 }
 
-/** One ref feeding several, so a primitive's own ref and a caller's both see the element. */
+/** use-composed-ref drops cleanups: also undo on ref(null). */
+function undoableRef<T>(attach: (element: T) => () => void): RefCallback<T> {
+  let held: (() => void) | null = null;
+  return (element: T | null) => {
+    held?.();
+    if (element === null) return;
+    const detach = attach(element);
+    const undo = () => {
+      if (held !== undo) return;
+      held = null;
+      detach();
+    };
+    held = undo;
+    return undo;
+  };
+}
+
 export function useMergedRefs<T>(
   ...refs: (Ref<T> | undefined)[]
 ): RefCallback<T> {
   // biome-ignore lint/correctness/useExhaustiveDependencies: the refs are the dependencies.
-  return useCallback((element: T | null) => {
-    if (element === null) return;
-    const detach = refs.map((ref) => attachRef(ref, element));
-    return () => {
-      for (const undo of detach) undo();
-    };
-  }, refs);
+  return useMemo(
+    () =>
+      undoableRef((element: T) => {
+        const detach = refs.map((ref) => attachRef(ref, element));
+        return () => {
+          for (const undo of detach) undo();
+        };
+      }),
+    refs,
+  );
 }
 
-/** A ref that registers the element under `key` while mounted and still reaches `forwarded`. */
+export function surfaceRef<T extends Element>(
+  key: string,
+  forwarded?: Ref<T>,
+): RefCallback<T> {
+  return undoableRef((element: T) => {
+    const unregister = registerSurface(key, element);
+    const detach = attachRef(forwarded, element);
+    return () => {
+      unregister();
+      detach();
+    };
+  });
+}
+
 export function useSurfaceRef<T extends Element>(
   key: string,
   forwarded?: Ref<T>,
 ): RefCallback<T> {
-  return useCallback(
-    (element: T | null) => {
-      if (element === null) return;
-      const unregister = registerSurface(key, element);
-      const detach = attachRef(forwarded, element);
-      return () => {
-        unregister();
-        detach();
-      };
-    },
-    [key, forwarded],
-  );
+  return useMemo(() => surfaceRef(key, forwarded), [key, forwarded]);
 }

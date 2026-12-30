@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Run with playwright-cli run-code --filename=tests/studio/reasoning-transcript-checks.js
-// after opening smoke-reasoning-transcript.html in a named browser session.
+// Run via playwright-cli run-code after opening the smoke page.
 async (page) => {
   const check = (condition, message) => { if (!condition) throw new Error(message); };
   await page.setViewportSize({ width: 1280, height: 900 });

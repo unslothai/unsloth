@@ -48,7 +48,6 @@ const keepVideo = (r: Row) =>
 const ids = (rows: Row[]) => rows.map((r) => r.id);
 
 test("a curated row the listing reports but the filters drop keeps its seed", () => {
-  // The task gate rejects LTX-2.3 (no pipeline tag), so its painted row stays.
   const results: Row[] = [
     { id: LTX, isGguf: true, totalParams: LTX_PARAMS },
     { id: OTHER, isGguf: true, pipelineTag: "text-to-video" },
@@ -141,7 +140,6 @@ test("an unlisted seed is sized from its id, and hidden when it cannot be", () =
     systemRamAvailableGb: 0,
     budgetKnown: true,
   };
-  // "LTX-2.3" has no "<n>B" token, so requireKnown hides it; klein-9B fits at 3.6 GB.
   assert.equal(hfModelFitsDevice(SEEDS[0], small), false);
   assert.equal(hfModelFitsDevice(SEEDS[1], small), true);
   assert.deepEqual(
@@ -200,7 +198,6 @@ test("a listing row still overrides the catalog size it seeded with", () => {
     systemRamAvailableGb: 0,
     budgetKnown: true,
   };
-  // GGUF groups carry no catalog size, so an unsized GGUF seed stays hidden.
   assert.equal(curatedSizeBytesFor(LTX, VIDEO_CATALOG), undefined);
   assert.equal(hfModelFitsDevice({ id: LTX, isGguf: true }, card), false);
   const listedKlein: Row = {
@@ -226,7 +223,6 @@ test("a listing row still overrides the catalog size it seeded with", () => {
 const BNB = "unsloth/Z-Image-Turbo-unsloth-bnb-4bit";
 
 test("a listing row inherits the curated size of the seed it takes over", () => {
-  // 8 GB card -> 5.6 GB budget.
   const card = { memoryTotalGb: 8, systemRamAvailableGb: 0, budgetKnown: true };
   const bnbSeed = seed(BNB);
   assert.equal(bnbSeed.curatedSizeBytes, 8 * 1024 ** 3);
@@ -309,7 +305,7 @@ test("a dedicated task device keeps RAM reserved by a shared GPU", () => {
 });
 
 test("a unified GPU window is not also offered as system RAM", () => {
-  // A GTT window counted as dedicated was added to the RAM budget twice, inventing offload room.
+  // A GTT window counted as dedicated was added to the RAM budget twice.
   const apu = {
     available: true,
     budgetKnown: true,
@@ -349,7 +345,6 @@ test("both search lists judge a curated id the same way", () => {
     inferenceGpu: oneCard,
     taskScoped: true,
   };
-  // Both lists size to the catalog's 8 GB, so an id one drops cannot return through the other.
   assert.equal(searchRowFitsDevice({ id: BNB }, opts), false);
   assert.equal(searchRowFitsDevice({ id: BNB, totalParams: 6e9 }, opts), false);
 });
@@ -454,7 +449,7 @@ test("a GPU-less host keeps its unified-memory budget", () => {
 });
 
 test("a media row is judged by the rule its quant rows use", () => {
-  // Diffusion budget on unified 64 GiB is 43.5 GiB (diffusion_memory.py); llama.cpp allows 62.1.
+  // Unified 64 GiB: diffusion budget 43.5 GiB (diffusion_memory.py), llama.cpp 62.1.
   const mac = { memoryTotalGb: 64, systemRamAvailableGb: 0, budgetKnown: true };
   const row = {
     id: "unsloth/Some-Image-Model-GGUF",
@@ -472,7 +467,6 @@ test("a media row is judged by the rule its quant rows use", () => {
     false,
     "a media row does not",
   );
-  // Applies to every format so the list gate and search gate agree on one row.
   const safetensors = { ...row, id: "unsloth/Some-Image-Model", isGguf: false };
   assert.equal(hfModelFitsDevice(safetensors, mac, { mediaLoad: true }), false);
 });
@@ -578,6 +572,7 @@ test("pinned families lead Recommended whatever the listing sort, lead rows firs
     g.canonicalId.toLowerCase(),
   );
   assert.deepEqual(pinnedFamilies, [
+    "minimaxai/minimax-h3-image",
     "black-forest-labs/flux-3-image-klein",
     "unsloth/qwen-image-2.1",
     "qwen/qwen-image-2.1-turbo",
@@ -585,7 +580,8 @@ test("pinned families lead Recommended whatever the listing sort, lead rows firs
   const pinnedTogether = IMAGE_CATALOG.filter((g) => g.pinToTop && g.pinRowsTogether).map((g) =>
     g.canonicalId.toLowerCase(),
   );
-  assert.deepEqual(pinnedTogether, ["black-forest-labs/flux-3-image-klein"]);
+  assert.deepEqual(pinnedTogether, ["minimaxai/minimax-h3-image", "black-forest-labs/flux-3-image-klein"]);
+  const h3i = "MiniMaxAI/MiniMax-H3-Image";
   const flux3 = "black-forest-labs/flux-3-image-klein";
   const flux3Gguf = "unsloth/flux-3-image-klein-GGUF";
   const flux3Base = "black-forest-labs/flux-3-image-klein-base";
@@ -597,6 +593,7 @@ test("pinned families lead Recommended whatever the listing sort, lead rows firs
   const qwen2512 = "unsloth/Qwen-Image-2512-GGUF";
   const seeds: Row[] = [
     { id: zImageTurbo, isGguf: true },
+    { id: h3i },
     { id: flux3 },
     { id: flux3Gguf, isGguf: true },
     { id: flux3Base },
@@ -606,7 +603,6 @@ test("pinned families lead Recommended whatever the listing sort, lead rows firs
     { id: turboGguf, isGguf: true },
     { id: qwen2512, isGguf: true },
   ];
-  // FLUX.3 Klein, Qwen-Image 2.1 and its Turbo trend last, so only the pin lifts them.
   const results: Row[] = [
     { id: qwen2512, isGguf: true },
     { id: zImageTurbo, isGguf: true },
@@ -631,7 +627,6 @@ test("pinned families lead Recommended whatever the listing sort, lead rows firs
         pinnedTogether: together,
       }),
     );
-  // Unpinned, the listing sorts them and the vendor-hosted pipelines trail the first-party rows.
   assert.deepEqual(order(), [
     qwen2512,
     zImageTurbo,
@@ -641,10 +636,11 @@ test("pinned families lead Recommended whatever the listing sort, lead rows firs
     flux3Gguf,
     turbo,
     flux3,
+    h3i,
     flux3Base,
   ]);
-  // Interleaved pins: every lead row ("Fast FP8") first, then every GGUF row.
   assert.deepEqual(order(pinnedFamilies), [
+    h3i,
     flux3,
     qwen21,
     turbo,
@@ -655,15 +651,12 @@ test("pinned families lead Recommended whatever the listing sort, lead rows firs
     zImageTurbo,
     flux3Base,
   ]);
-  // A device the pipelines do not fit: the GGUF rows lead, still FLUX.3 first.
   assert.deepEqual(
     order(pinnedFamilies, (r) => Boolean(r.isGguf)),
     [flux3Gguf, qwen21Gguf, turboGguf, qwen2512, zImageTurbo],
   );
-  // As shipped: "FLUX.3 Image Klein (Fast FP8)" on top with its GGUF right under it, then "Qwen-Image 2.1
-  // (Fast FP8)" and "Qwen-Image 2.1 Turbo (Fast FP8)", then their GGUF rows. The unpinned Base keeps its
-  // place among the other models.
   assert.deepEqual(order(pinnedFamilies, () => true, pinnedTogether), [
+    h3i,
     flux3,
     flux3Gguf,
     qwen21,
@@ -678,7 +671,6 @@ test("pinned families lead Recommended whatever the listing sort, lead rows firs
     order(pinnedFamilies, (r) => Boolean(r.isGguf), pinnedTogether),
     [flux3Gguf, qwen21Gguf, turboGguf, qwen2512, zImageTurbo],
   );
-  // A family listed as together but not pinned is not lifted.
   assert.deepEqual(order(undefined, () => true, pinnedTogether), order());
 });
 

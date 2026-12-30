@@ -3,49 +3,50 @@
 
 import { create } from "zustand";
 import {
-  CONNECTIONS_ENABLED_KEY,
+  DISABLED_EXTERNAL_PROVIDERS_KEY,
   EXTERNAL_PROVIDERS_KEY,
-  loadConnectionsEnabled,
   loadExternalProviders,
-  saveConnectionsEnabled,
   saveExternalProviders,
   type ExternalProviderConfig,
 } from "../external-providers";
 
 interface ExternalProvidersState {
   providers: ExternalProviderConfig[];
-  connectionsEnabled: boolean;
+  disabledProviders: ExternalProviderConfig[];
+  chatModelRequest: { checkpoint: string; newChat: string } | null;
+  setChatModelRequest: (request: ExternalProvidersState["chatModelRequest"]) => void;
   setProviders: (providers: ExternalProviderConfig[]) => void;
-  setConnectionsEnabled: (enabled: boolean) => void;
+  setDisabledProviders: (providers: ExternalProviderConfig[]) => void;
 }
 
-/** Connection ids whose settings save is awaiting the backend; auto reload holds its writes. */
+/** Auto reload holds writes for ids being saved. */
 export const providerSavesInFlight = new Set<string>();
 
 export const useExternalProvidersStore = create<ExternalProvidersState>(
   (set) => ({
     providers: loadExternalProviders(),
-    connectionsEnabled: loadConnectionsEnabled(),
+    disabledProviders: loadExternalProviders(DISABLED_EXTERNAL_PROVIDERS_KEY),
+    chatModelRequest: null,
+    setChatModelRequest: (request) => set({ chatModelRequest: request }),
     setProviders: (providers) => {
       set({ providers });
       saveExternalProviders(providers);
     },
-    setConnectionsEnabled: (enabled) => {
-      set({ connectionsEnabled: enabled });
-      saveConnectionsEnabled(enabled);
+    setDisabledProviders: (disabledProviders) => {
+      set({ disabledProviders });
+      saveExternalProviders(disabledProviders, DISABLED_EXTERNAL_PROVIDERS_KEY);
     },
   }),
 );
 
-// Voice settings sync across tabs and drop a provider id this tab does not list.
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
     if (event.key === EXTERNAL_PROVIDERS_KEY || event.key === null) {
       useExternalProvidersStore.setState({ providers: loadExternalProviders() });
     }
-    if (event.key === CONNECTIONS_ENABLED_KEY || event.key === null) {
+    if (event.key === DISABLED_EXTERNAL_PROVIDERS_KEY || event.key === null) {
       useExternalProvidersStore.setState({
-        connectionsEnabled: loadConnectionsEnabled(),
+        disabledProviders: loadExternalProviders(DISABLED_EXTERNAL_PROVIDERS_KEY),
       });
     }
   });

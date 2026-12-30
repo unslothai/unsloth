@@ -471,6 +471,24 @@ def test_the_runtime_status_polls_share_the_liveness_bucket(logs, monkeypatch):
     assert len(_paths_logged(logs)) == 1, _paths_logged(logs)
 
 
+def test_the_light_speech_poll_shares_the_liveness_bucket(logs, monkeypatch):
+    monkeypatch.setattr(hmod, "_ACCESS_LOG_DEDUP_MS", 0)
+    monkeypatch.setattr(hmod, "_QUIET_POLL_DEDUP_MS", 1000)
+
+    mw = LoggingMiddleware(_status_app(200))
+    for query in (b"", b"check_transformers=false"):
+        _run(mw(_http_scope("/api/inference/monitor"), _noop_receive, _drop))
+        scope = _http_scope("/api/inference/audio/stt/status")
+        scope["query_string"] = query
+        _run(mw(scope, _noop_receive, _drop))
+    assert len(_paths_logged(logs)) == 1, _paths_logged(logs)
+
+    scope = _http_scope("/api/inference/audio/stt/status")
+    scope["query_string"] = b"model=acme%2Fwhisper-custom&check_transformers=false"
+    _run(mw(scope, _noop_receive, _drop))
+    assert len(_paths_logged(logs)) == 2, _paths_logged(logs)
+
+
 def test_health_keeps_its_own_heartbeat(logs, monkeypatch):
     # Health keeps its own heartbeat; a slow successful /api/health must not be suppressed by a poll.
     monkeypatch.setattr(hmod, "_ACCESS_LOG_DEDUP_MS", 0)
@@ -644,8 +662,7 @@ def test_verbose_off_by_default_keeps_the_polls_quiet(logs):
 
 
 def test_chat_thread_detail_polls_heartbeat_instead_of_one_line_each(logs, monkeypatch):
-    """Streaming drives these on a loop: 25 thread and 21 fork reads in 20s over one
-    four-tab session, 34% of the access log."""
+    """Looping streaming polls flood the access log, so heartbeat rather than a line each."""
     monkeypatch.setattr(hmod, "_ACCESS_LOG_DEDUP_MS", 0)
     monkeypatch.setattr(hmod, "_QUIET_POLL_DEDUP_MS", 60000)
 
@@ -659,8 +676,7 @@ def test_chat_thread_detail_polls_heartbeat_instead_of_one_line_each(logs, monke
 
 
 def test_four_tabs_share_one_bucket_per_template(logs, monkeypatch):
-    """Four tabs polling four different threads ask one question. Keying the bucket on the
-    real path would emit four lines per window."""
+    """Four tabs share one question; key the bucket on the route template, not the real path."""
     monkeypatch.setattr(hmod, "_ACCESS_LOG_DEDUP_MS", 0)
     monkeypatch.setattr(hmod, "_QUIET_POLL_DEDUP_MS", 60000)
 
@@ -673,8 +689,7 @@ def test_four_tabs_share_one_bucket_per_template(logs, monkeypatch):
 
 
 def test_message_reads_are_not_collapsed_into_the_detail_bucket(logs, monkeypatch):
-    """A message read is a different question from "is it still streaming", so the
-    normaliser must not reach it (#7087)."""
+    """#7087: never collapse message reads."""
     monkeypatch.setattr(hmod, "_ACCESS_LOG_DEDUP_MS", 0)
     monkeypatch.setattr(hmod, "_QUIET_POLL_DEDUP_MS", 60000)
 
@@ -694,8 +709,7 @@ def test_message_reads_are_not_collapsed_into_the_detail_bucket(logs, monkeypatc
 
 
 def test_the_thread_list_is_untouched_by_the_normaliser():
-    """The list path is handled by _CHAT_LIST_PATHS and must not be dragged into the
-    heartbeat class by a trailing-segment rule."""
+    """The list path is _CHAT_LIST_PATHS only; a trailing-segment rule must not heartbeat it."""
     assert hmod.normalize_poll_path("/api/chat/threads") == "/api/chat/threads"
     assert hmod.normalize_poll_path("/api/chat/threads/") == "/api/chat/threads/"
 

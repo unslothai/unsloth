@@ -325,7 +325,6 @@ async function* iterate(chunks: Chunk[]): AsyncGenerator<Chunk> {
 }
 const title = (chunks: Chunk[]) => titleFromStream(iterate(chunks));
 
-// Throwaway 1024-bit RSA public key; only the encrypt path is under test.
 const PUBLIC_KEY_PEM = `-----BEGIN PUBLIC KEY-----
 MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC1n8QOqkDXkFEOC62kiqZcBCN3
 l/DmD+0BGvjg8h1fFJD2Fla1ibcnmKb9Vok+PmR6jm1JX0yu8JHXPw1om01RwQWe
@@ -335,7 +334,6 @@ l+8/fuJc9JDRVzx7HwIDAQAB
 
 test.beforeEach(() => {
   store.clear();
-  useExternalProvidersStore.getState().setConnectionsEnabled(true);
 });
 
 test("a title on a saved connection is routed to it, and streamed", async () => {
@@ -441,13 +439,6 @@ test("a connection that cannot serve the title yields no request at all", async 
     baseUrl: "https://gw.example/v1",
   });
   assert.ok(await buildTitleRequest("external::conn-1::gemini-2.5-pro", "x"));
-
-  stageConnection();
-  useExternalProvidersStore.getState().setConnectionsEnabled(false);
-  assert.equal(
-    await buildTitleRequest("external::conn-1::qwen3-30b", "x"),
-    null,
-  );
   assert.ok(await buildTitleRequest("unsloth/gemma-4-E2B-it-GGUF", "x"));
 });
 
@@ -462,7 +453,6 @@ test("reasoning is asked off only where the connection's model allows it", async
     ["openai", "gpt-5", "minimal"],
     ["openai", "o3", "low"],
     ["openai_codex", "gpt-5", "minimal"],
-    // Either field would reach OpenAI as reasoning.effort, which 400s.
     ["openai", "gpt-4o", undefined],
     ["openai", "gpt-5-chat-latest", undefined],
     ["gemini", "gemini-2.5-pro", "none"],
@@ -617,6 +607,16 @@ test("the title is assembled from the deltas, unless it was cut short or reasone
   }
 });
 
+test("a streamed title survives blank lines before the first visible title", async () => {
+  assert.equal(await title(deltas("\r\n \t\r\nSpring Garden Plan\nExplanation")), "Spring Garden Plan");
+  assert.equal(
+    await title(deltas("<think>Find the topic.</think>\n\nTitle: Spring Garden Plan")),
+    "Spring Garden Plan",
+  );
+  assert.equal(await title(deltas("\n  Assistant: Repeated Prompt\nA valid later line")), null);
+  assert.equal(await title(deltas("\n\r\n\t")), null);
+});
+
 test("emoji-only output still falls back instead of saving an invisible title", async () => {
   for (const raw of [
     "\u2764\uFE0F",
@@ -697,13 +697,12 @@ test("the title is wired to what answered, and built inside the fallback boundar
     /const answeredWith = answeringCheckpoint\( firstAssistant\?\.metadata\?\.custom, \);/,
     /if \(!payload\.checkpoint\) return null;/,
     /checkpoint: titleCheckpoint\( answeredWith, useChatRuntimeStore\.getState\(\)\.params\.checkpoint, \),/,
-    /try \{ [^{}]*?const request = await buildTitleRequest\( payload\.checkpoint, parts\.join\("\\n"\), \); if \(!request\) return null; [^{}]*?return await titleFromStream\([^{}]*?\); \} catch \{ [^{}]*?return null; \}/,
+    /try \{ [^{}]*?const request = await buildTitleRequest\( payload\.checkpoint, parts\.join\("\\n"\), \); if \(!request\) return null; [^{}]*?return await requestTitle\([^{}]*?\); \} catch \{ [^{}]*?return null; \}/,
   ]) {
     assert.match(provider, rule);
   }
 });
 
-// The backend forwards these verbatim, so unsupported fields 400 on strict endpoints.
 test("title sampling fields follow the provider's capabilities", async () => {
   const fields = (r: Awaited<ReturnType<typeof buildTitleRequest>>) =>
     ["temperature", "top_p", "top_k", "repetition_penalty"].filter(
@@ -750,5 +749,18 @@ test("the title budget is floored at the provider's minimum output", async () =>
     stageConnection({ providerType, baseUrl: "", hasApiKey: true, models: [model] });
     const request = await buildTitleRequest(`external::conn-1::${model}`, "x");
     assert.equal(request?.max_tokens, expected, model);
+  }
+});
+
+test("a Custom connection that cannot turn thinking off leaves room for it (#17332)", async () => {
+  const budget = async (overrides: Record<string, unknown>) => {
+    stageConnection({ providerType: "custom", models: ["qwen3"], ...overrides });
+    return (await buildTitleRequest("external::conn-1::qwen3", "x"))?.max_tokens;
+  };
+  assert.equal(await budget({}), 1024);
+  assert.equal(await budget({ reasoningConfig: { enabled: false, style: "reasoning_effort" } }), 1024);
+  assert.equal(await budget({ reasoningConfig: { enabled: true, style: "chat_template_kwargs.enable_thinking" } }), 64);
+  for (const providerType of ["llama_cpp", "vllm", "ollama"]) {
+    assert.equal(await budget({ providerType }), 64, providerType);
   }
 });

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Images must reach the batch and the vision tower, else this is a text run in costume."""
-
 from __future__ import annotations
 
 import argparse
@@ -29,7 +27,6 @@ def _log(msg: str) -> None:
 
 
 def build_conversations(dataset) -> list:
-    """The notebook's own `convert_to_conversation`, unchanged in shape."""
     out = []
     for sample in dataset:
         out.append(
@@ -53,7 +50,7 @@ def build_conversations(dataset) -> list:
 
 
 def conversation_dataset(dataset):
-    """with_transform keeps PIL images; Dataset.from_list makes dicts, and TRL 1.x rejects a plain list."""
+    """with_transform keeps PIL images; Dataset.from_list makes dicts, and TRL 1.x rejects a list."""
 
     def _transform(batch):
         rows = [
@@ -65,12 +62,11 @@ def conversation_dataset(dataset):
 
 
 def pixel_evidence(trainer) -> dict:
-    """Read off a real collated batch: a collator that drops images still trains and proves nothing."""
     record: dict = {}
     try:
         batch = next(iter(trainer.get_train_dataloader()))
         record["columns"] = sorted(batch.keys())
-        # Pixel key names vary by processor family, so match any key containing "pixel".
+        # Pixel key names vary by processor family.
         pixel_keys = [k for k in batch if "pixel" in k.lower()]
         record["pixel_keys"] = pixel_keys
         sizes = {}
@@ -93,7 +89,7 @@ def pixel_evidence(trainer) -> dict:
 
 
 def vision_lora_evidence(model) -> dict:
-    """The finetune_vision_layers flag is only a request, so count LoRA modules under the vision tower."""
+    """The finetune_vision_layers flag is only a request."""
     record: dict = {"vision_modules": [], "language_modules": 0}
     try:
         vision_hits, language_hits = [], 0
@@ -114,7 +110,6 @@ def vision_lora_evidence(model) -> dict:
 
 
 def adapter_sum(model) -> dict:
-    """Carries the tensor count, since zero over zero tensors reads the same as a real zero sum."""
     import torch
 
     total = 0.0
@@ -128,7 +123,6 @@ def adapter_sum(model) -> dict:
 
 
 def vision_failures(result: dict, args) -> list:
-    """The pass rule, pure so it is checkable on CPU without a model."""
     failures = []
 
     pixels = result.get("pixels") or {}
@@ -172,7 +166,6 @@ def vision_failures(result: dict, args) -> list:
 
     update = result.get("adapter_update") or {}
     if not update.get("tensors"):
-        # A marker matching nothing sums to zero both times, which looks like an untrained adapter.
         failures.append(
             f"no parameter name carried the LoRA B marker {LORA_B_MARKER!r}, so "
             f"the adapter question was never asked rather than answered no"
@@ -236,7 +229,7 @@ def run(args) -> dict:
     dataset = load_dataset(args.dataset, split = f"train[:{args.samples}]")
     conversations = conversation_dataset(dataset)
     result["samples"] = len(conversations)
-    # The image must survive as PIL; Dataset.from_list silently turns it into an Arrow dict.
+    # Dataset.from_list silently turns the PIL image into an Arrow dict.
     try:
         first_image = conversations[0]["messages"][0]["content"][1]["image"]
         result["dataset_image_type"] = type(first_image).__name__
@@ -266,8 +259,7 @@ def run(args) -> dict:
             output_dir = str(Path(args.outdir) / "trainer"),
             report_to = "none",
             save_strategy = "no",
-            # Vision settings from the notebook: without these TRL tokenises the images or drops them
-            # before the collator, silently turning this into a text run.
+            # Without these TRL tokenises or drops images, silently making this a text run.
             remove_unused_columns = False,
             dataset_text_field = "",
             dataset_kwargs = {"skip_prepare_dataset": True},
@@ -288,7 +280,7 @@ def run(args) -> dict:
         "before": before["sum"],
         "after": after["sum"],
         "tensors": after["tensors"],
-        # Starts at exactly zero, so any increase is a real optimizer step.
+        # LoRA B starts at exactly zero.
         "changed": after["sum"] > before["sum"],
     }
     result["metrics"] = [
@@ -329,7 +321,6 @@ def run(args) -> dict:
     _log(f"generated: {result['generated']!r}")
 
     if args.export:
-        # To /tmp: /kaggle/working is only 21GB.
         import tempfile
 
         export_dir = tempfile.mkdtemp(prefix = "vision_export_")
@@ -376,8 +367,7 @@ def main() -> int:
     outdir = Path(args.outdir)
     outdir.mkdir(parents = True, exist_ok = True)
 
-    # Environment before the run so a crash still reports versions; run_t4_smoke is not imported
-    # because that pulls its whole payload.
+    # run_t4_smoke is not imported because that pulls its whole payload.
     env: dict = {"python": sys.version.split()[0]}
     try:
         import torch

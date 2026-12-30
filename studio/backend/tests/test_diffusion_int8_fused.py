@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for ``diffusion_int8_fused.py``. The kernel / model tests need CUDA, Triton and torchao's Int8Tensor."""
-
 from __future__ import annotations
+
+import textwrap
 
 import pytest
 
@@ -29,7 +29,7 @@ needs_cuda = pytest.mark.skipif(
 
 
 def _cuda_int8_toolchain() -> bool:
-    """The probe's prerequisites without the probe: on such a host a refused probe is a failure, not a skip."""
+    """With these prerequisites a refused probe is a failure, not a skip."""
     if not torch.cuda.is_available() or getattr(torch.version, "hip", None):
         return False
     try:
@@ -42,13 +42,14 @@ def _cuda_int8_toolchain() -> bool:
 @pytest.mark.skipif(
     not _cuda_int8_toolchain(), reason = "needs CUDA (not ROCm), Triton >= 3.2, torchao"
 )
-def test_device_probe_accepts_this_torchao():
+def test_device_probe_accepts_this_torchao(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_PROBE_CACHE", "0")  # run the check, not a stored verdict
     fused._device_ok.cache_clear()
     assert fused._device_ok(torch.cuda.current_device())
 
 
 def _int8_config():
-    """Studio's int8 config as an ``Int8Tensor`` (0.17 defaults to the legacy tensor), no process-wide setter."""
+    """torchao 0.17 defaults to the legacy tensor; avoid the process-wide config setter."""
     from torchao.quantization import Int8DynamicActivationInt8WeightConfig
 
     cfg = Int8DynamicActivationInt8WeightConfig(set_inductor_config = False)
@@ -58,7 +59,6 @@ def _int8_config():
 
 
 def _require_int8tensor(module):
-    """Skip when the torchao (<= 0.17) int8 config builds the legacy tensor: the fused path then keeps stock."""
     for m in module.modules():
         if isinstance(m, torch.nn.Linear) and type(m.weight).__name__ not in (
             "Parameter",
@@ -80,8 +80,7 @@ def _clean_env(monkeypatch):
 
 
 def test_int_mm_finds_safe_int_mm_after_torchao_kernel_was_removed(monkeypatch):
-    """torchao main moved ``safe_int_mm`` out of ``torchao.kernel.intmm`` (and deleted ``torchao.kernel``):
-    the fused forwards must find it in its new home, not fail every int8 render with ModuleNotFoundError."""
+    """torchao main moved safe_int_mm out of torchao.kernel.intmm and deleted torchao.kernel."""
     import sys
     import types
 
@@ -99,8 +98,7 @@ def test_int_mm_finds_safe_int_mm_after_torchao_kernel_was_removed(monkeypatch):
 
 
 def test_int_mm_prefers_the_released_home(monkeypatch):
-    """torchao <= 0.18 keeps ``torchao.kernel.intmm``: it wins over any other copy, so the capture-safe rebinding
-    Studio installs there is the one that runs."""
+    """The old home must win: Studio installs its capture-safe rebinding there."""
     import sys
     import types
 
@@ -116,7 +114,6 @@ def test_int_mm_prefers_the_released_home(monkeypatch):
 
 
 def _intmm_graph_breaks(monkeypatch, prepare) -> int:
-    """Graph breaks dynamo counts in ``_int_mm`` after ``prepare`` ran with no int8 GEMM home cached yet."""
     import sys
     import types
 
@@ -139,17 +136,14 @@ def _intmm_graph_breaks(monkeypatch, prepare) -> int:
 
 
 def test_int_mm_no_graph_break_after_offloaded_install(monkeypatch):
-    """An offloaded denoiser: install returns before _finalize, yet the fused attention processors still run
-    int8_linear on every int8 Linear. The GEMM home must already be cached, or each ``_int_mm`` under compile
-    imports it (``importlib.import_module`` is a dynamo graph break per Linear)."""
+    """Offloaded install returns early; an uncached GEMM import graph-breaks every Linear under compile."""
     model = torch.nn.Linear(2, 3)
     monkeypatch.setattr(fused, "int8_fused_disabled", lambda: False)
     assert _intmm_graph_breaks(monkeypatch, lambda: fused.install(model, offload_active = True)) == 0
 
 
 def test_int_mm_no_graph_break_after_finalize_early_return(monkeypatch):
-    """_finalize on weights that are on no CUDA card (group offload, CPU) returns early; the GEMM home it resolves
-    must be cached before that return."""
+    """_finalize returns early off CUDA, so the GEMM home must be cached first."""
     model = torch.nn.Linear(2, 3)
     assert fused.resident_cuda_device(model) is None
     assert _intmm_graph_breaks(monkeypatch, lambda: fused._finalize(model)) == 0
@@ -190,6 +184,22 @@ def test_plain_tensor_is_not_eligible():
     assert fused._plain_int8_weight(None) is False
 
 
+@pytest.mark.parametrize("mapping, ok", [("SYMMETRIC", True), ("SYMMETRIC_NO_CLIPPING_ERR", False)])
+def test_only_plain_symmetric_activation_quant_is_eligible(mapping, ok):
+    quant_api = pytest.importorskip("torchao.quantization")
+    MappingType = pytest.importorskip("torchao.quantization.quant_primitives").MappingType
+    import dataclasses
+
+    lin = torch.nn.Linear(64, 64, bias = False).to(torch.bfloat16)
+    quant_api.quantize_(lin, quant_api.Int8DynamicActivationInt8WeightConfig(version = 2))
+    w = lin.weight
+    # torchao 0.18 no longer builds SYMMETRIC_NO_CLIPPING_ERR weights; a loaded one still carries it
+    w.act_quant_kwargs = dataclasses.replace(
+        w.act_quant_kwargs, mapping_type = getattr(MappingType, mapping)
+    )
+    assert fused._plain_int8_weight(w) is ok
+
+
 def test_install_noop_on_cpu_module():
     FeedForward = pytest.importorskip("diffusers.models.attention").FeedForward
 
@@ -225,7 +235,7 @@ _XS_DTYPES = pytest.mark.parametrize(
 @pytest.mark.parametrize(
     "m, n, ws_dtype, bias",
     [
-        (4096, 12288, torch.float32, True),  # Qwen-Image / FLUX.1 MLP
+        (4096, 12288, torch.float32, True),
         (4101, 3000, torch.float32, True),  # odd rows, N not a multiple of the chunk
         (512, 12288, torch.bfloat16, False),
         (17, 8, torch.float32, True),
@@ -394,7 +404,7 @@ def test_swiglu_kernel_bit_exact_vs_eager_reference(m, n, gate_col, value_col, x
 
 
 def _bf16_tie_ints(m, n, seed):
-    """int32 accumulators in [2^24, 2^30) within one fp32 ulp of a bf16 rounding midpoint, both signs."""
+    """int32 values in [2^24, 2^30) within one fp32 ulp of a bf16 rounding midpoint."""
     g = torch.Generator(device = "cpu").manual_seed(seed)
     e = torch.randint(24, 30, (m, n), generator = g, dtype = torch.int64)
     one = torch.ones_like(e)
@@ -412,7 +422,7 @@ def _bf16_tie_ints(m, n, seed):
 
 
 def _double_rounding_hits(c):
-    """How many int32 values round differently int32 -> bf16 directly (exact RNE in int64) than via fp32 (torch)."""
+    """Count int32 values where direct bf16 rounding differs from rounding via fp32."""
     v = c.cpu().to(torch.int64)
     a = v.abs()
     e = torch.floor(torch.log2(a.double().clamp(min = 1))).to(torch.int64)
@@ -689,7 +699,6 @@ def _flux_inputs():
 
 
 def _fake_cuda_install(monkeypatch, model):
-    """Real _finalize swap on CPU (fused forwards fall back off CUDA); returns the list the swapped forward appends to."""
     calls = []
     real = fused._flux_single_forward
 
@@ -879,7 +888,6 @@ def test_int8_flux_under_fbcache_renders_through_the_fused_kernel():
 
 
 def _zimage_convrot_ff(rotate):
-    """Z-Image FeedForward(256, 512) with ``rotate`` of w1 / w2 / w3 ConvRot-rotated at group 256, then int8."""
     from torchao.quantization import Int8DynamicActivationInt8WeightConfig, quantize_
 
     from core.inference.diffusion_convrot import rotate_linears_, warm_rotation_cache
@@ -896,7 +904,7 @@ def _zimage_convrot_ff(rotate):
 
 
 def _int8tensor_config(cls):
-    """The Int8Tensor (v2) config the hosted int8 checkpoints carry; torchao <= 0.17 defaults to the legacy tensor."""
+    """torchao <= 0.17 defaults to the legacy tensor; hosted int8 checkpoints carry v2."""
     try:
         return cls(version = 2)
     except TypeError:
@@ -917,7 +925,7 @@ def _outlier_input():
 )
 def test_zimage_convrot_swiglu_fuses_and_matches_stock_eager(rotate, groups):
     if not groups[1] and not _act_scale_is_fp32():
-        # A plain w2 uses the kernel's own quant, matching torchao's fp32-scale act quant (>= 0.18) only.
+        # The kernel's act quant matches only torchao >= 0.18 (fp32 scale); a plain w2 uses it.
         pytest.skip(
             "the fused SwiGLU kernel's act quant matches torchao >= 0.18 (fp32 activation scale) only"
         )
@@ -1094,3 +1102,42 @@ def test_int8_linear_leaves_an_installed_int8_gemm_forward_alone(monkeypatch):
     lin.__dict__[g8._MARK] = object()  # what diffusion_int8_gemm.install leaves on a swapped Linear
     lin.forward = lambda x: "int8_gemm forward"
     assert fused.int8_linear(lin, torch.randn(32, 8)) == "int8_gemm forward"
+
+
+def test_fused_mlps_and_v2_linears_quantize_through_the_probed_kernel():
+    import ast
+    import inspect
+
+    from core.inference import diffusion_int8_gemm as g8
+
+    for fn in (
+        fused._ff_forward,
+        fused._flux_single_forward,
+        fused._swiglu_forward,
+        g8._act_quant_v2,
+    ):
+        calls = {
+            n.func.id
+            for n in ast.walk(ast.parse(textwrap.dedent(inspect.getsource(fn))))
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+        }
+        assert "_act_quant" not in calls, fn.__name__
+        assert "_mlp_act_quant" in calls, fn.__name__
+
+
+def test_mlp_act_quant_kill_switch(monkeypatch):
+    monkeypatch.setattr(fused, "_fast_act_quant", lambda x, w: "fast")
+    monkeypatch.setattr(fused, "_act_quant", lambda x, w: "torchao")
+    monkeypatch.delenv(fused.MLP_FAST_ACT_QUANT_ENV, raising = False)
+    monkeypatch.setenv(
+        fused.INT8_FUSED_ENV, "0"
+    )  # install returns right after reading the switches
+    fused.install(None)
+    assert fused._mlp_act_quant(None, None) == "fast"
+    monkeypatch.setenv(fused.MLP_FAST_ACT_QUANT_ENV, "0")
+    fused.install(None)
+    assert fused._mlp_act_quant(None, None) == "torchao"
+    monkeypatch.delenv(fused.MLP_FAST_ACT_QUANT_ENV)
+    monkeypatch.delenv(fused.INT8_FUSED_ENV)
+    fused.install(None)
+    assert fused._MLP_FAST_ACTQ is True

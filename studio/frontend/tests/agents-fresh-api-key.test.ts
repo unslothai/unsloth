@@ -11,7 +11,8 @@ import { readSrc } from "./helpers/kit.ts";
 test("Settings > API examples and MCP take the stored key, not the tab-local one", () => {
   const tab = readSrc("features/settings/tabs/api-keys-tab.tsx");
   assert.match(tab, /<ApiExamplesPanel\s+apiKey=\{freshKey\}/);
-  assert.match(tab, /<McpAccessSection apiKey=\{freshKey\} \/>/);
+  const agents = readSrc("features/settings/tabs/agents-tab.tsx");
+  assert.match(agents, /<McpAccessSection apiKey=\{freshApiKey\} \/>/);
 });
 
 test("the API monitor page's examples carry the new key", () => {
@@ -38,17 +39,34 @@ test("a key just created reaches the Agents command for a LAN Studio", () => {
   );
   assert.equal(
     commands.primary,
-    `UNSLOTH_STUDIO_URL=http://10.4.0.110:8888 unsloth start opencode --api-key ${KEY} --model XHToken/Spark-X2.6-4B-GGUF:Q8_0`,
+    `UNSLOTH_STUDIO_URL=http://10.4.0.110:8888 UNSLOTH_API_KEY=${KEY} unsloth start opencode --model XHToken/Spark-X2.6-4B-GGUF:Q8_0`,
   );
-  assert.match(
+  assert.equal(
     commands.subagent,
-    /--api-key sk-unsloth-abcd1234efgh5678 --as-subagent/,
+    `UNSLOTH_STUDIO_URL=http://10.4.0.110:8888 UNSLOTH_API_KEY=${KEY} unsloth start opencode --as-subagent --model XHToken/Spark-X2.6-4B-GGUF:Q8_0`,
+  );
+});
+
+test("the Unix command keeps the key out of the process arguments", () => {
+  const { primary, subagent } = buildAgentShellCommands(LAN_STUDIO, "unix", "claude", "", KEY);
+  for (const command of [primary, subagent]) {
+    const args = command.slice(command.indexOf("unsloth start"));
+    assert.ok(command.includes(KEY));
+    assert.ok(!args.includes(KEY), args);
+  }
+});
+
+test("the PowerShell command sets no key that outlives it", () => {
+  const { primary } = buildAgentShellCommands(LAN_STUDIO, "windows", "claude", "", KEY);
+  assert.equal(
+    primary,
+    `$env:UNSLOTH_STUDIO_URL="http://10.4.0.110:8888"; unsloth start claude --api-key ${KEY}`,
   );
 });
 
 test("without a fresh key the command stays keyless", () => {
   const commands = buildAgentShellCommands(LAN_STUDIO, "unix", "opencode", "");
-  assert.doesNotMatch(commands.primary, /--api-key/);
+  assert.doesNotMatch(commands.primary, /--api-key|UNSLOTH_API_KEY/);
 });
 
 test("loopback never carries the key: the CLI mints its own there", () => {

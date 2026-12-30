@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Evidence the dependency pass records to justify its skips; a false 'already done' looks finished."""
-
 from __future__ import annotations
 
 import ast
@@ -38,8 +36,7 @@ im = _load_module()
 
 
 def test_pass_inputs_are_a_superset_of_the_tracked_requirements() -> None:
-    """Keep PASS_INPUT_FILES separate: widening TRACKED_REQUIREMENT_FILES makes every install look
-    changed."""
+    """Keep PASS_INPUT_FILES apart: widening tracked list makes every install look changed."""
     assert im.PASS_INPUT_FILES[: len(im.TRACKED_REQUIREMENT_FILES)] == (
         im.TRACKED_REQUIREMENT_FILES
     )
@@ -53,13 +50,11 @@ def test_pass_inputs_are_a_superset_of_the_tracked_requirements() -> None:
 
 
 def test_the_shipped_requirements_tree_supplies_every_pass_input() -> None:
-    """A name nothing on disk answers is evidence that can never match."""
     digests = im.pass_input_digests(REPO_ROOT / "studio" / "backend" / "requirements")
     assert set(digests) == set(im.PASS_INPUT_FILES)
 
 
 def test_an_absent_or_unreadable_input_has_no_digest(tmp_path: pathlib.Path) -> None:
-    """None never equals a recorded digest, so the step that reads it runs."""
     assert im.digest_file(tmp_path / "nope.txt") is None
     assert im.digest_file(tmp_path) is None
     target = tmp_path / "there.txt"
@@ -94,7 +89,6 @@ def test_extra_keys_are_written_and_schema_stays_1(tmp_path: pathlib.Path) -> No
 
 
 def test_a_none_extra_is_left_out_entirely(tmp_path: pathlib.Path) -> None:
-    """Absent means unknown for these keys too, exactly as for no_torch."""
     im.write_manifest(
         root = tmp_path, req_root = tmp_path, package_name = "pytest", extra = {"mlx_health": None}
     )
@@ -102,8 +96,7 @@ def test_a_none_extra_is_left_out_entirely(tmp_path: pathlib.Path) -> None:
 
 
 def test_extras_cannot_shadow_a_field_verify_install_reads(tmp_path: pathlib.Path) -> None:
-    """`extra` is evidence, never authority: package_version and requirement_files
-    are what decides whether this install is complete."""
+    """`extra` is evidence, never authority over the fields that decide completeness."""
     im.write_manifest(
         root = tmp_path,
         req_root = tmp_path,
@@ -117,9 +110,7 @@ def test_extras_cannot_shadow_a_field_verify_install_reads(tmp_path: pathlib.Pat
 
 
 def test_extras_cannot_name_the_windows_on_arm_torch_index(tmp_path: pathlib.Path) -> None:
-    """setup.ps1 reads woa_torch_index back as an index to install torch FROM, and the
-    parameter that writes it accepts NVIDIA's own https channel only. Evidence reaching the
-    same key would hand a fresh-shell update any URL the caller liked."""
+    """setup.ps1 installs torch from woa_torch_index, so `extra` must not set it to any URL."""
     im.write_manifest(
         root = tmp_path,
         req_root = tmp_path,
@@ -149,8 +140,6 @@ def test_update_manifest_merges_without_touching_the_rest(tmp_path: pathlib.Path
 
 
 def test_update_manifest_never_creates_one(tmp_path: pathlib.Path) -> None:
-    """The manifest's presence means the install finished; a post-manifest probe
-    must not be able to claim that on its own."""
     assert im.update_manifest(root = tmp_path, mlx_health = {"ok": True}) is False
     assert not (tmp_path / im.MANIFEST_NAME).exists()
 
@@ -158,7 +147,7 @@ def test_update_manifest_never_creates_one(tmp_path: pathlib.Path) -> None:
 def test_update_manifest_merges_into_the_manifest_it_replaces(
     tmp_path: pathlib.Path, monkeypatch
 ) -> None:
-    """Merge into the manifest as it is at write time; an early copy would restore a stale pass's fields."""
+    """Merge into the manifest as of write time, or a stale pass's fields come back."""
     im.write_manifest(root = tmp_path, req_root = tmp_path, package_name = "pytest", no_torch = True)
     assert _payload(tmp_path)["no_torch"] is True
     real_lock = im._manifest_lock
@@ -166,7 +155,6 @@ def test_update_manifest_merges_into_the_manifest_it_replaces(
 
     @contextlib.contextmanager
     def _lock_with_a_peer_ahead_of_us(root = None):
-        # The second updater already removed, re-passed and rewrote the manifest before this takes the lock.
         if not done:
             done.append(1)
             assert im.remove_manifest(root = tmp_path) is True
@@ -184,8 +172,7 @@ def test_update_manifest_merges_into_the_manifest_it_replaces(
 
 
 def test_the_manifest_lock_is_exclusive_across_processes(tmp_path: pathlib.Path) -> None:
-    """The writers serialise against another PROCESS, not just another thread: setup.sh,
-    setup.ps1, the installer and the CLI are separate processes on one venv."""
+    """Locks must span processes: setup.sh, setup.ps1, installer and CLI share one venv."""
     order = tmp_path / "order.txt"
     child_code = "\n".join(
         [
@@ -212,14 +199,14 @@ def test_the_manifest_lock_is_exclusive_across_processes(tmp_path: pathlib.Path)
                 fh.write("parent-acquired\n")
     finally:
         child.wait(timeout = 30)
-    # Ordering, not duration: the parent's acquire cannot land inside the child's hold.
+    # Assert ordering, not duration.
     assert order.read_text(encoding = "utf-8").split() == ["child-released", "parent-acquired"]
 
 
 def test_the_advisory_write_declines_rather_than_publish_unserialised(
     tmp_path: pathlib.Path, monkeypatch
 ) -> None:
-    """Advisory merge declines past the lock timeout: a peer mid-pass could have its marker revived."""
+    """The advisory merge declines on lock timeout: it could revive a mid-pass peer's marker."""
     monkeypatch.setattr(im, "LOCK_WAIT_SECONDS", 0.3)
     im.write_manifest(root = tmp_path, req_root = tmp_path, package_name = "pytest")
     before = _payload(tmp_path)
@@ -250,8 +237,6 @@ def test_the_advisory_write_declines_rather_than_publish_unserialised(
 
 @pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason = "needs O_NOFOLLOW")
 def test_a_symlink_on_the_lock_name_is_not_followed(tmp_path: pathlib.Path) -> None:
-    """Followed, it would open or create a file somewhere else entirely, and a replacement
-    of the target behind it would let two holders think they had the same lock."""
     elsewhere = tmp_path / "elsewhere.txt"
     os.symlink(elsewhere, tmp_path / im.LOCK_NAME)
     with im._manifest_lock(tmp_path) as locked:
@@ -263,9 +248,7 @@ def test_a_symlink_on_the_lock_name_is_not_followed(tmp_path: pathlib.Path) -> N
 def test_a_filesystem_without_locking_is_not_waited_out(
     tmp_path: pathlib.Path, monkeypatch
 ) -> None:
-    """Some NFS and SMB mounts answer immediately that they do not implement locking. Only
-    contention is worth waiting out; retrying that answer would cost the whole deadline on
-    every manifest write."""
+    """Only lock contention is worth waiting out; some NFS and SMB mounts refuse locking at once."""
     fcntl = pytest.importorskip("fcntl")
     monkeypatch.setattr(im, "LOCK_WAIT_SECONDS", 5.0)
 
@@ -280,7 +263,7 @@ def test_a_filesystem_without_locking_is_not_waited_out(
 
 
 def test_a_stuck_peer_does_not_wedge_the_lock(tmp_path: pathlib.Path, monkeypatch) -> None:
-    """A stuck lock holder must not wedge later updates: after the wait, writers proceed unserialised."""
+    """A stuck lock holder must not wedge later updates."""
     monkeypatch.setattr(im, "LOCK_WAIT_SECONDS", 0.3)
     holder = "\n".join(
         [
@@ -311,8 +294,6 @@ def test_a_stuck_peer_does_not_wedge_the_lock(tmp_path: pathlib.Path, monkeypatc
 
 
 def test_every_manifest_writer_takes_the_lock() -> None:
-    """A writer outside it reintroduces the race the lock exists for, and nothing in the
-    payloads themselves would show it."""
     source = pathlib.Path(im.__file__).read_text(encoding = "utf-8")
     tree = ast.parse(source)
     writers = {
@@ -329,9 +310,6 @@ def test_every_manifest_writer_takes_the_lock() -> None:
 
 
 def test_a_root_that_cannot_hold_a_lock_still_writes(tmp_path: pathlib.Path, monkeypatch) -> None:
-    """This module has to run inside a half-built venv and on filesystems that cannot lock.
-    Unserialised is the behaviour that shipped before; failing the install is not."""
-
     def _no_open(*_args, **_kwargs):
         raise OSError("no lock file here")
 
@@ -347,7 +325,6 @@ def test_a_root_that_cannot_hold_a_lock_still_writes(tmp_path: pathlib.Path, mon
 def test_remove_manifest_keeps_the_live_one_when_the_parked_name_cannot_be_cleared(
     tmp_path: pathlib.Path,
 ) -> None:
-    """Keep the live manifest if the parked copy cannot be cleared, so refusal precedes mutation."""
     im.write_manifest(root = tmp_path, req_root = tmp_path, package_name = "pytest")
     live = tmp_path / im.MANIFEST_NAME
     # A directory on the reserved name refuses both the rename and the unlink, on every OS.
@@ -367,9 +344,7 @@ def test_remove_manifest_keeps_the_live_one_when_the_parked_name_cannot_be_clear
 def test_remove_manifest_refuses_an_unclearable_parked_copy_with_no_live_manifest(
     tmp_path: pathlib.Path,
 ) -> None:
-    """An interrupted run already took the live manifest. Nothing is parked by this call, so
-    a surviving copy is that dead run's, and answering True would send setup.ps1 into its
-    pip/torch mutations ahead of the refusal the pass makes on exactly that path."""
+    """Returning True with no live manifest would send setup.ps1 into pip/torch mutations."""
     blocked = tmp_path / im.PREVIOUS_MANIFEST_NAME
     blocked.mkdir()
     (blocked / "keep.txt").write_text("x", encoding = "utf-8")
@@ -383,15 +358,12 @@ def test_remove_manifest_refuses_an_unclearable_parked_copy_with_no_live_manifes
 def test_a_dead_runs_parked_copy_does_not_outlive_the_next_invalidation(
     tmp_path: pathlib.Path,
 ) -> None:
-    """It would otherwise be read as this pass's evidence."""
     (tmp_path / im.PREVIOUS_MANIFEST_NAME).write_text("{}", encoding = "utf-8")
     assert im.remove_manifest(root = tmp_path) is True
     assert not (tmp_path / im.PREVIOUS_MANIFEST_NAME).exists()
 
 
 def test_remove_manifest_parks_over_a_stale_copy_it_can_clear(tmp_path: pathlib.Path) -> None:
-    """The ordinary case the fallback must not punish: a leftover file from a run that died
-    is replaced, not treated as an obstruction."""
     im.write_manifest(root = tmp_path, req_root = tmp_path, package_name = "pytest")
     (tmp_path / im.PREVIOUS_MANIFEST_NAME).write_text("{}", encoding = "utf-8")
     assert im.remove_manifest(root = tmp_path) is True
@@ -401,9 +373,7 @@ def test_remove_manifest_parks_over_a_stale_copy_it_can_clear(tmp_path: pathlib.
 
 @pytest.mark.skipif(os.name == "nt", reason = "POSIX file modes")
 def test_the_manifest_keeps_the_mode_it_had(tmp_path: pathlib.Path) -> None:
-    """It used to be written through Path.write_text, so it carried the umask default and
-    anything else on the machine could read it. mkstemp creates at 0600, and silently
-    narrowing a file other tooling may read is a change nobody asked for."""
+    """mkstemp's 0600 would silently narrow a manifest that others read."""
     previous = os.umask(0o022)
     try:
         im.write_manifest(root = tmp_path, req_root = tmp_path, package_name = "pytest")
@@ -419,9 +389,7 @@ def test_the_manifest_keeps_the_mode_it_had(tmp_path: pathlib.Path) -> None:
 
 
 def test_two_writers_do_not_share_a_temp_file(tmp_path: pathlib.Path) -> None:
-    """A temp name shared between writers is a second writer's file as much as this one's:
-    one could remove or overwrite the other's copy between the write and the replace, and
-    publish the wrong payload into the manifest that says the install finished."""
+    """A shared temp name would let one writer publish another's payload."""
     seen: list[str] = []
     real_mkstemp = tempfile.mkstemp
 
@@ -442,9 +410,7 @@ def test_two_writers_do_not_share_a_temp_file(tmp_path: pathlib.Path) -> None:
 def test_update_manifest_does_not_recreate_one_removed_while_it_worked(
     tmp_path: pathlib.Path, monkeypatch
 ) -> None:
-    """A peer running an older build of this module removes the manifest without taking the
-    lock. Writing it back would put a completion marker over the venv that peer is part-way
-    through rebuilding."""
+    """An older peer removes the manifest without the lock; recreating it would mark a rebuild complete."""
     im.write_manifest(root = tmp_path, req_root = tmp_path, package_name = "pytest")
     live = tmp_path / im.MANIFEST_NAME
     real_read = im.read_manifest
@@ -474,7 +440,6 @@ def test_update_manifest_survives_a_corrupt_manifest(tmp_path: pathlib.Path) -> 
 
 
 def test_update_manifest_cannot_shadow_a_field_verify_install_reads(tmp_path: pathlib.Path) -> None:
-    """update_manifest must reject extra keys shadowing verify_install fields, as write_manifest does."""
     im.write_manifest(root = tmp_path, req_root = tmp_path, package_name = "pytest")
     before = _payload(tmp_path)
     assert (
@@ -496,8 +461,6 @@ def test_update_manifest_cannot_shadow_a_field_verify_install_reads(tmp_path: pa
 
 
 def test_update_manifest_with_only_protected_keys_writes_nothing(tmp_path: pathlib.Path) -> None:
-    """Nothing left to merge is "record nothing", the same answer as no arguments at
-    all -- and, in particular, not a rewrite of the file with the keys dropped."""
     im.write_manifest(root = tmp_path, req_root = tmp_path, package_name = "pytest")
     raw = (tmp_path / im.MANIFEST_NAME).read_bytes()
     assert im.update_manifest(root = tmp_path, package_version = "9.9.9") is False
@@ -505,7 +468,6 @@ def test_update_manifest_with_only_protected_keys_writes_nothing(tmp_path: pathl
 
 
 def test_both_writers_refuse_the_same_keys() -> None:
-    """One shared key list so both writers refuse the same keys; optional keys are absent, not guessed."""
     for key in (
         "schema",
         "completed_at_ms",
@@ -528,8 +490,7 @@ def test_both_writers_refuse_the_same_keys() -> None:
 
 
 def test_an_optional_field_cannot_be_invented_by_evidence(tmp_path: pathlib.Path) -> None:
-    """no_torch absent means "unknown", and a GGUF-only venv is what the wrong answer
-    costs: the next update reinstalls torch into it."""
+    """Absent no_torch means unknown; a wrong value reinstalls torch into a GGUF-only venv."""
     im.write_manifest(root = tmp_path, req_root = tmp_path, package_name = "pytest")
     assert im.update_manifest(root = tmp_path, no_torch = True) is False
     assert "no_torch" not in _payload(tmp_path)
@@ -540,8 +501,6 @@ def test_an_optional_field_cannot_be_invented_by_evidence(tmp_path: pathlib.Path
 
 
 def test_an_absent_distribution_does_not_violate_a_constraint(tmp_path: pathlib.Path) -> None:
-    """A constraints file never asks for an install, so nothing to install is
-    nothing to repair -- otherwise every pass would run forever."""
     constraints = tmp_path / "constraints.txt"
     constraints.write_text("nonexistent-dist-xyz<2\n", encoding = "utf-8")
     assert im.violated_constraints(constraints, installed = {}) == []
@@ -564,8 +523,6 @@ def test_an_unpinned_or_unreadable_constraints_file_reports_nothing(tmp_path: pa
 
 
 def test_the_shipped_constraints_file_parses() -> None:
-    """Not an assertion about this machine's venv, only that the real file is
-    readable by the parser the skip gate relies on."""
     real = REPO_ROOT / "studio" / "backend" / "requirements" / "single-env" / "constraints.txt"
     assert isinstance(im.violated_constraints(real, installed = {}), list)
 
@@ -577,7 +534,6 @@ def _sidecar(
     *,
     files = ("__init__.py",),
 ) -> None:
-    """A flat `pip --target` tree: package dir, dist-info, RECORD with sizes."""
     package = root / name.replace("-", "_")
     package.mkdir(parents = True, exist_ok = True)
     rows = []
@@ -640,8 +596,6 @@ def test_an_unpinned_name_only_has_to_be_present(sidecar: pathlib.Path) -> None:
 
 
 def test_metadata_without_its_package_tree_is_not_current(sidecar: pathlib.Path) -> None:
-    """The failure mode the version check alone cannot see: an interrupted pip
-    leaves METADATA behind and takes the module with it."""
     import shutil
 
     shutil.rmtree(sidecar / "transformers")
@@ -660,9 +614,7 @@ def test_a_truncated_recorded_file_forces_a_rebuild(sidecar: pathlib.Path) -> No
 def test_the_file_check_kill_switch_reaches_the_setup_predicate(
     sidecar: pathlib.Path, monkeypatch, value
 ) -> None:
-    """The runtime honours UNSLOTH_SKIP_SIDECAR_FILE_CHECK so a false positive can be
-    turned off without a release; a setup-side scan that ignored it would be the one
-    path left that still wipes the sidecar. Package and version checks still apply."""
+    """Setup's scan must honour UNSLOTH_SKIP_SIDECAR_FILE_CHECK too, or it wipes the sidecar."""
     (sidecar / "transformers" / "__init__.py").write_bytes(b"")
     monkeypatch.setenv(im.SIDECAR_FILE_CHECK_ENV, value)
     assert im.sidecar_is_current(sidecar, PINS) == (True, "")
@@ -680,9 +632,7 @@ def test_a_non_true_kill_switch_value_changes_nothing(
 
 
 def test_a_pinned_package_without_a_record_forces_a_rebuild(sidecar: pathlib.Path) -> None:
-    """pip and uv write RECORD last: a pinned dist-info without one is an interrupted
-    install whose payload the size check cannot see. The optional package is not held
-    to it, since its own top-up clears a recordless dist-info."""
+    """The optional package is exempt from the RECORD check: its top-up clears a recordless dist-info."""
     (sidecar / "hf_xet-1.4.2.dist-info" / "RECORD").unlink()
     (sidecar / "hf_xet" / "__init__.py").write_bytes(b"")
     ok, reason = im.sidecar_is_current(sidecar, PINS)
@@ -710,7 +660,6 @@ def test_a_larger_file_is_a_collision_not_damage(sidecar: pathlib.Path) -> None:
 def test_an_extension_built_for_another_interpreter_is_rejected(
     tmp_path: pathlib.Path, sidecar: pathlib.Path
 ) -> None:
-    """A sidecar survives a Python upgrade intact and stops importing."""
     tag = "{}{}{}".format(
         sys.version_info.major,
         sys.version_info.minor,
@@ -729,16 +678,12 @@ def test_an_extension_built_for_another_interpreter_is_rejected(
 
 
 def test_a_tag_in_a_directory_name_says_nothing_about_the_binary(sidecar: pathlib.Path) -> None:
-    """Wiping several hundred MB over a directory name is the false positive this
-    check must not have."""
     _sidecar(sidecar, "regex", "2024.1.1", files = ("__init__.py", "regex.cp312.libs/libhelper.so"))
     assert im.sidecar_is_current(sidecar, PINS) == (True, "")
 
 
 def test_every_distribution_is_scanned_not_only_the_pinned_ones(sidecar: pathlib.Path) -> None:
-    """The whole directory goes on sys.path, so a truncated regex/ shadows the
-    base install and breaks `import transformers` just as a truncated
-    transformers/ does."""
+    """The whole directory goes on sys.path, so any truncated distribution can break imports."""
     _sidecar(sidecar, "regex", "2024.1.1")
     (sidecar / "regex" / "__init__.py").write_bytes(b"")
     current, reason = im.sidecar_is_current(sidecar, PINS)
@@ -752,7 +697,6 @@ def _module_dist(
     *,
     modules = ("six.py",),
 ) -> None:
-    """A distribution that installs top-level MODULES, with no package directory."""
     rows = []
     for relative in modules:
         target = root / relative
@@ -769,14 +713,12 @@ def _module_dist(
 
 
 def test_a_module_only_distribution_is_current(sidecar: pathlib.Path) -> None:
-    """A module-only dist like six has no directory; calling it stale refetches it on every update."""
     _module_dist(sidecar, "six", "1.17.0")
     assert im.sidecar_is_current(sidecar, ("six==1.17.0",)) == (True, "")
     assert im.sidecar_is_current(sidecar, ("six",)) == (True, "")
 
 
 def test_a_module_only_distribution_still_answers_on_its_version(sidecar: pathlib.Path) -> None:
-    """The payload fallback decides whether the files arrived, never which release."""
     _module_dist(sidecar, "six", "1.17.0")
     current, reason = im.sidecar_is_current(sidecar, ("six==1.16.0",))
     assert current is False
@@ -786,8 +728,6 @@ def test_a_module_only_distribution_still_answers_on_its_version(sidecar: pathli
 def test_a_module_only_distribution_whose_module_is_gone_is_not_current(
     sidecar: pathlib.Path,
 ) -> None:
-    """The case the directory probe was there for, on the path that replaces it: an
-    interrupted pip leaves the METADATA and takes the module with it."""
     _module_dist(sidecar, "six", "1.17.0")
     (sidecar / "six.py").unlink()
     current, reason = im.sidecar_is_current(sidecar, ("six==1.17.0",))
@@ -795,24 +735,18 @@ def test_a_module_only_distribution_whose_module_is_gone_is_not_current(
 
 
 def test_an_import_name_that_matches_neither_spelling_is_current(sidecar: pathlib.Path) -> None:
-    """pillow -> PIL. Neither `pillow` nor `pillow` with dashes swapped is on disk, and
-    guessing the mapping is not something an installer can do."""
+    """The PIL import name of pillow is never guessed."""
     _module_dist(sidecar, "pillow", "11.0.0", modules = ("PIL/__init__.py", "PIL/Image.py"))
     assert im.sidecar_is_current(sidecar, ("pillow==11.0.0",)) == (True, "")
 
 
 def test_a_console_script_alone_does_not_prove_the_payload_arrived(sidecar: pathlib.Path) -> None:
-    """pip records ../../bin/hf and uv records bin/hf, and neither is inside the tree the
-    training worker puts on sys.path. Believing them fails CLOSED on a real sidecar."""
     _module_dist(sidecar, "toolonly", "1.0", modules = ("bin/toolonly",))
     current, reason = im.sidecar_is_current(sidecar, ("toolonly==1.0",))
     assert current is False and "directory missing" in reason
 
 
 def test_a_distribution_with_no_record_at_all_is_not_current(sidecar: pathlib.Path) -> None:
-    """No directory and no RECORD to fall back to leaves nothing that says the files
-    landed, and the answer has to be the one that repairs rather than the one that
-    ships a sidecar the worker cannot import."""
     dist_info = sidecar / "ghost-1.0.dist-info"
     dist_info.mkdir()
     (dist_info / "METADATA").write_text(
@@ -823,9 +757,6 @@ def test_a_distribution_with_no_record_at_all_is_not_current(sidecar: pathlib.Pa
 
 
 def test_a_pinned_sidecar_package_with_no_record_is_rebuilt(sidecar: pathlib.Path) -> None:
-    """An absent RECORD used to say nothing about damage, since the answer costs a
-    several-hundred-MB refetch; but pip and uv write RECORD last, so a pinned package
-    without one is an interrupted install whose payload the size check cannot see."""
     (sidecar / "transformers-5.3.0.dist-info" / "RECORD").unlink()
     ok, reason = im.sidecar_is_current(sidecar, PINS)
     assert ok is False
@@ -833,7 +764,6 @@ def test_a_pinned_sidecar_package_with_no_record_is_rebuilt(sidecar: pathlib.Pat
 
 
 def test_the_scan_is_bounded(sidecar: pathlib.Path) -> None:
-    """No installer wraps this in a timeout, so a stalled mount must not wedge setup."""
     assert im.sidecar_is_current(sidecar, PINS, budget_seconds = 0.0)[0] is True
 
 
@@ -861,8 +791,7 @@ def test_the_shim_reports_the_reason_and_exits_1(sidecar: pathlib.Path) -> None:
 
 
 def test_the_shim_marks_its_own_output(sidecar: pathlib.Path) -> None:
-    """Shells need the marker line before trusting exit 0; a pre-shim install_manifest.py exits 0
-    silently."""
+    """Shells need the marker line: a pre-shim install_manifest.py exits 0 silently."""
     assert im._SIDECAR_CLI_MARKER == "sidecar:"
     for args in ((), ("sidecar",), ("nonsense",), ("sidecar", str(sidecar))):
         result = _shim(*args)
@@ -878,7 +807,6 @@ def test_the_shim_refuses_what_it_does_not_implement() -> None:
 def test_an_absent_tiktoken_is_optional_but_a_present_one_is_held_to_its_record(
     sidecar: pathlib.Path,
 ) -> None:
-    """An absent tiktoken is fine (setup tops it up); a present one must match its RECORD on disk."""
     import shutil
 
     (sidecar / "tiktoken" / "__init__.py").unlink()
@@ -895,7 +823,6 @@ def test_an_absent_tiktoken_is_optional_but_a_present_one_is_held_to_its_record(
 def test_write_manifest_never_raises_on_a_payload_json_cannot_encode(
     tmp_path: pathlib.Path,
 ) -> None:
-    """write_manifest never raises on unencodable extra: a missing manifest reads as half-built."""
     assert (
         im.write_manifest(
             root = tmp_path,
@@ -909,7 +836,6 @@ def test_write_manifest_never_raises_on_a_payload_json_cannot_encode(
 
 
 def test_an_unencodable_extra_leaves_an_existing_manifest_alone(tmp_path: pathlib.Path) -> None:
-    """Refusing is the safe direction: the previous record is still true of this venv."""
     im.write_manifest(
         root = tmp_path, req_root = tmp_path, package_name = "pytest", extra = {"pip_check_ok": True}
     )
@@ -940,7 +866,6 @@ def test_both_writers_refuse_the_same_unencodable_payload(tmp_path: pathlib.Path
 def test_the_pass_lock_reads_as_contended_only_while_a_peer_holds_it(
     tmp_path: pathlib.Path,
 ) -> None:
-    """A second pass on one venv must see the first one, across processes."""
     child_code = "\n".join(
         [
             "import sys, time, pathlib",
@@ -968,7 +893,6 @@ def test_the_pass_lock_reads_as_contended_only_while_a_peer_holds_it(
 
 
 def test_the_pass_lock_never_waits_for_the_peer(tmp_path: pathlib.Path) -> None:
-    """It is tested, not waited on: a pass runs for minutes, so a waiter would be worse."""
     with im.pass_lock(tmp_path):
         started = time.monotonic()
         code = "\n".join(
@@ -988,7 +912,6 @@ def test_the_pass_lock_never_waits_for_the_peer(tmp_path: pathlib.Path) -> None:
 
 
 def test_a_root_that_cannot_hold_a_pass_lock_reads_as_uncontended(tmp_path: pathlib.Path) -> None:
-    """Best effort, as the manifest lock: an unlockable filesystem keeps the fast path."""
     with im.pass_lock(tmp_path / "does" / "not" / "exist") as uncontended:
         assert uncontended is True
 
@@ -1003,8 +926,6 @@ def test_a_symlink_on_the_pass_lock_name_is_not_followed(tmp_path: pathlib.Path)
 
 
 def test_remove_manifest_reports_a_refusal_rather_than_raising(tmp_path: pathlib.Path) -> None:
-    """An unsearchable venv directory made Path.exists() raise EACCES straight out of
-    remove_manifest. It returned False before the parked copy existed, and it must still."""
     if os.name == "nt" or os.geteuid() == 0:
         pytest.skip("needs POSIX permissions and a non-root user")
     root = tmp_path / "venv"
@@ -1018,7 +939,6 @@ def test_remove_manifest_reports_a_refusal_rather_than_raising(tmp_path: pathlib
 
 
 def test_the_presence_check_answers_blocked_when_it_cannot_look(tmp_path: pathlib.Path) -> None:
-    """Unknown reads as still there: every caller is asking whether a marker blocks the pass."""
     if os.name == "nt" or os.geteuid() == 0:
         pytest.skip("needs POSIX permissions and a non-root user")
     hidden = tmp_path / "hidden"
@@ -1049,9 +969,7 @@ def test_the_presence_check_answers_blocked_when_it_cannot_look(tmp_path: pathli
     ],
 )
 def test_the_presence_check_reads_the_errno_itself(monkeypatch, code, expected) -> None:
-    """Not Path.exists(): 3.13 raises EACCES out of it and 3.14 returns False (gh-101357), so
-    it means "absent" on one interpreter and "unknown" on the other. Only the four pathlib
-    treated as absent before 3.14 are absent here; anything else is a marker still in place."""
+    """Not Path.exists(): on EACCES, 3.13 raises and 3.14 returns False (gh-101357)."""
 
     def refuse(self, *args, **kwargs):
         raise OSError(code, os.strerror(code))

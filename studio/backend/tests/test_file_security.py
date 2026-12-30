@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Malware gate: HF scan metadata only; unknown levels fail closed; no first-party exemption."""
-
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,8 +12,6 @@ from utils.security import evaluate_file_security
 
 
 def _patch_status(status):
-    """Patch huggingface_hub.model_info to return one fixed security_repo_status."""
-
     def _mi(*_args, **_kwargs):
         return SimpleNamespace(security_repo_status = status)
 
@@ -27,9 +23,7 @@ def _patch_raises(exc = RuntimeError("offline")):
 
 
 def _patch_no_index():
-    """Make the weight-index lookup find no index files (definitive: nothing sharded)."""
     from huggingface_hub.utils import EntryNotFoundError
-
     def _dl(
         repo_id = None,
         filename = None,
@@ -42,7 +36,6 @@ def _patch_no_index():
 
 
 def _patch_index(weight_map, index_filename = "pytorch_model.bin.index.json"):
-    """Serve a root weight index mapping tensor names -> shard paths; others 404."""
     import json
     import tempfile
     from pathlib import Path
@@ -65,8 +58,6 @@ def _patch_index(weight_map, index_filename = "pytorch_model.bin.index.json"):
 
 
 def _patch_index_unreadable():
-    """Make every index fetch fail transiently (inconclusive lookup -> fail closed)."""
-
     def _dl(
         repo_id = None,
         filename = None,
@@ -79,8 +70,7 @@ def _patch_index_unreadable():
 
 
 def _patch_index_mixed(weight_map, readable_index, failing_index):
-    """Serve one index cleanly while another fails transiently: the flagged shard is
-    listed only by the index we could not read, so a naive "read any index?" check breaks."""
+    """The flagged shard is listed only by the index that fails to read."""
     import json
     import tempfile
     from pathlib import Path
@@ -159,7 +149,6 @@ def test_skips_local_path():
 
 
 def test_scans_inactive_hf_cache_snapshot_path(tmp_path):
-    # recover repo id + commit from models--org--repo/snapshots/<rev> and scan that commit
     snapshot = tmp_path / "models--evil--repo" / "snapshots" / "deadbeef"
     snapshot.mkdir(parents = True)
     status = {
@@ -375,7 +364,7 @@ def test_flagged_subdirectory_pickle_does_not_block():
 
 
 def test_nemotron_h_shaped_status_loads():
-    # real Nemotron-H-8B-Base-8K shape: flagged root safetensors + unreferenced nemo/ pickles
+    # This is the real Nemotron-H-8B-Base-8K status shape.
     status = {
         "scansDone": False,
         "filesWithIssues": [
@@ -580,7 +569,6 @@ def test_root_pickle_still_blocks_with_flagged_python_sibling():
 
 
 def _patch_status_capture(status):
-    """Like _patch_status, but records the repo id model_info was queried with."""
     seen = {}
 
     def _mi(repo, *_a, **_k):
@@ -757,3 +745,47 @@ def test_hugging_face_scan_unavailable_stays_fail_open(monkeypatch):
     with _patch_status(None), patch("huggingface_hub.HfApi.list_repo_files") as listing:
         assert evaluate_file_security("org/repo").blocked is False
     listing.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "shard", ["weights/./part-1.bin", "weights//part-1.bin", "weights/../weights/part-1.bin"]
+)
+@pytest.mark.parametrize("subdir", ["", "inner"])
+def test_indexed_shard_blocks_however_the_index_spells_it(shard, subdir):
+    prefix = f"{subdir}/" if subdir else ""
+    flagged = prefix + "weights/part-1.bin"
+    status = {"scansDone": False, "filesWithIssues": [{"path": flagged, "level": "unsafe"}]}
+    with (
+        _patch_status(status),
+        _patch_index({"w": shard}, index_filename = prefix + "pytorch_model.bin.index.json"),
+    ):
+        d = evaluate_file_security("evil/sharded", load_subdirs = (subdir,) if subdir else ())
+    assert d.blocked is True
+
+
+@pytest.mark.parametrize("load_subdirs", [("parts/inner", "parts"), ("parts", "parts/inner")])
+def test_flagged_pickle_under_nested_load_subdir_blocks_in_any_order(load_subdirs):
+    status = {
+        "scansDone": False,
+        "filesWithIssues": [{"path": "parts/inner/pytorch_model.bin", "level": "unsafe"}],
+    }
+    with _patch_status(status), _patch_no_index():
+        d = evaluate_file_security("org/nested-modules", load_subdirs = load_subdirs)
+    assert d.blocked is True
+
+
+@pytest.mark.parametrize("subdir", ["inner ", "inner ", " inner"])
+def test_flagged_pickle_under_load_subdir_with_whitespace_in_its_name_blocks(subdir):
+    flagged = f"{subdir}/pytorch_model.bin"
+    status = {"scansDone": True, "filesWithIssues": [{"path": flagged, "level": "unsafe"}]}
+    with _patch_status(status), _patch_no_index():
+        d = evaluate_file_security("org/embedder", load_subdirs = (subdir,))
+    assert d.blocked is True
+
+
+def test_st_module_subdirs_keep_whitespace(monkeypatch):
+    import core.rag.embeddings as embeddings
+    monkeypatch.setattr(
+        embeddings, "_repo_json", lambda *a, **k: [{"path": "inner "}, {"path": "plain/"}]
+    )
+    assert embeddings._st_module_subdirs("org/embedder", None) == ("inner ", "plain")

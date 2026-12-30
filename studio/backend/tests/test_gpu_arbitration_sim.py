@@ -715,8 +715,7 @@ def test_cpu_media_drain_does_not_refuse_unrelated_gpu_work(sim, media_switch, m
     sim.finish("a")
 
 
-# Keep multiple models loaded (When they fit / Always) against a fake VRAM ledger: the arbiter, gpu_residency and the
-# chat pricing helpers are real; only the GPU probe, the evictors and the slot reports are fakes.
+# Only the GPU probe, evictors and slot reports are faked.
 GIB = 1024
 
 
@@ -1143,7 +1142,7 @@ def test_actual_media_load_routes_refuse_before_engine_activation_or_load(
         begin_load = lambda *_a, **_k: touched.append("load"),
     )
 
-    async def ordinal(*_args):
+    async def ordinal(*_args, **_kwargs):
         return None
 
     monkeypatch.setattr(diffusion, "get_diffusion_backend", lambda: backend)
@@ -1226,8 +1225,6 @@ def test_chat_resident_fast_path_adds_no_account_policy_work(route, chat_switch,
 def test_automatic_native_placement_credits_the_chat_model_an_image_sits_beside(
     vram, monkeypatch, policy
 ):
-    """Chat (10 GB) then an image (2 GB) on 16 GB: a primary native load replaces the chat model, so its 10 GB
-    count, not the image's 2 GB (the image stays loaded beside it)."""
     from routes import inference as inf
 
     v = vram(16)
@@ -1277,8 +1274,6 @@ def test_native_load_replacing_the_primary_is_credited_with_its_memory(vram, mon
 
 
 def test_extra_chat_load_that_evicts_the_image_keeps_the_chat_loader(vram):
-    """Alice's chat model sits behind her image; Bob's extra (unpriced) chat model evicts the image under When they
-    fit, but the primary chat model is still Alice's."""
     v = vram(24)
     run_as(ALICE, v.load_chat, 10, policy = "fit")
     assert run_as(ALICE, v.load_image, 8, policy = "fit") == []
@@ -1301,8 +1296,7 @@ def test_extra_chat_load_that_evicts_the_image_keeps_the_chat_loader(vram):
 def test_smaller_native_load_replacing_the_primary_fits_beside_a_tightly_packed_image(
     vram, monkeypatch, policy
 ):
-    """24 GB: a 14 GB chat model and an image admitted with no slack (6.5 GB weights + 2.5 GB headroom). A 2 GB
-    native model replacing the chat model frees 12 GB, so the image stays loaded."""
+    """The image is admitted with no slack: 6.5 GB weights plus 2.5 GB headroom."""
     from routes import inference as inf
 
     v = vram(24)

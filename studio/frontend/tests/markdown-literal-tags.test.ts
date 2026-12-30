@@ -170,6 +170,54 @@ test("chat replies keep formatting tags as text", () => {
   }
 });
 
+test("HTML tag names mentioned in prose stay visible", () => {
+  for (const line of [
+    "In HTML, the <a> tag creates links, and <b> makes text bold.",
+    "The <img> tag shows images, <input> takes text and <source> picks media.",
+    "Close it with </details> and </b>.",
+    "The <p> and <div> tags are blocks; <span> is inline.",
+  ]) {
+    for (const mode of ["static", "streaming"] as const) {
+      const html = render(line, mode);
+      assert.ok(html.includes(`>${escaped(line)}<`), `${mode}: ${html}`);
+    }
+    const html = renderDocument(line);
+    assert.ok(html.includes(`>${escaped(line)}<`), html);
+  }
+  for (const markdown of [
+    "Use the <details> tag to fold a section. Put a <summary> inside it.\n\nThis paragraph stays visible.",
+    "- The <details> tag folds content\n- The <a> tag links\n\nThis paragraph stays visible.",
+    "| Tag | Use |\n| - | - |\n| <details> | fold |\n| <a> | link |\n\nThis paragraph stays visible.",
+  ]) {
+    for (const mode of ["static", "streaming"] as const) {
+      const html = render(markdown, mode);
+      assert.doesNotMatch(html, /<(details|summary|a)\b|\[blocked\]/, html);
+      assert.match(html, /&lt;details&gt;/, html);
+      assert.match(html, /<p[^>]*>This paragraph stays visible\.<\/p>/, html);
+    }
+  }
+});
+
+test("HTML written as markup still renders next to prose", () => {
+  for (const mode of ["static", "streaming"] as const) {
+    const inline = render(
+      'Use <b>bold</b>, <a href="https://example.com">a link</a>, x<br>y, H<sub>2</sub>O and <img src="data:image/png;base64,iVBORw0KGgo=" alt="dot">.',
+      mode,
+    );
+    assert.match(inline, /<b>bold<\/b>/);
+    assert.match(inline, /a link/);
+    assert.doesNotMatch(inline, /&lt;a /);
+    assert.match(inline, /x<br\/>y/);
+    assert.match(inline, /<sub[^>]*>2<\/sub>/);
+    assert.match(inline, /<img[^>]*src="data:image\/png;base64,iVBORw0KGgo="/);
+    const listed = render(
+      "- Steps\n  <details>\n  <summary>Show</summary>\n\n  Hidden\n\n</details>",
+      mode,
+    );
+    assert.match(listed, /<details[^>]*>\s*<summary[^>]*>Show<\/summary>/);
+  }
+});
+
 test("withLiteralUnknownTags merges caller tags into the schema", () => {
   const html = renderToStaticMarkup(
     createElement(Streamdown, {
@@ -181,6 +229,22 @@ test("withLiteralUnknownTags merges caller tags into the schema", () => {
   );
   assert.match(html, /<video src="https:\/\/example\.com\/v\.mp4" controls/);
   assert.match(html, /Pad with &lt;unk&gt; tokens\./);
+  const captioned = renderToStaticMarkup(
+    createElement(Streamdown, {
+      mode: "static",
+      children:
+        'Demo: <video src="https://example.com/v.mp4" controls><track src="https://example.com/c.vtt" kind="captions"></video>',
+      rehypePlugins: withLiteralUnknownTags({
+        video: ["src", "controls"],
+        track: ["src", "kind"],
+      }),
+    }),
+  );
+  assert.match(
+    captioned,
+    /<track src="https:\/\/example\.com\/c\.vtt" kind="captions"/,
+  );
+  assert.doesNotMatch(captioned, /&lt;track/);
 });
 
 test("hostile markup never renders as markup", () => {

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Device resolver on CPU with torch faked; both the studio-layer and torch-probe fallback paths."""
-
 from __future__ import annotations
 
 import sys
@@ -81,7 +79,7 @@ def _make_torch(
         if set_device_calls is not None:
             set_device_calls.append(index)
 
-    # Same optional-device signature as torch's own, so a probe of a SELECTED card is answered rather than raising.
+    # Optional device arg, as in torch, so probing a selected card does not raise.
     def _get_cap(device = None):
         if capability_raises:
             raise RuntimeError("no capability")
@@ -92,7 +90,7 @@ def _make_torch(
         get_device_capability = _get_cap,
         is_bf16_supported = lambda: bf16_supported,
         device_count = lambda: device_count,
-        mem_get_info = lambda index = None: (free_vram_by_index.get(index, 0), 0),
+        mem_get_info = lambda index = None: (free_vram_by_index.get(index, 0), 24 * 1024**3),
         set_device = _set_device,
     )
 
@@ -123,10 +121,8 @@ def _install(
     is_rocm = False,
     hardware_fails = False,
 ):
-    """Install the fake torch and either a fake or failing `utils.hardware`."""
     monkeypatch.setitem(sys.modules, "torch", torch)
     if hardware_fails:
-        # Force `from utils.hardware import ...` to raise, exercising the torch-probe fallback.
         monkeypatch.setitem(sys.modules, "utils.hardware", None)
         return
 
@@ -303,8 +299,7 @@ def test_from_torch_device_cuda(monkeypatch):
 
 
 def test_from_torch_device_tag_only_rocm(monkeypatch):
-    # AMD SDK / Radeon wheels: no torch.version.hip, ROCm only in __version__. Must stay ROCm so the
-    # probe and UNSLOTH_DIFFUSION_ROCM_COMPILE apply.
+    # AMD wheels lack torch.version.hip, so ROCm must be read from __version__.
     torch = _make_torch()
     torch.__version__ = "2.9.0+rocm7.1.0"
     monkeypatch.setitem(sys.modules, "torch", torch)
@@ -414,8 +409,7 @@ def test_force_float32_rope_tolerates_non_module_components():
 
 
 def test_the_video_loader_demotes_rope():
-    # Guards that the call site exists and is unconditional (the helper no-ops on float64 devices);
-    # checked via AST so `and` / ternary guards are caught too.
+    # Call must be unconditional (helper no-ops on float64); AST catches and/ternary guards.
     import ast
     from pathlib import Path
 
@@ -451,15 +445,10 @@ def test_the_video_loader_demotes_rope():
     )
 
 
-# ── Frame padding by concatenation on Metal ───────────────────────────
-
-
 def _frame_pad_pipe(factor_t: int, name: str = "AvgDown3D"):
     torch = pytest.importorskip("torch")
 
     class Shortcut(torch.nn.Module):
-        """The diffusers shortcut's padding, recording how much of it ``F.pad`` was left to do."""
-
         def __init__(self):
             super().__init__()
             self.factor_t = factor_t
@@ -485,7 +474,7 @@ def test_frame_pad_fix_pads_by_concatenation_on_mps(factor_t, frames, name):
     assert dd.install_frame_pad_fix(pipe, _mps_target()) == 0  # one hook, however often a load runs
     shortcut.padded.clear()
     assert torch.equal(shortcut(x), expected)
-    assert shortcut.padded == [0]  # nothing left for the pad Metal gets wrong
+    assert shortcut.padded == [0]
 
 
 def test_frame_pad_fix_is_metal_only():
@@ -493,6 +482,66 @@ def test_frame_pad_fix_is_metal_only():
     assert dd.install_frame_pad_fix(pipe, _cuda_target()) == 0
     shortcut(torch.zeros(1, 1, 1, 2, 2))
     assert shortcut.padded == [1]
+
+
+def _wan_conv_pipe(kernel, padding):
+    torch = pytest.importorskip("torch")
+    wan = pytest.importorskip("diffusers.models.autoencoders.autoencoder_kl_wan")
+    torch.manual_seed(0)
+    conv = wan.WanCausalConv3d(4, 6, kernel, padding = padding)
+    return torch, conv, _Pipe(vae = torch.nn.Sequential(conv), scheduler = object())
+
+
+@pytest.mark.parametrize(
+    "kernel, padding",
+    [((3, 3, 3), 1), ((1, 1, 1), 0), ((3, 1, 1), (1, 0, 0)), ((3, 3, 3), (1, 0, 1))],
+)
+@pytest.mark.parametrize("cache_frames", [None, 1, 2])
+def test_wan_causal_conv_pads_into_a_zero_buffer_bit_exactly(kernel, padding, cache_frames):
+    torch, conv, pipe = _wan_conv_pipe(kernel, padding)
+    x = torch.randn(1, 4, 3, 9, 7)
+    cache = None if cache_frames is None else torch.randn(1, 4, cache_frames, 9, 7)
+    expected = conv(x, cache)
+    pads = []
+    real_pad = torch.nn.functional.pad
+    assert dd.install_frame_pad_fix(pipe, _mps_target()) == 1
+    assert dd.install_frame_pad_fix(pipe, _mps_target()) == 0
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(
+            torch.nn.functional, "pad", lambda *a, **k: pads.append(a[1]) or real_pad(*a, **k)
+        )
+        got = conv(x, cache)
+    assert torch.equal(got, expected)
+    assert pads == []
+
+
+def test_wan_causal_conv_keeps_its_stock_forward_off_metal_and_under_another_wrapper():
+    torch, conv, pipe = _wan_conv_pipe((3, 3, 3), 1)
+    assert dd.install_frame_pad_fix(pipe, _cuda_target()) == 0
+    assert "forward" not in conv.__dict__
+    hooked = conv.forward
+    conv.forward = hooked
+    assert dd.install_frame_pad_fix(pipe, _mps_target()) == 0
+    assert conv.forward is hooked
+
+
+def test_wan_causal_conv_falls_back_to_stock_for_a_mismatched_cache():
+    torch, conv, pipe = _wan_conv_pipe((3, 3, 3), 1)
+    dd.install_frame_pad_fix(pipe, _mps_target())
+    x = torch.randn(1, 4, 2, 5, 5)
+    cache = torch.randn(1, 4, 2, 5, 5, dtype = torch.float64)
+    with pytest.raises(RuntimeError):
+        type(conv).forward(conv, x, cache)
+    with pytest.raises(RuntimeError):
+        conv(x, cache)
+
+
+def test_the_video_loader_installs_the_frame_pad_fix():
+    from pathlib import Path
+    src = (Path(__file__).resolve().parent.parent / "core/inference/video.py").read_text(
+        encoding = "utf-8"
+    )
+    assert "install_frame_pad_fix(pipe, target, logger = logger)" in src
 
 
 def test_the_image_loader_installs_the_frame_pad_fix():
@@ -534,8 +583,6 @@ def _target(device: str) -> dd.DiffusionDeviceTarget:
 
 
 class _FakeDecoder:
-    """A VAE decoder module, following nn.Module: a hook returning non-None replaces the output."""
-
     def __init__(self) -> None:
         self.hooks: list = []
 
@@ -561,11 +608,20 @@ def _pipe_with(decoder, encoder = None) -> types.SimpleNamespace:
 def _mps_torch() -> types.ModuleType:
     torch = types.ModuleType("torch")
     torch.syncs = 0
+    torch.unqueued_syncs = 0
 
     def _bump():
         torch.syncs += 1
 
-    torch.mps = types.SimpleNamespace(synchronize = _bump)
+    def _unqueued():
+        torch.unqueued_syncs += 1
+
+    def _zeros(*_shape, device):
+        assert device == "mps"
+        return types.SimpleNamespace(cpu = _bump)
+
+    torch.zeros = _zeros
+    torch.mps = types.SimpleNamespace(synchronize = _unqueued)
     return torch
 
 
@@ -585,6 +641,7 @@ def test_vae_sync_runs_after_every_decoder_call_and_keeps_its_output(monkeypatch
     assert dd.install_vae_sync(_pipe_with(decoder), _target("mps")) is True
     assert decoder.decode(3) == ["out0", "out1", "out2"]
     assert torch.syncs == 3
+    assert torch.unqueued_syncs == 0
 
 
 def test_vae_sync_runs_after_every_encoder_call_too(monkeypatch):
@@ -614,11 +671,52 @@ def test_vae_sync_survives_a_synchronize_that_raises(monkeypatch):
     def _boom():
         raise RuntimeError("Torch not compiled with MPS enabled")
 
-    torch.mps.synchronize = _boom
+    torch.zeros = lambda *_shape, device: _boom()
     monkeypatch.setitem(sys.modules, "torch", torch)
     decoder = _FakeDecoder()
     assert dd.install_vae_sync(_pipe_with(decoder), _target("mps")) is True
     assert decoder.decode(2) == ["out0", "out1"]
+
+
+def test_vae_sync_survives_another_thread_copying_off_the_device():
+    import subprocess
+    from pathlib import Path
+
+    torch = pytest.importorskip("torch")
+    if not torch.backends.mps.is_available():
+        pytest.skip(reason = "the race needs a real Apple MPS device")
+    script = """
+import threading, time, types, torch
+from core.inference import diffusion_device as dd
+
+held = torch.randn(64, 1024, 1024, device = "mps")
+stop = threading.Event()
+
+def copy_off():
+    while not stop.is_set():
+        held.to("cpu")
+
+decoder = torch.nn.Conv2d(8, 8, 3, padding = 1).to("mps")
+pipe = types.SimpleNamespace(vae = types.SimpleNamespace(decoder = decoder, encoder = None))
+assert dd.install_vae_sync(pipe, dd.diffusion_device_target_from_torch_device("mps", torch.float32))
+latents = torch.randn(1, 8, 256, 256, device = "mps")
+writer = threading.Thread(target = copy_off, daemon = True)
+writer.start()
+until = time.monotonic() + 5
+with torch.no_grad():
+    while time.monotonic() < until:
+        decoder(latents)
+stop.set()
+writer.join()
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd = Path(__file__).resolve().parents[1],
+        capture_output = True,
+        text = True,
+        timeout = 120,
+    )
+    assert done.returncode == 0, done.stderr[-400:]
 
 
 def _mask(
@@ -695,7 +793,7 @@ def test_several_cards_resolve_to_the_one_with_the_most_free_vram(monkeypatch):
     _mask(monkeypatch, [0, 1])
     assert dd.resolve_selected_cuda_ordinal([0, 1]) == 1
 
-    torch.cuda.mem_get_info = lambda index = None: (8 * 1024**3, 0)
+    torch.cuda.mem_get_info = lambda index = None: (8 * 1024**3, 24 * 1024**3)
     assert dd.resolve_selected_cuda_ordinal([0, 1]) == 0
 
 
@@ -703,7 +801,7 @@ def test_free_vram_is_read_on_the_torch_ordinal_not_the_physical_id(monkeypatch)
     # Under a mask the two differ, and querying the physical id would rank the wrong cards.
     seen: list = []
     torch = _make_torch(cuda_available = True, capability = (8, 0), device_count = 2)
-    torch.cuda.mem_get_info = lambda index = None: (seen.append(index), 1 << 30)[1:]
+    torch.cuda.mem_get_info = lambda index = None: (seen.append(index), 1 << 30, 24 * 1024**3)[1:]
     _install(monkeypatch, torch, studio_device = "cuda")
     _mask(monkeypatch, [4, 5], physical_count = 8)
     dd.resolve_selected_cuda_ordinal([4, 5])
@@ -711,12 +809,14 @@ def test_free_vram_is_read_on_the_torch_ordinal_not_the_physical_id(monkeypatch)
 
 
 def test_an_unreadable_card_sorts_last_rather_than_failing_the_load(monkeypatch):
-    torch = _make_torch(
-        cuda_available = True,
-        capability = (8, 0),
-        device_count = 3,
-        free_vram_by_index = {2: 4 * 1024**3},
-    )
+    torch = _make_torch(cuda_available = True, capability = (8, 0), device_count = 3)
+
+    def _mem(index = None):
+        if index != 2:
+            raise RuntimeError("no telemetry")
+        return 0, 24 * 1024**3
+
+    torch.cuda.mem_get_info = _mem
     _install(monkeypatch, torch, studio_device = "cuda")
     _mask(monkeypatch, [0, 1, 2])
     assert dd.resolve_selected_cuda_ordinal([0, 2]) == 2
@@ -749,8 +849,7 @@ def test_the_capability_probe_asks_about_the_selected_card(monkeypatch):
     assert dd.resolve_diffusion_device_target(ordinal = 1).dtype == BF16
     assert seen == [1]
 
-    # No selection probes with NO argument: a stub or older build that takes none would
-    # otherwise raise into the fp16 fallback.
+    # Never probe with no argument: a stub or older build would raise into the fp16 fallback.
     seen.clear()
     assert dd.resolve_diffusion_device_target().dtype == FP16
     assert seen == [_NOTHING]
@@ -900,10 +999,7 @@ def test_a_multi_card_pick_declines_to_rank_when_ranking_is_barred(monkeypatch):
     torch.cuda.mem_get_info = lambda index = None: (probed.append(index), (1, 2))[1]
     monkeypatch.setitem(sys.modules, "torch", torch)
     _install(monkeypatch, torch, studio_device = "cuda")
-    import utils.hardware.hardware as hw
-
-    monkeypatch.setattr(hw, "get_parent_visible_gpu_ids", lambda: [0, 1, 2, 3])
-    monkeypatch.setattr(hw, "get_physical_gpu_count", lambda: 4)
+    _mask(monkeypatch, [0, 1, 2, 3])
 
     assert dd.resolve_selected_cuda_ordinal([2], allow_ranking = False) == 2
     assert probed == []
@@ -912,8 +1008,6 @@ def test_a_multi_card_pick_declines_to_rank_when_ranking_is_barred(monkeypatch):
     with pytest.raises(ValueError):
         dd.resolve_selected_cuda_ordinal([9], allow_ranking = False)
 
-
-# ── MPS allocation cap ────────────────────────────────────────────────
 
 GIB = 1024**3
 
@@ -1003,3 +1097,154 @@ def test_mps_cap_failure_keeps_target(monkeypatch):
     _install(monkeypatch, _mps_cap_torch([], fraction_raises = True), studio_device = "mlx")
     t = dd.resolve_diffusion_device_target()
     assert t.device == "mps" and t.dtype == BF16
+
+
+_PROBE_ENV = "UNSLOTH_DIFFUSION_XPU_FP64_PROBE"
+
+
+def _fake_xpu_torch(has_fp64 = None, raises = False):
+    import torch
+
+    def props(index):
+        if raises:
+            raise RuntimeError("no device properties")
+        return (
+            types.SimpleNamespace()
+            if has_fp64 is None
+            else types.SimpleNamespace(has_fp64 = has_fp64)
+        )
+
+    xpu = types.SimpleNamespace(
+        is_bf16_supported = lambda: True,
+        current_device = lambda: 0,
+        get_device_properties = props,
+    )
+    return types.SimpleNamespace(xpu = xpu, bfloat16 = torch.bfloat16, float16 = torch.float16)
+
+
+@pytest.mark.parametrize(
+    "has_fp64, raises, env, want",
+    [
+        (False, False, None, False),  # Arc A-series
+        (True, False, None, True),
+        (None, False, None, True),
+        (False, True, None, True),
+        (False, False, "0", True),
+    ],
+)
+def test_xpu_target_reports_the_devices_float64(monkeypatch, has_fp64, raises, env, want):
+    if env is None:
+        monkeypatch.delenv(_PROBE_ENV, raising = False)
+    else:
+        monkeypatch.setenv(_PROBE_ENV, env)
+    target = dd._xpu_target(_fake_xpu_torch(has_fp64, raises))
+    assert target.device == "xpu"
+    assert target.supports_float64 is want
+
+
+def test_fp64_less_xpu_demotes_ltx2_rope_to_float32(monkeypatch):
+    torch = pytest.importorskip("torch")
+    ltx2 = pytest.importorskip("diffusers.models.transformers.transformer_ltx2")
+    monkeypatch.delenv(_PROBE_ENV, raising = False)
+    rope = ltx2.LTX2AudioVideoRotaryPosEmbed(dim = 96, num_attention_heads = 2)
+    assert rope.double_precision
+    pipe = types.SimpleNamespace(components = {"transformer": torch.nn.Sequential(rope)})
+    coords = rope.prepare_video_coords(1, 4, 8, 8, device = "cpu")
+    oracle = rope(coords, device = "cpu")
+    assert dd.force_float32_rope(pipe, dd._xpu_target(_fake_xpu_torch(True))) == 0
+    assert rope.double_precision
+    assert dd.force_float32_rope(pipe, dd._xpu_target(_fake_xpu_torch(False))) == 1
+    assert not rope.double_precision
+    got = rope(coords, device = "cpu")
+    for a, b in zip(got, oracle):
+        assert a.dtype == b.dtype == torch.float32
+        assert 0 < float((a - b).abs().max()) < 1e-2
+    assert dd.float64_device("cpu") == "cpu"
+
+
+def test_float64_device_probes_the_operands_xpu(monkeypatch):
+    """``float64_device`` must probe the operand's own XPU index, not the current card."""
+    import torch
+
+    asked = []
+
+    def props(index):
+        asked.append(index)
+        return types.SimpleNamespace(has_fp64 = index != 1)
+
+    xpu = types.SimpleNamespace(current_device = lambda: 1, get_device_properties = props)
+    monkeypatch.setattr(torch, "xpu", xpu, raising = False)
+    monkeypatch.delenv(_PROBE_ENV, raising = False)
+    assert dd.float64_device("xpu:1") == "cpu"
+    assert dd.float64_device("xpu:0") == "xpu:0"
+    assert dd.float64_device("xpu") == "cpu"
+    assert asked == [1, 0, 1]
+    monkeypatch.setenv(_PROBE_ENV, "0")
+    assert dd.float64_device("xpu:1") == "xpu:1"
+
+
+def _h3_conv_pipe(
+    kernel = 3,
+    spatial = 1,
+    temporal = 2,
+):
+    torch = pytest.importorskip("torch")
+    h3 = pytest.importorskip("diffusers.models.autoencoders.autoencoder_kl_minimax_h3")
+    torch.manual_seed(0)
+    conv = h3.MiniMaxH3VideoCausalConv3d(
+        4, 6, kernel, spatial_padding = spatial, temporal_padding = temporal
+    )
+    return torch, conv, _Pipe(vae = torch.nn.Sequential(conv), scheduler = object())
+
+
+@pytest.mark.parametrize("front", [1, 2, 3])
+@pytest.mark.parametrize("spatial, mode", [(0, "reflect"), (1, "reflect"), (2, "replicate")])
+@pytest.mark.parametrize("dtype", ["float32", "float16", "bfloat16"])
+def test_h3_causal_pad_matches_the_frame_axis_f_pad_bit_exactly(front, spatial, mode, dtype):
+    torch = pytest.importorskip("torch")
+    F = torch.nn.functional
+    torch.manual_seed(1)
+    x = torch.randn(2, 3, 4, 7, 6).to(getattr(torch, dtype))
+    expected = F.pad(x, (spatial, spatial, spatial, spatial, 0, 0), mode = mode) if spatial else x
+    expected = F.pad(expected, (0, 0, 0, 0, front, 0), mode = "constant")
+    got = dd.h3_causal_pad(x, spatial, mode, front)
+    assert got.shape == expected.shape and got.dtype == expected.dtype
+    assert torch.equal(got, expected)
+    assert torch.count_nonzero(got[:, :, :front]) == 0
+
+
+@pytest.mark.parametrize(
+    "kernel, spatial, temporal", [(3, 1, 2), (3, 0, 2), (1, 0, 0), ((3, 1, 1), 0, 2)]
+)
+@pytest.mark.parametrize("frames", [1, 3, 5])
+def test_h3_causal_conv_on_metal_concatenates_its_causal_frames_bit_exactly(
+    kernel, spatial, temporal, frames
+):
+    torch, conv, pipe = _h3_conv_pipe(kernel, spatial, temporal)
+    x = torch.randn(1, 4, frames, 9, 8)
+    expected = conv(x)
+    assert dd.install_frame_pad_fix(pipe, _mps_target()) == 1
+    assert dd.install_frame_pad_fix(pipe, _mps_target()) == 0
+    pads = []
+    real_pad = torch.nn.functional.pad
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(
+            torch.nn.functional,
+            "pad",
+            lambda *a, **k: pads.append(tuple(a[1])) or real_pad(*a, **k),
+        )
+        got = conv(x)
+    assert torch.equal(got, expected)
+    assert all(p[4:] == (0, 0) for p in pads)
+    assert len(pads) == (1 if spatial else 0)
+
+
+def test_h3_causal_conv_keeps_its_stock_forward_off_metal():
+    torch, conv, pipe = _h3_conv_pipe()
+    for target in (_cuda_target(), dd.diffusion_device_target_from_torch_device("cpu", FP32)):
+        assert dd.install_frame_pad_fix(pipe, target) == 0
+        assert "forward" not in conv.__dict__
+    hooked = conv.forward
+    conv.forward = hooked
+    assert dd.install_frame_pad_fix(pipe, _mps_target()) == 0
+    assert conv.forward is hooked

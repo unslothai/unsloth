@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 (unsloth/models/fsdp2_native.py) on a gloo CPU world of 2: unit discovery for many
-tiny architectures, then fully_shard per unit + root, and a forward / backward whose loss and
-gradients match the unsharded model. Loads `fsdp2_native.py` on its own (no `import unsloth`), so
-it runs without a GPU."""
-
 import importlib.util
 import os
 import sys
@@ -14,8 +9,7 @@ import types
 import pytest
 import torch
 
-# Spawned gloo ranks re-import this module: keep them on the CPU (deterministic on GPU hosts; CUDA
-# reads the mask at its lazy first use, after this).
+# Keeps spawned gloo ranks on CPU; CUDA reads the mask lazily at first use.
 if __import__("multiprocessing").parent_process() is not None or getattr(
     __import__("multiprocessing").current_process(), "_inheriting", False
 ):
@@ -61,7 +55,6 @@ ARCHS = [
 
 
 def _load_native():
-    """fsdp2_native.py without importing the unsloth package (which needs a GPU)."""
     pkg = types.ModuleType("unsloth")
     pkg.__path__ = [os.path.join(REPO, "unsloth")]
     models = types.ModuleType("unsloth.models")
@@ -86,11 +79,11 @@ def _build(repo, loader):
     torch.manual_seed(0)
     cls = getattr(transformers, loader)
     model = cls.from_config(config, torch_dtype = torch.float32)
-    return model.eval()
+    # transformers 4.57 keeps composite sub-config dtypes (bf16 Qwen VL tiny repos): force float32.
+    return model.float().eval()
 
 
 def _expected_blocks(model):
-    """Every ModuleList child whose class is a decoder / encoder block by name."""
     n = 0
     for module in model.modules():
         if isinstance(module, torch.nn.ModuleList):
@@ -158,7 +151,7 @@ def _worker(rank, world, port, repo, loader, lora, out):
 
         native.shard_model(model, native.FSDP2Config(param_dtype = torch.float32))
         assert native.is_native_fsdp2(model)
-        assert native.shard_model(model) is model  # idempotent
+        assert native.shard_model(model) is model
         loss = model(**batch).loss
         loss.backward()
         from torch.distributed.tensor import DTensor
@@ -167,9 +160,13 @@ def _worker(rank, world, port, repo, loader, lora, out):
         missing = []
         n_dtensor = 0
         zero_grads = 0
+        # Frozen split tables stay whole on every rank on purpose (#17888).
+        whole = []
         for n, p in model.named_parameters():
             if isinstance(p, DTensor):
                 n_dtensor += 1
+            else:
+                whole.append((n, bool(p.requires_grad)))
             if p.grad is None:
                 if n in ref_grads:
                     missing.append(n)
@@ -193,6 +190,8 @@ def _worker(rank, world, port, repo, loader, lora, out):
             "missing": missing,
             "dtensor_params": n_dtensor,
             "params": n_params,
+            "replicated": getattr(model, "_unsloth_fsdp2_replicated", 0),
+            "whole": whole,
             "n_grads": len(ref_grads),
             "extra_units": len(getattr(model, "_unsloth_fsdp2_extra_units", [])),
             "zero_grads": zero_grads,
@@ -202,9 +201,8 @@ def _worker(rank, world, port, repo, loader, lora, out):
 
             vision = importlib.import_module("unsloth.models.fsdp2_vision")
             plan = vision._vision_plan(model)
-            # A dummy image this family can run (every required get_image_features argument given).
             result["dummy_viable"] = plan is not None and plan[2] is not None
-        # generate after a backward: root-held weights must be gathered (PeftModel.generate skips root hooks).
+        # Root-held weights must be gathered for generate: PeftModel.generate skips root hooks.
         if loader == "AutoModelForCausalLM":
             prompt = batch["input_ids"][:1, :6]
             try:
@@ -218,8 +216,9 @@ def _worker(rank, world, port, repo, loader, lora, out):
                 with torch.no_grad():
                     tokens = model.generate(input_ids = prompt, max_new_tokens = 4, do_sample = False)
                 result["generate_equal"] = bool(torch.equal(ref_tokens, tokens))
-                result["after_generate_sharded"] = all(
-                    isinstance(p, DTensor) for p in model.parameters()
+                result["after_generate_sharded"] = (
+                    sum(1 for p in model.parameters() if not isinstance(p, DTensor))
+                    == result["replicated"]
                 )
         if rank == 0:
             import json
@@ -246,29 +245,34 @@ def test_native_fsdp2_units_and_grads(arch, repo, loader, lora, tmp_path):
     try:
         import transformers
         transformers.AutoConfig.from_pretrained(repo)
-    except Exception as exc:  # unknown architecture in this transformers
+    except Exception as exc:
         pytest.skip(f"{repo}: {type(exc).__name__}: {exc}")
     r = _run(repo, loader, lora, tmp_path)
     assert r["units"] >= max(1, r["expected"]), r
-    assert r["dtensor_params"] == r["params"], r  # root covers every leftover parameter
+    assert r["dtensor_params"] + r["replicated"] == r["params"], r
+    assert not any(trainable for _, trainable in r["whole"]), r
+    if not lora:
+        assert r["replicated"] == 0, r
     assert not r["missing"], r
     assert abs(r["loss"] - r["ref_loss"]) <= 1e-5 * max(1.0, abs(r["ref_loss"])), r
     assert r["worst_rel_grad"] < 1e-4, r
     if "generate_equal" in r:
         assert r["generate_equal"] and r["after_generate_sharded"], r
     if arch == "Gemma4":
-        assert r["extra_units"] >= 1, r  # embed_tokens_per_layer gets its own unit
+        whole = {name for name, _ in r["whole"]}
+        if lora:
+            # Frozen, so kept whole on every rank instead of all-gathered each step (#17888).
+            assert any("embed_tokens_per_layer" in name for name in whole), r
+        else:
+            assert r["extra_units"] >= 1, r
     if loader == "AutoModelForImageTextToText":
-        # Text-only on every rank: the presence agreement sees no mixed batch, so no dummy runs and
-        # the vision tower gets no gradient anywhere (matching collectives). The dummy for this family
-        # can be built (it runs when another rank has images: test_fsdp2_native_vision_gloo).
+        # Text-only on every rank: no dummy image runs, so the vision tower gets no gradient.
         assert r["zero_grads"] == 0, r
         assert r["dummy_viable"], r
 
 
 def _gemma4_kv_shared(shared):
-    """Tiny Gemma 4 text model (random init, no weights); the last `shared` layers reuse the kv of the last
-    non-shared layer of their type, which the decoder hands across layers (shared_kv_states)."""
+    """The last `shared` layers reuse kv handed over from an earlier layer (shared_kv_states)."""
     import transformers
 
     config = transformers.Gemma4TextConfig(
@@ -348,9 +352,6 @@ def _kv_shared_worker(rank, world, port, shared, reshard, out):
 
 
 def test_gemma4_kv_shared_layers_match_one_process(tmp_path):
-    """Gemma 4 with num_kv_shared_layers > 0 under native FSDP2 (reshard_after_forward = True): the shared
-    layers read kv that an earlier, already resharded unit computed; loss and every gradient match the
-    unsharded model."""
     import json
 
     import torch.multiprocessing as mp
@@ -362,7 +363,7 @@ def test_gemma4_kv_shared_layers_match_one_process(tmp_path):
     mp.spawn(_kv_shared_worker, args = (2, _free_port(), 2, True, out), nprocs = 2, join = True)
     with open(out, encoding = "utf-8") as f:
         r = json.load(f)
-    assert r["kv_shared"] == 2 and r["kv_stored"] >= 1, r  # the case under test
+    assert r["kv_shared"] == 2 and r["kv_stored"] >= 1, r
     assert r["units"] >= 4, r
     assert not r["missing"] and r["n_grads"] > 0, r
     assert abs(r["loss"] - r["ref_loss"]) <= 1e-5 * max(1.0, abs(r["ref_loss"])), r
@@ -454,7 +455,7 @@ def _mixed_worker(
             for name, p in m.named_parameters():
                 if "norm" in name:  # Unsloth full finetuning: float32 norms, 16-bit linears
                     p.data = p.data.float()
-            if lora:  # frozen float32 norms next to frozen bf16 linears and bf16 adapters
+            if lora:
                 from peft import LoraConfig, get_peft_model
 
                 torch.manual_seed(2)
@@ -503,7 +504,6 @@ def _mixed_worker(
             g = p.grad.full_tensor() if isinstance(p.grad, DTensor) else p.grad
             r = ref_grads[n]
             worst[n] = (g.float() - r).abs().max().item() / (r.abs().max().item() + 1e-8)
-        # Weights read outside the blocks' forwards (decode loops, generate): gathered while inside.
         inner = model.get_base_model() if lora else model
         ref_inner = ref.get_base_model() if lora else ref
         with native.native_fsdp2_unsharded(model):
@@ -520,7 +520,6 @@ def _mixed_worker(
         opt.step()
         clip = native.native_clip_grad_norm_(list(model.parameters()), 1e9)
         ref_norm = torch.sqrt(sum((g**2).sum() for g in ref_grads.values())).item()
-        # Replicated parameters must not drift across ranks: different data per rank, then a step.
         rep = [p for p in model.parameters() if p.requires_grad and not isinstance(p, DTensor)]
         before = [p.detach().clone() for p in rep]
         opt.zero_grad()
@@ -566,7 +565,7 @@ def test_mixed_dtype_full_ft_keeps_norms_replicated(tmp_path):
     assert r["norms_plain"] and r["linears_sharded"], r
     assert r["replicated"] and r["replicated"] > 0, r
     assert r["splits"] == 1, r
-    assert r["moved"] and r["drift"] == 0.0, r  # averaged gradients: replicas stay identical
+    assert r["moved"] and r["drift"] == 0.0, r
     _check_unsharded(r)
 
 
@@ -578,7 +577,6 @@ def _check_unsharded(r):
 
 
 def test_lora_frozen_fp32_norms_stay_replicated(tmp_path):
-    """LoRA: frozen float32 norms next to bf16 weights are not cast to bf16 by the gather (1-GPU numerics)."""
     import json
 
     import torch.multiprocessing as mp
@@ -587,12 +585,11 @@ def test_lora_frozen_fp32_norms_stay_replicated(tmp_path):
     mp.spawn(_mixed_worker, args = (2, _free_port(), out, True), nprocs = 2, join = True)
     r = json.load(open(out, encoding = "utf-8"))
     assert r["norms_plain"] and r["linears_sharded"], r
-    assert r["splits"] == 0, r  # trainable adapters are all sharded
+    assert r["splits"] == 0, r
     _check_unsharded(r)
 
 
 def test_default_path_untouched():
-    """No flag: no torch.distributed.fsdp import, no accelerate / Trainer patch, the model is returned as is."""
     import subprocess
 
     code = f"""
@@ -737,7 +734,7 @@ def _skip_worker(rank, world, port, out, guard):
             def __init__(self):
                 super().__init__()
                 self.layers = torch.nn.ModuleList([Block(), Block()])
-                self.tower = torch.nn.ModuleList([Block()])  # skipped on "text" batches
+                self.tower = torch.nn.ModuleList([Block()])
                 self.head = torch.nn.Linear(8, 1)
 
             def forward(self, x, use_tower):
@@ -756,7 +753,7 @@ def _skip_worker(rank, world, port, out, guard):
         error = None
         try:
             model.set_requires_gradient_sync(False)
-            model(x, use_tower = False).backward()  # micro-step 1: tower never unsharded
+            model(x, use_tower = False).backward()
             model.set_requires_gradient_sync(True)
             model(x, use_tower = True).backward()
         except AttributeError as exc:
@@ -770,7 +767,6 @@ def _skip_worker(rank, world, port, out, guard):
 
 @pytest.mark.parametrize("guard", [False, True], ids = ["unguarded", "guarded"])
 def test_accumulation_with_skipped_unit(guard, tmp_path):
-    """float32 reduce + no-sync accumulation + a unit skipped in a micro-step: torch raises without the guard."""
     import json
 
     import torch.multiprocessing as mp
@@ -781,14 +777,94 @@ def test_accumulation_with_skipped_unit(guard, tmp_path):
     if guard:
         assert r["error"] is None, r
     else:
-        # Documents the torch bug the guard covers (fixed upstream with a getattr; then both pass).
+        # Without the guard, a torch that has fixed this bug passes too, so skip.
         if r["error"] is None:
             pytest.skip("this torch already guards _unsharded_param")
         assert "_unsharded_param" in r["error"], r
 
 
+def _partial_worker(rank, world, port, out):
+    os.environ.update(
+        MASTER_ADDR = "127.0.0.1",
+        MASTER_PORT = str(port),
+        RANK = str(rank),
+        WORLD_SIZE = str(world),
+        LOCAL_RANK = str(rank),
+        UNSLOTH_FSDP2 = "1",
+    )
+    import json
+
+    import torch.distributed as dist
+
+    dist.init_process_group("gloo", rank = rank, world_size = world)
+    try:
+        native = _load_native()
+
+        class Block(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.proj = torch.nn.Linear(8, 8)
+                self.expert = torch.nn.Linear(8, 8)
+
+            def forward(self, x, routed):
+                x = self.proj(x)
+                return x + self.expert(x) if routed else x
+
+        class Model(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.layers = torch.nn.ModuleList([Block(), Block()])
+                self.head = torch.nn.Linear(8, 1)
+
+            def forward(self, x, routed):
+                for layer in self.layers:
+                    x = layer(x, routed)
+                return self.head(x).sum()
+
+        def run(sharded):
+            torch.manual_seed(0)
+            model = Model().to(torch.bfloat16)
+            if sharded:
+                native.shard_model(
+                    model,
+                    native.FSDP2Config(param_dtype = torch.bfloat16, reduce_dtype = torch.float32),
+                )
+            torch.manual_seed(1)
+            xs = [torch.randn(4, 8, dtype = torch.bfloat16) for _ in range(2)]
+            for step, (x, routed) in enumerate(zip(xs, (False, True))):
+                if sharded:
+                    model.set_requires_gradient_sync(step == 1)
+                model(x, routed).backward()
+            grad = model.layers[0].expert.weight.grad
+            if sharded:
+                grad = grad.full_tensor()
+            return grad.float()
+
+        error, worst = None, None
+        try:
+            worst = (run(True) - run(False)).abs().max().item()
+        except AssertionError as exc:
+            error = str(exc)
+        if rank == 0:
+            with open(out, "w", encoding = "utf-8") as f:
+                json.dump({"error": error, "worst": worst}, f)
+    finally:
+        dist.destroy_process_group()
+
+
+def test_accumulation_with_a_param_first_used_on_the_sync_step(tmp_path):
+    import json
+
+    import torch.multiprocessing as mp
+
+    out = str(tmp_path / "partial.json")
+    mp.spawn(_partial_worker, args = (2, _free_port(), out), nprocs = 2, join = True)
+    r = json.load(open(out, encoding = "utf-8"))
+    assert r["error"] is None, r
+    assert r["worst"] < 5e-2, r
+
+
 def test_replicated_params_drift_without_averaging(tmp_path):
-    """Negative control for the drift check: without the gradient averaging hook the replicas diverge."""
     import json
 
     import torch.multiprocessing as mp
@@ -800,8 +876,6 @@ def test_replicated_params_drift_without_averaging(tmp_path):
 
 
 def test_find_units_real_jamba_and_peft_linear_lists():
-    """R5: mixed-class decoder lists (real Jamba) are units without `_no_split_modules` help; R6: a list of
-    PEFT-wrapped Linear layers (Gemma3n altup-like) is not."""
     import transformers
     from peft import LoraConfig, get_peft_model
 
@@ -841,9 +915,6 @@ def test_find_units_real_jamba_and_peft_linear_lists():
 
 
 def test_no_unit_inside_a_compiled_block():
-    """torch.compile rule: no FSDP unit nested in a (compiled) decoder block. find_shard_units only picks
-    whole blocks; an explicit unit inside a block (an MLP, an expert, a LoRA Linear) is refused before any
-    fully_shard or process group."""
     native = _load_native()
     model = _build("hf-internal-testing/tiny-random-LlamaForCausalLM", "AutoModelForCausalLM")
     layers = model.model.layers
@@ -867,7 +938,6 @@ def test_no_unit_inside_a_compiled_block():
         assert not getattr(model, "_unsloth_fsdp2_native", False)
     finally:
         cls.forward = original
-    # Without the compile marker a block is still a block (ModuleList of repeated blocks).
     with pytest.raises(RuntimeError, match = "decoder block"):
         native.check_shard_units(model, [layers[0].mlp])
 
@@ -904,12 +974,12 @@ def _fit_worker(rank, world, port, out, units_mode):
                         p.normal_(0, 0.02, generator = torch.Generator().manual_seed(len(n)))
             models.append(m)
         ref, model = models
-        # Each rank its own micro batch; the reference averages both (what the reduce-scatter gives).
+        # The reference averages both ranks' micro batches, matching the reduce-scatter.
         batches = [_batch(model, seed = 1 + r) for r in range(world)]
         for b in batches:
             (ref(**b).loss / world).backward()
         ref_grads = {n: p.grad.clone() for n, p in ref.named_parameters() if p.grad is not None}
-        # Default config, forced fit layout (CPU has no device memory to size it).
+        # Fit layout is forced: CPU has no device memory to size it.
         native.shard_model(model, native.FSDP2Config(param_dtype = torch.float32, fit_layout = True))
         layout = model._unsloth_fsdp2_layout
         frozen_plain = all(
@@ -945,9 +1015,6 @@ def _fit_worker(rank, world, port, out, units_mode):
 
 @pytest.mark.parametrize("units_mode", ["root", "blocks"])
 def test_fit_layout_through_shard_model(units_mode, tmp_path):
-    """shard_model with the fit layout (fsdp2_perf): frozen base weights replicated (plain tensors, no
-    grad), LoRA sharded, one root unit or per-block units kept gathered (last block too), gradients equal
-    the averaged unsharded reference."""
     import json
 
     import torch.multiprocessing as mp
@@ -1002,9 +1069,6 @@ def _gather_dtype_worker(rank, world, port, out):
 
 
 def test_fit_layout_gathers_float32_masters_as_stored(tmp_path):
-    """bf16 base + float32 LoRA: the fit layout (FSDP2 manages only trainable params) gathers the float32
-    masters as they are (one GPU keeps them float32 and autocast casts per op); the per-block layout keeps
-    the contract's bf16 gather."""
     import json
 
     import torch.multiprocessing as mp
@@ -1060,9 +1124,7 @@ def _recompute_cast_worker(rank, world, init_file, out, patched):
                 self.layers = torch.nn.ModuleList(Block() for _ in range(2))
 
             def forward(self, x):
-                x = (
-                    x.float()
-                )  # float32 activations inside the model (the root's pre-forward cast them)
+                x = x.float()
                 for layer in self.layers:
                     x = torch.utils.checkpoint.checkpoint(layer, x, use_reentrant = False)
                 return x.float().pow(2).mean()
@@ -1075,11 +1137,11 @@ def _recompute_cast_worker(rank, world, init_file, out, patched):
                 param_dtype = torch.bfloat16, units = list(model.layers), fit_layout = False
             ),
         )
-        x = torch.randn(4, 8, generator = torch.Generator().manual_seed(rank))  # float32 inputs
+        x = torch.randn(4, 8, generator = torch.Generator().manual_seed(rank))
         error = None
         try:
             model(x).backward()
-        except Exception as exc:  # CheckpointError: bf16 saved, float32 recomputed
+        except Exception as exc:
             error = f"{type(exc).__name__}: {str(exc)[:200]}"
         if rank == 0:
             with open(out, "w", encoding = "utf-8") as f:
@@ -1090,9 +1152,7 @@ def _recompute_cast_worker(rank, world, init_file, out, patched):
 
 @pytest.mark.parametrize("patched", [False, True])
 def test_recompute_sees_the_cast_inputs(patched, tmp_path):
-    """torch < 2.13 skipped FSDP2's forward-input cast on activation-checkpoint recompute, so a unit fed
-    float32 inputs with bf16 gathered weights saved bf16 tensors in forward and float32 ones in the
-    recompute: CheckpointError (Kaggle T4, torch 2.10). The backport casts there too."""
+    """torch < 2.13 skips FSDP2's input cast on checkpoint recompute, causing CheckpointError."""
     import json
 
     import torch.multiprocessing as mp
@@ -1105,3 +1165,22 @@ def test_recompute_sees_the_cast_inputs(patched, tmp_path):
         assert r["error"] is None, r
     else:
         assert r["error"] and "Checkpoint" in r["error"], r
+
+
+def test_frozen_dtype_mismatch_blocks_fit_replication():
+    native = _load_native()
+    model = torch.nn.Sequential(
+        torch.nn.Linear(64, 64), torch.nn.LayerNorm(64), torch.nn.Linear(64, 8)
+    )
+    model[2].requires_grad_(True)
+    model[0].requires_grad_(False)
+    model[1].requires_grad_(False)
+    assert native._frozen_dtype_mismatch(model, torch.float32) is None
+    assert native._frozen_dtype_mismatch(model, None) is None
+    assert native._frozen_dtype_mismatch(model, torch.float16) is torch.float32
+    model[0].half()
+    assert native._frozen_dtype_mismatch(model, torch.float16) is None  # only the fp32 norm differs
+    assert native._frozen_dtype_mismatch(model, torch.bfloat16) is torch.float16
+    model[0].float()
+    model._keep_in_fp32_modules = ["0", "1"]
+    assert native._frozen_dtype_mismatch(model, torch.float16) is None

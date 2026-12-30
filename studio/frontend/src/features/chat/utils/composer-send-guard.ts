@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Refuses stale writes that put a just-sent message back in the composer (IME, autocorrect,
- *  draft autosave). Retired by user input, never by a clock: queue latency is unbounded. */
 export type SentTextGuard = {
   readonly texts: readonly string[];
-  /** Draft key the send cleared, so another thread's identical draft still restores. */
+  /** So another thread's identical draft still restores. */
   readonly draftKey: string | null;
   readonly userInputSince: boolean;
-  /** An IME composition was open at the send; if not, a composition write is typing (WebKitGTK
-   *  on Wayland commits every keystroke as one, #10012). */
   readonly compositionOpen: boolean;
 };
 
@@ -26,7 +22,6 @@ export function armSentTextGuard(
   };
 }
 
-/** Enter is excluded since the send arms the guard inside that keydown; chords are commands. */
 export function isGuardRetiringKey(event: {
   key: string;
   metaKey: boolean;
@@ -34,7 +29,6 @@ export function isGuardRetiringKey(event: {
   altKey?: boolean;
   getModifierState?: (key: "AltGraph") => boolean;
 }): boolean {
-  // Windows reports AltGr as Ctrl+Alt, so test both forms or every AltGr character is dropped.
   const altGraph =
     event.getModifierState?.("AltGraph") === true ||
     (event.ctrlKey && event.altKey === true && event.key.length === 1);
@@ -45,7 +39,6 @@ export function isGuardRetiringKey(event: {
   return !["Shift", "Control", "Alt", "Meta", "CapsLock"].includes(event.key);
 }
 
-/** The send's queued writes drain before a keydown or compositionstart, so either proves it. */
 export function markSentTextGuardUserInput(
   guard: SentTextGuard | null,
 ): SentTextGuard | null {
@@ -66,11 +59,8 @@ export function applySentTextGuard(
   guard: SentTextGuard | null,
   write: {
     value: string;
-    /** Autocorrect cannot start from an empty composer, so on one it is stale. */
     replacesText: boolean;
-    /** Undo, redo, or external text; a queued write never reports one. */
     isDeliberate: boolean;
-    /** Stale only when the composition began before the send. */
     isComposition: boolean;
     composerIsEmpty: boolean;
   },
@@ -80,8 +70,7 @@ export function applySentTextGuard(
   if (write.isComposition && !guard.compositionOpen) {
     return { accept: true, guard: null };
   }
-  // Re-typing the whole prompt is only one write when it is one character, so equality alone
-  // would swallow every retry of a "?" or a single emoji.
+  // Equality alone would swallow retries.
   if (guard.texts.includes(write.value)) {
     if (guard.userInputSince) return { accept: true, guard: null };
     return { accept: false, guard };

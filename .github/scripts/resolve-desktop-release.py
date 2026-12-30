@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Select the newest SemVer-tagged desktop release carrying a required asset."""
 
 from __future__ import annotations
 
@@ -46,7 +45,6 @@ def resolve(releases: Any, asset_suffix: str) -> str | None:
 
 
 def fetch_assets(tag: str, repo: str) -> Any:
-    """Asset names for one release, including authorized drafts."""
     result = subprocess.run(
         ["gh", "release", "view", tag, "--repo", repo, "--json", "assets"],
         check = False,
@@ -59,12 +57,7 @@ def fetch_assets(tag: str, repo: str) -> Any:
 
 
 def resolve_newest(releases: Any, asset_suffix: str, fetch) -> str | None:
-    """Newest SemVer release carrying the asset, hydrating one release at a time.
-
-    Newest first and stop on the first match: hydrating every entry cost one
-    subprocess per release per matrix leg, and let a transient lookup on an
-    irrelevant historical release fail a leg whose answer was the newest one.
-    """
+    """Hydrates newest first and stops at the first match, so releases older than it are never looked up."""
     if not isinstance(releases, list):
         raise ValueError("release listing must be a JSON array")
 

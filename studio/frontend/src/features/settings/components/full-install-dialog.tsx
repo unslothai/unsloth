@@ -11,9 +11,13 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { usePlatformStore } from "@/config/env";
+import { isServedByMlx } from "@/features/model-picker/model-config/per-model-config";
+import { fullInstallCommand } from "@/hooks/tauri-repair-context";
 import { useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
 import { useT } from "@/i18n";
+import { isTauri } from "@/lib/api-base";
 import { type ReactElement, useState } from "react";
+import { CommandBlock } from "./agent-command-block";
 import { SettingsRow } from "./settings-row";
 
 export function FullInstallDialog({
@@ -27,6 +31,8 @@ export function FullInstallDialog({
 }): ReactElement {
   const t = useT();
   const cpuTraining = usePlatformStore((s) => s.cpuTraining);
+  const deviceType = usePlatformStore((s) => s.deviceType);
+  const servesMlx = useServesMlx();
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-md">
@@ -36,23 +42,35 @@ export function FullInstallDialog({
             {t(
               cpuTraining
                 ? "settings.general.fullInstall.confirmDescriptionCpu"
-                : "settings.general.fullInstall.confirmDescription",
+                : servesMlx
+                  ? "settings.general.fullInstall.confirmDescriptionMlx"
+                  : "settings.general.fullInstall.confirmDescription",
             )}
           </DialogDescription>
         </DialogHeader>
+        {!isTauri && (
+          <div className="grid min-w-0 gap-2">
+            <p className="text-sm text-muted-foreground">
+              {t("settings.general.fullInstall.runCommand")}
+            </p>
+            <CommandBlock command={fullInstallCommand(deviceType)} />
+          </div>
+        )}
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>
-            {t("common.cancel")}
+            {t(isTauri ? "common.cancel" : "common.close")}
           </Button>
-          <Button
-            onClick={() => {
-              // Closed first, or it would sit on top of the progress screen.
-              onOpenChange(false);
-              onConfirm();
-            }}
-          >
-            {t("settings.general.fullInstall.confirmAction")}
-          </Button>
+          {isTauri && (
+            <Button
+              onClick={() => {
+                // Closed first, or it would sit on top of the progress screen.
+                onOpenChange(false);
+                onConfirm();
+              }}
+            >
+              {t("settings.general.fullInstall.confirmAction")}
+            </Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -63,6 +81,7 @@ export function DesktopInstallTypeControl(): ReactElement | null {
   const t = useT();
   const controller = useFullInstallUpgrade();
   const cpuTraining = usePlatformStore((s) => s.cpuTraining);
+  const servesMlx = useServesMlx();
   const [confirmOpen, setConfirmOpen] = useState(false);
   if (!controller) return null;
 
@@ -73,7 +92,9 @@ export function DesktopInstallTypeControl(): ReactElement | null {
         description={t(
           cpuTraining
             ? "settings.general.fullInstall.descriptionCpu"
-            : "settings.general.fullInstall.description",
+            : servesMlx
+              ? "settings.general.fullInstall.descriptionMlx"
+              : "settings.general.fullInstall.description",
         )}
       >
         <Button size="sm" onClick={() => setConfirmOpen(true)}>
@@ -83,8 +104,14 @@ export function DesktopInstallTypeControl(): ReactElement | null {
       <FullInstallDialog
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
-        onConfirm={() => void controller.repairInstall()}
+        onConfirm={() => void controller.upgradeToFull()}
       />
     </>
+  );
+}
+
+function useServesMlx(): boolean {
+  return usePlatformStore((s) =>
+    isServedByMlx(false, s.deviceType, s.chatOnlyReason, s.mlxInference),
   );
 }

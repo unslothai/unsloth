@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Building the OpenAPI schema must not stall the event loop (#9712). The measured build is a
-sleep of _BUILD_S, so the result does not depend on machine speed."""
-
 from __future__ import annotations
 
 import asyncio
@@ -32,15 +29,12 @@ def main_module():
 
 @pytest.fixture(scope = "module")
 def real_schema(main_module):
-    """The real schema, built before any loop is measured. Generating it holds the GIL in
-    stretches that grow with machine speed (1.6s on a loaded runner, against a 1.5s limit),
-    so it must not run inside the window the probe watches."""
+    """Build the schema first: generating holds the GIL and trips the event-loop probe."""
     return main_module.app.openapi()
 
 
 @pytest.fixture
 def slow_cold_build(main_module, real_schema, monkeypatch):
-    """A cold schema cache whose build sleeps _BUILD_S, returns the real schema, and counts its calls."""
     calls = []
 
     def slow(*args, **kwargs):
@@ -88,7 +82,6 @@ def test_concurrent_cold_fetches_build_once_and_agree(main_module, slow_cold_bui
     assert worst < _BUILD_S / 2
     assert len(slow_cold_build) == 1
     assert len({r.content for r in responses}) == 1
-    # What the chat sidebar reads to decide whether title repair is safe.
     patch = responses[0].json()["components"]["schemas"]["ChatThreadPatch"]["properties"]
     assert {"expectedTitle", "expectedOpeningMessageId"} <= set(patch)
 
@@ -99,7 +92,7 @@ def test_schema_route_keeps_fastapi_behaviour(main_module):
     assert plain.json() == main_module.app.openapi()
     assert "/openapi.json" not in plain.json()["paths"]
 
-    # As FastAPI's own route: a path-stripping proxy's prefix is named in servers.
+    # As FastAPI's route, servers names a path-stripping proxy's prefix.
     prefixed = TestClient(main_module.app, root_path = "/studio").get("/openapi.json").json()
     assert prefixed["servers"][0] == {"url": "/studio"}
     assert "servers" not in main_module.app.openapi()

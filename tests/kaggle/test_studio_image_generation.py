@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A flat frame is a valid PNG, so the verdict is read off the downloaded file, not the record."""
-
 from __future__ import annotations
 
 import ast
@@ -43,8 +41,6 @@ def _png(width: int, height: int, payload: bytes) -> bytes:
 
 
 def test_the_assertion_exists_and_is_off_by_default():
-    """Last priority, and it pulls a diffusion checkpoint the rest of the
-    payload has no use for. A dispatch that wants it says so."""
     assert _body()
     assert "self.assert_image_generation()" in _body("execute")
     assert '"--image-generation",' in SRC
@@ -58,17 +54,13 @@ def test_the_run_is_the_smallest_the_schema_allows():
 
 
 def test_the_size_is_read_from_the_file_and_not_from_the_record():
-    """The gallery record repeats what was asked for. Comparing the request
-    against itself is the vacuity this rule exists against."""
+    """The gallery record echoes the request, so read size from the PNG IHDR."""
     body = _body()
     assert 'int.from_bytes(png[16:20], "big")' in body
     assert 'int.from_bytes(png[20:24], "big")' in body
 
 
 def test_the_ihdr_offsets_are_right():
-    """Executed against a PNG built here, because an off-by-four in a
-    fixed-offset parse reads a plausible number out of the wrong bytes and
-    every other rule still passes."""
     blob = _png(256, 256, zlib.compress(b"\x00" * 16))
     assert int.from_bytes(blob[16:20], "big") == 256
     assert int.from_bytes(blob[20:24], "big") == 256
@@ -78,9 +70,7 @@ def test_the_ihdr_offsets_are_right():
 
 
 def test_a_flat_image_is_a_failure():
-    """A pipeline whose weights never loaded returns a uniform frame, and a
-    uniform frame is a valid PNG of exactly the right size. Every other rule
-    here passes on it."""
+    """Unloaded weights yield a flat frame that passes other rules."""
     func = _func("assert_image_generation")
     assert any(
         isinstance(n, ast.If) and ast.unparse(n.test) == "flat" for n in ast.walk(func)
@@ -96,17 +86,13 @@ def test_the_png_magic_is_checked():
 
 
 def test_the_bytes_are_fetched_raw_rather_than_through_the_json_client():
-    """`Studio.request` decodes to utf-8, which corrupts the bytes this whole
-    assertion is about."""
+    """Studio.request decodes to utf-8, which corrupts image bytes."""
     body = _body()
     assert "urllib.request.urlopen" in body
     assert "self.studio.get(" not in body.split("gallery/{image_id}/file")[0][-400:]
 
 
 def test_the_pipeline_is_unloaded_in_a_finally():
-    """A diffusion pipeline is the largest single thing this payload puts on a
-    T4. Left resident, it takes the card from whatever runs next and that
-    failure lands on the wrong assertion."""
     func = _func("assert_image_generation")
     finals = "\n".join(
         ast.unparse(n) for t in ast.walk(func) if isinstance(t, ast.Try) for n in t.finalbody
@@ -125,8 +111,7 @@ def test_a_load_or_generate_error_is_a_failure_rather_than_a_skip():
 
 
 def test_it_runs_while_the_server_is_still_up():
-    """Image generation must run before the UI phase, which stops the server and refuses every later
-    request."""
+    """The UI phase stops the server for good."""
     run = _body("execute")
     image_at = run.index("self.assert_image_generation()")
     ui_at = run.index("self.assert_chat_ui()")
@@ -137,7 +122,6 @@ def test_it_runs_while_the_server_is_still_up():
 
 
 def test_the_load_is_WAITED_ON_rather_than_assumed_synchronous():
-    """images/load only accepts the request, so wait on images/status for loaded before generating."""
     body = _body()
     assert "/api/inference/images/status" in body
     assert "/api/inference/images/load-progress" in body
@@ -151,9 +135,6 @@ def test_the_load_is_WAITED_ON_rather_than_assumed_synchronous():
 
 
 def test_a_load_that_never_finishes_fails_rather_than_generating_anyway():
-    """The refusal branch. Falling through to `generate` after the deadline
-    reports a 409 under the generation's name, which sends the reader after the
-    wrong component -- which is exactly what happened."""
     func = _func("assert_image_generation")
     src = ast.get_source_segment(SRC, func) or ""
     marker = "never reported loaded within"

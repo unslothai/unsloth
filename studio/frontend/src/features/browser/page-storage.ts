@@ -4,13 +4,13 @@
 export type PageStorageArea = "local" | "session" | "cookie";
 export type PageStorage = Record<PageStorageArea, Array<[string, string]>>;
 
-// Per area and site, in characters, so caches like a site's script store aren't kept.
+// Quota is in characters, per area and site.
 const PAGE_STORAGE_QUOTA = 128 * 1024;
 const MAX_TOTAL_CHARS = 4 * 1024 * 1024;
 
 type Store = { items: Map<string, string>; chars: number };
 
-// In memory only, so nothing outlives the session.
+// Memory only: nothing outlives the session.
 const stores = new Map<string, Store>();
 let totalChars = 0;
 
@@ -38,11 +38,12 @@ export type PageStorageWrite = {
   area: PageStorageArea;
   key: string | null;
   value: string | null;
-  /** What the page asked to store; `value` is what the store kept. */
+  /** What the page asked to store; `value` was kept. */
   requested: string | null;
   from?: unknown;
   url?: string | null;
   seq?: number | null;
+  sameSite?: string | null;
 };
 
 const writeListeners = new Set<(write: PageStorageWrite) => void>();
@@ -52,7 +53,7 @@ export function onPageStorageWrite(listener: (write: PageStorageWrite) => void):
   return () => writeListeners.delete(listener);
 }
 
-/** One change a page made: a null value removes the key, a null key clears the area. */
+/** A null value removes the key; a null key clears the area. */
 export function writePageStorage(
   origin: string,
   tabId: string,
@@ -62,10 +63,11 @@ export function writePageStorage(
   from?: unknown,
   url?: string | null,
   seq?: number | null,
+  sameSite?: string | null,
 ): void {
   save(origin, tabId, area, key, value);
   const kept = key === null ? null : (stores.get(storeKey(origin, tabId, area))?.items.get(key) ?? null);
-  for (const listener of writeListeners) listener({ origin, tabId, area, key, value: kept, requested: value, from, url, seq });
+  for (const listener of writeListeners) listener({ origin, tabId, area, key, value: kept, requested: value, from, url, seq, sameSite });
 }
 
 function evict(): void {
@@ -105,7 +107,6 @@ export function dropTabPageStorage(tabId: string): void {
   }
 }
 
-/** A duplicated tab starts with a copy of the original's sessionStorage, as in a browser. */
 export function copyTabPageStorage(fromTabId: string, toTabId: string): void {
   const prefix = `session ${fromTabId} `;
   for (const [id, store] of Array.from(stores)) {

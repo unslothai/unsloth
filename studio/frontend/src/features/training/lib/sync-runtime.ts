@@ -12,7 +12,7 @@ import {
 export async function syncTrainingRuntimeFromBackend(): Promise<TrainingStatusResponse> {
   const initial = useTrainingRuntimeStore.getState();
   const requestKey = trainingStatusRequestKey(initial);
-  const status = await getTrainingStatus(requestKey);
+  const status = await getTrainingStatus(requestKey, { held: initial });
 
   let runtimeStore = useTrainingRuntimeStore.getState();
   if (!isTrainingStatusRequestCurrent(requestKey, runtimeStore)) {
@@ -27,7 +27,9 @@ export async function syncTrainingRuntimeFromBackend(): Promise<TrainingStatusRe
   }
   const metricsRequestKey = trainingStatusRequestKey(runtimeStore);
   try {
-    const metrics = await getTrainingMetrics(jobId, metricsRequestKey);
+    const metrics = await getTrainingMetrics(jobId, metricsRequestKey, {
+      held: runtimeStore,
+    });
     runtimeStore = useTrainingRuntimeStore.getState();
     if (
       isTrainingStatusRequestCurrent(metricsRequestKey, runtimeStore) &&

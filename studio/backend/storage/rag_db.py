@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every connection loads sqlite-vec; if it fails get_connection raises RagExtensionUnavailable,
-never at import; rag_available reports it; chunks_vec made lazily by ensure_vec"""
+"""Connections load sqlite-vec and raise RagExtensionUnavailable on failure, never at import."""
 
+import importlib.util
 import logging
+import os
 import re
 import sqlite3
 import threading
@@ -17,23 +18,36 @@ logger = logging.getLogger(__name__)
 from storage import sqlite_gate
 from utils.paths import rag_db_path, ensure_dir
 
-# Optional dep: import must never crash this module (imported unconditionally).
-try:
-    import sqlite_vec
-    RAG_AVAILABLE = True
-except Exception as exc:  # noqa: BLE001 - any import failure disables RAG
-    sqlite_vec = None
-    RAG_AVAILABLE = False
-    logger.warning("RAG unavailable: sqlite-vec could not be imported (%s)", exc)
+
+class _SqliteVec:
+    """Not imported: the package loads NumPy, which its SQLite extension does not need."""
+
+    def __init__(self, folder: str) -> None:
+        self._library = os.path.join(folder, "vec0")
+
+    def load(self, conn: sqlite3.Connection) -> None:
+        conn.load_extension(self._library)
+
+
+_spec = importlib.util.find_spec("sqlite_vec")
+RAG_AVAILABLE = _spec is not None and _spec.origin is not None
+sqlite_vec = _SqliteVec(os.path.dirname(_spec.origin)) if RAG_AVAILABLE else None
+if not RAG_AVAILABLE:
+    logger.warning("RAG unavailable: sqlite-vec is not installed")
 
 _RAG_UNAVAILABLE_MSG = "RAG unavailable: sqlite-vec extension could not be loaded"
 
+# unicode61 keeps an unspaced CJK run as one token, so chunks_fts stores each CJK character as its own token.
+CJK = "\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\uff66-\uff9f\U00020000-\U0002fa1f"
+_CJK_CHAR = re.compile(f"[{CJK}]")
+
+
+def fts_text(text: str) -> str:
+    return _CJK_CHAR.sub(r" \g<0> ", text)
+
 
 class RagExtensionUnavailable(RuntimeError):
-    """sqlite-vec is installed but its native library will not load (a missing vec0 binary in the venv is the
-    common macOS case). Subclasses RuntimeError so existing ``except RuntimeError`` callers are unaffected; it
-    exists so a caller can tell "RAG is switched off on this machine" from a real database error and degrade
-    instead of returning 500 on every poll."""
+    """Lets callers tell unavailable RAG from a real database error; stays a RuntimeError."""
 
 
 _schema_lock = threading.Lock()
@@ -43,7 +57,6 @@ _wal_keepers: dict[Path, sqlite3.Connection] = {}
 _wal_keeper_paths: dict[Path, Path] = {}
 _wal_keeper_lock = threading.Lock()
 _wal_keepers_enabled = True
-# Warn once per process: the UI polls the KB list on a timer.
 _unavailable_lock = threading.Lock()
 _unavailable_warned = False
 # Only success is cached, so a one-off failure cannot latch RAG off.
@@ -78,8 +91,6 @@ def rag_available() -> bool:
 
 
 def _ensure_schema(conn: sqlite3.Connection) -> None:
-    """Create the RAG tables if absent (once per process). ``chunks_vec`` is skipped: its column type needs the
-    embedding dim, so ensure_vec() makes it lazily at first ingest."""
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(
         """
@@ -157,6 +168,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             name TEXT NOT NULL,
             root_device INTEGER,
             root_inode INTEGER,
+            root_stable_identity TEXT,
             delete_remove_index INTEGER,
             auto_sync INTEGER NOT NULL DEFAULT 1,
             status TEXT NOT NULL DEFAULT 'pending',
@@ -206,8 +218,11 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             deleted INTEGER NOT NULL DEFAULT 0,
             renamed INTEGER NOT NULL DEFAULT 0,
             failed INTEGER NOT NULL DEFAULT 0,
+            up_to_date INTEGER NOT NULL DEFAULT 0,
+            checked INTEGER NOT NULL DEFAULT 0,
             error TEXT,
             successor_kind TEXT,
+            periodic INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL,
             started_at TEXT,
             completed_at TEXT
@@ -246,24 +261,24 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         );
         """
     )
-    # Lazy upgrade for databases created before project sources existed.
     cols = {r[1] for r in conn.execute("PRAGMA table_info(documents)").fetchall()}
     if "project_id" not in cols:
         conn.execute("ALTER TABLE documents ADD COLUMN project_id TEXT")
-    # NULL = legacy (assumed current); dedupe re-ingests when the embedder changes.
+    # NULL embedding_model means legacy, assumed current.
     if "embedding_model" not in cols:
         conn.execute("ALTER TABLE documents ADD COLUMN embedding_model TEXT")
-    # Folder ownership makes crash cleanup unambiguous without changing retrieval.
     if "linked_folder_id" not in cols:
         conn.execute("ALTER TABLE documents ADD COLUMN linked_folder_id TEXT")
     if "linked_relative_path" not in cols:
         conn.execute("ALTER TABLE documents ADD COLUMN linked_relative_path TEXT")
-    # NULL for everything else and for older archives, which fall back to counting role labels in the rendered text.
+    # NULL, as in older archives, falls back to counting role labels in the rendered text.
     if "archive_messages" not in cols:
         conn.execute("ALTER TABLE documents ADD COLUMN archive_messages INTEGER")
-    # NULL for older archives falls back to created_at ordering; not backfilled, since created_at cannot recover order within a compaction epoch.
+    # Not backfilled: created_at cannot recover order within a compaction epoch.
     if "archive_ordinal" not in cols:
         conn.execute("ALTER TABLE documents ADD COLUMN archive_ordinal INTEGER")
+    if "unread_pages" not in cols:
+        conn.execute("ALTER TABLE documents ADD COLUMN unread_pages TEXT")
     chunk_cols = {r[1] for r in conn.execute("PRAGMA table_info(chunks)").fetchall()}
     if "page_char_start" not in chunk_cols:
         conn.execute("ALTER TABLE chunks ADD COLUMN page_char_start INTEGER")
@@ -271,27 +286,65 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE chunks ADD COLUMN page_char_end INTEGER")
     if "whole_document_token_count" not in chunk_cols:
         conn.execute("ALTER TABLE chunks ADD COLUMN whole_document_token_count INTEGER")
-    # Partial, so it is empty until a chat is compacted and the MAX() that allocates the next ordinal is
-    # an index probe rather than a scan.
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_documents_archive_ordinal "
         "ON documents(scope, archive_ordinal) WHERE archive_ordinal IS NOT NULL"
     )
-    # After the ALTER on older dbs. Partial, so the lexical fast-path gate stays an index probe.
+    # Must run after the ALTER on older dbs.
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_documents_linked_folder "
         "ON documents(linked_folder_id) WHERE linked_folder_id IS NOT NULL"
     )
     ensure_linked_folder_columns(conn)
+    _ensure_fts_scope_index(conn)
+    if conn.execute("PRAGMA user_version").fetchone()[0] < 1:
+        conn.executemany(
+            "UPDATE chunks_fts SET text=? WHERE rowid=?",
+            [
+                (fts_text(text), rowid)
+                for rowid, text in conn.execute("SELECT rowid, text FROM chunks_fts")
+                if text and _CJK_CHAR.search(text)
+            ],
+        )
+        conn.execute("PRAGMA user_version = 1")
+    if conn.execute("PRAGMA user_version").fetchone()[0] < 2:
+        from core.rag.embed_connection import stamp_legacy_identities
+        try:
+            stamp_legacy_identities(conn)
+        except Exception:  # noqa: BLE001 - an unstamped row is only offered for re-embedding
+            logger.warning("Could not stamp connection embedding identities", exc_info = True)
+        conn.execute("PRAGMA user_version = 2")
     conn.commit()
 
 
+# c2 is chunks_fts's scope column; FTS5 never reads this index, so bm25 is unchanged.
+FTS_SCOPE_INDEX = "idx_chunks_fts_content_scope"
+
+
+def _ensure_fts_scope_index(conn: sqlite3.Connection) -> None:
+    columns = [r[1] for r in conn.execute("PRAGMA table_info(chunks_fts)").fetchall()]
+    if columns != ["text", "chunk_id", "scope"]:
+        return
+    try:
+        conn.execute(f"CREATE INDEX IF NOT EXISTS {FTS_SCOPE_INDEX} ON chunks_fts_content(c2)")
+    except sqlite3.OperationalError as exc:
+        logger.info("RAG lexical scope index unavailable (%s)", exc)
+
+
+def fts_scope_index_exists(conn: sqlite3.Connection) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='index' AND name=? "
+            "AND tbl_name='chunks_fts_content'",
+            (FTS_SCOPE_INDEX,),
+        ).fetchone()
+        is not None
+    )
+
+
 def ensure_linked_folder_columns(conn: sqlite3.Connection) -> None:
-    """Add the linked-folder columns a database created by an earlier build is missing. Also called for
-    the metadata connection, which skips _ensure_schema so that scope retirement keeps working when
-    the vector extension cannot load."""
+    """Also run on metadata connections without vec."""
     job_cols = {r[1] for r in conn.execute("PRAGMA table_info(linked_folder_sync_jobs)").fetchall()}
-    # the queued follow-up request; it replaced a flag that only recorded rebuilds
     if job_cols and "successor_kind" not in job_cols:
         conn.execute("ALTER TABLE linked_folder_sync_jobs ADD COLUMN successor_kind TEXT")
         if "rebuild_requested" in job_cols:
@@ -299,12 +352,26 @@ def ensure_linked_folder_columns(conn: sqlite3.Connection) -> None:
                 "UPDATE linked_folder_sync_jobs SET successor_kind='rebuild' "
                 "WHERE rebuild_requested=1"
             )
-    # vanished paths already granted their one grace pass before removal
+    if job_cols and "up_to_date" not in job_cols:
+        conn.execute(
+            "ALTER TABLE linked_folder_sync_jobs ADD COLUMN up_to_date INTEGER NOT NULL DEFAULT 0"
+        )
+    if job_cols and "checked" not in job_cols:
+        conn.execute(
+            "ALTER TABLE linked_folder_sync_jobs ADD COLUMN checked INTEGER NOT NULL DEFAULT 0"
+        )
+    # 1 while only the rescan timer wants the job; 0 once a user asked for it
+    if job_cols and "periodic" not in job_cols:
+        conn.execute(
+            "ALTER TABLE linked_folder_sync_jobs ADD COLUMN periodic INTEGER NOT NULL DEFAULT 0"
+        )
     folder_cols = {r[1] for r in conn.execute("PRAGMA table_info(linked_folders)").fetchall()}
     if folder_cols and "withheld_paths" not in folder_cols:
         conn.execute("ALTER TABLE linked_folders ADD COLUMN withheld_paths TEXT")
     if folder_cols and "failed_files" not in folder_cols:
         conn.execute("ALTER TABLE linked_folders ADD COLUMN failed_files TEXT")
+    if folder_cols and "root_stable_identity" not in folder_cols:
+        conn.execute("ALTER TABLE linked_folders ADD COLUMN root_stable_identity TEXT")
     if folder_cols and "scan_report" not in folder_cols:
         conn.execute("ALTER TABLE linked_folders ADD COLUMN scan_report TEXT")
     if folder_cols and "last_change_at" not in folder_cols:
@@ -317,8 +384,7 @@ def reset_schema_state_for_tests() -> None:
 
 
 class _ReusedConnection(sqlite_gate.GatedConnection):
-    """Shared by a reuse_connections() block: close() rolls back the uncommitted rest (what a real close
-    discards) and keeps the connection open."""
+    """close() rolls back uncommitted work but keeps the shared connection open."""
 
     _reuse_slot = None
 
@@ -371,8 +437,7 @@ _reuse_state = threading.local()
 
 
 def release_reused() -> None:
-    """Close this thread's idle shared connection before file work or waits, so an account rename on
-    Windows sees the same open handles as without the block. No-op outside a block or while checked out."""
+    """Call before file work or waits, so an account rename on Windows sees no extra open handle."""
     slot = getattr(_reuse_state, "slot", None)
     if slot is not None and slot.conn is not None and not slot.checked_out:
         slot.discard()
@@ -380,9 +445,6 @@ def release_reused() -> None:
 
 @contextmanager
 def reuse_connections():
-    """On this thread, get_connection() reuses one connection (a fresh open costs ~0.5 ms) unless it is
-    still checked out, then opens a normal one. Callers commit and close as before. Nested blocks share
-    the outer one, which closes it."""
     if getattr(_reuse_state, "slot", None) is not None:
         yield
         return
@@ -395,8 +457,13 @@ def reuse_connections():
         slot.discard()
 
 
+def _apply_wal_synchronous(conn: sqlite3.Connection, db_path: Path) -> None:
+    # As for studio.db: every archived turn is a commit, and each one waited for the disk.
+    key = sqlite_gate.file_identity(db_path) if sqlite_gate.setup_once_enabled() else None
+    sqlite_gate.apply_wal_synchronous(conn, key)
+
+
 def get_connection() -> sqlite3.Connection:
-    """Open rag.db (WAL + sqlite-vec loaded, schema created once). Raises if the extension is unavailable."""
     global _extension_loaded
     if not RAG_AVAILABLE:
         raise RagExtensionUnavailable(_RAG_UNAVAILABLE_MSG)
@@ -405,14 +472,15 @@ def get_connection() -> sqlite3.Connection:
     ensure_dir(db_path.parent)
     slot = getattr(_reuse_state, "slot", None)
     conn = slot.checkout(db_path) if slot is not None else None
-    if conn is None:
+    opened = conn is None
+    if opened:
         adopt = slot is not None and slot.conn is None
         if adopt:
             conn = sqlite_gate.connect(db_path, factory = _ReusedConnection)
         else:
             conn = sqlite_gate.connect(db_path)
         conn.row_factory = sqlite3.Row
-        # Wait for a lock instead of erroring: figure-heavy ingests hold connections across many seconds.
+        # Figure-heavy ingests hold connections across many seconds.
         conn.execute("PRAGMA busy_timeout = 5000")
         try:
             conn.enable_load_extension(True)
@@ -425,7 +493,7 @@ def get_connection() -> sqlite3.Connection:
         if adopt:
             slot.conn, slot.db_path, slot.checked_out = conn, db_path, True
             conn._reuse_slot = slot
-    # Set before the schema step: the library loaded, whatever the db does next. Monotonic, no lock.
+    # Set before the schema step; monotonic, so no lock.
     _extension_loaded = True
 
     if db_path not in _schema_ready:
@@ -439,6 +507,8 @@ def get_connection() -> sqlite3.Connection:
                     conn.close()
                     raise
     try:
+        if opened:
+            _apply_wal_synchronous(conn, db_path)
         _ensure_wal_keeper(db_path)
     except Exception:
         conn.close()
@@ -447,15 +517,14 @@ def get_connection() -> sqlite3.Connection:
 
 
 def get_metadata_connection() -> sqlite3.Connection:
-    """Open rag.db without loading sqlite-vec. This connection is only for ordinary SQLite metadata
-    tables. It lets lifecycle tombstones remain writable when the optional native vector extension
-    is temporarily unavailable. Callers must not query or mutate the vec0 virtual table."""
+    """No sqlite-vec, so tombstones stay writable; do not touch vec0 tables."""
     db_path = rag_db_path()
     ensure_dir(db_path.parent)
     conn = sqlite_gate.connect(db_path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 5000")
     try:
+        _apply_wal_synchronous(conn, db_path)
         _ensure_wal_keeper(db_path)
     except Exception:
         conn.close()
@@ -489,7 +558,7 @@ def _ensure_wal_keeper(db_path: Path) -> None:
 
 
 def _account_retired() -> bool:
-    # Under _wal_keeper_lock: a late open must not recreate a keeper retirement closed (blocks the Windows rename).
+    # Needs _wal_keeper_lock: a late open must not recreate a retired keeper (blocks Windows rename).
     from utils.account_context import is_owner_context
 
     if is_owner_context():
@@ -500,7 +569,6 @@ def _account_retired() -> bool:
 
 
 def start_wal_keepers() -> None:
-    """Enable lazy keepers for a new backend lifespan without initializing RAG."""
     global _wal_keepers_enabled
     with _wal_keeper_lock:
         _wal_keepers_enabled = True
@@ -514,7 +582,6 @@ def _close_keeper(conn: sqlite3.Connection) -> None:
 
 
 def close_wal_keeper_for(path: str | Path) -> None:
-    """Release one account's RAG database before its directories are retired."""
     resolved = Path(path).resolve()
     with _wal_keeper_lock:
         keeper = _wal_keepers.pop(resolved, None)
@@ -526,7 +593,6 @@ def close_wal_keeper_for(path: str | Path) -> None:
 
 
 def close_wal_keeper() -> None:
-    """Release all keepers; late workers cannot reopen them after shutdown."""
     global _wal_keepers_enabled
     with _wal_keeper_lock:
         _wal_keepers_enabled = False
@@ -537,7 +603,6 @@ def close_wal_keeper() -> None:
 
 
 def vec_table_dim(conn: sqlite3.Connection) -> int | None:
-    """Embedding width baked into ``chunks_vec``, or None when absent."""
     row = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='chunks_vec'"
     ).fetchone()
@@ -547,7 +612,7 @@ def vec_table_dim(conn: sqlite3.Connection) -> int | None:
     return int(m.group(1)) if m else None
 
 
-# Prefixed to the identity of a document whose vectors were dropped, so it matches no embedder.
+# Prefixed to a dropped document's embedder identity, so it matches no embedder.
 VECTORS_DROPPED = "vectors-dropped:"
 
 
@@ -556,11 +621,7 @@ def ensure_vec(
     dim: int,
     writing: str | None = None,
 ) -> None:
-    """Create the dense ``chunks_vec`` table once the embedding dim is known (vec0 bakes it into the column
-    type). A width change (embedding model switched in Settings) drops the table: the old vectors live in a
-    foreign space and would only block inserts. Lexical search keeps serving the old chunks, and every
-    document but ``writing``, completed or not (ingestion commits its vectors before completing), gets
-    ``VECTORS_DROPPED`` prefixed to its identity until it writes vectors again or is re-embedded."""
+    """A dim change drops chunks_vec and tags all documents but `writing`, even unfinished ones, VECTORS_DROPPED."""
     existing = vec_table_dim(conn)
     if existing is not None and existing != int(dim):
         logger.warning(
@@ -589,7 +650,6 @@ def ensure_vec(
 
 
 def restore_dropped_identity(conn: sqlite3.Connection, document_id: str) -> None:
-    """Undo ``ensure_vec``'s prefix once ``document_id`` has written vectors into the current table."""
     conn.execute(
         "UPDATE documents SET embedding_model=NULLIF(substr(embedding_model, ?), '') "
         "WHERE id=? AND embedding_model LIKE ?",
@@ -597,36 +657,57 @@ def restore_dropped_identity(conn: sqlite3.Connection, document_id: str) -> None
     )
 
 
+def mark_vectors_dropped(conn: sqlite3.Connection, document_id: str) -> None:
+    conn.execute(
+        "UPDATE documents SET embedding_model=? || COALESCE(embedding_model, '') "
+        "WHERE id=? AND COALESCE(embedding_model, '') NOT LIKE ?",
+        (VECTORS_DROPPED, document_id, VECTORS_DROPPED + "%"),
+    )
+
+
 def vec_table_exists(conn: sqlite3.Connection) -> bool:
-    """True if the dense ``chunks_vec`` table exists."""
     row = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunks_vec'"
     ).fetchone()
     return row is not None
 
 
+# Under the oldest SQLITE_MAX_VARIABLE_NUMBER (999).
+_DOC_ID_BATCH = 900
+
+
+def _id_batches(ids):
+    ids = list(dict.fromkeys(ids))
+    for start in range(0, len(ids), _DOC_ID_BATCH):
+        batch = ids[start : start + _DOC_ID_BATCH]
+        yield batch, ",".join("?" * len(batch))
+
+
 def _delete_document_chunks(conn, document_id: str) -> None:
-    """Delete a document's chunk rows (chunks/chunks_fts/chunks_vec), keeping the documents row. Used when
-    reconciling a half-ingested doc to failed: retrieval filters by scope not status, so leftover chunks would
-    stay citable."""
-    if (
-        conn.execute("SELECT 1 FROM chunks WHERE document_id=? LIMIT 1", (document_id,)).fetchone()
-        is None
-    ):
-        return
-    # chunk_id is unindexed in fts5 and vec0: one IN scan per table, not one scan per chunk.
-    owned = "SELECT id FROM chunks WHERE document_id=?"
-    conn.execute(f"DELETE FROM chunks_fts WHERE chunk_id IN ({owned})", (document_id,))
-    if vec_table_exists(conn):
-        conn.execute(f"DELETE FROM chunks_vec WHERE chunk_id IN ({owned})", (document_id,))
-    conn.execute("DELETE FROM chunks WHERE document_id=?", (document_id,))
+    _delete_documents_chunks(conn, [document_id])
+
+
+def _delete_documents_chunks(
+    conn,
+    document_ids,
+    *,
+    vec: bool = True,
+) -> None:
+    """chunk_id is unindexed in fts5 and vec0, so scan once per id batch, not per document."""
+    has_vec = None if vec else False
+    for batch, marks in _id_batches(document_ids):
+        owned = f"SELECT id FROM chunks WHERE document_id IN ({marks})"
+        if conn.execute(f"{owned} LIMIT 1", batch).fetchone() is None:
+            continue
+        conn.execute(f"DELETE FROM chunks_fts WHERE chunk_id IN ({owned})", batch)
+        if has_vec is None:
+            has_vec = vec_table_exists(conn)
+        if has_vec:
+            conn.execute(f"DELETE FROM chunks_vec WHERE chunk_id IN ({owned})", batch)
+        conn.execute(f"DELETE FROM chunks WHERE document_id IN ({marks})", batch)
 
 
 def reconcile_orphaned_ingestion_jobs() -> int:
-    """Fail ingestion jobs/documents left mid-flight by a crash so they stop showing as stuck
-    "processing" and become re-ingestible. Work owned by another live backend is left alone until
-    its lease expires. No-op without RAG. Returns the number of jobs reset."""
-    # rag_available(): the package may be installed without the vec0 binary.
     if not rag_available():
         return 0
     conn = get_connection()
@@ -646,7 +727,7 @@ def reconcile_orphaned_ingestion_jobs() -> int:
                 "SELECT status FROM documents WHERE id=?", (row["document_id"],)
             ).fetchone()
             if doc is not None and doc["status"] == "completed":
-                # Indexed before the crash but job row not retired: mark completed and keep chunks, so a searchable document is not shown as a failed ingestion.
+                # A completed document keeps its chunks; only its job row was not retired before the crash.
                 conn.execute(
                     "UPDATE ingestion_jobs SET status='completed', stage='done', "
                     "progress=1.0, error=NULL WHERE id=?",

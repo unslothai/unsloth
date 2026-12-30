@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The httpx client must follow the opt-in switch live, or it refuses connections the owner allowed."""
-
 from pathlib import Path
 import sys
 
@@ -53,8 +51,7 @@ def client_as(account):
 
 
 def is_pinned(client) -> bool:
-    """Public-only. Exact type: the allowed-private screen subclasses this, so isinstance would
-    call that pinned too and every assertion below would stop meaning anything."""
+    """Exact type: isinstance would also match the allowed-private screen."""
     return type(getattr(client, "_transport", None)) is external_provider._PinnedPublicTransport
 
 
@@ -69,7 +66,6 @@ def test_managed_account_is_pinned_by_default(switch):
 
 
 def test_managed_account_stops_being_held_to_public_when_allowed(switch):
-    """The public pin comes off; a screen that still refuses metadata replaces it."""
     switch["allowed"] = True
     client = client_as(ALICE)
     assert not is_pinned(client)
@@ -78,7 +74,6 @@ def test_managed_account_stops_being_held_to_public_when_allowed(switch):
 
 
 def test_the_choice_follows_a_live_flip(switch):
-    """A stale module-level singleton must not outlive the setting that selected it."""
     assert is_pinned(client_as(ALICE))
     switch["allowed"] = True
     assert isinstance(client_as(ALICE)._transport, external_provider._PinnedNonMetadataTransport)
@@ -87,13 +82,11 @@ def test_the_choice_follows_a_live_flip(switch):
 
 
 def test_the_pinning_client_is_reused_not_rebuilt(switch):
-    """Rebuilding per call would drop every pooled connection."""
     assert client_as(ALICE) is client_as(ALICE)
 
 
 def test_two_managed_accounts_never_share_a_client(switch):
-    """httpx persists cookies per client, so one shared by two accounts carries a gateway
-    session from one to the other. https://www.python-httpx.org/advanced/clients/"""
+    """httpx keeps cookies per client, so accounts sharing one would leak sessions."""
     for allowed in (False, True):
         switch["allowed"] = allowed
         alice, bob = client_as(ALICE), client_as(BOB)
@@ -107,8 +100,7 @@ def test_two_managed_accounts_never_share_a_client(switch):
 
 
 def test_an_unbound_thread_defaults_to_owner(switch):
-    """The account ContextVar fails open: a worker thread that forgot run_as reads as the owner.
-    Unchanged by the switch, and load-bearing for any _client() caller off the request path."""
+    """ContextVar fails open to owner; off-path _client() relies on it."""
     import threading
 
     seen = []
@@ -127,7 +119,6 @@ def test_an_unbound_thread_defaults_to_owner(switch):
 
 
 def test_the_allowed_client_is_never_the_owners_object(switch):
-    """An httpx client carries a cookie jar, so sharing the object shares Set-Cookie across accounts."""
     switch["allowed"] = True
     managed = client_as(ALICE)
     assert managed is not external_provider._http_client
@@ -141,7 +132,6 @@ def test_the_allowed_client_is_never_the_owners_object(switch):
 
 
 def test_the_allowed_client_still_screens_every_connection(switch):
-    """The switch opens private addresses, not the host's credentials endpoint."""
     switch["allowed"] = True
     managed = client_as(ALICE)
     transport = managed._transport
@@ -162,8 +152,6 @@ def test_the_allowed_client_still_screens_every_connection(switch):
 
 
 def test_a_retired_account_stops_being_held(switch):
-    """Deleting an account has to drop its clients, or the cache is bounded by accounts ever
-    created rather than accounts that exist, and a deleted one's cookie jar outlives it."""
     for allowed in (False, True):
         switch["allowed"] = allowed
         client_as(ALICE)
@@ -177,7 +165,6 @@ def test_a_retired_account_stops_being_held(switch):
 
 
 def test_account_retirement_calls_it(switch):
-    """The route is where it has to happen; a helper nobody calls fixes nothing."""
     import inspect
 
     import routes.accounts as accounts_routes
@@ -187,8 +174,6 @@ def test_account_retirement_calls_it(switch):
 
 
 def test_a_request_after_retirement_is_served_but_not_cached(switch):
-    """A request that authenticated before deletion can reach _client() after the sweep; it
-    gets a working client, and nothing is left behind for an account nothing sweeps again."""
     client_as(ALICE)
     external_provider.retire_account_clients(ALICE.account_id)
 
@@ -199,8 +184,7 @@ def test_a_request_after_retirement_is_served_but_not_cached(switch):
 
 
 def test_retirement_from_a_worker_thread_closes_on_the_owning_loop(switch):
-    """Deletion is a synchronous route, so it runs with no loop of its own. Dropping the last
-    reference does not close an httpx pool; the close has to reach the loop that opened it."""
+    """Dropping the last reference won't close an httpx pool; close it on its loop."""
     import asyncio
     import threading
 
@@ -234,8 +218,6 @@ async def _make_client_as(account):
 
 
 def test_reactivation_lifts_the_tombstone(switch):
-    """A delete that failed leaves the account disabled and reactivatable; a tombstone left
-    behind would mean a fresh client per request forever after."""
     client_as(ALICE)
     external_provider.retire_account_clients(ALICE.account_id)
     assert client_as(ALICE) is not client_as(ALICE)

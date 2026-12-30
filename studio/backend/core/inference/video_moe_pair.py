@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pairs the two expert files of a dual-expert (Wan2.2-A14B) video DiT by high/low noise token;
-high-noise is transformer, low-noise is transformer_2."""
+"""Wan2.2-A14B experts: high noise is transformer, low noise is transformer_2."""
 
 from __future__ import annotations
 
@@ -10,7 +9,6 @@ import re
 from pathlib import Path
 from typing import Any, Optional
 
-# "high_noise", "high-noise", "high noise", "highnoise" / "HighNoise": the noise word follows directly.
 _EXPERT_RE = re.compile(r"(high|low)([_\- ]?noise)", re.IGNORECASE)
 
 
@@ -23,7 +21,6 @@ def _swap_case(word: str, like: str) -> str:
 
 
 def moe_expert_of(filename: Optional[str]) -> Optional[str]:
-    """``"high"`` or ``"low"`` for an expert file name, else None (no token, or both kinds)."""
     if not filename:
         return None
     kinds = {m.group(1).lower() for m in _EXPERT_RE.finditer(str(filename))}
@@ -31,7 +28,6 @@ def moe_expert_of(filename: Optional[str]) -> Optional[str]:
 
 
 def moe_partner_filename(filename: Optional[str]) -> Optional[str]:
-    """The other expert's path (folder components included), or None when the name pairs nothing."""
     expert = moe_expert_of(filename)
     if expert is None:
         return None
@@ -40,7 +36,6 @@ def moe_partner_filename(filename: Optional[str]) -> Optional[str]:
 
 
 def moe_expert_pair(filename: Optional[str]) -> Optional[tuple[str, str]]:
-    """``(high, low)`` file names for either expert's name, or None."""
     partner = moe_partner_filename(filename)
     if partner is None:
         return None
@@ -50,8 +45,6 @@ def moe_expert_pair(filename: Optional[str]) -> Optional[tuple[str, str]]:
 
 
 def moe_pick_pairs(fam: Any, *names: Optional[str]) -> bool:
-    """Whether a single-file / GGUF pick of ``fam`` is loadable: any single-DiT family, or a dual-expert
-    one whose name pairs its partner expert."""
     if not getattr(fam, "is_moe", False):
         return True
     return any(moe_partner_filename(Path(str(n)).name if n else None) for n in names if n)

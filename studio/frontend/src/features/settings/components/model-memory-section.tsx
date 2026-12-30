@@ -30,6 +30,7 @@ import {
   type MultiModelMode,
   isMultiModelMode,
   keepsModelsLoaded,
+  enableSwitchingForMultiModel,
   loadMultiModelMode,
   updateMultiModelMode,
 } from "../api/multi-model";
@@ -147,6 +148,9 @@ export function ModelMemorySection({
         .setKeepModelsLoaded(keepsModelsLoaded(saved));
       if (wasKeeping && !keepsModelsLoaded(saved)) {
         void resyncInferenceStatusAfterKeptModelsUnload();
+      }
+      if (!wasKeeping && keepsModelsLoaded(saved)) {
+        void enableSwitchingForMultiModel().catch(() => undefined);
       }
     } catch (saveError) {
       setError(

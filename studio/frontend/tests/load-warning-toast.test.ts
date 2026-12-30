@@ -7,7 +7,6 @@ import test from "node:test";
 
 import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
-import { skillLoadCardEvent } from "../src/features/chat/api/skill-load-event.ts";
 
 register("./helpers/toast-resolver.mjs", import.meta.url);
 
@@ -30,11 +29,12 @@ function chatApi(body: Record<string, unknown>) {
   const module = loadWithStubs<ChatApi>(
     new URL("../src/features/chat/api/chat-api.ts", import.meta.url),
     {
-      "./skill-load-event": { skillLoadCardEvent },
+      "./chat-generation-api": { normalizeChatGenerationChunkPayload: (frame: unknown) => frame },
       "./thread-read-cache.ts": loadWithStubs(
         new URL("../src/features/chat/api/thread-read-cache.ts", import.meta.url),
         {},
       ),
+      "@/lib/sse-framing": loadWithStubs(new URL("../src/lib/sse-framing.ts", import.meta.url), {}),
       "@/features/auth": {
         authFetch: async () => ({
           status: 200,
@@ -56,11 +56,18 @@ function chatApi(body: Record<string, unknown>) {
       },
       "../lib/load-request": loadWithStubs(
         new URL("../src/features/chat/lib/load-request.ts", import.meta.url),
-        { "./server-tuning-fields": {} },
+        {
+          "./server-tuning-fields": {},
+          "../../../lib/managed-engine.ts": loadWithStubs(
+            new URL("../src/lib/managed-engine.ts", import.meta.url),
+            {},
+          ),
+        },
       ),
       "./generation-length.ts": {},
       "./gguf-variants-request": {},
       "./padded-response": { assertCompletedPaddedBody: () => {} },
+      "../utils/chat-edited-sampling-keys": { copyChatEditedSamplingKeys: () => {} },
       "@/features/hf-auth": { prepareHfTokenForUse: async () => ({ proceed: true }) },
       "@/features/igpu-carveout": {
         dismissCarveoutAdviceForModel: () => {},

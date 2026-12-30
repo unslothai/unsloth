@@ -16,6 +16,8 @@ from core.inference.chat_template_helpers import (
     tts_voice_options,
 )
 
+from ._stub_unsloth import stubbed_unsloth
+
 
 def test_only_orpheus_offers_voices():
     (option,) = tts_voice_options("snac")
@@ -50,7 +52,8 @@ def test_an_unknown_voice_is_a_client_error():
 
 def test_transformers_orpheus_prompt_carries_the_voice(monkeypatch):
     pytest.importorskip("peft")
-    from core.inference.inference import InferenceBackend
+    with stubbed_unsloth():
+        from core.inference.inference import InferenceBackend
 
     backend = InferenceBackend.__new__(InferenceBackend)
     import threading
@@ -135,3 +138,15 @@ def test_speech_api_voice_maps_to_a_listed_speaker():
         payload = SimpleNamespace(audio_options = sent)
         _apply_builtin_voice(payload, voice, options)
         assert payload.audio_options == expected
+
+
+def test_builtin_voice_maps_on_an_audio_cpp_voice_row():
+    from routes.inference import _apply_builtin_voice
+
+    options = [
+        {"name": "voice", "type": "enum", "values": ["vivian", "ryan"], "default": "vivian"},
+        {"name": "speed", "type": "float", "values": None},
+    ]
+    payload = SimpleNamespace(audio_options = {"speed": 1.2})
+    _apply_builtin_voice(payload, "ryan", options)
+    assert payload.audio_options == {"speed": 1.2, "voice": "ryan"}

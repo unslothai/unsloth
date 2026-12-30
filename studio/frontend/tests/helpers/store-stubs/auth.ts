@@ -9,7 +9,6 @@ export type AuthFetchHandler = (
 
 let handler: AuthFetchHandler | null = null;
 
-/** Answer authFetch from `next`; null restores the failing default. */
 export function setAuthFetchHandler(next: AuthFetchHandler | null): void {
   handler = next;
 }
@@ -17,6 +16,10 @@ export function setAuthFetchHandler(next: AuthFetchHandler | null): void {
 export function authFetch(input: string, init?: RequestInit): Promise<Response> {
   if (!handler) throw new Error("authFetch: no network in tests");
   return Promise.resolve(handler(input, init));
+}
+
+export function getAuthSessionEpoch(): number {
+  return 0;
 }
 
 export async function prepareHfTokenForUse(): Promise<null> {

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Provider streams must not forge UI control frames; the plain relay and tool loop share one filter."""
-
 from __future__ import annotations
 
 import asyncio
@@ -30,6 +28,7 @@ from core.inference.sse_control_frames import sanitize_provider_sse_line
         "reasoning_summary",
         "context_usage",
         "generation_progress",
+        "admission_status",
     ],
 )
 def test_every_control_type_is_dropped(frame_type):
@@ -47,8 +46,10 @@ def test_every_control_type_is_dropped(frame_type):
         "_reasoningDurationMs",
         "_contextUsage",
         "_generationProgress",
+        "_admissionStatus",
         "_mcp_provenance",
         "quote_cut",
+        "repeating",
     ],
 )
 def test_every_studio_private_key_is_stripped(key):
@@ -62,11 +63,7 @@ def test_every_studio_private_key_is_stripped(key):
 
 
 def test_an_ordinary_chunk_is_relayed_byte_for_byte():
-    """The common case must not pay a re-encode, and must not be re-ordered.
-
-    Rewriting every chunk would also normalise key order and separators, which
-    silently changes bytes the client and the API monitor both parse.
-    """
+    """Clients and monitors parse the exact bytes."""
     line = 'data: {"id": "x", "choices": [{"index": 0, "delta": {"content": "hi"}}]}'
 
     assert sanitize_provider_sse_line(line) is line
@@ -174,7 +171,7 @@ def test_non_object_and_non_data_lines_pass_through(line):
 
 
 def test_a_function_named_tool_end_is_not_a_control_frame():
-    """The control filter keys on the frame's own type, so a tool call named tool_end is not dropped."""
+    """The control filter keys on the frame's own type, not a tool call's function name."""
     line = "data: " + json.dumps(
         {
             "choices": [
@@ -207,7 +204,7 @@ def test_a_control_type_riding_a_usage_chunk_keeps_the_usage():
 
 
 def test_a_mid_stream_error_event_still_reaches_the_client():
-    """Providers really do report failures as a 200 plus an SSE error event."""
+    """Providers report failures as a 200 plus an SSE error event."""
     line = 'data: {"error": {"message": "rate limited"}}'
 
     assert sanitize_provider_sse_line(line) is line
@@ -256,7 +253,7 @@ def _stream(monkeypatch, body: str) -> list[str]:
 
 
 def test_a_forged_card_never_survives_the_plain_relay(monkeypatch):
-    """A forged tool_end card must never survive the plain relay, since no tools ran on that request."""
+    """No tools ran on a plain relay request."""
     forged = {
         "type": "tool_end",
         "tool_name": "python",
@@ -339,7 +336,7 @@ def test_the_plain_relay_normalizes_ollama_reasoning(monkeypatch):
 
 
 def test_a_retained_hosted_tool_result_survives_the_studio_loop():
-    """A retained hosted-tool result is this server's own frame; the loop must not drop it as a forgery."""
+    """A retained hosted-tool result is this server's own frame, not a forgery."""
     import asyncio
     import json
     import threading

@@ -1,9 +1,29 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+export function canChooseImageEncoder(plan: {
+  reused_text_encoder?: "fp8" | null;
+  plan_failed?: boolean;
+  incompatible_reason?: string | null;
+}): boolean {
+  return plan.reused_text_encoder === "fp8" && !plan.plan_failed && !plan.incompatible_reason;
+}
+
+const INT8_ENCODER = /(?:^|[-/])text_encoder-INT8-ConvRot\.safetensors$/i;
+
+export function isInt8EncoderUpgrade(
+  plan: { plan_failed?: boolean; incompatible_reason?: string | null; reused_text_encoder?: string | null },
+  entries: readonly { files: readonly string[]; bytes: number }[],
+): boolean {
+  if (plan.plan_failed || plan.incompatible_reason || plan.reused_text_encoder) {
+    return false;
+  }
+  return entries.every((entry) => Number.isFinite(entry.bytes) && entry.bytes > 0) &&
+    entries.some((entry) => entry.files.some((file) => INT8_ENCODER.test(file)));
+}
+
 type DiffusionPickSource = "hub" | "lora" | "exported" | "local" | "external";
 
-/** `displayRepoId` keeps the logical id for planning. */
 export function diffusionPipelineLoadTarget(
   model: string,
   meta: { loadId?: string | null; source: DiffusionPickSource },
@@ -14,7 +34,36 @@ export function diffusionPipelineLoadTarget(
     : { repoId: model, source: meta.source, onDevice: meta.source === "local" };
 }
 
-/** A pinned snapshot is already on disk (and its revision may move), so only companions and a hosted denoiser, which it lacks, download. */
+export function needsOnlyAssets(entries: readonly { checkpoint?: boolean }[]): boolean {
+  return entries.length > 0 && entries.every((entry) => entry.checkpoint === false);
+}
+
+export function stagedDownloadLabel(
+  entries: readonly { repoId: string; bytes: number; checkpoint?: boolean }[],
+  selected: string,
+): string {
+  return needsOnlyAssets(entries)
+    ? `required files for ${selected}`
+    : stagedDownloadRepoId(entries, selected);
+}
+
+export function stagedDownloadRepoId(
+  entries: readonly { repoId: string; bytes: number; checkpoint?: boolean }[],
+  fallback: string,
+): string {
+  const picked = fallback.trim().toLowerCase();
+  const own = entries.find((e) => e.repoId.toLowerCase() === picked);
+  if (own) return own.repoId;
+  const checkpoint = entries.find((e) => e.checkpoint);
+  if (checkpoint) return checkpoint.repoId;
+  const largest = entries.reduce<(typeof entries)[number] | null>(
+    (best, e) => (best === null || e.bytes > best.bytes ? e : best),
+    null,
+  );
+  return largest?.repoId ?? fallback;
+}
+
+/** A pinned snapshot is already on disk, so only companions and a hosted denoiser download. */
 export function diffusionStagingEntries(
   entries: readonly {
     repo_id: string;

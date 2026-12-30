@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Kaggle T4 Wan crash: streamed untiled decode OOM, non-finite clip, fp32 rerun on non-finite latents."""
-
 from __future__ import annotations
 
 import ast
@@ -54,8 +52,10 @@ def _vae():
     return vae
 
 
-def _stack(monkeypatch):
+def _stack(monkeypatch, pair = False):
     monkeypatch.setattr(U, "_free_bytes", lambda device: 100 * 2**30)
+    # Two frames per call is forced past its NVIDIA sm80+ default; otherwise pin one frame.
+    monkeypatch.setenv(U.PAIR_FRAMES_ENV, "force" if pair else "0")
     vae = _vae()
     pipe = types.SimpleNamespace(vae = vae, video_processor = VideoProcessor(vae_scale_factor = 8))
     assert U.install_untiled_decode(pipe, FAMILY)
@@ -93,7 +93,6 @@ Z = torch.randn(1, 4, 3, 40, 40, generator = torch.Generator().manual_seed(1))
 
 
 def test_streamed_render_untiled_oom_is_handled_by_the_gate(monkeypatch):
-    """Fail-before: the wrapper hid the gate, so every later render OOMed again."""
     pipe, vae, fired = _stack(monkeypatch)
     out = _render(pipe, Z)
     assert fired == [True] and bool(torch.isfinite(out).all())
@@ -107,7 +106,7 @@ def test_streamed_render_untiled_oom_is_handled_by_the_gate(monkeypatch):
 
 
 def test_streamed_render_leaves_the_oom_scope_installed(monkeypatch):
-    """Fail-before: the scope reinstalled itself above the per-render wrapper, which hooks() then dropped."""
+    """The OOM scope must not reinstall above the per-render wrapper, which hooks() then drops."""
     pipe, vae, fired = _stack(monkeypatch)
     fired.append(True)
     _render(pipe, Z)
@@ -219,3 +218,18 @@ def test_video_speed_layer_gets_the_logger():
         if isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "run_speed_layer"
     ]
     assert calls and all(any(k.arg == "logger" for k in c.keywords) for c in calls)
+
+
+def test_pair_frames_oom_retries_one_frame_untiled(monkeypatch):
+    pipe, vae, fired = _stack(monkeypatch, pair = True)
+    out = _render(pipe, Z)
+    stats = _gate_stats(vae)
+    assert fired == [True]
+    assert stats["paired"] == 0 and stats["untiled"] == 1 and stats["tiled"] == 0
+    ref = _vae()
+    ref.disable_tiling()
+    with torch.inference_mode():
+        want = ref.decode(Z, return_dict = False)[0]
+    assert torch.equal(out, want)
+    _render(pipe, Z)
+    assert stats["paired"] == 0 and stats["untiled"] == 2

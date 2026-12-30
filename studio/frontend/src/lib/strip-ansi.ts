@@ -57,12 +57,12 @@ function consumeStringControl(
       if (cursor + 1 < text.length && text.charCodeAt(cursor + 1) === 0x5c) {
         return cursor + 2;
       }
-      // Preserve a new escape introducer so the outer scanner can consume it.
+      // Leave the new ESC for the outer scanner.
       break;
     }
     cursor += 1;
   }
-  // Unterminated string controls are intentionally hidden while streaming.
+  // Unterminated string controls stay hidden while streaming.
   return cursor;
 }
 
@@ -74,11 +74,22 @@ function consumeCsi(text: string, afterIntro: number): number {
   ) {
     cursor += 1;
   }
-  // An aborted CSI leaves the cursor on the offending byte so the next sequence is not swallowed.
+  // An aborted CSI stops at the bad byte so the next sequence survives.
   if (cursor < text.length && isCsiFinal(text.charCodeAt(cursor))) {
     cursor += 1;
   }
   return cursor;
+}
+
+const SPECIAL = /[\x18\x1a\x1b\x80-\x9f]/g;
+
+function isSpecial(code: number): boolean {
+  return (
+    code === ESC ||
+    code === CAN ||
+    code === SUB ||
+    (code >= 0x80 && code <= 0x9f)
+  );
 }
 
 export function stripAnsi(text: string): string {
@@ -109,8 +120,17 @@ export function stripAnsi(text: string): string {
       continue;
     }
     if (code !== ESC) {
-      out += text[index] ?? "";
-      index += 1;
+      let stop = index + 1;
+      const limit = Math.min(text.length, index + 32);
+      while (stop < limit && !isSpecial(text.charCodeAt(stop))) {
+        stop += 1;
+      }
+      if (stop === limit && stop < text.length) {
+        SPECIAL.lastIndex = stop;
+        stop = SPECIAL.exec(text)?.index ?? text.length;
+      }
+      out += stop === index + 1 ? text[index] : text.slice(index, stop);
+      index = stop;
       continue;
     }
     if (index + 1 >= text.length) {
@@ -167,10 +187,22 @@ export function tailToolOutput(text: string): ToolOutputTail {
   let visible = text;
   let hiddenLines = 0;
   let hiddenChars = 0;
-  const lines = visible.split("\n");
-  if (lines.length > TAIL_LINES) {
-    hiddenLines = lines.length - TAIL_LINES;
-    visible = lines.slice(hiddenLines).join("\n");
+  let cut = text.length;
+  let found = 0;
+  while (found < TAIL_LINES) {
+    cut = cut > 0 ? text.lastIndexOf("\n", cut - 1) : -1;
+    if (cut < 0) {
+      break;
+    }
+    found += 1;
+  }
+  if (cut >= 0) {
+    let at = cut;
+    while (at >= 0) {
+      hiddenLines += 1;
+      at = at > 0 ? text.lastIndexOf("\n", at - 1) : -1;
+    }
+    visible = text.slice(cut + 1);
   }
   if (visible.length > TAIL_CHARS) {
     hiddenChars = visible.length - TAIL_CHARS;
@@ -179,7 +211,7 @@ export function tailToolOutput(text: string): ToolOutputTail {
   return { visible, hiddenLines, hiddenChars };
 }
 
-/** A replacer sees values after toJSON, so Dates still serialize; pre-walking flattened them to {}. */
+/** A replacer runs after toJSON, so Dates still serialize. */
 function stripAnsiReplacer(_key: string, value: unknown): unknown {
   if (typeof value === "string") {
     return stripAnsi(value);
@@ -197,7 +229,7 @@ function stripAnsiReplacer(_key: string, value: unknown): unknown {
     return value;
   }
 
-  // A stripped key can collide with another; keep every field rather than dropping one.
+  // A stripped key can collide; keep every field.
   const plainKeys = new Set(
     entries
       .filter(({ key, cleanedKey }) => key === cleanedKey)

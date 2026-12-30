@@ -7,19 +7,21 @@ export interface DiffusionRouteSearch {
   model: string;
   /** An exact repo filename, never a label. */
   quant?: string;
-  /** A quant label (`Q4_K_S`), resolved against the listing. */
   ggufQuant?: string;
 }
 
 const trimmed = (value: string | null | undefined): string | null =>
   typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
 
-/** The label rides its own param because `quant` is consumed as a filename. */
 export function diffusionRouteSearch(
   model: string,
-  meta: { ggufFilename?: string | null; ggufVariant?: string | null },
+  meta: {
+    checkpointFilename?: string;
+    ggufFilename?: string | null;
+    ggufVariant?: string | null;
+  },
 ): DiffusionRouteSearch {
-  const filename = trimmed(meta.ggufFilename);
+  const filename = trimmed(meta.checkpointFilename) ?? trimmed(meta.ggufFilename);
   if (filename) return { model, quant: filename };
   const label = trimmed(meta.ggufVariant);
   return label ? { model, ggufQuant: label } : { model };
@@ -32,7 +34,11 @@ export function routedGgufFilename(
   return quant && isGgufName(quant) ? quant : null;
 }
 
-/** A non-filename in `quant` (hand-built link, older producer) is a label too. */
+export function routedImageFilename(search: Pick<DiffusionRouteSearch, "quant">): string | null {
+  const filename = trimmed(search.quant);
+  return filename?.toLowerCase().endsWith(".safetensors") ? filename : routedGgufFilename(search);
+}
+
 export function routedGgufLabel(
   search: Pick<DiffusionRouteSearch, "quant" | "ggufQuant">,
 ): string | null {

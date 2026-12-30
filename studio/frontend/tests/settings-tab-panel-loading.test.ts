@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Tab panels must stay lazy; one static ./tabs edge pulls them all back into startup. */
+/** Tab panels must stay lazy; one static ./tabs import pulls them into startup. */
 
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
@@ -9,7 +9,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 const SRC = fileURLToPath(new URL("../src", import.meta.url));
 const SETTINGS = path.join(SRC, "features/settings");
@@ -24,7 +24,7 @@ async function* walk(dir: string): AsyncGenerator<string> {
   }
 }
 
-/** Parsed, not grepped: a deferred import(...) is a call expression and is not collected. */
+/** Parsed, not grepped, so deferred import() calls are not collected. */
 const staticSpecifiers = (file: string, text: string): string[] => {
   const parsed = ts.createSourceFile(
     file,
@@ -74,6 +74,7 @@ test("nothing else in src statically imports a tab panel", async () => {
       continue;
     }
     const text = await readFile(file, "utf8");
+    if (!text.includes("tabs/")) continue;
     for (const specifier of staticSpecifiers(file, text)) {
       if (isTabPanel(specifier)) {
         offenders.push(`${path.relative(SRC, file)}: ${specifier}`);
@@ -88,7 +89,6 @@ test("nothing else in src statically imports a tab panel", async () => {
 });
 
 test("a panel that fails to load cannot take the app down with it", async () => {
-  // Nothing above the root-mounted dialog catches, so a render throw unmounts the whole tree.
   const source = await readFile(DIALOG, "utf8");
   const parsed = ts.createSourceFile(
     DIALOG,
@@ -154,10 +154,42 @@ test("a panel that fails to load cannot take the app down with it", async () => 
   );
 });
 
-test("the panels are prefetched once the dialog opens", async () => {
+test("the panels are prefetched: the opening tab after startup, the rest after an open", async () => {
   const source = await readFile(DIALOG, "utf8");
   assert.match(source, /scheduleIdleTask/);
-  assert.match(source, /Object\.values\(TAB_LOADERS\)/);
-  // It warms unselected panels, so a failed chunk must not surface as a rejection.
-  assert.match(source, /load\(\)\.catch\(/);
+  assert.match(
+    source,
+    /prefetchTab\(resolveSettingsTab\(useSettingsDialogStore\.getState\(\)\.activeTab, isOwner\)\);\s*prefetchTab\("keyboard-shortcuts"\);/,
+  );
+  assert.match(source, /if \(!open \|\| tabsLeftToPrefetch\.length === 0\)/);
+  assert.match(source, /tabsLeftToPrefetch\.shift\(\)/);
+  assert.match(source, /loadTab\(id\)\.catch\(/);
+  assert.match(source, /lazy\(\(\) => loadTab\(id\)\)/);
+  assert.match(source, /tabRequests\[id\] = undefined;/);
+});
+
+test("an open renders the requested panel, never the one shown last", async () => {
+  // An already shown tab renders in the same pass; a first view paints the dialog first.
+  const source = await readFile(DIALOG, "utf8");
+  const pane = source.slice(
+    source.indexOf("const SettingsPanelPane = memo("),
+    source.indexOf("export function SettingsDialog()"),
+  );
+  const dialog = source.slice(source.indexOf("export function SettingsDialog()"));
+  assert.match(
+    pane,
+    /useDeferredValue<SettingsTab \| null>\(\s*requestedTab,\s*shownTabs\.has\(requestedTab\) \? undefined : null,\s*\)/,
+  );
+  assert.match(source, /shownTabs\.add\(tab\)/);
+  assert.doesNotMatch(dialog, /useDeferredValue\(/);
+  assert.match(dialog, /<SettingsPanelPane\b/);
+});
+
+test("opening focuses the active tab once and forces no layout from the rail ref", async () => {
+  const source = await readFile(DIALOG, "utf8");
+  // Radix's default focuses the search box first.
+  assert.match(source, /onOpenAutoFocus=\{\(e\) => \{\s*if \(focusTabButton\(activeTab\)\) \{\s*e\.preventDefault\(\);/);
+  const rail = source.slice(source.indexOf("const railRef = useCallback("), source.indexOf("const visibleTabs = useMemo("));
+  assert.match(rail, /new ResizeObserver\(sync\)/);
+  assert.doesNotMatch(rail, /^\s*sync\(\);/m);
 });

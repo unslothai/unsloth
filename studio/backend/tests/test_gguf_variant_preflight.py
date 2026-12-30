@@ -1,5 +1,4 @@
-"""An explicit --gguf-variant that exists nowhere must be rejected by
-ModelConfig.from_identifier, before the load path unloads the resident model."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from pathlib import Path
 from types import SimpleNamespace
@@ -46,7 +45,6 @@ def remote_gguf_repo(monkeypatch):
 
 @pytest.fixture
 def hub_cache(tmp_path, monkeypatch):
-    """Point the active Hub cache at a temp root."""
     monkeypatch.setattr(
         hf_cache_settings, "get_hf_cache_paths", lambda: SimpleNamespace(hub_cache = tmp_path)
     )
@@ -58,7 +56,6 @@ def _cached(
     name: str,
     payload: bytes = b"cached",
 ) -> Path:
-    """Write a GGUF into a snapshot of ``REPO`` under the active Hub cache."""
     snapshot = root / f"models--{REPO.replace('/', '--')}" / "snapshots" / ("a" * 40)
     snapshot.mkdir(parents = True, exist_ok = True)
     path = snapshot / name
@@ -81,10 +78,81 @@ def test_known_variant_accepted(remote_gguf_repo):
     assert config.gguf_variant == "Q8_0"
 
 
+@pytest.mark.parametrize("engine", ["auto", "strata"])
+@pytest.mark.parametrize("operation", ["validate", "load"])
+def test_only_the_default_gguf_engine_needs_llama_server(
+    remote_gguf_repo, monkeypatch, engine, operation
+):
+    import asyncio
+    from contextlib import nullcontext
+
+    from fastapi import HTTPException
+    from models.inference import LoadRequest, ValidateModelRequest
+    from routes import inference as api
+
+    class ResolvedStrataModel(BaseException):
+        pass
+
+    async def unchanged(request):
+        return request
+
+    async def engine_options(request, config, hf_token):
+        assert request.engine == "strata"
+        assert config.identifier == REPO and config.gguf_variant == "Q4_K_M"
+        assert config.is_gguf and not config.is_local
+        raise ResolvedStrataModel()
+
+    monkeypatch.setattr(
+        llama_cpp.LlamaCppBackend,
+        "_find_llama_server_binary",
+        staticmethod(lambda **kwargs: None),
+    )
+    monkeypatch.setattr(llama_cpp, "_hf_offline_if_unreachable_for", lambda *args: nullcontext())
+    monkeypatch.setattr(
+        api, "_resolve_model_identifier_for_request", lambda *a, **k: (REPO, REPO, False)
+    )
+    monkeypatch.setattr(api, "_managed_engine_request", unchanged)
+    monkeypatch.setattr(api, "_managed_engine_options", engine_options)
+    monkeypatch.setattr(api, "resolve_effective_chat_template_override", lambda *a, **k: None)
+    monkeypatch.setattr(api, "get_llama_cpp_backend", lambda: SimpleNamespace(is_loaded = False))
+    monkeypatch.setattr(
+        api, "get_inference_backend", lambda: SimpleNamespace(active_model_name = None)
+    )
+    monkeypatch.setattr(api, "_classify_diffusion_gguf", lambda config: False)
+    context = SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace(llama_parallel_slots = 1)))
+    if operation == "validate":
+        request = ValidateModelRequest(model_path = REPO, gguf_variant = "Q4_K_M", engine = engine)
+        response = api.validate_model(request, context, current_subject = "test-user")
+    else:
+        request = LoadRequest(model_path = REPO, gguf_variant = "Q4_K_M", engine = engine)
+        response = api._load_model_impl(request, context, current_subject = "test-user")
+    if engine == "strata":
+        with pytest.raises(ResolvedStrataModel):
+            asyncio.run(response)
+    else:
+        with pytest.raises(HTTPException, match = "llama-server") as exc:
+            asyncio.run(response)
+        assert exc.value.status_code == 400
+
+
 def test_variant_match_is_case_insensitive(remote_gguf_repo):
     config = ModelConfig.from_identifier(REPO, gguf_variant = "q4_k_m")
     assert config is not None
     assert config.gguf_variant == "q4_k_m"
+
+
+@pytest.mark.parametrize("variant", ["Q4_K_M", "weights/model-Q4_K_M"])
+def test_strata_resolves_nested_gguf_alias(remote_gguf_repo, monkeypatch, variant):
+    from core.inference.managed_engine import validate_model
+
+    filename = "weights/model-Q4_K_M.gguf"
+    variant_info = GgufVariantInfo(filename = filename, quant = "weights/model-Q4_K_M", size_bytes = 100)
+    monkeypatch.setattr(mc, "detect_gguf_model_remote", lambda *a, **kw: filename)
+    monkeypatch.setattr(mc, "list_gguf_variants", lambda *a, **kw: ([variant_info], False))
+    monkeypatch.setattr(huggingface_hub, "list_repo_files", lambda *a, **kw: [filename])
+    config = ModelConfig.from_identifier(REPO, gguf_variant = variant, require_llama_server = False)
+    options = validate_model(config, engine = "strata")
+    assert options["gguf_file"] == filename
 
 
 def test_variant_only_in_verified_local_cache_accepted(remote_gguf_repo, monkeypatch, tmp_path):
@@ -147,7 +215,6 @@ def test_no_variant_still_autoselects(remote_gguf_repo):
 
 
 def test_a_verified_cached_copy_is_carried_to_the_load(remote_gguf_repo, monkeypatch, hub_cache):
-    """Config carries the cached file it already verified."""
     name = "Llama-3.2-1B-Instruct-Q8_0.gguf"
     cached = _cached(hub_cache, name)
     monkeypatch.setattr(llama_cpp, "cached_gguf_for_load", lambda repo, variant, **kw: str(cached))
@@ -164,7 +231,6 @@ def test_a_verified_cached_copy_is_carried_to_the_load(remote_gguf_repo, monkeyp
 def test_a_verified_cached_copy_uses_a_projector_beside_it(
     remote_gguf_repo, monkeypatch, hub_cache
 ):
-    """#9286: a projector beside the cached weight flips the config to vision."""
     name = "Llama-3.2-1B-Instruct-Q8_0.gguf"
     cached = _cached(hub_cache, name)
     projector = cached.parent / "mmproj-F16.gguf"
@@ -182,7 +248,6 @@ def test_a_verified_cached_copy_uses_a_projector_beside_it(
 def test_a_verified_cached_copy_uses_its_repo_root_projector(
     remote_gguf_repo, monkeypatch, hub_cache
 ):
-    """A projector dropped in models--<repo>/ is found."""
     name = "Llama-3.2-1B-Instruct-Q8_0.gguf"
     cached = _cached(hub_cache, name)
     projector = cached.parent.parent.parent / "mmproj-F16.gguf"
@@ -199,7 +264,6 @@ def test_a_verified_cached_copy_uses_its_repo_root_projector(
 def test_audio_only_repo_root_projector_still_triggers_companion_loading(
     remote_gguf_repo, monkeypatch, hub_cache
 ):
-    """An audio-only projector flips the flag too; the loader reads its kind later."""
     name = "Llama-3.2-1B-Instruct-Q8_0.gguf"
     cached = _cached(hub_cache, name)
     projector = cached.parent.parent.parent / "mmproj-F16.gguf"
@@ -214,7 +278,6 @@ def test_audio_only_repo_root_projector_still_triggers_companion_loading(
 
 
 def test_a_sibling_repos_projector_is_not_borrowed(remote_gguf_repo, monkeypatch, hub_cache):
-    """The cache root and sibling repos stay invisible."""
     name = "Llama-3.2-1B-Instruct-Q8_0.gguf"
     cached = _cached(hub_cache, name)
     sibling = hub_cache / "models--someone--Other-GGUF"
@@ -232,7 +295,6 @@ def test_a_sibling_repos_projector_is_not_borrowed(remote_gguf_repo, monkeypatch
 def test_nothing_is_named_before_a_quant_of_the_repo_is_cached(
     remote_gguf_repo, monkeypatch, hub_cache
 ):
-    """No weight to pair against yet."""
     repo_root = hub_cache / f"models--{REPO.replace('/', '--')}"
     repo_root.mkdir()
     (repo_root / "mmproj-F16.gguf").write_bytes(b"mmproj")
@@ -248,7 +310,6 @@ def test_nothing_is_named_before_a_quant_of_the_repo_is_cached(
 def test_a_published_projector_does_not_reach_the_local_lookup(
     remote_gguf_repo, monkeypatch, hub_cache
 ):
-    """A repo that lists a projector never runs the walk."""
     name = "Llama-3.2-1B-Instruct-Q8_0.gguf"
     cached = _cached(hub_cache, name)
     (cached.parent.parent.parent / "mmproj-F16.gguf").write_bytes(b"mmproj")
@@ -266,7 +327,6 @@ def test_a_published_projector_does_not_reach_the_local_lookup(
 def test_every_shard_of_a_verified_cached_copy_is_measured(
     remote_gguf_repo, monkeypatch, hub_cache
 ):
-    """A split copy carries all of its shards, not just the one the load opens."""
     shards = {
         f"Llama-3.2-1B-Instruct-Q8_0-0000{n}-of-00003.gguf": b"x" * (10 + n) for n in (1, 2, 3)
     }
@@ -286,7 +346,6 @@ def test_every_shard_of_a_verified_cached_copy_is_measured(
 def test_a_cached_copy_outside_the_variant_set_is_not_carried(
     remote_gguf_repo, monkeypatch, hub_cache
 ):
-    """Nothing is carried when the shard set cannot be derived for the path."""
     loose = hub_cache / "Llama-3.2-1B-Instruct-Q8_0.gguf"
     loose.write_bytes(b"cached")
     monkeypatch.setattr(llama_cpp, "cached_gguf_for_load", lambda repo, variant, **kw: str(loose))
@@ -297,7 +356,6 @@ def test_a_cached_copy_outside_the_variant_set_is_not_carried(
 def test_a_verified_cached_copy_settles_the_variant_without_a_second_listing(
     remote_gguf_repo, monkeypatch, tmp_path
 ):
-    """A verified cached file proves the requested variant exists."""
     listings = []
     cached = tmp_path / "old.gguf"
     cached.write_bytes(b"cached")
@@ -323,7 +381,6 @@ def test_a_verified_cached_copy_settles_the_variant_without_a_second_listing(
 def test_the_auto_selected_variant_carries_its_own_verified_copy(
     remote_gguf_repo, monkeypatch, hub_cache
 ):
-    """No explicit variant means config picks one, and that pick is what the load asks for."""
     asked = []
 
     def fake_cached_gguf_for_load(repo, variant, **kw):
@@ -346,7 +403,6 @@ def test_the_auto_selected_variant_carries_its_own_verified_copy(
 
 
 def test_nothing_is_carried_when_no_cached_copy_verifies(remote_gguf_repo):
-    """A first-time download has no cached path to carry."""
     assert ModelConfig.from_identifier(REPO, gguf_variant = "Q8_0").gguf_verified is None
     assert ModelConfig.from_identifier(REPO).gguf_verified is None
 

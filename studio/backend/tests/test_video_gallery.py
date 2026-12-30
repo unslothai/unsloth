@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unit tests for the disk-backed video gallery: MP4 + JSON-sidecar round-trips,
-listing order, safe id handling, orphan-pair skipping, and delete/clear."""
-
 from __future__ import annotations
 
 import json
@@ -157,8 +154,7 @@ def test_delete_keeps_sidecar_listable_when_mp4_unlink_fails(monkeypatch):
             raise PermissionError("mp4 locked")
         return real_unlink(self, *a, **k)
 
-    # Patch Path.unlink, not os.unlink (3.10 caches an _accessor); scoped context keeps
-    # the autouse studio_root redirect.
+    # Patch Path.unlink, not os.unlink (3.10 caches _accessor); scope keeps studio_root.
     with pytest.MonkeyPatch.context() as m:
         m.setattr(Path, "unlink", _fail_on_mp4)
         assert gallery.delete(record["id"]) is False
@@ -321,6 +317,7 @@ def _real_mp4_bytes(
     frames: int = 8,
     size: int | tuple[int, int] = 32,
     rate: int = 8,
+    codec: str = "mpeg4",
 ) -> bytes:
     av = pytest.importorskip("av")
     np = pytest.importorskip("numpy")
@@ -328,7 +325,7 @@ def _real_mp4_bytes(
 
     buf = io.BytesIO()
     with av.open(buf, "w", format = "mp4") as out:
-        stream = out.add_stream("mpeg4", rate = rate)
+        stream = out.add_stream(codec, rate = rate)
         width, height = size if isinstance(size, tuple) else (size, size)
         stream.width = width
         stream.height = height
@@ -396,8 +393,6 @@ def _real_mp4_with_audio(
 
 
 def test_webm_export_keeps_the_audio_track():
-    """WebM is offered as the web-embed format, so a clip generated with synchronized audio (LTX-2)
-    must not come back mute: the exporter has to mux the track as Opus, WebM's audio codec."""
     av = pytest.importorskip("av")
     import io
 
@@ -416,8 +411,7 @@ def test_webm_export_keeps_the_audio_track():
     with av.open(io.BytesIO(webm)) as container:
         for frame in container.decode(audio = 0):
             samples += frame.samples
-    # Allow one 20 ms Opus frame of loss; compare to the decoded source since PyAV
-    # versions differ on AAC encoder padding.
+    # Allow one 20 ms Opus frame; PyAV AAC padding varies, so compare the decoded source.
     assert samples >= source_seconds * 48000 - 960, (samples, source_seconds)
 
 
@@ -479,6 +473,16 @@ def test_transcode_gif_and_webm_produce_real_containers():
     assert webm is not None and webm[:4] == b"\x1a\x45\xdf\xa3"
 
 
+def test_webm_export_keeps_every_frame_of_an_h264_clip():
+    av = pytest.importorskip("av")
+    import io
+
+    record = gallery.save(_real_mp4_bytes(frames = 25, codec = "libx264"), _meta())
+    webm = gallery.transcode(record["id"], "webm")
+    with av.open(io.BytesIO(webm)) as container:
+        assert sum(1 for _ in container.decode(video = 0)) == 25
+
+
 def test_thumbnail_produces_a_webp_from_the_video():
     import io
 
@@ -505,6 +509,49 @@ def test_thumbnail_scales_large_frames_to_gallery_width():
     portrait = gallery.save(_real_mp4_bytes(frames = 1, size = (320, 568)), _meta())
     with Image.open(io.BytesIO(gallery.thumbnail(portrait["id"]))) as image:
         assert image.size == (192, 341)
+
+
+@pytest.mark.parametrize(
+    "matrix,size,corner",
+    [
+        ((0, 1, -1, 0), (96, 160), "top right"),
+        ((-1, 0, 0, -1), (160, 96), "bottom right"),
+        ((0, -1, 1, 0), (96, 160), "bottom left"),
+        ((-1, 0, 0, 1), (160, 96), "top left"),  # mirrored, not turned
+    ],
+)
+def test_thumbnail_of_a_turned_phone_clip_is_upright(matrix, size, corner):
+    import io
+    import struct
+
+    av = pytest.importorskip("av")
+    np = pytest.importorskip("numpy")
+    Image = pytest.importorskip("PIL.Image")
+    picture = np.full((96, 160, 3), 20, np.uint8)
+    picture[:32, :32] = 230  # the stored top left corner
+    buf = io.BytesIO()
+    with av.open(buf, "w", format = "mp4") as out:
+        stream = out.add_stream("mpeg4", rate = 8)
+        stream.width, stream.height, stream.pix_fmt = 160, 96, "yuv420p"
+        out.mux(stream.encode(av.VideoFrame.from_ndarray(picture, format = "rgb24")))
+        out.mux(stream.encode())
+    clip = bytearray(buf.getvalue())
+    a, b, c, d = (value * 0x10000 for value in matrix)
+    at = clip.index(b"tkhd") + 4 + 40
+    clip[at : at + 36] = struct.pack(">9i", a, b, 0, c, d, 0, 0, 0, 0x40000000)
+
+    with Image.open(
+        io.BytesIO(gallery.first_frame_webp(io.BytesIO(clip), container = "mp4"))
+    ) as image:
+        assert image.size == size
+        pixels = np.asarray(image.convert("L"))
+    corners = {
+        "top left": pixels[8, 8],
+        "top right": pixels[8, -8],
+        "bottom left": pixels[-8, 8],
+        "bottom right": pixels[-8, -8],
+    }
+    assert max(corners, key = corners.get) == corner
 
 
 def test_thumbnail_refuses_frames_past_max_pixels_even_when_the_header_understates_them():
@@ -585,9 +632,7 @@ def test_transcode_to_file_leaves_no_temp_file_when_the_encode_fails(monkeypatch
 
 
 def test_gif_export_bounds_frames_and_edge(monkeypatch):
-    """Every kept frame is held as a paletted image before the encoder runs, so an unbounded walk
-    is a memory bomb: the generate request allows 2048x2048 for 1024 frames, and at the 12 fps
-    target the step is 1, which is over 4 GB of frames plus the GIF buffer. Cap both axes."""
+    """Cap frames and edge: every kept frame is held in memory before encoding."""
     import io as _io
 
     from core.inference import video_gallery as vg
@@ -749,8 +794,7 @@ print((_peak_kib() - before) // 1024)
 
 
 def test_gif_export_two_pass_does_not_queue_the_clip_in_palettegen():
-    """With frames over _GIF_HOLD_BYTES the palette pass must not hold them either: 300 720p frames are 445 MiB if
-    FFmpeg queues them all before palettegen sees EOF."""
+    """Above _GIF_HOLD_BYTES, palettegen must not queue all frames before EOF."""
     import subprocess
     import sys
 
@@ -853,37 +897,10 @@ def test_gif_export_missing_deps_keeps_the_error_message(monkeypatch):
         vg._transcode_gif(vg.gallery_dir() / "missing.mp4")
 
 
-# --- pin / archive flags ---------------------------------------------------------------------
-
-
 def test_records_carry_default_flags():
     _save_with_mtime("a", 100.0)
     record = gallery.list_videos()[0]
-    assert record["pinned"] is False and record["archived"] is False
-
-
-def test_pinned_videos_sort_ahead_of_newer_ones():
-    old = _save_with_mtime("old", 100.0)
-    _save_with_mtime("new", 200.0)
-    gallery.set_flags(old["id"], pinned = True)
-    assert [r["prompt"] for r in gallery.list_videos()] == ["old", "new"]
-    assert gallery.list_videos()[0]["pinned"] is True
-
-
-def test_most_recently_pinned_leads_the_pinned_group():
-    first = _save_with_mtime("first", 100.0)
-    second = _save_with_mtime("second", 200.0)
-    gallery.set_flags(second["id"], pinned = True)
-    gallery.set_flags(first["id"], pinned = True)
-    assert [r["prompt"] for r in gallery.list_videos()] == ["first", "second"]
-
-
-def test_unpinning_returns_a_video_to_newest_first_order():
-    old = _save_with_mtime("old", 100.0)
-    _save_with_mtime("new", 200.0)
-    gallery.set_flags(old["id"], pinned = True)
-    gallery.set_flags(old["id"], pinned = False)
-    assert [r["prompt"] for r in gallery.list_videos()] == ["new", "old"]
+    assert "pinned" not in record and record["archived"] is False
 
 
 def test_archived_videos_leave_the_default_listing():
@@ -913,24 +930,16 @@ def test_archived_videos_do_not_consume_a_page_slot():
     assert [r["prompt"] for r in gallery.list_videos(archived = True)] == ["a2", "a0"]
 
 
-def test_pinning_survives_pagination():
-    oldest = _save_with_mtime("oldest", 100.0)
-    for i in range(1, 4):
-        _save_with_mtime(f"a{i}", 100.0 + i)
-    gallery.set_flags(oldest["id"], pinned = True)
-    assert gallery.list_videos(limit = 1, offset = 0)[0]["prompt"] == "oldest"
-
-
 def test_set_flags_refuses_a_foreign_or_unknown_id():
-    assert gallery.set_flags("does-not-exist", pinned = True) is None
+    assert gallery.set_flags("does-not-exist", archived = True) is None
     orphan = gallery.gallery_dir() / "orphan.mp4"
     orphan.write_bytes(_mp4())
-    assert gallery.set_flags("orphan", pinned = True) is None
+    assert gallery.set_flags("orphan", archived = True) is None
 
 
 def test_delete_prunes_the_flag_entry():
     record = _save_with_mtime("a", 100.0)
-    gallery.set_flags(record["id"], pinned = True)
+    gallery.set_flags(record["id"], archived = True)
     assert gallery.delete(record["id"]) is True
     assert gallery_flags.read(gallery.gallery_dir()) == {}
 
@@ -956,7 +965,7 @@ def test_clear_can_include_archived_videos():
 def test_flags_are_not_required_sidecar_keys():
     record = _save_with_mtime("older-schema", 100.0)
     sidecar = gallery.gallery_dir() / f"{record['id']}.json"
-    assert "pinned" not in json.loads(sidecar.read_text(encoding = "utf-8"))
+    assert "archived" not in json.loads(sidecar.read_text(encoding = "utf-8"))
     assert [r["id"] for r in gallery.list_videos()] == [record["id"]]
 
 

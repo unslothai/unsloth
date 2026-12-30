@@ -1,18 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
-"""save_pretrained_merged must have the same signature on every model type and honour save_method."""
 
 import ast
 import inspect
@@ -27,7 +14,7 @@ SAVE_PY = REPO_ROOT / "unsloth" / "save.py"
 
 
 def _defs(name, path):
-    """Matching defs in source order; ast.walk is breadth-first and scrambles nested closures."""
+    """Sort by line: ast.walk is breadth-first and scrambles nested closures."""
     src = path.read_text(encoding = "utf-8")
     found = [
         n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef) and n.name == name
@@ -69,8 +56,6 @@ def test_defaults_keep_the_old_keyword_call_working(i):
 
 
 def test_the_reference_signature_is_what_we_matched():
-    """Guards the premise: if FastLanguageModel's signature moves, these
-    two have to move with it, and the test should say so."""
     node = _defs("unsloth_save_pretrained_merged", SAVE_PY)
     assert node, "unsloth_save_pretrained_merged not found"
     assert _params(node[0])[:4] == ["self", "save_directory", "tokenizer", "save_method"]
@@ -93,8 +78,6 @@ def test_forwarding_path_passes_save_method_through():
 
 @pytest.mark.parametrize("i", [0, 1])
 def test_an_explicit_tokenizer_is_not_shadowed_by_kwargs(i):
-    """Passing it positionally AND as a keyword must not raise or silently
-    prefer the wrong one."""
     src = ST_PY.read_text(encoding = "utf-8")
     body = ast.get_source_segment(src, _defs("_save_pretrained_merged", ST_PY)[i])
     assert "if tokenizer is None:" in body
@@ -102,7 +85,7 @@ def test_an_explicit_tokenizer_is_not_shadowed_by_kwargs(i):
 
 
 def _extract_helper(name):
-    """Pull a module-level helper out by source, so nothing imports unsloth."""
+    """Extracted by source so nothing imports unsloth."""
     src = ST_PY.read_text(encoding = "utf-8")
     node = [n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == name]
     assert node, f"{name} not found in sentence_transformer.py"
@@ -118,7 +101,7 @@ _PROBE_PACKAGE = "_unsloth_st_source_probe"
 
 
 def _probe_package():
-    """A private package so the exec'd body's deferred relative import binds the real shipped helper."""
+    """A private package lets the exec'd body's relative import bind the real shipped helper."""
     import sys
     import types
 
@@ -145,7 +128,6 @@ def _probe_package():
 
 
 def _extract(i):
-    """Exec one closure body standalone so it can actually be called."""
     src = ST_PY.read_text(encoding = "utf-8")
     node = _defs("_save_pretrained_merged", ST_PY)[i]
     import textwrap
@@ -171,7 +153,7 @@ def _extract(i):
 
 
 def test_the_deferred_import_binds_the_shipped_helper():
-    """The deferred import must bind the real _is_adapter_save_method; a stub would test nothing."""
+    """A stubbed helper would test nothing."""
     _probe_package()
     import sys
 
@@ -193,8 +175,6 @@ class _Tok:
 
 
 class _Inner:
-    """The wrapped transformer, whose LoRA gets merged away."""
-
     def __init__(self):
         self.merged = False
         self.saved = []
@@ -217,7 +197,7 @@ class _Module:
 
 
 class _Log(list):
-    """Shared by a model and its export copy, so the copy's writes are visible here."""
+    """Shared with the export copy, so the copy's writes are visible here."""
 
     def __deepcopy__(self, memo):
         return self
@@ -228,9 +208,6 @@ class _Merged:
 
 
 class _FakeST:
-    """A SentenceTransformer stand-in: a sequence of modules, module 0 of
-    which wraps the transformer."""
-
     def __init__(self, no_modules = False):
         self.tokenizer = _Tok()
         self.saved = _Log()
@@ -249,8 +226,6 @@ class _FakeST:
 
 
 def test_positional_call_completes_the_merge(tmp_path):
-    """The documented positional call. Before the fix this raised TypeError
-    before running a single statement."""
     fn, branding = _extract(0)
     st = _FakeST()
     tok = _Tok()
@@ -279,7 +254,6 @@ def test_omitting_the_tokenizer_falls_back_to_the_models_own(tmp_path):
 
 
 def test_keyword_tokenizer_still_works(tmp_path):
-    """The call style that worked before must keep working."""
     fn, _ = _extract(0)
     st = _FakeST()
     tok = _Tok()
@@ -297,8 +271,7 @@ def test_unsupported_save_method_raises_not_implemented(tmp_path):
 
 
 def test_no_modules_fallback_refuses_an_unsupported_method(tmp_path):
-    """That branch drops save_method and merges unconditionally, so "lora"
-    would return full weights for a request to write adapters."""
+    """The no_modules branch drops save_method and merges unconditionally."""
     fn, _ = _extract(1)
     st = _FakeST(no_modules = True)
     with pytest.raises(NotImplementedError, match = "merged_16bit"):
@@ -315,7 +288,6 @@ def test_no_modules_fallback_still_does_a_16bit_merge(tmp_path):
 
 
 def test_the_forwarding_path_refuses_lora_for_its_own_reason(tmp_path):
-    """The forwarding path refuses lora with its own message, never borrowing the no_modules refusal."""
     fn, _ = _extract(1)
     st = _FakeST(no_modules = False)
     with pytest.raises(NotImplementedError) as raised:
@@ -334,11 +306,6 @@ def test_the_forwarding_path_refuses_lora_for_its_own_reason(tmp_path):
 
 
 def test_the_two_lora_refusals_do_not_share_a_message(tmp_path):
-    """Written because the check above can only see one of the pair at a time.
-
-    If both branches were ever collapsed onto one message, each test would still pass on its
-    own substring while the distinction that makes the advice actionable was gone.
-    """
     fn, _ = _extract(1)
     messages = []
     for no_modules in (True, False):
@@ -352,17 +319,15 @@ def test_the_two_lora_refusals_do_not_share_a_message(tmp_path):
 
 
 def test_the_reference_normalizes_before_validating():
-    """Guards the premise: save.py lowercases and strips spaces first."""
     body = ast.get_source_segment(
         SAVE_PY.read_text(encoding = "utf-8"), _defs("unsloth_save_model", SAVE_PY)[0]
     )
-    assert 'save_method.lower().replace(" ", "_")' in body
+    assert 'save_method.lower().strip().replace("-", "_").replace(" ", "_")' in body
 
 
 @pytest.mark.parametrize("method", ["MERGED_16BIT", "merged 16bit", "Merged_16bit"])
 @pytest.mark.parametrize("i", [0, 1])
 def test_case_and_space_variants_are_accepted(method, i, tmp_path):
-    """These keyword calls worked before the signature change."""
     fn, _ = _extract(i)
     st = _FakeST(no_modules = True)
     fn(st, str(tmp_path), None, method)

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Status fields that tell a client an identical /load can repair a degraded speculative runtime."""
-
 from __future__ import annotations
 
 import ast
@@ -63,6 +61,7 @@ def test_answers_only_for_the_two_binary_reasons():
         None,
         "drafter_not_found",
         "drafter_no_vram",
+        "drafter_moe_spill",
         "runtime_error",
         "mla_mtp_disabled",
     ):
@@ -72,7 +71,7 @@ def test_answers_only_for_the_two_binary_reasons():
 
 
 def test_reports_the_whole_retry_predicate():
-    # Test the whole predicate: binary_no_mtp also checks the replacement supports the drafter kind.
+    # binary_no_mtp also checks that the replacement supports the drafter kind.
     helper = _load_helper()
     for reason in ("binary_no_mtp", "binary_outdated"):
         assert helper(_Backend(reason, changed = False)) is False
@@ -80,15 +79,12 @@ def test_reports_the_whole_retry_predicate():
 
 
 def test_an_unreadable_binary_is_unknown_not_false():
-    # False would tell the client the drafter cannot be repaired and suppress the reload
-    # an update was meant to enable; None leaves it with the coarser answer.
+    # None, not False: False would suppress the reload an update enables.
     helper = _load_helper()
     assert helper(_Backend("binary_no_mtp", raises = True)) is None
 
 
 class _SpecBackend:
-    """The three attributes the other two helpers read."""
-
     def __init__(
         self,
         *,
@@ -138,8 +134,6 @@ def test_a_backend_without_the_dflash_flag_is_unknown():
     helper = _load_helper("_spec_dflash_retry_pending")
 
     class _Bare:
-        # Attribute access raises rather than returning a default, so the helper's
-        # try/except is what keeps the status route answering at all.
         def __getattr__(self, name):
             raise AttributeError(name)
 
@@ -163,6 +157,13 @@ def test_the_dspark_arm_reports_permanent_absence():
     assert helper(_Bare()) is None
 
 
+def test_the_dflash_absence_is_reported():
+    helper = _load_helper("_spec_dflash_sidecar_absent")
+    assert helper(_types.SimpleNamespace(_dflash_sidecar_absent = True)) is True
+    assert helper(_types.SimpleNamespace(_dflash_sidecar_absent = False)) is False
+    assert helper(object()) is None
+
+
 def test_the_arch_gate_drop_is_reported():
     helper = _load_helper("_arch_gate_dropped_tensor_parallel")
 
@@ -181,7 +182,6 @@ def test_the_arch_gate_drop_is_reported():
 
 
 def test_the_paravirtual_pin_follows_the_detector(monkeypatch):
-    # The detector is lru_cached, which keeps the status poll free.
     helper = _load_helper("_gpu_placement_paravirtual")
     from core.inference import llama_cpp
 
@@ -192,8 +192,7 @@ def test_the_paravirtual_pin_follows_the_detector(monkeypatch):
 
 
 def test_a_detector_that_raises_is_unknown_not_false(monkeypatch):
-    # False would tell the client placement is comparable on a host where it is not,
-    # which is the direction that adopts a runtime the user did not ask for.
+    # None, not False: False would adopt a runtime the user did not ask for.
     helper = _load_helper("_gpu_placement_paravirtual")
     from core.inference import llama_cpp
 
@@ -205,8 +204,7 @@ def test_a_detector_that_raises_is_unknown_not_false(monkeypatch):
 
 
 def test_a_pending_audio_probe_is_reported():
-    # _reuse_loaded_gguf reads _audio_probed with a True default, and this mirrors it: a
-    # backend that never tracked the probe is not one with an outstanding probe.
+    # A backend that never tracked the audio probe has none outstanding.
     helper = _load_helper("_audio_probe_pending")
 
     class _Probed:

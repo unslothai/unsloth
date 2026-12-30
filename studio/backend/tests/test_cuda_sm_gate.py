@@ -58,7 +58,7 @@ def _fake_smi(
     returncode = 0,
 ):
     def _run(cmd, **_kwargs):
-        assert cmd[0] == "nvidia-smi"
+        assert os.path.basename(cmd[0]) == "nvidia-smi"
         return types.SimpleNamespace(returncode = returncode, stdout = stdout)
 
     monkeypatch.setattr(subprocess, "run", _run)
@@ -230,8 +230,7 @@ def _gated_backend(
 
 
 def _drive_load(backend, gguf, **intent_kwargs):
-    """Return (launches, error): a refusal has no launch to point at, so the
-    exception is handed back rather than raised through the harness."""
+    """Returns (launches, error): a refusal has no launch, so it is returned, not raised."""
     launches = []
 
     class _Process:
@@ -271,9 +270,7 @@ def _drive_load(backend, gguf, **intent_kwargs):
 
 
 class TestTheGateSparesADeliberateCpuOnlyLoad:
-    """A manual zero-offload load launches with CUDA_VISIBLE_DEVICES=-1, so the
-    child never initialises CUDA and the missing kernels cannot reach it. Gating
-    it turned a load that works on the mismatched host into a hard refusal."""
+    """CUDA_VISIBLE_DEVICES=-1: the child never reaches the missing kernels."""
 
     def test_manual_zero_offload_still_launches_on_cpu(self, tmp_path, monkeypatch):
         backend, gguf = _gated_backend(tmp_path, monkeypatch)

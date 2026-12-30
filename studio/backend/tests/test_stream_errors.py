@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A mid-stream llama-server error must reach the user with its cause intact."""
-
 import pytest
 
 from core.inference.stream_errors import (
@@ -64,8 +62,7 @@ class TestDescribeStreamError:
     def test_starvation_explains_concurrency_rather_than_repeating_the_server(self):
         described = describe_stream_error("Context size has been exceeded.")
         assert described == KV_STARVATION_MESSAGE
-        # The server's own wording sends the user off to shorten a conversation that was
-        # never too long, so it must not be what they read.
+        # The server's wording urges shortening a conversation that was never too long.
         assert "Context size has been exceeded" not in described
         assert "at the same time" in described
 
@@ -93,8 +90,6 @@ class TestDescribeStreamError:
 
 
 class TestSurvivesTheRouteLayer:
-    """The route's catch-all hid the cause, and context beside window misread starvation as overflow."""
-
     @staticmethod
     def _routes():
         import routes.inference as routes_inference
@@ -271,9 +266,7 @@ class TestSurvivesTheRouteLayer:
         assert routes._friendly_error(self._error("tokenizer failed")) == "tokenizer failed"
 
     def test_deep_research_shows_the_friendly_text_not_the_server_text(self):
-        """`_safe_error` reads str(exc), which is deliberately the server's own wording.
-        Reading it here showed the raw "Context size has been exceeded." on the very
-        path this exception was introduced to explain."""
+        """_safe_error must not show str(exc), which is deliberately the server's own wording."""
         from core.research_runs import _safe_error
 
         assert _safe_error(self._error("Context size has been exceeded.")) == KV_STARVATION_MESSAGE
@@ -296,8 +289,6 @@ class TestSurvivesTheRouteLayer:
 
 
 class TestTheNonStreamingPathAlsoReportsTheCause:
-    """Non-streaming errors keep curated messages; safe_error_detail's fixed fallback hides the cause."""
-
     def _error(self, message):
         return stream_error_from_chunk({"error": {"message": message}})
 
@@ -316,9 +307,7 @@ class TestTheNonStreamingPathAlsoReportsTheCause:
         assert "2358" in detail and "2048" in detail
 
     def test_an_ordinary_exception_is_still_generalised(self):
-        """The leak guard must keep working: only the curated message is exempt."""
         from utils.utils import safe_error_detail
-
         assert (
             safe_error_detail(RuntimeError("/srv/secret/path blew up"))
             == "An internal error occurred"
@@ -349,7 +338,6 @@ class TestTheStarvationTextDoesNotReadAsAContextLimitOnTheClient:
         assert "context length" in lowered
 
     def test_the_server_wording_it_replaces_would_have_hit_the_heuristic(self):
-        """Guards the test itself: the raw text is what the rewrite exists to avoid."""
         raw = "Context size has been exceeded."
         assert any(m in raw.lower() for m in self.CLIENT_CONTEXT_LIMIT_MARKERS)
         assert describe_stream_error(raw) == KV_STARVATION_MESSAGE
@@ -382,3 +370,72 @@ class TestARefusalBeforeTheReplyStartsKeepsItsCause:
             'llama-server returned 500: {"error":{"code":500,"message":"/srv/secret crashed"}}'
         )
         assert routes._friendly_error(failure) == "An internal error occurred"
+
+
+class TestAnImageTheServerCouldNotProcessNamesTheCause:
+    """An image the server cannot fit or encode yields a bare "failed to process mtmd chunk"."""
+
+    MTMD = "failed to process mtmd chunk"
+    MTMD_NO_KV = "failed to process mtmd chunk: Context size has been exceeded."
+    CLIENT_CONTEXT_LIMIT_MARKERS = (
+        TestTheStarvationTextDoesNotReadAsAContextLimitOnTheClient.CLIENT_CONTEXT_LIMIT_MARKERS
+    )
+
+    @staticmethod
+    def _routes():
+        import routes.inference as routes_inference
+        return routes_inference
+
+    @staticmethod
+    def _http_500(message):
+        return RuntimeError(
+            'llama-server returned 500: {"error":{"code":500,"message":"%s","type":"server_error"}}'
+            % message
+        )
+
+    def test_the_media_failure_is_recognised(self):
+        from core.inference.stream_errors import is_media_failure
+
+        assert is_media_failure(self.MTMD)
+        assert is_media_failure("Failed to load image or audio file")
+        assert not is_media_failure("tokenizer failed")
+        assert not is_media_failure(None)
+
+    def test_mid_stream_it_names_the_image_and_keeps_the_server_text(self):
+        routes = self._routes()
+        described = routes._friendly_error(
+            stream_error_from_chunk({"error": {"message": self.MTMD}})
+        )
+        assert "attached image" in described
+        assert self.MTMD in described
+
+    def test_before_the_first_token_it_is_no_longer_an_internal_error(self):
+        routes = self._routes()
+        described = routes._friendly_error(self._http_500(self.MTMD))
+        assert described != "An internal error occurred"
+        assert "attached image" in described
+        chunk = routes._openai_stream_error_chunk(self._http_500(self.MTMD))
+        assert chunk["error"]["message"] == described
+
+    def test_a_full_kv_cache_on_an_image_reads_as_starvation(self):
+        routes = self._routes()
+        assert routes._friendly_error(self._http_500(self.MTMD_NO_KV)) == KV_STARVATION_MESSAGE
+        mid = stream_error_from_chunk({"error": {"message": self.MTMD_NO_KV}})
+        assert mid.kv_starvation
+        assert routes._friendly_error(mid) == KV_STARVATION_MESSAGE
+        # Starvation is retried by the client, not compacted.
+        assert routes._classify_llama_generation_error(mid) is None
+        assert routes._classify_llama_generation_error(self._http_500(self.MTMD_NO_KV)) is None
+
+    def test_the_media_message_does_not_read_as_a_context_limit_on_the_client(self):
+        lowered = describe_stream_error(self.MTMD).lower()
+        assert [m for m in self.CLIENT_CONTEXT_LIMIT_MARKERS if m in lowered] == []
+
+    def test_other_server_failures_stay_redacted(self):
+        routes = self._routes()
+        assert routes._friendly_error(self._http_500("/srv/secret crashed")) == (
+            "An internal error occurred"
+        )
+        assert routes._friendly_error(RuntimeError("llama-server returned 500: not json")) == (
+            "An internal error occurred"
+        )

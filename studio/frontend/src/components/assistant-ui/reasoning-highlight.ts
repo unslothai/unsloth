@@ -19,7 +19,6 @@ export type ReasoningHighlightCommand =
 
 export type ReasoningHighlightReady = { ready: true };
 
-/** A client sends its complete source once, then only newly appended bytes. */
 export function reasoningHighlightSource(
   previous: string,
   source: ReasoningHighlightRequest["source"],
@@ -52,7 +51,29 @@ export const orderHighlightRequests = <T extends { speculative?: boolean }>(
   ...requests.filter((request) => request.speculative),
 ];
 
-/** Transfer only requested lines; the worker keeps the complete grammar context. */
+/* Equal styles share one object so the clone keeps them shared. */
+export function transferableResult(result: HighlightResult): HighlightResult {
+  const styles = new Map<string, Record<string, string>>();
+  const shared = (style: Record<string, string>): Record<string, string> => {
+    let key = "";
+    for (const property in style) key += `${property}:${style[property]};`;
+    const known = styles.get(key);
+    if (known !== undefined) return known;
+    styles.set(key, style);
+    return style;
+  };
+  const transferred: HighlightResult = {
+    ...result,
+    tokens: result.tokens.map((line) =>
+      line.map((token) =>
+        token.htmlStyle ? { ...token, htmlStyle: shared(token.htmlStyle) } : token,
+      ),
+    ),
+  };
+  delete transferred.grammarState;
+  return transferred;
+}
+
 export function reasoningHighlightReply(
   request: ReasoningHighlightRequest,
   result: HighlightResult | null,
@@ -66,6 +87,8 @@ export function reasoningHighlightReply(
           return tokens ? [{ line, tokens }] : [];
         })
       : [],
-    ...(request.full ? { result } : {}),
+    ...(request.full
+      ? { result: result === null ? null : transferableResult(result) }
+      : {}),
   };
 }

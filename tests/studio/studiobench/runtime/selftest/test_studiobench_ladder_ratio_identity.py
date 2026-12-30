@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One payload, one chars-per-token ratio: a resume under another ratio silently mixes ladders."""
+"""A resume under another chars-per-token ratio silently mixes ladders."""
 
 from __future__ import annotations
 
@@ -29,7 +29,6 @@ CORPUS = "c0ffee"
 
 
 def _ratio(value: float, source: str, provisional: bool) -> dict:
-    """A `ladder_chars_per_token` block exactly as `session.build_cells` writes one."""
     return {
         "chars_per_token": value,
         "measured": None if provisional else value,
@@ -44,7 +43,6 @@ def _payload(
     cells: list,
     session: str = "sess-1",
 ) -> Paths:
-    """A payload holding `cells`, written through the REAL recorder."""
     paths = Paths.under(tmp_path / "out")
     recorder = Recorder(paths.payload_jsonl, session)
     recorder.emit(
@@ -80,7 +78,6 @@ def _cell(rung: str, meta: dict) -> dict:
 
 
 def _rows(paths: Paths) -> list:
-    """Every row in the payload, as JSON."""
     return [
         json.loads(line)
         for line in paths.payload_jsonl.read_text(encoding = "utf-8").splitlines()
@@ -89,7 +86,6 @@ def _rows(paths: Paths) -> list:
 
 
 def _problems(paths: Paths, measured: float) -> list:
-    """What `run` asks once `build_cells` has measured this invocation's ratio."""
     out: list = []
     for recorded in recorded_identities(paths.payload_jsonl):
         for problem in ladder_ratio_problems(recorded, measured):
@@ -99,12 +95,7 @@ def _problems(paths: Paths, measured: float) -> list:
 
 
 def test_a_resume_that_sizes_the_ladder_differently_is_refused(tmp_path):
-    """The bug, as the numbers it produced.
-
-    The recorded run had no tokeniser and planned 1K at 4,000 characters; this one reads the corpus
-    at 3.336 and would plan 100K at 333,600 rather than 400,000. `_resume_set` skips the first two
-    rungs regardless, because the ratio is nowhere in a cell id.
-    """
+    """_resume_set skips rungs regardless of ratio, since no cell id carries it."""
 
     paths = _payload(
         tmp_path,
@@ -131,8 +122,6 @@ def test_the_ratio_is_read_off_the_cells_a_session_actually_wrote(tmp_path):
 
 
 def test_the_same_ratio_still_resumes(tmp_path):
-    """The control. A tokeniser that answers the same way twice is a continuation, not a change."""
-
     paths = _payload(
         tmp_path,
         [_cell("1K", {"ladder_chars_per_token": _ratio(3.336, "tiktoken/cl100k", False)})],
@@ -141,7 +130,7 @@ def test_the_same_ratio_still_resumes(tmp_path):
 
 
 def test_a_float_that_only_differs_in_the_noise_still_resumes(tmp_path):
-    """Ratios lie on a 0.001 grid; LADDER_RATIO_TOLERANCE is half a step, so float noise cannot cross it."""
+    """Ratios lie on a 0.001 grid and LADDER_RATIO_TOLERANCE is half a step."""
 
     paths = _payload(
         tmp_path,
@@ -154,8 +143,6 @@ def test_a_float_that_only_differs_in_the_noise_still_resumes(tmp_path):
 
 
 def test_a_payload_that_never_recorded_the_ratio_still_resumes(tmp_path):
-    """A payload without a recorded ratio still resumes: an undeclared axis cannot be a difference."""
-
     paths = _payload(tmp_path, [_cell("1K", {})])
     (recorded,) = recorded_identities(paths.payload_jsonl)
     assert LADDER_RATIO_AXIS not in recorded
@@ -164,16 +151,12 @@ def test_a_payload_that_never_recorded_the_ratio_still_resumes(tmp_path):
 
 
 def test_a_session_that_recorded_no_cell_declares_no_ratio(tmp_path):
-    """A run that died before its first cell measured nothing, so it pins nothing."""
-
     paths = _payload(tmp_path, [])
     assert _problems(paths, 3.336) == []
 
 
 @pytest.mark.parametrize("measured", [None])
 def test_an_unmeasurable_ratio_is_not_a_refusal(tmp_path, measured):
-    """`chars_per_token` is null only when there was no text to measure. Nothing to compare."""
-
     paths = _payload(
         tmp_path,
         [_cell("1K", {"ladder_chars_per_token": _ratio(4.0, "whitespace estimate", True)})],
@@ -182,7 +165,7 @@ def test_an_unmeasurable_ratio_is_not_a_refusal(tmp_path, measured):
 
 
 def test_a_refused_resume_rolls_back_every_row_it_wrote(tmp_path):
-    """This refusal comes after the Recorder opens the file, so it must roll back every row it wrote."""
+    """This refusal comes after the Recorder opens the file, so its rows must be rolled back."""
 
     paths = _payload(
         tmp_path,
@@ -230,9 +213,6 @@ def test_a_refused_resume_rolls_back_every_row_it_wrote(tmp_path):
 
 
 def test_a_rollback_never_cuts_into_what_it_was_given(tmp_path):
-    """The mark is a floor. A session that wrote nothing drops nothing, and a mark at or beyond the
-    end of the file is a no-op rather than a truncation of somebody else's rows."""
-
     paths = _payload(
         tmp_path,
         [_cell("1K", {"ladder_chars_per_token": _ratio(3.336, "tiktoken/cl100k", False)})],
@@ -247,8 +227,6 @@ def test_a_rollback_never_cuts_into_what_it_was_given(tmp_path):
 
 
 def test_the_mark_of_a_payload_that_does_not_exist_yet_is_its_length(tmp_path):
-    """`--resume` onto a missing file: the mark is 0, which is how long that file is."""
-
     paths = Paths.under(tmp_path / "out")
     assert payload_mark(paths.payload_jsonl) == 0
     assert rollback_session_rows(paths.payload_jsonl, 0, log = lambda _m: None) == 0

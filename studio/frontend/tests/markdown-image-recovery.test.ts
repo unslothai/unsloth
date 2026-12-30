@@ -4,11 +4,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
+import * as apiBase from "../src/lib/api-base.ts";
 import { readSrc } from "./helpers/kit.ts";
 
-function renderer() {
+function renderer(stubs: Record<string, unknown> = {}) {
   const source = readSrc("components/assistant-ui/markdown-text.tsx");
   const parsed = ts.createSourceFile(
     "markdown-text.tsx",
@@ -37,6 +38,7 @@ function renderer() {
   const slots: unknown[] = [];
   let cursor = 0;
   const context = {
+    ...apiBase,
     exports: {} as { render: (props: Record<string, unknown>) => any },
     memo: (fn: unknown) => fn,
     React: {
@@ -56,13 +58,19 @@ function renderer() {
         },
       ];
     },
+    useRef: (current: unknown) => ({ current }),
+    useSessionImages: () => undefined,
     useAuiState: () => "thread",
     useChatRuntimeStore: () => "thread",
     useChatProjectScope: () => null,
     markdownSandboxImageSrc: () => null,
     useSandboxImage: () => ({ state: { status: "idle" } }),
+    VersionNote: "version-note",
     HugeiconsIcon: "icon",
     Download01Icon: "download",
+    backendPathUrl: (url: string) => url,
+    desktopSignedMediaPath: () => null,
+    ...stubs,
   };
   runInNewContext(code, context);
   return (props: Record<string, unknown>) => {
@@ -103,4 +111,21 @@ test("successful image load clears decode failure and forwards image events", ()
   assert.doesNotMatch(render(props).className, /hidden/);
   assert.equal(errors, 1);
   assert.equal(loads, 1);
+});
+
+test("a backend image never takes the loopback src Desktop blocks; a fetched one is a blob", () => {
+  const signed = "/api/inference/images/gallery/img-1/file-signed?token=t";
+  const loopback = (url: string) => `http://127.0.0.1:8888${url}`;
+  const render = renderer({ backendPathUrl: loopback });
+  assert.equal(render({ src: signed }).src, signed);
+  const state = { status: "loaded", url: "blob:media", blob: {} };
+  const useSandboxImage = () => ({ state });
+  const desktop = renderer({ useSandboxImage, desktopSignedMediaPath: (u: string) => u });
+  assert.equal(desktop({ src: signed }).src, "blob:media");
+  // An unsigned gallery file needs the session.
+  const fetched = renderer({ useSandboxImage, backendPathUrl: loopback });
+  assert.equal(fetched({ src: "/api/inference/images/gallery/img-1/file" }).src, "blob:media");
+  // Other backend routes never load (#19197): their query could reach a third party.
+  const other = renderer({ useSandboxImage, backendPathUrl: loopback });
+  assert.equal(other({ src: "/api/hub/modelscope/api/models?search=x" }).src, undefined);
 });

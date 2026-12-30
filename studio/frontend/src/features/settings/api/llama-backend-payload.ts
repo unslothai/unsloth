@@ -10,7 +10,6 @@ export const LLAMA_BACKENDS = [
 ] as const;
 export type LlamaBackend = (typeof LLAMA_BACKENDS)[number];
 
-/** Metal is macOS-only and not selectable. */
 export type LlamaEffectiveBackend = Exclude<LlamaBackend, "auto"> | "metal";
 
 export function isLlamaBackend(value: unknown): value is LlamaBackend {
@@ -23,6 +22,10 @@ export function isLlamaBackend(value: unknown): value is LlamaBackend {
 export interface LlamaBackendOption {
   backend: LlamaBackend;
   available: boolean;
+  unavailableReason: string | null;
+  unavailableHint: string | null;
+  /** An unavailable backend that applies to this host is greyed, not hidden. */
+  appliesToHost: boolean;
   resolvedBackend: LlamaEffectiveBackend | null;
   releaseTag: string | null;
   downloadSizeBytes: number | null;
@@ -43,12 +46,10 @@ export interface LlamaBackendJob {
 export interface LlamaBackendStatus {
   supported: boolean;
   reason: string | null;
-  /** Pinned by the environment; overrides anything chosen here. */
   envBackend: LlamaBackend | null;
   backend: LlamaEffectiveBackend | null;
   /** Null when this client does not recognize the recorded choice. */
   backendRequest: LlamaBackend | null;
-  /** The choice resolves to the installed bundle and paired sidecars. */
   selectionApplied: boolean;
   installedTag: string | null;
   options: LlamaBackendOption[];
@@ -101,6 +102,9 @@ function parseOption(value: unknown): LlamaBackendOption | null {
   return {
     backend: option.backend,
     available: option.available === true,
+    unavailableReason: asString(option.unavailable_reason),
+    unavailableHint: asString(option.unavailable_hint),
+    appliesToHost: option.applies_to_host === true,
     resolvedBackend:
       (asString(option.resolved_backend) as LlamaEffectiveBackend | null) ??
       null,
@@ -139,7 +143,7 @@ export function llamaBackendSelectionNeedsApply(
   status: LlamaBackendStatus | null,
   selected: LlamaBackend | null,
 ): boolean {
-  // A null backendRequest was written by a newer Unsloth; picking over it is an explicit replace.
+  // A null backendRequest came from a newer Unsloth; picking over it replaces it.
   const requested = selected ?? status?.backendRequest ?? null;
   if (!status || requested === null) {
     return false;
@@ -159,7 +163,7 @@ export function parseLlamaBackendSwitchStarted(
   };
 }
 
-/** Keep the selected value as an item even with no options: a Select whose value has no item renders blank. */
+/** A Select whose value has no item renders blank. */
 export function visibleLlamaBackendOptions(
   status: LlamaBackendStatus | null,
   selected: LlamaBackend | null,
@@ -168,16 +172,44 @@ export function visibleLlamaBackendOptions(
     return [];
   }
   const visible = status.options.filter(
-    (option) => option.available || option.backend === selected,
+    (option) =>
+      option.available || option.appliesToHost || option.backend === selected,
   );
   if (selected && !visible.some((option) => option.backend === selected)) {
     visible.push({
       backend: selected,
       available: false,
+      unavailableReason: null,
+      unavailableHint: null,
+      appliesToHost: false,
       resolvedBackend: selected === "auto" ? status.backend : null,
       releaseTag: null,
       downloadSizeBytes: null,
     });
   }
   return visible;
+}
+
+const UNAVAILABLE_REASONS = {
+  rocm_not_installed: "rocmNotInstalled",
+  rocm_no_access: "rocmNoAccess",
+  other_release: "otherRelease",
+  error: "checkFailed",
+} as const;
+
+export type LlamaBackendUnavailableKey =
+  | (typeof UNAVAILABLE_REASONS)[keyof typeof UNAVAILABLE_REASONS]
+  | "noBuild";
+
+export function llamaBackendUnavailableKey(
+  option: LlamaBackendOption,
+): LlamaBackendUnavailableKey | null {
+  // No reason means never diagnosed.
+  const reason = option.unavailableReason;
+  if (option.available || reason === null) {
+    return null;
+  }
+  return Object.hasOwn(UNAVAILABLE_REASONS, reason)
+    ? UNAVAILABLE_REASONS[reason as keyof typeof UNAVAILABLE_REASONS]
+    : "noBuild";
 }

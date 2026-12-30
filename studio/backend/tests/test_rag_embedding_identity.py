@@ -1,16 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""documents.embedding_model names the embedder, since the same model name can mean two vector spaces."""
-
 import math
 
-from core.rag import config, embeddings, ingestion, retrieval, store
+import pytest
+
+from core.rag import config, embeddings, ingestion, retrieval, store, vec_cache
 from core.rag.chunking import Chunk
 from storage import rag_db
 
 MODEL = "sentence-transformers/all-MiniLM-L6-v2"
-# A model may also be a local path, and on Windows that carries the separator.
+# A model may be a local path, and on Windows that carries the separator.
 WINDOWS_MODEL = r"C:\models\bge-small-en-v1.5"
 
 _VOCAB = ["alpha", "bravo", "charlie", "delta"]
@@ -38,9 +38,6 @@ def _ingest(tmp_path, scope, name, text):
 def test_index_written_by_llama_is_stale_for_a_sentence_transformers_query(
     rag_home, stub_embeddings, monkeypatch, tmp_path
 ):
-    """The scenario a CPU upgrade produces: documents embedded through the GGUF while
-    sentence-transformers was failing, then queried by sentence-transformers once it
-    works. Same model name, different pooling."""
     monkeypatch.setattr(embeddings, "active_backend_is_llama", lambda *_a, **_k: True)
     scope = store.kb_scope("K1")
     _ingest(tmp_path, scope, "doc.txt", "alpha bravo charlie")
@@ -56,7 +53,6 @@ def test_index_written_by_llama_is_stale_for_a_sentence_transformers_query(
 def test_index_written_by_sentence_transformers_is_stale_for_a_llama_query(
     rag_home, stub_embeddings, monkeypatch, tmp_path
 ):
-    """And the other direction, which is what a runtime fallback produces."""
     monkeypatch.setattr(embeddings, "active_backend_is_llama", lambda *_a, **_k: False)
     scope = store.kb_scope("K2")
     _ingest(tmp_path, scope, "doc.txt", "alpha bravo charlie")
@@ -72,7 +68,6 @@ def test_index_written_by_sentence_transformers_is_stale_for_a_llama_query(
 def test_the_same_backend_still_answers_its_own_index(
     rag_home, stub_embeddings, monkeypatch, tmp_path
 ):
-    """The filter must only drop the other backend's rows."""
     monkeypatch.setattr(embeddings, "active_backend_is_llama", lambda *_a, **_k: True)
     scope = store.kb_scope("K3")
     _ingest(tmp_path, scope, "doc.txt", "alpha bravo charlie")
@@ -86,8 +81,6 @@ def test_the_same_backend_still_answers_its_own_index(
 def test_re_uploading_after_a_backend_change_reindexes_instead_of_deduping(
     rag_home, stub_embeddings, monkeypatch, tmp_path
 ):
-    """Identical bytes used to dedupe against a row from the other backend, so there
-    was no way to repair the index short of renaming the file."""
     monkeypatch.setattr(embeddings, "active_backend_is_llama", lambda *_a, **_k: True)
     scope = store.kb_scope("K4")
     first = _ingest(tmp_path, scope, "doc.txt", "alpha bravo charlie")
@@ -105,9 +98,6 @@ def test_re_uploading_after_a_backend_change_reindexes_instead_of_deduping(
 def test_re_resolved_backend_reindexes_before_the_stale_backend_is_rebuilt(
     rag_home, stub_embeddings, monkeypatch, tmp_path
 ):
-    """Saving a new backend changes the next encode before that encode rebuilds
-    the resident backend. Admission must predict the replacement or identical
-    bytes dedupe against the old vector space and never reach the rebuild."""
     choice = {"backend": "sentence-transformers"}
     monkeypatch.setattr(config, "EMBED_BACKEND", "auto")
     monkeypatch.setattr(
@@ -141,8 +131,6 @@ def test_re_resolved_backend_reindexes_before_the_stale_backend_is_rebuilt(
 def test_ingestion_records_the_backend_that_took_over_mid_job(
     rag_home, stub_embeddings, monkeypatch, tmp_path
 ):
-    """The row is created before the encode, and an ST encode failure swaps the
-    process to llama-server, so the identity is only correct once vectors exist."""
     monkeypatch.setattr(embeddings, "active_backend_is_llama", lambda *_a, **_k: False)
     swapped = {"done": False}
     real_encode = embeddings.encode
@@ -167,9 +155,7 @@ def test_ingestion_records_the_backend_that_took_over_mid_job(
 def test_legacy_rows_keep_answering_and_are_reported(
     rag_home, stub_embeddings, monkeypatch, tmp_path
 ):
-    """Rows written before the tag existed could be either backend's. Dropping them
-    would empty dense search over every corpus indexed so far, and re-embedding one
-    unasked is not kinder, so they are still served and counted instead."""
+    """Untagged legacy rows may come from either backend, so they keep answering and are counted."""
     monkeypatch.setattr(embeddings, "active_backend_is_llama", lambda *_a, **_k: False)
     scope = store.kb_scope("K6")
     document_id = _ingest(tmp_path, scope, "doc.txt", "alpha bravo charlie")
@@ -227,7 +213,6 @@ def test_llama_identity_uses_the_resolved_stored_repo(monkeypatch):
 
 
 def test_identity_for_a_pinned_model_ignores_the_live_setting(monkeypatch):
-    """A job pins its model once and derives the embedding identity from that pin, not the live setting."""
     embeddings._reset_backend()
     reads = []
 
@@ -266,7 +251,6 @@ def _vector(text):
 
 
 def _put(conn, scope, document_id, texts, embedding_model):
-    """Index one document's chunks directly, under a chosen identity."""
     chunks = [
         Chunk(
             text = t,
@@ -292,8 +276,7 @@ def _put(conn, scope, document_id, texts, embedding_model):
 
 
 def test_a_local_model_path_survives_the_identity_round_trip():
-    """Colons separate the identity's segments and a Windows path carries one, so the
-    model used to read back as ``C``."""
+    """A Windows path has a colon, which must not split the identity."""
     st = config.embedding_identity("sentence-transformers", WINDOWS_MODEL)
     llama = config.embedding_identity(
         "llama-server", WINDOWS_MODEL, gguf_repo = WINDOWS_MODEL + "-GGUF"
@@ -306,7 +289,6 @@ def test_a_local_model_path_survives_the_identity_round_trip():
 
 
 def test_a_local_path_model_keeps_answering_its_legacy_rows(rag_conn):
-    """The upgrade must not empty dense search for a corpus indexed under a path."""
     _put(rag_conn, "kb_w", "d1", ["alpha bravo"], WINDOWS_MODEL)
     hits = store.search_dense(
         rag_conn,
@@ -319,9 +301,6 @@ def test_a_local_path_model_keeps_answering_its_legacy_rows(rag_conn):
 
 
 def test_stale_backend_chunks_do_not_starve_the_current_backend(rag_conn):
-    """What a partial reindex leaves: both backends in one scope. The other one's
-    distances come from another space, so they can fill every fetched candidate slot
-    while the compatible chunks sit further down the KNN list."""
     stale = config.embedding_identity("llama-server", MODEL, gguf_repo = "r")
     current = config.embedding_identity("sentence-transformers", MODEL)
     for i in range(40):
@@ -331,10 +310,70 @@ def test_stale_backend_chunks_do_not_starve_the_current_backend(rag_conn):
     assert [cid for cid, _ in hits] == ["new:0"]
 
 
+@pytest.mark.parametrize("cache", ["off", "exact", "ann"])
+def test_stale_chunks_cannot_exhaust_the_dense_candidate_limit(rag_conn, monkeypatch, cache):
+    monkeypatch.setenv("RAG_VEC_CACHE", "0" if cache == "off" else "1")
+    monkeypatch.setenv("RAG_VEC_ANN", "1" if cache == "ann" else "0")
+    monkeypatch.setenv("RAG_VEC_ANN_MIN_ROWS", "50")
+    if cache == "ann":
+        pytest.importorskip("usearch")
+        monkeypatch.setattr(vec_cache, "_ANN_MAX_FETCH", 16)
+    stale = config.embedding_identity("llama-server", MODEL, gguf_repo = "r")
+    current = config.embedding_identity("sentence-transformers", MODEL)
+    _put(rag_conn, "kb_limit", "old", ["alpha"] * (4100 if cache == "off" else 64), stale)
+    _put(rag_conn, "kb_limit", "new", ["alpha bravo"], current)
+    _put(rag_conn, "kb_limit", "legacy", ["alpha bravo bravo"], MODEL)
+    _put(rag_conn, "kb_limit", "unknown", ["alpha bravo bravo bravo"], None)
+    _put(rag_conn, "other_scope", "other", ["alpha"], current)
+    query = _vector("alpha")
+    if cache != "off":
+        store.search_dense(rag_conn, "kb_limit", query, 3)
+        assert vec_cache.drain()
+        assert vec_cache._ann if cache == "ann" else vec_cache._entries
+    hits = store.search_dense(rag_conn, "kb_limit", query, 3, embedding_model = current)
+    assert [cid for cid, _ in hits] == ["new:0", "legacy:0", "unknown:0"]
+
+
+def test_the_compatible_rescan_keeps_ann_hits_past_its_own_cap(rag_conn, monkeypatch):
+    pytest.importorskip("usearch")
+    monkeypatch.setenv("RAG_VEC_CACHE", "1")
+    monkeypatch.setenv("RAG_VEC_ANN", "1")
+    monkeypatch.setenv("RAG_VEC_ANN_MIN_ROWS", "50")
+    monkeypatch.setattr(vec_cache, "_ANN_MAX_FETCH", 32)
+    monkeypatch.setattr(store, "_MAX_DENSE_FETCH", 2)
+    stale = config.embedding_identity("llama-server", MODEL, gguf_repo = "r")
+    current = config.embedding_identity("sentence-transformers", MODEL)
+    _put(rag_conn, "kb_ann", "new", ["alpha"] * 6, current)
+    _put(rag_conn, "kb_ann", "old", ["alpha bravo"] * 58, stale)
+    query = _vector("alpha")
+    store.search_dense(rag_conn, "kb_ann", query, 8)
+    assert vec_cache.drain()
+    assert vec_cache._ann
+    hits = store.search_dense(rag_conn, "kb_ann", query, 8, embedding_model = current)
+    assert sorted(cid for cid, _ in hits) == [f"new:{i}" for i in range(6)]
+
+
+def test_a_scope_the_exact_cache_covers_skips_the_compatible_rescan(rag_conn, monkeypatch):
+    monkeypatch.setenv("RAG_VEC_CACHE", "1")
+    monkeypatch.setenv("RAG_VEC_ANN", "0")
+    stale = config.embedding_identity("llama-server", MODEL, gguf_repo = "r")
+    current = config.embedding_identity("sentence-transformers", MODEL)
+    _put(rag_conn, "kb_full", "old", ["alpha"] * 64, stale)
+    _put(rag_conn, "kb_full", "new", ["alpha bravo"], current)
+    query = _vector("alpha")
+    store.search_dense(rag_conn, "kb_full", query, 5)
+    assert vec_cache.drain()
+    assert vec_cache._entries
+
+    def rescan(*_args):
+        raise AssertionError("the cache already returned every row")
+
+    monkeypatch.setattr(store, "_search_compatible_dense", rescan)
+    hits = store.search_dense(rag_conn, "kb_full", query, 5, embedding_model = current)
+    assert [cid for cid, _ in hits] == ["new:0"]
+
+
 def test_the_identity_comes_from_the_encode_not_from_the_process_after_it(rag_conn, monkeypatch):
-    """A concurrent ST failure swaps the process embedder for the rest of its life. A
-    query sentence-transformers had already encoded must still be answered by the
-    sentence-transformers half of the index, not by the backend that took over."""
     _put(
         rag_conn,
         "kb_r",
@@ -364,8 +403,6 @@ def test_the_identity_comes_from_the_encode_not_from_the_process_after_it(rag_co
 def test_a_swap_between_batches_re_embeds_the_document(
     rag_home, stub_embeddings, monkeypatch, tmp_path
 ):
-    """A document whose batches straddle the swap would hold vectors from two spaces
-    under one identity, so it restarts under the backend that took over."""
     monkeypatch.setattr(embeddings, "active_backend_is_llama", lambda *_a, **_k: False)
     monkeypatch.setattr(ingestion, "_EMBED_BATCH", 1)
     monkeypatch.setattr(config, "CHUNK_TOKENS", 3)
@@ -407,7 +444,6 @@ def test_a_swap_between_batches_re_embeds_the_document(
 
 
 def test_widening_survives_a_scope_larger_than_one_parameter_batch(rag_conn):
-    """The widened candidate set outgrows a single bound-parameter batch."""
     stale = config.embedding_identity("llama-server", MODEL, gguf_repo = "r")
     current = config.embedding_identity("sentence-transformers", MODEL)
     _put(rag_conn, "kb_b", "old", ["alpha"] * 2000, stale)
@@ -417,7 +453,6 @@ def test_widening_survives_a_scope_larger_than_one_parameter_batch(rag_conn):
 
 
 def test_a_saturated_scope_keeps_widening_after_another_scope_is_full(rag_conn):
-    """A full thread scope must not stop the project scope widening past stale-embedder vectors."""
     stale = config.embedding_identity("llama-server", MODEL, gguf_repo = "r")
     current = config.embedding_identity("sentence-transformers", MODEL)
     _put(rag_conn, "thread_t", "weak", ["alpha bravo charlie delta"] * 5, current)
@@ -430,7 +465,6 @@ def test_a_saturated_scope_keeps_widening_after_another_scope_is_full(rag_conn):
 
 
 def test_the_web_ranker_labels_a_page_with_the_backend_that_encoded_it(rag_home, monkeypatch):
-    """Label a page with the backend that encoded it, since a concurrent ST failure swaps the embedder."""
     from core.rag import web_rank
 
     monkeypatch.setattr(embeddings, "active_backend_is_llama", lambda *_a, **_k: False)
@@ -475,7 +509,7 @@ def test_the_web_ranker_labels_a_page_with_the_backend_that_encoded_it(rag_home,
 def test_resolving_the_embedder_does_not_hold_the_write_lock(
     rag_home, stub_embeddings, monkeypatch, tmp_path
 ):
-    """Resolve the embedder outside the write lock; it can take seconds and rag.db busy_timeout is 5s."""
+    """Resolving the embedder can take seconds and rag.db busy_timeout is 5s."""
     import sqlite3
 
     from utils.paths import rag_db_path

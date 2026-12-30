@@ -60,12 +60,40 @@ export function closestDurationIndex(
   return bestIndex;
 }
 
-/** A stored recipe owns the first seed; later model defaults apply unless the user claimed
- *  the form after the pick. */
+/** A page nobody touched stores its own empty values: those must not outrank the model loaded by the next visit. */
+export function storedByUntouchedPage<Params extends object>(
+  stored: { activePreset: string; currentParams: Params },
+  empty: Params,
+): boolean {
+  return (
+    stored.activePreset === DEFAULT_PRESET_NAME &&
+    (Object.keys(empty) as Array<keyof Params>).every(
+      (key) => (stored.currentParams[key] ?? null) === (empty[key] ?? null),
+    )
+  );
+}
+
+/** Stored recipes block only initial seeding. */
 export function shouldApplyModelDefaults(
   alreadySeeded: boolean,
   storedRecipe: boolean,
   supersededByUser = false,
 ): boolean {
   return !supersededByUser && (alreadySeeded || !storedRecipe);
+}
+
+export function reloadedValue<Value>(current: Value, formerDefault: Value, nextDefault: Value): Value {
+  return current === formerDefault ? nextDefault : current;
+}
+
+/** Without restore, a Default-only store is a fresh page. */
+export function hydratedParams<Params>(
+  currentParams: Params,
+  active: { name: string; params: Params },
+  restoreWorkingParams: boolean,
+): Params | null {
+  if (restoreWorkingParams) {
+    return currentParams;
+  }
+  return active.name === DEFAULT_PRESET_NAME ? null : active.params;
 }

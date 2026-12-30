@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
+import { formatDate as formatCachedDate } from "@/lib/intl-cache";
+import { displayDay, useTimeFormat, withTimeFormat } from "@/lib/time-format";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   DropdownMenu,
@@ -16,6 +17,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
   BulkExportItems,
+  ExportFormatItems,
   type ConvExportFormat,
   type ConversationExportFormat,
   chatExportOptions,
@@ -31,12 +33,13 @@ import {
   useForkInFlight,
   compareModelDisplayName,
 } from "@/features/chat";
+import { useSteadyActions } from "@/hooks/use-steady-actions";
 import { type TranslationKey, useLocale, useT } from "@/i18n";
 import {
   ChevronDownStandardIcon,
   ChevronRightStandardIcon,
 } from "@/lib/chevron-icons";
-import { MessageCircleIcon, Settings01Icon, StarPointedIcon, TrashIcon } from "@/lib/hugeicons-derived";
+import { MessageCircleIcon, PinSolidIcon, Settings01Icon, StarPointedIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import {
   ArchiveIcon,
@@ -65,10 +68,19 @@ import {
   ArrowUpIcon,
   GitBranchIcon,
 } from "lucide-react";
-import { type ReactNode, createContext, useContext } from "react";
+import {
+  type ReactNode,
+  createContext,
+  memo,
+  useContext,
+  useMemo,
+} from "react";
+import { useCardSelection } from "../components/card-selection";
 import { formatActivityTime, formatCardTime } from "../format";
 import {
   CARD_ICON_CLASS as FILE_CARD_ICON_CLASS,
+  CardBody,
+  CardTile,
   CARD_SURFACE as FILE_CARD_SURFACE,
 } from "../components/library-cards";
 import { FILE_LIST_COLUMNS } from "../components/library-list";
@@ -127,14 +139,10 @@ export interface ChatsActions {
   favoriteSections: ReadonlySet<string>;
   favoriteMarks: boolean;
   selectable: boolean;
-  models: ReadonlyMap<string, string[]>;
   sections: readonly SidebarCustomSection[];
   sectionOf: ReadonlyMap<string, string>;
   projectSectionOf: ReadonlyMap<string, string>;
   dateField: DateField;
-  chatContents: ReadonlyMap<string, ChatContents>;
-  selection: ReadonlySet<string>;
-  toggleSelected: (id: string, range?: boolean) => void;
   open: (chat: SidebarItem) => void;
   rename: (chat: SidebarItem) => void;
   regenerateTitle: (chat: SidebarItem) => void;
@@ -161,13 +169,33 @@ export interface ChatsActions {
   editProject: (project: ProjectRecord) => void;
   togglePinProject: (projectId: string) => void;
   exportProject: (project: ProjectRecord, choice: ChatExportChoice) => void;
-  projectChatCounts: ReadonlyMap<string, number>;
-  sectionChatCounts: ReadonlyMap<string, number>;
   deleteProject: (project: ProjectRecord) => void;
 }
 
 const ChatsActionsContext = createContext<ChatsActions | null>(null);
-export const ChatsActionsProvider = ChatsActionsContext.Provider;
+/** Apart from the actions: a new minute redraws the dates, not the rows. */
+const ChatsClockContext = createContext("");
+
+export function ChatsActionsProvider({
+  value,
+  clock,
+  children,
+}: {
+  value: ChatsActions;
+  clock: string;
+  children?: ReactNode;
+}) {
+  const steady = useSteadyActions(value);
+  const data = Object.values(value).filter((entry) => typeof entry !== "function");
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the functions in value are read when they run
+  // eslint-disable-next-line react-hooks/exhaustive-deps, react-hooks/use-memo
+  const shared = useMemo<ChatsActions>(() => ({ ...value, ...steady }), [steady, ...data]);
+  return (
+    <ChatsActionsContext.Provider value={shared}>
+      <ChatsClockContext.Provider value={clock}>{children}</ChatsClockContext.Provider>
+    </ChatsActionsContext.Provider>
+  );
+}
 
 function useChatsActions(): ChatsActions {
   const actions = useContext(ChatsActionsContext);
@@ -222,13 +250,16 @@ export function ExportSubmenu({
       </DropdownMenuSubTrigger>
       <DropdownMenuSubContent className={cn(MENU, bulk ? "w-56" : "w-48")}>
         {bulk ? (
-          <BulkExportItems onExport={(format, merged) => onExport({ kind: "bulk", format, merged })} />
+          <BulkExportItems
+            onExport={(format, merged) => onExport({ kind: "bulk", format, merged })}
+            subContentClassName={cn(MENU, "w-48")}
+          />
         ) : (
-          chatExportOptions().map(({ label, format }) => (
-            <DropdownMenuItem key={format} onSelect={() => onExport({ kind: "chat", format })}>
-              {label}
-            </DropdownMenuItem>
-          ))
+          <ExportFormatItems
+            options={chatExportOptions().map(({ label, format }) => ({ key: format, label }))}
+            onSelect={(format) => onExport({ kind: "chat", format })}
+            subContentClassName={cn(MENU, "w-48")}
+          />
         )}
       </DropdownMenuSubContent>
     </DropdownMenuSub>
@@ -383,10 +414,10 @@ function MenuTrigger({ variant }: { variant: "row" | "card" }) {
         className={cn(
           "flex size-8 shrink-0 items-center justify-center rounded-full outline-none transition-opacity focus-visible:opacity-100 data-[state=open]:opacity-100",
           variant === "row"
-            ? "text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground group-hover/chat:opacity-100"
+            ? "text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground group-hover/chat:opacity-100 pointer-coarse:opacity-100"
             : cn(
                 OVERLAY_CONTROL,
-                "text-muted-foreground opacity-0 hover:text-foreground group-hover/chat:opacity-100 dark:text-white dark:hover:bg-neutral-600",
+                "text-muted-foreground opacity-0 hover:text-foreground group-hover/chat:opacity-100 pointer-coarse:opacity-100 dark:text-white dark:hover:bg-neutral-600",
               ),
         )}
       >
@@ -598,7 +629,7 @@ function PinMark() {
   const t = useT();
   return (
     <HugeiconsIcon
-      icon={PinIcon}
+      icon={PinSolidIcon}
       role="img"
       aria-label={t("library.chats.badges.pinned")}
       strokeWidth={1.75}
@@ -626,11 +657,8 @@ function chatTitle(chat: SidebarItem, t: ReturnType<typeof useT>): string {
   return chat.title?.trim() || t("settings.data.library.untitled");
 }
 
-function modelLabel(
-  chat: SidebarItem,
-  models: ReadonlyMap<string, string[]>,
-): string {
-  return (models.get(chat.id) ?? []).map(compareModelDisplayName).join(" · ");
+function modelLabel(chat: SidebarItem): string {
+  return (chat.modelIds ?? []).map(compareModelDisplayName).join(" · ");
 }
 
 const CHIP =
@@ -738,15 +766,13 @@ function SectionChip({
   );
 }
 
-export type CollectionRowLayout = "own" | "files" | { showLocation: boolean };
+export type CollectionRowLayout = "own" | "files" | "location";
 
 function FileColumns({ modified }: { modified: number }) {
-  const locale = useLocale();
-  useTimeFormat();
   return (
     <>
       <span className={cn(FILE_LIST_COLUMNS.modified, FILE_LIST_COLUMNS.cell)}>
-        {modified ? formatCardTime(modified, locale) : ""}
+        <RowDate ts={modified} />
       </span>
       <span className={cn(FILE_LIST_COLUMNS.size, FILE_LIST_COLUMNS.cell)} />
     </>
@@ -766,40 +792,53 @@ function groupedTime(
   bucket: DateBucket["kind"],
   locale: string,
 ): string {
-  const date = new Date(ts);
   if (bucket === "today" || bucket === "yesterday") {
-    return date.toLocaleTimeString(
+    return formatCachedDate(
+      new Date(ts),
       locale,
       withTimeFormat({ hour: "numeric", minute: "2-digit" }, locale),
     );
   }
+  const date = displayDay(ts);
   if (bucket === "week") {
-    return date.toLocaleDateString(locale, { weekday: "long" });
+    return formatCachedDate(date, locale, { weekday: "long" });
   }
-  return date.toLocaleDateString(locale, {
+  return formatCachedDate(date, locale, {
     month: "short",
     day: "numeric",
     year:
-      date.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
+      date.getFullYear() === displayDay(Date.now()).getFullYear() ? undefined : "numeric",
   });
-}
-
-export interface RowTimes {
-  bucket?: DateBucket["kind"];
 }
 
 function formatDate(
   ts: number,
   field: DateField,
-  times: RowTimes,
+  bucket: DateBucket["kind"] | undefined,
   locale: ReturnType<typeof useLocale>,
   t: ReturnType<typeof useT>,
 ): string {
   if (!ts) return "";
-  if (times.bucket) return groupedTime(ts, times.bucket, locale);
+  if (bucket) return groupedTime(ts, bucket, locale);
   return field === "created"
     ? formatCardTime(ts, locale)
     : formatActivityTime(ts, locale, t);
+}
+
+function RowDate({
+  ts,
+  field = "created",
+  bucket,
+}: {
+  ts: number;
+  field?: DateField;
+  bucket?: DateBucket["kind"];
+}) {
+  const t = useT();
+  const locale = useLocale();
+  useTimeFormat();
+  useContext(ChatsClockContext);
+  return formatDate(ts, field, bucket, locale, t);
 }
 
 function countLabel(
@@ -914,32 +953,38 @@ export interface DateColumn {
   onToggle: () => void;
 }
 
+/** Null in Favorites: the selection context there is the files'. */
+function useChatSelection(chat: SidebarItem) {
+  const { selectable } = useChatsActions();
+  const selection = useCardSelection(chat.id);
+  return selectable ? selection : null;
+}
+
 function SelectBox({
   chat,
-  visible,
+  selection,
   className,
 }: {
   chat: SidebarItem;
-  visible: boolean;
+  selection: ReturnType<typeof useChatSelection>;
   className?: string;
 }) {
   const t = useT();
-  const { selection, toggleSelected, selectable } = useChatsActions();
-  if (!selectable) return null;
+  if (!selection) return null;
   return (
     <Isolate className={className}>
       <Checkbox
-        checked={selection.has(chat.id)}
+        checked={selection.selected}
         onClick={(event) => {
           event.preventDefault();
-          toggleSelected(chat.id, event.shiftKey);
+          selection.toggle(event.shiftKey);
         }}
         aria-label={t("settings.data.library.selectItem", {
           title: chatTitle(chat, t),
         })}
         className={cn(
           "rounded-full border-neutral-300 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/chat:opacity-100 dark:border-input",
-          visible && "opacity-100",
+          selection.selecting && "opacity-100",
         )}
       />
     </Isolate>
@@ -1051,14 +1096,15 @@ export function ChatListHeader({
   );
 }
 
-export function ChatRow({
+export const ChatRow = memo(function ChatRow({
   chat,
   archived,
   showProject,
   showSection,
   locationColumn = showProject || showSection,
   fileColumns = false,
-  times = {},
+  contents,
+  bucket,
   showTile = true,
 }: {
   chat: SidebarItem;
@@ -1067,32 +1113,29 @@ export function ChatRow({
   showSection: boolean;
   locationColumn?: boolean;
   fileColumns?: boolean;
-  times?: RowTimes;
+  contents?: ChatContents;
+  bucket?: DateBucket["kind"];
   showTile?: boolean;
 }) {
   const t = useT();
-  const locale = useLocale();
-  useTimeFormat();
   const actions = useChatsActions();
-  const selected = actions.selection.has(chat.id);
-  const model = modelLabel(chat, actions.models);
+  const selection = useChatSelection(chat);
+  const model = modelLabel(chat);
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: the title button is the keyboard target
     <div
       onClick={(event) =>
-        actions.selection.size > 0
-          ? actions.toggleSelected(chat.id, event.shiftKey)
-          : actions.open(chat)
+        selection?.selecting ? selection.toggle(event.shiftKey) : actions.open(chat)
       }
       className={cn(
         "group/chat relative flex cursor-pointer items-center gap-4 rounded-md transition-colors hover:bg-muted dark:hover:bg-muted/60",
         ROW_INSET,
-        selected && "bg-muted dark:bg-muted/60",
+        selection?.selected && "bg-muted dark:bg-muted/60",
       )}
     >
       <SelectBox
         chat={chat}
-        visible={actions.selection.size > 0}
+        selection={selection}
         className="absolute end-full top-1/2 me-3 flex -translate-y-1/2"
       />
       <div className={cn("flex min-w-0 flex-1 items-center gap-4 py-2", !showTile && TILELESS_ROW_NAME)}>
@@ -1103,7 +1146,7 @@ export function ChatRow({
               type="button"
               onClick={(event) => {
                 event.stopPropagation();
-                if (actions.selection.size > 0) actions.toggleSelected(chat.id, event.shiftKey);
+                if (selection?.selecting) selection.toggle(event.shiftKey);
                 else actions.open(chat);
               }}
               className="truncate rounded-full text-left text-ui-13 text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -1133,45 +1176,37 @@ export function ChatRow({
             </span>
           )}
           <span className={cn(CONTENTS_COLUMN, CELL)}>
-            {chatContentsLabel(actions.chatContents.get(chat.id), t)}
+            {chatContentsLabel(contents, t)}
           </span>
           <span className={cn(DATE_COLUMN, CELL)}>
-            {formatDate(
-              chatTime(chat, actions.dateField),
-              actions.dateField,
-              times,
-              locale,
-              t,
-            )}
+            <RowDate ts={chatTime(chat, actions.dateField)} field={actions.dateField} bucket={bucket} />
           </span>
         </>
       )}
       <ChatMenu chat={chat} archived={archived} variant="row" />
     </div>
   );
-}
+});
 
-export function ChatCard({
+export const ChatCard = memo(function ChatCard({
   chat,
   archived,
   showProject,
   showSection,
-  times = {},
+  bucket,
   showTile = true,
 }: {
   chat: SidebarItem;
   archived: boolean;
   showProject: boolean;
   showSection: boolean;
-  times?: RowTimes;
+  bucket?: DateBucket["kind"];
   showTile?: boolean;
 }) {
   const t = useT();
-  const locale = useLocale();
-  useTimeFormat();
   const actions = useChatsActions();
-  const selected = actions.selection.has(chat.id);
-  const selecting = actions.selection.size > 0;
+  const selection = useChatSelection(chat);
+  const selecting = selection?.selecting ?? false;
   const location =
     (showProject && chat.projectId) ||
     (showSection && actions.sections.some((entry) => entry.id === actions.sectionOf.get(chat.id))) ? (
@@ -1181,21 +1216,21 @@ export function ChatCard({
     // biome-ignore lint/a11y/useKeyWithClickEvents: the title button is the keyboard target
     <div
       onClick={(event) =>
-        selecting ? actions.toggleSelected(chat.id, event.shiftKey) : actions.open(chat)
+        selecting ? selection?.toggle(event.shiftKey) : actions.open(chat)
       }
-      className={cn(CARD, selected && "ring-2 ring-foreground")}
+      className={cn(CARD, selection?.selected && "ring-2 ring-foreground")}
     >
       <div className={cn("flex items-center gap-2", !showTile && TILELESS_ROW)}>
         {showTile && <ChatTile chat={chat} bare />}
         <ChatBadges chat={chat} marksOnly={showTile} />
       </div>
       <ChatMenu chat={chat} archived={archived} variant="card" />
-      <SelectBox chat={chat} visible={selecting} className="absolute bottom-5 end-4 flex" />
+      <SelectBox chat={chat} selection={selection} className="absolute bottom-5 end-4 flex" />
       <button
         type="button"
         onClick={(event) => {
           event.stopPropagation();
-          if (selecting) actions.toggleSelected(chat.id, event.shiftKey);
+          if (selecting) selection?.toggle(event.shiftKey);
           else actions.open(chat);
         }}
         className={CARD_TITLE}
@@ -1205,14 +1240,14 @@ export function ChatCard({
       </button>
       <CardFooter
         meta={location}
-        date={formatDate(chatTime(chat, actions.dateField), actions.dateField, times, locale, t)}
+        date={<RowDate ts={chatTime(chat, actions.dateField)} field={actions.dateField} bucket={bucket} />}
         className={selecting ? "pe-7" : undefined}
       />
     </div>
   );
-}
+});
 
-function CardFooter({ meta, date, className }: { meta?: ReactNode; date: string; className?: string }) {
+function CardFooter({ meta, date, className }: { meta?: ReactNode; date: ReactNode; className?: string }) {
   return (
     <div
       className={cn(
@@ -1335,9 +1370,11 @@ export const HEADER_MORE_BUTTON =
 
 function ProjectMenu({
   project,
+  stats,
   variant,
 }: {
   project: ProjectRecord;
+  stats?: ProjectStats;
   variant: "row" | "card";
 }) {
   const t = useT();
@@ -1383,7 +1420,7 @@ function ProjectMenu({
           />
           <ExportSubmenu
             bulk
-            disabled={!actions.projectChatCounts.get(project.id)}
+            disabled={!stats?.chats}
             onExport={(choice) => actions.exportProject(project, choice)}
           />
           <MenuItem
@@ -1410,7 +1447,7 @@ function chatCount(count: number, t: ReturnType<typeof useT>): string {
     : t("settings.data.library.chatCount", { count });
 }
 
-export function ProjectCard({
+export const ProjectCard = memo(function ProjectCard({
   project,
   stats,
   showTile = true,
@@ -1420,8 +1457,6 @@ export function ProjectCard({
   showTile?: boolean;
 }) {
   const t = useT();
-  const locale = useLocale();
-  useTimeFormat();
   const actions = useChatsActions();
   const pinned = actions.pinnedProjects.has(project.id);
   return (
@@ -1435,7 +1470,7 @@ export function ProjectCard({
         {actions.favoriteProjects.has(project.id) && <FavoriteMark />}
         {pinned && <PinMark />}
       </div>
-      <ProjectMenu project={project} variant="card" />
+      <ProjectMenu project={project} stats={stats} variant="card" />
       <button
         type="button"
         onClick={(event) => {
@@ -1448,13 +1483,13 @@ export function ProjectCard({
       </button>
       <CardFooter
         meta={chatCount(stats?.chats ?? 0, t)}
-        date={formatDate(projectTime(project, stats, actions.dateField), actions.dateField, {}, locale, t)}
+        date={<RowDate ts={projectTime(project, stats, actions.dateField)} field={actions.dateField} />}
       />
     </div>
   );
-}
+});
 
-export function ProjectRow({
+export const ProjectRow = memo(function ProjectRow({
   project,
   stats,
   layout = "own",
@@ -1466,8 +1501,6 @@ export function ProjectRow({
   showTile?: boolean;
 }) {
   const t = useT();
-  const locale = useLocale();
-  useTimeFormat();
   const actions = useChatsActions();
   const pinned = actions.pinnedProjects.has(project.id);
   const sectionId = actions.projectSectionOf.get(project.id);
@@ -1500,7 +1533,7 @@ export function ProjectRow({
             {actions.favoriteProjects.has(project.id) && <FavoriteMark />}
             {pinned && (
               <HugeiconsIcon
-                icon={PinIcon}
+                icon={PinSolidIcon}
                 role="img"
                 aria-label={t("library.chats.badges.pinned")}
                 strokeWidth={1.75}
@@ -1520,7 +1553,7 @@ export function ProjectRow({
           )}
         </div>
       </div>
-      {layout !== "files" && layout !== "own" && layout.showLocation && (
+      {layout === "location" && (
         <span className={cn(LOCATION_COLUMN, CELL)}>
           {section && (
             <SectionChip
@@ -1539,26 +1572,22 @@ export function ProjectRow({
             {chatCount(stats?.chats ?? 0, t)}
           </span>
           <span className={cn(DATE_COLUMN, CELL)}>
-            {formatDate(
-              projectTime(project, stats, actions.dateField),
-              actions.dateField,
-              {},
-              locale,
-              t,
-            )}
+            <RowDate ts={projectTime(project, stats, actions.dateField)} field={actions.dateField} />
           </span>
         </>
       )}
-      <ProjectMenu project={project} variant="row" />
+      <ProjectMenu project={project} stats={stats} variant="row" />
     </div>
   );
-}
+});
 
 function SectionMenu({
   section,
+  stats,
   variant,
 }: {
   section: SidebarCustomSection;
+  stats?: SectionStats;
   variant: "row" | "card";
 }) {
   return (
@@ -1568,7 +1597,7 @@ function SectionMenu({
       <DropdownMenu>
         <MenuTrigger variant={variant} />
         <DropdownMenuContent align="end" className={cn(MENU, "w-52")}>
-          <SectionMenuItems section={section} />
+          <SectionMenuItems section={section} stats={stats} />
         </DropdownMenuContent>
       </DropdownMenu>
     </Isolate>
@@ -1577,9 +1606,11 @@ function SectionMenu({
 
 export function SectionMenuItems({
   section,
+  stats,
   onPage = false,
 }: {
   section: SidebarCustomSection;
+  stats?: SectionStats;
   onPage?: boolean;
 }) {
   const t = useT();
@@ -1611,7 +1642,7 @@ export function SectionMenuItems({
       />
       <ExportSubmenu
         bulk
-        disabled={!actions.sectionChatCounts.get(section.id)}
+        disabled={!stats?.chats}
         onExport={(choice) => actions.exportSection(section, choice)}
       />
       <MenuItem
@@ -1642,7 +1673,7 @@ function sectionCountLabel(
   return `${countLabel(projects, "library.chats.project.oneProject", "library.chats.project.projectCount", t)} · ${chats}`;
 }
 
-export function SectionCard({
+export const SectionCard = memo(function SectionCard({
   section,
   stats,
   showTile = true,
@@ -1652,8 +1683,6 @@ export function SectionCard({
   showTile?: boolean;
 }) {
   const t = useT();
-  const locale = useLocale();
-  useTimeFormat();
   const actions = useChatsActions();
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: the name button is the keyboard target
@@ -1665,7 +1694,7 @@ export function SectionCard({
         {showTile && <CollectionTile icon={LayerIcon} bare />}
         {actions.favoriteSections.has(section.id) && <FavoriteMark />}
       </div>
-      <SectionMenu section={section} variant="card" />
+      <SectionMenu section={section} stats={stats} variant="card" />
       <button
         type="button"
         onClick={(event) => {
@@ -1678,13 +1707,13 @@ export function SectionCard({
       </button>
       <CardFooter
         meta={sectionCountLabel(stats, t)}
-        date={formatDate(sectionTime(section, stats, actions.dateField), actions.dateField, {}, locale, t)}
+        date={<RowDate ts={sectionTime(section, stats, actions.dateField)} field={actions.dateField} />}
       />
     </div>
   );
-}
+});
 
-export function SectionRow({
+export const SectionRow = memo(function SectionRow({
   section,
   stats,
   layout = "own",
@@ -1696,8 +1725,6 @@ export function SectionRow({
   showTile?: boolean;
 }) {
   const t = useT();
-  const locale = useLocale();
-  useTimeFormat();
   const actions = useChatsActions();
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: the name button is the keyboard target
@@ -1731,27 +1758,19 @@ export function SectionRow({
         <FileColumns modified={sectionTime(section, stats, "modified")} />
       ) : (
         <>
-          {layout !== "own" && layout.showLocation && (
-            <span className={LOCATION_COLUMN} />
-          )}
+          {layout === "location" && <span className={LOCATION_COLUMN} />}
           <span className={cn(CONTENTS_COLUMN, CELL)}>
             {sectionCountLabel(stats, t)}
           </span>
           <span className={cn(DATE_COLUMN, CELL)}>
-            {formatDate(
-              sectionTime(section, stats, actions.dateField),
-              actions.dateField,
-              {},
-              locale,
-              t,
-            )}
+            <RowDate ts={sectionTime(section, stats, actions.dateField)} field={actions.dateField} />
           </span>
         </>
       )}
-      <SectionMenu section={section} variant="row" />
+      <SectionMenu section={section} stats={stats} variant="row" />
     </div>
   );
-}
+});
 
 export function SectionListHeader({ date }: { date: DateColumn }) {
   const t = useT();
@@ -1786,8 +1805,6 @@ function FavoriteTile({
   onOpen: () => void;
   menu: ReactNode;
 }) {
-  const locale = useLocale();
-  useTimeFormat();
   const showTime = useLibrarySettingsStore((s) => s.showCardDates);
   return (
     <div className="group/library-card group/chat relative">
@@ -1800,24 +1817,18 @@ function FavoriteTile({
           FILE_CARD_SURFACE,
         )}
       >
-        <div className="grid aspect-square grid-cols-[minmax(0,1fr)] grid-rows-[auto_1fr_auto] px-5 pt-5 pb-3.5">
-          <p className="line-clamp-2 min-h-[2.75em] break-words font-medium text-ui-12p5 leading-snug text-foreground">
-            {title}
-          </p>
-          <div className="flex flex-col items-center text-foreground before:flex-5 after:flex-7">
-            {icon}
-          </div>
-          <p className="truncate pr-6 text-ui-11p5 text-muted-foreground">
-            {showTime && time ? formatCardTime(time, locale) : ""}
-          </p>
-        </div>
+        <CardBody
+          tile={<CardTile>{icon}</CardTile>}
+          title={title}
+          meta={[showTime && <RowDate key="date" ts={time} />]}
+        />
       </button>
       {menu}
     </div>
   );
 }
 
-export function FavoriteChatTile({ chat }: { chat: SidebarItem }) {
+export const FavoriteChatTile = memo(function FavoriteChatTile({ chat }: { chat: SidebarItem }) {
   const t = useT();
   const actions = useChatsActions();
   const icon =
@@ -1841,9 +1852,9 @@ export function FavoriteChatTile({ chat }: { chat: SidebarItem }) {
       menu={<ChatMenu chat={chat} archived={false} variant="card" />}
     />
   );
-}
+});
 
-export function FavoriteProjectTile({
+export const FavoriteProjectTile = memo(function FavoriteProjectTile({
   project,
   stats,
 }: {
@@ -1863,12 +1874,12 @@ export function FavoriteProjectTile({
       }
       time={projectTime(project, stats, "modified")}
       onOpen={() => actions.viewProject(project.id)}
-      menu={<ProjectMenu project={project} variant="card" />}
+      menu={<ProjectMenu project={project} stats={stats} variant="card" />}
     />
   );
-}
+});
 
-export function FavoriteSectionTile({
+export const FavoriteSectionTile = memo(function FavoriteSectionTile({
   section,
   stats,
 }: {
@@ -1888,7 +1899,7 @@ export function FavoriteSectionTile({
       }
       time={sectionTime(section, stats, "modified")}
       onOpen={() => actions.viewSection(section.id)}
-      menu={<SectionMenu section={section} variant="card" />}
+      menu={<SectionMenu section={section} stats={stats} variant="card" />}
     />
   );
-}
+});

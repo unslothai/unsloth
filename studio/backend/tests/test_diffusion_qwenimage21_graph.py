@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Graph plan checked on CPU; CUDA renders must match the stock diffusers forward bit for bit."""
-
 from __future__ import annotations
 
 import sys
@@ -58,7 +56,6 @@ def _render(
     steps = 5,
     call = None,
 ):
-    """The pipeline's loop: step 0 prefills the cache, later steps decode from it."""
     call = call or m
     outs = []
     kv = qmod.QwenImage21KVCache(len(m.transformer_blocks))
@@ -177,11 +174,10 @@ def test_graph_eligible_accepts_qwen_image_21_once_the_fast_step_is_installed(mo
 
 
 def test_a_failed_capture_falls_back_to_the_callers_own_call():
-    """A planned call whose capture fails (here: host tensors) must run the stock call, not the planned kwargs."""
     m = _model()
     inp = _inputs(batch = 2, pad = 3)
-    ref = _render(m, inp)
     assert q.install()
+    ref = _render(m, inp)
     handle = cg.GraphedForward(m).enable()
     try:
         got = _render(m, _inputs(batch = 2, pad = 3))
@@ -191,6 +187,14 @@ def test_a_failed_capture_falls_back_to_the_callers_own_call():
         assert torch.equal(a, b)
     assert handle.poisoned and handle.stats["refused_host_tensor"] == 1
     assert cg._POOL_BOX[0] is None
+
+
+def test_a_new_prompt_length_records_on_the_first_render_only_unless_every_length(monkeypatch):
+    """By default only the first render records a new text length."""
+    monkeypatch.delenv(cg.EVERY_LENGTH_ENV, raising = False)
+    assert cg.GraphedForward(_model()).length_varies is True
+    monkeypatch.setenv(cg.EVERY_LENGTH_ENV, "1")
+    assert cg.GraphedForward(_model()).length_varies is False
 
 
 def _cuda_inputs(**case):
@@ -203,11 +207,21 @@ def _graphed(m, **kw):
     return handle
 
 
+def _reference_forward(monkeypatch, row_layout):
+    """Stock lays padded rows from row 0, so with row layout on the eager fast step is the reference."""
+    if row_layout:
+        assert q.install()
+    else:
+        monkeypatch.setenv(q.ROW_LAYOUT_ENV, "0")
+
+
 @pytest.mark.skipif(not _CUDA, reason = "needs CUDA")
+@pytest.mark.parametrize("row_layout", [True, False])
 @pytest.mark.parametrize("case", CASES)
-def test_graphed_render_is_bit_identical_to_the_stock_forward(case):
+def test_graphed_render_is_bit_identical_to_the_eager_forward(case, row_layout, monkeypatch):
     m = _model().to("cuda")
     inp = _cuda_inputs(**case)
+    _reference_forward(monkeypatch, row_layout)
     ref = _render(m, inp)
     assert q.install()
     handle = _graphed(m)
@@ -220,7 +234,7 @@ def test_graphed_render_is_bit_identical_to_the_stock_forward(case):
         assert torch.equal(a, b)
         assert torch.equal(a, c)
     assert not handle.poisoned, handle.capture_error
-    # two prefills eager, one capture, every decode step replayed (the capturing one too)
+    # Two prefills run eager; the capturing decode step is replayed too.
     assert handle.stats["planned_eager"] == 2
     assert handle.stats["captures"] == 1
     assert handle.stats["replays"] == 2 * (5 - 1)
@@ -228,7 +242,8 @@ def test_graphed_render_is_bit_identical_to_the_stock_forward(case):
 
 
 @pytest.mark.skipif(not _CUDA, reason = "needs CUDA")
-def test_evicting_the_only_graph_does_not_reuse_its_dead_pool():
+def test_evicting_the_only_graph_does_not_reuse_its_dead_pool(monkeypatch):
+    monkeypatch.setenv(cg.EVERY_LENGTH_ENV, "1")
     m = _model().to("cuda")
     lengths = (9, 11, 13)
     refs = [_render(m, _cuda_inputs(text = n, seed = n)) for n in lengths]
@@ -245,7 +260,8 @@ def test_evicting_the_only_graph_does_not_reuse_its_dead_pool():
 
 
 @pytest.mark.skipif(not _CUDA, reason = "needs CUDA")
-def test_a_new_prompt_length_recaptures_and_the_oldest_graph_is_evicted():
+def test_a_new_prompt_length_recaptures_and_the_oldest_graph_is_evicted(monkeypatch):
+    monkeypatch.setenv(cg.EVERY_LENGTH_ENV, "1")
     m = _model().to("cuda")
     lengths = (9, 11, 9, 13)
     refs = [_render(m, _cuda_inputs(text = n, seed = n)) for n in lengths]
@@ -258,7 +274,7 @@ def test_a_new_prompt_length_recaptures_and_the_oldest_graph_is_evicted():
                 assert torch.equal(a, b)
     finally:
         cg.uninstall_all([handle])
-    # 9 and 11 capture, 9 replays, 13 evicts 11 (LRU); a new length warms up on its first decode step
+    # 9 and 11 capture, 9 replays, 13 evicts 11 (LRU); a new length warms up first.
     assert handle.stats["captures"] == 3
     assert handle.stats["shape_warmups"] == 2
     assert handle.stats["evictions"] == 1
@@ -269,9 +285,8 @@ def test_a_new_prompt_length_recaptures_and_the_oldest_graph_is_evicted():
 
 @pytest.mark.skipif(not _CUDA, reason = "needs CUDA")
 def test_a_new_prompt_length_warms_on_tensors_laid_out_like_the_capture(monkeypatch):
-    """Compiled blocks guard on strides and storage offsets. The warm-up step of a new length must run on fresh copies
-    (as the capture's statics are), else it compiles a variant for the caller's views and the capture that follows
-    compiles inside the recording, which fails it (seen on the real model under block offload)."""
+    """Warm-up must use fresh copies like the capture's, else compiling inside the recording fails it."""
+    monkeypatch.setenv(cg.EVERY_LENGTH_ENV, "1")
     m = _model().to("cuda")
     assert q.install()
     handle = _graphed(m)
@@ -297,7 +312,7 @@ def test_a_new_prompt_length_warms_on_tensors_laid_out_like_the_capture(monkeypa
 
 @pytest.mark.skipif(not _CUDA, reason = "needs CUDA")
 def test_alternating_caches_of_one_shape_replay_their_own_prefix():
-    """True CFG: cond and uncond share a graph key but not a KV cache; the sticky copy must follow identity."""
+    """True CFG: cond and uncond share a graph key but not a KV cache."""
     m = _model().to("cuda")
     cond, uncond = _cuda_inputs(seed = 1), _cuda_inputs(seed = 2)
     assert q.install()
@@ -329,7 +344,7 @@ def test_alternating_caches_of_one_shape_replay_their_own_prefix():
 
 @pytest.mark.skipif(not _CUDA, reason = "needs CUDA")
 def test_graph_statics_match_the_eager_inputs_strides_and_inference_mode():
-    """A static that is not an inference tensor where eager passes one selects another compiled variant."""
+    """A non-inference static where eager passes an inference tensor selects another compiled variant."""
     m = _model().to("cuda")
     inp = _cuda_inputs()
     assert q.install()
@@ -339,7 +354,6 @@ def test_graph_statics_match_the_eager_inputs_strides_and_inference_mode():
         (entry,) = handle.cache.values()
         kv, hs = _prefilled(m, inp)
         with torch.inference_mode():
-            # decode latents come from the previous step, made in inference mode
             hs = hs.clone()
             t = torch.full((1,), 0.5, device = "cuda")
             _, planned = q.graph_plan(m, (), _call_kwargs(inp, hs, t, kv, "cached"))
@@ -387,13 +401,13 @@ def _block_streamed(m):
 
 
 @pytest.mark.skipif(not _CUDA, reason = "needs CUDA")
+@pytest.mark.parametrize("row_layout", [True, False])
 @pytest.mark.parametrize("case", [CASES[1], CASES[3]])
-def test_block_streamed_decode_steps_replay_bit_identically(case):
-    """Under block offload the planned step enters through the offload hooks (which onload the top-level weights)
-    and the copy-stream onloads are recorded with it: renders match the eager streamed and the resident forward."""
+def test_block_streamed_decode_steps_replay_bit_identically(case, row_layout, monkeypatch):
     pytest.importorskip("diffusers.hooks")
     from core.inference import diffusion_offload_prefetch as op
 
+    _reference_forward(monkeypatch, row_layout)
     resident = _render(_model().to("cuda"), _cuda_inputs(**case))
     assert q.install()
     m = _model()

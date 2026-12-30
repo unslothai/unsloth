@@ -1,25 +1,26 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Models are Hub repos or local files of audiocpp GGUFs (general.architecture); variants are
-quants, or component mixes for packages like YuE2. audio-cpp/audio.cpp-gguf models take three-
-segment ids. Studio reads audiocpp.model_spec.family (the server cannot detect it). Only
-resolve() parses ids."""
+"""audiocpp GGUF models; only resolve() parses ids. The server can't detect the family, so Studio reads it."""
 
 from __future__ import annotations
 
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import struct
 import threading
 import time
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, BinaryIO, Iterable, Optional, Sequence
+from typing import Any, BinaryIO, Callable, Iterable, Optional, Sequence
 
+from core.inference import audio_cpp_spec_packages as spec_packages
 from core.inference.audio_cpp_option_table import (
     ACE_STEP_BASE_NAME,
     ENUM_PRESETS,
@@ -28,7 +29,19 @@ from core.inference.audio_cpp_option_table import (
     OptionRule,
     rules_for,
 )
+from core.inference.audio_cpp_voices import (
+    SPEAKER_FILE_OPTION,
+    SPEAKER_OPTIONS,
+    VOICES_BESIDE,
+    Listed,
+    beside,
+    speaker_files,
+    voice_option,
+    voices_for,
+)
 from loggers import get_logger
+from utils.gguf_archs import llama_cpp_architectures
+from utils.utils import hf_env_offline
 
 logger = get_logger(__name__)
 
@@ -36,7 +49,6 @@ AUDIO_CPP_REPO = "audio-cpp/audio.cpp-gguf"
 AUDIO_CPP_ARCHITECTURE = "audiocpp"
 _UMBRELLA_PREFIX = AUDIO_CPP_REPO.lower() + "/"
 
-# The audio_type Studio records for a model served by audio.cpp, per task.
 AUDIO_CPP_TTS_AUDIO_TYPE = "audiocpp_tts"
 AUDIO_CPP_MUSIC_AUDIO_TYPE = "audiocpp_music"
 AUDIO_CPP_SEP_AUDIO_TYPE = "audiocpp_sep"
@@ -54,12 +66,15 @@ def audio_type_for_task(task: Optional[str]) -> Optional[str]:
     return _AUDIO_TYPE_BY_TASK.get(task or "")
 
 
-# Studio task -> the Hub pipeline task its rows carry.
+AUDIO_TOOL_IDS = (
+    *("speak", "clone", "design", "edit", "convert"),
+    *("music", "sounds", "separate", "clean", "transcribe"),
+)
+
 HUB_TASKS = {
     "tts": "text-to-speech",
     "music": "text-to-audio",
     "asr": "automatic-speech-recognition",
-    # Shares its tag with kinds Studio has no page for; audio_type tells them apart.
     "sep": "audio-to-audio",
 }
 
@@ -68,20 +83,15 @@ DEFAULT_AUDIO_CPP_STT_MODEL = f"{AUDIO_CPP_REPO}/Qwen3-ASR-0.6B-GGUF"
 
 @dataclass(frozen = True)
 class AudioCppPackageVariant:
-    """One component mix of a package family: its files and the session options that pick them."""
-
     key: str
     files: tuple[str, ...]
     session_options: dict = field(default_factory = dict, hash = False, compare = False)
+    primary: str = ""
 
 
 @dataclass(frozen = True)
 class WorkflowBinding:
-    """How a Studio audio workflow reaches audiocpp_server: the task token, the endpoint and the
-    request fields the workflow sends."""
-
     server_task: str
-    # Routes: speech /v1/audio/speech, tasks /v1/tasks/run, transcriptions /v1/audio/transcriptions
     endpoint: str
     route: Optional[str] = None
     inputs: tuple[str, ...] = ()
@@ -101,21 +111,19 @@ class CloneSpec:
     language_names: bool = False
     speed: bool = False
     instructions: bool = False
-    # Reads a free voice or style description beside the reference (Breeze, VoxCPM2).
     description: bool = False
+    # Option carrying the reference path instead of voice_ref; audio.cpp refuses both at once.
+    reference_option: Optional[str] = None
 
 
 @dataclass(frozen = True)
 class EditSpec:
-    """How a family edits a recording through ``/v1/tasks/run``."""
-
     server_task: str
-    # markup (DotTTS <sub>/<del>/<ins>), sentence (Vevo2) or instructions (FireRedAudio, chained).
+    # markup (DotTTS tags), sentence (Vevo2) or instructions (FireRedAudio)
     style: str
     source_field: str = "source_audio"
     route: Optional[str] = None
     template: Optional[str] = None
-    # Speed/pitch template; None = no delivery control.
     delivery_template: Optional[str] = None
     max_changes: Optional[int] = None
     # Options Studio fills itself, so Advanced never sends them.
@@ -124,8 +132,6 @@ class EditSpec:
 
 @dataclass(frozen = True)
 class ConvertSpec:
-    """How a family converts a recording to another voice on /v1/tasks/run."""
-
     modes: tuple[tuple[str, str], ...] = (("speech", "vc"),)
     builtin_voices: tuple[tuple[str, str], ...] = ()
     pitch: tuple[tuple[str, bool], ...] = ()
@@ -156,12 +162,17 @@ class SeparationSpec:
     """Changing overlap_option restarts the server"""
 
     overlap_option: Optional[str] = None
+    goal: str = "stems"
+    # An s2s answer carries one top-level audio and no named outputs; its file gets this id.
+    output: Optional[str] = None
+    # Apollo refuses any rate but 44.1 kHz.
+    rate: int = 44100
+    # Accepted input_sample_rate values; if unset, send the source's, or UniverSR reads the prepared file's rate.
+    input_rates: tuple[int, ...] = ()
 
 
 @dataclass(frozen = True)
 class CompanionModel:
-    """A second model a family loads beside its own (MioTTS's MioCodec), by session option."""
-
     id: str
     variant: str
     session_option: str
@@ -177,7 +188,7 @@ class MusicMode:
     description: str = "required"  # required | optional
     instrumental: str = "always"  # toggle | always | never
     section_case: Optional[str] = None  # lower ([verse]) | title ([Verse])
-    # (min, max, default) seconds, narrowed to the spec's bounds at resolve time.
+    # (min, max, default) seconds
     duration: tuple[float, float, float] = (5.0, 240.0, 30.0)
     approximate: bool = False
     # "batch" (one call) | "sequential" (one call each) | None (one take).
@@ -210,9 +221,20 @@ _STABLE_AUDIO_EDIT = MusicMode(
 MUSIC_SPECS: dict[str, MusicSpec] = {
     "ace_step": MusicSpec(
         (
-            MusicMode("song", lyrics = "optional", instrumental = "toggle", section_case = "lower"),
+            MusicMode(
+                "song",
+                lyrics = "optional",
+                instrumental = "toggle",
+                section_case = "lower",
+                duration = (5.0, 600.0, 30.0),
+            ),
             # "continue" (the runtime's "complete") is base-only upstream; with_variant adds it.
-            MusicMode("edit", actions = ("repaint", "extend", "cover"), max_ranges = 1),
+            MusicMode(
+                "edit",
+                actions = ("repaint", "extend", "cover"),
+                max_ranges = 1,
+                max_source_s = 600.0,
+            ),
         ),
         instrumental_lyrics = "[Instrumental]",
         edit_rate = 48000,
@@ -246,6 +268,7 @@ MUSIC_SPECS: dict[str, MusicSpec] = {
                 lyrics = "required",
                 instrumental = "never",
                 section_case = "lower",
+                duration = (5.0, 360.0, 30.0),
                 approximate = True,
             ),
         ),
@@ -264,7 +287,7 @@ MUSIC_SPECS: dict[str, MusicSpec] = {
         # Empty lyrics still sing; only this tag stays wordless.
         instrumental_lyrics = "[Instrumental]",
         rtf = 6.0,
-        # Any length budget cut songs mid-verse (#13337); upstream's own cap is 9000 frames = 360 s.
+        # Any length budget cut songs mid-verse (#13337); upstream's cap is 9000 frames = 360 s.
         self_ending_s = 360.0,
     ),
 }
@@ -276,20 +299,25 @@ def _stable_audio_music(names: Iterable[str]) -> MusicSpec:
     if re.search(r"(^|[-_ /.])sfx([-_ /.]|$)", text):
         return replace(spec, modes = (_STABLE_AUDIO_SFX,), edit_rate = None)
     if "medium" in text:
-        # Medium generates far past Small's window; keep Studio's 240 s cap.
+        # arXiv 2605.17991, table 1.
         return replace(
             spec,
             modes = (
-                replace(_STABLE_AUDIO_SONG, duration = (1.0, 240.0, 30.0)),
-                replace(_STABLE_AUDIO_SFX, duration = (1.0, 240.0, 8.0)),
-                replace(_STABLE_AUDIO_EDIT, max_source_s = 240.0),
+                replace(_STABLE_AUDIO_SONG, duration = (1.0, 380.0, 30.0)),
+                replace(_STABLE_AUDIO_SFX, duration = (1.0, 380.0, 8.0)),
+                replace(_STABLE_AUDIO_EDIT, max_source_s = 380.0),
             ),
         )
     return spec
 
 
 def _is_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def music_with_spec_bounds(
@@ -324,7 +352,6 @@ _CLONE_INPUTS = ("text", "reference", "reference_text", "language")
 
 
 def option_matches(pairs: Iterable[tuple[str, Iterable[str]]], options: Optional[dict]) -> bool:
-    """Whether ``options`` sets any ``(option, values)`` pair, bools read as ``true``/``false``."""
     options = options or {}
     for name, values in pairs:
         if name in options:
@@ -335,12 +362,14 @@ def option_matches(pairs: Iterable[tuple[str, Iterable[str]]], options: Optional
     return False
 
 
+_TRANSCRIBE = WorkflowBinding("asr", "transcriptions", None, ("audio",))
+
+
 def _bindings_for(
     task: str,
     server_task: Optional[str],
     family: Any = None,
 ) -> dict[str, WorkflowBinding]:
-    """The workflows a Studio task offers, keyed by workflow id; empty when Studio has none."""
     if task == "tts":
         bindings: dict[str, WorkflowBinding] = {}
         if getattr(family, "speaks", True):
@@ -360,37 +389,53 @@ def _bindings_for(
             bindings["convert"] = WorkflowBinding(
                 convert.modes[0][1], "tasks", None, ("source", "target", "source_text")
             )
+        if getattr(family, "also_transcribes", False):
+            bindings["transcribe"] = _TRANSCRIBE
         return bindings
     if task == "music":
         return {
             "music": WorkflowBinding("gen", "tasks", None, ("text", "lyrics", "duration_seconds"))
         }
     if task == "asr":
-        return {"transcribe": WorkflowBinding("asr", "transcriptions", None, ("audio",))}
+        return {"transcribe": _TRANSCRIBE}
     if task == "sep":
-        return {"separate": WorkflowBinding("sep", "tasks", None, ("audio",))}
+        return {"separate": WorkflowBinding(server_task or "sep", "tasks", None, ("audio",))}
     return {}
+
+
+def tools_of(model: Any) -> tuple[str, ...]:
+    found = set(model.workflows)
+    if "speak" in found and model.design:
+        found.add("design")
+        if model.design == "required":
+            found.discard("speak")
+    if "music" in found and model.music is not None:
+        modes = {mode.id for mode in model.music.modes}
+        if "sfx" in modes:
+            found.add("sounds")
+            if "song" not in modes:
+                found.discard("music")
+    if "separate" in found and getattr(model.separation, "goal", None) in ("voice", "restore"):
+        found.discard("separate")
+        found.add("clean")
+    return tuple(tool for tool in AUDIO_TOOL_IDS if tool in found)
 
 
 @dataclass(frozen = True)
 class AudioCppFamily:
     family: str
     task: str
-    # audiocpp_server task when it is not the Studio task's default (a voice-design package runs "vdes").
+    # audiocpp_server task, if not the Studio task's default (e.g. vdes for a voice-design package).
     server_task: Optional[str] = None
     # Phonemizes with eSpeak-ng, so it needs a bundle built with AUDIOCPP_STATIC_ESPEAK.
     needs_espeak: bool = False
-    # Default speech fields (e.g. voice); an options dict here merges under the request's own options
+    # An options dict here merges under the request's own options.
     request_defaults: dict = field(default_factory = dict, hash = False, compare = False)
-    # Values injected into the server config's model entry.
     model_options: dict = field(default_factory = dict, hash = False, compare = False)
-    # Package families load a directory of several GGUFs; their variants are the package's mixes.
     package: tuple[AudioCppPackageVariant, ...] = ()
-    # Request options Studio shows when neither the runtime nor the GGUF offers a current spec.
+    package_quants: Optional[tuple[str, Callable[[str, str], AudioCppPackageVariant]]] = None
     options: tuple[dict, ...] = ()
-    # Built-in speakers when the spec lists none (the published Qwen3-TTS GGUFs embed a legacy spec).
     voices: tuple[str, ...] = ()
-    # Why Studio refuses this family, when it does.
     unsupported: Optional[str] = None
     speaks: bool = True
     clone: Optional[CloneSpec] = None
@@ -399,6 +444,12 @@ class AudioCppFamily:
     convert: Optional[ConvertSpec] = None
     separation: Optional[SeparationSpec] = None
     music: Optional[MusicSpec] = field(default = None, hash = False, compare = False)
+    design: Optional[str] = None
+    also_transcribes: bool = False
+
+    @property
+    def tools(self) -> tuple[str, ...]:
+        return tools_of(self)
 
     @property
     def default_server_task(self) -> str:
@@ -454,12 +505,16 @@ def _yue2_package(key: str, quant: str) -> AudioCppPackageVariant:
     )
 
 
+def _yue2_rs_package(version: str, quant: str) -> AudioCppPackageVariant:
+    file = f"{version}/yue2-{version}-{quant}.gguf"
+    return AudioCppPackageVariant(f"{version}/{quant.upper()}", (file,), primary = file)
+
+
 def _opt(name: str, type_: str, description: str, **kw) -> dict:
     return {"name": name, "type": type_, "description": description, **kw}
 
 
 def _tool(name: str, type_: str, description: str, **kw) -> dict:
-    """A clone tool option in ``_clean_option``'s shape."""
     return {
         "name": name,
         "type": type_,
@@ -494,7 +549,6 @@ _QWEN3_BASE = AudioCppFamily(
     ),
 )
 _CLONE_FAMILIES: tuple[AudioCppFamily, ...] = (
-    # Clone-only (VoiceCloning, VoiceConversion); Chatterbox-Turbo is its own family and still speaks
     AudioCppFamily(
         "chatterbox",
         "tts",
@@ -567,10 +621,15 @@ _CLONE_FAMILIES: tuple[AudioCppFamily, ...] = (
             reference_text_dropped = (("template_name", ("cross_lingual",)),),
             instructions = True,
         ),
+        convert = ConvertSpec(source_rate = 24000, target_rate = 24000),
     ),
-    AudioCppFamily("voxcpm2", "tts", clone = CloneSpec("optional", description = True)),
+    AudioCppFamily(
+        "voxcpm2", "tts", clone = CloneSpec("optional", description = True), design = "optional"
+    ),
     AudioCppFamily("fish_audio", "tts", clone = CloneSpec("required")),
-    AudioCppFamily("breeze_tts", "tts", clone = CloneSpec("required", description = True)),
+    AudioCppFamily(
+        "breeze_tts", "tts", clone = CloneSpec("required", description = True), design = "optional"
+    ),
     # Its clone instruction takes only fixed attribute words; free text fails the run.
     AudioCppFamily("omnivoice", "tts", clone = CloneSpec("required")),
     AudioCppFamily("voxcpm1", "tts", clone = CloneSpec("required")),
@@ -579,19 +638,26 @@ _CLONE_FAMILIES: tuple[AudioCppFamily, ...] = (
     # MOSS ignores a transcript; Irodori refuses one ("unknown Irodori-TTS request option").
     AudioCppFamily("moss_tts_local", "tts", clone = CloneSpec("unused")),
     AudioCppFamily("moss_tts_nano", "tts", clone = CloneSpec("unused")),
-    # No description: the 500M v3 checkpoint refuses one (no caption conditioning weights).
-    AudioCppFamily("irodori_tts", "tts", clone = CloneSpec("unused")),
+    AudioCppFamily("irodori_tts", "tts", clone = CloneSpec("unused"), design = "optional"),
+    AudioCppFamily("audio8_tts", "tts", clone = CloneSpec("required")),
+    AudioCppFamily("moss_tts_v15", "tts", clone = CloneSpec("unused")),
+    AudioCppFamily("moss_ttsd", "tts", clone = CloneSpec("optional")),
+    *(
+        AudioCppFamily(name, "tts", speaks = False, clone = CloneSpec("required"))
+        for name in ("zipvoice", "glm_tts")
+    ),
     AudioCppFamily("echo_tts", "tts", server_task = "clon", speaks = False, clone = CloneSpec("unused")),
     AudioCppFamily(
         "confucius4_tts", "tts", server_task = "clon", speaks = False, clone = CloneSpec("unused")
     ),
     # Instruct under tts defaults to instruct_tts, which needs reference audio.
     AudioCppFamily("fireredtts3", "tts", speaks = False, clone = CloneSpec("optional")),
-    # "FireRedAce": under tts it defaults to tts_clone, which needs reference audio.
+    # FireRedAudio under tts defaults to tts_clone, which needs reference audio.
     AudioCppFamily(
         "firered_audio",
         "tts",
         speaks = False,
+        also_transcribes = True,
         clone = CloneSpec("optional"),
         edit = EditSpec(
             "tts",
@@ -603,7 +669,7 @@ _CLONE_FAMILIES: tuple[AudioCppFamily, ...] = (
             claims = ("template_name", "instruction"),
         ),
     ),
-    # Vevo2 reads a sent transcript as text to speak, so it never gets one; it edits only as an s2s session, and an edit after Clone restarts the server
+    # Vevo2 reads a sent transcript as text to speak, so it never gets one.
     AudioCppFamily(
         "vevo2",
         "tts",
@@ -630,7 +696,7 @@ _CLONE_FAMILIES: tuple[AudioCppFamily, ...] = (
             ),
         ),
     ),
-    # MioCodec's sibling-folder default never matches the umbrella layout: pass it by session option.
+    # MioCodec's sibling-folder default never matches the umbrella layout.
     AudioCppFamily(
         "miotts",
         "tts",
@@ -645,6 +711,10 @@ _CLONE_FAMILIES: tuple[AudioCppFamily, ...] = (
     # Both need a reference clip on every run (mira_tts/session.cpp, sopro_tts/session.cpp).
     AudioCppFamily("mira_tts", "tts", speaks = False, clone = CloneSpec("unused")),
     AudioCppFamily("sopro_tts", "tts", speaks = False, clone = CloneSpec("unused")),
+    # The spec lists only tts, yet each run needs a reference clip.
+    AudioCppFamily("xtts_v2", "tts", speaks = False, clone = CloneSpec("unused")),
+    # No built-in voice: without a reference clip many seeds decode to silence.
+    AudioCppFamily("zonos3", "tts", speaks = False, clone = CloneSpec("unused")),
 )
 
 
@@ -701,19 +771,59 @@ _CONVERT_FAMILIES: tuple[AudioCppFamily, ...] = (
 )
 
 
+_SPEAKERS = SeparationSpec(goal = "speakers")
+_ISOLATE_VOICE = SeparationSpec(goal = "voice", output = "voice", rate = 48000)
+_RESTORE = SeparationSpec(goal = "restore", output = "restored")
+_RESTORE_48K = SeparationSpec(goal = "restore", output = "restored", rate = 48000)
+
 _SEPARATION_FAMILIES: tuple[AudioCppFamily, ...] = (
     AudioCppFamily("htdemucs", "sep", separation = SeparationSpec()),
     AudioCppFamily("htdemucs_6stems", "sep", separation = SeparationSpec()),
     AudioCppFamily("bs_roformer", "sep", separation = SeparationSpec("num_overlap")),
     AudioCppFamily("mel_band_roformer", "sep", separation = SeparationSpec("num_overlap")),
+    AudioCppFamily("tf_gridnet", "sep", separation = _SPEAKERS),
+    AudioCppFamily("dialogue_sidon2", "sep", separation = _SPEAKERS),
+    # SS splits two speakers; the SE and SR files are s2s (with_variant picks by file name).
+    AudioCppFamily("mossformer2", "sep", separation = _SPEAKERS),
+    AudioCppFamily("voice_isolator", "sep", server_task = "s2s", separation = _ISOLATE_VOICE),
+    AudioCppFamily("apollo", "sep", server_task = "s2s", separation = _RESTORE),
+    *(
+        AudioCppFamily(name, "sep", server_task = "s2s", separation = _RESTORE_48K)
+        for name in ("sidon", "audiosr")
+    ),
+    AudioCppFamily(
+        "universr",
+        "sep",
+        server_task = "s2s",
+        separation = replace(_RESTORE_48K, input_rates = (8000, 12000, 16000, 24000)),
+    ),
 )
 
 
-# Table families newer than some runtimes, so the runtime check spec-derived families get still
-# applies to them.
-_RUNTIME_GATED_FAMILIES = frozenset(("mira_tts", "sopro_tts"))
+# Table families can be newer than some runtimes, so the runtime check still applies to them.
+_RUNTIME_GATED_FAMILIES = frozenset(
+    (
+        "mira_tts",
+        "sopro_tts",
+        "xtts_v2",
+        "zonos3",
+        "ming3_tts",
+        "cohere_asr2",
+        "voice_isolator",
+        "sidon",
+        "apollo",
+        "audiosr",
+        "universr",
+        "mossformer2",
+        "tf_gridnet",
+        "dialogue_sidon2",
+    )
+)
 
 _MULTI_FILE_PACKAGE = "This model ships as a multi-file package Unsloth Studio cannot load yet."
+PACKAGE_INCOMPLETE = "This repository does not publish every file this model package needs."
+LOCAL_PACKAGE_INCOMPLETE = "This model needs the other files of its package in the same folder."
+_MAKES_VIDEO = "This model makes video, which the Audio page cannot play."
 
 _FAMILY_LIST: tuple[AudioCppFamily, ...] = (
     # eSpeak-ng is linked statically (GPL-3.0-or-later) in the Unsloth bundles.
@@ -724,7 +834,7 @@ _FAMILY_LIST: tuple[AudioCppFamily, ...] = (
     AudioCppFamily(
         "pocket_tts", "tts", request_defaults = {"voice": "alba"}, clone = CloneSpec("unused")
     ),
-    # Supertonic's presets (include/engine/models/supertonic/session.h:22 defaults to M1).
+    # Presets from include/engine/models/supertonic/session.h, which defaults to M1.
     AudioCppFamily(
         "supertonic",
         "tts",
@@ -732,29 +842,35 @@ _FAMILY_LIST: tuple[AudioCppFamily, ...] = (
         voices = ("M1", "M2", "M3", "M4", "M5", "F1", "F2", "F3", "F4", "F5"),
     ),
     AudioCppFamily("qwen3_tts", "tts"),
+    AudioCppFamily(
+        "ming3_tts",
+        "tts",
+        request_defaults = {"voice": "US_Emma"},
+        voices = ("US_Emma", "US_James", "UK_Charlotte", "UK_George"),
+        clone = CloneSpec("optional"),
+        design = "optional",
+    ),
     *_CLONE_FAMILIES,
     *_CONVERT_FAMILIES,
     *(
         AudioCppFamily(name, "tts")
         for name in (
-            "moss_tts_v15",
-            "moss_ttsd",
             "chatterbox_turbo",
             "neutts",
             "magpie_tts",
             # Its spec lists clone, but from a short reference clip it may not keep the voice.
             "dramabox",
-            "vibevoice",
-            "glm_tts",
             "outetts",
             "sanotts",
             "soprano_tts",
-            "zipvoice",
-            "vieneu_v3_turbo",
-            "audio8_tts",
         )
     ),
-    # Voice design only: every voice is designed from the instruction.
+    # voice_samples, unlike voice_ref, caps the clip at the runtime's prompt limit and caches its encoding.
+    AudioCppFamily(
+        "vibevoice",
+        "tts",
+        clone = CloneSpec("unused", reference_option = "voice_samples"),
+    ),
     AudioCppFamily(
         "moss_voicegen",
         "tts",
@@ -764,8 +880,8 @@ _FAMILY_LIST: tuple[AudioCppFamily, ...] = (
                 "instruct": "A warm, clear, natural adult voice speaking at a relaxed pace."
             }
         },
+        design = "required",
     ),
-    # Music generation.
     AudioCppFamily(
         "ace_step",
         "music",
@@ -873,7 +989,13 @@ _FAMILY_LIST: tuple[AudioCppFamily, ...] = (
             _yue2_package("Q8_0", "q8_0"),
             _yue2_package("BF16", "bf16"),
             _yue2_package("Q4_0", "q4_0"),
+            *(
+                _yue2_rs_package(version, quant)
+                for version in ("rs-ftw-4.6b-v2", "rs-ftw-4.6b")
+                for quant in ("q8_0", "bf16")
+            ),
         ),
+        package_quants = (r"(?:^|/)yue2-3b-((?:q\d\w*|bf16|f16|f32))\.gguf$", _yue2_package),
         options = (
             _opt(
                 "cot",
@@ -907,8 +1029,13 @@ _FAMILY_LIST: tuple[AudioCppFamily, ...] = (
             _opt("semantic_top_k", "int", "Semantic codec top-k sampling limit.", min = 1),
         ),
     ),
-    # Speech to text.
-    # Full context fails past the ~400 s encoder ceiling; windows drop about a third of the words.
+    # The default chunking loads a Silero VAD the Unsloth bundles do not ship; fixed windows need none.
+    AudioCppFamily(
+        "sense_asr",
+        "asr",
+        model_options = {"default_request_options": {"audio_chunk_mode": "fixed"}},
+    ),
+    # Full context fails past ~400 s encoder ceiling; windows drop about a third of words.
     AudioCppFamily(
         "parakeet_tdt",
         "asr",
@@ -926,6 +1053,7 @@ _FAMILY_LIST: tuple[AudioCppFamily, ...] = (
             "canary_asr",
             "citrinet_asr",
             "cohere_asr",
+            "cohere_asr2",
             "higgs_audio_stt",
             "granite5asr",
             "kroko_asr",
@@ -938,27 +1066,66 @@ _FAMILY_LIST: tuple[AudioCppFamily, ...] = (
             "vibevoice_asr_streaming",
             "hviske_asr",
             "fun_asr_nano",
-            "sense_asr",
             "confucius4_r2t2",
             "audio8_asr",
         )
     ),
     *_SEPARATION_FAMILIES,
-    # Package families Studio does not lay out yet.
     *(
         AudioCppFamily(
             name,
             "",
-            unsupported = _MULTI_FILE_PACKAGE,
+            unsupported = reason,
         )
-        for name in ("minimax_h3", "auk", "liveavatar", "vibeasr")
+        for name, reason in (
+            ("auk", _MULTI_FILE_PACKAGE),
+            *(
+                (name, _MAKES_VIDEO)
+                for name in (
+                    *("ditto", "talkinghead", "latentsync", "soulx_flashhead"),
+                    *("liveavatar", "minimax_h3"),
+                )
+            ),
+            (
+                "vibeasr",
+                "These files need a conversion step before audio.cpp can load them, which Unsloth "
+                "Studio does not run.",
+            ),
+            (
+                "vieneu_v3_turbo",
+                "VieNeu reads SEA-G2P phonemes, not plain text, and Unsloth Studio cannot write "
+                "those yet.",
+            ),
+            (
+                "yingmusic_singer_plus",
+                "YingMusic Singer needs a melody recording and a reference voice, which the Music "
+                "page cannot take yet.",
+            ),
+            (
+                "mulacover",
+                "MuLaCover needs a song to cover, which the Music page cannot send it yet.",
+            ),
+            (
+                "soulx_singer",
+                "SoulX Singer needs a reference voice and a sung or written melody, which the Music "
+                "page cannot take yet.",
+            ),
+            (
+                "index_echo",
+                "Index-Echo writes translated subtitles, not a transcript, so Unsloth Studio does "
+                "not offer it for transcription.",
+            ),
+            (
+                "fish_realtime",
+                "This model answers spoken questions rather than writing down what was said.",
+            ),
+        )
     ),
     AudioCppFamily(
         "miocodec",
         "",
         unsupported = "MioCodec is the codec MioTTS loads with; pick MioTTS to use it.",
     ),
-    # Tasks Studio has no page for.
     *(
         AudioCppFamily(
             name, "", unsupported = f"{what} models are not supported in Unsloth Studio yet."
@@ -968,11 +1135,21 @@ _FAMILY_LIST: tuple[AudioCppFamily, ...] = (
             (("sortformer_diar", "sortformer_diar_v2", "nemotron_3_diar"), "Speaker diarization"),
             (("pulsevad", "silero_vad", "marblenet_vad"), "Voice activity detection"),
             (("muscriptor", "sheetsage2"), "Music transcription"),
-            (("apollo", "audiosr", "universr", "personaplex"), "Speech-to-speech"),
         )
         for name in names
     ),
-    # Its spec says ASR, but it answers with a description of the audio, not what was said.
+    AudioCppFamily(
+        "personaplex",
+        "",
+        unsupported = "PersonaPlex is a voice conversation model, which Unsloth Studio does not "
+        "support yet.",
+    ),
+    AudioCppFamily(
+        "sam_audio",
+        "",
+        unsupported = "SAM Audio needs a prompt marking the sound to keep, which Unsloth Studio "
+        "cannot give it yet.",
+    ),
     AudioCppFamily(
         "samsone",
         "",
@@ -988,7 +1165,6 @@ _DOTS_EDIT = EditSpec("tts", "markup", template = "edit")
 # Sessions refuse any backend but CPU ("Niagara ASR CPU variants require --backend cpu").
 CPU_ONLY_FAMILIES: frozenset[str] = frozenset({"niagara_asr"})
 
-# Spec task names that are not runtime task tokens.
 _SPEC_TO_SERVER_TASK = {
     "music": "gen",
     "sfx": "gen",
@@ -1012,23 +1188,14 @@ _TASK_NAMES = {
 
 
 def recommended_gguf_files(spec: Optional[dict]) -> tuple[str, ...]:
-    """Base names of the GGUFs in the spec's recommended package, else its default GGUF package."""
-    packages = [p for p in (spec or {}).get("packages") or [] if isinstance(p, dict)]
-    packages = [p for p in packages if str(p.get("format") or "").lower() == "gguf"]
-    wanted = ((spec or {}).get("ui") or {}).get("recommended_package")
-    package = next((p for p in packages if wanted and p.get("id") == wanted), None) or next(
-        (p for p in packages if p.get("default") is True), None
+    packages = spec_packages.spec_packages(spec)
+    package = next((p for p in packages if p.recommended), None) or next(
+        (p for p in packages if p.default), None
     )
-    files = (package or {}).get("files") or []
-    return tuple(
-        f.replace("\\", "/").rsplit("/", 1)[-1]
-        for f in files
-        if isinstance(f, str) and f.lower().endswith(".gguf")
-    )
+    return tuple(f.rsplit("/", 1)[-1] for f in package.gguf_files) if package else ()
 
 
 def _spec_music(tasks: Sequence[str], request: Optional[list]) -> MusicSpec:
-    """Music modes for a family the table does not list, from its spec tasks and options."""
     names = {str(o.get("name")) for o in request or [] if isinstance(o, dict)}
     sings = "lyrics" in names
     modes = []
@@ -1042,8 +1209,28 @@ def _spec_music(tasks: Sequence[str], request: Optional[list]) -> MusicSpec:
         )
     if "sfx" in tasks:
         modes.append(MusicMode("sfx", duration = (1.0, 60.0, 8.0)))
-    # Whether a seed is sent follows the spec's request keys (takes_seed).
     return MusicSpec(tuple(modes))
+
+
+def _enhances(spec: Optional[dict]) -> bool:
+    """Only s2s specs with audio_enhancement run on Separate, not voice chat or prompted separation."""
+    capabilities = (spec or {}).get("capabilities")
+    s2s = capabilities.get("s2s") if isinstance(capabilities, dict) else None
+    return isinstance(s2s, list) and "audio_enhancement" in s2s
+
+
+def _described_voice(request: Optional[list]) -> Optional[str]:
+    for option in request or []:
+        if (
+            isinstance(option, dict)
+            and option.get("name") in ("instruct", "instruction", "voice_description")
+            and str(option.get("type") or "string").lower() == "string"
+        ):
+            return "required" if option.get("required") else "optional"
+    return None
+
+
+_TRANSCRIPT_IS_A_HINT = frozenset({"ming3_audio", "plapre"})
 
 
 def _family_from_spec_tasks(
@@ -1051,21 +1238,15 @@ def _family_from_spec_tasks(
     spec: Optional[dict],
     label: Optional[str] = None,
 ) -> AudioCppFamily:
-    """Policy for a family Unsloth Studio does not list, from the tasks its spec declares.
-
-    The spec can be the one a GGUF embeds, newer than the installed runtime, so a family the
-    runtime does not load is refused here rather than failing at load with "unsupported model
-    family hint". ``label`` names the model in that refusal.
-    """
+    """The spec may be newer than the installed runtime, so families it does not load are refused here."""
     tasks = [str(t).lower() for t in (spec or {}).get("tasks") or [] if isinstance(t, str)]
     # ``edit`` is a music edit for some families and a speech edit for others, so it names no page.
     tokens = [_SPEC_TO_SERVER_TASK.get(t, t) for t in tasks if t != "edit"] or tasks
     request = ((spec or {}).get("options") or {}).get("request") or None
     request = request if isinstance(request, list) else None
-    # One page set per family. Speech first (with Clone when the spec clones), then music, then
-    # transcription; a clone-only family loads as a cloning session and offers Clone alone.
-    for token in ("tts", "vdes", "gen", "asr", "clon", "sep"):
-        if token not in tokens:
+    # Order matters: speech first, then music, then transcription; a clone-only family offers Clone alone.
+    for token in ("tts", "vdes", "gen", "asr", "clon", "sep", "s2s"):
+        if token not in tokens or (token == "s2s" and not _enhances(spec)):
             continue
         if runtime_knows_family(family) is False:
             return AudioCppFamily(
@@ -1073,24 +1254,37 @@ def _family_from_spec_tasks(
                 "",
                 unsupported = f"{label or family} needs a newer audio runtime than the one installed.",
             )
-        if len(recommended_gguf_files(spec)) > 1:
-            return AudioCppFamily(family, "", unsupported = _MULTI_FILE_PACKAGE)
         if token in ("tts", "vdes", "clon"):
             clone = None
             if "clon" in tokens:
-                # Clone always sends a reference, and a family that declares reference_text then
-                # needs it (fish_drama3, kitten_tts2); an undeclared option is refused.
+                # Clone always sends a reference, and a family that declares reference_text then needs it.
                 names = {str(o.get("name")) for o in request or [] if isinstance(o, dict)}
                 text = "optional" if request is None else "unused"
-                clone = CloneSpec("required" if "reference_text" in names else text)
+                if family in _TRANSCRIPT_IS_A_HINT:
+                    text = "optional"
+                elif "reference_text" in names:
+                    text = "required"
+                clone = CloneSpec(text)
             if token == "clon":
                 return AudioCppFamily(family, "tts", server_task = "clon", speaks = False, clone = clone)
-            return AudioCppFamily(family, "tts", server_task = token, clone = clone)
+            design = _described_voice(request) if "vdes" in tokens else None
+            if design and token == "vdes":
+                design = "required"
+            return AudioCppFamily(
+                family,
+                "tts",
+                server_task = token,
+                clone = clone,
+                design = design,
+                also_transcribes = "asr" in tokens,
+            )
         if token == "gen":
             music = _spec_music(tasks, request)
             return AudioCppFamily(family, "music", server_task = "gen", music = music)
         if token == "sep":
             return AudioCppFamily(family, "sep", separation = SeparationSpec())
+        if token == "s2s":
+            return AudioCppFamily(family, "sep", server_task = "s2s", separation = _RESTORE)
         return AudioCppFamily(family, "asr", server_task = "asr")
     if tokens:
         what = _TASK_NAMES.get(tokens[0])
@@ -1114,11 +1308,7 @@ def family_policy(
     names: Iterable[str] = (),
     label: Optional[str] = None,
 ) -> AudioCppFamily:
-    """What Studio does with ``family``: the table entry, else what its spec says it does.
-
-    ``names`` (repo, folder and file names) pick the Qwen3-TTS package kind, which the family
-    alone does not say: CustomVoice needs a speaker, VoiceDesign designs one, Base only clones.
-    """
+    """Names pick the Qwen3-TTS kind: CustomVoice needs a speaker, VoiceDesign designs one, Base only clones."""
     if family in _RUNTIME_GATED_FAMILIES and runtime_knows_family(family) is False:
         return AudioCppFamily(
             family,
@@ -1126,8 +1316,10 @@ def family_policy(
             unsupported = f"{label or family} needs a newer audio runtime than the one installed.",
         )
     policy = FAMILIES.get(family) or _family_from_spec_tasks(family, spec, label)
+    names = [name.lower() for name in names]
     if family == "qwen3_tts":
-        text = " ".join(names).lower()
+        kinds = ("voicedesign", "voice-design", "customvoice", "custom-voice", "base")
+        text = next((name for name in names if any(kind in name for kind in kinds)), "")
         if "voicedesign" in text or "voice-design" in text:
             return AudioCppFamily(
                 family,
@@ -1138,6 +1330,7 @@ def family_policy(
                         "instruct": "A warm, clear, natural adult voice speaking at a relaxed pace."
                     }
                 },
+                design = "required",
             )
         if "customvoice" in text or "custom-voice" in text:
             # A speaker is mandatory: the package's spk_id table.
@@ -1161,15 +1354,25 @@ def family_policy(
             return _QWEN3_BASE
     if family == "stable_audio" and policy.music is not None:
         return replace(policy, music = _stable_audio_music(names))
-    if family == "fireredtts3" and re.search(r"(^|[-_ /])base([-_ ./]|$)", " ".join(names).lower()):
+    text = " ".join(names)
+    if family == "fireredtts3" and re.search(r"(^|[-_ /])base([-_ ./]|$)", text):
         return replace(policy, server_task = "clon")
-    if family == "dots_tts" and re.search(r"(^|[-_ /])edit([-_ ./]|$)", " ".join(names).lower()):
+    if family == "irodori_tts" and re.search("500m", text):
+        return replace(policy, design = None)
+    if family == "cosyvoice3" and "vc" not in ((spec or {}).get("tasks") or ()):
+        return replace(policy, convert = None)
+    if family == "m5_tts":
+        if re.search(r"voice[-_]?clone", names[0] if names else ""):
+            return replace(policy, server_task = "clon", speaks = False)
+        if re.search(r"custom[-_]?voice", names[0] if names else ""):
+            return replace(policy, clone = None)
+    if family == "dots_tts" and re.search(r"(^|[-_ /])edit([-_ ./]|$)", text):
         # DotTTS-MF and SOAR support speech only.
         return replace(policy, edit = _DOTS_EDIT)
     return policy
 
 
-# maps saved Settings keys and earlier subfolder ids to current rows and variants for compatibility.
+# Maps saved Settings keys and earlier subfolder ids to current rows and variants.
 _LEGACY_KEYS: dict[str, tuple[str, Optional[str]]] = {
     "audiocpp-kokoro-82m": ("Kokoro-82M-GGUF", None),
     "audiocpp-kitten-tts-mini": ("KittenTTS-GGUF", None),
@@ -1221,7 +1424,6 @@ _REPO_ID_RE = re.compile(r"^[A-Za-z0-9][\w.\-]*/[\w.\-]+$")
 
 
 def is_legacy_key(identifier: Optional[str]) -> bool:
-    """A dictation key saved by earlier builds (``audiocpp-parakeet-tdt-0.6b-v3``). No I/O."""
     return bool(identifier) and str(identifier).strip() in _LEGACY_KEYS
 
 
@@ -1230,7 +1432,6 @@ def legacy_keys() -> tuple[str, ...]:
 
 
 def is_umbrella_id(identifier: Optional[str]) -> bool:
-    """A folder row of the audio.cpp umbrella repo, or a legacy dictation key. No I/O."""
     if not identifier:
         return False
     text = str(identifier).strip()
@@ -1238,7 +1439,6 @@ def is_umbrella_id(identifier: Optional[str]) -> bool:
 
 
 def parse_identifier(identifier: Optional[str]) -> Optional[AudioCppRef]:
-    """The ref ``identifier`` names, without any I/O; None when it cannot name an audio.cpp model."""
     if not identifier:
         return None
     text = str(identifier).strip().rstrip("/")
@@ -1260,6 +1460,10 @@ def parse_identifier(identifier: Optional[str]) -> Optional[AudioCppRef]:
             hint = _LEGACY_SUBFOLDER_VARIANTS.get(f"{folder}/{sub}".lower(), sub)
         return AudioCppRef(f"{AUDIO_CPP_REPO}/{folder}", AUDIO_CPP_REPO, folder, hint)
     if text.lower().endswith(".gguf"):
+        from utils.paths.storage_roots import share_outside_account
+
+        if share_outside_account(text):
+            return None
         path = Path(text).expanduser()
         try:
             if path.is_file():
@@ -1273,8 +1477,6 @@ def parse_identifier(identifier: Optional[str]) -> Optional[AudioCppRef]:
 
 
 def split_variant_ref(identifier: str) -> tuple[str, Optional[str]]:
-    """``repo:Q8_0`` -> ``("repo", "Q8_0")``, ``row:tiny/Q8_0`` -> ``("row", "tiny/Q8_0")``; a bare id
-    keeps no variant. Paths are left whole."""
     text = str(identifier or "").strip()
     if ":" in text and not re.match(r"^[A-Za-z]:[\\/]", text):
         base, _, variant = text.rpartition(":")
@@ -1283,12 +1485,16 @@ def split_variant_ref(identifier: str) -> tuple[str, Optional[str]]:
     return text, None
 
 
-_FIXED_SIZES = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
 _WANTED_KEYS = (
     "general.architecture",
     "audiocpp.model_spec.family",
     "audiocpp.model_spec.json",
 )
+_EMBEDDED_KEYS = tuple(f"audiocpp.embedded_files.{part}" for part in ("names", "offsets", "data"))
+_MAX_EMBEDDED_FILES = 1 << 14
+_MAX_EMBEDDED_CONFIG = 1 << 18
+_FAMILY_NAME_RE = re.compile(r"[a-z0-9_]+")
+_CONFIG_DECIDES = frozenset(("qwen3_tts", "kitten_tts", "gigaam_asr"))
 
 
 @dataclass(frozen = True)
@@ -1296,111 +1502,156 @@ class AudioCppHeader:
     architecture: Optional[str]
     family: Optional[str]
     spec: Optional[dict] = field(default = None, hash = False, compare = False)
-    # False when the read stopped before the header's end (a remote prefix): absent keys may lie beyond it.
+    # False when the read stopped before the header's end: absent keys may lie beyond it.
     complete: bool = True
     source: Optional[str] = field(default = None, compare = False)
+    embedded_files: tuple[str, ...] = field(default = (), compare = False)
+    config: Optional[dict] = field(default = None, hash = False, compare = False)
+
+    @property
+    def lacks_config(self) -> bool:
+        return not self.complete and self.family in _CONFIG_DECIDES
 
     @property
     def is_audio_cpp(self) -> bool:
-        return (self.architecture or "").strip().lower() == AUDIO_CPP_ARCHITECTURE
+        architecture = (self.architecture or "").strip().lower()
+        if architecture == AUDIO_CPP_ARCHITECTURE:
+            return True
+        family = (self.family or "").strip().lower()
+        if not architecture or not family:
+            return False
+        return architecture == family or (
+            architecture not in llama_cpp_architectures()
+            and (family in FAMILIES or runtime_knows_family(family) is True)
+        )
+
+    @property
+    def known_family(self) -> Optional[str]:
+        family = self.family if self.is_audio_cpp else None
+        if family == "gigaam_asr" and "vad" in (self.config or {}):
+            return "gigaam_vad"
+        return family if family and _FAMILY_NAME_RE.fullmatch(family) else None
 
 
 def parse_header(stream: BinaryIO) -> Optional[AudioCppHeader]:
-    """Truncation-safe: a prefix that ends early returns what was read, with complete=False."""
+    """A prefix that ends early returns what was read, with complete=False."""
+    from utils.models.gguf_metadata import iter_gguf_kv, read_gguf_counts, read_gguf_string
+
     try:
-        head = stream.read(24)
-        if len(head) < 24:
-            return None
-        magic, _version, _tensors, kv_count = struct.unpack("<IIQQ", head)
-        if magic != 0x46554747 or kv_count > 1 << 20:
-            return None
-        found: dict[str, str] = {}
-        for _ in range(kv_count):
-            raw = stream.read(8)
-            if len(raw) < 8:
-                return _header(found, complete = False)
-            (klen,) = struct.unpack("<Q", raw)
-            if klen > 1 << 16:
-                return _header(found, complete = False)
-            key_bytes = stream.read(klen)
-            type_bytes = stream.read(4)
-            if len(key_bytes) < klen or len(type_bytes) < 4:
-                return _header(found, complete = False)
-            key = key_bytes.decode("utf-8", "replace")
-            (vtype,) = struct.unpack("<I", type_bytes)
-            if key in _WANTED_KEYS and vtype == 8:
-                raw = stream.read(8)
-                if len(raw) < 8:
-                    return _header(found, complete = False)
-                (slen,) = struct.unpack("<Q", raw)
-                if slen > 1 << 26:
-                    return _header(found, complete = False)
-                value = stream.read(slen)
-                if len(value) < slen:
-                    return _header(found, complete = False)
-                found[key] = value.decode("utf-8", "replace")
-                if all(k in found for k in _WANTED_KEYS):
-                    break
-                continue
-            if not _skip_value(stream, vtype):
-                return _header(found, complete = False)
-        return _header(found, complete = True)
-    except (OSError, struct.error, ValueError):
+        _, kv_count = read_gguf_counts(stream)
+    except ValueError:
         return None
+    found: dict[str, str] = {}
+    embedded: dict[str, Any] = {}
+    finished = True
+    try:
+        for key, vtype in iter_gguf_kv(stream, kv_count):
+            if key in _WANTED_KEYS and vtype == 8:
+                found[key] = read_gguf_string(stream, 1 << 26).decode("utf-8", "replace")
+            elif key in _EMBEDDED_KEYS and vtype == 9:
+                _read_embedded(stream, key.rpartition(".")[2], embedded)
+            elif key.startswith("tokenizer."):
+                architecture = found.get("general.architecture", "").strip().lower()
+                if architecture not in FAMILIES and architecture in llama_cpp_architectures():
+                    break
+            if len(found) == len(_WANTED_KEYS) and len(embedded) == len(_EMBEDDED_KEYS):
+                break
+        if "data" in embedded:
+            embedded["config"] = _embedded_config(stream, *embedded["data"], embedded)
+    except ValueError:
+        finished = False
+    return _header(found, embedded, complete = finished)
 
 
-def _skip_value(stream: BinaryIO, vtype: int) -> bool:
-    if vtype == 8:
-        raw = stream.read(8)
-        if len(raw) < 8:
-            return False
-        stream.seek(struct.unpack("<Q", raw)[0], 1)
-        return True
-    if vtype == 9:
-        raw = stream.read(12)
-        if len(raw) < 12:
-            return False
-        atype, alen = struct.unpack("<IQ", raw)
-        if atype == 8:
-            for _ in range(alen):
-                raw = stream.read(8)
-                if len(raw) < 8:
-                    return False
-                stream.seek(struct.unpack("<Q", raw)[0], 1)
-            return True
-        size = _FIXED_SIZES.get(atype)
-        if size is None:
-            return False
-        stream.seek(size * alen, 1)
-        return True
-    size = _FIXED_SIZES.get(vtype)
-    if size is None:
-        return False
-    stream.seek(size, 1)
-    return True
+def _read_embedded(stream: BinaryIO, part: str, out: dict[str, Any]) -> None:
+    from utils.models.gguf_metadata import read_gguf_string
+
+    head = stream.read(12)
+    if len(head) < 12:
+        raise ValueError("GGUF header is cut off")
+    kind, count = struct.unpack("<IQ", head)
+    if part == "data":
+        if kind not in (0, 1):
+            raise ValueError("embedded files are not bytes")
+        start = stream.tell()
+        out["data"] = (start, count)
+        stream.seek(start + count)
+        return
+    if count > _MAX_EMBEDDED_FILES or kind != (8 if part == "names" else 10):
+        raise ValueError("unexpected embedded file list")
+    if part == "names":
+        out["names"] = tuple(
+            read_gguf_string(stream, 1 << 12).decode("utf-8", "replace") for _ in range(count)
+        )
+        return
+    raw = stream.read(8 * count)
+    if len(raw) < 8 * count:
+        raise ValueError("GGUF header is cut off")
+    out["offsets"] = struct.unpack(f"<{count}Q", raw)
 
 
-def _header(found: dict[str, str], *, complete: bool) -> AudioCppHeader:
+def _embedded_config(stream: BinaryIO, start: int, total: int, found: dict) -> Optional[dict]:
+    names, offsets = found.get("names") or (), found.get("offsets") or ()
+    index = next((i for i, name in enumerate(names) if name.lower() == "config.json"), None)
+    if index is None or index >= len(offsets):
+        return None
+    end = offsets[index + 1] if index + 1 < len(offsets) else total
+    size = end - offsets[index]
+    if end > total or not 0 < size <= _MAX_EMBEDDED_CONFIG:
+        return None
+    stream.seek(start + offsets[index])
+    raw = stream.read(size)
+    if len(raw) != size:
+        raise ValueError("GGUF header is cut off")
+    try:
+        config = json.loads(raw)
+    except (ValueError, RecursionError):
+        return None
+    return config if isinstance(config, dict) else None
+
+
+_SPEC_SECTIONS = {
+    "options": dict,
+    "ui": dict,
+    "capabilities": dict,
+    "tasks": list,
+    "packages": list,
+}
+
+
+def _header(found: dict[str, str], embedded: dict[str, Any], *, complete: bool) -> AudioCppHeader:
     spec = None
     raw = found.get("audiocpp.model_spec.json")
     if raw:
         try:
             parsed = json.loads(raw)
-            spec = parsed if isinstance(parsed, dict) else None
-        except ValueError:
+            if isinstance(parsed, dict):
+                spec = {
+                    key: value
+                    for key, value in parsed.items()
+                    if isinstance(value, _SPEC_SECTIONS.get(key, object))
+                }
+                if not isinstance((spec.get("options") or {}).get("request", []), list):
+                    del spec["options"]
+        except (ValueError, RecursionError):
             spec = None
     family = found.get("audiocpp.model_spec.family") or (spec or {}).get("family")
+    architecture = found.get("general.architecture")
+    if not family and embedded.get("names") and (architecture or "").lower() in FAMILIES:
+        family = architecture
     return AudioCppHeader(
-        architecture = found.get("general.architecture"),
+        architecture = architecture,
         family = str(family).strip() if family else None,
         spec = spec,
         complete = complete,
+        embedded_files = embedded.get("names") or (),
+        config = embedded.get("config"),
     )
 
 
 _header_cache: dict[tuple, Optional[AudioCppHeader]] = {}
 _header_lock = threading.Lock()
-_HEADER_CACHE_MAX = 512
+_HEADER_CACHE_MAX = 2048
 
 
 def _cached_header(key: tuple, compute) -> Optional[AudioCppHeader]:
@@ -1408,6 +1659,8 @@ def _cached_header(key: tuple, compute) -> Optional[AudioCppHeader]:
         if key in _header_cache:
             return _header_cache[key]
     value = compute()
+    if value is None or value.lacks_config:
+        return value
     with _header_lock:
         while len(_header_cache) >= _HEADER_CACHE_MAX:
             _header_cache.pop(next(iter(_header_cache)))
@@ -1416,7 +1669,6 @@ def _cached_header(key: tuple, compute) -> Optional[AudioCppHeader]:
 
 
 def read_local_header(path: str | Path) -> Optional[AudioCppHeader]:
-    """The audio.cpp header keys of a local GGUF, memoized on its size and mtime. Never raises."""
     try:
         stat = os.stat(path)
     except OSError:
@@ -1433,21 +1685,29 @@ def read_local_header(path: str | Path) -> Optional[AudioCppHeader]:
     return _cached_header(key, compute)
 
 
+def _token_id(token) -> str:
+    if token is False:
+        return "anon"
+    return hashlib.sha256(token.encode()).hexdigest()[:16] if token else ""
+
+
 def read_remote_header(
     repo_id: str,
     filename: str,
     hf_token: Optional[str] = None,
     *,
     size: Optional[int] = None,
+    sha256: str = "",
 ) -> Optional[AudioCppHeader]:
-    """Ranged read of the first 64 KiB of a Hub GGUF, enough to say audio.cpp; a prefix with no family is read further, past embedded sidecars"""
+    """Read past embedded sidecars when the first prefix is incomplete."""
 
     def compute():
         from core.inference.diffusion_compat import _read_gguf_header
 
         header = None
         for max_bytes in (1 << 16, 1 << 22):
-            if size is not None and 0 < size <= max_bytes // 2 and header is not None:
+            read_whole = size is not None and 0 < size <= max_bytes // 2
+            if header is not None and read_whole and not header.lacks_config:
                 break
             data = _read_gguf_header(
                 repo_id, filename, hf_token, max_bytes = max_bytes, timeout_seconds = 10
@@ -1455,25 +1715,94 @@ def read_remote_header(
             if not data:
                 return header
             header = parse_header(io.BytesIO(data))
-            if header is None or not header.is_audio_cpp or header.family or header.complete:
+            if header is None or not header.is_audio_cpp or header.complete:
                 return header
         return header
 
-    # Per credential, as resolve() is: a gated file an anonymous probe could not read is not missing.
-    token_id = hashlib.sha256(hf_token.encode()).hexdigest()[:16] if hf_token else ""
-    return _cached_header(("remote", repo_id.lower(), filename, size, token_id), compute)
+    # Keyed per credential: a gated file an anonymous probe could not read is not missing.
+    token_id = _token_id(hf_token)
+
+    def saved():
+        header = _saved_header(sha256, token_id)
+        if header is None and (header := compute()) is not None:
+            _save_header(sha256, token_id, header)
+        return header
+
+    return _cached_header(("remote", repo_id.lower(), filename, size, token_id, sha256), saved)
+
+
+_SAVED_HEADERS_DIR = "audio_cpp_headers"
+_MAX_SAVED_HEADERS = 2048
+_MAX_SAVED_HEADER_BYTES = 1 << 20
+
+
+def _saved_header_path(
+    sha256: str,
+    token_id: str,
+    create: bool = False,
+) -> Optional[Path]:
+    from hub.utils.state_dir import state_root
+
+    if not re.fullmatch(r"[0-9a-f]{64}", sha256):
+        return None
+    root = state_root(create = create)
+    if root is None:
+        return None
+    folder = root / _SAVED_HEADERS_DIR
+    if create:
+        folder.mkdir(exist_ok = True)
+    return folder / f"{sha256}{f'-{token_id}' if token_id else ''}.json"
+
+
+def _saved_header(sha256: str, token_id: str) -> Optional[AudioCppHeader]:
+    try:
+        path = _saved_header_path(sha256, token_id)
+        if path is None or path.stat().st_size > _MAX_SAVED_HEADER_BYTES:
+            return None
+        data = json.loads(path.read_text(encoding = "utf-8"))
+        return AudioCppHeader(
+            architecture = data["architecture"],
+            family = data["family"],
+            spec = data["spec"] if isinstance(data["spec"], dict) else None,
+            embedded_files = tuple(str(name) for name in data["embedded_files"]),
+            config = data["config"] if isinstance(data["config"], dict) else None,
+        )
+    except Exception:  # noqa: BLE001 - missing or damaged: read the file itself
+        return None
+
+
+def _save_header(sha256: str, token_id: str, header: AudioCppHeader) -> None:
+    if not header.complete:
+        return
+    try:
+        path = _saved_header_path(sha256, token_id, create = True)
+        if path is None:
+            return
+        data = {
+            "architecture": header.architecture,
+            "family": header.family,
+            "spec": header.spec if header.is_audio_cpp else None,
+            "embedded_files": header.embedded_files,
+            "config": header.config,
+        }
+        text = json.dumps(data, separators = (",", ":"))
+        if len(text) > _MAX_SAVED_HEADER_BYTES:
+            return
+        saved = sorted(path.parent.glob("*.json"), key = lambda p: p.stat().st_mtime)
+        for old in saved[: max(0, len(saved) + 1 - _MAX_SAVED_HEADERS)]:
+            old.unlink(missing_ok = True)
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp.write_text(text, encoding = "utf-8")
+        os.replace(tmp, path)
+    except Exception as exc:  # noqa: BLE001 - only a cache
+        logger.debug("audio.cpp: could not save a header: %s", exc)
 
 
 @dataclass(frozen = True)
 class RepoFile:
     path: str
     size: int = 0
-    # The Hub listing's LFS sha256, when known; not part of equality.
     sha256: str = field(default = "", compare = False)
-
-
-def hub_offline() -> bool:
-    return os.environ.get("HF_HUB_OFFLINE", "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _hub_cache() -> Path:
@@ -1482,7 +1811,7 @@ def _hub_cache() -> Path:
 
 
 def snapshot_dirs(repo_id: str, hub_cache: Optional[Path] = None) -> list[Path]:
-    """Cached snapshots of ``repo_id``: ``refs/main`` first, then newest."""
+    """refs/main first, then newest."""
     root = hub_cache if hub_cache is not None else _hub_cache()
     repo_dir = root / ("models--" + repo_id.replace("/", "--"))
     try:
@@ -1490,7 +1819,6 @@ def snapshot_dirs(repo_id: str, hub_cache: Optional[Path] = None) -> list[Path]:
     except OSError:
         if hub_cache is not None:
             return []
-        # A cached repo whose casing differs from the request.
         try:
             wanted = repo_dir.name.lower()
             match = next((p for p in root.iterdir() if p.name.lower() == wanted), None)
@@ -1501,7 +1829,7 @@ def snapshot_dirs(repo_id: str, hub_cache: Optional[Path] = None) -> list[Path]:
         return snapshot_dirs(match.name[len("models--") :].replace("--", "/"), root)
     try:
         main_sha = (repo_dir / "refs" / "main").read_text(encoding = "utf-8").strip()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         main_sha = ""
 
     def order(p: Path) -> tuple[int, float]:
@@ -1515,7 +1843,6 @@ def snapshot_dirs(repo_id: str, hub_cache: Optional[Path] = None) -> list[Path]:
 
 
 def _cached_listing(repo_id: str, folder: str) -> list[RepoFile]:
-    """Every file under ``folder`` in any cached snapshot, from disk."""
     seen: dict[str, RepoFile] = {}
     for snapshot in snapshot_dirs(repo_id):
         base = snapshot / folder if folder else snapshot
@@ -1538,7 +1865,7 @@ def _cached_listing(repo_id: str, folder: str) -> list[RepoFile]:
 def _hub_listing(repo_id: str, folder: str, hf_token: Optional[str]) -> list[RepoFile]:
     from huggingface_hub import HfApi
 
-    api = HfApi(token = hf_token or None)
+    api = HfApi(token = hf_token)
     entries = api.list_repo_tree(
         repo_id, path_in_repo = folder or None, recursive = True, repo_type = "model"
     )
@@ -1555,6 +1882,7 @@ def _hub_listing(repo_id: str, folder: str, hf_token: Optional[str]) -> list[Rep
 _listing_cache: dict[tuple, tuple[float, list[RepoFile], bool]] = {}
 _listing_lock = threading.Lock()
 _LISTING_TTL_SECONDS = 300.0
+_LISTING_CACHE_MAX = 512
 
 
 def list_files(
@@ -1564,12 +1892,11 @@ def list_files(
     *,
     network: bool = True,
 ) -> tuple[list[RepoFile], bool]:
-    """``(files, from_hub)`` under ``folder``: the Hub listing, else the cached copy."""
     from hub.utils.hf_tokens import normalize_token
 
-    token = normalize_token(hf_token) if hf_token is not False else None
-    use_hub = network and not hub_offline()
-    key = (repo_id.lower(), folder.lower(), hashlib.sha1(str(token).encode()).hexdigest()[:8])
+    token = normalize_token(hf_token)
+    use_hub = network and not hf_env_offline()
+    key = (repo_id.lower(), folder.lower(), _token_id(token))
     if use_hub:
         with _listing_lock:
             hit = _listing_cache.get(key)
@@ -1578,11 +1905,34 @@ def list_files(
         try:
             files = _hub_listing(repo_id, folder, token)
             with _listing_lock:
+                while len(_listing_cache) >= _LISTING_CACHE_MAX:
+                    _listing_cache.pop(next(iter(_listing_cache)))
                 _listing_cache[key] = (time.monotonic(), files, True)
             return list(files), True
         except Exception as exc:  # noqa: BLE001 - offline, refused or gone: the cache may still hold it
             logger.debug("audio.cpp: Hub listing of %s/%s failed: %s", repo_id, folder, exc)
     return _cached_listing(repo_id, folder), False
+
+
+def _listed_beside(ref: "AudioCppRef", files: Sequence[RepoFile]) -> list[RepoFile]:
+    here, want = {f.path for f in files}, (str(ref.repo_id).lower(), ref.folder.lower())
+    with _listing_lock:
+        hits = [hit for key, hit in _listing_cache.items() if key[:2] in (want, (want[0], ""))]
+    listed = max(hits, key = lambda hit: hit[0])[1] if hits else []
+    if not hits and is_umbrella_id(ref.id):
+        from core.inference.audio_cpp_catalog import saved_files
+        listed = saved_files(ref.folder)
+    elif not hits and _could_be_copied(f.path for f in files):
+        listed = _planned_files(str(ref.repo_id))
+    prefix = f"{want[1]}/" if want[1] else ""
+    return [
+        f
+        for f in listed
+        if f.path not in here
+        and f.path.lower().startswith(prefix)
+        and f.path.lower().endswith(".gguf")
+        and "embeddings/" not in f.path.lower()
+    ]
 
 
 _QUANT_RE = re.compile(
@@ -1591,7 +1941,7 @@ _QUANT_RE = re.compile(
 )
 # Ternary TQ2_1 (GGUF type 44) has only a CPU kernel; CUDA aborts on it (kitten_tts2 docs).
 CPU_ONLY_QUANTS = frozenset(("TQ2_1",))
-# K and IQ quants come after F32 so the established order stays as it was.
+# K and IQ quants come after F32 to keep the established order.
 _QUANT_PREFERENCE = (
     *("Q8_0", "F16", "BF16", "ORIG", "Q6_K", "Q5_K_M", "Q4_K_M", "Q4_0", "F32"),
     *("Q5_K", "Q5_K_S", "Q4_K", "Q4_K_S", "IQ4_NL", "IQ4_XS", "Q3_K_L", "Q3_K_M", "Q3_K"),
@@ -1613,19 +1963,16 @@ def _unloadable_reason(path: str) -> Optional[str]:
 
 
 def _is_quant(word: str) -> bool:
-    """Whether ``word`` is a quant label (``Q8_0``, ``BF16``, ``orig``) rather than a name."""
     return bool(_QUANT_RE.fullmatch(f"-{word}"))
 
 
 def quant_label(filename: str) -> str:
-    """``kokoro-82m-q8_0.gguf`` -> ``Q8_0``; the stem's last word when no quant is named."""
     stem = Path(filename).name
     if stem.lower().endswith(".gguf"):
         stem = stem[: -len(".gguf")]
     matches = list(_QUANT_RE.finditer(stem))
     if matches:
         token = matches[-1].group(1)
-        # "orig" (unquantized as published) is a word, not a quant token.
         return token.lower() if token.lower() == "orig" else token.upper()
     return re.split(r"[-_.]", stem)[-1].upper() or stem.upper()
 
@@ -1638,6 +1985,10 @@ class AudioCppVariant:
     primary: str
     session_options: dict = field(default_factory = dict, hash = False, compare = False)
     label: Optional[str] = None
+    alias: str = ""
+    # A spec package's strip_prefix: the repo directory the runtime sees as the model root.
+    root: str = ""
+    facts: dict = field(default_factory = dict, hash = False, compare = False, repr = False)
 
     @property
     def size_bytes(self) -> int:
@@ -1645,7 +1996,6 @@ class AudioCppVariant:
 
     @property
     def main_file(self) -> str:
-        """The GGUF that stands for this variant in listings."""
         if self.primary:
             return self.primary
         ggufs = [f for f in self.files if f.path.lower().endswith(".gguf")]
@@ -1672,7 +2022,7 @@ def _single_file_variants(
         rel = gguf.path[len(prefix) :] if gguf.path.startswith(prefix) else gguf.path
         sub = rel.rpartition("/")[0]
         rows.append((gguf, sub, quant_label(rel)))
-    # Several models at one quant in one place (Moonshine tiny/small/medium): key each by its distinct words.
+    # Several models may share a quant in one folder (Moonshine), so key each by its distinct words.
     seen: set[tuple[str, str]] = set()
     crowded: set[str] = set()
     for _gguf, sub, quant in rows:
@@ -1691,18 +2041,42 @@ def _single_file_variants(
         elif sub:
             label = f"{quant} · {sub}"
         gguf_dir = gguf.path.rpartition("/")[0]
-        # Voices and other extras audio.cpp reads beside the GGUF (PocketTTS's embeddings/*.safetensors).
         extras = tuple(
             f
             for f in files
             if f.path.startswith(f"{gguf_dir}/embeddings/" if gguf_dir else "embeddings/")
         )
         variants.append(AudioCppVariant(key, (gguf, *extras), gguf.path, label = label))
-    return variants
+    keys = Counter(v.key.lower() for v in variants)
+    return [
+        v if keys[v.key.lower()] == 1 else replace(v, key = v.primary[len(prefix) : -len(".gguf")])
+        for v in variants
+    ]
+
+
+def _hub_keyed(
+    variants: Sequence[AudioCppVariant], files: Sequence[RepoFile]
+) -> list[AudioCppVariant]:
+    from hub.utils.gguf import gguf_variant_family, gguf_variant_key
+
+    sharing: dict[str, set[str]] = {}
+    for f in files:
+        if f.path.lower().endswith(".gguf"):
+            key = gguf_variant_key(f.path).lower()
+            sharing.setdefault(key, set()).add(gguf_variant_family(f.path).lower())
+    out = []
+    for variant in variants:
+        key = gguf_variant_key(variant.primary)
+        if len(sharing[key.lower()]) > 1:
+            key = gguf_variant_family(variant.primary)
+        quant = quant_label(variant.primary)
+        key = quant if key.lower() == quant.lower() else key
+        label = variant.label or (None if key == quant else quant)
+        out.append(replace(variant, key = key, alias = variant.key, label = label))
+    return out
 
 
 def _model_stem(path: str) -> str:
-    """A GGUF's file name without its quant: ``irodori-tts-v4.1-anime-q8_0.gguf`` -> ``irodori-tts-v4.1-anime``."""
     stem = Path(path).name[: -len(".gguf")]
     matches = list(_QUANT_RE.finditer(stem))
     if not matches:
@@ -1712,8 +2086,6 @@ def _model_stem(path: str) -> str:
 
 
 def _distinct_part(stem: str, stems: Sequence[str]) -> str:
-    """The words of ``stem`` its siblings do not share: ``moonshine-streaming-tiny`` among
-    ``...-small`` gives ``tiny``. Dots stay inside a word (``v4.1``). The whole stem when nothing is left."""
     split = [re.split(r"[-_]", s) for s in stems]
     words = re.split(r"[-_]", stem)
     head = 0
@@ -1728,26 +2100,128 @@ def _distinct_part(stem: str, stems: Sequence[str]) -> str:
     return "-".join(middle) or stem
 
 
+def _located_packages(
+    policy: AudioCppFamily,
+    names: Iterable[str],
+    folder: str = "",
+) -> list[tuple[str, str, AudioCppPackageVariant]]:
+    present = set(names)
+    packages = list(policy.package)
+    if policy.package_quants is not None:
+        pattern, make = policy.package_quants
+        known = {package.key.lower() for package in packages}
+        quants = {m[1].lower() for name in sorted(present) if (m := re.search(pattern, name, re.I))}
+        ranks = {quant: rank for rank, quant in enumerate(_QUANT_PREFERENCE)}
+        ordered = sorted(quants - known, key = lambda q: (ranks.get(q.upper(), len(ranks)), q))
+        packages += [make(q.upper(), q) for q in ordered]
+    packages += [
+        replace(p, files = (name,), primary = name)
+        for p in packages
+        if len(p.files) == 1
+        and (name := p.files[0].rpartition("/")[2]) != p.files[0]
+        and not any(f == p.files[0] or f.endswith(f"/{p.files[0]}") for f in present)
+    ]
+    found = []
+    for package in packages:
+        main = next(f for f in package.files if f.lower().endswith(".gguf"))
+        for name in sorted(present):
+            if name != main and not name.endswith(f"/{main}"):
+                continue
+            root = name[: -len(main)].strip("/")
+            if folder and root != folder and not root.startswith(f"{folder}/"):
+                continue
+            prefix = f"{root}/" if root else ""
+            if all(prefix + rel in present for rel in package.files):
+                found.append((root, package))
+    home = (
+        folder
+        if any(root == folder for root, _p in found)
+        else min((r for r, _p in found), default = "")
+    )
+    return [(p.key if root == home else f"{root}/{p.key}", root, p) for root, p in found]
+
+
 def _package_variants(
     policy: AudioCppFamily, files: Sequence[RepoFile], folder: str
 ) -> list[AudioCppVariant]:
-    prefix = f"{folder}/" if folder else ""
     by_path = {f.path: f for f in files}
     variants = []
-    for package in policy.package:
-        found = [by_path.get(prefix + rel) for rel in package.files]
-        if any(f is None for f in found):
-            continue
+    for key, root, package in _located_packages(policy, by_path, folder):
+        prefix = f"{root}/" if root else ""
         variants.append(
             AudioCppVariant(
-                package.key, tuple(found), "", session_options = dict(package.session_options)
+                key,
+                tuple(by_path[prefix + rel] for rel in package.files),
+                prefix + package.primary if package.primary else "",
+                session_options = dict(package.session_options),
+                root = "" if root == folder else root,
             )
         )
     return variants
 
 
+def _local_package_complete(spec: Optional[dict], local_path: str) -> bool:
+    """False for a non-primary member of a split package, or when a package file is missing."""
+    path = Path(local_path)
+    split = [
+        p
+        for p in spec_packages.spec_packages(spec)
+        if len(p.gguf_files) > 1
+        and path.name.lower() in {Path(f).name.lower() for f in p.gguf_files}
+    ]
+    for package in split:
+        own = spec_packages._local(package.strip_prefix, package.primary)
+        if Path(own).name.lower() != path.name.lower():
+            continue  # the runtime is handed the primary; another member is no model on its own
+        depth = len(Path(own).parts)
+        root = path.parents[depth - 1] if depth <= len(path.parents) else path.parent
+        if all(
+            (root / spec_packages._local(package.strip_prefix, f)).is_file() for f in package.files
+        ):
+            return True
+    return not split
+
+
+def spec_package_variants(
+    spec: Optional[dict], repo_id: Optional[str], folder: str, files: Sequence[RepoFile]
+) -> Optional[list[AudioCppVariant]]:
+    """None means no multi-file spec package (GGUFs load singly); empty means every package lacks a file."""
+    every = spec_packages.spec_packages(spec)
+    packages = spec_packages.packages_for_repo(every, repo_id or "", AUDIO_CPP_REPO, folder)
+    if not packages and len(recommended_gguf_files(spec)) > 1:
+        # A mirror of a family split over several GGUFs loads only in the spec's layout.
+        packages = every
+    if not any(len(p.files) > 1 for p in packages):
+        return None
+    by_path = {f.path: f for f in files}
+    packages = spec_packages.with_new_folders(packages, by_path)
+    keys = spec_packages.variant_keys(packages)
+    reads_voices = (spec or {}).get("family") in VOICES_BESIDE and any(
+        isinstance(o, dict) and o.get("name") == SPEAKER_FILE_OPTION
+        for o in _raw_request_options(spec, None)
+    )
+
+    def paths(package: spec_packages.SpecPackage) -> tuple[str, ...]:
+        folder = package.primary.rpartition("/")[0]
+        found = speaker_files(by_path, package.primary) if reads_voices else {}
+        voices = (f"{folder}/{path}".lstrip("/") for path in found.values())
+        return tuple(dict.fromkeys((*package.files, *voices)))
+
+    return [
+        AudioCppVariant(
+            keys[p.id],
+            tuple(by_path[path] for path in paths(p)),
+            p.primary,
+            label = p.display_name,
+            root = p.strip_prefix,
+        )
+        for p in spec_packages.available(packages, by_path)
+        if p.primary and _unloadable_reason(p.primary) is None
+    ]
+
+
 def _variant_rank(variant: AudioCppVariant) -> tuple:
-    sub = variant.key.rpartition("/")[0].lower()
+    sub = (variant.alias or variant.key).rpartition("/")[0].lower()
     scope_rank = (
         0 if not sub else (1 + _PREFERRED_SCOPES.index(sub) if sub in _PREFERRED_SCOPES else 10)
     )
@@ -1769,14 +2243,19 @@ def match_variant(
     variants: Sequence[AudioCppVariant],
     wanted: Optional[str],
     folder: str = "",
+    held: Callable[[str], bool] = lambda _path: False,
 ) -> Optional[AudioCppVariant]:
-    """match a key, file, or quant; shared quants use default order; row folders are not scopes."""
+    """Row folders are not scopes."""
+
+    def rank(variant: AudioCppVariant) -> tuple:
+        return (not held(variant.main_file), *_variant_rank(variant))
+
     text = (wanted or "").strip().replace("\\", "/")
     if not text:
         return None
     low = text.lower()
     for variant in variants:
-        if variant.key.lower() == low:
+        if low in (variant.key.lower(), variant.alias.lower()):
             return variant
     mains = [(variant, variant.main_file.replace("\\", "/").lower()) for variant in variants]
     for variant, main in mains:
@@ -1790,48 +2269,45 @@ def match_variant(
         v
         for v in variants
         if quant_label(v.main_file).lower() == quant
-        and ("/" not in low or v.key.lower().endswith(low))
+        and ("/" not in low or (v.alias or v.key).lower().endswith(low))
     ]
     if matches:
-        return sorted(matches, key = _variant_rank)[0]
-    # support legacy requests that name only a subfolder, such as PocketTTS-GGUF/english.
-    scoped = [v for v in variants if v.key.lower().startswith(low + "/")]
+        return min(matches, key = rank)
+    # Legacy requests may name only a subfolder, such as PocketTTS-GGUF/english.
+    scoped = [v for v in variants if (v.alias or v.key).lower().startswith(low + "/")]
     if scoped:
-        return sorted(scoped, key = _variant_rank)[0]
-    return _match_by_words(variants, low, folder)
+        return min(scoped, key = rank)
+    return min(_match_by_words(variants, low, folder), key = rank, default = None)
 
 
 def _match_by_words(
     variants: Sequence[AudioCppVariant],
     low: str,
     folder: str = "",
-) -> Optional[AudioCppVariant]:
-    """Matches the key's words against the file, so bare Q8_0 and the listing's tiny/Q8_0 both load it."""
+) -> list[AudioCppVariant]:
     parts = [part for part in low.split("/") if part]
     if not parts:
-        return None
+        return []
     quant = parts[-1] if _is_quant(parts[-1]) else None
     scopes = parts[:-1] if quant else parts
     if not scopes:
-        return None
+        return []
 
     prefix = f"{folder}/".lower() if folder else ""
 
     def named(path: str, scope: str) -> bool:
-        # Scope words run together below the row's folder: ``multilingual-ctc`` is not ``multilingual-large-ctc``,
-        # and ``Irodori-TTS-v4-Small-GGUF`` does not make every file in it ``v4-small``.
+        # Scope words must be adjacent below the row's folder, whose own name must not count.
         path = path.lower()
         path = path[len(prefix) :] if prefix and path.startswith(prefix) else path
         words = "-".join(re.split(r"[-_./]", path))
         return f"-{'-'.join(re.split(r'[-_.]', scope))}-" in f"-{words}-"
 
-    matches = [
+    return [
         v
         for v in variants
         if all(named(v.main_file, scope) for scope in scopes)
         and (quant is None or quant_label(v.main_file).lower() == quant)
     ]
-    return sorted(matches, key = _variant_rank)[0] if matches else None
 
 
 _STUDIO_DRIVEN_OPTIONS = frozenset(
@@ -1852,9 +2328,9 @@ _STUDIO_DRIVEN_OPTIONS = frozenset(
         "abc",
         # A JSON array of codec indices: a debugging hook, not a setting.
         "semantic_prefix",
+        "encode_reference_only",
     }
 )
-# The music form fills these from its lyrics, description and duration fields.
 _MUSIC_DRIVEN_OPTIONS = frozenset(
     {
         "lyrics",
@@ -1896,39 +2372,176 @@ CONVERT_DRIVEN_OPTIONS = frozenset(
         "style_ref_text",
     }
 )
+# The runtime opens host files from these though not named *_file/_path/_dir; listing keeps them out of a run.
+FILE_OPTIONS = frozenset(
+    {
+        "target_voice",
+        "voice_samples",
+        "multi_reference_cond",
+        "references",
+        "previous_takes",
+        "pronunciations",
+    }
+)
 _RENDERABLE_TYPES = frozenset({"bool", "int", "float", "string", "enum"})
 _MAX_STRING_OPTION = 4000
 
 
 def runtime_spec(family: str) -> Optional[dict]:
-    """``model_specs/<family>.json`` of the installed runtime, the spec the binary was built with."""
-    if not family or not re.fullmatch(r"[a-z0-9_]+", family):
-        return None
+    """The spec the installed binary was built with."""
+    return runtime_specs().get(family) if family else None
+
+
+_runtime_specs_cache: dict[tuple[str, float], dict[str, dict]] = {}
+
+
+def runtime_specs() -> dict[str, dict]:
     try:
         from core.inference.audio_cpp_server import find_audio_cpp_server_binary
+
         binary = find_audio_cpp_server_binary()
-    except Exception:  # noqa: BLE001 - no runtime, no runtime spec
-        return None
-    if not binary:
-        return None
-    for parent in list(Path(binary).resolve().parents)[:3]:
-        path = parent / "model_specs" / f"{family}.json"
+        parents = list(Path(binary).resolve().parents)[:3] if binary else []
+        folder = next((p / "model_specs" for p in parents if (p / "model_specs").is_dir()), None)
+        if folder is None:
+            return {}
+        key = (str(folder), folder.stat().st_mtime)
+    except Exception:  # noqa: BLE001 - no runtime, no specs
+        return {}
+    hit = _runtime_specs_cache.get(key)
+    if hit is not None:
+        return hit
+    out: dict[str, dict] = {}
+    try:
+        paths = sorted(folder.glob("*.json"))[:512]
+    except OSError:
+        paths = []
+    for path in paths:
         try:
-            with open(path, "r", encoding = "utf-8") as f:
-                data = json.load(f)
-            return data if isinstance(data, dict) else None
+            if path.stat().st_size > 1 << 20:
+                continue
+            data = json.loads(path.read_text(encoding = "utf-8"))
         except (OSError, ValueError):
             continue
-    return None
+        family = data.get("family", path.stem) if isinstance(data, dict) else None
+        if isinstance(family, str) and re.fullmatch(r"[a-z0-9_]+", family):
+            out.setdefault(family, data)
+    _runtime_specs_cache.clear()
+    _runtime_specs_cache[key] = out
+    return out
+
+
+def spec_vouched_family(repo_id: Optional[str]) -> Optional[str]:
+    """Family whose spec downloads repo_id's GGUFs (they load whatever headers say); None if families share the repo."""
+    repo = (repo_id or "").strip().lower()
+    if not repo or repo == AUDIO_CPP_REPO.lower():
+        return None
+    return vouched_repos().get(repo)
+
+
+_vouched_cache: list[tuple[dict, dict[str, str]]] = []
+_named_files_cache: list[tuple[dict, dict[str, dict[str, str]]]] = []
+
+
+def vouched_repos() -> dict[str, str]:
+    specs = runtime_specs()
+    # Held by identity: the entry keeps its specs alive, so a later dict cannot pass for it.
+    if _vouched_cache and _vouched_cache[0][0] is specs:
+        return _vouched_cache[0][1]
+    named: dict[str, set[str]] = {}
+    for family, spec in specs.items():
+        for package in spec_packages.spec_packages(spec):
+            if package.repo and package.repo.lower() != AUDIO_CPP_REPO.lower():
+                named.setdefault(package.repo.lower(), set()).add(family)
+    out = {repo: next(iter(families)) for repo, families in named.items() if len(families) == 1}
+    _vouched_cache[:] = [(specs, out)]
+    return out
+
+
+def spec_named_files(repo_id: Optional[str]) -> dict[str, str]:
+    specs = runtime_specs()
+    if not _named_files_cache or _named_files_cache[0][0] is not specs:
+        repos: dict[str, dict[str, str]] = {}
+        for family, spec in specs.items():
+            for package in spec_packages.spec_packages(spec):
+                if package.repo and package.repo.lower() != AUDIO_CPP_REPO.lower():
+                    files = repos.setdefault(package.repo.lower(), {})
+                    for path in package.gguf_files:
+                        files.setdefault(path.lower(), family)
+        _named_files_cache[:] = [(specs, repos)]
+    return _named_files_cache[0][1].get((repo_id or "").strip().lower(), {})
+
+
+_copyable_cache: list[tuple[dict, dict[str, tuple]]] = []
+
+
+def _copyable_packages() -> dict[str, tuple]:
+    specs = runtime_specs()
+    if not _copyable_cache or _copyable_cache[0][0] is not specs:
+        out = {}
+        for family, spec in specs.items():
+            packages = tuple(
+                p
+                for p in spec_packages.spec_packages(spec)
+                if len(p.gguf_files) > 1 and not any("mmproj" in f.lower() for f in p.files)
+            )
+            if packages and not family_policy(family, spec).unsupported:
+                files = {f for p in packages for f in p.gguf_files}
+                stems = {_model_stem(f.lower()) for f in files}
+                roots = tuple(f"{p.strip_prefix}/" for p in packages if p.strip_prefix)
+                out[family] = (packages, files, stems, roots)
+        _copyable_cache[:] = [(specs, out)]
+    return _copyable_cache[0][1]
+
+
+def _part_of(files: set[str], stems: set[str], roots: tuple[str, ...], path: str) -> bool:
+    low = path.lower()
+    if path in files or "mmproj" in low:
+        return path in files
+    return _model_stem(low) in stems or (
+        _QUANT_RE.search(Path(path).stem) is None and path.startswith(roots)
+    )
+
+
+def copied_package_files(
+    paths: Iterable[str], has: Optional[Callable[[str], bool]] = None
+) -> dict[str, str]:
+    paths = set(paths)
+    has = has or paths.__contains__
+    ggufs = [path for path in paths if path.lower().endswith(".gguf")]
+    for family, (packages, *parts_of) in _copyable_packages().items():
+        whole = [p for p in packages if all(has(f) for f in p.files)]
+        parts = {Path(path).name.lower() for path in ggufs if _part_of(*parts_of, path)}
+        if whole and all(Path(path).name.lower() in parts for path in ggufs):
+            return {f.lower(): family for p in whole for f in p.gguf_files}
+    return {}
+
+
+def _could_be_copied(paths: Iterable[str]) -> bool:
+    known = [parts for _packages, *parts in _copyable_packages().values()]
+    return any(_part_of(*parts, path) for path in paths for parts in known)
+
+
+def _planned_files(repo_id: str) -> list[RepoFile]:
+    from hub.utils.download_manifest import iter_variant_manifests, read_manifest
+    try:
+        plans = [
+            read_manifest("model", repo_id, v)
+            for v, _path in iter_variant_manifests("model", repo_id)
+        ]
+        found = {
+            f.path: RepoFile(f.path, f.size)
+            for p in plans
+            if p is not None
+            for f in p.expected_files
+        }
+    except Exception as exc:  # noqa: BLE001 - unreadable state: the files on disk still answer
+        logger.debug("audio.cpp: no download state for %s: %s", repo_id, exc)
+        return []
+    return list(found.values())
 
 
 def runtime_knows_family(family: str) -> Optional[bool]:
-    """Whether the installed runtime loads ``family``; None when Unsloth Studio cannot tell.
-
-    The install fetches ``model_specs/`` from the release's source commit and puts it beside the
-    server. With that folder, a family is known exactly when it has a spec file there. No folder
-    (a custom build, or a fetch that failed) means unknown, and the spec's own tasks decide.
-    """
+    """None means unknown (no model_specs/ folder beside the server); the spec's tasks then decide."""
     if not family or not re.fullmatch(r"[a-z0-9_]+", family):
         return None
     try:
@@ -1958,6 +2571,8 @@ def _clean_option(raw: Any) -> Optional[dict]:
         return None
     if name in _STUDIO_DRIVEN_OPTIONS or name.endswith(("_file", "_path", "_dir")):
         return None
+    if name in FILE_OPTIONS:
+        return None
     option: dict[str, Any] = {
         "name": name,
         "type": kind,
@@ -1973,17 +2588,12 @@ def _clean_option(raw: Any) -> Optional[dict]:
         if not isinstance(values, list) or not values:
             # A shared domain the spec names instead of listing (text_chunk_mode_full).
             values = list(ENUM_PRESETS.get(str(raw.get("preset") or ""), ()))
-        # One choice is no choice.
         if len(values) < 2:
             return None
         option["values"] = [str(v) for v in values]
-    for bound in ("min", "max"):
-        if not isinstance(option[bound], (int, float)) or isinstance(option[bound], bool):
+    for bound in ("min", "max", *(["default"] if kind in ("int", "float") else [])):
+        if not _is_number(option[bound]):
             option[bound] = None
-    if kind in ("int", "float") and (
-        isinstance(option["default"], bool) or not isinstance(option["default"], (int, float))
-    ):
-        option["default"] = None
     if kind == "bool" and not isinstance(option["default"], bool):
         option["default"] = None
     if kind in ("string", "enum") and option["default"] is not None:
@@ -1991,11 +2601,66 @@ def _clean_option(raw: Any) -> Optional[dict]:
     return option
 
 
+class SeparationOptionsError(ValueError):
+    """A Separate run asked for an option the loaded model does not take."""
+
+
+def separation_options(
+    options: Optional[dict],
+    *,
+    server_task: Optional[str],
+    family: Optional[str],
+    offered: Sequence[dict],
+    label: str,
+) -> Optional[dict]:
+    """An s2s filter takes only the offered spec options; a separation family takes only its overlap."""
+    if not options:
+        return None
+    if server_task == "s2s":
+        names = {o.get("name") for o in offered if isinstance(o, dict)}
+        for name in options:
+            if name not in names:
+                raise SeparationOptionsError(f"Unknown option '{name}'.")
+        return validate_options([o for o in offered if isinstance(o, dict)], options) or None
+    policy = FAMILIES.get(family or "")
+    if policy is None or policy.separation is None or not policy.separation.overlap_option:
+        raise SeparationOptionsError(f"{label} has no separation options.")
+    for name in options:
+        if name != "num_overlap":
+            raise SeparationOptionsError(f"Unknown option '{name}'.")
+    value = options["num_overlap"]
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 8:
+        raise SeparationOptionsError("num_overlap must be a whole number from 1 to 8.")
+    return {"num_overlap": value}
+
+
+def _listed_voices(spec: Optional[dict]) -> Listed:
+    ui = (spec or {}).get("ui")
+    ui = ui if isinstance(ui, dict) else {}
+    ids, default = ui.get("builtin_voices"), ui.get("default_voice")
+    ids = ids if isinstance(ids, list) else []
+    for option in ((spec or {}).get("options") or {}).get("request") or ():
+        cleaned = _clean_option(option)
+        if cleaned and cleaned["name"] in SPEAKER_OPTIONS and cleaned["type"] == "enum":
+            ids = max(ids, list(cleaned["values"] or ()), key = len)
+            default = default or cleaned["default"]
+    return Listed(tuple(i for i in ids if isinstance(i, str)), default)
+
+
 def option_schema(
-    policy: AudioCppFamily, spec: Optional[dict], embedded: Optional[dict]
+    policy: AudioCppFamily,
+    spec: Optional[dict],
+    embedded: Optional[dict],
+    *,
+    known_as: Sequence[str] = (),
+    header: Optional["AudioCppHeader"] = None,
 ) -> tuple[dict, ...]:
-    """MiniMax Music 3 and YuE2 show a Studio-side list: their specs carry dozens of knobs and the published GGUFs embed a stale copy"""
-    if policy.task == "sep":
+    """MiniMax Music 3 and YuE2 use a Studio list: specs are huge and GGUFs embed a stale copy."""
+    if (
+        policy.task == "sep"
+        and policy.default_server_task != "s2s"
+        and policy.family not in VARIANT_TASKS
+    ):
         return ()
     if policy.options:
         source = {"options": {"request": list(policy.options)}}
@@ -2028,32 +2693,54 @@ def option_schema(
             continue
         names.add(option["name"])
         out.append(option)
-    if policy.task == "tts" and policy.default_server_task != "vdes":
-        ui = (source or {}).get("ui") or (spec or {}).get("ui") or (embedded or {}).get("ui") or {}
-        voices = (ui.get("builtin_voices") if isinstance(ui, dict) else None) or list(policy.voices)
-        # One voice is no choice: the request's own default speaks it.
-        if isinstance(voices, list) and len(voices) > 1 and all(isinstance(v, str) for v in voices):
-            default = policy.request_defaults.get("voice") or ui.get("default_voice")
-            out.insert(
-                0,
-                {
-                    "name": "voice",
-                    "type": "enum",
-                    "description": "Built-in speaker.",
-                    "required": False,
-                    "default": str(default) if default in voices else None,
-                    "min": None,
-                    "max": None,
-                    "values": list(voices),
-                },
-            )
-            # The built-in voice row is the one voice control; the server reads it for these too.
-            out = [o for o in out if o["name"] not in ("voice_id", "speaker")]
+    speakerless = policy.family == "qwen3_tts" and not policy.voices
+    if policy.task != "tts" or not (policy.speaks or speakerless):
+        return tuple(out)
+    voices, default = [], None
+    if policy.default_server_task != "vdes" and not speakerless:
+        own = Listed(tuple(policy.voices), policy.request_defaults.get("voice"))
+        voices, default = voices_for(
+            policy.family,
+            names = known_as,
+            config = header.config if header is not None else None,
+            embedded_files = header.embedded_files if header is not None else (),
+            listed = (_listed_voices(embedded), _listed_voices(spec), own),
+        )
+    if voices or speakerless:
+        out = [o for o in out if o["name"] not in SPEAKER_OPTIONS]
+    if voices:
+        out.insert(0, voice_option(voices, default))
     return tuple(out)
 
 
+def _voices_beside(model: "AudioCppModel", variant: AudioCppVariant) -> dict[str, Any]:
+    defaults = dict(model.request_defaults)
+    names, primary = [f.path for f in variant.files], variant.primary
+    if model.local_path:
+        folder, primary = Path(model.local_path).parent, ""
+        names = [p.relative_to(folder).as_posix() for p in folder.glob(VOICES_BESIDE[model.family])]
+    files: dict[str, str] = {}
+    if SPEAKER_FILE_OPTION in (model.request_keys or ()):
+        files = speaker_files(names, primary)
+    here = list(files) if model.family != "pocket_tts" else beside(names)
+    voices, default = voices_for(model.family, listed = (Listed(tuple(here), defaults.get("voice")),))
+    rest = tuple(o for o in model.spec_options if o["name"] != "voice")
+    speaks = default is not None
+    if speaks:
+        defaults["voice"] = default
+    else:
+        defaults.pop("voice", None)
+    if speaks and len(voices) > 1:
+        rest = (voice_option(voices, default), *rest)
+    return {
+        "spec_options": rest,
+        "request_defaults": defaults,
+        "speaks": speaks,
+        "voice_files": files if speaks else {},
+    }
+
+
 def _is_alias_or_json_row(option: dict) -> bool:
-    """A spec row that repeats another under a second name, or wants raw JSON typed in."""
     description = option.get("description") or ""
     return description.startswith("Alias of") or (
         option["type"] == "string" and re.search(r"\bJSON\b", description) is not None
@@ -2061,8 +2748,6 @@ def _is_alias_or_json_row(option: dict) -> bool:
 
 
 def validate_options(schema: Sequence[dict], values: Optional[dict]) -> dict:
-    """``values`` checked against ``schema``: unknown names and values of the wrong kind are dropped,
-    numbers are clamped to their bounds."""
     if not isinstance(values, dict):
         return {}
     by_name = {o["name"]: o for o in schema}
@@ -2099,15 +2784,13 @@ def validate_options(schema: Sequence[dict], values: Optional[dict]) -> dict:
                 text = str(value)
                 if text.strip():
                     out[name] = text[:_MAX_STRING_OPTION]
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
     return out
 
 
 @dataclass(frozen = True)
 class AudioCppModel:
-    """One loadable audio.cpp model: a repo (or folder, or local file) at one variant."""
-
     id: str
     repo_id: Optional[str]
     folder: str
@@ -2122,9 +2805,9 @@ class AudioCppModel:
     request_defaults: dict = field(default_factory = dict, hash = False, compare = False)
     model_options: dict = field(default_factory = dict, hash = False, compare = False)
     options: tuple[dict, ...] = field(default = (), hash = False, compare = False)
-    # ``options`` before the family's OPTION_RULES, so a variant change re-applies them from scratch.
+    # Options before OPTION_RULES, so a variant change re-applies the rules from scratch.
     spec_options: tuple[dict, ...] = field(default = (), hash = False, compare = False)
-    # Option names each workflow ("*" = all) leaves out, from the rules.
+    # Option names each workflow ("*" = all) hides.
     option_hidden: dict = field(default_factory = dict, hash = False, compare = False)
     unsupported: Optional[str] = None
     local_path: Optional[str] = None
@@ -2137,11 +2820,18 @@ class AudioCppModel:
     convert: Optional[ConvertSpec] = None
     separation: Optional[SeparationSpec] = None
     music: Optional[MusicSpec] = field(default = None, hash = False, compare = False)
-    # A strict spec (``schema_version``) makes the runtime refuse any undeclared option.
+    # A strict spec (schema_version) makes the runtime refuse any undeclared option.
     request_keys: Optional[frozenset[str]] = field(default = None, hash = False, compare = False)
     from_hub: bool = field(default = False, hash = False, compare = False)
-    # Listed files audio.cpp cannot load: never in ``variants``, still the cache's to delete.
+    # Files audio.cpp cannot load: never in variants, but the cache may still delete them.
     unloadable: tuple[AudioCppVariant, ...] = ()
+    others: tuple[RepoFile, ...] = field(default = (), hash = False, compare = False)
+    # False when one option list serves several tasks: the runtime refuses another task's option.
+    fills_option_defaults: bool = True
+    spec_packaged: bool = field(default = False, hash = False, compare = False)
+    design: Optional[str] = None
+    also_transcribes: bool = False
+    voice_files: dict = field(default_factory = dict, hash = False, compare = False)
 
     def __post_init__(self) -> None:
         if not self.spec_options and self.options:
@@ -2154,6 +2844,13 @@ class AudioCppModel:
     @property
     def is_package(self) -> bool:
         return not self.variant.primary
+
+    @property
+    def exact_file(self) -> Optional[str]:
+        """None for a package: its variants can share a primary file, so only the key tells them apart."""
+        if self.spec_packaged or not self.repo_id:
+            return None
+        return self.variant.primary or None
 
     @property
     def files(self) -> tuple[str, ...]:
@@ -2169,7 +2866,6 @@ class AudioCppModel:
 
     @property
     def cpu_only(self) -> bool:
-        """The variant's weights have no GPU kernel in audio.cpp, so it runs on the CPU backend."""
         return quant_label(self.gguf_file) in CPU_ONLY_QUANTS
 
     @property
@@ -2185,8 +2881,31 @@ class AudioCppModel:
         return _bindings_for(self.task, self.server_task, self)
 
     @property
+    def transcribes(self) -> bool:
+        return "transcribe" in self.workflows
+
+    @property
+    def tools(self) -> tuple[str, ...]:
+        return () if self.unsupported else tools_of(self)
+
+    @property
+    def tool_variants(self) -> dict[str, str]:
+        return self.tools_among(lambda model: model.tools)
+
+    def tools_among(self, offered: Callable[["AudioCppModel"], Iterable[str]]) -> dict[str, str]:
+        found: dict[str, str] = {}
+        denoises = False
+        for variant in self.variants:
+            model = self.with_variant(variant)
+            for tool in offered(model):
+                better = tool == "clean" and not denoises and model.separation.goal == "voice"
+                denoises = denoises or better
+                if better or tool not in found:
+                    found[tool] = variant.key
+        return {tool: found[tool] for tool in AUDIO_TOOL_IDS if tool in found}
+
+    @property
     def clone_options(self) -> tuple[dict, ...]:
-        """Spec options plus the clone tool options the spec omits."""
         if self.clone is None or not self.clone.tool_options:
             return self.options
         names = {o["name"] for o in self.options}
@@ -2202,33 +2921,52 @@ class AudioCppModel:
 
     @property
     def key(self) -> str:
-        """A short name, unique per model and variant, for the link farm."""
         stem = re.sub(r"[^a-z0-9]+", "-", self.display_name.lower()).strip("-")[:24] or "model"
         digest = hashlib.sha1(f"{self.id.lower()}@{self.variant.key.lower()}".encode()).hexdigest()
         return f"{stem}-{digest[:8]}"
 
     @property
     def canonical_id(self) -> str:
-        """``id:variant``: what dictation records, so a reload picks the same files."""
+        """Dictation records this so a reload picks the same files."""
         return f"{self.id}:{self.variant.key}"
 
     def with_variant(self, variant: AudioCppVariant) -> "AudioCppModel":
-        model_options = dict(self.model_options)
+        base = replace(self, **variant.facts) if variant.facts else self
+        model_options = dict(base.model_options)
         if variant.session_options:
             model_options["session_options"] = {
                 **dict(model_options.get("session_options") or {}),
                 **variant.session_options,
             }
-        changes = _ace_step_variant(self, variant) if self.family == "ace_step" else {}
-        model = replace(self, variant = variant, model_options = model_options, **changes)
+        changes = _ace_step_variant(base, variant) if base.family == "ace_step" else {}
+        if base.family in VOICES_BESIDE:
+            changes = _voices_beside(base, variant)
+        if base.family in VARIANT_TASKS:
+            changes = VARIANT_TASKS[base.family](variant)
+        model = replace(base, variant = variant, model_options = model_options, **changes)
+        if model.task == "sep" and model.server_task != "s2s":
+            return replace(model, options = (), option_hidden = {})
         options, hidden = apply_option_rules(
             model.family, _rule_text(model), model.spec_options, Path(variant.primary).name
         )
         return replace(model, options = options, option_hidden = hidden)
 
 
+def _mossformer2_variant(variant: AudioCppVariant) -> dict[str, Any]:
+    """SE enhances and SR upscales speech, which only the s2s task runs."""
+    name = Path(variant.primary).name.lower()
+    for token, separation in (("se", _ISOLATE_VOICE), ("sr", _RESTORE_48K)):
+        if re.search(rf"(^|[-_]){token}([-_.]|$)", name):
+            return {"server_task": "s2s", "separation": separation}
+    return {"server_task": "sep", "separation": _SPEAKERS}
+
+
+VARIANT_TASKS: dict[str, Callable[[AudioCppVariant], dict[str, Any]]] = {
+    "mossformer2": _mossformer2_variant,
+}
+
+
 def _rule_text(model: "AudioCppModel") -> str:
-    """What an OptionRule ``match`` is searched in: repo id, folder, variant key and file names."""
     return " ".join((model.id, model.folder, model.variant.key, *model.files)).lower()
 
 
@@ -2238,7 +2976,6 @@ def apply_option_rules(
     options: Sequence[dict],
     served: str = "",
 ) -> tuple[tuple[dict, ...], dict[str, frozenset[str]]]:
-    """``options`` with the family's matching rules applied, and the names each workflow hides."""
     rules = rules_for(family, text, served)
     out = [dict(o) for o in options]
     hidden: dict[str, frozenset[str]] = {}
@@ -2254,7 +2991,7 @@ def apply_option_rules(
         for workflow, names_hidden in rule.hidden.items():
             hidden[workflow] = hidden.get(workflow, frozenset()) | frozenset(names_hidden)
     for option in out:
-        # A default outside the (possibly narrowed) domain is no default.
+        # A default outside the (possibly narrowed) domain is dropped.
         if option.get("default") is not None and not validate_options(
             (option,), {option["name"]: option["default"]}
         ):
@@ -2284,7 +3021,6 @@ def _apply_rule(rule: OptionRule, option: dict) -> None:
 
 
 def filled_options(model: "AudioCppModel", workflow: str, values: Optional[dict]) -> dict:
-    """``values`` over the model's recommended defaults; tool panels send their own options."""
     pairs = OPTION_RENAMES.get(model.family, ())
     keys = model.request_keys
     if pairs and keys is not None:
@@ -2294,15 +3030,26 @@ def filled_options(model: "AudioCppModel", workflow: str, values: Optional[dict]
         workflow_options(model, workflow),
         _legacy_option_names(values, pairs),
         keys,
-        fill = (o["name"] for o in model.options),
+        fill = (o["name"] for o in model.options) if model.fills_option_defaults else (),
     )
+    for name in _unmet_requirements(model, out):
+        del out[name]
     return _wire_option_names(out, pairs, model.request_keys)
+
+
+def _unmet_requirements(model: "AudioCppModel", options: dict) -> set[str]:
+    rules = rules_for(model.family, _rule_text(model), Path(model.variant.primary).name)
+    return {
+        name
+        for rule in rules
+        for name, needs in rule.requires.items()
+        if name in options and not option_matches(needs, options)
+    }
 
 
 def _legacy_option_names(
     values: Optional[dict], pairs: tuple[tuple[str, str], ...]
 ) -> Optional[dict]:
-    """``values`` with renamed options under their legacy name; a legacy value given too wins."""
     if not pairs or not isinstance(values, dict):
         return values
     out = dict(values)
@@ -2317,7 +3064,7 @@ def _legacy_option_names(
 def _wire_option_names(
     options: dict, pairs: tuple[tuple[str, str], ...], keys: Optional[frozenset[str]]
 ) -> dict:
-    """One name per renamed option: the canonical one only when the strict contract lists it."""
+    """Use the canonical name only when the strict contract lists it."""
     renamed = {old: canonical for old, canonical in pairs if keys is not None and canonical in keys}
     if not renamed:
         return options
@@ -2325,16 +3072,13 @@ def _wire_option_names(
 
 
 def takes_seed(model: "AudioCppModel", workflow: str) -> bool:
-    """Speak, Clone and Music take a seed unless a strict spec leaves it out."""
     return workflow in ("speak", "clone", "music") and (
         model.request_keys is None or "seed" in model.request_keys
     )
 
 
 def ignored_options(model: "AudioCppModel", workflow: str, values: Optional[dict]) -> list[str]:
-    """User-sent option names the request will not carry: not offered for ``workflow``, or left out
-    of a strict spec. ``voice`` travels top level and ``seed`` is the caller's to check. A renamed
-    option is judged under its legacy name, as ``filled_options`` sends it."""
+    """voice travels top level and seed is the caller's to check."""
     if not isinstance(values, dict):
         return []
     offered = {o["name"] for o in workflow_options(model, workflow)}
@@ -2344,9 +3088,11 @@ def ignored_options(model: "AudioCppModel", workflow: str, values: Optional[dict
     if pairs and keys is not None:
         keys = keys | {old for old, canonical in pairs if canonical in keys}
 
+    unmet = _unmet_requirements(model, request_options(workflow_options(model, workflow), values))
+
     def dropped(name: str) -> bool:
         name = legacy.get(name, name)
-        return name not in offered or (keys is not None and name not in keys)
+        return name not in offered or (keys is not None and name not in keys) or name in unmet
 
     return sorted(
         name for name in map(str, values) if name not in ("seed", "voice") and dropped(name)
@@ -2366,7 +3112,6 @@ _SEED_OPTION = dict(
 
 
 def workflow_options(model: "AudioCppModel", workflow: str) -> tuple[dict, ...]:
-    """The options ``workflow`` shows and accepts; only Speak offers a built-in voice."""
     if workflow == "convert":
         options = model.convert_options
     elif workflow == "clone":
@@ -2389,8 +3134,7 @@ def request_options(
     request_keys: Optional[frozenset[str]] = None,
     fill: Optional[Iterable[str]] = None,
 ) -> dict:
-    """Recommended defaults (names in ``fill``, never ``voice``; only ``request_keys`` when strict)
-    under the user's own values."""
+    """Defaults never fill voice; request_keys is None unless the spec is strict."""
     fill = None if fill is None else frozenset(fill)
     defaults = {
         o["name"]: o["default"]
@@ -2404,8 +3148,7 @@ def request_options(
 
 
 def _ace_step_variant(model: "AudioCppModel", variant: AudioCppVariant) -> dict[str, Any]:
-    """Base takes the "complete" task and turbo does not (ACE-Step-1.5 acestep/constants.py
-    TASK_TYPES_TURBO vs TASK_TYPES_BASE)."""
+    """Base takes the "complete" task, turbo does not (ACE-Step-1.5 acestep/constants.py)."""
     base = bool(re.search(ACE_STEP_BASE_NAME, Path(variant.primary).name, re.IGNORECASE))
     music = model.music
     if music is not None:
@@ -2423,23 +3166,10 @@ class AudioCppModelError(ValueError):
     """The id names an audio.cpp model Studio cannot run (task, package or variant)."""
 
 
-def _names_for(ref: AudioCppRef, files: Sequence[RepoFile]) -> tuple[str, ...]:
-    return (
-        ref.id,
-        ref.folder,
-        *(Path(f.path).name for f in files if f.path.lower().endswith(".gguf")),
-    )
-
-
-_TAG_FAMILY_RE = re.compile(r"^[a-z0-9_]+$")
-
-
 def family_from_names(names: Iterable[str]) -> Optional[str]:
     text = " ".join(names).lower().replace(".", "")
     for family in sorted(FAMILIES, key = len, reverse = True):
-        # re.escape leaves "_" alone, so the separator is matched loosely here: "Chatterbox-Turbo"
-        # is chatterbox_turbo, not chatterbox. A digit right after a name that ends in a letter is
-        # another family (kitten-tts2); after a digit it is a stripped version dot (IndexTTS2.5).
+        # "_" matches loosely; a digit after a letter-ending name is another family, after a digit a version.
         pattern = re.escape(family).replace("_", "[-_]?")
         if not family[-1].isdigit():
             pattern += r"(?![0-9])"
@@ -2454,6 +3184,8 @@ def family_from_names(names: Iterable[str]) -> Optional[str]:
         (r"parakeet", "parakeet_tdt"),
         (r"canary", "canary_asr"),
         (r"nemotron.*asr", "nemotron_asr"),
+        (r"cohere[-_]?transcribe[-_]?2", "cohere_asr2"),
+        (r"ming[-_]?30[-_]?tts", "ming3_tts"),
         (r"pocket[-_]?tts", "pocket_tts"),
         (r"kokoro", "kokoro_tts"),
         (r"kitten(?![-_]?tts[-_]?2)", "kitten_tts"),
@@ -2467,13 +3199,16 @@ def family_from_names(names: Iterable[str]) -> Optional[str]:
     for pattern, family in hints:
         if re.search(pattern, text):
             return family
+    for family in sorted(runtime_specs(), key = len, reverse = True):
+        pattern = re.escape(family).replace("_", "[-_]?")
+        if re.search(rf"(?<![a-z0-9]){pattern}(?![a-z0-9])", text):
+            return family
     return None
 
 
 def _probe_header(
     ref: AudioCppRef, candidates: Sequence[RepoFile], hf_token: Optional[str], network: bool
 ) -> Optional[AudioCppHeader]:
-    """The first header among ``candidates`` that names a family, else the first one read."""
     first = None
     local_first: list[tuple[RepoFile, Optional[Path]]] = []
     for f in candidates:
@@ -2492,8 +3227,10 @@ def _probe_header(
         header = None
         if local is not None:
             header = read_local_header(local)
-        elif network and not hub_offline() and ref.repo_id:
-            header = read_remote_header(ref.repo_id, f.path, hf_token, size = f.size or None)
+        elif network and not hf_env_offline() and ref.repo_id:
+            header = read_remote_header(
+                ref.repo_id, f.path, hf_token, size = f.size or None, sha256 = f.sha256
+            )
         if header is None:
             continue
         header = replace(header, source = f.path)
@@ -2505,18 +3242,45 @@ def _probe_header(
     return first
 
 
-_resolve_cache: dict[tuple, tuple[float, Optional["AudioCppModel"]]] = {}
+_resolve_cache: dict[tuple, tuple[float, Optional["AudioCppModel"], bool]] = {}
 _resolve_lock = threading.Lock()
 _RESOLVE_TTL_SECONDS = 300.0
 _known_audio_cpp_ids: set[str] = set()
 
 
 def looks_like_audio_cpp(identifier: Optional[str]) -> bool:
-    """An umbrella row, a legacy key, or an id this process already resolved as audio.cpp. No I/O."""
+    """Must do no I/O."""
     if is_umbrella_id(identifier):
         return True
     base, _variant = split_variant_ref(str(identifier or ""))
     return base.lower() in _known_audio_cpp_ids
+
+
+def is_audio_cpp_repo(identifier: Optional[str]) -> bool:
+    if looks_like_audio_cpp(identifier) or is_spec_vouched_id(identifier):
+        return True
+    base, _variant = split_variant_ref(str(identifier or ""))
+    ref = parse_identifier(base)
+    if ref is None or ref.local_path or not ref.repo_id:
+        return False
+    low = ref.repo_id.lower()
+    if low.startswith("audio-cpp/") or any(tag in low for tag in REPO_TAGS):
+        return True
+    return _holds_audio_cpp(ref.repo_id, snapshot_dirs(ref.repo_id), False)
+
+
+def is_chat_by_name(model: "AudioCppModel", identifier: str) -> bool:
+    return bool(model.others) and not model.folder and split_variant_ref(identifier)[1] is None
+
+
+def is_spec_vouched_id(identifier: Optional[str]) -> bool:
+    """Reads the runtime's spec folder: for load paths, not for looks_like_audio_cpp."""
+    try:
+        base, _variant = split_variant_ref(str(identifier or ""))
+        ref = parse_identifier(base)
+    except Exception:  # noqa: BLE001 - not an id audio.cpp could own
+        return False
+    return ref is not None and not ref.local_path and bool(spec_vouched_family(ref.repo_id))
 
 
 def resolve(
@@ -2528,7 +3292,7 @@ def resolve(
     tags: Sequence[str] = (),
     gguf_hint: Optional[str] = None,
 ) -> Optional[AudioCppModel]:
-    """None for a non-audio.cpp identifier; unrunnable models still resolve, marked unsupported; network=False reads only the HF cache"""
+    """None if not audio.cpp; unrunnable models resolve as unsupported; network=False reads only HF cache."""
     if identifier is None:
         return None
     base, ref_variant = split_variant_ref(str(identifier))
@@ -2536,45 +3300,87 @@ def resolve(
     if ref is None:
         return None
     wanted = variant or ref_variant or ref.variant_hint
-    # Per credential: a gated repo one caller cannot list must not read as missing for another.
-    token_id = hashlib.sha256(hf_token.encode()).hexdigest()[:16] if hf_token else ""
     key = (
         ref.id.lower(),
         (wanted or "").lower(),
         bool(network),
-        token_id,
+        _token_id(hf_token),
         tuple(tags),
         gguf_hint or "",
     )
     with _resolve_lock:
         hit = _resolve_cache.get(key)
         generation = _forget_generation
-    if hit is not None and time.monotonic() - hit[0] < (_RESOLVE_TTL_SECONDS if network else 20.0):
-        return hit[1]
+    if hit is not None:
+        unsure = not network or not hit[2] or (hit[1] is None and is_umbrella_id(ref.id))
+        if time.monotonic() - hit[0] < (20.0 if unsure else _RESOLVE_TTL_SECONDS):
+            return hit[1]
     if gguf_hint and ref.repo_id and not is_umbrella_id(ref.id):
         header = _probe_header(ref, [RepoFile(gguf_hint)], hf_token, network)
-        if header is not None and not header.is_audio_cpp:
-            with _resolve_lock:
-                _resolve_cache[key] = (time.monotonic(), None)
-            return None
-    model = _resolve_uncached(ref, wanted, hf_token, network, tuple(tags))
+        if header is not None and not header.is_audio_cpp and not spec_vouched_family(ref.repo_id):
+            listing = bool(wanted) or _could_be_copied((gguf_hint,))
+            files = list_files(ref.repo_id, "", hf_token, network = network)[0] if listing else []
+            named = _file_named(files, wanted) if wanted else None
+            if named is not None and named.path != gguf_hint:
+                header = _probe_header(ref, [named], hf_token, network)
+            ours = header is not None and header.is_audio_cpp
+            if not ours and not copied_package_files(f.path for f in files):
+                with _resolve_lock:
+                    if generation == _forget_generation:
+                        _resolve_cache[key] = (time.monotonic(), None, header is not None)
+                return None
+    model, sure = _resolve_uncached(ref, wanted, hf_token, network, tuple(tags))
     with _resolve_lock:
         if len(_resolve_cache) > 256:
             _resolve_cache.clear()
         if generation == _forget_generation:
-            _resolve_cache[key] = (time.monotonic(), model)
+            _resolve_cache[key] = (time.monotonic(), model, sure)
         if model is not None:
             _known_audio_cpp_ids.add(model.id.lower())
     return model
 
 
+def resolve_for_stt(
+    model: str,
+    variant: Optional[str] = None,
+    hf_token: Optional[str] = None,
+    *,
+    network: bool = False,
+) -> Optional[AudioCppModel]:
+    from core.inference.audio_cpp_files import is_downloaded
+
+    base, selected = split_variant_ref(model)
+    wanted = variant or selected
+    found = resolve(base, wanted, hf_token, network = network)
+    if found is None or wanted or (found.transcribes and not found.unsupported):
+        return found
+    first = None
+    for candidate in found.variants:
+        row = found.with_variant(candidate)
+        if row.transcribes and not row.unsupported:
+            if is_downloaded(row):
+                return row
+            first = first or row
+    return first or found
+
+
+def _file_named(files: Sequence[RepoFile], wanted: str) -> Optional[RepoFile]:
+    from hub.utils.gguf_plan import is_main_gguf_variant_path
+
+    ggufs = [f for f in files if f.path.lower().endswith(".gguf")]
+    exact = [f for f in ggufs if is_main_gguf_variant_path(f.path, wanted)]
+    if exact:
+        return min(exact, key = lambda f: f.path)
+    loose = match_variant(_single_file_variants(ggufs, ""), wanted)
+    return loose.files[0] if loose is not None else None
+
+
 def forget(identifier: Optional[str] = None) -> None:
-    """Drop memoized resolutions (after a download or delete changed the cache)."""
     global _forget_generation
     with _resolve_lock:
         # A lookup already reading the old cache must not store its answer after this.
         _forget_generation += 1
-        # What is downloaded changed too, so the next status poll must not reuse the old listing.
+        # Downloads changed too, so the next status poll must not reuse the old listing.
         _downloaded_cache.clear()
         if identifier is None:
             _resolve_cache.clear()
@@ -2590,149 +3396,169 @@ def _resolve_uncached(
     hf_token: Optional[str],
     network: bool,
     tags: tuple[str, ...],
-) -> Optional[AudioCppModel]:
+) -> tuple[Optional[AudioCppModel], bool]:
     from_hub = False
     if ref.local_path:
         files = [RepoFile(Path(ref.local_path).name, _size(ref.local_path))]
     else:
         files, from_hub = list_files(ref.repo_id, ref.folder, hf_token, network = network)
-    files = [f for f in files if not _SKIP_FILE_RE.search(f.path)]
-    ggufs = [f for f in files if f.path.lower().endswith(".gguf")]
-    if not ggufs:
-        return None
-    header = _probe_header(ref, ggufs, hf_token, network)
-    names = _names_for(ref, files)
-    umbrella = ref.repo_id is not None and ref.repo_id.lower() == AUDIO_CPP_REPO.lower()
-    if header is not None and not header.is_audio_cpp:
-        return None
-    family = header.family if header is not None else None
-    if header is None:
-        # Unread (offline, not cached): only a repo that says it is audio.cpp counts.
-        owner = str(ref.repo_id or "").split("/")[0].lower()
-        text = " ".join(names).lower()
-        tagged = any(t.lower() in ("audio.cpp", "audiocpp") for t in tags)
-        if not (
-            umbrella or owner == "audio-cpp" or tagged or "audiocpp" in text or "audio.cpp" in text
-        ):
-            return None
-    if not family:
-        family = next(
-            (t for t in tags if _TAG_FAMILY_RE.match(t) and t in FAMILIES), None
-        ) or family_from_names(names)
-    if not family:
-        reason = "Unsloth Studio could not tell which model family this audio GGUF is."
-        variant = AudioCppVariant(quant_label(ggufs[0].path), (ggufs[0],), ggufs[0].path)
-        return AudioCppModel(
-            id = ref.id,
-            repo_id = ref.repo_id,
-            folder = ref.folder,
-            display_name = ref.display_name,
-            family = "",
-            task = "",
-            server_task = "",
-            variant = variant,
-            variants = (variant,),
-            default_variant = variant.key,
-            unsupported = reason,
-            local_path = ref.local_path,
-            from_hub = from_hub,
+    unread: list[str] = []
+
+    def read(candidates: Sequence[RepoFile]) -> Optional[AudioCppHeader]:
+        header = _probe_header(ref, candidates, hf_token, network)
+        if header is None:
+            unread.append(candidates[0].path)
+        return header
+
+    def held(path: str) -> bool:
+        return (
+            any((s / path).is_file() for s in snapshot_dirs(ref.repo_id)) if ref.repo_id else False
         )
-    spec = runtime_spec(family)
-    embedded = header.spec if header is not None else None
+
+    model = build_model(
+        ref,
+        files,
+        read,
+        from_hub = from_hub,
+        beside = _listed_beside(ref, files) if files and ref.repo_id and not from_hub else (),
+        wanted = wanted,
+        tags = tags,
+        held = held,
+    )
+    asked = network and not hf_env_offline() and not ref.local_path
+    return model, not asked or (from_hub and not unread)
+
+
+HeaderReader = Callable[[Sequence[RepoFile]], Optional[AudioCppHeader]]
+_MAX_GROUP_READS = 96
+_GROUP_READERS = 8
+_UNKNOWN_FAMILY = "Unsloth Studio could not tell which model family this audio GGUF is."
+_VOICES_IN_FILE = frozenset(("kokoro_tts", "kitten_tts", "kitten_tts2"))
+REPO_TAGS = frozenset(("audio.cpp", "audiocpp", "audio-cpp"))
+_SHARD_RE = re.compile(r"-\d{5}-of-\d{5}\.gguf$", re.IGNORECASE)
+
+
+def model_groups(files: Iterable[RepoFile]) -> list[list[RepoFile]]:
+    groups: dict[tuple[str, str], list[RepoFile]] = {}
+    for f in files:
+        whole = _SHARD_RE.sub(".gguf", f.path)
+        key = (f.path.rpartition("/")[0].lower(), _model_stem(whole).lower())
+        groups.setdefault(key, []).append(f)
+    return list(groups.values())
+
+
+def _read_groups(
+    groups: Sequence[Sequence[RepoFile]], read: HeaderReader
+) -> list[Optional[AudioCppHeader]]:
+    asked = groups[:_MAX_GROUP_READS]
+    if len(asked) < 2:
+        headers = [read(group) for group in asked]
+    else:
+        with ThreadPoolExecutor(_GROUP_READERS, thread_name_prefix = "audio-headers") as pool:
+            headers = list(pool.map(read, asked))
+    return [*headers, *(None for _ in groups[_MAX_GROUP_READS:])]
+
+
+def _identify(
+    ref: AudioCppRef,
+    listed: Sequence[RepoFile],
+    ggufs: Sequence[RepoFile],
+    read: HeaderReader,
+    tags: Sequence[str],
+) -> dict[str, tuple[str, Optional[AudioCppHeader]]]:
+    umbrella = ref.repo_id is not None and ref.repo_id.lower() == AUDIO_CPP_REPO.lower()
+    groups = [list(ggufs)] if umbrella else model_groups(ggufs)
+    headers = _read_groups(groups, read)
+    if umbrella and headers[0] is not None and headers[0].known_family in _VOICES_IN_FILE:
+        groups = model_groups(ggufs)
+        headers = (
+            [h or headers[0] for h in _read_groups(groups, read)] if len(groups) > 1 else headers
+        )
+    named = {} if ref.local_path else spec_named_files(ref.repo_id)
+    vouched = None if ref.local_path else spec_vouched_family(ref.repo_id)
+    if not (named or vouched or umbrella or ref.local_path):
+        named = copied_package_files(f.path for f in listed)
+    known = next((h.known_family for h in headers if h is not None and h.known_family), None)
+    owner = str(ref.repo_id or "").split("/")[0].lower()
+    text = " ".join((ref.id, *(f.path for f in ggufs))).lower()
+    says_so = (
+        *(umbrella, owner == "audio-cpp", known is not None),
+        *(any(t.lower() in REPO_TAGS for t in tags), "audiocpp" in text, "audio.cpp" in text),
+    )
+    tagged = set(tags) & (FAMILIES.keys() | runtime_specs().keys())
+    own_folders = {
+        f.path.rpartition("/")[0]
+        for group, header in zip(groups, headers)
+        for f in group
+        if f.path.lower() in named or (header is not None and header.is_audio_cpp)
+    }
+
+    def guess(path: str) -> str:
+        if len(tagged) == 1:
+            return next(iter(tagged))
+        return (
+            family_from_names((path,))
+            or family_from_names((ref.id, ref.folder, text))
+            or known
+            or ""
+        )
+
+    found: dict[str, tuple[str, Optional[AudioCppHeader]]] = {}
+    for group, header in zip(groups, headers):
+        ours = header is not None and header.is_audio_cpp
+        for f in group:
+            vouch = named.get(f.path.lower()) or vouched
+            family = (header.known_family if ours else None) or vouch
+            if header is not None and not ours and f.path.lower() not in named and own_folders:
+                if f.path.rpartition("/")[0] not in own_folders:
+                    continue
+            if not family and not ours and (header is not None or not any(says_so)):
+                continue
+            if vouch and not ours and family_policy(family, runtime_spec(family)).unsupported:
+                # Only the spec claims it (d1-Omni is a llama.cpp chat GGUF): leave it to llama.cpp.
+                continue
+            found[f.path] = (family or guess(f.path), header if ours else None)
+    return found
+
+
+def _family_facts(
+    ref: AudioCppRef,
+    family: str,
+    embedded: Optional[dict],
+    path: str,
+    header: Optional[AudioCppHeader] = None,
+) -> dict[str, Any]:
+    if not family:
+        return dict(family = "", task = "", server_task = "", unsupported = _UNKNOWN_FAMILY)
     from core.inference.audio_cpp_server import SPEC_FIRST_RUNTIME, runtime_release_key
 
-    # Follow the spec the runtime checks: v0.9.2 puts model_specs/ first, an older prebuilt
-    # only the GGUF's own (a backfilled folder must not change its options or tasks).
+    spec = runtime_spec(family)
+    # Follow the spec the runtime checks: v0.9.2 reads model_specs/ first, older only the GGUF's.
     release = runtime_release_key()
     runtime_first = release is not None and release >= SPEC_FIRST_RUNTIME
     contract = None if release is not None and not runtime_first else spec
-    policy = family_policy(family, contract or embedded, names, ref.display_name)
-    unloadable: list[AudioCppVariant] = []
-    if policy.package:
-        # In the package's own order: its first mix is the one the runtime defaults to.
-        variants = _package_variants(policy, files, ref.folder)
-    else:
-        variants = _single_file_variants(files, ref.folder, unloadable = True)
-        if ref.local_path:
-            variants = [
-                AudioCppVariant(v.key, v.files, ref.local_path, label = v.label) for v in variants
-            ]
-        variants.sort(key = _variant_rank)
-        # The spec's recommended package leads, so two files at one quant pick the right one.
-        recommended = {f.lower() for f in recommended_gguf_files(spec or embedded)}
-        if len(recommended) == 1:
-            variants.sort(key = lambda v: Path(v.main_file).name.lower() not in recommended)
-        unloadable = [v for v in variants if _unloadable_reason(v.primary)]
-        variants = [v for v in variants if not _unloadable_reason(v.primary)]
-    unsupported = policy.unsupported
-    if not variants and unloadable:
-        unsupported = unsupported or _unloadable_reason(unloadable[0].primary)
-        default = unloadable[0]
-    else:
-        if not variants:
-            unsupported = (
-                unsupported
-                or "This repository does not publish every file this model package needs."
-            )
-            variants = [AudioCppVariant(quant_label(ggufs[0].path), (ggufs[0],), ggufs[0].path)]
-        default = variants[0]
-    chosen = match_variant(variants, wanted, ref.folder) if wanted else default
-    if (
-        chosen is not None
-        and wanted
-        and (not from_hub or "/" not in chosen.key)
-        and chosen.key.lower() != wanted.lower()
-    ):
-        # A cache-only listing keys the row more loosely (``Q8_0``, ``ctc/F16``): keep the full listing's key.
-        text = wanted.strip().strip("/")
-        head, _, tail = text.rpartition("/")
-        quant = chosen.key.rpartition("/")[2]
-        scope = head if tail.lower() == quant.lower() else ""
-        if (
-            not scope
-            and "/" not in chosen.key
-            and re.fullmatch(r"[A-Za-z0-9]+", text)
-            and not _is_quant(text)
-        ):
-            scope = text  # a bare sub-variant name ("tiny"), not a quant or a file stem
-        if scope:
-            chosen = AudioCppVariant(
-                f"{scope}/{quant}",
-                chosen.files,
-                chosen.primary,
-                dict(chosen.session_options),
-                f"{quant} · {scope.rsplit('/', 1)[-1]}",
-            )
-    if chosen is None:
-        unsupported = unsupported or (
-            f"Variant '{wanted}' not found. Available variants: "
-            + ", ".join(v.key for v in variants)
-        )
-        chosen = default
-    if header is not None and header.source and chosen.primary and chosen.primary != header.source:
-        # Quantizations of one model can embed different specs (MagpieTTS's orig names an option
-        # ``speaker`` that its Q8_0 calls ``voice_id``): options must come from the file served.
-        own = _probe_header(ref, [RepoFile(chosen.primary)], hf_token, network)
-        if own is not None and own.is_audio_cpp and own.family == family and own.spec:
-            embedded = own.spec
-    model = AudioCppModel(
-        id = ref.id,
-        repo_id = ref.repo_id,
-        folder = ref.folder,
-        display_name = ref.display_name,
+    names = (path, ref.folder, ref.id)
+    kind = ((header.config if header is not None else None) or {}).get("tts_model_type")
+    if family == "qwen3_tts" and isinstance(kind, str):
+        names = (kind.replace("_", ""), *names)
+    label = (embedded or {}).get("display_name")
+    label = label if isinstance(label, str) and label.strip() else ref.display_name
+    policy = family_policy(family, contract or embedded, names, label)
+    options = option_schema(policy, contract, embedded, known_as = names, header = header)
+    defaults = dict(policy.request_defaults)
+    voice = next((o["default"] for o in options if o["name"] == "voice"), None)
+    options = tuple(o for o in options if o["name"] != "voice" or len(o["values"]) > 1)
+    if voice and ("voice" in defaults or voice != _listed_voices(contract or embedded).default):
+        defaults["voice"] = voice
+    return dict(
         family = family,
         task = policy.task,
         server_task = policy.default_server_task,
-        variant = default,
-        variants = tuple(variants),
-        default_variant = default.key,
         needs_espeak = policy.needs_espeak,
-        request_defaults = dict(policy.request_defaults),
+        request_defaults = defaults,
         model_options = dict(policy.model_options),
-        spec_options = option_schema(policy, contract, embedded),
-        unsupported = unsupported,
-        local_path = ref.local_path,
-        tags = tuple(tags),
+        spec_options = options,
+        unsupported = policy.unsupported,
         speaks = policy.speaks,
         clone = policy.clone,
         companions = policy.companions,
@@ -2742,10 +3568,214 @@ def _resolve_uncached(
         separation = policy.separation,
         music = music_with_spec_bounds(policy.music, _raw_request_options(contract, embedded)),
         request_keys = _request_keys(contract, embedded, runtime_first = runtime_first),
-        from_hub = from_hub,
-        unloadable = tuple(unloadable),
+        fills_option_defaults = family in FAMILIES or not _spans_tasks(contract or embedded),
+        design = policy.design,
+        also_transcribes = policy.also_transcribes,
     )
-    return model.with_variant(chosen)
+
+
+def _variants_of(
+    ref: AudioCppRef,
+    listed: Sequence[RepoFile],
+    ggufs: Sequence[RepoFile],
+    found: dict[str, tuple[str, Optional[AudioCppHeader]]],
+    beside: Sequence[RepoFile] = (),
+) -> list[AudioCppVariant]:
+    umbrella = ref.repo_id is not None and ref.repo_id.lower() == AUDIO_CPP_REPO.lower()
+    families = [name for name, _n in Counter(f for f, _header in found.values()).most_common()]
+    packages: dict[str, tuple[bool, list[AudioCppVariant]]] = {}
+    embedded: dict[str, Optional[dict]] = {}
+    for family, header in found.values():
+        if header is not None and header.spec:
+            embedded.setdefault(family, header.spec)
+    for family in families:
+        spec = runtime_spec(family) or embedded.get(family)
+        table = FAMILIES.get(family)
+        if table is not None and table.package:
+            packages[family] = (False, _package_variants(table, listed, ref.folder))
+        elif not ref.local_path and (not umbrella or table is None):
+            rows = spec_package_variants(spec, ref.repo_id, ref.folder, listed)
+            if rows is not None:
+                packages[family] = (True, rows)
+    claimed = {f.path for _packed, rows in packages.values() for v in rows for f in v.files}
+    # A spec package may name a file that _SKIP_FILE_RE drops (a preset voice clip).
+    files = [f for f in listed if not _SKIP_FILE_RE.search(f.path) and f.path not in claimed]
+    singles: dict[str, list[AudioCppVariant]] = {}
+    beside = [f for f in beside if not _SKIP_FILE_RE.search(f.path)]
+    rows = _single_file_variants([*files, *beside], ref.folder, unloadable = True)
+    if ref.repo_id and not ref.folder and not ref.local_path:
+        rows = _hub_keyed(rows, [*listed, *beside])
+    for variant in rows:
+        if variant.primary in found:
+            singles.setdefault(found[variant.primary][0], []).append(variant)
+    out: list[AudioCppVariant] = []
+    for family in families:
+        packed, rows = packages.get(family, (False, None))
+        if rows is None:
+            rows = sorted(singles.get(family, ()), key = _variant_rank)
+            spec = runtime_spec(family) or embedded.get(family)
+            recommended = {f.lower() for f in recommended_gguf_files(spec)}
+            if len(recommended) == 1:
+                rows.sort(key = lambda v: Path(v.main_file).name.lower() not in recommended)
+        elif not rows:
+            own = next(f for f in ggufs if found.get(f.path, (None,))[0] == family)
+            rows = [AudioCppVariant(quant_label(own.path), (own,), own.path)]
+            rows[0].facts["unsupported"] = PACKAGE_INCOMPLETE
+        for variant in rows:
+            _family, header = found.get(variant.main_file, (family, None))
+            spec = header.spec if header is not None and header.spec else embedded.get(family)
+            facts = _family_facts(ref, family, spec, variant.main_file, header)
+            facts["spec_packaged"] = packed
+            facts["unsupported"] = (
+                facts["unsupported"]
+                or variant.facts.get("unsupported")
+                or _unloadable_reason(variant.primary)
+            )
+            out.append(replace(variant, facts = facts))
+    return out
+
+
+def build_model(
+    ref: AudioCppRef,
+    listed: Sequence[RepoFile],
+    read: HeaderReader,
+    *,
+    from_hub: bool = True,
+    beside: Sequence[RepoFile] = (),
+    wanted: Optional[str] = None,
+    tags: Sequence[str] = (),
+    held: Callable[[str], bool] = lambda _path: False,
+) -> Optional[AudioCppModel]:
+    ggufs = [
+        f for f in listed if f.path.lower().endswith(".gguf") and not _SKIP_FILE_RE.search(f.path)
+    ]
+    if not ggufs:
+        return None
+    found = _identify(ref, [*listed, *beside], ggufs, read, tags)
+    if not found:
+        return None
+    every = _variants_of(ref, listed, ggufs, found, beside)
+    if ref.local_path:
+        every = [_local_variant(ref, v, found) for v in every]
+    if not every:
+        return None
+    usable = [v for v in every if not v.facts["unsupported"]]
+    unloadable = [v for v in every if _unloadable_reason(v.primary)]
+    variants = usable or [v for v in every if v not in unloadable]
+    aside = tuple(v for v in every if v not in variants)
+    default = (variants or every)[0]
+    chosen = default
+    reason = None
+    if wanted:
+        low = wanted.strip().replace("\\", "/").lower()
+        if ref.repo_id and not ref.folder and not any(low == v.key.lower() for v in every):
+            named = _file_named(listed, low)
+            if named is not None and named in _other_engines(ggufs, found, every):
+                return None
+        chosen = next((v for v in aside if low in (v.key.lower(), v.main_file.lower())), None)
+        chosen = chosen or match_variant(variants or every, wanted, ref.folder, held)
+        if chosen is None:
+            others = [f for f in ggufs if f.path not in found]
+            if match_variant(_single_file_variants(others, ref.folder), wanted, ref.folder):
+                return None
+            reason = f"Variant '{wanted}' not found. Available variants: " + ", ".join(
+                v.key for v in variants or every
+            )
+            chosen = default
+        elif chosen.alias:
+            if chosen.primary[: -len(".gguf")].lower() == low:
+                chosen = replace(chosen, key = chosen.primary[: -len(".gguf")])
+        elif (not from_hub or "/" not in chosen.key) and chosen.key.lower() != low:
+            chosen = _rescoped(chosen, wanted)
+    if chosen.primary and not ref.local_path:
+        family, header = found.get(chosen.primary, (chosen.facts["family"], None))
+        if header is not None and header.source not in (None, chosen.primary):
+            # Quants can embed different specs.
+            own = read([next(f for f in chosen.files if f.path == chosen.primary)])
+            if own is not None and own.known_family and own.spec:
+                facts = _family_facts(ref, own.known_family, own.spec, chosen.primary, own)
+                facts["unsupported"] = facts["unsupported"] or chosen.facts["unsupported"]
+                facts["spec_packaged"] = chosen.facts["spec_packaged"]
+                chosen = replace(chosen, facts = facts)
+    model = AudioCppModel(
+        id = ref.id,
+        repo_id = ref.repo_id,
+        folder = ref.folder,
+        display_name = ref.display_name,
+        variant = default,
+        variants = tuple(variants),
+        default_variant = default.key,
+        local_path = ref.local_path,
+        tags = tuple(tags),
+        from_hub = from_hub,
+        unloadable = aside,
+        others = _other_engines(ggufs, found, every),
+        **default.facts,
+    ).with_variant(chosen)
+    return replace(model, unsupported = model.unsupported or reason) if reason else model
+
+
+def _other_engines(
+    ggufs: Sequence[RepoFile], found: Iterable[str], variants: Sequence[AudioCppVariant]
+) -> tuple[RepoFile, ...]:
+    if any(not v.primary or v.facts.get("spec_packaged") for v in variants):
+        return ()
+    ours = {*found, *(f.path for v in variants for f in v.files)}
+    from hub.utils.gguf_plan import is_companion_gguf_path
+
+    others = tuple(
+        f
+        for f in ggufs
+        if "imatrix" not in f.path.lower()
+        and (f.path not in ours or is_companion_gguf_path(f.path))
+    )
+    return others if any(not is_companion_gguf_path(f.path) for f in others) else ()
+
+
+def _local_variant(
+    ref: AudioCppRef,
+    variant: AudioCppVariant,
+    found: dict[str, tuple[str, Optional[AudioCppHeader]]],
+) -> AudioCppVariant:
+    family, header = found.get(variant.main_file, ("", None))
+    facts = dict(variant.facts)
+    table = FAMILIES.get(family)
+    spec = runtime_spec(family) or (header.spec if header is not None else None)
+    if not (table and table.package) and not _local_package_complete(spec, str(ref.local_path)):
+        facts["unsupported"] = facts["unsupported"] or LOCAL_PACKAGE_INCOMPLETE
+    return replace(variant, primary = str(ref.local_path), facts = facts)
+
+
+def _rescoped(chosen: AudioCppVariant, wanted: str) -> AudioCppVariant:
+    """A cache-only listing keys rows more loosely: keep the full listing's key."""
+    text = wanted.strip().strip("/")
+    head, _, tail = text.rpartition("/")
+    quant = chosen.key.rpartition("/")[2]
+    scope = head if tail.lower() == quant.lower() else ""
+    if (
+        not scope
+        and "/" not in chosen.key
+        and re.fullmatch(r"[A-Za-z0-9]+", text)
+        and not _is_quant(text)
+    ):
+        scope = text
+    if not scope:
+        return chosen
+    label = f"{quant} · {scope.rsplit('/', 1)[-1]}"
+    return replace(chosen, key = f"{scope}/{quant}", label = label)
+
+
+def _spans_tasks(spec: Optional[dict]) -> bool:
+    kinds = set()
+    for task in (spec or {}).get("tasks") or []:
+        name = str(task).lower()
+        # "edit" is a music edit for some families and a speech edit for others.
+        token = None if name == "edit" else _SPEC_TO_SERVER_TASK.get(name, name)
+        if token in ("tts", "clon", "vdes"):
+            kinds.add("speech")
+        elif token in ("gen", "asr", "sep", "s2s"):
+            kinds.add(token)
+    return len(kinds) > 1
 
 
 def _request_source(spec: Optional[dict], embedded: Optional[dict]) -> dict:
@@ -2764,8 +3794,7 @@ def _request_keys(
     embedded: Optional[dict],
     runtime_first: bool = False,
 ) -> Optional[frozenset[str]]:
-    # v0.9.1 checks the GGUF's embedded v1 contract first; v0.9.2 checks model_specs/ and its
-    # built-in specs first (model_spec/package.cpp).
+    # v0.9.1 checks the GGUF's embedded v1 contract first; v0.9.2 checks model_specs/ first.
     if (
         not runtime_first
         and isinstance(embedded, dict)
@@ -2783,7 +3812,7 @@ def _request_keys(
     return names or None
 
 
-# Spec options Studio fills from request fields, so a required one is a field the user must give.
+# Studio fills these from request fields, so a required one is a field the user must give.
 _REQUIRED_INPUT_NAMES = ("instruct", "reference_text")
 
 
@@ -2792,8 +3821,6 @@ def _required_inputs(
     embedded: Optional[dict],
     policy: Optional[AudioCppFamily] = None,
 ) -> tuple[str, ...]:
-    """Names in ``_REQUIRED_INPUT_NAMES`` the raw spec marks ``required`` (``_clean_option`` hides
-    them), minus those the family's defaults fill."""
     defaulted = set(((policy.request_defaults if policy else {}) or {}).get("options") or {})
     source = spec
     if source is None or not ((source.get("options") or {}).get("request")):
@@ -2817,25 +3844,48 @@ def _size(path: str) -> int:
 
 
 def package_variant_files(names: Iterable[str]) -> Optional[dict[str, tuple[str, ...]]]:
-    """``{variant key: repo paths}`` when ``names`` (a repo's root listing) is an audio.cpp package
-    layout Studio knows, else None. A pure function of the names, for the GGUF download planner."""
+    """Must stay a pure function of the names: the GGUF download planner uses it."""
     present = set(names)
     for policy in _FAMILY_LIST:
         if not policy.package:
             continue
         found = {
-            variant.key: variant.files
-            for variant in policy.package
-            if all(path in present for path in variant.files)
+            key: tuple(f"{root}/{rel}" if root else rel for rel in package.files)
+            for key, root, package in _located_packages(policy, present)
         }
         if found:
             return found
+    return spec_package_files(present)
+
+
+_spec_primaries_cache: list[tuple[dict, frozenset[str]]] = []
+
+
+def spec_package_files(present: set) -> Optional[dict[str, tuple[str, ...]]]:
+    specs = runtime_specs()
+    if not _spec_primaries_cache or _spec_primaries_cache[0][0] is not specs:
+        primaries = frozenset(
+            p.primary
+            for spec in specs.values()
+            for p in spec_packages.spec_packages(spec)
+            if p.primary and len(p.files) > 1
+        )
+        _spec_primaries_cache[:] = [(specs, primaries)]
+    if present.isdisjoint(_spec_primaries_cache[0][1]):
+        return None
+    listing = [RepoFile(name, 0) for name in present]
+    for spec in specs.values():
+        umbrella = AUDIO_CPP_REPO.lower()
+        repos = {p.repo for p in spec_packages.spec_packages(spec) if p.repo.lower() != umbrella}
+        for repo in sorted(repos - {""}):
+            variants = spec_package_variants(spec, repo, "", listing)
+            if variants:
+                return {v.key: tuple(f.path for f in v.files) for v in variants}
     return None
 
 
 def companion_files(path: str, names: Iterable[str]) -> tuple[str, ...]:
-    """The umbrella files the model GGUF at ``path`` loads beside it (MioTTS's MioCodec), from the
-    umbrella's listing ``names``. A pure function of the names, for the GGUF download planner."""
+    """Must stay a pure function of the names: the GGUF download planner uses it."""
     folder, sep, _ = path.partition("/")
     policy = FAMILIES.get(family_from_names((folder,)) or "") if sep else None
     if policy is None or not policy.companions:
@@ -2851,14 +3901,26 @@ def companion_files(path: str, names: Iterable[str]) -> tuple[str, ...]:
     return tuple(found)
 
 
+def _download_job_offline() -> bool:
+    """Mirrors huggingface_hub's env rule for the download job: no strip, HF_HUB_OFFLINE first."""
+    try:
+        from huggingface_hub.constants import ENV_VARS_TRUE_VALUES
+        from utils.hf_cache_settings import get_hf_cache_paths
+
+        env = get_hf_cache_paths().child_env()
+        value = env.get("HF_HUB_OFFLINE") or env.get("TRANSFORMERS_OFFLINE")
+        return bool(value) and value.upper() in ENV_VARS_TRUE_VALUES
+    except Exception:  # noqa: BLE001
+        return hf_env_offline()
+
+
 def _fetches_gguf(
     repo_id: str,
     path: str,
     hf_token: Optional[str],
     hub_cache: Optional[Path] = None,
 ) -> bool:
-    """Whether a download job into ``hub_cache`` fetches GGUF ``path``: true unless the Hub's current
-    file is already there (its etag blob, or the commit's snapshot without symlinks). Offline: any copy."""
+    """Whether a job fetches GGUF path: False for non-GGUFs or if Hub's current file is cached (offline: any copy)."""
     if not path.lower().endswith(".gguf"):
         return False
     try:
@@ -2866,7 +3928,7 @@ def _fetches_gguf(
     except Exception:  # noqa: BLE001 - an unreadable cache is one to fetch into
         snapshots = []
     on_disk = any((snapshot / path).is_file() for snapshot in snapshots)
-    if hub_offline():
+    if _download_job_offline():
         return not on_disk
     try:
         from huggingface_hub import get_hf_file_metadata, hf_hub_url
@@ -2888,8 +3950,6 @@ def _refuse_stale_download(
     fetched: Sequence[str] = (),
     hub_cache: Optional[Path] = None,
 ) -> None:
-    """Raise ``AudioCppRuntimeTooOldError`` when a download job for ``model`` would fetch GGUFs
-    the installed runtime is too old to load; ``fetched`` are files already known to be fetched."""
     from core.inference.audio_cpp_server import (
         SPEC_FIRST_RUNTIME,
         AudioCppRuntimeTooOldError,
@@ -2904,7 +3964,7 @@ def _refuse_stale_download(
     checked = [model]
     for companion in model.companions:
         try:
-            found = resolve(companion.id, companion.variant, hf_token, network = not hub_offline())
+            found = resolve(companion.id, companion.variant, hf_token, network = not hf_env_offline())
         except Exception:  # noqa: BLE001 - the planner reports a companion it cannot find
             found = None
         if found is not None:
@@ -2929,18 +3989,16 @@ def refuse_stale_download(
     files: Sequence[str] = (),
     hub_cache: Optional[Path] = None,
 ) -> None:
-    """The old-runtime gate for a download job of a repo outside the umbrella, such as
-    ``audio-cpp/MiniMax-Music3-GGUF``, or of a scoped job's ``files`` in any repo;
-    ``download_target`` gates the umbrella's folder rows."""
+    """Gates non-umbrella repos and scoped files; download_target gates umbrella folder rows."""
     from core.inference.audio_cpp_server import SPEC_FIRST_RUNTIME, runtime_release_key
 
     release = runtime_release_key()
     if release is None or release >= SPEC_FIRST_RUNTIME or not identifier:
         return
-    # Row -> the files the job fetches there; None means the row's own variant.
+    # None means the row's own variant.
     rows: dict[str, Optional[list[str]]] = {identifier: None}
     if files:
-        # A scoped job fetches exactly these files: only the GGUFs it would download count.
+        # A scoped job fetches exactly these files: only GGUFs it would download count.
         wanted = [f for f in files if _fetches_gguf(identifier, f, hf_token, hub_cache)]
         umbrella = identifier.lower() + "/" == _UMBRELLA_PREFIX
         rows = {}
@@ -2951,7 +4009,7 @@ def refuse_stale_download(
             rows.setdefault(row, []).append(name)
     elif is_umbrella_id(identifier):
         return
-    network = not hub_offline()
+    network = not hf_env_offline()
     for row, names in sorted(rows.items()):
         try:
             model = resolve(row, None if names else variant, hf_token, network = network)
@@ -2978,10 +4036,9 @@ def download_target(
     persist: bool = True,
     hub_cache: Optional[Path] = None,
 ) -> Optional[tuple[str, str]]:
-    """Maps an umbrella folder id to the real repo and path-qualified variant key the downloader uses."""
     if not is_umbrella_id(identifier):
         return None
-    model = resolve(identifier, variant, hf_token, network = not hub_offline())
+    model = resolve(identifier, variant, hf_token, network = not hf_env_offline())
     if model is None or not model.repo_id or not model.variant.primary:
         return None
     if persist:
@@ -2989,21 +4046,21 @@ def download_target(
     from hub.utils.gguf import gguf_variant_key
 
     key = gguf_variant_key(model.variant.primary)
-    # A cache-only listing can name a crowded folder's file by its bare quant: record Hub listings only.
+    # A cache-only listing may key by bare quant: record Hub listings only.
     if model.from_hub:
         row = (model.id, model.variant.key)
         with _job_rows_lock:
             _job_rows[(model.repo_id.lower(), key.lower())] = row
-        # Saved only at a job's start: a status poll after completion would recreate the dropped file.
+        # Save only at job start: a status poll after completion would recreate the dropped file.
         if persist and _saved_job_row(key) != row:
             _save_job_row(key, row)
     return model.repo_id, key
 
 
-# (umbrella repo, planner key) -> (row id, quant) at job start: a file in flight has no cache entry yet.
+# (umbrella repo, planner key) -> (row id, quant): a file in flight has no cache entry yet.
 _job_rows: dict[tuple[str, str], tuple[str, str]] = {}
 _job_rows_lock = threading.Lock()
-# Persisted for restarted / sibling backends; one file per key so concurrent writers never merge a map.
+# One file per key, so concurrent backends never merge a map.
 _JOB_ROWS_DIR = "audio_cpp_job_rows"
 
 
@@ -3023,7 +4080,6 @@ def _job_row_path(key: str, create: bool = False) -> Optional[Path]:
 
 
 def _saved_job_row(key: str) -> Optional[tuple[str, str]]:
-    """The persisted row of ``key``; anything unreadable or malformed reads as absent."""
     try:
         path = _job_row_path(key)
         data = json.loads(path.read_text(encoding = "utf-8")) if path is not None else None
@@ -3042,7 +4098,6 @@ def _saved_job_row(key: str) -> Optional[tuple[str, str]]:
 
 
 def _save_job_row(key: str, row: Optional[tuple[str, str]]) -> None:
-    """Record (or with None drop) ``key``'s row on disk. Best effort: a failed write keeps the old file."""
     path = _job_row_path(key, create = row is not None)
     if path is None:
         return
@@ -3065,17 +4120,13 @@ def _save_job_row(key: str, row: Optional[tuple[str, str]]) -> None:
 
 
 def forget_job_row(repo_id: Optional[str], variant: Optional[str]) -> None:
-    """Drop an umbrella job's saved row once the job has ended; this process keeps its own copy."""
+    """Drops the umbrella job's saved row after the job ends; this process keeps its own in-memory copy."""
     if str(repo_id or "").lower() != AUDIO_CPP_REPO.lower() or not variant:
         return
     _save_job_row(variant.replace("\\", "/"), None)
 
 
 def folder_row_for_download(repo_id: str, variant: Optional[str]) -> Optional[tuple[str, str]]:
-    """``(folder row id, variant key)`` for an umbrella download job, the inverse of
-    ``download_target``: jobs run on the umbrella repo, but Unsloth Studio names them by row. None
-    for any other job. Answered from what ``download_target`` recorded when the job started, then
-    from the cache, falling back to reading the planner key's path."""
     if str(repo_id or "").lower() != AUDIO_CPP_REPO.lower() or not variant or "/" not in variant:
         return None
     with _job_rows_lock:
@@ -3101,20 +4152,14 @@ def folder_row_for_download(repo_id: str, variant: Optional[str]) -> Optional[tu
 def cached_folder_target(
     identifier: Optional[str], variant: Optional[str] = None
 ) -> Optional[tuple[str, list[str]]]:
-    """``(umbrella repo, path-qualified variant keys)`` a cache action on an umbrella folder row
-    works on, from the cache only; None for any other id.
-
-    With a variant, only that folder's own variant (a bare ``Q8_0`` would name another folder's file
-    at repo scope); without one, every variant of the folder with its GGUF on disk. Never the whole
-    repo: an empty list means nothing of this folder is cached.
-    """
+    """From cache only; never widens to the whole repo: an empty list means nothing of this folder is cached."""
     if not is_umbrella_id(identifier):
         return None
     base, inline = split_variant_ref(str(identifier))
     ref = parse_identifier(base)
     if ref is None or not ref.folder:
         return None
-    # No Hub folder name holds a colon; on Windows ``snapshot / "C:"`` would name the snapshot root.
+    # No Hub folder has a colon; on Windows snapshot / "C:" would name the snapshot root.
     if ":" in ref.folder:
         return AUDIO_CPP_REPO, []
     wanted = (variant or "").strip() or inline or ref.variant_hint
@@ -3142,7 +4187,7 @@ def cached_folder_target(
         and _on_disk_quant_named(model.cache_variants, wanted, ref.folder)
     ):
         return AUDIO_CPP_REPO, []
-    # A quant cancelled before any file finished has only download state; the variant delete clears it.
+    # A quant cancelled before any file finished has only download state.
     partial = _folder_state_keys(ref.folder)
     if wanted:
         partial = [k for k in partial if _state_key_named(k, wanted, ref.folder)]
@@ -3152,13 +4197,11 @@ def cached_folder_target(
 
 
 def _on_disk_quant_named(variants: Sequence[AudioCppVariant], wanted: str, folder: str) -> bool:
-    """Whether ``wanted`` is ambiguous on disk: its quant and scope words fit several variants."""
     found, quant_given = _variants_matching(variants, wanted, folder)
     return quant_given and len(found) > 1
 
 
 def _folder_state_keys(folder: str) -> list[str]:
-    """Planner keys under ``<folder>/`` with a download manifest or cancel marker in the active cache."""
     try:
         from hub.utils import download_manifest
         found = {
@@ -3180,9 +4223,6 @@ def _folder_state_keys(folder: str) -> list[str]:
 
 
 def _state_key_named(key: str, wanted: str, folder: str) -> bool:
-    """Whether a folder's planner key (``<Folder>/<dirs>/<file stem>``) is the variant ``wanted``
-    names, by the same rules as a cached variant: the key itself, its file, or its quant plus scope
-    words."""
     low = wanted.strip().replace("\\", "/").strip("/").lower()
     path = key.lower()
     stem = path.rsplit("/", 1)[-1]
@@ -3198,14 +4238,13 @@ def _state_key_named(key: str, wanted: str, folder: str) -> bool:
 
 
 def _scope_word_matches(word: str, scope: set[str], stem: str) -> bool:
-    """A scope word is one of ``scope``, or a compound (``v4-small``) whose parts run, in order, through
-    the file stem: its parts can all be folder words, which ``scope`` leaves out."""
+    """A compound's parts may all be folder words, which scope omits, so match them in the stem."""
     if word in scope:
         return True
     parts = [p for p in re.split(r"[-_.]+", word) if p]
     if len(parts) < 2:
         return False
-    # In order and adjacent: `multilingual-ctc` must not name `multilingual-large-ctc`.
+    # Adjacent and in order: multilingual-ctc must not name multilingual-large-ctc.
     words = [w for w in re.split(r"[-_.]+", stem) if w]
     return any(words[i : i + len(parts)] == parts for i in range(len(words) - len(parts) + 1))
 
@@ -3213,10 +4252,7 @@ def _scope_word_matches(word: str, scope: set[str], stem: str) -> bool:
 def _cached_variants_named(
     variants: Sequence[AudioCppVariant], wanted: str, folder: str
 ) -> list[AudioCppVariant]:
-    """The cached variants ``wanted`` names. The picker keys a multi-size folder's quants from the Hub
-    listing (``tiny/Q8_0``) while a cache holding one size keys it ``Q8_0``, so scope words also
-    match the file path; a quant must still pick exactly one, never a fallback default (``match_variant``
-    would rank a bare ``Q8_0`` onto one of ``tiny/Q8_0`` and ``small/Q8_0``)."""
+    """A quant must pick exactly one, never a ranked default as match_variant would."""
     found, quant_given = _variants_matching(variants, wanted, folder)
     return found if not quant_given or len(found) == 1 else []
 
@@ -3224,7 +4260,6 @@ def _cached_variants_named(
 def _variants_matching(
     variants: Sequence[AudioCppVariant], wanted: str, folder: str
 ) -> tuple[list[AudioCppVariant], bool]:
-    """Every variant ``wanted`` could name, and whether it named a quant (which must be unique)."""
     low = wanted.strip().replace("\\", "/").strip("/").lower()
     for exact in (
         [v for v in variants if v.key.lower() == low],
@@ -3247,8 +4282,6 @@ def _variants_matching(
         return v.main_file.rsplit("/", 1)[-1].lower().removesuffix(".gguf")
 
     def scope(v: AudioCppVariant) -> set[str]:
-        # A size or edition: a directory of the key, or a word of the file name the folder's own
-        # name does not supply (``tiny`` in ``moonshine-streaming-tiny-q8_0``).
         return set(v.key.lower().split("/")[:-1]) | (
             set(re.split(r"[-_.]+", stem_of(v))) - folder_words
         )
@@ -3262,12 +4295,25 @@ def _variants_matching(
     return found, quant is not None
 
 
-def folder_snapshot_dir(identifier: Optional[str]) -> Optional[Path]:
-    """``<snapshot>/<Folder>`` of the first cached snapshot holding an umbrella folder row."""
+def _repo_id_cased_in(repo_id: str, hub_cache: Path) -> str:
+    name = "models--" + repo_id.replace("/", "--")
+    if (hub_cache / name).is_dir():
+        return repo_id
+    try:
+        match = next((p for p in hub_cache.iterdir() if p.name.lower() == name.lower()), None)
+    except OSError:
+        return repo_id
+    return match.name[len("models--") :].replace("--", "/") if match else repo_id
+
+
+def folder_snapshot_dir(
+    identifier: Optional[str], hub_cache: Optional[Path] = None
+) -> Optional[Path]:
     ref = parse_identifier(split_variant_ref(str(identifier or ""))[0])
     if ref is None or not ref.folder or not ref.repo_id or ":" in ref.folder:
         return None
-    snapshots = [s for s in snapshot_dirs(ref.repo_id) if (s / ref.folder).is_dir()]
+    repo_id = ref.repo_id if hub_cache is None else _repo_id_cased_in(ref.repo_id, hub_cache)
+    snapshots = [s for s in snapshot_dirs(repo_id, hub_cache) if (s / ref.folder).is_dir()]
     # The snapshot holding a variant's weights, not a newer metadata-only or partial one.
     from core.inference.audio_cpp_files import _file_complete
 
@@ -3283,29 +4329,41 @@ def folder_snapshot_dir(identifier: Optional[str]) -> Optional[Path]:
 
 
 def require_runnable(model: AudioCppModel, task: Optional[str] = None) -> None:
-    """Raise ``AudioCppModelError`` when Studio cannot run ``model`` (for ``task`` when given)."""
     if model.unsupported:
         raise AudioCppModelError(model.unsupported)
-    if task == "asr" and model.task != "asr":
+    if task == "asr" and not model.transcribes:
         raise AudioCppModelError(f"{model.display_name} is not a speech-to-text model.")
-    # The main audio slot, which speech, music and separation models share.
+    # Speech, music and separation models share the main audio slot.
     if task in ("tts", "music") and model.task not in ("tts", "music", "sep"):
         if model.task == "asr":
             raise AudioCppModelError(
-                f"{model.display_name} is a speech-to-text model; choose it for dictation in "
-                "Settings, then Voice."
+                f"{model.display_name} is a speech-to-text model. Use it on the Transcribe page, "
+                "through /v1/audio/transcriptions, or pick it for dictation in Settings > Voice."
             )
         raise AudioCppModelError(f"{model.display_name} is not a speech or music model.")
 
 
+def asr_refusal(identifier: Optional[str]) -> Optional[str]:
+    try:
+        model = resolve(identifier, network = False)
+    except Exception:  # noqa: BLE001 - not resolvable from the cache: not an audio.cpp model
+        return None
+    if model is None or model.task != "asr":
+        return None
+    try:
+        require_runnable(model, "tts")
+    except AudioCppModelError as exc:
+        return str(exc)
+    return None
+
+
 def repo_of(identifier: Optional[str]) -> Optional[str]:
-    """The Hub repo that holds ``identifier``'s files. No I/O."""
+    """Must do no I/O."""
     base, _variant = split_variant_ref(str(identifier or ""))
     ref = parse_identifier(base) if not base.lower().endswith(".gguf") else None
     return ref.repo_id if ref is not None else None
 
 
-# Recommended ASR rows for dictation, in the order the Voice settings list them.
 RECOMMENDED_STT_MODELS: tuple[str, ...] = tuple(
     f"{AUDIO_CPP_REPO}/{folder}"
     for folder in (
@@ -3325,7 +4383,7 @@ _DOWNLOADED_TTL_SECONDS = 10.0
 
 
 def downloaded_models(task: Optional[str] = None) -> list[AudioCppModel]:
-    """Found by reading only GGUF headers; status polls hit this, so results are cached a few seconds."""
+    """Status polls hit this: reads only GGUF headers and caches briefly."""
     with _resolve_lock:
         hit = _downloaded_cache.get(task)
         generation = _forget_generation
@@ -3347,6 +4405,7 @@ def _scan_downloaded(task: Optional[str]) -> list[AudioCppModel]:
         repo_dirs = [p for p in root.iterdir() if p.name.startswith("models--") and p.is_dir()]
     except OSError:
         return out
+    vouched = vouched_repos()
     for repo_dir in repo_dirs:
         repo_id = repo_dir.name[len("models--") :].replace("--", "/")
         snapshots = snapshot_dirs(repo_id, root)
@@ -3362,18 +4421,7 @@ def _scan_downloaded(task: Optional[str]) -> list[AudioCppModel]:
                     continue
             ids = [f"{AUDIO_CPP_REPO}/{name}" for name in sorted(folders)]
         else:
-            first_gguf = None
-            for snapshot in snapshots:
-                # Root or one folder down holds GGUFs; a full cache walk per status poll costs more than it finds
-                first_gguf = next(
-                    iter(sorted([*snapshot.glob("*.gguf"), *snapshot.glob("*/*.gguf")])), None
-                )
-                if first_gguf is not None:
-                    break
-            if first_gguf is None:
-                continue
-            header = read_local_header(first_gguf)
-            if header is None or not header.is_audio_cpp:
+            if not _holds_audio_cpp(repo_id, snapshots, repo_id.lower() in vouched):
                 continue
             ids = [repo_id]
         for model_id in ids:
@@ -3383,21 +4431,50 @@ def _scan_downloaded(task: Optional[str]) -> list[AudioCppModel]:
                 model = None
             if model is None or (model.unsupported and not model.family):
                 continue
-            if task is not None and model.task != task:
+            if model.unsupported == PACKAGE_INCOMPLETE and (
+                repo_id.lower() in vouched or model.spec_packaged
+            ):
+                # Vouched for without a header read: a partial package is no cached model.
                 continue
-            cached = next(
-                (
-                    v
-                    for v in model.cache_variants
-                    if audio_cpp_files.cached_files(model.with_variant(v))
-                ),
-                None,
-            )
-            if cached is None:
-                continue
-            row = model.with_variant(cached)
-            if cached in model.unloadable:
-                reason = model.unsupported or _unloadable_reason(cached.primary)
-                row = replace(row, unsupported = reason)
-            out.append(row)
+            rows = (model.with_variant(v) for v in model.cache_variants)
+            try:
+                row = next(
+                    (
+                        row
+                        for row in rows
+                        if (
+                            task is None or (row.transcribes if task == "asr" else row.task == task)
+                        )
+                        and audio_cpp_files.cached_files(row)
+                    ),
+                    None,
+                )
+            except Exception:  # noqa: BLE001
+                row = None
+            if row is not None:
+                out.append(row)
     return out
+
+
+_SCAN_PATTERNS = ("*.gguf", "*/*.gguf", "*/*/*.gguf")
+_MAX_SCANNED_MODELS = 24
+
+
+def _holds_audio_cpp(repo_id: str, snapshots: Sequence[Path], vouched: bool) -> bool:
+    here = [(s, sorted(p for g in _SCAN_PATTERNS for p in s.glob(g))) for s in snapshots]
+    snapshot, ggufs = next((found for found in here if found[1]), (None, ()))
+    if vouched or not ggufs:
+        return bool(ggufs)
+    groups = model_groups(RepoFile(p.relative_to(snapshot).as_posix()) for p in ggufs)
+    headers = (read_local_header(snapshot / g[0].path) for g in groups[:_MAX_SCANNED_MODELS])
+    if any(header is not None and header.is_audio_cpp for header in headers):
+        return True
+    names = {p.relative_to(s).as_posix() for s, paths in here for p in paths}
+    if not _could_be_copied(names):
+        return False
+    planned = {f.path for f in _planned_files(repo_id)}
+    return bool(
+        copied_package_files(
+            names | planned, lambda p: p in planned or any((s / p).is_file() for s in snapshots)
+        )
+    )

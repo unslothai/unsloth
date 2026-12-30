@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Installer must survive without an exact path resolver; no compiler runs and a lexical path is used."""
-
 from __future__ import annotations
 
 import os
@@ -42,7 +40,7 @@ INSTALL_PS1 = REPO_ROOT / "install.ps1"
 
 requires_pwsh = pytest.mark.skipif(shutil.which("pwsh") is None, reason = "PowerShell is unavailable")
 
-# A compiler that always fails: install.ps1 no longer calls Add-Type, so tests prove its absence.
+# install.ps1 no longer calls Add-Type, so tests sabotage it to prove its absence.
 SABOTAGE = (
     """function Add-Type { throw "(0) : error CS2001: Source file 'a.0.cs' could not be found" }"""
 )
@@ -103,8 +101,7 @@ LOCK_CHAIN = (
 
 
 def _run_powershell(script: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
-    # Through a FILE: Windows caps command lines at 32767 chars. utf-8-sig because PS 5.1
-    # reads a BOM-less .ps1 as ANSI; replacement on decode for the console codepage.
+    # Run via a file (command-line length cap); utf-8-sig because PS 5.1 reads BOM-less .ps1 as ANSI.
     handle, name = tempfile.mkstemp(suffix = ".ps1")
     os.close(handle)
     try:
@@ -139,7 +136,7 @@ def _script(
     return "\n".join(
         [
             '$ErrorActionPreference = "Stop"',
-            # Unset, Write-StudioLine falls back to Write-Host, which the caller cannot capture.
+            # If unset, Write-StudioLine uses Write-Host, which the caller cannot capture.
             "$script:StudioStdoutRedirected = $true",
             _helpers(*names),
             SABOTAGE if sabotage else "",
@@ -157,13 +154,6 @@ def _lines(result: subprocess.CompletedProcess, prefix: str) -> list[str]:
 
 @requires_pwsh
 def test_install_lock_is_acquired_when_the_native_helper_is_unavailable(tmp_path: Path):
-    """The bug from #9140, at the rung it lives on now.
-
-    It was a throwing Add-Type then, then a host that could not define a type at all,
-    and it is a host with no interpreter to ask now. All three are the same thing to
-    every caller: no exact answer. The lock must still be acquired, and the reason
-    said once.
-    """
     studio_home = tmp_path / "studio"
     studio_home.mkdir()
     result = _run_powershell(
@@ -197,14 +187,12 @@ def _fresh_install_statement() -> str:
 
 
 def test_the_first_install_verdict_is_taken_before_anything_is_created() -> None:
-    """Read where $VenvDir is first computed, before the install lock and before any path is
-    resolved: read any later and this run's own venv would make every install look like an
-    update, and the warning would come back on exactly the run it was silenced for."""
+    """Verdict must precede the lock: read later, this run's own venv makes installs look like updates."""
     source = INSTALL_PS1.read_text(encoding = "utf-8")
     verdict = source.index(_fresh_install_statement())
     assert source.index('    $VenvDir = Join-Path $StudioHome "unsloth_studio"') < verdict
     assert verdict < source.index("$studioInstallLock = Enter-StudioInstallLock -Path $StudioHome")
-    # Reset with the resolver state so a second `irm | iex` in one session gets a fresh verdict.
+    # Reset so a second `irm | iex` in one session gets a fresh verdict.
     assert "    $script:StudioInstallIsFresh = $null\n" in source
 
 
@@ -221,11 +209,6 @@ def test_the_first_install_verdict_is_taken_before_anything_is_created() -> None
 def test_a_python_less_first_install_prints_no_degraded_warning(
     tmp_path: Path, existing: str | None, warns: bool
 ):
-    """main resolved paths in process, so a normal first install on a host with no Python
-    printed nothing. The interpreter rung has nothing to run there, and the five-line yellow
-    block it printed instead was the first thing a new user (Desktop's first run included)
-    saw. It stays for an existing install, where two spellings of it escaping one another's
-    lock is the thing the operator is being told about. The lock is the same in every row."""
     studio_home = tmp_path / "studio"
     studio_home.mkdir()
     profile = tmp_path / "profile"
@@ -278,13 +261,6 @@ Exit-StudioInstallMutex -Mutex $mutex
 
 @requires_pwsh
 def test_a_dead_compiler_is_not_something_the_installer_can_notice(tmp_path: Path):
-    """The other half, and the reason the file is named for a fallback it no longer needs.
-
-    install.ps1 reaches no compiler, so replacing Add-Type with one that always throws
-    has to change nothing at all: the lock is taken, the path resolves exactly through
-    the child interpreter, and no degraded warning is printed. A failure here means a
-    compile came back.
-    """
     studio_home = tmp_path / "studio"
     studio_home.mkdir()
     result = _run_powershell(
@@ -307,9 +283,7 @@ Write-Output "EXACT:$((Resolve-StudioFinalPathInfo -Path '{studio_home}').Exact)
 
 @requires_pwsh
 def test_the_compiler_is_never_called_however_many_paths_are_resolved(tmp_path: Path):
-    """Zero, not "few". The count used to be two, one attempt and one retry under a
-    private %TEMP%, and both of those launched csc.exe, which is the chain behavioural
-    antivirus blocked."""
+    """Zero compiler calls: launching csc.exe was blocked by behavioural antivirus."""
     result = _run_powershell(
         _script(
             f"""
@@ -330,18 +304,7 @@ Write-Output "CALLS:$global:AddTypeCalls"
 
 @requires_pwsh
 def test_the_interpreter_is_looked_for_once_however_many_paths_are_resolved(tmp_path: Path):
-    """The caching the retry count used to stand in for, at the rung that has it now.
-
-    Finding an interpreter means running a probe against every candidate on PATH until
-    one answers, and that search is latched. Resolving a path still costs one child, so
-    five resolutions cost five children plus the ONE search: six calls, not ten. Without
-    the latch every resolution pays the search again, and on a host whose first few
-    candidates are slow or broken that is the expensive half.
-
-    Five DIFFERENT paths. The same path five times is served by the per-path answer cache
-    after the first child, which would make this count two and hide whether the search is
-    latched at all.
-    """
+    """Distinct paths are needed: a repeated path would hit the per-path answer cache."""
     paths = []
     for i in range(5):
         (tmp_path / f"p{i}").mkdir()
@@ -372,15 +335,6 @@ Write-Output "PROBES:$global:Probes"
 
 @requires_pwsh
 def test_a_path_still_resolves_with_no_usable_temp_at_all(tmp_path: Path):
-    """What replaced the private-%TEMP% retry: a ladder that cannot be ended by %TEMP%.
-
-    The retry existed because compiling wrote a source file there, and a %TEMP% that
-    could not hold one failed the install outright (#9140). The rungs left do use %TEMP%
-    -- the child interpreter is handed its script through a file -- so an unusable one
-    can still cost the EXACT answer. What it may no longer cost is the install: the
-    ladder drops to the lexical rung, says so, and hands the caller's broken variables
-    back exactly as they arrived rather than repairing them behind its back.
-    """
     blocker = tmp_path / "blocker"
     blocker.write_text("not a directory", encoding = "utf-8")
     dead = str(blocker / "temp")
@@ -463,11 +417,6 @@ Write-Output "PATH:$(Get-StudioFinalPath -Path '{left}')"
 
 @requires_pwsh
 def test_unequal_paths_are_unknown_rather_than_different_when_inexact(tmp_path: Path):
-    """NO_NATIVE, not the Add-Type sabotage: the installer no longer calls Add-Type, so on a real
-    Windows host the emit succeeds, the answer is exact, and two different directories compare
-    $false. The case this test is about is the one with no exact answer, and the only way to that
-    case now is the capability gate.
-    """
     left = tmp_path / "left"
     right = tmp_path / "right"
     left.mkdir()
@@ -488,12 +437,7 @@ Write-Output "NULL:$($null -eq $answer)"
 
 @requires_pwsh
 def test_a_directory_that_will_not_give_a_file_back_is_not_usable(tmp_path: Path):
-    """Create and read are not enough. csc.exe also has to clean up after itself.
-
-    A directory that accepts a file and then refuses to delete it (a denied
-    Delete ACE, a scanner sitting on the handle) is the shape that produced the
-    reported failure, and it passes a create-and-read probe unchanged.
-    """
+    """A denied Delete ACE passes a create-and-read probe but broke csc.exe cleanup."""
     good = tmp_path / "good"
     good.mkdir()
     result = _run_powershell(
@@ -556,7 +500,7 @@ Write-Output "KEPT:$(Test-Path -LiteralPath $replacement)"
 
 
 def _same_path(got: str, expected: str) -> bool:
-    """Compare paths ignoring spelling; GetFullPath re-roots POSIX fixtures onto the current drive."""
+    """GetFullPath re-roots POSIX fixtures onto the current drive, so ignore spelling."""
 
     def norm(value: str) -> str:
         value = value.replace("\\", "/")
@@ -570,8 +514,7 @@ def _same_path(got: str, expected: str) -> bool:
 _NT_DEVICE_PREFIX = "\\??\\"
 _LIST = "$l=[System.Collections.Generic.List[string]]::new(); {0}; $l"
 
-# Shapes (Get-Item).Target really returns: 5.1 gives a collection, junctions use NT device
-# form, system links report nothing. Stubbed since Linux cannot produce them.
+# Real (Get-Item).Target shapes, stubbed since Linux cannot produce them.
 _TARGET_SHAPES = [
     ("generic collection", _LIST.format('$l.Add("/real/target")'), "/real/target"),
     (
@@ -629,7 +572,6 @@ def test_link_targets_of_every_windows_powershell_5_1_shape(
 
 
 def _dead_pid(start: int = 4_000_000) -> int:
-    """A PID that is not running, so a ust-<pid>- directory reads as abandoned."""
     for candidate in range(start, start + 400):
         try:
             os.kill(candidate, 0)
@@ -641,7 +583,7 @@ def _dead_pid(start: int = 4_000_000) -> int:
 
 
 _DEAD_PID = _dead_pid()
-# Cannot reuse _DEAD_PID with other hex case: case-insensitive filesystems merge the names.
+# Not _DEAD_PID in other hex case: case-insensitive filesystems merge the names.
 _OTHER_DEAD_PID = _dead_pid(_DEAD_PID + 1)
 
 
@@ -665,15 +607,6 @@ _OTHER_DEAD_PID = _dead_pid(_DEAD_PID + 1)
     ],
 )
 def test_the_nt_device_prefix_becomes_a_usable_path(raw: str, expected: str):
-    """\\??\\UNC\\server\\share is the device spelling of \\\\server\\share.
-
-    Dropping the first four characters leaves "UNC\\server\\share", which reads as
-    a RELATIVE path and gets combined with the link's own parent, inventing an
-    identity that matches nothing real -- and a wrong identity here is a wrong
-    mutex. Whether the rewritten form counts as rooted is platform-dependent, so
-    what is asserted is the rewrite; the Windows end of it is covered on the 5.1
-    probe.
-    """
     result = _run_powershell(
         "\n".join(
             [
@@ -697,14 +630,6 @@ def test_the_nt_device_prefix_becomes_a_usable_path(raw: str, expected: str):
 
 @requires_pwsh
 def test_a_drive_less_rooted_target_lands_on_the_link_own_root(tmp_path: Path):
-    """A symlink may store "\\real", which is rooted but names no drive.
-
-    IsPathRooted says true, so anchoring against the link is skipped and
-    GetFullPath then resolves the target against whatever drive the PROCESS
-    happens to be sitting on. Windows resolves it on the LINK's volume, so a
-    link on D: must never normalize to C:\\real: that is a different directory,
-    and it would be the one the fallback mutex and the in-use scan protect.
-    """
     link = tmp_path / "nested" / "link"
     link.parent.mkdir(parents = True)
     result = _run_powershell(
@@ -746,12 +671,7 @@ def test_a_drive_less_rooted_target_lands_on_the_link_own_root(tmp_path: Path):
 def test_a_whitespace_only_tmp_is_set_as_far_as_windows_is_concerned(
     tmp_path: Path, tmp: str | None, expect_override: bool
 ):
-    """GetTempPath takes the first of TMP/TEMP that is merely NON-empty.
-
-    So a whitespace-only TMP is the one Windows and every child process will use.
-    Reading it as "unset" probes a healthy TEMP, changes nothing, and leaves the
-    compile and every later download pointed at a path that cannot exist.
-    """
+    """GetTempPath takes the first non-empty TMP/TEMP, so a whitespace-only TMP is really used."""
     good = tmp_path / "good"
     good.mkdir()
     local_app_data = tmp_path / "localappdata"
@@ -796,16 +716,7 @@ Write-Output "TMP:[$env:TMP]"
 
 @requires_pwsh
 def test_final_normalization_strips_every_extended_prefix():
-    r"""This string is hashed into the runtime mutex, so Python decides its shape.
-
-    unsloth_cli/_studio_runtime_gate.py::_resolved_windows_path strips \\?\
-    unconditionally, after one special case for \\?\UNC\. A volume GUID kept its
-    prefix here for a while, on the reasoning that the bare "Volume{GUID}\x" is
-    not rooted. That is true, and it matters while a LINK TARGET is being
-    anchored, which is why Resolve-StudioLinkTarget still keeps the extended
-    form. It does not matter here, and keeping it made the installer and a
-    running Unsloth compute different names for one directory.
-    """
+    r"""Python's _resolved_windows_path decides this shape, as the string is hashed into the runtime mutex."""
     source = INSTALL_PS1.read_text(encoding = "utf-8")
     body = _extract(r"    function Resolve-StudioFinalPathInfo \{.*?\n    \}\n", source)
     assert "'\\\\?\\Volume{'" not in body
@@ -831,7 +742,6 @@ def test_final_normalization_strips_every_extended_prefix():
     ids = ["extended-dos", "extended-unc", "volume-guid"],
 )
 def test_the_installer_and_the_runtime_gate_normalize_alike(resolved: str, expected: str):
-    """Byte-for-byte agreement, or the two sides key their lock on different names."""
     source = INSTALL_PS1.read_text(encoding = "utf-8")
     body = _extract(r"    function Resolve-StudioFinalPathInfo \{.*?\n    \}\n", source)
     branch = _extract(
@@ -878,15 +788,6 @@ def test_the_installer_and_the_runtime_gate_normalize_alike(resolved: str, expec
     ids = ["drive-root", "bare-drive", "lowercase-letter", "unmapped-drive"],
 )
 def test_a_subst_drive_folds_onto_its_target(path: str, expected: str):
-    """The Python runtime gate resolves a SUBST drive; Path.resolve does that.
-
-    Left unresolved here, one directory reached under two spellings produces two
-    different install mutexes, and an Unsloth running from the physical spelling is
-    invisible to the in-use scan. Measured on windows-latest: subst.exe is the
-    only source available without a compiler -- Get-PSDrive.DisplayRoot,
-    Win32_LogicalDisk.ProviderName, GetFullPath and Resolve-Path all reveal
-    nothing about the mapping.
-    """
     result = _run_powershell(
         "\n".join(
             [
@@ -907,12 +808,7 @@ def test_a_subst_drive_folds_onto_its_target(path: str, expected: str):
 
 @requires_pwsh
 def test_the_recorded_owner_outranks_the_name(tmp_path: Path):
-    """The PID in the name is the INSTALLER's, and it exits.
-
-    The process that keeps using the directory is the Unsloth the installer
-    autostarted, which is what owner.pid records. Reading only the name would
-    clear a live Unsloth's %TEMP% on the next run.
-    """
+    """The name's PID is the installer's; owner.pid records the live Unsloth using the directory."""
     root = tmp_path / "root"
     root.mkdir()
     keep = root / f"ust-{_DEAD_PID}-000000aa"
@@ -933,12 +829,6 @@ def test_the_recorded_owner_outranks_the_name(tmp_path: Path):
 
 @requires_pwsh
 def test_the_sweep_keeps_a_directory_whose_owner_is_still_running(tmp_path: Path):
-    """An Unsloth autostarted by an earlier install owns one of these as its %TEMP%.
-
-    It can outlive the one-day cutoff without ever writing to the directory, and
-    the sweep runs before the runtime mutex is taken, so age alone must not be
-    read as proof that nothing is using it.
-    """
     root = tmp_path / "root"
     root.mkdir()
     live = root / f"ust-{os.getpid()}-01d01d01"
@@ -959,12 +849,6 @@ def test_the_sweep_keeps_a_directory_whose_owner_is_still_running(tmp_path: Path
 
 @requires_pwsh
 def test_a_healthy_temp_still_sweeps_what_an_earlier_degraded_run_left(tmp_path: Path):
-    """The allocator is the only thing that sweeps, and a healthy host skips it.
-
-    Once the host's own temp is fixed (an ACL correction, a cleaned environment)
-    no further run allocates a private directory, so whatever the degraded runs
-    left would age in place until an uninstall.
-    """
     good = tmp_path / "good"
     good.mkdir()
     local_app_data = tmp_path / "localappdata"
@@ -1000,12 +884,6 @@ Write-Output "OVERRIDE:$($null -ne $script:StudioTempOverride)"
 
 @requires_pwsh
 def test_probing_the_host_temp_never_creates_it(tmp_path: Path):
-    """An inherited TMP that names nothing is unusable, not an instruction.
-
-    New-Item -Force builds the whole parent chain, so treating the host's own
-    TMP as creatable would have the installer materialize a tree at a path
-    nobody chose, on a stale or mistyped value, and then trust it as temp.
-    """
     ghost = tmp_path / "ghost" / "deeper"
     result = _run_powershell(
         _script(
@@ -1036,12 +914,6 @@ Write-Output "EXISTS:$(Test-Path -LiteralPath '{ghost}')"
 
 @requires_pwsh
 def test_an_undeletable_probe_file_is_reclaimed_next_time(tmp_path: Path):
-    """The probe cannot clean up after itself when deletion is what failed.
-
-    Without a sweep every such run leaves one more file in the host's own
-    temp, forever, since nothing else knows the name. Aged, so a probe running
-    concurrently in another process is never touched.
-    """
     good = tmp_path / "good"
     good.mkdir()
     stale = good / "unsloth-probe-deadbeef.tmp"
@@ -1073,12 +945,6 @@ def test_an_undeletable_probe_file_is_reclaimed_next_time(tmp_path: Path):
 
 @requires_pwsh
 def test_a_root_that_fails_its_probe_is_not_left_behind(tmp_path: Path):
-    """A failed install must not conjure the data directory tree.
-
-    The probe creates each candidate before testing it, so on a host where
-    every root fails, giving up used to leave a "Unsloth Studio" tree on a
-    machine Unsloth was never installed on.
-    """
     local_app_data = tmp_path / "localappdata"
     local_app_data.mkdir()
     user_profile = tmp_path / "userprofile"
@@ -1126,13 +992,6 @@ Write-Output "PRIVATE:$(New-StudioPrivateTempDirectory)"
 
 @requires_pwsh
 def test_the_sweep_only_takes_directories_the_allocator_could_have_made(tmp_path: Path):
-    """Shape, not prefix. The delete is recursive and this is the only owner test.
-
-    A prefix match takes "ust-legacy" and "ust-user-cache" as well, and neither
-    has a parseable PID, so the liveness check is skipped for exactly the names
-    least likely to be ours. scripts/uninstall.ps1 already required the shape;
-    the installer sweep had drifted away from it.
-    """
     root = tmp_path / "root"
     root.mkdir()
     aged = time.time() - 3 * 24 * 3600
@@ -1142,8 +1001,7 @@ def test_the_sweep_only_takes_directories_the_allocator_could_have_made(tmp_path
     (ours / "owner.pid").write_text(str(_DEAD_PID), encoding = "utf-8")
     (ours / "scratch.bin").write_text("x", encoding = "utf-8")
     keep = []
-    # Windows names are case-insensitive, so uppercase must count as ours; a second dead PID
-    # avoids colliding with the lowercase directory on case-insensitive filesystems.
+    # Uppercase counts as ours; a second dead PID avoids collision on case-insensitive filesystems.
     upper = root / f"ust-{_OTHER_DEAD_PID}-ABCDEF01"
     upper.mkdir()
     (upper / "owner.pid").write_text(str(_OTHER_DEAD_PID), encoding = "utf-8")
@@ -1164,16 +1022,6 @@ def test_the_sweep_only_takes_directories_the_allocator_could_have_made(tmp_path
 
 @requires_pwsh
 def test_a_resolver_that_runs_and_fails_says_so_once(tmp_path: Path):
-    """An interpreter that answers nothing is not the same as no interpreter.
-
-    The install proceeds on the lexical answer either way, and Exact = $false already
-    makes the runtime lock fail closed, but for a long time nothing said so: the
-    degraded warning fired only where the exact rung was known to be unavailable. That
-    left an operator with a silently inexact identity on a host that looks perfectly
-    healthy. A child that starts, runs and returns nothing -- a sandboxed interpreter, a
-    symlink loop under the requested path, an AV hook that kills it -- has to reach the
-    same warning.
-    """
     studio = tmp_path / "studio"
     studio.mkdir()
     result = _run_powershell(
@@ -1209,13 +1057,6 @@ Write-Output "CALLS:$global:Calls"
 
 @requires_pwsh
 def test_an_unrecorded_owner_is_unknown_rather_than_abandoned(tmp_path: Path):
-    """The name's PID is the installer's, and it can be dead while Unsloth is not.
-
-    An installer killed between Start-Process and the owner.pid write leaves a
-    directory whose only owner evidence is a dead installer PID, while the
-    Unsloth it started is using that directory as its own %TEMP%. Reading is
-    proof; guessing from the name is not, so the two get different patience.
-    """
     root = tmp_path / "root"
     root.mkdir()
     two_days = time.time() - 2 * 24 * 3600
@@ -1266,7 +1107,7 @@ def test_the_stale_sweep_never_deletes_through_a_link(tmp_path: Path):
     try:
         os.utime(link, (aged, aged), follow_symlinks = False)
     except (NotImplementedError, OSError):
-        # Windows has no follow_symlinks=False for utime; aging the link otherwise writes through it.
+        # Windows lacks follow_symlinks=False for utime; aging the link would write through it.
         pytest.skip("this host cannot age a link without writing through it")
 
     _shared_setup_1(root)
@@ -1279,7 +1120,6 @@ def test_the_stale_sweep_never_deletes_through_a_link(tmp_path: Path):
 
 @requires_pwsh
 def test_a_failure_before_the_lock_still_restores_temp(tmp_path: Path):
-    """Most install failures return long before the finally that frees the locks."""
     blocker = tmp_path / "blocker"
     blocker.write_text("not a directory", encoding = "utf-8")
     env = os.environ.copy()
@@ -1317,7 +1157,6 @@ Write-Output "TEMP:$env:TEMP"
 
 
 def test_the_private_temp_directory_is_somewhere_uninstall_reclaims():
-    """It outlives the install, so it has to sit where the uninstaller looks."""
     source = INSTALL_PS1.read_text(encoding = "utf-8")
     uninstall = (REPO_ROOT / "scripts" / "uninstall.ps1").read_text(encoding = "utf-8")
     roots = _extract(r"    function Get-StudioPrivateTempRoots \{.*?\n    \}\n", source)
@@ -1331,7 +1170,7 @@ def test_the_private_temp_directory_is_somewhere_uninstall_reclaims():
     )
     assert ".unsloth\\temp" not in roots
 
-    # LOCALAPPDATA is dropped in service/CI contexts; the uninstaller must resolve the same fallback.
+    # LOCALAPPDATA is dropped in service/CI contexts; uninstall must resolve the same fallback.
     assert '[Environment]::GetFolderPath("LocalApplicationData")' in roots
     assert "foreach ($root in @($env:LOCALAPPDATA, $knownLocalAppData)) {" in uninstall
     # The second root gets the temp tree only: it may name another user's profile.
@@ -1342,14 +1181,7 @@ def test_the_private_temp_directory_is_somewhere_uninstall_reclaims():
 
 @requires_pwsh
 def test_the_uninstall_sweep_leaves_a_live_owner_and_never_follows_a_link(tmp_path: Path):
-    """An uninstall stops the Unsloth instances under the roots it knows about, not others.
-
-    An Unsloth from another install root, or another user, can be alive on one of
-    these directories as its %TEMP%; install.ps1's own sweep preserves it and so
-    must this one. And a temp directory that is itself a link must not be walked:
-    the target's children carry no ReparsePoint attribute, so a recursive delete
-    would take an unrelated tree.
-    """
+    """A link's target children lack ReparsePoint, so recursion would hit an unrelated tree."""
     block, preamble, uninstall = _shared_setup_2()
 
     temp = tmp_path / "Unsloth Studio" / "temp"
@@ -1406,13 +1238,6 @@ def test_the_uninstall_sweep_leaves_a_live_owner_and_never_follows_a_link(tmp_pa
 
 @requires_pwsh
 def test_a_live_owner_survives_the_data_directory_removal(tmp_path: Path):
-    """Preserving a directory is worth nothing if the next line deletes its parent.
-
-    The primary private temp directory sits inside the data directory, and the
-    data directory is removed wholesale. An Unsloth from another install root can
-    be alive on that temp directory as its %TEMP%, so the sweep has to run first
-    and the removal has to be told what the sweep kept.
-    """
     uninstall = (REPO_ROOT / "scripts" / "uninstall.ps1").read_text(encoding = "utf-8")
 
     body = uninstall[uninstall.index("function Uninstall-UnslothStudio") :]
@@ -1480,19 +1305,6 @@ def test_a_live_owner_survives_the_data_directory_removal(tmp_path: Path):
 
 @requires_pwsh
 def test_a_link_high_above_another_profile_is_still_a_link(tmp_path: Path):
-    r"""A junction does not have to sit next to the temp directory to redirect it.
-
-    LocalAppData itself, the profile, or the drive root can be the reparse
-    point, and then "<root>\Unsloth Studio\temp" and its parent both look like
-    perfectly ordinary directories while the enumeration lands somewhere else
-    entirely. For a spelling that is not the profile being uninstalled, that
-    somewhere else can be another user, so every ancestor has to be ordinary.
-
-    The profile this uninstall IS for is deliberately not held to that: a
-    redirected LocalAppData there is the same user's own storage, and refusing
-    would leave the installer's own temp tree behind on every host that uses
-    folder redirection.
-    """
     if os.path.realpath(tmp_path) != str(tmp_path):
         pytest.skip("the temp root itself is a link, which is what this test plants")
 
@@ -1547,12 +1359,6 @@ def test_a_link_high_above_another_profile_is_still_a_link(tmp_path: Path):
 
 @requires_pwsh
 def test_a_pre_existing_fallback_parent_is_not_unwound(tmp_path: Path):
-    """Only what the probe created may be taken back.
-
-    A pre-provisioned "Unsloth Studio\temp" with its own ACLs, or an empty
-    relocation junction, is configuration this installer did not create. Empty
-    and correctly named is not the same as ours.
-    """
     local_app_data = tmp_path / "localappdata"
     provisioned = local_app_data / "Unsloth Studio" / "temp"
     provisioned.mkdir(parents = True)
@@ -1592,14 +1398,7 @@ Write-Output "PRIVATE:$(New-StudioPrivateTempDirectory)"
 
 @requires_pwsh
 def test_the_uninstall_sweep_needs_a_recorded_owner_outside_its_own_profile(tmp_path: Path):
-    """The alternate LocalAppData spelling can be another user's profile.
-
-    install.ps1 reads a missing owner.pid as unknown rather than abandoned,
-    because an installer killed before writing it leaves a live Unsloth holding
-    the directory. Deleting that out of somebody else's profile is not this
-    uninstall's business. Under our own profile the shape is enough, since that
-    is what is being removed.
-    """
+    """The alternate LocalAppData may be another user's, so a missing owner.pid means unknown there."""
     block, preamble, uninstall = _shared_setup_2()
 
     mine = tmp_path / "mine" / "Unsloth Studio" / "temp"
@@ -1628,14 +1427,6 @@ def test_the_uninstall_sweep_needs_a_recorded_owner_outside_its_own_profile(tmp_
 
 @requires_pwsh
 def test_the_uninstaller_reclaims_the_temp_tree_at_both_spellings(tmp_path: Path):
-    """A set-but-unusable LOCALAPPDATA is the case that produced two roots.
-
-    install.ps1 skips such a path and places its private temp under the known
-    folder instead, so an uninstaller that stops at the first non-blank
-    candidate leaves the real tree behind. What the second root must NOT get is
-    the recursive, sentinel-free data-dir delete: the two spellings differ
-    mainly when one of them names a DIFFERENT USER's profile.
-    """
     uninstall = (REPO_ROOT / "scripts" / "uninstall.ps1").read_text(encoding = "utf-8")
     block = _extract(r"    # The SECOND LocalAppData spelling.*?\n    \}\n", uninstall)
 
@@ -1662,11 +1453,6 @@ def test_the_uninstaller_reclaims_the_temp_tree_at_both_spellings(tmp_path: Path
 
 @requires_pwsh
 def test_the_private_temp_removal_only_takes_what_it_created(tmp_path: Path):
-    """Narrow on purpose: this runs against a root that may be another user's.
-
-    Only ust-<pid>-<hex> directories go, matched by shape rather than prefix,
-    and the temp directory and its parent only when they are left empty.
-    """
     uninstall = (REPO_ROOT / "scripts" / "uninstall.ps1").read_text(encoding = "utf-8")
     block = _extract(r"    function _RemoveStudioPrivateTempTrees \{.*?\n    \}\n", uninstall)
 
@@ -1701,8 +1487,7 @@ def test_the_private_temp_removal_only_takes_what_it_created(tmp_path: Path):
     assert (data / "studio.port").exists()
 
 
-# Split-Path -LiteralPath with -Parent throws AmbiguousParameterSet at runtime on PS 5.1.
-# Checked statically because CI has no Windows PowerShell 5.1.
+# -LiteralPath with -Parent throws on PS 5.1; checked statically as CI lacks 5.1.
 _SPLIT_PATH_LITERAL_PARENT = re.compile(
     r"Split-Path\b[^\r\n|;]*?-LiteralPath\b[^\r\n|;]*?-Parent\b"
     r"|Split-Path\b[^\r\n|;]*?-Parent\b[^\r\n|;]*?-LiteralPath\b"
@@ -1727,7 +1512,7 @@ def test_split_path_never_pairs_literalpath_with_parent(name: str) -> None:
 
 
 def test_the_lock_chain_defines_everything_it_reaches() -> None:
-    """LOCK_CHAIN is hand-written, so a helper split out of a body must be listed or every case breaks."""
+    """LOCK_CHAIN is hand-written: a helper split out of a body must be added to it."""
     source = INSTALL_PS1.read_text(encoding = "utf-8")
     extracted = _helpers(*LOCK_CHAIN)
     installer_functions = set(re.findall(r"^    function ([\w-]+) \{", source, flags = re.M))
@@ -1737,7 +1522,7 @@ def test_the_lock_chain_defines_everything_it_reaches() -> None:
         f"only {len(installer_functions)} installer functions found, so the scan is not reading "
         "install.ps1 and this test would pass on an empty set"
     )
-    # Whole-line comments dropped: a helper named in prose is not a call.
+    # Drop whole-line comments: a helper named in prose is not a call.
     code = "\n".join(line for line in extracted.splitlines() if not line.lstrip().startswith("#"))
     called = set(re.findall(r"(?<![\w-])([A-Z][\w]*-[\w-]+)", code))
     missing = sorted((called & installer_functions) - provided)
@@ -1749,14 +1534,6 @@ def test_the_lock_chain_defines_everything_it_reaches() -> None:
 
 @requires_pwsh
 def test_an_elevated_run_declines_a_user_writable_interpreter(tmp_path: Path):
-    """The other side of the stub above, so neither half is an assumption.
-
-    Whatever this ladder settles on is launched WITH THE ADMINISTRATOR TOKEN when the install is
-    elevated, so an interpreter in a directory the same user's medium-integrity token can write
-    is a way to have arbitrary code run elevated. This host's own interpreter is exactly that, so
-    the rung has to decline, the answer stops being exact, and the reason is printed rather than
-    the degradation being silent.
-    """
     studio_home = tmp_path / "studio"
     studio_home.mkdir()
     result = _run_powershell(
@@ -1807,8 +1584,6 @@ Write-Output "ANSWER:$(Read-NvidiaLibraryRawViaPython -TimeoutMs ([int]$TimeoutM
     ],
 )
 def test_a_hung_integrity_tool_cannot_stall_the_nvidia_probe(tmp_path: Path, source, hung):
-    """whoami and icacls run before the bounded child, so a utility that never exits
-    (an antivirus hold, a wedged token lookup) must cost a deadline, not the install."""
     system32 = tmp_path / "Windows" / "System32"
     system32.mkdir(parents = True)
     tools = {"icacls.exe": "exit 0", "whoami.exe": 'printf "S-1-16-8192"'}
@@ -1844,7 +1619,7 @@ def test_a_hung_integrity_tool_cannot_stall_the_nvidia_probe(tmp_path: Path, sou
                 str(script),
                 str(REPO_ROOT / source),
                 str(python),
-                # Hung cases need a 1 s budget; the control gets 10 s so only a truly hung child fails.
+                # Hung cases need a 1 s budget; the control's 10 s fails only a truly hung child.
                 "1000" if hung else "10000",
             ],
             env = env,
@@ -1858,8 +1633,7 @@ def test_a_hung_integrity_tool_cannot_stall_the_nvidia_probe(tmp_path: Path, sou
 
     result = attempt()
     if hung is None:
-        # On Linux pwsh copies redirected stdout asynchronously, so the answer can rarely be missing;
-        # retry once (Windows does not race). A truly lost answer is empty every time.
+        # On Linux pwsh may lose redirected stdout through async copy, so retry.
         for _ in range(2):
             if _lines(result, "ANSWER:") != ["ANSWER:"]:
                 break
@@ -1889,7 +1663,6 @@ def _fake_system32(tmp_path: Path, tools: dict[str, str]) -> dict[str, str]:
 def test_an_elevated_run_without_a_private_directory_does_not_probe_from_a_shared_root(
     tmp_path: Path,
 ):
-    """The fallback writes its redirect files into %TEMP%, where a standard user can plant or swap them."""
     env = _fake_system32(tmp_path, {"icacls.exe": "exit 1", "whoami.exe": 'printf "S-1-16-12288"'})
     python = tmp_path / "python"
     python.write_text('#!/bin/sh\ncat >/dev/null\nprintf "nvml;12;8;8.9"\n')
@@ -1911,7 +1684,6 @@ def test_an_elevated_run_without_a_private_directory_does_not_probe_from_a_share
 @pytest.mark.skipif(os.name == "nt", reason = "the fake System32 tools are POSIX shell scripts")
 @pytest.mark.parametrize("source", ["install.ps1", "studio/setup.ps1"])
 def test_a_child_directory_swapped_for_a_link_before_labelling_is_refused(tmp_path: Path, source):
-    """A standard user can replace the new directory with a link until the label lands."""
     victim = tmp_path / "victim"
     victim.mkdir()
     swap = f'case "$2" in /setintegritylevel) rm -rf "$1"; ln -s "{victim}" "$1";; esac; exit 0'

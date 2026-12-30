@@ -4,13 +4,19 @@
 """DiffusionGemma block-diffusion SFT objective matching TRL's examples/sft_diffusion_gemma recipe."""
 
 import contextlib
+import functools
 
 import torch
 import torch.nn.functional as F
 from transformers.cache_utils import Cache, DynamicCache
 
 from .diffusion_loss import chunked_cross_entropy, compile_loss
-from .diffusion_profiles import DiffusionProfile, register_diffusion_profile, unwrap_diffusion_model
+from .diffusion_profiles import (
+    DiffusionProfile,
+    noise_generator,
+    register_diffusion_profile,
+    unwrap_diffusion_model,
+)
 
 __all__ = ["DiffusionGemmaProfile"]
 
@@ -120,6 +126,55 @@ def _forward_with_prefix_cache(model, model_kwargs, text_config, prefix_indices)
             handle.remove()
 
 
+def _encoder_has_dropout(encoder):
+    # Only a deterministic encoder gives the conditioning pass the same prefix the gradient pass sees.
+    for module in encoder.modules():
+        if not module.training:
+            continue
+        if isinstance(module, torch.nn.modules.dropout._DropoutNd) and module.p > 0:
+            return True
+        p = getattr(module, "attention_dropout", 0.0)
+        if isinstance(p, (int, float)) and p > 0:
+            return True
+    return False
+
+
+def _forward_self_conditioned(model, base, model_kwargs, text_config, prefix_indices, sc_mask):
+    decoder = base.model.decoder
+    busy, conditioned = [], []
+
+    def condition(module, args, kwargs):
+        if busy:
+            return None
+        if args:
+            raise RuntimeError(
+                "Unsloth: DiffusionGemma's decoder must be called with keyword arguments."
+            )
+        busy.append(True)
+        try:
+            # Decoder-only call (no input_ids) through the full head: logits exactly as a separate pass gives.
+            inner = {k: v for k, v in kwargs.items() if k != "self_conditioning_mask"}
+            with torch.no_grad():
+                logits = base(**inner).logits
+        finally:
+            busy.clear()
+        conditioned.append(True)
+        kwargs["self_conditioning_logits"] = logits
+        kwargs["self_conditioning_mask"] = sc_mask
+        return args, kwargs
+
+    handle = decoder.register_forward_pre_hook(condition, with_kwargs = True)
+    try:
+        outputs = _forward_with_prefix_cache(model, model_kwargs, text_config, prefix_indices)
+    finally:
+        handle.remove()
+    if not conditioned:
+        raise RuntimeError(
+            "Unsloth: DiffusionGemma's decoder never ran, so self-conditioning was not applied."
+        )
+    return outputs
+
+
 class DiffusionGemmaProfile(DiffusionProfile):
     def prepare_model(self, model, tokenizer):
         tok = getattr(tokenizer, "tokenizer", tokenizer)
@@ -180,7 +235,9 @@ class DiffusionGemmaProfile(DiffusionProfile):
 
         # One response block per example; the decoder sees the prompt plus clean blocks before it, nothing later.
         num_blocks = (response_len - 1).clamp(min = 0) // block_size + 1
-        block_idx = (torch.rand(batch_size, device = device) * num_blocks).long()
+        generator = noise_generator(args, device)
+        rand = functools.partial(torch.rand, device = device, generator = generator)
+        block_idx = (rand(batch_size) * num_blocks).long()
         encoder_len = prefix_len + block_idx * block_size
 
         offsets = torch.arange(block_size, device = device)
@@ -188,9 +245,11 @@ class DiffusionGemmaProfile(DiffusionProfile):
         in_response = offsets < (response_len - block_idx * block_size)[:, None]
         canvas_target = torch.where(in_response, input_ids.gather(1, abs_idx), eos_token_id)
 
-        t = eps + (1 - 2 * eps) * torch.rand(batch_size, 1, device = device)
-        corrupt = torch.rand(batch_size, block_size, device = device) < t
-        random_tokens = torch.randint(vocab_size, (batch_size, block_size), device = device)
+        t = eps + (1 - 2 * eps) * rand(batch_size, 1)
+        corrupt = rand(batch_size, block_size) < t
+        random_tokens = torch.randint(
+            vocab_size, (batch_size, block_size), device = device, generator = generator
+        )
         canvas_ids = torch.where(corrupt, random_tokens, canvas_target)
 
         # Right-align each prefix so sliding layers keep the window ending at the sampled block, as inference does.
@@ -205,14 +264,27 @@ class DiffusionGemmaProfile(DiffusionProfile):
             "decoder_attention_mask": torch.cat([cache_mask, canvas_mask], dim = 1),
             "decoder_position_ids": encoder_len[:, None] + offsets,
         }
-        # Two-pass self-conditioning: a no-grad first pass supplies the logits, kept per example with prob p.
-        if sc_p > 0:
-            with torch.no_grad():
-                model_kwargs["self_conditioning_logits"] = _forward_with_prefix_cache(
-                    model, model_kwargs, text_config, prefix_indices
-                ).logits
-            model_kwargs["self_conditioning_mask"] = torch.rand(batch_size, device = device) < sc_p
-        outputs = _forward_with_prefix_cache(model, model_kwargs, text_config, prefix_indices)
+        encoder = getattr(getattr(base, "model", None), "encoder", None)
+        decoder = getattr(getattr(base, "model", None), "decoder", None)
+        if (
+            sc_p > 0
+            and isinstance(encoder, torch.nn.Module)
+            and isinstance(decoder, torch.nn.Module)
+            and not isinstance(model, torch.nn.DataParallel)
+            and not _encoder_has_dropout(encoder)
+        ):
+            sc_mask = rand(batch_size) < sc_p
+            outputs = _forward_self_conditioned(
+                model, base, model_kwargs, text_config, prefix_indices, sc_mask
+            )
+        else:
+            if sc_p > 0:
+                with torch.no_grad():
+                    model_kwargs["self_conditioning_logits"] = _forward_with_prefix_cache(
+                        model, model_kwargs, text_config, prefix_indices
+                    ).logits
+                model_kwargs["self_conditioning_mask"] = rand(batch_size) < sc_p
+            outputs = _forward_with_prefix_cache(model, model_kwargs, text_config, prefix_indices)
 
         # Flat CE over the whole canvas, corrupted and clean alike: the uniform kernel's ELBO has no 1/t weight.
         diffusion_target = canvas_target.masked_fill(truncated[:, None] & ~in_response, -100)
@@ -239,19 +311,30 @@ class DiffusionGemmaProfile(DiffusionProfile):
         hidden_states = outputs.encoder_last_hidden_state.to(lm_head.weight.dtype)
         ar_mask = attention_mask[:, :-1].bool() & attention_mask[:, 1:].bool()
         ar_targets = torch.where(ar_mask, input_ids[:, 1:], -100)
-        if hasattr(lm_head.weight, "ds_id"):
-            # ZeRO-3 re-partitions the head when the gather exits, so the projection must happen inside it
-            # (autograd then keeps the gathered tensor); the fused path would re-read it in backward.
+        from .llama import fake_quantize_lm_head_inputs, lm_head_needs_forward
+
+        if lm_head_needs_forward(lm_head):
+            ar_sum, _, ar_count = chunked_cross_entropy(
+                lm_head(hidden_states[:, :-1]), ar_targets, softcap = softcap, compiled = compiled
+            )
+        elif hasattr(lm_head.weight, "ds_id"):
+            # ZeRO-3 re-partitions the head when the gather exits, so the projection must happen inside it.
             with _gather_lm_head(lm_head.weight, lm_head.bias):
-                encoder_logits = F.linear(hidden_states[:, :-1], lm_head.weight, lm_head.bias)
+                encoder_hidden, weight = fake_quantize_lm_head_inputs(
+                    lm_head, hidden_states[:, :-1], lm_head.weight
+                )
+                encoder_logits = F.linear(encoder_hidden, weight, lm_head.bias)
             ar_sum, _, ar_count = chunked_cross_entropy(
                 encoder_logits, ar_targets, softcap = softcap, compiled = compiled
             )
         else:
+            encoder_hidden, weight = fake_quantize_lm_head_inputs(
+                lm_head, hidden_states[:, :-1], lm_head.weight
+            )
             ar_sum, _, ar_count = chunked_cross_entropy(
-                hidden_states[:, :-1],
+                encoder_hidden,
                 ar_targets,
-                weight = lm_head.weight,
+                weight = weight,
                 bias = lm_head.bias,
                 softcap = softcap,
                 compiled = compiled,

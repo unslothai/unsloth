@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""Smoke test for the unsloth-blackwell image: GPU + arch list, compute capability,
-the xformers / bitsandbytes / triton imports, unsloth, and a 5-step LoRA train.
-
-    docker run --rm --gpus all unsloth-blackwell:latest python /workspace/smoke_test.py
-    ... python /workspace/smoke_test.py --skip-train   # skip the train step
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -22,7 +15,7 @@ def check_torch() -> tuple[int, int]:
     banner("torch + arch list")
     import torch
 
-    # the raw C++ accessor works without CUDA, so a no-GPU host still gets a check
+    # This raw C++ accessor works without CUDA.
     arches = torch._C._cuda_getArchFlags().split()
     print(f"torch       {torch.__version__}")
     print(f"cuda build  {torch.version.cuda}")
@@ -47,7 +40,7 @@ def check_imports() -> None:
     import triton
 
     print(f"triton      {triton.__version__}")
-    # unsloth first, so its patches land and unsloth_zoo sees UNSLOTH_IS_PRESENT
+    # unsloth first, so unsloth_zoo sees UNSLOTH_IS_PRESENT
     import unsloth
 
     print(f"unsloth     {unsloth.__version__}")

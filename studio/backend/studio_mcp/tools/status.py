@@ -22,6 +22,7 @@ from studio_mcp.outputs import (
     ExportSlot,
     GpuDevice,
     HardwareSlot,
+    ImageLora,
     ImageSlot,
     StudioStatus,
     SttDownload,
@@ -49,6 +50,10 @@ STT_ENGINES = ("transformers", "mtmd", "gguf", "audiocpp")
 
 def _chat(payload: dict) -> ChatSlot:
     active = payload.get("model_identifier")
+    quant = payload.get("gguf_variant")
+    if isinstance(active, str) and quant and active.endswith(f":{quant}"):
+        repo = active[: -len(quant) - 1]
+        active = repo if repo in (payload.get("loaded") or []) else active
     options = audio_options(payload.get("audio_options"))
     music = ChatModel.music_modes(payload.get("audio_music"))
     loaded = [
@@ -75,6 +80,7 @@ def _media(slot: type, payload: dict) -> Any:
     family = {"family": opt_text(payload.get("family"))} if slot is ImageSlot else {}
     if slot is ImageSlot:
         conditioning = as_dict(payload.get("conditioning"))
+        resolutions = conditioning.get("reference_resolutions")
         recipe = as_dict(payload.get("generation_defaults"))
         steps, guidance = number(recipe.get("steps")), number(recipe.get("guidance"))
         overrides = {
@@ -86,6 +92,11 @@ def _media(slot: type, payload: dict) -> Any:
             ),
             "dimension_multiple": integer(conditioning.get("dimension_multiple")),
             "max_condition_images": integer(conditioning.get("max_condition_images")),
+            "reference_resolutions": [
+                value
+                for value in (resolutions if isinstance(resolutions, list) else [])
+                if integer(value) is not None
+            ],
         }
     else:
         presets = as_dict(payload.get("defaults")).get("resolution_presets")
@@ -195,18 +206,33 @@ BUILDERS: dict[str, Callable[[dict], Any]] = {
 }
 
 
+LORAS_ROUTE = "/api/inference/images/loaded-loras"
+
+
+def loaded_loras(payload: Any) -> list[ImageLora]:
+    rows = as_dict(payload).get("loras")
+    return [
+        ImageLora.from_route(row, id = row["id"])
+        for row in (rows if isinstance(rows, list) else [])
+        if isinstance(row, dict) and opt_text(row.get("id"))
+    ]
+
+
 async def _read_slot(caller: Caller, slot: str) -> Any:
     response = await forward(caller, "GET", SLOT_ROUTES[slot])
     if slot == "embedder" and response.status_code == 403:
-        # The embedder setting is owner-only; a managed account's key simply cannot see it.
         return EmbedderSlot(available = False)
     payload = raise_for_route(response)
     if not isinstance(payload, dict):
         raise ToolError("unexpected response")
-    return BUILDERS[slot](payload)
+    built = BUILDERS[slot](payload)
+    if slot == "image" and built.loaded and payload.get("supports_lora") is True:
+        built = built.model_copy(
+            update = {"loras": loaded_loras(await try_json(caller, LORAS_ROUTE))}
+        )
+    return built
 
 
-# Whether a generation is running; read best-effort, since a missing answer only means "not known".
 GENERATING_ROUTES = {
     "image": "/api/inference/images/generate-progress",
     "video": "/api/inference/video/generate-progress",
@@ -219,7 +245,7 @@ async def _generating(caller: Caller, slot: str) -> bool:
 
 
 async def studio_status() -> StudioStatus:
-    """What Unsloth Studio is doing right now: the loaded chat, image, video, speech-to-text and embedding models, any model still loading or downloading, whether an image or video is generating, the LLM and image (diffusion) training jobs, the export job and GPU use. A loaded audio model lists its ``audio_options`` for generate_audio, such as its built-in voices. Call this before loading a model or starting GPU work. The embedding model is managed by Unsloth Studio and unload_model does not unload it. A slot that could not be read is listed under ``unavailable`` with the reason."""
+    """What Unsloth Studio is doing right now: the loaded chat, image, video, speech-to-text and embedding models, any model still loading or downloading, whether an image or video is generating, the LLM and image (diffusion) training jobs, the export job and GPU use. A loaded audio model lists its ``audio_options`` for generate_audio, such as its built-in voices. Call this before loading a model or starting GPU work. The embedding model is managed by Unsloth Studio<<unload_model: , and unload_model does not unload it>>. A slot that could not be read is listed under ``unavailable`` with the reason."""
     caller = current_caller()
     slots = list(SLOT_ROUTES)
     results, generating = await asyncio.gather(

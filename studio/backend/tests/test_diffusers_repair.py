@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Test startup repair of the pinned Diffusers build before app imports."""
-
 from __future__ import annotations
 
 import json
@@ -43,7 +41,6 @@ def _reset(monkeypatch):
     monkeypatch.setattr(dr, "_peer_holds_pass", lambda: False)
     monkeypatch.setattr(dr, "_installer_would_skip", lambda *a, **k: False)
     monkeypatch.setattr(dr, "_loaded_replaceable_modules", lambda: [])
-    # Git-main route; release mode (the shipped file) is covered at the end.
     monkeypatch.setattr(dr, "_main_pin_active", lambda: True)
 
 
@@ -70,8 +67,6 @@ def test_only_an_index_release_is_a_candidate(monkeypatch, direct_url, expected)
 
 
 class _Proc:
-    """A finished installer, for the Popen the repair starts."""
-
     def __init__(self, returncode):
         self.pid, self.returncode = 0, returncode
 
@@ -117,7 +112,6 @@ def _slow_installer(
     tmp_path,
     timeout_s = 3,
 ):
-    """An installer that outlives the budget, with a child standing in for uv."""
     pid_file = tmp_path / "child.pid"
     installer = tmp_path / "installer.py"
     installer.write_text(
@@ -170,7 +164,6 @@ def _assert_child_stopped(pid_file):
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "POSIX process tree")
 def test_a_timed_out_repair_stops_the_installers_children_and_records_it(monkeypatch, tmp_path):
-    """Stop uv children before app imports and record the timeout to prevent repeated retries."""
     pid_file, started = _slow_installer(monkeypatch, tmp_path)
     recorded = []
     monkeypatch.setattr(dr, "_record_failure", lambda *a: recorded.append(True))
@@ -211,7 +204,6 @@ def test_our_own_install_stopped_at_the_deadline_stops_startup(monkeypatch, tmp_
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "POSIX process tree")
 def test_a_peer_still_in_the_pass_at_the_deadline_stops_startup_in_time(monkeypatch, tmp_path):
-    """Abort at timeout if a peer is still installing, without changing its manifest."""
     pid_file, _started = _slow_installer(monkeypatch, tmp_path, timeout_s = 2)
     recorded = []
     monkeypatch.setattr(dr, "_record_failure", lambda *a: recorded.append(True))
@@ -325,7 +317,6 @@ def _manifest(monkeypatch, manifest):
     ],
 )
 def test_a_start_the_installer_would_skip_spawns_nothing(monkeypatch, min_python, manifest):
-    """Every start would otherwise block on a no-op installer and claim it is installing."""
     _installed_diffusers(monkeypatch, None)
     _manifest(monkeypatch, manifest)
     monkeypatch.setattr(dr, "_MAIN_MIN_PYTHON", min_python)
@@ -383,7 +374,6 @@ def test_secrets_and_index_redirects_stay_out_of_the_installer_env(monkeypatch):
 
 
 def test_run_server_repairs_before_it_imports_the_app():
-    """Check import ordering in the AST to avoid starting the full backend."""
     import ast
 
     tree = ast.parse((_BACKEND / "run.py").read_text(encoding = "utf-8"))
@@ -442,7 +432,7 @@ def test_the_installer_exposes_the_repair_flag():
 def _release_mode(monkeypatch, installed):
     import importlib.metadata
 
-    # Release mode is a commented-out main pin, whichever state the shipped file is in.
+    # Release mode is the commented-out main pin.
     monkeypatch.setattr(dr, "_main_pin_active", lambda: False)
     monkeypatch.setattr(dr, "_installer_would_skip", _REAL_INSTALLER_WOULD_SKIP)
     real_version = importlib.metadata.version
@@ -451,7 +441,7 @@ def _release_mode(monkeypatch, installed):
         "version",
         lambda name: installed if name == "diffusers" else real_version(name),
     )
-    _installed_diffusers(monkeypatch, None)  # an index install, whatever the host has
+    _installed_diffusers(monkeypatch, None)
 
 
 def test_the_shipped_main_pin_is_inactive():
@@ -475,8 +465,7 @@ def test_the_release_behind_is_0_41_on_python_311(monkeypatch):
 
 
 def test_the_retired_main_build_is_left_for_the_update(monkeypatch):
-    """The d42ebf9c git build reports 0.41.0.dev0; startup repair touches index installs only, and the build still
-    has FLUX.3, so it stays until an update's dependency pass replaces it with the release."""
+    """Startup repair touches index installs only; an update's pass replaces this git build."""
     _release_mode(monkeypatch, "0.41.0.dev0")
     _installed_diffusers(
         monkeypatch,

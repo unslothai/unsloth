@@ -1,20 +1,5 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""Value 'no' must disable autocast, not fall through to bfloat16, which T4 and V100 reject."""
 
 import ast
 import re
@@ -33,10 +18,8 @@ RL_PY = REPO_ROOT / "unsloth" / "models" / "rl.py"
 SRC = RL_REPLACEMENTS.read_text(encoding = "utf-8")
 
 
-# autocast is a no-op on CPU, so pretend CUDA is present; only torch's dispatch decisions matter.
+# autocast is a no-op on CPU, so pretend CUDA is present.
 class _pretend_cuda:
-    """torch.cuda answering as a card without bfloat16, or with it."""
-
     def __init__(self, has_bf16):
         self.has_bf16 = has_bf16
 
@@ -51,9 +34,6 @@ class _pretend_cuda:
 
 
 def test_bfloat16_autocast_raises_without_hardware_support():
-    """Guards everything below: if torch ever downgraded this to a warning,
-    the bug would be a silent precision change instead of a crash, and these
-    tests would be asserting the wrong thing."""
     with _pretend_cuda(has_bf16 = False):
         with pytest.raises(RuntimeError, match = "does not support bfloat16"):
             with torch.amp.autocast(device_type = "cuda", dtype = torch.bfloat16):
@@ -67,15 +47,12 @@ def test_disabling_autocast_skips_that_check():
 
 
 def _prepare_inputs_snippet() -> str:
-    """The `with` header grpo_trainer__prepare_inputs splices into TRL."""
     start = SRC.index('"with torch.inference_mode(), "')
     end = SRC.index('",\n', start)
     return ast.literal_eval("(" + SRC[start : end + 1] + ")")
 
 
 def _autocast_helper_source() -> str:
-    """Module level helpers the header calls, mirrored into the generated
-    trainer through RL_PRE_ITEMS."""
     parts = [
         ast.get_source_segment(SRC, node)
         for node in ast.parse(SRC).body
@@ -86,9 +63,6 @@ def _autocast_helper_source() -> str:
 
 
 def _namespace(env):
-    """What the generated trainer module offers the header. `self` carries no
-    args here, which is the fallback path; a trainer with args is covered in
-    test_grpo_autocast_per_trainer.py."""
     from contextlib import nullcontext
 
     namespace = {
@@ -97,7 +71,6 @@ def _namespace(env):
         "nullcontext": nullcontext,
         "self": type("Trainer", (), {})(),
         "seen": [],
-        # The generated trainer gets this from rl.py's preamble, so the header resolves it there too.
         "DEVICE_TYPE_TORCH": "cuda",
     }
     namespace["os"].environ = env
@@ -112,7 +85,6 @@ def test_the_injected_snippet_is_valid_python():
 @pytest.mark.parametrize(
     "precision,has_bf16,expect_enabled",
     [
-        # The T4/V100 case; accelerate never asks for bf16 on this hardware.
         ("no", False, False),
         ("fp16", False, True),
         (None, False, True),
@@ -121,8 +93,6 @@ def test_the_injected_snippet_is_valid_python():
     ],
 )
 def test_the_injected_snippet_only_autocasts_when_asked(precision, has_bf16, expect_enabled):
-    """Run the real header and check both that it survives and that it did not
-    quietly stop autocasting for everyone else."""
     env = {"UNSLOTH_FORCE_FLOAT32": "0"}
     if precision is not None:
         env["ACCELERATE_MIXED_PRECISION"] = precision
@@ -137,14 +107,12 @@ def test_the_injected_snippet_only_autocasts_when_asked(precision, has_bf16, exp
 
 
 def test_the_generated_trainer_imports_the_device_type_it_autocasts_with():
-    """getsource inlines these bodies but not this file's imports, so the name has
-    to come from the template rl.py splices in, or the generated cache raises."""
+    """getsource skips imports, so rl.py's template must import the name."""
     preamble = "from unsloth_zoo.device_type import DEVICE_TYPE, DEVICE_TYPE_TORCH"
     assert preamble in RL_PY.read_text(encoding = "utf-8"), "rl.py's trainer template must import it"
 
 
 def test_no_autocast_call_pins_the_device_type_to_cuda():
-    """Autocast must not pin device_type to 'cuda'; a mismatched device disables it silently."""
     calls = re.findall(r"torch\.amp\.autocast\((?:[^()]|\([^()]*\))*\)", SRC)
     pinning = [c for c in calls if re.search(r"device_type\s*=\s*[\"']cuda[\"']", c)]
     assert pinning == [], pinning
@@ -153,8 +121,6 @@ def test_no_autocast_call_pins_the_device_type_to_cuda():
 
 
 def test_every_autocast_call_passes_enabled():
-    """Five call sites share one `self._autocast_dtype`; one left behind would
-    still raise, and only on the hardware nobody develops on."""
     calls = re.findall(r"torch\.amp\.autocast\((?:[^()]|\([^()]*\))*\)", SRC)
     using = [c for c in calls if "self._autocast_dtype" in c]
     assert using, "expected the shared autocast dtype to be used"
@@ -163,26 +129,44 @@ def test_every_autocast_call_passes_enabled():
 
 
 def test_the_flag_is_recorded_beside_the_dtype():
-    """Each _autocast_dtype assignment must have a matching _autocast_enabled flag set beside it."""
     lines = SRC.splitlines()
     dtype_at = [i for i, l in enumerate(lines) if "self._autocast_dtype = " in l]
     flag_at = [i for i, l in enumerate(lines) if "self._autocast_enabled = " in l]
-    # the latch, its forced float32 override, and the unscored forced float32 no-autocast record
     assert len(dtype_at) == 3, dtype_at
     for i in dtype_at:
         assert any(0 < j - i <= 8 for j in flag_at), (i, lines[i].strip())
 
 
+# The packing leak probe (#18335) runs without autocast; bf16 fallback raises on T4/V100.
+_UNLATCHED_PROBES = ("_unsloth_grpo_packing_leaks",)
+_ENABLED_READ = r"getattr\(self, \"_autocast_enabled\"[^)]*\)"
+
+
+def _top_level_source(name):
+    node = next(n for n in ast.parse(SRC).body if isinstance(n, ast.FunctionDef) and n.name == name)
+    return ast.get_source_segment(SRC, node)
+
+
 def test_reading_it_tolerates_an_older_trainer():
-    """The dtype is cached under `hasattr`, so an instance built before this
-    change can reach a call site with only half the state."""
-    for call in re.findall(r"getattr\(self, \"_autocast_enabled\"[^)]*\)", SRC):
+    src = SRC
+    for name in _UNLATCHED_PROBES:
+        src = src.replace(_top_level_source(name), "")
+    calls = re.findall(_ENABLED_READ, src)
+    assert calls, "expected the scoring call sites to read the latched flag"
+    for call in calls:
         assert call.endswith("True)"), call
 
 
+@pytest.mark.parametrize("name", _UNLATCHED_PROBES)
+def test_an_unlatched_probe_runs_without_autocast(name):
+    calls = re.findall(_ENABLED_READ, _top_level_source(name))
+    assert calls, f"{name} no longer reads the latched flag"
+    for call in calls:
+        assert call.endswith("False)"), call
+
+
 def test_force_float32_still_autocasts_in_float16():
-    """UNSLOTH_FORCE_FLOAT32 models (Gemma3, gpt_oss) are a different case: they
-    keep fp16 autocast, so `no` must not swallow them."""
+    """UNSLOTH_FORCE_FLOAT32 models (Gemma3, gpt_oss) keep fp16 autocast despite `no`."""
     for match in re.finditer(r'UNSLOTH_FORCE_FLOAT32", "0"\) == "1":\n(.+?)\n\n', SRC, re.S):
         block = match.group(1)
         if "_autocast_dtype" not in block:
@@ -191,15 +175,14 @@ def test_force_float32_still_autocasts_in_float16():
 
 
 def test_forced_float32_still_autocasts_in_the_injected_header():
-    """UNSLOTH_FORCE_FLOAT32 sets 'no' as well, but wants fp16 autocast, so the
-    shared helper overrides both the dtype and the flag for it. Reading 'no'
-    alone here would have left Gemma3 and gpt-oss generation in full float32."""
     namespace = _namespace(
         {
             "ACCELERATE_MIXED_PRECISION": "no",
             "UNSLOTH_FORCE_FLOAT32": "1",
         }
     )
+    namespace["self"].model = type("Model", (), {})()
+    namespace["self"].model._unsloth_forced_float32 = True
     with _pretend_cuda(has_bf16 = False):
         exec(
             _prepare_inputs_snippet()
@@ -210,9 +193,6 @@ def test_forced_float32_still_autocasts_in_the_injected_header():
 
 
 def test_chunk_sizing_reads_the_model_dtype_when_autocast_is_off():
-    """With autocast off the forward runs in the model's own dtype. That is
-    float32 for an explicit float32 load but bfloat16 for pure bfloat16 full
-    finetuning, so the flag alone would double the estimate for the latter."""
     line = next(l for l in SRC.splitlines() if "forward_dtype = (" in l)
     block = SRC[SRC.index(line) : SRC.index(line) + 400]
     assert "_autocast_enabled" in block, block
@@ -221,8 +201,6 @@ def test_chunk_sizing_reads_the_model_dtype_when_autocast_is_off():
 
 
 def test_chunk_sizing_by_execution():
-    """Both cases, evaluated rather than read: pure bfloat16 full finetuning
-    keeps 16, an explicit float32 load gets 32."""
     for head_dtype, expected in ((torch.bfloat16, 16), (torch.float32, 32)):
         scope = {
             "torch": torch,

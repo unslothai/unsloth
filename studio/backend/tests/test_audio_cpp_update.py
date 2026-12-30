@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import json
+import sys
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -58,7 +60,7 @@ def managed(monkeypatch, tmp_path):
     script = tmp_path / "install_audio_cpp_prebuilt.py"
     script.write_text("stub")
     lookups: list = []
-    state = SimpleNamespace(latest = _LATEST, assets = dict(_ASSETS))
+    state = SimpleNamespace(latest = _LATEST, assets = dict(_ASSETS), manifest = None)
 
     def latest(repo, *, force_refresh = False):
         lookups.append(("latest", repo, force_refresh))
@@ -74,9 +76,14 @@ def managed(monkeypatch, tmp_path):
     monkeypatch.setattr(aupd, "_installer_script", lambda: script)
     monkeypatch.setattr(audio_cpp_freshness, "latest_published_release", latest)
     monkeypatch.setattr(audio_cpp_freshness, "latest_release_assets", assets)
+    monkeypatch.setattr(audio_cpp_freshness, "_release_failed_at", {})
     monkeypatch.setattr(aupd.platform, "system", lambda: "Linux")
     monkeypatch.setattr(aupd.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(aupd._installer(), "detect_accelerator", lambda: "cpu")
+    monkeypatch.setattr(aupd._installer(), "_release_index", lambda repo, tag: state.manifest)
+    monkeypatch.setattr(aupd, "_manifests", {})
+    monkeypatch.setattr(aupd, "_manifest_failed_at", {})
+    monkeypatch.setattr(aupd, "_manifest_fetching", set())
     return SimpleNamespace(tree = tree, binary = binary, script = script, lookups = lookups, state = state)
 
 
@@ -112,8 +119,7 @@ def test_the_size_falls_back_to_the_installers_pick(managed):
 
 
 def test_assets_of_another_release_never_decide_the_offer(managed):
-    # After a restart the tag comes from the 24h disk cache while the asset list is fetched fresh, and a
-    # newer release may have been published in between: its assets say nothing about the offered tag.
+    # Assets may come from a newer release than the cached tag.
     managed.state.assets = {"audio-v0.9.2-unsloth.1-bin-windows-x64-cuda13.zip": 1}
     plan = aupd.chained_phase_plan()
     assert plan["update_available"] is True and plan["skip_reason"] is None
@@ -127,8 +133,7 @@ def test_assets_of_another_release_never_decide_the_offer(managed):
 
 
 def test_a_tag_that_extends_the_offered_one_is_another_release(managed, monkeypatch):
-    # Upstream publishes v0.8.2 and later v0.8.2-audio8-perf-hotfix: the hotfix's assets start with
-    # "audio-v0.8.2-" too, yet say nothing about v0.8.2.
+    # Hotfix v0.8.2-audio8-perf-hotfix has audio-v0.8.2- assets, so prefix matching misfires.
     monkeypatch.setattr(aupd, "_target", lambda: ("0xShug0/audio.cpp", None))
     _write_record(
         managed.tree,
@@ -144,9 +149,26 @@ def test_a_tag_that_extends_the_offered_one_is_another_release(managed, monkeypa
     assert aupd.chained_phase_plan()["status"]["update_size_bytes"] == 5
 
 
-def test_the_size_adds_the_cuda_runtime_zip(managed, monkeypatch):
+def _windows_pc(
+    monkeypatch,
+    *,
+    torch_cuda,
+    torch_has_runtime = False,
+):
+    """An x64 PC with Windows and no llama.cpp to share with; torch_cuda None: no torch, so NVIDIA's wheels bring CUDA."""
+    installer = aupd._installer()
     monkeypatch.setattr(aupd.platform, "system", lambda: "Windows")
     monkeypatch.setattr(aupd.platform, "machine", lambda: "AMD64")
+    monkeypatch.setattr(installer, "sys", SimpleNamespace(**{**vars(sys), "platform": "win32"}))
+    monkeypatch.setattr(installer, "torch_cuda_major", lambda: torch_cuda)
+    monkeypatch.setattr(
+        installer, "torch_provides_cuda_runtime", lambda _major, cufft = True: torch_has_runtime
+    )
+    monkeypatch.setattr(installer, "_llama_cpp_install", lambda: (None, None))
+
+
+def test_the_size_adds_the_cuda_runtime_zip(managed, monkeypatch):
+    _windows_pc(monkeypatch, torch_cuda = 12)
     _write_record(
         managed.tree,
         asset = "audio-v0.9.0-unsloth.1-bin-windows-x64-cuda12.8.zip",
@@ -168,7 +190,9 @@ def test_update_size_uses_the_matching_architecture_runtime_in_a_mixed_release(
 ):
     monkeypatch.setattr(aupd.platform, "system", lambda: "Windows")
     monkeypatch.setattr(aupd.platform, "machine", lambda: arch)
-    monkeypatch.setattr(aupd._installer(), "torch_provides_cuda_runtime", lambda _major: False)
+    monkeypatch.setattr(
+        aupd._installer(), "torch_provides_cuda_runtime", lambda _major, cufft = True: False
+    )
     _write_record(
         managed.tree,
         asset = f"audio-v0.9.0-unsloth.1-bin-windows-{arch}-cuda13.zip",
@@ -185,13 +209,15 @@ def test_update_size_uses_the_matching_architecture_runtime_in_a_mixed_release(
     assert size == (300_000_000 if arch == "arm64" else 400_000_000)
 
 
-@pytest.mark.parametrize("torch_has_runtime", [False, True])
-def test_the_cuda_runtime_zip_follows_the_current_torch(managed, monkeypatch, torch_has_runtime):
-    monkeypatch.setattr(aupd.platform, "system", lambda: "Windows")
-    monkeypatch.setattr(aupd.platform, "machine", lambda: "AMD64")
-    monkeypatch.setattr(
-        aupd._installer(), "torch_provides_cuda_runtime", lambda major: torch_has_runtime
-    )
+@pytest.mark.parametrize(
+    "torch_cuda, torch_has_runtime, size",
+    [(12, False, 700_000_000), (12, True, 400_000_000), (None, False, 400_000_000)],
+    ids = ["torch_without_it", "torch_has_it", "no_torch"],
+)
+def test_the_cuda_runtime_zip_follows_the_current_torch(
+    managed, monkeypatch, torch_cuda, torch_has_runtime, size
+):
+    _windows_pc(monkeypatch, torch_cuda = torch_cuda, torch_has_runtime = torch_has_runtime)
     # The record says nothing about the runtime zip: what the installer does now decides the size.
     _write_record(
         managed.tree,
@@ -199,8 +225,7 @@ def test_the_cuda_runtime_zip_follows_the_current_torch(managed, monkeypatch, to
         accelerator = "cuda",
         accelerator_request = "cuda",
     )
-    size = aupd.chained_phase_plan()["status"]["update_size_bytes"]
-    assert size == (400_000_000 if torch_has_runtime else 700_000_000)
+    assert aupd.chained_phase_plan()["status"]["update_size_bytes"] == size
 
 
 def test_another_repos_cuda_bundle_is_sized_like_the_installer_picks(managed, monkeypatch):
@@ -390,6 +415,102 @@ def test_a_host_the_newest_release_does_not_cover_has_no_prebuilt(managed, monke
     # The same release covers a Windows host.
     monkeypatch.setattr(aupd.platform, "system", lambda: "Windows")
     assert aupd.chained_phase_plan()["update_available"] is True
+
+
+def _manifest_settled(timeout = 5.0):
+    deadline = time.monotonic() + timeout
+    while aupd._manifest_fetching and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not aupd._manifest_fetching
+
+
+@pytest.mark.parametrize("glibc, offered", [("2.31", False), ("2.35", True)])
+@pytest.mark.parametrize("installed", [True, False])
+def test_a_host_below_the_manifest_glibc_floor_is_not_offered_the_runtime(
+    managed, monkeypatch, glibc, offered, installed
+):
+    managed.state.manifest = {
+        "assets": [
+            {"name": name, "min_os": "windows-10" if "-windows-" in name else "glibc-2.35"}
+            for name in _ASSETS
+        ]
+    }
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(aupd.platform, "libc_ver", lambda: ("glibc", glibc))
+    if not installed:
+        monkeypatch.setattr(audio_cpp_server, "find_audio_cpp_server_binary", lambda: None)
+    _write_record(managed.tree, accelerator = "vulkan", accelerator_request = "auto")
+    plan = aupd.chained_phase_plan()
+    assert plan["update_available"] is offered
+    assert (plan["phase"] is not None) is offered
+    if not offered:
+        assert plan["skip_reason"] == ("no_prebuilt" if installed else "not_installed")
+
+
+@pytest.mark.parametrize("glibc, offered", [("2.31", False), ("2.35", True), ("2.39", True)])
+@pytest.mark.parametrize(
+    "accelerator, request_", [("cpu", "cpu"), ("cpu", "auto"), ("cuda", "auto")]
+)
+def test_the_offer_needs_only_one_bundle_this_host_can_run(
+    managed, monkeypatch, glibc, offered, accelerator, request_
+):
+    floors = {
+        f"audio-{_LATEST}-bin-ubuntu-x64-cpu-portable.tar.gz": "glibc-2.39",
+        f"audio-{_LATEST}-bin-ubuntu-x64-cuda12.8.tar.gz": "glibc-2.35",
+        f"audio-{_LATEST}-bin-ubuntu-x64-cuda13.0.tar.gz": "glibc-2.39",
+        f"audio-{_LATEST}-bin-ubuntu-arm64-cpu.tar.gz": "glibc-2.28",
+        f"audio-{_LATEST}-bin-windows-x64-cpu.zip": "windows-10",
+    }
+    managed.state.assets = dict.fromkeys(floors, 1)
+    managed.state.manifest = {"assets": [{"name": n, "min_os": f} for n, f in floors.items()]}
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(aupd.platform, "libc_ver", lambda: ("glibc", glibc))
+    _write_record(managed.tree, accelerator = accelerator, accelerator_request = request_)
+    assert aupd.chained_phase_plan()["update_available"] is offered
+
+
+@pytest.mark.parametrize(
+    "system, libc", [("Darwin", ("", "")), ("Windows", ("", "")), ("Linux", ("", ""))]
+)
+def test_hosts_without_a_glibc_floor_never_fetch_the_manifest(managed, monkeypatch, system, libc):
+    calls = []
+    monkeypatch.setattr(aupd._installer(), "_release_index", lambda repo, tag: calls.append(tag))
+    monkeypatch.setattr(aupd.platform, "system", lambda: system)
+    monkeypatch.setattr(aupd.platform, "libc_ver", lambda: libc)
+    monkeypatch.setattr(aupd._installer(), "resolve_release_asset", lambda names, **kw: names[0])
+    assert aupd.chained_phase_plan()["update_available"] is True
+    assert calls == [] and not aupd._manifest_fetching
+
+
+@pytest.mark.parametrize("hang", [False, True])
+def test_the_manifest_lookup_never_blocks_the_status_poll(managed, monkeypatch, hang):
+    calls = []
+    release = threading.Event()
+
+    def unreachable(repo, tag):
+        calls.append((repo, tag))
+        if hang:
+            release.wait(30)
+        raise OSError("timed out")
+
+    monkeypatch.setattr(aupd._installer(), "_release_index", unreachable)
+    monkeypatch.setattr(aupd, "_MANIFEST_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(aupd.platform, "libc_ver", lambda: ("glibc", "2.31"))
+    try:
+        for _ in range(3):
+            started = time.monotonic()
+            assert aupd.chained_phase_plan()["update_available"] is True
+            assert time.monotonic() - started < 1
+        release.set()
+        _manifest_settled()
+        assert aupd.chained_phase_plan()["update_available"] is True
+        assert calls == [(_REPO, _LATEST)]
+        assert aupd.chained_phase_plan(force_refresh = True)["update_available"] is True
+        _manifest_settled()
+        assert len(calls) == 2
+    finally:
+        release.set()
 
 
 @pytest.mark.parametrize("request_, offered", [("vulkan", False), ("auto", True)])
@@ -755,7 +876,7 @@ def slots(monkeypatch):
     monkeypatch.setattr(inference, "_peek_inference_backend", lambda: state.main)
     monkeypatch.setattr(model_slots, "slots", [])
     monkeypatch.setattr(model_slots, "stuck", [])
-    monkeypatch.setattr(model_slots, "drop", lambda slot: dropped.append(slot))
+    monkeypatch.setattr(model_slots, "drop", lambda slot, *_: dropped.append(slot))
     return state
 
 
@@ -881,3 +1002,30 @@ def test_a_first_install_runs_and_the_runtime_is_found_after(run_env, managed, m
     assert "--accelerator" not in run_env.calls["cmd"]
     assert aupd.chained_phase_plan()["skip_reason"] == "up_to_date"
     assert aupd.get_installed_audio_cpp_version() == _LATEST
+
+
+@pytest.mark.parametrize("shared", [True, False])
+def test_arm64_update_size_counts_only_cufft_beside_llama_cpps_runtime(
+    managed, monkeypatch, tmp_path, shared
+):
+    monkeypatch.setattr(aupd.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(aupd.platform, "machine", lambda: "arm64")
+    installer = aupd._installer()
+    monkeypatch.setattr(installer, "torch_provides_cuda_runtime", lambda _major, cufft = True: False)
+    names = ("cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll")
+    for name in names if shared else names[:1]:
+        (tmp_path / name).write_bytes(b"dll")
+    monkeypatch.setattr(installer, "_llama_cpp_install", lambda: (13, tmp_path))
+    _write_record(
+        managed.tree,
+        asset = "audio-v0.9.0-unsloth.1-bin-windows-arm64-cuda13.zip",
+        accelerator = "cuda",
+        accelerator_request = "cuda",
+    )
+    managed.state.assets = {
+        f"audio-{_LATEST}-bin-windows-arm64-cuda13.zip": 100_000_000,
+        f"audio-{_LATEST}-cudart-windows-arm64-cuda13.zip": 300_000_000,
+        f"audio-{_LATEST}-cufft-windows-arm64-cuda13.zip": 150_000_000,
+    }
+    size = aupd.chained_phase_plan()["status"]["update_size_bytes"]
+    assert size == (250_000_000 if shared else 400_000_000)

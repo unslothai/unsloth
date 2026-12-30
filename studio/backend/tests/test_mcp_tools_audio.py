@@ -8,6 +8,7 @@ import pytest
 from fastapi.responses import JSONResponse, Response
 
 from models.inference import AudioRunRequest
+from studio_mcp import loading
 
 from .mcp_harness import (
     REMOTE,
@@ -325,8 +326,6 @@ SEGMENTS = [
 UNTIMED = {key: value for key, value in VERBOSE.items() if key != "segments"}
 
 
-# A text-only answer reports the language asked for; timestamps ask for verbose_json and always
-# come back as a list, empty when the route timed no speech.
 @pytest.mark.parametrize(
     "answer,model,timestamps,segments",
     [
@@ -503,6 +502,16 @@ def test_a_shared_whisper_id_runs_on_the_engine_holding_it(monkeypatch, audio):
     assert bodies(studio, "/api/inference/audio/transcribe/source")[0]["engine"] == "gguf"
 
 
+def test_a_whisper_id_downloaded_for_whisper_cpp_is_not_downloaded_again():
+    status = {
+        "transformers": stt_state(models = [WHISPER]),
+        "gguf": stt_state(downloaded = [WHISPER], models = [WHISPER], available = True),
+    }
+    assert loading.stt_engine(status, WHISPER) == "gguf"
+    status["gguf"]["available"] = False
+    assert loading.stt_engine(status, WHISPER) == "transformers"
+
+
 CITRINET = "audio-cpp/audio.cpp-gguf/Citrinet-ASR-GGUF"
 ASR_CATALOG = ("GET", "/api/inference/audio/catalog")
 
@@ -624,3 +633,16 @@ def test_a_slow_song_sends_a_heartbeat_and_still_returns_its_clip(monkeypatch):
     assert result["structuredContent"]["clips"][0]["id"] == "clip-1"
     assert len(progress) >= 2
     assert all(p["message"].startswith("Generating audio") for p in progress)
+
+
+def test_options_are_checked_against_the_speech_model_kept_beside_the_chat_model(monkeypatch):
+    chat = {"active_model": "unsloth/Qwen-GGUF", "serving": ["unsloth/Qwen-GGUF", "org/Speech"]}
+    speech = {**CUSTOM_VOICE, "active_model": "org/Speech", "is_audio": True}
+
+    def status(request, body):
+        return speech if request.query_params.get("model") == "org/Speech" else chat
+
+    args = {"workflow": "speak", "text": "Hi", "options": {"voice": "Bob"}}
+    result, studio = _generate(monkeypatch, args, routes = {("GET", "/api/inference/status"): status})
+    assert result["isError"] is True and "'Bob' is not one of" in result["content"][0]["text"]
+    assert bodies(studio, "/v1/audio/run") == []

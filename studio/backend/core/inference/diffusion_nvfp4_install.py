@@ -1,35 +1,72 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""On-demand FlashInfer install for NVFP4 loads; pins exact versions, never moves torch, rolls back."""
-
 from __future__ import annotations
 
 import ast
 import contextlib
 import importlib
 import os
+import re
 import shutil
 import subprocess
 import weakref
 import sys
 import tempfile
 import threading
+from dataclasses import dataclass
 from typing import Any, Callable, Optional
 from .rocm_bf16 import is_rocm_torch
 
 # auto (default) / 1 installs flashinfer when an NVFP4 load needs it; 0 never installs.
 FLASHINFER_INSTALL_ENV = "UNSLOTH_NVFP4_FLASHINFER_INSTALL"
 
-# The version the dispatch allowlist and the op fakes were read against. Exact, never a floor.
-FLASHINFER_VERSION = "0.6.6"
 FLASHINFER_PACKAGE = "flashinfer-python"
 FLASHINFER_JIT_CACHE_PACKAGE = "flashinfer-jit-cache"
 FLASHINFER_CUBIN_PACKAGE = "flashinfer-cubin"
 FLASHINFER_JIT_CACHE_INDEX = "https://flashinfer.ai/whl/{tag}"
-FLASHINFER_JIT_CACHE_CUDA = ((12, 8), (12, 9), (13, 0))
 
-# Short-timeout HEAD: a host with no route refuses in seconds, not minutes of pip retries.
+
+@dataclass(frozen = True)
+class FlashinferRelease:
+    version: str
+    jit_cache_cuda: tuple[tuple[int, int], ...]
+    # 0.7+ ships the kernels per arch as flashinfer-jit-cache-<arch>; flashinfer-jit-cache is a shim.
+    split_providers: bool
+    # An installed dependency below its floor is pinned, so the release is skipped.
+    dependency_floors: tuple[tuple[str, tuple[int, ...]], ...] = ()
+    # Hold a fresh nvidia-cutlass-dsl to the hub FA4 range; only a release that accepts it can.
+    holds_cutlass_dsl: bool = False
+    size_hint: str = ""
+
+
+# Newest first, exact pins: the dispatch allowlist and op fakes were read against each version.
+FLASHINFER_RELEASES = (
+    FlashinferRelease(
+        "0.7.3",
+        ((12, 9), (13, 0), (13, 4)),
+        split_providers = True,
+        dependency_floors = (
+            ("nvidia-cutlass-dsl", (4, 8)),
+            ("apache-tvm-ffi", (0, 1, 11)),
+            ("nvidia-cudnn-frontend", (1, 32)),
+        ),
+        size_hint = "about 350 MB",
+    ),
+    # 0.7.x has no cu128 jit-cache.
+    FlashinferRelease(
+        "0.6.6",
+        ((12, 8), (12, 9), (13, 0)),
+        split_providers = False,
+        holds_cutlass_dsl = True,
+        size_hint = "about 1.5 GB",
+    ),
+)
+FLASHINFER_VERSION = FLASHINFER_RELEASES[0].version
+FLASHINFER_VERSIONS = tuple(release.version for release in FLASHINFER_RELEASES)
+FLASHINFER_JIT_CACHE_CUDA = FLASHINFER_RELEASES[0].jit_cache_cuda
+FLASHINFER_JIT_CACHE_ARCH = {(10, 0): "sm100a", (10, 3): "sm103a", (12, 0): "sm120f"}
+
 _PYPI_PROBE_URL = "https://pypi.org/simple/flashinfer-python/"
 _CUSTOM_INDEX_ENVS = ("UV_INDEX_URL", "UV_DEFAULT_INDEX", "PIP_INDEX_URL")
 # uv ranks these above its default index and stops at the first that has a package; pip never reads them.
@@ -40,10 +77,9 @@ _INSTALL_TIMEOUT_S = 1800
 _VERIFY_TIMEOUT_S = 300
 
 _INSTALL_LOCK = threading.Lock()
-# Outcome of this process's one install; policy refusals are not recorded, so a changed env can still install.
+# This process's one install outcome; policy refusals aren't recorded, so a changed env can still install.
 _OUTCOME: Optional[tuple[bool, str]] = None
 _LAST_REASON: Optional[str] = None
-# Per backend object, so each status route reports its own model's reason.
 _REASONS: "weakref.WeakKeyDictionary[Any, Optional[str]]" = weakref.WeakKeyDictionary()
 
 StatusCb = Optional[Callable[[str], None]]
@@ -55,12 +91,10 @@ def install_env() -> str:
 
 
 def last_install_reason() -> Optional[str]:
-    """Why flashinfer is not serving NVFP4 here, as the last ensure call saw it; None when it is."""
     return _LAST_REASON
 
 
 def _cached_preflight_failure(index: Optional[int] = None) -> Optional[str]:
-    """A memoised failed preflight, without running one; ``index`` limits it to that device."""
     try:
         from . import diffusion_nvfp4_ops as ops
         with ops._PREFLIGHT_LOCK:
@@ -72,7 +106,7 @@ def _cached_preflight_failure(index: Optional[int] = None) -> Optional[str]:
     for record in records:
         if isinstance(record, dict) and not record.get("ok"):
             return f"flashinfer preflight failed: {record.get('reason', 'unknown')}"
-    # A transient (allocation) failure is not memoised, yet it may be what put the resident model on torchao.
+    # A transient failure is not memoised, yet it may have put the resident model on torchao.
     transient = (
         [ops._PREFLIGHT_TRANSIENT.get(index)]
         if index is not None
@@ -85,7 +119,6 @@ def _cached_preflight_failure(index: Optional[int] = None) -> Optional[str]:
 
 
 def _cuda_index(device: Any) -> Optional[int]:
-    """The CUDA index a load targets, or None when it cannot be told without guessing."""
     if isinstance(device, int):
         return device
     try:
@@ -109,7 +142,7 @@ def record_install_reason(
     reason: Optional[str],
     device: Any = None,
 ) -> None:
-    """Bind an ensure outcome to ``owner``; call after the swap so a cancelled load cannot relabel it."""
+    """Call after the swap so a cancelled load cannot relabel the owner."""
     if owner is None:
         return
     try:
@@ -119,7 +152,6 @@ def record_install_reason(
 
 
 def nvfp4_backend_fields(backend: Optional[str], owner: Any = None) -> dict:
-    """Status keys for a loaded NVFP4 denoiser: its backend and, on torchao, why flashinfer is not serving it."""
     reason = None
     from .diffusion_nvfp4_flag import nvfp4_diffusion_enabled
 
@@ -133,7 +165,6 @@ def nvfp4_backend_fields(backend: Optional[str], owner: Any = None) -> dict:
 
 
 def reset_install_state() -> None:
-    """Forget the per-process outcome. For tests."""
     global _OUTCOME, _LAST_REASON
     with _INSTALL_LOCK:
         _OUTCOME = None
@@ -175,7 +206,6 @@ ENV_LOCK_TIMEOUT_S = 900.0
 
 
 def _env_lock_path() -> str:
-    """One lock file per environment: next to its site-packages when writable, else in a per-user temp folder."""
     import hashlib
 
     from utils.paths.private_tmp import private_tmp_dir
@@ -189,7 +219,7 @@ def _env_lock_path() -> str:
 
 @contextlib.contextmanager
 def _env_install_lock(timeout: float = ENV_LOCK_TIMEOUT_S):
-    """Hold the cross-process install lock; False on timeout, True unlocked when filelock is missing."""
+    """Yields False on timeout, and True without a lock when filelock is missing."""
     try:
         from filelock import FileLock, Timeout
     except ImportError:
@@ -208,12 +238,11 @@ def _env_install_lock(timeout: float = ENV_LOCK_TIMEOUT_S):
 
 
 def _await_inflight_install(wait: bool = True) -> bool:
-    """Wait out another process's flashinfer install here: importing mid-install misses the jit-cache for life.
-    False when it outlived the wait; ``wait=False`` tries once."""
+    """Importing during another process's install misses the jit-cache for this process's life."""
     if "flashinfer" in sys.modules:
         return True
     installed = _dist_version(FLASHINFER_PACKAGE)
-    if installed is None or installed.split("+", 1)[0] != FLASHINFER_VERSION:
+    if installed is None or installed.split("+", 1)[0] not in FLASHINFER_VERSIONS:
         return True
     with _env_install_lock() if wait else _env_install_lock(0) as held:
         return held
@@ -240,7 +269,6 @@ def _canonical(name: str) -> str:
 
 
 def installed_distributions() -> dict[str, str]:
-    """``{canonical name: version}`` for every distribution this interpreter can see."""
     from importlib.metadata import distributions
 
     importlib.invalidate_caches()
@@ -258,7 +286,6 @@ def installed_distributions() -> dict[str, str]:
 
 
 def _host_refusal(device: Any) -> Optional[str]:
-    """Why this host cannot run the flashinfer NVFP4 kernels at all, or None."""
     if not sys.platform.startswith("linux"):
         return f"flashinfer publishes Linux wheels only (this host is {sys.platform})"
     try:
@@ -291,21 +318,95 @@ def _parse_cuda(version: Optional[str]) -> Optional[tuple[int, int]]:
         return None
 
 
-def jit_cache_tag(cuda_version: Optional[str]) -> Optional[str]:
-    """The ``cuXYZ`` jit-cache index: same major, newest minor <= running (minor compat only), or None."""
+def jit_cache_tag(
+    cuda_version: Optional[str], available: tuple[tuple[int, int], ...] = FLASHINFER_JIT_CACHE_CUDA
+) -> Optional[str]:
     running = _parse_cuda(cuda_version)
     if running is None:
         return None
-    usable = [c for c in FLASHINFER_JIT_CACHE_CUDA if c[0] == running[0] and c[1] <= running[1]]
+    usable = [c for c in available if c[0] == running[0] and c[1] <= running[1]]
     if not usable:
         return None
     major, minor = max(usable)
     return f"cu{major}{minor}"
 
 
-def _jit_cache_version(tag: Optional[str]) -> Optional[str]:
-    """The exact ``flashinfer-jit-cache`` version for a ``cuXYZ`` tag, local segment included."""
-    return None if tag is None else f"{FLASHINFER_VERSION}+{tag}"
+def _jit_cache_version(tag: Optional[str], version: str = FLASHINFER_VERSION) -> Optional[str]:
+    return None if tag is None else f"{version}+{tag}"
+
+
+def jit_cache_provider(release: FlashinferRelease, capability: Any) -> Optional[str]:
+    if not release.split_providers:
+        return None
+    try:
+        arch = FLASHINFER_JIT_CACHE_ARCH.get(tuple(int(c) for c in capability))
+    except Exception:  # noqa: BLE001
+        return None
+    return f"{FLASHINFER_JIT_CACHE_PACKAGE}-{arch}" if arch else None
+
+
+def _nvfp4_capabilities(device: Any) -> list[tuple[int, int]]:
+    """Covers every visible NVFP4-capable card, as a later load on another arch finds flashinfer importable."""
+    from .diffusion_nvfp4_ops import NVFP4_FLASHINFER_CAPS, _device_capability
+
+    caps: list[tuple[int, int]] = []
+    first = _device_capability(device)
+    if first is not None:
+        caps.append(tuple(first))
+    try:
+        import torch
+        count = int(torch.cuda.device_count())
+    except Exception:  # noqa: BLE001 - no count means only ``device``
+        count = 0
+    for index in range(count):
+        cap = _device_capability(index)
+        if cap is not None and tuple(cap) in NVFP4_FLASHINFER_CAPS and tuple(cap) not in caps:
+            caps.append(tuple(cap))
+    return caps
+
+
+def _version_tuple(version: Optional[str]) -> tuple[int, ...]:
+    out = []
+    for part in str(version or "").split("+", 1)[0].split("."):
+        match = re.match(r"\d+", part)
+        if match is None:
+            break
+        out.append(int(match.group(0)))
+        if match.end() != len(part):
+            break
+    return tuple(out)
+
+
+def _held_below_floor(release: FlashinferRelease, dists: dict[str, str]) -> Optional[str]:
+    for name, floor in release.dependency_floors:
+        have = dists.get(name)
+        if have is not None and _version_tuple(have) < floor:
+            return f"{name}>={'.'.join(map(str, floor))} (installed {have})"
+    return None
+
+
+def select_release(
+    cuda_version: Optional[str], capability: Any, dists: dict[str, str]
+) -> tuple[Optional[FlashinferRelease], Optional[str], str]:
+    """Returns (release, jit-cache tag, note); a release without a tag means JIT."""
+    fitting: list[FlashinferRelease] = []
+    held: list[str] = []
+    for release in FLASHINFER_RELEASES:
+        below = _held_below_floor(release, dists)
+        if below is not None:
+            held.append(f"flashinfer {release.version} needs {below}")
+            continue
+        fitting.append(release)
+    for release in fitting:
+        tag = jit_cache_tag(cuda_version, release.jit_cache_cuda)
+        if tag is None:
+            continue
+        if release.split_providers and jit_cache_provider(release, capability) is None:
+            continue
+        return release, tag, "; ".join(held)
+    if fitting:
+        return fitting[0], None, "; ".join(held)
+    return None, None, "; ".join(held)
 
 
 def _same_version(a: Optional[str], b: Optional[str]) -> bool:
@@ -319,7 +420,6 @@ def _same_version(a: Optional[str], b: Optional[str]) -> bool:
 
 
 def _nvcc_available() -> bool:
-    """What flashinfer's JIT would find: CUDA_HOME first, then PATH, then the default toolkit."""
     for root in (os.environ.get("CUDA_HOME"), os.environ.get("CUDA_PATH")):
         if root and os.path.isfile(os.path.join(root, "bin", "nvcc")):
             return True
@@ -327,7 +427,7 @@ def _nvcc_available() -> bool:
 
 
 def _reachable(url: str) -> bool:
-    """A HEAD answered; a failed TLS handshake still proves a route (the installer's trust settings decide TLS)."""
+    """A failed TLS handshake still proves a route; the installer's trust settings decide TLS."""
     import ssl
     import urllib.error
     import urllib.request
@@ -344,7 +444,7 @@ def _reachable(url: str) -> bool:
 
 
 def _torch_probe(timeout: int = 60) -> Optional[dict]:
-    """The resident torch as a FRESH interpreter sees it; the running one would never show drift."""
+    """Uses a fresh interpreter: the running one would never show torch drift."""
     try:
         from utils.wheel_utils import probe_torch_wheel_env
         return probe_torch_wheel_env(timeout = timeout)
@@ -376,7 +476,6 @@ _FALSE = ("0", "n", "no", "f", "false", "off")
 
 
 def _flag(value: Any) -> Optional[bool]:
-    """A pip / uv boolean setting; None when unset or unreadable."""
     if isinstance(value, bool):
         return value
     text = str(value if value is not None else "").strip().lower()
@@ -384,7 +483,6 @@ def _flag(value: Any) -> Optional[bool]:
 
 
 def _pip_settings(run: Callable[..., Any]) -> dict[str, str]:
-    """pip's effective ``install`` options (env over ``[install]`` over ``[global]``); empty when pip cannot answer."""
     try:
         result = run(
             [sys.executable, "-m", "pip", "config", "list"],
@@ -422,7 +520,7 @@ class _Unreadable(Exception):
 
 
 def _uv_config_tables() -> Optional[list[tuple[dict, dict]]]:
-    """``(top level, [pip])`` per uv config file ``uv pip install`` reads, highest priority first; None if unparseable."""
+    """(top level, [pip]) per uv config file, highest priority first; None if unparseable."""
     explicit = (os.environ.get("UV_CONFIG_FILE") or "").strip()
     if not explicit and _flag(os.environ.get("UV_NO_CONFIG")):
         return []
@@ -495,8 +593,7 @@ _CONFIG_INDEX_KEYS = ("index", "index-url", "extra-index-url", "find-links")
 
 
 def _installer_config(uv: Optional[str], run: Callable[..., Any]) -> dict[str, Any]:
-    """Installer config beyond our flags (env + files): ``refusal`` an unhonorable setting, ``mirror`` pypi.org may
-    not be the index, ``own_index`` a default index of its own, ``unprobed`` a proxy the probe would not use."""
+    """mirror: pypi.org may not be the index; unprobed: a proxy the probe would not use."""
     config: dict[str, Any] = {
         "refusal": None,
         "mirror": False,
@@ -512,7 +609,7 @@ def _installer_config(uv: Optional[str], run: Callable[..., Any]) -> dict[str, A
         config["mirror"] = any(os.environ.get(v) for v in _CUSTOM_INDEX_ENVS + _UV_INDEX_ENVS)
         tables = _uv_config_tables()
         if tables is None:
-            # A config file this interpreter cannot read may name a mirror; the installer decides, not pypi.org.
+            # An unreadable config file may name a mirror, so the installer decides, not pypi.org.
             config["mirror"] = True
             return config
 
@@ -548,7 +645,7 @@ def _installer_config(uv: Optional[str], run: Callable[..., Any]) -> dict[str, A
                 "uv is configured to install into a target directory, not this environment",
             ),
             (_first("prefix"), "uv is configured to install into a prefix, not this environment"),
-            # A same-version replacement is invisible to the version-only drift check, so it cannot be rolled back.
+            # The version-only drift check cannot see a same-version replacement, so it cannot be rolled back.
             (
                 _flag(_first("reinstall")) or _first("reinstall-package"),
                 "uv is configured to reinstall packages, which could replace installed ones unchecked",
@@ -604,10 +701,10 @@ def _installer_prefix(
     *,
     own_index: bool = False,
 ) -> list[str]:
-    """The install command up to its packages; ``index_url`` replaces any mirror (uv refuses a repeated --index-url)."""
+    """index_url replaces any mirror: uv refuses a repeated --index-url."""
     if uv:
         cmd = [uv, "pip", "install", "--python", sys.executable]
-        # uv ignores pip-only mirrors (and pip uv's, below); the preflight skipped pypi.org because one is configured.
+        # uv ignores pip-only mirrors, so pass pip's index explicitly.
         pip_index = (os.environ.get("PIP_INDEX_URL") or "").strip()
         if (
             index_url is None
@@ -631,7 +728,7 @@ def _installer_prefix(
     if index_url is not None:
         cmd += ["--index-url", index_url]
         if uv:
-            # --index outranks configured indexes; under uv's first-index strategy one listing jit-cache hides ours.
+            # Under uv's first-index strategy a configured index listing jit-cache hides ours; --index outranks it.
             cmd += ["--index", index_url]
     return cmd
 
@@ -643,7 +740,7 @@ def _uninstall_cmd(uv: Optional[str], names: list[str]) -> list[str]:
 
 
 def _pinnable(dists: dict[str, str]) -> dict[str, str]:
-    """Distributions a constraints file can hold; non-PEP 440 versions are dropped so the file stays valid."""
+    """Non-PEP 440 versions are dropped so the constraints file stays valid."""
     try:
         from packaging.version import InvalidVersion, Version
     except Exception:  # noqa: BLE001
@@ -663,7 +760,6 @@ _CUTLASS_DSL_CONSTRAINT = "nvidia-cutlass-dsl>=4.4,<4.6"
 
 
 def _write_constraints(pins: dict[str, str]) -> str:
-    """Every installed distribution at its exact version (see ``_pinnable``)."""
     lines = [f"{name}=={version}\n" for name, version in sorted(_pinnable(pins).items())]
     fd, path = tempfile.mkstemp(prefix = "unsloth_flashinfer_", suffix = ".txt")
     with os.fdopen(fd, "w", encoding = "utf-8") as fh:
@@ -675,7 +771,7 @@ def _write_constraints(pins: dict[str, str]) -> str:
         return path
 
 
-# Env index sources the jit-cache step drops: under uv's first-index strategy they can hide the pinned index.
+# Index env vars the jit-cache step drops: under uv's first-index strategy they can hide the pinned index.
 _INDEX_SOURCE_ENVS = (
     "UV_INDEX",
     "UV_EXTRA_INDEX_URL",
@@ -688,13 +784,11 @@ _INDEX_SOURCE_ENVS = (
 )
 
 
-# pip transport settings (proxy, CA) the jit-cache step keeps once pip.conf is skipped.
 _PIP_TRANSPORT_SETTINGS = ("proxy", "cert", "client-cert", "trusted-host", "timeout", "retries")
 
 
 def _pinned_index_env(pip_settings: Optional[dict[str, str]] = None) -> dict[str, str]:
-    """The jit-cache step's env: pip.conf is skipped (its extra indexes could beat the pinned one) and the transport
-    settings in ``pip_settings`` are re-exported."""
+    """Skips pip.conf (extra indexes could beat the pinned one); re-exports transport settings."""
     env = _child_env()
     for name in _INDEX_SOURCE_ENVS:
         env.pop(name, None)
@@ -733,22 +827,44 @@ def _run(
     return getattr(result, "returncode", 1) == 0, output.strip()[-2000:]
 
 
-def _verify_child(run: Callable[..., Any]) -> tuple[bool, str]:
-    """``import flashinfer`` in a fresh interpreter, which is where the next process will do it."""
-    code = (
-        "import flashinfer, sys; "
-        "sys.stdout.write(str(getattr(flashinfer, '__version__', 'unknown')))"
-    )
-    ok, output = _run(run, [sys.executable, "-c", code], _VERIFY_TIMEOUT_S)
+_VERIFY_CODE = (
+    "import flashinfer, sys\n"
+    "names = ''\n"
+    "try:\n"
+    "    from flashinfer.jit import env as _env\n"
+    "    names = ','.join(sorted(str(p.distribution) for p in getattr(_env, 'FLASHINFER_AOT_PROVIDERS', ())))\n"
+    "except Exception:\n"
+    "    pass\n"
+    "sys.stdout.write('providers=' + names + '\\n' + str(getattr(flashinfer, '__version__', 'unknown')))\n"
+)
+
+
+def _verify_child(
+    run: Callable[..., Any],
+    version: str = FLASHINFER_VERSION,
+    providers: tuple[str, ...] = (),
+) -> tuple[bool, str]:
+    """A split release must list each provider: flashinfer ignores a mismatched one and would JIT its kernels."""
+    ok, output = _run(run, [sys.executable, "-c", _VERIFY_CODE], _VERIFY_TIMEOUT_S)
     if not ok:
         return False, f"import flashinfer failed after the install: {_quoted(output, 300)}"
-    version = output.strip().splitlines()[-1] if output.strip() else ""
-    if version != FLASHINFER_VERSION:
+    lines = output.strip().splitlines() if output.strip() else []
+    got = lines[-1].strip() if lines else ""
+    if got != version:
         return (
             False,
-            f"flashinfer imported as {version or 'unknown'}, expected {FLASHINFER_VERSION}",
+            f"flashinfer imported as {got or 'unknown'}, expected {version}",
         )
-    return True, version
+    listed = next((ln.split("=", 1)[1] for ln in lines if ln.startswith("providers=")), "")
+    loaded = {_canonical(n) for n in listed.split(",") if n}
+    missing = [p for p in providers if _canonical(p) not in loaded]
+    if missing:
+        return (
+            False,
+            f"flashinfer {version} imported but did not load the {', '.join(missing)} prebuilt kernels"
+            f" (providers: {listed or 'none'})",
+        )
+    return True, got
 
 
 def _drift(before: dict[str, str], after: dict[str, str]) -> dict[str, tuple[str, Optional[str]]]:
@@ -756,8 +872,6 @@ def _drift(before: dict[str, str], after: dict[str, str]) -> dict[str, tuple[str
 
 
 def _reported_installs(output: str) -> set[str]:
-    """Canonical names the installer says it installed: uv's `` + name==version`` lines, pip's
-    ``Successfully installed name-version ...``."""
     names: set[str] = set()
     for line in output.splitlines():
         line = line.strip()
@@ -771,7 +885,6 @@ def _reported_installs(output: str) -> set[str]:
 
 
 def _requirement_closure(roots: set[str], candidates: set[str]) -> set[str]:
-    """``roots`` plus installed dependencies within ``candidates``, for an install that reported nothing."""
     from importlib.metadata import distribution
 
     try:
@@ -805,7 +918,7 @@ def _requirement_closure(roots: set[str], candidates: set[str]) -> set[str]:
 
 
 def _quoted(output: str, limit: int) -> str:
-    """Installer output for a reason or log line: index URLs can carry credentials the user must not see."""
+    """Index URLs in installer output can carry credentials."""
     from utils.log_redaction import redact_log_text
     return redact_log_text(" ".join(str(output).split())[-limit:])
 
@@ -818,14 +931,16 @@ def _rollback(
     own_index: bool = False,
     reported: Optional[set[str]] = None,
     unreported_step: bool = False,
+    providers: tuple[str, ...] = (),
 ) -> str:
-    """Remove what this install reported adding and restore what it moved; returns a one-line summary."""
     after = installed_distributions()
     new = set(after) - set(before)
     ours = set(reported or ()) & new
     if not ours or unreported_step:
-        # A step that died without its summary may have half-installed what no report names.
-        ours |= _requirement_closure({FLASHINFER_PACKAGE, FLASHINFER_JIT_CACHE_PACKAGE}, new)
+        # A step that died without its summary may have half-installed unreported packages.
+        roots = {FLASHINFER_PACKAGE, FLASHINFER_JIT_CACHE_PACKAGE}
+        roots |= {_canonical(p) for p in providers}
+        ours |= _requirement_closure(roots, new)
     added = sorted(ours)
     if new - ours and logger is not None:
         logger.info(
@@ -834,10 +949,10 @@ def _rollback(
         )
     moved = _drift(before, after)
     if reported and not unreported_step:
-        # Revert only what our installer reported: concurrent changes by another installer are not ours.
+        # Changes our installer did not report may belong to another installer.
         moved = {name: change for name, change in moved.items() if name in reported}
     elif unreported_step:
-        # No report: constraints pinned everything, so only unpinnable packages can be ours.
+        # Constraints pinned everything else, so only unpinnable packages can be ours.
         pinned = _pinnable(before)
         moved = {name: change for name, change in moved.items() if name not in pinned}
     notes = []
@@ -852,7 +967,6 @@ def _rollback(
                 "" if ok else f": {_quoted(output, 500)}",
             )
     if moved:
-        # --no-deps: restore exactly these, and nothing a resolver would pull back in.
         specs = [f"{name}=={old}" for name, (old, _new) in sorted(moved.items())]
         ok, output = _run(
             run,
@@ -868,50 +982,66 @@ def _rollback(
 def _install(
     device: Any, logger: Any, status_cb: StatusCb, run: Callable[..., Any]
 ) -> tuple[bool, str, bool]:
-    """The install itself, called under ``_INSTALL_LOCK``. ``(ok, reason, memoise)``."""
     torch_before = _torch_probe()
     if not torch_before or not torch_before.get("cuda_version"):
-        # Transient on a loaded box (the probe has a timeout), so not memoised.
+        # The probe can time out on a loaded box, so not memoised.
         return False, "flashinfer not installed: the resident torch could not be probed", False
-    tag = jit_cache_tag(torch_before.get("cuda_version"))
+    from .diffusion_nvfp4_ops import _device_capability
+
+    capability = _device_capability(device)
+    release, tag, held = select_release(
+        torch_before.get("cuda_version"), capability, installed_distributions()
+    )
+    if release is None:
+        return (
+            False,
+            f"flashinfer not installed: {held}; Unsloth does not move installed packages",
+            True,
+        )
+    version = release.version
+    providers: tuple[str, ...] = ()
+    if tag is not None:
+        found = (jit_cache_provider(release, cap) for cap in _nvfp4_capabilities(device))
+        providers = tuple(dict.fromkeys(p for p in found if p))
     if tag is None and not _nvcc_available():
         return (
             False,
             f"flashinfer not installed: no prebuilt {FLASHINFER_JIT_CACHE_PACKAGE} "
-            f"{FLASHINFER_VERSION} for CUDA {torch_before.get('cuda_version')} and no nvcc to "
+            f"{', '.join(FLASHINFER_VERSIONS)} for CUDA {torch_before.get('cuda_version')} and no nvcc to "
             "JIT-compile its kernels",
             True,
         )
-    # A stray jit-cache or cubin of another version breaks `import flashinfer`; not ours to replace.
-    for extra in (FLASHINFER_JIT_CACHE_PACKAGE, FLASHINFER_CUBIN_PACKAGE):
+    # A mismatched version shadows ours; not ours to replace.
+    extras = [FLASHINFER_JIT_CACHE_PACKAGE, FLASHINFER_CUBIN_PACKAGE, *providers]
+    for extra in extras:
         present = _dist_version(extra)
-        if present is not None and present.split("+", 1)[0] != FLASHINFER_VERSION:
+        if present is not None and present.split("+", 1)[0] != version:
             return (
                 False,
                 f"flashinfer not installed: {extra} {present} is already installed and "
-                f"flashinfer-python {FLASHINFER_VERSION} would refuse to import beside it",
+                f"flashinfer-python {version} would refuse to import beside it",
                 True,
             )
-    # flashinfer checks only the public version, so a jit-cache for another CUDA would be kept; not ours to replace.
-    cache = _dist_version(FLASHINFER_JIT_CACHE_PACKAGE)
-    if cache is not None and not _same_version(cache, _jit_cache_version(tag)):
-        return (
-            False,
-            f"flashinfer not installed: {FLASHINFER_JIT_CACHE_PACKAGE} {cache} is already installed and "
-            f"does not match CUDA {torch_before.get('cuda_version')}"
-            + (f" (expected {_jit_cache_version(tag)})" if tag else ""),
-            True,
-        )
+    # flashinfer checks only the public version, so it would keep a jit-cache for another CUDA.
+    for extra in [FLASHINFER_JIT_CACHE_PACKAGE, *providers]:
+        cache = _dist_version(extra)
+        if cache is not None and not _same_version(cache, _jit_cache_version(tag, version)):
+            return (
+                False,
+                f"flashinfer not installed: {extra} {cache} is already installed and "
+                f"does not match CUDA {torch_before.get('cuda_version')}"
+                + (f" (expected {_jit_cache_version(tag, version)})" if tag else ""),
+                True,
+            )
     uv = _uv_executable()
     config = _installer_config(uv, run)
     if config["refusal"]:
-        # Configuration, not a failure: not memoised, so a later load after it changes can still install.
         return False, f"flashinfer not installed: {config['refusal']}", False
-    # A configured mirror is the installer's to reach; probe pypi.org only when it is the index (and not proxied).
     probes = [] if config["mirror"] else [_PYPI_PROBE_URL]
     if tag is not None:
         probes.append(
-            FLASHINFER_JIT_CACHE_INDEX.format(tag = tag) + f"/{FLASHINFER_JIT_CACHE_PACKAGE}/"
+            FLASHINFER_JIT_CACHE_INDEX.format(tag = tag)
+            + f"/{providers[0] if providers else FLASHINFER_JIT_CACHE_PACKAGE}/"
         )
     if config["unprobed"]:
         probes = []
@@ -921,39 +1051,37 @@ def _install(
 
     before = installed_distributions()
     constraints = _write_constraints(before)
-    if "nvidia-cutlass-dsl" not in before:
+    if release.holds_cutlass_dsl and "nvidia-cutlass-dsl" not in before:
         try:
             with open(constraints, "a", encoding = "utf-8") as fh:
                 fh.write(_CUTLASS_DSL_CONSTRAINT + "\n")
         except OSError:
             pass
-    size_hint = " (about 1.5 GB of prebuilt kernels)" if tag else ""
+    size_hint = f" ({release.size_hint} of prebuilt kernels)" if tag and release.size_hint else ""
+    kernels = ", ".join(providers) or FLASHINFER_JIT_CACHE_PACKAGE
     _emit(
         logger,
         status_cb,
-        f"installing {FLASHINFER_PACKAGE} {FLASHINFER_VERSION}"
-        f"{f' with {FLASHINFER_JIT_CACHE_PACKAGE} for {tag}' if tag else ''} for NVFP4{size_hint}",
+        f"installing {FLASHINFER_PACKAGE} {version}"
+        f"{f' with {kernels} for {tag}' if tag else ''} for NVFP4{size_hint}",
     )
     reported: set[str] = set()
     try:
         steps = []
-        # jit-cache FIRST: an interrupted install must not leave an importable flashinfer that reads as installed.
+        # jit-cache first: an interrupted install must not leave an importable flashinfer.
         if tag is not None:
+            # The split shim requires every arch's provider, so --no-deps; the local version pins the CUDA build.
+            specs = [f"{p}=={_jit_cache_version(tag, version)}" for p in providers]
+            specs.append(f"{FLASHINFER_JIT_CACHE_PACKAGE}=={_jit_cache_version(tag, version)}")
             steps.append(
                 (
                     _installer_prefix(uv, FLASHINFER_JIT_CACHE_INDEX.format(tag = tag))
-                    + [
-                        "--only-binary",
-                        ":all:",
-                        "--no-deps",
-                        # The full local version: `==0.6.6` would accept a cache built for another CUDA.
-                        f"{FLASHINFER_JIT_CACHE_PACKAGE}=={_jit_cache_version(tag)}",
-                    ],
+                    + ["--only-binary", ":all:", "--no-deps", *specs],
                     _pinned_index_env(None if uv else config.get("pip_settings", {})),
                 )
             )
         steps.append(
-            # Constrained, not --no-deps: flashinfer needs apache-tvm-ffi; constraints keep everything present immovable.
+            # Constrained, not --no-deps: flashinfer needs apache-tvm-ffi.
             (
                 _installer_prefix(uv, own_index = config["own_index"])
                 + [
@@ -961,7 +1089,7 @@ def _install(
                     ":all:",
                     "-c",
                     constraints,
-                    f"{FLASHINFER_PACKAGE}=={FLASHINFER_VERSION}",
+                    f"{FLASHINFER_PACKAGE}=={version}",
                 ],
                 None,
             )
@@ -1001,17 +1129,23 @@ def _install(
                 else f"{torch_after.get('torch_version')} CUDA {torch_after.get('cuda_version')}",
             )
         else:
-            ok, detail = _verify_child(run)
+            ok, detail = _verify_child(run, version, providers)
             if not ok:
                 failure = detail
 
     if failure is not None:
         rolled = _rollback(
-            run, uv, before, logger, config["own_index"], reported, unreported_step = unreported_step
+            run,
+            uv,
+            before,
+            logger,
+            config["own_index"],
+            reported,
+            unreported_step = unreported_step,
+            providers = providers,
         )
         return False, f"flashinfer install rolled back ({rolled}): {failure}", True
 
-    # The dispatch fast path memoises "flashinfer missing"; forget it now that it is not.
     try:
         from . import diffusion_nvfp4_dispatch, diffusion_nvfp4_ops
         diffusion_nvfp4_dispatch.forget_availability()
@@ -1033,8 +1167,7 @@ def ensure_flashinfer_for_nvfp4(
     local_files_only: bool = False,
     owner: Any = None,
 ) -> tuple[bool, str]:
-    """See ``_ensure``. ``owner`` keys the status reason (a cancellable loader passes none and calls
-    ``record_install_reason`` after the swap). Switch off: returns at once, no import, lock, subprocess or network."""
+    """A cancellable loader passes no owner and calls record_install_reason after the swap."""
     from .diffusion_nvfp4_flag import nvfp4_diffusion_enabled
 
     if not nvfp4_diffusion_enabled():
@@ -1054,15 +1187,13 @@ def _ensure(
     run: Callable[..., Any] = subprocess.run,
     local_files_only: bool = False,
 ) -> tuple[bool, str]:
-    """Make ``import flashinfer`` work for an NVFP4 load on ``device``. ``(ok, reason)``; never raises; False leaves
-    ``select_nvfp4_backend`` on torchao."""
     global _OUTCOME
     try:
         from .diffusion_nvfp4_ops import BACKEND_TORCHAO, nvfp4_backend_env
 
         if nvfp4_backend_env() == BACKEND_TORCHAO:
             return _finish(False, "UNSLOTH_NVFP4_BACKEND=torchao", None, None)
-        # A load that may not install checks the lock once instead of waiting behind another process's download.
+        # A load that may not install must not wait behind another process's download.
         declined = (
             "local-only load"
             if local_files_only
@@ -1071,7 +1202,6 @@ def _ensure(
             else None
         )
         if not _await_inflight_install(wait = declined is None):
-            # Not memoised: a later load imports once that install has finished.
             return _finish(
                 False,
                 "flashinfer not ready: another process is still installing it into this environment"
@@ -1084,7 +1214,7 @@ def _ensure(
             return _finish(True, f"flashinfer {detail} already installed", None, None)
         installed = _dist_version(FLASHINFER_PACKAGE)
         if installed is not None:
-            # Present but broken is not repaired: the user may have built or pinned it.
+            # A broken install is not repaired: the user may have built or pinned it.
             return _finish(
                 False,
                 f"flashinfer-python {installed} is installed but does not import ({detail})",
@@ -1111,7 +1241,7 @@ def _ensure(
             return _finish(cached[0], cached[1], None, None)
         from utils.utils import hf_env_offline
 
-        # UV_OFFLINE too: the install probes PyPI and the flashinfer index before uv ever runs.
+        # The install probes the network before uv runs, so check UV_OFFLINE here.
         if hf_env_offline() or os.environ.get("UV_OFFLINE", "").strip().lower() in (
             "1",
             "true",
@@ -1125,10 +1255,9 @@ def _ensure(
                 status_cb,
             )
         with _INSTALL_LOCK:
-            # A concurrent load may have installed it while this one waited.
             if _OUTCOME is not None:
                 return _finish(_OUTCOME[0], _OUTCOME[1], None, None)
-            # The rollback diffs a snapshot, so also exclude other Studio processes installing here.
+            # The rollback diffs a snapshot, so exclude other Studio processes too.
             with _env_install_lock() as held:
                 if not held:
                     return _finish(

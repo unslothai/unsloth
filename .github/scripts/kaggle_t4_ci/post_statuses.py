@@ -1,27 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Post the commit statuses collect.py decided on, and say which ones landed.
-
-The only step holding a GitHub credential, and it holds no Kaggle one:
-collect.py judges, this posts, neither can leak the other's token. A script
-rather than a shell loop in three workflows so the record stays JSON end to end
-and each value reaches `gh` as an argument, never through a shell.
-
-THE SHA HAS TO BE EXPANDED FIRST. The slug carries an abbreviation (a full sha
-does not fit Kaggle's slug limit) and the statuses API refuses one, measured
-against a real repository:
-
-    POST /statuses/2ecb19df
-    422 "Sha must be a valid hex object ID"
-
-A sha that cannot be resolved (force-pushed away) is recorded as `unresolved`
-so the kernel is released rather than retried forever.
-
-``posted.json`` feeds collect.py --delete-collected: a kernel whose status did
-not post is KEPT on Kaggle for the next pass. That ordering (post, then delete)
-is why this is a separate step.
-"""
+"""Post collect.py's statuses in the only step with a GitHub token; a failed post keeps its kernel, a vanished sha frees it."""
 
 from __future__ import annotations
 
@@ -51,9 +31,7 @@ MISSING_MARKERS = ("no commit found",)
 
 
 def resolve_sha(repo: str, sha: str) -> tuple[str, str | None]:
-    """``("ok", full_sha)``, ``("missing", None)`` when the repository no
-    longer has the commit, or ``("error", None)`` when the lookup itself
-    failed and nothing is known about the commit."""
+    """ "missing" means the repository no longer has the commit; "error" means the lookup itself failed."""
     code, out, err = _gh(["api", f"repos/{repo}/commits/{sha}", "-q", ".sha"])
     if code == 0 and FULL_SHA.match(out):
         return "ok", out
@@ -83,11 +61,7 @@ def post_one(repo: str, full_sha: str, status: dict) -> bool:
 
 
 def valid(status: dict) -> str | None:
-    """Why this record must not be posted, or None if it is well formed.
-
-    Checked here because this is the process holding the token: a state outside
-    the API's four, or a context not ours, is a record we must not sign.
-    """
+    """Why a status must not be posted, or None; the token signs only what is checked here."""
     if status.get("state") not in STATES:
         return f"state {status.get('state')!r} is not one of {STATES}"
     if status.get("context") not in STATUS_CONTEXTS.values():
@@ -98,12 +72,7 @@ def valid(status: dict) -> str | None:
 
 
 def merge_by_commit(resolved: list[tuple[str, dict]]) -> list[tuple[str, dict]]:
-    """One status per (full sha, context), failure winning, every slug named.
-
-    Merged HERE and not in the collector, because only a resolved sha says
-    whether two slugs name one commit: an 8 and a 12 character slug for one
-    commit resolve alike, two commits sharing 8 characters do not.
-    """
+    """Failure wins per (full sha, context); wait for full shas, as 8-char shas can collide."""
     out: dict[tuple[str, str], dict] = {}
     for full, status in resolved:
         key = (full, status["context"])

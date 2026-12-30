@@ -4,13 +4,24 @@
 export type LanAccessState = "off" | "online" | "error";
 export type LanAccessOwner = "launch" | "settings" | null;
 export type LanKeylessScope = "off" | "inference" | "full";
-export type LanAccessAddress = { address: string; public: boolean };
+export type LanAccessAddress = {
+  address: string;
+  public: boolean;
+  hostOnly?: boolean;
+};
+type ApiLanAccessAddress = {
+  address: string;
+  public: boolean;
+  host_only?: boolean;
+};
 export type LanAccessAddressChoice = LanAccessAddress & { detected: boolean };
 
 export type LanAccessStatus = {
   state: LanAccessState;
   urls: string[];
   publicUrls: string[];
+  silentUrls: string[];
+  firewallProgram: string | null;
   error: string | null;
   autoStart: boolean;
 
@@ -18,7 +29,6 @@ export type LanAccessStatus = {
   configuredPort: number | null;
   activePort: number | null;
   addressConfigurationSupported: boolean;
-  // null is Automatic: every detected address, public ones included
   configuredAddresses: string[] | null;
   availableAddresses: LanAccessAddress[];
   configuredPublicAddresses: string[];
@@ -37,41 +47,26 @@ export type LanAccessStatus = {
 export type ApiLanAccessStatus = {
   state: LanAccessState;
   urls?: string[] | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   public_urls?: string[] | null;
+  silent_urls?: string[] | null;
+  firewall_program?: string | null;
   error?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   auto_start: boolean;
 
-  // biome-ignore lint/style/useNamingConvention: API schema
   configured_port?: number | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   active_port?: number | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   configured_addresses?: string[] | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
-  available_addresses?: LanAccessAddress[] | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
+  available_addresses?: ApiLanAccessAddress[] | null;
   configured_public_addresses?: string[] | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   managed_by?: LanAccessOwner;
-  // biome-ignore lint/style/useNamingConvention: API schema
   can_start: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   can_stop: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   block_reason?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   bind_host?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   wildcard_bind?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   serves_web_ui?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   keyless_lan_eligible?: boolean | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   keyless_scope?: LanKeylessScope | string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   keyless_tools?: boolean | null;
 };
 
@@ -81,7 +76,13 @@ function normalizeAddresses(value: unknown): LanAccessAddress[] {
   }
   return value.flatMap((entry) =>
     entry && typeof entry.address === "string"
-      ? [{ address: entry.address, public: entry.public === true }]
+      ? [
+          {
+            address: entry.address,
+            public: entry.public === true,
+            ...(entry.host_only === true ? { hostOnly: true } : {}),
+          },
+        ]
       : [],
   );
 }
@@ -98,6 +99,8 @@ export function normalizeLanAccessStatus(
     state: status.state,
     urls: Array.isArray(status.urls) ? status.urls : [],
     publicUrls: Array.isArray(status.public_urls) ? status.public_urls : [],
+    silentUrls: Array.isArray(status.silent_urls) ? status.silent_urls : [],
+    firewallProgram: status.firewall_program ?? null,
     error: status.error ?? null,
     autoStart: status.auto_start,
 
@@ -129,7 +132,6 @@ export function normalizeLanAccessStatus(
     blockReason: status.block_reason ?? null,
     bindHost: status.bind_host ?? null,
     wildcardBind: status.wildcard_bind === true,
-    // older backends omit this field but still serve the web UI
     servesWebUi: status.serves_web_ui !== false,
     keylessLanEligible: status.keyless_lan_eligible === true,
     keylessScope,
@@ -137,12 +139,10 @@ export function normalizeLanAccessStatus(
   };
 }
 
-// launch binds (-H 0.0.0.0, Docker) often use forwarded localhost ports
 export function lanApiUrls(status: LanAccessStatus): string[] {
   return status.managedBy === "settings" ? status.urls : [];
 }
 
-// A listener keeps the address it bound after Wi-Fi changes or DHCP renews, while detection is fresh.
 export function staleLanUrls(status: LanAccessStatus): string[] {
   if (
     status.managedBy !== "settings" ||
@@ -160,6 +160,19 @@ export function staleLanUrls(status: LanAccessStatus): string[] {
       return false;
     }
   });
+}
+
+export function lanUnreachable(status: LanAccessStatus | null): boolean {
+  return (
+    status?.state === "online" &&
+    status.urls.length > 0 &&
+    status.urls.every((url) => status.silentUrls.includes(url))
+  );
+}
+
+export function silentLanUrlMessage(status: LanAccessStatus): string {
+  const program = status.firewallProgram ?? "python";
+  return `This address takes connections but never replies, so other devices can't use it. The macOS firewall is probably blocking Unsloth. If macOS asks about “${program}”, choose Allow. Otherwise, in System Settings > Network > Firewall > Options, turn off “Block all incoming connections” and allow incoming connections for “${program}”.`;
 }
 
 export function keylessLanAccessDescription(
@@ -219,7 +232,6 @@ export function lanAccessAddressChoices(
   selected: string[],
 ): LanAccessAddressChoice[] {
   const detected = status?.availableAddresses ?? [];
-  // a -H launch skips detection, so an address missing from the list is unknown, not down
   const detectionSkipped = status?.managedBy === "launch";
   const choices: LanAccessAddressChoice[] = detected.map((entry) => ({
     ...entry,
@@ -241,7 +253,7 @@ export function defaultLanAccessAddressSelection(
   status: LanAccessStatus | null,
 ): string[] {
   return (status?.availableAddresses ?? [])
-    .filter((entry) => !entry.public)
+    .filter((entry) => !(entry.public || entry.hostOnly))
     .map((entry) => entry.address);
 }
 

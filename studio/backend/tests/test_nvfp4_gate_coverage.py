@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every hosted NVFP4 denoiser Studio references is either gated or kept away from auto, and a gate record only
-covers the flashinfer kernels it was measured (or shown bit-identical) on."""
-
 from __future__ import annotations
 
 import json
@@ -117,7 +114,7 @@ def test_video_builds_that_failed_the_gate_are_denied_and_not_advertised(
         ), (repo, requested)
     assert tq.family_denies_scheme(fam.name, "nvfp4", fam.base_repo)
     reason = tq.explain_unusable_scheme(fam.name, "nvfp4", fam.base_repo)
-    # A measured failure, not an unmeasured base: the refusal must not say nothing was measured.
+    # A measured failure, so the refusal must not say nothing was measured.
     assert "measured and failed the NVFP4 accuracy gate" in reason
     assert "LPIPS" in reason
     assert "nothing has measured" not in reason
@@ -152,13 +149,23 @@ def _zimage_record(**versions):
     }
 
 
-def test_the_shipped_records_cover_the_flashinfer_studio_installs():
-    from core.inference.diffusion_nvfp4_install import FLASHINFER_VERSION
+def test_the_shipped_records_cover_the_fallback_flashinfer_and_refuse_the_unmeasured_newest():
+    # A version joins flashinfer_bit_identical only with measured evidence.
+    from core.inference.diffusion_nvfp4_install import FLASHINFER_RELEASES
 
     records = [r for r in load_gate_records() if r.get("backend") == "flashinfer"]
     assert records
-    for record in records:
-        assert FLASHINFER_VERSION in gate.record_flashinfer_versions(record), record["repo_id"]
+    for release in FLASHINFER_RELEASES:
+        covered = [release.version in gate.record_flashinfer_versions(r) for r in records]
+        assert all(covered) or not any(covered), release.version
+        for record in records:
+            message = gate.nvfp4_gate_flashinfer_mismatch(
+                record["family"], record["base_repo"], installed = release.version
+            )
+            assert (message is None) == all(covered), (release.version, record["repo_id"])
+    assert all(
+        FLASHINFER_RELEASES[-1].version in gate.record_flashinfer_versions(r) for r in records
+    )
 
 
 def test_a_flashinfer_the_record_names_or_lists_bit_identical_is_covered(tmp_path):
@@ -241,12 +248,13 @@ def _engage(
     backend = "flashinfer",
     layers = 4,
 ):
-    """``_engage_nvfp4_backend`` with the conversion stubbed: ``layers`` move only when the backend is flashinfer."""
     import core.inference.diffusion_nvfp4_linear as lin
     import core.inference.diffusion_nvfp4_ops as ops
     import core.inference.diffusion_prequant as pq
 
     monkeypatch.setattr(ops, "select_nvfp4_backend", lambda device = None: backend)
+    # Only hosted checkpoints with baked activation scales reach the backend selection.
+    monkeypatch.setattr(lin, "_baked_activation_scales", lambda metadata: {"layer": 1.0})
     monkeypatch.setattr(
         lin,
         "convert_nvfp4_backend",
@@ -276,7 +284,7 @@ def _gate_warnings(caplog):
 def test_an_unchecked_flashinfer_warns_once_when_an_nvfp4_load_engages_it(
     monkeypatch, enabled, caplog, family, base
 ):
-    """z-image has no nvfp4 deny entry (its record only feeds auto); qwen-image does. Both warn, once, at the load."""
+    """z-image has no nvfp4 deny entry (its record only feeds auto); qwen-image does."""
     target = _blackwell(monkeypatch)
     monkeypatch.setattr(gate, "_WARNED", set())
     monkeypatch.setattr(gate, "installed_flashinfer_version", lambda: "0.7.0")
@@ -299,7 +307,7 @@ def test_an_unchecked_flashinfer_warns_once_when_an_nvfp4_load_engages_it(
 def test_planning_and_validation_selects_do_not_use_up_the_load_warning(
     monkeypatch, enabled, caplog
 ):
-    """Scheme selection runs for planning, the pre-eviction gate and validation, none of which loads kernels."""
+    """Scheme selection also runs for planning and validation, which load no kernels."""
     target = _blackwell(monkeypatch)
     monkeypatch.setattr(gate, "_WARNED", set())
     monkeypatch.setattr(gate, "installed_flashinfer_version", lambda: "0.7.0")
@@ -339,8 +347,6 @@ def test_a_covered_flashinfer_loads_explicit_nvfp4_silently(monkeypatch, enabled
 def test_an_explicit_nvfp4_pick_on_torchao_never_warns_about_flashinfer(
     monkeypatch, enabled, caplog, backend
 ):
-    """UNSLOTH_NVFP4_BACKEND=torchao or a failed flashinfer preflight runs torchao kernels: the flashinfer coverage
-    warning would name kernels this load does not use."""
     import core.inference.diffusion_nvfp4_ops as ops
 
     target = _blackwell(monkeypatch)
@@ -366,7 +372,7 @@ def test_an_explicit_nvfp4_pick_on_torchao_never_warns_about_flashinfer(
 
 
 def test_a_load_that_moves_no_layer_onto_flashinfer_never_warns(monkeypatch, enabled, caplog):
-    """A checkpoint without baked activation scales stays on torchao even when flashinfer is selected."""
+    """A checkpoint without baked activation scales stays on torchao even with flashinfer selected."""
     monkeypatch.setattr(gate, "_WARNED", set())
     monkeypatch.setattr(gate, "installed_flashinfer_version", lambda: "0.7.0")
     with caplog.at_level("WARNING"):
@@ -408,8 +414,7 @@ def test_the_backend_probe_is_skipped_by_an_explicit_select(monkeypatch, enabled
 def test_auto_rejects_an_unchecked_flashinfer_silently_and_the_explicit_load_still_warns(
     monkeypatch, enabled, caplog
 ):
-    """Auto falls back to the ladder without the warning (it never runs those kernels), and does not use up the
-    once-only warning a later explicit nvfp4 load on the same base owes the user."""
+    """Auto must not use up the once-only warning a later explicit nvfp4 load owes the user."""
     target = _blackwell(monkeypatch)
     monkeypatch.setattr(gate, "_WARNED", set())
     monkeypatch.setattr(gate, "installed_flashinfer_version", lambda: "0.7.0")

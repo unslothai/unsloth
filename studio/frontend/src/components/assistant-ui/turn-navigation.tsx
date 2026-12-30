@@ -28,11 +28,25 @@ import { createPortal } from "react-dom";
 import {
   completeProgressiveMounts,
   hasPendingProgressiveMounts,
+  revealProgressiveRow,
+  subscribeMountedRows,
 } from "@/components/assistant-ui/progressive-messages";
 import {
+  opensTurn,
   threadTurns,
   turnOpenerIdAt,
 } from "@/components/assistant-ui/thread-turns";
+import {
+  railFade,
+  railMaxHeight,
+} from "@/components/assistant-ui/turn-rail-fit";
+import {
+  type FindMessageTarget,
+  type JumpToMessage,
+  jumpListeners,
+  messageJumpInset,
+} from "@/components/assistant-ui/message-jump";
+import { restoreWindowedMessage } from "@/components/assistant-ui/message-window-controller";
 import { THREAD_GUTTER_SHIFT_PROPERTY } from "@/components/assistant-ui/thread-gutter";
 import { useDetachThreadFromBottom } from "@/components/assistant-ui/use-intent-aware-autoscroll";
 import {
@@ -48,9 +62,7 @@ import { scheduleIdleTask } from "@/lib/schedule-idle-task";
 import { cn } from "@/lib/utils";
 
 const MIN_NAVIGATOR_TURNS = 3;
-const RAIL_FADE_PX = 24;
 const RAIL_LEAD = 1.15;
-const RAIL_INSET_PX = 48;
 const RAIL_ROW_PX = 8;
 const PROMPT_PREVIEW_CHARS = 240;
 const REPLY_PREVIEW_CHARS = 480;
@@ -125,10 +137,52 @@ const BookmarkTurnMenuItemInner: FC<BookmarkTurnMenuItemProps> = ({
   );
 };
 
+async function jumpToMessageIn(
+  viewport: HTMLElement,
+  messageId: string,
+  detachFromBottom: () => void,
+  findTarget?: FindMessageTarget,
+): Promise<void> {
+  const selector = `[data-message-id="${CSS.escape(messageId)}"]`;
+  let target = viewport.querySelector<HTMLElement>(selector);
+  // Only rows near the reader are mounted; reveal this one, not all.
+  if (!target && revealProgressiveRow(viewport, messageId)) {
+    target = viewport.querySelector<HTMLElement>(selector);
+  }
+  if (!target) {
+    await completeProgressiveMounts((candidate) => candidate === viewport);
+    target = viewport.querySelector<HTMLElement>(selector);
+  }
+  if (!target) {
+    return;
+  }
+  detachFromBottom();
+  if (findTarget) {
+    restoreWindowedMessage(viewport, target);
+  }
+  const inset = messageJumpInset(viewport, Boolean(findTarget));
+  alignTurnTop(viewport, target, JUMP_ALIGN_FRAMES, inset, findTarget);
+  if (!findTarget) shineTurn(target);
+}
+
 export const TurnNavigator: FC<{
   viewportRef: RefObject<HTMLElement | null>;
 }> = memo(({ viewportRef }) => {
   const enabled = useChatPreferencesStore((state) => state.showTurnNavigation);
+  const detachFromBottom = useDetachThreadFromBottom();
+  useEffect(() => {
+    const listener: JumpToMessage = (messageId, findTarget) => {
+      const viewport = viewportRef.current;
+      // Backgrounded threads stay mounted, hidden or inert.
+      if (viewport?.offsetParent && !viewport.closest("[inert]")) {
+        void jumpToMessageIn(viewport, messageId, detachFromBottom, findTarget);
+      }
+    };
+    jumpListeners.add(listener);
+    return () => {
+      jumpListeners.delete(listener);
+    };
+  }, [viewportRef, detachFromBottom]);
   return enabled ? <TurnRailGate viewportRef={viewportRef} /> : null;
 });
 TurnNavigator.displayName = "TurnNavigator";
@@ -162,18 +216,23 @@ function alignTurnTop(
   viewport: HTMLElement,
   target: HTMLElement,
   frames: number,
+  inset: number,
+  findTarget?: FindMessageTarget,
 ): void {
-  const inset = Number.parseFloat(getComputedStyle(viewport).paddingTop) || 0;
+  if (!target.isConnected) return;
+  const destination = findTarget?.(target) ?? target;
   const offset =
-    target.getBoundingClientRect().top -
+    destination.getBoundingClientRect().top -
     viewport.getBoundingClientRect().top -
     inset;
-  if (Math.abs(offset) < 1) {
+  if (Math.abs(offset) >= 1) {
+    viewport.scrollBy({ top: offset, behavior: "instant" });
+  } else if (!findTarget) {
     return;
   }
-  viewport.scrollBy({ top: offset, behavior: "instant" });
   if (frames > 1) {
-    requestAnimationFrame(() => alignTurnTop(viewport, target, frames - 1));
+    // Deferred blocks can replace their placeholder as the viewport reaches them.
+    requestAnimationFrame(() => alignTurnTop(viewport, target, frames - 1, inset, findTarget));
   }
 }
 
@@ -223,6 +282,7 @@ function previewText(content: readonly PreviewPart[], maxChars: number) {
 type PreviewMessage = {
   id: string;
   role: string;
+  metadata?: unknown;
   content: readonly PreviewPart[];
 };
 
@@ -232,7 +292,7 @@ function turnReplyText(
 ): string {
   for (let index = start + 1; index < messages.length; index++) {
     const message = messages[index];
-    if (message.role === "user") {
+    if (opensTurn(message)) {
       break;
     }
     if (message.role === "assistant") {
@@ -293,7 +353,7 @@ const TurnRail: FC<{ viewportRef: RefObject<HTMLElement | null> }> = ({
     }
     const messages = thread.messages;
     for (let index = messages.length - 1; index >= 0; index--) {
-      if (messages[index].role === "user") {
+      if (opensTurn(messages[index])) {
         return messages[index].id === previewOpenerId
           ? turnReplyText(messages, index)
           : null;
@@ -336,21 +396,9 @@ const TurnRail: FC<{ viewportRef: RefObject<HTMLElement | null> }> = ({
   const jumpToTurn = useCallback(
     async (messageId: string) => {
       const viewport = viewportRef.current;
-      if (!viewport) {
-        return;
+      if (viewport) {
+        await jumpToMessageIn(viewport, messageId, detachFromBottom);
       }
-      const selector = `[data-message-id="${CSS.escape(messageId)}"]`;
-      let target = viewport.querySelector<HTMLElement>(selector);
-      if (!target) {
-        await completeProgressiveMounts((candidate) => candidate === viewport);
-        target = viewport.querySelector<HTMLElement>(selector);
-      }
-      if (!target) {
-        return;
-      }
-      detachFromBottom();
-      alignTurnTop(viewport, target, JUMP_ALIGN_FRAMES);
-      shineTurn(target);
     },
     [viewportRef, detachFromBottom],
   );
@@ -432,8 +480,7 @@ const TurnRail: FC<{ viewportRef: RefObject<HTMLElement | null> }> = ({
         rail.style.setProperty(name, value);
       }
     };
-    const fade = (hidden: number) =>
-      `${Math.min(Math.max(hidden, 0), RAIL_FADE_PX)}px`;
+    const fade = (hidden: number) => `${railFade(hidden, railView)}px`;
     // the mask, not inherited custom properties (those restyle every marker); compared as written
     let mask = "";
     const setFades = (top: number) => {
@@ -468,15 +515,13 @@ const TurnRail: FC<{ viewportRef: RefObject<HTMLElement | null> }> = ({
         if (anchor.style.getPropertyValue("--rail-edge") !== `${edge}px`) {
           anchor.style.setProperty("--rail-edge", `${edge}px`);
         }
-        const room =
-          Math.min(centre - box.top, box.bottom - centre) - RAIL_INSET_PX;
         // snap line, pitch and start to device pixels, or 125% scaling renders uneven dashes
         const dpr = window.devicePixelRatio || 1;
         const dash = rail.querySelector("span");
         const shift = Number.parseFloat(rail.style.marginTop) || 0;
         const top = dash ? (dash.getBoundingClientRect().top - shift) * dpr : 0;
         fit = {
-          "max-height": `${Math.max(0, Math.floor(room * 2))}px`,
+          "max-height": `${railMaxHeight(centre - box.top, box.bottom - centre)}px`,
           "margin-top": `${(Math.round(top) - top) / dpr}px`,
           "--rail-row": `${Math.round(RAIL_ROW_PX * dpr) / dpr}px`,
           "--rail-line": `${Math.max(1, Math.round(2 * dpr)) / dpr}px`,
@@ -522,6 +567,11 @@ const TurnRail: FC<{ viewportRef: RefObject<HTMLElement | null> }> = ({
     const resize = new ResizeObserver(refit);
     resize.observe(rail);
     resize.observe(viewport);
+    // In the visual novel view its height follows the composer (index.css).
+    const gutter = anchorRef.current?.firstElementChild;
+    if (gutter) {
+      resize.observe(gutter);
+    }
     return () => {
       viewport.removeEventListener("scroll", schedule);
       rail.removeEventListener("scroll", fadeEnds);
@@ -541,23 +591,38 @@ const TurnRail: FC<{ viewportRef: RefObject<HTMLElement | null> }> = ({
       (entries) => {
         for (const entry of entries) {
           const marker = markerFor.get(entry.target);
-          if (marker) marker.toggleAttribute("data-in-view", entry.isIntersecting);
+          if (marker)
+            marker.toggleAttribute("data-in-view", entry.isIntersecting);
         }
       },
       { root: viewport },
     );
-    const messages = new Map<string, Element>();
-    for (const message of viewport.querySelectorAll("[data-message-id]")) {
-      messages.set(message.getAttribute("data-message-id") ?? "", message);
-    }
-    for (const marker of rail.querySelectorAll<HTMLElement>("button[data-turn-id]")) {
-      const message = messages.get(marker.dataset.turnId ?? "");
-      if (message) {
-        markerFor.set(message, marker);
-        observer.observe(message);
+    // Rows mount and unmount as the reader moves, so the watched set follows them.
+    const watch = () => {
+      observer.disconnect();
+      markerFor.clear();
+      const messages = new Map<string, Element>();
+      for (const message of viewport.querySelectorAll("[data-message-id]")) {
+        messages.set(message.getAttribute("data-message-id") ?? "", message);
       }
-    }
-    return () => observer.disconnect();
+      for (const marker of rail.querySelectorAll<HTMLElement>(
+        "button[data-turn-id]",
+      )) {
+        const message = messages.get(marker.dataset.turnId ?? "");
+        if (message) {
+          markerFor.set(message, marker);
+          observer.observe(message);
+        } else {
+          marker.removeAttribute("data-in-view");
+        }
+      }
+    };
+    watch();
+    const unsubscribe = subscribeMountedRows(watch);
+    return () => {
+      unsubscribe();
+      observer.disconnect();
+    };
   }, [viewportRef, signature, turnCount]);
   const hidePreview = useCallback(() => {
     cancelHide();
@@ -694,7 +759,7 @@ const TurnRail: FC<{ viewportRef: RefObject<HTMLElement | null> }> = ({
     <div
       ref={anchorRef}
       {...{ [FIND_SKIP_ATTRIBUTE]: "" }}
-      // Sticky top-1/2 measures below the viewport's top padding; take half back to centre on the page.
+      // Sticky top-1/2 sits below the viewport's top padding; take half back to centre.
       className="aui-turn-navigator-anchor pointer-events-none select-none sticky top-[calc(50%_-_var(--thread-header-offset,1rem)/2)] z-10 h-0 w-full shrink-0"
     >
       <div
@@ -739,7 +804,7 @@ const TurnRail: FC<{ viewportRef: RefObject<HTMLElement | null> }> = ({
           onPointerEnter={cancelHide}
           onPointerLeave={hidePreview}
           className={cn(
-            "aui-turn-preview dropdown-surface pointer-events-auto fixed z-50 flex w-80 select-none flex-col gap-1 rounded-xl bg-popover p-3 text-popover-foreground text-ui-13 shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)]",
+            "aui-turn-preview dropdown-surface pointer-events-auto fixed z-50 flex w-80 select-none flex-col gap-1 rounded-lg bg-popover p-3 text-popover-foreground text-ui-13 shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)]",
             !previewOpen && "invisible",
           )}
         >

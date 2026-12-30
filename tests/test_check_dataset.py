@@ -106,7 +106,33 @@ def test_text_column_with_explicit_marker():
     assert report["empty"] == 1
     assert report["over_max_seq_length"] == 1
     assert report["response_marker_found"] == 2
-    assert sorted(report["lengths"]) == [0, 2, 5, 33]
+    assert sorted(report["lengths"]) == [1, 3, 6, 34]
+
+
+def test_text_counts_the_eos_sft_adds_before_truncation():
+    tok = _tokenizer(template = None)
+    tok.add_tokens([tokenizers.AddedToken("<turn>", special = True)], special_tokens = True)
+    rows = [
+        {"text": "hi there"},
+        {"text": "hi there" + tok.eos_token},
+        {"text": "hi<turn>\n"},
+        {"text": "hi"},
+    ]
+    report = check_dataset(rows, tok, max_seq_length = 2)
+    assert report["lengths"] == [3, 3, 2, 2]
+    assert report["over_max_seq_length"] == 2
+
+
+def test_text_with_automatic_eos_or_explicit_bos():
+    from tokenizers import processors
+
+    tok = _tokenizer(template = None)
+    tok.add_special_tokens({"bos_token": "<s>"})
+    tok._tokenizer.post_processor = processors.TemplateProcessing(
+        single = "<s> $A <|im_end|>",
+        special_tokens = [("<s>", tok.bos_token_id), (tok.eos_token, tok.eos_token_id)],
+    )
+    assert _lengths([{"text": "hi"}, {"text": "<s> hi"}], tok) == [3, 3]
 
 
 def test_no_chat_template_makes_message_rows_malformed(capsys):
@@ -226,6 +252,7 @@ def test_prompt_completion_rows():
     rows = [
         {"prompt": "hi there", "completion": " hello"},
         {"prompt": "hi", "completion": " " + LONG},
+        {"prompt": "", "completion": " "},
         {
             "prompt": [{"role": "user", "content": "hi"}],
             "completion": [{"role": "assistant", "content": "hello"}],
@@ -234,9 +261,11 @@ def test_prompt_completion_rows():
     report = check_dataset(rows, tok, max_seq_length = 8)
 
     assert report["malformed"] == 0
+    assert report["empty"] == 1
     assert report["over_max_seq_length"] == 1
     assert report["response_marker_found"] == 1
-    assert report["lengths"] == [3, 31] + _lengths([_chat("hi", "hello")], tok)
+    # SFT appends EOS to a string completion: "hi there hello<|im_end|>" is 4 tokens.
+    assert report["lengths"] == [4, 32, 1] + _lengths([_chat("hi", "hello")], tok)
 
 
 def test_unusable_prompt_completion_and_alpaca_rows_stay_malformed(capsys):
@@ -257,7 +286,7 @@ def test_unusable_prompt_completion_and_alpaca_rows_stay_malformed(capsys):
 def test_median_of_an_even_number_of_rows(capsys):
     check_dataset([{"text": "hi"}, {"text": "hi hello"}], _tokenizer(), max_seq_length = 8)
 
-    assert "Token lengths: min 1 | median 1.5 | p95 1 | max 2" in capsys.readouterr().out
+    assert "Token lengths: min 2 | median 2.5 | p95 2 | max 3" in capsys.readouterr().out
 
 
 class TokenizerWrapper:
@@ -296,7 +325,7 @@ def test_preformatted_text_gets_no_second_bos():
     tok._tokenizer.post_processor = processors.TemplateProcessing(
         single = "<s> $A", special_tokens = [("<s>", tok.convert_tokens_to_ids("<s>"))]
     )
-    assert _lengths([{"text": "<s> hi hello"}, {"text": "hi hello"}], tok) == [3, 3]
+    assert _lengths([{"text": "<s> hi hello"}, {"text": "hi hello"}], tok) == [4, 4]
 
 
 def test_media_rows_are_counted_but_not_measured(capsys):
@@ -321,6 +350,27 @@ def test_media_rows_are_counted_but_not_measured(capsys):
 def test_text_column_wins_over_conversations():
     rows = [{"conversations": _chat("hi", "hello")["messages"], "text": LONG}]
     assert _lengths(rows, _tokenizer()) == _lengths([{"text": LONG}], _tokenizer())
+
+
+def test_text_column_wins_over_messages():
+    rows = [{"messages": _chat("hi", "hello")["messages"], "text": LONG}]
+    report = check_dataset(rows, _tokenizer(), max_seq_length = 8)
+    assert report["lengths"] == _lengths([{"text": LONG}], _tokenizer())
+    assert report["over_max_seq_length"] == 1
+
+
+def test_prompt_completion_wins_over_text_and_messages():
+    rows = [
+        {"prompt": "hi", "completion": " hello", "text": LONG},
+        {"prompt": "hi", "completion": " hello", **_chat("hi", LONG)},
+    ]
+    assert _lengths(rows, _tokenizer()) == [3, 3]
+
+
+def test_processor_prompt_completion_gets_inner_eos():
+    tok = _tokenizer()
+    rows = [{"prompt": "hi", "completion": " hello"}]
+    assert _lengths(rows, _ImagesFirstProcessor(tok)) == _lengths(rows, tok) == [3]
 
 
 def test_assistant_tool_call_turn_without_content():
@@ -359,14 +409,14 @@ def test_plain_text_rows_with_images_are_not_measured():
     ]
     report = check_dataset(rows, _tokenizer(), max_seq_length = 8)
     assert report["media"] == 2
-    assert report["lengths"] == [2]
+    assert report["lengths"] == [3]
 
 
 def test_lengths_keep_row_order_across_batches():
     rows = [{"text": " ".join(["hi"] * (i % 7 + 1))} for i in range(2500)]
     rows[1500] = {"messages": _chat("hi", "hello")["messages"]}
     tok = _tokenizer()
-    expected = [i % 7 + 1 for i in range(2500)]
+    expected = [i % 7 + 2 for i in range(2500)]
     expected[1500] = _lengths(rows[1500:1501], tok)[0]
     assert check_dataset(rows, tok, max_seq_length = 8)["lengths"] == expected
 
