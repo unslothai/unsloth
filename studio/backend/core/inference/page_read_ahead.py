@@ -190,6 +190,15 @@ def _save(load: _Load) -> None:
         pass
 
 
+def loaded_within(days: float) -> bool:
+    now = time.time()
+    with contextlib.suppress(OSError):
+        for record in _record_path("images", "").parent.glob("*.json"):
+            if now - record.stat().st_mtime <= days * 86400:
+                return True
+    return False
+
+
 def recorded_files(kind: str, account: Optional[str] = None) -> list[str]:
     try:
         target = _record_path(kind, _account_here() if account is None else account)
