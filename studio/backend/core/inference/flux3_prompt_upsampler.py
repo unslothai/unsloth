@@ -1689,8 +1689,8 @@ class PromptUpsamplerSidecar:
             if mask := _child_device_mask(ordinal):
                 env.update(mask)
                 # The ordinal counts in Studio's own card order.
-                env.pop("CUDA_DEVICE_ORDER", None)
-                if order := os.environ.get("CUDA_DEVICE_ORDER"):
+                order = os.environ.get("CUDA_DEVICE_ORDER")
+                if env.pop("CUDA_DEVICE_ORDER", None) and order:
                     env["CUDA_DEVICE_ORDER"] = order
             if layers:
                 keep_vulkan_kernels(env, binary)

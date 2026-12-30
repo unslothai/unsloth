@@ -312,6 +312,8 @@ _MAX_PROBE_CUDA_MAJOR = 19
 
 # CUDA 13 dropped every target below sm_75.
 _TURING_MIN_SM = 75
+# No published build has code for these cards (GTX 900 / 10) and for newer ones.
+_LEGACY_CUDA_MAX_SM = 61
 # Mirrors _CU126_SM_RANGE in install_python_stack.py.
 _CU126_SM_RANGE = (50, 90)
 
@@ -1827,6 +1829,30 @@ _blackwell_capable_linux_runtime_lines = _core.blackwell_capable_linux_runtime_l
 _UNCOVERED_CUDA_HOST_WARNINGS: set[tuple[tuple[str, ...], ...]] = set()
 
 
+_CU126_ADVICE = (
+    ". CUDA 13 dropped pre-Turing GPUs, so the venv needs a CUDA 12 runtime:"
+    " re-run the Unsloth installer with UNSLOTH_TORCH_INDEX_FAMILY=cu126"
+)
+
+
+def _cu126_serves_all_cards(
+    host_sms: list[str],
+    detected_runtime_lines: list[str],
+    driver_runtime_lines: list[str],
+    artifacts: list[PublishedLlamaArtifact],
+) -> bool:
+    return (
+        any(int(sm) < _TURING_MIN_SM for sm in host_sms)
+        and all(_CU126_SM_RANGE[0] <= int(sm) <= _CU126_SM_RANGE[1] for sm in host_sms)
+        and "cuda12" in driver_runtime_lines
+        and "cuda12" not in detected_runtime_lines
+        and any(
+            artifact.runtime_line == "cuda12" and _artifact_covers_sms(artifact, host_sms)
+            for artifact in artifacts
+        )
+    )
+
+
 def _warn_uncovered_cuda_host(
     host_sms: list[str],
     detected_runtime_lines: list[str],
@@ -1835,16 +1861,8 @@ def _warn_uncovered_cuda_host(
     is_arm64: bool = False,
 ) -> None:
     # Decided before the dedupe so an unhelpful release cannot swallow the remedy.
-    advise_cu126 = (
-        not is_arm64
-        and any(int(sm) < _TURING_MIN_SM for sm in host_sms)
-        and all(_CU126_SM_RANGE[0] <= int(sm) <= _CU126_SM_RANGE[1] for sm in host_sms)
-        and "cuda12" in driver_runtime_lines
-        and "cuda12" not in detected_runtime_lines
-        and any(
-            artifact.runtime_line == "cuda12" and _artifact_covers_sms(artifact, host_sms)
-            for artifact in artifacts
-        )
+    advise_cu126 = not is_arm64 and _cu126_serves_all_cards(
+        host_sms, detected_runtime_lines, driver_runtime_lines, artifacts
     )
     reason = (
         tuple(host_sms),
@@ -1863,10 +1881,7 @@ def _warn_uncovered_cuda_host(
         " -- GGUF inference will fall back to a source build or the CPU"
     )
     if advise_cu126:
-        message += (
-            ". CUDA 13 dropped pre-Turing GPUs, so the venv needs a CUDA 12 runtime:"
-            " re-run the Unsloth installer with UNSLOTH_TORCH_INDEX_FAMILY=cu126"
-        )
+        message += _CU126_ADVICE
     log(message)
 
 
@@ -1888,14 +1903,18 @@ def _newest_sms_first_cut(sms: Iterable[str]) -> list[list[str]]:
 _LEFT_OUT_CARDS_LOGGED: set[tuple[str, ...]] = set()
 
 
-def _note_cards_left_out(host_sms: Iterable[str], kept: Iterable[str]) -> str:
+def _note_cards_left_out(
+    host_sms: Iterable[str],
+    kept: Iterable[str],
+    advice: str = "",
+) -> str:
     left_out = tuple(sm for sm in normalize_compute_caps(host_sms) if sm not in set(kept))
     names = ",".join(f"sm_{sm}" for sm in left_out)
     if left_out not in _LEFT_OUT_CARDS_LOGGED:
         _LEFT_OUT_CARDS_LOGGED.add(left_out)
         log(
             "no CUDA build covers all NVIDIA cards of this PC: installing the one for "
-            f"{','.join(f'sm_{sm}' for sm in kept)}; {names} stays unused for GGUF models"
+            f"{','.join(f'sm_{sm}' for sm in kept)}; {names} stays unused for GGUF models{advice}"
         )
     return f"cards_left_out={names}"
 
@@ -2001,7 +2020,14 @@ def linux_cuda_choice_from_release(
             if newest is None:
                 continue
             if kept != host_sms:
-                note = f"linux_cuda_selection: {_note_cards_left_out(host_sms, kept)}"
+                serves_all = not host.is_arm64 and _cu126_serves_all_cards(
+                    host_sms,
+                    detected_linux_runtime_lines()[0],
+                    compatible_linux_runtime_lines(host),
+                    [a for a in release.artifacts if a.install_kind == "linux-cuda"],
+                )
+                advice = _CU126_ADVICE if serves_all else ""
+                note = f"linux_cuda_selection: {_note_cards_left_out(host_sms, kept, advice)}"
                 for item in (newest, *newest.attempts):
                     item.selection_log = [*item.selection_log, note]
             return newest
@@ -11572,9 +11598,11 @@ def _linux_cuda_runtime_wheels_to_supply(
 ) -> tuple[str, ...]:
     if not (host.is_linux and (host.is_x86_64 or host.is_arm64) and host.has_usable_nvidia):
         return ()
-    # The newest card decides, as in linux_cuda_choice_from_release.
+    # A GTX 900 / 10 counts only without a newer card: linux_cuda_choice_from_release leaves it out.
+    sms = [int(sm) for sm in normalize_compute_caps(host.compute_caps)]
     pre_turing = any(
-        int(sm) < _TURING_MIN_SM for sm in normalize_compute_caps(host.compute_caps)[-1:]
+        sm < _TURING_MIN_SM and (sm > _LEGACY_CUDA_MAX_SM or sms[-1] <= _LEGACY_CUDA_MAX_SM)
+        for sm in sms
     )
     # A CUDA 13 runtime cannot serve a pre-Turing GPU, so it does not count.
     driver_lines = [

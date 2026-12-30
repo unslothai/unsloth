@@ -183,3 +183,16 @@ def test_setup_without_pytorch_downloads_the_runtime_of_the_new_card(monkeypatch
         for caps in (("6.1",), ("8.6",), ("6.1", "8.6"))
     }
     assert wheels[("6.1", "8.6")] == wheels[("8.6",)] != wheels[("6.1",)]
+
+
+@pytest.mark.parametrize("caps", [("7.0", "8.6"), ("6.1", "7.0", "8.6"), ("6.1",), ("7.0",)])
+def test_a_cuda13_pytorch_still_gets_the_cuda12_runtime_a_titan_v_needs(monkeypatch, caps):
+    monkeypatch.setattr(m, "detected_linux_runtime_lines", lambda *_a, **_k: (["cuda13"], {}))
+    wheels = m._linux_cuda_runtime_wheels_to_supply(_host(False, caps))
+    assert wheels and all("cu12" in str(wheel) for wheel in wheels)
+
+
+@pytest.mark.parametrize("caps", [("6.1", "8.6"), ("8.6",), ("5.2", "12.0")])
+def test_a_cuda13_pytorch_downloads_nothing_more_for_an_unused_card(monkeypatch, caps):
+    monkeypatch.setattr(m, "detected_linux_runtime_lines", lambda *_a, **_k: (["cuda13"], {}))
+    assert m._linux_cuda_runtime_wheels_to_supply(_host(False, caps)) == ()
