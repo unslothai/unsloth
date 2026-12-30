@@ -290,7 +290,7 @@ def test_dense_mode_follows_zoo_input_cast():
 def test_single_vanilla_adapter_keeps_the_base_dtype_under_guarded_zoo(monkeypatch):
     if not _guarded_zoo():
         pytest.skip("this unsloth_zoo casts every dense adapter")
-    monkeypatch.setattr(tpn, "_TP_LORA_FIRST", False)  # the cast is on the path that rounds twice
+    monkeypatch.setattr(tpn, "_TP_LORA_FIRST", False)
     proj = _with_forward("0", "dense")(torch.bfloat16)
     monkeypatch.setitem(type(proj).forward.__globals__, "torch_lora_first", False)
     x, grad = _inputs(torch.bfloat16)

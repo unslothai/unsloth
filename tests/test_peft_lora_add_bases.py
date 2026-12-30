@@ -97,10 +97,8 @@ def test_4bit_loaded_in_float32_under_a_bf16_autocast(tensors, monkeypatch):
     monkeypatch.setattr(BNB, "_ROCM", False)
     monkeypatch.setattr(BNB, "_BNB_FUSED", False)
     monkeypatch.setattr(BNB._U, "_USE_NF4_KERNELS", True)
-    assert (
-        BNB._nf4_lora_add(layer, card(BF16)) is None
-    )  # no autocast: the layer computes in float32
-    with monkeypatch.context() as m:  # torch turns a CUDA autocast off without a card
+    assert BNB._nf4_lora_add(layer, card(BF16)) is None
+    with monkeypatch.context() as m:
         m.setattr(torch, "is_autocast_enabled", lambda device_type: True)
         m.setattr(torch, "get_autocast_dtype", lambda device_type: BF16)
         assert BNB._nf4_lora_add(layer, card(BF16)) is not None
@@ -113,7 +111,7 @@ def test_4bit_loaded_in_float32_under_a_bf16_autocast(tensors, monkeypatch):
                 rocm.setattr(BNB, "_rocm_adds", lambda index: adds)
                 assert (BNB._nf4_lora_add(layer, card(BF16)) is not None) is adds
         assert BNB._nf4_lora_add(layer, card(torch.float32)) is None
-        assert not BNB._eligible(layer, card(BF16), weight, qs)  # blocks and DoRA keep bitsandbytes
+        assert not BNB._eligible(layer, card(BF16), weight, qs)
         m.setattr(torch, "get_autocast_dtype", lambda device_type: torch.float16)
         assert BNB._nf4_lora_add(layer, card(BF16)) is None
 
@@ -263,10 +261,9 @@ def test_tensor_parallel_keeps_a_small_lora(tensors, monkeypatch, kind):
 
     assert 0.9 < kept() < 1.1
     if not tp._TP_LORA_NO_COMPILED_ADDMM:
-        # A graph break in every projection made a compiled block save more and run slower.
         compiled = torch.compile(tp._tp_projection_compute, backend = "aot_eager", fullgraph = True)
         assert 0.9 < kept(compiled) < 1.1
-    monkeypatch.setattr(BNB._U, "LORA_FUSED_PASSES", False)  # GRPO with vLLM: the sampler's order
+    monkeypatch.setattr(BNB._U, "LORA_FUSED_PASSES", False)
     assert kept() < 0.6
 
 

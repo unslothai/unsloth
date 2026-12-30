@@ -67,7 +67,7 @@ class _NF4Linear(torch.autograd.Function):
 
 def _decode(weight, quant_state, dtype):
     W = _U.fast_dequantize(weight, quant_state, dtype = dtype)
-    # Loaded in float32 and trained under a bf16 autocast, which rounds this weight too.
+    # Autocast would round this float32 weight to bf16 too.
     return W if W.dtype is dtype else W.to(dtype)
 
 
@@ -235,7 +235,6 @@ def _eligible(
         return False
     autocast = torch.is_autocast_enabled(x.device.type)
     if autocast and torch.get_autocast_dtype(x.device.type) is not dtype:
-        # The LoRA sum decodes a float32 layer to the autocast dtype of its input.
         return (
             lora_add
             and dtype is torch.float32
@@ -329,7 +328,7 @@ def _nf4_lora_add(self, x):
         weight = _float_packed_as_uint8(weight)
     compiling = torch.compiler.is_compiling()
     if (
-        _LINEAR == "0"  # tensor parallel calls this without the installed method
+        _LINEAR == "0"
         or not self.compute_type_is_set
         or weight.device != x.device
         or (compiling and not (_TRACE and _CACHEABLE))
