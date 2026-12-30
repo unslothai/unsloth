@@ -1292,6 +1292,7 @@ def _vae_tile_pixels_in_help(binary: str, size: int, mtime_ns: int) -> bool:
 VAE_SHARED_NORM_HELP = "tiles are normalized alike"
 VAE_SMALL_TILE = 256
 VAE_STRIP_OVERLAP = 64
+VAE_REFERENCE_TILE = 1024
 VaeTile = tuple[int, int, Optional[float]]
 SHARED_NORM_VAE_FAMILIES = GROUP_NORM_VAE_FAMILIES | {"moss-image"}
 
@@ -1337,6 +1338,7 @@ def vae_tile_for_picture(
     width: int,
     height: int,
     whole: bool = True,
+    refs: bool = False,
 ) -> Optional[VaeTile]:
     """(w, h, overlap fraction) of the VAE tile in px; None keeps the tile of the load's flags."""
     flags, name = list(flags or ()), (family or "").strip().lower()
@@ -1357,6 +1359,9 @@ def vae_tile_for_picture(
     width, height = -(-width // 16) * 16, -(-height // 16) * 16
     if whole and width * height <= tile * tile:
         return width, height, None
+    # The engine reads a reference photo at about 1 MP: this tile holds it whole, strips would cut it.
+    if refs and tile >= VAE_REFERENCE_TILE:
+        return None
     if name in SHARED_NORM_VAE_FAMILIES and sd_cpp_vae_tiles_share_norm(binary):
         return shared_norm_vae_tile(width, height, tile)
     return None
@@ -1849,6 +1854,10 @@ def build_sd_cpp_upscale_command(
     return cmd
 
 
+# The engine keeps a finished clip (40 to 310 MB) for 600 s by itself; Studio fetches it at once.
+COMPLETED_JOB_TTL_S = 60
+
+
 def build_sd_cpp_server_command(
     binary: str,
     files: SdCppModelFiles,
@@ -1914,6 +1923,8 @@ def build_sd_cpp_server_command(
     cmd += with_module_flash_attn([*offload, *speed], binary)
     cmd += placement
     cmd += mmap_flags(binary, extra_args, offload)
+    if sd_cpp_supports_flag(binary, "--completed-ttl-seconds"):
+        cmd += ["--completed-ttl-seconds", str(COMPLETED_JOB_TTL_S)]
     if verbose:
         cmd += ["-v"]
     if extra_args:

@@ -1698,6 +1698,7 @@ const LoraCompareContent = memo(function LoraCompareContent({
             model1ThreadId={baseThreadId}
             model2ThreadId={loraThreadId}
             sendUnavailableReason={sendUnavailableReason}
+            historyLoading={!threadsSettled}
             requireStableCheckpoint={true}
           />
         ) : (
@@ -2144,6 +2145,7 @@ const GeneralCompareContent = memo(function GeneralCompareContent({
             sendUnavailableReason={
               threadsSettled ? undefined : t("chatCompare.loadingHistory")
             }
+            historyLoading={!threadsSettled}
           />
         ) : (
           <></>

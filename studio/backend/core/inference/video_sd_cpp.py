@@ -135,6 +135,17 @@ def host_device() -> str:
     return accelerator if accelerator in ("cuda", "vulkan", "rocm") else "cpu"
 
 
+def processor_notice(binary: str, card: Optional[str] = None) -> Optional[str]:
+    from .diffusion_engine_router import image_install_accelerator
+    from .sd_cpp_backend import processor_notice as notice
+    return notice(image_install_accelerator("cpu"), binary, card, what = "clips")
+
+
+def failed_card_notice(binary: str, card: Optional[str] = None) -> Optional[str]:
+    """MiniMax-H3 leaves some working cards on purpose: only a recorded failure is worth a word."""
+    return processor_notice(binary, card) if _native_accelerator() == "cpu" else None
+
+
 def h3_target(target: Any) -> Any:
     device = host_device() if torch_absent() else "cpu"
     return replace(target, device = device, backend = device) if device in ("cuda", "mps") else target
@@ -437,7 +448,8 @@ def _server_slot(
     return H3NativeServerSlot(
         server_binary,
         files,
-        pressure_probe = lambda: host._h3_native_server_pressure(device, gpu_ordinal),
+        # RAM only: these engines keep their weights on the card, which would read as pressure after every clip.
+        pressure_probe = lambda: host._h3_native_server_pressure(None, None),
         extra_args = ("--hires-upscalers-dir", hires_upscaler_ref(upscaler)[0]) if upscaler else (),
     )
 
@@ -588,6 +600,7 @@ def run_load(
                             **_declined(requested),
                         }
                     ),
+                    processor_notice = processor_notice(binary, card),
                 )
                 host.commit_load_budget_fraction("video")
             finally:

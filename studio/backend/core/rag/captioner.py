@@ -184,6 +184,10 @@ def _vision_complete(
         "chat_template_kwargs": _thinking_off_kwargs(),
     }
     try:
+        from core.inference.llama_cpp import with_current_reasoning_budget
+        from routes.inference import get_llama_cpp_backend
+
+        payload = with_current_reasoning_budget(get_llama_cpp_backend(), payload)
         with _direct_llama_slot(), ModelCall(LOCAL, payload) as metered:
             r = httpx.post(
                 f"{base_url}/v1/chat/completions",

@@ -131,6 +131,9 @@ def get_mtp_head(
     # Not a submodule: keeps the head out of model.state_dict(), PEFT and the target's optimizer.
     object.__setattr__(model, "_unsloth_mtp_head", head)
     _wrap_save_pretrained(model)
+    from .hub_saves import upload_mtp_head_during_training
+
+    upload_mtp_head_during_training()
     return head
 
 

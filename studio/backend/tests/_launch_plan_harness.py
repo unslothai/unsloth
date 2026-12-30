@@ -337,6 +337,21 @@ PROFILES = {
             "Shared Usage": 300,
         },
     },
+    "radeon_commit": {
+        "ctx": 524288,
+        "total_mib": 8176,
+        "free_mib": 8026,
+        "ram_mib": 65143,
+        "avail_mib": 20153,
+        "commit_mib": (24000, 68990),
+        "pagefile_growth": 0,
+        "wddm": {
+            "own": 8176,
+            "Dedicated Usage": 3100,
+            "Shared Usage": 0,
+            "Total Committed": 3100,
+        },
+    },
     "xtx_filled": {
         "total_mib": 24560,
         "free_mib": 24410,
@@ -1099,6 +1114,8 @@ def cells(full = None):
     add("vulkan-win", "qwen4_35b_a3b_q4kxl", 32, 4, 64, "vk_nvidia_64k")
     add("vulkan-win", "qwen4_35b_a3b_q4kxl", 112, 4, 32, "strix_win")
     add("rocm-win", "qwen4_35b_a3b_q4kxl", 24, 4, 64, "xtx_filled")
+    for group in ("rocm-win", "vulkan-win"):
+        add(group, "qwen38_27b_q4kxl", 8, 4, 64, "radeon_commit")
     for model in (
         "nemochonk_95b_a7b_q4kxl",
         "qwen4_35b_a3b_q4kxl",
@@ -2135,6 +2152,11 @@ def _hide_sidecars(
     return os.path.join(os.path.dirname(dst), rel)
 
 
+def _torch_device():
+    from utils.hardware import get_device
+    return get_device().value
+
+
 def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadRequest, ModelConfig, B):
     import collections
     import inspect
@@ -2167,6 +2189,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     other_cache = PROFILES[cell["profile"]].get("other_cache_mib")
     if other_cache:
         L.LlamaCppBackend._other_sized_cache_mib = lambda self: other_cache
+    if PROFILES[cell["profile"]].get("other_server"):
+        L.LlamaCppBackend._other_servers_running = lambda self: True
 
     if torch is not None:
         if vendor == "cuda":
@@ -2213,6 +2237,28 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             fakes = dict(is_available = lambda: False, device_count = lambda: 0)
         for fn, v in fakes.items():
             setattr(torch.cuda, fn, v)
+        if PROFILES[cell["profile"]].get("torch_xpu"):
+            import types
+
+            import utils.hardware.hardware as xpu_hw
+
+            props = types.SimpleNamespace(
+                name = "Intel(R) Arc(TM) Graphics", total_memory = total * MIB, device_id = 0x7D55
+            )
+            torch.xpu = types.SimpleNamespace(
+                is_available = lambda: True,
+                device_count = lambda: 1,
+                current_device = lambda: 0,
+                get_device_properties = lambda *x, **k: props,
+                get_device_name = lambda *x, **k: props.name,
+                mem_get_info = lambda *x, **k: (free * MIB, total * MIB),
+                memory_allocated = lambda *x, **k: 0,
+                memory_reserved = lambda *x, **k: 0,
+                is_initialized = lambda: False,
+                is_bf16_supported = lambda *x, **k: True,
+                empty_cache = lambda: None,
+            )
+            xpu_hw.DEVICE = xpu_hw.DeviceType.XPU
 
     vm = collections.namedtuple(
         "svmem", "total available percent used free active inactive buffers cached shared slab"
@@ -2887,6 +2933,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         cell = cell,
         argv = caught.get("argv"),
         env_added = caught.get("env_added"),
+        torch_device = _torch_device(),
         env_removed = caught.get("env_removed"),
         droppable_load_mode = list(backend._fit_load_mode_flags),
         retry_argv = caught.get("retry_argv"),

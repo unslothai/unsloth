@@ -577,11 +577,11 @@ test("a background prompt queue checks the project it will send to", () => {
   // An upload has no row until it lands.
   assert.match(
     THREAD,
-    /if \(projectWorkCount\(projectId\) > 0\) \{\s*return true;/,
+    /if \(projectWorkCount\(projectId\) > 0\) waiting = true;/,
   );
   assert.match(
     THREAD,
-    /const projectDocuments = await listProjectDocuments\(projectId\);\s*return projectDocuments\.some\(indexingDocument\);/,
+    /return waitsFor\(await listProjectDocuments\(projectId\)\) \|\| waiting;/,
   );
 });
 
@@ -754,6 +754,33 @@ test("a queued prompt waits on the knowledge base it was queued with", async () 
   uploads = 0;
   gone = true;
   assert.equal(await queued("kb-x"), false, "a knowledge base the server will not list is not waited on");
+});
+
+test("a queued prompt knows when a document it waited for fails", async () => {
+  let rows: Row[] = [{ id: "old", status: "failed" }, { id: "doc", status: "running" }];
+  const probe = threadFunction<(item: unknown) => Promise<boolean>>("targetHasIndexingDocuments", {
+    knowledgeBaseUploadCount: () => 0,
+    projectWorkCount: () => 0,
+    listThreadDocuments: async () => [],
+    listProjectDocuments: async () => rows.map((row) => ({ ...row, filename: `${row.id}.pdf` })),
+    indexingDocument: (doc: Row) => doc.status === "pending" || doc.status === "running",
+    resolveProjectId: async () => "project",
+    useRagAvailabilityStore: { getState: () => ({ isUnavailable: () => false }) },
+  });
+  const item: { target: unknown; failedDocument?: { id: string; filename: string } } = {
+    target: {
+      isIndexing: () => false,
+      getDocumentThreadId: () => "thread",
+      getQueueProjectId: () => null,
+      usesThreadDocuments: true,
+      knowledgeBaseIds: [],
+    },
+  };
+  assert.equal(await probe(item), true);
+  assert.equal(item.failedDocument, undefined, "an old failure holds nothing");
+  rows = rows.map((row) => ({ ...row, status: "failed" }));
+  assert.equal(await probe(item), false);
+  assert.deepEqual(item.failedDocument, { id: "doc", filename: "doc.pdf" });
 });
 
 test("a queued prompt waits for the files its chat is still sent", async () => {

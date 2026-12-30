@@ -544,17 +544,20 @@ export function unloadSttModel(
 
 export class StudioModelDictationAdapter implements DictationAdapter {
   private readonly chatId: string | null | undefined;
+  private readonly hasRecordingBar: boolean;
   private readonly language: string | undefined;
   private readonly detectLanguage: boolean;
 
   constructor(
     options: {
       chatId?: string | null;
+      hasRecordingBar?: boolean;
       language?: string;
       detectLanguage?: boolean;
     } = {},
   ) {
     this.chatId = options.chatId;
+    this.hasRecordingBar = options.hasRecordingBar ?? options.chatId !== null;
     this.language = options.language;
     this.detectLanguage = options.detectLanguage === true;
   }
@@ -620,7 +623,7 @@ export class StudioModelDictationAdapter implements DictationAdapter {
       ? null
       : sttModelVariant(sessionModel, settings.sttGgufVariant);
     const sessionChatId = resolveDictationChatId(this.chatId);
-    const hasRecordingBar = this.chatId !== null;
+    const hasRecordingBar = this.hasRecordingBar;
     const sessionVocabulary = settings.dictionary;
     const progress = createDictationProgress();
     const events = createDictationEvents();

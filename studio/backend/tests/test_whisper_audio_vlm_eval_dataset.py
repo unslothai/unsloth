@@ -480,11 +480,13 @@ def _drive_whisper_branch(
     *,
     eval_rows,
     eval_steps = 0.25,
+    audio_type = "whisper",
 ):
     transformers = pytest.importorskip("transformers")
     torch = pytest.importorskip("torch")
     use_muon_stand_in(monkeypatch)
 
+    monkeypatch.setattr(transformers.Trainer, "train", lambda self, **kw: None)
     monkeypatch.setattr(transformers.Seq2SeqTrainer, "train", lambda self, **kw: None)
     monkeypatch.setattr(tmod, "_drop_hf_stdout_callbacks", lambda trainer: None)
     monkeypatch.setattr(
@@ -503,11 +505,22 @@ def _drive_whisper_branch(
         def forward(self, **kwargs):
             return {"loss": self.lin(torch.zeros(1, 1)).sum()}
 
-    class _FakeProcessor:
-        feature_extractor = object()
-        tokenizer = object()
+    class _Part:
+        def __init__(self, *names):
+            self.names = names
 
-    audio_trainer._audio_type = "whisper"
+        def save_pretrained(self, folder):
+            for name in self.names:
+                (Path(folder) / name).write_text("{}")
+
+    class _FakeProcessor(_Part):
+        feature_extractor = _Part("preprocessor_config.json")
+        tokenizer = _Part("tokenizer.json")
+
+        def __init__(self):
+            super().__init__("preprocessor_config.json", "tokenizer.json")
+
+    audio_trainer._audio_type = audio_type
     audio_trainer.model = _TinyModel()
     audio_trainer.tokenizer = _FakeProcessor()
 
@@ -532,6 +545,41 @@ def _drive_whisper_branch(
         bf16 = False,
     )
     return audio_trainer.trainer
+
+
+@pytest.mark.parametrize("full", [True, False])
+def test_a_full_whisper_checkpoint_has_its_tokenizer(audio_trainer, tmp_path, monkeypatch, full):
+    audio_trainer._full_finetuning = full
+    trainer = _drive_whisper_branch(audio_trainer, tmp_path, monkeypatch, eval_rows = None)
+    trainer.save_model(str(tmp_path / "checkpoint-1"))
+    saved = {f.name for f in (tmp_path / "checkpoint-1").iterdir()}
+    assert "preprocessor_config.json" in saved
+    assert ("tokenizer.json" in saved) is full
+
+    monkeypatch.setattr(type(trainer.args), "should_save", property(lambda self: False))
+    trainer._save(str(tmp_path / "other-process"))
+    assert not (tmp_path / "other-process" / "tokenizer.json").exists()
+
+
+@pytest.mark.parametrize("full", [True, False])
+def test_csm_trains_with_the_forward_of_the_loaded_model(
+    audio_trainer, tmp_path, monkeypatch, full
+):
+    from transformers.models.csm.modeling_csm import CsmForConditionalGeneration
+
+    forward = CsmForConditionalGeneration.forward
+    audio_trainer._full_finetuning = full
+    trainer = _drive_whisper_branch(
+        audio_trainer, tmp_path, monkeypatch, eval_rows = None, audio_type = "csm"
+    )
+    assert trainer is not None, audio_trainer.training_progress.error
+    assert CsmForConditionalGeneration.forward is forward
+    assert "forward" not in vars(trainer.model)
+    # Trainer then counts the frames of all accumulated batches.
+    assert trainer.model_accepts_loss_kwargs
+    trainer.save_model(str(tmp_path / "checkpoint-1"))
+    saved = {f.name for f in (tmp_path / "checkpoint-1").iterdir()}
+    assert ("tokenizer.json" in saved) is full
 
 
 def test_whisper_trainer_branch_wires_eval(audio_trainer, tmp_path, monkeypatch):

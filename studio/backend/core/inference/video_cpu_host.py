@@ -393,10 +393,10 @@ def cpu_video_host_shortfall(
             return None
         label = getattr(fam, "label", None) or getattr(fam, "name", None) or "This model"
         if need.native:
-            how = "runs on the CPU through the native engine and"
+            how = "it renders on the processor here and"
             parts = f"its working set at the default size, measured: {need.working_gb:.1f}"
         else:
-            how = "runs on the CPU in float32 and"
+            how = "it has no GPU PyTorch can use, so the model runs on the CPU in float32 and"
             if need.denoiser_mapped:
                 denoiser = "denoiser read from its GGUF file"
             elif need.denoiser_gguf_copy:
@@ -423,7 +423,7 @@ def cpu_video_host_shortfall(
     except Exception:  # noqa: BLE001 -- a probe must never refuse a load it cannot size
         return None
     return (
-        f"Not enough system RAM to load {label} on this device: it has no GPU PyTorch can use, so the model {how} "
+        f"Not enough system RAM to load {label} on this device: {how} "
         f"needs about {need.total_gb:.1f} GB of system RAM ({parts}), but about {capacity_gb:.1f} GB is available. "
         f"{advice} {scope} Set {HOST_RAM_CHECK_ENV}=0 to try anyway."
     )

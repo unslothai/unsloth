@@ -3162,11 +3162,15 @@ def sd_cpp_text_encoder_cached_alternatives(repo: str, filename: str, kind: str)
     match = _SD_CPP_LLM_GGUF_QUANT_RE.search(filename)
     if match is None:
         return ()
+    order = _SD_CPP_TEXT_ENCODER_CACHED_ORDER
+    if sd_cpp_text_encoder_quant() is not None:
+        # BF16 does not fit a small Windows PC; without PyTorch it loaded there from the disk, so it stays the last.
+        from .diffusion_memory import vulkan_radeon_chip_dedicated_mib
+        order = order[1:] + (order[:1] if vulkan_radeon_chip_dedicated_mib() is not None else ())
     return tuple(
         _SD_CPP_LLM_GGUF_QUANT_RE.sub(f"-{tag}.gguf", filename)
-        for tag in _SD_CPP_TEXT_ENCODER_CACHED_ORDER
-        # A small Windows PC picked Q4_K_M because BF16 does not fit there.
-        if tag != match.group(1) and not (tag == "BF16" and sd_cpp_text_encoder_quant() is not None)
+        for tag in order
+        if tag != match.group(1)
     )
 
 
