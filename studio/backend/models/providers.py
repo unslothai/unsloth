@@ -521,6 +521,23 @@ class ProviderVoiceInfo(BaseModel):
     name: str = Field(..., description = "How the connection names the voice")
 
 
+class ProviderServerModel(BaseModel):
+    id: str
+    state: Literal["loaded", "loading", "unloading", "unloaded", "failed"]
+
+
+class ProviderServerModels(BaseModel):
+    server: Optional[Literal["llama_swap", "llama_server", "ollama", "lm_studio"]] = Field(
+        None, description = "Null when the server has no calls to list and unload its models"
+    )
+    can_load: bool = False
+    models: list[ProviderServerModel] = Field(default_factory = list)
+
+
+class ProviderServerModelRequest(BaseModel):
+    model: str = Field(..., min_length = 1, max_length = 1000)
+
+
 class ProviderModelCapabilityInfo(BaseModel):
     id: str
     input_modalities: Optional[list[str]] = None

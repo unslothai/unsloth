@@ -382,3 +382,173 @@ def test_a_stalled_hub_keeps_pytorch_and_never_holds_the_load(mac, monkeypatch):
     monkeypatch.setattr(huggingface_hub.HfApi, "model_info", stalled)
     assert [_outgrows(KLEIN), _outgrows(KLEIN)] == [False, False]
     assert asked == [hub.METADATA_TIMEOUT_SECONDS]
+
+
+KLEIN_4B = ("unsloth/FLUX.2-klein-4B-GGUF", "flux-2-klein-4b-Q4_K_M.gguf", 2483)
+KLEIN_4B_Q3 = (KLEIN_4B[0], "flux-2-klein-4b-Q3_K_M.gguf", 1974)
+
+
+@pytest.mark.parametrize("gb", [8, 16, 18, 24, 32, 36])
+def test_the_page_learns_which_files_load(mac, monkeypatch, gb):
+    from core.inference import mac_native_route as route
+
+    picks = (KLEIN, KLEIN_Q2, QWEN21, QWEN21_Q3, QWEN, QWEN_Q5, FLUX_Q2, KLEIN_4B, KLEIN_4B_Q3)
+    mac(gb, sizes = picks)
+    monkeypatch.setattr(route, "_LARGEST", {})
+    limits = route.largest_gguf_gib()
+    loads = {}
+    for repo, name, mib in picks:
+        fam = detect_family(repo)
+        base = route.resolve_base_repo(fam, route.named_variant_base(fam, repo, name))
+        loads[name] = _outgrows((repo, name)) or not route._outgrows(
+            fam, base, mib * MIB, _target()
+        )
+        assert (mib / 1024 <= limits[repo.lower()]) is loads[name], (gb, name)
+    if gb == 8:
+        assert [name for name, ok in loads.items() if ok] == [KLEIN_4B_Q3[1]]
+
+
+def test_the_page_keeps_its_own_rule_for_what_mlx_draws(mac, monkeypatch):
+    from core.inference import mac_native_route as route
+
+    mac(8)
+    turbo = "unsloth/z-image-turbo-gguf"
+    monkeypatch.setattr(route, "_LARGEST", {})
+    assert route.largest_gguf_gib()[turbo] == 2
+    monkeypatch.setattr(route, "_LARGEST", {})
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_MLX", "auto")
+    monkeypatch.setattr(r, "_mlx_host_refusal", lambda: None)
+    monkeypatch.setattr(r, "_mlx_runtime_refusal", lambda: None)
+    limits = route.largest_gguf_gib()
+    assert turbo not in limits and limits[KLEIN[0].lower()] == 2
+
+
+@pytest.mark.parametrize(
+    "env, value",
+    [
+        ("UNSLOTH_DIFFUSION_MAC_NATIVE_WHEN_SHORT", "0"),
+        ("UNSLOTH_DIFFUSION_ENGINE", "diffusers"),
+        ("UNSLOTH_DIFFUSION_SD_CPP", "0"),
+    ],
+)
+def test_without_the_native_engine_the_limit_is_pytorchs(mac, monkeypatch, env, value):
+    from core.inference import mac_native_route as route
+
+    mac(24)
+    monkeypatch.setattr(route, "_LARGEST", {})
+    both = route.largest_gguf_gib()[QWEN21[0].lower()]
+    monkeypatch.setenv(env, value)
+    assert QWEN21_Q3[2] / 1024 < route.largest_gguf_gib()[QWEN21[0].lower()] < both
+
+
+def test_a_refused_file_names_the_size_that_loads(mac, monkeypatch):
+    from core.inference import mac_native_route as route
+    from core.inference.diffusion import DiffusionBackend
+
+    answer = lambda *_a, **_k: _target()  # noqa: E731
+    monkeypatch.setattr(DiffusionBackend, "_target_for_ordinal", answer)
+    monkeypatch.setattr(route, "_LARGEST", {})
+    mac(8)
+
+    def refused(pick):
+        repo, name, mib = pick
+        fam = detect_family(repo)
+        files = [(name, mib * MIB), ("text_encoder/model.safetensors", 7672 * MIB)]
+        return DiffusionBackend().declared_footprint_shortfall(
+            fam, repo, fam.base_repo, kind = "gguf", declared_files = files, gguf_filename = name
+        )
+
+    for pick in (KLEIN_4B, KLEIN):
+        message = refused(pick)
+        assert "A quant whose own GGUF file has at most 2.1 GB loads on this device" in message
+        assert "lower quant" not in message
+    monkeypatch.setattr(route, "largest_gguf_gib", dict)
+    assert "a lower quant of the main model will not fit" in refused(KLEIN_4B)
+
+
+@pytest.mark.parametrize(
+    "gb, wan, ltx25", [(8, False, False), (24, False, False), (32, True, False)]
+)
+def test_the_video_page_learns_which_files_load(mac, monkeypatch, gb, wan, ltx25):
+    from core.inference import mac_native_route as route
+
+    mac(gb)
+    monkeypatch.setattr(route, "_LARGEST", {})
+    limits = route.largest_video_gguf_gib()
+    assert (3.2 <= limits["unsloth/wan2.2-ti2v-5b-gguf"]) is wan
+    assert (13.0 <= limits["unsloth/ltx-2.5-gguf"]) is ltx25
+    assert limits["unsloth/ltx-2.3-gguf"] < 13.2
+    assert "unsloth/minimax-h3-gguf" not in limits
+    mac(gb, backend = "cuda")
+    assert route.largest_video_gguf_gib() == {}
+
+
+@pytest.mark.parametrize("gb", [24, 32, 36, 48])
+def test_the_video_limits_are_the_loads_own_and_never_ask_the_hub(mac, monkeypatch, gb):
+    import socket
+
+    import core.inference.video as video
+    from core.inference import diffusion_te_prequant as te
+    from core.inference import mac_native_route as route
+    from core.inference.video_families import detect_video_family
+
+    asked = []
+
+    def no_network(*args, **_kwargs):
+        asked.append(args)
+        raise OSError("offline")
+
+    mac(gb)
+    answer = lambda *_a, **_k: _target()  # noqa: E731
+    monkeypatch.setattr(video, "resolve_diffusion_device_target", answer)
+    monkeypatch.setattr(socket, "getaddrinfo", no_network)
+    monkeypatch.setattr(te, "_confirmed_cache", {})
+    monkeypatch.setattr(route, "_LARGEST", {})
+    limits = route.largest_video_gguf_gib()
+    assert asked == []
+
+    def refused(repo, mib):
+        fam = detect_video_family(repo)
+        return video.VideoBackend()._shortfall_before_download(
+            fam,
+            kind = "gguf",
+            base = fam.base_repo,
+            scheme = None,
+            checkpoint_bytes = mib * MIB,
+            transformer_bytes = 0,
+            text_encoder_quant = None,
+            memory_mode = None,
+            gpu_ordinal = None,
+            hf_token = None,
+            ltx25_dev = False,
+        )
+
+    for repo, gib in limits.items():
+        assert not gib or refused(repo, int(gib * 1024)) is None
+        assert refused(repo, int(gib * 1024) + 32) is not None
+
+
+def test_a_failed_video_reading_is_not_kept_and_costs_no_picture_limit(mac, monkeypatch):
+    import core.inference.video as video
+    import main
+    from core.inference import mac_native_route as route
+
+    mac(32)
+    monkeypatch.setattr(route, "_LARGEST", {})
+    monkeypatch.setattr(main, "_media_stack_ready", lambda *_a: True)
+    wan = "unsloth/wan2.2-ti2v-5b-gguf"
+    with monkeypatch.context() as patch:
+        patch.setattr(video, "_video_seed_plan", lambda *_a, **_k: None)
+        limits = main._probe_media_gguf_limits()
+        assert wan not in limits and limits[KLEIN[0].lower()] > 0
+    assert main._probe_media_gguf_limits()[wan] > 3.2
+
+
+def test_mlx_becoming_ready_lifts_a_kept_limit(mac, monkeypatch):
+    from core.inference import mac_native_route as route
+
+    mac(8)
+    monkeypatch.setattr(route, "_LARGEST", {})
+    assert "unsloth/z-image-turbo-gguf" in route.largest_gguf_gib()
+    monkeypatch.setattr(route, "_mlx_draws", lambda fam: fam.name == "z-image")
+    assert "unsloth/z-image-turbo-gguf" not in route.largest_gguf_gib()

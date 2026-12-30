@@ -5,7 +5,10 @@ export function keepUnchanged<T extends { id: string }>(next: T[], before: T[]):
   const known = new Map(before.map((entry) => [entry.id, entry]));
   const kept = next.map((entry) => {
     const was = known.get(entry.id);
-    return was && JSON.stringify(was) === JSON.stringify(entry) ? was : entry;
+    return was &&
+      (was === entry || JSON.stringify(was) === JSON.stringify(entry))
+      ? was
+      : entry;
   });
   return kept.length === before.length && kept.every((entry, index) => entry === before[index])
     ? before
