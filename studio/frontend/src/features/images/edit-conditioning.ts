@@ -200,6 +200,16 @@ export function ideogram46OutputSize(width: number, height: number): { width: nu
   return { width: Math.round(width * scale), height: Math.round(height * scale) };
 }
 
+export function editOutputSize(
+  sizing: EditSizing,
+  source: { width: number; height: number } | null,
+  rendered: { width: number; height: number },
+  family: string | null | undefined,
+): { width: number; height: number } {
+  if (sizing !== "source" || !source || !isIdeogram46(family)) return rendered;
+  return ideogram46OutputSize(source.width, source.height);
+}
+
 export function ideogram46SourceSize(sourceWidth: number, sourceHeight: number): { width: number; height: number } {
   const { width, height } = ideogram46OutputSize(sourceWidth, sourceHeight);
   const m = 32;

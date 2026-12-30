@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  editOutputSize,
   ideogram46SourceSize,
   matchSizeChoosable,
   matchSizeOmitted,
@@ -27,4 +28,15 @@ test("Ideogram 4.6's Match Image 1 sends no size, so an equal explicit size stay
 test("a picture with a side under 256 px is enlarged to it, as the backend does", () => {
   assert.deepEqual(ideogram46SourceSize(200, 200), { width: 256, height: 256 });
   assert.deepEqual(ideogram46SourceSize(100, 300), { width: 256, height: 768 });
+});
+
+test("the panel shows the size an Ideogram 4.6 edit comes back at, not the grid it renders on", () => {
+  const rendered = { width: 992, height: 736 };
+  const shown = (width: number, height: number, family = "ideogram-4.6") =>
+    editOutputSize("source", { width, height }, rendered, family);
+  assert.deepEqual(shown(1000, 750), { width: 1000, height: 750 });
+  assert.deepEqual(shown(200, 200), { width: 256, height: 256 });
+  assert.deepEqual(shown(100, 300), { width: 256, height: 768 });
+  assert.deepEqual(shown(1000, 750, "flux.2-klein"), rendered);
+  assert.deepEqual(editOutputSize("custom", { width: 1000, height: 750 }, rendered, "ideogram-4.6"), rendered);
 });

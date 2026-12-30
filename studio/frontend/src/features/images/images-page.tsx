@@ -460,6 +460,7 @@ import {
   maxAdditionalImages,
   raiseToEditResolution,
   type ReferenceRaise,
+  editOutputSize,
   resolveEditSize,
   restoreInputsNote,
   processorEditNote,
@@ -6015,6 +6016,7 @@ export function ImagesPage({
       ),
     [editSizing, sourceDims, matchResolution, width, height, sizeLimits, loadedFamily],
   );
+  const editOutput = editOutputSize(editSizing, sourceDims, editSize, loadedFamily);
   const processorNote =
     !external && busy === null && (workflow === "edit" || workflow === "reference") && sourceDims
       ? processorEditNote(status, workflow === "reference" ? { width, height } : unifiedEdit ? editSize : sourceDims)
@@ -9121,7 +9123,7 @@ export function ImagesPage({
                     <p className="text-ui-11 tabular-nums text-muted-foreground">
                       {editSizing === "source" && !sourceDims
                         ? "Add Image 1 to size the output from it."
-                        : `${editSize.width} × ${editSize.height}`}
+                        : `${editOutput.width} × ${editOutput.height}`}
                     </p>
                   </PanelField>
                   {editSizing === "custom" && sizeControls}
