@@ -587,3 +587,18 @@ test("Video: a failed load of another model keeps the restored precision", () =>
   assert.deepEqual(sent(loadOptions("Wan-AI/wan", { kind: "pipeline", displayRepoId: clip.model })), ["int8", "fp8"]);
   assert.deepEqual(sent(loadOptions("Lightricks/ltx", { kind: "pipeline" })), [undefined, undefined]);
 });
+
+test("Video: a cancelled pick gives back the size too, unless another one was chosen meanwhile", () => {
+  for (const chosen of [null, [960, 544]]) {
+    const { form, pick } = video();
+    const page = openPage("features/video/video-page.tsx", /^revertPick$/, {}, form);
+    form.savedSettingsFor = () => ({ steps: 8, guidance: 1, width: 1280, height: 704 });
+    form.showResolution = (size: number[]) => void (form.resolutionIntentRef.current = size);
+    pick("org/one");
+    pick("org/two");
+    assert.deepEqual([form.steps, form.guidance, ...form.resolutionIntentRef.current], [8, 1, 1280, 704]);
+    if (chosen) form.resolutionIntentRef.current = chosen;
+    page.revertPick(form.quantRevert.current);
+    assert.deepEqual([form.steps, form.guidance, ...form.resolutionIntentRef.current], [30, 3, ...(chosen ?? [832, 480])]);
+  }
+});

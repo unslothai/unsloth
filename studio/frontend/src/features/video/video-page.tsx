@@ -1123,6 +1123,7 @@ type PickRevert = {
   appliedGuidance?: number;
   modelSeeded?: boolean;
   familySeeded?: boolean;
+  size?: { former: [number, number]; applied: [number, number]; showFormer: () => void };
 };
 type VideoLoadAdvanced = Pick<
   VideoLoadRequest,
@@ -1302,6 +1303,8 @@ function VideoGenerator({
     if (!pickRecipeSuperseded.current?.()) {
       setSteps((cur) => (cur === r.appliedSteps ? r.steps : cur));
       setGuidance((cur) => (cur === r.appliedGuidance ? r.guidance : cur));
+      const [width, height] = resolutionIntentRef.current;
+      if (r.size && width === r.size.applied[0] && height === r.size.applied[1]) r.size.showFormer();
     }
     if (r.modelSeeded != null) modelSeeded.current = r.modelSeeded;
     if (r.familySeeded != null) familySeeded.current = r.familySeeded;
@@ -1866,7 +1869,13 @@ function VideoGenerator({
     },
     [presetDurationOptions, presetFps, sizeLimits],
   );
+  // Until the load starts, the form's recipe is only on trial: a closed page comes back with the one before it.
+  const deferRecipeSave = useCallback(
+    () => quantRevert.current !== null && busy !== "loading" && !pickRecipeSuperseded.current?.(),
+    [busy],
+  );
   const videoPresets = useMediaGenerationPresets({
+    deferRecipeSave,
     kind: "video",
     defaultParams: videoDefaultRecipe,
     currentParams: videoPresetParams,
@@ -1921,7 +1930,13 @@ function VideoGenerator({
       setGuidance(recommended.guidance);
       const savedSize: [number, number] | null =
         saved?.width && saved.height ? [saved.width, saved.height] : null;
-      if (savedSize) showResolution(savedSize);
+      if (savedSize) {
+        if (revert) {
+          const former = revert.size?.former ?? resolutionIntentRef.current;
+          revert.size = { former, applied: savedSize, showFormer: () => showResolution(former) };
+        }
+        showResolution(savedSize);
+      }
       if (revert) {
         revert.appliedSteps = recommended.steps;
         revert.appliedGuidance = recommended.guidance;
