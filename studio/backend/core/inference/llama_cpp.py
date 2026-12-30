@@ -7011,10 +7011,7 @@ class _AsAutoPlan(Exception):
         beside = self._keeps_beside(auto, ctx)
         if beside is not None:
             raise self.again(tries = (beside, *rest))
-        if (
-            self.now.keep_slots
-            and _AS_AUTO_MORE_EXPERTS * auto.experts < self.now.floor_experts
-        ):
+        if self.now.keep_slots and _AS_AUTO_MORE_EXPERTS * auto.experts < self.now.floor_experts:
             raise self.again(tries = rest)
         keeps = self.now.keep_batch or self.now.keep_depth or self.now.keep_kv_type
         if (
