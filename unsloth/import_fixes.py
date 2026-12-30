@@ -12791,6 +12791,47 @@ def _scope_moe_regex_parameters(
     return scoped
 
 
+_STACKED_FROM = {
+    "gate_up_proj": (("gate_proj", "up_proj"), ("w1", "w3")),
+    "down_proj": (("w2",),),
+}
+
+
+def expert_targets_not_excluded(model, target_parameters, exclude_modules):
+    """PEFT asks exclude_modules about modules only, so name the expert weights it leaves; None if it leaves none."""
+    if not exclude_modules or not target_parameters:
+        return target_parameters
+    if isinstance(exclude_modules, str):
+        excluded = re.compile(exclude_modules).fullmatch
+    else:
+        endings = tuple("." + name for name in exclude_modules)
+        excluded = lambda name: name in exclude_modules or name.endswith(endings)
+
+    def left_out(owner, name):
+        return excluded(owner) or any(
+            all(excluded(f"{owner}.{part}") for part in parts)
+            for parts in ((name,), *_STACKED_FROM.get(name, ()))
+        )
+
+    # On a wrapped model the tensor sits under PEFT's base_layer; name it as PEFT stored it.
+    owners = [
+        (module_name.replace(".base_layer", ""), param_name)
+        for module_name, module in model.named_modules()
+        if module_name
+        for param_name, _ in module.named_parameters(recurse = False)
+    ]
+    kept = []
+    for target in target_parameters:
+        paths = [
+            (owner, name)
+            for owner, name in owners
+            if f"{owner}.{name}" == target or f"{owner}.{name}".endswith("." + target)
+        ]
+        left = [f"{owner}.{name}" for owner, name in paths if not left_out(owner, name)]
+        kept += [target] if len(left) == len(paths) else left
+    return kept or None
+
+
 def _narrow_regex_leaf_targets(model, before, peft_config):
     """PEFT >= 0.22 converts a regex to bare leaf names, which would put LoRA on every layer's namesakes."""
     after = peft_config.target_modules
@@ -12906,8 +12947,6 @@ def _patch_peft_moe_keep_linear_targets(twc, *, preserve_parameter_targets = Fal
                             else:
                                 current.pop(key)
         if getattr(peft_config, "exclude_modules", None):
-            from .models._moe_lora_dropout import expert_targets_not_excluded
-
             added = set(getattr(peft_config, "target_parameters", None) or ()) - given_parameters
             left = expert_targets_not_excluded(model, sorted(added), peft_config.exclude_modules)
             if not left and not given_parameters:

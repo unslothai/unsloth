@@ -3751,7 +3751,7 @@ def _layered_request_matches_adapter(
 ):
     """Whether a str target with layers, which the first call stored as exact names, matches the wrapped modules."""
     from peft.tuners.tuners_utils import BaseTunerLayer
-    from ._moe_lora_dropout import expert_targets_not_excluded
+    from ..import_fixes import expert_targets_not_excluded
     from .vision import _regex_targets_as_names, _target_parameters_in_layers
 
     base = model.get_base_model()

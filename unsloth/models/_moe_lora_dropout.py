@@ -3,7 +3,7 @@
 
 # PEFT's ParamWrapper (target_parameters, fused MoE experts) raises for any lora_dropout != 0.
 
-__all__ = ["lora_config_dropout", "drop_blocked_expert_targets", "expert_targets_not_excluded"]
+__all__ = ["lora_config_dropout", "drop_blocked_expert_targets"]
 
 
 def lora_config_dropout(
@@ -31,11 +31,6 @@ _PARAM_WRAPPER_BLOCKERS = (
 )
 _MOE_MLP_LEAVES = frozenset(("gate_proj", "up_proj", "down_proj", "gate_up_proj", "w1", "w2", "w3"))
 
-_STACKED_FROM = {
-    "gate_up_proj": (("gate_proj", "up_proj"), ("w1", "w3")),
-    "down_proj": (("w2",),),
-}
-
 
 def _string_targets_as_names(model, target_modules, target_parameters):
     import re
@@ -62,43 +57,6 @@ def _string_targets_as_names(model, target_modules, target_parameters):
     ]
 
 
-def expert_targets_not_excluded(model, target_parameters, exclude_modules):
-    """PEFT asks exclude_modules about modules only, so name the expert weights it leaves; None if it leaves none."""
-    if not exclude_modules or not target_parameters:
-        return target_parameters
-    import re
-
-    if isinstance(exclude_modules, str):
-        excluded = re.compile(exclude_modules).fullmatch
-    else:
-        endings = tuple("." + name for name in exclude_modules)
-        excluded = lambda name: name in exclude_modules or name.endswith(endings)
-
-    def left_out(owner, name):
-        return excluded(owner) or any(
-            all(excluded(f"{owner}.{part}") for part in parts)
-            for parts in ((name,), *_STACKED_FROM.get(name, ()))
-        )
-
-    # On a wrapped model the tensor sits under PEFT's base_layer; name it as PEFT stored it.
-    owners = [
-        (module_name.replace(".base_layer", ""), param_name)
-        for module_name, module in model.named_modules()
-        if module_name
-        for param_name, _ in module.named_parameters(recurse = False)
-    ]
-    kept = []
-    for target in target_parameters:
-        paths = [
-            (owner, name)
-            for owner, name in owners
-            if f"{owner}.{name}" == target or f"{owner}.{name}".endswith("." + target)
-        ]
-        left = [f"{owner}.{name}" for owner, name in paths if not left_out(owner, name)]
-        kept += [target] if len(left) == len(paths) else left
-    return kept or None
-
-
 def drop_blocked_expert_targets(
     model,
     target_modules,
@@ -106,9 +64,10 @@ def drop_blocked_expert_targets(
     lora_kwargs,
     user_given = False,
 ):
-    if not user_given:
+    if not user_given and lora_kwargs.get("exclude_modules"):
+        from ..import_fixes import expert_targets_not_excluded
         target_parameters = expert_targets_not_excluded(
-            model, target_parameters, lora_kwargs.get("exclude_modules")
+            model, target_parameters, lora_kwargs["exclude_modules"]
         )
     blockers = [
         f"{key} = {lora_kwargs[key]!r}" if isinstance(lora_kwargs[key], bool) else f"{key} set"
