@@ -20133,7 +20133,7 @@ class DiffusionBackend:
         if not ideogram4_repo_is_fp8(str(source), hf_token, local_files_only = local_files_only):
             return False
         answer = self._ideogram4_fp8_host_plan(
-            fam, dtype, lora_active = lora_active, encoder_mib = 0 if text_encoder_ready else None
+            fam, dtype, lora_active = lora_active, text_encoder_ready = text_encoder_ready
         )
         if answer is None:
             return False
@@ -20149,10 +20149,9 @@ class DiffusionBackend:
         dtype: Any,
         *,
         lora_active: bool,
-        encoder_mib: Optional[int] = None,
+        text_encoder_ready: bool,
         reclaimable_mib: int = 0,
     ) -> Optional[tuple[bool, Optional[str], str]]:
-        """encoder_mib: what the encoder still adds to system RAM; None is the released one, widened."""
         table = family_bf16_components_gb(fam, fam.base_repo)
         if table is None:
             return None
@@ -20163,7 +20162,7 @@ class DiffusionBackend:
         total, available = host_ram_mib()
         return ideogram4_host_plan(
             dit_bf16_mib = int(table[0] * to_mib),
-            text_encoder_mib = int(table[1] * to_mib * width) if encoder_mib is None else encoder_mib,
+            text_encoder_mib = 0 if text_encoder_ready else int(table[1] * to_mib * width),
             vae_mib = int(table[2] * to_mib * width),
             host_total_mib = total,
             host_available_mib = None if available is None else available + reclaimable_mib,
@@ -20186,7 +20185,8 @@ class DiffusionBackend:
                 fam,
                 target.dtype,
                 lora_active = _has_active_lora(kwargs.get("loras")),
-                encoder_mib = (_prequant_plan_bytes(te_files) >> 20) if te_files else None,
+                # A hosted encoder is in RAM or on the card before the load reads the free RAM: only the load can tell.
+                text_encoder_ready = bool(te_files),
                 reclaimable_mib = self._outgoing_host_mib(),
             )
         except Exception:  # noqa: BLE001 -- unsized: the load decides, as before

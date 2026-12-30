@@ -326,6 +326,18 @@ def test_a_pc_that_loads_it_plans_as_before(monkeypatch, repo, total_gib, availa
     assert plan["incompatible_reason"] is None and plan["entries"]
 
 
+def test_a_hosted_encoder_is_not_counted_before_the_load_can_see_it(monkeypatch):
+    from core.inference import diffusion as mod
+
+    _backend, plan = _pick(monkeypatch, _FP8, 32, 27)
+    assert plan()["incompatible_reason"]
+    hosted = {"text_encoder": ("unsloth/ideogram-4-fp8", [("encoder.safetensors", 8_800_000_000)])}
+    monkeypatch.setattr(
+        mod.DiffusionBackend, "_te_prequant_plan_files", lambda *a, **k: dict(hosted)
+    )
+    assert plan()["incompatible_reason"] is None
+
+
 def test_the_model_being_replaced_counts_as_free(monkeypatch):
     backend, plan = _pick(monkeypatch, _FP8, 64, 20)
     monkeypatch.setattr(type(backend), "_outgoing_host_mib", lambda self: 36 * 1024)
