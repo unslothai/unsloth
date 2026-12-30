@@ -152,7 +152,7 @@ export function fetchEditModel(offer: EditModelOffer): Extract<EditModel, { kind
       stopped = true;
       reject(new Stopped());
     };
-    failed = () => reject(new Error(translate("translate.errors.downloadFailed")));
+    failed = () => reject(new Error(translate("settings.general.rag.rerank.unfinished")));
   }).then(() => {
     patchEditDownload({ phase: "loading" });
     return load({ ...offer, body: { ...offer.body, local_files_only: true } }, () => stopped);

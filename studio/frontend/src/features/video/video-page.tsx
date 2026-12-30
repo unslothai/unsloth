@@ -3275,7 +3275,7 @@ function VideoGenerator({
       if (source !== "hub" && (source !== "local" || opts.kind === "pipeline")) {
         return handleLoadRef.current(repoId, opts, advanced);
       }
-      const showPickToast = () => pickToast.show(downloadRepoIdFor(opts.displayRepoId ?? repoId, currentMediaCatalog().video));
+      const showPickToast = () => pickToast.show(downloadRepoIdFor(askedModelName(repoId, opts, source), currentMediaCatalog().video));
       let pickToastId = showPickToast();
       // Read before the await: a newer pick replaces quantRevert.
       const ownRevert = quantRevert.current;
