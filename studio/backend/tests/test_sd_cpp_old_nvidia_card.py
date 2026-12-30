@@ -180,7 +180,6 @@ def test_the_pinned_floors_match_the_release():
 
 @pytest.fixture
 def old_driver(old_card, monkeypatch):
-    """An RTX 3060 whose driver supports CUDA 12.2."""
     monkeypatch.setenv("UNSLOTH_SD_CPP_CUDA_SMS", "86")
     monkeypatch.setattr(sdmod, "_HOST_CACHE", [])
     pc = SimpleNamespace(driver_cuda_version = (12, 2))

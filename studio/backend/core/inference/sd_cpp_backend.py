@@ -2419,7 +2419,6 @@ def clear_accelerator_runtime_failures() -> None:
 
 
 _INVALID_KERNEL_IMAGE = "device kernel image is invalid"
-# Decisive: the build has no code for this card or this driver.
 _ACCELERATOR_DECISIVE_FAILURE_MARKERS: tuple[str, ...] = (
     "hipblassetstream",
     "cublas_status_invalid_value",
@@ -2641,7 +2640,6 @@ def _integrated_radeon_prefers_vulkan(accelerator: Optional[str], card: Optional
 
 
 def _cuda_build_gap() -> Optional[str]:
-    """What our CUDA build lacks on this PC: it starts there and fails at its first step."""
     try:
         installer = _installer_module()
         lacks_host = installer.pinned_cuda_lacks_host
@@ -2656,7 +2654,6 @@ def _cuda_build_gap() -> Optional[str]:
 
 
 def cuda_build_lacks_card(accelerator: Optional[str]) -> bool:
-    """A GTX 10 or older, or an NVIDIA driver older than 550."""
     return _accelerator_class_of(accelerator) == "cuda" and _cuda_build_gap() is not None
 
 

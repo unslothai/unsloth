@@ -561,11 +561,10 @@ def _llama_installer() -> Any:
 
 
 def _detected_host() -> Any:
-    """One nvidia-smi pass per process; None when the detection failed."""
     if not _HOST_CACHE:
         try:
             _HOST_CACHE.append(_llama_installer().detect_host())
-        except Exception as exc:  # noqa: BLE001 -- unknown host -> the portable CUDA bundle
+        except Exception as exc:  # noqa: BLE001
             print(f"sd-cli: NVIDIA card and driver detection failed ({exc})", flush = True)
             _HOST_CACHE.append(None)
     return _HOST_CACHE[0]
@@ -584,7 +583,7 @@ def host_cuda_sms() -> tuple[list[str], list[str]]:
 
 
 def pinned_cuda_needs_newer_driver() -> bool:
-    """The pinned CUDA builds stop below CUDA 12.4 with "device kernel image is invalid"; an unknown driver is False."""
+    """Pinned CUDA builds fail below CUDA 12.4 with "device kernel image is invalid"; an unknown driver is False."""
     if _repo() != DEFAULT_REPO or _pinned_tag() != DEFAULT_TAG:
         return False
     host = _detected_host()
