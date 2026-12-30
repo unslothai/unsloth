@@ -462,6 +462,8 @@ def test_a_one_file_repository_has_the_size_of_all_it_loads(tmp_path, monkeypatc
     assert one_file(tmp_path, {repo: model, **parts, **base}, repo) == (42_000, 28_600, ())
     assert one_file(tmp_path, {repo: model, **base}, repo) == (0, 0, ("text_encoder", "vae"))
     assert one_file(tmp_path, {repo: {**model, **LTX25_PARTS}}, repo) == (0, 0, ())
+    lower = repo.lower()
+    assert one_file(tmp_path, {lower: {**model, **LTX25_PARTS}}, lower) == (0, 0, ())
     dev = {"diffusion_models/ltx-2.5-22b-dev-transformer-bf16.safetensors": 42_000}
     assert one_file(tmp_path, {repo: {**dev, **LTX25_PARTS}}, repo)[2] is None
     for left_out in LTX25_PARTS:

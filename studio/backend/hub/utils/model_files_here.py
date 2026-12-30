@@ -357,7 +357,7 @@ class ModelFilesHere:
             LTX25_SINGLE_FILE_REPO,
         )
 
-        ltx25 = one_file_model_id(repo_id) == LTX25_SINGLE_FILE_REPO
+        ltx25 = one_file_model_id(repo_id).lower() == LTX25_SINGLE_FILE_REPO.lower()
         loaded: Iterable[str] = ()
         if ltx25:
             other = LTX25_SINGLE_DIT not in own and _denoiser_only_files(own)
