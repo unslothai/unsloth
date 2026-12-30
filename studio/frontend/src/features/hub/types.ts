@@ -84,6 +84,9 @@ export interface SelectedModelView {
   /** A cached GGUF has task, not pipelineTag. */
   task?: string | null;
   audioType?: string | null;
+  /** Family of an own picture or video file, and why it cannot run. */
+  mediaFamily?: string | null;
+  problem?: string | null;
   audioTools?: readonly string[] | null;
   audioUnsupported?: string | null;
   audioAbout?: string | null;

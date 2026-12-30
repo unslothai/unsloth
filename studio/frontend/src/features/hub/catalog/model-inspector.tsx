@@ -26,6 +26,7 @@ import {
 } from "@/features/hub/lib/format";
 import { useHfTokenStore } from "@/features/hub/stores/hf-token-store";
 import { taskForMediaPick } from "@/features/model-picker/components/model-selector/audio-picker-policy";
+import { familyLabel } from "@/features/model-picker/components/model-selector/family-override";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { cn, formatCompact } from "@/lib/utils";
 import {
@@ -76,6 +77,7 @@ import {
 } from "../lib/format-filters";
 import { audioCppHubPath, isAudioCppFolderId } from "../../audio/audio-cpp-catalog";
 import { useHubPageUrl } from "../lib/hub-page-url";
+import { shownTaskTag } from "../lib/own-media-model";
 import { studioPageForTask } from "../lib/unsloth-support";
 import {
   formatLibrary,
@@ -688,7 +690,8 @@ export const ModelInspector = memo(function ModelInspector({
     ) : (
       "Downloads"
     );
-  const taskLabel = formatPipelineTag(model.pipelineTag) ?? "General";
+  const taskTag = shownTaskTag(model);
+  const taskLabel = formatPipelineTag(taskTag) ?? "General";
   const licenseLabel = model.license ?? "N/A";
   const baseModelSearchTerm = model.baseModelHubId ?? model.baseModel ?? null;
   const paramsLabel = model.totalParams
@@ -797,11 +800,16 @@ export const ModelInspector = memo(function ModelInspector({
           {!isDataset && (
             <span className="inline-flex h-6 items-center gap-1.5 rounded-full bg-muted px-2.5 text-ui-11p5 font-medium text-foreground dark:bg-[rgb(255_255_255_/_calc(0.04*var(--contrast-wash-gain,1)))]">
               <HugeiconsIcon
-                icon={TASK_ICONS[model.pipelineTag ?? ""] ?? CubeIcon}
+                icon={TASK_ICONS[taskTag ?? ""] ?? CubeIcon}
                 strokeWidth={1.75}
                 className="size-3 text-muted-foreground"
               />
               {taskLabel}
+            </span>
+          )}
+          {model.mediaFamily && (
+            <span className="inline-flex h-6 items-center rounded-full bg-muted px-2.5 text-ui-11p5 font-medium text-foreground dark:bg-[rgb(255_255_255_/_calc(0.04*var(--contrast-wash-gain,1)))]">
+              {familyLabel(model.mediaFamily)}
             </span>
           )}
           {model.private && <AccessChip label="Private" />}
@@ -860,6 +868,8 @@ export const ModelInspector = memo(function ModelInspector({
               source={model.localSource ?? "custom"}
               isStrataPle={model.isStrataPle}
               path={model.path ?? model.displayId}
+              sizeBytes={model.cachedBytes}
+              problem={model.problem}
               isGguf={model.isGguf}
               requiresVariant={model.requiresVariant}
               modelFormat={model.modelFormat}

@@ -53,6 +53,7 @@ from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_m
 from utils.account_context import account_thread, current_account_id
 from utils.hardware import clear_gpu_cache, lost_card
 
+from .damaged_files import damaged_load_message
 from .diffusion_content import (
     assert_local_pick_is_dit,
     content_variant_hint,
@@ -10132,6 +10133,14 @@ class DiffusionBackend:
                             exc, had_token = _hf_token_in_play(kwargs.get("hf_token"))
                         )
                         or dynamo_partial_init_message(exc)
+                        or damaged_load_message(
+                            exc,
+                            local_pick_file(kwargs.get("repo_id"), kwargs.get("gguf_filename"))
+                            or kwargs.get("repo_id"),
+                            *(kwargs.get("text_encoder_files") or ()),
+                            kwargs.get("vae_file"),
+                            kwargs.get("base_repo"),
+                        )
                         or str(exc)
                     )
                 except Exception:  # noqa: BLE001

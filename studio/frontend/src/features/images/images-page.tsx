@@ -692,6 +692,7 @@ import {
 } from "./lib/sd-controls";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { confirmLinkedModel, modelLinkedFromOutside } from "@/lib/linked-model-arrival";
+import { takeMediaPick, useHandedMediaPick } from "@/lib/media-pick-handoff";
 import { useStagedDownload, type StagedDownloadEntry } from "@/features/hub/download-manager";
 import { DiffusionTrainPanel } from "./train/diffusion-train-panel";
 import { FIRST_FAMILY } from "./train/train-families";
@@ -5481,6 +5482,18 @@ export function ImagesPage({
       pickExternal,
     ],
   );
+
+  // A file of the person's own, picked on the Hub page.
+  const handedPick = useHandedMediaPick("images");
+  useEffect(() => {
+    if (!(active && imagePresets.hydrated && handedPick)) return;
+    if (!takeMediaPick(handedPick)) return;
+    if (busy !== null) {
+      toast.info("Images is busy", { description: "Wait until it is done, then choose Run again." });
+      return;
+    }
+    handleModelSelect(handedPick.id, handedPick.meta);
+  }, [active, busy, handedPick, handleModelSelect, imagePresets.hydrated]);
 
   const handleDeployAdapter = useCallback(
     (args: {

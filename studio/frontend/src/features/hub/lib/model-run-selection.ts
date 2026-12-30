@@ -16,6 +16,7 @@ import {
 import type { SelectedModelView } from "../types";
 import { EMBEDDING_TAGS } from "./hf-model-meta.ts";
 import { routableToMediaPage } from "./local-path.ts";
+import { isOwnFileModel } from "./own-media-model.ts";
 
 export interface HubModelRunSelection {
   checkpointFilename?: string;
@@ -173,10 +174,36 @@ export function hubAudioTask(
   });
 }
 
+/** The same question as for a row of the Audio page's own model menu. */
+function ownFileRunsOnAudioPage(
+  model: SelectedModelView,
+  task: string | null,
+): boolean {
+  const id = model.loadId;
+  const { audioType, audioTools } = model;
+  // Speech recognition cannot open a file of a folder yet.
+  if (!id || model.audioUnsupported || task === "automatic-speech-recognition") {
+    return false;
+  }
+  return (
+    audioWorkflowForPick({ id, task, audioType, audioTools }) !== null &&
+    audioPickIsRoutable({
+      id,
+      task,
+      audioType,
+      audioTools,
+      isGguf: model.isGguf,
+      isCurated: false,
+      taskFromGgufArch: true,
+    })
+  );
+}
+
 export function hubModelRunsOnAudioPage(
   model: SelectedModelView,
   task: string | null,
 ): boolean {
+  if (isOwnFileModel(model)) return ownFileRunsOnAudioPage(model, task);
   const id = model.hubRepoId;
   if (!id || !routableToMediaPage(model.kind, model.localSource)) return false;
   // The shared audio.cpp repo's many models are listed on the Audio page.
@@ -266,6 +293,11 @@ export function isHubModelRunEligible({
     return false;
   }
 
+  if (isOwnFileModel(model)) {
+    // A picture GGUF of no known family would otherwise be offered as a chat model.
+    if (model.problem) return false;
+    if (mediaRuntime) return hasCompleteInventoryModel(model);
+  }
   if (mediaRuntime) {
     return (
       hasCompleteInventoryModel(model) &&

@@ -1,0 +1,230 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""What the On Device list says about a person's own picture and video files, and what a load says about a damaged one."""
+
+import asyncio
+import json
+import struct
+from pathlib import Path
+
+import pytest
+
+from core.inference import damaged_files as damaged
+from core.inference import diffusion_content as dc
+from core.inference.diffusion_comfy_components import ComponentFileError, validate_component_specs
+from hub.services.models import local_inventory as inventory
+from hub.utils import comfy_models
+
+_HEADERS = json.loads(
+    (Path(__file__).parent / "fixtures" / "comfy_checkpoint_headers.json").read_text(
+        encoding = "utf-8"
+    )
+)
+_KREA2 = "Comfy-Org/Krea-2/diffusion_models/krea2_turbo_bf16.safetensors"
+_WAN = "Comfy-Org/Wan_2.2_ComfyUI_Repackaged/split_files/diffusion_models/wan2.2_ti2v_5B_fp16.safetensors"
+_WAN_I2V = "Comfy-Org/Wan_2.2_ComfyUI_Repackaged/split_files/diffusion_models/wan2.2_i2v_high_noise_14B_fp16.safetensors"
+_FAMILIES = {
+    "a": ("Comfy-Org/flux1-dev/flux1-dev.safetensors", "text-to-image", "flux.1"),
+    "b": (
+        "Comfy-Org/flux2-dev/split_files/diffusion_models/flux2_dev_fp8mixed.safetensors",
+        "text-to-image",
+        "flux.2-dev",
+    ),
+    "c": (
+        "Comfy-Org/Qwen-Image_ComfyUI/split_files/diffusion_models/qwen_image_bf16.safetensors",
+        "text-to-image",
+        "qwen-image",
+    ),
+    "d": (
+        "Comfy-Org/z_image_turbo/split_files/diffusion_models/z_image_turbo_bf16.safetensors",
+        "text-to-image",
+        "z-image",
+    ),
+    "e": (_KREA2, "text-to-image", "krea-2"),
+    "f": (_WAN, "text-to-video", "wan2.2-ti2v-5b"),
+    "g": ("Lightricks/LTX-2.3/ltx-2.3-22b-dev.safetensors", "text-to-video", "ltx-2"),
+}
+
+
+def _shapes(key: str) -> dict:
+    row = _HEADERS[key]
+    return row.get("shapes") or row
+
+
+def _safetensors(path: Path, shapes: dict) -> Path:
+    """Whole for the reader: every tensor is there, as one byte each."""
+    header = {
+        name: {"dtype": "BF16", "shape": shape, "data_offsets": [i, i + 1]}
+        for i, (name, shape) in enumerate(shapes.items())
+    }
+    raw = json.dumps(header).encode()
+    path.parent.mkdir(parents = True, exist_ok = True)
+    path.write_bytes(struct.pack("<Q", len(raw)) + raw + b"\0" * len(shapes))
+    return path
+
+
+def _gguf(
+    path: Path,
+    arch: str,
+    shapes: dict,
+    alignment: int = 32,
+) -> Path:
+    def text(value: str) -> bytes:
+        return struct.pack("<Q", len(value)) + value.encode()
+
+    out = struct.pack("<IIQQ", 0x46554747, 3, len(shapes), 2)
+    out += text("general.architecture") + struct.pack("<I", 8) + text(arch)
+    out += text("general.alignment") + struct.pack("<II", 4, alignment)
+    at = 0
+    for name, shape in shapes.items():
+        out += text(name) + struct.pack("<I", len(shape))
+        out += struct.pack(f"<{len(shape)}Q", *reversed(shape)) + struct.pack("<IQ", 0, at)
+        size = 4
+        for dim in shape:
+            size *= dim
+        at += -(-size // alignment) * alignment
+    out += b"\0" * (-len(out) % alignment)
+    path.parent.mkdir(parents = True, exist_ok = True)
+    path.write_bytes(out + b"\0" * at)
+    return path
+
+
+def _cut(path: Path, keep: float = 0.5) -> Path:
+    raw = path.read_bytes()
+    path.write_bytes(raw[: int(len(raw) * keep)])
+    return path
+
+
+@pytest.fixture
+def listed(tmp_path, monkeypatch):
+    files = tmp_path / "files"
+    files.mkdir()
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    sources = inventory._LocalInventorySources(empty, empty, empty, (), (), (), (), ())
+
+    async def folders():
+        return [{"path": str(files)}]
+
+    monkeypatch.setattr(inventory, "_load_custom_folders", folders)
+
+    def rows() -> dict:
+        response = asyncio.run(inventory.list_local_models_response(str(empty), sources = sources))
+        return {Path(row.path).name: row for row in response.models}
+
+    return files, rows
+
+
+def test_each_own_file_states_its_kind_its_family_and_its_size(listed):
+    files, rows = listed
+    for name, (key, _task, _family) in _FAMILIES.items():
+        _safetensors(files / f"my-{name}.safetensors", _shapes(key))
+    _gguf(files / "my-h-Q8_0.gguf", "krea2", {"x.weight": [4, 32]})
+    found = rows()
+    for name, (_key, task, family) in _FAMILIES.items():
+        row = found[f"my-{name}.safetensors"]
+        assert (row.task, row.media_family, row.problem) == (task, family, None)
+        assert row.size_bytes == (files / f"my-{name}.safetensors").stat().st_size
+    row = found["my-h-Q8_0.gguf"]
+    assert (row.task, row.media_family, row.problem) == ("text-to-image", "krea-2", None)
+
+
+def test_a_damaged_own_file_says_so_in_the_list(listed):
+    files, rows = listed
+    _safetensors(files / "cut-in-data.safetensors", _shapes(_KREA2))
+    raw = (files / "cut-in-data.safetensors").read_bytes()
+    (files / "cut-in-data.safetensors").write_bytes(raw[:-10])
+    _cut(_gguf(files / "cut-Q8_0.gguf", "krea2", {"x.weight": [4, 32]}), 0.9)
+    (files / "krea2-page.safetensors").write_bytes(b"<!DOCTYPE html>" * 40)
+    found = rows()
+    for name in ("cut-in-data.safetensors", "cut-Q8_0.gguf", "krea2-page.safetensors"):
+        row = found[name]
+        assert row.task == "text-to-image" and row.media_family == "krea-2"
+        assert f"'{name}'" in row.problem and "Download or copy the file again" in row.problem
+        assert str(files) not in row.problem
+
+
+def test_a_model_of_no_known_family_is_listed_with_the_reason(listed):
+    files, rows = listed
+    _safetensors(files / "strange.safetensors", _shapes(_WAN_I2V))
+    # A family in the name does not make it loadable.
+    _safetensors(files / "flux1-dev-mix.safetensors", _shapes(_WAN_I2V))
+    _gguf(files / "strange-Q8_0.gguf", "sd3", {"x.weight": [4, 32]})
+    found = rows()
+    for name in ("strange.safetensors", "flux1-dev-mix.safetensors", "strange-Q8_0.gguf"):
+        row = found[name]
+        assert row.task == "image-diffusion-unsupported"
+        assert "cannot run" in row.problem
+    # What the loaders offer stays as it was.
+    assert comfy_models.loose_diffusion_checkpoints(files) == []
+
+
+def test_loras_encoders_and_chat_models_get_no_media_row(listed):
+    files, rows = listed
+    lora = next(key for key in sorted(_HEADERS) if "/loras/" in key)
+    _safetensors(files / "my-style.safetensors", _shapes(lora))
+    encoder = next(key for key in sorted(_HEADERS) if "/text_encoders/" in key)
+    _safetensors(files / "my-encoder.safetensors", _shapes(encoder))
+    _gguf(files / "chat-Q8_0.gguf", "llama", {"token_embd.weight": [4, 32]})
+    found = rows()
+    assert set(found) == {"chat-Q8_0.gguf"}
+    row = found["chat-Q8_0.gguf"]
+    assert (row.task, row.media_family, row.problem) == ("text-generation", None, None)
+
+
+@pytest.mark.parametrize("alignment", [32, 64])
+def test_a_whole_gguf_is_never_called_damaged(tmp_path, alignment):
+    shapes = {"a": [3, 5], "b": [7], "c": [2, 2, 9]}
+    whole = _gguf(tmp_path / "whole.gguf", "krea2", shapes, alignment)
+    assert damaged.damaged_file_reason(str(whole)) is None
+    # Padding after the last tensor is optional.
+    raw = whole.read_bytes()
+    padding = -(2 * 2 * 9 * 4) % alignment
+    whole.write_bytes(raw[: len(raw) - padding])
+    assert damaged.damaged_file_reason(str(whole)) is None
+    whole.write_bytes(raw[: len(raw) - padding - 1])
+    assert "not complete" in damaged.damaged_file_reason(str(whole))
+
+
+def test_the_size_check_agrees_with_the_safetensors_reader(tmp_path):
+    torch = pytest.importorskip("torch")
+    from safetensors import safe_open
+    from safetensors.torch import save_file
+
+    path = tmp_path / "own.safetensors"
+    save_file({"a": torch.zeros(3, 5), "b": torch.zeros(7, dtype = torch.float16)}, str(path))
+    raw = path.read_bytes()
+    cases = [raw, raw[:-1], raw + b"\0", raw[:20], raw[:4], b"", b"<!DOCTYPE html>" * 9]
+    for i, data in enumerate(cases):
+        file = tmp_path / f"case-{i}.safetensors"
+        file.write_bytes(data)
+        try:
+            with safe_open(str(file), framework = "pt") as handle:
+                handle.keys()
+            opens = True
+        except Exception:  # noqa: BLE001 - any refusal
+            opens = False
+        assert (damaged.damaged_file_reason(str(file)) is None) is opens, i
+
+
+def test_a_damaged_pick_is_refused_before_the_load_in_plain_words(tmp_path):
+    _cut(_safetensors(tmp_path / "cut.safetensors", _shapes(_KREA2)), 0.99999)
+    with pytest.raises(ValueError, match = r"'cut\.safetensors' is not complete") as caught:
+        dc.assert_local_pick_is_dit(str(tmp_path), "cut.safetensors", "image")
+    assert "deserializing" not in str(caught.value)
+    with pytest.raises(ComponentFileError, match = r"'cut\.safetensors' is not complete"):
+        validate_component_specs([str(tmp_path / "cut.safetensors")], None, model_path = None)
+
+
+def test_a_failed_load_names_the_damaged_file(tmp_path):
+    raw = RuntimeError(
+        "Error while deserializing header: incomplete metadata, file not fully covered"
+    )
+    folder = tmp_path / "pipeline"
+    _safetensors(folder / "vae" / "good.safetensors", {"a": [1]})
+    _cut(_safetensors(folder / "transformer" / "bad.safetensors", {"a": [1], "b": [2]}), 0.99)
+    assert "'bad.safetensors'" in damaged.damaged_load_message(raw, None, str(folder))
+    # A file of the Hub cache is not named, but the message is still plain.
+    assert "download it again" in damaged.damaged_load_message(raw, "org/model")
+    assert damaged.damaged_load_message(RuntimeError("out of memory"), str(folder)) is None

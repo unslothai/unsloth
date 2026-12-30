@@ -133,6 +133,10 @@ export interface LocalModelInfo {
   audio_type?: string | null;
   audio_workflows?: string[] | null;
   audio_tools?: string[] | null;
+  /** Family its page would load it as, e.g. "krea-2". */
+  media_family?: string | null;
+  /** Why this picture or video model cannot run. */
+  problem?: string | null;
   tags?: string[];
   library_name?: string | null;
   quant_method?: string | null;
