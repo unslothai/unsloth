@@ -79,8 +79,9 @@ export function savedPages(
   const current = before.flatMap(listedFiles).reverse();
   const own = current.find(({ file }) => file === path);
   if (own) return atBlock(own, current);
-  const sessionId = replySandboxSession(messages[at]);
-  const now = sessionId === undefined ? [] : [{ sessionId, file: path }];
+  const sessionId = replySandboxSession(messages[at], partIndex);
+  // Overlapping project calls have no file receipts. The current file may be another chat's.
+  const now = sessionId && !sessionId.startsWith("project-") ? [{ sessionId, file: path }] : [];
   const previous = messages.slice(0, at).flatMap(({ parts }) => parts.flatMap(listedFiles)).reverse();
   const all = [...current, ...previous];
   let earlier = previous.find(({ file }) => file === path);
@@ -88,7 +89,7 @@ export function savedPages(
     const name = fileNameOf(path);
     const matches = all.filter(({ file }) => fileNameOf(file) === name);
     const newest = matches[0];
-    if (!newest) return sessionId && name !== path ? [...now, { sessionId, file: name }] : now;
+    if (!newest) return now[0] && name !== path ? [...now, { ...now[0], file: name }] : now;
     if (matches.some(({ file }) => file !== newest.file)) return now;
     earlier = newest;
   }

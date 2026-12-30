@@ -104,6 +104,25 @@ test("a listed project page stays in its original folder", () => {
   assert.deepEqual(savedPages("beam.html", messages, "m", 1), [{ ...PAGE, sessionId: "project-p@3" }]);
 });
 
+test("project calls without file receipts cannot claim the last writer's report", async () => {
+  const reply = (files: { name: string }[]) => [{
+    id: "m", parts: [{ type: "tool-call", toolName: "python",
+      result: { text: "", images: [], sessionId: "project-p", folder: 3, files } }],
+  }];
+  const calls: string[] = [];
+  for (const name of ["report.html", "out/report.html"]) {
+    const pages = savedPages(name, reply([]), "m", 1)!;
+    const result = await loadSavedPage(pages, async (url) => {
+      calls.push(url);
+      return new Response("other calculation");
+    });
+    assert.equal(result, "fileMissing");
+  }
+  assert.deepEqual(calls, []);
+  assert.deepEqual(savedPages("report.html", reply([{ name: "report.html" }]), "m", 1),
+    [{ sessionId: "project-p@3", file: "report.html" }]);
+});
+
 test("a saved page uses the same HTML decoding as the file preview", async () => {
   const source = "<title>Café</title><script>show()</script>";
   const read = async () => new Response(Buffer.from("\uFEFF" + source, "utf16le"));

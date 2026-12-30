@@ -600,11 +600,11 @@ function amountsIn(element: Element, multiple = false): string[] {
   return value.split(/,?(?:[ \t\n\r;]+|$)/).filter(Boolean);
 }
 
-function readAmounts(texts: string[], bars = texts.length): number[] {
+function readAmounts(texts: string[]): number[] {
   const numbers = texts.map(readWrittenNumber);
   const mark = settledMark([numbers.filter((number) => number !== null)], ".");
   const timesOf = (unit: string) => TIMES[unit.replace(/\p{Sc}/gu, "")] ?? 0;
-  const used = new Set(numbers.slice(0, bars).flatMap((number) => (number ? timesOf(number.unit) : [])));
+  const used = new Set(numbers.flatMap((number) => (number ? timesOf(number.unit) : [])));
   const all = (used.size === 1 && Math.max(...used)) || 1;
   return numbers.map((number, i) => {
     const times = ((number && timesOf(number.unit)) || all) / all;
@@ -616,7 +616,7 @@ function readAmounts(texts: string[], bars = texts.length): number[] {
 function drawChart(page: Element, svg: Element, bars: Element[], levels: Element[]): Rect[] {
   const labels = (svg.getAttribute("names") ?? "").split(",").map((name) => name.trim()).filter(Boolean);
   const written = bars.map((bar) => amountsIn(bar, labels.length > 1).slice(0, SERIES.length));
-  const amounts = readAmounts([...written.flat(), ...levels.map((level) => level.getAttribute("value") ?? "")], written.flat().length);
+  const amounts = readAmounts([...written.flat(), ...levels.map((level) => level.getAttribute("value") ?? "")]);
   const ticks = ticksFor(amounts.filter(Number.isFinite));
   const values = written.map((texts) => amounts.splice(0, texts.length));
   const [low, high] = [ticks[0], ticks[ticks.length - 1]];

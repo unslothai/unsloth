@@ -37,6 +37,20 @@ const overlap = (a: Place, b: Place) =>
   Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) > 1 && Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y) > 1;
 const between = ([[x, y], [toX, toY]]: number[][]): Place => ({ x: Math.min(x, toX) - 1, y: Math.min(y, toY) - 1, w: Math.abs(toX - x) + 2, h: Math.abs(toY - y) + 2 });
 
+test("a reference line and the bars share one scale even with mixed suffixes", () => {
+  const chart = (a: string, b: string, mean: string) => {
+    const { rects, all } = draw(`<svg class="chart" unit="users">
+      <bar text="A" value="${a}"/><bar text="B" value="${b}"/><level text="Average" value="${mean}"/></svg>`);
+    const line = all("path").find((path) => path.getAttribute("stroke-dasharray") === "6 5");
+    assert.ok(line);
+    return [rects.map(({ h }) => h), Number(line.getAttribute("d")?.split(" ")[1].split("H")[0])];
+  };
+  const expected = chart("1000", "2000", "1500");
+  assert.deepEqual(chart("1k", "2k", "1500"), expected);
+  assert.deepEqual(chart("1000", "2000", "1.5k"), expected);
+  assert.deepEqual(chart("1k", "2k", "1.5k"), expected);
+});
+
 function assertClear({ drawing, rects, words, lines }: ReturnType<typeof draw>) {
   const [left, top, width, height] = drawing.viewBox;
   for (const [i, word] of words.entries()) {
