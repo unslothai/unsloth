@@ -5670,10 +5670,10 @@ export function ImagesPage({
     !external && busy === null && (workflow === "edit" || workflow === "reference") && sourceDims
       ? processorEditNote(status, workflow === "reference" ? { width, height } : unifiedEdit ? editSize : sourceDims)
       : null;
-  // Once per load for the small start, and once more when a larger size is chosen.
+  // Once per load for the small start, and once for each larger size that is chosen.
   const processorNotesSaid = useRef(new Set<string>());
   useEffect(() => {
-    const note = `${buildKey}|${processorNote?.title}`;
+    const note = `${buildKey}|${processorNote?.description}`;
     if (!active || !processorNote || processorNotesSaid.current.has(note)) return;
     processorNotesSaid.current.add(note);
     toast.info(processorNote.title, { id: "images-edit-on-processor", description: processorNote.description, duration: 12_000 });
