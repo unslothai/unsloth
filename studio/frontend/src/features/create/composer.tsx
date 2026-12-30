@@ -27,14 +27,12 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import type { PromptKind } from "@/features/chat/api/prompts-api";
 import { useComposerTextFade } from "@/hooks/use-composer-text-fade";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 
 import { useCreateView } from "./create-store";
-import { SavePromptButton } from "./save-prompt";
 import "./create.css";
 
 export const COMPOSER_CARD =
@@ -150,17 +148,15 @@ const SECOND_CLICK = 300;
 export function ComposerPrompt({
   pictures,
   hint,
-  save,
+  text = "",
   children,
 }: {
   pictures?: ReactNode;
   hint?: string;
-  save?: { text: string; kind: PromptKind };
+  text?: string;
   children: ReactNode;
 }) {
   const t = useT();
-  const text = save?.text ?? "";
-  const typed = Boolean(text.trim());
   const frame = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState<"rest" | "writing" | "tall">("rest");
   const [long, setLong] = useState(false);
@@ -251,14 +247,11 @@ export function ComposerPrompt({
         }}
       >
         <div className="relative min-w-0 flex-1">{children}</div>
-        {(hint || typed || tall) && (
+        {(hint || long || tall) && (
           <span
             // Keeps the prompt's focus, or the box shrinks away under the press.
             onMouseDown={(event) => event.preventDefault()}
-            className={cn(
-              "flex h-[calc(36px*var(--ui-space-scale,1))] shrink-0 items-center",
-              !(hint || long || tall) && "@max-[30rem]/composer:hidden",
-            )}
+            className="flex h-[calc(36px*var(--ui-space-scale,1))] shrink-0 items-center"
           >
             {hint && (
               <span className="grid w-8 place-items-center">
@@ -278,12 +271,6 @@ export function ComposerPrompt({
               >
                 <WritingSizeIcon expanded={tall} />
               </TooltipIconButton>
-            )}
-            {save && typed && (
-              <SavePromptButton
-                {...save}
-                className="create-pop -mt-1 @max-[30rem]/composer:hidden"
-              />
             )}
           </span>
         )}

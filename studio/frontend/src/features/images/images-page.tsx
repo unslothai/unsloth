@@ -8384,7 +8384,7 @@ export function ImagesPage({
                 <ComposerDrop active={active} targets={dropTargets} onDrop={dropPicture} />
                 <ComposerPrompt
                   hint={(external ? remote : status)?.prompt_hint || undefined}
-                  save={{ text: prompt, kind: "image" }}
+                  text={prompt}
                   pictures={
                     <>
                     <IdeasLine ideas={ideas} />

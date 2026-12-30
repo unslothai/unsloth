@@ -110,7 +110,7 @@ function composer() {
   };
   Object.assign(globalThis, { window, getComputedStyle: () => styles, document: { hasFocus: () => true } });
   let text = "";
-  const page = open(ComposerPrompt, () => ({ save: { text, kind: "image" }, children: null }));
+  const page = open(ComposerPrompt, () => ({ text, children: null }));
   const frame = () => page.find("div").find(({ props }) => "data-prompt-size" in props)!.props;
   const settle = async () => {
     await page.settle();
@@ -192,6 +192,14 @@ test("a long prompt can be opened tall, and Escape closes that first", async () 
   await settle();
   assert.equal(event.defaultPrevented, true);
   assert.equal(frame()["data-prompt-size"], "writing");
+});
+
+test("a short prompt has the whole width: nothing sits beside it", async () => {
+  const { box, settle, button } = composer();
+  box.scrollHeight = 40;
+  await settle();
+  assert.equal(button(), undefined);
+  assert.match(readSrc("features/create/ideas.tsx"), /\{prompt\.trim\(\) && \(\s*<SaveThisPrompt text=\{prompt\} kind=\{saveAs\} \/>/);
 });
 
 test("the page keeps room for one line of prompt, whatever is written; thumbnails it would cover end above it", () => {
