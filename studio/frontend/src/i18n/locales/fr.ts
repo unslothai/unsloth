@@ -9780,6 +9780,8 @@ export const fr = {
       ownParts: "Cela comprend les fichiers de ce modèle dans {assets} ({size}).",
       retained: "{size} de ressources partagées restent sur le disque : {assets} est encore nécessaire à {models}.",
       freeable: "Il reste aussi {size} de ressources partagées ({assets}) dont plus rien n'a besoin. Supprimez-les avec Libérer de l'espace dans l'onglet Sur l'appareil.",
+      unread: "Unsloth ne peut pas lire {path} pour le moment. Un modèle qui s'y trouve a peut-être besoin de ces fichiers.",
+      ownFiles: "{names} se trouve dans l'un de vos propres dossiers. Unsloth ne le compte plus non plus si vous retirez ce dossier des dossiers de modèles.",
     },
     transport: {
       title: "Mode de transfert différent",

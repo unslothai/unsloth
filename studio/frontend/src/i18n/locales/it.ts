@@ -9755,6 +9755,8 @@ export const it = {
       ownParts: "Sono compresi i file di questo modello in {assets} ({size}).",
       retained: "{size} di risorse condivise restano su disco: {assets} è ancora necessario a {models}.",
       freeable: "Restano anche {size} di risorse condivise ({assets}) che non servono a nient'altro. Rimuovile con Libera spazio nella scheda Sul dispositivo.",
+      unread: "Unsloth non riesce a leggere {path} in questo momento. Un modello al suo interno potrebbe aver bisogno di questi file.",
+      ownFiles: "{names} si trova in una delle tue cartelle. Unsloth smette di contarlo anche se rimuovi quella cartella dalle cartelle dei modelli.",
     },
     transport: {
       title: "Modalità di trasferimento diversa",

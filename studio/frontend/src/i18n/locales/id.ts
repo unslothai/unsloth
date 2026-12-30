@@ -10072,6 +10072,8 @@ export const id = {
       ownParts: "Ini termasuk file model ini di {assets} ({size}).",
       retained: "{size} aset bersama tetap di disk: {assets} masih diperlukan oleh {models}.",
       freeable: "Ini juga menyisakan {size} aset bersama ({assets}) yang tidak diperlukan lagi oleh apa pun. Hapus dengan Kosongkan ruang di tab Di Perangkat.",
+      unread: "Unsloth tidak dapat membaca {path} saat ini. Model di sana mungkin memerlukan file ini.",
+      ownFiles: "{names} berada di salah satu folder Anda sendiri. Unsloth juga berhenti menghitungnya setelah Anda menghapus folder itu dari folder model.",
     },
     transport: {
       title: "Mode transfer berbeda",
