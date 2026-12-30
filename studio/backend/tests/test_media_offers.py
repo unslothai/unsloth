@@ -70,7 +70,7 @@ def test_an_rtx_card_is_offered_fast_fp8_first_then_gguf_then_the_full_model(car
         "black-forest-labs/flux-3-image-klein",
     ):
         assert offers[model] == ([FAST, GGUF, FULL], False), model
-    assert offers["krea/krea-2-turbo"] == ([FAST, FULL], False)
+    assert offers["krea/krea-2-turbo"] == ([FAST, GGUF, FULL], False)
     assert offers["wan-ai/wan2.1-t2v-14b-diffusers"] == ([FULL], False)
 
 
@@ -102,7 +102,7 @@ def test_without_a_card_only_what_the_load_accepts_is_offered(monkeypatch):
     monkeypatch.delenv("UNSLOTH_DIFFUSION_CPU_GGUF_DIFFUSERS_FALLBACK", raising = False)
     offers = _offers(_target("cpu", torch.float32))
     assert offers["qwen/qwen-image-2.1"] == ([GGUF], False)
-    assert offers["krea/krea-2-turbo"] == ([], False)
+    assert offers["krea/krea-2-turbo"] == ([GGUF], False)
     assert offers["alpha-vllm/lumina-image-2.0"] == ([FULL], False)
     # A clip takes hours there.
     assert offers["minimaxai/minimax-h3"] == ([GGUF], True)
@@ -116,7 +116,7 @@ def test_a_mac_is_offered_the_gguf_first():
     offers = _offers(_target("mps"))
     assert offers["qwen/qwen-image-2.1"] == ([GGUF, FULL], False)
     assert offers["minimaxai/minimax-h3"] == ([GGUF], False)
-    assert offers["krea/krea-2-turbo"] == ([FULL], False)
+    assert offers["krea/krea-2-turbo"] == ([GGUF, FULL], False)
 
 
 def test_without_pytorch_only_the_native_engine_offers():

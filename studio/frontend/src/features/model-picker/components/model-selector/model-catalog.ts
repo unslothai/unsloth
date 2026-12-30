@@ -472,6 +472,7 @@ export const IMAGE_CATALOG: CatalogGroup[] = [
         prequantRepo: "unsloth/Krea-2-Turbo-FP8",
         prequantSizeGb: { fp8: 11.95, int8: 12.19 },
       }),
+      gguf("vantagewithai/Krea-2-Turbo-GGUF"),
     ],
   },
   {

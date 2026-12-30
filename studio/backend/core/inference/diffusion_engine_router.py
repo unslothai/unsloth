@@ -1179,7 +1179,7 @@ _CPU_GGUF_DIFFUSERS_PINNED = "diffusers pinned"
 _CPU_GGUF_NATIVE_DISABLED = "native disabled"
 
 # Native-GGUF families with no GGUF row in model-catalog.ts: a CPU refusal must not point at one.
-CPU_NO_CURATED_GGUF_IMAGE_FAMILIES = frozenset({"krea-2"})
+CPU_NO_CURATED_GGUF_IMAGE_FAMILIES: frozenset[str] = frozenset()
 
 _VC_REDIST_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
 

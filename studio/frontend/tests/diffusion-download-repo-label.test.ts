@@ -50,6 +50,7 @@ test("every non-unsloth catalog row either names its unsloth mirror or is a know
     "MiniMaxAI/MiniMax-H3-Image",
     "hunyuanvideo-community/HunyuanImage-2.1-Diffusers",
     "QuantStack/FLUX.1-Krea-dev-GGUF",
+    "vantagewithai/Krea-2-Turbo-GGUF",
     "Wan-AI/Wan2.1-T2V-1.3B-Diffusers",
     "Wan-AI/Wan2.1-T2V-14B-Diffusers",
     "hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-720p_t2v",

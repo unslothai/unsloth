@@ -291,6 +291,7 @@ test("a CPU-only host offers only the GGUF rows of a family that has a GGUF / na
     assert.equal(cpu.has(id), true, id);
   }
   assert.equal(cpu.has("unsloth/Krea-2-Turbo"), false);
+  assert.equal(cpu.has("vantagewithai/Krea-2-Turbo-GGUF"), true);
   assert.equal(mac.has("black-forest-labs/flux-3-image-klein"), true);
   assert.equal(mac.has("unsloth/Krea-2-Turbo"), true);
   assert.equal(gpu.has("unsloth/Krea-2-Turbo"), true);

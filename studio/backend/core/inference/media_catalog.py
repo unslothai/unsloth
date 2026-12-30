@@ -83,6 +83,7 @@ _IMAGE_GGUFS = (
     "unsloth/FLUX.2-klein-9B-GGUF",
     "unsloth/Qwen-Image-Edit-2511-GGUF",
     "unsloth/FLUX.1-Kontext-dev-GGUF",
+    "vantagewithai/Krea-2-Turbo-GGUF",
     "unsloth/Qwen-Image-Layered-GGUF",
 )
 

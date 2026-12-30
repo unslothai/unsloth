@@ -527,7 +527,6 @@ for (const group of IMAGE_CATALOG) {
 }
 
 for (const id of [
-  "krea/Krea-2-Turbo",
   "Alpha-VLLM/Lumina-Image-2.0",
   "hunyuanvideo-community/HunyuanImage-2.1-Diffusers",
 ]) {
@@ -1329,8 +1328,12 @@ for (const id of ["black-forest-labs/FLUX.1-dev", "stabilityai/sdxl-turbo"]) {
   );
 }
 
-const kreaTurboGroup = groupForRepoId("krea/Krea-2-Turbo", IMAGE_CATALOG);
-assert.ok(kreaTurboGroup);
+const kreaTurbo = groupForRepoId("krea/Krea-2-Turbo", IMAGE_CATALOG);
+assert.ok(kreaTurbo);
+const kreaTurboGroup = {
+  ...kreaTurbo,
+  artifacts: kreaTurbo.artifacts.filter((a) => a.format !== "gguf"),
+};
 assert.equal(
   catalogGroupFitsDevice(kreaTurboGroup, { gpuGb: 24, systemRamGb: 0 }, notDownloaded),
   false,

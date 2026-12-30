@@ -387,6 +387,7 @@ def test_a_cpu_dense_pick_of_a_family_with_a_gguf_route_is_refused(monkeypatch, 
 def test_a_cpu_dense_pick_without_a_listed_gguf_names_no_missing_rows(monkeypatch):
     _device(monkeypatch, "cpu")
     _binaries(monkeypatch, "/opt/sd-cli")
+    monkeypatch.setattr(r, "CPU_NO_CURATED_GGUF_IMAGE_FAMILIES", frozenset({"krea-2"}))
     with pytest.raises(ValueError) as krea:
         r.refuse_cpu_dense_image_pick(detect_family("krea/Krea-2-Turbo"), "pipeline")
     assert "runs only as a GGUF on the native engine" in str(krea.value)

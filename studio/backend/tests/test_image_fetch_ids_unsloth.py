@@ -34,8 +34,10 @@ _UNMIRRORED: dict[str, str] = {
     "ideogram-ai/ideogram-4.6-dev-nf4": "Ideogram 4.6",
 }
 
-# Not licence-blocked: no unsloth GGUF yet; companions come from unsloth/FLUX.1-Krea-dev.
-_THIRD_PARTY_DENOISER_ROWS: frozenset[str] = frozenset({"quantstack/flux.1-krea-dev-gguf"})
+# Not licence-blocked: no unsloth GGUF yet; companions come from unsloth/FLUX.1-Krea-dev and unsloth/Krea-2-Turbo.
+_THIRD_PARTY_DENOISER_ROWS: frozenset[str] = frozenset(
+    {"quantstack/flux.1-krea-dev-gguf", "vantagewithai/krea-2-turbo-gguf"}
+)
 
 # No family table names card-tag-only variants, so their bases come from the card tag.
 _CARD_BASES: dict[str, str] = {
@@ -54,6 +56,7 @@ _CARD_BASES: dict[str, str] = {
     "unsloth/FLUX.1-schnell-GGUF": "black-forest-labs/FLUX.1-schnell",
     "unsloth/FLUX.1-dev-GGUF": "black-forest-labs/FLUX.1-dev",
     "QuantStack/FLUX.1-Krea-dev-GGUF": "black-forest-labs/FLUX.1-Krea-dev",
+    "vantagewithai/Krea-2-Turbo-GGUF": "krea/Krea-2-Turbo",
     "unsloth/FLUX.1-Kontext-dev-GGUF": "black-forest-labs/FLUX.1-Kontext-dev",
     "unsloth/FLUX.2-dev-GGUF": "black-forest-labs/FLUX.2-dev",
     "unsloth/FLUX.2-klein-4B-GGUF": "black-forest-labs/FLUX.2-klein-4B",
