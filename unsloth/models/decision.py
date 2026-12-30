@@ -35,6 +35,7 @@ from .loader_utils import is_distributed
 from ..device_type import xpu_keeps_explicit_bf16
 from ._decision_fast import compiled_encoder, pad_length
 from ._lean_lora import apply_lean_lora as _lean_lora, lean_lora_forward as _lean_lora_forward
+from .hub_saves import copy_for_hub
 from ._decision_common import *  # noqa: F401,F403
 
 HEAD_LEARNING_RATE = 1e-4
@@ -1146,6 +1147,8 @@ class _LengthGroupedBatches(torch.utils.data.Sampler):
 
 
 class DecisionTrainer(Trainer):
+    _pushes = False
+
     def __init__(
         self,
         model = None,
@@ -1289,19 +1292,52 @@ class DecisionTrainer(Trainer):
         output_dir = None,
         state_dict = None,
     ):
-        if not getattr(self.model, "is_clef", False):
+        clef = getattr(self.model, "is_clef", False)
+        if not clef and not self._pushes:
             return super()._save(output_dir, state_dict)
         # transformers >= 5.23 calls _save on every process.
         if not self.args.should_save:
             return
-        # Adapters plus the head, not one state dict holding the (shared-weight) backbone.
         output = Path(self.args.output_dir if output_dir is None else output_dir)
         tokenizer = self.processing_class or self.model._saved_temp_tokenizer
+        if not clef:
+            # The hub upload is the end product: a folder from_pretrained and Laya open.
+            self.model.save_pretrained_merged(output, tokenizer)
+            torch.save(self.args, str(output / "training_args.bin"))
+            return
         if hasattr(self.model.encoder, "peft_config"):
             _save_clef_adapter(self.model, output, tokenizer, exact = True)
         else:
             _save_clef(self.model, output, tokenizer, exact = True)
         torch.save(self.args, str(output / "training_args.bin"))
+
+    def _push_from_checkpoint(self, checkpoint_folder):
+        # Trainer copies a fixed list of files from the checkpoint to the upload; the decision head is not on it.
+        clef = getattr(self.model, "is_clef", False)
+        names = (*_CLEF_HEAD_FILES, _DECISION_CONFIG, *_CLEF_EXTRA_FILES) if clef else ()
+        if not copy_for_hub(self, checkpoint_folder, names):
+            return
+        return super()._push_from_checkpoint(checkpoint_folder)
+
+    def push_to_hub(self, *args, **kwargs):
+        self._pushes = True
+        try:
+            return super().push_to_hub(*args, **kwargs)
+        finally:
+            self._pushes = False
+
+    def create_model_card(self, *args, **kwargs):
+        # push_to_hub writes the card before it uploads, from two attributes that only the encoder has.
+        base = self.model.decision_config.get("base_model")
+        shown = {"config": types.SimpleNamespace(**({"_name_or_path": base} if base else {}))}
+        if hasattr(self.model.encoder, "create_or_update_model_card"):
+            shown["create_or_update_model_card"] = self.model.encoder.create_or_update_model_card
+        vars(self.model).update(shown)
+        try:
+            return super().create_model_card(*args, **kwargs)
+        finally:
+            for name in shown:
+                del vars(self.model)[name]
 
     def _load_from_checkpoint(
         self,

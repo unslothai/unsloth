@@ -3019,6 +3019,7 @@ export const en = {
         datasetsDescription: "Prepare Datasets and its dependencies for previews and processing.",
         mediaLabel: "Image and video models",
         mediaDescription: "Prepare Diffusers and shared model dependencies.",
+        mediaAutomatic: "On automatically because an image or video model was loaded in the last 14 days.",
         advanced: "Advanced",
         quantizationLabel: "Image quantization prechecks",
         quantizationDescription:
@@ -8412,6 +8413,8 @@ export const en = {
       queueStoppedDescription: "A compare step failed; remaining prompts were not sent.",
       queueProgress: "Prompt {current} / {total}",
       queuePausedDescription: "The next prompt could not be sent. Resume the queue to try again.",
+      messageNotSent: "Message not sent",
+      documentFailedDescription: "{name} could not be processed. You can still send without it.",
       messageNotQueued: "Message was not queued",
       messageNotQueuedDescription: "The chat or settings changed. Send it again.",
       queueStartFailed: "Could not start prompt queue",
@@ -10093,6 +10096,9 @@ export const en = {
       updating: "Updating…",
     },
     deleteImpact: {
+      localCounting: "Checking which files belong to this model…",
+      localFiles: "Files that will be deleted: {count} ({size})",
+      localKept: "Not part of this model, stays in the folder: {names}",
       namesPair: "{first} and {second}",
       namesMore: "{first}, {second} and {count} more",
       blocked: "These are shared assets that {models} still needs, so they cannot be removed yet. Delete those models first.",

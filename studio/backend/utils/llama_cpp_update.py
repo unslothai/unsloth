@@ -33,6 +33,7 @@ from utils.llama_cpp_changelog import (
     release_page_url,
     unavailable_reason,
 )
+from utils.native_path_leases import child_env_without_native_path_secret
 from utils.prebuilt import freshness_flow as _freshness_flow
 from utils import binary_scan
 from utils.prebuilt import single_flight
@@ -140,6 +141,10 @@ def _resolve_prebuilt_for_host(*, force_refresh: bool = False) -> Optional[dict]
 
 def _version_output(binary: str) -> Optional[str]:
     try:
+        from core.inference.llama_cpp import LlamaCppBackend
+
+        env = child_env_without_native_path_secret()
+        LlamaCppBackend._drop_empty_llama_args(env)
         proc = subprocess.run(
             [binary, "--version"],
             capture_output = True,
@@ -147,6 +152,7 @@ def _version_output(binary: str) -> Optional[str]:
             encoding = "utf-8",
             errors = "replace",
             timeout = 20,
+            env = env,
         )
     except Exception:  # pragma: no cover - defensive
         return None

@@ -106,6 +106,10 @@ class _ScriptedBackend:
         for snap in snapshots:
             yield snap
 
+    async def stream_managed_chat(self, **kwargs):
+        for snapshot in self.generate_chat_response(**kwargs):
+            yield snapshot
+
     def generate_chat_batch(
         self,
         rows,

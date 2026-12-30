@@ -1419,6 +1419,23 @@ def test_research_handoff_accepts_json_prompt_text_but_still_checks_config():
             _sanitize_request(request)
 
 
+def test_research_handoff_keeps_json_pasted_in_the_user_message():
+    from fastapi import HTTPException
+
+    sample = json.dumps(
+        {"token": "word", "description": "A word in the sample text.", "count": 127}
+    )
+    request = _model(
+        deep_research_armed = True,
+        messages = [{"role": "user", "content": "Explain the counts.\n" + sample}],
+    )
+    request.researchSettings = {"inlinePastes": [sample, "not in the message"]}
+    assert _sanitize_request(request)["research_handoff"]["inlinePastes"] == [sample]
+    request.researchSettings = {"inlinePastes": [{"token": "word"}]}
+    with pytest.raises(HTTPException, match = "Invalid research"):
+        _sanitize_request(request)
+
+
 @pytest.mark.parametrize(("matching", "retried"), [(True, False), (False, False), (True, True)])
 def test_stop_during_replay_cancels_only_the_matching_research_turn(chat_home, matching, retried):
     from types import SimpleNamespace

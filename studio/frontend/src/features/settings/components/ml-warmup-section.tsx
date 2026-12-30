@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 import {
   type MlWarmupFeature,
   hardwareWarmupRequired,
+  keepsMediaAutomatic,
   loadMlWarmupSettings,
   updateMlWarmupSettings,
   updateWarmupSelection,
@@ -35,7 +36,8 @@ export function MlWarmupSection({ children }: { children?: ReactNode } = {}) {
   const toggle = (feature: MlWarmupFeature, enabled: boolean) => {
     if (!settings || saving) return;
     const selected = updateWarmupSelection(settings.features, feature, enabled);
-    void save(() => updateMlWarmupSettings(selected));
+    const keep = keepsMediaAutomatic(settings, feature);
+    void save(() => updateMlWarmupSettings(selected, keep));
   };
 
   const hardwareRequired = hardwareWarmupRequired(settings?.features ?? []);
@@ -60,10 +62,17 @@ export function MlWarmupSection({ children }: { children?: ReactNode } = {}) {
           <SettingsRow
             label={t(`settings.general.mlWarmup.${label}`)}
             description={
-              t(`settings.general.mlWarmup.${description}`) +
-              (required
-                ? " " + t("settings.general.mlWarmup.requiredBySelections")
-                : "")
+              <>
+                {t(`settings.general.mlWarmup.${description}`)}
+                {required
+                  ? " " + t("settings.general.mlWarmup.requiredBySelections")
+                  : null}
+                {settings?.automaticFeatures.includes(feature) ? (
+                  <span className="block">
+                    {t("settings.general.mlWarmup.mediaAutomatic")}
+                  </span>
+                ) : null}
+              </>
             }
           >
             <Switch
