@@ -2377,6 +2377,7 @@ _ACCELERATOR_CAPACITY_FAILURE_MARKERS: tuple[str, ...] = (
     "out_of_device_memory",
     "outofdevicememory",
     "out_of_host_memory",
+    "outofhostmemory",
     "hiperroroutofmemory",
     "cudaerrormemoryallocation",
     "failed to allocate",

@@ -395,13 +395,14 @@ def test_the_radv_failure_reads_as_memory_with_the_settings_that_help():
     assert "Low VRAM" in detail and "864x480" in detail and "quant" in detail
 
 
-def test_vulkan_submit_short_of_device_memory_is_not_an_unexplained_crash():
+@pytest.mark.parametrize("code", ["ErrorOutOfDeviceMemory", "ErrorOutOfHostMemory"])
+def test_vulkan_submit_short_of_memory_is_not_an_unexplained_crash(code):
     from core.inference.video_sd_cpp import _clip_error
 
     tail = (
         "sd-server connection lost during vid_gen poll (process exited, code 3221226505)\n"
         "Last output:\n[E] wan_vae graph execution failed on Vulkan0: "
-        "vk::Queue::submit: ErrorOutOfDeviceMemory --- execution_engine.cpp:1194"
+        f"vk::Queue::submit: {code} --- execution_engine.cpp:1194"
     )
     assert "ran out of graphics or system memory" in str(_clip_error(tail))
     assert "ran out of GPU or system memory" in video_failure_detail(RuntimeError(tail))
