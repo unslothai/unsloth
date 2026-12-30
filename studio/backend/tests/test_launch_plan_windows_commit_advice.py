@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A load refused for the Windows commit limit names a context and a page file size: each is planned again here."""
-
 from __future__ import annotations
 
 import re
@@ -76,19 +74,16 @@ _RX_7700_XT = {
     "rocm_torch": "gfx1101",
     "wddm": {**_RX_7900_GRE["wddm"], "own": 12272},
 }
-# Launches that start: Studio's own f16 becomes q8_0 where it is clearly too large, one the user chose stays.
 STARTS = {
     "own-fixed": (_DENSE, {**_RX_7600, **_FIXED, "ctx": 131072}, "q8_0"),
     "own-managed": (_DENSE, {**_RX_7600, **_MANAGED, "ctx": 131072}, "q8_0"),
     "f16-fixed": (_DENSE, {**_RX_7600, **_FIXED, "ctx": 131072, "kv": "f16"}, "f16"),
     "f16-managed": (_DENSE, {**_RX_7600, **_MANAGED, "ctx": 131072, "kv": "f16"}, "f16"),
-    # An automatic context was planned with its own reserve.
     "auto": (
         "vulkan-win|inkling2_mini_q4kxl|v08|g4|r64|",
         {**_RX_7600, "ctx": 0, "commit_mib": (8000, LIMIT_MIB)},
         "f16",
     ),
-    # Auto's own launch wins here: the context is the user's all the same.
     "autos-launch": (
         "rocm-win|qwen4_35b_a3b_q4kxl|v12|g4|r64|",
         {
@@ -99,7 +94,6 @@ STARTS = {
         },
         "q8_0",
     ),
-    # The user's own q8_0: no other launch, and no notice that f16 did not fit.
     "q8-args": (
         "cuda-win|qwen38_27b_q4kxl|v32|g4|r64|",
         {
@@ -122,7 +116,6 @@ STARTS = {
         "q8_0",
     ),
 }
-# Qwen3.8-27B: 64 KiB of f16 KV cache per token.
 KV_MIB_PER_TOKEN = {"f16": 1 / 16, "q8_0": 17 / 32 / 16}
 
 

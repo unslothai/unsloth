@@ -36058,9 +36058,6 @@ class LlamaCppBackend:
         shared_gpu_ids: Iterable[int] = (),
         integrated_gpu_ids: Iterable[int] = (),
     ) -> tuple[Optional[list[str]], str]:
-        """For a launch that needs more commit than there is, graphics memory included: its argv with a q8_0 KV cache
-        where that fits (and a notice), else what would fit. commit_gap_mib: free card memory beyond the commit, which
-        the rows lack and --fit-target keeps free. card_mib: the size of each card."""
         room = self._windows_commit_room_mib()
         raw = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"}))
         if room is None or not str(raw or "").isdigit():
@@ -36148,7 +36145,6 @@ class LlamaCppBackend:
                 )
         note, shorter, near = "", ctx // 2 // 256 * 256, 0
         while shorter >= _FIT_MIN_CTX:
-            # The launch that a load with this context gets.
             again = [[*argv, "-c", str(shorter)] for argv in launches]
             as_is = starts(again[0])
             if fits(again[0] if as_is else again[-1]):
@@ -36158,14 +36154,13 @@ class LlamaCppBackend:
         shorter = shorter if shorter >= _FIT_MIN_CTX else near
         if shorter:
             note = f" A context of {shorter:,} tokens would fit."
-        # With a larger page file the launch can take the whole card.
         whole = [(row[0], max(row[1], int((card_mib or {}).get(row[0]) or 0))) for row in gpus]
         sizes = [need_mib(p) for p in (price(argv, whole) for argv in launches) if p and in_ram(p)]
         need = min(sizes, default = room)
         if need > room:
             gb = math.ceil((need - room) / 1024) + 4
             if 0 < max(sizes) - room - gb * 1024 <= _WINDOWS_COMMIT_CLEARLY_OVER_MIB:
-                gb += 1  # f16 would start there without its whole reserve.
+                gb += 1  # f16 would start there only by the allowance; one more GB lets it fit.
             pagefile = _windows_pagefile_state()
             managed = pagefile is not None and pagefile.mode == "system"
             note += (
@@ -49206,7 +49201,7 @@ class LlamaCppBackend:
         if _whole_card_plan is not None and _whole_card_plan.on:
             n_parallel, _slots_from_default = _whole_card_plan.today.slots, False
         _kv_named = cache_type_kv
-        # A trial of Auto's launch leaves it out of the plan.
+        # From the intent: a trial of Auto's launch leaves the user's KV type out of the plan.
         _typed_kv = bool(_requested_kv_type(intent.cache_type_kv)) or _extra_args_set_any_flag(
             intent.extra_args, _CACHE_TYPE_K_FLAGS | _CACHE_TYPE_V_FLAGS
         )
@@ -63286,7 +63281,6 @@ class LlamaCppBackend:
                     self._effective_cache_type_kv = cache_type_kv
                     self._cache_type_kv_auto_stepped = _kv_step_chosen is not None and not _kv_asked
                     if _kv_step_for_slots or _typed_kv:
-                        # The context fits with f16 and fewer slots, or the user chose the type: no notice.
                         _kv_step_note = None
                     elif _kv_step_chosen is not None and explicit_ctx:
                         _kv_step_note = (

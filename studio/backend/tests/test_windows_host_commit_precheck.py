@@ -688,7 +688,6 @@ class TestWayOut:
         assert "context of 262,144 tokens would fit" in note and "Virtual memory" in note
         fit = ("--fit-target", str(8 * _MIB + 1024))
         assert self._run(monkeypatch, 17, *fit, others_mib = 8 * _MIB)[0] == (None, note)
-        # An NVIDIA card whose free memory was cut to the commit: --fit-target also keeps that part free.
         assert self._run(monkeypatch, 17, *fit, commit_gap_mib = 8 * _MIB)[0] == (None, note)
 
     def test_the_context_named_starts_and_fits(self, monkeypatch):
@@ -701,7 +700,6 @@ class TestWayOut:
             named += 1
             ctx = int(tokens[1].replace(",", ""))
             (cmd, note), refused = self._run(monkeypatch, room, ctx = ctx)
-            # It fits as f16, or the same check steps it to q8_0.
             assert note == "" if cmd is None else "q8_0" in cmd
             assert cmd is not None or refused is None
         assert named
@@ -722,23 +720,18 @@ class TestWayOut:
         assert named
 
     def test_a_launch_that_only_passes_the_check_of_the_ram(self, monkeypatch):
-        """262,144 tokens as f16: 8 GB in RAM pass with 17 GB, but the card needs 8 GB of the commit too."""
         (cmd, note), refused = self._run(monkeypatch, 17, ctx = 262144)
         assert refused is None and cmd[-4:] == ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
         assert "262,144-token context" in note
-        # Where nothing smaller fits, it starts as before.
         kv = ("--cache-type-k", "f16")
         (cmd, note), refused = self._run(monkeypatch, 17, *kv, ctx = 262144)
         assert refused is None and cmd is None
-        # Over by less than 640 MiB: f16 may well load, so it stays.
         for room, stepped in ((21.6, False), (21, False), (20.5, True)):
             (cmd, _), refused = self._run(monkeypatch, room, ctx = 262144)
             assert refused is None and (cmd is not None) is stepped, room
-        # A chip that shares the RAM is counted as one pool elsewhere.
         assert self._run(monkeypatch, 17, ctx = 262144, shared = {0}) == ((None, ""), None)
 
     def test_other_models_hold_all_the_commit_and_ram_is_short(self, monkeypatch):
-        """The prompt caches of other models can take the room below zero: the refusal must still come through."""
         (cmd, note), refused = self._run(monkeypatch, -1, ram_gb = 3)
         assert refused and cmd is None and "page file" not in note
 
