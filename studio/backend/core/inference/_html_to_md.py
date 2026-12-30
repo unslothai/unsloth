@@ -3581,7 +3581,6 @@ _MAX_MICRODATA_CHARS = 512_000
 _JSON_LD_TAG = re.compile(
     r"<!--|</?(?P<template>template)(?=[\s/>])"
     r"|<(?P<raw>script|style|textarea)(?=[\s/>])[^>]{0,2000}>"
-    # An attribute can hold markup, such as srcdoc.
     r"""|<[a-z][^<]*=\s*(?:"[^"<]*<|'[^'<]*<)""",
     re.IGNORECASE,
 )
@@ -3598,7 +3597,6 @@ _STRUCK_TAGS = frozenset({"del", "s", "strike"})
 
 
 def _json_ld(source_html: str) -> list:
-    """Never follows linked contexts or URLs."""
     records: list = []
     pos = templates = 0
     while len(records) < 32 and (tag := _JSON_LD_TAG.search(source_html, pos)):
@@ -3649,7 +3647,7 @@ class _Microdata(HTMLParser):
     def _pop_to(self, i):
         for _, record, key, pieces in self.stack[i:]:
             if pieces:
-                # 89<sup>99</sup> is 89.99, so it must not read as 8999.
+                # Digits split by markup stay apart: 89<sup>99</sup> must not read as 8999.
                 text = re.sub(r"(?<=\d)\0(?=\d)", " ", "\0".join(pieces))
                 self._put(record, key, _field(text.replace("\0", "")))
         del self.stack[i:]
@@ -3720,13 +3718,11 @@ class _Microdata(HTMLParser):
         if self.stack and self.stack[-1][1] and self.stack[-1][0] not in ("style", "script"):
             inner = False
             for _, _, key, pieces in reversed(self.stack):
-                # A price must not take in the currency of an inner field.
                 if key and len(pieces) < 16 and not (inner and "price" in key.lower()):
                     pieces.append(data[:160])
                     inner = True
 
 
-# Any other key makes it the price of a quantity, a period or a kind of customer.
 _VALID_KEYS = ("validFrom", "validThrough")
 _OFFER_KEYS = (
     "sku",
@@ -3861,7 +3857,6 @@ def business_details(source_html: str) -> str:
         reader = _Microdata()
         with contextlib.suppress(AssertionError, ValueError):
             reader.feed(source_html[:_MAX_MICRODATA_CHARS])
-            # End tags are optional at the end of a page, but a cut page may stop inside a value.
             if len(source_html) <= _MAX_MICRODATA_CHARS:
                 reader._pop_to(0)
         records += [("microdata", record) for record in reader.records]

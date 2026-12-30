@@ -20925,7 +20925,6 @@ def _render_page(
         )
 
     # a page that fits keeps same-site links so the model can follow them.
-    # Metadata that does not fit is left to a later read, which counts without links.
     rest = footer + details if details else ""
     if not fits(text + rest):
         text = site_links.strip(text)

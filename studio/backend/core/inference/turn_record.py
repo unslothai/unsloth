@@ -510,7 +510,6 @@ def _blocks(body: str):
                 heading = line.strip()
             elif line.strip():
                 lead = lines[0].strip() if table and index else heading
-                # A clipped offer can change its meaning.
                 if len(line) <= _UNIT_CHARS or METADATA_RECORD.match(line):
                     yield offset, lead, line
                 else:

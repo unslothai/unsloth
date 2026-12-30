@@ -515,5 +515,4 @@ def test_metadata_left_for_later_starts_where_the_shown_text_ends(monkeypatch):
     offers = _json_ld([_product(f"Pan {i}", i, sku = "s" * 100) for i in range(1, 6)])
     out = tools._render_page(("html", "https://shop.example/", main + offers), len(text) + 50)
     notice = tools._PAGE_READ_ON_RE.search(out)
-    # A result shortened further counts back from this position.
     assert notice.start() == int(notice[2])
