@@ -36,6 +36,10 @@ _stub_if_missing("unsloth.chat_templates", ("get_chat_template",))
 _stub_if_missing("trl", ("SFTTrainer", "SFTConfig"))
 
 from core.training import trainer as tmod  # noqa: E402
+from core.inference.diffusion_torchao_patches import install_peft_torchao_dispatch_guard  # noqa: E402
+
+# peft imports a class torchao 0.18 removed.
+install_peft_torchao_dispatch_guard()
 
 for _name in reversed(_STUBBED):
     sys.modules.pop(_name, None)

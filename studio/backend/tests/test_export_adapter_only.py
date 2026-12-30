@@ -20,6 +20,10 @@ from test_export_absolute_paths import (  # noqa: E402
     _install_export_backend_stubs,
     _load_module,
 )
+from core.inference.diffusion_torchao_patches import install_peft_torchao_dispatch_guard  # noqa: E402
+
+# peft imports a class torchao 0.18 removed.
+install_peft_torchao_dispatch_guard()
 
 LORA = {"save_directory": "out-lora"}
 GGUF_LORA = {"save_directory": "out-lora", "gguf": True}

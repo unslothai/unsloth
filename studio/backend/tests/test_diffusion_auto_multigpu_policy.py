@@ -7,6 +7,10 @@ from utils.paths import path_utils
 torch = pytest.importorskip("torch")
 
 from core.inference import diffusion_multigpu as mg  # noqa: E402
+from core.inference.diffusion_torchao_patches import install_peft_torchao_dispatch_guard  # noqa: E402
+
+# peft imports a class torchao 0.18 removed.
+install_peft_torchao_dispatch_guard()
 
 T4 = "Tesla T4"
 TOTAL = 15360

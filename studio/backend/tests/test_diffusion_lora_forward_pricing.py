@@ -13,6 +13,10 @@ from peft import LoraConfig, inject_adapter_in_model  # noqa: E402
 
 from core.inference import diffusion_lora_memory as lm  # noqa: E402
 from core.inference import diffusion_memory as dm  # noqa: E402
+from core.inference.diffusion_torchao_patches import install_peft_torchao_dispatch_guard  # noqa: E402
+
+# peft imports a class torchao 0.18 removed.
+install_peft_torchao_dispatch_guard()
 
 
 class _Live(TorchDispatchMode):
