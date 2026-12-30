@@ -336,7 +336,7 @@ async function readStoredChat(threadId: string): Promise<StoredChat> {
 
 const CHATS_READ_AHEAD = 5;
 
-/** Reads the next chats while one is written. Each is handed out on its turn, so files, toasts and errors keep their order. */
+/** Each chat is handed out on its turn, so files, toasts and errors keep their order. */
 function readAhead(threadIds: string[]): (threadId: string) => Promise<StoredChat> {
   const reads = new Map<string, Promise<StoredChat>>();
   let next = 0;
