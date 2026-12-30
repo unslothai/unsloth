@@ -1466,6 +1466,53 @@ def test_unsloth_import_keeps_chat_downloads(other, monkeypatch, reimport):
     assert (folder / "March.csv").read_bytes() == originals["March.csv"]
 
 
+@pytest.mark.parametrize("moved", [False, True])
+def test_unsloth_keeps_each_project_result_version(other, monkeypatch, moved):
+    from core.inference import file_history, tools
+    from routes.inference import _contained_sandbox_path
+
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        m.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(other / "Projects"))
+        history = file_history.store()
+        for n, data in enumerate((b"first" * 1000, b"second")):
+            tid = "t1" if moved or not n else "t2"
+            pid = "p4" if moved and n else "p3"
+            if not n or moved:
+                studio_db.upsert_chat_project(
+                    {"id": pid, "name": pid, "createdAt": 1, "updatedAt": 1}
+                )
+            studio_db.update_chat_thread(tid, {"projectId": pid})
+            session = tools.project_session_id(pid)
+            workdir = tools.managed_workdir(session)
+            token = history.begin(tid, workdir, "u", tools._history_walk(workdir)[0])
+            (Path(workdir) / "report.csv").write_bytes(data)
+            history.end(token, tools._history_walk(workdir)[0])
+            result = {"sessionId": session, "folder": 0, "files": [{"name": "report.csv"}]}
+            call = {
+                "type": "tool-call",
+                "toolCallId": str(n),
+                "toolName": "python",
+                "result": result,
+            }
+            k = 3 + n if moved else 3
+            message = _msg(tid, k, f"{tid}-m{k-1}", "assistant", [call])
+            studio_db.sync_chat_messages(tid, [message], prune_missing = False)
+        file_history.close_store(history.root)
+        if moved:
+            (Path(workdir) / "report.csv").unlink()
+    summary = run_import(unsloth.SOURCE, home = other)
+    assert not summary.warnings and not summary.missing_documents
+    for n, data in enumerate((b"first" * 1000, b"second")):
+        tid = "t1" if moved or not n else "t2"
+        message = studio_db.list_chat_messages(thread_id_for(unsloth.SOURCE, tid))[
+            2 + n if moved else 2
+        ]
+        saved = message["content"][0]["result"]
+        _, path = _contained_sandbox_path(saved["sessionId"], saved["files"][0]["name"])
+        assert Path(path).read_bytes() == data
+
+
 @pytest.mark.parametrize("included,linked", [(True, False), (False, False), (True, True)])
 def test_unsloth_project_downloads_only_from_the_selected_install(
     other, monkeypatch, included, linked
