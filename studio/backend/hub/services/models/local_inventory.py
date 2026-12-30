@@ -2346,9 +2346,13 @@ async def list_local_models_response(
         # The to_thread await lets a mutation land after the check above.
         if hf_cache_scan.hf_cache_scans_epoch() != expected_epoch:
             raise _LocalCacheChanged(response)
+        if models_dir == "./models":
+            from hub.services.models import own_model_files
+            own_model_files.remember(classified.models, custom_folders, started)
         return classified
 
     superseded: Optional[LocalModelListResponse] = None
+    started = time.monotonic()
     deadline = time.monotonic() + _CUSTOM_FOLDER_SCAN_TIMEOUT_MAX_S
     for _attempt in range(_LOCAL_INVENTORY_MAX_ATTEMPTS):
         deadline_token = _listing_deadline.set(deadline)
