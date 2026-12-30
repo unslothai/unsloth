@@ -303,7 +303,7 @@ def test_report_usage_names_the_model_that_answered(research_home, monkeypatch):
 
     async def lines(self):
         yield 'data: {"model":"vendor/real","choices":[{"delta":{"content":"report"}}]}'
-        yield 'data: {"choices":[],"usage":{"prompt_tokens":8,"prompt_tokens_details":{"cached_tokens":6}}}'
+        yield 'data: {"choices":[],"timings":{"cache_n":6},"usage":{"prompt_tokens":8,"prompt_tokens_details":{"cached_tokens":0}}}'
         yield "data: [DONE]"
 
     response = asyncio.run(worker.httpx.AsyncClient().send(None, stream = True))
@@ -324,7 +324,8 @@ def test_report_usage_names_the_model_that_answered(research_home, monkeypatch):
         "externalModel": "openrouter/auto",
     }
     assert usage(routed) == {"prompt_tokens": 8, "cached_tokens": 6, "model": "vendor/real"}
-    anthropic_style = {"prompt_tokens": 8, "cache_read_input_tokens": 6}
-    assert worker._normalize_completion_usage(anthropic_style)["cached_tokens"] == 6
+    for cached in ({"prompt_tokens_details": {"cached_tokens": 6}}, {"cache_read_input_tokens": 6}):
+        raw = {"prompt_tokens": 8, **cached}
+        assert worker._normalize_completion_usage(raw)["cached_tokens"] == 6
     # Chat replies are saved under the served id, not the path or quant a request names.
     assert usage({"model": "/models/real.gguf"})["model"] == "vendor/real"

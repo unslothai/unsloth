@@ -2950,6 +2950,10 @@ class ResearchSupervisor:
                             )
                             if normalized_usage is not None:
                                 usage = normalized_usage
+                                # Older llama-server builds report cache hits only here.
+                                timings = chunk.get("timings")
+                                if isinstance(timings, dict) and timings.get("cache_n"):
+                                    usage.setdefault("cached_tokens", int(timings["cache_n"]))
                             if isinstance(chunk.get("model"), str) and chunk["model"]:
                                 response_model = chunk["model"]
                             choice = chunk.get("choices", [{}])[0]
