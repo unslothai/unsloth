@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The question before a training output or export is deleted names the files in it that Unsloth did not write."""
-
 from __future__ import annotations
 
 import ast
@@ -24,7 +22,6 @@ LORA = ["adapter_config.json", "adapter_model.safetensors", "README.md", "tokeni
 SAVED = ["config.json", "model.safetensors", "tokenizer.json", "export_metadata.json"]
 STATE = ["optimizer.pt", "scheduler.pt", "rng_state.pth", "trainer_state.json", "training_args.bin"]
 STEP = [f"checkpoint-10/{name}" for name in LORA + STATE]
-# As Studio and its trainers leave them.
 FOLDERS = {
     "lora": LORA
     + STEP
@@ -146,7 +143,6 @@ def test_a_slow_or_unreadable_folder_leaves_the_question_as_it_is(outputs, monke
     assert _ask(run) == ([], 0)
 
 
-# Written elsewhere, or inside a folder that is Studio's as a whole.
 ELSEWHERE = {
     "captions.jsonl",
     "metadata.jsonl",
@@ -167,7 +163,6 @@ FILE_NAME = re.compile(
 
 
 def _strings_in_the_writers():
-    """File names anywhere; folder names from *_DIR constants and from joins onto an output folder."""
     files, folders = set(), set()
     for part in ("core/training", "core/export"):
         for source in (BACKEND / part).rglob("*.py"):

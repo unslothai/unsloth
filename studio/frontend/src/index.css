@@ -10172,7 +10172,7 @@ html.webkit-cpu-paint .holiday-glint { display: none; }
 	:root [data-slot="sidebar-inner"]::before { animation: none; }
 }
 
-/* This line comes late and moves the buttons: a click meant for Cancel must not land on Delete, with reduced motion too. */
+/* A late line moves the buttons; a click for Cancel must not land on Delete, even with reduced motion. */
 [data-slot="alert-dialog-content"] .late-line-shield::after {
 	content: "";
 	position: fixed;

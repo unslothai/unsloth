@@ -128,7 +128,6 @@ export function LocalDeletePlanSummary({ plan, blocked }: LocalDeleteQuestion) {
   );
 }
 
-/** For a training output or export, which goes as a whole. Empty until the server found such files. */
 export function ForeignFilesNote({ path }: { path: string | null | undefined }) {
   const t = useT();
   const { foreign, foreign_count = 0 } = useLocalDeletePlan(true, path, undefined, true).plan ?? {};

@@ -21,7 +21,6 @@ from hub.utils.host_paths import scrub_paths
 logger = get_logger(__name__)
 
 LOCAL_SOURCES = model_common.LOCAL_DELETE_SOURCES
-# A question must not wait for a slow drive.
 _FOREIGN_SECONDS = 0.5
 
 
@@ -277,7 +276,7 @@ def _foreign_in_trained(path: str) -> dict:
 
 
 async def trained_delete_plan_response(path: str) -> LocalDeletePlanResponse:
-    """The roots are those of the account that asks. Any failure leaves the question as it is."""
+    """Roots are the asking account's. A failed or slow read leaves the question as it is."""
     try:
         reading = asyncio.to_thread(_foreign_in_trained, path)
         found = await asyncio.wait_for(reading, _FOREIGN_SECONDS)

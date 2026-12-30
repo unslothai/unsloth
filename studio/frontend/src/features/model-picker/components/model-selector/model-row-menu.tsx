@@ -90,7 +90,6 @@ interface ModelRowMenuDelete {
   impact?: { repoId: string; variant?: string | null; cachePath?: string | null };
   /** A model outside the Hugging Face cache: the dialog says which files go and which stay. */
   local?: { path: string; id?: string };
-  /** A training output or export, which goes as a whole: the dialog names files that are not from Unsloth. */
   trainedPath?: string;
   successMessage: string;
   disabled?: boolean;

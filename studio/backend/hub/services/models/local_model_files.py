@@ -90,7 +90,6 @@ _CARD_LINK = re.compile(
 )
 _SHARD = re.compile(r"[-_.]\d{3,}(?:-of-\d+)?(?=\.\w+$)")
 _HF_RECORDS = (".cache", "huggingface")
-# What Studio and its trainers write besides the names above. One missing here costs a needless line in a question.
 _STUDIO_FILES = re.compile(
     r"\.unsloth_.+|unsloth_\w+\.(?:json|pt)|(?:drafter|ranks|q4nx_source|reap_report)\.json|\w+_config\.json|.+\.gguf"
     r"|model\.q4nx|(?:.+[-_.])?imatrix(?:[-_.]\w+)?\.(?:dat|gguf_file)"
@@ -102,7 +101,6 @@ _STUDIO_FOLDERS = re.compile(
     r"\.tmp-checkpoint-.+|completed-checkpoints-.+|lora_adapter_before_merge.*|drafter_tmp|eagle3|dspark|ema|encoder"
     r"|gguf|(?:.+-)?q4nx|runs|samples|\d{8}-\d{6}-[0-9a-f]{6}"
 )
-# Every file inside is a trainer's.
 _STUDIO_STATE = re.compile(r"optimizer_dcp|\.?studio[-_]early[-_]stopping.*|\.cache")
 _JSON_LIMIT = 64 << 20
 
@@ -696,7 +694,6 @@ def plan_delete(
 
 
 def foreign_files(root: Path) -> dict[str, Optional[int]]:
-    """What Unsloth did not write into its training output or export: a file (None), or a folder and its file count."""
     entries = _walk(root)[0]
     models = {e.parts[:-1] for e in entries if e.name.endswith("config.json")}
     files = (_MODEL_FILES, _LIBRARY_WEIGHTS, _TRAINER_STATE, _TRAINER_REPORTS, _INDEX, _PAPERS)

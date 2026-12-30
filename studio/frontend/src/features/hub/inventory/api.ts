@@ -562,12 +562,10 @@ export interface LocalDeletePlan {
   kept: string[];
   kept_count: number;
   refusal: string | null;
-  /** With `trained`: what Unsloth did not write, with the number of files in a folder. */
   foreign?: [string, number | null][];
   foreign_count?: number;
 }
 
-/** `trained`: a training output or export, which goes as a whole. */
 export async function fetchLocalDeletePlan(path: string, id?: string, trained?: boolean): Promise<LocalDeletePlan> {
   const response = await authFetch("/api/hub/local/delete-plan", {
     method: "POST",

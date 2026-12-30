@@ -580,7 +580,6 @@ class LocalDeletePlanResponse(BaseModel):
     kept: List[str] = Field(default_factory = list, description = "The first few files that stay")
     kept_count: int = 0
     refusal: Optional[str] = Field(None, description = "Why the delete would be refused")
-    # Files Unsloth did not write that go too: the first few, with the number of files in a folder.
     foreign: List[Tuple[str, Optional[int]]] = []
     foreign_count: int = 0
 
