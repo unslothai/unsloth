@@ -271,6 +271,20 @@ def test_mutated_mapping_does_not_grant_the_original_path(change, access):
     assert any(path == _B for path, writing in found)
 
 
+@pytest.mark.parametrize(
+    "args, writing", [("", False), (", *()", False), (", *unknown", True), (", 'w'", True)]
+)
+def test_empty_and_unknown_variadic_tails_are_distinct(args, writing):
+    code = f"def use(p, *args): open(p, *args)\nuse('{_A}'{args})"
+    assert _host_path_operands("python", code) == [(_A, writing)]
+
+
+@pytest.mark.parametrize("change", ["opts['encoding'] = 'utf-8'", "opts.update(encoding='utf-8')"])
+def test_updating_encoding_does_not_enable_writes(change):
+    code = f"def use(p, **opts):\n    {change}\n    open(p, **opts)\nuse('{_A}', mode='r')"
+    assert _host_path_operands("python", code) == [(_A, False)]
+
+
 def test_ambiguous_instance_paths_do_not_get_write_access():
     code = (
         "class Notes:\n    def __init__(self, path): self.path = path\n"

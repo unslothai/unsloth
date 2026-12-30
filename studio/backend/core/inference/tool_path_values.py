@@ -713,10 +713,9 @@ class _Values:
         columns = self._columns(parts, scope)
         for argument in node.args:
             if isinstance(argument, ast.Starred):
-                held = columns[argument]
-                args.extend(
-                    map(list, itertools.zip_longest(*map(_placed, held), fillvalue = _OMITTED))
-                )
+                held = columns[argument] or [None]
+                rows = [_placed(v) if isinstance(v, tuple) else (None,) for v in held]
+                args.extend(map(list, itertools.zip_longest(*rows, fillvalue = _OMITTED)))
             else:
                 args.append(columns[argument])
         for keyword in node.keywords:
@@ -776,8 +775,10 @@ class _Values:
         fields = _parameters(callee.node)[1 if callee.takes_self else 0 :]
         given = {**callee.defaults, **dict(zip(fields, args)), **named}
         if spec.vararg is not None:
+            tail = args[len(fields) :]
             given[spec.vararg.arg] = [
-                tuple(v for v in row if v is not _OMITTED) for row in _rows(args[len(fields) :])
+                tuple(v for v in row if v is not _OMITTED)
+                for row in _rows(tail) or [(None,) * len(tail)]
             ]
         names = [*fields, *(p.arg for p in (*spec.kwonlyargs, spec.vararg) if p)]
         for name in names:
@@ -862,8 +863,7 @@ class _Values:
                 continue
             if not sure or _is_maybe(row):
                 self._unsure.append(self._with_values(node, parts, row))
-            if sure:
-                row = [None if _is_maybe(value) else value for value in row]
+            else:
                 self._handed.append(self._with_values(node, parts, row))
 
     def _with_values(self, node, parts, row) -> ast.Call:
