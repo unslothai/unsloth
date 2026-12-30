@@ -13992,20 +13992,21 @@ def _edit_file_downloadable_name(target: str, workdir: str) -> "str | None":
 
 
 _PAGE_SUFFIXES = (".html", ".htm")
+_SANDBOX_PAGE_MAX_BYTES = 8 * 1024 * 1024
 
 
 def _is_page(name: str) -> bool:
     return name.lower().endswith(_PAGE_SUFFIXES)
 
 
-def _page_versions(workdir: "str | None", names: "list[str]") -> "dict[str, str]":
-    if not names or not workdir or file_history.current_turn() is None:
-        return {}
+def _page_version(workdir: "str | None", name: str, size: "int | None") -> "str | None":
+    if not workdir or size is None or size > _SANDBOX_PAGE_MAX_BYTES:
+        return None
     try:
-        return file_history.store().stored_versions(workdir, names)
-    except Exception:
-        logger.warning("file history: could not read page versions", exc_info = True)
-        return {}
+        page = _read_changed_file(workdir, name, size)
+    except OSError:
+        return None
+    return hashlib.sha256(page).hexdigest() if len(page) == size else None
 
 
 def _file_entry(
@@ -14035,7 +14036,7 @@ def _edit_file_sentinel(
         size = os.stat(target).st_size
     except OSError:
         return ""
-    version = _page_versions(workdir, [name]).get(name) if _is_page(name) else None
+    version = _page_version(workdir, name, size) if _is_page(name) else None
     return "\n__FILES__:" + json.dumps([_file_entry(name, size, version, edited)])
 
 
@@ -27744,7 +27745,13 @@ def _created_file_sentinels(
     images = [n for n in changed if os.path.splitext(n)[1].lower() in _IMAGE_EXTS]
     images = _card_rows(images, after)
     entries = []
-    versions = _page_versions(workdir, html)
+    versions = {}
+    budget = file_history.CALL_BUDGET_BYTES
+    for name in dict.fromkeys([*pages, *html]):
+        size = after[name][1]
+        if size <= min(budget, _SANDBOX_PAGE_MAX_BYTES):
+            versions[name] = _page_version(workdir, name, size)
+            budget -= size
     for name in listed:
         try:
             size = os.stat(os.path.join(workdir, name)).st_size

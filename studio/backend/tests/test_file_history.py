@@ -2155,18 +2155,16 @@ def first_call(tmp_path):
     return run
 
 
-def test_a_regenerated_page_keeps_its_version_beyond_the_card_limit(
-    first_call, tmp_path, monkeypatch
-):
+def test_a_regenerated_page_keeps_its_version_beyond_the_card_limit(first_call, tmp_path):
     files = {f"detail{i}.html": b"x" for i in range(25)}
     files["report.html"] = b"new"
     history = first_call(files)
-    monkeypatch.setattr(file_history, "store", lambda: history)
-    monkeypatch.setattr(file_history, "current_turn", lambda: ("chat-1", "u1"))
-    result = tools._created_file_sentinels(str(tmp_path / "project"), {"report.html": (0, 3, None)})
+    workdir = str(tmp_path / "project")
+    result = tools._created_file_sentinels(workdir, {"report.html": (0, 3, None)})
     rows = json.loads(result.partition("__FILES__:")[2])
     assert len(rows) == 25 and all(row["name"] != "report.html" for row in rows)
-    assert rows[0]["otherPages"] == {"report.html": hashlib.sha256(b"new").hexdigest()}
+    digest = rows[0]["otherPages"]["report.html"]
+    assert history.read_version(workdir, "report.html", digest) == b"new"
 
 
 def _states(history):

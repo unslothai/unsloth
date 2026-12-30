@@ -907,6 +907,26 @@ def _page_client(tmp_path, monkeypatch):
     return tools, TestClient(app)
 
 
+def test_an_overwritten_temporary_page_never_shows_the_new_answer_in_an_old_reply(
+    tmp_path, monkeypatch
+):
+    tools, client = _page_client(tmp_path, monkeypatch)
+    monkeypatch.setattr(tools.file_history, "current_turn", lambda: None)
+    session = "__LOCALID_temporary"
+    workdir = tools.get_sandbox_workdir(session)
+    page = Path(workdir) / "calc.html"
+    page.write_bytes(b"<p>1</p>")
+    output = tools._created_file_sentinels(workdir, {})
+    entry = json.loads(output.partition("__FILES__:")[2])[0]
+    query = {"session_id": session, "filename": page.name, "version": entry["version"]}
+    assert client.get("/sandbox-page", params = query).content == b"<p>1</p>"
+    page.write_bytes(b"<p>2</p>")
+    assert client.get("/sandbox-page", params = query).status_code == 404
+    edited = tools._edit_file_sentinel(str(page), workdir, edited = True)
+    query["version"] = json.loads(edited.partition("__FILES__:")[2])[0]["version"]
+    assert client.get("/sandbox-page", params = query).content == b"<p>2</p>"
+
+
 def test_only_pages_inside_the_folder_and_up_to_8_mb_come_from_the_page_route(
     tmp_path, monkeypatch
 ):

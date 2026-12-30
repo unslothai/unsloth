@@ -45454,13 +45454,9 @@ async def serve_sandbox_file(
     return StreamingResponse(_read(), media_type = media_type, headers = headers)
 
 
-# What the side panel opens at most (EXTERNAL_PAGE_MAX_BYTES in sandbox-html-preview.ts).
-_SANDBOX_PAGE_MAX_BYTES = 8 * 1024 * 1024
-
-
 def _sandbox_page(session_id: str, filename: str, version: Optional[str]) -> bytes:
     from core.inference import file_history
-    from core.inference.tools import _is_page, _read_changed_file
+    from core.inference.tools import _SANDBOX_PAGE_MAX_BYTES, _is_page, _read_changed_file
 
     if not _is_page(filename) or (
         version is not None and not _re.fullmatch(r"[0-9a-f]{64}", version)
