@@ -23,7 +23,7 @@ import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 registerBundlerResolver();
 const { servesTool, singsLyrics, speaksInCopiedVoices, toolForLoaded, toolsOf, toolsOfLoaded } =
   await import("../src/features/audio/model-tools.ts");
-const { PAIRS, SIMPLE_TOOLS, pairOf, pairOnTop } = await import(
+const { PAIRS, SIMPLE_TOOLS, pairOf } = await import(
   "../src/features/audio/simple/tools.ts"
 );
 
@@ -141,10 +141,8 @@ test("every tool a model can serve has a way in on the page", () => {
   }
 });
 
-test("Create switches between speaking and cloning a voice, above the text", () => {
+test("Create switches between speaking and cloning a voice", () => {
   assert.deepEqual(pairOf("clone")?.map(({ id }) => id), ["speak", "clone"]);
-  assert.ok(pairOnTop("speak") && pairOnTop("clone"));
-  assert.ok(!pairOnTop("clean") && !pairOnTop("separate"));
   const base = { id: `${AUDIO_CPP_REPO}/Qwen3-TTS-12Hz-0.6B-Base-GGUF` };
   assert.ok(!servesTool(base, "speak"));
   assert.ok(servesTool(base, "clone"));

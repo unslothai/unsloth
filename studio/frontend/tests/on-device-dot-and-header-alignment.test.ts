@@ -113,7 +113,7 @@ test("the parameter column is fixed, so the quant column cannot drift row to row
 test("the parameter chip leads its column, so the modality gap is the cluster's own", () => {
   assert.match(
     PICKERS,
-    /alignMeta === "hub"\n\s*\? cn\("justify-end", META_COLUMN\.paramWide\)\n\s*: cn\("justify-start", META_COLUMN\.param\)/,
+    /alignMeta === "hub"\n\s*\? cn\("justify-end", META_COLUMN\.paramWide, download !== undefined && "max-\[559px\]:hidden"\)\n\s*: cn\("justify-start", META_COLUMN\.param\)/,
   );
   assert.match(PICKERS, /downloadedRowButtonClassName =\s*"bg-transparent pr-1/);
   assert.equal(PICKERS.split('className="pr-1"').length - 1, 0);
@@ -220,8 +220,9 @@ test("chat and the Hub answer the fit question with one formula", () => {
   assert.ok(CATALOG.includes("export function classifyMediaGgufFit("));
   assert.match(
     PICKERS,
-    /if \(diffusionLoad\) \{\n\s*return classifyMediaGgufFit\(/,
+    /if \(!anyBudgetGb \|\| diffusionLoad\) \{\n\s*return mediaGgufFit\(/,
   );
+  assert.match(PICKERS, /return classifyMediaGgufFit\(sizeBytes, gpuGb, mediaRamBudgetGb\(/);
   // Audio GGUFs run under llama.cpp or whisper, so only diffusion tasks use the media rule.
   assert.ok(PICKERS.includes("const DIFFUSION_TASKS: ReadonlySet<string>"));
   assert.match(PICKERS, /\.\.\.IMAGE_GEN_TASKS,\n\s*\.\.\.VIDEO_GEN_TASKS,/);

@@ -307,6 +307,15 @@ def _stoppable_tensor(handle: Any, name: str) -> Any:
     return handle.get_tensor(name)
 
 
+def _diffusers_shard(tensors: dict, handle: Any) -> dict:
+    # diffusers 0.44 reads the file's metadata off the state dict, also when the file has none.
+    loader = sys.modules.get("diffusers.models.model_loading_utils")
+    state_type = getattr(loader, "_TorchStateDict", None)
+    if state_type is None:
+        return tensors
+    return state_type(tensors, metadata = handle.metadata() or {})
+
+
 def _with_pread_state_dict(load_state_dict: Any) -> Any:
     import inspect
 
@@ -350,8 +359,11 @@ def _with_pread_state_dict(load_state_dict: Any) -> Any:
                 ) as handle:
                     get_all = getattr(handle, "get_tensors", None)
                     if callable(get_all) and location == "mps":
-                        return get_all()
-                    return {name: _stoppable_tensor(handle, name) for name in _file_order(handle)}
+                        return _diffusers_shard(get_all(), handle)
+                    tensors = {
+                        name: _stoppable_tensor(handle, name) for name in _file_order(handle)
+                    }
+                    return _diffusers_shard(tensors, handle)
             except Exception:  # diffusers' own read raises its own error on a bad shard
                 raise_if_load_stopped()
         return load_state_dict(checkpoint_file, *args, **kwargs)
@@ -398,10 +410,10 @@ def _read_dropping_pages(safe_open: Any, filename: str, location: str) -> dict[s
                         fadvise_calls += 1
                     except OSError:
                         pass
+            return _diffusers_shard(out, handle)
     finally:
         if fd is not None:
             os.close(fd)
-    return out
 
 
 def _import_diffusers_loaders() -> None:

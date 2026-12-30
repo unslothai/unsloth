@@ -285,6 +285,7 @@ import {
 import {
   catalogToModelOptions,
   downloadRepoIdFor,
+  listedLoadOptions,
   loadSpecFor,
 } from "@/features/model-picker/components/model-selector/model-catalog";
 import {
@@ -331,6 +332,8 @@ import {
   useMediaGenerationPresets,
 } from "@/features/generation-presets";
 import { publicModelId } from "@/features/hub";
+import { keptMediaDownloadPlan } from "@/features/hub/lib/media-download-plan";
+import { getInventoryVersion } from "@/features/hub/stores/inventory-events";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
 import { formatBytes, formatEta } from "@/features/hub/lib/format";
@@ -2941,23 +2944,30 @@ function VideoGenerator({
   );
   const resolveDownloadFootprint = useCallback(
     async (repoId: string, meta: ModelSelectorChangeMeta) => {
-      if (!meta.ggufFilename) return null;
-      const advanced = currentLoadAdvanced(repoId, { kind: "gguf", filename: meta.ggufFilename }, false);
-      const plan = await getVideoDownloadPlan({
-        model_path: repoId,
-        gguf_filename: meta.ggufFilename,
-        model_kind: "gguf",
-        hf_token: hfApiToken(getHfToken()),
-        transformer_quant: advanced.transformer_quant,
-        text_encoder_quant: advanced.text_encoder_quant,
-        memory_mode: advanced.memory_mode,
-        family_override: advanced.family_override,
-        gpu_ids: advanced.gpu_ids,
-      });
+      const opts = listedLoadOptions(repoId, meta, currentMediaCatalog().video);
+      if (!opts) return null;
+      const advanced = currentLoadAdvanced(repoId, opts, false);
+      const plan = await keptMediaDownloadPlan(
+        "video",
+        {
+          model_path: repoId,
+          gguf_filename: opts.filename,
+          model_kind: opts.kind,
+          hf_token: hfApiToken(getHfToken()),
+          speed_mode: advanced.speed_mode,
+          transformer_quant: advanced.transformer_quant,
+          text_encoder_quant: advanced.text_encoder_quant,
+          memory_mode: advanced.memory_mode,
+          family_override: advanced.family_override,
+          gpu_ids: advanced.gpu_ids,
+        },
+        getInventoryVersion(),
+      );
       const requiredBytes = plan.required_bytes ?? 0;
-      if (requiredBytes <= 0) return null;
+      if (requiredBytes <= 0 || plan.plan_failed) return null;
       return {
         requiredBytes,
+        downloadBytes: plan.total_bytes,
         checkpointBytes: plan.checkpoint_bytes ?? meta.expectedBytes ?? 0,
       };
     },
