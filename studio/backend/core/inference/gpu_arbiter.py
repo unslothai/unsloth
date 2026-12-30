@@ -607,6 +607,14 @@ class RestyleRunningError(GpuOwnerBusyError):
         )
 
 
+class SweepRunningError(RuntimeError):
+    """Unloading chat now would take the server from under a benchmark's rows."""
+
+    def as_http_exception(self, path: Optional[str] = None):
+        from fastapi import HTTPException
+        return HTTPException(status_code = 409, detail = str(self))
+
+
 def other_accounts_active(account_id: str) -> int:
     from state import active_generations
 
@@ -640,7 +648,12 @@ def acquire_for_request(
     from core.inference.gpu_residency import ChatLoadInFlightRefusal
     try:
         return acquire_for(owner, register, **kwargs)
-    except (GpuBusyForAnotherAccountError, ChatLoadInFlightRefusal, RestyleRunningError) as exc:
+    except (
+        GpuBusyForAnotherAccountError,
+        ChatLoadInFlightRefusal,
+        RestyleRunningError,
+        SweepRunningError,
+    ) as exc:
         raise exc.as_http_exception() from exc
 
 

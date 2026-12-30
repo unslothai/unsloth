@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
@@ -281,7 +281,7 @@ def test_a_sweep_refuses_other_loads_until_it_lets_go(monkeypatch):
     assert client.post("/api/inference/load").status_code == 200
 
 
-def test_root_model_routes_are_fenced_and_token_counts_are_not_generations(monkeypatch):
+def test_root_model_routes_are_fenced_and_token_counts_are_not_counted(monkeypatch):
     monkeypatch.setattr(benchmarks_routes, "_lease", None)
     app = FastAPI()
     app.dependency_overrides[get_current_subject] = lambda: "unsloth"
@@ -314,9 +314,11 @@ def test_root_model_routes_are_fenced_and_token_counts_are_not_generations(monke
         assert (
             client.post(path, headers = {"X-Unsloth-Bench-Lease": mine["holder"]}).status_code == 200
         )
-    for path in ("/v1/messages/count_tokens", "/v1/chat/count_tokens", "/v1/embeddings"):
+    for path in ("/v1/messages/count_tokens", "/v1/chat/count_tokens"):
         client.post(path)
     assert client.post("/api/benchmarks/lease", json = mine).json()["outside"] == 0
+    client.post("/v1/embeddings")  # runs on the GPU, beside the rows
+    assert client.post("/api/benchmarks/lease", json = mine).json()["outside"] == 1
 
 
 def test_the_lease_outlasts_a_throttled_background_tab():
@@ -615,8 +617,13 @@ def test_an_image_or_video_load_cannot_evict_chat_mid_sweep(monkeypatch):
     client = _client()
     mine = {"holder": "tab-aaaaaaaa", "kind": "sweep"}
     assert client.post("/api/benchmarks/lease", json = mine).status_code == 200
-    with pytest.raises(RuntimeError, match = "A benchmark is running"):
-        gpu_arbiter._evict_chat()
+    # Through the arbiter, as the image, video and restyle routes do: a refusal, not a 500.
+    monkeypatch.setattr(gpu_arbiter, "_owner", gpu_arbiter.CHAT)
+    monkeypatch.setattr(gpu_arbiter, "_residents", {gpu_arbiter.CHAT: None})
+    monkeypatch.setattr(gpu_arbiter, "_sync_from_view", lambda: None)
+    with pytest.raises(HTTPException, match = "A benchmark is running") as refused:
+        gpu_arbiter.acquire_for_request(gpu_arbiter.VIDEO, lambda: None)
+    assert refused.value.status_code == 409
     # Chat's image tool inside the sweep's own turn swaps chat out and back.
     token = benchmarks_routes._request_holder.set("tab-aaaaaaaa")
     try:
