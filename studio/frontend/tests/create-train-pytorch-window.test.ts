@@ -28,11 +28,12 @@ const on = (over: Partial<typeof LIGHT> = {}) => Object.assign(host, LIGHT, over
 const toasts: Toast[] = [];
 const say = (text: string, options: Omit<Toast, "text">) => toasts.push({ text, ...options });
 let pathname = "/video";
+let workflow: string | undefined;
 let checks = 0;
 let answer = () => {};
 // As useFullInstallUpgrade: no upgrade before the verdict, or where something else blocks training.
 const upgradable = () => host.chatOnlyReason === "no_torch" && !host.chatOnlyHint && !host.detectionDeferred;
-const { load } = createShell({
+const { load, view } = createShell({
   react: { ...react, Fragment: "Fragment" },
   "@/config/env": {
     usePlatformStore: Object.assign((select: (state: typeof host) => unknown) => select(host), { getState: () => host }),
@@ -51,7 +52,7 @@ const { load } = createShell({
   },
 });
 const tools = load<Tools>("create-tools.tsx");
-const { ToolRail, TRAIN_TOOL } = tools;
+const { ToolBar, TRAIN_TOOL } = tools;
 
 const NEEDS_GPU = "needs an NVIDIA, AMD or Intel GPU";
 const AMD_HINT = "Studio cannot open /dev/kfd; add this user to the render group.";
@@ -60,11 +61,13 @@ function rail(train: () => object, onOpen: () => void = () => assert.fail("a blo
   toasts.length = 0;
   checks = 0;
   pathname = "/video";
+  workflow = undefined;
   prompt.useFullInstallPrompt.setState({ offerable: true, open: false, openAfter: undefined });
-  const page = open(ToolRail as (props: object) => unknown, () => ({
+  const page = open(ToolBar as (props: object) => unknown, () => ({
     label: "Tools",
     page: "/video",
     value: "create",
+    workflow,
     onPick: () => {},
     fix: { label: "Select model", onClick: () => {} },
     tools: [
@@ -159,19 +162,59 @@ test("where PyTorch works, the click opens Train once the check is done", async 
   assert.equal(opened, 1);
 });
 
-test("a check that ends after the page or the tool changed opens nothing", async () => {
-  for (const leave of ["page", "tool"]) {
-    on({ detectionDeferred: true, chatOnlyReason: null });
-    const page = rail(audio);
-    await page.press("train");
-    if (leave === "page") pathname = "/chat";
-    else await page.press("create");
-    on();
-    await page.settle();
-    pathname = "/video";
-    await page.settle();
-    assert.deepEqual(page.seen(), NOTHING, leave);
-  }
+test("a check that ends after the page or the workflow changed opens nothing and reports nothing", async () => {
+  const ways = {
+    page: () => void (pathname = "/chat"),
+    toolbar: (page: ReturnType<typeof rail>) => page.press("create"),
+    // As the Audio page's All tools menu, which does not go through the toolbar.
+    "another picker": () => void (workflow = "transcribe"),
+    favorites: () => view.getState().setFavorites(true),
+  };
+  for (const [way, leave] of Object.entries(ways))
+    for (const found of [true, false]) {
+      on({ detectionDeferred: true, chatOnlyReason: null });
+      const page = rail(audio);
+      await page.press("train");
+      await leave(page);
+      await page.settle();
+      assert.equal(page.title("train"), "undefined", way);
+      if (found) on();
+      answer();
+      await page.settle();
+      pathname = "/video";
+      workflow = undefined;
+      view.getState().setFavorites(false);
+      await page.settle();
+      assert.deepEqual(page.seen(), NOTHING, `${way}, ${found ? "found" : "failed"}`);
+    }
+});
+
+test("a workflow that changes in the same update as the answer still drops the click", async () => {
+  on({ detectionDeferred: true, chatOnlyReason: null });
+  const page = rail(audio);
+  await page.press("train");
+  workflow = "music";
+  on();
+  await page.settle();
+  assert.deepEqual(page.seen(), NOTHING);
+});
+
+test("a new click is not ended by the failure of a dropped one", async () => {
+  on({ detectionDeferred: true, chatOnlyReason: null });
+  const page = rail(audio);
+  await page.press("train");
+  const first = answer;
+  workflow = "transcribe";
+  await page.settle();
+  await page.press("train");
+  first();
+  await page.settle();
+  assert.deepEqual(page.seen(), NOTHING);
+  assert.equal(page.title("train"), "shell.navigation.trainChecking");
+  on();
+  answer();
+  await page.settle();
+  assert.deepEqual(page.seen(), { asked: true, openAfter: "/video", toasts: [] });
 });
 
 test("a check that cannot start says so, and the next click tries again", async () => {
@@ -238,4 +281,6 @@ test("the pages and the sidebar feed the window the right answer", () => {
     readSrc("features/audio/audio-page.tsx"),
     /blocked: workflowTab\.createTrain \? trainBlocked : undefined,\s*needsPyTorch: trainNeedsPyTorch,\s*unchecked: workflowTab\.createTrain && trainUnchecked,/,
   );
+  // One of its tools holds several workflows.
+  assert.match(readSrc("features/audio/audio-page.tsx"), /value: wallOpen \? "" : tabOf\(activeIntent\),\s*workflow: activeIntent,/);
 });

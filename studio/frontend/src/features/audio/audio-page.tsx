@@ -2528,6 +2528,7 @@ export function AudioPage({
       onOpen: openTraining,
     },
     value: wallOpen ? "" : tabOf(activeIntent),
+    workflow: activeIntent,
     onPick: (id: string) => {
       const pillar = id as AudioPillarId;
       if (!voicesOpen && storyOpen === null) keepSide(toolKey);

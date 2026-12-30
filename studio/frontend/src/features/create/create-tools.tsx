@@ -85,6 +85,8 @@ export interface ToolList {
   dataTour?: string;
   tools: readonly CreateTool[];
   value: string | null;
+  /** The open workflow, where one tool holds several. */
+  workflow?: string;
   onPick: (id: string) => void;
   fix?: { label: string; onClick: () => void };
   /** `unchecked`: the hardware was not looked at yet, so a click does that before it opens anything. */
@@ -112,6 +114,7 @@ function ToolButtons({
   page,
   tools,
   value,
+  workflow = value ?? "",
   onPick,
   fix,
   apart,
@@ -125,37 +128,48 @@ function ToolButtons({
   const canInstall = useFullInstallUpgrade() !== null;
   const asksForPyTorch = Boolean(apart?.blocked && apart.needsPyTorch && canInstall);
   const onPage = useRouterState({ select: (s) => s.location.pathname.startsWith(page) });
+  const favorites = useOnlyFavorites();
   const [checking, setChecking] = useState(false);
+  const pending = useRef<object | null>(null);
+  const endCheck = () => {
+    pending.current = null;
+    setChecking(false);
+  };
   const press = (tool: CreateTool) => {
     if (tool.blocked) {
       const install = tool.needsPyTorch ? upgradeAction(page) : undefined;
       toast.info(tool.blocked, { id: "create-tool", action: install ?? fix });
       return;
     }
-    setChecking(false);
+    endCheck();
     onPick(tool.id);
   };
   const pressApart = () => {
     if (!apart) return;
     if (apart.unchecked) {
+      const request = {};
+      pending.current = request;
       setChecking(true);
       void fetchDeviceType({ detectHardware: true })
         .catch(() => undefined)
         .then(() => {
           // A check that started is polled to its end by the sidebar; one that did not will never answer.
-          if (!usePlatformStore.getState().detectionDeferred) return;
-          setChecking(false);
+          if (pending.current !== request || !usePlatformStore.getState().detectionDeferred) return;
+          endCheck();
           toast.error("Could not check this computer's hardware. Try again.", { id: "create-tool" });
         });
     } else if (asksForPyTorch) openFullInstall(page);
     else if (apart.blocked) toast.info(apart.blocked, { id: "create-tool" });
     else apart.onOpen();
   };
-  const checked = checking && !(onPage && apart?.unchecked);
+  // The click belongs to the page and workflow it was made on. The page stays mounted when it is left.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: leaving any of them drops the click
+  useEffect(() => endCheck, [onPage, workflow, favorites]);
+  const checked = checking && !apart?.unchecked;
   const finishCheck = useEffectEvent(() => {
-    setChecking(false);
-    // The page stays mounted when it is left, and nothing may open over another one.
-    if (onPage) pressApart();
+    if (!pending.current) return;
+    endCheck();
+    pressApart();
   });
   useEffect(() => {
     if (checked) finishCheck();
