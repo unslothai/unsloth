@@ -185,12 +185,9 @@ def test_a_native_audio_worker_keeps_its_environment(monkeypatch):
     "file, function, first_unsloth_import",
     [
         ("training/worker.py", "run_training_process", "_activate_transformers_version("),
-        ("export/worker.py", "run_export_process", "from core.export.export import ExportBackend"),
-        (
-            "inference/worker.py",
-            "run_inference_process",
-            "from core.inference.inference import InferenceBackend",
-        ),
+        # Loads Unsloth itself when a folder of that name shadows the package.
+        ("export/worker.py", "run_export_process", "ensure_real_packages("),
+        ("inference/worker.py", "run_inference_process", "ensure_real_packages("),
     ],
 )
 def test_every_worker_chooses_before_it_imports_unsloth(file, function, first_unsloth_import):

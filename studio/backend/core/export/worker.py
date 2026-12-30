@@ -844,14 +844,14 @@ def run_export_process(*, cmd_queue: Any, resp_queue: Any, config: dict) -> None
         if backend_path not in sys.path:
             sys.path.insert(0, backend_path)
 
-        from core.import_guards import ensure_real_packages
-
-        ensure_real_packages("unsloth_zoo", "unsloth")
-
         from utils.hardware import hardware as _hw
 
         _hw.ensure_hardware_detected()
         _hw.use_cpu_backend_without_a_gpu()
+
+        from core.import_guards import ensure_real_packages
+
+        ensure_real_packages("unsloth_zoo", "unsloth")
 
         from core.export.export import ExportBackend
 
