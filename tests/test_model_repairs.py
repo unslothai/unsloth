@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Olmo 3 and Granite 4 without Mamba layers on every transformers (no GPU)."""
-
 import importlib.util
 import os
 import pathlib
@@ -100,7 +98,6 @@ def test_olmo3_trains_and_generates_with_both_kinds_of_layers(olmo3):
     ]
     assert torch.equal(*made)
 
-    # Gradients through both layers, also with checkpointing.
     grads = []
     for checkpointing in (False, True):
         model.zero_grad()
@@ -135,7 +132,6 @@ def test_the_added_olmo3_rope_copies_nothing_from_the_cpu(olmo3):
             made.append((str(func), out.device.type))
             return out
 
-    # Stands in for a GPU: a tensor made on the CPU here is a copy per forward there.
     with torch.no_grad(), Record():
         x = torch.empty(1, 40, 32, device = "meta")
         rows = hook(rotary, (x, IDS.to("meta")), {}, (x, x))

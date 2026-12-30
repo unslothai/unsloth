@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Repairs for model classes of single transformers versions, applied when such a model loads."""
-
 import functools
 import inspect
 import logging
@@ -30,7 +28,7 @@ def repair_olmo3_sliding_rope():
             olmo3.Olmo3DecoderLayer,
             olmo3.Olmo3PreTrainedModel,
         )
-        # Other versions name the kind of layer here.
+        # Versions that take rope_type or layer_type here do not have the bug.
         names = {
             *inspect.signature(rope.__init__).parameters,
             *inspect.signature(rope.forward).parameters,
@@ -50,8 +48,7 @@ def repair_olmo3_sliding_rope():
         position_ids = args[1] if len(args) > 1 else kwargs["position_ids"]
         config = module.config
         dim = getattr(config, "head_dim", None) or config.hidden_size // config.num_attention_heads
-        # Not a buffer: a load through the meta device would leave a new one empty.
-        # Made on the device: a copy from the CPU would stop every forward, and CUDA graphs.
+        # Not a buffer (a meta-device load would leave it empty), and on x.device (a CPU copy breaks CUDA graphs).
         steps = torch.arange(0, dim, 2, device = x.device).float() / dim
         inv_freq = 1.0 / config.rope_parameters["rope_theta"] ** steps
         angles = position_ids[:, :, None].float() * inv_freq
@@ -107,13 +104,12 @@ def _only_with_mamba(make_mask):
     def mask(*args, **kwargs):
         config = kwargs["config"] if "config" in kwargs else getattr(args[0], "config", args[0])
         if not {"mamba", "linear_attention"} & set(config.layer_types):
-            return None  # No layer reads it.
+            return None
         return make_mask(*args, **kwargs)
 
     return mask
 
 
-# model_type -> its repair, for a loader that knows only the config.
 _REPAIRS = {
     "granitemoehybrid": repair_granite4_without_mamba,
     "olmo3": repair_olmo3_sliding_rope,
