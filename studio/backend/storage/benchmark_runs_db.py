@@ -210,7 +210,7 @@ def _row_rate(rows: list[sqlite3.Row], concurrent: bool) -> float | None:
     return tokens / seconds if seconds > 0 else None
 
 
-def list_runs(limit: int = 100) -> list[dict[str, Any]]:
+def list_runs(limit: int = 100, kind: str = "sweep") -> list[dict[str, Any]]:
     """Newest first, results left out: the list is for picking a run, not reading it. Each
     run carries its per-row mean throughput and per-rep range so the history can say what won,
     or that the top rows tie, without the measurements."""
@@ -218,7 +218,8 @@ def list_runs(limit: int = 100) -> list[dict[str, Any]]:
     try:
         ensure_schema(conn)
         rows = conn.execute(
-            "SELECT * FROM benchmark_runs ORDER BY created_at DESC LIMIT ?", (int(limit),)
+            "SELECT * FROM benchmark_runs WHERE kind = ? ORDER BY created_at DESC LIMIT ?",
+            (kind, int(limit)),
         ).fetchall()
         counts: dict[str, int] = {}
         means: dict[str, dict[str, float]] = {}

@@ -113,6 +113,14 @@ def test_list_is_newest_first_without_results_and_counts_measured_runs_only():
     assert runs[1]["resultCount"] == 1
 
 
+def test_list_leaves_out_runs_saved_by_another_kind_of_benchmark():
+    # Its config has no variants, which the page's History reads on every run it lists.
+    db.upsert_run(_run("sweep"))
+    db.upsert_run({**_run("other"), "kind": "llama-bench", "config": {"prompt_tokens": [512]}})
+    assert [r["id"] for r in db.list_runs()] == ["sweep"]
+    assert [r["id"] for r in db.list_runs(kind = "llama-bench")] == ["other"]
+
+
 def test_list_carries_each_rows_measured_mean():
     db.upsert_run(
         _run(
