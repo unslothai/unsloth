@@ -36558,11 +36558,12 @@ class LlamaCppBackend:
                 argv, _env, auto_unmapped = auto_unmapped
             )
             private = spill if reserves_ram else 0
+            cached_in_ram = 0
             if private and price_displaced and _moe_cache_on(argv, _env):
                 # An expert cache keeps every expert in locked RAM and copies of some on the card.
                 arch, named, expert_bytes = self._gguf_tensor_scan(model_path) or (None, {}, 0)
                 table = max(0, _lazy_read_bytes(arch, named, "auto") - max(0, lazy))
-                private = max(private, min(resident, expert_bytes + table))
+                cached_in_ram = min(resident, expert_bytes + table)
             # argv wins over LLAMA_ARG_*, as in llama.cpp.
             ctx_raw = _extra_args_device(argv, frozenset({"-c", "--ctx-size"}))
             if ctx_raw is None:
@@ -36640,7 +36641,8 @@ class LlamaCppBackend:
             if not price_gpu:
                 return private, 0
             # WDDM backs GPU allocations with system commit, so the GPU side counts toward it.
-            kv_gpu = max(0, kv - (private - private_before_kv))
+            kv_host = private - private_before_kv
+            kv_gpu = max(0, kv - kv_host)
             compute = 0
             try:
                 n_ubatch = _extra_args_n_ubatch(argv, _env, n_ctx) if n_ctx > 0 else None
@@ -36680,6 +36682,9 @@ class LlamaCppBackend:
                 if not reserves_ram:
                     over = min(over, on_card) * kv_gpu / max(1, on_card)
                 private += int(over)
+            if cached_in_ram:
+                # What --fit moves off the card is experts that are in RAM already.
+                private = max(private, cached_in_ram + kv_host)
             return private, max(0, gpu)
         except Exception as e:  # noqa: BLE001
             logger.debug("Windows launch commit pricing skipped: %s", e)
