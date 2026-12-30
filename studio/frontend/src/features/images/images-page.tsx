@@ -102,7 +102,6 @@ import { VramBudgetControl } from "@/features/settings/components/vram-budget-co
 import { NATIVE_GPU_HINT, takesVramBudget, useDiffusionGpuChoices, useGpuDevices } from "@/hooks/use-gpu-info";
 import { useMediaLoadCards } from "@/hooks/use-media-load-cards";
 import { usePersistedChoice } from "@/hooks/use-persisted-choice";
-import { REMOTE_UNSLOTH_PROVIDER_TYPE } from "@/features/chat/provider-types";
 import { ModelSelector } from "@/features/model-picker/components/model-selector";
 import {
   explicitFamily,
@@ -1879,6 +1878,7 @@ export function ImagesPage({
         id: connectedModelId(m),
         name: m.label,
         description: m.remote ? `Runs on ${m.provider_name}` : m.note,
+        mark: m.remote ? "Loaded" : undefined,
         providerId: m.provider_id,
         providerName: m.provider_name,
         providerType: m.provider_type,
@@ -7279,10 +7279,7 @@ export function ImagesPage({
   const loadedName = useMemo(() => loadedMediaName(status), [status]);
   const loadedVariant = loadedMediaVariant(status);
   const listedModels = useMemo(
-    () => [
-      ...externalModels.map((m) => (m.providerType === REMOTE_UNSLOTH_PROVIDER_TYPE ? { ...m, mark: "Loaded" } : m)),
-      ...computerRows(unreachableComputers, downloadedThere),
-    ],
+    () => [...externalModels, ...computerRows(unreachableComputers, downloadedThere)],
     [downloadedThere, externalModels, unreachableComputers],
   );
   const loadThere = (providerId: string, model: { id: string; label: string }) => {
