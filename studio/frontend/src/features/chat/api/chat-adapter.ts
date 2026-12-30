@@ -5003,7 +5003,6 @@ async function localModelIsGone(
 ): Promise<boolean> {
   if (!checkpoint || modelLoading || isExternalModelId(checkpoint)) return false;
   if (isDisplacedChatSelection(checkpoint, activeGgufVariant)) return false;
-  // A server that is slow to answer must not hold the message back.
   const limit = pollSignal(signal, 1_000);
   try {
     const status = await withAbort(

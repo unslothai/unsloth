@@ -354,7 +354,6 @@ export interface UnloadModelRequest {
 }
 
 export interface InferenceStatusResponse {
-  /** False when another account holds the server. */
   yours?: boolean;
   load_in_4bit?: boolean | null;
   engine_parallelism?: "tensor" | "pipeline" | "data";
