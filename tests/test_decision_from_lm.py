@@ -13,6 +13,7 @@ from transformers import TrainerCallback, TrainingArguments
 
 from unsloth import DecisionTrainer, FastDecisionModel
 from unsloth.models import decision
+from unsloth.models.clef import HEAD_FILES
 from unsloth.models.decision_from_lm import default_head_config
 
 TINY_QWEN3 = "trl-internal-testing/tiny-Qwen3ForCausalLM"
@@ -613,6 +614,67 @@ def test_adapters_refuse_a_full_finetune_and_keep_the_base_revision(tmp_path, mo
     assert reloaded.decision_config["base_revision"] == "main"
 
 
+def _load_with_fast_model(monkeypatch, name, **kwargs):
+    # The loader of a GPU, with the weights on the CPU.
+    from unsloth.models import llama, vision
+    with monkeypatch.context() as patch:
+        for module in (llama, vision):
+            patch.setattr(module, "get_device_stats", lambda: ("cpu", "", 0))
+        patch.setattr(decision, "_device", lambda: torch.device("cuda"))
+        return FastDecisionModel.from_pretrained(
+            str(name),
+            max_seq_length = 512,
+            dtype = torch.float32,
+            device_map = {"": "cpu"},
+            use_gradient_checkpointing = False,
+            **kwargs,
+        )
+
+
+def _language_lora(folder, revision = None):
+    from peft import LoraConfig, get_peft_model
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    lm = AutoModelForCausalLM.from_pretrained(TINY_QWEN3, dtype = torch.float32)
+    lm = get_peft_model(lm, LoraConfig(r = 4, target_modules = ["q_proj", "v_proj"]))
+    lm.peft_config["default"].revision = revision
+    lm.save_pretrained(str(folder))
+    AutoTokenizer.from_pretrained(TINY_QWEN3).save_pretrained(str(folder))
+
+
+def test_a_language_lora_refuses_a_full_finetune(tmp_path, monkeypatch):
+    _language_lora(tmp_path / "language_lora")
+    with pytest.raises(ValueError, match = "save_pretrained_merged"):
+        _load_with_fast_model(monkeypatch, tmp_path / "language_lora", full_finetuning = True)
+
+
+@pytest.mark.parametrize("revision", [None, "main"])
+def test_a_language_lora_trains_on_and_keeps_its_base(revision, tmp_path, monkeypatch):
+    monkeypatch.setattr(decision, "_device", lambda: torch.device("cpu"))
+    lora = tmp_path / "language_lora"
+    _language_lora(lora, revision)
+
+    model, processor = _load_with_fast_model(monkeypatch, lora, head_width = 32)
+    items, _ = FastDecisionModel.build_dataset(_rows(8), processor, model)
+    _train(model, processor, items, tmp_path, steps = 2)
+    model.save_pretrained(str(tmp_path / "decision"))
+    # The first LoRA is no longer needed.
+    lora.rename(tmp_path / "moved")
+
+    adapter = json.loads((tmp_path / "decision" / "adapter_config.json").read_text())
+    saved = json.loads((tmp_path / "decision" / "unsloth_decision_config.json").read_text())
+    assert adapter["base_model_name_or_path"] == saved["base_model"] == TINY_QWEN3
+    assert adapter["revision"] == saved.get("base_revision") == revision
+
+    row = _rows(1)[0]
+    reloaded, processor = _load_with_fast_model(monkeypatch, tmp_path / "decision")
+    # The head is saved in bfloat16.
+    model.head.to(torch.bfloat16).float()
+    want = FastDecisionModel.predict(model, processor, row["state"], row["questions"])
+    got = FastDecisionModel.predict(reloaded, processor, row["state"], row["questions"])
+    assert got == want
+
+
 def test_a_full_finetune_restores_its_own_checkpoint(tmp_path, monkeypatch):
     model, processor = _tiny_lm(monkeypatch, full_finetuning = True)
     trainer = DecisionTrainer(
@@ -697,3 +759,123 @@ def test_a_plain_lm_in_a_subfolder_loads_from_it(tmp_path, monkeypatch):
     with pytest.raises(Captured):
         FastDecisionModel.from_pretrained(str(tmp_path), subfolder = "lm", decision_head = "clef")
     assert seen == [str(tmp_path / "lm")]
+
+
+@pytest.mark.parametrize("hub_strategy", ["every_save", "checkpoint", "end"])
+@pytest.mark.parametrize("full_finetuning", [False, True])
+def test_hub_saves_hold_the_trained_head(tmp_path, monkeypatch, full_finetuning, hub_strategy):
+    import shutil
+    import types
+    from concurrent.futures import Future
+
+    import transformers.trainer as trainer_module
+
+    monkeypatch.setattr(decision, "_device", lambda: torch.device("cpu"))
+    model, processor = FastDecisionModel.from_pretrained(
+        TINY_QWEN3,
+        decision_head = "clef",
+        head_width = 32,
+        max_seq_length = 512,
+        full_finetuning = full_finetuning,
+    )
+    if not full_finetuning:
+        model = FastDecisionModel.get_peft_model(model, r = 4, lora_alpha = 4)
+    items, _ = FastDecisionModel.build_dataset(_rows(6), processor, model)
+    uploads = []
+
+    def upload_folder(
+        folder_path,
+        ignore_patterns = (),
+        path_in_repo = None,
+        **kwargs,
+    ):
+        folder = tmp_path / f"hub-{len(uploads)}-{path_in_repo}"
+        shutil.copytree(folder_path, folder, ignore = shutil.ignore_patterns(*ignore_patterns))
+        uploads.append((path_in_repo, folder))
+        done = Future()
+        done.set_result(None)
+        return done
+
+    hub = types.SimpleNamespace(
+        create_repo = lambda repo_id, **kwargs: types.SimpleNamespace(repo_id = repo_id),
+        upload_folder = upload_folder,
+    )
+    # transformers 5 goes through hf_api(), 4 calls the two functions.
+    if hasattr(trainer_module, "hf_api"):
+        monkeypatch.setattr(trainer_module, "hf_api", lambda: hub)
+    else:
+        monkeypatch.setattr(trainer_module, "create_repo", hub.create_repo)
+        monkeypatch.setattr(trainer_module, "upload_folder", hub.upload_folder)
+    trainer = DecisionTrainer(
+        model = model,
+        processing_class = processor,
+        train_dataset = items,
+        head_learning_rate = 5e-3,
+        args = TrainingArguments(
+            output_dir = str(tmp_path / "run"),
+            per_device_train_batch_size = 2,
+            max_steps = 2,
+            learning_rate = 5e-3,
+            report_to = "none",
+            save_steps = 1,
+            push_to_hub = True,
+            hub_model_id = "user/decisions",
+            hub_strategy = hub_strategy,
+        ),
+    )
+    trainer.train()
+    during = {"every_save": [None] * 2, "checkpoint": [None, "last-checkpoint"] * 2, "end": []}
+    assert [path for path, _ in uploads] == during[hub_strategy]
+    trainer.push_to_hub()
+    assert len(uploads) == len(during[hub_strategy]) + 1 and not hasattr(model, "config")
+
+    weights = "model.safetensors" if full_finetuning else "adapter_model.safetensors"
+    names = (weights, *HEAD_FILES, "unsloth_decision_config.json")
+    steps = [1, 2] if hub_strategy == "every_save" else [1, 1, 2, 2]
+    for step, (path, upload) in zip([*steps[: len(uploads) - 1], 2], uploads):
+        saved = tmp_path / "run" / f"checkpoint-{step}"
+        for name in names:
+            assert (upload / name).read_bytes() == (saved / name).read_bytes(), (step, path, name)
+        assert (upload / "optimizer.pt").exists() == (path is not None)
+    assert TINY_QWEN3 in (uploads[-1][1] / "README.md").read_text(encoding = "utf-8")
+    trained = {name: value.float().cpu() for name, value in model.head.state_dict().items()}
+    for _, upload in uploads[-2:]:
+        reloaded, _ = FastDecisionModel.from_pretrained(str(upload), max_seq_length = 512)
+        for name, value in reloaded.head.state_dict().items():
+            assert torch.equal(value.float().cpu(), trained[name]), name
+
+
+def _hub_trainer(monkeypatch, tmp_path, main_process, **attributes):
+    import types
+
+    (tmp_path / "run").mkdir()
+    (tmp_path / "checkpoint").mkdir()
+    (tmp_path / "checkpoint" / "joint_head.safetensors").write_bytes(b"new")
+    trainer = DecisionTrainer.__new__(DecisionTrainer)
+    trainer.model = types.SimpleNamespace(is_clef = True)
+    trainer.args = types.SimpleNamespace(
+        hub_strategy = "every_save", hub_always_push = False, output_dir = str(tmp_path / "run")
+    )
+    trainer.is_world_process_zero = lambda: main_process
+    vars(trainer).update(attributes)
+    reached = []
+    monkeypatch.setattr(
+        decision.Trainer, "_push_from_checkpoint", lambda self, folder: reached.append(folder)
+    )
+    trainer._push_from_checkpoint(str(tmp_path / "checkpoint"))
+    return reached, tmp_path / "run" / "joint_head.safetensors"
+
+
+def test_hub_saves_on_other_processes_copy_nothing(tmp_path, monkeypatch):
+    # Trainer sets push_in_progress on the main process only.
+    reached, head = _hub_trainer(monkeypatch, tmp_path, main_process = False)
+    assert len(reached) == 1 and not head.exists()
+
+
+def test_hub_save_is_skipped_whole_while_an_upload_runs(tmp_path, monkeypatch):
+    import types
+
+    running = types.SimpleNamespace(is_done = lambda: False)
+    reached, head = _hub_trainer(monkeypatch, tmp_path, main_process = True, push_in_progress = running)
+    # Trainer would look again, and upload new weights beside the old head if the upload ended by then.
+    assert not reached and not head.exists()

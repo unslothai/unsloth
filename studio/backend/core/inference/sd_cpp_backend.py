@@ -3918,7 +3918,11 @@ def _shared_gpu_flags(
 
 
 def _shared_gpu_vae_tile(
-    files: Any, binary: Optional[str], family: Optional[str], ordinal: Optional[int]
+    files: Any,
+    binary: Optional[str],
+    family: Optional[str],
+    ordinal: Optional[int],
+    free_mib: Optional[int] = None,
 ) -> tuple[str, ...]:
     try:
         from core.inference.diffusion_memory import shared_gpu_room_mib
@@ -3926,7 +3930,9 @@ def _shared_gpu_vae_tile(
 
         encoders = sum(file_mib(getattr(files, f, None)) for f in TEXT_ENCODER_FIELDS)
         vae = file_mib(getattr(files, "vae", None))
-        room = shared_gpu_room_mib(file_mib(files.diffusion_model) + vae, encoders, ordinal)
+        room = shared_gpu_room_mib(
+            file_mib(files.diffusion_model) + vae, encoders, ordinal, free_mib
+        )
         if room is None or not sd_cpp_args_mod.sd_cpp_vae_tile_size_in_pixels(binary):
             return ()
         tile = sd_cpp_args_mod.gpu_vae_tile_size(
@@ -3938,6 +3944,53 @@ def _shared_gpu_vae_tile(
     return ("--vae-tiling", "--vae-tile-size", str(tile or sd_cpp_args_mod.VAE_SMALL_TILE))
 
 
+def _vulkan_chip_flags(
+    offload: tuple[str, ...],
+    files: Any,
+    binary: Optional[str],
+    device: Optional[str],
+    cancel_event: threading.Event,
+    family: Optional[str],
+) -> tuple[str, ...]:
+    """``_shared_gpu_flags`` for a Radeon in the processor that only the Vulkan engine drives. The offload keeps a
+    copy of the weights in RAM beside the GPU's, which is the same memory here. Empty keeps the offload."""
+    from core.inference.diffusion_memory import _user_budget_reserve_mib, small_windows_radeon_pc
+    from core.inference.sd_cpp_multigpu import file_mib
+    from core.inference.video_minimax_h3 import vulkan_device_is_amd
+
+    if (
+        device != "vulkan"
+        or offload[:2] != ("--offload-to-cpu", "--clip-on-cpu")
+        or not sd_cpp_args_mod.sd_cpp_supports_flag(binary, "--params-backend")
+    ):
+        return ()
+    if sys.platform == "win32":
+        spare = _settled_host_spare_mib(files, cancel_event) if small_windows_radeon_pc() else None
+        if spare is None or spare < 0:
+            return ()  # Other PCs are not measured; weights that do not fit are mapped, as before.
+        flags = _SHARED_GPU_FLAGS
+    else:
+        flags = _SHARED_GPU_FLAGS + ("--mmap",)
+        if not sd_cpp_args_mod.gpu_offload_maps_weights(binary, flags):
+            return ()
+        spare = _settled_host_spare_mib(files, cancel_event, _SHARED_GPU_COMPUTE_MIB)
+        if spare is None or spare >= _SHARED_GPU_COMPUTE_MIB:
+            return ()
+    row = _vulkan_card_row(binary)
+    if row is None or not row.get("is_igpu") or not vulkan_device_is_amd(row.get("name")):
+        return ()
+    free = int(row["free_mib"])
+    on_chip = file_mib(files.diffusion_model) + file_mib(getattr(files, "vae", None))
+    if on_chip > free or _user_budget_reserve_mib(free) > 0:
+        return ()
+    logger.info(
+        "sd_cpp.placement: the GPU shares the RAM and %s MiB stay free beside all weights; no second copy of them",
+        spare,
+    )
+    tile = _shared_gpu_vae_tile(files, binary, family, None, free)
+    return flags + (sd_cpp_args_mod.LEGACY_DIFFUSION_FA,) + tile
+
+
 def _with_mmap_when_ram_short(
     offload: Any,
     files: Any,
@@ -3946,6 +3999,7 @@ def _with_mmap_when_ram_short(
     cancel_event: threading.Event,
     family: Optional[str] = None,
     ordinal: Optional[int] = None,
+    automatic: bool = False,
 ) -> tuple[str, ...]:
     """Call once the old model is gone, so the RAM reading sees the memory it freed."""
     flags = tuple(offload or ())
@@ -3953,6 +4007,10 @@ def _with_mmap_when_ram_short(
         return _shared_gpu_flags(files, binary, device, cancel_event, family, ordinal)
     if device == "cpu" or "--offload-to-cpu" not in flags or "--mmap" in flags:
         return flags
+    if automatic:
+        shared = _vulkan_chip_flags(flags, files, binary, device, cancel_event, family)
+        if shared:
+            return shared
     if not sd_cpp_args_mod.gpu_offload_maps_weights(binary, flags):
         return flags
     spare = _settled_host_spare_mib(files, cancel_event)
@@ -5179,6 +5237,10 @@ class SdCppDiffusionBackend:
             if sd_cpp_args_mod.forces_cpu_backend(device):
                 device = "cpu"
             torch_device = device
+            automatic_memory = not cpu_offload and (memory_mode or "").strip().lower() in (
+                "",
+                "auto",
+            )
             selected_ordinal = gpu_ordinal
 
             def _running() -> tuple[Optional[str], Optional[str]]:
@@ -5207,12 +5269,7 @@ class SdCppDiffusionBackend:
                     return placed, ()
                 read = functools.lru_cache(maxsize = None)(_vulkan_card_row)
                 # Through CUDA the copies cost too little time to hold the card's memory for them.
-                automatic = (
-                    unmeasured
-                    and klass == "vulkan"
-                    and not cpu_offload
-                    and (memory_mode or "").strip().lower() in ("", "auto")
-                )
+                automatic = unmeasured and klass == "vulkan" and automatic_memory
                 if automatic and _igpu_reserved_holds_model(files, binary, read):
                     return placed, _IGPU_RESIDENT_FLAGS
                 if unmeasured and klass == "cuda" and gpu_ordinal is None:
@@ -5431,6 +5488,7 @@ class SdCppDiffusionBackend:
                         cancel_event,
                         fam.name,
                         _ordinal(),
+                        automatic_memory,
                     )
                     try:
                         server_offload = _offload_with_device_pin_impl(
@@ -5521,6 +5579,7 @@ class SdCppDiffusionBackend:
                         cancel_event,
                         fam.name,
                         _ordinal(),
+                        automatic_memory,
                     )
                 committed_offload_flags = tuple(
                     _offload_with_device_pin_impl(
