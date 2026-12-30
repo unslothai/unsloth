@@ -56922,6 +56922,7 @@ class LlamaCppBackend:
                         _one_key_card
                         and n_parallel == 1
                         and not _is_wsl()
+                        and not 0 < _as_auto_ubatch_cap < int(_CARD24_DFLASH_UBATCH)
                         and (_requested_kv_type(intent.cache_type_kv) or "f16") == "f16"
                         and self._single_cuda_gpu_sm(gpus[0][0]) == 86
                         and (self._planned_gpus_host_link(gpus) or 0.0) >= _PCIE_4_X16_GBPS
