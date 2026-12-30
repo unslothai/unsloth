@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import test, { beforeEach } from "node:test";
 
+import { type TranscriptContent, fixWord, spokenOf } from "../src/features/audio/transcript/spoken-words.ts";
 import { jsxRuntime, open, react as hooks } from "./helpers/component-view.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -155,5 +156,44 @@ test("a turn is drawn again when only the confidence of a word changed", async (
   await view.settle();
   assert.deepEqual(new Set(drawn), new Set(segments[0].text.split(" ")));
   assert.equal(view.find("span").filter(({ props }) => /decoration-dotted/.test(props.className ?? "")).length, 1);
+  view.close();
+});
+
+test("Tab after deleting a word opens a fresh edit even when the next word is identical", async () => {
+  let content: TranscriptContent = { text: "meet Jon Jon tomorrow", segments: [], words: [] };
+  const edits: string[] = [];
+  const view = open(load("transcript/transcript-words.tsx").TranscriptWords, () => {
+    const spoken = spokenOf(content.text, { ...content, duration: 2 });
+    return {
+      spoken, plainText: true, fixing: true, playing: false, loaded: false, canPlay: false,
+      colorOf: () => "", nameOf: null,
+      onFix: (index: number, typed: string) => {
+        edits.push(typed);
+        content = fixWord(content, spoken, index, typed);
+      },
+    };
+  });
+  const field = () => view.find("input")[0].props;
+  const typeAndFinish = async (value: string, key: string) => {
+    field().onChange({ target: { value } });
+    await view.settle();
+    const input = field();
+    input.onKeyDown({ key, nativeEvent: {}, stopPropagation() {}, preventDefault() {} });
+    input.onBlur();
+    await view.settle();
+  };
+
+  await view.settle();
+  view.find("div", { role: "group" })[0].props.onClick({
+    target: { closest: () => ({ dataset: { word: "1" } }) },
+  });
+  await view.settle();
+  await typeAndFinish("", "Tab");
+  assert.equal(content.text, "meet Jon tomorrow");
+  assert.equal(field().value, "Jon");
+  await typeAndFinish("John", "Enter");
+  assert.deepEqual(edits, ["", "John"]);
+  assert.equal(content.text, "meet John tomorrow");
+  assert.equal(view.find("input").length, 0);
   view.close();
 });

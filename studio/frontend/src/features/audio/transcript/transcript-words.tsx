@@ -136,6 +136,8 @@ const TurnText = memo(function TurnText({
         {i > 0 && word.space ? " " : ""}
         {editing === index ? (
           <WordField
+            // After deletion, Tab edits a new word at the same index, even for repeats.
+            key={words.length}
             text={word.text}
             onDone={(typed, step) => onDone(index, typed, step)}
           />
