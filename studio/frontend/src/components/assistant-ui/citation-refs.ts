@@ -181,6 +181,12 @@ function fact(phrase: string) {
     .replace(/\p{N}+(?:[.,]\p{N}+)*/u, "#");
 }
 
+function quantityContext(pattern: string) {
+  const words = pattern.split(" ");
+  const at = words.findIndex((word) => word.includes("#"));
+  return words.slice(Math.max(0, at - 1), at + 2).join(" ");
+}
+
 const indexSentences = (passage: string): IndexedSentence[] =>
   splitSentences(passage).map((sentence) => ({
     sentence: sentence.trim(),
@@ -210,11 +216,6 @@ function bestSentence(
     }
   }
   return best;
-}
-
-function numberSubjects(text: string): string[] {
-  const labels = /(?<![\p{L}\p{M}\p{N}])(?:([\p{L}\p{M}]+)[.,:/-]?|((?:section|chapter|article|year|page|part)\s+))?\p{N}+(?:[.,:/-]\p{N}+)*/gu;
-  return Array.from(text.normalize("NFKC").toLowerCase().matchAll(labels), (m) => m[1] ?? m[2]?.trim() ?? "");
 }
 
 const NEGATION =
@@ -260,9 +261,9 @@ function passageMatcher(
     let most = MIN_SHARE;
     const numbers = wanted.filter((term) => HAS_NUMBER.test(term));
     const single = numbers.length === 1 ? numbers[0] : undefined;
-    const subject = single && numberSubjects(sentence)[0];
-    const phrase = single && !subject ? phrasing(sentence) : "";
+    const phrase = single ? phrasing(sentence) : "";
     const pattern = phrase && fact(phrase);
+    const context = pattern && quantityContext(pattern);
     const negative = NEGATION.test(sentence);
     let bestSupport = 0;
     for (const passage of indexed) {
@@ -275,16 +276,15 @@ function passageMatcher(
       if (single) {
         const match = bestSentence(wanted, passage.sentences());
         if (!match || negative !== NEGATION.test(match.sentence)) continue;
-        if (!match.found.has(single) && numberSubjects(match.sentence).includes(subject ?? ""))
-          continue;
-        if (phrase) {
-          if (phrasing(match.sentence) === phrase || phrasing(passage.text) === phrase)
-            support = 1;
-          else if (!negative && passage.sentences().some((other) =>
-            !other.found.has(single) && HAS_NUMBER.test(other.sentence) &&
-            fact(phrasing(other.sentence)) === pattern
-          )) continue;
-        }
+        const highlighted = phrasing(match.sentence);
+        if (!match.found.has(single) && HAS_NUMBER.test(highlighted) &&
+            quantityContext(fact(highlighted)) === context) continue;
+        if (highlighted === phrase || phrasing(passage.text) === phrase)
+          support = 1;
+        else if (!wanted.every((term) => match.found.has(term)) && passage.sentences().some(
+          (other) => !other.found.has(single) && HAS_NUMBER.test(other.sentence) &&
+            fact(phrasing(other.sentence)) === pattern,
+        )) continue;
       }
       if (share === most && best) {
         if (support < bestSupport || (support === bestSupport && best.number < passage.number))

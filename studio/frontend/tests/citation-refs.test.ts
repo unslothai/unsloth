@@ -255,6 +255,9 @@ test("a single price needs support from the sentence shown on hover", () => {
     assert.equal(addMissingCitations(claim, passages), claim + (a === summer ? " [1]" : " [2]"));
   }
   assert.equal(addMissingCitations(claim, [{ number: 1, text: spring }]), claim);
+  assert.equal(addMissingCitations(claim, [
+    { number: 1, text: spring.replace("costs", "currently costs") },
+  ]), claim);
   const both = "Basic costs $25 per month and Family costs $45.";
   assert.equal(addMissingCitations(both, [{ number: 1, text: spring }]), both + " [1]");
 });
@@ -274,6 +277,10 @@ test("a matching price cannot outweigh a better match for the plan", () => {
 test("direct evidence beats a numberless or negated sentence", () => {
   const claim = "The Basic subscription plan costs $45 per month.";
   const direct = "Basic subscription plan. It costs $45 per month.";
+  for (const text of [
+    "The Basic subscription plan includes 100 API calls per month. It costs $45 per month.",
+    "Current pricing\nThe Basic subscription plan currently costs $45 per month.\nPrevious pricing\nThe Basic subscription plan costs $25 per month.",
+  ]) assert.equal(addMissingCitations(claim, [{ number: 1, text }]), claim + " [1]");
   for (const price of ["more than $45", "€45", "−$45"]) {
     assert.equal(addMissingCitations(claim, [
       { number: 1, text: claim.replace("costs", "currently costs") },
