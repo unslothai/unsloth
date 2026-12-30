@@ -96,6 +96,7 @@ def test_where_no_cut_fits_the_closest_launch_that_may_load_is_kept():
 
 def test_memory_of_a_server_that_was_just_stopped_is_waited_for(monkeypatch):
     backend = LlamaCppBackend.__new__(LlamaCppBackend)
+    monkeypatch.setattr(LlamaCppBackend, "_any_server_stopped", 0.0)
     clock = [100.0]
     monkeypatch.setattr(lc.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(lc.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
