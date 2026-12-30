@@ -1094,6 +1094,22 @@ def is_cancel_requested(run_id: str) -> bool:
         conn.close()
 
 
+def _save_report_usage_locked(
+    conn: sqlite3.Connection, message_id: str | None, usage: dict[str, Any]
+) -> None:
+    message = conn.execute(
+        "SELECT metadata_json FROM chat_messages WHERE id=?", (message_id,)
+    ).fetchone()
+    if message is None:
+        return
+    # Not contextUsage: the report prompt is not the chat context.
+    metadata = {**_loads(message["metadata_json"], {}), "researchUsage": usage}
+    conn.execute(
+        "UPDATE chat_messages SET metadata_json=? WHERE id=?",
+        (json.dumps(metadata, ensure_ascii = False), message_id),
+    )
+
+
 def finish(
     run_id: str,
     worker_id: str,
@@ -1101,6 +1117,7 @@ def finish(
     error: str | None = None,
     event_payload: dict[str, Any] | None = None,
     allow_expired: bool = False,
+    report_usage: dict[str, Any] | None = None,
 ) -> str | None:
     if status not in TERMINAL_STATUSES:
         raise ValueError(status)
@@ -1109,7 +1126,7 @@ def finish(
         conn.execute("BEGIN IMMEDIATE")
         now = now_ms()
         row = conn.execute(
-            "SELECT status, cancel_requested, lease_expires_at "
+            "SELECT status, cancel_requested, lease_expires_at, assistant_message_id "
             "FROM research_runs WHERE id=? AND lease_owner=?",
             (run_id, worker_id),
         ).fetchone()
@@ -1140,6 +1157,8 @@ def finish(
             "lease_owner=NULL, lease_expires_at=NULL WHERE id=? AND lease_owner=?",
             (actual_status, actual_error, report_text, now, now, run_id, worker_id),
         )
+        if actual_status == "completed" and report_usage:
+            _save_report_usage_locked(conn, row["assistant_message_id"], report_usage)
         payload = {"status": actual_status, "error": actual_error}
         if event_payload and actual_status == status:
             payload.update(event_payload)

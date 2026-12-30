@@ -2111,9 +2111,10 @@ def test_the_studio_prefetch_lands_in_studios_own_cache():
 
 def test_the_studio_prefetch_follows_the_dispatched_models():
     studio = build_kernel._studio_builder()
-    chat, train = studio._models_from("--chat-model a/b --train-model c/d")
+    chat, train, mtp = studio._models_from("--chat-model a/b --train-model c/d --mtp-model g/h")
     assert chat == ("a/b", ["*UD-Q4_K_XL*"]), chat
     assert train == "c/d", train
+    assert mtp == ("g/h", ["*UD-Q4_K_XL*"]), mtp
     assert studio._models_from("--chat-model=e/f")[0][0] == "e/f"
 
     picked, patterns = studio._models_from("--chat-variant Q8_0")[0]
@@ -2125,7 +2126,7 @@ def test_the_studio_prefetch_follows_the_dispatched_models():
     defaults = studio._models_from("--max-steps 8")
     flat = [entry[0] if isinstance(entry, tuple) else entry for entry in defaults]
     payload = (SMOKE_DIR.parent / "studio_gpu" / "run_studio_gpu.py").read_text(encoding = "utf-8")
-    for flag in ("--chat-model", "--train-model", "--chat-variant"):
+    for flag in ("--chat-model", "--train-model", "--mtp-model", "--chat-variant"):
         declared = re.search(rf'ap\.add_argument\("{flag}", default = "([^"]+)"\)', payload)
         assert declared, f"{flag} default not found in run_studio_gpu.py"
         if flag == "--chat-variant":

@@ -3220,11 +3220,15 @@ def _probe_slow_media_rows() -> dict[str, bool]:
 
 
 def _probe_media_gguf_limits() -> dict[str, float]:
+    limits: dict[str, float] = {}
     try:
-        from core.inference.mac_native_route import largest_gguf_gib
-        return largest_gguf_gib()
+        from core.inference.mac_native_route import largest_gguf_gib, largest_video_gguf_gib
+        limits.update(largest_gguf_gib())
+        if _media_stack_ready("core.inference.video"):
+            limits.update(largest_video_gguf_gib())
     except Exception:  # noqa: BLE001 -- must never fail a status request
-        return {}
+        pass
+    return limits
 
 
 def _probe_media_cards() -> dict[str, dict]:

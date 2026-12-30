@@ -694,6 +694,7 @@ export {
   archiveAllChatItems,
   archiveChatItem,
   archiveChatItems,
+  deleteArchivedChatItems,
   deleteChatItem,
   deleteChatItems,
   renameChatItem,

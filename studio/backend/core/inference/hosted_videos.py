@@ -7,6 +7,7 @@ import asyncio
 import base64
 import binascii
 import json
+import math
 import re
 import time
 from dataclasses import asdict, dataclass, field
@@ -828,6 +829,8 @@ class _Api:
     report: Callable[[dict], Report]
     cancel: Optional[str] = None
     headers: Mapping[str, str] = field(default_factory = dict)
+    # The gap its docs or samples poll with. Unset: none given (Z.AI), or longer than Studio's (OpenRouter: 30 s).
+    poll_gap_s: float = math.inf
 
 
 _APIS = {
@@ -839,15 +842,24 @@ _APIS = {
         _gemini_report,
         cancel = "/interactions/{}/cancel",
         headers = {"Api-Revision": "2026-05-20"},
+        poll_gap_s = 5.0,
     ),
     "openrouter": _Api("/videos", _openrouter_order, "id", "/videos/{}", _openrouter_report),
-    "xai": _Api("/videos/generations", _xai_order, "request_id", "/videos/{}", _xai_report),
+    "xai": _Api(
+        "/videos/generations",
+        _xai_order,
+        "request_id",
+        "/videos/{}",
+        _xai_report,
+        poll_gap_s = 5.0,
+    ),
     "minimax": _Api(
         "//v2/video_generation",
         _minimax_order,
         "task_id",
         "//v2/query/video_generation/{}",
         _minimax_report,
+        poll_gap_s = 10.0,
     ),
     "zai": _Api("/videos/generations", _zai_order, "id", "/async-result/{}", _zai_report),
     "vercel": _Api(
@@ -861,6 +873,7 @@ _APIS = {
             "ai-gateway-auth-method": "api-key",
             "ai-video-model-specification-version": "4",
         },
+        poll_gap_s = 5.0,
     ),
 }
 
@@ -999,6 +1012,10 @@ async def poll(client: Any, spec: HostedVideoModel, handle: Any) -> Report:
         raise
     except HostedVideoError as exc:
         raise HostedVideoError(_without_key(client, str(exc))) from None
+
+
+def poll_gap(spec: HostedVideoModel) -> float:
+    return _APIS[spec.api].poll_gap_s
 
 
 def can_cancel(spec: HostedVideoModel) -> bool:

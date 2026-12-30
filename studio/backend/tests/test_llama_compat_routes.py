@@ -78,7 +78,7 @@ def _inference_double(
     inference._orchestrator_public_model_id = lambda b: b.active_model_name
     inference._active_mlx_backend = lambda: mlx
 
-    async def _objects(quant_pins = False):
+    async def _objects(quant_pins = False, stale_ok = False):
         return catalog
 
     inference._openai_catalog_objects = _objects

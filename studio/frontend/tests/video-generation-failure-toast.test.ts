@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { readSrc } from "./helpers/kit.ts";
+import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
 
 const MISMATCH =
   "Video generation failed. RuntimeError: Input type (CPUBFloat16Type) and weight type " +
@@ -71,9 +71,23 @@ test("the user's own Cancel stays silent", async () => {
   assert.equal(videoFailureToast(refused)?.title, refused);
 });
 
+test("a failure is told once: a reopened page asks before it repeats the server's last outcome", async () => {
+  const { store } = installLocalStorageFake();
+  const { failureTold, rememberFailureTold } = await import("../src/features/video/generation-failure.ts");
+  assert.equal(failureTold("one"), false);
+  rememberFailureTold("one");
+  assert.equal(failureTold("one"), true);
+  assert.equal(failureTold("two"), false, "the next failed clip is told");
+  assert.equal(failureTold(null), false, "a failure without a name is always told");
+  store.clear();
+  assert.equal(failureTold("one"), false);
+  assert.match(readSrc("features/video/use-more-clips.ts"), /tryAgain\(reading\.progress\), clip\.videoId\);/);
+});
+
 test("every failure toast on the Video page goes through one helper", () => {
   const page = readSrc("features/video/video-page.tsx");
-  assert.equal(page.match(/showVideoFailureToast\(([pg])\.error, tryClipAgain\(\1\)\);/g)?.length, 2);
+  assert.match(page, /showVideoFailureToast\(p\.error, tryClipAgain\(p\), p\.video_id\);/);
+  assert.match(page, /if \(tryAgain \|\| !failureTold\(g\.video_id\)\) showVideoFailureToast\(g\.error, tryAgain, g\.video_id\);/);
   assert.match(page, /if \(!showVideoFailureToast\(refusal\) && refusal\) toast\.error\(refusal\);/);
   assert.match(page, /action: tryAgain \? \{ label: "Try again", onClick: tryAgain \} : generationFailureLogsAction\(title\)/);
   assert.match(page, /onFailed: showVideoFailureToast,/);

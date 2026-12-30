@@ -617,7 +617,7 @@ let syncGeneration = 0;
 let loraSyncGeneration = 0;
 let lastIdleUnloadArmed = false;
 
-async function readIdleUnloadArmed(): Promise<boolean> {
+export async function readIdleUnloadArmed(): Promise<boolean> {
   try {
     const settings = await loadOpenAIAutoSwitchSettings();
     lastIdleUnloadArmed = settings.idleUnloadActive;

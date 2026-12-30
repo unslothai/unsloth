@@ -33,6 +33,7 @@ import {
 } from "../api/rag-api";
 import { useRagAvailabilityStore } from "../api/rag-availability";
 import {
+  type ListedDocument,
   type RagDocument,
   type TerminalJobStatus,
   isLinkedFolderManaged,
@@ -106,10 +107,12 @@ export type RagDocumentScope =
   | { type: "thread"; threadId: string; temporary?: boolean }
   | { type: "project"; projectId: string };
 
-type Lister = () => Promise<RagDocument[]>;
+type Lister = () => Promise<ListedDocument[]>;
 export type DocumentFailureHandler = (filename: string, scope: RagDocumentScope | null, id: string) => void;
 
 const REFRESH_RETRIES = 3;
+// The list, read anyway, has the news of the files behind these.
+const POLLED_JOBS = 8;
 
 // One job at a time: a stream per file would take the next page's connections.
 let leftJobs = Promise.resolve();
@@ -148,6 +151,8 @@ export function useRagDocuments(
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
   const trackedJobs = useRef<Map<string, AbortController>>(new Map());
+  /** Per document, its job past POLLED_JOBS: called with true to ask now. */
+  const waitingJobs = useRef<Map<string, (ask: boolean) => void>>(new Map());
   const documentsRef = useRef<TrackedDocument[]>([]);
   useEffect(() => {
     documentsRef.current = documents;
@@ -204,9 +209,14 @@ export function useRagDocuments(
   const refreshRef = useRef<(opts: { quiet: boolean; silentErrors: boolean }) => unknown>(() => {});
   const patchDoc = useCallback(
     (documentId: string, patch: Partial<TrackedDocument>) => {
-      setDocuments((rows) =>
-        rows.map((row) => (row.id === documentId ? { ...row, ...patch } : row)),
-      );
+      setDocuments((rows) => {
+        const was = rows.find((row) => row.id === documentId);
+        if (!was) return rows;
+        const next = { ...was, ...patch };
+        return sameDocument(was, next)
+          ? rows
+          : rows.map((row) => (row === was ? next : row));
+      });
     },
     [],
   );
@@ -307,7 +317,16 @@ export function useRagDocuments(
           }
         }
         try {
-          while (!stale()) {
+          for (let asked = false; !stale(); asked = true) {
+            while (asked && [...trackedJobs.current.keys()].indexOf(jobId) >= POLLED_JOBS) {
+              const ask = await new Promise<boolean>((resolve) => {
+                waitingJobs.current.set(documentId, resolve);
+                setTimeout(resolve, 1500, false);
+              });
+              if (ask || stale()) break;
+            }
+            if (stale()) return;
+            waitingJobs.current.delete(documentId);
             const job = await getJob(jobId, controller.signal);
             if (stale()) return forget();
             const terminal = terminalJobStatus(job.status);
@@ -331,6 +350,7 @@ export function useRagDocuments(
         } catch {
           // A list refresh can restart tracking after a request fails.
         } finally {
+          waitingJobs.current.delete(documentId);
           forget();
         }
       })();
@@ -359,15 +379,18 @@ export function useRagDocuments(
         if (refreshSeq.current !== requestId) return true;
         const failed = (failures.current ??= createDocumentFailures()).listed(listed);
         if (failed) onFailedRef.current?.(failed.filename, failed.id);
+        const waiting = new Map(waitingJobs.current);
+        for (const row of listed) {
+          if (row.status === "completed" || row.status === "failed") waiting.get(row.id)?.(true);
+        }
         setDocuments((prev) => {
           const prevById = new Map(prev.map((p) => [p.id, p]));
-          const merged = rows.map((row) => {
+          const merged = rows.map(({ job, ...row }) => {
             const tracked = prevById.get(row.id);
+            const seen = job && waiting.has(row.id) ? job : tracked;
             const next =
-              tracked &&
-              tracked.progress != null &&
-              row.status !== "completed"
-                ? { ...row, progress: tracked.progress, stage: tracked.stage }
+              seen && seen.progress != null && row.status !== "completed"
+                ? { ...row, progress: seen.progress, stage: seen.stage }
                 : row;
             return tracked && sameDocument(tracked, next) ? tracked : next;
           });

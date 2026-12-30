@@ -1063,6 +1063,20 @@ def test_a_clip_left_to_the_processor_keeps_the_engine_of_the_card(h3_on, served
     assert flags[-len(sd_cpp_args.CPU_BACKEND_FLAGS) :] == tuple(sd_cpp_args.CPU_BACKEND_FLAGS)
 
 
+def test_a_lora_on_minimax_h3_names_the_full_install(monkeypatch):
+    from core.inference import video_lora
+
+    engine = v.VideoBackend()
+    call = dict(gguf_filename = H3[1], loras = [("someone/h3-lora", 1.0)])
+    with pytest.raises(
+        ValueError, match = "A LoRA on .*H3.* needs PyTorch, which this install does not have"
+    ):
+        engine.begin_load(H3[0], **call)
+    assert "full install" in video_lora.load_refusal(_fam(H3), "gguf", None)
+    monkeypatch.setattr(native, "torch_absent", lambda: False)
+    assert "Load the base repo" in video_lora.load_refusal(_fam(H3), "gguf", None)
+
+
 def test_a_clip_the_processor_has_no_room_for_ends_the_load(h3_on, served, monkeypatch):
     monkeypatch.setattr(v, "_h3_vulkan_card_declined", False)
     monkeypatch.setattr(v, "_h3_vulkan_card_unproven", lambda _b: True)

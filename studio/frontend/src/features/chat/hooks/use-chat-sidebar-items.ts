@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { keepUnchanged } from "@/lib/keep-unchanged";
 import {
   CHAT_HISTORY_UPDATED_EVENT,
+  isChatNotArchived,
   notifyChatHistoryUpdated,
 } from "../api/chat-api";
 import { useBookmarkedTurnsStore } from "../stores/bookmarked-turns-store";
@@ -381,15 +382,16 @@ export async function deleteChatItems(
   items: SidebarItem[],
   activeId: string | undefined,
   onSelect: (view: { mode: "single"; newThreadNonce: string }) => void,
-  args: { deleteFiles?: boolean } = {},
+  args: { deleteFiles?: boolean; archivedOnly?: boolean } = {},
 ) {
   const threadIds = await collectItemThreadIds(items);
 
-  requestPromptQueueStop(threadIds);
-
-  for (const id of threadIds) {
-    cancelIfRunning(id);
-  }
+  const stopReplies = () => {
+    requestPromptQueueStop(threadIds);
+    for (const id of threadIds) cancelIfRunning(id);
+  };
+  // A restored chat is kept, so its reply must go on too.
+  if (!args.archivedOnly) stopReplies();
 
   const draftIds = [...threadIds, ...items.filter((i) => i.type !== "single").map((i) => i.id)];
   for (const id of draftIds) closeComposerDraft(id);
@@ -406,6 +408,7 @@ export async function deleteChatItems(
 
   try {
     const kept = await deleteStoredChatThreads(threadIds, args);
+    if (args.archivedOnly) stopReplies();
     notifyChatThreadsDeleted(
       threadIds,
       items.filter((item) => item.type === "compare").map((item) => item.id),
@@ -431,4 +434,27 @@ export async function deleteChatItem(
   args: { deleteFiles?: boolean } = {},
 ) {
   return deleteChatItems([item], activeId, onSelect, args);
+}
+
+const ARCHIVED_DELETE_GROUP = 50;
+
+export async function deleteArchivedChatItems(
+  items: SidebarItem[],
+  activeId: string | undefined,
+  onSelect: (view: { mode: "single"; newThreadNonce: string }) => void,
+  args: { deleteFiles?: boolean } = {},
+): Promise<SidebarItem[]> {
+  const deleted: SidebarItem[] = [];
+  const remove = async (group: SidebarItem[]) => {
+    try {
+      await deleteChatItems(group, activeId, onSelect, { ...args, archivedOnly: true });
+      deleted.push(...group);
+    } catch (error) {
+      if (!isChatNotArchived(error)) throw error;
+      if (group.length > 1) for (const item of group) await remove([item]);
+    }
+  };
+  for (let i = 0; i < items.length; i += ARCHIVED_DELETE_GROUP)
+    await remove(items.slice(i, i + ARCHIVED_DELETE_GROUP));
+  return deleted;
 }

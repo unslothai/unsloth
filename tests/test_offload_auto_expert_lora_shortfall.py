@@ -129,7 +129,7 @@ def test_get_peft_model_guards_the_adapter_creation(path):
             handlers = " ".join(ast.unparse(h) for h in node.handlers)
             if (
                 "_get_peft_model(" in body
-                and "OutOfMemoryError" in handlers
+                and "out_of_memory_errors()" in handlers
                 and "raise_if_expert_lora_shortfall" in handlers
             ):
                 guarded += 1
