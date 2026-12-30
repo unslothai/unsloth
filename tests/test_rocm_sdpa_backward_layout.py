@@ -97,9 +97,10 @@ def test_a_repeated_key_head_keeps_the_kernels_order(monkeypatch, registry):
     _install(monkeypatch)
     monkeypatch.setattr(fixes, "_flash_backward_dv_follows_key", lambda device: True)
     FakeTensorMode.cache_clear()
-    with FakeTensorMode() as mode:
-        q = FakeTensor(mode, torch.empty(2, 8, 3, 4, device = "meta"), torch.device("cuda:0"))
-        k = FakeTensor(mode, torch.empty(2, 1, 3, 4, device = "meta"), torch.device("cuda:0"))
+    mode = FakeTensorMode()
+    q = FakeTensor(mode, torch.empty(2, 8, 3, 4, device = "meta"), torch.device("cuda:0"))
+    k = FakeTensor(mode, torch.empty(2, 1, 3, 4, device = "meta"), torch.device("cuda:0"))
+    with mode:
         k = k.expand(2, 8, 3, 4)
         _, dk, dv = OP(q, q, k, k, q, q, None, None, 3, 3, 0.0, True, q, q)
     assert dk.stride() == dv.stride() == (96, 4, 32, 1)
