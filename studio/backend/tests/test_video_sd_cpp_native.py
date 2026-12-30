@@ -554,6 +554,24 @@ def test_clips_render_to_mp4_with_their_frame_size_and_sound(engine):
     assert clip["has_audio"] is True and clip["steps"] == 8 and clip["guidance"] == 1.0
 
 
+@pytest.mark.parametrize(
+    "pick",
+    [
+        ("Green-Sky/FastWan2.2-TI2V-5B-FullAttn-GGUF", "FastWan2.2-TI2V-5B-q6_k.gguf"),
+        ("PatiPix/FastWan2.2-TI2V-5B-GGUF", "FastWan2.2-TI2V-5B-Q6_K.gguf"),
+    ],
+)
+def test_a_fastwan_file_renders_with_its_three_trained_steps(engine, pick):
+    assert engine.load(pick)["loaded"]
+    size = dict(width = 64, height = 64, num_frames = 5)
+    for asked in ({}, dict(steps = 20, guidance = 5.0, negative_prompt = "blurry", first_frame = _png())):
+        clip = engine.backend.generate(prompt = "x", **size, **asked)
+        assert (clip["steps"], clip["guidance"], clip["applied_flow_shift"]) == (3, 1.0, None)
+        sent = engine.argv()[-1]
+        assert _opts(sent, "--sampling-method", "--steps", "--cfg-scale") == ["lcm", "3", "1"]
+        assert "--negative-prompt" not in sent and ("--init-img" in sent) is bool(asked)
+
+
 def test_the_picked_gpu_renders(engine, monkeypatch):
     from core.inference import sd_cpp_backend
 
