@@ -1450,16 +1450,12 @@ _install_cpu_lr_groups()
 _install_cpu_lr_groups_optimizer()
 
 
-def _install_cpu_label_smoothing_shift():
-    # GPU does this in models/_utils.py, which CPU never imports.
+def _install_cpu_label_smoothing_shift(trainer_cls):
+    # GPU does this in models/_utils.py and models/rl_replacements.py, which CPU never imports.
     import functools
 
-    try:
-        from transformers import Trainer
-    except ImportError:
-        return
-    original = Trainer.compute_loss
-    if getattr(original, "_unsloth_cpu_label_smoothing", False):
+    original = vars(trainer_cls).get("compute_loss")
+    if original is None or getattr(original, "_unsloth_cpu_label_smoothing", False):
         return
 
     @functools.wraps(original)
@@ -1475,10 +1471,17 @@ def _install_cpu_label_smoothing_shift():
         )
 
     compute_loss._unsloth_cpu_label_smoothing = True
-    Trainer.compute_loss = compute_loss
+    trainer_cls.compute_loss = compute_loss
 
 
-_install_cpu_label_smoothing_shift()
+try:
+    from transformers import Trainer as _HFTrainer
+    _install_cpu_label_smoothing_shift(_HFTrainer)
+    del _HFTrainer
+except ImportError:
+    pass
+# TRL 1.20 calls the label smoother itself.
+_install_cpu_label_smoothing_shift(_SFTTrainer)
 
 
 def _cpu_experimental_rl_config(name):
