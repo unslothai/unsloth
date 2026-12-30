@@ -332,7 +332,7 @@ def _open_windows_app(settings: dict) -> None:
     except subprocess.TimeoutExpired as exc:
         raise OSError("Timed out starting Claude Desktop.") from exc
     if result.returncode:
-        raise OSError("Windows couldn't start Claude Desktop.")
+        raise OSError("Windows couldn't start Claude Desktop. Update it, then try again.")
 
 
 def installed() -> bool:
