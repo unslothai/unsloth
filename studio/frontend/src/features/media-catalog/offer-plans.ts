@@ -75,7 +75,9 @@ export function useOfferPlans(request: DownloadOffersRequest | null, known: Offe
   }, []);
   const offer = request?.offers.find((o) => o.kind === kind) ?? null;
   const other = offer?.kind === "gguf" && otherEngine ? answers.other_engine : null;
-  const plan = other ?? (kind ? answers[kind] : null) ?? null;
+  const answer = other ?? (kind ? answers[kind] : null) ?? null;
+  // A row can be chosen while it is checked, and refused after.
+  const plan = answer && !refused(answer) ? answer : null;
   return {
     answers,
     kind,
