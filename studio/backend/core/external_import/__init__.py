@@ -41,6 +41,8 @@ class ImportSummary:
     warnings: list[str] = field(default_factory = list)
     missing_documents: list[str] = field(default_factory = list)
     indexing_documents: dict[str, str] = field(default_factory = dict)  # {job id: name}
+    new_chat_rows: dict[str, str] = field(default_factory = dict)
+    new_project_rows: dict[str, str] = field(default_factory = dict)
 
 
 @dataclass
@@ -86,6 +88,7 @@ class Transcript:
     on_new: Optional[Callable[[], None]] = None
     on_messages: Optional[Callable[[list[dict], list[dict], ImportSummary], None]] = None
     forward_parents: dict[str, str] = field(default_factory = dict)
+    sidebar_id: Optional[str] = None
 
 
 @dataclass(frozen = True)
@@ -110,6 +113,7 @@ class Source:
     copy_documents: Optional[
         Callable[[SourceProject, bool, dict[Path, bool], ImportSummary, threading.Semaphore], None]
     ] = None
+    copy_sections: Optional[Callable[[Path, ImportSummary], None]] = None
 
     def session_id(self, path: Path) -> str:
         return self.session_key(path) if self.session_key else session_id_of(path)
@@ -773,6 +777,15 @@ def _import_session(
         )
     elif not _mark_write_is_noop(stored_mark, mark):
         studio_db.record_external_import_mark(*mark)
+    if not existing and (row := transcript.sidebar_id):
+        pair_id = thread.get("pairId")
+        # The other pane may have been imported, and unfiled, on an earlier run.
+        if (
+            not pair_id
+            or row in summary.new_chat_rows
+            or len(studio_db.list_chat_threads(pair_id = pair_id)) == 1
+        ):
+            summary.new_chat_rows[row] = pair_id or thread_id
     summary.new_chats += 0 if existing else 1
     summary.messages += len(pending)
     return True
@@ -908,6 +921,8 @@ def _import_project(
             studio_db.record_external_import_mark(source.key, mark, 0)
         summary.projects += 1
         summary.chats += imported
+        if source.copy_sections and not existing:
+            summary.new_project_rows[project.slug] = project_id
     elif not existing:
         studio_db.delete_chat_project(project_id)
 
@@ -979,6 +994,8 @@ def run_import(
         }
         - {project_id_for(source, project.slug) for project in projects if project.slug is not None}
     )
+    if source.copy_sections and (summary.new_chat_rows or summary.new_project_rows):
+        source.copy_sections(source.home(home), summary)
     logger.info(
         "external_import_finished",
         source = source.key,

@@ -161,8 +161,10 @@ def find_in_hf_cache(
         or not filename
     ):
         return None
+    from utils.paths.path_utils import names_own_place
+
     rel = Path(filename)
-    if rel.is_absolute() or ".." in rel.parts:
+    if names_own_place(rel) or ".." in rel.parts:
         return None
     from utils.models.model_config import _iter_hf_cache_snapshots
 

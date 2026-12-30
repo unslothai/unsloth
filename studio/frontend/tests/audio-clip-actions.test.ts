@@ -103,7 +103,10 @@ async function page(
       useSimpleFilter: store({ every: true }),
     },
     "./jobs": { toolOf: () => "speak" },
-    "./tools": { pairOf: () => null, tabOf: (tool: string) => tool },
+    "./tools": {
+      clipGroupOf: (tool: string) => tool,
+      tabOf: (tool: string) => tool,
+    },
   });
   const viewed: (string | null)[] = [];
   const drawn = open(SimplePage, () => ({
