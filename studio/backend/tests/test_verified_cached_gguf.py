@@ -710,7 +710,7 @@ def test_on_a_hard_disk_the_server_starts_after_the_check(backend, monkeypatch, 
 
 
 @pytest.mark.parametrize(
-    "cores, fast, yields", [(4, True, True), (8, True, False), (4, False, False)]
+    "cores, fast, yields", [(2, True, True), (4, True, False), (2, False, False)]
 )
 def test_on_few_cores_the_check_yields_to_the_server(cache, monkeypatch, cores, fast, yields):
     import core.inference.page_read_ahead as ahead

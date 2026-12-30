@@ -6264,7 +6264,7 @@ def _drives_take_two_readers(paths: Iterable[Path]) -> bool:
 
 
 # Up to this many cores the check takes only what the start of llama-server leaves.
-_FILE_CHECK_YIELDS_CORES = 4
+_FILE_CHECK_YIELDS_CORES = 2
 # The check of the load on this thread: one that waits for its turn must not replace that of the running load.
 _FILE_CHECK = threading.local()
 
@@ -6294,6 +6294,8 @@ class _FileCheck:
         self._readers = 0
         self._sizes: dict[Path, int] = {}
         self._done: dict[Path, int] = {}
+        self._began: Optional[float] = None
+        self._ended = 0.0
         self.awaited = False
         self.pending = False
         self._reads_alone = False
@@ -6339,6 +6341,7 @@ class _FileCheck:
         readers = min(4, len(unread)) if fast else 1
         with self._changed:
             self.pending = True
+            self._began = self._began or time.monotonic()
             self._queue.extend(unread)
             self._sizes.update((path, path.stat().st_size) for path in unread)
             start = max(0, min(len(self._queue), readers - self._readers))
@@ -6366,6 +6369,7 @@ class _FileCheck:
             with self._changed:
                 if self._stopped() or not self._queue:
                     self._readers -= 1
+                    self._ended = time.monotonic()
                     self._changed.notify_all()
                     return
                 path = self._queue.popleft()
@@ -6454,6 +6458,17 @@ class _FileCheck:
         """On a hard disk the check ends first: beside it the start of llama-server took almost twice as long."""
         if self._reads_alone:
             self.wait()
+
+    def log_times(self, server_began: float, server_ended: float) -> None:
+        if self._began is not None:
+            logger.info(
+                "Checked the model files in %.1f s. llama-server started %.1f s after the check began, took %.1f s "
+                "and waited %.1f s for the check.",
+                self._ended - self._began,
+                server_began - self._began,
+                server_ended - server_began,
+                max(0.0, self._ended - server_ended),
+            )
 
     def close(self) -> None:
         self._closed = True
@@ -51027,6 +51042,16 @@ class LlamaCppBackend:
                 _dv_unfetched_projectors.append(name)
                 return True
 
+            def _check_model_file() -> None:
+                # Before the companions are looked up, so that the check is ahead of llama-server. A file that is
+                # missing or known as damaged is refused while the former model still runs.
+                if not _as_auto_silent:
+                    self._file_check.add(
+                        (model_path,),
+                        _engram_skip_shard,
+                        hf_variant or _snapshot_variant(model_path),
+                    )
+
             try:
                 if _fetched is not None:
                     model_path, engram_path, mmproj_path = _fetched["model"]
@@ -51053,6 +51078,8 @@ class LlamaCppBackend:
                                 cancel_event = download_cancel_event,
                                 skip_shard = _engram_skip_shard,
                             )
+                        if model_path:
+                            _check_model_file()
                         if engram_swap is not None:
                             engram_path = self._download_engram_table(
                                 hf_repo = hf_repo,
@@ -51245,6 +51272,7 @@ class LlamaCppBackend:
                     if not Path(gguf_path).is_file():
                         raise FileNotFoundError(f"GGUF file not found: {gguf_path}")
                     model_path = gguf_path
+                    _check_model_file()
                     from utils.models.model_config import _engram_table_shard_skipped
 
                     if engram_swap is not None:
@@ -51332,12 +51360,6 @@ class LlamaCppBackend:
                     model_identifier,
                 )
                 raise RuntimeError(self._sched_reserve_abort_message())
-
-            # A file that is missing or known as damaged is refused while the former model still runs.
-            if not _as_auto_silent:
-                self._file_check.add(
-                    (model_path,), _engram_skip_shard, hf_variant or _snapshot_variant(model_path)
-                )
 
             # ── Phase 1: kill old process (under lock, fast) ──────────
             # Clear the advisory at the point of no return; earlier stand-downs keep it.
@@ -75740,7 +75762,9 @@ class LlamaCppBackend:
         if check is None:
             return self._wait_for_health(cancelled = cancelled, **wait)
         cancelled = cancelled or self._cancel_event.is_set
+        began = time.monotonic()
         healthy = self._wait_for_health(cancelled = lambda: cancelled() or check.damaged, **wait)
+        ended = time.monotonic()
         if getattr(self, "_health_wait_cancelled", False) and not check.damaged:
             return False
         try:
@@ -75754,6 +75778,7 @@ class LlamaCppBackend:
             logger.info("Load cancelled while its files were checked")
             self._health_wait_cancelled = True
             return False
+        check.log_times(began, ended)
         return not waited or (self._process is not None and self._process.poll() is None)
 
     def _wait_for_health(
