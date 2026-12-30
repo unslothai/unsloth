@@ -6321,7 +6321,8 @@ def _local_quant(
             digest = item.sha256 or target.name
             if not re.fullmatch("[a-f0-9]{64}", digest):
                 return None
-            if hashed:
+            # The load may pick a smaller projector, so _verify_launch_cache checks the chosen one.
+            if hashed and name != projector:
                 _verify_cache_blob(target, name, digest, cancelled)
         return replace(intent, verified_gguf = (repo, variant, path, sizes))
     except (OSError, ValueError):
@@ -6355,8 +6356,9 @@ def _with_gguf_load_marker(load: Callable):
                 raise RuntimeError(
                     f"'{hf_repo}' is currently being downloaded by the download manager"
                 )
-            stop = load_cancel_event.is_set if load_cancel_event is not None else None
-            local = _local_quant(intent, cancelled = stop) if hf_repo else None
+            epoch = getattr(self, "_unload_epoch", 0)
+            stop = _SinceEpochCancelEvent(self, epoch, load_cancel_event)
+            local = _local_quant(intent, cancelled = stop.is_set) if hf_repo else None
             if local is not None:
                 logger.info("Loading verified local quant %s %s", hf_repo, intent.hf_variant)
                 intent = local

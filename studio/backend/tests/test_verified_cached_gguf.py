@@ -213,14 +213,34 @@ def test_only_the_load_reads_the_whole_file_and_it_can_be_cancelled(cache, backe
     assert len(lc._VERIFIED_BLOBS) == 1
 
 
-def test_a_projector_of_your_own_does_not_depend_on_the_bundled_one(cache, monkeypatch):
+def test_only_the_projector_the_load_picks_is_checked(cache, monkeypatch):
     snapshot = cache(MAIN, "mmproj-BF16.gguf")
     blob = (snapshot / "mmproj-BF16.gguf").resolve()
     blob.write_bytes(blob.read_bytes()[:-1] + b"\xff")
     intent = GgufLoadIntent(REPO, hf_repo = REPO, hf_variant = VARIANT, is_vision = True)
-    with pytest.raises(RuntimeError, match = "failed verification"):
-        lc._local_quant(intent)
+    assert lc._local_quant(intent).verified_gguf[2].endswith(MAIN)
     assert lc._local_quant(lc.replace(intent, extra_args = ["--mmproj", "/own.gguf"])) is None
+    with pytest.raises(lc.DamagedModelFile):
+        lc._verify_launch_cache(
+            str(snapshot / MAIN), str(snapshot / "mmproj-BF16.gguf"), REPO, VARIANT
+        )
+
+
+def test_an_unload_stops_the_file_check(cache, backend, monkeypatch):
+    cache(MAIN)
+    monkeypatch.setattr(lc, "_VERIFIED_BLOBS", OrderedDict())
+    real = lc._verified_local_blob
+
+    def unload_meanwhile(*args):
+        backend._unload_epoch += 1
+        backend._cancel_event.set()
+        return real(*args)
+
+    monkeypatch.setattr(lc, "_verified_local_blob", unload_meanwhile)
+    intent = GgufLoadIntent(REPO, hf_repo = REPO, hf_variant = VARIANT, speculative_type = "off")
+    with pytest.raises(lc.GgufDownloadCancelled):
+        backend.load_model(intent)
+    assert not lc._VERIFIED_BLOBS
 
 
 def test_a_damaged_file_is_not_taken_for_a_failed_tensor_split(monkeypatch):
