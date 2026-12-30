@@ -28,6 +28,7 @@ def test_gemma12_one_row_floor(tmp_path):
         "rocm": ("rocm-linux", 10, {}),
         "manual": ("cuda-linux", 10, {"ctx": 49152}),
         "width": ("cuda-linux", 10, {"extra_args": ["--spec-draft-n-ubatch", "1"]}),
+        "metrics": ("cuda-linux", 10, {"extra_args": ["--metrics"]}),
         "two": ("cuda-linux", 10, {"n_parallel": 2}),
         "text": ("cuda-linux", 10, {"disable_vision": True}),
         "other": ("cuda-linux", 12, {}),
@@ -47,7 +48,7 @@ def test_gemma12_one_row_floor(tmp_path):
     for name, cid in ids.items():
         before, after = off[cid][2], on[cid][2]
         assert forced[cid][2] == after
-        if name == "width":
+        if name in ("width", "metrics"):
             assert h.flag(after, "-c") == h.flag(on[ids["auto"]][2], "-c")
             continue
         if name != "auto":
