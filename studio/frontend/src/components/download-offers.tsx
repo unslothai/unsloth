@@ -11,6 +11,7 @@ import {
   refused,
   type useOfferPlans,
 } from "@/features/media-catalog";
+import { FAST_FP8 } from "@/features/model-picker/components/model-selector/host-artifact-policy";
 import { cn } from "@/lib/utils";
 import { type ReactNode, useId } from "react";
 
@@ -101,6 +102,8 @@ export function DownloadOffers({
         const link = other && (otherEngine ? auto : other);
         const reason = shown?.plan.incompatible_reason;
         const smaller = offer.kind !== "gguf" || otherBuilds.every((bytes) => bytesOf(shown) < bytes);
+        // Where 16-bit is not measured against INT8, Auto may still take our INT8 files.
+        const eightBit = offer.kind === "full" && shown?.entries.some((entry) => entry.hostedDenoiser);
         const native = shown?.plan.engine === "sd_cpp" && !offer.needsCard;
         return (
           <RadioOption
@@ -108,7 +111,7 @@ export function DownloadOffers({
             name={radioName}
             checked={kind === offer.kind}
             onSelect={() => setKind(offer.kind)}
-            title={offerTitle(shown?.offer ?? offer)}
+            title={eightBit ? FAST_FP8 : offerTitle(shown?.offer ?? offer)}
             badge={offer.best && !reason ? "Best for this PC" : null}
             disabled={shown === null || (shown !== undefined && refused(shown))}
             detail={
@@ -133,7 +136,7 @@ export function DownloadOffers({
               )
             }
           >
-            {reason ?? (native ? "Runs with the native engine (sd.cpp)." : noteForSize(offer.note, smaller))}
+            {reason ?? (native ? "Runs with the native engine (sd.cpp)." : eightBit ? "The full model in 8 bits." : noteForSize(offer.note, smaller))}
           </RadioOption>
         );
       })}

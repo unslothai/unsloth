@@ -21,6 +21,7 @@ import {
 import {
   type PickedEngine,
   engineModelKey,
+  engineRequestField,
   readEngineChoices,
   withEngineChoice,
 } from "../images/lib/engine-choice";
@@ -65,14 +66,21 @@ type PlanState =
 
 const LOADING_PLAN: PlanState = { status: "loading" };
 
+/** A named engine is kept for its file, as on the Images page. */
+function engineOf(pick: CreateImagePick): PickedEngine | undefined {
+  if (pick.kind !== "gguf") return undefined;
+  return pick.engine ?? engineRequestField(readEngineChoices()[engineModelKey(pick.repoId, pick.filename)]);
+}
+
 function loadRequest(pick: CreateImagePick) {
+  const engine = engineOf(pick);
   return {
     model_path: pick.repoId,
     model_kind: pick.kind,
     ...(pick.displayRepoId ? { display_repo_id: pick.displayRepoId } : {}),
     ...(pick.filename ? { gguf_filename: pick.filename } : {}),
     ...(pick.fullModel ? ({ transformer_quant: "none", text_encoder_quant: "none" } as const) : {}),
-    ...(pick.engine ? { engine: pick.engine } : {}),
+    ...(engine ? { engine } : {}),
   } as const;
 }
 
@@ -139,8 +147,12 @@ async function loadPick(
     status?.chat_swap_available,
     plan,
   );
+  const keepGenerator = () =>
+    useCreateImageStore
+      .getState()
+      .setGenerator(generatorName(pick.repoId, pick.filename), null, pick.fullModel ? "full" : (engineOf(pick) ?? null));
   if (loadOnSend) {
-    useCreateImageStore.getState().setGenerator(generatorName(pick.repoId, pick.filename));
+    keepGenerator();
     return noLoad();
   }
   loadToast.open({ name: pick.name, progress: null }, pickToastId);
@@ -173,7 +185,7 @@ async function loadPick(
       }),
     );
     if (superseded()) return close();
-    useCreateImageStore.getState().setGenerator(generatorName(pick.repoId, pick.filename));
+    keepGenerator();
   } catch (error) {
     if (superseded()) return close();
     if (!wasEnabled) useCreateImageStore.getState().setEnabled(false);

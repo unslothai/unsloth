@@ -796,12 +796,12 @@ test("a local Create image turn offers the swap-aware native tool with the picke
     adapter,
     /if \(createImageOn && !isExternalRequest && localCreateImageSwapAllowed\(\)\) \{\s*createImageGenerator = await createImageGeneratorForTurn\(\);[\s\S]{0,260}?else if \(!createImageGenerator\)/,
   );
-  assert.match(adapter, /if \(createImageGenerator\) \{\s*requestPayload = withLocalCreateImage\(requestPayload, createImageGenerator, useCreateImageStore\.getState\(\)\.askBeforePaid\);/);
+  assert.match(adapter, /if \(createImageGenerator\) \{[\s\S]{0,250}?requestPayload = withLocalCreateImage\(requestPayload, createImageGenerator, askBeforePaid, build\);/);
   const ready = readSrc("features/chat/create-image-ready.ts");
   assert.match(ready, /return isAccountOwner\(\) && getFullAccessAllowed\(\);/);
   assert.match(ready, /useCreateImageStore\.getState\(\)\.setGenerator\(resident\);\s*return resident;/);
   const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
-  assert.match(dialog, /useCreateImageStore\.getState\(\)\.setGenerator\(generatorName\(pick\.repoId, pick\.filename\)\);/);
+  assert.match(dialog, /\.setGenerator\(generatorName\(pick\.repoId, pick\.filename\), null, pick\.fullModel \? "full"/);
   assert.match(
     readSrc("features/chat/create-image-model-picker.tsx"),
     /useCreateImageConfirmStore\.setState\(\{ latest: pick \}\);\s*useCreateImageStore\.getState\(\)\.setGenerator\(generatorName\(loaded\.repoId, pick\.filename \?\? loaded\.filename\)\);/,
@@ -843,4 +843,23 @@ test("Create image is one global switch, synced across windows like the image mo
     readSrc("features/chat/api/chat-adapter.ts"),
     /localMediaToolsForTurn\(\{\s*\.\.\.state,\s*createImageEnabled: useCreateImageStore\.getState\(\)\.enabled,\s*\}\)/,
   );
+});
+
+test("a send names the build that was chosen, until another generator is", async () => {
+  const { useCreateImageStore } = await import("../src/features/chat/stores/create-image-store.ts");
+  const { setGenerator } = useCreateImageStore.getState();
+  const build = () => useCreateImageStore.getState().generatorBuild ?? null;
+  setGenerator("org/m", null, "full");
+  setGenerator("org/m");
+  assert.equal(build(), "full");
+  setGenerator("org/m", null, null);
+  assert.equal(build(), null);
+  setGenerator("org/m", null, "full");
+  setGenerator("org/other");
+  assert.equal(build(), null);
+  setGenerator(null);
+
+  const payload: Parameters<typeof withLocalCreateImage>[0] = { enable_tools: true, enabled_tools: ["generate_image"] };
+  assert.equal(withLocalCreateImage(payload, "org/m", true, "sd_cpp").image_generator_build, "sd_cpp");
+  assert.equal("image_generator_build" in withLocalCreateImage(payload, "org/m"), false);
 });

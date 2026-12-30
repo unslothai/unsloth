@@ -729,6 +729,7 @@ export interface OpenAIChatCompletionsRequest {
   mcp_enabled?: boolean;
   mcp_image?: string;
   image_generator?: string;
+  image_generator_build?: "full" | "diffusers" | "sd_cpp";
   confirm_paid_images?: boolean;
   create_image_server?: string;
   temporary_chat?: boolean;

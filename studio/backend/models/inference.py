@@ -3563,6 +3563,10 @@ class ChatCompletionRequest(BaseModel):
     image_generator: Optional[str] = Field(
         None, min_length = 1, description = "Downloaded image generator for this local chat request."
     )
+    image_generator_build: Optional[Literal["full", "diffusers", "sd_cpp"]] = Field(
+        None,
+        description = "Build of image_generator to load: the 16-bit model, or its GGUF on one engine. Unset: Auto.",
+    )
     confirm_paid_images: Optional[bool] = Field(
         None,
         description = "[x-unsloth] False: image_generator may order pictures that a provider charges for without "

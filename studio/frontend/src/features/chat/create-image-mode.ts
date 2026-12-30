@@ -16,7 +16,7 @@ import {
   UNSLOTH_STUDIO_TOOLS_MCP_URL,
   normalizeMcpUrl,
 } from "./mcp-server-url.ts";
-import { generatorName } from "./stores/create-image-store.ts";
+import { type GeneratorBuild, generatorName } from "./stores/create-image-store.ts";
 import type { ChatImageModel } from "../images/api";
 
 export function findUnslothToolsServer(
@@ -97,13 +97,14 @@ export function withLocalCreateImage<
     enable_tools?: boolean | null;
     enabled_tools?: string[] | null;
     image_generator?: string;
+    image_generator_build?: GeneratorBuild;
     confirm_paid_images?: boolean;
   },
->(payload: T, generator: string, askBeforePaid = true): T {
+>(payload: T, generator: string, askBeforePaid = true, build?: GeneratorBuild | null): T {
   if (payload.enable_tools !== true || !payload.enabled_tools?.includes("generate_image"))
     return payload;
   const paidWithoutAsking = !askBeforePaid && isExternalModelId(generator);
-  return { ...payload, image_generator: generator, ...(paidWithoutAsking && { confirm_paid_images: false }) };
+  return { ...payload, image_generator: generator, ...(build && { image_generator_build: build }), ...(paidWithoutAsking && { confirm_paid_images: false }) };
 }
 
 export type ImageModelChoice = {

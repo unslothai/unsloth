@@ -145,6 +145,7 @@ function setup(
     }),
     engineModelKey: (id: string, file: string) => `${id}|${file}`,
     setEngineChoices: (update: (all: object) => object) => { engines.push(update({})); },
+    readEngineChoices: () => ({}),
     withEngineChoice: (_all: object, key: string, engine: string) => ({ [key]: engine }),
     diffusionStagingEntries,
     stagedDownloadLabel,

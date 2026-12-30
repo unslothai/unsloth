@@ -5033,7 +5033,10 @@ export function ImagesPage({
               const { offer, engine } = choice;
               if (engine) {
                 advanced = { ...advanced, engine };
-                setEngineChoices((all) => withEngineChoice(all, engineModelKey(offer.repoId, offer.filename), engine));
+                const key = engineModelKey(offer.repoId, offer.filename);
+                // Written now: the load of a taken offer reads it before the next render.
+                withEngineChoice(readEngineChoices(), key, engine);
+                setEngineChoices((all) => ({ ...all, [key]: engine }));
               }
               if (offer.kind !== offers.picked) {
                 agreedOffer.current = planKey(choice.entries);

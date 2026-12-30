@@ -75,7 +75,9 @@ function DownloadChoice({ checking = false, pending, onConfirm, modelLabel }: As
   const entries: OfferPlan["entries"] = offers ? (builds.plan?.entries ?? []) : planned;
   // A GGUF can be downloaded alone; every other build needs all its files.
   const optional = !offers || offers.picked === "gguf";
-  const [includeAssets, setIncludeAssets] = useState(true);
+  const [wantsAssets, setIncludeAssets] = useState(true);
+  const choosable = !offers || builds.kind === "gguf";
+  const includeAssets = wantsAssets || !choosable;
   const choiceId = useId();
   const assets = additionalAssetDownloads(entries);
   const checkpoints = entries.filter((e) => e.checkpoint !== false);
@@ -127,7 +129,7 @@ function DownloadChoice({ checking = false, pending, onConfirm, modelLabel }: As
             </div>
           )}
           {optional && (
-            <div className="space-y-4" style={assets.length > 0 ? undefined : { visibility: "hidden" }}>
+            <div className="space-y-4" style={assets.length > 0 && choosable ? undefined : { visibility: "hidden" }}>
               <div className="flex items-center gap-3">
                 <CheckboxPrimitive.Root
                   id={choiceId}

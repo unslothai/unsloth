@@ -79,13 +79,14 @@ def _runs_fast_fp8(model: _Model, target: Any) -> bool:
     from . import diffusion_transformer_quant as tq
 
     name = getattr(model.family, "name", None)
+    if name == "minimax-h3":
+        from .video import _h3_load_schemes
+        return _h3_load_schemes(model.family, target)[1] in _EIGHT_BIT
+    if name == "minimax-h3-image":
+        from .diffusion_minimax_h3_image import planned_dit_scheme
+        return planned_dit_scheme(None, target.device) in _EIGHT_BIT
     if getattr(target, "backend", None) == "rocm":
-        if not model.video:
-            return tq.rdna_auto_w8a8_reason(target, name) is not None
-        if name == "minimax-h3":
-            from .video_minimax_h3_rdna import rdna_h3_video_auto_reason
-            return rdna_h3_video_auto_reason(model.family, target) is not None
-        return False
+        return not model.video and tq.rdna_auto_w8a8_reason(target, name) is not None
     if tq.dense_quant_host_capable(target):
         if model.video and not _hosted_eight_bit(model):
             return False
@@ -93,7 +94,14 @@ def _runs_fast_fp8(model: _Model, target: Any) -> bool:
     if model.video:
         from .video import _video_fp16_card_hosted_int8
         return _video_fp16_card_hosted_int8(model.family, target)
-    return tq.turing_auto_int8_reason(target, name, base = model.base) is not None
+    if tq.turing_auto_int8_reason(target, name, base = model.base) is not None:
+        return True
+    from . import diffusion_fp16_hosted_int8 as hosted
+
+    return (
+        name in hosted.FP16_CARD_HOSTED_INT8_AUTO_FAMILIES
+        and hosted.small_host_hosted_int8_reason(model.family, target, base = model.base) is not None
+    )
 
 
 def _native_gguf(model: _Model) -> bool:
@@ -113,6 +121,26 @@ def _full_refused_on_cpu(model: _Model) -> bool:
     return (model.gguf or "").lower() in CPU_GGUF_ONLY_VIDEO_REPOS
 
 
+def _full_cannot_load(model: _Model, target: Any) -> bool:
+    if not model.video:
+        return False
+    from .video import h3_fp16_host_shortfall
+    return h3_fp16_host_shortfall(model.family, target, model_kind = "pipeline") is not None
+
+
+def _on_a_vulkan_card(model: _Model) -> bool:
+    """MiniMax-H3 GGUFs use a card that only the native engine can reach."""
+    if getattr(model.family, "name", None) != "minimax-h3":
+        return False
+    from .diffusion_engine_router import image_gguf_vulkan_only
+    from .video import _h3_vulkan_card
+
+    if not image_gguf_vulkan_only("cpu"):
+        return False
+    card = _h3_vulkan_card()
+    return card is None or card.renders
+
+
 def _order(model: _Model, target: Any) -> list[str]:
     from .diffusion_engine_router import cpu_gguf_rule_enabled
 
@@ -128,7 +156,7 @@ def _order(model: _Model, target: Any) -> list[str]:
         return gguf + ([] if refused else [FULL])
     if _runs_fast_fp8(model, target):
         return [FAST_FP8, *gguf, FULL]
-    return [FULL, *gguf]
+    return [*gguf, FULL] if _full_cannot_load(model, target) else [FULL, *gguf]
 
 
 def media_offers(target: Any, *, native_gpu: bool = False) -> list[dict]:
@@ -140,7 +168,7 @@ def media_offers(target: Any, *, native_gpu: bool = False) -> list[dict]:
             offers = _order(model, target)
         except Exception:  # noqa: BLE001 -- a model without an answer keeps the list's own order
             continue
-        needs_card = model.video and no_card
+        needs_card = model.video and no_card and not (target and _on_a_vulkan_card(model))
         row = rows.setdefault(
             (*offers, needs_card), {"offers": offers, "needs_card": needs_card, "models": []}
         )

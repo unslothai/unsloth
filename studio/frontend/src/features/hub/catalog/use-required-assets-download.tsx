@@ -30,6 +30,7 @@ import { enqueueHubDownload } from "../download-manager/use-hub-download-queue";
 export type AssetRuntime = "images" | "video" | "audio";
 
 class NoEnginePackageError extends Error {}
+class IncompletePlanError extends Error {}
 
 interface CardPlan {
   plan: DiffusionDownloadPlan;
@@ -89,7 +90,7 @@ export function useRequiredAssetsDownload({
             inventory,
           );
     if (plan.plan_failed)
-      throw new Error(
+      throw new IncompletePlanError(
         "Required file information is incomplete. Please try again.",
       );
     if (plan.incompatible_reason)
@@ -122,8 +123,17 @@ export function useRequiredAssetsDownload({
           : o,
       );
     if (offers && !filename && !dense) {
-      const { plan, offer } = await offers.planOf(offers.offers[0]);
-      return { plan, offers, offer };
+      let refusal: unknown;
+      for (const next of offers.offers) {
+        try {
+          const { plan, offer } = await offers.planOf(next);
+          return { plan, offers: { ...offers, picked: next.kind }, offer };
+        } catch (e) {
+          if (e instanceof IncompletePlanError) throw e;
+          refusal ??= e;
+        }
+      }
+      throw refusal;
     }
     return { plan: await readPlan(inventory, { repoId, filename, dense }), offers };
   }, [repoId, filename, runtime, mediaRuntime, offersFor, readPlan]);
