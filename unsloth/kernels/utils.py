@@ -26,6 +26,7 @@ from ..device_type import (
 from ..bnb_availability import native_kernels_ready
 from ..fake_tensors import cpp_is_fake, dispatch_modes_active as _dispatch_stack
 from ..rocm_build import is_rocm_torch as _is_rocm_torch
+from ..torch_native_fallback import _DRIVER
 from .indexing import long_indexing
 from .input_rounding import apply_rounding_straight_through, shared_input_rounding
 from .fp8 import weight_dequant, fp8_linear, can_use_fp8_rowwise_gemv, fp8_rowwise_gemv
@@ -2457,6 +2458,13 @@ def shim_most_rows(X):
     return rows
 
 
+def _keeps_one_launch(X):
+    """A PC where Triton only runs with the helper in Python: 2 to 4 answers keep the faster launch they had without Triton."""
+    return (
+        _SHIM_ROWS and shim_most_rows(X) >= 256 and getattr(_DRIVER.get("helper"), "IN_USE", False)
+    )
+
+
 def _one_launch_rows(
     N,
     K,
@@ -3146,6 +3154,7 @@ def fast_linear_forward(
         and _USE_NF4_KERNELS
         and _TRITON_GEMV_EAGER
         and _quant_state_dtype(W_quant) != torch_float32
+        and not _keeps_one_launch(X)
         and (rows := _gemv_rows(X, W, W_quant, out)) is not None
     ):
         out = rows

@@ -862,6 +862,7 @@ export const th = {
     ask: "{tool} ต้องการเชื่อมต่อกับ {host}",
     upload: "{tool} ส่ง {size} ไปยัง {host} แล้ว และต้องการส่งเพิ่ม",
     page: "โมเดลต้องการเปิด {host}",
+    pickSites: "อนุญาตสำหรับข้อความนี้:",
     allow: "อนุญาตในแชตนี้",
     always: "อนุญาตเสมอ",
     deny: "ปฏิเสธ",
@@ -2859,8 +2860,16 @@ export const th = {
           "ขีดจำกัดที่เล็กลงจะใช้หน่วยความจำน้อยลง การบันทึกที่ใส่ไม่พอต้องใช้ขีดจำกัดที่สูงขึ้นหรืออัตโนมัติ ใช้กับ Qwen3-ASR ในเสียงพูดและถอดเสียง",
         sttContextTokens: "{count} โทเค็น",
         sttDeviceAuto: "GPU เมื่อพร้อมใช้งาน",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "RAM ของ CPU",
-        sttDeviceAutoDescription: "ใช้ GPU เมื่อมี หากไม่มีให้ใช้ CPU",
+        sttDeviceAutoDescription:
+          "ใช้ GPU เมื่อมีที่ว่างเหลือจากโมเดลแชต หากไม่มีให้ใช้ CPU",
+        sttDeviceGpuDescription:
+          "ใช้ GPU เสมอ หากโมเดลแชตใช้หน่วยความจำจนเต็มแล้ว แชตจะช้าลงมาก",
+        sttDeviceBesideChat:
+          "ตอนนี้ทำงานบน CPU เพราะโมเดลแชตใช้หน่วยความจำ GPU อยู่ เลือก GPU เพื่อเปลี่ยน",
+        sttDeviceSlowOnCpu:
+          "โมเดลนี้ทำงานช้าบน CPU และอาจใช้เวลานานกว่าความยาวของเสียงหลายเท่า โมเดลที่เล็กกว่าเร็วกว่ามาก",
         sttDeviceCpuDescription:
           "เก็บโมเดลไว้ใน RAM ของระบบ การถอดเสียงจะช้ากว่า แต่ไม่ใช้หน่วยความจำ GPU",
         sttModelSearchPlaceholder: "ค้นหาโมเดลใดก็ได้บน HF",

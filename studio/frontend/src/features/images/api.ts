@@ -44,6 +44,7 @@ export interface DiffusionStatus {
   chat_swap_model?: string | null;
   loaded: boolean;
   precision_options?: Record<string, string | null> | null;
+  text_encoder_options?: Record<string, string | null> | null;
   precision_options_card?: number | null;
   // False: another account's model; nothing else is sent.
   yours?: boolean;
@@ -568,6 +569,7 @@ export interface DiffusionDownloadPlan {
   memory_notice?: string | null;
   incompatible_code?: string | null;
   precision_options?: Record<string, string | null> | null;
+  text_encoder_options?: Record<string, string | null> | null;
 }
 
 export async function getDiffusionDownloadPlan(
@@ -751,8 +753,9 @@ export async function unloadDiffusionModel(): Promise<DiffusionStatus> {
   return parseJson(await authFetch("/api/inference/images/unload", { method: "POST" }));
 }
 
-export async function listDiffusionLoras(family?: string): Promise<DiffusionLoraInfo[]> {
-  const qs = family ? `?family=${encodeURIComponent(family)}` : "";
+export async function listDiffusionLoras(family?: string, h3Task?: string | null): Promise<DiffusionLoraInfo[]> {
+  const task = family && h3Task ? `&h3_task=${encodeURIComponent(h3Task)}` : "";
+  const qs = family ? `?family=${encodeURIComponent(family)}${task}` : "";
   const data = await parseJson<{ loras: DiffusionLoraInfo[] }>(
     await authFetch(`/api/models/diffusion-loras${qs}`),
   );

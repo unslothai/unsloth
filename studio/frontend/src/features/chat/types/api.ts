@@ -234,6 +234,7 @@ export interface LoadModelResponse {
   evicted?: string[];
   is_npu?: boolean;
   status: string;
+  native_load_id?: string | null;
   model: string;
   display_name: string;
   is_vision: boolean;
@@ -355,6 +356,7 @@ export interface UnloadModelRequest {
 }
 
 export interface InferenceStatusResponse {
+  model_ref?: string | null;
   yours?: boolean;
   load_in_4bit?: boolean | null;
   engine_parallelism?: "tensor" | "pipeline" | "data";
@@ -371,6 +373,7 @@ export interface InferenceStatusResponse {
   npu_prefill_chunk_len?: number | null;
   npu_img_pre_resize?: number | null;
   active_model: string | null;
+  native_load_id?: string | null;
   model_identifier?: string | null;
   is_vision: boolean;
   is_gguf?: boolean;
@@ -527,6 +530,8 @@ export interface ApiMonitorEntry {
   endpoint: string;
   method: string;
   model: string;
+  server_model?: string | null;
+  generates_text?: boolean;
   prompt?: string;
   reply?: string;
   via_api_key: boolean;
@@ -580,7 +585,24 @@ export interface ApiMonitorModel {
   queue?: ApiMonitorQueue | null;
 }
 
+export interface MonitorActivity {
+  sampled_at: number;
+  since: number | null;
+  window_seconds: number;
+  truncated: boolean;
+  models: Array<{
+    model: string;
+    completed: number;
+    output_tokens: number;
+    missing: number;
+    live: number;
+    settled: number;
+    unmeasured: boolean;
+  }>;
+}
+
 export interface ApiMonitorResponse {
+  activity?: MonitorActivity;
   status: "idle" | "ready" | "generating";
   server_time?: number;
   active_model?: string | null;

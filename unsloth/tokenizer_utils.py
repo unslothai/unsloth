@@ -1085,7 +1085,7 @@ def _load_correct_tokenizer(
     config = None,
     local_files_only = False,
 ):
-    if IS_COLAB_ENVIRONMENT:
+    if IS_COLAB_ENVIRONMENT or cache_dir is None:
         cache_dir = cache_dir
     elif IS_KAGGLE_ENVIRONMENT:
         # Kaggle's /tmp seems to have an 80GB limit, so use it.
@@ -1967,11 +1967,6 @@ def check_tokenizer(
                     f"Fix your tokenizer since it'll perform out of bounds memory accesses."
                 )
 
-            # Reuse the caller's warmed cache_dir for the reload, else the Colab/Kaggle sentinel.
-            reload_cache_dir = cache_dir
-            if reload_cache_dir is None and (IS_COLAB_ENVIRONMENT or IS_KAGGLE_ENVIRONMENT):
-                reload_cache_dir = "huggingface_tokenizers_cache"
-
             # The slow tokenizer fails for some models, e.g. Deepseek, but can fix others.
             try:
                 reloaded = AutoTokenizer.from_pretrained(
@@ -1983,7 +1978,7 @@ def check_tokenizer(
                     use_fast = False,
                     legacy = False,
                     from_slow = True,
-                    cache_dir = reload_cache_dir,
+                    cache_dir = cache_dir,
                 )
                 # transformers 4.52 returns False for a fast-only repo asked for use_fast = False.
                 if hasattr(reloaded, "added_tokens_decoder"):

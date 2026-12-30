@@ -892,6 +892,7 @@ export const nl = {
     ask: "{tool} wil verbinding maken met {host}.",
     upload: "{tool} heeft {size} naar {host} verzonden en wil meer verzenden.",
     page: "Het model wil {host} openen.",
+    pickSites: "Toestaan voor dit bericht:",
     allow: "Toestaan in deze chat",
     always: "Altijd toestaan",
     deny: "Weigeren",
@@ -2972,9 +2973,16 @@ export const nl = {
           "Kleinere limieten gebruiken minder geheugen. Opnamen die niet passen hebben een hogere limiet of Automatisch nodig. Geldt voor Qwen3-ASR in Spraak en Transcriberen.",
         sttContextTokens: "{count} tokens",
         sttDeviceAuto: "GPU indien beschikbaar",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "CPU-RAM",
         sttDeviceAutoDescription:
-          "Gebruik de GPU als die er is, en anders de CPU.",
+          "Gebruik de GPU als er naast het chatmodel ruimte is, en anders de CPU.",
+        sttDeviceGpuDescription:
+          "Gebruik altijd de GPU. Als het chatmodel die al vult, wordt de chat veel trager.",
+        sttDeviceBesideChat:
+          "Draait voorlopig op de CPU, omdat het chatmodel het GPU-geheugen gebruikt. Kies GPU om dat te wijzigen.",
+        sttDeviceSlowOnCpu:
+          "Dit model is traag op een CPU en kan een veelvoud van de opnameduur nodig hebben. Een kleiner model is veel sneller.",
         sttDeviceCpuDescription:
           "Houd het model in het systeem-RAM. Transcriptie is trager, maar er wordt geen GPU-geheugen gebruikt.",
         sttModelSearchPlaceholder: "Zoek een model op HF",
