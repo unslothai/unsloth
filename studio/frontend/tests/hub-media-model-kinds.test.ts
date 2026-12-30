@@ -100,3 +100,9 @@ test("any other refusal is still shown and downloads nothing", async () => {
   assert.deepEqual([seen.whole, seen.toasts], [0, ["Could not check required files"]]);
   assert.equal(seen.plan, null);
 });
+
+test("the search of the Video list finds the Wan 2.2 5B GGUF by its name", () => {
+  const pickers = readSrc("features/model-picker/components/model-selector/pickers.tsx");
+  const search = pickers.slice(pickers.indexOf("const searchIdsFrom = "), pickers.indexOf("const hfIds = "));
+  assert.match(search, /curatedOfferable\(id\) \|\| Boolean\(catalog && groupForRepoId\(id, catalog\)\?\.torchFreeOnly\)/);
+});
