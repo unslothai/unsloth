@@ -29,7 +29,6 @@ interface FindingResponse {
   snippet?: SnippetRowResponse[];
 }
 
-/** What the backend's GGUF check flagged, from /validate or a refused /load. */
 export interface GgufReviewResponse {
   error_kind: "gguf_review_required" | "gguf_blocked";
   model_name: string;
@@ -102,7 +101,6 @@ export function ggufReviewScan(review: GgufReviewResponse): RemoteCodeScan {
   };
 }
 
-/** The backend then loads this exact content without asking again. */
 export async function approveGgufReview(fingerprint: string): Promise<void> {
   const response = await authFetch("/api/models/gguf-review/approve", {
     method: "POST",

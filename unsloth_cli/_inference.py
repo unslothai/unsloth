@@ -1125,7 +1125,6 @@ def _gguf_review_of(detail) -> Optional[dict]:
 
 
 def _review_gguf_or_exit(review: dict) -> None:
-    """Shows what the GGUF check flagged; returns only when the user chose to load it anyway."""
     typer.echo(f"Warning: the model file {review.get('model_name')} was flagged:", err = True)
     for finding in review.get("findings") or ():
         typer.echo(
@@ -1584,10 +1583,8 @@ class HttpChatBackend:
             )
 
     def _post_load(self, payload: dict):
-        """Asks before loading a GGUF the server's file check flagged."""
-
         def load():
-            # Read the whole body, not just headers: closing early discards the only in-band report of a late load failure.
+            # Read the whole body: closing early drops the only in-band report of a late load failure.
             return read_json_checking_deferred_error(
                 self._base + "/api/inference/load",
                 self._request("POST", "/api/inference/load", payload),

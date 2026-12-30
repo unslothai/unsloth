@@ -2280,9 +2280,7 @@ def approve_gguf_review(
     fingerprint: str = Body(..., embed = True, pattern = r"^[0-9a-f]{64}$"),
     current_subject: str = Depends(get_current_subject),
 ):
-    """Remember that the user chose to load a flagged GGUF with exactly this content. Safe to repeat."""
     from utils.security.gguf_scan import approve
-
     approve(fingerprint)
     return {"approved": True}
 

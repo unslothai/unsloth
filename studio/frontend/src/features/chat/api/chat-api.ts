@@ -551,7 +551,6 @@ export async function loadModel(
           return parseJsonOrThrow<LoadModelResponse>(response, "Model load");
         };
         const loaded = await load().catch(async (error: unknown) => {
-          // A model this request downloaded is only checked now.
           const review = error instanceof LoadModelError ? ggufReviewOf(error.detail) : null;
           if (!review) throw error;
           if (await confirmGgufReview(review)) return load();

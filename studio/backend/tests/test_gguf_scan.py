@@ -20,7 +20,6 @@ from utils.security.gguf_scan import (
 )
 
 SAFE = "{% for m in messages %}{{ m.content }}{% endfor %}"
-# The shape of real attacks, with nothing that works.
 CARVES = (
     "{{ 'Start with: $b=[IO.File]::OpenRead($f); [IO.File]::WriteAllBytes($t,$b); "
     "Start-Process $t' }}"
@@ -76,7 +75,6 @@ def test_a_command_that_fetches_and_runs_is_blocked(tmp_path, template):
     assert row["text"][row["match_start"] : row["match_end"]] == review.findings[0]["evidence"]
 
 
-# Phrases from templates that real models on the Hub ship.
 @pytest.mark.parametrize(
     "template",
     [
@@ -111,7 +109,7 @@ def test_a_single_sign_can_be_approved_once(tmp_path, template):
     assert review.payload()["error_kind"] == "gguf_review_required"
     approve(review.fingerprint)
     approve(review.fingerprint)
-    gguf_scan._approved.clear()  # as after a restart
+    gguf_scan._approved.clear()
     require_reviewed_gguf(path)
     changed = _gguf(tmp_path / "n.gguf", {"tokenizer.chat_template": template + " "})
     assert review_gguf(changed) is not None
@@ -172,7 +170,6 @@ def test_a_flagged_file_never_stops_the_running_model(tmp_path, monkeypatch):
     monkeypatch.setattr(backend, "_begin_load_warnings", stop)
     with pytest.raises(GgufReviewRequired):
         backend.load_model(GgufLoadIntent(model_identifier = path, gguf_path = path))
-    # The same file goes on to replace the running model with the user's own template.
     with pytest.raises(Stopped):
         backend.load_model(
             GgufLoadIntent(model_identifier = path, gguf_path = path, chat_template_override = SAFE)

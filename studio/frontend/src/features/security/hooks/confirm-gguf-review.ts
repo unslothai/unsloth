@@ -8,7 +8,6 @@ import {
 } from "../api/remote-code-api";
 import { useRemoteCodeConsentDialogStore } from "../stores/remote-code-consent-dialog-store";
 
-/** Shows what was flagged in a model file. True once the user chose to load it anyway. */
 export async function confirmGgufReview(
   review: GgufReviewResponse,
 ): Promise<boolean> {

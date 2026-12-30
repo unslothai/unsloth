@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Checks a GGUF before it runs: its chat templates and any data after the last tensor. Never renders a template."""
-
 from __future__ import annotations
 
 import functools
@@ -42,11 +40,9 @@ _MAX_TEMPLATE_BYTES = 1 << 20
 _SNIPPET_CHARS = 160
 
 _FLAGS = re.IGNORECASE | re.ASCII
-# 'pow' ~ 'ershell' renders as one word.
 _JINJA_JOIN = re.compile(r"(?:'\s*[~+]\s*')|(?:\"\s*[~+]\s*\")")
 
-# (title, words, pattern). Commands, not words: normal templates mention powershell, wget and
-# "do not tell the user". A pattern only runs when one of its words is there, so clean templates are quick.
+# Commands, not words: normal templates mention powershell. A pattern runs only if one of its words is there.
 _RUNS = (
     (
         "Tells the model to start a program",
@@ -156,7 +152,6 @@ _OTHERS = (
         re.compile(r"__(?:class|globals|subclasses|builtins|import|mro|bases)__", _FLAGS),
     ),
     (
-        # Tag characters: people cannot see them, the model reads them.
         "Contains invisible text",
         ("\U000e0061", "\U000e0065", "\U000e0069", "\U000e006f", "\U000e0075"),
         re.compile("[\U000e0020-\U000e007e]{4}"),
@@ -186,7 +181,6 @@ class _Contents:
 
 
 def _snippet(text: str, match: re.Match) -> list[dict]:
-    """One row per line, cut around the match: these commands are often one very long line."""
     lines = text.split("\n")
     number = text.count("\n", 0, match.start()) + 1
     col = match.start() - (text.rfind("\n", 0, match.start()) + 1)
@@ -196,7 +190,6 @@ def _snippet(text: str, match: re.Match) -> list[dict]:
         if n != number:
             rows.append({"number": n, "text": line[:_SNIPPET_CHARS], "is_match": False})
             continue
-        # The dialog shows about 45 characters before it scrolls.
         start = max(0, col - 16)
         shown = line[start : start + 2 * _SNIPPET_CHARS]
         lead = "... " if start else ""
@@ -227,7 +220,6 @@ def scan_chat_template(template: str, name: str = "chat template") -> tuple[Find
     texts = [text]
     if ("~" in text or "+" in text) and (joined := _JINJA_JOIN.sub("", text)) != text:
         texts.append(joined)
-    # One space between words, so a pair of words is found however it is spaced.
     sources = [(text, " ".join(text.lower().split())) for text in texts]
 
     def hits(rules) -> list[tuple[str, str, re.Match]]:
@@ -282,7 +274,7 @@ def _read_contents(f: BinaryIO, size: int) -> _Contents:
     for _name, dims, ggml_type, offset in iter_gguf_tensor_offsets(f, n_tensors):
         block = sizes.get(ggml_type)
         if block is None:
-            end = None  # a newer tensor type: its size is unknown
+            end = None
             break
         end = max(end, offset + math.prod(dims) // block[0] * block[1])
     tail_bytes, kind = 0, None
@@ -350,7 +342,7 @@ def _size(n: int) -> str:
 
 
 def _is_unsloth_repo(repo: Optional[str]) -> bool:
-    """A Hub id, which only Unsloth can publish under. A local folder of that name does not count."""
+    """A Hub id, which only Unsloth can publish under."""
     from utils.security.trusted_org import is_trusted_org_repo
     return (repo or "").lower().startswith("unsloth/") and is_trusted_org_repo(
         repo, verify_remote = False
@@ -364,12 +356,11 @@ def review_gguf(
     own_template: Optional[str] = None,
     label: Optional[str] = None,
 ) -> Optional[GgufReview]:
-    """None when nothing is flagged or the user approved exactly this content. ``own_template`` replaces the file's."""
     from utils.models.model_config import colocated_split_shards
 
     try:
         shards = [str(p) for p in colocated_split_shards(Path(path))[0]] or [path]
-    except Exception:  # noqa: BLE001 -- check the file itself
+    except Exception:  # noqa: BLE001
         shards = [path]
     contents = [c for c in (_cached(_parse, shard) for shard in shards) if c]
     findings: list[Finding] = []
@@ -430,7 +421,6 @@ def require_reviewed_gguf(
         raise GgufReviewRequired(review)
 
 
-# Approvals also live in memory, so one still counts when the store is off or read-only.
 _approved: set[tuple[Optional[str], str]] = set()
 _approved_lock = threading.Lock()
 _SUBJECT = "gguf"

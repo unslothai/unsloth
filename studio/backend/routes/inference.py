@@ -25113,7 +25113,6 @@ def _mlx_base_for_config(config) -> Optional[str]:
 def _gguf_review_for_validate(
     request, config, model_identifier: str, extra_args, *, label: str, native_grant_backed: bool
 ) -> Optional[dict]:
-    """Never fails validation: /load makes the decision."""
     try:
         from core.inference.llama_cpp import _user_chat_template
         from core.inference.model_ids import hf_cache_repo_id

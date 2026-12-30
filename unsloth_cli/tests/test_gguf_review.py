@@ -36,7 +36,6 @@ class _Reply(io.BytesIO):
 
 
 def _server(monkeypatch, review, *, late):
-    """Refuses with the review until it is approved, either at once or in a padded body."""
     calls = []
 
     def request(
