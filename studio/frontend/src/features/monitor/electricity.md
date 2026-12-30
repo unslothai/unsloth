@@ -10,6 +10,14 @@ You can close all browser tabs or leave the dashboard. Closing Desktop to the tr
 
 A session lasts for the lifetime of the backend. Reopening a window or opening another tab shows the same session. The owner's meter measures the entire host, including other applications and idle consumption. A shared server uses one meter and one tariff schedule. Other accounts retain access to their own earlier readings and archives. Their saved settings cannot start a second meter.
 
+## Monitor history and Usage
+
+Record history and electricity tracking can be enabled independently. A recorded hardware sample is taken every ten seconds. CPU watts and temperature share the same package reading. Older records and missing sensors have unknown power. Averages and peaks are stored separately. Peaks in different series may have occurred at different times. Live watt-hours use the live observation window only. The meter never charges for a gap by replaying chart averages.
+
+The chart recorder retries failed writes on its normal schedule, keeping the last ten minutes of failed batches in memory. An extended write failure or stopping with the store still unavailable can lose those samples. This does not change the separate electricity ledger. The two optional CPU power columns are added in place on first access to existing Monitor history. Earlier readers use named columns and ignore them. Clearing the recorded charts does not delete the electricity ledger or the Usage report.
+
+Usage estimates token charges from provider prices and may include approximate token counts. A zero provider price for a local model says nothing about the electricity used by the computer. These estimates never replace measured hardware samples or confirmed generation counts in the electricity meter.
+
 ## Shared servers
 
 Enable the owner's meter and API Monitor logging. On the Monitor page, open **User activity** to see output tokens and active request time by user. Only the signed-in owner sees this table. It opens on All time, covering the current ledger across backend sessions. Choose Today, This month or a custom range of inclusive calendar dates in the meter's time zone. This selection is independent of the energy card. For a custom range, apply both dates before exporting.

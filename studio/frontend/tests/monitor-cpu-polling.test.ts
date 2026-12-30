@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
 import { windowCpuWh, windowEnergy } from "../src/features/monitor/live-history.ts";
-import { retainWindowMs, selectedWindowMs } from "../src/features/monitor/window-store.ts";
+import { HISTORY_WINDOWS_MS, retainWindowMs, selectedWindowMs } from "../src/features/monitor/window-store.ts";
 
 test("polling drops late results and never bridges failures or hidden time", async (t) => {
   let cleanup: () => void;
@@ -13,6 +13,7 @@ test("polling drops late results and never bridges failures or hidden time", asy
   let now = 1000, rollback = false, delay = 0;
   let fail = false, setupDelay = 0, age = 0;
   let customMinutes: number | null = null;
+  let historyWindow: number | undefined;
   const intervals: Array<[number, number | undefined]> = [];
   let countersFail = false;
   const doc = Object.assign(new EventTarget(), { hidden: false });
@@ -31,13 +32,17 @@ test("polling drops late results and never bridges failures or hidden time", asy
         gpu: {available:true,devices:[{index:0,power_draw_w:40}]},
         gpu_power_history:Array.from({length:10},(_,i)=>[now+60000-3600+400*i,200]) };
     },
-    async authFetch() {
+    async authFetch(url: string) {
+      if (url === "/api/system/history/settings") {
+        return { ok: true, json: () => ({ enabled: true, oldest_at: 0 }) };
+      }
       if (fail || countersFail) throw Error("offline");
       return { ok: true, json: () => ({ cpu: { temperature_c: 39 } }) };
     },
     retainWindowMs,
     selectedWindowMs,
-    getWindow() { return { windowMs: (customMinutes ?? 5) * 60_000, customMinutes }; },
+    HISTORY_WINDOWS_MS,
+    getWindow() { return { windowMs: historyWindow ?? (customMinutes ?? 5) * 60_000, customMinutes }; },
     async getApiMonitor(windowSeconds: number, since?: number) {
       intervals.push([windowSeconds, since]);
       const stamp = (now + 60000) / 1000;
@@ -58,22 +63,24 @@ test("polling drops late results and never bridges failures or hidden time", asy
   t.mock.method(Date, "now", () => now);
   t.mock.method(performance, "now", () => rollback ? 100000 : now);
   const stubs = new Set(["@/features/auth", "@/features/chat/api/chat-api",
-    "@/hooks/use-system", "./window-store", "react"]);
+    "@/hooks/use-system", "@/lib/format-fastapi-error", "./window-store", "react"]);
   const source = `
     export const { useState, useEffect, fetchSystemInfo, authFetch, getApiMonitor } = globalThis.fixtures;
     export const AUTH_SESSION_CLEARED_EVENT="cleared", AUTH_SESSION_STORED_EVENT="stored", AUTH_SESSION_MARK_KEY="account";
     export const useCallback = null;
-    export const { retainWindowMs, selectedWindowMs } = globalThis.fixtures;
+    export const { retainWindowMs, selectedWindowMs, HISTORY_WINDOWS_MS } = globalThis.fixtures;
+    export const useIsAccountOwner = () => true, readFastApiError = () => "";
+    export const getAuthSessionEpoch = () => 0, getAuthSessionMark = () => null;
     export const useMonitorWindowStore = { getState: globalThis.fixtures.getWindow };
   `;
   const resolver = `
     export function resolve(id, context, next) {
-      if (context.parentURL?.endsWith("/use-live-monitor.ts")) {
+      if (context.parentURL?.endsWith("/use-live-monitor.ts") || context.parentURL?.endsWith("/history-store.ts")) {
         if (${JSON.stringify([...stubs])}.includes(id)) {
           return { shortCircuit: true, url: ${JSON.stringify("data:text/javascript," + encodeURIComponent(source))} };
         }
         if (id === "@/components/monitor-cards") return next("../../components/monitor-cards.ts", context);
-        if (id === "./live-history" || id === "./sensor-energy") return next(id + ".ts", context);
+        if (["./live-history", "./sensor-energy", "./history-store", "./recorded-history", "./repeat-load"].includes(id)) return next(id + ".ts", context);
       }
       return next(id, context);
     }
@@ -236,6 +243,27 @@ test("polling drops late results and never bridges failures or hidden time", asy
     assert.equal(state().samples.at(-1)?.decode, null);
     cleanup!();
     customMinutes = null;
+  });
+  await t.test("background ranges and delayed history replies cannot survive account changes", async () => {
+    const { useMonitorHistoryStore } = await import("../src/features/monitor/history-store.ts");
+    const history = useMonitorHistoryStore.getState;
+    historyWindow = HISTORY_WINDOWS_MS[2];
+    intervals.length = 0;
+    await history().refresh();
+    useLiveMonitorPolling(1000, false);
+    await flush();
+    const cleared = history().cleared;
+    const late = history().refresh();
+    window.dispatchEvent(Object.assign(new Event("storage"), { key: "account" }));
+    await assert.rejects(late, { name: "AbortError" });
+    assert.equal(history().status, null);
+    assert.equal(history().cleared, cleared + 1);
+    now += 1000;
+    tick!();
+    await flush();
+    assert.deepEqual(intervals, [[7 * 86400, undefined], [300, undefined]]);
+    cleanup!();
+    historyWindow = undefined;
   });
   await t.test("wall rollback during fetch does not stall the timer",async()=>{
     useLiveMonitorPolling(1000,false);

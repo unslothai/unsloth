@@ -534,6 +534,12 @@ jobs:
               python tests/studio/playwright_update_banner_layout.py
           done
 
+      - name: Monitor model selection and historical power (Playwright)
+        if: matrix.shard == 'extra'
+        env:
+          BASE_URL: http://127.0.0.1:18894
+        run: python tests/studio/playwright_monitor_model_energy.py
+
       - name: Image model full-footprint selector regression (Playwright)
         if: matrix.shard == 'extra'
         env:
@@ -543,12 +549,6 @@ jobs:
         run: |
           mkdir -p logs/playwright_image_footprint
           python tests/studio/playwright_image_model_footprint.py
-
-      - name: Monitor model selection and historical power (Playwright)
-        if: matrix.shard == 'extra'
-        env:
-          BASE_URL: http://127.0.0.1:18894
-        run: python tests/studio/playwright_monitor_model_energy.py
 
       - name: Image VRAM budget regression (Playwright)
         if: matrix.shard == 'extra'

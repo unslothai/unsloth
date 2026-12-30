@@ -53,6 +53,7 @@ class _Sample:
     processes: Optional[list[_Process]]
     cpu_temperature_c: Optional[float] = None
     started_at: Optional[float] = None
+    cpu_power_w: Optional[float] = None
 
 
 _lock = threading.Lock()
@@ -173,18 +174,24 @@ def _read_processes(psutil: Any) -> tuple[Optional[list[_Process]], Optional[flo
     return rows, started_at
 
 
-def _take_sample() -> _Sample:
+def read_counters(*, with_processes: bool = False) -> _Sample:
     import psutil
-    processes, started_at = _read_processes(psutil)
+    processes, started_at = _read_processes(psutil) if with_processes else (None, None)
+    package = cpu_telemetry()
     return _Sample(
         at = time.monotonic(),
         cores = _read_cores(psutil),
         disk = _read_disk(psutil),
         network = _read_network(psutil),
         processes = processes,
-        cpu_temperature_c = _cached_cpu_temperature(),
+        cpu_temperature_c = package["temperature_c"],
+        cpu_power_w = package["power_draw_w"],
         started_at = started_at,
     )
+
+
+def _take_sample() -> _Sample:
+    return read_counters(with_processes = True)
 
 
 def _rate(now: Optional[int], before: Optional[int], seconds: float) -> Optional[float]:

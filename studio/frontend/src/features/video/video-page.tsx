@@ -166,7 +166,6 @@ import {
 } from "./clip-order";
 import { isSecondClick } from "@/lib/second-click";
 import { LoadedModelDetails } from "./loaded-model-details";
-import { NativeVideoNotice } from "./native-video-notice";
 import { useConnectedVideoModels } from "./use-connected-video-models";
 import { CloudVideoPicker, ConnectedVideoChips, ConnectedVideoFields, VideoRunOn, askForCloudVideo } from "./video-run-on";
 import { type MoreClip, clipUnknown, runSeeds, watchForLoss } from "./more-clips";
@@ -191,7 +190,7 @@ import {
 import { type RestyleRecipe, VideoRestylePanel } from "./restyle-panel";
 import { checkMediaCodecsOnce, desktopMissingMediaCodecPackages } from "./media-codec-notice";
 import { FullInstallDialog } from "@/features/settings/components/full-install-dialog";
-import { useFullInstallBringsVideo } from "@/hooks/use-full-install-upgrade";
+import { useFullInstallBringsVideo, usePyTorchCanBeAdded } from "@/hooks/use-full-install-upgrade";
 import {
   notifyGalleryChanged,
   subscribeGalleryChanged,
@@ -496,9 +495,10 @@ function useVideoModels(
   slowRows: SlowMediaRows,
 ): ModelOption[] {
   const catalog = useVideoCatalog();
+  const withPyTorchRows = usePyTorchCanBeAdded();
   return useMemo(
-    () => catalogToModelOptions(catalog, host, denseQuantSchemes, slowRows),
-    [catalog, host, denseQuantSchemes, slowRows],
+    () => catalogToModelOptions(catalog, host, denseQuantSchemes, slowRows, withPyTorchRows),
+    [catalog, host, denseQuantSchemes, slowRows, withPyTorchRows],
   );
 }
 
@@ -1242,9 +1242,7 @@ export function VideoPage({
               <HugeiconsIcon icon={Cancel01Icon} strokeWidth={1.75} className="size-3.5" />
             </Button>
           </div>
-        ) : (
-          hardware.videoNativeOnly && <NativeVideoNotice active={active} repair={isTauri ? fullInstall : null} />
-        )
+        ) : null
       }
       onInitialReady={onInitialReady}
       connectedModels={connectedModels}
@@ -5031,7 +5029,7 @@ function VideoGenerator({
                 <ComposerDrop active={active} targets={dropTargets} onDrop={dropPicture} />
                 <ComposerPrompt
                   hint={(hosted ? null : status)?.prompt_hint || undefined}
-                  save={{ text: prompt, kind: "video" }}
+                  text={prompt}
                   pictures={
                     <>
                       <IdeasLine ideas={ideas} />

@@ -1,16 +1,53 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Render Monitor with two models and two distinct sets of hardware readings."""
+"""Exercise live energy, recorded means and peaks, and two models in Monitor."""
 
 import os
 import re
+import time
 from urllib.parse import parse_qs, urlparse
 
 from playwright.sync_api import Route, expect, sync_playwright
 
 from _playwright_robust import follow_os_reduced_motion
 from playwright_image_model_footprint import BASE_URL, _api_payload, _json
+
+
+def recorded_history(window_s: int) -> dict:
+    now = time.time()
+    if window_s < 3600:
+        return {"now": now, "bucket_s": 10, "samples": []}
+    averaged = window_s >= 86400
+    return {
+        "now": now,
+        "bucket_s": 220 if averaged else 10,
+        "samples": [
+            {
+                "t": now - (10800 if averaged else 1800),
+                "cpu": 22,
+                "cpu_temp": 48,
+                "cpu_power": 53,
+                "ram": 12,
+                "decode": 8,
+                "disk_read": None,
+                "disk_write": None,
+                "net_recv": None,
+                "net_sent": None,
+                "peak": {"cpu": 83, "cpu_power": 116, "ram": 18},
+                "gpus": [
+                    {
+                        "key": "gpu:physical:0:Rendered test GPU",
+                        "load": 41,
+                        "vram": 3,
+                        "temp": 51,
+                        "power": 58,
+                        "peak": {"load": 91, "vram": 6, "temp": 62, "power": 267},
+                    }
+                ],
+            }
+        ],
+    }
 
 
 def main() -> None:
@@ -39,6 +76,19 @@ def main() -> None:
             _json(route, payload)
         elif path == "/api/system/live":
             _json(route, {"cpu": {"name": "Fixture CPU", "per_core_percent": [17, 17]}})
+        elif path == "/api/system/history/settings":
+            _json(
+                route,
+                {
+                    "enabled": True,
+                    "step_s": 10,
+                    "keep_days": 30,
+                    "size_bytes": 2048,
+                    "oldest_at": time.time() - 10800,
+                },
+            )
+        elif path == "/api/system/history":
+            _json(route, recorded_history(int(parse_qs(parsed.query)["window_s"][0])))
         elif path == "/api/inference/monitor":
             _json(
                 route,
@@ -72,7 +122,8 @@ def main() -> None:
             )
             follow_os_reduced_motion(context)
             context.add_init_script(
-                "localStorage.setItem('unsloth_auth_token', 'rendered-ui-test');"
+                "localStorage.setItem('unsloth_auth_token', 'x.' + btoa(JSON.stringify("
+                "{sub: 'unsloth', role: 'owner', exp: 9999999999})) + '.y');"
                 "localStorage.setItem('unsloth_monitor_view', 'detailed');"
             )
             context.route("**/*", route_request)
@@ -83,8 +134,11 @@ def main() -> None:
             cpu = page.get_by_test_id("monitor-cpu")
             gpu = page.get_by_test_id("monitor-gpu")
             cpu_power = page.get_by_test_id("monitor-cpu-power")
-            expect(cpu_power).to_contain_text("Wh", timeout = 30_000)
-            expect(gpu).to_contain_text("Wh used", timeout = 30_000)
+            gpu_power = page.get_by_test_id("monitor-gpu-power")
+            electricity = page.get_by_text("Electricity cost", exact = True)
+            expect(electricity).to_be_visible(timeout = 30_000)
+            expect(cpu_power).to_contain_text("Live 5m", timeout = 30_000)
+            expect(gpu).to_contain_text("Live 5m", timeout = 30_000)
             loaded = True
             expect(cpu).to_contain_text("112 W", timeout = 30_000)
             expect(gpu).to_contain_text("241 W", timeout = 30_000)
@@ -104,6 +158,34 @@ def main() -> None:
                 chart = card.get_by_role("img", name = re.compile("over time$"))
                 chart.hover(position = {"x": 4, "y": 10})
                 expect(chart).to_contain_text(reading)
+            # An hour can contain both a recording and a shorter live buffer.
+            windows = page.get_by_role("group", name = "Time window")
+            windows.get_by_role("button", name = "1h", exact = True).click()
+            expect(cpu_power).to_contain_text(cpu_wh.replace("Live 5m", "Live 15m"))
+            expect(gpu).to_contain_text(gpu_wh.replace("Live 5m", "Live 15m"))
+            chart = gpu.get_by_role("img", name = re.compile("over time$"))
+            chart.hover(position = {"x": 4, "y": 10})
+            expect(chart).to_contain_text("41% · 58 W")
+            # Averages and independent maxima cannot supply an energy integral
+            # or establish what the instantaneous power was at peak load.
+            windows.get_by_role("button", name = "24h", exact = True).click()
+            for card in (cpu_power, gpu_power, gpu):
+                expect(card).not_to_contain_text("Wh")
+            expect(electricity).to_be_visible()
+            for card, mean, peak in (
+                (cpu, "22% · 53 W", "Peak 83%"),
+                (gpu, "41% · 58 W", "Peak 91%"),
+                (cpu_power, "53 W", "Peak 116 W"),
+                (gpu_power, "58 W", "Peak 267 W"),
+            ):
+                chart = card.get_by_role("img").last
+                chart.hover(position = {"x": 4, "y": 10})
+                expect(chart).to_contain_text(mean)
+                expect(chart).to_contain_text(peak)
+                expect(chart).not_to_contain_text(peak + " ·")
+            windows.get_by_role("button", name = "5m", exact = True).click()
+            expect(cpu_power).to_contain_text(cpu_wh)
+            expect(gpu).to_contain_text(gpu_wh)
             # A paused page must retire the old readings and model choice when
             # another tab starts a session, even with the same models available.
             page.evaluate(

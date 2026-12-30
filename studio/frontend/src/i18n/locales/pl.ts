@@ -1620,6 +1620,8 @@ export const pl = {
       translate: "Tłumacz",
       characters: "Postacie",
       monitor: "Monitor",
+      usage: "Użycie",
+      usageDetails: "Zobacz szczegóły użycia",
       assistants: "Asystenci",
       imagesDescription: "Generuj obrazy",
       videoDescription: "Generuj wideo",
@@ -2576,6 +2578,10 @@ export const pl = {
         searchChats: {
           label: "Szukaj czatów",
           description: "Otwórz okno wyszukiwania czatów",
+        },
+        openAudioTools: {
+          label: "Narzędzia audio",
+          description: "Otwórz listę wszystkich narzędzi audio",
         },
         openMcpServers: {
           label: "Serwery MCP",
@@ -3744,15 +3750,19 @@ export const pl = {
         descriptionCpu:
           "Lekka instalacja (GGUF). Nie znaleziono obsługiwanego GPU, więc pełna instalacja dodaje trenowanie na CPU.",
         action: "Uaktualnij do pełnej instalacji",
-        confirmTitle: "Uaktualnić do pełnej instalacji?",
+        confirmTitle: "Trzeba zainstalować PyTorch",
         confirmDescription:
-          "Ta lekka instalacja uruchamia modele GGUF. Pełna instalacja dodaje PyTorch dla GPU tego komputera, co umożliwia trenowanie, eksport, wideo, modele safetensors i dodatkowe funkcje generowania obrazów. Pobiera kilka gigabajtów (co najmniej 5 GB miejsca na dysku) i uruchamia ponownie serwer. Czaty, modele i ustawienia zostaną zachowane. Może to potrwać kilka minut.",
-        confirmDescriptionMlx:
-          "Ta lekka instalacja uruchamia modele GGUF/MLX. Pełna instalacja dodaje PyTorch dla GPU tego komputera, co umożliwia trenowanie, eksport, wideo, modele safetensors i dodatkowe funkcje generowania obrazów. Pobiera kilka gigabajtów (co najmniej 5 GB miejsca na dysku) i uruchamia ponownie serwer. Czaty, modele i ustawienia zostaną zachowane. Może to potrwać kilka minut.",
+          "Trenowanie, eksport, wideo i szybkie generowanie obrazów wymagają PyTorch, który zajmuje 5 GB miejsca na dysku.",
         confirmDescriptionCpu:
-          "Ta lekka instalacja uruchamia modele GGUF. Na tym komputerze nie znaleziono obsługiwanego GPU, więc pełna instalacja dodaje PyTorch dla CPU, co umożliwia trenowanie na CPU. Trenowanie na CPU jest znacznie wolniejsze niż na GPU. Wymaga co najmniej 5 GB miejsca na dysku i uruchamia ponownie serwer. Czaty, modele i ustawienia zostaną zachowane. Może to potrwać kilka minut.",
+          "Trenowanie na procesorze tego komputera wymaga PyTorch, który zajmuje 5 GB miejsca na dysku. Jest znacznie wolniejsze niż na karcie graficznej.",
         runCommand: "Zamknij Unsloth, a następnie uruchom to polecenie na komputerze, na którym jest zainstalowany:",
-        confirmAction: "Uaktualnij",
+        modelTitle: "Ten model wymaga PyTorch",
+        modelDescription:
+          "PyTorch zajmuje 5 GB miejsca na dysku. Wersja GGUF działa bez niego.",
+        modelDescriptionNoGguf:
+          "PyTorch zajmuje 5 GB miejsca na dysku. Ten model nie ma wersji GGUF.",
+        useGguf: "Użyj GGUF",
+        installPyTorch: "Zainstaluj PyTorch",
         keywords:
           "full install upgrade install type chat only gguf add training train training fine-tune pytorch torch export video image generation safetensors pełna instalacja uaktualnij tylko czat trenowanie dostrajanie eksport wideo generowanie obrazów",
       },
@@ -4200,6 +4210,15 @@ export const pl = {
       monitorWindowOff: "Wył.",
       monitorRefresh: "Częstotliwość odświeżania",
       monitorRefreshDescription: "Wolniejsze odświeżanie zużywa mniej CPU i transferu przy połączeniu zdalnym.",
+      monitorHistoryShort: "Zapisuj historię",
+      monitorHistory: "Zapisuj historię w tle",
+      monitorHistoryDescription: "Wykonuje pomiar co {seconds} sekund, gdy działa Unsloth, nawet bez otwartego monitora, i przechowuje go przez {days} dni. Zużywa trochę CPU i może utrzymywać GPU niektórych laptopów w stanie aktywności.",
+      monitorHistorySaved: "Zapisana historia",
+      monitorHistorySavedDescription: "{size} od {date}",
+      monitorHistoryClear: "Wyczyść",
+      monitorHistoryClearTitle: "Wyczyścić zapisaną historię?",
+      monitorHistoryClearDescription: "Wszystkie zapisane pomiary zostaną usunięte. Tej operacji nie można cofnąć.",
+      monitorHistoryError: "Nie udało się zaktualizować historii monitora",
       monitorWindowUnit: "min",
       showFloatingWindow: "Pokazuj okno pływające",
       showFloatingWindowDescription:
@@ -10155,7 +10174,7 @@ export const pl = {
     },
     announcement: {
       title: "Poznaj nowy panel boczny",
-      createTitle: "Obrazy, dźwięk i wideo w nowej odsłonie",
+      createTitle: "Poznaj Unsloth Creative Studio",
       learnMore: "Więcej informacji",
       description: "Przeglądaj internet, otwieraj pliki i śledź każdy krok tuż obok czatu.",
       editsTitle: "Sprawdź, zatwierdź i wypchnij",

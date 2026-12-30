@@ -1517,6 +1517,8 @@ export const fr = {
       translate: "Traduire",
       characters: "Personnages",
       monitor: "Moniteur",
+      usage: "Utilisation",
+      usageDetails: "Voir les détails d'utilisation",
       assistants: "Assistants",
       imagesDescription: "Générer des images",
       videoDescription: "Générer des vidéos",
@@ -2443,6 +2445,10 @@ export const fr = {
         searchChats: {
           label: "Rechercher dans les discussions",
           description: "Ouvrir la recherche de discussions",
+        },
+        openAudioTools: {
+          label: "Outils audio",
+          description: "Ouvrir la liste de tous les outils audio",
         },
         openMcpServers: {
           label: "Serveurs MCP",
@@ -3538,15 +3544,19 @@ export const fr = {
         descriptionCpu:
           "Installation légère (GGUF). Aucun GPU compatible n'a été trouvé, l'installation complète ajoute donc l'entraînement sur le CPU.",
         action: "Passer à l'installation complète",
-        confirmTitle: "Passer à l'installation complète ?",
+        confirmTitle: "PyTorch doit être installé",
         confirmDescription:
-          "Cette installation légère exécute des modèles GGUF. L'installation complète ajoute PyTorch pour le GPU de cette machine, ce qui active l'entraînement, l'export, la vidéo, les modèles safetensors et des fonctionnalités supplémentaires de génération d'images. Elle télécharge plusieurs gigaoctets (au moins 5 Go d'espace disque) et redémarre le serveur. Les discussions, les modèles et les paramètres sont conservés. Cela peut prendre plusieurs minutes.",
-        confirmDescriptionMlx:
-          "Cette installation légère exécute des modèles GGUF/MLX. L'installation complète ajoute PyTorch pour le GPU de cette machine, ce qui active l'entraînement, l'export, la vidéo, les modèles safetensors et des fonctionnalités supplémentaires de génération d'images. Elle télécharge plusieurs gigaoctets (au moins 5 Go d'espace disque) et redémarre le serveur. Les discussions, les modèles et les paramètres sont conservés. Cela peut prendre plusieurs minutes.",
+          "L’entraînement, l’export, la vidéo et la génération rapide d’images nécessitent PyTorch, qui occupe 5 Go d’espace disque.",
         confirmDescriptionCpu:
-          "Cette installation légère exécute des modèles GGUF. Aucun GPU compatible n'a été trouvé sur cette machine, l'installation complète ajoute donc PyTorch pour le CPU, ce qui active l'entraînement sur le CPU. L'entraînement sur CPU est beaucoup plus lent que sur GPU. Elle nécessite au moins 5 Go d'espace disque et redémarre le serveur. Les discussions, les modèles et les paramètres sont conservés. Cela peut prendre plusieurs minutes.",
+          "L’entraînement sur le processeur de cet ordinateur nécessite PyTorch, qui occupe 5 Go d’espace disque. Il est bien plus lent que sur une carte graphique.",
         runCommand: "Quittez Unsloth, puis exécutez ceci sur l'ordinateur où il est installé :",
-        confirmAction: "Mettre à niveau",
+        modelTitle: "Ce modèle nécessite PyTorch",
+        modelDescription:
+          "PyTorch occupe 5 Go d’espace disque. La version GGUF fonctionne sans lui.",
+        modelDescriptionNoGguf:
+          "PyTorch occupe 5 Go d’espace disque. Ce modèle n’a pas de version GGUF.",
+        useGguf: "Utiliser GGUF",
+        installPyTorch: "Installer PyTorch",
         keywords:
           "full install upgrade type d'installation installation complète mise à niveau chat uniquement chat only gguf add training entraînement entraîner train fine-tune pytorch torch export vidéo génération d'images safetensors",
       },
@@ -4006,6 +4016,15 @@ export const fr = {
       monitorWindowOff: "Désactivée",
       monitorRefresh: "Fréquence d'actualisation",
       monitorRefreshDescription: "Des fréquences plus lentes consomment moins de CPU et de réseau sur une connexion distante.",
+      monitorHistoryShort: "Enregistrer l'historique",
+      monitorHistory: "Enregistrer l'historique en arrière-plan",
+      monitorHistoryDescription: "Prend une mesure toutes les {seconds} secondes tant qu'Unsloth tourne, même sans moniteur ouvert, et la conserve {days} jours. Utilise un peu de CPU et peut empêcher la mise en veille de certains GPU de portables.",
+      monitorHistorySaved: "Historique enregistré",
+      monitorHistorySavedDescription: "{size} depuis le {date}",
+      monitorHistoryClear: "Effacer",
+      monitorHistoryClearTitle: "Effacer l'historique enregistré ?",
+      monitorHistoryClearDescription: "Toutes les mesures enregistrées seront supprimées. Cette action est irréversible.",
+      monitorHistoryError: "Impossible de mettre à jour l'historique du moniteur",
       monitorWindowUnit: "min",
       showFloatingWindow: "Afficher la fenêtre flottante",
       showFloatingWindowDescription: "Garde l'utilisation du CPU, de la RAM et du GPU visible par-dessus Unsloth.",
@@ -9811,7 +9830,7 @@ export const fr = {
     },
     announcement: {
       title: "Découvrez le nouveau panneau latéral",
-      createTitle: "Images, audio et vidéo, réinventés",
+      createTitle: "Découvrez Unsloth Creative Studio",
       learnMore: "En savoir plus",
       description: "Naviguez sur le web, ouvrez des fichiers et suivez chaque étape, juste à côté de votre discussion.",
       editsTitle: "Vérifiez, validez et poussez",

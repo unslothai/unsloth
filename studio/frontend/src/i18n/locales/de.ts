@@ -1517,6 +1517,8 @@ export const de = {
       translate: "Übersetzen",
       characters: "Charaktere",
       monitor: "Monitor",
+      usage: "Nutzung",
+      usageDetails: "Nutzungsdetails anzeigen",
       assistants: "Assistenten",
       imagesDescription: "Bilder erzeugen",
       videoDescription: "Videos erzeugen",
@@ -2442,6 +2444,10 @@ export const de = {
         searchChats: {
           label: "Chats durchsuchen",
           description: "Die Chat-Suche öffnen",
+        },
+        openAudioTools: {
+          label: "Audio-Tools",
+          description: "Liste aller Audio-Tools öffnen",
         },
         openMcpServers: {
           label: "MCP-Server",
@@ -3538,15 +3544,19 @@ export const de = {
         descriptionCpu:
           "Schlanke Installation (GGUF). Es wurde keine unterstützte GPU gefunden, daher ergänzt die vollständige Installation Training auf der CPU.",
         action: "Auf vollständige Installation upgraden",
-        confirmTitle: "Auf die vollständige Installation upgraden?",
+        confirmTitle: "PyTorch muss installiert werden",
         confirmDescription:
-          "Diese schlanke Installation führt GGUF-Modelle aus. Die vollständige Installation ergänzt PyTorch für die GPU dieses Rechners und ermöglicht damit Training, Export, Video, Safetensors-Modelle und weitere Funktionen zur Bildgenerierung. Sie lädt mehrere Gigabyte herunter (mindestens 5 GB Speicherplatz) und startet den Server neu. Chats, Modelle und Einstellungen bleiben erhalten. Dies kann einige Minuten dauern.",
-        confirmDescriptionMlx:
-          "Diese schlanke Installation führt GGUF/MLX-Modelle aus. Die vollständige Installation ergänzt PyTorch für die GPU dieses Rechners und ermöglicht damit Training, Export, Video, Safetensors-Modelle und weitere Funktionen zur Bildgenerierung. Sie lädt mehrere Gigabyte herunter (mindestens 5 GB Speicherplatz) und startet den Server neu. Chats, Modelle und Einstellungen bleiben erhalten. Dies kann einige Minuten dauern.",
+          "Training, Export, Video und schnelle Bilderzeugung brauchen PyTorch, das 5 GB Speicherplatz belegt.",
         confirmDescriptionCpu:
-          "Diese schlanke Installation führt GGUF-Modelle aus. Auf diesem Rechner wurde keine unterstützte GPU gefunden, daher ergänzt die vollständige Installation PyTorch für die CPU und ermöglicht damit Training auf der CPU. CPU-Training ist deutlich langsamer als GPU-Training. Sie benötigt mindestens 5 GB Speicherplatz und startet den Server neu. Chats, Modelle und Einstellungen bleiben erhalten. Dies kann einige Minuten dauern.",
+          "Training auf der CPU dieses Computers braucht PyTorch, das 5 GB Speicherplatz belegt. Es ist viel langsamer als auf einer Grafikkarte.",
         runCommand: "Beenden Sie Unsloth und führen Sie dann auf dem Computer, auf dem es installiert ist, diesen Befehl aus:",
-        confirmAction: "Upgraden",
+        modelTitle: "Dieses Modell braucht PyTorch",
+        modelDescription:
+          "PyTorch belegt 5 GB Speicherplatz. Die GGUF-Version läuft ohne PyTorch.",
+        modelDescriptionNoGguf:
+          "PyTorch belegt 5 GB Speicherplatz. Von diesem Modell gibt es keine GGUF-Version.",
+        useGguf: "GGUF verwenden",
+        installPyTorch: "PyTorch installieren",
         keywords:
           "full install upgrade installationstyp vollständige installation nur chat chat only gguf add training training trainieren train fine-tune pytorch torch export video bildgenerierung safetensors",
       },
@@ -4006,6 +4016,15 @@ export const de = {
       monitorWindowOff: "Aus",
       monitorRefresh: "Aktualisierungsrate",
       monitorRefreshDescription: "Langsamere Raten verbrauchen bei einer Remote-Verbindung weniger CPU und Netzwerk.",
+      monitorHistoryShort: "Verlauf aufzeichnen",
+      monitorHistory: "Verlauf im Hintergrund aufzeichnen",
+      monitorHistoryDescription: "Erfasst alle {seconds} Sekunden einen Messwert, solange Unsloth läuft, auch ohne geöffneten Monitor, und behält ihn {days} Tage. Braucht etwas CPU und kann manche Laptop-GPUs wach halten.",
+      monitorHistorySaved: "Gespeicherter Verlauf",
+      monitorHistorySavedDescription: "{size} seit {date}",
+      monitorHistoryClear: "Löschen",
+      monitorHistoryClearTitle: "Gespeicherten Verlauf löschen?",
+      monitorHistoryClearDescription: "Alle aufgezeichneten Messwerte werden gelöscht. Das lässt sich nicht rückgängig machen.",
+      monitorHistoryError: "Monitorverlauf konnte nicht aktualisiert werden",
       monitorWindowUnit: "Min.",
       showFloatingWindow: "Schwebendes Fenster anzeigen",
       showFloatingWindowDescription: "Zeigt CPU-, RAM- und GPU-Auslastung dauerhaft über Unsloth an.",
@@ -9802,7 +9821,7 @@ export const de = {
     },
     announcement: {
       title: "Die neue Seitenleiste",
-      createTitle: "Bilder, Audio und Video, neu gedacht",
+      createTitle: "Das ist Unsloth Creative Studio",
       learnMore: "Mehr erfahren",
       description: "Im Web surfen, Dateien öffnen und jeden Schritt verfolgen, direkt neben dem Chat.",
       editsTitle: "Prüfen, committen und pushen",

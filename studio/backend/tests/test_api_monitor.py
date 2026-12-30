@@ -31,12 +31,14 @@ def _start(monitor, **overrides):
 def test_usage_lifespan_releases_only_its_own_resources(monkeypatch, failure):
     import asyncio
     import main
+    from core import monitor_history
     from core.inference import api_monitor as monitor_module
     from storage import api_usage_db
 
     app = FastAPI()
     monitor = ApiMonitor()
     receipts, released, stopped = [], [], []
+    history = []
     successor = object()
 
     class Service:
@@ -57,12 +59,14 @@ def test_usage_lifespan_releases_only_its_own_resources(monkeypatch, failure):
     monkeypatch.setattr(api_usage_db, "enqueue_api_usage", receipts.append)
     monkeypatch.setattr(api_usage_db, "release_api_usage_writer", released.append)
     monkeypatch.setattr(main, "start_energy_service", start)
+    monkeypatch.setattr(monitor_history, "start", history.append)
+    monkeypatch.setattr(monitor_history, "shutdown", lambda: history.append("shutdown"))
 
     def request():
         monitor.finish(_start(monitor, subject = "alice", via_api_key = True))
 
     async def exercise():
-        async with main._usage_lifespan(app, lambda: []):
+        async with main._monitor_history_lifespan(), main._usage_lifespan(app, lambda: []):
             assert app.state.energy is service
             request()
             app.state.energy = successor
@@ -73,10 +77,63 @@ def test_usage_lifespan_releases_only_its_own_resources(monkeypatch, failure):
         asyncio.run(exercise())
     request()
     assert released == ["lease"]
+    assert history == [main._monitor_history_system, "shutdown"]
     assert len(receipts) == (0 if failure == "start" else 1)
     assert stopped == ([] if failure == "start" else [service])
     if failure != "start":
         assert app.state.energy is successor
+
+
+def test_cancelled_startup_waits_for_the_history_recorder(monkeypatch):
+    import asyncio
+    import main
+    from core import monitor_history
+
+    calls = []
+
+    async def cancel_during_start():
+        entered, resume = asyncio.Event(), asyncio.Event()
+
+        async def dispatch(fn, *args):
+            if fn is monitor_history.start:
+                entered.set()
+                await resume.wait()
+            calls.append(fn)
+
+        async def boot():
+            async with main._monitor_history_lifespan():
+                pytest.fail("A cancelled server must not start serving")
+
+        monkeypatch.setattr(main.asyncio, "to_thread", dispatch)
+        task = asyncio.create_task(boot())
+        await asyncio.wait_for(entered.wait(), timeout = 5)
+        task.cancel()
+        await asyncio.sleep(0)
+        resume.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(cancel_during_start())
+    assert calls == [monitor_history.start, monitor_history.shutdown]
+
+
+def test_usage_estimates_do_not_become_energy_tokens():
+    from utils.account_context import AccountContext, run_as
+
+    receipts = []
+    monitor = ApiMonitor(terminal_callback = receipts.append)
+    user = AccountContext("id-a", "alice", credential_gen = "key", via_api_key = True)
+    host = monitor.host_energy_snapshot()["cursor"]
+    cursor = run_as(user, monitor.account_energy_snapshot, "alice")["cursor"]
+    key = run_as(user, _start, monitor, subject = "alice", via_api_key = True)
+    monitor.append_reply(key, "a partial reply")
+    monitor.finish(key, "cancelled")
+    monitor.fail_open(key, "late failure")
+    [receipt] = receipts
+    assert receipt.completion_tokens > 0
+    [personal] = run_as(user, monitor.account_energy_snapshot, "alice", cursor)["entries"]
+    [machine] = monitor.host_energy_snapshot(host)["entries"]
+    assert personal["completion_tokens"] is machine["completion_tokens"] is None
 
 
 def test_terminal_api_usage_receipt_is_immutable_and_emitted_once():

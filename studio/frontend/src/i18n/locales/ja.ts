@@ -1512,6 +1512,8 @@ export const ja = {
       translate: "翻訳",
       characters: "キャラクター",
       monitor: "モニター",
+      usage: "使用量",
+      usageDetails: "使用量の詳細を見る",
       assistants: "アシスタント",
       imagesDescription: "画像を生成",
       videoDescription: "動画を生成",
@@ -2415,6 +2417,10 @@ export const ja = {
         searchChats: {
           label: "チャットを検索",
           description: "チャット検索ダイアログを開きます",
+        },
+        openAudioTools: {
+          label: "オーディオツール",
+          description: "すべてのオーディオツールの一覧を開く",
         },
         openMcpServers: {
           label: "MCP サーバー",
@@ -3466,15 +3472,17 @@ export const ja = {
         descriptionCpu:
           "軽量インストール (GGUF)。対応 GPU が見つからないため、フルインストールでは CPU でのトレーニングが追加されます。",
         action: "フルインストールにアップグレード",
-        confirmTitle: "フルインストールにアップグレードしますか？",
+        confirmTitle: "PyTorch のインストールが必要です",
         confirmDescription:
-          "この軽量インストールは GGUF モデルを実行します。フルインストールでは、このマシンの GPU 向けの PyTorch が追加され、トレーニング、エクスポート、動画、safetensors モデル、その他の画像生成機能が使えるようになります。数 GB（5 GB 以上のディスク容量）をダウンロードしてサーバーを再起動します。チャット、モデル、設定は保持されます。数分かかる場合があります。",
-        confirmDescriptionMlx:
-          "この軽量インストールは GGUF/MLX モデルを実行します。フルインストールでは、このマシンの GPU 向けの PyTorch が追加され、トレーニング、エクスポート、動画、safetensors モデル、その他の画像生成機能が使えるようになります。数 GB（5 GB 以上のディスク容量）をダウンロードしてサーバーを再起動します。チャット、モデル、設定は保持されます。数分かかる場合があります。",
+          "トレーニング、エクスポート、動画、高速な画像生成には PyTorch が必要です。PyTorch には 5 GB のディスク容量が必要です。",
         confirmDescriptionCpu:
-          "この軽量インストールは GGUF モデルを実行します。このマシンには対応 GPU が見つからないため、フルインストールでは CPU 向けの PyTorch が追加され、CPU でのトレーニングが使えるようになります。CPU でのトレーニングは GPU よりも大幅に遅くなります。5 GB 以上のディスク容量が必要で、サーバーを再起動します。チャット、モデル、設定は保持されます。数分かかる場合があります。",
+          "このコンピュータの CPU でのトレーニングには PyTorch が必要です。PyTorch には 5 GB のディスク容量が必要です。グラフィックカードよりもかなり遅くなります。",
         runCommand: "Unsloth を終了し、インストール先のコンピューターで次のコマンドを実行してください:",
-        confirmAction: "アップグレード",
+        modelTitle: "このモデルには PyTorch が必要です",
+        modelDescription: "PyTorch は 5 GB のディスク容量を使います。GGUF 版は PyTorch なしで動作します。",
+        modelDescriptionNoGguf: "PyTorch は 5 GB のディスク容量を使います。このモデルに GGUF 版はありません。",
+        useGguf: "GGUF を使う",
+        installPyTorch: "PyTorch をインストール",
         keywords:
           "full install upgrade インストールの種類 フルインストール アップグレード チャット専用 chat only gguf add training トレーニング 学習 train fine-tune pytorch torch エクスポート 動画 画像生成 safetensors",
       },
@@ -3926,6 +3934,15 @@ export const ja = {
       monitorWindowOff: "オフ",
       monitorRefresh: "更新間隔",
       monitorRefreshDescription: "間隔を長くすると、リモート接続での CPU とネットワークの使用量が減ります。",
+      monitorHistoryShort: "履歴を記録",
+      monitorHistory: "バックグラウンドで履歴を記録",
+      monitorHistoryDescription: "Unsloth の実行中は、モニターを開いていなくても {seconds} 秒ごとに計測し、{days} 日間保存します。CPU をわずかに使用し、一部のノート PC では GPU がスリープしなくなることがあります。",
+      monitorHistorySaved: "保存済みの履歴",
+      monitorHistorySavedDescription: "{date} から {size}",
+      monitorHistoryClear: "消去",
+      monitorHistoryClearTitle: "保存済みの履歴を消去しますか?",
+      monitorHistoryClearDescription: "記録した計測値がすべて削除されます。この操作は元に戻せません。",
+      monitorHistoryError: "モニターの履歴を更新できませんでした",
       monitorWindowUnit: "分",
       showFloatingWindow: "フローティングウィンドウを表示",
       showFloatingWindowDescription: "CPU・RAM・GPU の使用状況を Unsloth の上に表示し続けます。",
@@ -9593,7 +9610,7 @@ export const ja = {
     },
     announcement: {
       title: "新しいサイドパネルのご紹介",
-      createTitle: "生まれ変わった画像・音声・動画",
+      createTitle: "Unsloth Creative Studioのご紹介",
       learnMore: "詳細",
       description: "チャットのすぐ横で、ウェブの閲覧、ファイルの表示、各ステップの確認ができます。",
       editsTitle: "確認、コミット、プッシュ",

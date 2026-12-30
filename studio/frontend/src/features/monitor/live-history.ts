@@ -65,6 +65,7 @@ export interface GpuSample {
   vramUsedGb: number | null;
   temperatureC: number | null;
   powerW: number | null;
+  peak?: Omit<GpuSample, "key" | "peak">;
 }
 
 interface GpuEnergy {
@@ -109,10 +110,14 @@ export interface MonitorSample {
   decode: number | null;
   prefill: number | null;
   byModel?: ReadonlyMap<string, ModelRates>;
+  onlyTotal?: boolean;
+  /** Background history contains sparse samples or bucket means, never metering intervals. */
+  recorded?: true;
   diskRead: number | null;
   diskWrite: number | null;
   netRecv: number | null;
   netSent: number | null;
+  peak?: { cpu: number | null; cpuPowerW?: number | null; ramUsedGb: number | null };
 }
 
 const RETAIN_MS = MONITOR_WINDOWS_MS[MONITOR_WINDOWS_MS.length - 1];
@@ -544,11 +549,13 @@ export function thinSamples(
   let credit = 0;
   let decode: number | null = null, prefill: number | null = null, pause = false, pollingGap = false;
   let peaks: Map<string, ModelRates> | undefined;
+  let onlyTotal = true;
   let gap = 0;
   for (let i = 0; i < samples.length; i++) {
     const row = aliases.size ? resolveSample(samples[i], aliases) : samples[i];
+    onlyTotal &&= !!row.onlyTotal;
     if (row.gap) pollingGap = true;
-    if (row.breakBefore || row.gap || (i && row.t - samples[i-1].t > 15000)) pause = true;
+    if (row.breakBefore || row.gap || (i && !row.recorded && row.t - samples[i-1].t > 15000)) pause = true;
     if (row.decode != null && (decode == null || row.decode > decode)) decode = row.decode;
     if (row.prefill != null && (prefill == null || row.prefill > prefill)) prefill = row.prefill;
     let emit = !!selected[i];
@@ -568,12 +575,14 @@ export function thinSamples(
       const name = gaps[gap++].name;
       if (!seriesBreaks?.includes(name)) (seriesBreaks ??= []).push(name);
     }
-    result.push(!pause && !seriesBreaks && !peaks && row.decode === decode && row.prefill === prefill
+    result.push(!pause && !seriesBreaks && !peaks && !!row.onlyTotal === onlyTotal && row.decode === decode && row.prefill === prefill
       ? row : {
         ...row, breakBefore: pause, ...(pollingGap ? { gap: true } : {}),
+        onlyTotal: onlyTotal || undefined,
         decode, prefill, byModel: peaks ?? row.byModel, seriesBreaks,
       });
     peaks = undefined;
+    onlyTotal = true;
     pause = pollingGap = false;
     decode = prefill = null;
   }
@@ -816,6 +825,7 @@ export function modelRate(
   metric: "decode" | "prefill",
 ): number | null {
   if (model === null) return sample[metric];
+  if (sample.onlyTotal) return null;
   const rates = sample.byModel?.get(model);
   if (metric === "decode" && rates?.unavailable) return null;
   return rates?.[metric] ?? (sample[metric] == null ? null : 0);
@@ -1327,7 +1337,9 @@ export function windowEnergy(raw: readonly MonitorSample[], start: number) {
 
   for (let i = first + 1; i < raw.length; i++) {
     const a = raw[i - 1], b = raw[i];
-    if (b.breakBefore || b.t <= a.t || b.t - a.t > 15000) {
+    // Recorded means and peaks support the charts but must never add Wh
+    // or bridge a period during which live monitoring was suspended.
+    if (a.recorded || b.recorded || b.breakBefore || b.t <= a.t || b.t - a.t > 15000) {
       prior = b;
       gpuFloor = floor = Math.max(start, b.t);
       continue;
@@ -1365,7 +1377,7 @@ export function windowEnergy(raw: readonly MonitorSample[], start: number) {
     if (!b.gpus.length || (b.t <= start && b.gpuStamp == null)) continue;
     if (i > runEnd && b.gpuStamp != null) {
       runEnd = i;
-      while (runEnd + 1 < raw.length && !raw[runEnd + 1].breakBefore &&
+      while (runEnd + 1 < raw.length && !raw[runEnd + 1].recorded && !raw[runEnd + 1].breakBefore &&
         raw[runEnd + 1].t > raw[runEnd].t && raw[runEnd + 1].t - raw[runEnd].t <= 15000) runEnd++;
       gpuOffset = raw[runEnd].gpuOffset;
     }

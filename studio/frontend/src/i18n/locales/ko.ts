@@ -1510,6 +1510,8 @@ export const ko = {
       translate: "번역",
       characters: "캐릭터",
       monitor: "모니터",
+      usage: "사용량",
+      usageDetails: "사용량 자세히 보기",
       assistants: "어시스턴트",
       imagesDescription: "이미지 생성",
       videoDescription: "동영상 생성",
@@ -2413,6 +2415,10 @@ export const ko = {
         searchChats: {
           label: "채팅 검색",
           description: "채팅 검색 창을 엽니다",
+        },
+        openAudioTools: {
+          label: "오디오 도구",
+          description: "모든 오디오 도구 목록 열기",
         },
         openMcpServers: {
           label: "MCP 서버",
@@ -3473,15 +3479,17 @@ export const ko = {
         descriptionCpu:
           "가벼운 설치(GGUF). 지원되는 GPU가 없어 전체 설치에는 CPU 학습이 추가됩니다.",
         action: "전체 설치로 업그레이드",
-        confirmTitle: "전체 설치로 업그레이드할까요?",
+        confirmTitle: "PyTorch를 설치해야 합니다",
         confirmDescription:
-          "이 가벼운 설치는 GGUF 모델을 실행합니다. 전체 설치는 이 컴퓨터의 GPU에 맞는 PyTorch를 추가하여 학습, 내보내기, 동영상, safetensors 모델, 더 많은 이미지 생성 기능을 사용할 수 있게 합니다. 수 GB(디스크 공간 5GB 이상)를 다운로드하고 서버를 다시 시작합니다. 채팅, 모델, 설정은 유지됩니다. 몇 분 정도 걸릴 수 있습니다.",
-        confirmDescriptionMlx:
-          "이 가벼운 설치는 GGUF/MLX 모델을 실행합니다. 전체 설치는 이 컴퓨터의 GPU에 맞는 PyTorch를 추가하여 학습, 내보내기, 동영상, safetensors 모델, 더 많은 이미지 생성 기능을 사용할 수 있게 합니다. 수 GB(디스크 공간 5GB 이상)를 다운로드하고 서버를 다시 시작합니다. 채팅, 모델, 설정은 유지됩니다. 몇 분 정도 걸릴 수 있습니다.",
+          "학습, 내보내기, 동영상, 빠른 이미지 생성에는 PyTorch가 필요하며, PyTorch에는 디스크 공간 5 GB가 필요합니다.",
         confirmDescriptionCpu:
-          "이 가벼운 설치는 GGUF 모델을 실행합니다. 이 컴퓨터에서 지원되는 GPU를 찾지 못했으므로 전체 설치는 CPU용 PyTorch를 추가하여 CPU에서 학습할 수 있게 합니다. CPU 학습은 GPU 학습보다 훨씬 느립니다. 디스크 공간이 5GB 이상 필요하며 서버를 다시 시작합니다. 채팅, 모델, 설정은 유지됩니다. 몇 분 정도 걸릴 수 있습니다.",
+          "이 컴퓨터의 CPU로 학습하려면 PyTorch가 필요하며, PyTorch에는 디스크 공간 5 GB가 필요합니다. 그래픽 카드보다 훨씬 느립니다.",
         runCommand: "Unsloth를 종료한 다음 설치된 컴퓨터에서 다음 명령을 실행하세요:",
-        confirmAction: "업그레이드",
+        modelTitle: "이 모델에는 PyTorch가 필요합니다",
+        modelDescription: "PyTorch는 디스크 공간 5 GB를 사용합니다. GGUF 버전은 PyTorch 없이 작동합니다.",
+        modelDescriptionNoGguf: "PyTorch는 디스크 공간 5 GB를 사용합니다. 이 모델에는 GGUF 버전이 없습니다.",
+        useGguf: "GGUF 사용",
+        installPyTorch: "PyTorch 설치",
         keywords:
           "full install upgrade 설치 유형 전체 설치 업그레이드 채팅 전용 chat only gguf add training 학습 훈련 train fine-tune pytorch torch 내보내기 동영상 이미지 생성 safetensors",
       },
@@ -3940,6 +3948,15 @@ export const ko = {
       monitorWindowOff: "끔",
       monitorRefresh: "새로고침 빈도",
       monitorRefreshDescription: "빈도를 낮추면 원격 연결에서 CPU와 네트워크를 덜 사용합니다.",
+      monitorHistoryShort: "기록 저장",
+      monitorHistory: "백그라운드에서 기록 저장",
+      monitorHistoryDescription: "Unsloth가 실행되는 동안 모니터를 열지 않아도 {seconds}초마다 측정하고 {days}일 동안 보관합니다. CPU를 조금 사용하며 일부 노트북에서는 GPU가 절전 상태로 들어가지 못할 수 있습니다.",
+      monitorHistorySaved: "저장된 기록",
+      monitorHistorySavedDescription: "{date}부터 {size}",
+      monitorHistoryClear: "지우기",
+      monitorHistoryClearTitle: "저장된 기록을 지울까요?",
+      monitorHistoryClearDescription: "기록된 측정값이 모두 삭제됩니다. 되돌릴 수 없습니다.",
+      monitorHistoryError: "모니터 기록을 업데이트할 수 없습니다",
       monitorWindowUnit: "분",
       showFloatingWindow: "플로팅 창 표시",
       showFloatingWindowDescription: "Unsloth 위에 CPU, RAM, GPU 사용량을 계속 표시합니다.",
@@ -9631,7 +9648,7 @@ export const ko = {
     },
     announcement: {
       title: "새로운 사이드 패널을 만나 보세요",
-      createTitle: "새로워진 이미지, 오디오, 동영상",
+      createTitle: "Unsloth Creative Studio를 만나 보세요",
       learnMore: "자세히 알아보기",
       description: "채팅 바로 옆에서 웹을 탐색하고, 파일을 열고, 각 단계를 확인하세요.",
       editsTitle: "검토, 커밋, 푸시",

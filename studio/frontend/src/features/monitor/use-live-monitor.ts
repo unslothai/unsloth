@@ -15,6 +15,7 @@ import { monitorGpus } from "@/components/monitor-cards";
 import { type SystemInfoResponse, fetchSystemInfo } from "@/hooks/use-system";
 import { useCallback, useEffect, useState } from "react";
 import { create } from "zustand";
+import { historyAvailable, useMonitorHistoryStore } from "./history-store";
 import {
   type GpuSample,
   type LiveCounters,
@@ -56,6 +57,7 @@ let accountGeneration = 0;
 function resetAccount() {
   accountGeneration++;
   useLiveMonitorStore.setState(useLiveMonitorStore.getInitialState(), true);
+  useMonitorHistoryStore.setState(({ cleared }) => ({ status: null, cleared: cleared + 1 }));
 }
 if (typeof window !== "undefined") {
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, resetAccount);
@@ -131,7 +133,11 @@ async function poll(intervalMs: number, active: () => boolean, continuous: boole
     (!continuous || isPollingGap(measured - before.t, intervalMs, lastIntervalMs));
   lastIntervalMs = intervalMs;
   const { windowMs, customMinutes } = useMonitorWindowStore.getState();
-  const windowSeconds = selectedWindowMs(windowMs, customMinutes) / 1000;
+  const hasHistory = historyAvailable(
+    useMonitorHistoryStore.getState().status,
+  );
+  const windowSeconds =
+    selectedWindowMs(windowMs, customMinutes, hasHistory) / 1000;
   // The store may retain the prior response after a failed poll. Only a
   // continuous activity sample can start a new token-counting interval.
   const since =

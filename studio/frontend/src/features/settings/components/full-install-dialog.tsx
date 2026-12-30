@@ -16,34 +16,44 @@ import { fullInstallCommand } from "@/hooks/tauri-repair-context";
 import { useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
 import { useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
+import type { PyTorchModelPick } from "@/lib/full-install-prompt";
 import { type ReactElement, useState } from "react";
 import { CommandBlock } from "./agent-command-block";
 import { SettingsRow } from "./settings-row";
 
 export function FullInstallDialog({
   open,
+  model,
   onOpenChange,
   onConfirm,
 }: {
   open: boolean;
+  model?: PyTorchModelPick;
   onOpenChange: (open: boolean) => void;
   onConfirm: () => void;
 }): ReactElement {
   const t = useT();
   const cpuTraining = usePlatformStore((s) => s.cpuTraining);
   const deviceType = usePlatformStore((s) => s.deviceType);
-  const servesMlx = useServesMlx();
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-md">
         <DialogHeader>
-          <DialogTitle>{t("settings.general.fullInstall.confirmTitle")}</DialogTitle>
+          <DialogTitle>
+            {t(
+              model
+                ? "settings.general.fullInstall.modelTitle"
+                : "settings.general.fullInstall.confirmTitle",
+            )}
+          </DialogTitle>
           <DialogDescription>
             {t(
-              cpuTraining
-                ? "settings.general.fullInstall.confirmDescriptionCpu"
-                : servesMlx
-                  ? "settings.general.fullInstall.confirmDescriptionMlx"
+              model
+                ? model.useGguf
+                  ? "settings.general.fullInstall.modelDescription"
+                  : "settings.general.fullInstall.modelDescriptionNoGguf"
+                : cpuTraining
+                  ? "settings.general.fullInstall.confirmDescriptionCpu"
                   : "settings.general.fullInstall.confirmDescription",
             )}
           </DialogDescription>
@@ -57,18 +67,30 @@ export function FullInstallDialog({
           </div>
         )}
         <DialogFooter>
+          {model?.useGguf && (
+            <Button
+              variant="outline"
+              onClick={() => {
+                onOpenChange(false);
+                model.useGguf?.();
+              }}
+            >
+              {t("settings.general.fullInstall.useGguf")}
+            </Button>
+          )}
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             {t(isTauri ? "common.cancel" : "common.close")}
           </Button>
           {isTauri && (
             <Button
+              variant="dark"
               onClick={() => {
                 // Closed first, or it would sit on top of the progress screen.
                 onOpenChange(false);
                 onConfirm();
               }}
             >
-              {t("settings.general.fullInstall.confirmAction")}
+              {t("settings.general.fullInstall.installPyTorch")}
             </Button>
           )}
         </DialogFooter>

@@ -1607,6 +1607,8 @@ export const tr = {
       translate: "Çeviri",
       characters: "Karakterler",
       monitor: "İzleme",
+      usage: "Kullanım",
+      usageDetails: "Kullanım ayrıntılarını gör",
       assistants: "Asistanlar",
       imagesDescription: "Görsel üret",
       videoDescription: "Video üret",
@@ -2561,6 +2563,10 @@ export const tr = {
         searchChats: {
           label: "Sohbetlerde ara",
           description: "Sohbet arama penceresini açın",
+        },
+        openAudioTools: {
+          label: "Ses araçları",
+          description: "Tüm ses araçlarının listesini aç",
         },
         openMcpServers: {
           label: "MCP sunucuları",
@@ -3705,15 +3711,17 @@ export const tr = {
         descriptionCpu:
           "Hafif kurulum (GGUF). Desteklenen bir GPU bulunamadı, bu nedenle tam kurulum CPU üzerinde eğitim ekler.",
         action: "Tam kuruluma yükselt",
-        confirmTitle: "Tam kuruluma yükseltilsin mi?",
+        confirmTitle: "PyTorch’un yüklenmesi gerekiyor",
         confirmDescription:
-          "Bu hafif kurulum GGUF modellerini çalıştırır. Tam kurulum, bu makinenin GPU'su için PyTorch ekler; bu da eğitimi, dışa aktarmayı, videoyu, safetensors modellerini ve ek görüntü üretme özelliklerini etkinleştirir. Birkaç gigabayt indirir (en az 5 GB disk alanı) ve sunucuyu yeniden başlatır. Sohbetler, modeller ve ayarlar korunur. Bu işlem birkaç dakika sürebilir.",
-        confirmDescriptionMlx:
-          "Bu hafif kurulum GGUF/MLX modellerini çalıştırır. Tam kurulum, bu makinenin GPU'su için PyTorch ekler; bu da eğitimi, dışa aktarmayı, videoyu, safetensors modellerini ve ek görüntü üretme özelliklerini etkinleştirir. Birkaç gigabayt indirir (en az 5 GB disk alanı) ve sunucuyu yeniden başlatır. Sohbetler, modeller ve ayarlar korunur. Bu işlem birkaç dakika sürebilir.",
+          "Eğitim, dışa aktarma, video ve hızlı görüntü oluşturma için 5 GB disk alanı kaplayan PyTorch gerekir.",
         confirmDescriptionCpu:
-          "Bu hafif kurulum GGUF modellerini çalıştırır. Bu makinede desteklenen bir GPU bulunamadı, bu nedenle tam kurulum CPU için PyTorch ekler; bu da CPU üzerinde eğitimi etkinleştirir. CPU üzerinde eğitim, GPU'ya göre çok daha yavaştır. En az 5 GB disk alanı gerektirir ve sunucuyu yeniden başlatır. Sohbetler, modeller ve ayarlar korunur. Bu işlem birkaç dakika sürebilir.",
+          "Bu bilgisayarın CPU’sunda eğitim için 5 GB disk alanı kaplayan PyTorch gerekir. Ekran kartına göre çok daha yavaştır.",
         runCommand: "Unsloth'tan çıkın, ardından bunu yüklü olduğu bilgisayarda çalıştırın:",
-        confirmAction: "Yükselt",
+        modelTitle: "Bu model PyTorch gerektiriyor",
+        modelDescription: "PyTorch 5 GB disk alanı kaplar. GGUF sürümü onsuz çalışır.",
+        modelDescriptionNoGguf: "PyTorch 5 GB disk alanı kaplar. Bu modelin GGUF sürümü yok.",
+        useGguf: "GGUF kullan",
+        installPyTorch: "PyTorch’u yükle",
         keywords:
           "tam kurulum yükselt kurulum türü yalnızca sohbet gguf eğitim eğit ince ayar pytorch torch dışa aktar video görüntü üretme safetensors full install upgrade chat only training fine-tune export image generation",
       },
@@ -4161,6 +4169,15 @@ export const tr = {
       monitorWindowOff: "Kapalı",
       monitorRefresh: "Yenileme hızı",
       monitorRefreshDescription: "Daha yavaş hızlar, uzak bağlantıda daha az CPU ve ağ kullanır.",
+      monitorHistoryShort: "Geçmişi kaydet",
+      monitorHistory: "Geçmişi arka planda kaydet",
+      monitorHistoryDescription: "Unsloth çalışırken hiçbir monitör açık olmasa bile {seconds} saniyede bir ölçüm alır ve {days} gün saklar. Biraz CPU kullanır ve bazı dizüstü bilgisayarlarda GPU'nun uyumasını engelleyebilir.",
+      monitorHistorySaved: "Kayıtlı geçmiş",
+      monitorHistorySavedDescription: "{date} tarihinden beri {size}",
+      monitorHistoryClear: "Temizle",
+      monitorHistoryClearTitle: "Kayıtlı geçmiş temizlensin mi?",
+      monitorHistoryClearDescription: "Kaydedilen tüm ölçümler silinir. Bu işlem geri alınamaz.",
+      monitorHistoryError: "Monitör geçmişi güncellenemedi",
       monitorWindowUnit: "dk",
       showFloatingWindow: "Kayan pencereyi göster",
       showFloatingWindowDescription:
@@ -10093,7 +10110,7 @@ export const tr = {
     },
     announcement: {
       title: "Yeni yan panelle tanışın",
-      createTitle: "Görsel, ses ve video, yeniden tasarlandı",
+      createTitle: "Unsloth Creative Studio ile tanışın",
       learnMore: "Daha fazla bilgi",
       description: "Web'de gezinin, dosyaları açın ve her adımı sohbetinizin hemen yanında izleyin.",
       editsTitle: "İnceleyin, commit ve push edin",

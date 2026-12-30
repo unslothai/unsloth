@@ -1565,6 +1565,8 @@ export const sv = {
       translate: "Översätt",
       characters: "Karaktärer",
       monitor: "Övervakning",
+      usage: "Användning",
+      usageDetails: "Visa användningsdetaljer",
       assistants: "Assistenter",
       imagesDescription: "Generera bilder",
       videoDescription: "Generera videor",
@@ -2510,6 +2512,10 @@ export const sv = {
         searchChats: {
           label: "Sök chattar",
           description: "Öppna dialogen för chattsökning",
+        },
+        openAudioTools: {
+          label: "Ljudverktyg",
+          description: "Öppna listan över alla ljudverktyg",
         },
         openMcpServers: {
           label: "MCP-servrar",
@@ -3648,15 +3654,18 @@ export const sv = {
         descriptionCpu:
           "Lätt installation (GGUF). Ingen GPU som stöds hittades, så den fullständiga installationen lägger till träning på CPU:n.",
         action: "Uppgradera till fullständig installation",
-        confirmTitle: "Uppgradera till den fullständiga installationen?",
+        confirmTitle: "PyTorch behöver installeras",
         confirmDescription:
-          "Den här lätta installationen kör GGUF-modeller. Den fullständiga installationen lägger till PyTorch för den här datorns GPU, vilket aktiverar träning, export, video, safetensors-modeller och fler funktioner för bildgenerering. Den laddar ner flera gigabyte (minst 5 GB diskutrymme) och startar om servern. Chattar, modeller och inställningar behålls. Det kan ta flera minuter.",
-        confirmDescriptionMlx:
-          "Den här lätta installationen kör GGUF/MLX-modeller. Den fullständiga installationen lägger till PyTorch för den här datorns GPU, vilket aktiverar träning, export, video, safetensors-modeller och fler funktioner för bildgenerering. Den laddar ner flera gigabyte (minst 5 GB diskutrymme) och startar om servern. Chattar, modeller och inställningar behålls. Det kan ta flera minuter.",
+          "Träning, export, video och snabb bildgenerering behöver PyTorch, som tar 5 GB diskutrymme.",
         confirmDescriptionCpu:
-          "Den här lätta installationen kör GGUF-modeller. Ingen GPU som stöds hittades på den här datorn, så den fullständiga installationen lägger till PyTorch för CPU:n, vilket aktiverar träning på CPU:n. Träning på CPU är mycket långsammare än på GPU. Den kräver minst 5 GB diskutrymme och startar om servern. Chattar, modeller och inställningar behålls. Det kan ta flera minuter.",
+          "Träning på den här datorns CPU behöver PyTorch, som tar 5 GB diskutrymme. Det går mycket långsammare än på ett grafikkort.",
         runCommand: "Avsluta Unsloth och kör sedan detta på datorn där det är installerat:",
-        confirmAction: "Uppgradera",
+        modelTitle: "Den här modellen behöver PyTorch",
+        modelDescription: "PyTorch tar 5 GB diskutrymme. GGUF-versionen fungerar utan.",
+        modelDescriptionNoGguf:
+          "PyTorch tar 5 GB diskutrymme. Den här modellen har ingen GGUF-version.",
+        useGguf: "Använd GGUF",
+        installPyTorch: "Installera PyTorch",
         keywords:
           "full install upgrade installationstyp fullständig installation uppgradera endast chatt chat only gguf add training träning träna train fine-tune pytorch torch export video bildgenerering safetensors",
       },
@@ -4095,6 +4104,15 @@ export const sv = {
       monitorWindowOff: "Av",
       monitorRefresh: "Uppdateringsfrekvens",
       monitorRefreshDescription: "Lägre frekvens använder mindre CPU och nätverk över en fjärranslutning.",
+      monitorHistoryShort: "Spela in historik",
+      monitorHistory: "Spela in historik i bakgrunden",
+      monitorHistoryDescription: "Gör en mätning var {seconds}:e sekund medan Unsloth körs, även utan öppen övervakare, och sparar den i {days} dagar. Använder lite CPU och kan hålla GPU:n vaken i vissa bärbara datorer.",
+      monitorHistorySaved: "Sparad historik",
+      monitorHistorySavedDescription: "{size} sedan {date}",
+      monitorHistoryClear: "Rensa",
+      monitorHistoryClearTitle: "Rensa sparad historik?",
+      monitorHistoryClearDescription: "Alla inspelade mätningar raderas. Det går inte att ångra.",
+      monitorHistoryError: "Det gick inte att uppdatera övervakningshistoriken",
       monitorWindowUnit: "min",
       showFloatingWindow: "Visa flytande fönster",
       showFloatingWindowDescription: "Håll CPU-, RAM- och GPU-användning synlig ovanpå Unsloth.",
@@ -9944,7 +9962,7 @@ export const sv = {
     },
     announcement: {
       title: "Möt den nya sidopanelen",
-      createTitle: "Bilder, ljud och video, helt nytänkta",
+      createTitle: "Möt Unsloth Creative Studio",
       learnMore: "Läs mer",
       description: "Surfa på webben, öppna filer och följ varje steg, precis bredvid chatten.",
       editsTitle: "Granska, committa och pusha",
