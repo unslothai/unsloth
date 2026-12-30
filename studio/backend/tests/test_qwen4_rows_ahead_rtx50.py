@@ -9,10 +9,15 @@ import pytest
 pytestmark = pytest.mark.xdist_group("qwen4_rows_ahead_rtx50")
 
 ENV = "LLAMA_ROWS_AHEAD"
+STEP = "UNSLOTH_CUDA_QWEN4_STEP_KERNELS"
 WITH = {
     "auto": {},
     "q8": {"kv": "q8_0"},
     "desktop": {"free_mib": 30_000},
+    "no_drafter": {"spec": "off"},
+    "ngram": {"spec": "ngram-mod"},
+    "ctx256k": {"ctx": 262_144},
+    "no_step_kernels": {"env": {STEP: "off"}},
 }
 WITHOUT = {
     "wsl": {"wsl": True},
@@ -74,3 +79,10 @@ def test_other_launches_do_not_move(plans, name):
     new, old = plans[name]
     assert ENV not in new[0]["env_added"]
     assert new[2] == old[2]
+
+
+def test_the_launches_without_a_drafter_are_real(plans):
+    for name in ("no_drafter", "ngram"):
+        assert not [x for x in plans[name][0][0]["argv"] if "mtp" in x or "dflash" in x]
+    argv = plans["ctx256k"][0][0]["argv"]
+    assert argv[argv.index("-c") + 1] == "262144"
