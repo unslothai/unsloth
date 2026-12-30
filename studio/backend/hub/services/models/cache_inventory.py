@@ -1382,6 +1382,24 @@ def _cached_model_local_metadata(repo_path: Path, snapshot: Optional[Path] = Non
     return result
 
 
+def _hosted_files_payload(repo_info, snapshot: Optional[Path]) -> Optional[_CachedNonGgufPayload]:
+    """A pipeline whose folder holds only settings, because every weight comes from its FP8 / INT8 repo."""
+    from core.inference.diffusion_prequant import cached_hosted_files_are_the_model
+
+    if not hf_cache_scan.snapshot_has_pipeline_index(snapshot):
+        return None
+    if not cached_hosted_files_are_the_model(repo_info.repo_id):
+        return None
+    return _CachedNonGgufPayload(
+        size_bytes = repo_unique_size_bytes(repo_info),
+        has_runnable_weights = True,
+        model_format = "safetensors",
+        last_modified = float(getattr(repo_info, "last_modified", 0.0) or 0.0),
+        payload_snapshot = snapshot,
+        payload_snapshots = _resolved_snapshot_ids([snapshot]),
+    )
+
+
 def _scan_cached_models(
     *, cache_scans: Optional[list] = None, active_hub_cache: Optional[Path] = None
 ) -> list[dict]:
@@ -1432,6 +1450,8 @@ def _scan_cached_models(
                     continue
                 has_main_gguf = _repo_has_gguf_files(repo_info)
                 payload = _repo_non_gguf_model_payload(repo_info)
+                if not has_main_gguf and not payload.has_runnable_weights:
+                    payload = _hosted_files_payload(repo_info, snapshot_path) or payload
                 if payload.size_bytes == 0:
                     if has_main_gguf:
                         skipped_gguf += 1
@@ -1460,7 +1480,10 @@ def _scan_cached_models(
                 base_pipeline = (
                     artifact_checkpoint
                     and hf_cache_scan.snapshot_has_pipeline_index(load_snapshot)
-                    and not hf_cache_scan.snapshot_pipeline_missing_denoiser(load_snapshot)
+                    and (
+                        not hf_cache_scan.snapshot_pipeline_missing_denoiser(load_snapshot)
+                        or _prequant_stands_in(repo_id)
+                    )
                 )
                 cached_id = repo_id
                 if base_pipeline:
@@ -1501,6 +1524,7 @@ def _scan_cached_models(
                     and hf_cache_scan.snapshot_pipeline_missing_denoiser(load_snapshot)
                     # A cached FP8/INT8 prequant supplies the denoiser only for loads by repo id, not by path.
                     and not (identity.load_id == cached_id and _prequant_stands_in(cached_id))
+                    and not (base_pipeline and _prequant_stands_in(repo_id))
                 ) or hf_cache_scan.snapshot_is_encoder_companion(
                     cached_id, repo_path, load_snapshot
                 )

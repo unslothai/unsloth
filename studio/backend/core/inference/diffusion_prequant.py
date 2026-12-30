@@ -2158,9 +2158,10 @@ def cached_prequant_stands_in(repo_id: str) -> bool:
         from .diffusion_families import detect_family, family_prequant_repo
 
         fam = detect_family(repo_id)
-        if fam is None:
-            return False
         live = next((root for root in _twin_cache_roots(None) if root), None)
+        if fam is None:
+            from .video_denoiser_prequant import cached_denoisers_stand_in
+            return cached_denoisers_stand_in(repo_id, cache_dir = live)
         schemes = dict.fromkeys(
             [scheme for scheme, _repo in getattr(fam, "prequant_repos", ())]
             + [scheme for _base, scheme, _repo in getattr(fam, "prequant_variant_repos", ())]
@@ -2188,6 +2189,22 @@ def cached_prequant_stands_in(repo_id: str) -> bool:
     finally:
         _LOCAL_FILES_ONLY.reset(local_only)
     return False
+
+
+def cached_hosted_files_are_the_model(repo_id: str) -> bool:
+    """Whether a base repo without one weight file of its own (Qwen-Image-2.1) is complete all the same: denoiser and
+    text encoder lie in its FP8 / INT8 repo."""
+    if not cached_prequant_stands_in(repo_id):
+        return False
+    from .diffusion_families import detect_family
+
+    fam = detect_family(repo_id)
+    return fam is not None and any(
+        "text_encoder" in name and name.endswith(".safetensors")
+        for row in fam.te_prequant_repos
+        for snapshot in _cached_snapshot_dirs(row[2])
+        for name in os.listdir(snapshot)
+    )
 
 
 def cached_checkpoint_path(
