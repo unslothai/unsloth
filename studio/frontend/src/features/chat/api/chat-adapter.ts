@@ -1152,7 +1152,6 @@ function collectTextParts(message: RunMessage): string[] {
     }
   }
 
-  // A reload stores a wordless message as one empty text part.
   return textParts.filter(Boolean);
 }
 

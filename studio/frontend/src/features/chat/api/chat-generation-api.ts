@@ -193,7 +193,6 @@ export function isLegacyFallbackChatGenerationAdmissionError(
 async function json<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => null);
   if (!response.ok) {
-    // Only these 422s (an older schema rejecting newer inputs) fall back.
     const issues = Array.isArray(body?.detail) ? body.detail : [];
     throw new ChatGenerationApiError(
       formatApiErrorBody(body) ??
