@@ -2466,13 +2466,13 @@ def _one_launch_first(X, quant_state):
         return False
     if getattr(_DRIVER.get("helper"), "IN_USE", False):
         return True
-    card = _SHIM_CARD.get(X.device.index)
-    if (
-        card == 120
-    ):  # RTX 5060 Ti: the largest layers of 8B and larger models are faster in _gemv_rows
-        rows = X.shape[0]
+    card, rows = _SHIM_CARD.get(X.device.index), X.shape[0]
+    # T4, RTX 5060 Ti: with few rows the largest layers are faster in _gemv_rows.
+    if card in (75, 120):
         N, K = quant_state.shape
-        return rows > 3 or min(N, K) < 4096 or (rows == 3 and not (K == 4096 and N >= 3 * K))
+        if rows == 2:
+            return min(N, K) < 4096
+        return not (card == 120 and rows == 3 and K == 4096 and N >= 3 * K)
     return card == 86
 
 

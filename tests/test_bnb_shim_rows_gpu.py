@@ -357,7 +357,7 @@ def test_two_to_four_answers_take_the_faster_kernel_of_the_card():
     )
     today, all_new = ["....."] * 3, ["xxxxx"] * 3
     assert out == {
-        "75": today,
+        "75": ["xx...", "xxxxx", "xxxxx"],
         "80": today,
         "86": all_new,
         "89": today,
