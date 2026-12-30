@@ -11507,14 +11507,44 @@ def _published_arm64_cuda_lines(
 NO_CUDA_PREBUILT_NOTICE = "no CUDA prebuilt for the NVIDIA card: "
 
 
+_NVIDIA_VULKAN_LIBRARY_DIRS = ("/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib")
+
+
+def _packages_nvidia_vulkan_lacks() -> list[str]:
+    """NVIDIA's Vulkan driver finds no card without these; servers and containers often lack them."""
+    if not any(
+        os.path.exists(f"{folder}/libGLX_nvidia.so.0") for folder in _NVIDIA_VULKAN_LIBRARY_DIRS
+    ):
+        return []
+    import ctypes
+
+    missing = []
+    for library, package in (
+        ("libvulkan.so.1", "libvulkan1"),
+        ("libEGL.so.1", "libegl1"),
+        ("libXext.so.6", "libxext6"),
+    ):
+        try:
+            ctypes.CDLL(library)
+        except OSError:
+            missing.append(package)
+    return missing
+
+
 def _old_driver_hint(host: HostInfo) -> str | None:
     """For the engine list in Settings and the summary of setup.sh."""
     if not host.has_usable_nvidia or not driver_below_cuda_prebuilt_floor(host):
         return None
     version = ".".join(map(str, host.driver_cuda_version[:2]))
+    packages = _packages_nvidia_vulkan_lacks() if host.is_linux and host.is_x86_64 else []
+    vulkan = (
+        f", or install {' '.join(packages)} (names on Ubuntu / Debian) to use the card through Vulkan"
+        if packages
+        else ""
+    )
     return (
         f"the NVIDIA driver on this computer supports CUDA {version}, and the CUDA build needs "
-        "12.4: update the driver to version 550 or newer, then run 'unsloth studio update'"
+        f"12.4: update the driver to version 550 or newer{vulkan}, then run 'unsloth studio update'"
     )
 
 

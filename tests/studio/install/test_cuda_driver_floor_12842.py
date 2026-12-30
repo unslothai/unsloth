@@ -395,6 +395,35 @@ def test_settings_name_the_driver_that_brings_cuda_back(system):
     assert m._old_driver_hint(host(system, None)) is None
 
 
+@pytest.mark.parametrize(
+    "driver_library, absent, named",
+    [
+        (True, {"libEGL.so.1", "libXext.so.6"}, "or install libegl1 libxext6 "),
+        (True, set(), None),
+        # A driver without its Vulkan half: these packages would not help.
+        (False, {"libEGL.so.1", "libXext.so.6"}, None),
+    ],
+)
+def test_the_sentence_names_the_packages_vulkan_lacks(
+    monkeypatch, tmp_path, driver_library, absent, named
+):
+    import ctypes
+
+    if driver_library:
+        (tmp_path / "libGLX_nvidia.so.0").touch()
+
+    def load(name, *_args, **_kwargs):
+        if name in absent:
+            raise OSError(name)
+
+    monkeypatch.setattr(ctypes, "CDLL", load)
+    monkeypatch.setattr(m, "_NVIDIA_VULKAN_LIBRARY_DIRS", (str(tmp_path),))
+    hint = m._old_driver_hint(host("Linux", (12, 2)))
+    assert "550 or newer" in hint
+    assert (named in hint) if named else ("install" not in hint)
+    assert "install" not in m._old_driver_hint(host("Windows", (12, 2)))
+
+
 def test_setup_names_the_driver_when_only_the_source_build_is_left(tmp_path, monkeypatch, capfd):
     """setup.sh prints the sentence after this marker when its build ends on the processor."""
     monkeypatch.setattr(m, "detect_host", lambda *a, **k: host("Linux", (12, 2)))
