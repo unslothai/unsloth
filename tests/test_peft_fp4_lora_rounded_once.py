@@ -233,6 +233,9 @@ def test_tensor_parallel_shard_rounds_once_as_one_gpu(kind, base_bias):
     shard = tp._tp_projection_compute(layer, x)
     got = (shard, *torch.autograd.grad(shard, [x, *params], dy))
     assert all(torch.equal(a, b) for a, b in zip(got, want))
+    if not tp._TP_LORA_NO_COMPILED_ADDMM:
+        run = torch.compile(tp._tp_projection_compute, backend = "aot_eager", fullgraph = True)
+        assert torch.equal(run(layer, x), one)
 
 
 def test_compiled_grad_enabled_matmul_lora_nvfp4_rounds_once():

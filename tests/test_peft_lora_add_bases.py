@@ -153,6 +153,8 @@ def test_tensor_parallel_keeps_a_small_lora(tensors, monkeypatch, kind):
         monkeypatch.setattr(BNB, "_eligible", lambda *_: True)
         monkeypatch.setattr(BNB, "_ROCM", False)
         monkeypatch.setattr(BNB, "_BNB_FUSED", False)
+        for name in ("_TRACE", "_CACHEABLE", "_TRACE_BF16"):
+            monkeypatch.setattr(BNB, name, True)
         monkeypatch.setattr(BNB._U, "fast_dequantize", lambda weight, qs, dtype: w)
         bnb = pytest.importorskip("bitsandbytes")
         monkeypatch.setattr(bnb, "matmul_4bit", lambda x, *args, **kwargs: x @ w.t())
@@ -164,9 +166,9 @@ def test_tensor_parallel_keeps_a_small_lora(tensors, monkeypatch, kind):
         local._unsloth_lora_add = lambda rows: lambda delta: torch.addmm(delta, rows, w.t())
         monkeypatch.setattr(tp, "_local_base", lambda base: local)
 
-    def kept():
+    def kept(compute = tp._tp_projection_compute):
         rows = x.clone().requires_grad_(True)
-        y = tp._tp_projection_compute(layer, rows)
+        y = compute(layer, rows)
         assert y.shape == (2, M // 2, N) and y.dtype is BF16
         dx, da, db = torch.autograd.grad(y, (rows, A, B), dy.view_as(y))
         flat, d = x.view(-1, K).float(), 2 * dy.float()
@@ -181,6 +183,10 @@ def test_tensor_parallel_keeps_a_small_lora(tensors, monkeypatch, kind):
         return float(((change * term).sum() / term.square().sum()).detach())
 
     assert 0.9 < kept() < 1.1
+    if not tp._TP_LORA_NO_COMPILED_ADDMM:
+        # A graph break in every projection made a compiled block save more and run slower.
+        compiled = torch.compile(tp._tp_projection_compute, backend = "aot_eager", fullgraph = True)
+        assert 0.9 < kept(compiled) < 1.1
     monkeypatch.setattr(BNB._U, "LORA_FUSED_PASSES", False)  # GRPO with vLLM: the sampler's order
     assert kept() < 0.6
 

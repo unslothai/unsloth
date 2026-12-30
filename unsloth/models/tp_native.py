@@ -1677,6 +1677,8 @@ def _replicate_grad(grad):
 
 
 def _is_params4bit(t):
+    if type(t) in (torch.Tensor, nn.Parameter):
+        return False  # walking the bases of these two breaks a compiled block
     return any(cls.__name__ == "Params4bit" for cls in type(t).__mro__)
 
 
@@ -3866,6 +3868,12 @@ def _mixed_dtype_linear(x, W, bias):
 _TP_LORA_FIRST = os.environ.get("UNSLOTH_LORA_FIRST_PEFT", "1") != "0"
 
 
+class _Shard:
+    """This rank's part of a packed layer, as its kernels read it; a SimpleNamespace would break compiled blocks."""
+
+    bias = None
+
+
 def _tp_lora_first(self, base, W, x, bias, rows):
     """This rank's base + LoRA product, rounded once as on one GPU; None: the base output is rounded before the LoRA."""
     utils = sys.modules.get("unsloth.kernels.utils")
@@ -3896,33 +3904,29 @@ def _tp_lora_first(self, base, W, x, bias, rows):
     if local is not None:
         packed = True
         add = getattr(local, "_unsloth_lora_add", None)
+        add = None if add is None else add(x2)
     elif "_unsloth_tp_packed4" in base.__dict__:
         packed = True
-        P, S = _packed4_operands(base)
-        shard = types.SimpleNamespace(
-            weight_packed = P,
-            weight_scale = S,
-            in_features = P.shape[1] * 2,
-            compute_dtype = getattr(base, "compute_dtype", None),
-        )
+        shard = _Shard()
+        shard.weight_packed, shard.weight_scale = _packed4_operands(base)
+        shard.in_features = shard.weight_packed.shape[1] * 2
+        shard.compute_dtype = getattr(base, "compute_dtype", None)
         if base.__dict__["_unsloth_tp_packed4"][0] == "nvfp4":
             shard.weight_global_scale = _frozen_local(base.weight_global_scale)
             shard._unsloth_nvfp4_dtype = base.__dict__.get("_unsloth_nvfp4_dtype", torch.bfloat16)
         add = getattr(type(base), "_unsloth_lora_add", None)
-        add = None if add is None else functools.partial(add, shard)
+        add = None if add is None else add(shard, x2)
     elif "_unsloth_tp_fp8" in base.__dict__:
         return None
     elif _is_params4bit(W):
         from ..kernels.bnb_override import _nf4_lora_add
 
         packed = True
-        shard = types.SimpleNamespace(
-            weight = W,
-            bias = None,
-            compute_dtype = getattr(base, "compute_dtype", None),
-            compute_type_is_set = getattr(base, "compute_type_is_set", False),
-        )
-        add = functools.partial(_nf4_lora_add, shard)
+        shard = _Shard()
+        shard.weight = W
+        shard.compute_dtype = getattr(base, "compute_dtype", None)
+        shard.compute_type_is_set = getattr(base, "compute_type_is_set", False)
+        add = _nf4_lora_add(shard, x2)
     elif (
         _is_float8_linear(base)
         or W.requires_grad
@@ -3931,10 +3935,8 @@ def _tp_lora_first(self, base, W, x, bias, rows):
         or not (W.dtype is dtype or (autocast and W.dtype is torch.float32))
     ):
         return None
-    if packed:
-        add = None if add is None else add(x2)
-        if add is None:
-            return None
+    if packed and add is None:
+        return None
     delta = None if bias is None else bias.to(dtype)
     for adapter in adapters:
         A = _local(lora_A[adapter].weight).to(dtype)
