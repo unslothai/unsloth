@@ -12,7 +12,7 @@ from _playwright_robust import library_media_item
 from playwright_image_model_footprint import BASE_URL, _api_payload, _json
 
 
-WALL_VIEW = json.dumps({"state": {"single": {"image": False, "video": False}}, "version": 4})
+SINGLE_VIEW = json.dumps({"state": {"single": {"image": True, "video": False}}, "version": 5})
 
 
 def main() -> None:
@@ -51,9 +51,9 @@ def main() -> None:
             context.add_init_script(
                 "localStorage.setItem('unsloth_auth_token', 'rendered-ui-test');"
             )
-            if view == "wall":
+            if view == "single":
                 context.add_init_script(
-                    f"localStorage.setItem('unsloth_create_view', {json.dumps(WALL_VIEW)});"
+                    f"localStorage.setItem('unsloth_create_view', {json.dumps(SINGLE_VIEW)});"
                 )
 
             def route_request(route: Route) -> None:
@@ -82,7 +82,7 @@ def main() -> None:
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(f"{BASE_URL}/images", wait_until = "domcontentloaded")
             tiles = page.locator("[data-wall-id] [data-open]")
-            # Images opens on the newest picture alone, or on the wall for whoever chose it.
+            # Images defaults to the grid. A saved single view opens the newest image alone.
             expect(tiles).to_have_count(2 if view == "wall" else 1, timeout = 30_000)
             expect(page.get_by_test_id("single-stage")).to_have_count(0 if view == "wall" else 1)
             recipe = page.get_by_role("button", name = "Recipe", exact = True)
