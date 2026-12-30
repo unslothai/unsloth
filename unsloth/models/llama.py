@@ -3751,9 +3751,11 @@ def _layered_request_matches_adapter(
 ):
     """Whether a str target with layers, which the first call stored as exact names, matches the wrapped modules."""
     from peft.tuners.tuners_utils import BaseTunerLayer
+    from ..import_fixes import expert_targets_not_excluded
     from .vision import _regex_targets_as_names, _target_parameters_in_layers
 
     base = model.get_base_model()
+    user_given = target_parameters is not None
     adapters = {name for name, module in base.named_modules() if isinstance(module, BaseTunerLayer)}
 
     def _inside_adapter(name):
@@ -3783,7 +3785,13 @@ def _layered_request_matches_adapter(
         target_parameters = get_moe_target_parameters(base, target_modules)
     stored_parameters = set(model.peft_config["default"].target_parameters or [])
     requested_parameters = set(
-        _target_parameters_in_layers(base, target_parameters, layers_to_transform, layers_pattern)
+        expert_targets_not_excluded(
+            base,
+            _target_parameters_in_layers(
+                base, target_parameters, layers_to_transform, layers_pattern
+            ),
+            None if user_given else exclude_modules,
+        )
         or []
     )
     return (
@@ -5964,11 +5972,15 @@ class FastLlamaModel:
             )
         elif hasattr(model, "_need_to_train_embeddings"):
             _embed_already_trained = train_embed_tokens or "embed_tokens" in final_modules
-            _lm_head_already_trained = train_lm_head or "lm_head" in final_modules
+            _has_lm_head = model.get_output_embeddings() is not None
+            _lm_head_already_trained = (
+                train_lm_head or "lm_head" in final_modules or not _has_lm_head
+            )
             if not _lm_head_already_trained or not _embed_already_trained:
                 print(
                     "Unsloth: You added new tokens but did not specify if you wanted to "
-                    "train the lm_head and embed_tokens.\nWe must turn it on for you."
+                    f"train the {'lm_head and ' if _has_lm_head else ''}embed_tokens.\n"
+                    "We must turn it on for you."
                 )
 
                 if not _embed_already_trained:

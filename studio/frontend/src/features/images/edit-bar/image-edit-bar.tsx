@@ -19,7 +19,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { ArrowUpIcon } from "lucide-react";
-import { type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode, useEffect, useEffectEvent, useRef, useState } from "react";
+import { type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject, useEffect, useEffectEvent, useImperativeHandle, useRef, useState } from "react";
 
 import { ClearCornerCards } from "@/components/clear-corner-cards";
 import { holdMessage, placeEdit } from "@/components/image-viewer";
@@ -374,6 +374,7 @@ export default function ImageEditBar({
   itemKey,
   title,
   editor,
+  promptRef,
   onOpenEditor,
   className,
   style,
@@ -381,6 +382,7 @@ export default function ImageEditBar({
   itemKey: string;
   title: string;
   editor: ViewerEditor;
+  promptRef: RefObject<string | null>;
   onOpenEditor?: () => void;
   className?: string;
   style?: CSSProperties;
@@ -391,6 +393,7 @@ export default function ImageEditBar({
   const job = useEditJob((state) => state.job);
   const { models, model, known, pick } = useEditModels(job !== null);
   const [text, setText] = useState("");
+  useImperativeHandle(promptRef, () => text, [text]);
   const [references, setReferences] = useState<{ id: number; url: string }[]>([]);
   const download = useEditDownload((state) => state.now);
   const [modelsOpen, setModelsOpen] = useState(false);

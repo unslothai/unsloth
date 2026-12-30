@@ -64,7 +64,11 @@ def drop_blocked_expert_targets(
     lora_kwargs,
     user_given = False,
 ):
-    """Drops MoE expert targets if a LoRA option has no ParamWrapper form; explicit target_parameters raise."""
+    if not user_given and lora_kwargs.get("exclude_modules"):
+        from ..import_fixes import expert_targets_not_excluded
+        target_parameters = expert_targets_not_excluded(
+            model, target_parameters, lora_kwargs["exclude_modules"]
+        )
     blockers = [
         f"{key} = {lora_kwargs[key]!r}" if isinstance(lora_kwargs[key], bool) else f"{key} set"
         for key in _PARAM_WRAPPER_BLOCKERS

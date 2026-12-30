@@ -26,7 +26,7 @@ _HELP = (
     "  --conv-direct             on|off|auto or diffusion/vae/controlnet assignments (default: auto)\n"
 )
 # The pinned Unsloth prebuilt; it carries ggml patches 0072 / 0073.
-GEMM_TAG = "master-982-0518b34-u44c0022"
+GEMM_TAG = "master-982-0518b34-ufd67052"
 SCALAR_TAG = "master-982-0518b34-u27b9ddc"
 UPSTREAM_TAG = "master-982-0518b34"
 _ENV = "UNSLOTH_SD_CPP_METAL_VAE_CONV_DIRECT"

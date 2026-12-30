@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import os
 import sys
 
 import pytest
@@ -462,6 +463,10 @@ def _small_cosmos3():
     ids = lambda f: f.__name__[7:],
 )
 def test_a_cut_denoiser_hands_its_blocks_results_straight_on(monkeypatch, build):
+    if os.environ.get("UNSLOTH_LAYER_SPLIT_REQUIRE_DIFFUSERS") != "1":
+        pytest.importorskip("diffusers")
+        if build is _small_anima:
+            pytest.importorskip("torchvision")
     torch.manual_seed(0)
     dit, call = build()
     dit = dit.eval()
