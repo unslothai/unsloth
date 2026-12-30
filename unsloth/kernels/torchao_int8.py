@@ -72,9 +72,13 @@ def _fix_version_1():
 
     def int8_dynamic_linear(x, weight, bias):
         device = x.device.type
-        if device == "meta" or not torch.is_autocast_enabled(device):
+        if (
+            device == "meta"
+            or not torch.is_autocast_enabled(device)
+            or torch.get_autocast_dtype(device) != _half
+        ):
             return dynamic(x, weight, bias)
-        # Autocast turns torchao's float32 product of the codes into float16: past 65504, so inf.
+        # Autocast turns torchao's float32 product of up to 16 rows into float16: past 65504, so inf.
         with torch.autocast(device, enabled = False):
             return dynamic(x, weight, bias)
 
