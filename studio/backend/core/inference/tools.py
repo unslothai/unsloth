@@ -14984,7 +14984,8 @@ ASK_USER_MAX_OPTIONS = 4
 _ASK_USER_OPTION_CHARS = 400
 _ASK_USER_QUESTION_CHARS = 800
 _ASK_USER_MULTI_PART = re.compile(
-    r"\n[^\S\n]*(?:[-*\u2022]|\d+[.)])\s(?!(?s:.*)[?\uff1f\u061f])"
+    r"\n[^\S\n]*\d+[.)]\s"
+    r"|\n[^\S\n]*[-*\u2022]\s(?:.*[?\uff1f\u061f]|(?!(?s:.*)[?\uff1f\u061f]))"
     r"|[?\uff1f\u061f].*\n(?s:.*)[?\uff1f\u061f]"
 )
 

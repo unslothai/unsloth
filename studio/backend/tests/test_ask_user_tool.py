@@ -499,7 +499,10 @@ def test_only_shown_unanswered_questions_count_toward_the_streak():
         "**Which language?**\n**Which framework?**",
         "Which language? (pick one)\nWhich framework?",
         "Which one?\n- Paris\n- Tokyo",
-        "Before I start, tell me:\n1. Your name\n2. Your city",
+        "Before I start, tell me:\n- Your name\n- Your city",
+        "Before I start:\n1. Tell me your name\n2. Where do you live?",
+        "Before I start:\n- Tell me your name\n- Where do you live?",
+        "Before I start:\n1. Tell me your name\n2. Tell me your city\nReady?",
         "Why " + "really " * 115 + "?",
     ],
 )
