@@ -184,6 +184,7 @@ from .diffusion_conditioning import (
     check_output_size,
     conditioning_capabilities,
     cpu_start_size,
+    edit_start_side,
     EDIT_EXTRA_IMAGE_AREA,
     decode_condition_images,
     edit_takes_extra_images,
@@ -2602,6 +2603,15 @@ def _active_component_summary() -> Optional[dict]:
     return overrides.summary() if overrides is not None and overrides.files else None
 
 
+def _local_component_files(overrides: Any = None) -> tuple[str, ...]:
+    if overrides is None:
+        from .diffusion_comfy_components import active_component_overrides
+        overrides = active_component_overrides()
+    return (
+        tuple(r.local_path for r in overrides.files.values() if r.local_path) if overrides else ()
+    )
+
+
 @dataclass(frozen = True)
 class _LoadState:
     pipe: Any
@@ -2655,6 +2665,7 @@ class _LoadState:
     # The single-file checkpoint basename this load committed (None for a pipeline). Part of the build identity.
     gguf_filename: Optional[str] = None
     component_files: Optional[dict] = None
+    local_files: tuple[str, ...] = ()
     # "single_file" for a picked file of our own: repo_id and gguf_filename name the pick, kind is what runs.
     picked_kind: Optional[str] = None
     # GPU ordinal (None = auto pick), committed with the pipeline so a load in flight never moves the resident card.
@@ -2683,6 +2694,8 @@ class _LoadingState:
     asset_repos: tuple[str, ...] = ()
     # (repo, filename, declared size, repo bytes when claimed); the scan counts only bytes this load adds.
     asset_files: tuple[tuple[str, str, int, int], ...] = ()
+    # Text encoder and VAE files picked from this PC, for the delete guard.
+    local_files: tuple[str, ...] = ()
     account_id: Optional[str] = None
     on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None
     # Only one file read from repo_id counts, so an artifact mirror ignores sibling quants.
@@ -6004,10 +6017,10 @@ def _wait_or_pause_bg_compile(
     """Waits for or pauses a bg compile; returns a paused one for the caller to resume, else None."""
     if bg is None or not bg.compiling():
         return None
-    # Group offload keeps the wait: an aborted forward would leave a block group on the card.
     if getattr(bg, "stopped", False) or (
         lora_beside
-        and getattr(state, "offload_policy", OFFLOAD_NONE) in (OFFLOAD_NONE, OFFLOAD_MODEL)
+        and getattr(state, "offload_policy", OFFLOAD_NONE)
+        in (OFFLOAD_NONE, OFFLOAD_MODEL, OFFLOAD_GROUP, OFFLOAD_STREAMING)
     ):
         waited = bg.stop(cancel)
         logger.info(
@@ -9501,6 +9514,9 @@ class DiffusionBackend:
                 component_overrides.discovered_stamps = discovered_stamps
                 component_overrides.te_quant_request = kwargs.get("text_encoder_quant")
             kwargs["_component_overrides"] = component_overrides
+            with self._load_cancel_lock:
+                if self._load_token == token and self._loading is not None:
+                    self._loading.local_files = _local_component_files(component_overrides)
             replaced = tuple(component_overrides.components) if component_overrides else ()
             if component_overrides is not None and component_overrides.text_encoder_components:
                 kwargs["text_encoder_quant"] = _te_quant_for_supplied_encoders(
@@ -10268,6 +10284,15 @@ class DiffusionBackend:
                 *loading.asset_repos,
             )
             return tuple(dict.fromkeys(r for r in ids if r))
+
+    def loaded_files(self) -> tuple[str, ...]:
+        return tuple(getattr(self._state, "local_files", ()))
+
+    def loading_files(self) -> tuple[str, ...]:
+        """Local text encoder and VAE files a load in flight reads, for the delete guard."""
+        with self._load_cancel_lock:
+            loading = self._loading
+            return () if loading is None or loading.error is not None else loading.local_files
 
     def draining_repo_ids(self) -> tuple[str, ...]:
         """Repos a cancelled load still reads, for the delete-cached guard; not ownership, unlike loading_repo_ids."""
@@ -17491,6 +17516,7 @@ class DiffusionBackend:
                         gguf_filename = own.filename if own is not None else gguf_filename,
                         picked_kind = "single_file" if own is not None else None,
                         component_files = _active_component_summary(),
+                        local_files = _local_component_files(),
                         discovered_encoders = discovered_encoders,
                         variant_hint = _image_variant_hint(
                             fam.name,
@@ -22028,16 +22054,21 @@ class DiffusionBackend:
                         if not conditioned and workflow != "edit":
                             raise ValueError("width and height are required for this workflow.")
                         reference = workflow == "reference"
-                        # Without a size a reference run stays at about 1 MP; only an edit takes the family's larger size.
                         small = init_pil.width * init_pil.height <= REFERENCE_OUTPUT_SIDE**2
                         if fam.name == IDEOGRAM46_FAMILY_NAME and (small or not reference):
                             width, height = ideogram46_reference_snap_size(*init_pil.size)
                             ideogram46_source_size = True
                         elif reference:
-                            width, height = reference_output_size(fam, init_pil.size)
+                            width, height = reference_output_size(fam, init_pil.size, state.device)
                         else:
                             width, height = match_source_size(
-                                fam, init_pil.size, ref_resolution or 1024
+                                fam,
+                                init_pil.size,
+                                reference_resolution
+                                or min(
+                                    ref_resolution or REFERENCE_OUTPUT_SIDE,
+                                    edit_start_side(fam.name, state.device),
+                                ),
                             )
                     check_output_size(fam, int(width), int(height))
                 elif width is None or height is None:
@@ -25336,7 +25367,9 @@ class DiffusionBackend:
             else shift_control(_state_shift_node(state), getattr(state.pipe, "scheduler", None)),
             "textual_inversion": getattr(state.family, "textual_inversion", None),
             **_hires_status(state.family),
-            "conditioning": conditioning_capabilities(state.family, _state_workflows(state)),
+            "conditioning": conditioning_capabilities(
+                state.family, _state_workflows(state), state.device
+            ),
             "supports_lora": lora_reason is None,
             "lora_unavailable_reason": lora_reason,
             "tp_lora": _tp2_carries_loras_on(state.pipe),

@@ -397,7 +397,7 @@ import { evictedSlotsFrom, evictedToastOptions, resyncEvicted, type EvictedSlot 
 import { failureMessage, isMultiModelRefusal, MULTI_MODEL_REFUSAL_TITLE, refusalHeadersOf } from "@/lib/multi-model-refusal";
 import { isLoadInFlightPhase, watchSavingPhase } from "@/lib/swap-save-phase";
 import { modelMemorySettingsAction } from "@/features/settings/lib/model-memory-action";
-import { MAX_UPLOAD_IMAGE_SIDE, blobToDataUrl, fitImageDataUrl } from "@/lib/image-fit";
+import { MAX_UPLOAD_IMAGE_SIDE, blobToDataUrl, fitImageDataUrl, uploadDataUrl } from "@/lib/image-fit";
 import { subscribeModelEjected } from "@/lib/model-lifecycle-events";
 import {
   DEFAULT_GEN,
@@ -442,9 +442,11 @@ import {
   type ReferenceRaise,
   resolveEditSize,
   restoreInputsNote,
+  processorEditNote,
   seedMatchResolution,
   seedReferenceResolution,
   sizeAfterReference,
+  smallEditStart,
   withLocalizedHint,
   withTransparencyPrompt,
 } from "./edit-conditioning";
@@ -1412,12 +1414,12 @@ async function buildOutpaint(
     const sw = Math.max(1, Math.round(nw * scale));
     const sh = Math.max(1, Math.round(nh * scale));
     return {
-      image: scaleToCanvas(ic, sw, sh).toDataURL("image/png"),
+      image: uploadDataUrl(scaleToCanvas(ic, sw, sh)),
       mask: scaleToCanvas(mc, sw, sh).toDataURL("image/png"),
     };
   }
 
-  return { image: ic.toDataURL("image/png"), mask: mc.toDataURL("image/png") };
+  return { image: uploadDataUrl(ic), mask: mc.toDataURL("image/png") };
 }
 
 function RecipeRow({
@@ -1762,6 +1764,15 @@ type PickRevert = {
   releaseRecipeClaim?: () => void;
   appliedSteps?: number;
   appliedGuidance?: number;
+  canvas?: {
+    width: number;
+    height: number;
+    aspect: string;
+    portrait: boolean;
+    page: PageSize | null;
+    chosen: boolean;
+    applied: { width: number; height: number };
+  };
 };
 
 type LoadAdvanced = Pick<
@@ -1896,14 +1907,18 @@ export function ImagesPage({
   const pickDefaults = useRef<{ steps: number; guidance: number } | null>(null);
   const pickAwaitsSize = useRef(false);
   const pageSize = useRef<PageSize | null>({ ...DEFAULT_RESOLUTION, fromLoad: false });
-  const formSize = useRef({ width, height });
-  useEffect(() => {
-    formSize.current = { width, height };
+  const quantRevert = useRef<PickRevert | null>(null);
+  const formSize = useRef({ width, height, aspect, portrait });
+  useLayoutEffect(() => {
+    formSize.current = { width, height, aspect, portrait };
     if (!sameSize(pageSize.current, formSize.current)) pageSize.current = null;
-  }, [width, height]);
+    const pick = quantRevert.current;
+    if (pick?.canvas && !sameSize(pick.canvas.applied, formSize.current)) pick.canvas = undefined;
+  }, [width, height, aspect, portrait]);
   // Picking the shown size changes no state, so the effect above misses it.
   const sizeChosen = useRef(false);
   const chooseSize = useCallback(() => {
+    if (quantRevert.current) quantRevert.current.canvas = undefined;
     pageSize.current = null;
     sizeChosen.current = true;
   }, []);
@@ -1924,6 +1939,14 @@ export function ImagesPage({
     if (!pickRecipeSuperseded.current?.()) {
       setSteps((cur) => (cur === r.appliedSteps ? r.steps : cur));
       setGuidance((cur) => (cur === r.appliedGuidance ? r.guidance : cur));
+      if (r.canvas) {
+        pageSize.current = r.canvas.page;
+        sizeChosen.current = r.canvas.chosen;
+        setWidth(r.canvas.width);
+        setHeight(r.canvas.height);
+        setAspect(r.canvas.aspect);
+        setPortrait(r.canvas.portrait);
+      }
     }
     pickRecipeSuperseded.current = null;
     dismissModelSettings("image");
@@ -2328,7 +2351,6 @@ export function ImagesPage({
   // What the load POST unloaded to make room, shown on the "Model loaded" toast it ends with.
   const pendingEvicted = useRef<EvictedSlot[]>([]);
   const lastLoadSig = useRef<string | null>(null);
-  const quantRevert = useRef<PickRevert | null>(null);
   // Keeps Generate off, since busy is not set while a pick plans or downloads.
   const [pickInFlight, setPickInFlight] = useState(false);
   // Staging does not set `busy`, so a second pick can overwrite quantRevert meanwhile.
@@ -2506,7 +2528,14 @@ export function ImagesPage({
     setCount(params.runs);
     return params;
   }, [setPageSize]);
+  // Until the load starts, the form's recipe is only on trial: a closed page comes back with the one before it.
+  const planningPick = pickInFlight && busy !== "loading";
+  const deferRecipeSave = useCallback(
+    () => planningPick && !pickRecipeSuperseded.current?.(),
+    [planningPick],
+  );
   const imagePresets = useMediaGenerationPresets({
+    deferRecipeSave,
     kind: "image",
     defaultParams: imageDefaultRecipe,
     currentParams: imagePresetParams,
@@ -2573,8 +2602,15 @@ export function ImagesPage({
           ? { width: published.width, height: published.height }
           : defaultSizeFor(recipeKey);
       if (nativeSize) {
+        // Re-picks share one rollback to the size before the first pick.
+        const beforeSize = revert?.canvas ?? {
+          ...formSize.current,
+          page: pageSize.current,
+          chosen: sizeChosen.current,
+        };
         if (saved?.width && saved.height) chooseSize();
         else setPageSize({ ...nativeSize, fromLoad: false });
+        if (revert) revert.canvas = { ...beforeSize, applied: nativeSize };
         setWidth(nativeSize.width);
         setHeight(nativeSize.height);
         const matched = matchAspect(nativeSize.width, nativeSize.height);
@@ -5601,7 +5637,7 @@ export function ImagesPage({
       }
       setMatchResolution(
         seedMatchResolution(
-          tier,
+          smallEditStart(status) ?? tier,
           status.conditioning?.edit_output_resolution,
           sizeLimitsFrom(status.conditioning ?? null).maxSide,
         ),
@@ -5689,6 +5725,17 @@ export function ImagesPage({
       ),
     [editSizing, sourceDims, matchResolution, width, height, sizeLimits, loadedFamily],
   );
+  const processorNote =
+    !external && busy === null && (workflow === "edit" || workflow === "reference") && sourceDims
+      ? processorEditNote(status, workflow === "reference" ? { width, height } : unifiedEdit ? editSize : sourceDims)
+      : null;
+  const processorNotesSaid = useRef(new Set<string>());
+  useEffect(() => {
+    const note = `${buildKey}|${processorNote?.description}`;
+    if (!active || !processorNote || processorNotesSaid.current.has(note)) return;
+    processorNotesSaid.current.add(note);
+    toast.info(processorNote.title, { id: "images-edit-on-processor", description: processorNote.description, duration: 12_000 });
+  }, [active, buildKey, processorNote]);
   const officialPresets = useMemo(
     () => familyPresetsWithin(loadedFamily, sizeLimits),
     [loadedFamily, sizeLimits],

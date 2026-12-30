@@ -18517,7 +18517,8 @@ def _moe_parameter_names(model) -> Optional[List[str]]:
     if not hasattr(model, "named_parameters"):
         return None
     try:
-        return [name for name, _ in model.named_parameters()]
+        # A second get_peft_model call sees expert weights under PEFT's base_layer.
+        return [name.replace(".base_layer", "") for name, _ in model.named_parameters()]
     except Exception:
         return None
 
@@ -18682,6 +18683,22 @@ def _moe_regex_matched_mlp_leaves(target_modules: str, expert_paths: tuple) -> f
     )
 
 
+def _moe_regex_blocks(
+    target_modules: str,
+    path: str,
+    other_names: tuple = (),
+) -> list:
+    """Paths by which a regex may mean the experts under `path`, which ends in "experts."."""
+    bare = path[: -len("experts.")]
+    blocks = [path, path + "0."]
+    if not bare.endswith("mlp."):
+        blocks += [bare + "mlp.experts.", bare + "mlp.experts.0."]
+    # A dense mlp.down_proj stands for the experts unless the regex names experts itself.
+    if _MOE_NAMES_EXPERTS.search(target_modules) is None:
+        blocks += [bare, bare + "mlp."] + [f"{bare}{name}." for name in other_names]
+    return blocks
+
+
 @functools.lru_cache(maxsize = 64)
 def _moe_regex_reachable_mlp_leaves(
     target_modules: str,
@@ -18693,16 +18710,9 @@ def _moe_regex_reachable_mlp_leaves(
         pattern = re.compile(target_modules)
     except re.error:
         return None
-    # A dense mlp.down_proj stands for the experts unless the regex names experts itself.
-    dense = _MOE_NAMES_EXPERTS.search(target_modules) is None
     reachable = set()
     for path in expert_paths:
-        bare = path[: -len("experts.")]
-        blocks = [path, path + "0."]
-        if not bare.endswith("mlp."):
-            blocks += [bare + "mlp.experts.", bare + "mlp.experts.0."]
-        if dense:
-            blocks += [bare, bare + "mlp."] + [f"{bare}{name}." for name in other_names]
+        blocks = _moe_regex_blocks(target_modules, path, other_names)
         for leaf in _MOE_BROAD_MLP_TARGETS - reachable:
             if any(pattern.fullmatch(block + leaf) for block in blocks):
                 reachable.add(leaf)
@@ -18836,18 +18846,19 @@ def get_moe_target_parameters(
             moe_params.append(down_name)
 
     if moe_params:
-        if isinstance(target_modules, str) and parameter_names and "experts" in target_modules:
+        if isinstance(target_modules, str) and parameter_names:
             from ..import_fixes import _scope_moe_regex_parameters
 
-            # Explicit expert regexes can select different projections in different layers.
-            aliases = {
-                target: [
-                    target.rpartition(".")[0] + "." + leaf for leaf in ("gate_proj", "up_proj")
-                ]
-                if target.endswith(".gate_up_proj")
-                else []
-                for target in moe_params
-            }
+            # A regex can select different projections in different layers; a short name reaches every layer.
+            other_names = tuple(tag for tag in ("ffn", "feed_forward") if tag in target_modules)
+            aliases = {}
+            for target in moe_params:
+                bank, _, leaf = target.rpartition(".")
+                leaves = (
+                    ("gate_up_proj", "gate_proj", "up_proj") if leaf == "gate_up_proj" else (leaf,)
+                )
+                blocks = _moe_regex_blocks(target_modules, bank + ".", other_names)
+                aliases[target] = [block + leaf for block in blocks for leaf in leaves]
             moe_params = _scope_moe_regex_parameters(
                 target_modules,
                 moe_params,
