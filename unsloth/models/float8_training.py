@@ -1222,6 +1222,29 @@ def _int8_masters_back_to_host(moved):
         torch.cuda.empty_cache()
 
 
+_STREAMED_INT8_OFF = "_unsloth_int8_lora_streamed_off"
+
+
+def _settle_streamed_int8(owner, bases, tokens, hidden, device):
+    """Offloaded layers go back to 16 bit below their own floor: their codes are made at every visit, and the copies
+    leave less to win. RTX 3060, hidden size 2048: nothing won at 512 tokens, 5.5% of a step at 1,024."""
+    streamed = [
+        module
+        for module in bases
+        if getattr(type(module.__dict__.get("_unsloth_fp8_lora")), "_unsloth_int8_streamed", False)
+    ]
+    if not streamed or tokens >= int8_lora_auto_min_tokens(hidden, None, device):
+        return
+    kernels = _load_fp8_lora_kernels()
+    for module in streamed:
+        kernels.detach_fp8_lora_base(module)
+        module.__dict__.pop("_unsloth_fused_lora_forward", None)
+    gone = {id(module) for module in streamed}
+    owner.__dict__["_unsloth_fp8_lora_bases"] = tuple(m for m in bases if id(m) not in gone)
+    # enable_fp8_lora (for_training) must not convert them again.
+    owner.__dict__[_STREAMED_INT8_OFF] = True
+
+
 def settle_int8_lora_auto(model, inputs):
     """At the first training step, put an automatic int8 base back to 16-bit if the micro-batch is too small to win."""
     if model is None or _model_attr(model, "_unsloth_int8_lora_auto", bool) is not True:
@@ -1247,6 +1270,7 @@ def settle_int8_lora_auto(model, inputs):
     sms = _multiprocessor_count(device) if is_cuda else None
     floor = int8_lora_auto_min_tokens(hidden, sms, device if is_cuda else None)
     if tokens >= floor:
+        _settle_streamed_int8(owner, bases, tokens, hidden, device if is_cuda else None)
         return "int8"
     reserve = _int8_revert_reserve_bytes(model, inputs) if is_cuda else 0
     if not _int8_masters_fit_on_device(bases, device, reserve = reserve):
@@ -3580,7 +3604,14 @@ def _enable_fp8_lora(
     for _, p in model.named_parameters(remove_duplicate = False):
         uses[id(p)] = uses.get(id(p), 0) + 1
     swapped = _block_swapped_modules(model)
-    streams = _streamed_layers(model) if int8 and swapped and _streamed_int8_enabled() else {}
+    streams = {}
+    if (
+        int8
+        and swapped
+        and _streamed_int8_enabled()
+        and not _fp8_lora_owner(model).__dict__.get(_STREAMED_INT8_OFF)
+    ):
+        streams = _streamed_layers(model)
     followers = {}
     offload = _masters_may_offload(fp8_kernels, int8 and int8_lora_ddp.mode(model) is not None)
     tracked_bases = _fp8_lora_owner(model).__dict__

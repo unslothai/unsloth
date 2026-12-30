@@ -1783,6 +1783,8 @@ def attach_int8_lora_base(module, offload: Optional[bool] = None) -> Int8LoRABas
 class Int8StreamedBaseState(Int8LoRABaseState):
     """The base of a layer that offload_layers streams: codes exist only while the layer is on the card."""
 
+    _unsloth_int8_streamed = True
+
     def __init__(self, module, device):
         self.dtype, self.device = module.weight.dtype, torch.device(device)
         self.shape = (module.out_features, module.in_features)
