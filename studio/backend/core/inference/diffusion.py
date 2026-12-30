@@ -619,6 +619,7 @@ from .diffusion_fp16_hosted_int8 import (
     fp16_card_hosted_int8_reason,
     fp16_card_hosted_int8_transformer,
     hosted_auto_host_ram_shortfall,
+    hosted_auto_ram_refusal,
     small_host_hosted_int8_reason,
     small_host_route_first,
 )
@@ -5637,8 +5638,6 @@ def _native_resident_cache_act(
         return None
 
 
-def _rocm_hosted_int8_route_reason(
-    fam: Any,
 def _memory_beside_other_programs(
     target: Any, memory: DeviceMemory, backend: Any
 ) -> Optional[DeviceMemory]:
@@ -5666,6 +5665,8 @@ def _memory_beside_other_programs(
         return None
 
 
+def _rocm_hosted_int8_route_reason(
+    fam: Any,
     target: Any,
     transformer_quant: Optional[str],
     *,
@@ -10636,7 +10637,17 @@ class DiffusionBackend:
                 supplied.add("vae")
             supplied.discard("text_encoder")
             ordered = tuple(sorted(supplied))
-            return decide_fp16_te_int8(fam, base, ordered), ordered
+            int8 = decide_fp16_te_int8(fam, base, ordered)
+            if (
+                not int8
+                and kwargs.get("local_files_only")
+                and self._only_int8_encoder_on_disk(fam, base, te_quant_planned, target, ordered)
+            ):
+                logger.info(
+                    "diffusion.te_prequant: only the int8 ConvRot text encoder is on disk, so this load keeps it"
+                )
+                int8 = True
+            return int8, ordered
         except Exception as exc:  # noqa: BLE001 -- the resolver decides on its own (int8 when unsure)
             logger.warning(
                 "diffusion.te_prequant: float16 encoder pick not settled at planning: %s", exc
@@ -11177,18 +11188,6 @@ class DiffusionBackend:
             )
             if planned is None or not plan_keeps_transformer_resident(planned):
                 return None
-            logger.info(
-                "diffusion.denoiser_prequant: %s on this ROCm GPU reads the hosted int8 "
-                "ConvRot checkpoint as native W8A8 Linears instead of quantising the dense denoiser shards "
-                "(%s=0 keeps the dense shards)",
-                "an explicit int8 pick" if raw is not None else "AUTO's int8 W8A8 pick",
-                "UNSLOTH_ROCM_IMAGE_HOSTED_INT8"
-                if raw is not None
-                else "UNSLOTH_ROCM_IMAGE_HOSTED_INT8_AUTO",
-            )
-            return TQ_INT8
-        except Exception as exc:  # noqa: BLE001 -- an unanswerable probe keeps the released shards
-            logger.warning("diffusion.rocm_hosted_int8_plan_failed: %s", exc)
             free_now = _memory_beside_other_programs(target, memory, self)
             if free_now is not None:
                 with rocm_native_read_scope(target, TQ_INT8):
@@ -11224,6 +11223,18 @@ class DiffusionBackend:
                         free_now.total_mib,
                     )
                     return None
+            logger.info(
+                "diffusion.denoiser_prequant: %s on this ROCm GPU reads the hosted int8 "
+                "ConvRot checkpoint as native W8A8 Linears instead of quantising the dense denoiser shards "
+                "(%s=0 keeps the dense shards)",
+                "an explicit int8 pick" if raw is not None else "AUTO's int8 W8A8 pick",
+                "UNSLOTH_ROCM_IMAGE_HOSTED_INT8"
+                if raw is not None
+                else "UNSLOTH_ROCM_IMAGE_HOSTED_INT8_AUTO",
+            )
+            return TQ_INT8
+        except Exception as exc:  # noqa: BLE001 -- an unanswerable probe keeps the released shards
+            logger.warning("diffusion.rocm_hosted_int8_plan_failed: %s", exc)
             return None
 
     def _fp16_hosted_int8_plan_entry(
@@ -11786,6 +11797,7 @@ class DiffusionBackend:
         allow_device_probe: bool = True,
         memory_verdict: bool = True,
         discover_text_encoders: bool = True,
+        pinned_path: Optional[str] = None,
         **load_kwargs: Any,
     ) -> dict[str, Any]:
         """Repos and files the load needs; allow_device_probe=False also changes which files the plan counts."""
@@ -11797,7 +11809,6 @@ class DiffusionBackend:
                 check_own_file_request(
                     own,
                     fam,
-        pinned_path: Optional[str] = None,
                     transformer_quant = load_kwargs.get("transformer_quant"),
                     has_lora = _has_active_lora(load_kwargs.get("loras")),
                     component_files = bool(
@@ -11822,6 +11833,9 @@ class DiffusionBackend:
             return {"entries": [], "total_bytes": 0, "required_bytes": 0, "checkpoint_bytes": 0}
         else:
             base = _resolve_base_repo(repo_id, base_repo, fam, hf_token, gguf_filename)
+        # The base the load names when it decides on hosted files.
+        load_base = pinned_copy_of(pinned_path, repo_id) if kind == "pipeline" else None
+        load_base = load_base or base
         # Reported, not raised: the images page falls back to /images/load on a plan failure, starting the download.
         incompatible = (
             flux2_pick_mismatch(fam, repo_id, gguf_filename, base, hf_token)
@@ -11833,9 +11847,6 @@ class DiffusionBackend:
         if (
             discover_text_encoders
             and not load_kwargs.get("text_encoder_files")
-        # The base the load names when it decides on hosted files.
-        load_base = pinned_copy_of(pinned_path, repo_id) if kind == "pipeline" else None
-        load_base = load_base or base
             and not load_kwargs.get("vae_file")
         ):
             load_kwargs["text_encoder_files"] = (
@@ -13624,6 +13635,9 @@ class DiffusionBackend:
                     if transformer_quant_auto
                     else normalize_transformer_quant(transformer_quant_requested)
                 )
+                dense_dit_on_disk = lambda: self._released_transformer_on_disk(  # noqa: E731
+                    _base_local_dir or fetch_base, base, repo_id
+                )
                 # Turing AUTO int8: same build as an int8 request; offloading modes were not measured, keep fp16.
                 turing_auto_int8 = (
                     turing_auto_int8_reason(target, getattr(fam, "name", None), base = base)
@@ -13643,6 +13657,7 @@ class DiffusionBackend:
                         cache_dir = hub_cache_dir(),
                         require_cached = True,
                         has_lora = _has_active_lora(loras),
+                        dense_on_disk = dense_dit_on_disk,
                     )
                     if turing_auto_int8 is None
                     and transformer_quant == TQ_AUTO
@@ -13664,6 +13679,14 @@ class DiffusionBackend:
                 )
                 if hosted_auto_ram_note is not None:
                     logger.info("diffusion.fp16_hosted_int8: %s", hosted_auto_ram_note)
+                    if (
+                        local_files_only
+                        and fp16_card_hosted_int8_cached(
+                            fam, TQ_INT8, target, base = base, cache_dir = hub_cache_dir()
+                        )
+                        and not dense_dit_on_disk()
+                    ):
+                        raise RuntimeError(hosted_auto_ram_refusal(fam))
                 turing_auto_int8 = turing_auto_int8 or small_host_hosted
                 if turing_auto_int8 is not None:
                     logger.info(
@@ -19073,18 +19096,46 @@ class DiffusionBackend:
         return any(self._released_transformer_cached(repo) for repo in dict.fromkeys(repos) if repo)
 
     @staticmethod
-    def _released_transformer_cached(base: Optional[str]) -> bool:
+    def _only_int8_encoder_on_disk(
+        fam: Any, base: Optional[str], te_quant: Any, target: Any, supplied: tuple[str, ...]
+    ) -> bool:
+        """RAM freed during the download must not ask for the 16-bit encoder that the plan left out."""
+        from .diffusion_te_prequant import (
+            fp16_te_pick_scope,
+            te_candidate_filenames,
+            te_prequant_sources_for_base,
+        )
+
+        with fp16_te_pick_scope(True, supplied):
+            source = te_prequant_sources_for_base(
+                fam, base, te_quant_mode = te_quant, target = target
+            ).get("text_encoder")
+        if source is None or source.kind != "repo":
+            return False
+        if not any(
+            DiffusionBackend._hub_file_is_cached(source.location, name)
+            for name in te_candidate_filenames(source)
+        ):
+            return False
+        return not any(
+            DiffusionBackend._released_transformer_cached(repo, "text_encoder")
+            for repo in dict.fromkeys((base, prefer_ungated_mirror(base or "")))
+            if repo
+        )
+
+    @staticmethod
+    def _released_transformer_cached(base: Optional[str], component: str = "transformer") -> bool:
         """Complete transformer/ in the snapshot the loader reads; cache roots in _assert_base_repo_accessible order."""
         if not base:
             return False
         try:
             local = Path(base).expanduser()
             if local.is_dir():
-                return _transformer_folder_complete(local / "transformer")
+                return _transformer_folder_complete(local / component)
             for repo_dir in DiffusionBackend._hub_cache_repo_dirs(base):
                 snapshot = DiffusionBackend._live_snapshot_dir(repo_dir)
                 if snapshot is not None and (snapshot / "model_index.json").is_file():
-                    return _transformer_folder_complete(snapshot / "transformer")
+                    return _transformer_folder_complete(snapshot / component)
             return False
         except Exception:  # noqa: BLE001 -- unreadable cache: treat the shards as missing
             return False

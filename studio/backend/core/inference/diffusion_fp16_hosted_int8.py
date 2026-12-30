@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import os
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from .diffusion_load_stop import raise_if_load_stopped
 
@@ -245,6 +245,20 @@ def hosted_auto_host_ram_shortfall(fam: Any) -> Optional[str]:
         return "host RAM unreadable"
 
 
+def hosted_auto_ram_refusal(fam: Any) -> str:
+    """The hosted file is all that was downloaded, and the RAM it was planned with is gone."""
+    from .diffusion_small_host import host_ram_mib, host_reserve_mib
+
+    total, available = host_ram_mib()
+    peak = FP16_CARD_HOSTED_INT8_AUTO_HOST_PEAK_MIB.get(getattr(fam, "name", None), 0)
+    need = (int(peak) + host_reserve_mib(total)) / 1024
+    free = "an unknown amount" if available is None else f"{available / 1024:.1f} GiB"
+    return (
+        f"The free RAM went down since this model was downloaded: its INT8 file needs about {need:.1f} GiB of free "
+        f"RAM to load, and {free} is available. Close other applications and load it again."
+    )
+
+
 def small_host_hosted_int8_reason(
     fam: Any,
     target: Any,
@@ -253,7 +267,9 @@ def small_host_hosted_int8_reason(
     cache_dir: Optional[str] = None,
     require_cached: bool = False,
     has_lora: bool = False,
+    dense_on_disk: Optional[Callable[[], bool]] = None,
 ) -> Optional[str]:
+    """``dense_on_disk``: RAM freed during the download must not ask for the dense DiT that the plan left out."""
     try:
         if fam is None or has_lora or not _official_hub_base(fam, base):
             return None
@@ -272,7 +288,9 @@ def small_host_hosted_int8_reason(
         if not measured:
             fits, why = _dense_dit_fits_host(fam, base, cache_dir)
             if fits is not False:
-                return None
+                if not require_cached or dense_on_disk is None or dense_on_disk():
+                    return None
+                why = f"{why}, but only the hosted file is on disk"
         if (
             require_cached
             and fp16_card_hosted_int8_cached(fam, scheme, target, base = base, cache_dir = cache_dir)
