@@ -770,7 +770,7 @@ export function readStory(source: string, choices: StoryChoices = {}, added: rea
           const { label = "", name } = block;
           const line = spans.find((span) => span.said);
           const chosen = Boolean(line && chosenFor(line.key));
-          // A line after a stage direction has no label and takes the one before it.
+          // A line after a stage direction has no label, so it takes the previous speech's correction, if any.
           if (line?.speaker && (chosen || (recast && !label))) {
             const cue = relabel(label, name, people.get(line.speaker)?.name ?? "Narrator");
             if (label) spans[0].text = cue + spans[0].text.slice(label.length);
