@@ -110,7 +110,7 @@ def test_a_mask_naming_a_card_still_uses_it(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "system,machine", [("linux", "aarch64"), ("darwin", "arm64"), ("win32", "ARM64")]
+    "system,machine", [("linux", "riscv64"), ("darwin", "arm64"), ("win32", "ARM64")]
 )
 def test_hosts_without_a_cuda_bundle_keep_cpu(monkeypatch, system, machine):
     _platform(monkeypatch, system, machine)
@@ -188,6 +188,24 @@ def test_a_cuda_build_the_loader_refuses_installs_the_cpu_one(monkeypatch):
     assert (path, used) == ("/opt/sd/sd-cli", "cpu")
     assert calls == ["cuda", "cpu"]
     assert sd_cpp_backend.preferred_accelerator("cuda") == "cpu"
+
+
+@pytest.mark.parametrize("ships, accelerator", [(True, "cuda"), (False, "auto"), (None, "auto")])
+def test_an_arm64_linux_pc_gets_the_cuda_build_its_libraries_can_run(
+    monkeypatch, ships, accelerator
+):
+    _platform(monkeypatch, "linux", "aarch64")
+    asked = []
+    installer = SimpleNamespace(
+        pinned_release_ships = lambda **kwargs: asked.append(kwargs) or ships,
+        arm64_cuda_shortfall = lambda *_a: None,
+    )
+    monkeypatch.setattr(sd_cpp_backend, "_installer_module", lambda: installer)
+    assert r._cuda_gpu_for_cpu_torch() is (accelerator == "cuda")
+    assert asked == [
+        {"system": "Linux", "machine": "aarch64", "accelerator": "cuda", "cuda_major": "13"}
+    ]
+    assert r.image_install_accelerator("cpu") == accelerator
 
 
 def test_the_cuda_install_asks_for_llama_cpps_cuda_line(monkeypatch):
