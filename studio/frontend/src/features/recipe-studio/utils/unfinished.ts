@@ -3,7 +3,6 @@
 
 import type { NodeConfig, RecipeProcessorConfig } from "../types";
 
-/** What the recipe part cannot hold yet, saved as typed so that reopening shows it again. */
 export type UnfinishedWork = {
   blocks?: Record<string, unknown>[];
   processors?: RecipeProcessorConfig[];
@@ -42,7 +41,6 @@ export function restoreUnfinishedBlocks(
     if (index >= 0) {
       configs[index] = { ...block, id: configs[index].id };
     } else if (block?.kind === "seed" || block?.kind === "tool_config") {
-      // Only these two can be missing from the recipe part.
       configs.push({ ...block, id: newId() });
     }
   }

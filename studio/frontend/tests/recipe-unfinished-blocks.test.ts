@@ -47,7 +47,6 @@ function reopen(payload: unknown = saved(), options = { saved: true }) {
   store().loadRecipe(snapshot);
 }
 
-/** Adds one block to an empty recipe, then an LLM step linked from it where the canvas allows that. */
 function openWith(add: Add, edit: Fields, link = true) {
   store().resetRecipe();
   add();
@@ -73,10 +72,8 @@ function openWith(add: Add, edit: Fields, link = true) {
   }
 }
 
-/** What the user sees of a recipe: every block's settings and place, and the links by name. */
 function shown() {
   const { configs, nodes, edges, processors } = store();
-  // A recipe never keeps the source's own name.
   const name = (config: NodeConfig) =>
     config.kind === "seed" ? "seed" : config.name;
   const filled = (config: NodeConfig) =>
@@ -182,7 +179,6 @@ for (const [name, add, edit] of STATES) {
     const errors = errorsNow();
     reopen();
     assert.deepEqual(shown(), before);
-    // The run is refused for the same reasons as before.
     assert.deepEqual(errorsNow(), errors);
     const once = saved();
     reopen();
@@ -265,13 +261,11 @@ test("a shared copy carries no raw settings, and a pasted recipe cannot bring an
   const copy = recipeForSharing(payload);
   assert.doesNotMatch(JSON.stringify(copy), /ghp_secret|secret-value|unfinished/);
 
-  // Marked imported, so the run asks before it starts the command.
   reopen(payload, { saved: false });
   const servers = Object.values(store().configs).flatMap((config) =>
     config.kind === "tool_config" ? config.mcp_providers : [],
   );
   assert.deepEqual(servers.map(({ name, imported }) => [name, imported]), [["docs", true]]);
-  // Saving it with an unfinished server beside it keeps the mark.
   const tool = Object.values(store().configs).find((c) => c.kind === "tool_config");
   store().updateConfig(tool?.id ?? "", { mcp_providers: [...servers, half({ command: "" })] } as never);
   reopen();
