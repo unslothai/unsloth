@@ -601,14 +601,12 @@ def _copy_chat_files(
         owner, workspace = studio_db.split_import_session(old)
         if owner == session_id:
             return thread_id + (f"@{workspace}" if workspace else "")
-        # Subdirectories keep the chat's downloads together for Library and backups.
         return f"{thread_id}@{stable_id('workspace', old)}"
 
     def remap(record: dict, fallback = None) -> Optional[str]:
         old = record.get("sessionId")
         if not isinstance(old, str):
             return None
-        # A deleted intermediate fork drops out of the lineage, not out of the saved cards.
         if not old.startswith(prefix) or old == session_id:
             refs.setdefault(old, []).append(record)
             record.pop("folder", None)
@@ -639,7 +637,6 @@ def _copy_chat_files(
     for message in messages:
         late_details, settled = None, False
         for index, result, names, fallback in _file_refs(message, session_id):
-            # Late tool results share completed cards and metadata with the stored row.
             if id(result) in local_refs:
                 settled = True
                 if index is None:
@@ -650,7 +647,6 @@ def _copy_chat_files(
                 if index is None:
                     names -= used.get(old, set())
                 elif settled and names:
-                    # Without details, the reply's links open the first card's older file.
                     late_details = late_details or _add_response_details(message, old)
                     if late_details:
                         refs[old].append(late_details)
@@ -760,7 +756,7 @@ def _copy_downloads(
         owner, workspace = studio_db.split_import_session(session_id)
         folder = home / contents.CHAT_FILES / tools._sandbox_name(owner) / workspace
         if project:
-            # A copied install may include Projects. Never follow paths supplied by its database.
+            # Never follow paths supplied by its database.
             root = project["rootPath"]
             leaf = PureWindowsPath(root).name if isinstance(root, str) else ""
             if contents.is_plain_name(leaf):

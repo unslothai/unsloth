@@ -54,7 +54,6 @@ class SourceProject:
     # {session: slug an earlier build filed it under}; its chat moves here unless the user moved it.
     moved_from: dict[Path, str] = field(default_factory = dict)
     legacy_name: str = ""
-    # Explicit Studio projects have their own documents even before their first chat.
     studio_db: Optional[Path] = None
 
 
