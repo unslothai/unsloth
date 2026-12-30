@@ -6271,6 +6271,14 @@ _FILE_CHECK_YIELDS_CORES = 4
 _FILE_CHECK = threading.local()
 
 
+def _file_stamp(path: Path) -> Optional[tuple[int, int]]:
+    try:
+        found = os.stat(path)
+    except OSError:
+        return None
+    return found.st_size, found.st_mtime_ns
+
+
 class _FileCheck:
     """Compares the files of a load with their checksums while llama-server starts from them.
 
@@ -6282,12 +6290,15 @@ class _FileCheck:
         self._closed = False
         self._changed = threading.Condition()
         self._expected: dict[Path, str] = {}
+        self._stamps: dict[Path, Optional[tuple[int, int]]] = {}
         self._found: dict[Path, Optional[str]] = {}
         self._queue: collections.deque[Path] = collections.deque()
         self._readers = 0
         self._sizes: dict[Path, int] = {}
         self._done: dict[Path, int] = {}
         self.awaited = False
+        self._pending = False
+        self._closed_port: Optional[socket.socket] = None
 
     def add(
         self, paths: Iterable[Optional[str]], unused_shard: Optional[str], variant: Optional[str]
@@ -6314,6 +6325,7 @@ class _FileCheck:
                 if kind in (None, "git-sha1"):
                     continue
                 self._expected[path] = checksum
+                self._stamps[path] = _file_stamp(path)
                 digest, _ = cached_file_digest(path, kind, compute = False, persisted = known)
                 if digest is None and path.is_file():
                     unread.append(path)
@@ -6326,6 +6338,7 @@ class _FileCheck:
         logger.info("Checking %s against the checksums", ", ".join(path.name for path in unread))
         readers = _file_check_readers(unread)
         with self._changed:
+            self._pending = True
             self._queue.extend(unread)
             self._sizes.update((path, path.stat().st_size) for path in unread)
             start = max(0, min(len(self._queue), readers - self._readers))
@@ -6390,6 +6403,11 @@ class _FileCheck:
         with self._changed:
             found = dict(self._found)
         for path, digest in found.items():
+            # The server may have opened another file than the one that was read.
+            if path.is_file() and _file_stamp(path) != self._stamps[path]:
+                raise DamagedModelFile(
+                    f"The model file {path.name} was changed while it was loading. Load the model again."
+                )
             if digest is None:
                 raise DamagedModelFile(
                     f"Could not verify the checksum of {path.name}. Check that the file is readable and retry."
@@ -6428,11 +6446,32 @@ class _FileCheck:
                 waited = True
         if not self._stopped():
             self._refuse_damaged()
+            self._open_port()
         self.awaited = False
         return waited
 
+    def hold_port(self) -> None:
+        """Requests of a chat that outlives the former model must not reach a server with unchecked files."""
+        with self._changed:
+            if self._pending and self._closed_port is None:
+                # Bound but not listening: refuses connections, and no other program can take it.
+                held = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                held.bind(("127.0.0.1", 0))
+                self._closed_port = held
+
+    def _open_port(self) -> None:
+        with self._changed:
+            held, self._closed_port, self._pending = self._closed_port, None, False
+        if held is not None:
+            held.close()
+
+    def port_for_requests(self) -> Optional[int]:
+        with self._changed:
+            return self._closed_port and self._closed_port.getsockname()[1]
+
     def close(self) -> None:
         self._closed = True
+        self._open_port()
 
 
 def _with_gguf_load_marker(load: Callable):
@@ -6447,6 +6486,7 @@ def _with_gguf_load_marker(load: Callable):
         check = _FILE_CHECK.now = _FileCheck(
             lambda: self._cancel_event.is_set()
             or bool(load_cancel_event is not None and load_cancel_event.is_set())
+            or self._spawn_is_stale()
         )
         # Must not leak: polling outside a load needs LIVE VRAM, never this snapshot.
         with (
@@ -26480,7 +26520,9 @@ class LlamaCppBackend:
 
     @property
     def base_url(self) -> str:
-        return f"http://127.0.0.1:{self._port}"
+        check = getattr(self, "_file_check", None)
+        port = check.port_for_requests() if check is not None else None
+        return f"http://127.0.0.1:{port or self._port}"
 
     def _final_pass_call_opener_id(self) -> Optional[int]:
         """Single-token LFM call opener id to ban on the tool_choice "none" final pass (#18802), else None."""
@@ -43431,6 +43473,9 @@ class LlamaCppBackend:
         self._port = self._find_free_port()
         recovering = getattr(_AUTO_RECOVERY_LOAD, "active", False)
         self._crash_recovery_url = self.base_url if recovering else None
+        check = getattr(self, "_file_check", None)
+        if check is not None:
+            check.hold_port()
 
     @staticmethod
     def _health_listener_is_ours(
@@ -44984,7 +45029,9 @@ class LlamaCppBackend:
         self._max_context_length = self._context_length or maxtok or None
         self._vram_fit_context_length = None
 
-        healthy = self._wait_for_health(timeout = self._HEALTH_STALL_TIMEOUT_S, cancelled = cancelled)
+        healthy = self._starts_with_checked_files(
+            timeout = self._HEALTH_STALL_TIMEOUT_S, cancelled = cancelled
+        )
         if healthy:
             if not self._publish_healthy():
                 # A teardown is already killing the runner; publishing would advertise a dead server.
@@ -71756,7 +71803,7 @@ class LlamaCppBackend:
                                 _cleanup_cancelled_load("App shut down during the text-only retry")
                                 return False
                             _textonly_timeout, _textonly_kwargs = _vulkan_wait_args("-textonly")
-                            if self._wait_for_health(
+                            if self._starts_with_checked_files(
                                 timeout = _textonly_timeout,
                                 cancelled = _load_cancelled,
                                 **_textonly_kwargs,
@@ -75697,9 +75744,18 @@ class LlamaCppBackend:
             low = self._load_commit_low_mib
             self._load_commit_low_mib = room if low is None else min(low, room)
 
-    def _starts_with_checked_files(self, *, cancelled: Callable[[], bool], **wait) -> bool:
+    def _starts_with_checked_files(
+        self,
+        *,
+        cancelled: Optional[Callable[[], bool]] = None,
+        **wait,
+    ) -> bool:
         """Healthy, and every file matches its checksum. A crash waits for the check too: a damaged file explains it."""
-        check = self._file_check
+        check = getattr(self, "_file_check", None)
+        if check is None:
+            return self._wait_for_health(cancelled = cancelled, **wait)
+        check.hold_port()
+        cancelled = cancelled or self._cancel_event.is_set
         healthy = self._wait_for_health(cancelled = lambda: cancelled() or check.damaged, **wait)
         if getattr(self, "_health_wait_cancelled", False) and not check.damaged:
             return False
@@ -75710,7 +75766,7 @@ class LlamaCppBackend:
             raise
         if not healthy:
             return False
-        if cancelled():
+        if cancelled() or self._spawn_is_stale():
             logger.info("Load cancelled while its files were checked")
             self._health_wait_cancelled = True
             return False
@@ -75733,7 +75789,7 @@ class LlamaCppBackend:
         work_sample = None
         work_sampled_at = None
         work_checked_at = None
-        url = f"{self.base_url}/health"
+        url = f"http://127.0.0.1:{self._port}/health"
         health_probe_event = getattr(self, "_health_probe_event", None)
         if health_probe_event is None:
             health_probe_event = self._health_probe_event = threading.Event()

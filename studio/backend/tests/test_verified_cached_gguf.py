@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import socket
 import threading
 from collections import OrderedDict
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import huggingface_hub
 import pytest
 
@@ -428,7 +430,8 @@ def slow_read(cache, backend, monkeypatch):
     backend._wait_for_health = health
     backend._kill_process = lambda **kw: events.append("stopped") or kill(**kw)
     state.start = lambda: state.up.wait(20) and state.read.set()
-    return state
+    yield state
+    state.read.set()
 
 
 def _load_in_thread(backend, monkeypatch, **settings):
@@ -481,6 +484,93 @@ def test_a_load_is_cancelled_while_only_the_check_is_left(backend, monkeypatch, 
     assert not thread.is_alive() and not backend.is_loaded
     assert slow_read.events[-1] == "stopped" or "read cancelled" in slow_read.events
     assert not snapshot_reuse._load_digest_cache()
+
+
+def test_no_request_reaches_the_server_before_the_check_has_passed(backend, monkeypatch, slow_read):
+    """A chat with tool calls outlives the former model and asks for the address before each reply."""
+    thread, result = _load_in_thread(backend, monkeypatch)
+    assert slow_read.up.wait(20)
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        backend._port = server.getsockname()[1]
+        with pytest.raises(httpx.ConnectError):
+            httpx.get(f"{backend.base_url}/slots", timeout = 10, trust_env = False)
+        slow_read.read.set()
+        thread.join(20)
+        assert "cmd" in result
+        assert backend.base_url == f"http://127.0.0.1:{backend._port}"
+
+
+@pytest.mark.parametrize("when", ["read", "known"])
+def test_a_file_that_is_replaced_during_the_load_is_refused(backend, monkeypatch, slow_read, when):
+    if when == "known":
+        slow_read.read.set()
+        _load(backend, monkeypatch, speculative_type = "off")
+    health = backend._wait_for_health
+
+    def replaced(**kwargs):
+        path = slow_read.path
+        path.unlink()
+        path.write_bytes(b"GGUF another file")
+        return health(**kwargs)
+
+    backend._wait_for_health = replaced
+    if when == "known":
+        with pytest.raises(DamagedModelFile, match = f"{MAIN} was changed"):
+            _reload(backend)
+    else:
+        thread, result = _load_in_thread(backend, monkeypatch)
+        slow_read.start()
+        thread.join(20)
+        assert MAIN in str(result["error"]) and isinstance(result["error"], DamagedModelFile)
+    assert not backend.is_loaded and slow_read.events[-1] == "stopped"
+
+
+def test_closing_the_app_ends_the_check(backend, monkeypatch, slow_read):
+    from utils import process_lifetime
+
+    closing = threading.Event()
+    monkeypatch.setattr(process_lifetime, "is_process_shutting_down", closing.is_set)
+    load = backend.load_model
+    backend.load_model = lambda intent: load(intent) or closing.is_set()
+    thread, _result = _load_in_thread(backend, monkeypatch)
+    assert slow_read.up.wait(20)
+    closing.set()
+    thread.join(20)
+    assert not thread.is_alive() and not backend.is_loaded
+    assert slow_read.events.count("server up") == 1
+
+
+def test_a_second_load_does_not_end_the_check_of_the_first(backend, monkeypatch, slow_read):
+    _damage(slow_read.path)
+    first, result = _load_in_thread(backend, monkeypatch)
+    assert slow_read.up.wait(20)
+    errors = []
+
+    def again():
+        try:
+            backend.load_model(GgufLoadIntent(REPO, hf_repo = REPO, hf_variant = VARIANT))
+        except BaseException as exc:  # noqa: BLE001 - handed to the test
+            errors.append(exc)
+
+    second = threading.Thread(target = again)
+    second.start()
+    slow_read.read.set()
+    first.join(20)
+    second.join(20)
+    assert isinstance(result.get("error"), DamagedModelFile)
+    assert [type(error) for error in errors] == [DamagedModelFile] and not backend.is_loaded
+
+
+def test_a_damaged_diffusion_model_is_refused(cache, monkeypatch, tmp_path):
+    from .test_diffusion_auto_fit_ngl import _launch as launch_diffusion
+
+    path = cache(MAIN) / MAIN
+    _damage(path)
+    check = lc._FileCheck(lambda: False)
+    check.add([str(path)], None, VARIANT)
+    monkeypatch.setattr(lc.LlamaCppBackend, "_file_check", check, raising = False)
+    with pytest.raises(DamagedModelFile, match = MAIN):
+        launch_diffusion(monkeypatch, tmp_path, [(0, 7_800, 8_188)], runner_log = [])
 
 
 def test_a_file_known_as_damaged_leaves_the_former_model_running(backend, monkeypatch, slow_read):
