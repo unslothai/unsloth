@@ -847,14 +847,15 @@ def clip_params(
                 )
                 width, height = width // 2, height // 2
                 total += len(LTX25_STAGE2_SIGMAS)
+    if getattr(fam, "is_moe", False):
+        extra.update(high_noise_cfg_scale = guidance, moe_boundary = WAN22_T2V_MOE_BOUNDARY)
+        guidance = guidance if guidance_2 is None else float(guidance_2)
     if dmd_timesteps:
         from .video_dmd import dmd_sigmas
 
         # The engine's lcm sampler is the student's own: predict the clean clip, then add fresh noise for the next level.
+        extra.pop("scheduler", None)
         extra.update(sigmas = tuple(dmd_sigmas(dmd_timesteps)), sample_method = "lcm")
-    if getattr(fam, "is_moe", False):
-        extra.update(high_noise_cfg_scale = guidance, moe_boundary = WAN22_T2V_MOE_BOUNDARY)
-        guidance = guidance if guidance_2 is None else float(guidance_2)
     params = SdCppClipParams(
         prompt = prompt,
         negative_prompt = negative_prompt,

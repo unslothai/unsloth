@@ -311,14 +311,6 @@ def test_wan_commands():
     assert _opts(_argv(WAN_MOE, guidance = 3.5)[0], *scales) == ["3.5", "3.5"]
 
 
-def test_the_fastwan_student_takes_its_own_sampler_and_noise_levels():
-    pick = ("PatiPix/FastWan2.2-TI2V-5B-GGUF", "FastWan2.2-TI2V-5B-Q6_K.gguf")
-    cmd = _argv(pick, steps = 3, guidance = 1.0, dmd_timesteps = (1000, 757, 522))[0]
-    assert _opts(cmd, "--sampling-method", "--steps", "--cfg-scale") == ["lcm", "3", "1"]
-    levels = [float(s) for s in _opts(cmd, "--sigmas")[0].split(",")]
-    assert levels == pytest.approx([1.0, 28 / 37, 12 / 23, 0.0])
-
-
 def test_ltx_commands():
     from core.inference.video_ltx2 import LTX23_DISTILLED_SIGMAS
 
@@ -552,6 +544,15 @@ def test_clips_render_to_mp4_with_their_frame_size_and_sound(engine):
     clip = engine.backend.generate(prompt = "x", width = 768, height = 512, num_frames = 9)
     assert (clip["width"], clip["height"]) == (768, 512)
     assert clip["has_audio"] is True and clip["steps"] == 8 and clip["guidance"] == 1.0
+
+
+def test_the_fastwan_student_takes_its_own_sampler_and_noise_levels():
+    pick = ("PatiPix/FastWan2.2-TI2V-5B-GGUF", "FastWan2.2-TI2V-5B-Q6_K.gguf")
+    cmd = _argv(pick, steps = 3, guidance = 1.0, dmd_timesteps = (1000, 757, 522))[0]
+    assert _opts(cmd, "--sampling-method", "--steps", "--cfg-scale") == ["lcm", "3", "1"]
+    assert "--scheduler" not in cmd
+    levels = [float(s) for s in _opts(cmd, "--sigmas")[0].split(",")]
+    assert levels == pytest.approx([1.0, 28 / 37, 12 / 23, 0.0])
 
 
 @pytest.mark.parametrize(
