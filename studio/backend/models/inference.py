@@ -4296,6 +4296,10 @@ class NetworkDecisionRequest(BaseModel):
     source_message_id: Optional[str] = Field(default = None, max_length = 512)
 
 
+class NetworkSitesRequest(BaseModel):
+    hosts: list[Annotated[str, Field(max_length = 253)]] = Field(max_length = 8)
+
+
 class ToolApprovalStatusRequest(BaseModel):
     """Ask whether one approval is still waiting. Takes the id rather than listing them, so a
     caller can only ask about an approval it already holds and cannot enumerate anyone else's."""

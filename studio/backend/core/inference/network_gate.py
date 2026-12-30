@@ -8,7 +8,6 @@ import threading
 import time
 
 from state import network_requests
-from core.inference.web_access_policy import site_decision
 from utils import network_firewall
 
 ASK_TIMEOUT_SECONDS = 300.0
@@ -27,12 +26,11 @@ class NetworkGate:
         task = None,
         agreed_site = None,
     ) -> None:
+        from core.inference.file_history import current_turn
         from utils.account_context import current_account_id, is_owner_context, via_api_key_context
 
         self.tool = tool
         self.session_id = session_id or ""
-        from core.inference.file_history import current_turn
-
         self.thread_id = thread_id or ""
         turn = current_turn()
         self.user_message_id = turn[1] if turn and turn[0] == self.thread_id else ""
@@ -107,14 +105,19 @@ class NetworkGate:
         if refusal not in self.refusals:
             self.refusals.append(refusal)
 
+    def _granted(self, host: str) -> bool:
+        return network_requests.granted(self.account_id, self.chat, host) or (
+            host in self._selected and not self._stopped()
+        )
+
     def _ask(self, host: str, port: int) -> str | None:
         if self._output is None:
             return f"{host} is not an allowed website and nobody is in the chat to approve it"
         with self._one_question:
-            verdict = site_decision(host)
+            verdict = network_firewall.decide(host)
             if verdict != "ask":
                 return None if verdict == "allow" else _refusal(host)
-            if network_requests.granted(self.account_id, self.chat, host):
+            if self._granted(host):
                 return None
             declined = f"the connection to {host} was not approved in the chat"
             if self._stopped() or declined in self.refusals:
@@ -122,7 +125,7 @@ class NetworkGate:
             decision = self._question("website", host, port)
             if decision == "deny":
                 return declined
-            if site_decision(host) == "deny":
+            if network_firewall.decide(host) == "deny":
                 return _refusal(host)
             if decision == "selected":
                 self._selected.add(host)
@@ -138,18 +141,12 @@ class NetworkGate:
         prompt: bool = True,
     ) -> str | None:
         host = host.lower().rstrip(".")
-        verdict = site_decision(host)
+        verdict = network_firewall.decide(host)
         if verdict == "allow":
             return None
         if verdict == "deny":
             refusal = _refusal(host)
-        elif (
-            self._agreed(host)
-            if self._agreed
-            else network_requests.granted(self.account_id, self.chat, host)
-        ):
-            return None
-        elif not prompt and host in self._selected and not self._stopped():
+        elif self._agreed(host) if self._agreed else self._granted(host):
             return None
         elif self._agreed or not prompt:
             refusal = _refusal(host)

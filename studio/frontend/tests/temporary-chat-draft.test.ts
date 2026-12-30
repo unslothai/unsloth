@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import * as typedSites from "../src/features/chat/utils/typed-sites.ts";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
@@ -167,7 +166,6 @@ async function openTab(initial: { search?: Search; share?: boolean; later?: bool
     useRef: (value: unknown) => (slots[cursor++] ??= { current: value }),
     useState: (value: unknown) => [(slots[cursor++] ??= typeof value === "function" ? value() : value)],
     useCallback: (fn: unknown) => fn,
-    useMemo: (make: () => unknown) => make(),
     useEffect(setup: () => void | (() => void), deps: unknown[]) {
       const at = cursor++;
       const before = slots[at] as { deps: unknown[]; cleanup?: () => void } | undefined;
@@ -211,7 +209,6 @@ async function openTab(initial: { search?: Search; share?: boolean; later?: bool
     ...drafts,
     ...draftFiles,
     ...guards,
-    ...typedSites,
     ...accept,
     ...draftPick,
     ...react,

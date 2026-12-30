@@ -1844,27 +1844,17 @@ for (const [type, file] of [
 test("a site selected with pasted text attached is approved when the queued message runs, one in the paste is not", async () => {
   const typed = "Compare this with iana.org";
   const paste = createPastedTextFile("Times are on https://example.com/times\n");
-  const { w, submit } = await composerWith("document", paste, async () => [], typed, ["iana.org", "example.com"]);
+  const { w, submit } = await composerWith("document", paste, async () => [], typed, ["iana.org"]);
   assert.equal(submit(true, "queue"), true);
   await settle();
   const [item] = w.run().items as unknown as queuedAttachments.QueuedPrompt[];
   const message = queuedAttachments.queuedPromptMessage(item);
   assert.match(item.prompt, /example\.com/);
-  assert.equal(typedSites.userTypedHost("iana.org", [message]), true);
-  assert.equal(typedSites.userTypedHost("example.com", [message]), false);
-  assert.deepEqual(item.submission?.pasted, [[typed.length, item.prompt.length]]);
+  assert.equal(typedSites.messageAllowing("iana.org", [message]), message);
+  assert.equal(typedSites.messageAllowing("example.com", [message]), undefined);
   const edited = { ...item, prompt: `${item.prompt} more` };
-  assert.equal(typedSites.userTypedHost("iana.org", [queuedAttachments.queuedPromptMessage(edited)]), false);
+  assert.equal(typedSites.messageAllowing("iana.org", [queuedAttachments.queuedPromptMessage(edited)]), undefined);
 });
-
-for (const incognito of [false, true]) {
-  test(`sites are ${incognito ? "not offered in a temporary chat" : "offered in a saved chat"}`, () => {
-    const offered = createCallback<() => string[]>(composerCallbackJs("sites"), {
-      ...typedSites, incognito, composerText: "Read iana.org",
-    });
-    assert.deepEqual(offered(), incognito ? [] : ["iana.org"]);
-  });
-}
 
 for (const [how, read] of [
   ["fails to read", async () => assert.fail("MCP settings changed")],

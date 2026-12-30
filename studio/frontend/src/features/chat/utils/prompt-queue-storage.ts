@@ -18,7 +18,6 @@ import {
 import { type ProjectPlace, projectPlaceOf, withProjectPlace } from "./project-files.ts";
 import { type QueuedPrompt, queuedPromptUnread } from "./queued-text-attachments.ts";
 
-
 type QueueItem = QueuedPrompt & { id: string };
 type StoredFile = { name: string; type: string; text: string; base64?: string; projectPlace?: ProjectPlace };
 

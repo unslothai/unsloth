@@ -450,6 +450,23 @@ def test_an_unknown_website_is_asked_about_once_per_chat(asking):
     assert len(other_chat.questions) == 1
 
 
+def test_a_site_selected_for_one_message_is_asked_about_once_per_call(asking):
+    chat = _Chat("selected")
+    gate = _gate(chat)
+    for _ in range(3):
+        assert gate.check("example.org", 443) is None
+    assert gate.check("example.org", 443, prompt = False) is None
+    assert len(chat.questions) == 1
+    assert _gate(chat).check("example.org", 443) is None
+    assert len(chat.questions) == 2
+
+
+def test_a_name_with_an_underscore_can_still_be_approved(asking):
+    chat = _Chat("allow")
+    assert _gate(chat).check("my_files.example.com", 443) is None
+    assert [q["host"] for q in chat.questions] == ["my_files.example.com"]
+
+
 def test_a_site_selected_for_one_message_also_covers_its_video_transcript(asking, monkeypatch):
     from types import SimpleNamespace
 
@@ -626,6 +643,19 @@ class TestDecisionRoute:
             "/api/inference/network-decision",
             json = {"request_id": request_id, "session_id": session, "decision": decision},
         )
+
+    @pytest.mark.parametrize(
+        "mode, offered", [("ask", ["example.org"]), ("open", []), ("allowlist", [])]
+    )
+    def test_only_websites_that_would_be_asked_about_are_offered(self, client, mode, offered):
+        firewall.set_network_firewall(
+            mode = mode, allowed_sites = ["www.bbc.com"], blocked_sites = ["blocked.test"]
+        )
+        hosts = ["example.org", "www.example.org", "www.bbc.com", "ads.blocked.test"]
+        with client(OWNER) as http:
+            url = "/api/inference/network-sites"
+            assert http.post(url, json = {"hosts": hosts}).json() == {"sites": offered}
+            assert http.post(url, json = {"hosts": ["a.test"] * 9}).status_code == 422
 
     def test_automatic_allow_needs_a_matching_saved_site(self, client, monkeypatch):
         from storage import studio_db

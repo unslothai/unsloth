@@ -59,7 +59,7 @@ from core.inference.tools import (
 )
 from core.inference.web_access_policy import (
     check_url_access,
-    site_decision,
+    hostname_allowed,
     website_policy_prompt,
 )
 from core.research.parsing import (
@@ -403,17 +403,15 @@ def _typed_text(message: dict) -> str:
 
 
 def _agreed_site(account_id: str, run: dict, refused: list[str], host: str) -> bool:
-    config = run["config"]
-    policy = config.get("websitePolicy") or {}
-    interactive = "namedSites" in config and not config.get("viaApiKey")
-    approved = interactive and network_requests.granted(account_id, run["threadId"], host, "clicked")
-    if site_decision(
-        host,
-        selected = config["namedSites"] if interactive else (),
-        approved = approved or bool(interactive and policy.get("allowedDomains")),
-        policy = policy,
-    ) == "allow":
+    if network_requests.granted(account_id, run["threadId"], host, "clicked"):
         return True
+    config = run["config"]
+    if "namedSites" in config and not config.get("viaApiKey"):
+        policy = config.get("websitePolicy") or {}
+        if host.removeprefix("www.") in config["namedSites"] or (
+            policy.get("allowedDomains") and hostname_allowed(host, policy)
+        ):
+            return True
     refused.append(host)
     return False
 

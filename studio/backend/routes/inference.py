@@ -3956,6 +3956,7 @@ from models.inference import (
     ToolConfirmRequest,
     BrowserActionResultRequest,
     NetworkDecisionRequest,
+    NetworkSitesRequest,
     ChatMessage,
     ChunkChoice,
     ChoiceDelta,
@@ -26825,6 +26826,15 @@ async def browser_action_result(
     return {"resolved": True}
 
 
+@studio_router.post("/network-sites")
+def network_sites(body: NetworkSitesRequest, current_subject: str = Depends(get_current_subject)):
+    """Which of these websites a message could be asked about, by the name it approves."""
+    from utils import network_firewall
+
+    asked = (host for host in body.hosts if network_firewall.decide(host) == "ask")
+    return {"sites": list(dict.fromkeys(host.removeprefix("www.") for host in asked))}
+
+
 @studio_router.post("/network-decision")
 async def network_decision(
     body: NetworkDecisionRequest, current_subject: str = Depends(get_current_subject)
@@ -26847,7 +26857,9 @@ async def network_decision(
             or kind != "website"
             or not await asyncio.to_thread(
                 network_requests.selected_in_chat,
-                body.request_id, body.source_message_id, account_id,
+                body.request_id,
+                body.source_message_id,
+                account_id,
             )
         ):
             # A missing or edited message still needs the ordinary approval card.
