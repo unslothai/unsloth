@@ -34,8 +34,6 @@ def _host(
 
 @pytest.fixture
 def two_cards(monkeypatch):
-    # A render thread of an earlier test may have left new threads another count, and AMD CPUs then round differently
-    torch.set_num_threads(torch.get_num_threads())
     monkeypatch.setattr(mg, "_free_total_mib", lambda o: (16080, 16380))
     monkeypatch.setattr(mg, "_capability", lambda o: (8, 9))
     monkeypatch.setattr(mg, "_smi_util_pct", lambda o: 0.0)

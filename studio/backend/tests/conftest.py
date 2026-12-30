@@ -887,6 +887,15 @@ def _restore_fp32_matmul_precision():
 
 
 @pytest.fixture(autouse = True)
+def _one_torch_thread_count():
+    yield
+    # A CPU render sets the count from its own thread: later threads get it, this one keeps its own, and AMD CPUs then round differently.
+    torch = sys.modules.get("torch")
+    if hasattr(torch, "get_num_threads") and hasattr(torch, "set_num_threads"):
+        torch.set_num_threads(torch.get_num_threads())
+
+
+@pytest.fixture(autouse = True)
 def _reset_media_import_window(monkeypatch):
     warm = sys.modules.get("utils.torch_warmup")
     if warm is not None and hasattr(warm, "_media_import_claimed"):
