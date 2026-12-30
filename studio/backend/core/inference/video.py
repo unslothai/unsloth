@@ -8266,7 +8266,6 @@ def _video_offload_vram_floor_mib(
                 streams_companions_unpinned,
             )
 
-            # Run-once companions count resident before placement unless the plan streams them or they widen from RAM.
             run_once = {n for n in run_once_companions(pipe) if n in sizes}
             encoders |= run_once
             if streams_companions_unpinned(plan):
@@ -8368,8 +8367,7 @@ def _stream_encoder_plan(
 def _stream_companions_plan(
     pipe: Any, plan: Any, device: Any, refused: Callable[[Optional[int]], Optional[str]]
 ) -> Any:
-    """Group offload leaves LTX-2's text connectors on the card when RAM cannot pin them; where that is refused,
-    stream them unpinned as Automatic does (and the encoder, if they are not enough)."""
+    """Group offload leaves the text connectors on the card when RAM cannot pin them: stream them unpinned."""
     from .diffusion_memory import (
         STREAM_COMPANIONS_UNPINNED_KEY,
         group_run_once_companions,

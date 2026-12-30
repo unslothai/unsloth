@@ -211,7 +211,6 @@ def test_group_offload_keeps_the_connectors_resident_when_host_ram_is_short(monk
 
 @pytest.mark.parametrize("budget", [9, 1 << 20])
 def test_a_plan_that_needs_their_room_streams_the_connectors_with_any_ram(monkeypatch, budget):
-    """The same flag counts them off the card in the floor."""
     calls, _ = _stub_group(monkeypatch, budget)
     pipe = _pipe()
     assert dm._apply_group_offload(pipe, "cuda", None, stream_companions_unpinned = True)

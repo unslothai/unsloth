@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Balanced and Low VRAM kept LTX-2.5's text connectors on the card, so a card on which Automatic loads was refused."""
-
 import sys
 import types
 from pathlib import Path
@@ -31,7 +29,6 @@ from test_video_backend import (  # noqa: E402, F401 - fixtures by name
 
 
 def _linear(mib):
-    """The size of a layer without its memory."""
     layer = torch.nn.Linear(1, 1, bias = False)
     weight = torch.zeros((), dtype = torch.bfloat16).expand(1024, mib * 512)
     layer.weight = torch.nn.Parameter(weight, requires_grad = False)
@@ -82,7 +79,6 @@ def components():
 
 @pytest.fixture
 def load(components, fake_runtime, monkeypatch):  # noqa: F811
-    """load_pipeline on a card of this size: the plan that reaches the placement, or its refusal."""
     monkeypatch.setenv("UNSLOTH_DIFFUSION_SDPA_PIN", "0")
     fake = {name: sys.modules[name] for name in ("torch", "diffusers")}
 
@@ -106,7 +102,6 @@ def load(components, fake_runtime, monkeypatch):  # noqa: F811
     placed = []
 
     def place(pipe, plan, **_kwargs):
-        """What the real placement leaves hooked with too little RAM to pin the connectors."""
         placed.append(plan)
         streamed = ["transformer"]
         if dm.streams_companions_unpinned(plan):
@@ -158,7 +153,6 @@ def test_a_card_on_which_automatic_loads_loads_in_every_memory_mode(load, card, 
 
 @pytest.mark.parametrize("card", [8, 10])
 def test_balanced_streams_the_encoder_of_ltx_2_as_well(load, components, card):
-    """LTX-2 and 2.3 hold their encoder in the pipeline: neither move is enough alone."""
     components["text_encoder"] = Gemma3(12000)
     plan = load(CARDS[card], "balanced")
     assert plan.offload_policy == dm.OFFLOAD_GROUP
