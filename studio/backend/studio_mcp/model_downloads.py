@@ -232,7 +232,8 @@ async def fetch_before_load(
     except asyncio.CancelledError:
         await asyncio.shield(_stop(caller, started))
         raise
-    if now.status in ("failed", "cancelled"):
+    # A run that a newer one replaced reads idle, with an error.
+    if now.error or now.status in ("failed", "cancelled"):
         why = now.error or f"the download is {now.status}"
         raise ToolError(
             f"Unsloth Studio could not download {model}, so nothing was unloaded: {why}"

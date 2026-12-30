@@ -517,6 +517,17 @@ def test_a_download_that_ends_without_its_files_unloads_nothing(monkeypatch, sta
     assert LOAD[1] not in _posts(studio)
 
 
+def test_a_download_replaced_by_a_newer_one_unloads_nothing(monkeypatch):
+    started = {("POST", START): {**STARTED, "generation": 1}}
+    studio = _load_studio(
+        sequence({"state": "idle"}, {"state": "running", "generation": 2}), started
+    )
+    result, _ = run_tool(monkeypatch, studio, "load_model", {"model": "org/FLUX", "kind": "image"})
+    said = result["content"][0]["text"]
+    assert result["isError"] is True and "nothing was unloaded" in said and "newer download" in said
+    assert LOAD[1] not in _posts(studio)
+
+
 def test_stopping_the_load_stops_its_download(monkeypatch):
     studio = _load_studio(sequence({"state": "idle"}, {"state": "running"}))
     caller = make_caller(studio_app = studio)
