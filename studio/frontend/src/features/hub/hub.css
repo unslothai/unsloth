@@ -324,73 +324,6 @@
     border-color: transparent;
   }
 
-  .hub-page .hub-model-card-art {
-    --hub-model-card-accent: var(
-      --hub-card-art-accent,
-      var(--hub-card-border-accent)
-    );
-    --hub-model-card-art-base: var(--background);
-    position: relative;
-    background: radial-gradient(
-        115% 90% at 18% 8%,
-        color-mix(in srgb, var(--hub-model-card-accent) 20%, transparent),
-        transparent 58%
-      ),
-      radial-gradient(
-        90% 80% at 86% 18%,
-        color-mix(in srgb, var(--hub-model-card-accent) 14%, transparent),
-        transparent 60%
-      ),
-      linear-gradient(
-        160deg,
-        color-mix(
-            in srgb,
-            var(--hub-model-card-accent) 10%,
-            var(--hub-model-card-art-base)
-          )
-          0%,
-        color-mix(
-            in srgb,
-            var(--hub-model-card-accent) 18%,
-            var(--hub-model-card-art-base)
-          )
-          52%,
-        color-mix(
-            in srgb,
-            var(--hub-model-card-accent) 11%,
-            var(--hub-model-card-art-base)
-          )
-          100%
-      );
-  }
-
-  .hub-page .hub-model-card-art::after {
-    position: absolute;
-    inset: 0;
-    z-index: 1;
-    border-radius: inherit;
-    background: linear-gradient(
-        90deg,
-        var(--hub-card-inner-edge),
-        transparent 72%
-      )
-      top left / 58% 1px no-repeat,
-      linear-gradient(270deg, var(--hub-card-inner-edge), transparent 72%) top
-      right / 42% 1px no-repeat;
-    content: "";
-    opacity: 0;
-    pointer-events: none;
-  }
-
-  html.dark .hub-page .hub-model-card-art {
-    background: linear-gradient(
-      160deg,
-      color-mix(in srgb, var(--hub-model-card-accent) 76%, #0b0b0d) 0%,
-      color-mix(in srgb, var(--hub-model-card-accent) 92%, #0b0b0d) 52%,
-      color-mix(in srgb, var(--hub-model-card-accent) 70%, #0b0b0d) 100%
-    );
-  }
-
   .hub-page .hub-trending-card {
     --hub-trending-surface: color-mix(in srgb, var(--foreground) calc(7% * var(--contrast-wash-gain, 1)), var(--background));
     --hub-trending-surface-hover: color-mix(in srgb, var(--foreground) calc(10% * var(--contrast-wash-gain, 1)), var(--background));
@@ -444,15 +377,6 @@
     opacity: 0;
   }
 
-  .hub-page .hub-trending-card .hub-model-card-art,
-  html.dark .hub-page .hub-trending-card .hub-model-card-art {
-    background: transparent;
-  }
-
-  .hub-page .hub-trending-card .hub-model-card-art::after {
-    opacity: 0;
-  }
-
   .hub-page .hub-trending-title {
     color: var(--hub-trending-title-ink);
   }
@@ -467,13 +391,6 @@
     color: rgb(255 255 255 / 0.82);
   }
 
-  .hub-page .hub-focused-heading {
-    font-size: calc(1.125rem * var(--ui-font-scale, 1));
-    font-weight: 600;
-    letter-spacing: 0;
-    color: var(--foreground);
-  }
-
   html:not(.dark) .hub-page {
     background-color: var(--background);
   }
@@ -482,10 +399,6 @@
   html:not(.dark) .hub-page .border-r,
   html:not(.dark) .hub-page .border-t.border-border {
     border-color: color-mix(in srgb, var(--foreground) calc(6% * var(--contrast-edge-gain, 1)), transparent);
-  }
-
-  html:not(.dark) .hub-page .hub-side-surface {
-    background-color: var(--background);
   }
 
   html:not(.dark) .hub-page .hub-tag-soft,
@@ -512,10 +425,6 @@
   html.dark .hub-page .border-r,
   html.dark .hub-page .border-t.border-border {
     border-color: color-mix(in srgb, var(--foreground) calc(5% * var(--contrast-edge-gain, 1)), transparent);
-  }
-
-  html.dark .hub-page .hub-side-surface {
-    background-color: transparent;
   }
 
   html.dark .hub-page .hub-tag-soft,
@@ -1245,43 +1154,6 @@
     align-items: center;
     justify-content: center;
   }
-
-  /* Needs a `.group/dl` ancestor for the hover scope. */
-  .hub-row-action {
-    position: absolute;
-    right: calc(0.25rem * var(--ui-space-scale, 1));
-    top: 50%;
-    display: inline-flex;
-    width: calc(1.75rem * var(--ui-space-scale, 1));
-    height: calc(1.75rem * var(--ui-space-scale, 1));
-    transform: translateY(-50%);
-    align-items: center;
-    justify-content: center;
-    border-radius: 9999px;
-    color: var(--muted-foreground);
-    opacity: 0;
-    cursor: pointer;
-    transition: opacity 150ms, color 150ms;
-  }
-
-  .group\/dl:hover .hub-row-action,
-  .hub-row-action:focus-visible {
-    opacity: 1;
-  }
-
-  .hub-row-action:hover {
-    color: rgb(225 29 72);
-  }
-
-  .dark .hub-row-action:hover {
-    color: rgb(251 113 133);
-  }
-
-  .hub-row-action svg {
-    width: calc(1rem * var(--ui-space-scale, 1));
-    height: calc(1rem * var(--ui-space-scale, 1));
-    flex-shrink: 0;
-  }
 }
 
 @layer base {
@@ -1321,152 +1193,6 @@
     font-weight: 600;
     color: var(--foreground);
     font-variant-numeric: tabular-nums;
-  }
-
-  .hub-page .hub-hero {
-    --hub-hero-fill: color-mix(in srgb, var(--foreground) calc(3.2% * var(--contrast-wash-gain, 1)), transparent);
-    --hub-card-border-accent: var(--foreground);
-    --hub-card-edge-mix: 2.2%;
-    --hub-card-inner-accent: var(--background);
-    --hub-card-inner-mix: 12%;
-    --hub-card-inner-opacity: 0.14;
-    --hub-card-corner-mix: 8.5%;
-    --hub-card-corner-opacity: 0.48;
-    --hub-hero-edge: color-mix(
-      in srgb,
-      var(--hub-card-border-accent) var(--hub-card-edge-mix),
-      transparent
-    );
-    --hub-hero-inner-edge: color-mix(
-      in srgb,
-      var(--hub-card-inner-accent) var(--hub-card-inner-mix),
-      transparent
-    );
-    --hub-hero-corner-edge: color-mix(
-      in srgb,
-      var(--hub-card-border-accent) var(--hub-card-corner-mix),
-      transparent
-    );
-    position: relative;
-    overflow: hidden;
-    border-radius: var(--radius-3xl);
-    border: 1px solid transparent;
-    background-color: var(--hub-hero-fill);
-  }
-
-  .hub-page .hub-hero::before,
-  .hub-page .hub-hero::after {
-    position: absolute;
-    border-radius: inherit;
-    content: "";
-    pointer-events: none;
-  }
-
-  .hub-page .hub-hero::before {
-    inset: 1px;
-    border: 1px solid var(--hub-hero-inner-edge);
-    opacity: 0;
-  }
-
-  .hub-page .hub-hero::after {
-    inset: 0;
-    border: 1px solid var(--hub-hero-corner-edge);
-    opacity: 0;
-    -webkit-mask:
-      linear-gradient(
-        90deg,
-        #000 0 76px,
-        rgb(0 0 0 / 94%) 34%,
-        rgb(0 0 0 / 58%) 76%,
-        transparent 100%
-      )
-      top left / 48% 44px no-repeat,
-      linear-gradient(
-        180deg,
-        #000 0 54px,
-        rgb(0 0 0 / 68%) 86px,
-        transparent 140px
-      )
-      top left / 44px 160px no-repeat,
-      linear-gradient(
-        270deg,
-        #000 0 76px,
-        rgb(0 0 0 / 94%) 34%,
-        rgb(0 0 0 / 58%) 76%,
-        transparent 100%
-      )
-      bottom right / 48% 44px no-repeat,
-      linear-gradient(
-        0deg,
-        #000 0 54px,
-        rgb(0 0 0 / 68%) 86px,
-        transparent 140px
-      )
-      bottom right / 44px 160px no-repeat;
-    mask:
-      linear-gradient(
-        90deg,
-        #000 0 76px,
-        rgb(0 0 0 / 94%) 34%,
-        rgb(0 0 0 / 58%) 76%,
-        transparent 100%
-      )
-      top left / 48% 44px no-repeat,
-      linear-gradient(
-        180deg,
-        #000 0 54px,
-        rgb(0 0 0 / 68%) 86px,
-        transparent 140px
-      )
-      top left / 44px 160px no-repeat,
-      linear-gradient(
-        270deg,
-        #000 0 76px,
-        rgb(0 0 0 / 94%) 34%,
-        rgb(0 0 0 / 58%) 76%,
-        transparent 100%
-      )
-      bottom right / 48% 44px no-repeat,
-      linear-gradient(
-        0deg,
-        #000 0 54px,
-        rgb(0 0 0 / 68%) 86px,
-        transparent 140px
-      )
-      bottom right / 44px 160px no-repeat;
-  }
-
-  html.dark .hub-page .hub-hero {
-    --hub-hero-fill: var(--card);
-    --hub-card-border-accent: var(--foreground);
-    --hub-card-edge-mix: 2.8%;
-    --hub-card-inner-accent: var(--foreground);
-    --hub-card-inner-mix: 2.5%;
-    --hub-card-inner-opacity: 0.22;
-    --hub-card-corner-mix: 9.5%;
-  }
-
-  .hub-page .hub-hero-panel {
-    border-radius: var(--radius-xl);
-    border: 1px solid transparent;
-    background-color: color-mix(in srgb, var(--background) 72%, transparent);
-  }
-
-  html.dark .hub-page .hub-hero-panel {
-    border-color: transparent;
-    background-color: color-mix(in srgb, var(--foreground) calc(3.46% * var(--contrast-wash-gain, 1)), var(--background));
-  }
-
-  .hub-page .hub-hero-orb {
-    position: absolute;
-    border-radius: 9999px;
-    background-color: color-mix(in srgb, var(--foreground) calc(4.5% * var(--contrast-wash-gain, 1)), transparent);
-    opacity: 0.42;
-  }
-
-  .hub-page .hub-hero-orb-accent {
-    background-color: color-mix(in srgb, var(--foreground) calc(8% * var(--contrast-wash-gain, 1)), transparent);
-    opacity: 0.34;
   }
 
   .hub-page .hub-section-chevron {

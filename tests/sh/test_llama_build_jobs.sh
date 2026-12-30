@@ -3,7 +3,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 set -e
 
-# Unset any override a developer or CI shell exports; only the override assertions may see it.
+# Unset any inherited override; only the override assertions may see it.
 unset UNSLOTH_LLAMA_BUILD_JOBS
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -139,7 +139,7 @@ printf '%s\n' "43 30 0:38 / $_TMPD/hyb/unified rw - cgroup2 cgroup2 rw" > "$_TMP
 assert_eq "v2 found at a relocated unified mount" "1024" \
     "$(run_cgroup "$_TMPD/hyb" "$_TMPD/hyb.proc" "$_TMPD/hyb.mnt")"
 
-# The bind mount root must map the host path to the job's limit, not the outer slice's.
+# The bind mount root must map to the job's limit, not the outer slice's.
 mkdir -p "$_TMPD/bind/cg/job"
 printf '8589934592\n' > "$_TMPD/bind/cg/memory.max"
 printf '1073741824\n' > "$_TMPD/bind/cg/job/memory.max"
@@ -310,7 +310,7 @@ done
 sed -n '/^_LLAMA_BUILD_RESERVE_MB=/,/^_LLAMA_BUILD_MB_PER_JOB=/p' "$SETUP_SH" >> "$_STRICT_FILE"
 sed -n '/^_llama_jobs_for()/,/^}/p' "$SETUP_SH" >> "$_STRICT_FILE"
 
-# Stub the cgroup read so a limited container cannot skew host-memory tests.
+# Stubbed so a limited container cannot skew host-memory tests.
 _NO_CGROUP='_cgroup_free_mb() { :; }; '
 
 run_strict_rc() {
@@ -348,7 +348,7 @@ printf '0::/pad\n' > "$_TMPD/strictpad.proc"
 assert_eq "a padded limit value is still parsed" "4096" \
     "$(run_cgroup "$_TMPD/strict" "$_TMPD/strictpad.proc" "$_TMPD/strict.mnt")"
 
-# A failing awk (missing, or busybox without it) must drop the cgroup allowance, not the install.
+# A failing awk (or none) must drop the cgroup allowance, not the install.
 mkdir -p "$_TMPD/noawk"
 printf '#!/bin/sh\nexit 1\n' > "$_TMPD/noawk/awk"
 chmod +x "$_TMPD/noawk/awk"

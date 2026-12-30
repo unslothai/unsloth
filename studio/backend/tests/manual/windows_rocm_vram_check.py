@@ -3,25 +3,17 @@
 
 """TEMPORARY hardware check for Windows + AMD ROCm. Delete before merge.
 
-CI cannot reach these paths. The AMD runner is Linux, so
-``rocm_windows_free_is_untrusted()`` is False there and the WDDM cap never
-executes; ``_amd_smi_allowed()`` never takes its Windows branch either. Both
-are currently argued from code and simulation, not measured.
+On a real Windows ROCm box, which CI does not have:
 
-This answers three questions on a real Windows ROCm box:
-
-  1. Does ``free_gb`` move when ANOTHER process holds VRAM? That is the PR's
-     entire claim, and it is the one that could silently be a no-op here:
-     hipMemGetInfo is system-wide on Linux but process-local on Windows WDDM.
-  2. Does reading the summary ever spawn amd-smi? Unless UNSLOTH_ENABLE_AMD_SMI=1, no.
-  3. What do the Windows-only gates actually evaluate to?
+  1. Does ``free_gb`` move when ANOTHER process holds VRAM?
+  2. Does the summary ever spawn amd-smi? Only with UNSLOTH_ENABLE_AMD_SMI=1.
+  3. What do the Windows-only gates evaluate to?
 
 Run from ``studio/backend`` with the Unsloth venv's python::
 
-    python tests/manual/windows_rocm_vram_check.py --gib 4
+    python tests/manual/windows_rocm_vram_check.py --gib 4 [--json out.json]
 
-Add ``--json out.json`` to save the raw readings. Holding 4 GiB needs a card
-with at least ~6 GiB free; lower it with ``--gib`` on a smaller GPU.
+Holding 4 GiB needs about 6 GiB free; lower ``--gib`` on a smaller GPU.
 """
 
 from __future__ import annotations

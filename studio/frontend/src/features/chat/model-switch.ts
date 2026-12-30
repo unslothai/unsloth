@@ -28,7 +28,8 @@ function record(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-function detailsModelId(details: Record<string, unknown> | undefined): string | undefined {
+/** A recovered reply stores the bare model name beside its providerId. */
+export function detailsModelId(details: Record<string, unknown> | undefined): string | undefined {
   const modelId = text(details?.modelId);
   const providerId = text(details?.providerId);
   return modelId && providerId && !isExternalModelId(modelId)

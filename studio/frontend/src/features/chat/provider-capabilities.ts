@@ -108,7 +108,6 @@ function hasNoOffSwitch(state: ReasoningState): boolean {
   return state.reasoningStyle === "reasoning_effort" && !state.supportsReasoningOff;
 }
 
-/** With no off switch, a saved "off" is ignored. */
 export function reasoningIsOn(state: ReasoningState): boolean {
   return state.reasoningEnabled || hasNoOffSwitch(state);
 }
@@ -120,6 +119,19 @@ export function researchReasoningRequested(
     state.reasoningAlwaysOn ||
     hasNoOffSwitch(state) ||
     (state.reasoningEnabled && state.reasoningEffort !== "none")
+  );
+}
+
+export function thinkingIsOff(state: RuntimeReasoningFields): boolean {
+  if (!state.supportsReasoning || state.reasoningAlwaysOn) return false;
+  if (state.supportsReasoningOff && !state.reasoningEnabled) return true;
+  return (
+    state.reasoningStyle === "reasoning_effort" &&
+    clampReasoningEffortToLevels(
+      state.reasoningEffort,
+      state.reasoningEffortLevels,
+      state.reasoningEffortDefault,
+    ) === "none"
   );
 }
 
@@ -634,7 +646,10 @@ export function providerHostsCodeExecution(
   );
 }
 
+// https://developers.openai.com/api/docs/guides/tools-image-generation/
 const OPENAI_IMAGE_GENERATION_MODEL_PREFIXES = [
+  "chat-latest",
+  "gpt-6",
   "gpt-5.5-pro",
   "gpt-5.5",
   "gpt-5.4-pro",

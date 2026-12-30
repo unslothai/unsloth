@@ -346,7 +346,7 @@ class StreamEncode:
                 spool.seek(0, os.SEEK_END)
                 offset = spool.tell()
                 spool.write(memoryview(frames.reshape(-1)))
-                # a full disk must fail here, while the chunk is still in memory, not at the compare's seek
+                # a full disk must fail here, while the chunk is in memory, not at the compare's seek
                 spool.flush()
                 chunk.offset = offset
                 chunk.host = None
@@ -449,7 +449,7 @@ class StreamEncode:
             else:
                 if done is not None:
                     done.synchronize()
-                # numpy, not torch.equal: torch's parallel compare costs seconds on a loaded many-core host.
+                # numpy, not torch.equal: torch's parallel compare is slow on a loaded many-core host
                 ours = host.numpy()
                 same = (
                     np.array_equal(ours, theirs)

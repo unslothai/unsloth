@@ -9,7 +9,7 @@ export function npuVersionTag(
   return version ? `v${version.replace(/^v/, "")}` : null;
 }
 
-/** lemonade is null on direct FLM. */
+/** Direct FLM: no lemonade. */
 export function npuEngineVersions(
   status: Pick<NpuStatus, "hardware" | "versions"> | null | undefined,
 ): { fastflowlm: string; lemonade: string | null } | null {

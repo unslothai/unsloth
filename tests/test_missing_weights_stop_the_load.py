@@ -294,3 +294,11 @@ def test_the_message_names_a_repo_that_works(monkeypatch):
     assert asked == ["org/Model-30B", "org/Model-30B-BF16"] * 2
     assert mw._repo_that_works("org/Model-30B") is None
     assert mw._repo_that_works("/data/model-NVFP4") is None
+
+
+def test_a_broken_gpt_oss_export_is_to_be_made_again():
+    lost = ["model.layers.0.mlp.experts.gate_up_proj"]
+    gpt_oss = type("GptOssForCausalLM", (), {})()
+    assert "export the trained model again" in mw._message(gpt_oss, "out", lost, True, True)
+    assert "again" not in mw._message(gpt_oss, "out", ["model.norm.weight"], True, True)
+    assert "again" not in mw._message(object(), "out", lost, True, True)

@@ -20,12 +20,14 @@ from typing import Iterator, Optional
 from loggers import get_logger
 
 from utils import gpu_stop
+from utils.native_parts import is_installed
 from utils.process_lifetime import (
     adopt_pid,
     child_popen_kwargs,
     forget_pid,
     is_process_shutting_down,
 )
+from utils.windows_power import full_speed_without_window
 
 from core.inference.stt_ggml_sidecar import _pcm_to_wav_bytes
 from core.inference.stt_sidecar import (
@@ -42,6 +44,7 @@ from core.inference.stt_sidecar import (
     _claim_stt_repository,
     _close_connection_on_cancel,
     _decode_audio_bounded,
+    plain_wav,
     _fallback_revisions,
     _HF_COMMIT_SHA,
     _prepare_stt_cache_for_http,
@@ -176,9 +179,7 @@ def find_llama_server_binary() -> Optional[str]:
 def is_available() -> bool:
     if find_llama_server_binary() is None:
         return False
-    try:
-        import av  # noqa: F401
-    except Exception:
+    if not is_installed("av"):
         return False
     return True
 
@@ -885,6 +886,7 @@ class MtmdSttSidecar:
                 LlamaCppBackend,
                 _llama_server_api_key_enabled,
                 _llama_server_key_launch,
+                keep_vulkan_kernels,
             )
 
             api_key = key_file = None
@@ -898,6 +900,9 @@ class MtmdSttSidecar:
                 key_argv, key_env, key_file = _llama_server_key_launch(api_key)
                 # Right after the binary: --no-mmproj-offload has to stay last.
                 cmd[1:1] = key_argv
+            env = {**_llama_server_child_env(binary), **key_env}
+            if not training:
+                keep_vulkan_kernels(env, binary)
             # A file, never a pipe: an undrained pipe blocks llama-server once its output fills the buffer.
             log_handle = _open_server_log(port)
             try:
@@ -906,7 +911,7 @@ class MtmdSttSidecar:
                     stdout = log_handle if log_handle is not None else subprocess.DEVNULL,
                     stderr = subprocess.STDOUT if log_handle is not None else subprocess.DEVNULL,
                     stdin = subprocess.DEVNULL,
-                    env = {**_llama_server_child_env(binary), **key_env},
+                    env = env,
                     # Die with Unsloth, so a crash never orphans a server on the GPU.
                     **child_popen_kwargs(),
                 )
@@ -916,6 +921,7 @@ class MtmdSttSidecar:
             # Published before the wait so training can preempt a startup that is already allocating.
             with self._lock:
                 self._starting_process = process
+            full_speed_without_window(process)
             adopt_pid(process.pid)
             if is_process_shutting_down():
                 _reap(process)
@@ -1016,7 +1022,7 @@ class MtmdSttSidecar:
         # No training guard: load() already pins the server to CPU while training runs.
         self._ensure_model_downloaded(model_id)
         if decoded_audio is None:
-            decoded_audio = _decode_audio_bounded(audio, cancel_event)
+            decoded_audio = plain_wav(audio) or _decode_audio_bounded(audio, cancel_event)
         if cancel_event is not None and cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
         # llama-server aborts (mtmd GGML_ASSERT) on a one-sample clip.
@@ -1167,7 +1173,7 @@ class MtmdSttSidecar:
             )
             if keeps_window or not is_model_downloaded(model_id):
                 return None
-            decoded = _decode_audio_bounded(audio, cancel_event)
+            decoded = plain_wav(audio) or _decode_audio_bounded(audio, cancel_event)
         except Exception:  # noqa: BLE001 - transcribe re-raises it after the load
             return None
         if len(decoded) < _TARGET_SAMPLE_RATE // 1000:

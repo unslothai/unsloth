@@ -753,6 +753,150 @@ def test_client_continuation_replays_native_anthropic_state(monkeypatch, content
     assert bodies[0]["tool_choice"] == {"type": "none"}
 
 
+def test_a_saved_step_goes_back_as_claude_wrote_it_under_the_same_tools(monkeypatch):
+    from models.inference import ChatMessage
+    from routes.inference import _build_external_messages
+
+    saved = [
+        {"type": "thinking", "thinking": "Look first", "signature": "signed"},
+        {"type": "text", "text": "One moment. "},
+        {"type": "tool_use", "id": "toolu_1"},
+    ]
+    card = "toolu_1:071e73c8-5d38-4d4c-821a-62fe32c7a54a"
+    function = {"name": "python", "arguments": '{"query": "one"}'}
+    messages = _build_external_messages(
+        [
+            ChatMessage(role = "user", content = "Look it up"),
+            ChatMessage(
+                role = "assistant",
+                content = "One moment.",
+                tool_calls = [{"id": card, "type": "function", "function": function}],
+                extra_content = {"anthropic": {"content": saved}},
+            ),
+            ChatMessage(role = "tool", tool_call_id = card, content = "READY"),
+        ],
+        True,
+        provider_type = "anthropic",
+    )
+    bodies = []
+    for choice in ("auto", "none"):
+        client = _client(
+            monkeypatch,
+            lambda request: (
+                bodies.append(json.loads(request.content)) or _response(_finish("end_turn"))
+            ),
+        )
+        _collect(
+            client,
+            messages = messages,
+            tools = TOOLS,
+            tool_choice = choice,
+            enabled_tools = ["code_execution"],
+        )
+    assert bodies[0]["messages"][1]["content"] == [
+        *saved[:2],
+        {"type": "tool_use", "id": "toolu_1", "name": "python", "input": {"query": "one"}},
+    ]
+    assert bodies[0]["tools"][-1]["name"] == "code_execution"
+    assert bodies[1]["tools"] == bodies[0]["tools"] and bodies[1]["tool_choice"] == {"type": "none"}
+
+
+def test_threadless_refusals_last_one_tool_loop(monkeypatch):
+    sent = []
+
+    def handler(request):
+        messages = json.loads(request.content)["messages"]
+        sent.append(
+            [
+                part["signature"]
+                for message in messages
+                if message["role"] == "assistant"
+                for part in message["content"]
+                if part["type"] == "thinking"
+            ]
+        )
+        if "old" in sent[-1] and messages[0]["content"] == "Go":
+            return httpx.Response(
+                400, json = {"error": {"message": "bound to a different conversation"}}
+            )
+        return _response(_finish("end_turn"))
+
+    client = _client(monkeypatch, handler)
+
+    def step(signature):
+        thought = {"type": "thinking", "thinking": "hm", "signature": signature}
+        use = {"type": "tool_use", "id": signature}
+        function = {"name": "python", "arguments": '{"query":"one"}'}
+        return [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": signature, "type": "function", "function": function}],
+                "extra_content": {"anthropic": {"content": [thought, use]}},
+            },
+            {"role": "tool", "tool_call_id": signature, "content": "ok"},
+        ]
+
+    async def run():
+        history = [{"role": "user", "content": "Go"}, *step("old")]
+        original = [{"role": "user", "content": "Original"}, *step("old")]
+        for rounds in ([history, history + step("new")], [original]):
+            transport = OAICompatTransport(client, model = "claude-sonnet-4-6")
+            for messages in rounds:
+                async for _ in transport.stream(
+                    messages = messages,
+                    tools = TOOLS,
+                    tool_choice = "auto",
+                    cancel_event = threading.Event(),
+                ):
+                    pass
+        await client.close()
+
+    asyncio.run(run())
+    assert sent == [["old"], [], ["new"], ["old"]]
+
+
+def test_an_earlier_tool_picture_stays_in_its_result(monkeypatch):
+    from core.inference.mcp_images import IMAGE_TURN_TEXT
+
+    picture = {"type": "image_url", "image_url": {"url": "data:image/png;base64,cGlj"}}
+    function = {"name": "python", "arguments": "{}"}
+    history = [
+        {"role": "user", "content": "Take a picture"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": "toolu_1", "type": "function", "function": function}],
+        },
+        {"role": "tool", "tool_call_id": "toolu_1", "content": "Taken."},
+        {"role": "user", "content": [{"type": "text", "text": IMAGE_TURN_TEXT}, picture]},
+        {"role": "user", "content": [{"type": "text", "text": "And this one?"}, picture]},
+    ]
+    bodies = []
+    client = _client(
+        monkeypatch,
+        lambda request: (
+            bodies.append(json.loads(request.content)) or _response(_finish("end_turn"))
+        ),
+    )
+    transport = OAICompatTransport(
+        client, model = "claude-sonnet-4-6", temperature = 0.7, top_p = 0.95, max_tokens = 4096
+    )
+
+    async def run():
+        stream = transport.stream(
+            messages = history, tools = TOOLS, tool_choice = "auto", cancel_event = threading.Event()
+        )
+        async for _ in stream:
+            pass
+        await client.close()
+
+    asyncio.run(run())
+    result, question = bodies[0]["messages"][2:]
+    assert [part["type"] for part in result["content"][0]["content"]] == ["text", "image"]
+    assert question["content"][0]["text"] == "And this one?" and len(question["content"]) == 2
+
+
 def test_anthropic_does_not_forward_foreign_message_metadata(monkeypatch):
     from models.inference import ChatMessage
     from routes.inference import _build_external_messages

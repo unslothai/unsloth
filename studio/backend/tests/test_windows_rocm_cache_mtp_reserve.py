@@ -31,10 +31,17 @@ def _capped_mtp_cache(row):
 
 
 def _targets(rows, reserve):
-    lend = str(lc._QWEN4_ROCM_LEND_FIT_TARGET)
-    return {
-        cid: lend if "LLAMA_KV_LEND=" in r.get("env", "") else reserve for cid, r in rows.items()
-    }
+    def target(cid, env):
+        if "LLAMA_KV_LEND=" not in env:
+            return reserve
+        if cid.startswith("rocm-win|"):
+            lent = lc._QWEN4_ROCM_LEND_FIT_TARGET + lc._KV_LEND_PROMPT_ROOM_MIB
+            return str(lent + lc._WINDOWS_RADEON_UNSEEN_MIB)
+        # Raised once more beside the higher floor for prompt groups (gfx1200, gfx1201).
+        floor = "LLAMA_MOE_LAYER_MAJOR_POOL_MIB=544" in env
+        return "1184" if floor else str(lc._QWEN4_ROCM_LEND_FIT_TARGET)
+
+    return {cid: target(cid, r.get("env", "")) for cid, r in rows.items()}
 
 
 def test_switch_name():
@@ -76,4 +83,4 @@ def test_linux_rocm_and_cuda_do_not_take_the_windows_reserve():
     assert "512" in {r["ft"] for r in capped.values()}
     cuda = rows["cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|auto"]
     assert cuda["spec"] == "mtp:2" and cuda["moe"] == "auto"
-    assert "LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB=" in cuda["env"] and cuda["ft"] == "512"
+    assert "LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB=" in cuda["env"] and cuda["ft"] == "608"

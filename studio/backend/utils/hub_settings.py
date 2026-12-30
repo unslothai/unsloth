@@ -136,7 +136,6 @@ def active_source_label() -> str:
 
 
 def hugging_face_endpoint() -> str:
-    """The Hugging Face endpoint the settings select, returned even while ModelScope serves."""
     return (get_hub_settings().hf_endpoint or DEFAULTS_BY_HEALTH_KEY["hf_endpoint"]).rstrip("/")
 
 

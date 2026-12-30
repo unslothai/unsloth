@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { FieldHint } from "@/components/field-hint";
 import { PICKER_TRIGGER_CLASS } from "@/components/resource-picker/picker-focus";
 import { SectionBox, SectionField } from "@/components/section-box";
 import { SegmentedTabsList } from "@/components/segmented-tabs";
@@ -44,7 +45,6 @@ import {
 import { type ReactNode, useEffect } from "react";
 import { DatasetPanel } from "../sections/dataset-section";
 import { DatasetSourceToggleAction } from "../sections/dataset-source-toggle";
-import { FieldHint } from "../sections/field-hint";
 import { GpusSection } from "../sections/gpus-section";
 import { ParamsSection } from "../sections/params-section";
 import { ConfigActions } from "./config-actions";

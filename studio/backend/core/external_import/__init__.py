@@ -83,6 +83,7 @@ class Transcript:
     # {message id: what an older reader stored}; a row still holding it is upgraded.
     superseded: dict[str, list[dict]] = field(default_factory = dict)
     on_new: Optional[Callable[[], None]] = None
+    forward_parents: dict[str, str] = field(default_factory = dict)
 
 
 @dataclass(frozen = True)
@@ -593,6 +594,8 @@ def _pending_messages(
         pending = transcript.messages[transcript.inherited :]
     # Hang new turns off the nearest existing ancestor (frontend refuses a missing parent).
     present = {message["id"] for message in stored}
+    if transcript.forward_parents:
+        present.update(message["id"] for message in pending)
     by_id = {message["id"]: message for message in transcript.messages}
     reseated = []
     for message in pending:
@@ -733,6 +736,18 @@ def _import_session(
             for m in _late_tool_results(transcript, stored)
             if not (transcript.cursors and m["id"] in replayed)
         ]
+        if transcript.forward_parents:
+            updates = {m["id"]: m for m in late}
+            available = replayed.union(m["id"] for m in stored)
+            for row in stored:
+                parent = transcript.forward_parents.get(row["id"])
+                if (
+                    parent in available
+                    and row["id"] not in replayed
+                    and (row.get("parentId") is None or parent in replayed)
+                ):
+                    updates[row["id"]] = {**updates.get(row["id"], row), "parentId": parent}
+            late = list(updates.values())
         pending = upgraded + late + pending
     mark = studio_db.ExternalImportMark(
         source = source.key,
@@ -880,13 +895,13 @@ def _drop_emptied_projects(project_ids: set[str]) -> None:
         if (
             project
             and not (project.get("instructions") or "").strip()
+            and not project.get("instructionsFile")
             and not studio_db.list_chat_threads(project_id = project_id)
         ):
             studio_db.delete_chat_project(project_id)
 
 
 def project_key(project: SourceProject) -> str:
-    """How the review list and stored selection name a project; "" is Recents."""
     return project.slug or ""
 
 
@@ -1003,7 +1018,6 @@ def _open_read_only(path: Path) -> Optional[sqlite3.Connection]:
 
 @contextmanager
 def read_only_db(path: Path) -> Iterator[sqlite3.Connection]:
-    """Another app's SQLite store, never written; copied if its WAL blocks read-only. Errors surface as OSError."""
     with tempfile.TemporaryDirectory(prefix = "unsloth-import-") as scratch:
         conn = _open_read_only(path)
         if conn is None:

@@ -24,15 +24,25 @@ def _causal_depthwise_conv(
     x,
     weight,
     dilation = 1,
+    seq_idx = None,
 ):
     """Un-cast accumulator (fp32 or wider); not conv1d: Inductor's conv backward recompiles per sequence length."""
     seq_len, padding = x.shape[-1], (weight.shape[-1] - 1) * dilation
     acc = torch.promote_types(torch.promote_types(x.dtype, weight.dtype), torch.float32)
     xp = F.pad(x, (padding, 0)).to(acc)
     w = weight.to(acc)
-    out = xp[:, :, 0:seq_len] * w[:, 0, None]
-    for j in range(1, weight.shape[-1]):
-        out = out + xp[:, :, j * dilation : j * dilation + seq_len] * w[:, j, None]
+    if seq_idx is None:
+        out = xp[:, :, 0:seq_len] * w[:, 0, None]
+        for j in range(1, weight.shape[-1]):
+            out = out + xp[:, :, j * dilation : j * dilation + seq_len] * w[:, j, None]
+        return out
+    sp = F.pad(seq_idx.to(torch.int64), (padding, 0), value = -1)
+    cur = sp[:, padding:]
+    out = torch.zeros_like(xp[:, :, :seq_len])
+    for j in range(weight.shape[-1]):
+        o = j * dilation
+        same = (sp[:, o : o + seq_len] == cur).unsqueeze(1)
+        out = out + xp[:, :, o : o + seq_len] * w[:, j, None] * same
     return out
 
 
@@ -92,6 +102,65 @@ except Exception:
     _conv = None
 
 
+try:
+
+    @torch.library.custom_op("unsloth::gdn_causal_conv1d_seq_idx", mutates_args = ())
+    def _conv_seq_idx(
+        x: torch.Tensor, weight: torch.Tensor, seq_idx: torch.Tensor, silu: bool
+    ) -> torch.Tensor:
+        with torch.cuda.device(x.device):
+            return _zoo_conv()._launch_fwd(x, weight, None, "silu" if silu else None, seq_idx)
+
+    @_conv_seq_idx.register_fake
+    def _conv_seq_idx_fake(x, weight, seq_idx, silu):
+        return x.new_empty(x.shape)
+
+    @torch.library.custom_op("unsloth::gdn_causal_conv1d_seq_idx_bwd", mutates_args = ())
+    def _conv_seq_idx_bwd(
+        x: torch.Tensor,
+        weight: torch.Tensor,
+        seq_idx: torch.Tensor,
+        dy: torch.Tensor,
+        silu: bool,
+        need_dw: bool,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        with torch.cuda.device(x.device):
+            dx, dw, _ = _zoo_conv()._launch_bwd(
+                x,
+                weight,
+                None,
+                dy,
+                "silu" if silu else None,
+                True,
+                need_dw,
+                False,
+                seq_idx = seq_idx,
+            )
+        return dx, dw if need_dw else weight.new_empty(0)
+
+    @_conv_seq_idx_bwd.register_fake
+    def _conv_seq_idx_bwd_fake(x, weight, seq_idx, dy, silu, need_dw):
+        return (
+            x.new_empty(x.shape),
+            torch.empty_like(weight) if need_dw else weight.new_empty(0),
+        )
+
+    def _conv_seq_idx_setup(ctx, inputs, output):
+        x, weight, seq_idx, silu = inputs
+        ctx.save_for_backward(x, weight, seq_idx)
+        ctx.silu = silu
+
+    def _conv_seq_idx_backward(ctx, dy):
+        x, weight, seq_idx = ctx.saved_tensors
+        need_dw = ctx.needs_input_grad[1]
+        dx, dw = _conv_seq_idx_bwd(x, weight, seq_idx, dy.contiguous(), ctx.silu, need_dw)
+        return dx, dw if need_dw else None, None, None
+
+    _conv_seq_idx.register_autograd(_conv_seq_idx_backward, setup_context = _conv_seq_idx_setup)
+except Exception:
+    _conv_seq_idx = None
+
+
 def _conv_self_check(device, dtype):
     zoo_conv = _zoo_conv()
     if _conv is None or zoo_conv is None or not hasattr(zoo_conv, "triton_causal_conv1d"):
@@ -123,6 +192,28 @@ def _conv_self_check(device, dtype):
             # Weight grads: allclose only; tile reduction order follows x's layout.
             and (not train_w or torch.allclose(got_g[1], ref_g[1], rtol = 1e-5, atol = 1e-5))
         )
+    if ok and _conv_seq_idx is not None:
+        seq_idx = torch.tensor(
+            [[0] * 31 + [1] * 29 + [2] * 20, [0] * 17 + [1] * 63],
+            device = device,
+            dtype = torch.int32,
+        )
+        for silu, train_w in ((True, True), (False, False)):
+            ins = [x.clone().requires_grad_(), w.clone().requires_grad_(train_w)]
+            ref = zoo_conv.triton_causal_conv1d(*ins, None, "silu" if silu else None, seq_idx)
+            ref_g = torch.autograd.grad(ref, ins[: 1 + train_w], dy)
+            ins2 = [
+                x.transpose(1, 2).contiguous().requires_grad_(),
+                w.clone().requires_grad_(train_w),
+            ]
+            out = _conv_seq_idx(*ins2, seq_idx, silu)
+            got_g = torch.autograd.grad(out, ins2[: 1 + train_w], dy.transpose(1, 2).contiguous())
+            ok = (
+                ok
+                and torch.equal(out, ref.transpose(1, 2))
+                and torch.equal(got_g[0], ref_g[0].transpose(1, 2))
+                and (not train_w or torch.allclose(got_g[1], ref_g[1], rtol = 1e-5, atol = 1e-5))
+            )
     return ok
 
 
@@ -146,14 +237,39 @@ def conv_self_check(device, dtype):
     return _CONV_OK[key]
 
 
-def conv_op_ready(x, weight, bias, activation):
+def valid_seq_idx(x, seq_idx):
+    return (
+        isinstance(seq_idx, torch.Tensor)
+        and isinstance(x, torch.Tensor)
+        and x.dim() == 3
+        and seq_idx.dim() == 2
+        and tuple(seq_idx.shape) == (x.shape[0], x.shape[-1])
+        and not seq_idx.dtype.is_floating_point
+        and not seq_idx.dtype.is_complex
+        and seq_idx.dtype is not torch.bool
+    )
+
+
+def conv_op_ready(
+    x,
+    weight,
+    bias,
+    activation,
+    seq_idx = None,
+):
     """x is (B, D, T). The op calls zoo's launcher directly, so zoo's _eligible must also pass."""
     zoo_conv = _ZOO_CONV[0]
+    if seq_idx is not None and (_conv_seq_idx is None or not valid_seq_idx(x, seq_idx)):
+        return False
     return bool(
         zoo_conv is not None
         and bias is None
         and _CONV_OK.get((x.device, x.dtype), False)
-        and zoo_conv._eligible(x, weight, None, activation)
+        and (
+            zoo_conv._eligible(x, weight, None, activation)
+            if seq_idx is None
+            else zoo_conv._eligible(x, weight, None, activation, seq_idx)
+        )
     )
 
 

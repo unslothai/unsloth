@@ -140,6 +140,16 @@ def test_a_refusal_of_the_starting_process_is_not_asked_again(setup, monkeypatch
     assert condition(1, 1) is False and driver.asked == 0
 
 
+def test_a_driver_that_is_built_at_its_first_attribute_is_asked_for_one(setup):
+    class Proxy:
+        def __getattr__(self, name):
+            raise RuntimeError("Failed to find C compiler.")
+
+    module, *_ = setup()
+    sys.modules["triton.runtime"].driver = SimpleNamespace(active = Proxy())
+    assert module._driver_ready() is False
+
+
 def test_a_working_driver_keeps_the_kernel_and_says_nothing(setup, caplog):
     module, registry, driver, _ = setup()
     module.fix_torch_native_triton_fallback()
@@ -212,6 +222,22 @@ def test_one_line_has_the_command_of_this_linux(
     assert message.endswith(
         f". Install {'it' if compiler else 'one'}: {command}, then start again."
     )
+
+
+def test_a_zig_that_could_not_be_downloaded_is_a_missing_compiler(
+    setup, monkeypatch, caplog, tmp_path
+):
+    (tmp_path / "Python.h").touch()
+    module, *_ = setup(subprocess.CalledProcessError(1, ["unsloth-zig-cc"]))
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("CC", "/env/bin/unsloth-zig-cc")
+    monkeypatch.delenv("UNSLOTH_TRITON_REFUSED", raising = False)
+    monkeypatch.setattr(module.shutil, "which", lambda name: name if "zig" in name else None)
+    monkeypatch.setattr(module.sysconfig, "get_paths", lambda: {"include": str(tmp_path)})
+    monkeypatch.setattr(module.importlib.util, "find_spec", lambda name: None)
+    with caplog.at_level(logging.WARNING):
+        assert module._driver_ready() is False
+    assert "no C compiler was found. Install one: " in caplog.text
 
 
 def test_a_wrong_cc_is_named_before_the_missing_headers(setup, monkeypatch, caplog, tmp_path):

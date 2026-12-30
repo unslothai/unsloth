@@ -17,8 +17,10 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 from typing import Callable
 
+from utils.code_integrity import smart_app_control_is_on
 from utils.native_path_leases import child_env_without_native_path_secret
 from utils.child_stdio import utf8_child_env
 from utils.subprocess_compat import windows_hidden_subprocess_kwargs
@@ -245,8 +247,12 @@ _UNSLOTH_PREBUILT_EXTRA_CELL_PREFIXES: dict[str, frozenset[str]] = {
     "linux_aarch64": frozenset({"causal_conv1d", "mamba_ssm"}),
 }
 
-_UNSLOTH_WIN_ARM64_PREFIXES = frozenset({"causal_conv1d", "mamba_ssm"})
-_WIN_ARM64_TORCH_MM = "2.14"
+_WIN_ARM64_FLASH_PYTHONS = frozenset({"cp311", "cp312", "cp313", "cp314"})
+_UNSLOTH_WIN_ARM64_CELLS: dict[str, dict[str, frozenset[str]]] = {
+    "flash_attn": {"2.14": _WIN_ARM64_FLASH_PYTHONS, "2.15": _WIN_ARM64_FLASH_PYTHONS},
+    "causal_conv1d": {"2.14": frozenset({"cp313"})},
+    "mamba_ssm": {"2.14": frozenset({"cp313"})},
+}
 _WIN_ARM64_MIN_CUDA = (13, 4)
 
 
@@ -258,7 +264,6 @@ def _cuda_at_least(env: dict[str, str], floor: tuple[int, int]) -> bool:
     return (major, minor) >= floor
 
 
-# Third-party wheels, pinned by #sha256= fragments that uv and pip enforce.
 NVIDIA_WOA_FLASH_ATTN_RELEASE_URL = (
     "https://github.com/NVIDIA/pytorch-windows-ci/releases/download/Flash-Attention-for-WoA"
 )
@@ -316,6 +321,14 @@ def nvidia_woa_flash_attn_wheel_url(env: dict[str, str] | None) -> str | None:
     return f"{release_url}/{filename}#sha256={digest}"
 
 
+def is_nvidia_woa_flash_attn(version: str | None) -> bool:
+    # NVIDIA's metadata version carries +cu13torchX.Y; ours is the plain version.
+    return bool(
+        wheel_platform_tag() == "win_arm64"
+        and re.fullmatch(r"[0-9.]+\+cu13torch[0-9.]+", str(version or ""))
+    )
+
+
 def unsloth_prebuilt_wheel_url(*, filename_prefix: str, env: dict[str, str] | None) -> str | None:
     """None leaves resolution unchanged; answer only for published cells, as a wrong URL 404s."""
     if env is None:
@@ -323,7 +336,12 @@ def unsloth_prebuilt_wheel_url(*, filename_prefix: str, env: dict[str, str] | No
     platform_tag = str(env.get("platform_tag") or "")
     torch_mm = str(env.get("torch_mm"))
     asset_torch_mm = _UNSLOTH_PREBUILT_REUSED_TORCH_MM.get((platform_tag, torch_mm), torch_mm)
-    extra_pythons = _UNSLOTH_PREBUILT_EXTRA_CELLS.get((platform_tag, asset_torch_mm))
+    if platform_tag == "win_arm64":
+        extra_pythons = _UNSLOTH_WIN_ARM64_CELLS.get(filename_prefix, {}).get(torch_mm)
+        if extra_pythons is None or not _cuda_at_least(env, _WIN_ARM64_MIN_CUDA):
+            return None
+    else:
+        extra_pythons = _UNSLOTH_PREBUILT_EXTRA_CELLS.get((platform_tag, asset_torch_mm))
     if asset_torch_mm not in _UNSLOTH_PREBUILT_TORCH_MM and extra_pythons is None:
         return None
     if env.get("cuda_major") != "13":
@@ -337,12 +355,6 @@ def unsloth_prebuilt_wheel_url(*, filename_prefix: str, env: dict[str, str] | No
         if extra_prefixes is not None and filename_prefix not in extra_prefixes:
             return None
         published_pythons = extra_pythons
-    if env.get("platform_tag") == "win_arm64" and (
-        filename_prefix not in _UNSLOTH_WIN_ARM64_PREFIXES
-        or env.get("torch_mm") != _WIN_ARM64_TORCH_MM
-        or not _cuda_at_least(env, _WIN_ARM64_MIN_CUDA)
-    ):
-        return None
     if env.get("cxx11abi") != cxx11abi:
         return None
     python_tag = env.get("python_tag")
@@ -404,7 +416,7 @@ def pinned_source_build_supported(env: dict[str, str] | None) -> bool:
     try:
         major, minor = (int(part) for part in str((env or {}).get("torch_mm") or "").split(".")[:2])
     except ValueError:
-        return True  # Unknown torch: let the build decide.
+        return True
     return (major, minor) <= PINNED_SOURCE_BUILD_MAX_TORCH
 
 
@@ -442,7 +454,7 @@ PYTORCH_WHEEL_INDEX_BASE_URL = "https://download.pytorch.org/whl"
 
 
 def pytorch_wheel_index_base_url() -> str:
-    """Read per call, for air-gapped installs; install_python_stack.py, install.sh and setup.ps1 honour the mirror too."""
+    """Read per call; install_python_stack.py, install.sh and setup.ps1 honour the mirror too."""
     return (os.environ.get("UNSLOTH_PYTORCH_MIRROR") or PYTORCH_WHEEL_INDEX_BASE_URL).rstrip("/")
 
 
@@ -727,7 +739,7 @@ def _uv_env_flag_set(name: str) -> bool:
 
 
 def _uv_static_metadata_config(wheel_url: str, config_dir: str) -> bool:
-    """Gives uv the wheel metadata so a rangeless GitHub asset downloads once (astral-sh/uv#18998)."""
+    """Gives uv wheel metadata so a rangeless GitHub asset downloads once (astral-sh/uv#18998)."""
     if os.environ.get("UV_CONFIG_FILE") or _uv_env_flag_set("UV_NO_CONFIG"):
         return False
     if any(os.environ.get(name) for name in _UV_PROJECT_DIR_ENV) or _uv_project_config_found():
@@ -774,6 +786,24 @@ def package_installs_offline_env() -> bool:
     )
 
 
+def _use_signed_copies(python_executable: str, wheel_url: str) -> None:
+    """Before the caller tries the new package: Smart App Control can refuse its unsigned library."""
+    if not smart_app_control_is_on():
+        return
+    client = Path(__file__).resolve().parents[3] / "unsloth" / "_windows_signed_files.py"
+    package = urllib.parse.unquote(wheel_url).rsplit("/", 1)[-1].partition("-")[0]
+    try:
+        subprocess.run(
+            [python_executable, "-I", str(client), package],
+            env = utf8_child_env(child_env_without_native_path_secret()),
+            stdout = subprocess.DEVNULL,
+            stderr = subprocess.DEVNULL,
+            **windows_hidden_subprocess_kwargs(),
+        )
+    except OSError:
+        pass
+
+
 def install_wheel(
     wheel_url: str,
     *,
@@ -817,6 +847,7 @@ def install_wheel(
                 shutil.rmtree(config_dir, ignore_errors = True)
         attempts.append(("uv", result))
         if result.returncode == 0:
+            _use_signed_copies(python_executable, wheel_url)
             return attempts
         # uv refused the network under UV_OFFLINE; pip has no such switch.
         if uv_offline():
@@ -836,6 +867,8 @@ def install_wheel(
         env = utf8_child_env(child_env_without_native_path_secret()),
     )
     attempts.append(("pip", result))
+    if result.returncode == 0:
+        _use_signed_copies(python_executable, wheel_url)
     return attempts
 
 

@@ -35,6 +35,7 @@ from .loader_utils import is_distributed
 from ..device_type import xpu_keeps_explicit_bf16
 from ._decision_fast import compiled_encoder, pad_length
 from ._lean_lora import apply_lean_lora as _lean_lora, lean_lora_forward as _lean_lora_forward
+from .hub_saves import copy_for_hub
 from ._decision_common import *  # noqa: F401,F403
 
 HEAD_LEARNING_RATE = 1e-4
@@ -899,10 +900,15 @@ def _save_clef(
 ) -> None:
     import shutil
 
+    from .fsdp2_save import writes_off_rank0
+
     output = Path(save_directory)
     config, weights = _clef_head_weights(self, exact)
     source = Path(getattr(self, "_unsloth_source_folder", "") or output)
-    with _staging(output) as staging:
+    dist = torch.distributed
+    rank = dist.get_rank() if dist.is_available() and dist.is_initialized() else 0
+    # transformers 5 writes weights on rank 0 only; the cleanup of another rank would then delete them.
+    with _staging(output) as staging, writes_off_rank0(self.encoder, rank):
         encoder = self.encoder
         if hasattr(encoder, "save_pretrained_merged"):
             # Unsloth's merge dequantizes a 4-bit base and writes the processor files too.
@@ -1141,6 +1147,8 @@ class _LengthGroupedBatches(torch.utils.data.Sampler):
 
 
 class DecisionTrainer(Trainer):
+    _pushes = False
+
     def __init__(
         self,
         model = None,
@@ -1284,16 +1292,52 @@ class DecisionTrainer(Trainer):
         output_dir = None,
         state_dict = None,
     ):
-        if not getattr(self.model, "is_clef", False):
+        clef = getattr(self.model, "is_clef", False)
+        if not clef and not self._pushes:
             return super()._save(output_dir, state_dict)
-        # Adapters plus the head, not one state dict holding the (shared-weight) backbone.
+        # transformers >= 5.23 calls _save on every process.
+        if not self.args.should_save:
+            return
         output = Path(self.args.output_dir if output_dir is None else output_dir)
         tokenizer = self.processing_class or self.model._saved_temp_tokenizer
+        if not clef:
+            # The hub upload is the end product: a folder from_pretrained and Laya open.
+            self.model.save_pretrained_merged(output, tokenizer)
+            torch.save(self.args, str(output / "training_args.bin"))
+            return
         if hasattr(self.model.encoder, "peft_config"):
             _save_clef_adapter(self.model, output, tokenizer, exact = True)
         else:
             _save_clef(self.model, output, tokenizer, exact = True)
         torch.save(self.args, str(output / "training_args.bin"))
+
+    def _push_from_checkpoint(self, checkpoint_folder):
+        # Trainer copies a fixed list of files from the checkpoint to the upload; the decision head is not on it.
+        clef = getattr(self.model, "is_clef", False)
+        names = (*_CLEF_HEAD_FILES, _DECISION_CONFIG, *_CLEF_EXTRA_FILES) if clef else ()
+        if not copy_for_hub(self, checkpoint_folder, names):
+            return
+        return super()._push_from_checkpoint(checkpoint_folder)
+
+    def push_to_hub(self, *args, **kwargs):
+        self._pushes = True
+        try:
+            return super().push_to_hub(*args, **kwargs)
+        finally:
+            self._pushes = False
+
+    def create_model_card(self, *args, **kwargs):
+        # push_to_hub writes the card before it uploads, from two attributes that only the encoder has.
+        base = self.model.decision_config.get("base_model")
+        shown = {"config": types.SimpleNamespace(**({"_name_or_path": base} if base else {}))}
+        if hasattr(self.model.encoder, "create_or_update_model_card"):
+            shown["create_or_update_model_card"] = self.model.encoder.create_or_update_model_card
+        vars(self.model).update(shown)
+        try:
+            return super().create_model_card(*args, **kwargs)
+        finally:
+            for name in shown:
+                del vars(self.model)[name]
 
     def _load_from_checkpoint(
         self,
@@ -1319,24 +1363,25 @@ class DecisionTrainer(Trainer):
             [len(item["input_ids"]) for item in dataset], self.args.train_batch_size, self.args.seed
         )
 
+    _step_normalizers = None
+
     def get_batch_samples(self, epoch_iterator, num_batches, device):
         batches, num_items = super().get_batch_samples(epoch_iterator, num_batches, device)
         world = self.accelerator.num_processes
         if not getattr(self.args, "average_tokens_across_devices", True):
             world = 1
-        if not (self.ordinal_weight and batches and (len(batches) > 1 or world > 1)):
-            return batches, num_items
-        # Mean over the step's score rows: Trainer and DDP each average, so cancel both (#21279).
-        count = torch.zeros((), dtype = torch.long, device = device)
-        for batch in batches:
-            if batch.get("ordinal") is not None:
-                count = count + batch["ordinal"].to(device).sum()
-        if world > 1:
-            count = self.accelerator.gather(count.reshape(1)).sum()
-        normalizer = count.clamp_min(1) / (len(batches) * world)
-        return [
-            {**batch, "_unsloth_ordinal_normalizer": normalizer} for batch in batches
-        ], num_items
+        self._step_normalizers = None
+        if batches and (len(batches) > 1 or world > 1):
+            counts = torch.zeros(2, dtype = torch.long, device = device)
+            for batch in batches:
+                counts[0] += len(batch["target"])
+                if batch.get("ordinal") is not None:
+                    counts[1] += batch["ordinal"].to(device).sum()
+            if world > 1:
+                counts = self.accelerator.gather(counts[None]).sum(0)
+            # Trainer and DDP each average, so cancel both (#21279).
+            self._step_normalizers = counts.clamp_min(1) / (len(batches) * world)
+        return batches, num_items
 
     def compute_loss(
         self,
@@ -1347,7 +1392,10 @@ class DecisionTrainer(Trainer):
     ):
         target = inputs.pop("target")
         ordinal = inputs.pop("ordinal", None)
-        ordinal_normalizer = inputs.pop("_unsloth_ordinal_normalizer", None)
+        share, ordinal_normalizer = 1.0, None
+        if model.training and self._step_normalizers is not None:
+            share = len(target) / self._step_normalizers[0]
+            ordinal_normalizer = self._step_normalizers[1] * share
         inputs = pad_length(model, inputs)
         with _no_cudnn_attention():
             logits, _ = model(**inputs)
@@ -1370,6 +1418,7 @@ class DecisionTrainer(Trainer):
             log_p = torch.log_softmax(logits.float().masked_fill(~mask, -1e4), -1)
             kl = (log_ref.exp() * (log_ref - log_p) * mask).sum(-1).mean()
             loss = loss + self.kl_weight * kl
+        loss = loss * share
         return (loss, {"loss": loss, "logits": logits}) if return_outputs else loss
 
     def create_optimizer(self, model = None):

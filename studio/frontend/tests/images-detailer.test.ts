@@ -278,7 +278,7 @@ test("the Detailer control learns about a finished SAM 3 download without a relo
 test("an imported default ADetailer run does not keep geometry stored from an earlier run", () => {
   // An infotext carries no crop factor, guide size or max size.
   const page = readFileSync(new URL("../src/features/images/images-page.tsx", import.meta.url), "utf8");
-  assert.match(page, /setDetailerOptions\(\{ \.\.\.readDetailerOptions\(\), \.\.\.detail\.options \}\)/);
+  assert.match(page, /setDetailerOptionsState\(\{ \.\.\.readDetailerOptions\(\), \.\.\.detail\.options \}\)/);
   const stored = { ...DETAILER_DEFAULTS, cropFactor: 6, guideSize: 1536, maxSize: 2048, guideSizeFor: "crop_region" as const };
   const parsed = parseA1111Parameters(STUDIO_INFOTEXT);
   assert.ok(parsed);

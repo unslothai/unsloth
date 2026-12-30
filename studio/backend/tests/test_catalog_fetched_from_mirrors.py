@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The Images / Video catalog labels a vendor-id row with the repo it downloads from (``fetchedFrom``), so that label
-must be exactly the mirror the backend swaps in at its fetch sites, and every vendor id the backend mirrors must say
-so (a row without it shows the vendor id while the files come from unsloth/*)."""
+"""Each `fetchedFrom` label must equal the backend's mirror; ungated mirrored vendors need one."""
 
 import re
 from pathlib import Path
@@ -53,7 +51,6 @@ def test_fetched_from_is_the_mirror_the_backend_downloads():
 
 
 def test_every_mirrored_vendor_row_names_its_mirror():
-    # Gated rows keep fetchedFrom unset; a network check would judge the open mirror.
     missing = [
         repo
         for repo, opts in _media_rows()

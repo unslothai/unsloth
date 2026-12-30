@@ -167,7 +167,7 @@ export type DotPainter = (
   alpha: number,
 ) => void;
 
-/** No path fills, which make Chromium copy the canvas; the caller restores transform and globalAlpha. */
+/** No path fills (Chromium copies canvas); caller restores transform and globalAlpha. */
 export function dotPainter(ctx: Ctx2D): DotPainter {
   const dots = new Map<number, { end: number; light: number; fill: CanvasGradient }>();
   return (x, y, radius, age, alpha) => {
@@ -234,7 +234,7 @@ export function createEmbers(
   });
   observer.observe(host);
 
-  // Sprites are faded here: a CSS mask made software compositing redraw the canvas offscreen every frame.
+  // Fade sprites here: a CSS mask is costly in software compositing.
   const fadeAt = (y: number): number =>
     fade && h > 0 ? fadeAlpha(fade, (h - y) / h) : 1;
   const stamps = sprites();

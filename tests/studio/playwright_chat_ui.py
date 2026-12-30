@@ -750,6 +750,19 @@ def parse_rgb(s):
 
 
 def exercise_floating_monitor_geometry(page):
+    # A machine that starts to swap gets another row and another layout, so report no swap.
+    def without_swap(route):
+        response = route.fetch()
+        if not response.ok:
+            route.fulfill(response = response)
+            return
+        payload = response.json()
+        if payload.get("memory"):
+            payload["memory"]["swap_used_gb"] = 0
+        route.fulfill(response = response, json = payload)
+
+    system_url = re.compile(r"/api/system(\?|$)")
+    page.route(system_url, without_swap)
     monitor = page.get_by_test_id("floating-monitor")
     monitor.wait_for(state = "visible", timeout = 10_000)
     monitor_handle = page.get_by_test_id("floating-monitor-drag-handle")
@@ -831,7 +844,7 @@ def exercise_floating_monitor_geometry(page):
             and box["y"] + box["height"] <= surface["height"] - inset + tolerance
         )
 
-    # Wait for /api/system; before it, zero-filled defaults, and VRAM later adds ~59px.
+    # Wait for /api/system: the rows it adds change the card's height.
     try:
         page.wait_for_function(
             r"""() => {
@@ -842,11 +855,14 @@ def exercise_floating_monitor_geometry(page):
                     '[data-testid="floating-monitor-content"]'
                 );
                 if (!(monitor && content)) return false;
-                // DEFAULT_SYSTEM reports a 0 GiB RAM total; a real payload never does.
-                const readout = content.innerText.match(
-                    /([\d.]+)\s*\/\s*([\d.]+)\s*GiB/
+                // Percent or GiB depending on the layout; "-- / --" until a payload arrives.
+                const ram = content.querySelector(
+                    '[data-testid="floating-monitor-ram"], [data-testid="floating-monitor-memory"]'
                 );
-                if (!readout || !(Number.parseFloat(readout[2]) > 0)) return false;
+                if (!ram || !/\d/.test(ram.innerText)) return false;
+                if (content.querySelector('[data-testid="floating-monitor-swap"]')) return false;
+                // RAM can come from a cached payload; the loaded model's row needs the first poll.
+                if (!content.querySelector('[data-testid="floating-monitor-model"]')) return false;
                 // The rows commit a pass before the panel resizes to them, so the
                 // panel is only done reacting once its scroll region exactly fits
                 // the content it was reconciled against.
@@ -1010,6 +1026,7 @@ def exercise_floating_monitor_geometry(page):
 
     monitor.get_by_role("button", name = "Close").click()
     monitor.wait_for(state = "hidden")
+    page.unroute(system_url, without_swap)
     info(
         "OK floating monitor resizes from its edges and stays stable across "
         "content, drag, and viewport changes"

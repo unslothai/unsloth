@@ -14,6 +14,7 @@ import functools
 import inspect
 import importlib.util
 import json
+import os
 import random
 import sys
 import tempfile
@@ -436,6 +437,8 @@ def _decision_save_gguf(
     **kwargs,
 ) -> dict:
     """GGUF for llama.cpp's decision server in <save_directory>/gguf, from a temporary merged save."""
+    from unsloth.disk_utils import gguf_folder_name
+
     gguf = _decision_gguf()
     # Fail before the merge when llama.cpp cannot convert.
     gguf._converter_dir(print_output)
@@ -445,8 +448,10 @@ def _decision_save_gguf(
     prefix = gguf._temp_prefix(".unsloth-merged-")
     with (
         gguf._exit_on_sigterm(),
-        tempfile.TemporaryDirectory(prefix = prefix, dir = output) as merged,
+        tempfile.TemporaryDirectory(prefix = prefix, dir = output) as temp,
     ):
+        merged = os.path.join(temp, gguf_folder_name(output.resolve().name))
+        os.mkdir(merged)
         self.save_pretrained_merged(merged, tokenizer)
         return gguf.export_decision_gguf(
             merged,

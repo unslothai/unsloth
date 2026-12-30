@@ -38,7 +38,8 @@ import { orderByParentChain } from "../utils/message-order";
 import {
   buildTitleRefreshRequest,
   heuristicChatTitle,
-  refreshTitleSource,
+  isClaudeAgentCheckpoint,
+  refreshTitleSources,
   requestTitle,
   titleRefreshExcerpt,
 } from "../utils/chat-title";
@@ -171,7 +172,7 @@ async function titleFromModel(checkpoint: string, excerpt: string): Promise<stri
 
 /** Naming an idle-unloaded local model would make the backend reload it. */
 async function titleModelServing(checkpoint: string): Promise<boolean> {
-  if (parseExternalModelId(checkpoint) !== null) return true;
+  if (parseExternalModelId(checkpoint) !== null) return !isClaudeAgentCheckpoint(checkpoint);
   const wait = disposableTimeoutSignal(TITLE_STATUS_WAIT_MS);
   try {
     // Raced too: the 401 token refresh ignores the signal.
@@ -254,10 +255,16 @@ async function regenerateChatTitleNow(
       : raw;
     if (!titleRefreshExcerpt(branch)) return "empty";
     const startTitle = thread?.title;
-    const { checkpoint, turns } = refreshTitleSource(branch, selected);
-    const excerpt = titleRefreshExcerpt(turns);
-    const serving = checkpoint && excerpt ? await titleModelServing(checkpoint) : false;
-    const title = serving ? await titleFromModel(checkpoint, excerpt) : heuristicChatTitle(branch);
+    let serving: { checkpoint: string; excerpt: string } | undefined;
+    for (const { checkpoint, turns } of refreshTitleSources(branch, selected)) {
+      const excerpt = titleRefreshExcerpt(turns);
+      if (!excerpt || !(await titleModelServing(checkpoint))) continue;
+      serving = { checkpoint, excerpt };
+      break;
+    }
+    const title = serving
+      ? await titleFromModel(serving.checkpoint, serving.excerpt)
+      : heuristicChatTitle(branch);
     if (!title) return serving ? "failed" : "empty";
     if (panes ? panes.every((pane) => pane.title === title) : title === startTitle) return "unchanged";
     if (run.expired) return "failed";

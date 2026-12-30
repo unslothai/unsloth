@@ -89,7 +89,7 @@ def _for_training(module, class_name):
     compiled = ast.Module(body = shared + _helpers_used_by(method, tree) + [method], type_ignores = [])
     namespace = _Namespace(os = os, inspect = inspect, torch = _torch_or_stub(), functools = functools)
     namespace["_tensor_parallel_for_training"] = lambda model: None
-    namespace["enable_fp8_lora"] = lambda model: []
+    namespace["enable_fp8_lora_for_training"] = lambda model: []
     namespace["_decode_graphs"] = types.SimpleNamespace(release_for_training = lambda model: None)
     namespace["demote_for_training"] = lambda model: (0, 0)
     exec(compile(ast.fix_missing_locations(compiled), str(path), "exec"), namespace)

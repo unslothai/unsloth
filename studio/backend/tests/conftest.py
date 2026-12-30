@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-# Must run before torch is imported.
+# Must precede torch import.
 import importlib.util as _ilu  # noqa: E402
 import pathlib as _pathlib  # noqa: E402
 
@@ -55,13 +55,13 @@ pytest.importorskip = _importorskip_no_stand_in
 _backend_root = Path(__file__).resolve().parent.parent
 if str(_backend_root) not in sys.path:
     sys.path.insert(0, str(_backend_root))
-# Last, so no helper here hides a real module.
+# Last, so no helper hides a real module.
 if str(_backend_root / "tests") not in sys.path:
     sys.path.append(str(_backend_root / "tests"))
 
 os.environ.setdefault("UNSLOTH_STUDIO_PDF_WORKER", "0")
 
-# Import the real loggers package before a test stub without __path__ takes its slot.
+# Import real loggers package before a test stub takes its slot.
 try:
     import loggers  # noqa: E402
 except ImportError:
@@ -79,17 +79,17 @@ for _up in Path(__file__).resolve().parents:
             sys.path.insert(0, str(_repo_shared))
         break
 
-# Must run before anything imports torch or loads the driver.
+# Must precede torch import or driver load.
 import hidden_gpu_guard  # noqa: E402
 
 hidden_gpu_guard.install()
 
-# pytest 9.2's monkeypatch undo deletes torch config entries instead of restoring them.
+# pytest 9.2 monkeypatch undo deletes torch config entries.
 from torch_config_guard import install_monkeypatch_fix  # noqa: E402
 
 install_monkeypatch_fix()
 
-# psutil picks its platform at import, so import it before a test fakes win32.
+# Import psutil before tests fake win32.
 try:
     import psutil  # noqa: E402,F401
 except ImportError:
@@ -104,11 +104,14 @@ if os.environ.get("UNSLOTH_BACKEND_READS"):
 
 # Lets CPU-only test hosts import unsloth_zoo.
 os.environ.setdefault("UNSLOTH_ALLOW_CPU", "1")
-# unsloth_zoo refuses to import without this; mirrors run.py and main.py.
+# unsloth_zoo needs this to import; mirrors run.py and main.py.
 os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
-# Tests fake a CUDA card; the load-time Triton check would disable Triton for later tests.
+# Load-time check would disable Triton on fake CUDA cards.
 os.environ.setdefault("UNSLOTH_TRITON_GUARD", "0")
-# Avoid real pip installs for attention backends; setdefault so an override wins.
+# `import unsloth` under a faked GPU would leak its bitsandbytes stand-in into later PEFT tests.
+if sys.platform != "win32":
+    os.environ.setdefault("UNSLOTH_BNB_SHIM", "0")
+# Avoid real pip installs for attention backends.
 os.environ.setdefault("UNSLOTH_DIFFUSION_ATTENTION_INSTALL", "0")
 os.environ.setdefault("UNSLOTH_STUDIO_DISABLE_DEVICE_PROBE", "1")
 os.environ.setdefault("UNSLOTH_NVIDIA_LIBRARY_PROBE", "0")
@@ -118,7 +121,7 @@ os.environ.setdefault("UNSLOTH_SETTLE_DELAY_S", "0")
 
 @pytest.fixture(scope = "session")
 def _studio_home_root(tmp_path_factory):
-    """Once per session: per-test mktemp is quadratic."""
+    """Session-wide: per-test mktemp is quadratic."""
     return tmp_path_factory.mktemp("studio_homes")
 
 
@@ -131,6 +134,29 @@ def _skills_home_root(tmp_path_factory):
 
 
 _skills_home_counter = itertools.count()
+
+
+@pytest.fixture(params = [True])
+def readable_pagemap(request):
+    """tools.py clears PR_SET_DUMPABLE process-wide, which makes /proc/self/pagemap unreadable."""
+    if not sys.platform.startswith("linux"):
+        yield request.param
+        return
+    import ctypes
+
+    prctl = ctypes.CDLL(None, use_errno = True).prctl
+    before = prctl(3, 0, 0, 0, 0)  # PR_GET_DUMPABLE
+    prctl(4, int(request.param), 0, 0, 0)  # PR_SET_DUMPABLE
+    try:
+        yield request.param
+    finally:
+        prctl(4, before, 0, 0, 0)
+
+
+@pytest.fixture
+def one_plan_per_load(monkeypatch):
+    """Hand-set values are not compared with Auto's."""
+    monkeypatch.setenv("UNSLOTH_OWN_VALUES_AS_AUTO", "0")
 
 
 @pytest.fixture
@@ -173,13 +199,13 @@ def _plain_structlog_tracebacks():
         return
     renderer_cls = structlog.dev.ConsoleRenderer
     plain = structlog.dev.plain_traceback
-    # The builtin list too: reset_defaults() copies it shallowly, so its renderer comes back.
+    # reset_defaults() shallow-copies the builtin list, reviving its renderer.
     candidates = [
         *getattr(structlog_config, "_BUILTIN_DEFAULT_PROCESSORS", ()),
         *structlog.get_config()["processors"],
     ]
     renderers = list({id(p): p for p in candidates if isinstance(p, renderer_cls)}.values())
-    # structlog 25.5 added the public property; 24.1 to 25.4 use _exception_formatter.
+    # structlog 24.1 to 25.4 lack 25.5's public property.
     attr = (
         "exception_formatter"
         if isinstance(getattr(renderer_cls, "exception_formatter", None), property)
@@ -210,7 +236,6 @@ def _unsloth_zoo_installed() -> bool:
 
 @pytest.hookimpl(wrapper = True)
 def pytest_make_collect_report(collector):
-    """Drop a fake unsloth left by collection, or later tests cannot find the real package."""
     report = yield
     if isinstance(collector, pytest.Module):
         fake = sys.modules.get("unsloth")
@@ -234,6 +259,23 @@ def _muon_stand_in_without_unsloth():
         yield
 
 
+_TORCH_MISSING = "torch" not in sys.modules and _ilu.find_spec("torch") is None
+
+if _TORCH_MISSING:
+
+    @pytest.fixture(autouse = True)
+    def _torch_counts_as_installed(monkeypatch):
+        from core.inference import torch_free
+        monkeypatch.setattr(torch_free, "_torch_spec", object)
+
+
+@pytest.fixture
+def torch_stand_in_where_missing(monkeypatch):
+    """The embedding model loader stops without torch (#28091); its tests replace what would use it."""
+    if _TORCH_MISSING:
+        monkeypatch.setitem(sys.modules, "torch", types.ModuleType("torch"))
+
+
 @pytest.fixture(autouse = True)
 def _no_real_windows_commit_reading(monkeypatch):
     module = sys.modules.get("core.inference.llama_cpp")
@@ -242,11 +284,36 @@ def _no_real_windows_commit_reading(monkeypatch):
 
 
 @pytest.fixture(autouse = True)
+def _windows_gpu_listing(monkeypatch, _no_real_cuda_device_query):
+    module = sys.modules.get("utils.hardware.nvidia")
+    if module is not None:
+        monkeypatch.setattr(
+            module, "_windows_has_no_nvidia_pci_device", lambda: False, raising = False
+        )
+
+
+@pytest.fixture(autouse = True)
+def _no_real_data_recipes_install(monkeypatch):
+    try:
+        from core.data_recipe import packages
+    except ImportError:
+        return
+    monkeypatch.setattr(packages, "_ready", True)
+
+
+@pytest.fixture(autouse = True)
 def _no_leaked_archive_ingest_failure(monkeypatch):
     module = sys.modules.get("core.rag.conversation_archive")
     if module is not None and hasattr(module, "_INGEST_FAILED"):
         monkeypatch.setattr(module, "_INGEST_FAILED", False)
         monkeypatch.setattr(module, "_UNREACHABLE", False, raising = False)
+
+
+@pytest.fixture(autouse = True)
+def _no_silent_hub_left_by_another_test(monkeypatch):
+    module = sys.modules.get("utils.models.model_config")
+    if module is not None and hasattr(module, "_hub_silent_since"):
+        monkeypatch.setattr(module, "_hub_silent_since", {})
 
 
 @pytest.fixture(autouse = True)
@@ -282,7 +349,7 @@ def _dspark_auto_build_gate_open(request):
 
 @pytest.fixture(autouse = True)
 def _no_compile_answer_left_by_another_test():
-    """Whether torch.compile works is asked once per process: a test posing as Windows would answer for all later ones."""
+    """Cached per process: a test posing as Windows would answer for all later ones."""
     module = sys.modules.get("core.inference.diffusion_speed")
     forget = getattr(getattr(module, "torch_compile_runtime_available", None), "cache_clear", None)
     if forget is not None:
@@ -315,7 +382,7 @@ def safe_torch_swap():
     except Exception:  # noqa: BLE001 - the backend shards run without torch
         real = None
     before = set(sys.modules)
-    # Its own patch: some tests call monkeypatch.undo().
+    # Own patch: some tests call monkeypatch.undo().
     with pytest.MonkeyPatch.context() as mp:
         for name, start in (
             ("core.inference.video", "_start_compile_prewarm"),
@@ -323,19 +390,21 @@ def safe_torch_swap():
         ):
             if name in sys.modules:
                 mp.setattr(sys.modules[name], start, lambda logger = None: False)
-        # Process-wide caches: neither the real nor the fake torch may read the other's answers.
-        from core.inference import diffusion_attention, diffusion_sdpa_pin
+        # Process-wide caches: real and fake torch must not share answers.
+        from core.inference import diffusion_attention, diffusion_lora_dora, diffusion_sdpa_pin
 
         mp.setattr(diffusion_attention, "_SDPA_PROBE_CACHE", {})
         mp.setattr(
             diffusion_sdpa_pin, "_KNOWN", dict.fromkeys(diffusion_sdpa_pin._OPERATORS, False)
         )
+        # peft cannot import beside a fake torch, and a patch made here would keep the fake in real peft.
+        mp.setattr(diffusion_lora_dora, "install", lambda: False)
         yield
-    # Modules first imported here bound the fake torch; later tests must re-import them.
+    # Modules imported here bound fake torch; re-import them.
     new = [n for n in set(sys.modules) - before if n.startswith(("transformers.", "diffusers."))]
     if any(getattr(sys.modules[n], "__dict__", {}).get("torch", real) is not real for n in new):
         dropped = {name: sys.modules.pop(name) for name in new}
-        # Lazy packages that stay keep resolved names; forget those from dropped modules.
+        # Kept lazy packages cache names; forget dropped modules'.
         for package in list(sys.modules.values()):
             if "_class_to_module" not in getattr(package, "__dict__", ()):
                 continue
@@ -518,7 +587,7 @@ def _forget_hub_gguf_listings():
 
 @pytest.fixture(autouse = True)
 def _forget_provider_connections():
-    # Setup, not teardown: a client built under a test's patches would keep them.
+    # Setup, not teardown: clients built under test patches keep them.
     provider = sys.modules.get("core.inference.external_provider")
     if provider is None:
         return
@@ -574,7 +643,7 @@ _DYNAMO_PROCESS_KNOBS = ("suppress_errors", "recompile_limit", "cache_size_limit
 
 
 def _dynamo_own_knobs(cfg):
-    # Own entries only: reading an alias imports torch, even where a test blocked it.
+    # Own entries only: reading aliases imports torch.
     entries = getattr(cfg, "_config", None) or {}
     return [
         k
@@ -769,7 +838,7 @@ def _restore_hub_settings_env():
 
 @pytest.fixture(autouse = True)
 def _reset_gpu_query_cache():
-    # Only if already imported: importing utils.hardware would change import-order tests.
+    # Only if already imported: spares import-order tests.
     def _reset():
         gpu_query = sys.modules.get("utils.hardware.gpu_query")
         reset = getattr(gpu_query, "reset", None)
@@ -783,6 +852,10 @@ def _reset_gpu_query_cache():
         if amd is not None and hasattr(amd, "_hip_id_map_lock"):
             with amd._hip_id_map_lock:
                 amd._hip_id_map_cache = None
+        # An /api/system call on a host without a GPU leaves "no GPU" here; memory estimates read it.
+        main = sys.modules.get("main")
+        if getattr(main, "_system_gpu_cache", None) is not None:
+            main._system_gpu_cache = None
         llama = sys.modules.get("core.inference.llama_cpp")
         backend = getattr(llama, "LlamaCppBackend", None)
         if backend is not None and "_NVML_ROWS" in vars(backend):
@@ -835,7 +908,7 @@ def _drain_sandbox_movers(timeout: float = 30.0) -> None:
 
 @pytest.fixture(autouse = True)
 def _no_sandbox_mover_outlives_its_test(monkeypatch):
-    # Requesting monkeypatch drains sandbox movers before HOME is restored.
+    # monkeypatch makes sandbox movers drain before HOME is restored.
     _drain_sandbox_movers()
     yield
     _drain_sandbox_movers()
@@ -905,14 +978,14 @@ def pytest_addoption(parser):
 
 @pytest.fixture(scope = "session", autouse = True)
 def _isolate_xet_health_home(tmp_path_factory):
-    """Session scope: a function-scoped HF_HOME would land after studio_server snapshots os.environ."""
+    """Session scope: studio_server's os.environ snapshot misses later HF_HOME."""
     from _pytest.monkeypatch import MonkeyPatch
 
     from huggingface_hub import constants as hf_constants
 
     mp = MonkeyPatch()
     mp.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path_factory.mktemp("studio_home_session")))
-    # Pin hub paths before moving HF_HOME, or the E2E server gets an empty cache and token store.
+    # Pin hub paths first, or E2E server gets empty cache and token store.
     mp.setenv("HF_HUB_CACHE", hf_constants.HF_HUB_CACHE)
     mp.setenv("HF_TOKEN_PATH", hf_constants.HF_TOKEN_PATH)
     xet_cache = getattr(hf_constants, "HF_XET_CACHE", None)
@@ -925,7 +998,7 @@ def _isolate_xet_health_home(tmp_path_factory):
 
 @pytest.fixture(autouse = True)
 def _isolate_xet_health_state():
-    # A bare unsloth_zoo import raises on CPU-only hosts.
+    # Bare unsloth_zoo import raises on CPU-only hosts.
     from utils.hf_xet_fallback import _load_optional
 
     hf_xet_health = _load_optional("unsloth_zoo.hf_xet_health")
@@ -996,7 +1069,7 @@ def _isolate_wal_keepers():
     rag_enabled = rag_db._wal_keepers_enabled
     rag_db.start_wal_keepers()
     yield
-    # Runs before monkeypatch undoes a faked os.name; a WindowsPath cannot be built here.
+    # Before monkeypatch undoes fake os.name: can't build WindowsPath here.
     patched_os_name, os.name = os.name, _REAL_OS_NAME
     try:
         for path in set(studio_db._wal_keepers) - before:
@@ -1039,7 +1112,7 @@ def _no_background_model_scan(monkeypatch):
     from core.inference import local_model_resolver
 
     monkeypatch.setattr(local_model_resolver, "warm_index_soon", lambda: None)
-    # Start from a built empty index, or the cold path walks caches inside the admission wait.
+    # Prebuilt empty index, else cold path walks caches in admission wait.
     monkeypatch.setattr(local_model_resolver, "_scan", (time.monotonic(), {}))
     monkeypatch.setattr(local_model_resolver, "_misses", {})
 
@@ -1095,7 +1168,7 @@ def real_apple_metal_budget(monkeypatch):
     )
 
 
-# Below the ephemeral range on Linux (32768+), macOS and Windows (49152+), one block per xdist worker.
+# Below ephemeral ports (Linux 32768+, macOS/Windows 49152+).
 _ENGINE_PORT_BASE = 21000
 _ENGINE_PORT_SPAN = 10000
 _ENGINE_PORTS_PER_WORKER = 250
@@ -1195,7 +1268,7 @@ def _assume_bare_metal(monkeypatch):
     from utils.hardware import hardware
 
     monkeypatch.setattr(hardware, "_metal_framework_working_set_bytes", lambda: 0)
-    # The route rebinds the detector as a module global, so patching llama_cpp alone is not enough.
+    # Route rebinds the detector: patching only llama_cpp is not enough.
     try:
         from routes import inference as routes_inference
     except Exception:
@@ -1247,7 +1320,7 @@ def _configured_server_hosts() -> frozenset:
     return frozenset(hosts)
 
 
-# Addresses allowed names resolved to: create_connection dials the numeric result.
+# create_connection dials resolved addresses.
 _RESOLVED_SERVER_ADDRESSES: set = set()
 
 _outbound_permitted = False
@@ -1255,7 +1328,7 @@ _outbound_permitted = False
 
 @contextlib.contextmanager
 def allow_outbound():
-    """Session or module fixtures must call this; an allow_network marker applies too late."""
+    """Session/module fixtures must call this; allow_network marker is too late."""
     global _outbound_permitted
 
     previous = _outbound_permitted
@@ -1278,7 +1351,7 @@ def _decoded_host(host):
 
 
 def _host_is_allowed(host) -> bool:
-    """Refuse unreadable hosts: a permissive default let byte-string hosts bypass the guard."""
+    """Refuse unreadable hosts, or byte strings bypass the guard."""
     if host is None:
         return True
     decoded = _decoded_host(host)
@@ -1307,7 +1380,6 @@ def _is_ip_literal(host) -> bool:
 
 
 def _is_local_endpoint(sock, address) -> bool:
-    """AF_UNIX addresses are paths, so check the family first."""
     import socket as _socket
 
     if getattr(sock, "family", None) not in (_socket.AF_INET, _socket.AF_INET6):
@@ -1345,11 +1417,11 @@ def _outbound_network_guard():
     def blocked_connect_ex(self, address, *args, **kwargs):
         if _outbound_permitted or _is_local_endpoint(self, address):
             return real.connect_ex(self, address, *args, **kwargs)
-        # Returned, not raised: connect_ex callers branch on the errno.
+        # Return, not raise: connect_ex callers check errno.
         return errno.ENETUNREACH
 
     def guarded_getaddrinfo(host, port, *args, **kwargs):
-        # Address literals use no resolver; SSRF tests resolve private literals on purpose.
+        # SSRF tests purposely resolve private literals.
         allowed_by_name = _outbound_permitted or _host_is_allowed(host)
         if not (allowed_by_name or _is_ip_literal(host)):
             raise socket.gaierror(
@@ -1386,7 +1458,7 @@ def _outbound_network_guard():
 
         patch.setattr(hf_http, "time", _NoBackoffClock())
 
-    # Bypass, not allow, the proxy via NO_PROXY so it cannot carry Hub traffic.
+    # NO_PROXY keeps Hub traffic off the proxy.
     if any(os.environ.get(name) for name in _PROXY_ENV_VARS):
         combined = no_proxy_with_test_servers(
             os.environ.get("NO_PROXY"), os.environ.get("no_proxy")
@@ -1430,12 +1502,12 @@ def _no_outbound_network(request, monkeypatch, _outbound_network_guard):
 
 @pytest.fixture(autouse = True)
 def _hub_reachable_without_probing(monkeypatch):
-    """Patching hf_dns_dead misses bindings already imported."""
+    """hf_dns_dead patches miss bindings already imported."""
     import time
 
     from utils import utils as utils_utils
 
-    # _reachability_fresh is itself under test, so seed a future stamp.
+    # _reachability_fresh is under test: seed a future stamp.
     monkeypatch.setattr(
         utils_utils, "_hf_reachability", (time.monotonic() + 10**6, False), raising = False
     )
@@ -1546,6 +1618,7 @@ def stub_embeddings(monkeypatch):
 
     from core.rag import config, embeddings
 
+    monkeypatch.setattr(embeddings, "backend_is_loaded", lambda model_name = None: True)
     monkeypatch.setattr(config, "EMBED_BACKEND", "sentence-transformers")
     dim = 32
 
@@ -1593,9 +1666,14 @@ def _fresh_archive_vector_cache():
     yield
     archive = sys.modules.get("core.rag.conversation_archive")
     if archive is not None:
-        archive._prewarm_stop.set()
-        if archive._prewarm_worker is not None:
-            archive._prewarm_worker.join()
+        with archive._gap:
+            archive._gap_missed = False
+            archive._noted_branches.clear()
+            archive._prewarm_stop.set()
+            worker = archive._prewarm_worker
+        if worker is not None:
+            worker.join(60)
+            assert not worker.is_alive(), "the archive's gap worker did not stop"
         archive._vector_cache.clear()
         archive._noted_branches.clear()
 
@@ -1665,7 +1743,7 @@ def _no_carried_over_hardware_measurements():
     from utils.hardware import hardware as _hw
 
     def _clear():
-        # Torch lock first, matching the refresh order.
+        # Torch lock first, as in refresh.
         with _hw._torch_build_snapshot_lock, _hw._physical_gpu_inventory_lock:
             _hw._torch_build_snapshot_cache = None
             _hw._physical_gpu_inventory_cache = None
@@ -1681,7 +1759,7 @@ def _process_shutdown_latch_is_clear():
 
     def _reopen():
         process_lifetime.begin_process_lifecycle()
-        # Reset the route's cancel latch only if already imported, to spare import-order tests.
+        # Only if already imported: spares import-order tests.
         mod = sys.modules.get("routes.inference")
         if mod is not None:
             try:
@@ -1730,7 +1808,7 @@ def _drop_the_idle_reload_stash_between_tests():
         _keepwarm._set_last_unloaded(None)
 
 
-# test_nvfp4_diffusion_flag and test_build_prequant_checkpoint must stay off.
+# test_nvfp4_diffusion_flag, test_build_prequant_checkpoint must stay off.
 _NVFP4_ENABLED_TEST_MODULES = frozenset(
     {
         "test_dense_quant_rocm_gate_9396",
@@ -1790,7 +1868,7 @@ def _clear_github_rate_limit_lockout():
 
 @pytest.fixture
 def traced_offload_hooks(monkeypatch):
-    """diffusers' own group-offload hook methods for one test (install_group_offload_hooks_eager is process-wide)."""
+    """diffusers' own hooks for one test: the eager install is process-wide."""
     go = pytest.importorskip("diffusers.hooks.group_offloading")
     from core.inference.diffusion_memory import install_group_offload_hooks_eager
 

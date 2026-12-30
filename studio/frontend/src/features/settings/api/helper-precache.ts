@@ -12,9 +12,7 @@ export type HelperPrecacheSettings = {
 
 type ApiHelperPrecacheSettings = {
   enabled: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   default_enabled: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   disabled_by_env: boolean;
 };
 

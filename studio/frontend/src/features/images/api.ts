@@ -44,7 +44,7 @@ export interface DiffusionStatus {
   loaded: boolean;
   precision_options?: Record<string, string | null> | null;
   precision_options_card?: number | null;
-  // False: another account's model; the response carries nothing else.
+  // False: another account's model; nothing else is sent.
   yours?: boolean;
   repo_id: string | null;
   display_repo_id?: string | null;
@@ -56,13 +56,13 @@ export interface DiffusionStatus {
   device: string | null;
   dtype: string | null;
   model_kind?: string | null;
-  // Text-to-image start size for this load when unusual (512x512 on CPU).
+  // This load's text-to-image start size if unusual (512x512 on CPU).
   default_size?: { width: number; height: number } | null;
   gguf_filename?: string | null;
   component_files?: Record<string, string> | null;
   gguf_variant?: string | null;
   cpu_offload: boolean;
-  // ENGAGED runtime build, not the load request. null = the GGUF ran as-is.
+  // Engaged runtime build, not the request; null = GGUF ran as-is.
   transformer_quant?: string | null;
   transformer_quant_backend?: string | null;
   transformer_quant_backend_reason?: string | null;
@@ -76,6 +76,7 @@ export interface DiffusionStatus {
   transformer_cache?: string | null;
   baked_loras?: string[] | null;
   baked_lora_specs?: LoraSpecInput[] | null;
+  lora_slots?: number;
   tp_lora?: boolean;
   lora_fuse?: string | null;
   multi_gpu?: MultiGpuStatus | null;
@@ -90,7 +91,6 @@ export interface DiffusionStatus {
   native_engine_eligible?: boolean;
   gguf_diffusers_allowed?: boolean;
   lora_via_native?: boolean;
-  lora_after_reload?: boolean;
   supports_lora?: boolean;
   parses_prompt_attention?: boolean | null;
   lora_unavailable_reason?: string | null;
@@ -109,6 +109,7 @@ export interface DiffusionStatus {
   textual_inversion?: string | null;
   resolved?: Record<string, DiffusionResolvedControl> | null;
   load_notice?: string | null;
+  processor_notice?: string | null;
   generation_defaults?: { steps?: number; guidance?: number } | null;
   supports_prompt_upsampler?: boolean;
   prompt_upsampler_default?: boolean;
@@ -130,6 +131,7 @@ export interface DiffusionConditioning {
   dimension_multiple: number;
   max_output_side: number;
   max_output_pixels: number;
+  min_output_pixels?: number;
   reference_resolutions: number[];
   edit_output_resolution?: number | null;
   unified_edit: boolean;
@@ -146,12 +148,13 @@ export interface DiffusionGenerateProgress {
   total_steps: number;
   fraction: number;
   eta_seconds: number | null;
-  // Absent (sd.cpp) means denoise.
-  phase?: "enhance" | "encode" | "denoise" | "decode" | null;
+  phase?: "waiting" | "enhance" | "encode" | "denoise" | "decode" | null;
   message?: string | null;
   preview?: string | null;
   preview_seq?: number;
   target?: "connection" | null;
+  run?: string | null;
+  arriving?: number;
   finished?: string[];
 }
 
@@ -188,7 +191,7 @@ export interface DiffusionLoadRequest {
   planned_te_bf16_auto?: boolean;
   speed_mode?: "off" | "eager" | "default" | "max";
   transformer_quant?: "auto" | "none" | "off" | "int8" | "fp8" | "nvfp4" | "mxfp8";
-  // "none"/"off" pin bf16; omitted lets the family choose; 409 if the host cannot run it.
+  // "none"/"off" pin bf16; omitted: family chooses; 409 if the host can't run it.
   text_encoder_quant?:
     | "auto"
     | "none"
@@ -219,8 +222,18 @@ export interface DiffusionLoadRequest {
   allow_oversized_load?: boolean;
 }
 
+export interface DraftSpec {
+  width: number;
+  height: number;
+  steps: number;
+}
+
 export interface DiffusionGenerateRequest {
   prompt: string;
+  saved_prompt?: string;
+  source_image?: string;
+  temporary_chat?: string;
+  unfinished?: string;
   live_preview?: boolean;
   negative_prompt?: string;
   width?: number;
@@ -228,7 +241,7 @@ export interface DiffusionGenerateRequest {
   steps?: number;
   guidance?: number;
   seed?: number;
-  // The seed was drawn here, so the server may batch this request with others.
+  // Seed was drawn here, so server may batch this request with others.
   seed_is_random?: boolean;
   batch_size?: number;
   init_image?: string;
@@ -262,6 +275,12 @@ export interface DiffusionGenerateRequest {
   enhance_prompt?: boolean | null;
   hires?: HiresRequest;
   upscale_model?: string | null;
+  draft?: DraftSpec;
+  snapback?: boolean;
+  source_image_id?: string;
+  provider_id?: string;
+  model?: string;
+  connection_options?: Record<string, string>;
   xy?: { x: XYAxisSpec; y?: XYAxisSpec };
 }
 
@@ -313,9 +332,15 @@ export interface DiffusionLoraInfo {
   expert_pair?: boolean;
 }
 
+export interface ImageSourceRef {
+  id?: string;
+  key?: string;
+}
+
 export interface GalleryImage {
   id: string;
   url: string;
+  unfinished?: string | null;
   prompt: string;
   negative_prompt: string | null;
   width: number;
@@ -372,6 +397,7 @@ export interface GalleryImage {
   inpaint_padding?: number | null;
   detailer?: DetailerRecord | null;
   upscale_model?: string | null;
+  draft?: DraftSpec | null;
   hires_scale?: number | null;
   hires_denoise?: number | null;
   hires_steps?: number | null;
@@ -379,6 +405,18 @@ export interface GalleryImage {
   hires_guidance?: number | null;
   hires_base_width?: number | null;
   hires_base_height?: number | null;
+  snapback?: boolean | null;
+  sources?: {
+    init?: ImageSourceRef;
+    mask?: ImageSourceRef;
+    marks?: ImageSourceRef;
+    references?: ImageSourceRef[];
+  } | null;
+  parent_id?: string | null;
+  connection_options?: Record<string, string> | null;
+  provider_name?: string | null;
+  provider_type?: string | null;
+  provider_id?: string | null;
   created_at: number;
   xy_grid?: {
     x: { field: string; index: number | null; values: Array<number | string>; labels: string[] };
@@ -387,7 +425,6 @@ export interface GalleryImage {
     cell_width?: number;
     cell_height?: number;
   } | null;
-  pinned?: boolean;
   archived?: boolean;
   order_at?: number | null;
 }
@@ -437,8 +474,8 @@ export interface ChatImageModel {
   loaded: boolean;
 }
 
-export async function listChatImageModels(): Promise<ChatImageModel[]> {
-  const response = await authFetch("/api/inference/images/chat-models");
+export async function listChatImageModels(edits = false): Promise<ChatImageModel[]> {
+  const response = await authFetch(`/api/inference/images/chat-models${edits ? "?edits=true" : ""}`);
   return (await parseJson<{ models: ChatImageModel[] }>(response)).models;
 }
 
@@ -460,8 +497,9 @@ function withPreviewWatch(url: string): string {
   return `${url}${url.includes("?") ? "&" : "?"}preview=1`;
 }
 
-export async function getGenerateProgress(): Promise<DiffusionGenerateProgress> {
-  return parseJson(await authFetch(withPreviewWatch("/api/inference/images/generate-progress")));
+export async function getGenerateProgress(run?: string): Promise<DiffusionGenerateProgress> {
+  const query = run ? `?run=${encodeURIComponent(run)}` : "";
+  return parseJson(await authFetch(withPreviewWatch(`/api/inference/images/generate-progress${query}`)));
 }
 
 export class VramBudgetSaveError extends Error {
@@ -471,7 +509,7 @@ export class VramBudgetSaveError extends Error {
   }
 }
 
-/** Settles a VRAM budget edit first: the backend snapshots the budget for a load and its download plan. */
+/** Settle VRAM budget edits first: a load and its download plan snapshot it. */
 export async function withSettledVramBudget<T>(run: () => Promise<T>): Promise<T> {
   const budgetSave = settleVramBudgetSave();
   if (!budgetSave) return run();
@@ -567,7 +605,7 @@ export function endSequenceWithPage(id: string): (complete: boolean) => void {
   };
 }
 
-/** On GenerateResponseLostError settle the run, don't retry. `more`: server holds the next job for the next run. */
+/** On GenerateResponseLostError settle the run, don't retry. `more`: server holds next job for next run. */
 export async function generateDiffusionImage(
   body: DiffusionGenerateRequest,
   sequence?: { id: string; more: boolean },
@@ -597,7 +635,7 @@ export async function generateDiffusionImage(
   }
   if (!response.ok && RESPONSE_LOST_STATUSES.has(response.status)) {
     const detail = await readFastApiError(response);
-    // A JSON error throws; a non-JSON proxy reply may mean the run continues.
+    // Non-JSON proxy reply: the run may continue.
     if ((response.headers.get("content-type") || "").toLowerCase().includes("application/json")) {
       throw new Error(detail);
     }
@@ -721,9 +759,15 @@ export async function getGallery(offset = 0, limit = 50, archived = false): Prom
   );
 }
 
+export async function getUnfinishedImages(key: string): Promise<GalleryImage[]> {
+  return (
+    await parseJson<GalleryPage>(await authFetch(`/api/inference/images/gallery?unfinished=${encodeURIComponent(key)}`))
+  ).images;
+}
+
 export async function setGalleryImageFlags(
   id: string,
-  flags: { pinned?: boolean; archived?: boolean },
+  flags: { archived?: boolean },
 ): Promise<GalleryImage> {
   return parseJson(
     await authFetch(`/api/inference/images/gallery/${id}`, {
@@ -734,8 +778,8 @@ export async function setGalleryImageFlags(
   );
 }
 
-export async function deleteGalleryImage(id: string): Promise<void> {
-  const res = await authFetch(`/api/inference/images/gallery/${id}`, { method: "DELETE" });
+export async function deleteGalleryImage(id: string, keepalive = false): Promise<void> {
+  const res = await authFetch(`/api/inference/images/gallery/${id}`, { method: "DELETE", keepalive });
   if (!res.ok && res.status !== 404) throw new Error(await readFastApiError(res));
 }
 
@@ -803,7 +847,7 @@ export interface DiffusionTrainingStartRequest {
   save_total_limit?: number;
   sample_every?: number;
   sample_prompts?: string[];
-  // Resumes from output_dir or one checkpoint-<N> dir; train_steps is then the target total.
+  // Resumes from output_dir or a checkpoint-<N> dir; train_steps becomes total.
   resume_from_checkpoint?: string | null;
   resumed_from_job_id?: string | null;
   hf_token?: string | null;
@@ -992,7 +1036,7 @@ export interface DiffusionTrainableFamily {
   recommended_precision?: string;
   supports_compile?: boolean;
   supports_block_swap?: boolean;
-  // Undefined (older backend) reads as true.
+  // Undefined (older backend): true.
   supports_checkpoints?: boolean;
   supports_samples?: boolean;
   is_video?: boolean;

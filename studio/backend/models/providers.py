@@ -9,12 +9,13 @@ import re
 from typing import Literal, Optional
 from urllib.parse import quote
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_validator
+from pydantic import ConfigDict, Field, StrictBool, ValidationError, field_validator
 
 from utils.first_token_timeout import MAX_MINUTES as FIRST_TOKEN_MAX_MINUTES
+from utils.lazy_model import BaseModel
 
 ProviderApiType = Literal["chat_completions", "responses", "systemone"]
-ProviderCompactionMode = Literal["summary", "rolling", "checkpoint"]
+ProviderCompactionMode = Literal["summary", "provider", "rolling", "checkpoint"]
 
 
 class ProviderReasoningConfig(BaseModel):
@@ -299,8 +300,9 @@ class ProviderCreate(ExtraHeadersMixin, AutoCompactPercentMixin, FirstTokenTimeo
         description = (
             "What chats on this connection do once they pass the auto-compact trigger: "
             "'summary' (the default) asks the same model to summarise the older turns; "
+            "'provider' has Claude or OpenAI compact them itself, else is 'summary'; "
             "'rolling' drops just enough whole oldest turns on each request; 'checkpoint' "
-            "resets to the latest turn. Neither makes a summary call, and dropped turns go "
+            "resets to the latest turn. These two make no summary call, and dropped turns go "
             "to the thread's archive, where search_conversation finds them"
         ),
     )
@@ -320,6 +322,10 @@ class ProviderCreate(ExtraHeadersMixin, AutoCompactPercentMixin, FirstTokenTimeo
     remote_tools_only: bool = Field(
         False,
         description = "Remote Unsloth only: never run this connection's tools on this machine; refuse the chat instead",
+    )
+    hold_mcp_tools: bool = Field(
+        False,
+        description = "Keep this connection's MCP tool list fixed and add new matches after the message",
     )
 
 
@@ -363,8 +369,9 @@ class ProviderUpdate(ExtraHeadersMixin, AutoCompactPercentMixin, FirstTokenTimeo
         description = (
             "What chats on this connection do once they pass the auto-compact trigger: "
             "'summary' (the default) asks the same model to summarise the older turns; "
+            "'provider' has Claude or OpenAI compact them itself, else is 'summary'; "
             "'rolling' drops just enough whole oldest turns on each request; 'checkpoint' "
-            "resets to the latest turn. Neither makes a summary call, and dropped turns go "
+            "resets to the latest turn. These two make no summary call, and dropped turns go "
             "to the thread's archive, where search_conversation finds them"
         ),
     )
@@ -388,6 +395,10 @@ class ProviderUpdate(ExtraHeadersMixin, AutoCompactPercentMixin, FirstTokenTimeo
     remote_tools_only: Optional[bool] = Field(
         None,
         description = "Remote Unsloth only: never run this connection's tools on this machine; refuse the chat instead",
+    )
+    hold_mcp_tools: Optional[bool] = Field(
+        None,
+        description = "Keep this connection's MCP tool list fixed and add new matches after the message",
     )
 
 
@@ -465,6 +476,10 @@ class ProviderResponse(BaseModel):
     remote_tools_only: bool = Field(
         False,
         description = "Remote Unsloth only: never run this connection's tools on this machine; refuse the chat instead",
+    )
+    hold_mcp_tools: bool = Field(
+        False,
+        description = "Keep this connection's MCP tool list fixed and add new matches after the message",
     )
     shared_by_owner: bool = Field(
         False,

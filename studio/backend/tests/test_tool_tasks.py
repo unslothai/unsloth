@@ -470,6 +470,43 @@ def test_a_running_task_keeps_its_folder_busy_and_claims_no_files(thread_id):
     assert "__FILES__" in after and "later.txt" in after
 
 
+def test_a_call_keeps_its_folder_when_another_one_starts(thread_id, monkeypatch):
+    from core.inference import tools
+
+    class _DroppedAtOnce(dict):
+        def __setitem__(self, key, value):
+            super().__setitem__(key, value)
+            self.pop(key)
+
+    monkeypatch.setattr(tools, "_workdirs", _DroppedAtOnce())
+    for session in (None, thread_id):
+        assert os.path.isdir(tools._get_workdir(session))
+
+
+def test_calls_starting_together_share_one_folder_in_a_chosen_root(tmp_path, monkeypatch):
+    from core.inference import tools
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_SANDBOX_HOME", str(tmp_path))
+    monkeypatch.setattr(tools, "_workdirs", {})
+    claim, claiming, second_done = tools._claim_sandbox, threading.Event(), threading.Event()
+
+    def slow_claim(workdir, name):
+        if not claiming.is_set():
+            claiming.set()
+            second_done.wait(0.5)
+        return claim(workdir, name)
+
+    monkeypatch.setattr(tools, "_claim_sandbox", slow_claim)
+    folders = []
+    first = threading.Thread(target = lambda: folders.append(tools._get_workdir(None)))
+    first.start()
+    assert claiming.wait(10)
+    folders.append(tools._get_workdir(None))
+    second_done.set()
+    first.join(10)
+    assert folders == [str(tmp_path / "_default")] * 2
+
+
 @posix_only
 def test_calls_reaching_the_limit_together_respect_the_cap(thread_id, monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_BACKGROUND_TASKS_PER_CHAT", "1")

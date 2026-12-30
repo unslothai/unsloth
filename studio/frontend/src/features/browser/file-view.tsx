@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { authFetch } from "@/features/auth";
+import { noteLaterVersion } from "@/components/assistant-ui/link-context-menu";
 import { embedSandboxImages, sandboxHtmlOrigins } from "@/components/assistant-ui/sandbox-html-images";
 import { CodeSourceView } from "@/components/code-source-view";
 import { DiffView } from "@/components/diff-view";
@@ -115,7 +116,7 @@ function TextFile({
     if (!origin || text === null) return;
     const controller = new AbortController();
     const { signal } = controller;
-    void embedSandboxImages(text, origin, authFetch, { signal })
+    void embedSandboxImages(text, origin, authFetch, { signal, onLaterVersion: noteLaterVersion })
       .catch(() => text)
       .then((html) => {
         if (!signal.aborted) setResolvedHtml(html);
@@ -134,6 +135,10 @@ function TextFile({
   );
   const onFrameReady = useCallback(
     (frame: HTMLIFrameElement) => tabId ? registerArtifactFrame(tabId, frame) : undefined,
+    [tabId],
+  );
+  const onUsedChange = useCallback(
+    (used: boolean) => tabId && useBrowserStore.getState().updateTab(tabId, { typedAt: used ? Math.floor(Date.now() / 1000) * 1000 : undefined }),
     [tabId],
   );
   const language = useMemo(() => {
@@ -180,6 +185,7 @@ function TextFile({
           <div className={cn("size-full overflow-auto", (source || changes) && "hidden")} style={{ zoom: scale }}>
             <ReactPreview
               onFrameReady={onFrameReady}
+              onUsedChange={onUsedChange}
               source={text}
               lang={/\.jsx$/i.test(name) ? "jsx" : "tsx"}
               title={name}
@@ -207,6 +213,7 @@ function TextFile({
               code={previewHtml}
               chatPreview={chatPage && !origin}
               onFrameReady={onFrameReady}
+              onUsedChange={onUsedChange}
               title={name}
               fill={true}
               reloadNonce={reloadNonce}

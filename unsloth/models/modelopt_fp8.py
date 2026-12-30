@@ -104,6 +104,9 @@ def _as_dict(quant) -> Optional[dict]:
     if quant is None:
         return None
     if isinstance(quant, dict):
+        # ModelOpt up to 0.33 wrote no "quant_method".
+        if not quant.get("quant_method") and isinstance(quant.get("quant_algo"), str):
+            return {**quant, "quant_method": "modelopt"}
         return quant
     to_dict = getattr(quant, "to_dict", None)
     if callable(to_dict):

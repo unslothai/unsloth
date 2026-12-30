@@ -210,6 +210,34 @@ def test_unreadable_config_keeps_the_custom_code_fallback(monkeypatch):
     assert _call(inf_mod).custom_code_fallback is True
 
 
+@pytest.mark.parametrize(
+    ("model_type", "pin", "fallback"),
+    [
+        ("lfm3_omni", None, False),
+        ("lfm3_vl", "5.16.1", False),
+        ("lfm3", "5.17.0", False),
+        ("lfm3_audio", None, False),
+        ("lfm3_omni", "5.18.0", True),
+        ("ultrabert", None, True),
+    ],
+)
+def test_custom_code_fallback_on_older_tiers(monkeypatch, model_type, pin, fallback):
+    upgrade = {**UPGRADE, "model_type": model_type, "pypi_version": "5.22.2"}
+    inf_mod = _stub(monkeypatch, upgrade = upgrade, trust_remote_code = True)
+    import utils.transformers_version as tv
+
+    config = {"model_type": model_type, "auto_map": {"AutoConfig": "configuration.CustomConfig"}}
+    version = {"transformers_version": "5.19.0.dev0"}
+    config.update({"lfm": version} if model_type == "lfm3_audio" else version)
+    monkeypatch.setattr(tv, "_load_config_json", lambda *a, **kw: config)
+    monkeypatch.setattr(tv, "latest_venv_pinned_version", lambda: pin)
+    monkeypatch.setattr(tv, "_latest_tier_disabled", lambda: False)
+
+    response = _call(inf_mod, model = f"org/{model_type}")
+    assert response.requires_trust_remote_code is True
+    assert response.custom_code_fallback is fallback
+
+
 def test_a_merely_offered_upgrade_keeps_4bit_when_custom_code_can_load_it(monkeypatch):
     # "Continue with custom code" installs nothing and loads bnb 4-bit.
     inf_mod = _stub(monkeypatch, upgrade = UPGRADE, trust_remote_code = True)

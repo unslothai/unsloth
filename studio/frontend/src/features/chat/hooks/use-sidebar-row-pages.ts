@@ -12,7 +12,7 @@ import {
   listStoredChatThreads,
   settleLegacyChatImport,
 } from "../utils/chat-history-storage";
-import { isChatThreadDeleted } from "../utils/chat-thread-tombstones";
+import { isChatThreadDeleted, noteThreadsListed } from "../utils/chat-thread-tombstones";
 import { watchRemoteHistory } from "../utils/remote-history-watch";
 import { repairLegacyChatTitles } from "../utils/repair-legacy-chat-titles";
 import { type RowPageResult, RowPager } from "../utils/sidebar-row-pager";
@@ -29,7 +29,6 @@ const SIDEBAR_REFRESH_DEBOUNCE_MS = 300;
 const FALLBACK_CURSOR = "full:";
 
 function toSidebarItem(row: SidebarRowRecord): SidebarItem | null {
-  // Deletes tombstone threads before the server forgets them.
   const threadIds = (row.threadIds?.length ? row.threadIds : [row.id]).filter(
     (id) => !isChatThreadDeleted(id),
   );
@@ -78,7 +77,7 @@ function readFullList() {
   return fullList.promise;
 }
 
-/** Newest chat activity per project from the full listing, for servers that omit lastActivityAt. */
+/** Newest chat activity per project, for servers that omit lastActivityAt. */
 export async function readFullListProjectActivity(): Promise<Map<string, number>> {
   const activity = new Map<string, number>();
   for (const item of groupThreads(await readFullList())) {
@@ -122,6 +121,7 @@ export async function fetchSidebarRowPage(
     serverPages !== false &&
     (await settleLegacyChatImport())
   ) {
+    const askedAt = Date.now();
     const page = await fetchSidebarRows({ ...query, limit, cursor });
     if (page) {
       serverPages = true;
@@ -131,6 +131,7 @@ export async function fetchSidebarRowPage(
           title: row.threadTitles?.[index] ?? row.title,
         })),
       );
+      noteThreadsListed(shown.map(({ id }) => id), askedAt);
       void repairLegacyChatTitles(shown as ThreadRecord[]).catch(() => undefined);
       return {
         rows: page.rows

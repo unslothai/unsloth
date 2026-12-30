@@ -75,7 +75,7 @@ def _generate(
     suffixes = out.sequences[:, inputs["input_ids"].shape[1] :]
     tokens = [row.tolist() for row in suffixes]
     if return_scores:
-        # Processed scores, which greedy argmax picks from.
+        # Processed scores, which greedy argmax picks.
         return tokens, torch.stack(out.scores, 1).float().cpu()
     return tokens
 

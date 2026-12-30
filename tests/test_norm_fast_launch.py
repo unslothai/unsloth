@@ -22,7 +22,7 @@ from unsloth.kernels import layernorm, rms_layernorm, triton_launch
 BF16 = torch.cuda.get_device_capability()[0] >= 8
 DTYPE = torch.bfloat16 if BF16 else torch.float16
 FAST = triton_launch._ENABLED  # off with UNSLOTH_TRITON_FAST_LAUNCH=0
-# (kind, width, gemma): 128 takes the multi-row kernels where enabled, 4096 / 1000 the one-row ones.
+# 128: multi-row kernels where enabled; 4096 / 1000: one-row.
 CASES = [
     ("rms", 128, False),
     ("rms", 128, True),
@@ -222,7 +222,7 @@ def test_second_device_with_first_current(kind, width, gemma, train):
 
 @pytest.mark.parametrize("kind", ["rms", "ln"])
 def test_flipping_the_launcher_flag_does_not_recompile(monkeypatch, kind):
-    # launch() may disable the launcher; compiled graphs must not guard on that flag.
+    # Compiled graphs must not guard on the flag launch() may clear.
     compiles = []
 
     def backend(gm, example_inputs):

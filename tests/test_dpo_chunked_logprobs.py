@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 from real_accelerator import has_real_cuda
+from tests._flag_blind import flag_blind
 
 torch = pytest.importorskip("torch")
 trl = pytest.importorskip("trl")
@@ -334,11 +335,12 @@ def _run(
     with torch.no_grad():  # a ref that differs from the policy, so the margins are not all zero
         for p in model.parameters():
             p.add_(0.02 * torch.randn_like(p))
-    if honour:
-        wrap = _honour_hidden_states_no_logits if count_vocab else _honour_hidden_states
-        wrap(model)
-        if ref_model is not None:
-            wrap(ref_model)
+    wrap = _honour_hidden_states_no_logits if count_vocab else _honour_hidden_states
+    if not honour:
+        wrap = flag_blind
+    wrap(model)
+    if ref_model is not None:
+        wrap(ref_model)
     cls = _stock(dpo_mod, "DPOTrainer")
     if chunked:
         cls = type(

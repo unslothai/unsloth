@@ -25,7 +25,7 @@ export function makePinRank(
   return (key) => pinIndex.get(key) ?? Number.MAX_SAFE_INTEGER;
 }
 
-// Hub ids match case-insensitively, but local paths keep their case.
+// Hub ids ignore case, but local paths keep it.
 function foldPinId(id: string, local: boolean): string {
   return local ? id.trim() : id.trim().toLowerCase();
 }
@@ -107,11 +107,6 @@ function readPinned(): string[] {
 
 function writePinned(pinned: string[]): void {
   mirrorPins("pinned", pinned);
-  try {
-    localStorage.setItem(KEY, JSON.stringify(pinned));
-  } catch {
-    // Ignore unavailable storage; the server copy still has them.
-  }
 }
 
 let dragSnapshot: string[] | null = null;
@@ -125,13 +120,14 @@ function sameOrder(a: readonly string[], b: readonly string[]): boolean {
 interface PinnedModelsState {
   pinned: string[];
   togglePinned: (repoId: string, quant?: string) => void;
-  /** Also drops per-quant pins, which could not be unpinned otherwise. */
+  /** Also drops per-quant pins, else impossible to unpin. */
   unpinRepo: (repoId: string) => void;
   toggleRepoPinned: (repoId: string) => void;
   replacePinned: (fromKey: string, toKey: string) => void;
   movePinned: (fromKey: string, toKey: string) => void;
+  moveRepoPinned: (fromId: string, targetId: string, edge: "top" | "bottom") => void;
   beginPinnedDrag: () => void;
-  /** Idempotent: only the first of drop and dragend decides. */
+  /** Only the first of drop and dragend decides. */
   endPinnedDrag: (commit: boolean) => void;
 }
 
@@ -183,6 +179,26 @@ export const usePinnedModelsStore = create<PinnedModelsState>((set, get) => ({
       if (dragSnapshot === null) writePinned(next);
       return { pinned: next };
     }),
+  moveRepoPinned: (fromId, targetId, edge) =>
+    set((state) => {
+      const rank = makeRepoPinRank(state.pinned);
+      const from = state.pinned[rank(fromId)];
+      const targetIndex = rank(targetId);
+      const target = state.pinned[targetIndex];
+      if (!from || !target) return state;
+      // A left-behind quant would keep the row's old rank.
+      const isMoving = (key: string) =>
+        from === fromId ? key === from : pinCoversId([key], fromId);
+      if (isMoving(target)) return state;
+      const next = state.pinned.filter((key) => !isMoving(key));
+      const slot = state.pinned
+        .slice(0, edge === "bottom" ? targetIndex + 1 : targetIndex)
+        .filter((key) => !isMoving(key)).length;
+      next.splice(slot, 0, ...state.pinned.filter(isMoving));
+      if (sameOrder(state.pinned, next)) return state;
+      writePinned(next);
+      return { pinned: next };
+    }),
   beginPinnedDrag: () =>
     set((state) => {
       dragSnapshot = [...state.pinned];
@@ -208,16 +224,16 @@ export const usePinnedModelsStore = create<PinnedModelsState>((set, get) => ({
     }),
 }));
 
-onPinsRestored("pinned", () =>
-  usePinnedModelsStore.setState({ pinned: readPinned() }),
-);
+function reloadPinned(): void {
+  const next = readPinned();
+  if (dragSnapshot !== null) dragExternalOrder = next;
+  usePinnedModelsStore.setState({ pinned: next });
+}
+
+onPinsRestored("pinned", reloadPinned);
 
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
-    if (event.key === KEY || event.key === null) {
-      const next = readPinned();
-      if (dragSnapshot !== null) dragExternalOrder = next;
-      usePinnedModelsStore.setState({ pinned: next });
-    }
+    if (event.key === KEY || event.key === null) reloadPinned();
   });
 }

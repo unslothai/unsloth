@@ -214,7 +214,7 @@ export function useDiscoverSearch({
     });
   }, [isDiscoverTab, searchError, searchFailure, online, handleRetrySearch, hub]);
 
-  // Reconnect needs a successful request, never a lapsed timer, which caused an offline/online loop.
+  // Reconnect needs a successful request; a lapsed timer causes an offline/online loop.
   const wasUnavailableRef = useRef(phase !== "available");
   const lastReconnectAtRef = useRef(0);
   const selfProbedRef = useRef(false);

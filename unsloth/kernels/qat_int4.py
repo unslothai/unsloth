@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Merged QAT-LoRA int4 tail in one Triton pass, bitwise equal to eager via PTX-pinned rounding. NVIDIA only."""
-
 import functools
 
 import torch
@@ -305,9 +303,7 @@ def _fp8_int4_kernel(
         )
         # torchao multiplies by the reciprocal of the scale, not divides
         q = _round16(y * rcp[:, :, None], IS_BF16)
-        q = (
-            q + 12582912.0
-        ) - 12582912.0  # round half to even (|q| <= 8); the magic add also maps -0 to +0
+        q = (q + 12582912.0) - 12582912.0  # rounds half to even (|q| <= 8) and maps -0 to +0
         q = _min(_max(q, -8.0), 7.0)
         out = _round16(q * group_scale[:, :, None], IS_BF16)
         out = tl.reshape(out, (BLOCK_ROWS, CHUNK))

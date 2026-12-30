@@ -27,6 +27,11 @@ function detectViewCapabilities(
   return detectCapabilities(tags, pipelineTag, modelId);
 }
 
+const hubStats = (result: HfResult) =>
+  result?.statsUnknown
+    ? {}
+    : { downloads: result?.downloads, likes: result?.likes };
+
 function localFormatLabel(row: LocalInventoryRow): string {
   if (row.modelFormat === "gguf") return "local GGUF";
   if (row.modelFormat === "adapter") return "local adapter";
@@ -59,6 +64,7 @@ export function useSelectedModelView({
         return {
           id: selectedLocalRow.loadId,
           loadId: selectedLocalRow.loadId,
+          inventoryId: selectedLocalRow.id,
           kind: "local",
           displayId: selectedDiscoverRow.id,
           hubRepoId: selectedDiscoverRow.result.id,
@@ -187,9 +193,8 @@ export function useSelectedModelView({
         libraryName: selectedDiscoverRow.result.libraryName,
         gated: selectedDiscoverRow.result.gated,
         private: selectedDiscoverRow.result.private,
-        downloads: selectedDiscoverRow.result.downloads,
+        ...hubStats(selectedDiscoverRow.result),
         downloadsAllTime: selectedDiscoverRow.result.downloadsAllTime,
-        likes: selectedDiscoverRow.result.likes,
         totalParams: selectedDiscoverRow.result.totalParams,
         estimatedSizeBytes: selectedDiscoverRow.result.estimatedSizeBytes,
         cachedBytes: selectedCachedRow?.bytes,
@@ -262,9 +267,8 @@ export function useSelectedModelView({
         libraryName: mergedLibraryName,
         gated: selectedHfResult?.gated,
         private: selectedHfResult?.private,
-        downloads: selectedHfResult?.downloads,
+        ...hubStats(selectedHfResult),
         downloadsAllTime: selectedHfResult?.downloadsAllTime,
-        likes: selectedHfResult?.likes,
         totalParams: selectedHfResult?.totalParams,
         estimatedSizeBytes: selectedHfResult?.estimatedSizeBytes,
         cachedBytes: selectedCachedRow.bytes,
@@ -361,6 +365,7 @@ export function useSelectedModelView({
       return {
         id: selectedLocalRow.loadId,
         loadId: selectedLocalRow.loadId,
+        inventoryId: selectedLocalRow.id,
         kind: "local",
         displayId: localDisplayId,
         hubRepoId: localHubRepoId,

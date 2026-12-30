@@ -98,7 +98,7 @@ def _source_digest() -> str:
     return _SOURCE_DIGEST
 
 
-_LOOSE = ""  # Key for code outside definitions, such as kernels under an if
+_LOOSE = ""
 
 
 def _without_docstrings(node: ast.AST) -> ast.AST:
@@ -153,7 +153,7 @@ def _definitions(file: str) -> dict:
 
 
 def reached_code(files: tuple, roots: dict) -> dict:
-    """{(file, name): digest} of what roots reach in files, followed too far rather than too little."""
+    """{(file, name): digest} of what roots reach in files; may include too much."""
     tables = {file: _definitions(file) for file in files}
     todo = [(file, name) for file, names in roots.items() for name in names]
     for file, name in todo:
@@ -285,7 +285,7 @@ _ROCM_DISTS: list = []
 
 
 def _rocm_distributions() -> list[str]:
-    """ROCm packages can be repaired under the same torch version, and a broken set's verdict must not outlive that."""
+    """A repaired ROCm package set under one torch version must not keep the broken set's verdict."""
     if not _ROCM_DISTS:
         found: set = set()
         try:
@@ -461,7 +461,7 @@ def fingerprint(card: str) -> Optional[dict[str, Any]]:
         hip = getattr(torch.version, "hip", None)
         rocm = _is_rocm(torch, hip)
         driver = _driver_identity(rocm)
-        if driver is None:  # a driver change could not be seen: never persisted
+        if driver is None:
             return None
         env = _env_switches(rocm)
         fp = {
@@ -484,7 +484,7 @@ def fingerprint(card: str) -> Optional[dict[str, Any]]:
 
             matmuls = protect_torch_matmuls(torch)
             if matmuls in ("tables", "rocblas"):
-                # A check compares with a 16-bit matmul. What the kernels before these found is checked again, once.
+                # A check compares with a 16-bit matmul; what earlier matmul kernels found is checked again, once.
                 fp["matmuls"] = matmuls
         return fp
     except Exception:  # noqa: BLE001 - unidentifiable card: never persisted
@@ -573,7 +573,7 @@ class Namespace:
         self.quant_sources = bool(quant_sources)
         self.sources = tuple(sources)
         self.max_cards = int(max_cards)
-        self.extra = extra  # () -> dict of extra key components
+        self.extra = extra
         self._digest: Optional[str] = None
         self._tables: dict = {}  # (file, card) -> (slot key, fingerprint, table)
 
@@ -592,7 +592,7 @@ class Namespace:
                     h.update((here / name).read_bytes())
                 except OSError:
                     if self.roots:
-                        return None  # an update could not be seen: nothing is stored
+                        return None
                     h.update(b"<missing>")
             self._digest = h.hexdigest()
         return self._digest
@@ -773,8 +773,6 @@ class RaceRecheck:
 
 
 class CardStore:
-    """Errors in get are misses and in put skipped writes."""
-
     def __init__(
         self,
         name: str,

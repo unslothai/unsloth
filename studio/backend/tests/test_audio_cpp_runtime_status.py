@@ -373,6 +373,33 @@ def test_stt_status_reads_the_runtime_off_the_event_loop(monkeypatch):
     assert seen == [False]
 
 
+def test_stt_status_probes_the_other_engines_off_the_event_loop(monkeypatch):
+    import threading
+
+    from core.inference import stt_audiocpp_sidecar, stt_ggml_sidecar, stt_mtmd_sidecar
+
+    seen = []
+
+    def probe(name, answer):
+        def run():
+            seen.append((name, threading.current_thread() is threading.main_thread()))
+            return answer
+
+        return run
+
+    monkeypatch.setattr(stt_ggml_sidecar, "unavailable_reason", probe("gguf", "incomplete"))
+    monkeypatch.setattr(stt_mtmd_sidecar, "is_available", probe("mtmd", True))
+    monkeypatch.setattr(stt_audiocpp_sidecar, "is_available", probe("audiocpp", False))
+    monkeypatch.setattr(inference, "_audio_cpp_runtime_status", lambda: {"available": False})
+    monkeypatch.setattr(inference.account_access, "managed_account", lambda: False)
+    response = asyncio.run(inference.stt_status(check_transformers = False, current_subject = "owner"))
+    body = json.loads(response.body)
+    assert body["gguf"]["available"] is False
+    assert body["gguf"]["unavailable_reason"] == "incomplete"
+    assert body["mtmd"]["available"] is True and body["audiocpp"]["available"] is False
+    assert sorted(seen) == [("audiocpp", False), ("gguf", False), ("mtmd", False)]
+
+
 def test_stt_status_probes_transformers_off_the_event_loop(monkeypatch):
     import threading
 

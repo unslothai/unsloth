@@ -11,10 +11,11 @@ from typing import Any, Optional
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from auth.authentication import get_current_subject
 from loggers import get_logger
+from utils.lazy_model import BaseModel
 
 logger = get_logger(__name__)
 
@@ -101,7 +102,7 @@ def _inference():
 
 @functools.lru_cache(maxsize = 1)
 def _studio_version() -> str:
-    """Cached: the version lookup runs git, which blocks the event loop."""
+    """Cached: the lookup runs git, which blocks the event loop."""
     try:
         from utils.studio_version import get_studio_version
         return get_studio_version()
@@ -122,7 +123,7 @@ def _loaded_public_model_id() -> Optional[str]:
 
 
 def _server_props() -> dict:
-    """model_path is the public id: upstream's absolute .gguf path must not be exposed to the LAN."""
+    """model_path is the public id: the absolute .gguf path must not reach the LAN."""
     llama_backend = _inference().get_llama_cpp_backend()
     public_id = _loaded_public_model_id()
     llama_loaded = bool(getattr(llama_backend, "is_loaded", False))

@@ -57,6 +57,7 @@ type ResidentRuntime = Pick<
   | "reasoning_budget_message"
   | "requested_reasoning_budget"
   | "requested_reasoning_budget_message"
+  | "reasoning_budget_without_reload"
   | "requested_cache_ram"
   | "tensor_parallel"
   | "disable_vision"
@@ -102,7 +103,7 @@ export type StandingConfigDefaults = {
   gpuMemoryMode: "auto" | "manual";
   gpuLayers: number;
   nCpuMoe: number;
-  /** Compare reconciled ids: physical and Vulkan numbering differ. */
+  /** Reconcile ids first: physical and Vulkan numbering differ. */
   reconcileGpuIds: (
     ids: number[] | null,
     savedIndexKind: GpuIndexKind | null | undefined,
@@ -187,7 +188,7 @@ export function residentSpeculativeNeedsRepair(
     return false;
   }
   if (status.spec_fallback_reason === "drafter_not_found") {
-    // The backend retries this only with no gguf_path, so a standalone file dedupes.
+    // Backend retries this only with no gguf_path, so a standalone file dedupes.
     if (sendsGgufPath) {
       return false;
     }
@@ -201,7 +202,7 @@ export function residentSpeculativeNeedsRepair(
       return false;
     }
   }
-  // Only an explicit false settles it; older backends omit the field.
+  // Only false settles it; older backends omit the field.
   return !(
     BINARY_SPEC_FALLBACKS.has(status.spec_fallback_reason ?? "") &&
     status.spec_fallback_binary_changed === false
@@ -270,7 +271,7 @@ const SETTING_CHECKS: SettingCheck[] = [
       (c.mlxExpertOffload ?? null) === normalizeMlxOffload(s.mlx_offload?.experts?.requested),
   },
   {
-    // An unset mode resolves to the standing preference the load sends.
+    // Unset resolves to the standing preference, as the load sends.
     mlxComparable: true,
     pinned: () => true,
     agrees: (c, s, standing) => {
@@ -352,7 +353,7 @@ const SETTING_CHECKS: SettingCheck[] = [
         (s.requested_cache_ram ?? null),
   },
   {
-    // Status echoes the effective budget, so env-shaped servers read as a reload (safe side).
+    // Status echoes the effective budget: env-set servers may read as a reload.
     chatOnly: true,
     mlxComparable: true,
     pinned: () => true,
@@ -455,7 +456,7 @@ const SETTING_CHECKS: SettingCheck[] = [
       if (picks.some((pick) => sameGpuPlacement(pick, s.requested_gpu_ids))) {
         return true;
       }
-      // Fitting may narrow to a subset, so either pool matches.
+      // Fitting may narrow the pick, so either pool matches.
       return (
         Boolean(s.gpu_ids?.length) &&
         picks.some((pick) => sameGpuPlacement(pick, s.gpu_ids))
@@ -547,7 +548,6 @@ function cpuFallbackPlacementPreserved(
   );
 }
 
-/** Whether the resident load runs these settings (maxSeqLength aside); biased to report differences. */
 export function residentRuntimeMatchesConfig(
   status: ResidentRuntime,
   config: PerModelConfig | null | undefined,
@@ -626,3 +626,18 @@ export function residentRuntimeMatchesConfig(
   );
 }
 
+export function takesOnlyNewReasoningBudget<Status extends ResidentRuntime>(
+  status: Status,
+  config: PerModelConfig,
+  matches: (status: Status) => boolean,
+): boolean {
+  return (
+    status.reasoning_budget_without_reload === true &&
+    !matches(status) &&
+    matches({
+      ...status,
+      requested_reasoning_budget: config.reasoningBudget ?? -1,
+      requested_reasoning_budget_message: config.reasoningBudgetMessage ?? "",
+    })
+  );
+}

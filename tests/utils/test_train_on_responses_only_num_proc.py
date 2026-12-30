@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""To the zoo, None means auto-size, not in-process; an explicit count disables its small-split guard."""
+"""To the zoo, None means auto-size, not in-process; explicit counts skip its small-split guard."""
 
 import importlib.util
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -55,7 +56,7 @@ SMALL = dnp.ZOO_MIN_ROWS_FOR_MULTIPROC - 1
 def _reset(monkeypatch):
     dnp.reset_warning_state()
     monkeypatch.delenv(dnp.NUM_PROC_ENV_VAR, raising = False)
-    # Reaching AUTO_NUM_PROC_CAP needs >= 2 * AUTO_NUM_PROC_CAP usable CPUs.
+    # AUTO_NUM_PROC_CAP needs >= 2 * AUTO_NUM_PROC_CAP usable CPUs.
     pytest.importorskip("psutil")
     monkeypatch.setattr(dnp, "_usable_cpus", lambda: 64)
     monkeypatch.setattr(dnp, "_affordable_workers", lambda: 1000)
@@ -66,7 +67,7 @@ def _reset(monkeypatch):
 
 
 def _zoo_source():
-    """Read off disk: importing unsloth_zoo pulls in torch, which may not load here."""
+    """Read off disk: importing unsloth_zoo imports torch, which may fail here."""
     spec = importlib.util.find_spec("unsloth_zoo")
     locations = list(getattr(spec, "submodule_search_locations", None) or [])
     if spec is None or not locations:
@@ -228,3 +229,26 @@ def test_env_forced_in_process_leaves_the_zoo_guard_in_charge(monkeypatch, raw):
     """Only None runs in-process on every datasets release."""
     monkeypatch.setenv(dnp.NUM_PROC_ENV_VAR, raw)
     assert dnp.resolve_responses_only_num_proc(_Trainer(_Split(SMALL)), None) is None
+
+
+@pytest.mark.parametrize("requested", [None, "automatic", 3])
+def test_a_zoo_without_the_policy_gets_a_plain_int(monkeypatch, requested):
+    """That zoo checks `type(num_proc) is not int` and would size a marked count again, uncapped."""
+    pytest.importorskip("unsloth_zoo")
+    import unsloth.dataset_num_proc as policy
+    from unsloth import chat_templates
+
+    seen = []
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.dataset_num_proc", None)
+    monkeypatch.setattr(policy, "_workers_unusable_reason", lambda: None)
+    monkeypatch.setattr(policy, "_auto_num_proc", lambda: 8)
+    monkeypatch.setattr(policy, "_affordable_workers", lambda: 1000)
+    monkeypatch.setattr(
+        chat_templates,
+        "_zoo_train_on_responses_only",
+        lambda trainer, **kwargs: seen.append(kwargs["num_proc"]),
+    )
+    if requested == "automatic":
+        requested = policy.AutoWorkers(8)
+    chat_templates.train_on_responses_only(_Trainer(_Split(BIG)), num_proc = requested)
+    assert type(seen[0]) is int and seen == [requested or 8]

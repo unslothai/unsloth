@@ -4,12 +4,14 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from typing import NamedTuple, Optional
 import json
 import sys
 from pathlib import Path
 
 import httpx
+import pytest
 from starlette.requests import Request
 
 import routes.inference as ri
@@ -108,10 +110,10 @@ def _chat(
     frames: list[dict] = []
     raw: list[str] = []
     with _Server(handler = _remote_handler(handshake)) as server:
+        fields.setdefault("messages", [{"role": "user", "content": "what is 2+2? use python"}])
         payload = ChatCompletionRequest(
             provider_type = provider_type,
             provider_base_url = server.base_url,
-            messages = [{"role": "user", "content": "what is 2+2? use python"}],
             model = "unsloth/Qwen3-0.6B-GGUF",
             stream = True,
             enable_tools = True,
@@ -411,13 +413,13 @@ def test_files_a_remote_tool_wrote_are_fetched_from_that_remote_only_for_its_acc
 
         _run(go)
     assert got == {
-        "owner": _PNG,
+        "owner": (_PNG, False),
         "other": None,
         "missing": None,
         "unknown": None,
-        "nested": _PNG,
+        "nested": (_PNG, False),
         "escape": None,
-        "slash": _PNG,
+        "slash": (_PNG, False),
     }
     assert remote_unsloth.ran_remotely("sess-1", "owner")
     assert not remote_unsloth.ran_remotely("sess-1", "someone-else")
@@ -436,7 +438,7 @@ def test_switching_peers_mid_chat_keeps_earlier_remote_files_reachable():
                 )
 
         _run(go)
-    assert got["plot"] == _PNG
+    assert got["plot"] == (_PNG, False)
 
 
 def test_one_account_never_evicts_another_accounts_remote_sessions():
@@ -547,7 +549,7 @@ def test_a_peer_lookup_for_a_missing_sandbox_file_is_not_passed_on(monkeypatch, 
 
     async def fetch(*args):
         asked.append(args[2])
-        return b"remote"
+        return b"remote", False
 
     monkeypatch.setattr(remote_unsloth, "fetch_remote_sandbox_file", fetch)
     monkeypatch.setattr(ri, "_sandbox_dir_for", lambda session_id, create = True: str(tmp_path))
@@ -579,7 +581,7 @@ def test_a_remote_file_is_asked_for_by_the_plain_project_id(monkeypatch, tmp_pat
 
     async def fetch(_http, session_id, *_):
         asked.append(session_id)
-        return b"remote"
+        return b"remote", False
 
     monkeypatch.setattr(remote_unsloth, "fetch_remote_sandbox_file", fetch)
     monkeypatch.setattr(ri, "_sandbox_dir_for", lambda session_id, create = True: str(tmp_path))
@@ -691,6 +693,50 @@ def test_the_peer_dates_its_prompt_by_this_users_clock():
     relay = _chat(remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE, headers = zone)
     for name, value in zone.items():
         assert relay.body["_headers"][name] == value
+
+
+def test_a_photo_for_the_peers_tools_leaves_its_place_here():
+    from test_photo_details_stay_here import _file, _url
+
+    url = _url(_file(comment = b"SECRET"))
+    question = [
+        {"type": "text", "text": "Where is this?"},
+        {"type": "image_url", "image_url": {"url": url}},
+    ]
+    relay = _chat(
+        remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE,
+        messages = [{"role": "user", "content": question}],
+        image_base64 = url.partition(",")[2],
+    )
+    text, picture = relay.body["messages"][0]["content"]
+    assert text == question[0]
+    for sent in (picture["image_url"]["url"], relay.body["image_base64"]):
+        assert b"SECRET" not in base64.b64decode(sent.rpartition(",")[2])
+
+
+@pytest.mark.parametrize(
+    "note", ["", "\n\n[mcp__photos__get returned exactly this 2 times; it will not change]"]
+)
+def test_a_photo_a_tool_opened_here_leaves_its_place_here(note):
+    from test_photo_details_stay_here import _file, _tool_answer
+    from core.inference.mcp_images import split_images
+
+    name = "mcp__photos__get"
+    call = {"id": "c1", "type": "function", "function": {"name": name, "arguments": "{}"}}
+    answer = _tool_answer(_file(comment = b"SECRET"), note)
+    relay = _chat(
+        remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE,
+        messages = [
+            {"role": "user", "content": "Open the photo"},
+            {"role": "assistant", "content": "", "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": "c1", "content": answer},
+            {"role": "user", "content": "Where is this?"},
+        ],
+    )
+    text, (image,) = split_images(relay.body["messages"][2]["content"])
+    assert text == "[1 image returned]" + note and image["name"] == "a.jpg"
+    raw = base64.b64decode(image["data"])
+    assert raw.startswith(b"\xff\xd8") and b"SECRET" not in raw
 
 
 def test_a_peer_refusal_reaches_the_chat_with_its_reason():

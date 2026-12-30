@@ -16,6 +16,7 @@ from hub.services.models.common import (
     _local_path_can_chat,
     _read_local_json_object,
 )
+from utils.scan_memo import memoized
 from utils import gguf_archs as _gguf_archs
 from utils.gguf_archs import (
     SPEECH_GGUF_ARCHS,
@@ -24,6 +25,7 @@ from utils.gguf_archs import (
     is_speech_gguf_architecture,
 )
 from utils.paths.path_utils import file_contents_available_locally
+from utils.scan_listing import relative_name
 
 
 _DIFFUSION_GGUF_ARCHS = _gguf_archs.DIFFUSION_IMAGE_GGUF_ARCHS
@@ -95,14 +97,14 @@ def _gguf_architecture(path: str) -> Optional[str]:
     if not file_contents_available_locally(path):
         return None
     from utils.models.gguf_metadata import read_gguf_architecture
-    return read_gguf_architecture(path)
+    return memoized(("gguf_architecture", str(path)), lambda: read_gguf_architecture(path))
 
 
 def _family_buildable_for_listing(family, *, model_kind: str) -> bool:
     from core.inference.diffusion_engine_router import family_buildable_here
     from utils.hardware import hardware as hw
 
-    if hw.DETECTION_COMPLETE.is_set():
+    if hw.torch_was_asked():
         return family_buildable_here(family, model_kind = model_kind)
     # Listing must not run hardware detection; the load re-checks the provisional answer.
     return family_buildable_here(family, model_kind = model_kind, provisional = True)
@@ -384,10 +386,28 @@ def _is_trailing_split_shard(name: str) -> bool:
 
 def _task_classify_sort_key(root: Path, path: Path) -> tuple[str, str]:
     try:
-        relative = path.relative_to(root).as_posix()
+        relative = relative_name(path, root)
     except ValueError:
         relative = path.name
     return (relative.lower(), relative)
+
+
+def _decoder_task(task: Optional[str], id_hints: tuple[Optional[str], ...]) -> Optional[str]:
+    """audio.cpp ASR packages can keep their decoder's architecture (nemotron_h_moe), which reads as chat."""
+    if task != "text-generation":
+        return task
+    try:
+        from core.inference import audio_cpp_models as acm
+        for repo_id in id_hints:
+            family = acm.spec_vouched_family(repo_id)
+            if not family:
+                continue
+            policy = acm.family_policy(family, acm.runtime_spec(family))
+            if policy.task == "asr" and not policy.unsupported:
+                return acm.HUB_TASKS["asr"]
+    except Exception:
+        return task
+    return task
 
 
 def _gguf_folder_task(
@@ -453,7 +473,7 @@ def _gguf_folder_task(
         elif task is not None and fallback is None:
             fallback = task
     # Speech only if the whole folder was ranked: it is the one answer that HIDES a row.
-    return unsupported or fallback or (speech if complete else None)
+    return _decoder_task(unsupported or fallback or (speech if complete else None), id_hints)
 
 
 def _repo_gguf_task(repo_info, selected: Optional[Path] = None) -> Optional[str]:
@@ -500,7 +520,7 @@ def _gguf_path_task(path: str | Path, id_hints: tuple[Optional[str], ...] = ()) 
             hints = id_hints + (model_path.name,)
             if not file_contents_available_locally(model_path):
                 return _unhydrated_gguf_task(hints)
-            return _gguf_file_task(model_path, hints)
+            return _decoder_task(_gguf_file_task(model_path, hints), id_hints)
         return _gguf_folder_task(model_path, id_hints)
     except Exception:
         return None
@@ -666,6 +686,23 @@ def local_audio_workflows(model, audio_type: Optional[str]) -> Optional[list[str
         return None
     model = _local_probe_model(model)
     return _gguf_path_audio_workflows(model.path, (model.model_id, model.display_name, model.id))
+
+
+def local_audio_tools(model, task: Optional[str]) -> Optional[list[str]]:
+    from core.inference import audio_cpp_models as acm
+
+    if task not in acm.HUB_TASKS.values():
+        return None
+    found: set[str] = set()
+    try:
+        path = Path(_local_probe_model(model).path)
+        for gguf in [path] if path.is_file() else _iter_gguf_paths(path):
+            if is_audio_cpp_gguf_architecture(_gguf_architecture(str(gguf))):
+                resolved = acm.resolve(str(gguf), network = False)
+                found.update(resolved.tools if resolved is not None else ())
+    except Exception:  # noqa: BLE001 - an unreadable file names no tool
+        return None
+    return [tool for tool in acm.AUDIO_TOOL_IDS if tool in found] or None
 
 
 def _local_model_classification(model) -> tuple[Optional[str], Optional[str]]:

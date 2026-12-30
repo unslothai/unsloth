@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Installs Unsloth's Unreal Editor toolsets (level saving, game templates) and the Unreal call_tool guide."""
+"""Installs Unsloth's Unreal Editor toolsets."""
 
 from pathlib import Path
 
@@ -42,7 +42,7 @@ existing /Game folders unless the user asks."""
 
 
 def project_root(project_path: str) -> Path:
-    """The folder holding the .uproject, from that folder or the .uproject file itself."""
+    """The folder holding the .uproject."""
     raw = project_path.strip().strip('"').strip()
     if not raw:
         raise ValueError("Enter the folder that holds your .uproject file.")
@@ -54,8 +54,7 @@ def project_root(project_path: str) -> Path:
 
 
 def install(project_path: str) -> list[str]:
-    """Writes the toolsets into <project>/Content/Python and hooks each into init_unreal.py once; safe to
-    repeat. An existing init_unreal.py keeps its contents and gets the missing hooks appended."""
+    """Writes the toolsets into <project>/Content/Python and hooks each into init_unreal.py once, keeping its contents."""
     python_dir = project_root(project_path) / "Content" / "Python"
     python_dir.mkdir(parents = True, exist_ok = True)
     files = []

@@ -4,6 +4,9 @@
 import importlib
 import importlib.metadata
 import importlib.util
+import inspect
+import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -182,7 +185,14 @@ def test_a_compressed_layer_has_the_same_bytes(scheme, restore, monkeypatch):
 
 @pytest.mark.parametrize(
     "release, replaced",
-    [("0.10.2", True), ("0.14.0.1", True), ("0.17.1", True), ("0.9.4", False), ("0.18.0", False)],
+    [
+        ("0.10.2", True),
+        ("0.14.0.1", True),
+        ("0.17.1", True),
+        ("0.9.4", False),
+        ("0.21.0", True),
+        ("0.22.0", False),
+    ],
 )
 def test_only_compared_versions_are_changed(release, replaced, restore, monkeypatch):
     original = restore.__dict__["cast_to_fp4"]
@@ -193,3 +203,80 @@ def test_only_compared_versions_are_changed(release, replaced, restore, monkeypa
     monkeypatch.delenv("UNSLOTH_FAST_FP4_EXPORT")
     assert child._use_plain_fp4_helpers() is replaced
     assert (restore.__dict__["cast_to_fp4"] is original) is not replaced
+
+
+def _search(
+    observed,
+    args,
+    maxshrink,
+    patience,
+    grid = 1.0,
+    importance_weights = None,
+):
+    """Like llm-compressor's: it changes `args` while it works."""
+    before, args.strategy = args.strategy, "token"
+    seen = observed.shape[1]
+    low, high = observed.amin((0, -1)), observed.amax((0, -1)) * maxshrink
+    assert args.strategy == "token"
+    args.strategy = before
+    args.calls.append(seen)
+    return low, high
+
+
+class _Args:
+    def __init__(self, calls):
+        self.strategy, self.calls = "tensor_group", calls
+
+    def model_copy(self):
+        return _Args(self.calls)
+
+
+def test_the_scales_are_searched_in_pieces(monkeypatch):
+    observers, mse = types.ModuleType("observers"), types.ModuleType("mse")
+    observers.mse, mse._grid_search_observer = mse, _search
+    monkeypatch.setitem(sys.modules, "llmcompressor", types.ModuleType("llmcompressor"))
+    monkeypatch.setitem(sys.modules, "llmcompressor.observers", observers)
+    monkeypatch.setitem(sys.modules, "llmcompressor.observers.mse", mse)
+    assert child._search_scales_in_pieces()
+    threads = torch.get_num_threads()
+    weight = torch.randn(1, 700, 64, 16)
+    want = _search(weight, _Args([]), 0.5, 0)
+    args = _Args([])
+    got = mse._grid_search_observer(weight, args, 0.5, patience = 0)
+    assert all(torch.equal(a, b) for a, b in zip(got, want))
+    assert len(args.calls) == 6 and sum(args.calls) == 700 and args.strategy == "tensor_group"
+    assert torch.get_num_threads() == threads
+    # A search that stops early, one with weights of its own and a small one stay whole.
+    for tensor, kwargs in (
+        (weight, {"patience": 5}),
+        (weight, {"patience": 0, "importance_weights": weight}),
+        (weight[:, :90], {"patience": 0}),
+    ):
+        args = _Args([])
+        mse._grid_search_observer(tensor, args, 0.5, **kwargs)
+        assert args.calls == [tensor.shape[1]]
+    del mse._grid_search_observer
+    assert not child._search_scales_in_pieces()
+
+
+def test_the_real_search_gives_the_same_scales(monkeypatch):
+    try:
+        from llmcompressor.observers import mse
+    except (ImportError, NotImplementedError):
+        pytest.skip("llm-compressor is missing, or cannot be imported beside the Triton stub")
+    if not hasattr(mse, "_grid_search_observer"):
+        pytest.skip("this llm-compressor has another search")
+    from compressed_tensors.quantization import preset_name_to_scheme
+
+    search = getattr(mse._grid_search_observer, "whole", mse._grid_search_observer)
+    monkeypatch.setattr(mse, "_grid_search_observer", search)
+    args = preset_name_to_scheme("NVFP4A16", ["Linear"]).weights
+    weight = (torch.randn(1, 200, 64, 16) * 0.02).to(torch.bfloat16)
+    before = args.model_copy()
+    call = dict(observed = weight, args = args, maxshrink = 0.55, patience = 0, grid = 20.0, norm = 3.0)
+    if "triton_error_buffer" in inspect.signature(search).parameters:
+        call["triton_error_buffer"] = 0.0
+    want = search(**call)
+    assert child._search_scales_in_pieces()
+    got = mse._grid_search_observer(**call)
+    assert all(torch.equal(a, b) for a, b in zip(got, want)) and args == before

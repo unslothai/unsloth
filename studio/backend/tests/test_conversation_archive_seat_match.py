@@ -166,3 +166,27 @@ def test_write_budget_with_a_live_memo_matches_without():
                 positions, seats, live_positions, group, live_memo
             )
             assert memoised == plain
+
+
+def test_the_same_text_is_read_once_and_little_is_kept(monkeypatch):
+    read = []
+    real = conversation_archive._normalise_cased
+    monkeypatch.setattr(
+        conversation_archive, "_normalise_cased", lambda text: read.append(text) or real(text)
+    )
+    monkeypatch.setattr(conversation_archive, "_seat_texts", {})
+    monkeypatch.setattr(conversation_archive, "_seat_chars", 0)
+    monkeypatch.setattr(conversation_archive, "_SEAT_CHARS_MAX", 3000)
+    note = "[a.csv is saved at /tmp/a.csv in the python tool's working directory]"
+    stored = {"role": "user", "content": [{"type": "text", "text": f"Two  words\n{note}"}]}
+    sent = {"role": "user", "content": f"Two  words\n{note}"}
+    assert (
+        conversation_archive._seat_text(stored)
+        == conversation_archive._seat_text(sent)
+        == "Two words"
+    )
+    assert len(read) == 1
+    assert conversation_archive._seat_text({**sent, "role": "assistant"}) == f"Two words {note}"
+    for at in range(100):
+        conversation_archive._seat_text({"role": "user", "content": f"{at} " + "x" * 500})
+        assert sum(map(len, conversation_archive._seat_texts.values())) <= 3000

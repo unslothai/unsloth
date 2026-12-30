@@ -29,9 +29,10 @@ def _gb(value: float) -> str:
 def _gpu_line(studio: Any) -> str:
     devices = []
     for device in studio.hardware.devices:
-        if device.vram_total_gb is None or device.vram_used_gb is None:
+        free = device.free_gib()
+        if device.vram_total_gb is None or free is None:
             continue
-        free = max(0.0, device.vram_total_gb - device.vram_used_gb) * GIB_TO_GB
+        free = max(0.0, free) * GIB_TO_GB
         name = f"GPU {device.index}" if device.index is not None else "GPU"
         devices.append(f"{name} {_gb(free)} free of {_gb(device.vram_total_gb * GIB_TO_GB)}")
     if not devices:

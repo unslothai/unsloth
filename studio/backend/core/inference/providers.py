@@ -11,6 +11,8 @@ from contextvars import ContextVar
 from typing import Any
 from urllib.parse import quote, urlsplit, urlunsplit
 
+QWENCLOUD_TOKEN_PLAN_BASE_URL = "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1"
+
 PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
     "github_copilot": {
         "display_name": "GitHub Copilot subscription",
@@ -55,7 +57,7 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "hosted_tools": ("web_search", "code_execution", "image_generation"),
         "auth_header": "Authorization",
         "auth_prefix": "Bearer ",
-        # Denylist so new families appear; feature words match mid-id because OpenAI qualifies variants.
+        # Denylist so new families appear; feature words may sit mid-id.
         "model_id_denylist": re.compile(
             r"(?:^|-)(?:embedding|tts|whisper|moderation|image|"
             r"transcribe|translate|instruct|sora)\b"
@@ -414,7 +416,7 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "studio_tools": True,
         "auth_header": "Authorization",
         "auth_prefix": "Bearer ",
-        "notes": "QwenCloud pay-as-you-go API key (sk-ws-) from https://home.qwencloud.com/api-keys",
+        "notes": "QwenCloud pay-as-you-go (sk-ws-) or Token Plan (sk-sp-) API key.",
         "model_id_denylist": re.compile(
             r"(?:^|-)(?:realtime|livetranslate|tts|asr|s2s|embedding|rerank|ocr)\b"
             r"|^(?:qwen-audio|qwen-image|wan\d|z-image|cosyvoice|happyhorse|happyoyster|"
@@ -659,6 +661,18 @@ def provider_probes_with_chat(provider_type: str, base_url: str | None = None) -
     return provider_type == "gemini" and is_vertex_host(urlsplit(base_url or "").hostname)
 
 
+def provider_base_url_for_key(provider_type: str, base_url: str, api_key: str) -> str:
+    """Select QwenCloud's billing endpoint for the registry default; keep explicit overrides."""
+    if (
+        provider_type == "qwencloud"
+        and api_key
+        and api_key.startswith("sk-sp-")
+        and base_url.strip().rstrip("/") == PROVIDER_REGISTRY["qwencloud"]["base_url"]
+    ):
+        return QWENCLOUD_TOKEN_PLAN_BASE_URL
+    return base_url
+
+
 def get_base_url(provider_type: str) -> str | None:
     info = PROVIDER_REGISTRY.get(provider_type)
     return info["base_url"] if info else None
@@ -730,7 +744,6 @@ LOCAL_STANDINS_FOR_HOSTED_TOOLS: dict[str, frozenset[str]] = {
 
 
 def hosted_only_tools(provider_type: str | None, enabled_tools: Any) -> list[str]:
-    """Hosted tools with no local version are forwarded, or they silently vanish while their toggle stays on."""
     if not isinstance(enabled_tools, list):
         return []
     hosted = provider_hosted_tools(provider_type)
@@ -850,7 +863,7 @@ _REGISTRY_HOSTNAMES = frozenset(
         if info.get("base_url")
     )
     if host
-)
+) | {urlsplit(QWENCLOUD_TOKEN_PLAN_BASE_URL).hostname}
 
 
 def _public_registry_hostname(host: str) -> bool:
@@ -905,7 +918,7 @@ def _cached_addresses(hostname: str) -> tuple[str, ...] | None:
 
 
 def _resolve_host(hostname: str, port: int | None, scheme: str) -> tuple[str, ...] | None:
-    """One lookup serves both callers, which read None oppositely: metadata passes, private refuses."""
+    """Callers read None oppositely: metadata passes, private refuses."""
     import socket
 
     hostname = _transport_host(hostname)
@@ -943,7 +956,7 @@ def _resolve_host(hostname: str, port: int | None, scheme: str) -> tuple[str, ..
     thread.start()
     thread.join(_DNS_TIMEOUT_SECONDS)
     if thread.is_alive():
-        # Not cached: a deliberately slow server could still answer the transport after the deadline.
+        # Not cached: a slow server could still answer the transport after the deadline.
         return None
     if not answered:
         # Not cached: one transient SERVFAIL would become minutes of refusal on the opt-in path.
@@ -1140,7 +1153,6 @@ def validate_provider_base_url(base_url: str) -> str:
     scheme = parts.scheme.lower()
     if scheme not in ("http", "https"):
         raise ValueError("Provider base URL must use http or https.")
-    # Userinfo is allowed; checks read the parsed hostname.
     if not hostname:
         raise ValueError("Provider base URL must contain a hostname.")
 

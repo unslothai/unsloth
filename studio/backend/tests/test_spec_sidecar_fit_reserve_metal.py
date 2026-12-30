@@ -144,6 +144,8 @@ def test_a_metal_draft_pin_is_reserved_only_on_the_metal_device(
     assert (h.margin(cmd) >= 1024 + 4 * 1024) is reserved
 
 
+# Reads the prices of one plan.
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_every_context_gate_prices_the_draft_micro_batch(tmp_path, monkeypatch):
     seen = []
     real = B._estimate_mtp_overhead_bytes

@@ -2,16 +2,17 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { toast } from "@/lib/toast";
-import { type IndexJob, terminalJobStatus } from "../types/rag";
+import { type IndexJob, terminalJobStatus, type UploadedDocument } from "../types/rag";
 import {
   announceProjectSourcesUpdated,
   getJob,
   invalidateProjectSources,
   isRagClientError,
+  listAllDocuments,
   uploadProjectDocument,
 } from "./rag-api";
 
-// Windows reserves these device names with any extension; superscript ¹²³ count as digits.
+// Windows reserves these device names with any extension; ¹²³ count as digits.
 const RESERVED_DEVICE_NAME =
   /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])$/i;
 // Filesystems cap names in bytes, not characters.
@@ -103,6 +104,30 @@ export async function failedIngestions(
     if (job?.status === "failed") failed.push(`${filename}: ${job.error}`);
   }
   return failed;
+}
+
+export async function filesOutsideProject(
+  projectId: string,
+  messages: readonly { content: unknown }[],
+): Promise<Set<string>> {
+  const searched = messages.some(({ content }) =>
+    Array.isArray(content) && content.some(
+      (part) => part?.type === "tool-call" && part.toolName === "search_knowledge_base",
+    ),
+  );
+  if (!searched) return new Set();
+
+  // A missing file may have belonged to the project.
+  const documents = await listAllDocuments().catch(() => []);
+  const identity = (file: UploadedDocument) => file.sha256 ?? file.id;
+  const held = new Set(
+    documents.filter((file) => file.projectId === projectId).map(identity),
+  );
+  return new Set(
+    documents
+      .filter((file) => file.projectId !== projectId && !held.has(identity(file)))
+      .map((file) => file.id),
+  );
 }
 
 export async function saveMarkdownAsProjectSource(

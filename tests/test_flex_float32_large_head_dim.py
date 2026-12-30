@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Inductor takes minutes per float32 flex kernel above head_dim 128."""
+"""Float32 flex kernels above head_dim 128 compile for minutes."""
 
 from types import SimpleNamespace
 
@@ -97,7 +97,7 @@ def test_half_precision_gemma3_keeps_flex(cards, dtype):
 
 
 def test_forced_float32_gemma3_leaves_flex(cards, monkeypatch):
-    # Forced float32 loads bf16 but runs Gemma 3 attention in fp32.
+    # Forced float32 loads bf16 but runs Gemma 3 attention fp32.
     cards(A100)
     monkeypatch.setenv("UNSLOTH_FORCE_FLOAT32", "1")
     assert _resolve(_gemma3_vlm(), torch.bfloat16) == "eager"

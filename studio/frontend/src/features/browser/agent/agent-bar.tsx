@@ -80,7 +80,7 @@ export function AgentBar({ activeTabId }: { activeTabId: string | null }) {
   );
 }
 
-/** A script or message past the fold can't be approved unseen. */
+/** Text past the fold can't be approved unseen. */
 function Preview({ text, code = false, onRead }: { text: string; code?: boolean; onRead: () => void }) {
   const box = useRef<HTMLPreElement>(null);
   const check = useCallback(() => {
@@ -88,7 +88,6 @@ function Preview({ text, code = false, onRead }: { text: string; code?: boolean;
     // A hidden box has no height: unread.
     if (el && el.clientHeight > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 2) onRead();
   }, [onRead]);
-  // Rechecks on resize: text that then fits can't be scrolled.
   useEffect(() => {
     if (!box.current) return;
     const observer = new ResizeObserver(check);

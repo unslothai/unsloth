@@ -18,13 +18,13 @@ _MULTI_GPU_OVERHEAD = 0.85
 
 
 def _free_vram_by_index(devices: List[Dict[str, Any]]) -> Dict[int, float]:
+    from utils.hardware import device_free_vram_gb
+
     free_by_index: Dict[int, float] = {}
     for device in devices:
-        total_gb = device.get("vram_total_gb")
-        used_gb = device.get("vram_used_gb")
-        if total_gb is None or used_gb is None:
-            continue
-        free_by_index[device["index"]] = max(total_gb - used_gb, 0.0)
+        free_gb = device_free_vram_gb(device)
+        if free_gb is not None:
+            free_by_index[device["index"]] = free_gb
     return free_by_index
 
 

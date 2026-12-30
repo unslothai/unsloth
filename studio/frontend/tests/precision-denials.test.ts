@@ -140,7 +140,7 @@ test("canceling a staged download drops the plan its pick made, on both pages", 
     const src = readSrc(path);
     const start = src.indexOf("onCancelled: () => {");
     assert.ok(start > 0, path);
-    const handler = src.slice(start, src.indexOf("usePickToastProgress(pickToast, stagedProgress);", start));
+    const handler = src.slice(start, src.indexOf("\n  });", start));
     assert.match(handler, /pendingStagedLoad\.current = null;[\s\S]*setPlannedPrecisionOptions\(null\);/, path);
   }
   const flux = { loaded: true, repo_id: "black-forest-labs/FLUX.1-dev", precision_options: { mxfp8: null } };

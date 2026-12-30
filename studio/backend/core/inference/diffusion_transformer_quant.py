@@ -13,6 +13,7 @@ import threading as _threading
 from typing import Any, Callable, Optional
 
 from core._torchao_stub import is_stubbed, torch_is_rocm
+from .diffusion_load_stop import raise_if_load_stopped
 from .diffusion_native_quant import (
     int8_act_disabled,
     int8_act_requested,
@@ -258,6 +259,7 @@ def quantize_streamed_weight_only(
         else:
             wrap_small_m_linears(transformer, names)
     except Exception as exc:  # noqa: BLE001 - optimisation only: the rest of the build stands
+        raise_if_load_stopped()
         _warn(logger, f"{scheme}:streamed weight-only", exc)
         return ()
     try:
@@ -316,6 +318,7 @@ def apply_fp8_weight_only(
             or not any(token in fqn for token in tokens)
         ):
             continue
+        raise_if_load_stopped()
         with torch.no_grad():
             dense = weight.dequantize().contiguous()
         module.weight = torch.nn.Parameter(dense, requires_grad = False)
@@ -620,7 +623,7 @@ _AUTO_LADDER: tuple[tuple[tuple[int, int], tuple[str, ...]], ...] = (
         (TQ_INT8, TQ_FP8, TQ_MXFP8),
     ),  # Blackwell sm_100+
     ((8, 9), (TQ_INT8, TQ_FP8)),  # Ada sm_89 / Hopper sm_90
-    ((8, 0), (TQ_INT8,)),  # Ampere sm_80 / sm_86
+    ((8, 0), (TQ_INT8,)),
 )
 # Blackwell Ultra (sm_103 only, matched exactly): its tensor cores drop nearly all dense INT8 throughput.
 _SM103_CAP = (10, 3)
@@ -1064,6 +1067,8 @@ def torchao_unavailable_reason() -> Optional[str]:
         reason = "this platform ships a torchao stub whose quantize_ is a no-op"
     else:
         try:
+            from utils.torch_warmup import gate_torchao_import
+            gate_torchao_import()
             from torchao.quantization import quantize_  # noqa: F401
         except Exception as exc:  # noqa: BLE001 - any import failure means the same thing here
             import logging
@@ -1707,7 +1712,7 @@ def rdna_auto_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
 _FAMILY_RDNA_EXPLICIT_W8A8: dict[str, str] = _profile_table("rdna_explicit_w8a8", quant = True)
 
 RDNA_EXPLICIT_W8A8_ARCHS = frozenset({"gfx1151"})
-RDNA_EXPLICIT_W8A8_FAMILY_ARCHS = {"krea-2": frozenset({"gfx1201"})}
+RDNA_EXPLICIT_W8A8_FAMILY_ARCHS = {"krea-2": frozenset({"gfx1200", "gfx1201"})}
 RDNA_EXPLICIT_W8A8_COMPILED_ONLY = frozenset({"krea-2", "z-image"})
 # Quantise these on the card from host-resident dense shards: the fp32 rotation is far too slow on the host.
 RDNA_W8A8_QUANT_ON_CARD = frozenset({"krea-2", "z-image"})
@@ -2538,7 +2543,6 @@ def _smoke_probe(
     unproven_ok: bool = False,
 ) -> bool:
     """Half the input is zero rows: fp8 scale 0 gives NaN unless activation_value_lb floors it."""
-    # Keyed by CARD: on a heterogeneous host one GPU's verdict must not stand for another.
     key = (scheme, _smoke_cache_device_key(device))
     if key in _SMOKE_CACHE:
         return _SMOKE_CACHE[key]
@@ -2553,6 +2557,9 @@ def _smoke_probe(
 def _run_smoke_probe(scheme: str, device: str) -> Optional[bool]:
     try:
         import torch
+        from utils.torch_warmup import gate_torchao_import
+
+        gate_torchao_import()
         from torchao.quantization import quantize_
 
         lin = torch.nn.Linear(512, 512, bias = False).to(device = device, dtype = torch.bfloat16)
@@ -2716,7 +2723,7 @@ def make_filter_fn(
     require_divisible: int = 0,
     require_dtype: Any = None,
 ):
-    """A non-bf16 Linear aborts the whole quantise pass; an unaligned one crashes the first matmul later."""
+    """A non-bf16 Linear aborts the whole quantise pass; an unaligned one crashes the first matmul."""
 
     def filter_fn(module: Any, fqn: str = "") -> bool:
         try:
@@ -2748,6 +2755,7 @@ def make_filter_fn(
             weight = getattr(module, "weight", None)
             if weight is None or linear_compute_dtype(module) != require_dtype:
                 return False
+        raise_if_load_stopped()
         return True
 
     return filter_fn
@@ -2874,6 +2882,7 @@ def quantize_transformer(
             pass
         return scheme
     except Exception as exc:  # noqa: BLE001 - leave the transformer dense -> GGUF fallback
+        raise_if_load_stopped()
         _warn(logger, scheme, exc)
         return None
 
@@ -2943,6 +2952,7 @@ def _quantize_native(
             pass
         return scheme
     except Exception as exc:  # noqa: BLE001 - a partial swap is reported by transformer_is_quantised
+        raise_if_load_stopped()
         _warn(logger, f"{scheme} (weight-only)", exc)
         return None
 
@@ -2967,6 +2977,7 @@ def _hop_device(device: Any) -> Any:
 def _hop_each(modules: list, work: Any, fn: Callable[[Any], None]) -> None:
     if work is None:
         for module in modules:
+            raise_if_load_stopped()
             fn(module)
         return
 
@@ -3031,12 +3042,11 @@ def _hop_loop(modules: list, fn: Callable[[Any], None], _up: Callable[[Any], Any
             pending = (modules[0], pool.submit(_up, modules[0])) if modules else None
             for i, module in enumerate(modules):
                 home = pending[1].result()
-                pending = (
-                    (modules[i + 1], pool.submit(_up, modules[i + 1]))
-                    if i + 1 < len(modules)
-                    else None
-                )
+                pending = None
                 try:
+                    raise_if_load_stopped()
+                    if i + 1 < len(modules):
+                        pending = (modules[i + 1], pool.submit(_up, modules[i + 1]))
                     fn(module)
                 finally:
                     if home is not None:

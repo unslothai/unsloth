@@ -25,6 +25,7 @@ def _add(hub, folder, family):
     "folder,family,timestamps,speakers,cpu_only",
     [
         ("Qwen3-ASR-0.6B-GGUF", "qwen3_asr", "on_request", False, False),
+        ("Cohere-Transcribe-2-GGUF", "cohere_asr2", "on_request", False, False),
         ("MOSS-Transcribe-Diarize-GGUF", "moss_transcribe_diarize", "always", True, False),
         ("VibeVoice-ASR-GGUF", "vibevoice_asr", "always", True, False),
         ("VibeVoice-ASR-Streaming-GGUF", "vibevoice_asr_streaming", "unsupported", False, False),
@@ -46,7 +47,7 @@ def test_audio_cpp_table(hub, folder, family, timestamps, speakers, cpu_only, do
         assert (result["timestamps"], result["speakers"]) == (timestamps, speakers)
         assert result["cpu_only"] is cpu_only
         assert result["accent_hint"] is False
-        assert (result["aligner"] is not None) == (timestamps == "on_request")
+        assert (result["aligner"] is not None) == (family == "qwen3_asr")
 
 
 def test_qwen3_reports_whether_its_aligner_is_downloaded(hub):
@@ -92,6 +93,8 @@ def test_other_engines_and_unknown_models_are_plain_text(
         "timestamps": "unsupported",
         "speakers": False,
         "accent_hint": expected_engine == "mtmd",
+        "vocabulary": expected_engine == "mtmd",
+        "translate": model == "small",
         "aligner": None,
         "cpu_only": False,
         "max_seconds": 4 * 3600 if expected_engine else 30 * 60,
@@ -117,6 +120,45 @@ def test_each_engine_reports_the_longest_audio_it_takes(
     assert caps.capabilities_for(model, engine)["max_seconds"] == seconds
     assert caps.max_seconds_for(engine) == seconds
     assert caps.max_seconds_for(None) == 1800
+
+
+@pytest.mark.parametrize(
+    "model,engine,translates",
+    [
+        ("small", "gguf", True),
+        ("large-v3", "transformers", True),
+        ("openai/whisper-medium", "transformers", True),
+        ("large-v3-turbo", "gguf", False),
+        ("openai/whisper-small.en", "transformers", False),
+        ("distil-whisper/distil-large-v3", "transformers", False),
+        ("facebook/wav2vec2-base-960h", "transformers", False),
+        ("qwen3-asr-0.6b", "mtmd", False),
+        (f"{REPO}/Qwen3-ASR-0.6B-GGUF", "audiocpp", False),
+        (None, "transformers", False),
+    ],
+)
+def test_only_multilingual_whisper_offers_english(hub, model, engine, translates):
+    assert caps.capabilities_for(model, engine)["translate"] is translates
+
+
+@pytest.mark.parametrize(
+    "folder,takes",
+    [
+        ("Qwen3-ASR-0.6B-GGUF", True),
+        ("VibeVoice-ASR-GGUF", True),
+        ("MOSS-Transcribe-Diarize-GGUF", False),
+        ("Parakeet-TDT-0.6B-v3-GGUF", False),
+    ],
+)
+def test_audio_cpp_families_that_listen_for_names(hub, folder, takes):
+    assert caps.capabilities_for(f"{REPO}/{folder}", "audiocpp")["vocabulary"] is takes
+
+
+def test_accent_and_names_travel_as_one_hint():
+    assert caps.hint_prompt("  Scottish ", "Priya,\n 100% wool.") == (
+        "Speaker accent: Scottish. Vocabulary: Priya, 100% wool."
+    )
+    assert caps.hint_prompt(None, "  ") is None
 
 
 def test_a_failing_lookup_still_answers(hub, monkeypatch):

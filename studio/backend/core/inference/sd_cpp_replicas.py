@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import collections
 import dataclasses
+import functools
 import os
 import threading
 import time
 from typing import Any, Callable, Optional
 
+from core.inference import media_load_ids
 from loggers import get_logger
 
 logger = get_logger(__name__)
@@ -203,7 +205,8 @@ def plan_for_load(
     if not accelerator_ok(binary):
         return None
     if limit_of is None:
-        from .sd_cpp_multigpu import card_limit_mib as limit_of
+        from .sd_cpp_multigpu import card_limit_mib
+        limit_of = functools.partial(card_limit_mib, capped = True)
     host_room = host_room or host_room_mib
     diffusion, encoders, vae = model_sizes(files)
     cards = [int(o) for o in selection.secondaries if int(o) != int(primary)]
@@ -337,6 +340,9 @@ class _Split:
         self.part_steps = 0
         self.top = 0
         self.first_step_at = 0.0
+        self.preview: Optional[str] = None
+        self.preview_seq = 0
+        self.previewed: dict[int, int] = {}
 
     def take(self) -> Optional[int]:
         with self.lock:
@@ -388,6 +394,17 @@ class _Split:
         out["seeds"] = [s for r in parts for s in (r["seeds"] if r else gap)]
         out["seed"] = self.seed
         return out
+
+    def live_preview(self) -> dict[str, Any]:
+        """The newest preview any of this request's running parts drew, and how many there were."""
+        with self.lock:
+            for part, backend in self.running.items():
+                gen = getattr(backend, "_gen", None)
+                drawn = getattr(gen, "preview_seq", 0)
+                if drawn and self.previewed.get(part) != drawn:
+                    self.previewed[part] = drawn
+                    self.preview, self.preview_seq = gen.preview, self.preview_seq + 1
+            return {"preview": self.preview, "preview_seq": self.preview_seq}
 
     def progress(self) -> tuple[int, int, float]:
         """(steps done, steps in all, when the first one ran) over every part; it never goes back."""
@@ -464,6 +481,7 @@ class ReplicaPool:
                     raise
                 # Retired even past the one retry, so later requests stop landing on a server that failed.
                 self._retire(lane, f"failed a render: {str(exc)[:300]}")
+                media_load_ids.forget_key("diffusion")
                 if retried:
                     raise
                 with self._cond:
@@ -476,6 +494,7 @@ class ReplicaPool:
                 )
                 retried = True
                 front = True
+                primary_only = primary_only or self._retry_on_primary(exc)
             finally:
                 self._release(lane)
 
@@ -567,16 +586,20 @@ class ReplicaPool:
             raise split.error or RuntimeError(DIFFUSION_CANCELLED_MSG)
         return split.merged(split.results)
 
-    def split_progress(self) -> Optional[tuple[int, int, float]]:
+    def split_progress(self) -> Optional[tuple[int, int, float, dict]]:
         """Covers the caller's oldest split request, never another account's."""
         from utils.account_context import current_account_id
 
         splits = list(self._splits)  # no lock: a progress poll never waits for the line
         account = current_account_id() if splits else None
-        return next((s.progress() for s in splits if s.account == account), None)
+        split = next((s for s in splits if s.account == account), None)
+        return None if split is None else (*split.progress(), split.live_preview())
 
     def _is_replica_failure(self, exc: BaseException, server: Any) -> bool:
         return _replica_failure(exc, server)
+
+    def _retry_on_primary(self, exc: BaseException) -> bool:
+        return False
 
     def _acquire(
         self,
@@ -683,6 +706,25 @@ class ReplicaPool:
             return lane
         return None
 
+    def lost_a_server(self) -> bool:
+        with self._cond:
+            if self.closed:
+                return False
+            lost = [
+                lane
+                for lane in self.lanes
+                if lane.status in ("refused", "dead")
+                or lane.status == "ready"
+                and (lane.server is None or not lane.server.is_alive())
+            ]
+        return any(
+            self._room_is_back(lane) and self._price_lane(lane, host_room_mib()).fits
+            for lane in lost
+        )
+
+    def _room_is_back(self, lane: Any) -> bool:
+        return True
+
     def _release(self, target: Any) -> None:
         with self._cond:
             if target == PRIMARY:
@@ -764,7 +806,10 @@ class ReplicaPool:
         diffusion, encoders, vae = model_sizes(self.state.files)
         return price_replica(
             ordinal = lane.ordinal,
-            limit_mib = card_limit_mib(lane.ordinal),
+            # The load's own budget, as in its server's --max-vram: the slider may have moved since.
+            limit_mib = card_limit_mib(
+                lane.ordinal, capped = True, fraction = getattr(self.state, "vram_fraction", None)
+            ),
             diffusion_mib = diffusion,
             text_encoder_mib = encoders,
             vae_mib = vae,

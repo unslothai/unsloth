@@ -19,6 +19,13 @@ OWN = os.path.join(REPO, "unsloth", "optimizers", "own_8bit.py")
 _PKG = "_unsloth_resume_v_floor_models"
 
 
+@pytest.fixture(scope = "module", autouse = True)
+def _only_marked_weights():
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("UNSLOTH_8BIT_SECOND_MOMENT_FLOOR", "0")
+        yield
+
+
 def _load(monkeypatch, path, name):
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)

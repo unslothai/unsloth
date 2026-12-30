@@ -201,7 +201,10 @@ def test_claude_files_worktrees_with_their_checkout_and_scratch_folders_together
     assert {p.name: sorted(s.stem for s in p.sessions) for p in projects} == expected
 
 
-def test_a_reimport_moves_chats_out_of_the_folders_an_earlier_build_made(claude_home, monkeypatch):
+@pytest.mark.parametrize("field", ["instructions", "instructionsFile"])
+def test_a_reimport_moves_chats_out_of_the_folders_an_earlier_build_made(
+    claude_home, monkeypatch, field
+):
     cwds = {"s1": SCRATCH, "s2": SCRATCH + "x", "main": "/Users/me/app"}
     for sid, cwd in cwds.items():
         _cwd_session(claude_home, sid, cwd)
@@ -210,14 +213,14 @@ def test_a_reimport_moves_chats_out_of_the_folders_an_earlier_build_made(claude_
         run_import(claude.SOURCE)
     old_s1, old_s2, app = (project_id_for(claude.SOURCE, claude.dashed(c)) for c in cwds.values())
     assert studio_db.get_chat_project(app)["name"] == "Claude · app"
-    studio_db.update_chat_project(old_s2, {"instructions": "keep me"})
+    studio_db.update_chat_project(old_s2, {field: "rules.md"})
     studio_db.update_chat_thread(thread_id_for(claude.SOURCE, "main"), {"projectId": None})
     assert run_import(claude.SOURCE).new_chats == 0
     nf = project_id_for(claude.SOURCE, claude.NO_FOLDER_SLUG)
     assert [_thread(claude.SOURCE, s)["projectId"] for s in ("s1", "s2", "main")] == [nf, nf, None]
     assert studio_db.get_chat_project(nf)["name"] == "Claude · No folder"
     assert studio_db.get_chat_project(old_s1) is None
-    assert studio_db.get_chat_project(old_s2) is not None
+    assert studio_db.get_chat_project(old_s2)[field] == "rules.md"
 
 
 def test_a_reimport_that_moves_a_chat_brings_its_files(claude_home, monkeypatch):
@@ -287,6 +290,40 @@ def test_opencode_reads_the_2x_tables_first(opencode_db):
     rows = _messages(opencode.SOURCE, "ses_1")
     expected = ["Fix it (v2)", "a.py", "Done (v2).", "!ls\n\n```\na.py\n```"]
     assert [p.get("text") or p.get("result") for m in rows for p in m["content"]] == expected
+
+
+@pytest.mark.parametrize("partial", ["", "partial output"])
+def test_opencode_imports_current_structured_tool_errors(opencode_db, partial):
+    _sql(opencode_db, OPENCODE_V2)
+    state = {
+        "status": "error",
+        "input": {"cmd": "ls"},
+        "error": {"type": "PermissionDenied", "message": "Permission denied"},
+    }
+    if partial:
+        state["content"] = _text(partial)
+    part = {"type": "tool", "id": "c1", "name": "bash", "state": state}
+    with sqlite3.connect(opencode_db) as conn:
+        conn.execute(
+            "UPDATE session_part SET data = ? WHERE message_id = 'msg_b' AND ordinal = 0",
+            (json.dumps(part),),
+        )
+    conn.close()
+    run_import(opencode.SOURCE)
+    assistant = _messages(opencode.SOURCE, "ses_1")[1]
+    call, reply = assistant["content"]
+    assert call["result"] == (
+        "partial output\n\nPermission denied" if partial else "Permission denied"
+    )
+
+    tid = thread_id_for(opencode.SOURCE, "ses_1")
+    for result, writes in [("edited", 0), (partial, 1)]:
+        old = {**assistant, "content": [{**call, "result": result}, reply]}
+        studio_db.sync_chat_messages(tid, [old], prune_missing = False)
+        assert run_import(opencode.SOURCE).messages == writes
+        saved = _messages(opencode.SOURCE, "ses_1")[1]
+        assert saved["content"] == (assistant if writes else old)["content"]
+        assert run_import(opencode.SOURCE).messages == 0
 
 
 def _msg(tid, n, parent, role, content, **extra):
@@ -737,7 +774,7 @@ def test_unsloth_reimport_points_new_replies_at_the_copied_documents(
         _add_source_documents(
             other,
             [
-                ("lease.txt", "Notice is 75 days.", {"project_id": "p1"}),
+                ("Home/lease.txt", "Notice is 75 days.", {"project_id": "p1"}),
                 ("cat.txt", "The cat is called Whisker.", {"thread_id": "t2"}),
             ],
         )

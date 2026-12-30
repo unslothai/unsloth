@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What the installed FastFlowLM runs and Q4NX converter converts, read from files without starting either."""
+"""What the installed FastFlowLM runs and Q4NX converter converts, read without starting either."""
 
 from __future__ import annotations
 
@@ -215,7 +215,7 @@ def _enum_members(tree: ast.Module, name: str) -> set[str]:
 
 
 def _arch_names(package: Path) -> tuple[dict[str, list[str]], set[str]]:
-    """Returns ModelArchNames aliases and ModelArch members from constants.py, parsed, never imported."""
+    """ModelArchNames aliases and ModelArch members from constants.py, parsed, never imported."""
     tree = ast.parse((package / "constants.py").read_text(encoding = "utf-8"))
     table = _literal_dict(tree, "ModelArchNames")
     if table is None:
@@ -352,7 +352,7 @@ def current(install_converter: bool = True) -> dict:
             return hit
         shapes = flm_shapes(flm_binary, npu_model_dir(), backend.root / "npu_compat_shapes.json")
         result = build_compat(shapes, converter_support(root, installer, install = install_converter))
-        # An unknown half is retried next time (offline, or not enabled yet).
+        # An unknown half is retried next time.
         if result["fastflowlm_known"] and result["converter_known"]:
             _memo.clear()
             _memo[key] = result

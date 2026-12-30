@@ -262,6 +262,15 @@ def test_an_audio_url_is_checked_as_ffmpeg_reads_it(tmp_path):
     assert _refused(_format(_rows({"type": "audio", "audio": f"file://{own}/a%20b.wav"}), ALICE))
 
 
+@pytest.mark.parametrize("separator", ["#", "?"])
+def test_an_audio_drive_url_that_can_open_another_file_is_refused(separator):
+    from utils.datasets.format_conversion import _opened_paths
+    for name in ("own.wav", "own..wav", "..own.wav"):
+        assert len(list(_opened_paths(f"file:///C:/{name}", audio = True))) == 1
+    with pytest.raises(PermissionError):
+        list(_opened_paths(f"file:///C:/own.wav{separator}/../../other.wav", audio = True))
+
+
 @pytest.mark.parametrize("kind", ["image", "video", "audio"])
 @pytest.mark.parametrize(
     "written",

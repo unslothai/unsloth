@@ -7,10 +7,10 @@
 function Uninstall-UnslothStudio {
     $ErrorActionPreference = "Continue"
 
-    # A piped run defines this in the caller's session, so a rerun would inherit the old flags.
+    # A piped rerun would inherit the caller session's old flags.
     $script:RemoveFailed = $false
     $script:StudioDbRemoved = $false
-    # Separate from RemoveFailed: nothing failed, the default root was refused.
+    # Not a failure: the default root was refused.
     $script:StudioDbKept = $false
     $script:RemoveWaitBudgetMs = 20000
 
@@ -63,7 +63,7 @@ Environment:
         param([string]$Path)
         if ([string]::IsNullOrWhiteSpace($Path)) { return }
         if (-not (Test-Path -LiteralPath $Path)) { return }
-        # torch inductor holds cache handles for seconds after the server stops.
+        # torch inductor keeps cache handles for seconds after server stop.
         $delays = @(250, 500, 1000, 2000, 4000, 4000, 4000, 4000)
         $freeLeft = 2100
         function _Wait {
@@ -94,7 +94,7 @@ Environment:
                 $script:RemoveFailed = $true
                 return
             }
-            # Remove-Item -Recurse can report success yet leave a locked child, so verify.
+            # Remove-Item -Recurse can report success yet leave a locked child.
             if (-not (Test-Path -LiteralPath $Path)) {
                 _Substep "removed: $Path" "Green"
                 return
@@ -122,12 +122,12 @@ Environment:
     # The exact shape prebuilt_core.py leaves (as uninstall.sh); a leading dot alone also matched ".backup.install.lock.stale.copy".
     $script:StaleLockPattern = '^\.(llama\.cpp|node|whisper\.cpp|audio\.cpp|sd\.cpp)\.install\.lock\.stale\.[0-9]+$'
 
-    # Install locks are always regular files; never delete a tree by that name.
+    # Install locks are always regular files; never delete a same-named tree.
     function _RemoveLockFile {
         param([string]$Path)
         if ([string]::IsNullOrWhiteSpace($Path)) { return }
         if (-not (Test-Path -LiteralPath $Path)) { return }
-        # Following a reparse point at a lock name would delete its target.
+        # Following a reparse point at a lock name deletes its target.
         $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
         if ($null -ne $item -and -not $item.PSIsContainer -and
             -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -145,22 +145,22 @@ Environment:
         return $p
     }
 
-    # A partial removal can take the sentinels; restoring the marker lets a retry recognise the root.
+    # Partial removal can take sentinels; the marker lets a retry know the root.
     function _RestoreOwnerMarker {
         param([string]$Path)
         if ([string]::IsNullOrWhiteSpace($Path)) { return }
         if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return }
-        # Get-Item -Force, not Test-Path: a dangling link reads as absent, then the write escapes the root.
+        # Get-Item -Force, not Test-Path: a dangling link reads absent and the write escapes root.
         $marker = Join-Path $Path ".unsloth-studio-owned"
         if (Get-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue) { return }
         try { [System.IO.File]::WriteAllText($marker, "") } catch { }
     }
 
-    # Checks studio.db at the resolved target but deletes only the link, never its target.
+    # Checks studio.db in the link's target but deletes only the link, never the target.
     function _RemoveRootRecordingDb {
         param([string]$Path)
         if ([string]::IsNullOrWhiteSpace($Path)) { return }
-        # Anchor a relative reparse target to the link's parent, not the working directory.
+        # Anchor a relative reparse target to the link's parent, not the cwd.
         $resolveTarget = {
             param($Item, $Fallback)
             if (-not $Item -or -not $Item.Target) { return $Fallback }
@@ -207,7 +207,7 @@ Environment:
             if (-not (Test-Path -LiteralPath $temp -PathType Container)) { continue }
             $isPrimary = (-not [string]::IsNullOrWhiteSpace($PrimaryPath)) -and
                 [string]::Equals($temp.TrimEnd('\','/'), $PrimaryPath.TrimEnd('\','/'), [System.StringComparison]::OrdinalIgnoreCase)
-            # Only our two dirs must be link-free in the primary profile; elsewhere every ancestor must be.
+            # Primary profile: only our two dirs must be link-free; elsewhere every ancestor.
             $ancestors = @()
             if ($isPrimary) {
                 $ancestors = @($temp, [System.IO.Path]::GetDirectoryName($temp))
@@ -314,7 +314,7 @@ Environment:
         }
     }
 
-    # Keep unsloth.ico while a WSL shortcut still points at it; uninstall.sh drops it with WSL.
+    # Keep unsloth.ico while a WSL shortcut uses it; uninstall.sh drops it with WSL.
     function _RemoveDataDirKeepingWslIcon {
         param(
             [string]$DataDir,
@@ -323,7 +323,7 @@ Environment:
         )
         if ([string]::IsNullOrWhiteSpace($DataDir)) { return }
         if (-not (Test-Path -LiteralPath $DataDir)) { return }
-        # Test $null, not truthiness, so an explicit @() is honored.
+        # Test $null, not truthiness, to honor an explicit @().
         if ($null -eq $ShortcutDirs) {
             $ShortcutDirs = @()
             if (-not [string]::IsNullOrWhiteSpace($env:APPDATA)) {
@@ -353,7 +353,7 @@ Environment:
         _RemoveTreeKeeping -Path $DataDir -Keep $keep
     }
 
-    # unsloth.cmd is a plausible name for other tools, so only install.ps1's shim counts.
+    # unsloth.cmd may be another tool's; only install.ps1's shim counts.
     function _IsUnslothCmdShim {
         param([string]$Path)
         if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
@@ -396,7 +396,7 @@ Environment:
     function _IsStudioRoot {
         param([string]$Path, [switch]$ManagedDefaultRoot)
         if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
-        # install.ps1 writes the marker first, so a partial install identifies itself.
+        # install.ps1 writes the marker first, so a partial install has it.
         if (_IsOwnerMarker (Join-Path $Path ".unsloth-studio-owned")) { return $true }
         if (_IsOwnerMarker (Join-Path $Path "share\studio.conf")) { return $true }
         if (_IsOwnerMarker (Join-Path $Path "unsloth_studio\.unsloth-studio-owned")) { return $true }
@@ -408,7 +408,7 @@ Environment:
         foreach ($venv in @("unsloth_studio", ".venv")) {
             if (-not (_IsVenvDir (Join-Path $Path $venv))) { continue }
             if (Test-Path -LiteralPath (Join-Path $Path "$venv\Scripts\unsloth.exe") -PathType Leaf) { return $true }
-            # The .exe can be removed from a working venv; a pre-marker root has nothing else left.
+            # A working venv can lose the .exe; a pre-marker root has nothing else left.
             foreach ($pkg in @("unsloth_cli", "unsloth")) {
                 if (Test-Path -LiteralPath (Join-Path $Path "$venv\Lib\site-packages\$pkg") -PathType Container) { return $true }
             }
@@ -541,7 +541,7 @@ Environment:
                 }
             }
             if (-not $noteRoots) {
-                # Read the default-mode conf directly; _CustomStudioRoots calls back into this function.
+                # Read conf directly: _CustomStudioRoots calls back into this function.
                 if ($env:LOCALAPPDATA) {
                     $confRoot = _RootFromConf (Join-Path $env:LOCALAPPDATA "Unsloth Studio\studio.conf")
                     if ($confRoot) { $noteRoots += $confRoot }
@@ -554,7 +554,7 @@ Environment:
                 $notePath = Join-Path $noteRoot "share\.unsloth-master-root"
                 if (-not (Test-Path -LiteralPath $notePath -PathType Leaf)) { continue }
                 try {
-                    # Two-line notes are refused as in storage_roots; PowerShell 5.1 reads BOM-less files as ANSI.
+                    # Refuse two-line notes as in storage_roots; PowerShell 5.1 reads BOM-less files as ANSI.
                     $noteLines = @(Get-Content -LiteralPath $notePath -TotalCount 2 -Encoding UTF8 -ErrorAction Stop)
                 } catch { continue }
                 if ($noteLines.Count -gt 1 -and -not [string]::IsNullOrWhiteSpace($noteLines[1])) { continue }
@@ -569,14 +569,14 @@ Environment:
         if ([string]::IsNullOrWhiteSpace($raw)) { return $null }
         $expanded = _ExpandTilde $raw.Trim()
         $norm = $null
-        # Resolve through the provider like setup.ps1's Get-CanonicalDir; GetFullPath uses a stale cwd.
+        # Resolve via the provider like setup.ps1's Get-CanonicalDir; GetFullPath's cwd is stale.
         try {
             $norm = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($expanded)
         } catch { $norm = $null }
         try { $norm = [System.IO.Path]::GetFullPath($(if ($norm) { $norm } else { $expanded })).TrimEnd('\','/') }
         catch { return $null }
         if (-not $norm) { return $null }
-        # A note must describe the tree it was found in; mirrors storage_roots._recorded_master_root().
+        # A note must describe its containing tree; mirrors storage_roots._recorded_master_root().
         if ($noteStudio) {
             $here = $null
             try {
@@ -685,7 +685,7 @@ Environment:
                 } catch { }
             }
         } catch {
-            # Require LISTENING so a process merely connected to that port is never killed.
+            # Require LISTENING: never kill a process just connected to that port.
             try {
                 $lines = & netstat.exe -ano 2>$null |
                     Select-String -Pattern "LISTENING" |
@@ -808,7 +808,7 @@ Environment:
     $defaultSdCpp = if ($defaultUnslothHome) { Join-Path $defaultUnslothHome "stable-diffusion.cpp" } else { $null }
     $defaultCache = if ($defaultUnslothHome) { Join-Path $defaultUnslothHome ".cache" } else { $null }
     $defaultNode = if ($defaultUnslothHome) { Join-Path $defaultUnslothHome "node" } else { $null }
-    # An interrupted build leaves .staging behind, which blocks pruning ~/.unsloth.
+    # An interrupted build leaves .staging, which blocks pruning ~/.unsloth.
     $defaultStaging = if ($defaultUnslothHome) { Join-Path $defaultUnslothHome ".staging" } else { $null }
     $defaultWhisperCpp = if ($defaultUnslothHome) { Join-Path $defaultUnslothHome "whisper.cpp" } else { $null }
     $defaultAudioCpp = if ($defaultUnslothHome) { Join-Path $defaultUnslothHome "audio.cpp" } else { $null }
@@ -817,7 +817,7 @@ Environment:
     $knownRoots = @()
     if ($defaultStudioHome) { $knownRoots += $defaultStudioHome }
     $knownRoots += $customRoots
-    # Act on this list, never $knownRoots: a stale studio.conf can name another application's directory.
+    # Act on this, not $knownRoots: a stale studio.conf can name another app's dir.
     $ownedRoots = @()
     if ($defaultStudioHome -and (_IsStudioRoot $defaultStudioHome -ManagedDefaultRoot) -and
         -not (_IsUnsafeRoot $defaultStudioHome)) {
@@ -841,12 +841,12 @@ Environment:
     # The app and WebView2 helpers must exit before the EBWebView delete.
     $localAppRoot = _AppDataRoot $env:LOCALAPPDATA 'LocalApplicationData'
     $webviewProfile = if ($localAppRoot) { Join-Path $localAppRoot "ai.unsloth.studio" } else { $null }
-    # Account-scoped by SID: every session of this account must die, other users' must not.
+    # By SID: kill every session of this account, never other users'.
     $meSid = try { [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value } catch { $null }
     $studioPids = @()
     if ($meSid) {
         try {
-            # Older releases used Unsloth.exe as the binary name.
+            # Older releases named the binary Unsloth.exe.
             $filter = "Name = 'unsloth-studio.exe' OR Name = 'Unsloth.exe'"
             foreach ($sp in (Get-CimInstance Win32_Process -Filter $filter -ErrorAction SilentlyContinue)) {
                 $spSid = try { (Invoke-CimMethod -InputObject $sp -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid } catch { $null }
@@ -861,7 +861,7 @@ Environment:
             $wvProcs = @(Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" -ErrorAction SilentlyContinue)
             $parentOf = @{}
             foreach ($p in $wvProcs) { $parentOf[[int]$p.ProcessId] = [int]$p.ParentProcessId }
-            # WebView2 helpers are children of the browser process; the depth cap stops a PID-reuse cycle.
+            # WebView2 helpers are browser children; the depth cap stops PID-reuse cycles.
             $isOurs = {
                 param($StartPid)
                 $cur = $StartPid
@@ -900,7 +900,7 @@ Environment:
             $customSdCppToStop += $sdc
         }
     }
-    # Resolved before the stop pass: a loaded llama-server keeps its own tree locked.
+    # Resolve before the stop pass: llama-server locks its own tree.
     $masterRootToStop = _MasterRoot
     $masterChildrenToStop = @()
     if ($masterRootToStop -and -not (_IsUnsafeRoot $masterRootToStop)) {
@@ -926,7 +926,7 @@ Environment:
             _Substep "refusing to remove non-Unsloth path: $r" "Yellow"
             continue
         }
-        # Flat layout: keep the user-chosen master root rather than take it with the Studio root.
+        # Flat layout: never remove the user-chosen master root with the Studio root.
         $flatMaster = $masterRootToStop
         if ($flatMaster -and ($r.TrimEnd('\', '/') -ieq $flatMaster.TrimEnd('\', '/'))) {
             _Substep "keeping $r`: UNSLOTH_HOME and the Unsloth Studio root name the same directory," "Yellow"
@@ -936,7 +936,7 @@ Environment:
             continue
         }
         _RemoveRootRecordingDb $r
-        # Require our marker, since an upstream clone has the same name.
+        # Require our marker: an upstream clone has the same name.
         $customSdCpp = Join-Path (Split-Path -LiteralPath $r) "stable-diffusion.cpp"
         if (_IsUnsafeRoot $customSdCpp) {
             _Substep "refusing to remove unsafe path: $customSdCpp" "Yellow"
@@ -946,7 +946,7 @@ Environment:
             _RemovePath $customSdCpp
         }
     }
-    # Gated like a custom root, or a hand-made directory would be deleted.
+    # Gate like a custom root, or a hand-made dir is deleted.
     if ($defaultStudioHome -and (Test-Path -LiteralPath $defaultStudioHome) -and
         -not (_IsStudioRoot $defaultStudioHome -ManagedDefaultRoot)) {
         _Substep "refusing to remove non-Unsloth path: $defaultStudioHome" "Yellow"
@@ -957,10 +957,10 @@ Environment:
     } elseif ($defaultStudioHome) {
         _RemoveRootRecordingDb $defaultStudioHome
     }
-    # Temp sweep first: a wholesale data-dir removal would erase a live instance's %TEMP%.
+    # Temp sweep first: wholesale data-dir removal would erase a live instance's %TEMP%.
     $preservedTemp = @(_RemoveStudioPrivateTempTrees -Paths $privateTempDirs -PrimaryPath $primaryPrivateTemp)
     if ($defaultDataDir) { _RemoveDataDirKeepingWslIcon $defaultDataDir -Preserve $preservedTemp }
-    # The master root's own children are marker-gated: the user chose that directory.
+    # The master root's own children are marker-gated: the user chose that dir.
     $masterRoot = $masterRootToStop
     if ($masterRoot -and (_IsUnsafeRoot $masterRoot)) {
         _Substep "refusing to remove unsafe path: $masterRoot" "Yellow"
@@ -988,7 +988,7 @@ Environment:
             }
         }
         _RemoveDirIfEmpty $masterParked
-        # Shared .staging is pruned only when empty; never remove its contents.
+        # Shared .staging: never remove its contents.
         _RemoveDirIfEmpty (Join-Path $masterRoot ".staging")
         if (Test-Path -LiteralPath $masterRoot) {
             # The installer's exact shape only, or a user's file could be taken.
@@ -1002,7 +1002,7 @@ Environment:
     # Shared llama.cpp build + cache in default mode.
     if ($defaultLlamaCpp) { _RemovePath $defaultLlamaCpp }
     if ($defaultUnslothHome) { _RemovePath (Join-Path $defaultUnslothHome ".backend-cache") }
-    # Require our marker: an upstream git clone produces the same directory name.
+    # Require our marker: an upstream git clone has the same dir name.
     if ($defaultSdCpp -and (Test-Path -LiteralPath $defaultSdCpp) -and -not (Test-Path -LiteralPath (Join-Path $defaultSdCpp ".unsloth-studio-owned") -PathType Leaf)) {
         _Substep "keeping sd.cpp without Unsloth owner marker: $defaultSdCpp" "Yellow"
     } elseif ($defaultSdCpp) {
@@ -1018,7 +1018,7 @@ Environment:
     } elseif ($defaultAudioCpp) {
         _RemovePath $defaultAudioCpp
     }
-    # audio.cpp model links live beside the HF hub cache; the cache itself stays.
+    # audio.cpp model links live beside the HF hub cache, which stays.
     $hfHub = if ($env:HF_HUB_CACHE) { $env:HF_HUB_CACHE }
              elseif ($env:HUGGINGFACE_HUB_CACHE) { $env:HUGGINGFACE_HUB_CACHE }
              elseif ($env:HF_HOME) { Join-Path $env:HF_HOME "hub" }
@@ -1031,14 +1031,14 @@ Environment:
         $audioCppHome = Join-Path ([System.IO.Path]::GetTempPath()) "unsloth-audiocpp-home-$env:USERNAME"
         if (Test-Path -LiteralPath $audioCppHome -PathType Container) { _RemovePath $audioCppHome }
     }
-    # A stray prebuilt install lock keeps ~/.unsloth from being pruned.
+    # A stray prebuilt install lock blocks pruning ~/.unsloth.
     if ($defaultUnslothHome) {
         foreach ($lockName in @(".llama.cpp.install.lock", ".node.install.lock", ".whisper.cpp.install.lock", ".audio.cpp.install.lock")) {
             _RemoveLockFile (Join-Path $defaultUnslothHome $lockName)
         }
         # A crash between rename and unlink strands .stale.<pid> locks.
         if (Test-Path -LiteralPath $defaultUnslothHome) {
-            # -match, not -Filter: the Win32 filter is unreliable with several dots.
+            # -match, not -Filter: the Win32 filter mishandles several dots.
             foreach ($stale in @(Get-ChildItem -LiteralPath $defaultUnslothHome -Force -ErrorAction SilentlyContinue |
                                  Where-Object { $_.Name -match $script:StaleLockPattern })) {
                 _RemoveLockFile $stale.FullName
@@ -1109,7 +1109,7 @@ Environment:
                     $entries = $rawPath -split ';'
                     $kept = New-Object System.Collections.ArrayList
                     $removedAny = $false
-                    # Only PATH entries inside a root we own; a substring match would hit user virtualenvs.
+                    # Only PATH entries inside owned roots; substring matching would hit user venvs.
                     foreach ($e in $entries) {
                         if ([string]::IsNullOrWhiteSpace($e)) { continue }
                         $expanded = [Environment]::ExpandEnvironmentVariables($e).TrimEnd('\','/')

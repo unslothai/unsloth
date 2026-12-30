@@ -55,6 +55,7 @@ const DOCKER_UPDATER_KEY = "docker_updater";
 const DOCKER_EPHEMERAL_HOME_KEY = "docker_ephemeral_home";
 const DOCKER_EPHEMERAL_PROJECTS_KEY = "docker_ephemeral_projects";
 const DOCKER_EPHEMERAL_SKILLS_KEY = "docker_ephemeral_skills";
+const DOCKER_MODEL_VOLUMES_KEY = "docker_model_volumes";
 
 const UPDATE_INSTALL_SOURCES = new Set<UpdateInstallSource>([
   "pypi",
@@ -103,10 +104,13 @@ async function fetchInstallSource(): Promise<InstallSourceInfo> {
     const data = (await res.json()) as ApiObject;
     const installSource = data[INSTALL_SOURCE_KEY];
     const dockerImage = data[DOCKER_IMAGE_KEY];
-    const projects = data[DOCKER_EPHEMERAL_PROJECTS_KEY];
     const folder = (key: string) => {
       const path = data[key];
       return typeof path === "string" ? path : undefined;
+    };
+    const strings = (key: string) => {
+      const values = data[key];
+      return Array.isArray(values) ? values : undefined;
     };
     return {
       installSource: isUpdateInstallSource(installSource)
@@ -118,8 +122,9 @@ async function fetchInstallSource(): Promise<InstallSourceInfo> {
               image: dockerImage,
               updater: data[DOCKER_UPDATER_KEY] === true,
               ephemeralHome: folder(DOCKER_EPHEMERAL_HOME_KEY),
-              ephemeralProjects: Array.isArray(projects) ? projects : undefined,
+              ephemeralProjects: strings(DOCKER_EPHEMERAL_PROJECTS_KEY),
               ephemeralSkills: folder(DOCKER_EPHEMERAL_SKILLS_KEY),
+              modelVolumes: strings(DOCKER_MODEL_VOLUMES_KEY),
             }
           : null,
     };

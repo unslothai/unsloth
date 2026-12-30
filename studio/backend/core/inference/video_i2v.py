@@ -162,7 +162,7 @@ def offload_vae_after_encode(pipe: Any) -> Iterator[None]:
 def _carry_component_registrations(
     pipe: Any, overlay: dict[str, Any], saved: dict[str, Any]
 ) -> None:
-    """Copy components assigned mid-render from the overlaid config into the restored one."""
+    """Copy components assigned mid-render into the restored config."""
     live = pipe.__dict__.get("_internal_dict")
     template = overlay.get("_internal_dict")
     original = saved.get("_internal_dict", _MISSING)

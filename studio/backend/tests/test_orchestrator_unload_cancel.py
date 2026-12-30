@@ -3410,6 +3410,7 @@ def test_every_long_lived_spawner_consults_the_shutdown_latch():
 
     backend = Path(__file__).resolve().parent.parent
     guarded = {
+        "core/data_recipe/packages.py",
         "core/export/orchestrator.py",
         "core/inference/audio_cpp_server.py",
         "core/inference/diffusion_card_replicas.py",

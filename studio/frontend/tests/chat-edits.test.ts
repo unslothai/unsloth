@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { type FoundEdit, chatEdits, editsByFile, editsOfMessage, foldContext, foundEdits, lineDiff, unifiedDiff } from "../src/features/chat/lib/chat-edits.ts";
+import { type FoundEdit, chatEdits, editsByFile, editsOfTurn, foldContext, foundEdits, lineDiff, stillChanged, unifiedDiff, withNetChanges } from "../src/features/chat/lib/chat-edits.ts";
 import { stableList } from "../src/features/chat/lib/stable-list.ts";
 
 const res = (text: string, extra = {}) => ({ text, sessionId: "project-p1", images: [], ...extra });
@@ -13,13 +13,14 @@ let calls = 0;
 const call = (args: { path: string }, result: unknown = res(`Edited ./${args.path} (1 replacement)`), extra = {}) => ({
   type: "tool-call", toolCallId: `c${++calls}`, toolName: "edit_file", args, result, ...extra,
 });
-const editsIn = (...turns: unknown[][]) => chatEdits(turns.map((content, index) => ({ id: `m${index + 1}`, content })), "project-p1");
+const editsIn = (...turns: unknown[][]) =>
+  chatEdits(turns.flatMap((content, index) => [{ id: `u${index + 1}`, role: "user", content: [] }, { id: `m${index + 1}`, role: "assistant", content }]), "project-p1");
 
 test("each changed file is one entry, the latest changed first, and a reply shows its own counts", () => {
   const files = editsIn([call(edit("src/app.py", "", "a\nb\n")), call(edit("README.md", "old", "new"))], [call(edit("src/app.py", "b", "B\nC"))]);
   const brief = (list: typeof files) => list.map((file) => [file.dir, file.name, file.created, file.added, file.removed]);
   assert.deepEqual(brief(files), [["src", "app.py", true, 4, 1], ["", "README.md", false, 1, 1]]);
-  assert.deepEqual(brief(editsOfMessage(files, "m2")), [["src", "app.py", false, 2, 1]]);
+  assert.deepEqual(brief(editsOfTurn(files, "u2")), [["src", "app.py", false, 2, 1]]);
 });
 
 test("a change made in an earlier folder of the project stays, as another file than one of that name here", () => {
@@ -47,6 +48,32 @@ test("only edits that succeeded in this folder count", () => {
     call(change("legacy.py"), "Edited ./legacy.py (1 replacement)"),
   ]);
   assert.deepEqual(files.map((file) => file.path), ["legacy.py", "out/plot.py"]);
+});
+
+test("an edit whose receipt has only the file's name is listed by the path the call named", () => {
+  const deep = (path: string, name = "page.tsx", old = "a") => call(edit(path, old, "b"), res(`${old ? "Edited" : "Created"} ${name} (1 ${old ? "replacement" : "lines"})`));
+  const page = "app/dashboard/invoices/[id]/edit/page.tsx";
+  const files = editsIn(
+    [deep(page), deep("app/dashboard/customers/[id]/edit/page.tsx"), call(edit("app/page.tsx", "a", "b"))],
+    [deep(page), deep("a/b/c/d/new.tsx", "new.tsx", ""), deep("a/b/c/d/new.tsx", "new.tsx"), deep(".\\src\\main\\java\\shop\\App.java", "App.java")],
+    [
+      deep("/etc/page.tsx"),
+      deep("C:\\work\\page.tsx"),
+      deep("../up/a/b/c/page.tsx"),
+      deep("a/b/c/d/link.tsx"),
+      deep("shared/page.tsx"),
+      { ...deep("a/b/c/d/page.tsx"), result: res("Error: 'page.tsx' does not exist.") },
+      { ...deep("a/b/c/d/page.tsx"), result: "The user declined to run this tool call.", provenance: { approval_outcome: "denied" } },
+      call(edit("a/b/c/d/page.tsx", "a", "b"), res("Edited page.tsx (1 replacement)", { sessionId: "thread-1" })),
+    ],
+  );
+  assert.deepEqual(files.map((file) => [file.path, file.created, file.edits.length]), [
+    ["src/main/java/shop/App.java", false, 1],
+    ["a/b/c/d/new.tsx", true, 2],
+    [page, false, 2],
+    ["app/page.tsx", false, 1],
+    ["app/dashboard/customers/[id]/edit/page.tsx", false, 1],
+  ]);
 });
 
 test("a call that creates a file shows none of its other edits", () => {
@@ -90,4 +117,33 @@ test("a streamed token diffs no finished edit again, and a new one is found", ()
   assert.equal(both[0], first[0]);
   assert.deepEqual(editsByFile(both, "project-p1").map((file) => file.path), ["b.ts", "a.ts"]);
   assert.equal(read([one], "saved")[0]?.edit.messageId, "saved");
+});
+
+test("a net change replaces a file's list of edits, and a file back at its start is not shown", () => {
+  const files = editsIn([call(edit("back.py", "a", "b")), call(edit("twice.py", "a", "b")), call(edit("old.py", "a", "b"))], [call(edit("back.py", "b", "a")), call(edit("twice.py", "b", "c"))]);
+  const diff = "@@ -1,1 +1,1 @@\n-a\n+c\n";
+  const net = withNetChanges(files, [
+    { path: "back.py", status: "unchanged", added: 0, removed: 0, diff: "", truncated: false },
+    { path: "twice.py", status: "modified", added: 1, removed: 1, diff, truncated: false },
+  ]);
+  assert.deepEqual(net.map((file) => [file.path, file.added, file.removed]), [["twice.py", 1, 1], ["back.py", 0, 0], ["old.py", 1, 1]]);
+  assert.deepEqual(stillChanged(net).map((file) => file.path), ["twice.py", "old.py"]);
+  assert.equal(net[0] && unifiedDiff(net[0]), diff);
+  assert.equal(net[2], files[2]);
+});
+
+test("each edit names the prompt it answered", () => {
+  const messages = [
+    { id: "u1", role: "user", content: [] },
+    { id: "a1", role: "assistant", content: [call(edit("a.py", "a", "b"))] },
+    { id: "u2", role: "user", content: [] },
+    { id: "a2", role: "assistant", content: [call(edit("a.py", "b", "c")), call(edit("a.py", "c", "d"))] },
+  ];
+  assert.deepEqual(foundEdits(messages).map(({ edit }) => edit.turnId), ["u1", "u2", "u2"]);
+});
+
+test("a change with no lines to show is still listed", () => {
+  const files = editsIn([call(edit("a.bin", "a", "b"))]);
+  const [file] = stillChanged(withNetChanges(files, [{ path: "a.bin", status: "modified", added: 0, removed: 0, diff: null, truncated: false }]));
+  assert.deepEqual([file?.path, file?.net?.diff, file?.added], ["a.bin", null, 0]);
 });

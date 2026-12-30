@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Bare `unsloth start` only targets 127.0.0.1:8888.
-
 import { NOT_AUTO_PICKED_AGENTS } from "./coding-agent-list.ts";
 
 const DEFAULT_STUDIO_PORT = "8888";
@@ -27,7 +25,7 @@ export function normalizeHost(host: string): string {
   return lower.startsWith("[") && lower.endsWith("]") ? lower.slice(1, -1) : lower;
 }
 
-// localhost can resolve to ::1, which the CLI never probes.
+// localhost may be ::1, which the CLI skips.
 function isDefaultLocalHost(host: string): boolean {
   return host === "127.0.0.1";
 }
@@ -61,18 +59,21 @@ export function buildAgentCommand(
 
   const host = normalizeHost(url.hostname);
   const loopback = isLoopbackHost(host);
-  // HTTPS needs a URL: the bare command probes plain HTTP.
+  // The bare command probes plain HTTP.
   if (url.protocol === "http:" && isDefaultLocalHost(host) && url.port === DEFAULT_STUDIO_PORT) {
     return bare;
   }
 
-  let cmd = bare;
-  if (!loopback && key) cmd += ` --api-key ${key}`;
-
   const studioUrl = url.origin;
-  return os === "windows"
-    ? `$env:UNSLOTH_STUDIO_URL="${studioUrl}"; ${cmd}`
-    : `UNSLOTH_STUDIO_URL=${studioUrl} ${cmd}`;
+  const sentKey = loopback ? null : key;
+  if (os === "windows") {
+    // $env: persists; Windows hides args from other users.
+    const cmd = sentKey ? `${bare} --api-key ${sentKey}` : bare;
+    return `$env:UNSLOTH_STUDIO_URL="${studioUrl}"; ${cmd}`;
+  }
+  // `ps` shows args to every user, not env.
+  const keyEnv = sentKey ? `UNSLOTH_API_KEY=${sentKey} ` : "";
+  return `UNSLOTH_STUDIO_URL=${studioUrl} ${keyEnv}${bare}`;
 }
 
 export interface AgentShellCommands {
@@ -102,7 +103,7 @@ export function buildAgentShellCommands(
   os: AgentCommandOs,
   agent: string,
   modelArgs: string,
-  // A stale key would overwrite the CLI's cached working one.
+  // A stale key overwrites the CLI's working one.
   freshKey: string | null = null,
 ): AgentShellCommands {
   const primaryBase = buildAgentCommand(base, freshKey, os, agent);
@@ -122,7 +123,6 @@ export function buildAgentShellCommands(
   };
 }
 
-// `isGguf` below means GGUF or MLX.
 export const GGUF_ONLY_AGENTS: readonly string[] = ["codex", "claude"];
 
 export function agentRunsOnActiveModel(
@@ -219,7 +219,7 @@ export function compatibilityFromSources(
   return resolveGgufCompatibility(fromStore, status.isGguf);
 }
 
-// A root-loaded MLX model stays on root: a folder would reload it at another precision.
+// Root-loaded MLX: a folder reloads at another precision.
 export function pickAgentVariant(
   available: ReadonlySet<string>,
   choice: {

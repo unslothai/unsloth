@@ -51,6 +51,8 @@ from utils.audio_tokens import (
     declares_audio_token as _declares_audio_token,
     is_audio_input_type,
     may_hold_audio_tokens as _may_hold_audio_tokens,
+    names_whisper_without_tokens as _names_whisper_without_tokens,
+    whisper_processor_audio_type as _whisper_processor_audio_type,
 )
 from utils.models.gguf_metadata import (
     _model_size_tokens,
@@ -1329,6 +1331,13 @@ _MAX_COMPLETE_LISTING = 50_000
 _HUB_MODEL_INFO_TIMEOUT = 15.0
 # Longer retries because identical 15s reads never pass on a slow link (#11551).
 _GGUF_LISTING_TIMEOUTS = (_HUB_MODEL_INFO_TIMEOUT, 30.0, 60.0)
+_HUB_SILENT_S = 60.0
+_hub_silent_since: Dict[str, float] = {}
+
+
+def _hub_was_silent(repo_id: str) -> bool:
+    since = _hub_silent_since.get(repo_id)
+    return since is not None and time.monotonic() - since < _HUB_SILENT_S
 
 
 @_contextlib.contextmanager
@@ -1442,9 +1451,11 @@ def _hub_model_info_slow_link(
     """Retries with a longer bound only after a timeout."""
     for attempt, timeout in enumerate(_GGUF_LISTING_TIMEOUTS):
         try:
-            return _hub_model_info(
+            info = _hub_model_info(
                 repo_id, hf_token, files_metadata = files_metadata, timeout = timeout
             )
+            _hub_silent_since.pop(repo_id, None)
+            return info
         except Exception as e:
             if attempt == len(_GGUF_LISTING_TIMEOUTS) - 1 or not _is_timeout_error(e):
                 raise
@@ -1461,6 +1472,8 @@ def local_gguf_projector(
     selected_path: str,
     companion_roots: Optional[Tuple[str, ...]] = None,
     accept: Optional[Callable[[str], bool]] = None,
+    *,
+    native_grant: bool = False,
 ) -> Optional[str]:
     roots = companion_roots or (_local_gguf_companion_search_root(selected_path, gguf_file),)
     for root in roots:
@@ -1472,7 +1485,14 @@ def local_gguf_projector(
         )
         if found:
             return found
-    return _detect_split_quant_root_mmproj(gguf_file, accept) if companion_roots is None else None
+    # A native file grant does not authorize listing adjacent directories.
+    if native_grant:
+        return None
+    if companion_roots is None:
+        found = _detect_split_quant_root_mmproj(gguf_file, accept)
+        if found:
+            return found
+    return _hf_snapshot_mmproj(gguf_file, accept)
 
 
 def _is_vision_model_or_none(
@@ -1758,22 +1778,16 @@ def _audio_cpp_repo_audio_type(
     except Exception:  # noqa: BLE001 - no audio.cpp support
         return None
     name = model_name.strip()
-    lowered = name.lower()
-    if not (
-        audio_cpp_models.is_umbrella_id(name)
-        or lowered.startswith("audio-cpp/")
-        or "gguf" in lowered.rsplit("/", 1)[-1]
-        or "audiocpp" in lowered
-        or "audio.cpp" in lowered
-    ):
-        return None
     if audio_cpp_models.parse_identifier(name) is None:
+        return None
+    named_gguf = "gguf" in name.lower().rsplit("/", 1)[-1]
+    if not named_gguf and not audio_cpp_models.is_audio_cpp_repo(name):
         return None
     try:
         model = audio_cpp_models.resolve(name, None, hf_token, network = not offline)
     except Exception:  # noqa: BLE001 - unknown, not "not audio.cpp"
         return None
-    if model is None:
+    if model is None or audio_cpp_models.is_chat_by_name(model, name):
         return None
     return model.audio_type or ""
 
@@ -1907,13 +1921,16 @@ def _read_local_model_config(root: Path, missing_is_absent: bool) -> Optional[di
 
 
 def _classify_audio_tokenizer(tok_config: dict, read_model_config) -> Tuple[Optional[str], bool]:
-    """Declared audio_token needs an encoder; Gemma 4 26B/31B lack one, so config.json decides."""
+    """config.json decides when a declared audio_token may lack an encoder (Gemma 4 26B/31B) or WhisperProcessor serves another model."""
     result = _check_token_patterns(tok_config)
-    if result or not _declares_audio_token(tok_config):
+    names_whisper = _names_whisper_without_tokens(tok_config)
+    if result or not (names_whisper or _declares_audio_token(tok_config)):
         return result, True
     model_config = read_model_config()
     if model_config is None:
         return None, False
+    if names_whisper:
+        return _whisper_processor_audio_type(model_config), True
     from core.inference.local_model_resolver import _host_serves_mlx
 
     thinker = model_config.get("thinker_config")
@@ -2307,13 +2324,16 @@ def _is_gguf_filename(filename: str) -> bool:
 
 
 def _iter_gguf_files(directory: Path, recursive: bool = False):
-    if not directory.is_dir():
+    if not scan_is_dir(directory):
         return
 
-    iterator = directory.rglob("*") if recursive else directory.iterdir()
-    for f in iterator:
-        if f.is_file() and _is_gguf_filename(f.name) and not is_appledouble_metadata(f):
-            yield f
+    for entry in tree_entries(directory) if recursive else folder_entries(directory):
+        if (
+            _is_gguf_filename(entry.name)
+            and entry.is_file()
+            and not is_appledouble_metadata(entry.path)
+        ):
+            yield entry.path
 
 
 _GGUF_SPLIT_FILE_RE = re.compile(
@@ -2525,8 +2545,22 @@ def detect_mmproj_file(
         except OSError:
             pass
 
-    candidates: list[Path] = []
-    seen_resolved: set[Path] = set()
+    return _select_local_mmproj(p, scan_order, recursive_root, accept)
+
+
+def _gguf_identity_name(meta: Optional[dict]) -> str:
+    return _re.sub(r"[\s_-]+", "-", ((meta or {}).get("general.name") or "").casefold())
+
+
+def _select_local_mmproj(
+    p: Path,
+    scan_order: list[Path],
+    recursive_root: Optional[Path],
+    accept: Optional[Callable[[str], bool]],
+    *,
+    snapshot_only: bool = False,
+) -> Optional[str]:
+    candidates: dict[Path, Path] = {}
     for d in scan_order:
         try:
             # Sorted: ties keep the first candidate, so directory order must not decide.
@@ -2534,6 +2568,8 @@ def detect_mmproj_file(
         except OSError:
             continue
         for f in files:
+            if snapshot_only and not _is_mmproj(f.name):
+                continue
             if accept is not None and not accept(str(f)):
                 continue
             try:
@@ -2543,28 +2579,42 @@ def detect_mmproj_file(
                     continue
             except OSError:
                 continue
-            if resolved in seen_resolved:
+            if resolved in candidates:
                 continue
             meta = read_gguf_general_metadata(str(resolved))
             by_meta = is_mmproj_by_metadata(meta)
             if by_meta is True or (by_meta is None and _is_mmproj(f.name)):
-                seen_resolved.add(resolved)
-                candidates.append(resolved)
+                candidates[resolved] = (
+                    f
+                    if snapshot_only or (resolved.name != f.name and _hf_cache_snapshot(str(f)))
+                    else resolved
+                )
 
     if not candidates:
         return None
 
     if not p.is_file():
-        return str(candidates[0])
+        return str(next(iter(candidates)))
 
     model_stem = p.stem.lower()
     model_family = _detect_family_token(p.name)
     weight_meta = read_gguf_general_metadata(str(p))
-
-    scored: list[tuple[int, Path]] = []
-    for c in candidates:
+    snapshot = recursive_root if snapshot_only else _hf_cache_snapshot(str(p))
+    order = mmproj_order(str(p), (weight_meta or {}).get("general.architecture"))
+    prefer_safe = snapshot is not None and order == MMPROJ_ORDER_NO_F16
+    check_identity = snapshot_only or prefer_safe
+    if check_identity:
+        weight_sizes = _model_size_tokens(str(p), snapshot = snapshot)
+        weight_name = _gguf_identity_name(weight_meta)
+        stem = _GGUF_KNOWN_QUANT_RE.sub("", _gguf_variant_stem(p.name)).strip(_NAME_DELIMS).lower()
+    scored = []
+    for resolved, c in candidates.items():
         cand_meta = read_gguf_general_metadata(str(c))
         meta_score = pairing_score(weight_meta, cand_meta)
+        if check_identity and weight_sizes and meta_score < 90:
+            sizes = _model_size_tokens(str(c), snapshot = snapshot)
+            if sizes and weight_sizes.isdisjoint(sizes):
+                continue
         functional_match, mismatch = mmproj_functional_match(str(p), str(c))
         if functional_match is False:
             logger.info(f"detect_mmproj_file: dropped {c.name} ({mismatch})")
@@ -2593,25 +2643,31 @@ def detect_mmproj_file(
                     f"(filename family {cand_family!r} vs model {model_family!r})"
                 )
                 continue
-        scored.append((meta_score, c))
-
-    if not scored:
-        return None
-
-    # Score, then longest shared prefix, then shorter stem.
-    order = mmproj_order(str(p), (weight_meta or {}).get("general.architecture"))
-    best = max(
-        scored,
-        key = lambda sc: (
-            sc[0],
-            mmproj_weight_match(p.name, sc[1].name)
+        safe = False
+        if check_identity:
+            # Basename and organization can be shared by an entire model family.
+            confirmed = (
+                meta_score >= 90
+                or functional_match is True
+                or (weight_name and weight_name == _gguf_identity_name(cand_meta))
+                or (stem and stem == _re.sub(r"[-_.]mmproj$", "", _pairing_stem(c.name)))
+            )
+            if snapshot_only and not confirmed:
+                continue
+            if prefer_safe and confirmed:
+                safe = mmproj_precision(c.name) in ("bf16", "f32")
+        rank = (
+            safe,
+            meta_score,
+            mmproj_weight_match(p.name, c.name)
             if order
-            else _shared_prefix_len(model_stem, _re.sub(r"^mmproj[-_]", "", sc[1].stem.lower())),
-            mmproj_order_rank(sc[1].name, order) if order else 0,
-            -len(sc[1].stem),
-        ),
-    )
-    return str(best[1])
+            else _shared_prefix_len(model_stem, _re.sub(r"^mmproj[-_]", "", c.stem.lower())),
+            mmproj_order_rank(c.name, order) if order else 0,
+            -len(c.stem),
+        )
+        scored.append((rank, resolved))
+
+    return str(max(scored, key = lambda item: item[0])[1]) if scored else None
 
 
 # Not a re-export: verify_import_hoist.py blocks re-exports outside __init__.
@@ -2630,6 +2686,7 @@ from utils.models.drafters import (  # noqa: E402
     dspark_preference_key as _drafters_dspark_preference_key,
 )
 from utils.paths.path_utils import is_appledouble_metadata
+from utils.scan_listing import folder_entries, relative_name, scan_is_dir, scan_stat, tree_entries  # noqa: E402
 
 
 def dspark_preference_key(name: str) -> Tuple[int, int, str]:
@@ -2906,7 +2963,7 @@ def detect_gguf_model(path: str, model_root: Optional[str] = None) -> Optional[s
             is_dir = False
         if not is_dir:
             return str(_local_gguf_load_path(p))
-    if p.is_dir():
+    if scan_is_dir(p):
         gguf_files = []
         for f in _iter_gguf_files(p):
             context_rel = f"{f.parent.name}/{f.name}"
@@ -2919,7 +2976,7 @@ def detect_gguf_model(path: str, model_root: Optional[str] = None) -> Optional[s
             ):
                 continue
             gguf_files.append(f)
-        gguf_files.sort(key = lambda f: f.stat().st_size, reverse = True)
+        gguf_files.sort(key = lambda f: scan_stat(f).st_size, reverse = True)
 
         # A torn split's lone shard can sort largest but cannot load.
         def _split_is_whole(f: Path) -> bool:
@@ -3201,19 +3258,34 @@ def _detect_split_quant_root_mmproj(
     return detect_mmproj_file(gguf_file, search_root = str(model_dir), accept = _pairs)
 
 
-def _hf_cache_repo_dir(weight_path: str) -> Optional[str]:
-    """Never returns a sibling repo's dir."""
+def _hf_cache_snapshot(weight_path: str) -> Optional[Path]:
     for directory in Path(weight_path).parents:
         parent = directory.parent
         if parent.name.casefold() == "snapshots" and parent.parent.name.casefold().startswith(
             "models--"
         ):
-            return str(parent.parent)
+            return directory
     return None
 
 
+def _hf_cache_repo_dir(weight_path: str) -> Optional[str]:
+    snapshot = _hf_cache_snapshot(weight_path)
+    return str(snapshot.parent.parent) if snapshot else None
+
+
+def _hf_snapshot_mmproj(
+    weight_path: str, accept: Optional[Callable[[str], bool]] = None
+) -> Optional[str]:
+    snapshot = _hf_cache_snapshot(weight_path)
+    if snapshot is None:
+        return None
+    return _select_local_mmproj(Path(weight_path), [snapshot], snapshot, accept, snapshot_only = True)
+
+
 def _hf_cached_local_mmproj(weight_path: str) -> Optional[str]:
-    return detect_mmproj_file(weight_path, search_root = _hf_cache_repo_dir(weight_path))
+    return detect_mmproj_file(
+        weight_path, search_root = _hf_cache_repo_dir(weight_path)
+    ) or _hf_snapshot_mmproj(weight_path)
 
 
 def _snapshot_selection_key(snapshot: Path) -> tuple[float, str]:
@@ -3294,6 +3366,10 @@ def list_gguf_variants(
     if hf_env_offline():
         cached = _list_gguf_variants_from_hf_cache(repo_id)
         return cached if cached is not None else ([], False)
+    if _hub_was_silent(repo_id):
+        cached = _list_gguf_variants_from_hf_cache(repo_id)
+        if cached is not None:
+            return cached
 
     try:
         info = _hub_model_info_slow_link(repo_id, hf_token, files_metadata = True)
@@ -3462,10 +3538,55 @@ def _direct_gguf_for_variant(
     return detect_gguf_model(str(f), model_root)
 
 
+def is_hf_gguf_folder(name: str) -> bool:
+    if name.count("/") != 1 or "gguf" not in name.partition("/")[2].lower():
+        return False
+    from hub.utils.paths import is_valid_repo_id
+    from utils.account_context import is_owner_context
+    from utils.utils import _LOADABLE_WEIGHT_SUFFIXES
+
+    if not is_owner_context() or not is_valid_repo_id(name):
+        return False
+    folder = Path(name)
+    try:
+        if not (folder / ".cache" / "huggingface").is_dir():
+            return False
+        other = _LOADABLE_WEIGHT_SUFFIXES - {".gguf"}
+        if any(os.path.splitext(file)[1].lower() in other for file in os.listdir(folder)):
+            return False
+    except OSError:
+        return False
+    from hub.services.models.catalog_classification import _gguf_path_task
+    from hub.utils.gguf_sources import CHAT_GGUF_TASKS
+
+    return _gguf_path_task(folder, (name,)) in CHAT_GGUF_TASKS
+
+
+def _hf_folder_gguf(name: str, gguf_variant: Optional[str]):
+    """False keeps normal routing; None selects the repo; a filename selects the folder."""
+    if not is_hf_gguf_folder(name):
+        return False
+    from hub.services.models.gguf_variants import _will_serve
+
+    found = (
+        _find_local_gguf_by_variant(name, gguf_variant, exact_key = True)
+        if gguf_variant
+        else detect_gguf_model(name)
+    )
+    return found if _will_serve(found) else None
+
+
+def gguf_source_name(name: str, gguf_variant: Optional[str]) -> Optional[str]:
+    # None asks the offline guard to probe the Hub even though the directory exists.
+    return None if _hf_folder_gguf(name, gguf_variant) is None else name
+
+
 def _find_local_gguf_by_variant(
     directory: str,
     variant: str,
     model_root: Optional[str] = None,
+    *,
+    exact_key: bool = False,
 ) -> Optional[str]:
     p = _resolve_gguf_dir(Path(directory))
     if p is None:
@@ -3495,6 +3616,10 @@ def _find_local_gguf_by_variant(
             continue
         quant = _extract_quant_label(rel)
         fallback_variant = re.sub(r"-\d{3,}-of-\d{3,}$", "", rel.rsplit(".", 1)[0])
+        if exact_key and not _variant_matches(
+            path_selector, rel, fallback_variant, _gguf_variant_key(rel)
+        ):
+            continue
         # Stem tokens come from the basename, never a parent folder's quant.
         stripped = re.sub(r"-[0-9]+(?:\.[0-9]+)?bpw$", "", quant, flags = re.IGNORECASE)
         basename_stem = fallback_variant.rsplit("/", 1)[-1]
@@ -3542,7 +3667,7 @@ def _detect_gguf_from_hf_cache(repo_id: str) -> Optional[str]:
 def _main_gguf_rel_files(folder: Path) -> list[str]:
     rel_files = []
     for f in _iter_gguf_files(folder, recursive = True):
-        rel = f.relative_to(folder).as_posix()
+        rel = relative_name(f, folder)
         if (
             _is_mmproj(f.name)
             or _is_mtp_drafter(rel)
@@ -3748,6 +3873,8 @@ def detect_gguf_model_remote(repo_id: str, hf_token: Optional[str] = None) -> Op
     """Retries transient Hub failures: a silent None would send a GGUF-only repo down the MLX path."""
     if hf_env_offline():
         return _detect_gguf_from_hf_cache(repo_id)
+    if _hub_was_silent(repo_id) and (cached := _detect_gguf_from_hf_cache(repo_id)) is not None:
+        return cached
 
     last_err: Optional[Exception] = None
     for attempt, timeout in enumerate(_GGUF_LISTING_TIMEOUTS):
@@ -3781,11 +3908,15 @@ def detect_gguf_model_remote(repo_id: str, hf_token: Optional[str] = None) -> Op
                 logger.debug(f"Could not check GGUF files for '{repo_id}': {e}")
                 _note_gguf_remote_detect_failure(e)
                 return None
+            if err_name == "OfflineModeIsEnabled":
+                break
             if attempt < 2:
                 time.sleep(2**attempt)
 
     cached = _detect_gguf_from_hf_cache(repo_id)
     if cached is not None:
+        if last_err is not None and _is_timeout_error(last_err):
+            _hub_silent_since[repo_id] = time.monotonic()
         logger.warning(
             "HF API unreachable for '%s' (%s); using local cache to detect GGUF.",
             repo_id,
@@ -4766,7 +4897,8 @@ class ModelConfig:
         audio_cpp_config = cls._from_audio_cpp_identifier(identifier, gguf_variant, hf_token)
         if audio_cpp_config is not None:
             return audio_cpp_config
-        is_local = is_local_path(identifier)
+        held = _hf_folder_gguf(identifier, gguf_variant)
+        is_local = is_local_path(identifier) and held is not None
         path = normalize_path(identifier) if is_local else identifier
         if is_local:
             _refuse_missing_local_model(identifier)
@@ -4801,9 +4933,9 @@ class ModelConfig:
                 return gguf_lora_config
             # Variant lookup is directory-only: a loose GGUF echoing its quant would fall to Transformers.
             if gguf_variant and Path(path).is_dir():
-                gguf_file = _find_local_gguf_by_variant(path, gguf_variant)
+                gguf_file = held or _find_local_gguf_by_variant(path, gguf_variant)
             else:
-                gguf_file = detect_gguf_model(path)
+                gguf_file = held or detect_gguf_model(path)
             if gguf_file:
                 gguf_lora_config = cls._from_gguf_lora(
                     identifier,
@@ -4823,7 +4955,6 @@ class ModelConfig:
                 display_name = Path(gguf_file).stem
                 logger.info(f"Detected local GGUF model: {gguf_file}")
 
-                mmproj_file = None
                 gguf_is_vision = False
                 gguf_dir = Path(gguf_file).parent
 
@@ -4853,28 +4984,15 @@ class ModelConfig:
                         candidate, gguf_file, kind, companion_root
                     )
 
-                mmproj_file = next(
-                    (
-                        found
-                        for root in (gguf_companion_roots or (companion_root,))
-                        if (
-                            found := detect_mmproj_file(
-                                gguf_file,
-                                search_root = root,
-                                allow_disjoint_search_root = gguf_companion_roots is not None,
-                                accept = (
-                                    (lambda candidate: mmproj_accept(candidate, gguf_file))
-                                    if mmproj_accept is not None
-                                    else None
-                                ),
-                            )
-                        )
-                    ),
-                    None,
+                mmproj_file = local_gguf_projector(
+                    gguf_file,
+                    path,
+                    gguf_companion_roots,
+                    (lambda candidate: mmproj_accept(candidate, gguf_file))
+                    if mmproj_accept is not None
+                    else None,
+                    native_grant = mmproj_accept is not None,
                 )
-                # Not for a native grant: listing the parent opens files before its gate runs.
-                if mmproj_file is None and gguf_companion_roots is None and mmproj_accept is None:
-                    mmproj_file = _detect_split_quant_root_mmproj(gguf_file)
                 if mmproj_file:
                     gguf_is_vision = True
                     logger.info(f"Detected mmproj for vision: {mmproj_file}")
@@ -4980,9 +5098,16 @@ class ModelConfig:
                 if hf_env_offline():
                     raise GgufRepoUnreadableError(_gguf_repo_unreadable_message(identifier, None))
             if gguf_filename:
+                from core.inference.llama_cpp import _cached_variant_resolution
+
+                cached_name = (
+                    _cached_variant_resolution(identifier, gguf_variant)[0]
+                    if gguf_variant
+                    else None
+                )
                 # A GGUF only audio.cpp reads never reaches llama-server; check before download.
                 audio_cpp_config = cls._from_audio_cpp_identifier(
-                    identifier, gguf_variant, hf_token, gguf_hint = gguf_filename
+                    identifier, gguf_variant, hf_token, gguf_hint = cached_name or gguf_filename
                 )
                 if audio_cpp_config is not None:
                     return audio_cpp_config

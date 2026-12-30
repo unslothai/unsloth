@@ -196,7 +196,7 @@ export function useSectionDrag(
         return;
       }
       const shown = line.style.opacity === "1";
-      // Shown and placed in one change, so it is never drawn a frame early.
+      // Shown and placed in one change, so never drawn a frame early.
       line.style.transition = shown ? "" : "none";
       Object.assign(line.style, {
         left: `${view.left + 8}px`,
@@ -305,7 +305,7 @@ export function useSectionDrag(
         started = true;
         scroller = scrollerOf(list) ?? list;
         markDragging(sidebarOf(list), true);
-        // Without capture a release outside the window never arrives and the drag sticks.
+        // Without capture, releases outside the window never arrive and drags stick.
         try {
           document.body.setPointerCapture(pointerId);
         } catch {
@@ -349,7 +349,7 @@ export function useSectionDrag(
       }
       keyEvent.preventDefault();
       keyEvent.stopPropagation();
-      // Button still down: keep listening so its release does not fold the section.
+      // Button still down: keep listening so release won't fold the section.
       escaped = true;
       putDown();
     }

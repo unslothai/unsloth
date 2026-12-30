@@ -5,7 +5,6 @@ export interface ChatFullAccessGrant {
   runId: string;
   threadId: string;
   sessionId: string;
-  /** A later explicit choice voids an unadopted grant. */
   choiceVersion?: number;
 }
 

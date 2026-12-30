@@ -69,6 +69,7 @@ from core.inference.chat_template_helpers import (
     tts_voice_options,
 )
 from core.inference.presence_penalty import _make_presence_penalty_processor
+from core.inference.prompt_count import PromptCounter
 from core.inference.generation_timing import (
     GenerationTimer,
     build_generation_timings,
@@ -128,10 +129,13 @@ def _loader_repo(path: str, load_in_4bit: bool) -> str:
 
 def _complete_local_safetensors_bytes(folder: Path) -> Optional[int]:
     """None while a shard the index names is missing (interrupted download)."""
+    from utils.paths.path_utils import is_network_or_device_path
     try:
         index = folder / "model.safetensors.index.json"
         if index.is_file():
             shards = set(json.loads(index.read_text(encoding = "utf-8"))["weight_map"].values())
+            if any(is_network_or_device_path(shard) for shard in shards):
+                return None
             files = [folder / shard for shard in shards]
             if not all(f.is_file() for f in files):
                 return None
@@ -185,7 +189,8 @@ def _offload_kwargs_for_fit(
     try:
         if torch.cuda.device_count() != 1:
             return {}
-        free = torch.cuda.mem_get_info(0)[0]
+        from .diffusion_memory import cuda_mem_get_info
+        free = cuda_mem_get_info(0)[0]
     except Exception:
         return {}
     # mapped = False: use_exact_model_name reads `name` verbatim.
@@ -870,8 +875,7 @@ def _prompt_layers(module):
 
 
 def _wait_for_earlier_layer(passed: list, device) -> None:
-    """Python queues a whole prompt long before the card has read it, so a stop would come too late.
-    One layer stays queued ahead, so the card never waits."""
+    """Keep one layer queued ahead: the card never waits, and a stop is not delayed by a queued prompt."""
     backend = getattr(torch, device.type, None) if device is not None else None
     # torch.mps has events but no streams.
     if device is None or device.type == "cpu" or not hasattr(backend, "current_stream"):
@@ -892,8 +896,7 @@ def _drop_static_cache(model) -> None:
 
 @contextlib.contextmanager
 def _stoppable_prompt(model, events):
-    """Stopping criteria first run after a token, so check for a stop before each layer that reads
-    the prompt. Every hook removes itself as it runs: the decode steps have none."""
+    """Stopping criteria first run after a token: check before each prompt layer; hooks remove themselves."""
     hooks, passed = {}, []
 
     def before_layer(layer, args, kwargs):
@@ -1933,8 +1936,12 @@ class InferenceBackend:
         else:
             yield
 
-    def image_tokens(self, width: int, height: int) -> Optional[int]:
-        """Tokens a screenshot this size adds to the budget; None without an image processor."""
+    def image_tokens(
+        self,
+        width: int,
+        height: int,
+        screenshot: bool = True,
+    ) -> Optional[int]:
         from PIL import Image
 
         processor = (self.models.get(self.active_model_name) or {}).get("processor")
@@ -1944,7 +1951,7 @@ class InferenceBackend:
         def count(content, images = None):
             turn = [{"role": "user", "content": content}]
             text = processor.apply_chat_template(turn, add_generation_prompt = True, tokenize = False)
-            kwargs = _screenshot_kwargs(processor) if images else {}
+            kwargs = _screenshot_kwargs(processor) if images and screenshot else {}
             ids = processor(text = text, images = images, return_tensors = "pt", **kwargs)["input_ids"]
             return ids.shape[-1]
 
@@ -2036,6 +2043,7 @@ class InferenceBackend:
 
         # Same profile as the renderer; catalog must be safe under every template this turn may use.
         from core.inference.chat_template_helpers import (
+            calls_are_plain_json,
             mapped_chat_template,
             markup_for_tokenizer,
             renderable_tool_catalog,
@@ -2058,6 +2066,8 @@ class InferenceBackend:
                 active_model_name = self.active_model_name,
                 template = _mapped_tpl,
             ),
+            # After the catalog, which resolves the native template.
+            calls_in_plain_json = calls_are_plain_json(_model_info, tools, _mapped_tpl),
             single_turn = _single_turn,
             messages = initial,
             tools = tools,
@@ -2276,16 +2286,25 @@ class InferenceBackend:
             raise RuntimeError("The loaded model's prompts cannot be counted.")
         if images or audios:
             raise RuntimeError("Pictures and audio of this model cannot be counted.")
-        tokenizer, prompt, _markers, bos_probe = self._render_text_prompt(
+        tokenizer, prompt, _markers, _bos_probe = self._render_text_prompt(
             messages,
             system_prompt,
             tools = tools,
             enable_thinking = enable_thinking,
             reasoning_effort = reasoning_effort,
             preserve_thinking = preserve_thinking,
+            probe_bos = False,
         )
-        inputs = _tokenize_prompt(tokenizer, prompt, bos_probe is None, bos_probe)
-        return int(inputs["input_ids"].shape[1])
+
+        def _whole(text: str) -> int:
+            probe = _probe_prompt_bos(tokenizer, text)
+            inputs = _tokenize_prompt(tokenizer, text, probe is None, probe)
+            return int(inputs["input_ids"].shape[1])
+
+        counter = getattr(self, "_prompt_counter", None)
+        if counter is None or counter.tokenizer is not tokenizer:
+            counter = self._prompt_counter = PromptCounter(tokenizer)
+        return counter.count(prompt, _whole)
 
     def _render_text_prompt(
         self,
@@ -2297,6 +2316,7 @@ class InferenceBackend:
         reasoning_effort: Optional[str] = None,
         preserve_thinking: Optional[bool] = None,
         continue_final_message: bool = False,
+        probe_bos: bool = True,
     ) -> tuple:
         """(tokenizer, prompt, (reasoning markers, resolved), BOS probe)."""
         model_info = self.models[self.active_model_name]
@@ -2413,7 +2433,7 @@ class InferenceBackend:
             reasoning_channel_markers_resolved = True
 
         # suppress the tokenizer's BOS only when the rendered prompt already starts with one.
-        bos_probe = _probe_prompt_bos(tokenizer, formatted_prompt)
+        bos_probe = _probe_prompt_bos(tokenizer, formatted_prompt) if probe_bos else None
         return (
             tokenizer,
             formatted_prompt,

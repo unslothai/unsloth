@@ -38,7 +38,7 @@ class AudioBackendUnsupportedError(RuntimeError):
 
 
 class AudioRuntimeError(RuntimeError):
-    """The runtime's text may name a path or token: send it to clients only via audio_runtime_http_error."""
+    """The text may name a path or token: send it to clients only via audio_runtime_http_error."""
 
     def __init__(
         self,
@@ -67,7 +67,7 @@ def sanitize_runtime_detail(text: str) -> str:
 
 
 def sanitize_runtime_tail(text: str, limit: int = 280) -> str:
-    """Redacts before the cut, so nothing is left half-redacted."""
+    """Redacts before the cut, so no secret is split."""
     cleaned = _redacted_line(text)
     if len(cleaned) > limit:
         cleaned = "..." + cleaned[-(limit - 3) :].split(" ", 1)[-1]

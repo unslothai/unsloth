@@ -10,6 +10,13 @@ import os
 import torch
 import torch.distributed as dist
 
+# Triton 3.3 and older resolve a kernel body's names at module level, not in the enclosing function.
+try:
+    import triton
+    import triton.language as tl
+except Exception:
+    triton = tl = None
+
 __all__ = [
     "install_half_transport_reduce",
     "half_transport_enabled",
@@ -111,10 +118,7 @@ def _sr_torch(
 def _get_sr_kernel():
     global _sr_kernel
     if _sr_kernel is None:
-        try:
-            import triton
-            import triton.language as tl
-        except Exception:
+        if triton is None:
             _sr_kernel = False
             return False
 
@@ -160,7 +164,7 @@ def _stochastic_round_(
     global _sr_kernel
     kernel = _get_sr_kernel() if src.is_cuda else False
     if kernel:
-        triton, fn = kernel
+        fn = kernel[1]
         mant, min_exp = _sr_grid(dst.dtype)
         seed = int(torch.randint(0, 2**31 - 1, (1,), generator = generator))
         n = src.shape[1]
@@ -349,7 +353,6 @@ class _HalfTransportReduceScatter(_Base):
             return self._stock(output_tensor, input_tensor, group, op, async_op)
         rows = input_tensor.view(world, width)  # row r: this rank's contribution to rank r's shard
         out_flat = output_tensor.view(-1)
-        # Pieces bound the 16-bit scratch memory.
         piece = max(1, min(width, self.piece_bytes // (2 * world)))
         send_buffer = torch.empty(world * piece, dtype = dtype, device = input_tensor.device)
         recv_buffer = torch.empty_like(send_buffer)

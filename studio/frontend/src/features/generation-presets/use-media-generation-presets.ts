@@ -22,6 +22,7 @@ import {
   configKey,
   getBuiltinVariantName,
   hydratedParams,
+  storedByUntouchedPage,
 } from "./preset-policy";
 import type {
   MediaGenerationKind,
@@ -47,6 +48,9 @@ export interface MediaGenerationPresetsOptions<Params extends object> {
   normalizeParams?: (params: Params) => unknown;
   // false: reopening loads the active named preset, not unsaved edits.
   restoreWorkingParams?: boolean;
+  untouchedIsFresh?: boolean;
+  // An unconfirmed pick can temporarily replace the recipe on the form.
+  deferRecipeSave?: () => boolean;
 }
 
 export function useMediaGenerationPresets<Params extends object>({
@@ -56,6 +60,8 @@ export function useMediaGenerationPresets<Params extends object>({
   applyParams,
   normalizeParams,
   restoreWorkingParams = true,
+  untouchedIsFresh = false,
+  deferRecipeSave,
 }: MediaGenerationPresetsOptions<Params>) {
   const paramsKey = useCallback(
     (params: Params) =>
@@ -78,6 +84,7 @@ export function useMediaGenerationPresets<Params extends object>({
     hydrationSource === "saved" ||
     hydrationSource === "claimed";
   const currentParamsRef = useRef(currentParams);
+  const emptyParams = useRef(currentParams);
   const latestSettingsRef = useRef<MediaGenerationPresetState<Params> | null>(
     null,
   );
@@ -185,7 +192,7 @@ export function useMediaGenerationPresets<Params extends object>({
         if (cancelled) {
           return;
         }
-        if (!settings.saved) {
+        if (!settings.saved || (untouchedIsFresh && storedByUntouchedPage(settings, emptyParams.current))) {
           hydrateLocalSettings("fresh", settings.customPresets ?? []);
           return;
         }
@@ -202,7 +209,7 @@ export function useMediaGenerationPresets<Params extends object>({
     return () => {
       cancelled = true;
     };
-  }, [hydrateLocalSettings, hydrateSavedSettings, kind]);
+  }, [hydrateLocalSettings, hydrateSavedSettings, kind, untouchedIsFresh]);
 
   // A failed load gives ownership back unless a newer form action superseded the pick.
   const claimRecipe = useCallback(() => {
@@ -263,8 +270,9 @@ export function useMediaGenerationPresets<Params extends object>({
     [activePreset, currentParams],
   );
   useLayoutEffect(() => {
-    latestSettingsRef.current = settings;
-  }, [settings]);
+    // The unload flush must use the same snapshot as the timed save.
+    if (!deferRecipeSave?.()) latestSettingsRef.current = settings;
+  }, [deferRecipeSave, settings]);
 
   // One write at a time, or an older snapshot could land last and win.
   const queueWrite = useCallback((write: () => Promise<unknown>) => {
@@ -274,7 +282,7 @@ export function useMediaGenerationPresets<Params extends object>({
   }, []);
 
   useEffect(() => {
-    if (!presetsReady) {
+    if (!presetsReady || deferRecipeSave?.()) {
       return;
     }
     const timer = window.setTimeout(() => {
@@ -285,7 +293,7 @@ export function useMediaGenerationPresets<Params extends object>({
       );
     }, 400);
     return () => window.clearTimeout(timer);
-  }, [kind, presetsReady, queueWrite, settings]);
+  }, [deferRecipeSave, kind, presetsReady, queueWrite, settings]);
 
   useEffect(() => {
     if (!presetsReady) {

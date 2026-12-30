@@ -71,7 +71,7 @@ _FAMILY_BF16_GB: dict[str, tuple[float, float, float]] = {
     "ideogram-4.6": (18.6, 16.3, 0.2),
 }
 
-# Hub download bytes over bf16-resident bytes, for the free-disk gate; absent means bf16.
+# Hub download bytes over bf16-resident bytes; absent means bf16.
 _FAMILY_HUB_DOWNLOAD_FACTOR: dict[str, float] = {
     "z-image": 2.0,
     "lumina-2": 2.0,
@@ -201,7 +201,7 @@ def base_repo_bf16_components_gb(base_repo: Optional[str]) -> Optional[tuple[flo
 def family_bf16_components_gb(
     fam: Any, base_repo: Optional[str] = None
 ) -> Optional[tuple[float, float, float]]:
-    """Transformer, text encoder, VAE bf16 sizes in GB; None when no size is known for them."""
+    """bf16 GB of transformer, text encoder, VAE; None when unknown."""
     override = base_repo_bf16_components_gb(base_repo)
     if override is not None:
         return override

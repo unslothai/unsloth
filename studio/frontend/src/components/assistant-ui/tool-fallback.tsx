@@ -35,6 +35,7 @@ import { useSettingsDialogStore } from "@/features/settings";
 import { useT } from "@/i18n";
 import {
   SANDBOX_FILE_TOOLS,
+  editedSandboxReceiptPath,
   type SandboxFile,
   folderSession,
   isSandboxToolResult,
@@ -42,9 +43,10 @@ import {
 } from "@/components/assistant-ui/sandbox-files";
 import { withoutRagSources } from "@/components/assistant-ui/citation-utils";
 import { SandboxFiles } from "@/components/assistant-ui/sandbox-files-view";
+import { openSessionImage, useSessionImages } from "@/components/assistant-ui/session-images";
 import { viewsPictureBelowCard } from "@/components/assistant-ui/tool-pictures";
 import { useMessageMemo } from "@/components/assistant-ui/use-message-memo";
-import { openImageViewer } from "@/components/image-viewer";
+import { useSideSession } from "@/components/assistant-ui/use-side-session";
 // eslint-disable-next-line no-restricted-imports -- not exported by the feature barrel
 import { withTypeExtension } from "@/features/browser/download-safety";
 import { useChatProjectScope } from "@/features/chat/chat-project-scope";
@@ -75,6 +77,7 @@ import {
   type ElementType,
   memo,
   useCallback,
+  useId,
   useRef,
   useState,
 } from "react";
@@ -490,19 +493,19 @@ function ToolFallbackImages({
   className?: string;
 }) {
   const t = useT();
-  const open = (index: number) =>
-    openImageViewer(
-      images.map((img, i) => ({
-        key: String(i),
+  const id = useId();
+  const root = useRef<HTMLDivElement>(null);
+  const pictures = images.map((img, i) => ({
+        key: `${id}:${i}`,
         title: `Tool result ${i + 1}`,
         fileName: withTypeExtension(`tool-result-${i + 1}`, img.mimeType, true),
         load: () => urlToBlob(toolImageSrc(img)),
-      })),
-      index,
-    );
+      }));
+  useSessionImages(root, pictures);
+  const open = (index: number) => root.current && openSessionImage(root.current, pictures, index);
   return (
     // items-start: a stretched flex child is enlarged to the full chat width.
-    <div className={cn("flex flex-col items-start gap-2", className)}>
+    <div ref={root} className={cn("flex flex-col items-start gap-2", className)}>
       {images.map((img, i) => (
         <button
           key={i}
@@ -623,6 +626,7 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
     SANDBOX_FILE_TOOLS.has(toolName) && isSandboxToolResult(result)
       ? (result as typeof result & { files?: SandboxFile[] })
       : null;
+  const sessionId = useSideSession(created ? folderSession(created) : "");
   const shown = created
     ? created.text
     : widget?.images?.length
@@ -708,8 +712,9 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
       {created && (
         <SandboxFiles
           className="ml-5"
-          sessionId={folderSession(created)}
+          sessionId={sessionId}
           files={created.files ?? []}
+          edited={editedSandboxReceiptPath(toolName, created.text) !== undefined}
         />
       )}
     </ToolFallbackRoot>

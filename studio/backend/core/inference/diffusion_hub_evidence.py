@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hub single-file header evidence (SDXL only), advisory; call prefetch_for_pick only for user requests."""
+"""Advisory Hub single-file header evidence (SDXL only); call prefetch_for_pick only for user requests."""
 
 from __future__ import annotations
 
@@ -61,17 +61,18 @@ def _verdict(key: tuple[str, str]) -> tuple[bool, Optional[str]]:
 
 
 def cached_family(repo_id: Optional[str], filename: Optional[str] = None) -> Optional[str]:
-    """Hub prefetch outranks a possibly stale cache."""
     if not is_hub_id(repo_id) or not _is_single_file(filename):
         return None
     repo_id = str(repo_id).strip()
     known, family = _verdict(_key(repo_id, str(filename)))
     if known:
         return family
+    from utils.models.gguf_metadata import is_tokenized_llama_gguf
+
     from .diffusion_compat import _local_gguf_path
 
     local = _local_gguf_path(repo_id, str(filename))
-    if not local:
+    if not local or is_tokenized_llama_gguf(local):
         return None
     from .diffusion_content import inspect_checkpoint
 

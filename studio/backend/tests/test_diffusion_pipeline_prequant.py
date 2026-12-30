@@ -948,7 +948,7 @@ def fake_runtime(monkeypatch, safe_torch_swap):
     torch.float32 = "float32"
     torch.cuda = types.SimpleNamespace(is_available = lambda: False)
     torch.backends = types.SimpleNamespace(mps = None)
-    torch.inference_mode = lambda: contextlib.nullcontext()
+    torch.inference_mode = lambda mode = True: contextlib.nullcontext()
 
     diffusers = types.ModuleType("diffusers")
     diffusers.ZImagePipeline = _FakePipeline

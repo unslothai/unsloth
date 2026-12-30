@@ -491,7 +491,9 @@ def _patch_swiglu(logger: Any = None) -> bool:
             logger.info("diffusion.krea2: stock Krea2SwiGLU kept (forward body differs)")
         return False
     _STATE["swiglu_stock"] = current
-    cls.forward = _make_swiglu_forward(current)
+    from .diffusion_compiling import one_wrapper
+
+    cls.forward = one_wrapper(_make_swiglu_forward, current)
     return True
 
 

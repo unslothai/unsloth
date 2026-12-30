@@ -402,9 +402,11 @@ def test_lokr_attached_under_group_offload_moves_with_its_group(tmp_path, use_st
         def __init__(self):
             super().__init__()
             self.blocks = torch.nn.ModuleList([_Block(), _Block(24)])
+            # Like every real model: with all weights inside blocks, diffusers streams them without waiting.
+            self.scale = torch.nn.Parameter(torch.ones(1))
 
         def forward(self, x):
-            return self.blocks[0](self.blocks[1](x))
+            return self.blocks[0](self.blocks[1](x * self.scale))
 
     class _Pipe:
         def __init__(self, transformer):

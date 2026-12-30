@@ -447,7 +447,9 @@ def _delete_gguf_variant_from_repos(
                 target_repo,
                 lambda name: name in package_files or _is_main_gguf_filename(name),
             )
-            if match[2] in package_files or _main_key(match[0], main_keys) in wanted_keys
+            if match[2] in package_files
+            or _main_key(match[0], main_keys) in wanted_keys
+            or gguf_variant_family(match[2]).lower() == variant.strip().lower()
             if match[2] not in protected
         ]
         selected_families.update(
@@ -1080,6 +1082,30 @@ def _inference_backend_blocks_delete(repo_id: str) -> bool:
     return False
 
 
+def _reads_file_under(files, target: str) -> bool:
+    return any(
+        Path(f).is_absolute() and _loaded_id_matches_repo(str(f), target) for f in files if f
+    )
+
+
+def _media_files(engine, status: dict) -> list[str]:
+    """Local files a loaded Images or Video model reads. status() names a loose file as its folder plus gguf_filename."""
+    files = [str(f) for f in getattr(engine, "loaded_files", tuple)()]
+    folder, name = status.get("repo_id"), status.get("gguf_filename")
+    if folder and name and Path(str(folder)).is_absolute():
+        from core.inference.video_moe_pair import moe_partner_filename
+        files += [str(Path(folder) / n) for n in (name, moe_partner_filename(name)) if n]
+    return files
+
+
+def _loads_from_folder_of(repo_ids, target: str) -> bool:
+    """A load in flight names only its folder, so every file in that folder waits for it."""
+    parent = Path(target).parent
+    return Path(target).is_absolute() and any(
+        Path(str(r)).is_absolute() and _resolved(r) == _resolved(parent) for r in repo_ids if r
+    )
+
+
 def _diffusion_blocks_delete(repo_id: str) -> Optional[str]:
     try:
         from core.inference.gpu_arbiter import DIFFUSION
@@ -1094,6 +1120,8 @@ def _diffusion_blocks_delete(repo_id: str) -> Optional[str]:
     if status.get("loaded") and status.get("repo_id"):
         if _loaded_id_matches_repo(str(status["repo_id"]), repo_id):
             return "Unload the model before deleting"
+        if _reads_file_under(_media_files(engine, status), repo_id):
+            return "Unload the model before deleting"
     # sd.cpp re-reads companion VAE and text-encoder files every generation.
     for lid in getattr(engine, "loaded_repo_ids", tuple)():
         if _loaded_id_matches_repo(str(lid), repo_id):
@@ -1101,6 +1129,10 @@ def _diffusion_blocks_delete(repo_id: str) -> Optional[str]:
     for lid in getattr(engine, "loading_repo_ids", tuple)():
         if _loaded_id_matches_repo(str(lid), repo_id):
             return "An Images model load is using this repo; wait for it to finish"
+    if _loads_from_folder_of(
+        getattr(engine, "loading_repo_ids", tuple)(), repo_id
+    ) or _reads_file_under(getattr(engine, "loading_files", tuple)(), repo_id):
+        return "An Images model load is using this folder; wait for it to finish"
     for lid in getattr(engine, "draining_repo_ids", tuple)():
         if _loaded_id_matches_repo(str(lid), repo_id):
             return "An Images model load is still releasing this repo; wait for it to finish"
@@ -1198,12 +1230,16 @@ def _video_blocks_delete(repo_id: str) -> Optional[str]:
             held = status.get(key)
             if held and _loaded_id_matches_repo(str(held), repo_id):
                 return "Unload the model before deleting"
+        if _reads_file_under(_media_files(backend, status), repo_id):
+            return "Unload the model before deleting"
     for lid in getattr(backend, "loaded_repo_ids", tuple)():
         if _loaded_id_matches_repo(str(lid), repo_id):
             return "Unload the model before deleting"
     for lid in getattr(backend, "loading_repo_ids", tuple)():
         if _loaded_id_matches_repo(str(lid), repo_id):
             return "A Video model load is using this repo; wait for it to finish"
+    if _loads_from_folder_of(getattr(backend, "loading_repo_ids", tuple)(), repo_id):
+        return "A Video model load is using this folder; wait for it to finish"
     return None
 
 
@@ -1481,9 +1517,16 @@ async def delete_cached_model_response(
         # Prune every remembered root: the owning cache may not be active.
         def _prune_all() -> None:
             from core.inference.engine_strata import prune_cached_build_links
+            from core.inference.mtp_head_build import prune_mtp_heads
+
             for root in hf_cache_roots():
                 prune_link_farm(root)
                 prune_cached_build_links(Path(root))
+            try:
+                _remove_mlx_copies(list(dict.fromkeys([repo_id, stored_id, *group])))
+            except Exception as exc:  # noqa: BLE001 -- the model itself is gone already
+                logger.warning("Could not remove the converted copies of %s: %s", repo_id, exc)
+            prune_mtp_heads()
 
         await asyncio.to_thread(_prune_all)
         from core.inference.audio_cpp_models import forget
@@ -1494,6 +1537,31 @@ async def delete_cached_model_response(
         for held in reserved:
             downloads.registry.end_delete(*held)
         cache_inventory.invalidate_hf_cache_scans()
+
+
+def _remove_mlx_copies(repo_ids: Sequence[str]) -> None:
+    from core.inference.mlx_diffusion_copies import (
+        copies_root,
+        file_key,
+        file_key_of,
+        list_copies,
+        remove_copy,
+    )
+
+    copies = list_copies(copies_root(), repo_ids)
+    if not copies:
+        return
+    left = {
+        file_key(path.relative_to(snapshot).as_posix())
+        for repo_id in repo_ids
+        for repo_dir in iter_repo_cache_dirs("model", repo_id)
+        for snapshot in (repo_dir / "snapshots").glob("*")
+        for path in snapshot.rglob("*")
+        if _is_gguf_filename(path.name) and path.exists()
+    }
+    for copy in copies:
+        if file_key_of(copy) not in left:
+            remove_copy(copy)
 
 
 def _audio_cpp_blocks_delete(repo_id: str) -> bool:

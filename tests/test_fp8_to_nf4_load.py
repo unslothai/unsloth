@@ -439,6 +439,23 @@ def _fp8_config():
 
 
 @needs_feature
+def test_fp8_text_config_proxies_the_root(monkeypatch):
+    from transformers import Gemma4TextConfig
+    from unsloth.models import fp8_to_nf4
+
+    monkeypatch.setenv("UNSLOTH_FP8_TO_NF4", "1")
+    config = Gemma4TextConfig(num_kv_shared_layers = 0)
+    original = _fp8_config().quantization_config
+    config.quantization_config = dict(original)
+    assert fp8_to_nf4.maybe_arm_fp8_to_nf4(config, True, False, verbose = False)
+    try:
+        assert getattr(config.get_text_config(), "quantization_config", None) is None
+    finally:
+        fp8_to_nf4.disarm_fp8_to_nf4(config)
+    assert config.quantization_config == original
+
+
+@needs_feature
 def test_arming_needs_an_explicit_request(monkeypatch):
     from unsloth.models import fp8_to_nf4
 

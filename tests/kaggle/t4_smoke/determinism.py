@@ -9,7 +9,7 @@ import random
 from typing import Any
 
 
-# CUDA silently ignores it if set after the first handle is created.
+# CUDA ignores it after the first handle is created.
 CUBLAS_WORKSPACE_CONFIG = ":4096:8"
 
 
@@ -58,7 +58,7 @@ def _trainer_callback_base():
 
 
 class StatisticsCallback(_trainer_callback_base()):  # type: ignore[misc]
-    """Fires only on logged steps: set logging_steps=1."""
+    """Only logged steps fire: set logging_steps=1."""
 
     def __init__(self) -> None:
         self.logs: list[dict] = []

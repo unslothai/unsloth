@@ -308,3 +308,33 @@ def test_the_mlx_plan_keeps_the_base_encoder_it_always_opens(tmp_path, monkeypat
     )
     assert "text_encoder" in seen[0]
     assert all("text_encoder" not in skip for skip in seen[1:])
+
+
+def test_an_encoder_replaced_while_the_load_downloads_counts_as_changed(tmp_path, monkeypatch):
+    from core.inference import diffusion
+    from core.inference.same_media_load import encoder_stamps
+    from studio.backend.tests.test_diffusion_backend import _stub_te_run_load
+
+    te = tmp_path / "qwen.safetensors"
+    te.write_bytes(b"first")
+    at_the_pick = encoder_stamps([str(te)])
+    _stub_te_run_load(monkeypatch, base = "base", base_bytes = 0, cache = {}, file_bytes = {})
+    backend = diffusion.DiffusionBackend()
+    backend._loading = diffusion._LoadingState(repo_id = "x/y", base_repo = None)
+    backend._load_token = 7
+    seen = {}
+
+    def _stub(name, answer):
+        monkeypatch.setattr(backend, name, answer, raising = False)
+
+    _stub("_comfy_text_encoders", lambda *a, **k: [str(te)])
+    _stub("_plan_component_overrides", lambda *a, **k: C.ComponentOverrides())
+    _stub("_prefetch_files", lambda *a, **k: te.write_bytes(b"replaced"))
+    _stub("load_pipeline", lambda **k: seen.update(k))
+    backend._run_load(
+        _load_token = 7,
+        repo_id = "unsloth/Z-Image-Turbo-GGUF",
+        gguf_filename = "z-image-turbo-Q4_K_S.gguf",
+    )
+    assert seen["_component_overrides"].discovered_stamps == at_the_pick
+    assert encoder_stamps([str(te)]) != at_the_pick

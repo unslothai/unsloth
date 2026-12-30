@@ -40,7 +40,7 @@ import { useUnseenScheduledRuns } from "./unseen";
 const INDIVIDUAL_TOASTS = 2;
 const ModelLoadPrompt = lazy(() => import("./model-load-prompt"));
 const RECHECK_MS = 500;
-// Lock one tab holds while claiming what to announce (account name appended).
+// Held while a tab claims what to announce; account name appended.
 const ANNOUNCE_LOCK_PREFIX = "unsloth-scheduled-task-results:";
 
 function currentAccount(): string {
@@ -151,7 +151,7 @@ export function ScheduledTaskRunNotifier() {
     const offUnseen = useUnseenScheduledRuns.subscribe((state, previous) => {
       if (state.threads !== previous.threads) sync(state.threads, previous.threads);
     });
-    // Reading in Recents clears the stored unseen result; a sign-out's unread reset comes too late to clear it.
+    // Reading in Recents clears the stored unseen result; a sign-out's unread reset is too late to clear it.
     const offChats = useChatNavigationStore.subscribe((state, previous) => {
       if (state.unreadThreadIds === previous.unreadThreadIds) return;
       const unseen = useUnseenScheduledRuns.getState();
@@ -190,7 +190,7 @@ export function ScheduledTaskRunNotifier() {
       window.dispatchEvent(new Event(SCHEDULED_TASK_RUNS_FINISHED_EVENT));
     };
 
-    // Only the claiming tab records, so it cannot revive a dot cleared in a faster tab.
+    // Only the claiming tab records, so a cleared dot is not revived.
     const announce = (claimed: FinishedScheduledTaskRun[]) => {
       const runs = runsToAnnounce(claimed);
       if (runs.length === 0) return;
@@ -271,7 +271,6 @@ export function ScheduledTaskRunNotifier() {
         }
         seen = result.seen;
         const state = `${result.last.activeRuns}:${result.last.nextRunAt}`;
-        // The first answer only sets the baseline.
         const changed = result.fresh.length > 0 || (lastState !== "" && state !== lastState);
         lastState = state;
         if (changed) refreshFor(result.fresh);
@@ -325,7 +324,7 @@ export function ScheduledTaskRunNotifier() {
         <ModelLoadPrompt
           key={ask.id}
           run={ask}
-          // By id: Load and run closes the dialog too, and both must not drop the next prompt.
+          // Filter by id: Load and run also closes, and must not drop the next prompt.
           onDone={() => setAsking((current) => current.filter((run) => run.id !== ask.id))}
         />
       </Suspense>

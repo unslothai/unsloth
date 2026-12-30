@@ -80,6 +80,18 @@ def test_research_mcp_sources_round_trip_and_clear():
     ) == {"researchMcpSources": []}
 
 
+def test_default_chat_apps_replace_the_saved_list():
+    for ids in (["alpha", "beta"], ["beta"], []):
+        payload = ChatSettingsPayload.model_validate({"mcpChatServerIds": ids})
+        patch = payload.model_dump(exclude_unset = True)
+        assert _deep_merge_settings({"mcpChatServerIds": ["old"]}, patch) == {
+            "mcpChatServerIds": ids
+        }
+    for bad in (["a"] * 65, ["a" * 257]):
+        with pytest.raises(ValueError):
+            ChatSettingsPayload.model_validate({"mcpChatServerIds": bad})
+
+
 def test_rag_source_replaces_rather_than_merges():
     merged = _deep_merge_settings(
         {"ragSource": {"type": "kb", "kbId": "notes"}},
@@ -87,6 +99,13 @@ def test_rag_source_replaces_rather_than_merges():
     )
     assert merged["ragSource"] == {"type": "thread"}
     ChatSettingsPayload.model_validate(merged)
+
+
+def test_several_picked_knowledge_bases_are_kept_whole():
+    both = {"ragSource": {"type": "kb", "kbId": "notes", "moreKbIds": ["specs"]}}
+    assert ChatSettingsPayload.model_validate(both).model_dump(exclude_unset = True) == both
+    one = {"ragSource": {"type": "kb", "kbId": "notes"}}
+    assert _deep_merge_settings(both, one) == one
 
 
 def _corrupt_stored_setting(key: str) -> None:

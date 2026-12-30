@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A load refused because "Keep multiple models loaded" is set to Always: the model it would
-// have to unload stays, so this one does not load. Chat, Images and Video all surface it, so it
-// lives here rather than beside the image memory refusal.
-
 import { readFastApiError } from "@/lib/format-fastapi-error";
 
 export const REFUSAL_HEADER = "x-unsloth-refusal";

@@ -1,12 +1,6 @@
-# Also needed by sentence_transformers (installed with --no-deps in extras-no-deps.txt);
-# librosa pulls it in too, but is skipped in no-torch mode.
-# An exact pin, not a range. scan_packages_baseline.json records findings keyed by a
-# hash of the scanned file's contents, so a floating version makes every one of this package's 13
-# baseline entries stop matching the moment upstream publishes, and the security audit goes red on
-# an unrelated PR.
-# Not on Windows: Smart App Control can refuse files of scikit-learn, SciPy and Numba. unsloth/_windows_without_scipy.py
-# stands in there, and Studio installs them when code in a chat asks for them (backend/core/inference/science_packages.py).
-scikit-learn==1.7.1; sys_platform != "win32"
+# No SciPy, scikit-learn, Numba or librosa: unsloth/_windows_without_scipy.py stands in, and Studio installs them when
+# something needs them (on-demand.txt, backend/core/inference/science_packages.py). Smart App Control can refuse files
+# of them on Windows, and on Linux they take 340 MB.
 
 # Additional extras
 omegaconf==2.3.1
@@ -18,9 +12,6 @@ einx<0.4.3; sys_platform == "win32"
 # einx dropped 3.9 in 0.4.0, so the non-Windows pin splits at 3.10.
 einx==0.4.3; sys_platform != "win32" and python_version >= "3.10"
 einx==0.3.0; sys_platform != "win32" and python_version < "3.10"
-# Windows takes these from extras-no-deps.txt: they would bring SciPy and Numba.
-pyloudnorm==0.2.0; sys_platform != "win32"
-openai-whisper==20250625; sys_platform != "win32"
 # PyAV: decode dictation audio (webm/opus/mp3/…) for the Whisper STT sidecar.
 # Held at the 15.x line, not the newest release: single-env/constraints.txt caps
 # av<16 because 16+ builds its macOS arm64 wheels against macosx_14_0 and so has
@@ -39,7 +30,7 @@ MeCab==0.996.13; sys_platform != "win32" and (sys_platform != "darwin" or python
 MeCab==0.996.12; sys_platform == "win32" and python_version < "3.14"
 MeCab==0.996.13; sys_platform == "win32" and python_version >= "3.14"
 MeCab==0.996.5; sys_platform == "darwin" and python_version >= "3.14"
-more-itertools>=8.5.0; sys_platform == "win32"  # openai-whisper, which Windows installs without its dependencies
+more-itertools>=8.5.0  # openai-whisper, which extras-no-deps.txt installs without its dependencies
 loguru==0.7.3
 # 0.5.0 requires >=3.10.
 flatten_dict==0.5.0; python_version >= "3.10"
@@ -52,9 +43,10 @@ ftfy==6.3.1
 # 7.x requires >=3.10.
 importlib-resources==7.1.0; python_version >= "3.10"
 importlib-resources==6.5.2; python_version < "3.10"
-librosa==0.11.0; sys_platform != "win32"
 # What librosa resamples with, on its own. No win_arm64 wheel; PyAV resamples there.
 soxr==1.2.0; sys_platform == "win32" and platform_machine != "ARM64"
+soxr>=0.3.2; sys_platform != "win32"
+msgpack>=1.0; sys_platform != "win32"  # datasets reads .msgpack files of a WebDataset with it
 # Charts that code in a chat draws. Windows takes matplotlib from extras-no-deps.txt, without contourpy: Smart App
 # Control refuses it, and only contour plots need it.
 matplotlib==3.10.9; sys_platform != "win32"

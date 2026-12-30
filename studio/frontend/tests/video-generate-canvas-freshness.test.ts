@@ -75,7 +75,7 @@ test("Generate sends the size the page shows, never one captured before the star
   if (inputs.length === 1 && !spread[1].startsWith("requestCanvas")) {
     const memo = hook(page, inputs[0], "useMemo");
     const memoInputs = new Set(memo.body.slice(memo.body.indexOf("requestCanvas(")).match(IDENT) ?? []);
-    for (const name of ["sourceSized", "matchedResolution", "videoSize", "autoMatchSource"]) {
+    for (const name of ["sourceSized", "matchedResolution", "videoSize", "keepsCanvas"]) {
       assert.ok(memoInputs.has(name), `${inputs[0]} no longer reads ${name}`);
       assert.ok(memo.deps.includes(name), `${inputs[0]} reads ${name} but does not list it`);
     }

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""cuDNN SDPA (torch 2.13+, SM100) replans per new sequence length: stays off."""
+"""cuDNN SDPA (torch 2.13+, SM100) replans per new length: stays off."""
 
 import pytest
 import torch

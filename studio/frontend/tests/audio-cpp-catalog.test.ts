@@ -19,6 +19,7 @@ import {
   audioCppModelFor,
   audioCppWorkflowsFor,
   isAudioCppFolderId,
+  listingForTool,
 } from "../src/features/audio/audio-cpp-catalog.ts";
 import { formatBytes } from "../src/features/hub/lib/format.ts";
 import {
@@ -89,6 +90,7 @@ import { readAudioWorkspaceSource } from "./helpers/audio-workspace.ts";
 
 registerBundlerResolver();
 installLocalStorageFake();
+const { toolsOf } = await import("../src/features/audio/model-tools.ts");
 const {
   ENGLISH_ONLY_STT_MODELS,
   isSttModelId,
@@ -96,7 +98,6 @@ const {
   normalizeSttModel,
 } = await import("../src/features/settings/stores/voice-settings-store.ts");
 const {
-  audioCapabilityLine,
   audioModelRequiresRemoteCode,
   audioTaskFor,
   isMusicGenerationModel,
@@ -113,6 +114,22 @@ const MINIMAX_GGUF = "audio-cpp/MiniMax-Music3-GGUF";
 const YUE2 = "audio-cpp/Yue2-3B-GGUF";
 
 const BRAND = /audio\.cpp|audiocpp/i;
+
+test("mixed listings select only compatible files and keep legacy listings intact", () => {
+  const chat = { quant: "chat", audio_tools: null };
+  const voice = { quant: "voice", audio_tools: ["speak"] };
+  const mixed = { default_variant: "chat", variants: [chat, voice] };
+  assert.deepEqual(listingForTool(mixed, "speak"), {
+    default_variant: "voice",
+    variants: [voice],
+  });
+  assert.deepEqual(listingForTool(mixed, "transcribe"), {
+    default_variant: null,
+    variants: [],
+  });
+  const legacy = { variants: [chat, { quant: "other" }] };
+  assert.equal(listingForTool(legacy, "speak"), legacy);
+});
 
 test("recommended ids are unique and name their Hub repo or package folder", () => {
   const ids = new Set(AUDIO_CPP_MODELS.map((model) => model.id.toLowerCase()));
@@ -318,7 +335,7 @@ test("MiniMax Music 3 and YuE2 need a description beside the lyrics", () => {
     page,
     /musicModelNeedsDescription\(status\?\.audio_type, status\?\.audio_family\)/,
   );
-  assert.match(page, /\(musicNeedsDescription && !audioInstructions\.trim\(\)\)/);
+  assert.match(page, /: musicNeedsDescription && !audioInstructions\.trim\(\)/);
 });
 
 test("Hub rows published for the audio runtime are runnable on the Audio page", () => {
@@ -451,9 +468,9 @@ const STT_PICKER_EXCLUDED: Readonly<Record<string, string>> = {};
 
 test("Settings > Voice lists every ASR model the Transcribe page offers", () => {
   const transcribe = new Set(
-    AUDIO_CATALOG.filter((group) => group.task === "stt").map((group) =>
-      group.canonicalId.toLowerCase(),
-    ),
+    AUDIO_CATALOG.filter((group) =>
+      toolsOf({ id: group.canonicalId })?.includes("transcribe"),
+    ).map((group) => group.canonicalId.toLowerCase()),
   );
   const settings = new Set(
     STT_PICKER_MODELS.map((model) => {
@@ -481,13 +498,13 @@ test("Settings > Voice lists every ASR model the Transcribe page offers", () => 
 });
 
 test("Transcribe's other ASR folders are listed by id, after the keyed models", () => {
-  assert.equal(AUDIO_CPP_STT_FOLDER_IDS.length, 16);
+  assert.equal(AUDIO_CPP_STT_FOLDER_IDS.length, 18);
   const keyedFolders = new Set(
     AUDIO_CPP_DICTATION_MODELS.map((model) => model.id),
   );
   for (const id of AUDIO_CPP_STT_FOLDER_IDS) {
     assert.ok(isAudioCppFolderId(id), id);
-    assert.equal(audioCppModelFor(id)?.task, "asr", id);
+    assert.ok(toolsOf({ id })?.includes("transcribe"), id);
     assert.ok(!keyedFolders.has(id), `${id} is listed twice`);
     assert.equal(sttEngineForRepoId(id), "audiocpp", id);
     assert.ok(isSttModelId(id), id);
@@ -779,7 +796,7 @@ test("GGUF music length follows the backend clamp; the MiniMax pipeline keeps it
     min: AUDIO_CPP_MUSIC_MIN_SECONDS,
     max: AUDIO_CPP_MUSIC_MAX_SECONDS,
   });
-  assert.equal(AUDIO_CPP_MUSIC_MAX_SECONDS, 240);
+  assert.equal(AUDIO_CPP_MUSIC_MAX_SECONDS, 600);
   assert.deepEqual(musicDurationRange(true), { min: 1, max: MINIMAX_MUSIC_MAX_SECONDS });
   const page = readAudioWorkspaceSource();
   assert.match(page, /musicDurationRange\(cudaMusicGeneration\)/);
@@ -795,13 +812,12 @@ test("GGUF runtime speech trades sampling controls for the model's own options",
   const page = readAudioWorkspaceSource();
   assert.match(
     page,
-    // Advanced always renders because the load device lives there.
-    /<AdvancedDisclosure[\s\S]*?ariaLabel="Load model into"[\s\S]*?!musicGeneration && samplingControls \? \(\s*<ParamSlider/,
+    /export function RunSettings[\s\S]*?!musicGeneration && samplingControls \? \(\s*<ParamSlider[\s\S]*?ariaLabel="Load model into"/,
   );
   assert.match(page, /!musicGeneration && samplingControls && temperatureEdited/);
   assert.match(page, /audioOptionSpecsFor\(status, workflow\)/);
-  assert.match(page, /\{ audio_options: requestOptions \}/);
-  assert.match(page, /"Voice or style description"/);
+  assert.match(page, /\{ audio_options: seedForTake\(requestOptions, index\) \}/);
+  assert.match(page, /"Voice and style"/);
 });
 
 test("pickers, toasts, downloads and loaded models show no engine name", () => {
@@ -830,8 +846,8 @@ test("an Audio GGUF pick downloads its quant as the standard variant job", () =>
   const page = readAudioWorkspaceSource();
   assert.match(page, /ggufVariant: meta\.ggufVariant,/);
   const staged = readSrc("features/hub/download-manager/use-staged-download.ts");
-  assert.match(staged, /current\.ggufVariant \?\? scopedVariant\(scopeId\)/);
-  assert.match(staged, /variant: current\.ggufVariant,/);
+  assert.match(staged, /entry\.ggufVariant \?\? scopedVariant\(scopeId\)/);
+  assert.match(staged, /const variant = variantOf\(entry\);[\s\S]*?repoId: entry\.repoId,\s+variant,/);
 });
 
 test("recommended speech and music picks are refused when the runtime cannot run them", () => {
@@ -885,16 +901,6 @@ test("recommended speech and music picks are refused when the runtime cannot run
   );
 });
 
-test("the capability line names GGUF audio and music, never the runtime's internal type", () => {
-  assert.equal(audioCapabilityLine("tts", "audiocpp_tts"), "Text-to-speech · GGUF");
-  assert.equal(audioCapabilityLine("music", "audiocpp_music"), "Music generation · GGUF");
-  assert.equal(audioCapabilityLine("clone", "audiocpp_tts"), "Voice cloning · GGUF");
-  assert.equal(audioCapabilityLine("convert", "audiocpp_tts"), "Voice conversion · GGUF");
-  assert.equal(audioCapabilityLine("convert"), "Voice conversion");
-  assert.equal(audioCapabilityLine("tts", "higgs_tts2"), "Text-to-speech · higgs_tts2");
-  assert.equal(audioCapabilityLine("stt", "ready"), "Speech-to-text · ready");
-});
-
 test("YuE2 generates from a style description alone; other music still needs lyrics", () => {
   assert.equal(musicLyricsOptional("audiocpp_music", "yue2"), true);
   for (const family of ["ace_step", "minimax_music3", "stable_audio", null]) {
@@ -902,7 +908,7 @@ test("YuE2 generates from a style description alone; other music still needs lyr
   }
   assert.equal(musicLyricsOptional("audiocpp_tts", "yue2"), false);
   const page = readAudioWorkspaceSource();
-  assert.match(page, /\(!prompt\.trim\(\) && !lyricsOptional\)/);
+  assert.match(page, /: !prompt\.trim\(\) && !lyricsOptional/);
   assert.match(page, /if \(!text && !lyricsOptional\) return;/);
 });
 

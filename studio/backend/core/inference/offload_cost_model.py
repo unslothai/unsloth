@@ -16,7 +16,7 @@ REFERENCE_HOST_THREADS = 192
 _THREAD_PARALLEL_MS_PER_GIB = 138.4
 _THREAD_SERIAL_MS_PER_GIB = 5.57
 
-# Cross-machine fit; the costlier fit is used, since optimism picks spills that run far slower.
+# Cross-machine fit; the costlier fit is used, since optimism picks slow spills.
 _CROSS_HOST_PARALLEL_MS_PER_GIB = 278.2
 _CROSS_HOST_SERIAL_MS_PER_GIB = 1.03
 

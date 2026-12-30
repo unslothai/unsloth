@@ -13,6 +13,7 @@ from importlib.metadata import version as importlib_version
 from importlib.metadata import PackageNotFoundError
 from packaging.version import Version as TrueVersion
 import re
+import copy
 import bisect
 import math
 import json
@@ -143,7 +144,7 @@ if not UNSLOTH_ENABLE_LOGGING:
     sys.stderr = HidePrintMessage(sys.stderr)
     # https://github.com/pytorch/FBGEMM/blob/d99cd96490ec4aabac2ee95b1e76ea4dcfcfa628/fbgemm_gpu/experimental/gemm/triton_gemm/utils.py#L43-L52
     sys.stderr.add_filter("TMA benchmarks will be running")
-    # CUTLASS/FBGEMM MMA instruction error on SM90 vs SM100 (Blackwell) GPUs: https://github.com/NVIDIA/cutlass/blob/main/include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp
+    # MMA: https://github.com/NVIDIA/cutlass/blob/main/include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp
     sys.stderr.add_filter("Arch conditional MMA instruction used without targeting")
     sys.stderr.add_filter("CUTE_INVALID_CONTROL_PATH")
     sys.stderr.add_filter("Trying to use tma without CUTE_ARCH_TMA")
@@ -1867,24 +1868,43 @@ def _with_clean_parameters(tool):
     return {**tool, "parameters": _without_null_keys(tool["parameters"])}
 
 
-def _without_left_out(value, schema):
+def _refuses_null(schema):
+    if not isinstance(schema, dict) or schema.get("nullable") or schema.get("default", 0) is None:
+        return False
+    if any(schema.get(key) for key in ("$ref", "anyOf", "oneOf", "allOf")):
+        return False
+    kinds, values = schema.get("type"), schema.get("enum")
+    if not kinds or (isinstance(values, list) and None in values):
+        return False
+    return "null" not in kinds if isinstance(kinds, list) else kinds != "null"
+
+
+def _without_left_out(value, schema, foreign):
     schema = schema if isinstance(schema, dict) else {}
     if any(schema.get(key) for key in ("$ref", "anyOf", "oneOf", "allOf")):
         return value  # what it requires is written elsewhere
-
-    def part(name, kind):
-        found = schema.get(name)
-        return found if isinstance(found, kind) else kind()
-
-    if isinstance(value, dict):
-        return {
-            key: _without_left_out(item, part("properties", dict).get(key))
-            for key, item in value.items()
-            if item is not None or key in part("required", list)
-        }
-    if isinstance(value, list):
-        return [_without_left_out(item, part("items", dict)) for item in value]
-    return value
+    if not foreign and schema.get("additionalProperties") not in (None, False):
+        return value
+    properties, required = schema.get("properties"), schema.get("required")
+    properties = properties if isinstance(properties, dict) else {}
+    required = required if isinstance(required, list) else ()
+    result = value
+    array = isinstance(value, list)
+    for key, item in enumerate(value) if array else value.items():
+        child = schema.get("items") if array else properties.get(key)
+        if item is None:
+            if array or key in required or not (foreign or _refuses_null(child)):
+                continue
+            if result is value:
+                result = value.copy()
+            del result[key]
+        elif isinstance(item, (dict, list)) and (foreign or child):
+            cleaned = _without_left_out(item, child, foreign)
+            if cleaned is not item:
+                if result is value:
+                    result = value.copy()
+                result[key] = cleaned
+    return result
 
 
 def _function_and_properties(tool):
@@ -1901,8 +1921,8 @@ def _without_dataset_nulls(conversations, tools):
 
     def convert(function):
         name, arguments = function.get("name"), function.get("arguments")
-        if not isinstance(arguments, dict) or all(
-            value is not None for value in arguments.values()
+        if not isinstance(arguments, dict) or not any(
+            value is None or isinstance(value, (dict, list)) for value in arguments.values()
         ):
             return arguments
         if not schemas:
@@ -1927,7 +1947,7 @@ def _without_dataset_nulls(conversations, tools):
             foreign = nulls & set().union(*declared.values())
         else:
             foreign = nulls - declared[name]
-        return _without_left_out(arguments, schema) if foreign else arguments
+        return _without_left_out(arguments, schema, bool(foreign))
 
     conversations = _with_arguments(conversations, convert)
     for tool in tools:
@@ -1958,9 +1978,7 @@ def _has_inline_reasoning(content):
 
 @functools.lru_cache(maxsize = 64)
 def _turns_with_a_second_think_block(chat_template, render):
-    """Qwen3.8, Qwen3-VL Thinking and DeepSeek V4.1 write <think></think> from reasoning_content before a reply, so
-    reasoning inside the content comes out as <think></think><think>...</think>; Qwen3 and 3.5 take it from the content.
-    None, "last" (only replies after the last user turn) or "all"."""
+    """Finds templates that write an empty <think></think> before reasoning left in the content."""
     if "reasoning_content" not in chat_template or "<think>" not in chat_template:
         return None
 
@@ -1982,8 +2000,6 @@ def _turns_with_a_second_think_block(chat_template, render):
 
 
 def _split_inline_reasoning(content):
-    """(reasoning, answer) of a content that opens with its reasoning, else None. The opening tag may be missing, as in
-    replies whose prompt already held it."""
     if isinstance(content, (list, tuple)):
         part = content[0] if content else None
         split = _split_inline_reasoning(part.get("text")) if isinstance(part, dict) else None
@@ -2056,8 +2072,7 @@ def _reasoning_under_template_names(conversations, fields):
 
 
 def _without_null_tool_fields(conversations):
-    """Drops None tool_calls / tool_call_id that datasets fills in, and empty call lists: Llama 3, Mistral v0.3 and
-    gpt-oss test only key presence."""
+    """Llama 3, Mistral v0.3 and gpt-oss templates test only key presence."""
 
     def clean(message):
         nulls = isinstance(message, dict) and [
@@ -2087,9 +2102,7 @@ def _text_block_format(
     key,
     with_tools = False,
 ):
-    """How a template reads [{"type": "text", key: ...}] of this role ("call" is an answer with tool calls): "same" (as
-    it is), "text" (under that key), "string" when it only reads strings and stops at a list, or "silent" when it drops
-    or prints the list instead."""
+    """How a template reads text blocks: "same", "text" (own key), "string" (stops at list), "silent" (drops/prints)."""
     function = {"name": "f", "arguments": {}}
     calls = {"tool_calls": [{"id": "abcdefghi", "type": "function", "function": function}]}
     schema = {"type": "object", "properties": {}}
@@ -2145,9 +2158,7 @@ def _text_blocks(content):
 
 
 def _text_blocks_as_the_template_reads(conversations, chat_template, render, with_tools):
-    """Templates that only read strings: with a content like [{"type": "text", "text": ...}] Llama 3 prints the Python
-    list, Qwen's own Qwen3 template writes an empty turn and most others stop. Chats with pictures and templates that read
-    the list stay as they are."""
+    """For string-only templates, which print, blank or reject text-block lists; pictures and list readers stay."""
 
     def adapted(message):
         if not has_blocks(message):
@@ -2190,8 +2201,7 @@ def _reads_harmony_thinking(chat_template):
 
 
 def _harmony_messages_as_fields(turns):
-    """Harmony transcripts have a message per channel and a system plus a developer message. The gpt-oss template writes
-    the analysis message as one more final answer, and leaves the second instruction message out."""
+    """The gpt-oss template writes analysis as an extra final answer and omits the second instruction message."""
 
     def set_fields(turn):
         return {key for key, value in turn.items() if value is not None and value != []}
@@ -2242,8 +2252,7 @@ _RESULT_ROLES = ("tool", "tool_results")
 
 
 def _with_nine_character_call_ids(turns, exact):
-    """New ids for the calls whose id the template refuses, and the same id for their results. Other ids stay. A call
-    without content gets an empty one: Small 3.2 stops when it is missing or null."""
+    """New ids for calls whose id the template refuses, and their results; Small 3.2 also needs non-null content."""
 
     def usable(value):
         return isinstance(value, str) and (len(value) == 9 if exact else len(value) >= 9)
@@ -2469,103 +2478,9 @@ def _decode_tool_schemas(tools):
     return decoded
 
 
-_MISTRAL_SYSTEM_GUARD = "loop.last and system_message is defined"
-_MISTRAL_TURNS_LOOP = "{%- for message in loop_messages %}"
-
-
-@functools.lru_cache(maxsize = 64)
-def _mistral_system_in_last_user_turn(template):
-    """Put the system message in the last user turn even when the chat ends in an answer, as training rows do."""
-    start = template.rfind(_MISTRAL_TURNS_LOOP, 0, max(template.find(_MISTRAL_SYSTEM_GUARD), 0))
-    if start < 0 or template.count(_MISTRAL_SYSTEM_GUARD) != 1:
-        return template
-    find_last_user = (
-        "{%- if system_message is defined %}\n"
-        "    {%- set last_user = namespace(index = -1) %}\n"
-        "    {%- for message in loop_messages %}\n"
-        "        {%- if message['role'] == 'user' %}{%- set last_user.index = loop.index0 %}{%- endif %}\n"
-        "    {%- endfor %}\n"
-        "{%- endif %}\n"
-    )
-    return (template[:start] + find_last_user + template[start:]).replace(
-        _MISTRAL_SYSTEM_GUARD, "system_message is defined and loop.index0 == last_user.index"
-    )
-
-
-# DeepSeek R1 Distill, R1-0528-Qwen3 and DeepScaleR cut the reasoning out of every answer. [1] is the condition.
-_R1_CUTS_REASONING = re.compile(
-    r"\{%-? if ('</think>' in content) %\}\s*"
-    r"\{%-? set content = \(?content\.split\('</think>'\)(?:\[-1\]|\|last)\)? %\}\s*(?=\{%-? endif %\})"
-)
-_R1_KEEPS_LAST_REASONING = (
-    "{%- elif loop.last and '</think>' in content and '<think>' not in content %}"
-    "{%- set content = '<think>\\n' + content %}"
-    "{%- elif loop.last and message['reasoning_content'] and '</think>' not in content %}"
-    "{%- set content = '<think>\\n' + message['reasoning_content'] + '\\n</think>\\n\\n' + content %}"
-)
-_REKA_CUTS_REASONING = (
-    "if message['role'] == 'assistant' and '</reasoning>' in message['content'] else"
-)
-# With a system message first, writes the fixed system prompt for every turn and none of the chat.
-_PHI4_TESTS_FIRST_ROLE = (
-    "{% for message in messages %}{% if messages[0]['role'] == 'system' %}{{'<|im_start|>system"
-)
-
-
-def _reasoning_of_the_last_answer(template):
-    """Earlier turns lose their reasoning on purpose. The last answer is what a training row teaches: it keeps it."""
-    template = template.replace(
-        _REKA_CUTS_REASONING, _REKA_CUTS_REASONING.replace(" else", " and not loop.last else")
-    )
-    cut = _R1_CUTS_REASONING.search(template) if "<｜Assistant｜>" in template else None
-    if cut is None:
-        return template
-    kept = cut[0].replace(cut[1], cut[1] + " and not loop.last", 1) + _R1_KEEPS_LAST_REASONING
-    return template[: cut.start()] + kept + template[cut.end() :]
-
-
-_LAST_IS_ANSWER = "not add_generation_prompt and messages[-1]['role'] == 'assistant'"
-# (template text, repair): Apertus, Reka Flash 3, LLaVA 1.5, LLaVA 1.6 Mistral.
-_ENDS_THE_LAST_ANSWER = (
-    (
-        "{%- if add_generation_prompt -%}\n    {{ assistant_token }}",
-        "{%- if " + _LAST_IS_ANSWER + " and not messages[-1].tool_calls -%}\n"
-        "    {{ end_assistant_token }}\n{%- endif -%}\n"
-        "{%- if add_generation_prompt -%}\n    {{ assistant_token }}",
-    ),
-    (
-        "{% if add_generation_prompt and merged_messages[-1]['role'] != 'assistant' %}{{ 'assistant:' }}{% endif %}",
-        "{% if add_generation_prompt and merged_messages[-1]['role'] != 'assistant' %}{{ 'assistant:' }}"
-        "{% elif " + _LAST_IS_ANSWER + " %}{{ ' <sep>' + eos_token }}{% endif %}",
-    ),
-    (
-        # From the generation block on: Vicuna ends alike but already writes the end token.
-        "{% endgeneration %}{% endfor %}{% endif %}{% endfor %}"
-        "{% if add_generation_prompt %}{{ 'ASSISTANT:' }}{% endif %}",
-        "{% endgeneration %}{% endfor %}{% endif %}{% endfor %}"
-        "{% if add_generation_prompt %}{{ 'ASSISTANT:' }}{% elif "
-        + _LAST_IS_ANSWER
-        + " %}{% generation %}{{ eos_token }}{% endgeneration %}{% endif %}",
-    ),
-    ("+ '<\\s> '}}", "+ '</s> '}}"),
-)
-
-
-@functools.lru_cache(maxsize = 64)
-def _repaired_chat_template(template):
-    """The template without the known faults that drop text, or the end of the last answer, from a training row."""
-    template = _mistral_system_in_last_user_turn(template)
-    template = _reasoning_of_the_last_answer(template)
-    for text, repaired in _ENDS_THE_LAST_ANSWER:
-        if repaired not in template:
-            template = template.replace(text, repaired)
-    return template.replace(
-        _PHI4_TESTS_FIRST_ROLE,
-        _PHI4_TESTS_FIRST_ROLE.replace("{% if messages", "{% if loop.first and messages"),
-    )
-
-
 def fix_gemma4_string_tool_arguments():
+    from unsloth._chat_template_repairs import repaired_chat_template
+
     try:
         from jinja2.exceptions import UndefinedError
         from transformers.utils import chat_template_utils
@@ -2585,7 +2500,7 @@ def fix_gemma4_string_tool_arguments():
         chat_template = kwargs.get("chat_template", args[3] if len(args) > 3 else None)
         if isinstance(chat_template, str):
             # Caller- or trainer-supplied templates skip the load-time repair.
-            chat_template = _repaired_chat_template(chat_template)
+            chat_template = repaired_chat_template(chat_template)
             if len(args) > 3:
                 args = (*args[:3], chat_template, *args[4:])
             else:
@@ -4951,6 +4866,9 @@ def _pass_unquantized_through_compressed_tensors_dequantize():
                 mixed.append(key)
             elif f"{stem}weight_scale" not in input_dict:
                 plain[key] = input_dict[key]
+            elif _is_int8(input_dict[key]):
+                # transformers up to 5.27 joins experts in FP8 or in packed 4 bits and drops INT8 ones, then stops.
+                plain[key] = _int8_experts(self, input_dict, stem, kwargs)
         if mixed:
             raise ValueError(
                 "Unsloth: this compressed-tensors checkpoint stores some tensors of one converter pattern "
@@ -4963,13 +4881,50 @@ def _pass_unquantized_through_compressed_tensors_dequantize():
         if dtype is not None:
             # A bf16 checkpoint tensor must land in the parameter's dtype.
             plain = {key: _cast_floating(value, dtype) for key, value in plain.items()}
-        rest = {key: value for key, value in input_dict.items() if key not in plain}
+        rest = {
+            key: value
+            for key, value in input_dict.items()
+            if key not in plain and not _belongs_to_int8(key, plain, input_dict)
+        }
         out = dict(convert(self, rest, *args, **kwargs) or {}) if rest else {}
         out.update(plain)
         return out
 
     convert_keeping_unquantized._unsloth_passes_unquantized = True
     op_cls.convert = convert_keeping_unquantized
+
+
+def _is_int8(value):
+    import torch
+    first = value[0] if isinstance(value, (list, tuple)) and value else value
+    return isinstance(first, torch.Tensor) and first.dtype == torch.int8
+
+
+def _belongs_to_int8(key, plain, input_dict):
+    stem, _, kind = str(key).rpartition(".")
+    weight = f"{stem}.weight"
+    return kind.startswith("weight_") and weight in plain and _is_int8(input_dict.get(weight))
+
+
+def _int8_experts(op, input_dict, stem, kwargs):
+    """The experts of one projection, stored in INT8 with a scale each, in the dtype of the stack they are joined into."""
+    from compressed_tensors.compressors import BaseCompressor
+    from transformers.integrations.compressed_tensors import get_experts_scheme
+
+    config = op.hf_quantizer.compressor.quantization_config
+    scheme = getattr(op, "scheme", None) or get_experts_scheme(config)
+    compressor = BaseCompressor.get_value_from_registry(scheme.format or config.format)
+    parts = {
+        kind: value if isinstance(value, (list, tuple)) else [value]
+        for kind in ("weight", "weight_scale", "weight_zero_point")
+        if (value := input_dict.get(stem + kind)) is not None
+    }
+    dtype = _converter_target_dtype((), kwargs)
+    out = []
+    for i in range(len(parts["weight"])):
+        dense = compressor.decompress({kind: value[i] for kind, value in parts.items()}, scheme)
+        out.append(dense["weight"] if dtype is None else dense["weight"].to(dtype))
+    return out
 
 
 def _converter_target_dtype(args, kwargs):
@@ -6590,8 +6545,14 @@ def patch_enable_input_require_grads():
 
         @functools.wraps(original)
         def _patched_single_enable_input_require_grads(self):
-            handle = self.get_input_embeddings().register_forward_hook(make_inputs_require_grads)
-            _set_input_grad_hooks(self, [handle])
+            try:
+                embeddings = self.get_input_embeddings()
+            except NotImplementedError:  # Speech encoders have none; transformers 5 skips them too.
+                embeddings = None
+            hooks = []
+            if embeddings is not None:
+                hooks.append(embeddings.register_forward_hook(make_inputs_require_grads))
+            _set_input_grad_hooks(self, hooks)
 
         original_disable = PreTrainedModel.disable_input_require_grads
 
@@ -6601,7 +6562,8 @@ def patch_enable_input_require_grads():
             for hook in getattr(self, "_require_grads_hooks", ()):
                 hook.remove()
             self._require_grads_hooks = []
-            original_disable(self)
+            if hasattr(self, "_require_grads_hook"):
+                original_disable(self)
 
         PreTrainedModel.enable_input_require_grads = _patched_single_enable_input_require_grads
         PreTrainedModel.disable_input_require_grads = _patched_single_disable_input_require_grads
@@ -7163,26 +7125,105 @@ def _fused_head_backbone_attr(model):
     if prefix and prefix in model._modules:
         return None
     decoder = model._modules.get("model")
-    if decoder is None or decoder is model or not isinstance(decoder, PreTrainedModel):
+    if decoder is None:
+        # Llama 4 and Nemotron 3 Omni keep the head inside `language_model`.
+        inner = model._modules.get("language_model")
+        try:
+            if isinstance(inner, PreTrainedModel) and inner.get_output_embeddings() is not None:
+                return _NESTED_CAUSAL_LM
+        except Exception:
+            pass
+        return None
+    if decoder is model or not isinstance(decoder, PreTrainedModel):
         return None
     return "model"
 
 
-def _fused_head_backbone_forward(model, fused_forward, backbone, *args, **kwargs):
-    # The prefix changes only during the fused call, so checkpoint key handling keeps the class's own.
+_NESTED_CAUSAL_LM = "_unsloth_nested_causal_lm"
+
+
+class _FusedHeadModel:
+    """The `self` of TRL's fused forward, so that nothing is set on the model."""
+
+    def __init__(
+        self,
+        model,
+        backbone,
+        head = None,
+    ):
+        # Transformers 4: TRL reads `.model` of a vision model.
+        self._model, self.base_model, self.model = model, backbone, backbone
+        if head is not None:
+            self.get_output_embeddings = lambda: head
+
+    def __getattr__(self, name):
+        return getattr(self.__dict__["_model"], name)
+
+
+def _head_input_forward(head, forward, *args, **kwargs):
+    import torch
+
+    found, caller = [], threading.get_ident()
+
+    def keep(head, inputs):
+        if not torch.compiler.is_compiling() and threading.get_ident() != caller:
+            return None
+        found.append(inputs[0])
+        return (inputs[0][:, -1:], *inputs[1:])  # one row of logits, not one per token
+
+    handle = head.register_forward_pre_hook(keep)
+    try:
+        outputs = forward(*args, **kwargs)
+    finally:
+        handle.remove()
+    outputs["last_hidden_state"] = found[-1]
+    return outputs
+
+
+def _fused_head_router_loss(text_config, router_logits, attention_mask, loss):
+    if not router_logits:
+        return loss.new_zeros(())
+    from transformers.models.mixtral import modeling_mixtral
+
+    experts, top_k = router_logits[0].shape[-1], text_config.num_experts_per_tok
+    return modeling_mixtral.load_balancing_loss_func(
+        router_logits, experts, top_k, attention_mask
+    ).to(loss.device)
+
+
+def _fused_head_backbone_forward(model, fused_forward, backbone, unfused_forward, *args, **kwargs):
     if not kwargs.get("fused_lm_head", False):
         return fused_forward(*args, **kwargs)
-    own = model.__dict__
-    missing = object()
-    before = own.get("base_model_prefix", missing)
-    own["base_model_prefix"] = backbone
-    try:
-        return fused_forward(*args, **kwargs)
-    finally:
-        if before is missing:
-            own.pop("base_model_prefix", None)
-        else:
-            own["base_model_prefix"] = before
+    head = None
+    if backbone == _NESTED_CAUSAL_LM:
+        head = model._modules["language_model"].get_output_embeddings()
+        run = functools.partial(_head_input_forward, head, unfused_forward)
+    else:
+        run = model._modules[backbone]
+    text_config = model.config.get_text_config()
+    if not kwargs.get("output_router_logits", getattr(text_config, "output_router_logits", False)):
+        return fused_forward.__func__(_FusedHeadModel(model, run, head), *args, **kwargs)
+
+    # TRL 1.15 wants `config.num_experts`, later ones `outputs.router_logits`: Llama 4 lacks one or the other.
+    router_logits = None
+
+    def decoder(*args, **kwargs):
+        nonlocal router_logits
+        outputs = run(*args, **{**kwargs, "output_router_logits": True})
+        router_logits = getattr(outputs, "router_logits", None)
+        return outputs
+
+    kwargs["output_router_logits"] = False
+    outputs = fused_forward.__func__(_FusedHeadModel(model, decoder, head), *args, **kwargs)
+    aux_loss = _fused_head_router_loss(
+        text_config, router_logits, kwargs.get("attention_mask"), outputs.loss
+    )
+    coef = kwargs.get("router_aux_loss_coef")
+    if coef is None:
+        coef = getattr(text_config, "router_aux_loss_coef", 0.0)
+    outputs["loss"] = outputs.loss + coef * aux_loss
+    outputs["aux_loss"] = aux_loss
+    return outputs
 
 
 def fix_transformers_trainer_removed_attributes():
@@ -7221,14 +7262,21 @@ def fix_trl_fused_lm_head_backbone():
     @functools.wraps(original)
     def add_fused_lm_head(model, *args, **kwargs):
         previous = model.__dict__.get("forward")
+        unfused_forward = model.forward
         result = original(model, *args, **kwargs)
         backbone = _fused_head_backbone_attr(model)
         fused_forward = model.__dict__.get("forward")
-        if backbone is None or fused_forward is None or fused_forward is previous:
+        if (
+            backbone is None
+            or fused_forward is previous
+            or not isinstance(fused_forward, types.MethodType)
+        ):
             return result
-        # A partial, not a closure: a deepcopy rebinds both the model and fused_forward to the copy.
+        # A partial, not a closure: a deepcopy rebinds the model and both forwards to the copy.
         forward = functools.update_wrapper(
-            functools.partial(_fused_head_backbone_forward, model, fused_forward, backbone),
+            functools.partial(
+                _fused_head_backbone_forward, model, fused_forward, backbone, unfused_forward
+            ),
             fused_forward,
             updated = (),
         )
@@ -7385,7 +7433,7 @@ def patch_trainer_resume_converted_weights():
             is_peft
             and original is load_from_checkpoint
             and isinstance(checkpoint_dir, (str, os.PathLike))
-            and "ref" in peft.peft_config
+            and len(peft.peft_config) > 1
             and peft.active_adapters == ["default"]
             and any(
                 os.path.isfile(os.path.join(checkpoint_dir, name))
@@ -7417,7 +7465,7 @@ def patch_trainer_resume_converted_weights():
                 peft.load_adapter = load_adapter
                 try:
                     result = call()
-                    if root_policy and "ref" in loaded and "default" not in loaded:
+                    if root_policy and loaded and "default" not in loaded:
                         load_adapter(checkpoint_dir, "default", is_trainable = True)
                     return result
                 finally:
@@ -9601,7 +9649,8 @@ def check_vllm_torch_sm100_compatibility():
     try:
         import torch
 
-        if not torch.cuda.is_available():
+        # ROCm capabilities are gfx versions: RDNA2 (gfx103x) reads as (10, 3), which matches SM100.
+        if not torch.cuda.is_available() or _is_rocm_torch(torch):
             return
 
         has_sm100 = False
@@ -9645,7 +9694,7 @@ def fix_vllm_pdl_blackwell():
     try:
         import torch
 
-        if not torch.cuda.is_available():
+        if not torch.cuda.is_available() or _is_rocm_torch(torch):
             return
 
         has_sm100 = False
@@ -9764,9 +9813,12 @@ def _sdpa_cudnn_d256_sm100_devices():
     try:
         import torch
 
-        if not torch.cuda.is_available() or getattr(torch.version, "hip", None):
+        if not torch.cuda.is_available() or _is_rocm_torch(torch):
             return frozenset()
-        cudnn_version = torch.backends.cudnn.version()
+        try:
+            cudnn_version = torch.backends.cudnn.version()
+        except Exception:  # raises when another cuDNN is on the library path: unknown stays guarded
+            cudnn_version = None
         return frozenset(
             i
             for i in range(torch.cuda.device_count())
@@ -9991,7 +10043,7 @@ def _sdpa_cudnn_known_bad_devices():
     try:
         import torch
 
-        if not torch.cuda.is_available() or getattr(torch.version, "hip", None):
+        if not torch.cuda.is_available() or _is_rocm_torch(torch):
             return frozenset(), frozenset()
         cudnn_version = torch.backends.cudnn.version()
         capabilities = [
@@ -10432,9 +10484,10 @@ def _torch_refuses_wide_heads(device):
             return None
         q = torch.empty(1, 1, 16, 512, device = device, dtype = torch.float16)
         params = cuda.SDPAParams(q, q, q, None, 0.0, False, False)
-        if cuda.can_use_flash_attention(params, False) or cuda.can_use_efficient_attention(
-            params, False
-        ):
+        with torch.cuda.device(device):
+            takes = cuda.can_use_flash_attention(params, False)
+            takes = takes or cuda.can_use_efficient_attention(params, False)
+        if takes:
             return False
         return True if both_on() else None
 
@@ -11005,6 +11058,23 @@ class _AudioResampler:
                         records.clear()
 
 
+_UNREADABLE_SOUND = "Unsloth cannot read the sound of this file. Save it with AAC, MP3 or WAV sound and add it again."
+
+
+# Keep these two identical to studio/backend/utils/media_tracks.py.
+def _audio_readable(stream):
+    return getattr(stream, "codec_context", stream) is not None
+
+
+def _audio_sound_track(container):
+    best = getattr(container.streams, "best", None)
+    stream = best("audio") if best is not None else container.streams.audio[0]
+    for track in (stream, *container.streams.audio) if stream is not None else ():
+        if _audio_readable(track):
+            return track
+    raise ValueError(_UNREADABLE_SOUND)
+
+
 def _audio_decode_with_av(source, stream_index = None):
     """Mono float32 at the native rate. Keep identical to studio/backend/utils/datasets/audio_decode.py."""
     import av
@@ -11019,9 +11089,7 @@ def _audio_decode_with_av(source, stream_index = None):
         # stream_index is the container's absolute stream index, as torchcodec reads it; None is the best audio stream.
         try:
             if stream_index is None:
-                # torchcodec also uses av_find_best_stream; PyAV < 13 has no wrapper, so take the first audio track there.
-                best = getattr(container.streams, "best", None)
-                stream = best("audio") if best is not None else container.streams.audio[0]
+                stream = _audio_sound_track(container)
             else:
                 stream = container.streams[stream_index]
         except IndexError:
@@ -11030,6 +11098,8 @@ def _audio_decode_with_av(source, stream_index = None):
             ) from None
         if stream.type != "audio":
             raise ValueError(f"stream {stream_index} is not an audio stream")
+        if not _audio_readable(stream):
+            raise ValueError(_UNREADABLE_SOUND)
         for frame in container.decode(stream):
             if resampler is None:
                 rate = int(frame.sample_rate or 0)
@@ -11065,6 +11135,9 @@ def _audio_read_mono(source, stream_index = None):
         try:
             return _audio_decode_with_av(source, stream_index)
         except Exception as av_error:  # noqa: BLE001
+            if str(av_error) == _UNREADABLE_SOUND:
+                name = f"{os.path.basename(source)}: " if isinstance(source, str) else ""
+                raise ValueError(name + _UNREADABLE_SOUND) from av_error
             raise RuntimeError(
                 f"audio could not be decoded by soundfile ({sf_error}) or PyAV ({av_error})"
             ) from av_error
@@ -11442,6 +11515,41 @@ def fix_accelerate_dtensor_check_without_torch_distributed():
     return True
 
 
+def _fix_accelerate_unwrap_of_plain_models(torch):
+    try:
+        from accelerate import Accelerator
+    except Exception:
+        return False
+    original = getattr(Accelerator, "unwrap_model", None)
+    if original is None:
+        return False
+    if getattr(original, "__unsloth_patched__", False):
+        return True
+
+    @functools.wraps(original)
+    def unwrap_model(self, model, *args, **kwargs):
+        keep_fp32 = kwargs.get("keep_fp32_wrapper", args[0] if args else True)
+        if (
+            len(args) <= 2
+            and kwargs.keys() <= {"keep_fp32_wrapper", "keep_torch_compile"}
+            and isinstance(model, torch.nn.Module)
+            and not {"module", "_fsdp_wrapped_module", "_orig_mod"} & model._modules.keys()
+            and "_orig_mod" not in model.__dict__
+            # All that keep_fp32_wrapper = False undoes: the mixed precision forward and Transformer Engine layers.
+            and (
+                keep_fp32
+                or "_original_forward" not in model.__dict__
+                and not getattr(model, "_converted_to_transformer_engine", False)
+            )
+        ):
+            return model
+        return original(self, model, *args, **kwargs)
+
+    unwrap_model.__unsloth_patched__ = True
+    Accelerator.unwrap_model = unwrap_model
+    return True
+
+
 def fix_accelerate_compiled_region_walks():
     if importlib.util.find_spec("accelerate") is None:
         return False
@@ -11466,6 +11574,7 @@ def fix_accelerate_compiled_region_walks():
 
     has_compiled_regions.__unsloth_patched__ = True
     acc_other.has_compiled_regions = has_compiled_regions
+    _fix_accelerate_unwrap_of_plain_models(torch)
     utils = sys.modules.get("accelerate.utils")
     if getattr(utils, "has_compiled_regions", None) is original:
         utils.has_compiled_regions = has_compiled_regions
@@ -12327,6 +12436,105 @@ def patch_peft_lora_only_bias():
             module.get_peft_model_state_dict = patched
 
 
+def patch_peft_normed_embeddings():
+    """trainable_token_indices: PEFT reads the rows itself, past the norm inside Muse's and Inkling's embedding."""
+    try:
+        import torch
+        from peft.tuners.trainable_tokens.layer import TrainableTokensLayer
+    except ImportError:
+        return
+    original = getattr(TrainableTokensLayer, "forward_adapters", None)
+    names = getattr(getattr(original, "__code__", None), "co_names", ())
+    if "get_merged_weights" not in names or any("embed_norm" in name for name in names):
+        return
+
+    @functools.wraps(original)
+    def forward_adapters(self, x, active_adapters, *args, **kwargs):
+        norm = getattr(self.base_layer, "embed_norm", None)
+        if norm is None or not isinstance(self.base_layer, torch.nn.Embedding):
+            return original(self, x, active_adapters, *args, **kwargs)
+        # A mixed batch also passes adapters without token rows: PEFT then runs the embedding itself, norm included.
+        active_adapters = [name for name in active_adapters if name in self.trainable_tokens_delta]
+        out = original(self, x, active_adapters, *args, **kwargs)
+        return out if self.disable_adapters or self.merged or not active_adapters else norm(out)
+
+    TrainableTokensLayer.forward_adapters = forward_adapters
+
+
+def patch_peft_token_rows_head_bias():
+    """trainable_token_indices: PEFT hides the output head's bias (TRL's fused DPO / KTO loss reads it), and before 0.22 its forward drops it."""
+    try:
+        import torch
+        from peft.tuners.trainable_tokens.layer import TrainableTokensLayer
+        from peft.utils.other import TrainableTokensWrapper
+    except ImportError:
+        return
+    if not hasattr(TrainableTokensWrapper, "bias"):
+        # An embedding has no bias: the AttributeError then goes on to PEFT's own lookup.
+        TrainableTokensWrapper.bias = property(lambda self: self.original_module.bias)
+
+    original = getattr(TrainableTokensLayer, "forward_adapters", None)
+    names = getattr(getattr(inspect.unwrap(original), "__code__", None), "co_names", ())
+    if (
+        "get_merged_weights" not in names
+        or "bias" in names
+        or getattr(original, "_unsloth_head_bias", False)
+    ):
+        return
+
+    @functools.wraps(original)
+    def forward_adapters(self, x, active_adapters, *args, **kwargs):
+        out = original(self, x, active_adapters, *args, **kwargs)
+        base = self.base_layer
+        # Disabled, merged or without an adapter, PEFT calls the head itself, bias included.
+        if self.disable_adapters or self.merged or not active_adapters:
+            return out
+        if not isinstance(base, torch.nn.Linear) or base.bias is None:
+            return out
+        return out + base.bias.to(out.dtype)
+
+    forward_adapters._unsloth_head_bias = True
+    TrainableTokensLayer.forward_adapters = forward_adapters
+
+
+def patch_peft_slow_adapter_filter():
+    """PEFT 0.22 compares every key with every LoRA module in each save: gpt-oss has one module per expert."""
+    try:
+        from peft.utils import save_and_load
+        from peft.tuners.tuners_utils import _get_tuner_state_dict_key_prefixes
+
+        original = save_and_load._filter_state_dict_for_adapter_name
+        arguments = ["state_dict", "unwanted_adapter_names", "model"]
+        if (
+            hasattr(original, "__wrapped__")
+            or list(inspect.signature(original).parameters) != arguments
+            or "for prefix in prefixes:" not in inspect.getsource(original)
+        ):
+            return
+    except (ImportError, AttributeError, OSError, TypeError, ValueError):
+        return
+
+    @functools.wraps(original)
+    def _filter_state_dict_for_adapter_name(state_dict, unwanted_adapter_names, model):
+        unwanted = set(unwanted_adapter_names)
+        if not unwanted:
+            return dict(state_dict)
+        prefixes = _get_tuner_state_dict_key_prefixes(model)
+        endings = tuple(f".{name}" for name in unwanted)
+
+        def is_unwanted(key):
+            if key.endswith(endings):
+                return True
+            parts = key.split(".")
+            return any(
+                part in unwanted and ".".join(parts[:i]) in prefixes for i, part in enumerate(parts)
+            )
+
+        return {key: value for key, value in state_dict.items() if not is_unwanted(key)}
+
+    save_and_load._filter_state_dict_for_adapter_name = _filter_state_dict_for_adapter_name
+
+
 def patch_peft_shared_active_adapter():
     """Compiled layers guard on peft's shared active-adapter str; TRL DPO's ref switch broke Gemma 4 E2B recompute."""
     try:
@@ -12583,6 +12791,47 @@ def _scope_moe_regex_parameters(
     return scoped
 
 
+_STACKED_FROM = {
+    "gate_up_proj": (("gate_proj", "up_proj"), ("w1", "w3")),
+    "down_proj": (("w2",),),
+}
+
+
+def expert_targets_not_excluded(model, target_parameters, exclude_modules):
+    """PEFT asks exclude_modules about modules only, so name the expert weights it leaves; None if it leaves none."""
+    if not exclude_modules or not target_parameters:
+        return target_parameters
+    if isinstance(exclude_modules, str):
+        excluded = re.compile(exclude_modules).fullmatch
+    else:
+        endings = tuple("." + name for name in exclude_modules)
+        excluded = lambda name: name in exclude_modules or name.endswith(endings)
+
+    def left_out(owner, name):
+        return excluded(owner) or any(
+            all(excluded(f"{owner}.{part}") for part in parts)
+            for parts in ((name,), *_STACKED_FROM.get(name, ()))
+        )
+
+    # On a wrapped model the tensor sits under PEFT's base_layer; name it as PEFT stored it.
+    owners = [
+        (module_name.replace(".base_layer", ""), param_name)
+        for module_name, module in model.named_modules()
+        if module_name
+        for param_name, _ in module.named_parameters(recurse = False)
+    ]
+    kept = []
+    for target in target_parameters:
+        paths = [
+            (owner, name)
+            for owner, name in owners
+            if f"{owner}.{name}" == target or f"{owner}.{name}".endswith("." + target)
+        ]
+        left = [f"{owner}.{name}" for owner, name in paths if not left_out(owner, name)]
+        kept += [target] if len(left) == len(paths) else left
+    return kept or None
+
+
 def _narrow_regex_leaf_targets(model, before, peft_config):
     """PEFT >= 0.22 converts a regex to bare leaf names, which would put LoRA on every layer's namesakes."""
     after = peft_config.target_modules
@@ -12624,6 +12873,11 @@ def _patch_peft_moe_keep_linear_targets(twc, *, preserve_parameter_targets = Fal
             return
         before = getattr(peft_config, "target_modules", None)
         before = before if isinstance(before, str) or before is None else list(before)
+        given = {
+            key: copy.copy(getattr(peft_config, key, None))
+            for key in ("target_modules", "target_parameters", "rank_pattern", "alpha_pattern")
+        }
+        given_parameters = set(given["target_parameters"] or ())
         scope_parameters = (
             isinstance(before, str)
             and before.lower() != "all-linear"
@@ -12692,6 +12946,16 @@ def _patch_peft_moe_keep_linear_targets(twc, *, preserve_parameter_targets = Fal
                                 current[key] = previous[key]
                             else:
                                 current.pop(key)
+        if getattr(peft_config, "exclude_modules", None):
+            added = set(getattr(peft_config, "target_parameters", None) or ()) - given_parameters
+            left = expert_targets_not_excluded(model, sorted(added), peft_config.exclude_modules)
+            if not left and not given_parameters:
+                # Keep the request as given, so that the same call again matches the adapter.
+                for key, value in given.items():
+                    setattr(peft_config, key, value)
+                return result
+            if added:
+                peft_config.target_parameters = given_parameters | set(left or ())
         try:
             _narrow_regex_leaf_targets(model, before, peft_config)
         except Exception as exc:
@@ -13287,6 +13551,17 @@ def _is_vllm_needs_transformers_v5_error(error) -> bool:
         message = str(current).lower()
         if "support for transformers v4" in message and "removed in vllm" in message:
             return True
+        # Newer lazy vLLM imports a transformers 5 name before its own version check.
+        if isinstance(current, ImportError) and (
+            "cannot import name 'PreTrainedConfig' from 'transformers'" in str(current)
+        ):
+            try:
+                if TrueVersion(importlib_version("transformers")).major == 4 and TrueVersion(
+                    importlib_version("vllm")
+                ) >= TrueVersion("0.24"):
+                    return True
+            except (PackageNotFoundError, ValueError):
+                pass
         current = getattr(current, "__cause__", None) or getattr(current, "__context__", None)
     return False
 
@@ -14042,12 +14317,7 @@ def _guard_peft_torchao_dispatcher(original):
         return getattr(importlib.import_module(module_name), name, None)
 
     def _redo_dispatch(classes, args, kwargs):
-        """Upstream's body, with `classes` standing in for the two-class isinstance tuple.
-
-        Arguments are read by POSITION because peft 0.19 renamed the third parameter from
-        `lora_config` to `config`, and forwarded as `target, adapter_name, **kwargs`, which is
-        exactly how peft <= 0.18 builds TorchaoLoraLinear.
-        """
+        """Reads arguments by position because peft 0.19 renamed `lora_config` to `config`."""
         try:
             signature = inspect.signature(original)
             bound = signature.bind(*args, **kwargs)
@@ -14231,6 +14501,40 @@ def fix_transformers_torchao_checkpoint_message():
 
     from_dict.__unsloth_patched__ = True
     TorchAoConfig.from_dict = classmethod(from_dict)
+    return True
+
+
+def fix_peft_seq2seq_generation_hook():
+    """Transformers 5.18 renamed a method (same arguments) that PEFT < 0.22 saves and restores, so T5 / BART adapters raised."""
+    try:
+        from transformers.generation.utils import GenerationMixin
+
+        renamed = GenerationMixin._maybe_prepare_encoder_kwargs_for_generation
+        if TrueVersion(importlib_version("peft")) >= TrueVersion("0.22.0") or hasattr(
+            GenerationMixin, "_prepare_encoder_decoder_kwargs_for_generation"
+        ):
+            return False
+        from peft.peft_model import PeftModelForSeq2SeqLM
+
+        prepare = PeftModelForSeq2SeqLM.prepare_inputs_for_generation
+        arguments = inspect.signature(GenerationMixin.prepare_inputs_for_generation).parameters
+    except Exception:
+        return False
+    # Transformers 5.24 renamed past_key_values: PEFT's prefix would be silently ignored in generate.
+    cache_name = "cache" if "cache" in arguments else "past_key_values"
+
+    @functools.wraps(prepare)
+    def prepare_inputs_for_generation(self, *args, **kwargs):
+        if self.active_peft_config.peft_type not in ("PREFIX_TUNING", "CARTRIDGE"):
+            return prepare(self, *args, **kwargs)
+        kwargs.pop("task_ids", None)
+        inputs = self.base_model_prepare_inputs_for_generation(*args, **kwargs)
+        if kwargs.get("is_first_iteration"):
+            inputs[cache_name] = self.get_prompt(inputs["decoder_input_ids"].shape[0])
+        return inputs
+
+    PeftModelForSeq2SeqLM.prepare_inputs_for_generation = prepare_inputs_for_generation
+    GenerationMixin._prepare_encoder_decoder_kwargs_for_generation = renamed
     return True
 
 
@@ -15157,7 +15461,6 @@ def _make_safe_int_mm(mod, original):
     def safe_int_mm(input: torch.Tensor, mat2: torch.Tensor) -> torch.Tensor:
         if dynamo_is_compiling() or _is_fake_tensor(input):
             if input.device.type == "cpu":
-                # Matmul in int32 is slow on CPU and not supported well by Inductor cpp backend
                 return out_dtype(
                     torch.ops.aten.mm.default, torch.int32, input.float(), mat2.float()
                 )

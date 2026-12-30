@@ -6447,3 +6447,19 @@ def test_repeats_of_a_client_tool_the_turn_does_not_offer_are_collapsed():
         )
     )
     assert [name for name, _ in execute.calls] == ["web_search"]
+
+
+@pytest.mark.parametrize(
+    "said, rounds", [("", 2), ("Let me look at the photo.", 2), ("There are four boats here.", 1)]
+)
+def test_a_question_about_a_photo_is_answered_and_shows_no_call(monkeypatch, said, rounds):
+    names = ["generate_image", "edit_picture", "answer_question"]
+    monkeypatch.setitem(globals(), "_MAKE_LOOP_TOOLS", names)
+    call = '<tool_call>{"name": "answer_question", "arguments": {}}</tool_call>'
+    loop, executed = _make_loop(turns = [[said, call], ["Four ", "boats."]])
+    events = _collect_events(loop)
+    shown = [e["text"] for e in events if e["type"] == "content"]
+    assert executed.calls == [] and executed.offered == [names, []][:rounds]
+    assert not [e for e in events if e["type"] in ("tool_start", "tool_end")]
+    assert "answer_question" not in str(events) and shown[-1].strip()
+    assert shown[-1] == ("Four boats." if rounds == 2 else said)

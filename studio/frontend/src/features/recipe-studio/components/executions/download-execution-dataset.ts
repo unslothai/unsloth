@@ -11,7 +11,7 @@ import { downloadRecipeJobDataset } from "../../api";
 import type { RecipeExecutionRecord } from "../../execution-types";
 import { hasCompleteLocalDataset } from "../../executions/execution-helpers";
 
-/** "started" means a browser download was only triggered. */
+/** "started": a download was only triggered. */
 export type DownloadOutcome = "saved" | "started" | "partial";
 
 function sanitizeFilenameStem(value: string): string {

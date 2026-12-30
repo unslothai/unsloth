@@ -8,6 +8,7 @@ from unsloth import FastLanguageModel
 import torch
 
 import unsloth.models._decode_graphs as G
+from tests.test_decode_cuda_graphs import same_length
 
 cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA only")
 # Unset means on for NVIDIA CUDA and gfx1151 ROCm; other ROCm archs need the flag at 1.
@@ -212,7 +213,7 @@ def _gen(
     tok,
     new = 24,
 ):
-    enc = tok(PROMPTS, return_tensors = "pt", padding = True).to("cuda")
+    enc = same_length(tok(PROMPTS, return_tensors = "pt", padding = True).to("cuda"))
     out = model.generate(
         **enc, max_new_tokens = new, min_new_tokens = new, do_sample = False,
         pad_token_id = tok.pad_token_id, output_logits = True, return_dict_in_generate = True,
@@ -223,8 +224,8 @@ def _gen(
 @rl_default
 @pytest.mark.parametrize("vmm", ["0", "1"])
 def test_plain_generate_on_by_default_bitwise_and_released(runtime, vmm):
-    if not G._STUDIO_DEFAULT_OK:
-        pytest.skip("the plain generate() default stays eager on native Windows")
+    if not G.default_on():
+        pytest.skip("the plain generate() default is off on this system")
     _vmm(runtime, vmm)
     model, tok = _load()
     FastLanguageModel.for_inference(model)
@@ -281,7 +282,7 @@ def test_generate_scope_turns_graphs_on(runtime):
         assert G.enabled() is False
     runtime.delenv(ENV)
     assert G.enabled() is False
-    runtime.setattr(G, "_STUDIO_DEFAULT_OK", False)  # native Windows
+    runtime.setattr(G, "_STUDIO_DEFAULT_OK", False)
     with G.generate_scope():
         assert G.enabled() is False
 
@@ -338,8 +339,8 @@ def test_grpo_generation_uses_graphs_and_releases(runtime, tmp_path, keep):
 
 @rl_default
 def test_out_of_memory_in_the_graph_path_redoes_the_call_eagerly(runtime):
-    if not G._STUDIO_DEFAULT_OK:
-        pytest.skip("the plain generate() default stays eager on native Windows")
+    if not G.default_on():
+        pytest.skip("the plain generate() default is off on this system")
     model, tok = _load()
     FastLanguageModel.for_inference(model)
     runtime.setenv(ENV, "0")
@@ -369,16 +370,16 @@ def test_out_of_memory_in_the_graph_path_redoes_the_call_eagerly(runtime):
 @rl_default
 @pytest.mark.parametrize("vmm", ["0", "1"])
 def test_training_forward_without_for_training_frees_generate_memory(runtime, vmm):
-    if not G._STUDIO_DEFAULT_OK:
-        pytest.skip("the plain generate() default stays eager on native Windows")
+    if not G.default_on():
+        pytest.skip("the plain generate() default is off on this system")
     _vmm(runtime, vmm)
     model, tok = _load()
     FastLanguageModel.for_inference(model)
-    enc = tok(PROMPTS, return_tensors = "pt", padding = True).to("cuda")
+    enc = same_length(tok(PROMPTS, return_tensors = "pt", padding = True).to("cuda"))
     model.generate(**enc, max_new_tokens = 8, do_sample = False, pad_token_id = tok.pad_token_id)
     assert _graph_buffers(model) > 0
     model.train()
-    out = model(**enc, labels = enc.input_ids)
+    out = model(**enc, labels = enc["input_ids"])
     out.loss.backward()
     _assert_training_got_the_memory(model, vmm)
     model.zero_grad(set_to_none = True)
@@ -392,7 +393,7 @@ def test_training_forward_without_for_training_frees_generate_memory(runtime, vm
 
 
 def _gen_tokens(model, tok, prompts, new):
-    enc = tok(prompts, return_tensors = "pt", padding = True).to("cuda")
+    enc = same_length(tok(prompts, return_tensors = "pt", padding = True).to("cuda"))
     out = model.generate(
         **enc, max_new_tokens = new, min_new_tokens = new, do_sample = False,
         pad_token_id = tok.pad_token_id,
@@ -402,8 +403,8 @@ def _gen_tokens(model, tok, prompts, new):
 
 @rl_default
 def test_short_calls_decode_eagerly_and_keep_the_kept_graph(runtime):
-    if not G._STUDIO_DEFAULT_OK:
-        pytest.skip("the plain generate() default stays eager on native Windows")
+    if not G.default_on():
+        pytest.skip("the plain generate() default is off on this system")
     model, tok = _load()
     FastLanguageModel.for_inference(model)
     one, two = PROMPTS[:1], PROMPTS

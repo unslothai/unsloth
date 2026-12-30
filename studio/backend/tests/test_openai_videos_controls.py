@@ -682,6 +682,27 @@ def test_unreadable_reference_audio_is_refused_before_the_switch(
     assert switched["completed"] is False and calls == []
 
 
+def test_reference_audio_without_a_decoder_says_what_to_do(client, backend, monkeypatch):
+    from core.inference import video_minimax_h3
+    from utils.media_tracks import UNREADABLE_SOUND, UnreadableTrack
+
+    def _decode(blob, **_kwargs):
+        raise UnreadableTrack(UNREADABLE_SOUND)
+
+    monkeypatch.setattr(video_minimax_h3, "decode_h3_reference_audio", _decode)
+    _capture(monkeypatch, backend)
+    _switch_to(monkeypatch, "MiniMaxAI/MiniMax-H3", "minimax_h3_ref2va-Q4_K_M.gguf")
+    body = {
+        "prompt": "x",
+        "model": "H3",
+        "reference_images": [_reference_data_url("PNG", "image/png")],
+        "reference_audios": ["data:audio/wav;base64,AAAA"],
+    }
+    resp = client.post("/v1/videos", json = body)
+    assert resp.status_code == 400, resp.json()
+    assert resp.json()["error"]["message"] == f"reference_audios[0]: {UNREADABLE_SOUND}"
+
+
 def test_readable_reference_audio_goes_on_to_the_switch(client, backend, monkeypatch):
     from core.inference import video_minimax_h3
 

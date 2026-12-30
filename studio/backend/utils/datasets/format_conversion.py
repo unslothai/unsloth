@@ -18,6 +18,7 @@ from .remote_images import (
     is_network_share,
     private_sources_allowed,
 )
+from .training_pictures import open_training_picture
 from loggers import get_logger
 
 logger = get_logger(__name__)
@@ -107,6 +108,7 @@ def standardize_chat_format(
             yield example
 
     uniques = collections.defaultdict(list)
+    has_sharegpt_parts = has_chatml_parts = False
     for example in _iter_probe_rows():
         chat_data = example.get(chat_column)
         if not isinstance(chat_data, list) or len(chat_data) == 0:
@@ -114,6 +116,12 @@ def standardize_chat_format(
         for message in chat_data:
             if not isinstance(message, dict):
                 continue
+            has_sharegpt_parts = has_sharegpt_parts or (
+                isinstance(message.get("from"), str) and isinstance(message.get("value"), list)
+            )
+            has_chatml_parts = has_chatml_parts or (
+                isinstance(message.get("role"), str) and isinstance(message.get("content"), list)
+            )
             for key, value in message.items():
                 if type(value) is not str:
                     continue
@@ -123,6 +131,12 @@ def standardize_chat_format(
         role_key = "from"
         content_key = "value"
     elif "role" in uniques and "content" in uniques:
+        role_key = "role"
+        content_key = "content"
+    elif has_sharegpt_parts:
+        role_key = "from"
+        content_key = "value"
+    elif has_chatml_parts:
         role_key = "role"
         content_key = "content"
     elif len(uniques.keys()) == 2:
@@ -191,7 +205,11 @@ def standardize_chat_format(
                     else "user"
                 )
 
-                if is_vlm and original_content is not None:
+                if (
+                    is_vlm
+                    and original_content is not None
+                    and not isinstance(original_content, list)
+                ):
                     original_content = [{"type": "text", "text": original_content}]
 
                 new_message = {
@@ -587,11 +605,8 @@ _MAX_ROW_FETCH_WORKERS = 8
 
 def _fetch_row_image(url):
     from io import BytesIO
-
-    from PIL import Image
-
     fetch = fetch_opted_in_image_bytes if private_sources_allowed() else fetch_untrusted_image_bytes
-    return Image.open(BytesIO(fetch(url))).convert("RGB")
+    return open_training_picture(BytesIO(fetch(url)))
 
 
 def _settle_in_order(rows, task, record, num_workers):
@@ -739,7 +754,6 @@ def convert_to_vlm_format(
     system_column = None,
 ):
     """Returns a list, not a Dataset, so PIL Images are preserved."""
-    from PIL import Image
     from utils.account_context import current_account
     from .format_detection import first_cell
     from .vlm_processing import generate_smart_vlm_instruction
@@ -776,7 +790,7 @@ def convert_to_vlm_format(
 
     def _fetch_repo_image(name):
         if name in _repo_files:
-            return Image.open(_repo_files[name]).convert("RGB")
+            return open_training_picture(_repo_files[name])
         from huggingface_hub import hf_hub_download
         from utils.hf_cache_settings import active_hf_hub_cache
 
@@ -788,7 +802,7 @@ def convert_to_vlm_format(
             cache_dir = active_hf_hub_cache(),
         )
         _repo_files[name] = local_path
-        return Image.open(local_path).convert("RGB")
+        return open_training_picture(local_path)
 
     def _load_image(image_data, fetched = None):
         if isinstance(image_data, str):
@@ -796,7 +810,7 @@ def convert_to_vlm_format(
                 return fetched if fetched is not None else _fetch_row_image(image_data)
             if _image_lookup is not None and image_data in _image_lookup:
                 return fetched if fetched is not None else _fetch_repo_image(image_data)
-            return Image.open(_own_image_path(image_data, account)).convert("RGB")
+            return open_training_picture(_own_image_path(image_data, account))
         if image_data is None:
             raise ValueError("Row has no image")
         return image_data
@@ -1339,8 +1353,12 @@ def _opened_paths(text, audio = False):
         _refuse_media(text)
     yield path
     # ffmpeg opens the rest of the URI undecoded.
-    if audio and path != text and not re.match(r"/+[A-Za-z][:|]", text[7:]):
-        yield text[7:]
+    if audio and path != text:
+        if not re.match(r"/+[A-Za-z][:|]", text[7:]):
+            yield text[7:]
+        # Windows folds the text as written, so it can open another file.
+        elif re.search(r"[\\/]\.\.[. ]*[\\/]", text):
+            _refuse_media(text)
 
 
 def _refuse_inline_playlist(uri):
@@ -1565,10 +1583,10 @@ def convert_sharegpt_with_images_to_vlm_format(
     system_column = None,
     tokenizer = None,
 ):
-    from PIL import Image
     from tqdm import tqdm
     from utils.account_context import current_account
     from .chat_templates import _row_tools, accepted_tool_turns
+    from .format_detection import is_text_chat
 
     account = current_account()
     own_tokens = [getattr(tokenizer, name, None) for name in ("image_token", "boi_token")]
@@ -1622,15 +1640,15 @@ def convert_sharegpt_with_images_to_vlm_format(
                     cache_dir = active_hf_hub_cache(),
                 )
                 _repo_files[image_data] = local_path
-                return Image.open(local_path).convert("RGB")
+                return open_training_picture(local_path)
             else:
-                return Image.open(_own_image_path(image_data, account)).convert("RGB")
+                return open_training_picture(_own_image_path(image_data, account))
         if isinstance(image_data, dict) and ("bytes" in image_data or "path" in image_data):
             if image_data.get("bytes"):
                 from io import BytesIO
-                return Image.open(BytesIO(image_data["bytes"])).convert("RGB")
+                return open_training_picture(BytesIO(image_data["bytes"]))
             if image_data.get("path"):
-                return Image.open(_own_image_path(image_data["path"], account)).convert("RGB")
+                return open_training_picture(_own_image_path(image_data["path"], account))
         raise ValueError(f"Cannot resolve image: {type(image_data)}")
 
     _reader = cell_reader(dataset, image_column, _resolve_image)
@@ -1642,7 +1660,15 @@ def convert_sharegpt_with_images_to_vlm_format(
         marker_count = sum(text.count("<image>") for text in texts if isinstance(text, str))
         is_image_list = isinstance(image_data, list)
         if is_image_list:
-            if marker_count not in (0, len(image_data)) or not (image_data or first_image is None):
+            missing = not image_data and first_image is not None
+            if missing and (messages_column, image_column) == ("messages", "images"):
+                # In TRL's columns an empty list is a chat without pictures, not a missing one.
+                missing = not is_text_chat(conversation) or not any(
+                    _chatml_role(turn.get("from") or turn.get("role")) == "assistant"
+                    and str(text or "").strip()
+                    for turn, text in zip(conversation, texts)
+                )
+            if missing or marker_count not in (0, len(image_data)):
                 raise ValueError(
                     f"Image list has {len(image_data)} images but conversation has "
                     f"{marker_count} <image> placeholders"
@@ -1703,15 +1729,16 @@ def convert_sharegpt_with_images_to_vlm_format(
 
     logger.info(f"🔄 Converting {total} samples from ShareGPT+image format...")
     converted_list = PictureKeeper()
-    failed_count = 0
+    failed_count = text_count = 0
     first_failure = ""
 
     def _record(row, future):
-        nonlocal failed_count, first_failure
+        nonlocal failed_count, first_failure, text_count
         try:
             converted_list.add(
                 future.result() if future is not None else _convert_single_sample(*row)
             )
+            text_count += first_image is not None and row[1][image_column] == []
         except Exception as e:
             failed_count += 1
             if failed_count == 1:
@@ -1746,10 +1773,19 @@ def convert_sharegpt_with_images_to_vlm_format(
     if failed_count > 0:
         logger.info(f"⚠️ Skipped {failed_count}/{total} ({failed_count*100//total}%) samples")
 
+    if text_count > 0:
+        logger.info(f"{text_count}/{total} samples have an empty image list and train as text only")
+
     if len(converted_list) == 0:
         raise ValueError(
             f"All {total} samples failed during ShareGPT+image conversion — "
             f"no usable samples found.{first_failure}"
+        )
+
+    if first_image is not None and text_count == len(converted_list):
+        raise ValueError(
+            f"None of the {failed_count} samples with an image could be used, "
+            f"only text chats are left.{first_failure}"
         )
 
     logger.info(f"✅ Converted {len(converted_list)}/{total} samples")
@@ -1774,7 +1810,7 @@ def convert_llava_to_vlm_format(dataset, system_column = None):
 
     def _own_picture(image):
         if isinstance(image, str):
-            return Image.open(_own_image_path(image, account)).convert("RGB")
+            return open_training_picture(_own_image_path(image, account))
         return image
 
     def _convert_single_sample(sample, index = None):

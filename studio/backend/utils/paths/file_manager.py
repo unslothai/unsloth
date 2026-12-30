@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Local file manager kind, reported by /api/health; loopback alone is not enough to reveal files."""
+"""File manager kind for /api/health; loopback alone is not enough to reveal files."""
 
 from __future__ import annotations
 

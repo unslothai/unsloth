@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+from core.inference import llama_cpp
 from core.inference.llama_cpp import LlamaCppBackend
 from models.inference import ChatCompletionRequest, ChatCountTokensRequest
 from routes import inference as inf
@@ -128,7 +129,7 @@ def test_a_failed_count_leaves_them_out(monkeypatch, model):
         raise RuntimeError("no count")
 
     monkeypatch.setattr(LlamaCppBackend, "count_chat_tokens", fail)
-    assert _kept(model._with_thoughts_that_fit({"messages": _chat(0)})) is False
+    assert _kept(llama_cpp._with_thoughts_that_fit(model, {"messages": _chat(0)})) is False
 
 
 @pytest.mark.parametrize("url, kept", [("[image]", False), (None, True)])
@@ -137,7 +138,7 @@ def test_a_picture_is_priced_not_taken_for_its_text(monkeypatch, model, url, kep
     chat = _chat(-900)
     if url:
         chat[2]["content"] = [{"type": "image_url", "image_url": {"url": url}}]
-    assert _kept(model._with_thoughts_that_fit({"messages": chat})) is kept
+    assert _kept(llama_cpp._with_thoughts_that_fit(model, {"messages": chat})) is kept
 
 
 SWITCH = (
@@ -290,8 +291,6 @@ def test_tags_that_do_not_fit_go_with_the_switch_of_mlx(monkeypatch, room, kept)
 
 
 def test_the_token_count_of_the_page_follows_the_switch(monkeypatch, model):
-    from core.inference import llama_cpp
-
     asked = []
     monkeypatch.setattr(
         LlamaCppBackend,

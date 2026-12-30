@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { cjk } from "@/lib/cjk-emphasis";
+import { normalizeEscapedInlineMath } from "@/lib/escaped-inline-math";
 import { withLiteralUnknownTags } from "@/lib/markdown-data-images";
 import { markdownPluginNeeds } from "@/lib/markdown-plugins";
 import { openLink } from "@/lib/open-link";
@@ -63,8 +64,10 @@ type MarkdownPreviewProps = {
   inert?: boolean;
   /** Parse on an idle callback so large documents don't block the UI. */
   defer?: boolean;
-  inlineMath?: boolean;
+  /** "tex" draws \(…\) and \[…\] too; in a notebook those are escaped brackets. */
+  inlineMath?: boolean | "tex";
   pictures?: Record<string, string>;
+  remarkPlugins?: ComponentProps<typeof Streamdown>["remarkPlugins"];
 };
 
 function MarkdownPreviewImpl({
@@ -75,9 +78,16 @@ function MarkdownPreviewImpl({
   defer = false,
   inlineMath = false,
   pictures,
+  remarkPlugins,
 }: MarkdownPreviewProps): ReactElement {
-  const dollars = inlineMath && written.includes("$");
-  const markdown = useMemo(() => (dollars ? withDollarMath(written) : written), [dollars, written]);
+  const dollars =
+    inlineMath === "tex"
+      ? /\$|\\[([]/.test(written)
+      : inlineMath && written.includes("$");
+  const markdown = useMemo(() => {
+    if (!dollars) return written;
+    return withDollarMath(inlineMath === "tex" ? normalizeEscapedInlineMath(written) : written);
+  }, [dollars, inlineMath, written]);
   const plugins = useMemo<MarkdownPlugins>(() => {
     const needs = markdownPluginNeeds(markdown);
     const next: MarkdownPlugins = { cjk };
@@ -122,6 +132,7 @@ function MarkdownPreviewImpl({
         <Streamdown
           mode="static"
           plugins={plugins}
+          remarkPlugins={remarkPlugins}
           rehypePlugins={REHYPE_PLUGINS}
           components={components}
           icons={MARKDOWN_TABLE_ICONS}

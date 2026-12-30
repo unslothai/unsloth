@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Optional, Union
 
 from .diffusion_nvfp4_flag import nvfp4_blocked, without_nvfp4
+from .fast_model_names import FULL_LENGTH_STEPS, fast_name_steps
 from .family_name_match import model_identity, normalize_family_name, token_in_name, token_length
 from .family_profile import AutoPrefer, ConvRotSpec, FamilyProfile, UntiledVae
 
@@ -197,7 +198,6 @@ class VideoFamily:
     default_guidance: float = 4.0
     default_num_frames: int = 121
     default_fps: int = 24
-    # Neither set = the rate is fixed.
     fps_range: Optional[tuple[int, int]] = None
     fps_choices: tuple[int, ...] = ()
     frame_step: int = 8
@@ -235,7 +235,7 @@ class VideoFamily:
     gguf_default_subdir: Optional[str] = None
     gguf_root_label: Optional[str] = None
     te_prequant_repos: tuple[tuple[str, str, str], ...] = field(default_factory = tuple)
-    # Scheme used when text_encoder_quant is unset; must be family-hosted, else the default costs a dense download.
+    # Scheme used when text_encoder_quant is unset; must be family-hosted, or the default downloads dense.
     te_quant_auto: Optional[str] = None
     # Encoders the automatic text-encoder quant pick casts; empty = every present encoder.
     te_quant_auto_encoders: tuple[str, ...] = ()
@@ -266,6 +266,7 @@ class VideoFamily:
     ui_default_resolution: Optional[tuple[int, int]] = None
     accepts_last_frame: bool = True
     i2v_pipeline_class: Optional[str] = None
+    native_frames: tuple[str, ...] = ()
     # False: the pipeline fits the first frame itself, so Studio passes the source image.
     i2v_fits_first_frame: bool = True
     i2v_pipeline_config: tuple[tuple[str, object], ...] = field(default_factory = tuple)
@@ -343,7 +344,7 @@ _COSMOS3_CONDITIONED_RE = (
 )
 _COSMOS3_CONDITIONED_REFUSAL = (
     "This Cosmos3 checkpoint is a Policy, Sim or Transfer build. Those need action or control inputs (and their own "
-    "Diffusers pipelines) that Studio's Video page does not provide. Load nvidia/Cosmos3-Nano or nvidia/Cosmos3-Edge "
+    "Diffusers pipelines) that Unsloth Studio's Video page does not provide. Load nvidia/Cosmos3-Nano or nvidia/Cosmos3-Edge "
     "(or their -FP8 builds) instead."
 )
 _COSMOS3_UNSUPPORTED = (
@@ -544,7 +545,7 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         resolution_multiple = 64,
         resolution_presets = ((1280, 704), (704, 1280), (960, 512), (768, 512)),
         bf16_components_gb = (42.0, 23.9, 9.2),
-        # Keyed on the diffusers pack: only a pipeline load seeds a hosted DiT, and the pack never loads its dev DiT.
+        # Keyed on the diffusers pack: only a pipeline load seeds a hosted DiT; the pack never loads its own.
         prequant_variant_repos = (
             ("lightricks/ltx-2.5-diffusers", "int8", "unsloth/LTX-2.5-FP8"),
             ("lightricks/ltx-2.5-diffusers", "fp8", "unsloth/LTX-2.5-FP8"),
@@ -817,7 +818,6 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         bf16_components_gb = (16.6, 14.8, 2.4),
         te_prequant_repos = (("fp8", "text_encoder", "unsloth/HunyuanVideo-1.5-FP8"),),
         te_quant_auto = "fp8",
-        # The ByT5 glyph encoder (text_encoder_2) stays dense under the default.
         te_quant_auto_encoders = ("text_encoder",),
         fp16_guard = "native",
         cudnn_benchmark = False,
@@ -948,6 +948,11 @@ _H3_IMAGE_NOT_VIDEO = (
     "instead."
 )
 _UNSUPPORTED_VIDEO_CHECKPOINTS: tuple[tuple[str, str], ...] = (
+    (
+        r"(?:^|[/\\])pika[-_ .]h3[-_ .]flex(?:[-_ .]turbo[-_ .]lora)?[/\\]*$",
+        "Pika H3 Flex is an add-on (LoRA) for MiniMax-H3, not a model of its own: loaded by itself it would run "
+        "without the add-on. Load MiniMaxAI/MiniMax-H3 and add this repo under LoRAs.",
+    ),
     (
         r"(?:^|[/\\])(?=[^/\\]*minimax[-_ .]?h3[-_ .]?image)[^/\\]*[/\\]*$",
         _H3_IMAGE_NOT_VIDEO,
@@ -1164,9 +1169,14 @@ def video_family_capabilities(
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     # Idle status must not import torch, so provisional and measured catalogs are cached separately.
     from .diffusion_device import resolve_diffusion_device_target
+    from .torch_free import torch_absent
 
     device = resolve_diffusion_device_target().device if detect_device else None
     available = pipeline_available_video_families(device = device)
+    if torch_absent():
+        from .video_sd_cpp import native_family_names
+        native = (*native_family_names(), "minimax-h3")
+        available = tuple(fam for fam in available if fam.name in native)
     return (
         tuple(fam.name for fam in available),
         tuple(fam.name for fam in available if fam.modular_workflow),
@@ -1176,7 +1186,7 @@ def video_family_capabilities(
 def unloaded_video_status() -> dict:
     from utils.hardware import hardware as hw
     supported, modular = video_family_capabilities(
-        detect_device = hw.DEVICE is not None and hw.DETECTION_COMPLETE.is_set()
+        detect_device = hw.DEVICE is not None and hw.torch_was_asked()
     )
     return {"supported_families": list(supported), "modular_families": list(modular)}
 
@@ -1195,11 +1205,11 @@ def resolve_video_base_repo(
 
 
 def _prequant_base_key(repo_id: Optional[str]) -> str:
-    """prequant_variant_repos lookup key: the lowercased upstream id, which a video base's unsloth mirror maps to."""
+    """prequant_variant_repos lookup key: the lowercased upstream id; a video base's mirror maps to it."""
     text = (repo_id or "").strip()
     try:
         from .diffusion_families import canonical_base
-    except Exception:  # noqa: BLE001 -- the fold is an addition; the plain key is the old behaviour
+    except Exception:  # the fold is an addition; the plain key is the old way
         return text.lower()
     return canonical_base(text).strip().lower()
 
@@ -1254,7 +1264,7 @@ def video_family_prequant_task_specific(fam: VideoFamily, scheme: str, task: str
     try:
         from .diffusion_families import family_prequant_filename
         specific = family_prequant_filename(fam, scheme, task = wanted)
-    except Exception:  # noqa: BLE001 -- a bad table is "no artifact", never a 500
+    except Exception:  # a bad table is "no artifact", never a 500
         return False
     return specific is not None and specific != family_prequant_filename(fam, scheme)
 
@@ -1310,7 +1320,7 @@ def snap_num_frames(fam: VideoFamily, num_frames: int) -> int:
 
 def snap_video_size(fam: VideoFamily, width: int, height: int) -> tuple[int, int]:
     multiple = max(1, fam.resolution_multiple)
-    snap = lambda v: max(multiple, (max(1, v) // multiple) * multiple)  # noqa: E731
+    snap = lambda v: max(multiple, (max(1, v) // multiple) * multiple)
     return snap(width), snap(height)
 
 
@@ -1408,7 +1418,7 @@ def validate_video_request_shape(
             ceiling = min(ceiling, int(fam.max_num_frames))
         floor = max(offset, int(fam.min_num_frames))
         if count < offset or (count - offset) % step != 0:
-            # Computed from the lattice, since snap_num_frames floors for some families and ceils for others.
+            # From the lattice, not snap_num_frames, which floors for some families and ceils for others.
             below = offset + max(0, (count - offset) // step) * step
             above = below + step
             loadable = [n for n in (below, above) if floor <= n <= ceiling]
@@ -1433,20 +1443,24 @@ def validate_video_request_shape(
 
 def video_family_accepts_first_frame(fam: VideoFamily) -> bool:
     return bool(
-        getattr(fam, "supports_keyframes", False) or getattr(fam, "i2v_pipeline_class", None)
+        getattr(fam, "supports_keyframes", False)
+        or getattr(fam, "i2v_pipeline_class", None)
+        or "first" in (getattr(fam, "native_frames", None) or ())
     )
 
 
 def video_family_accepts_last_frame(fam: VideoFamily) -> bool:
+    if "last" in (getattr(fam, "native_frames", None) or ()):
+        return True
     return bool(getattr(fam, "supports_keyframes", False)) and bool(
         getattr(fam, "accepts_last_frame", True)
     )
 
 
 def video_family_uses_i2v_pipeline(fam: VideoFamily) -> bool:
-    return bool(getattr(fam, "i2v_pipeline_class", None)) and not getattr(
-        fam, "supports_keyframes", False
-    )
+    return bool(
+        getattr(fam, "i2v_pipeline_class", None) or getattr(fam, "native_frames", None)
+    ) and not getattr(fam, "supports_keyframes", False)
 
 
 def _identifier_blob(identifiers: tuple[Optional[str], ...]) -> list[str]:
@@ -1546,9 +1560,8 @@ def validate_video_keyframe_conditioning(
         raise ValueError(f"{fam.name} animates from a first frame only; it takes no last frame.")
     if h3_task == H3_TASK_REFERENCES:
         raise ValueError(
-            "The MiniMax-H3 checkpoint is the Ref2VA partition, which conditions on references "
-            "rather than keyframes. Load a minimax_h3_fl2va checkpoint to generate from a first "
-            "or last frame."
+            "This MiniMax-H3 is loaded for references, so it cannot start or end on a picture. "
+            "Load MiniMax-H3 for first and last frames (fl2va), or send the picture as a reference."
         )
 
 
@@ -1623,18 +1636,17 @@ def validate_video_reference_conditioning(
     if not has_references:
         if h3_task == H3_TASK_REFERENCES:
             raise ValueError(
-                "The MiniMax-H3 checkpoint is the Ref2VA partition, which generates from "
-                "references. Add at least one reference image or video, or load a "
-                "minimax_h3_fl2va checkpoint for text-to-video."
+                "This MiniMax-H3 is loaded for references. Add at least one reference picture or "
+                "video, or load MiniMax-H3 for first and last frames (fl2va) to make a clip from "
+                "text."
             )
         return
     if not fam.supports_references:
         raise ValueError(f"{fam.name} takes no reference images, videos or audio.")
     if h3_task != H3_TASK_REFERENCES:
         raise ValueError(
-            "The MiniMax-H3 checkpoint is the FL2VA partition, which conditions on keyframes "
-            "rather than references. Load a minimax_h3_ref2va checkpoint to generate from "
-            "references."
+            "This MiniMax-H3 is loaded for first and last frames, so it takes no references. "
+            "Load MiniMax-H3 for references (ref2va)."
         )
     policy = (reference_image_size or H3_REF_SIZE_MATCH).strip().lower()
     if policy not in (H3_REF_SIZE_MATCH, H3_REF_SIZE_MAX):
@@ -1681,6 +1693,7 @@ _NAME_SEGMENT_DEFAULT_KEYS = frozenset(
 _FAMILY_SCOPED_DEFAULT_KEYS = {"pdd": "minimax-h3"}
 
 
+@functools.lru_cache(maxsize = 512)
 def default_video_generation_params(
     *identifiers: Optional[str],
     fallback: tuple[int, float] = (40, 4.0),
@@ -1689,16 +1702,46 @@ def default_video_generation_params(
     if family == LTX25_FAMILY:
         return LTX25_DEV_DEFAULTS if ltx25_is_dev(*identifiers) else LTX25_DISTILLED_DEFAULTS
     variant = video_generation_variant(*identifiers, family = family)
-    for key, steps, guidance in _VIDEO_GENERATION_DEFAULTS:
-        if key == variant:
-            return steps, guidance
-    return fallback
+    if variant == "ltx" and _ltx_named_version(*identifiers) == "2.3":
+        recipe = LTX23_DEV_DEFAULTS
+    else:
+        recipe = next(
+            (row[1:] for row in _VIDEO_GENERATION_DEFAULTS if row[0] == variant), fallback
+        )
+    if variant is not None and recipe[0] < FULL_LENGTH_STEPS:
+        return recipe
+    steps = fast_name_steps("video", identifiers, _names_video_model)
+    return recipe if steps is None else (steps, 1.0)
 
 
+@functools.lru_cache(maxsize = 1)
+def unlisted_video_families() -> tuple[VideoFamily, ...]:
+    return tuple(fam for fam in _FAMILIES if video_generation_variant(fam.name) is None)
+
+
+def _names_video_model(segment: str) -> bool:
+    folded = normalize_family_name(segment)
+    return video_generation_variant(segment) is not None or any(
+        fam.name in folded for fam in unlisted_video_families()
+    )
+
+
+# Lightricks' LTX_2_3_PARAMS (ltx-pipelines utils/constants.py) has 30 steps; its guidance 3 looked worse than 4.
+LTX23_DEV_DEFAULTS: tuple[int, float] = (30, 4.0)
 LTX25_DISTILLED_DEFAULTS: tuple[int, float] = (8, 1.0)
 LTX25_DEV_DEFAULTS: tuple[int, float] = (30, 3.0)
 _LTX25_DEV = re.compile(r"(?<![a-z0-9])(?:dev|full|sft)(?![a-z0-9])|transformer_full")
 _LTX25_DISTILLED = re.compile(r"(?<![a-z0-9])distill")
+
+
+def _ltx_named_version(*identifiers: Optional[str]) -> Optional[str]:
+    """The pick comes before its base repo, and a file name before the folders it lies in."""
+    for identifier in identifiers:
+        for segment in reversed(re.split(r"[\\/]", model_identity(identifier))):
+            version = ltx_name_version(segment)
+            if version is not None:
+                return version
+    return None
 
 
 def ltx25_is_dev(*identifiers: Optional[str]) -> bool:

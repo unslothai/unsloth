@@ -75,7 +75,7 @@ export function MultiModelPanel(): ReactElement | null {
     try {
       window.localStorage.setItem(PANEL_OPEN_KEY, next ? "1" : "0");
     } catch {
-      // Not persisted; the choice still holds for this visit.
+      // Not persisted; choice holds for this visit.
     }
   };
 
@@ -83,7 +83,7 @@ export function MultiModelPanel(): ReactElement | null {
     setBusy(true);
     setError(null);
     try {
-      // "fit" never evicts a model to make room for another.
+      // "fit" never evicts a model to fit another.
       const saved = await updateMultiModelMode(
         next ? "fit" : "off",
         SAVE_FAILED,
@@ -109,7 +109,7 @@ export function MultiModelPanel(): ReactElement | null {
       <div className="flex flex-col">
         <SettingsRow
           label="Load multiple models"
-          // Always shown so options are readable; while off they are inert.
+          // Always shown so options are readable; inert while off.
           disclosure={{ open: panelOpen, onToggle: togglePanel }}
           hint="Keep several models loaded at once. Off: loading a chat, speech, image or video model unloads the other ones."
           below={

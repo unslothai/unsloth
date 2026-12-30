@@ -41,7 +41,7 @@ function nextFrame(): Promise<void> {
   });
 }
 
-/** Call after show(): ends the GPU startup watch. */
+/** Call after show(): ends GPU startup watch. */
 export async function notifyRendererReady(): Promise<void> {
   if (!isTauri) return;
   try {
@@ -50,6 +50,6 @@ export async function notifyRendererReady(): Promise<void> {
     const { invoke } = await import("@tauri-apps/api/core");
     await invoke("renderer_ready");
   } catch {
-    // Older shells lack this command.
+    // Older shells lack it
   }
 }

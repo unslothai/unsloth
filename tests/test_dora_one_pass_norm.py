@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DoRA's one pass row norm (unsloth/kernels/dora_norm.py) against float64, on the CPU through Triton's interpreter:
-packed NF4 (flat and double quantized) and dense 16-bit weights, split and unsplit sums, sizes that do not fill a
-tile, and shapes it has to leave to the factored norm. TRITON_INTERPRET must be set before triton imports, so the
-check runs in a subprocess."""
+"""DoRA one pass row norm vs float64; subprocess since TRITON_INTERPRET must precede triton."""
 
 import importlib.util
 import os
@@ -153,3 +150,38 @@ def test_switch_cpu_and_failure_keep_the_factored_norm(dora_mod, monkeypatch):
         warnings.simplefilter("error")
         assert _call(dora_mod)[0] is None  # not tried again
     assert dora_mod.STATS["one_pass"] == 0
+
+
+@pytest.mark.parametrize(
+    "capability, rows", [((7, 0), 32), ((7, 2), 0), ((7, 5), 32), ((8, 0), 64), ((9, 0), 64)]
+)
+def test_rows_per_program_by_card_generation(monkeypatch, capability, rows):
+    pytest.importorskip("unsloth")
+    import unsloth.kernels.dora_norm as dora_norm
+
+    asked, launched = [], []
+    dora_norm._rows_per_program.cache_clear()
+    monkeypatch.setattr(
+        torch.cuda, "get_device_capability", lambda device = None: asked.append(device) or capability
+    )
+    monkeypatch.setattr(torch.cuda, "device", lambda device: torch.no_grad())
+    monkeypatch.setattr(torch, "empty", lambda *a, **k: torch.zeros(()))
+    monkeypatch.setattr(
+        dora_norm,
+        "launch",
+        lambda kernel, grid, args, n, constants, *a, **k: launched.append((grid, constants)),
+    )
+
+    class OnCard(torch.Tensor):
+        device = torch.device("cuda", 0)
+
+    weight = torch.zeros(4096, 256, dtype = torch.float16).as_subclass(OnCard)
+    A, B = torch.zeros(16, 256), torch.zeros(4096, 16)
+    out = [dora_norm.dora_row_norm(weight, A, B, 1.0, torch.float32) for _ in range(2)]
+    if rows:
+        grid, constants = launched[0]
+        assert constants["BLOCK_N"] == rows and grid[0] == 4096 // rows
+    else:
+        assert out == [None, None] and not launched
+    assert len(asked) == 1
+    dora_norm._rows_per_program.cache_clear()

@@ -18,8 +18,8 @@ pub use types::{DesktopPreflightDisposition, DesktopPreflightResult, ExternalBac
 #[cfg(test)]
 pub(crate) use version::DESKTOP_MANAGEABILITY_VERSION;
 pub(crate) use version::{
-    backend_version_stale_reason, expected_backend_version, DESKTOP_BACKEND_MANAGEABILITY_VERSION,
-    DESKTOP_PROTOCOL_VERSION,
+    backend_version_stale_reason, compare_versions, expected_backend_version, parse_version,
+    DESKTOP_BACKEND_MANAGEABILITY_VERSION, DESKTOP_PROTOCOL_VERSION,
 };
 
 #[cfg(test)]
@@ -252,6 +252,42 @@ pub async fn attached_backend_port() -> Option<u16> {
     }
 }
 
+pub async fn launch_starts_managed_backend() -> bool {
+    #[cfg(target_os = "linux")]
+    if crate::linux_gpu_supervisor::supervised() {
+        // An Error 71 relaunch cannot take over a child still starting.
+        return false;
+    }
+    if !matches!(
+        crate::desktop_backend_owner::verified_owned_backend_metadata(),
+        Ok(crate::desktop_backend_owner::VerifiedOwnedBackendMetadata::Decided(
+            OwnedBackendProbe::NoMetadata
+        ))
+    ) {
+        return false;
+    }
+
+    // Leave any listener (and any uncertainty) to the window's normal discovery.
+    let mut ports = crate::desktop_backend_owner::desktop_candidate_ports();
+    if let Some(listening) = crate::tcp_listeners::loopback_listening_ports() {
+        return !ports.any(|port| listening.contains(&port));
+    }
+    let idle = async {
+        for port in ports {
+            let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+            if !matches!(tokio::net::TcpStream::connect(address).await,
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused)
+            {
+                return false;
+            }
+        }
+        true
+    };
+    tokio::time::timeout(std::time::Duration::from_millis(100), idle)
+        .await
+        .unwrap_or(false)
+}
+
 pub async fn desktop_preflight_result_with_state(
     state: &crate::process::BackendState,
 ) -> Result<(DesktopPreflightResult, Option<(u64, bool)>), String> {
@@ -271,6 +307,9 @@ pub async fn desktop_preflight_result_with_state(
     );
 
     if let Some(snapshot) = crate::process::owned_backend_snapshot(state)? {
+        if snapshot.awaiting_window {
+            return Ok((choose_preflight(managed, BackendProbe::Missing), None));
+        }
         match crate::desktop_backend_owner::probe_owned_backend_state(
             snapshot.owner,
             snapshot.port,
@@ -700,6 +739,18 @@ mod tests {
             assert_eq!(
                 backend_version_outdated_reason(version, "2026.8.5").as_deref(),
                 Some(reason)
+            );
+        }
+        for older in ["2026.8.5-rc2", "2026.8.5rc2"] {
+            assert_eq!(
+                backend_version_outdated_reason(Some(older), "2026.8.5-rc10").as_deref(),
+                Some("desktop_backend_version_outdated"),
+                "{older}"
+            );
+            assert_eq!(
+                backend_version_outdated_reason(Some("2026.8.5-rc10"), older),
+                None,
+                "{older}"
             );
         }
         assert_eq!(expected_backend_version(), MIN_DESKTOP_BACKEND_VERSION);
@@ -1136,7 +1187,12 @@ exit 1
         assert!(matches!(probe_managed_bin(bin.clone()).await, ManagedProbe::Ready { .. }));
 
         fs::write(&calls, "").unwrap();
-        install_launch_cli_probe(bin.clone());
+        let (started, receipt) = tokio::sync::oneshot::channel();
+        install_launch_cli_probe(bin.clone(), async move { started.send(()).unwrap() });
+        tokio::time::timeout(std::time::Duration::from_secs(10), receipt)
+            .await
+            .expect("a warm launch must not wait for the window")
+            .unwrap();
         assert!(matches!(probe_managed_bin(bin.clone()).await, ManagedProbe::Ready { .. }));
         assert_eq!(fs::read_to_string(&calls).unwrap(), "-h\n");
 
@@ -1146,13 +1202,15 @@ exit 1
 
         fs::write(&modeh, "broken").unwrap();
         fs::write(&calls, "").unwrap();
-        install_launch_cli_probe(bin.clone());
+        let (started, receipt) = tokio::sync::oneshot::channel();
+        install_launch_cli_probe(bin.clone(), async move { started.send(()).unwrap() });
         assert!(matches!(probe_managed_bin(bin.clone()).await, ManagedProbe::Stale { .. }));
         assert_eq!(fs::read_to_string(&calls).unwrap(), "-h\n-h\n");
+        assert!(receipt.await.is_err());
 
         fs::remove_file(&modeh).unwrap();
         let other = fake_cli("launch-help-other", "#!/bin/sh\nexit 0\n");
-        install_launch_cli_probe(other.bin.clone());
+        install_launch_cli_probe(other.bin.clone(), async {});
         fs::write(&calls, "").unwrap();
         assert!(matches!(probe_managed_bin(bin.clone()).await, ManagedProbe::Ready { .. }));
         assert_eq!(fs::read_to_string(&calls).unwrap(), "-h\n");
@@ -1194,7 +1252,9 @@ exit 1
         let ready = |probe: ManagedProbe| matches!(probe, ManagedProbe::Ready { .. });
 
         // Miss at launch: asked before any preflight, which then starts no Python.
-        install_launch_cli_probe_like_setup(bin.clone());
+        let (started, receipt) = tokio::sync::oneshot::channel();
+        install_launch_cli_probe(bin.clone(), async move { started.send(()).unwrap() });
+        assert!(receipt.await.is_err());
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while capability_calls() == 0 && std::time::Instant::now() < deadline {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;

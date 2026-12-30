@@ -18,6 +18,7 @@ import torch
 
 os.environ.setdefault("UNSLOTH_COMPILE_DISABLE", "1")
 import unsloth.models.rl_replacements as rl
+from tests._flag_blind import flag_blind
 
 fused_linear = pytest.importorskip("unsloth_zoo.fused_losses.fused_linear")
 
@@ -144,8 +145,7 @@ def _run(
     for m in (policy, ref):
         if not hasattr(m, "warnings_issued"):
             m.warnings_issued = {}
-        if honour:
-            _honour_hidden_states(m)
+        (_honour_hidden_states if honour else flag_blind)(m)
     tok = AutoTokenizer.from_pretrained(TINY)
     cfg = module.BCOConfig(
         output_dir = "/tmp/_unsloth_bco_test",

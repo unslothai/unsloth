@@ -57,6 +57,7 @@ from core.inference.stt_sidecar import (
     _claim_stt_repository,
     _close_connection_on_cancel,
     _decode_audio_bounded,
+    plain_wav,
     _fallback_revisions,
     _known_whisper_languages,
     _prepare_stt_cache_for_http,
@@ -68,6 +69,7 @@ from core.inference.stt_sidecar import (
     normalize_whisper_language,
 )
 from utils import gpu_stop
+from utils.native_parts import is_installed
 from utils.prebuilt.child_env import isolate_home, scrub_env, wsl_system_rocm_lib_dirs
 from utils.prebuilt.runtime_libs import dedupe_existing_dirs, oneapi_lib_dirs
 from utils.prebuilt.whisper_layout import lookup_marker
@@ -296,9 +298,7 @@ def unavailable_reason() -> Optional[str]:
         return "incomplete"
     if runtime_inference_failure() is not None:
         return "failed"
-    try:
-        import av  # noqa: F401
-    except Exception:
+    if not is_installed("av"):
         # No PyAV means every transcription 501s on decode.
         return "incomplete"
     return None
@@ -378,7 +378,9 @@ def _whisper_server_child_env(binary: str) -> dict[str, str]:
             env.setdefault("HSA_ENABLE_DXG_DETECTION", "1")
     existing = [p for p in env.get(var, "").split(os.pathsep) if p]
     env[var] = os.pathsep.join(_dedupe_existing_dirs([*lead, *existing, *vendored_cuda_dirs]))
-    return env
+    from core.inference.llama_cpp import keep_vulkan_kernels
+
+    return keep_vulkan_kernels(env, binary)
 
 
 def is_model_downloaded(model: Optional[str]) -> bool:
@@ -522,10 +524,12 @@ def _supports_request_path(binary: str) -> bool:
 
 
 def _pcm_to_wav_bytes(decoded_audio) -> bytes:
-    import numpy as np
-
-    clipped = np.clip(decoded_audio, -1.0, 1.0)
-    pcm16 = (clipped * 32767.0).astype("<i2")
+    if isinstance(decoded_audio, memoryview):
+        pcm16 = decoded_audio
+    else:
+        import numpy as np
+        clipped = np.clip(decoded_audio, -1.0, 1.0)
+        pcm16 = (clipped * 32767.0).astype("<i2")
     buf = io.BytesIO()
     with wave.open(buf, "wb") as w:
         w.setnchannels(1)
@@ -622,7 +626,7 @@ class GgmlSttSidecar:
             gpu_stop.wake_card_if_it_worked(process.pid)
 
     def _holds_expected_model(self, expected: Optional[str]) -> bool:
-        """Compared under the lock: another surface may switch the resident model before the release arrives."""
+        """Compared under the lock: another surface may switch the model before the release arrives."""
         if expected is None:
             return True
         current = self._model_id
@@ -849,7 +853,7 @@ class GgmlSttSidecar:
                     "The local transcription runtime exited before becoming "
                     "ready; the model file may be corrupt or unsupported."
                 )
-            # Probe twice: a process that won the bind race would otherwise receive the user's microphone audio.
+            # Probe twice: a process that won the bind race would receive the user's microphone audio.
             if GgmlSttSidecar._probe_is_whisper_server(process, port, route) and (
                 GgmlSttSidecar._probe_is_whisper_server(process, port, route)
             ):
@@ -907,7 +911,7 @@ class GgmlSttSidecar:
                     f"Language '{language}' is not supported by STT model '{model_id}'."
                 )
         self._ensure_model_downloaded(model_id)
-        decoded_audio = _decode_audio_bounded(audio, cancel_event)
+        decoded_audio = plain_wav(audio) or _decode_audio_bounded(audio, cancel_event)
         if cancel_event is not None and cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
         wav_bytes = _pcm_to_wav_bytes(decoded_audio)

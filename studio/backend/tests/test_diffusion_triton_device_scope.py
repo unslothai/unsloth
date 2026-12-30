@@ -82,7 +82,7 @@ def test_kill_switch_and_cpu_launch_unscoped(monkeypatch, off):
 
 
 def test_traced_launch_left_to_inductor(monkeypatch):
-    """torch.cuda.device would break a traced graph; Inductor guards the device."""
+    """torch.cuda.device breaks a traced graph; Inductor guards the device."""
     monkeypatch.delenv(V.DEVICE_SCOPE_ENV, raising = False)
     monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
     assert isinstance(V._on_card(_cuda_like(1)), contextlib.nullcontext)

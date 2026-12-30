@@ -289,7 +289,6 @@ def convert_resident_(module: Any) -> int:
 
 
 def _hooked(module: Any) -> bool:
-    """True when Accelerate hooks or diffusers group offloading move this module's weights."""
     try:
         from .diffusion_memory import _has_offload_groups
         if _has_offload_groups(module):

@@ -10,10 +10,13 @@ export const ENGINE_OPTIONS: Array<[EngineChoice, string]> = [
 ];
 
 export const ENGINE_HINT =
-  "Which engine runs this GGUF. Auto keeps the host's choice: diffusers on a GPU, native sd.cpp on CPU and for models too large for diffusers on a Mac. Native usually needs less VRAM, but has no torch.compile or quantised fast paths and is often slower on CUDA. Applies on the next load (Reapply).";
+  "Which engine runs this GGUF. Auto keeps the host's choice: diffusers on a GPU, native sd.cpp on CPU and for models too large for diffusers on a Mac or on a Radeon that shares the RAM. Native usually needs less VRAM, but has no torch.compile or quantised fast paths and is often slower on CUDA. Applies on the next load (Reapply).";
 
 export const ENGINE_HINT_CPU_ONLY =
   "Which engine runs this GGUF. This device has no GPU PyTorch can use, so GGUF image models run on the native sd.cpp engine only. Applies on the next load (Reapply).";
+
+export const ENGINE_HINT_NO_PYTORCH =
+  "Which engine runs this GGUF. This install has no PyTorch, so image models run on the native sd.cpp engine. The full install adds Diffusers. Applies on the next load (Reapply).";
 
 const KEY = "unsloth:images:engine-by-model";
 
@@ -49,7 +52,7 @@ export function withEngineChoice(
   try {
     localStorage.setItem(KEY, JSON.stringify(next));
   } catch {
-    // storage can be unavailable in private browsing
+    // storage may be blocked
   }
   return next;
 }
@@ -71,13 +74,12 @@ interface EngineStatus {
   /** False on CPU-only torch: GGUF runs on sd.cpp only. */
   gguf_diffusers_allowed?: boolean;
   lora_via_native?: boolean;
-  lora_after_reload?: boolean;
   supports_lora?: boolean;
   lora_unavailable_reason?: string | null;
   resolved?: Record<string, { source: string; requested?: string | boolean | null }> | null;
 }
 
-/** An older backend that omits the flag keeps Diffusers. */
+/** Older backends omitting the flag keep Diffusers. */
 export function diffusersEngineOffered(status: EngineStatus | null | undefined): boolean {
   return status?.gguf_diffusers_allowed !== false;
 }
@@ -106,13 +108,9 @@ export function offersNativeLoraReload(status: EngineStatus | null | undefined):
   );
 }
 
-export function offersCompiledLoraReload(status: EngineStatus | null | undefined): boolean {
-  return Boolean(status?.loaded && status.lora_after_reload && !status.supports_lora);
-}
-
 export function loraUnavailableNote(status: EngineStatus | null | undefined): string | null {
   if (!status?.loaded || status.supports_lora) return null;
-  if (offersNativeLoraReload(status) || offersCompiledLoraReload(status)) return null;
+  if (offersNativeLoraReload(status)) return null;
   return status.lora_unavailable_reason || "LoRAs cannot be applied to this model on its current engine.";
 }
 
@@ -158,7 +156,7 @@ interface EngineAdvanced {
   vae_file?: string;
 }
 
-/** An sd.cpp pick drops the precision and TE/VAE files it refuses; a server pin ignores the pick, so keeps them. */
+/** An sd.cpp pick drops refused precision and TE/VAE files; server pins ignore it, so keep them. */
 export function nativeLoadAdvanced<T extends EngineAdvanced>(
   advanced: T,
   engine: EngineChoice | undefined,
@@ -175,7 +173,7 @@ interface LoadedEngineStatus extends EngineStatus {
   gguf_filename?: string | null;
 }
 
-/** Record from any accepted status; a load finished off-page is never polled to ready. */
+/** Any accepted status counts: off-page loads are never polled to ready. */
 export function rememberLoadedEngine(
   choices: Record<string, Exclude<EngineChoice, "auto">>,
   status: LoadedEngineStatus | null | undefined,
@@ -191,7 +189,7 @@ interface ResidentStatus extends ReloadStatus {
   component_files?: Record<string, string> | null;
 }
 
-/** None for a GGUF with component files: a reload would drop them. */
+/** None for GGUF with component files: reload would drop them. */
 export function residentReloadTarget(
   status: ResidentStatus | null | undefined,
 ):
@@ -227,7 +225,7 @@ export function reapplyTarget<T extends { repoId: string; kind?: string | null; 
   return residentReloadTarget(status);
 }
 
-/** Engines read different companion files, so switching needs the download plan. */
+/** Engines read different companion files: switching needs the download plan. */
 export function reapplyChangesEngine(choice: EngineChoice, status: EngineStatus & { model_kind?: string | null } | null | undefined): boolean {
   if (!status?.loaded || status.model_kind !== "gguf" || status.engine_forced) return false;
   return choice !== loadedEngineChoice(status);

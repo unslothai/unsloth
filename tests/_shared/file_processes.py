@@ -1,12 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Runs each pytest file in a process of its own, so that no result depends on which other files run beside it.
+"""Runs each pytest file in a process of its own, so no result depends on which other files run beside it.
 
-``python tests/_shared/file_processes.py [-n 4] [--junit DIR] FILE... -- PYTEST ARGUMENTS`` starts the files in the
-given order, N at a time. tests/conftest.py imports unsloth before any test, which takes longer than most files. So
-each of the N slots runs it once and forks per file; the file's own pytest runs the conftest again and finds the
-imports done. A slot looks like an xdist worker: its share of the CPUs, its own ports and compile caches."""
+``python tests/_shared/file_processes.py [-n 4] [--junit DIR] FILE... -- PYTEST ARGUMENTS``. Each of the N
+slots imports tests/conftest.py once and forks per file, with its own CPUs, ports and caches."""
 
 from __future__ import annotations
 

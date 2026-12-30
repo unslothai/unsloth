@@ -14,6 +14,7 @@ import {
 } from "@/features/model-picker/model-config/per-model-config";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
 import {
+  localReasoningEffort,
   pinnedReasoningEnabled,
   reasoningDefaultOnLoad,
 } from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
@@ -44,6 +45,7 @@ import {
   noteLoadedModelReasoningMode,
   pinHoldsLiveEffort,
   reasoningEffortSaved,
+  threadScopedOverride,
   resolveLoadedSpeculativeSettings,
   resolvePreserveThinkingOnLoad,
   resolveToolsEnabledOnLoad,
@@ -57,6 +59,7 @@ import {
 } from "../types/api";
 import { type ChatModelRow, DEFAULT_INFERENCE_PARAMS } from "../types/runtime";
 import { showLoadWarning } from "../utils/load-warning-toast";
+import { shownSpecFallbackReason } from "./spec-fallback-reason";
 import { resolveQwenThinkingParams } from "../utils/qwen-sampling-table";
 import { sameGpuSelection } from "@/hooks/gpu-selection";
 import { resolveBatchSizeSeed } from "./resolve-batch-size-seed";
@@ -331,19 +334,27 @@ export function applyActiveModelStatusToStore(
   const clampedReasoningEffort =
     reasoningStyle === "enable_thinking_effort" ||
     reasoningStyle === "reasoning_effort"
-      ? reasoningEffortOnLoad(
+      ? ((hydratingExistingModel &&
+        !(options.adoptingExistingServerModel && threadScopedOverride("reasoningEffort"))
+          ? localReasoningEffort(
+              [checkpointId],
+              reasoningEffortLevels,
+              status.reasoning_effort_default,
+            )
+          : null) ??
+        reasoningEffortOnLoad(
           effortToClamp,
           reasoningEffortLevels,
           status.reasoning_effort_default,
           hydratingExistingModel &&
             (!options.adoptingExistingServerModel || !reasoningEffortSaved()),
-        )
+        ))
       : clampLocalReasoningEffort(effortToClamp);
   const nextDefaultChatTemplate =
     status.chat_template === undefined
       ? prevState.defaultChatTemplate
       : status.chat_template;
-  // performLoad owns the params during a load; a stale poll must not clobber them.
+  // performLoad owns params during a load; stale polls must not clobber them.
   const seedLoadParams = options.seedLoadParams ?? !prevState.modelLoading;
   const slotsModelChanged = hydratingExistingModel;
   const slotsUnseeded =
@@ -571,7 +582,7 @@ export function applyActiveModelStatusToStore(
     loadedIsMultimodal: isMultimodalResponse(status),
     loadedIsDiffusion: status.is_diffusion ?? false,
     activeModelIsLocal: status.is_local_model ?? false,
-    specFallbackReason: status.spec_fallback_reason ?? null,
+    specFallbackReason: shownSpecFallbackReason(status),
     mmprojFallbackReason: status.mmproj_fallback_reason ?? null,
     loadedPlacement: loadedPlacementFrom(status),
     specDrafterKind: status.spec_drafter_kind ?? null,
@@ -632,7 +643,6 @@ export function applyActiveModelStatusToStore(
       }) && {
         disableVision: status.disable_vision,
       }),
-    // The rollback baseline must track the running server.
     ...(seedLoadParams &&
       status.disable_vision !== undefined && {
         loadedDisableVision: status.disable_vision,
@@ -828,7 +838,8 @@ export function applyActiveModelStatusToStore(
     supportsReasoning &&
     hydratingExistingModel &&
     storedReasoningEnabled === null &&
-    pinnedThinking === null
+    pinnedThinking === null &&
+    !(options.adoptingExistingServerModel && threadScopedOverride("reasoningEnabled") !== undefined)
   ) {
     useChatRuntimeStore.setState({
       reasoningEnabled: reasoningDefaultOnLoad(checkpointId, true),

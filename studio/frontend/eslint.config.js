@@ -47,4 +47,11 @@ export default defineConfig([
       ],
     },
   },
+  {
+    // No React
+    files: [
+      "src/features/model-picker/components/model-selector/connected-model-meta.ts",
+    ],
+    rules: { "no-restricted-imports": "off" },
+  },
 ]);

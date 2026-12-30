@@ -5,7 +5,9 @@ import { createContext, useContext } from "react";
 
 export type TauriRepairController = {
   repairInstall: () => Promise<void>;
-  /** Hide repair for external servers: startRepair switches screens before refusing them. */
+  /** Adds PyTorch. `openAfter`: the page to open once the server is back. */
+  upgradeToFull: (openAfter?: string) => Promise<void>;
+  /** If true, hide repair: refuses after screen switch */
   isExternalServer: boolean;
 };
 
@@ -42,4 +44,14 @@ export function canUpgradeForVideo(
   if (host.cpuTraining) return false;
   const hint = host.deviceType === "mac" ? null : chatOnlyHint;
   return canUpgradeToFullInstall(chatOnlyReason, hint, verdictMeasured, repair);
+}
+
+// The web app runs from the environment it would replace, so its dialog shows this command instead of a button.
+// UNSLOTH_TORCH_UPGRADE: without it an existing install keeps the PyTorch line it was made with.
+const FULL_INSTALL_UNIX = "curl -fsSL https://unsloth.ai/install.sh | UNSLOTH_TORCH_UPGRADE=1 sh";
+const FULL_INSTALL_WINDOWS =
+  "$env:UNSLOTH_TORCH_UPGRADE='1'; irm https://unsloth.ai/install.ps1 | iex";
+
+export function fullInstallCommand(deviceType: string): string {
+  return deviceType === "windows" ? FULL_INSTALL_WINDOWS : FULL_INSTALL_UNIX;
 }

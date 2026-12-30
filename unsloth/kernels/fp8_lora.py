@@ -33,6 +33,24 @@ except ImportError:
     _spec.loader.exec_module(_rocm_build)
     is_rocm_torch = _rocm_build.is_rocm_torch
 
+try:
+    from .input_rounding import (
+        keep_rounding_forward,
+        round_input,
+        rounds_output,
+    )
+except ImportError:
+
+    def keep_rounding_forward(module, state):
+        return None
+
+    def round_input(base, x):
+        return x
+
+    def rounds_output(module):
+        return False
+
+
 _ROCM = is_rocm_torch(torch)
 
 __all__ = [
@@ -620,7 +638,7 @@ if triton is not None:
         offset = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
         row, col = offset // N, offset % N
         mask = offset < numel
-        raw = tl.load(raw_ptr + row * raw_s0 + col * raw_s1, mask, other = 0)
+        raw = tl.load(raw_ptr + row * raw_s0 + col * raw_s1, mask, other = 0).to(tl.float32)
         sx = tl.load(x_inv_ptr + tl.where(ROW_SCALE, row, 0), mask, other = 0)
         sw = tl.load(w_inv_ptr + tl.where(ROW_SCALE, col, 0), mask, other = 0)
         delta = tl.load(delta_ptr + row * delta_s0 + col * delta_s1, mask, other = 0).to(tl.float32)
@@ -731,6 +749,18 @@ def _compiling():
         return False
 
 
+def host_copy(weight):
+    host = None
+    if weight.is_cuda:
+        try:
+            host = torch.empty(weight.shape, dtype = weight.dtype, device = "cpu", pin_memory = True)
+        except RuntimeError:  # pinned host memory exhausted: pageable works, restores are slower
+            host = None
+    if host is None:
+        host = torch.empty(weight.shape, dtype = weight.dtype, device = "cpu")
+    return host.copy_(weight.detach())
+
+
 class Fp8LoRABaseState:
     """Quant state of a frozen LoRA base; W is the weight [out, in] (forward) or its .t() view (input gradient)."""
 
@@ -738,12 +768,18 @@ class Fp8LoRABaseState:
     _unsloth_fp8_dgrad = True
     _codes_source = None  # (digest,) of the 16-bit master the codes came from
 
-    def __init__(self, weight: torch.Tensor):
+    def __init__(
+        self,
+        weight: torch.Tensor,
+        device = None,
+    ):
         self.dtype = weight.dtype
-        self.device = weight.device  # where the fp8 copy and the GEMMs live
+        self.device = (
+            weight.device if device is None else device
+        )  # where the fp8 copy and the GEMMs live
         self.w8 = self.w8t = self.w_inv = self.w_inv_fwd = self.w_inv_dgrad = self.unit_scale = None
         self.scaling = "tensor"
-        self.offloaded = False  # True: the module's 16-bit weight is the host copy
+        self.offloaded = device is not None  # True: the module's 16-bit weight is the host copy
         self._key = None
         self.quantizations = 0
         self.refresh(weight)
@@ -800,18 +836,7 @@ class Fp8LoRABaseState:
         if self.offloaded or (weight.device.type == "cpu" and not _OFFLOAD_CPU_WEIGHTS):
             return False
         self.refresh(weight)
-        host = None
-        if weight.is_cuda:
-            try:
-                host = torch.empty(weight.shape, dtype = weight.dtype, device = "cpu", pin_memory = True)
-            except (
-                RuntimeError
-            ):  # pinned host memory exhausted: pageable works, restores are slower
-                host = None
-        if host is None:
-            host = torch.empty(weight.shape, dtype = weight.dtype, device = "cpu")
-        host.copy_(weight.detach())
-        weight.data = host
+        weight.data = host_copy(weight)
         self.offloaded = True
         self._key = self._weight_key(weight)
         return True
@@ -995,6 +1020,7 @@ def _autocast_dtype_for(x):
 def _fp8_base_forward(self, x):
     state = self.__dict__.get("_unsloth_fp8_lora")
     weight = self.weight
+    x = round_input(self, x)
     dtype = _autocast_dtype_for(x)  # what F.linear would compute in
     if dtype is not None and x.dtype != dtype:
         x = x.to(dtype)
@@ -1051,6 +1077,8 @@ def eligible_base(module) -> Optional[str]:
         return f"{module.in_features} x {module.out_features} is not a multiple of 16"
     if getattr(module, "weight_fake_quantizer", None) is not None:
         return "QAT fake-quantized"
+    if rounds_output(module):
+        return "the checkpoint rounds its output"
     return None
 
 
@@ -1104,6 +1132,7 @@ def attach_fp8_lora_base(module, offload: Optional[bool] = None) -> Fp8LoRABaseS
         )
         if state is None:
             state = Fp8LoRABaseState(module.weight)
+        keep_rounding_forward(module, state)
         module.__dict__["_unsloth_fp8_lora"] = state
         module.forward = types.MethodType(_fp8_base_forward, module)
         module._apply = types.MethodType(_fp8_base_apply, module)

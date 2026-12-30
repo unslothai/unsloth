@@ -3,7 +3,6 @@
 
 import { create } from "zustand";
 
-/** A null messageId opens the /rewind picker; a message id goes to the choices. */
 export interface RewindDialogRequest {
   threadKey: string;
   messageId: string | null;

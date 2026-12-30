@@ -56,7 +56,7 @@ export function resolveSpeaker(input: {
   const last = messages[messages.length - 1];
   const lastMeta = roleplayMetaOf(last);
   if (lastMeta?.kind === "turn" && ids.has(lastMeta.speakerId)) return { speakerId: lastMeta.speakerId };
-  // Retries of the opening greeting keep the first member as speaker.
+  // Retried opening greetings keep the first member as speaker.
   if (cast.length === 1 || lastMeta?.kind === "opening") return { speakerId: cast[0].id };
   const muted = new Set(scene.cast.filter((m) => m.muted).map((m) => m.characterId));
   const plan = planReplies({

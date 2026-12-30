@@ -21,15 +21,10 @@ export type ToolResultLimitSettings = {
 };
 
 type ApiToolResultLimitSettings = {
-  // biome-ignore lint/style/useNamingConvention: API schema
   max_chars: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   default_chars?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   min_chars?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   max_allowed_chars?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   locked_by_environment?: boolean;
 };
 
@@ -73,7 +68,6 @@ export async function updateToolResultLimit(
   const res = await authFetch(ROUTE, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    // biome-ignore lint/style/useNamingConvention: API schema
     body: JSON.stringify({ max_chars: maxChars }),
   });
   if (!res.ok) {

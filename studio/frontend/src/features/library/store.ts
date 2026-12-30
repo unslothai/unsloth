@@ -26,6 +26,7 @@ import {
   updateLibraryItem,
   uploadLibraryFiles,
 } from "./api";
+import { stopLibraryAudio, stopLibraryAudioOf } from "./audio-playback";
 import { useLibraryFavoritesStore } from "./favorites-store";
 import { clearCachedObjectUrls } from "@/lib/object-url-cache";
 
@@ -39,6 +40,13 @@ interface LibraryState {
   error: string | null;
   refresh: () => Promise<void>;
   patchItem: (id: string, patch: ItemPatch) => Promise<void>;
+  /** Files an edit in the folder of the picture it was made from (an item or a gallery id). */
+  keepBeside: (id: string, from: string) => void;
+  patchMedia: (
+    ids: readonly string[],
+    patch: { archived?: boolean; orderAt?: number },
+    request: () => Promise<void>,
+  ) => Promise<void>;
   removeItem: (id: string, fingerprint: string | undefined) => Promise<void>;
   markOpened: (id: string) => void;
   upload: (batch: LibraryUploadBatch, folderId: string | null) => Promise<string[]>;
@@ -190,10 +198,35 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
         star?.undo,
       );
     },
+    patchMedia: (ids, { archived, ...media }, request) => {
+      const changed = new Set(ids);
+      if (archived) stopLibraryAudioOf(ids);
+      return optimistic(
+        (state) => ({
+          items: state.items.map((item) =>
+            changed.has(item.id)
+              ? {
+                  ...item,
+                  archived: archived ?? item.archived,
+                  media: item.media && { ...item.media, ...media },
+                }
+              : item,
+          ),
+        }),
+        request,
+      );
+    },
+    keepBeside: (id, from) => {
+      const { items, patchItem } = get();
+      const folderId = items.find((item) => item.id === from || item.id === `image:${from}`)?.folderId;
+      const made = items.find((item) => item.id === id);
+      if (folderId && made && !made.folderId) void patchItem(id, { folderId }).catch(() => undefined);
+    },
     // A refresh since the confirmation opened may list a replacement file.
     removeItem: (id, fingerprint) => {
       const model = get().items.find((item) => item.id === id)?.model;
       const star = useLibraryFavoritesStore.getState().mark(id, false);
+      stopLibraryAudioOf([id]);
       return optimistic(
         (state) => ({ items: state.items.filter((item) => item.id !== id) }),
         async () => {
@@ -296,6 +329,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
 // Module state: a sign-out must drop it or the next account sees these files.
 if (typeof window !== "undefined") {
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, () => {
+    stopLibraryAudio();
     refreshGeneration += 1;
     session += 1;
     inFlight = 0;

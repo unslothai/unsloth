@@ -68,6 +68,7 @@ export interface PersistedChatSettings {
   researchMcpSources?: ResearchMcpSource[];
   researchModelTimeoutSeconds?: number;
   mcpEnabledForChat?: boolean;
+  mcpChatServerIds?: string[];
   confirmToolCalls?: boolean;
   /** "full" is session-only and never leaves the browser. */
   permissionMode?: Exclude<PermissionMode, "full">;

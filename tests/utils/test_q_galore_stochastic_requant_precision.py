@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""Summing in bf16 drops sub-ulp updates, so the INT8 code decision needs an fp32 sum."""
+"""bf16 sums drop sub-ulp updates, so the INT8 code decision needs an fp32 sum."""
 
 import importlib.util
 import os

@@ -93,7 +93,7 @@ def test_a_packed_norm_weight_comes_out_as_real_values(qtype_name):
     )["txt_in.text_norm.weight"]
     assert not hasattr(out, "quant_type")
     assert tuple(out.shape) == (n,)
-    assert torch.equal(out, expected)
+    torch.testing.assert_close(out, expected, rtol = 0, atol = 0, equal_nan = True)
 
 
 def test_registration_fills_the_gap_and_the_real_call_stops_refusing(monkeypatch):
@@ -142,6 +142,6 @@ def test_the_transformer_only_single_file_branch_registers_before_loading():
 
     source = inspect.getsource(studio)
     register = source.index("_register_unregistered_single_file_classes(logger)")
-    shim = source.index("_install_gguf_prefix_strip(transformer_cls, logger)")
+    shim = source.index("_install_saved_names(transformer_cls, logger)")
     load = source.index("transformer = transformer_cls.from_single_file(")
     assert register < shim < load

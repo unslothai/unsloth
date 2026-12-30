@@ -10,7 +10,7 @@ import type {
 } from "micromark-util-types";
 import type { CjkPlugin } from "streamdown";
 
-// Beside CJK, punctuation counts as a letter so ** works without spaces.
+// Beside CJK, punctuation counts as a letter so ** needs no spaces.
 const CJK =
   "\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}\\u3000-\\u303f\\u30fb-\\u30fe\\uff00-\\uffef";
 const CJK_CHARACTER = new RegExp(`[${CJK}]`, "u");

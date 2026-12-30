@@ -94,6 +94,55 @@ def test_lora_init_uses_the_requested_seed(peft_calls, branch):
     assert [c["random_state"] for c in peft_calls] == [42]
 
 
+_DEFAULT_TARGETS = list(tmod._STUDIO_DEFAULT_TARGETS)
+
+
+@pytest.mark.parametrize(
+    "kwargs, expected",
+    [
+        ({}, None),
+        ({"target_modules": []}, None),
+        ({"auto_vision_targets": True, "target_modules": _DEFAULT_TARGETS}, None),
+        ({"auto_vision_targets": True, "target_modules": _DEFAULT_TARGETS[::-1]}, None),
+        ({"auto_vision_targets": True, "target_modules": ["q_proj"]}, ["q_proj"]),
+        ({"auto_vision_targets": True, "target_modules": ["all-linear"]}, "all-linear"),
+        ({"auto_vision_targets": False}, _DEFAULT_TARGETS),
+        ({"target_modules": _DEFAULT_TARGETS}, _DEFAULT_TARGETS),
+    ],
+)
+def test_vision_lora_targets(peft_calls, kwargs, expected):
+    t = tmod.UnslothTrainer()
+    t.is_vlm = True
+    t.model = types.SimpleNamespace(config = types.SimpleNamespace())
+
+    assert t.prepare_model_for_training(finetune_mlp_modules = False, **kwargs)
+    (call,) = peft_calls
+    assert call["target_modules"] == expected
+    assert call["finetune_vision_layers"] is True
+    assert call["finetune_mlp_modules"] is False
+
+
+@pytest.mark.parametrize("checkpointing", ["none", "unsloth"])
+@pytest.mark.parametrize("language", [True, False])
+def test_vision_only_lora_keeps_a_gradient_for_chats_without_pictures(
+    peft_calls, language, checkpointing
+):
+    enabled = []
+    t = tmod.UnslothTrainer()
+    t.is_vlm = True
+    t.model = types.SimpleNamespace(
+        config = types.SimpleNamespace(),
+        named_modules = lambda: iter(()),
+        enable_input_require_grads = lambda: enabled.append(True),
+    )
+
+    assert t.prepare_model_for_training(
+        finetune_language_layers = language, use_gradient_checkpointing = checkpointing
+    )
+
+    assert bool(enabled) is (not language and checkpointing == "none")
+
+
 def test_lora_init_seed_defaults_to_3407(peft_calls):
     t = tmod.UnslothTrainer()
     t.model = types.SimpleNamespace(config = types.SimpleNamespace())

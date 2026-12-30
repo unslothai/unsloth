@@ -23,6 +23,8 @@ S3_INSTALL_MESSAGE = (
     "S3 dataset loading requires boto3. Install it in the Unsloth environment with: "
     f'{INSTALL_COMMAND} (or: uv pip install --python "{sys.executable}" "unsloth[s3]")'
 )
+# "dataset" puts it on the dataset row of the page's start overlay.
+S3_INSTALLING_MESSAGE = "Installing S3 dataset support (18 MB, once)..."
 logger = logging.getLogger(__name__)
 _INSTALL_ENV_KEYS = {
     "PATH",
@@ -110,7 +112,7 @@ def ensure_boto3():
             sdk = _import_sdk()
             if sdk is not None:
                 return sdk
-            logger.info("Installing optional S3 support on first use")
+            logger.info(S3_INSTALLING_MESSAGE)
             with tempfile.TemporaryDirectory(prefix = "unsloth-s3-") as staging:
                 constraints = Path(staging) / "constraints.txt"
                 constraints.write_text(

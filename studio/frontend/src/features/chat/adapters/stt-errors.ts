@@ -8,7 +8,6 @@ export class SttModelNotDownloadedError extends Error {
   }
 }
 
-/** 409 with a "not downloaded" detail means a missing model; cancelled loads and switches also get 409. */
 export function sttRequestError(status: number, detail: string): Error {
   return status === 409 && /not downloaded/i.test(detail)
     ? new SttModelNotDownloadedError(detail)

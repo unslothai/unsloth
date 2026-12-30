@@ -22,7 +22,7 @@ export interface ModelMemoryInput {
   gpuGb?: number | null;
   nCtx?: number | null;
   budgetFraction?: number | null;
-  /** Auto-fitted KV is an upper bound, so never OOM on it. */
+  /** Auto-fitted KV is an upper bound; never OOM on it. */
   contextIsAutoFitted?: boolean | null;
 }
 
@@ -281,7 +281,7 @@ export function extraArgsShapeKvCache(
   return args.some((arg) => KV_SHAPING_ARGS.includes(flagName(arg)));
 }
 
-/** Mirrors the backend's `_flag_name`. */
+/** Mirrors backend `_flag_name`. */
 function flagName(arg: unknown): string {
   const token = String(arg ?? "").trim();
   if (!token.startsWith("-")) return "";

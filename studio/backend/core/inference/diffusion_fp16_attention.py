@@ -56,7 +56,6 @@ _LENGTHS = {
 
 
 def _modules(transformer: Any) -> tuple:
-    """A denoiser split over two cards keeps its blocks outside the module tree."""
     from .diffusion_tp2 import shard_modules
     return (*transformer.modules(), *shard_modules(transformer))
 

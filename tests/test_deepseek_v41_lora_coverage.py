@@ -24,7 +24,7 @@ def test_padding_free_needs_the_per_document_relayout_for_deepseek_v41():
     from unsloth.models.deepseek_v41 import transformers_has_deepseek_v41
     from unsloth.utils.packing import packing_boundary_blocker
 
-    # The native port moves each packed document to its own row; other implementations stay refused.
+    # The native port gives each packed document its own row; others stay refused.
     for model_type in ("deepseek_v41", "deepseek_v41_text"):
         want = model_type if transformers_has_deepseek_v41() else None
         assert packing_boundary_blocker(None, (model_type,)) == want

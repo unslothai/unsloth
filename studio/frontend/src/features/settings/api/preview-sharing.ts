@@ -48,7 +48,6 @@ export async function updatePreviewSharing(
   return fromApi(await res.json());
 }
 
-// Invalidates every previously shared /p preview link.
 export async function rotatePreviewLinks(): Promise<void> {
   const res = await authFetch("/api/settings/preview-links/rotate", {
     method: "POST",

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""accelerate >= 1.16 shards the checkpoint wrapper, not the block"""
+"""accelerate >=1.16 shards the checkpoint wrapper, not blocks"""
 
 import torch
 

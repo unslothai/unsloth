@@ -9,7 +9,7 @@ import sqlite3
 import threading
 from typing import Optional
 
-from state import run_subscribers
+from state import resumable_streams, run_subscribers
 
 _DECISION_TIMEOUT = 3600.0
 
@@ -276,7 +276,8 @@ def wait_tool_decision(
             waited += 0.5
             total += 0.5
             if not park:
-                if total >= timeout:
+                # Only the page that shows the card can answer it. Time away before the question is not counted.
+                if total >= timeout or min(total, resumable_streams.unread_s()) > _PARK_TIMEOUT_S:
                     return _settle("deny", DECISION_EXPIRED)
                 continue
             # Durable parks ignore the caller's timeout.
@@ -319,7 +320,7 @@ def tool_decision_is_pending(approval_id, session_id = None) -> bool:
 
 
 def abort_tool_decision(slot, approval_id) -> None:
-    """The generator close path must call this if wait_tool_decision was never entered."""
+    """Generator close must call this if wait_tool_decision never ran."""
     with _lock:
         if _pending.get(approval_id) is slot:
             _pending.pop(approval_id, None)

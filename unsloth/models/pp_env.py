@@ -8,11 +8,14 @@ from __future__ import annotations
 import collections.abc
 import functools
 import gc
+import itertools
 import os
 import types
 
 import torch
 import torch.nn as nn
+
+from .pp_pieces import forget_pieces, launch_tokens, plan_pieces, planned_pieces, planned_tokens
 
 __all__ = [
     "pipeline_parallel_env_apply",
@@ -23,6 +26,8 @@ __all__ = [
     "pp_for_inference",
     "pp_for_training",
     "pp_collective",
+    "pp_copy_saved_adapter",
+    "pp_push_adapter",
     "pp_save_adapter",
     "pp_trainer_refusals",
     "pp_trainer_setup",
@@ -134,6 +139,8 @@ def pipeline_parallel_env_apply(model, layout):
                     keep_replica = keep,
                     text_only = text_only,
                     stages_per_rank = getattr(layout, "stages_per_rank", None),
+                    replicas = layout.tp == 1 and not layout.fsdp2,
+                    sync_tied = layout.tp == 1 and not layout.fsdp2,
                 ),
             )
     except (ValueError, RuntimeError, NotImplementedError) as exc:
@@ -147,6 +154,15 @@ def pipeline_parallel_env_apply(model, layout):
         dp_mesh = layout.dp_mesh
         _broadcast_trainable(model, dp_mesh)  # DDP's start: dp rank 0's adapter on every replica
         stage.ddp_mesh = dp_mesh
+        from .ep_native import ep_env_apply, ep_env_size
+
+        if ep_env_size() > 1:
+            import torch.distributed as dist
+
+            ep_env_apply(model)
+            split = [None] * dist.get_world_size()
+            dist.all_gather_object(split, stage.expert_parallel > 1)
+            stage.shared_experts = any(split)
     return stage
 
 
@@ -174,7 +190,7 @@ def resolve_microbatches(
     batch_size,
     train = True,
 ):
-    """(n_microbatches, padded rows) for a batch of `batch_size` rows; padded rows are filler without loss."""
+    """(n_microbatches, padded rows) for `batch_size` rows; padded rows add no loss. The default may be below 2 x pp."""
     layout = getattr(stage, "env_layout", None)
     explicit = layout.microbatches if layout is not None else None
     want = int(explicit or stage.n_microbatches)
@@ -187,6 +203,8 @@ def resolve_microbatches(
         train,
         auto = getattr(stage, "schedule_auto", False),
     )
+    if explicit is None and not pad:
+        m = planned_pieces(stage, batch_size, m)
     if m == want and not pad:
         return m, 0
     if train and not stage.__dict__.get("_unsloth_mb_note"):
@@ -353,10 +371,12 @@ def replica_refusal(stage, what):
             "UNSLOTH_PP_KEEP_REPLICA=0). Save the adapter (model.save_pretrained / PipelineParallel.save_adapter) "
             f"and run `{what}` on one GPU.{hint}"
         )
-    if stage.tp_mesh is not None or stage.dp_mesh is not None:
+    if stage.tp_mesh is not None or stage.dp_mesh is not None or stage.shared_experts:
         dim = (
             "tensor parallel (UNSLOTH_TP_SIZE)"
             if stage.tp_mesh is not None
+            else "expert parallel (UNSLOTH_EP_SIZE)"
+            if stage.dp_mesh is None
             else "native FSDP2 data parallel"
         )
         return (
@@ -612,6 +632,39 @@ def pp_save_adapter(
         extra["_unsloth_cast_lora"] = True
     stage.save_adapter(directory, **values, **extra)
     return None
+
+
+def pp_push_adapter(model, push, options):
+    """Collective: every rank calls it; agreeing the folder keeps a rank without room from hanging the gather."""
+    import tempfile
+
+    from . import tp_replica
+    from .tp_native import _agree_write
+
+    stage = _stage_of(model)
+    with _agree_write(tempfile.TemporaryDirectory) as directory:
+        pp_save_adapter(model, (directory,), options)
+        stage._saved_adapter = directory
+        try:
+            key = tp_replica._key("pp_save")
+            return tp_replica._on_rank0(key, "push_to_hub", push, model)
+        finally:
+            stage._saved_adapter = None
+
+
+def pp_copy_saved_adapter(model, directory):
+    saved = getattr(_stage_of(model), "_saved_adapter", None)
+    if saved is None:
+        return False
+    import shutil
+
+    shutil.copytree(saved, directory, dirs_exist_ok = True)
+    return True
+
+
+def pp_saves_whole(model):
+    stage = _stage_of(model)
+    return stage is not None and stage.dp_mesh is None and stage.full_finetuning
 
 
 def _model_levels(model):
@@ -1446,8 +1499,15 @@ def _row_lengths(labels, extra):
     return (index * keep).amax(dim = 1).clamp_(min = 1).tolist()
 
 
-def _fold_plan(lengths, rows_per_mb, num_stages, floor, cap):
-    """Minimises the sum of (m + p - 1) x padded length over steps of m micro-batches; `lengths` is descending."""
+def _fold_plan(
+    lengths,
+    rows_per_mb,
+    num_stages,
+    floor,
+    cap,
+    launch = 0,
+):
+    """Minimises sum of (m + p - 1) x (padded length + launch) over steps of m micro-batches; `lengths` descending."""
     rows = len(lengths)
     units = -(-rows // rows_per_mb)
     best = [(0.0, 0)] + [(float("inf"), 0)] * units
@@ -1457,7 +1517,8 @@ def _fold_plan(lengths, rows_per_mb, num_stages, floor, cap):
             m = end - start
             if cap is not None and m > max(cap, floor):
                 break
-            cost = best[start][0] + (max(m, floor) + num_stages - 1) * lengths[start * rows_per_mb]
+            turn = lengths[start * rows_per_mb] + launch / rows_per_mb
+            cost = best[start][0] + (max(m, floor) + num_stages - 1) * turn
             key = (cost, best[start][1] + 1)
             if key < best[end]:
                 best[end], cut[end] = key, start
@@ -1518,6 +1579,7 @@ def _window_rows(
             )
     rows.sort(key = lambda r: -r[0])  # stable: equal lengths keep the window's order
     lengths = [r[0] for r in rows]
+    width, over = None, False
     dp, _, mesh = _dp_info(stage)
     if documents:
         # Replicas pack different numbers of documents: all plan with the largest.
@@ -1526,13 +1588,20 @@ def _window_rows(
             dist.all_reduce(most, op = dist.ReduceOp.MAX, group = mesh.get_group())
             documents = int(most[0])
         layout = getattr(stage, "env_layout", None)
-        m0 = int((layout.microbatches if layout is not None else None) or stage.n_microbatches)
+        default = int((layout.microbatches if layout is not None else None) or stage.n_microbatches)
+        m0 = planned_pieces(stage, None, default)
         per_mb = -(-documents // m0)
+        held = planned_tokens(stage)
+        if held:  # documents that cannot be packed are all padded to the longest
+            width = min(per_mb * lengths[0], held)
+            per_mb = max(min(per_mb, held // lengths[0]), -(-documents // default))
+            over = per_mb * lengths[0] > held
     else:
         first = window[0][0].shape[0]
         m0, pad0 = resolve_microbatches(stage, first)
         per_mb = (first + pad0) // m0
     p = stage.num_stages
+    launch = launch_tokens(stage)
     auto = getattr(stage, "schedule_auto", False)
     floor = (
         p if (stage.schedule == "1f1b" and train and not auto) or _gpipe_needs_stage_count() else 1
@@ -1561,7 +1630,7 @@ def _window_rows(
             units = -(-len(plan_lengths) // per_mb)
         plan = [(0, len(plan_lengths), max(units, floor))]
     else:
-        plan = _fold_plan(plan_lengths, per_mb, p, floor, cap)
+        plan = _fold_plan(plan_lengths, per_mb, p, floor, cap, launch)
     packed = None
     if (
         pack
@@ -1570,8 +1639,10 @@ def _window_rows(
         and _dp_agree(stage, _plain_rows(rows), 0)
     ):
         # Planned from dp-shared lengths: a replica's i-th longest row is at most the shared i-th, so its rows fit.
-        best = _pack_plan(plan_lengths, per_mb, p, floor, cap)
-        if best is not None and best[0] < _fold_cost(plan, plan_lengths, per_mb, p):
+        best = _pack_plan(plan_lengths, per_mb, p, floor, cap, launch, width)
+        if best is not None and (
+            over or best[0] < _fold_cost(plan, plan_lengths, per_mb, p, launch)
+        ):
             packed = (best[1], best[2], best[3][: len(rows)], floor)
     return rows, per_mb, plan, packed
 
@@ -1722,28 +1793,37 @@ def _bins_fit(lengths, m, capacity):
     return where
 
 
-def _pack_plan(lengths, per_mb, num_stages, floor, cap):
-    """(cost, m, width, bin of each length) or None; cost is (max(m, floor) + p - 1) x width as in _fold_plan."""
+def _pack_plan(
+    lengths,
+    per_mb,
+    num_stages,
+    floor,
+    cap,
+    launch = 0,
+    limit = None,
+):
+    """(cost, m, width, bin of each length) or None. limit: largest width (default: per_mb x longest length)."""
     if not lengths:
         return None
     total, longest = sum(lengths), lengths[0]
-    limit = max(per_mb * longest, longest)
+    limit = max(limit or per_mb * longest, longest)
     best = None
     for m in range(1, len(lengths) + 1):
         if cap is not None and m > max(cap, floor):
             break
         steps = max(m, floor) + num_stages - 1
-        if best is not None and steps * longest >= best[0]:
+        if best is not None and steps * (longest + launch) >= best[0]:
             break  # the width is at least the longest document: no larger m can be cheaper either
         width = max(longest, -(-total // m))
         width = min(-(-width // _PACK_BUCKET) * _PACK_BUCKET, limit)
-        if width * m < total or (best is not None and steps * width >= best[0]):
+        if width * m < total or (best is not None and steps * (width + launch) >= best[0]):
             continue
         where = _bins_fit(lengths, m, width)
         if where is None:
             top = limit
             if best is not None:  # widths stay whole buckets (or the limit): fewer step shapes
-                top = min(top, (best[0] - 1) // steps // _PACK_BUCKET * _PACK_BUCKET)
+                most = (best[0] - 1) // steps - launch
+                top = min(top, most // _PACK_BUCKET * _PACK_BUCKET)
             if top <= width or _bins_fit(lengths, m, top) is None:
                 continue
             low, high = width, top  # fits at high, not at low
@@ -1755,15 +1835,21 @@ def _pack_plan(lengths, per_mb, num_stages, floor, cap):
                 else:
                     high = mid
             width, where = high, _bins_fit(lengths, m, high)
-        cost = steps * width
+        cost = steps * (width + launch)
         if best is None or cost < best[0]:
             best = (cost, m, width, where)
     return best
 
 
-def _fold_cost(plan, lengths, per_mb, num_stages):
+def _fold_cost(
+    plan,
+    lengths,
+    per_mb,
+    num_stages,
+    launch = 0,
+):
     """_fold_plan's cost in tokens: its micro-batches hold per_mb rows each, packed ones hold one."""
-    return per_mb * sum((m + num_stages - 1) * lengths[start] for start, _, m in plan)
+    return sum((m + num_stages - 1) * (per_mb * lengths[start] + launch) for start, _, m in plan)
 
 
 def _stack_packed(
@@ -2001,6 +2087,19 @@ def _add_fold_reset(trainer):
         trainer.add_callback(_UnslothPPFoldReset())
 
 
+def _add_tied_exchange(trainer, stage):
+    from transformers import TrainerCallback
+    class _UnslothPPTiedExchange(TrainerCallback):
+        # Not optimizer hooks: stochastic rounding runs those once per weight, and stages hold different numbers.
+        def on_pre_optimizer_step(self, args, state, control, **kwargs):
+            stage.send_tied_grad()
+
+        def on_optimizer_step(self, args, state, control, **kwargs):
+            stage.send_tied_weight()
+
+    trainer.add_callback(_UnslothPPTiedExchange())
+
+
 def _pp_training_step(
     self,
     model,
@@ -2010,6 +2109,9 @@ def _pp_training_step(
     **kwargs,
 ):
     stage = self.__dict__["_unsloth_pipeline_parallel"]
+    from .int8_lora_stage import settle
+
+    settle(self, stage, inputs)
     _note_trained(stage)
     driver = stage.__dict__.get("_unsloth_pp_driver")
     if driver is not None and driver.keeper is not None:
@@ -2031,6 +2133,7 @@ def _pp_training_step(
     # All dp replicas start a window or none does: a buffering replica runs no collective until the last batch.
     ga = int(getattr(self.args, "gradient_accumulation_steps", 1) or 1)
     start = window is None and ga > 1 and _fold_requested()
+    plan_pieces(self, stage, input_ids.shape[1], ga if start else 1, padded = documents is None)
     side = {} if documents is not None else extra
     if window is not None or (
         start and _dp_agree(stage, _foldable(self, stage, input_ids, side, n), 0)
@@ -2085,8 +2188,9 @@ def _packed_saves(stage, packed, rows, seq):
     m, width, _, floor = packed
     m0, pad0 = resolve_microbatches(stage, rows)
     p = stage.num_stages
-    padded = (rows + pad0) // m0 * (m0 + p - 1) * _dp_most(stage, seq)
-    return (max(m, floor) + p - 1) * width * 1.1 <= padded
+    launch = launch_tokens(stage)
+    padded = (m0 + p - 1) * ((rows + pad0) // m0 * _dp_most(stage, seq) + launch)
+    return (max(m, floor) + p - 1) * (width + launch) * 1.1 <= padded
 
 
 def _batch_documents(trainer, stage, input_ids, labels, extra):
@@ -2267,13 +2371,15 @@ def _pp_save_model(
     output_dir = output_dir if output_dir is not None else self.args.output_dir
     model = stage.model
     if not hasattr(model, "peft_config"):
-        raise NotImplementedError(
-            f"Unsloth: {_env_vars(stage)} (pipeline parallel) saves LoRA adapters only.{_hint()}"
-        )
-    stage.save_adapter(output_dir)
+        stage.save_model(output_dir)
+    else:
+        stage.save_adapter(output_dir)
     processing = getattr(self, "processing_class", None) or getattr(self, "tokenizer", None)
     if processing is not None and self.args.should_save:
         processing.save_pretrained(output_dir)
+    if self.args.should_save:
+        from transformers.trainer import TRAINING_ARGS_NAME
+        torch.save(self.args, os.path.join(output_dir, TRAINING_ARGS_NAME))
 
 
 def _dp_gather(accelerator, stage):
@@ -2310,7 +2416,9 @@ def _unwrap_optimizer(opt):
 
 
 def _pp_clip(accelerator, stage):
+    from .ep_native import ep_sync_expert_grads
     from .tp_native import _DP_SYNC, _dp_average
+
     def clip_grad_norm_(
         parameters,
         max_norm,
@@ -2321,9 +2429,11 @@ def _pp_clip(accelerator, stage):
                 "Unsloth: pipeline parallel gradient clipping supports the 2-norm only."
             )
         params = [p for p in parameters if p.requires_grad]
+        stage.send_tied_grad()
         sync = accelerator.__dict__.get(_DP_SYNC)
         if sync is not None:
             _dp_average(params, sync["mesh"])
+            ep_sync_expert_grads(stage.model)
             sync["synced"] = True
         scaler = getattr(accelerator, "scaler", None)
         if scaler is not None and scaler.is_enabled():
@@ -2357,6 +2467,8 @@ def _pp_load_from_checkpoint(self, *args, **kwargs):
     checkpoint = args[0] if args else kwargs.get("resume_from_checkpoint")
     if stage is not None and checkpoint is not None and stage._tower_trainables:
         stage.restore_tower_adapter(checkpoint)
+    if stage is not None:
+        stage.send_tied_weight()  # the checkpoint holds the first stage's copy only
     return out
 
 
@@ -2393,7 +2505,7 @@ def pp_trainer_setup(trainer):
     from .tp_native import (
         _DP_SYNC,
         _TP_DATA,
-        _dp_sync_before_step,
+        _add_dp_sync,
         _install_tp_accelerate_hooks,
         _tp_load_best_model,
         _tp_load_optimizer_and_scheduler,
@@ -2402,6 +2514,7 @@ def pp_trainer_setup(trainer):
     )
 
     stage = _stage_of(trainer.model)
+    forget_pieces(stage)
     dp, dp_rank, _ = _dp_info(stage)
     accelerator = trainer.accelerator
     if not trainer.__dict__.get("_unsloth_tensor_parallel"):
@@ -2414,6 +2527,13 @@ def pp_trainer_setup(trainer):
     accelerator.__dict__["clip_grad_norm_"] = _pp_clip(accelerator, stage)
     if stage.ddp_mesh is not None and accelerator.__dict__.get(_DP_SYNC) is None:
         accelerator.__dict__[_DP_SYNC] = {"mesh": stage.ddp_mesh, "synced": False}
+        if stage.expert_parallel > 1:
+            from .ep_native import _reset_keep_state
+
+            # Its experts' gradients are summed over the stages' replicas.
+            accelerator.__dict__[_DP_SYNC].update(
+                model = stage.model, keep_state = _reset_keep_state(stage.model)
+            )
     sync = accelerator.__dict__.get(_DP_SYNC)
     # The generated TRL trainers skip their post-init for_inference() (it would gather the whole model).
     trainer.__dict__["_unsloth_tensor_parallel"] = True
@@ -2446,25 +2566,28 @@ def pp_trainer_setup(trainer):
             accelerator.scaler._init_scale = (
                 2.0**16 / dp
             )  # the loss scale grows with dp, never with pp
-    if sync is not None and sync.get("_unsloth_pp_hooked") is None:
-        create_optimizer = trainer.create_optimizer
+    if stage.parts.tied and not trainer.__dict__.get("_unsloth_pp_tied_hooked"):
+        make_optimizer = trainer.create_optimizer
 
-        def create_optimizer_pp(*args, **kwargs):
-            # DDP-style dp without clipping: average the gradients at the optimizer step instead.
-            optimizer = create_optimizer(*args, **kwargs)
-            if optimizer is None:
-                # An override may set self.optimizer and return nothing (the Trainer reads self.optimizer).
-                optimizer = trainer.optimizer
+        def create_optimizer_tied(*args, **kwargs):
             from .fsdp2_native import _inner_optimizer
 
-            inner = _inner_optimizer(optimizer)
-            if not getattr(inner, "_unsloth_tp_dp_hooked", False):
-                inner.register_step_pre_hook(functools.partial(_dp_sync_before_step, sync))
-                inner._unsloth_tp_dp_hooked = True
+            optimizer = make_optimizer(*args, **kwargs)
+            inner = _inner_optimizer(trainer.optimizer if optimizer is None else optimizer)
+            if not getattr(inner, "_unsloth_pp_tied_split", False):
+                copy = stage.tied_copy()
+                for group in inner.param_groups if copy is not None else ():
+                    keep = [p is not copy for p in group["params"]]
+                    for key in {"params", "param_names"} & set(group):
+                        group[key] = list(itertools.compress(group[key], keep))
+                inner._unsloth_pp_tied_split = True
             return optimizer
 
-        trainer.__dict__["create_optimizer"] = create_optimizer_pp
-        sync["_unsloth_pp_hooked"] = True
+        trainer.__dict__["create_optimizer"] = create_optimizer_tied
+        _add_tied_exchange(trainer, stage)
+        trainer.__dict__["_unsloth_pp_tied_hooked"] = True
+    if sync is not None:
+        _add_dp_sync(trainer, sync)
     needs = driver_reason(type(trainer), trainer.args, getattr(trainer, "compute_loss_func", None))
     if needs is not None:
         from .pp_driver import install

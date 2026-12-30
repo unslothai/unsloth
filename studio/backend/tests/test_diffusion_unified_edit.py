@@ -233,8 +233,8 @@ def test_omitted_size_matches_image_1_not_the_last_reference(backend21):
         reference_images = [_png(size = (100, 400))],
     )
     call = backend21._state.pipe.last_kwargs
-    # 3:2 at the 1024 area on the 32 px grid, as upstream's calculate_dimensions rounds it.
-    assert (call["width"], call["height"]) == (1248, 832)
+    # 3:2 at the processor's 512 area; 1024 rounds to the 32 px grid as upstream's calculate_dimensions does.
+    assert (call["width"], call["height"]) == (640, 416)
     assert cond.match_source_size(detect_family("Qwen/Qwen-Image-2.1"), (300, 200), 1024) == (
         1248,
         832,
@@ -246,7 +246,7 @@ def test_unified_edit_registers_the_requested_shape_not_the_source(backend21):
     src = Image.new("RGBA", (96, 64))
     assert _compile_shape_dims("edit", src, 1024, 768, fam) == (1024, 768)
     kontext = detect_family("black-forest-labs/FLUX.1-Kontext-dev")
-    assert _compile_shape_dims("edit", src, 1024, 768, kontext) == (1248, 832)
+    assert _compile_shape_dims("edit", src, 1024, 768, kontext) == (1024, 768)
 
 
 @pytest.mark.parametrize("extras,ok", [(0, True), (3, True), (9, True), (10, False)])

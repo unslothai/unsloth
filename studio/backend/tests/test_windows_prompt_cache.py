@@ -185,9 +185,51 @@ def test_an_nvidia_build_beside_a_rocm_torch_keeps_idle_chats_on_the_card(
     assert IDLE in win(launch, n_parallel = 2)
 
 
-def test_a_windows_radeon_with_one_chat_keeps_the_zero(launch, radeon):
+def test_a_radeon_with_one_slot_saves_the_chat_a_title_displaces(launch, radeon, monkeypatch):
+    commit(monkeypatch, 64 * 1024)
+    for cmd in (win(launch), win(launch, n_parallel = 2, extra_args = ["--parallel", "1"])):
+        assert cache_ram_flags(cmd) == [str(SINGLE_SLOT_MIB)]
+        assert IDLE not in cmd
+    assert cache_ram_flags(win(launch, cache_ram = 0)) == ["0"]
+    assert cache_ram_flags(win(launch, cache_ram = 4096)) == ["4096"]
+    assert last(win(launch, extra_args = ["--cache-ram", "2048"]), "--cache-ram") == "2048"
+    assert "--cache-ram" not in win(launch, caps = {"supports_cache_ram": False})
+    monkeypatch.setenv(SWITCH, "off")
     assert cache_ram_flags(win(launch)) == ["0"]
-    assert cache_ram_flags(win(launch, n_parallel = 2, extra_args = ["--parallel", "1"])) == ["0"]
+    monkeypatch.delenv(SWITCH)
+    monkeypatch.setenv("LLAMA_ARG_CACHE_RAM", "2048")
+    assert "--cache-ram" not in win(launch)
+
+
+def test_one_slot_on_a_radeon_apu_does_not_change(launch, radeon, monkeypatch):
+    monkeypatch.setattr(
+        lc.LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: {0})
+    )
+    before = cache_ram_flags(win(launch))
+    monkeypatch.setenv(SWITCH, "off")
+    assert cache_ram_flags(win(launch)) == before
+
+
+def test_the_one_slot_cache_takes_no_rewind_points(launch, radeon, monkeypatch):
+    monkeypatch.setattr(lc.LlamaCppBackend, "_rollback_state_bytes", lambda *a: 128 * MIB)
+    monkeypatch.setattr(lc.LlamaCppBackend, "_host_memory_capacity_mib", lambda *a: 64 * 1024)
+    monkeypatch.setattr(lc, "_lib_reads_env", lambda _, globs, name: name == lc._HYBRID_KEEP_ENV)
+    caps = {"ctx_checkpoints_flag": "--ctx-checkpoints"}
+    after = win(launch, avail_mib = 9 * 1024, n_ctx = 12288, caps = caps)
+    monkeypatch.setenv(SWITCH, "off")
+    before = win(launch, avail_mib = 9 * 1024, n_ctx = 12288, caps = caps)
+    assert cache_ram_flags(after) == ["3072"]
+    assert last(before, "--ctx-checkpoints") is not None
+    assert last(after, "--ctx-checkpoints") == last(before, "--ctx-checkpoints")
+
+
+def test_a_one_slot_radeon_stays_in_ram_and_commit(launch, radeon, monkeypatch):
+    commit(monkeypatch, 64 * 1024)
+    reduced = int(last(win(launch, avail_mib = 9 * 1024), "--cache-ram"))
+    assert 0 < reduced < lc._LLAMA_CACHE_RAM_DEFAULT_MIB
+    assert cache_ram_flags(win(launch, avail_mib = 2048)) == ["0"]
+    commit(monkeypatch, 32 * 1024)
+    assert int(last(win(launch), "--cache-ram")) < SINGLE_SLOT_MIB
 
 
 def test_the_switch_restores_the_zero_on_a_radeon(launch, radeon, monkeypatch):

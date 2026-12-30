@@ -148,7 +148,7 @@ def test_the_8_gb_rx_9060_xt_keeps_its_attention(radeon, gguf_pipe, monkeypatch)
     seen = radeon("gfx1200")
     monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda *_a: "gfx1200")
     monkeypatch.setattr(diffusion_gguf_compile, "is_forward_patched", lambda: True)
-    monkeypatch.setattr(W, "_rdna", lambda: object())  # a Radeon: nothing to build ahead
+    monkeypatch.setattr(W, "_rdna", lambda: object())
     monkeypatch.setattr(W, "_multiply_refusal", lambda *_a: None)
     target = SimpleNamespace(
         device = "cuda", torch_device = "cuda:0", backend = "rocm", dtype = torch.bfloat16

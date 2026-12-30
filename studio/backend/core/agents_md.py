@@ -7,6 +7,7 @@ import logging
 import os
 import stat
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Optional
 
@@ -120,8 +121,28 @@ def read_memory() -> str:
     return raw.decode("utf-8", errors = "ignore")
 
 
-def write_memory(text: str) -> str:
-    body = text.replace("\r\n", "\n").strip()
+class MemoryChanged(ValueError):
+    pass
+
+
+_replace_lock = threading.Lock()
+
+
+def _memory_body(text: str) -> str:
+    return text.replace("\r\n", "\n").strip()
+
+
+def write_memory(text: str, *, base: Optional[str] = None) -> str:
+    body = _memory_body(text)
+    with _replace_lock:
+        if base is not None and _memory_body(read_memory()) not in (_memory_body(base), body):
+            raise MemoryChanged(
+                "Custom instructions were changed somewhere else. Load the latest text and try again."
+            )
+        return _write_memory(body)
+
+
+def _write_memory(body: str) -> str:
     data = (body + "\n").encode("utf-8") if body else b""
     limit = max_agents_md_bytes()
     if len(data) > limit:
@@ -157,19 +178,27 @@ def _project_sources(project: Optional[dict]) -> list[tuple[tuple[Path, ...], Op
         return sources
     root = Path(project["rootPath"])
     sources.append(((root / "AGENTS.md", root / "CLAUDE.md"), None))
+    folder = project_folder(project, fallback = True)
+    if folder is not None:
+        sources.append(((folder / "AGENTS.md", folder / "CLAUDE.md"), folder))
+    return sources
+
+
+def project_folder(project: dict, *, fallback: bool = False) -> Optional[Path]:
     from storage.studio_db import available_project_working_folder
 
+    if not is_owner_context() or project.get("archived") or not project.get("rootPath"):
+        return None
     working = available_project_working_folder(project)
     if working:
-        folder = Path(working)
-        sources.append(((folder / "AGENTS.md", folder / "CLAUDE.md"), folder))
-        return sources
-    sandbox_path = project.get("sandboxPath")
-    # Same containment tools._get_project_workdir requires before running anything there.
-    if sandbox_path and os.path.realpath(sandbox_path).startswith(os.path.realpath(root) + os.sep):
-        sandbox = Path(sandbox_path)
-        sources.append(((sandbox / "AGENTS.md", sandbox / "CLAUDE.md"), sandbox))
-    return sources
+        return Path(working)
+    if project.get("workingFolder") and not fallback:
+        return None
+    sandbox = project.get("sandboxPath")
+    root = os.path.realpath(project["rootPath"])
+    if sandbox and os.path.realpath(sandbox).startswith(root + os.sep):
+        return Path(sandbox)
+    return None
 
 
 _warned_truncations: set[tuple[str, ...]] = set()

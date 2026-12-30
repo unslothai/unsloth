@@ -32,7 +32,7 @@ def _configured_location() -> str:
 
 
 def _configured_cache_dirs() -> List[Path]:
-    """Skip the CWD default if a location is configured, and never add the <tempdir> fallback: may not be ours."""
+    """No CWD default if a location is set; never add the <tempdir> fallback: may not be ours."""
     raw = Path(_configured_location() or _DEFAULT_COMPILE_LEAF)
     try:
         return [raw if raw.is_absolute() else Path.cwd() / raw]
@@ -154,7 +154,7 @@ def cache_coordination_dir() -> Path:
     return studio_root()
 
 
-# On LOCK_UNAVAILABLE the caller still probes, unserialized, so the cache can still be cleared.
+# On LOCK_UNAVAILABLE the caller still probes, so the cache can still be cleared.
 LOCK_HELD = "held"
 LOCK_BUSY = "busy"
 LOCK_UNAVAILABLE = "unavailable"

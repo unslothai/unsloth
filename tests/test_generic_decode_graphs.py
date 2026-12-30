@@ -564,8 +564,27 @@ def test_capture_failure_is_not_retried_after_invalidate(host, llama, monkeypatc
     assert _both(llama, ids, mask)["captures"] == 1
 
 
-def test_out_of_memory_capture_stops_the_call_not_the_key(host, llama):
-    host.fail = torch.cuda.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 MiB")
+def _driver_oom():
+    message = "CUDA error: out of memory"
+    try:
+        return getattr(torch, "AcceleratorError", RuntimeError)(message)
+    except TypeError:  # it wants an error code in some versions
+        return RuntimeError(message)
+
+
+OOMS = pytest.mark.parametrize(
+    "oom",
+    [
+        torch.cuda.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 MiB"),
+        _driver_oom(),
+    ],
+    ids = ["allocator", "driver"],
+)
+
+
+@OOMS
+def test_out_of_memory_capture_stops_the_call_not_the_key(host, llama, oom):
+    host.fail = oom
     ids, mask = _ids(llama)
     s = _both(llama, ids, mask)
     assert s["captures"] == 0 and s["refused_keys"] == 0, s
@@ -592,8 +611,9 @@ def test_failed_capture_clears_the_rng_capture_flag(host, llama, monkeypatch, fa
     assert resets[0].type == "cuda", resets
 
 
+@OOMS
 def test_out_of_memory_capture_resets_the_rng_after_freeing_the_calls_graphs(
-    host, llama, monkeypatch
+    host, llama, monkeypatch, oom
 ):
     # The RNG reset allocates, so it must run after graphs are freed or it may OOM.
     seen = []
@@ -605,7 +625,7 @@ def test_out_of_memory_capture_resets_the_rng_after_freeing_the_calls_graphs(
         )
 
     monkeypatch.setattr(G, "_reset_rng_capture_flag", reset)
-    host.fail = torch.cuda.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 MiB")
+    host.fail = oom
     s = _both(llama, *_ids(llama))
     assert s["refusals"] == {"capture failed: out of memory": 9}, s
     assert seen == [(0, True, None, True)], seen
@@ -620,13 +640,14 @@ def test_capture_setup_failure_runs_eagerly(host, llama, monkeypatch):
     assert s["replays"] == 0 and any("capture setup failed" in r for r in s["refusals"]), s
 
 
-def test_out_of_memory_capture_setup_stops_the_call_not_the_key(host, llama, monkeypatch):
+@OOMS
+def test_out_of_memory_capture_setup_stops_the_call_not_the_key(host, llama, monkeypatch, oom):
     real = GG._buffer_like
     fail = [True]
 
     def buffer_like(leaf):
         if fail[0]:
-            raise torch.cuda.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 MiB")
+            raise oom
         return real(leaf)
 
     monkeypatch.setattr(GG, "_buffer_like", buffer_like)
@@ -638,6 +659,63 @@ def test_out_of_memory_capture_setup_stops_the_call_not_the_key(host, llama, mon
     assert torch.equal(_generate(llama, ids, mask, False), _generate(llama, ids, mask, True))
     s = GG.stats(llama)
     assert s["captures"] == 1 and s["replays"] == 8, s
+
+
+@OOMS
+@pytest.mark.parametrize("release", [False, True], ids = ["kept", "released"])
+def test_a_card_that_stays_full_is_asked_in_few_calls(host, llama, monkeypatch, oom, release):
+    tries, call = [], [0]
+    record = host.record
+
+    def full(*args):
+        tries.append(call[0])
+        raise oom
+
+    monkeypatch.setattr(host, "record", full)
+    ids, mask = _ids(llama)
+    _fresh(llama)
+    eager = [_generate(llama, ids, mask, False, new) for new in (10, 11, 12)]
+    for call[0] in range(20):
+        # A longer answer is another key; the card is as full for it.
+        n = call[0] % 3
+        assert torch.equal(eager[n], _generate(llama, ids, mask, True, 10 + n))
+        if release:
+            G.release(llama)
+    assert tries == (list(range(20)) if release else [0, 1, 3, 7, 15]), tries
+    # Room again: the next call that asks records, and the one after it has nothing to wait for.
+    monkeypatch.setattr(host, "record", record)
+    for _ in range(0 if release else 11):
+        assert torch.equal(eager[0], _generate(llama, ids, mask, True))
+    captures = GG.stats(llama)["captures"]
+    for n in (1, 2):
+        assert torch.equal(eager[0], _generate(llama, ids, mask, True))
+        assert GG.stats(llama)["captures"] == captures + n, GG.stats(llama)
+
+
+def test_a_call_that_records_nothing_does_not_end_the_wait(host, llama, monkeypatch):
+    tries, call = [], [0]
+    record = host.record
+
+    def full(*args):
+        tries.append(call[0])
+        raise _driver_oom()
+
+    monkeypatch.setattr(host, "record", full)
+    ids, mask = _ids(llama)
+    _fresh(llama)
+    eager = _generate(llama, ids, mask, False)
+    for call[0] in range(20):
+        # Every second call writes one token: it has no step to record.
+        out = _generate(llama, ids, mask, True, 1 if call[0] % 2 else 10)
+        assert torch.equal(eager[:, : out.shape[1]], out)
+    assert tries == [0, 2, 4, 8, 16], tries
+    monkeypatch.setattr(host, "record", record)
+    for _ in range(13):
+        assert torch.equal(eager, _generate(llama, ids, mask, True))
+    s = GG.stats(llama)
+    assert s["captures"] == 1 and s["replays"] == 8, s
+    assert torch.equal(eager, _generate(llama, ids, mask, True))
+    assert GG.stats(llama)["replays"] == 16 and not GG._state(llama).no_memory
 
 
 def test_other_capture_setup_failures_still_refuse_the_key(host, llama, monkeypatch):
@@ -845,14 +923,121 @@ def test_wanted_gating(monkeypatch):
         assert not GG.wanted(model)
     monkeypatch.setenv("UNSLOTH_DECODE_CUDA_GRAPHS", "1")
     assert GG.wanted(model)
-    monkeypatch.setattr(torch.version, "hip", "6.4", raising = False)
-    assert not GG.wanted(model)
-    monkeypatch.setattr(torch.version, "hip", None, raising = False)
     model.forward = lambda **kw: None
     assert not GG.wanted(model)
     del model.forward
     model.device = torch.device("cpu")
     assert not GG.wanted(model)
+
+
+def _radeon(
+    monkeypatch,
+    ok = True,
+    platform = "linux",
+):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.version, "hip", "7.13", raising = False)
+    monkeypatch.setattr(G, "ENABLED", None)
+    monkeypatch.setattr(G, "_DEFAULT_OK", True)
+    monkeypatch.setattr(G, "_rocm_16bit_ok", lambda index: ok)
+    monkeypatch.setattr(G, "_rocm_nf4_ok", lambda index: False)
+    monkeypatch.setattr(GG.sys, "platform", platform)
+    for name in ("UNSLOTH_DECODE_CUDA_GRAPHS", "UNSLOTH_DECODE_GENERIC_GRAPHS"):
+        monkeypatch.delenv(name, raising = False)
+
+
+class _OnCard(torch.nn.Module):
+    device = torch.device("cuda", 0)
+
+    def __init__(
+        self,
+        *layer_types,
+        experts = False,
+    ):
+        super().__init__()
+        self.config = types.SimpleNamespace(layer_types = list(layer_types) or None)
+        if experts:
+            self.experts = type("ToyExperts", (torch.nn.Module,), {})()
+
+
+def test_radeon_cards_without_a_measurement_stay_eager(monkeypatch):
+    _radeon(monkeypatch, ok = False)
+    with G.rl_generation():
+        assert not GG.wanted(_OnCard())
+        monkeypatch.setenv("UNSLOTH_DECODE_CUDA_GRAPHS", "1")
+        assert GG.wanted(_OnCard())
+        monkeypatch.setenv("UNSLOTH_DECODE_CUDA_GRAPHS", "0")
+        assert not GG.wanted(_OnCard())
+
+
+@pytest.mark.parametrize(
+    "arch, platform, all_models",
+    [("gfx1201", "linux", True), ("gfx1201", "win32", False), ("gfx1151", "linux", False)],
+)
+def test_radeon_default_by_model(monkeypatch, arch, platform, all_models):
+    from unsloth.kernels import hip_runtime
+
+    _radeon(monkeypatch, platform = platform)
+    monkeypatch.setattr(hip_runtime, "arch", lambda index: arch)
+    with G.rl_generation():
+        assert GG.wanted(_OnCard())
+        assert GG.wanted(_OnCard("full_attention", "sliding_attention"))
+        for model in (_OnCard("full_attention", "linear_attention"), _OnCard(experts = True)):
+            assert GG.wanted(model) == all_models
+            monkeypatch.setenv("UNSLOTH_DECODE_CUDA_GRAPHS", "1")
+            assert GG.wanted(model)
+            monkeypatch.delenv("UNSLOTH_DECODE_CUDA_GRAPHS")
+
+
+def test_radeon_experts_with_bitsandbytes_weights_stay_eager(monkeypatch):
+    from unsloth.kernels import hip_runtime
+
+    _radeon(monkeypatch)
+    monkeypatch.setattr(hip_runtime, "arch", lambda index: "gfx1201")
+    monkeypatch.setattr(G, "_projection_kind", lambda model: "nf4")
+    with G.rl_generation():
+        assert GG.wanted(_OnCard())
+        assert not GG.wanted(_OnCard(experts = True))
+
+
+@pytest.mark.parametrize("measured", ["_rocm_16bit_ok", "_rocm_nf4_ok"])
+def test_radeon_default_reads_the_card_of_the_model(monkeypatch, measured):
+    from unsloth.kernels import hip_runtime
+
+    _radeon(monkeypatch, ok = False)
+    monkeypatch.setattr(G, measured, lambda index: index == 1)
+    monkeypatch.setattr(hip_runtime, "arch", lambda index: ("gfx1100", "gfx1201")[index])
+    model = _OnCard()
+    with G.rl_generation():
+        assert not GG.wanted(model)
+        model.device = torch.device("cuda", 1)
+        assert GG.wanted(model)
+
+
+@pytest.mark.parametrize("arch", ["gfx1201", "gfx1151"])
+def test_radeon_default_replays_every_step_of_a_layer_chain(host, llama, monkeypatch, arch):
+    from unsloth.kernels import hip_runtime
+
+    ids, mask = _ids(llama, 4, pad = 2)
+    _fresh(llama)
+    eager = _generate(llama, ids, mask, False)
+    _radeon(monkeypatch)
+    monkeypatch.setattr(hip_runtime, "arch", lambda index: arch)
+    with G.rl_generation():
+        assert (
+            GG.plan(llama, (), {"input_ids": ids, "max_new_tokens": 10}, ids) == "graph"
+        ), GG.PLANS
+        assert torch.equal(eager, _generate(llama, ids, mask, True))
+    assert llama.config.num_hidden_layers > 1
+    s = GG.stats(llama)
+    assert s["captures"] == 1 and s["replays"] == 8 and s["refusals"] == {}, s
+
+
+def test_two_radeon_cards_stay_eager(monkeypatch):
+    monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    assert GG._Cuda.multidevice_supported()
+    monkeypatch.setattr(torch.version, "hip", "7.13", raising = False)
+    assert not GG._Cuda.multidevice_supported()
 
 
 def test_inert_when_compiling(host):

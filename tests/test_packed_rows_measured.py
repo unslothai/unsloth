@@ -20,6 +20,7 @@ import measure_packed_rows as script  # noqa: E402
 CLASSES = script.causal_lm_classes()
 LISTED = sorted(ROWS_KEPT_APART & set(CLASSES))
 PATCHED = "GptOssForCausalLM"
+_ONE_WORKER = pytest.mark.xdist_group("packed_rows_measured")
 
 
 def test_every_class_of_this_transformers_version_was_measured():
@@ -59,13 +60,15 @@ def answers(tmp_path_factory):
     return out
 
 
+@_ONE_WORKER
 @pytest.mark.parametrize("name", LISTED)
 def test_a_listed_class_keeps_documents_apart_as_unsloth_loads_it(name, answers):
     assert answers[name] == "clean"
 
 
+@_ONE_WORKER
 def test_the_measured_classes_are_the_ones_unsloth_changed(answers):
-    """Else the test above sees only what Transformers ships, not Unsloth's patched classes."""
+    """Else only Transformers' classes are seen, not Unsloth's patched ones."""
     assert answers[f"{PATCHED} attention"].startswith("unsloth")
     assert PATCHED not in ROWS_KEPT_APART
 

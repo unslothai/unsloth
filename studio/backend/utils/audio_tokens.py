@@ -11,6 +11,8 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Optional
 
+from utils.scan_listing import is_unlisted, scan_stat
+
 NATIVE_OUTPUT_AUDIO_TYPES = frozenset(
     {
         "higgs_tts2",
@@ -65,6 +67,7 @@ AUDIO_TOKEN_PATTERNS = {
 AUDIO_TOKEN_MARKERS = (
     "<|AUDIO|>",
     "<|startoftranscript|>",
+    "WhisperProcessor",
     "<|bicodec_",
     "<|audio_start|>",
     "<custom_token_",
@@ -93,10 +96,62 @@ def declares_audio_token(tok_config: dict) -> bool:
     return isinstance(token, str) and bool(token)
 
 
+def _reset_english_only_whisper_prefix(processor):
+    """English-only Whisper (eos 50256) must get no language or task token, or transcripts shift."""
+    tokenizer = getattr(processor, "tokenizer", None)
+    english_only = getattr(tokenizer, "eos_token_id", None) == 50256
+    if english_only:
+        tokenizer.language = tokenizer.task = None
+    if not hasattr(tokenizer, "set_prefix_tokens"):
+        return english_only
+    # CrisperWhisper's vocab has holes: 4.57 looks up wrong ids, so its loaded prefix is kept.
+    loaded = tokenizer("").input_ids[:1]
+    if not loaded or loaded == [tokenizer.convert_tokens_to_ids("<|startoftranscript|>")]:
+        tokenizer.set_prefix_tokens()
+    return english_only
+
+
+def _whisper_vocab_size(folder: Path) -> Optional[int]:
+    try:
+        config = json.loads((folder / "config.json").read_text(encoding = "utf-8-sig"))
+        return config.get("vocab_size") if config.get("model_type") == "whisper" else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def whisper_tokenizer_folder(checkpoint) -> Optional[Path]:
+    """Older full checkpoints have no tokenizer: then their run's folder, or None without one there."""
+    folder = Path(checkpoint).expanduser()
+    vocab_size = _whisper_vocab_size(folder)
+    names = ("tokenizer_config.json", "tokenizer.json", "vocab.json")
+    if vocab_size is None or any((folder / name).exists() for name in names):
+        return folder
+    run = folder.parent
+    if (
+        folder.name.startswith("checkpoint-")
+        and (run / "tokenizer_config.json").is_file()
+        and _whisper_vocab_size(run) == vocab_size
+    ):
+        return run
+    return None
+
+
+def names_whisper_without_tokens(tok_config: dict) -> bool:
+    return (
+        not tok_config.get("added_tokens_decoder")
+        and tok_config.get("processor_class") == "WhisperProcessor"
+    )
+
+
+def whisper_processor_audio_type(model_config: dict) -> Optional[str]:
+    """Other models borrow WhisperProcessor; a LoRA folder has no config.json, so no model_type."""
+    return "whisper" if model_config.get("model_type", "whisper") == "whisper" else None
+
+
 def classify_audio_tokens(tok_config: dict) -> Optional[str]:
     added = tok_config.get("added_tokens_decoder") or {}
     token_contents = [value.get("content", "") for value in added.values()]
-    # Count audio_token only beside an image_processor or feature_extractor, i.e. when the model takes input.
+    # Count audio_token only when the model takes input (image_processor or feature_extractor).
     if isinstance(tok_config.get("audio_token"), str) and (
         tok_config.get("image_processor") or tok_config.get("feature_extractor")
     ):
@@ -166,7 +221,9 @@ def detect_local_tts_audio_type(directory) -> Optional[str]:
     for tok_path in AUDIO_TOKENIZER_CONFIG_PATHS:
         tok_file = root / tok_path
         try:
-            st = tok_file.stat()
+            if is_unlisted(tok_file):
+                continue
+            st = scan_stat(tok_file)
             if not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_TOKENIZER_CONFIG_BYTES:
                 continue
         except Exception:

@@ -23,6 +23,7 @@ import {
   isSemanticTargetHandle,
   normalizeRecipeHandleId,
 } from "../handles";
+import { savedSourceName } from "../naming";
 import { readNodeWidth } from "../rf-node-dimensions";
 import {
   buildExpressionColumn,
@@ -109,11 +110,11 @@ export function buildRecipePayload(
   const localProviderNames = new Set<string>();
   const modelProviders: Record<string, unknown>[] = [];
   const mcpProviders: Record<string, unknown>[] = [];
-  const modelConfigs: Record<string, unknown>[] = [];
   const toolConfigs: Record<string, unknown>[] = [];
   const modelProviderConfigs: ModelProviderConfig[] = [];
   const modelConfigConfigs: ModelConfig[] = [];
   const llmToolAliasesUsed = new Set<string>();
+  const importedMcpProviders = new Set<string>();
   const mcpProviderJsonByName = new Map<string, string>();
   const toolConfigJsonByAlias = new Map<string, string>();
   const nameSet = new Set<string>();
@@ -137,10 +138,11 @@ export function buildRecipePayload(
       errors.push(`${config.name}: ${error}`);
     }
     if (config.kind !== "seed") {
-      if (nameSet.has(config.name)) {
-        errors.push(`Duplicate node name: ${config.name}.`);
+      const name = config.name.trim();
+      if (nameSet.has(name)) {
+        errors.push(`Duplicate node name: ${name}.`);
       }
-      nameSet.add(config.name);
+      nameSet.add(name);
     }
 
     if (config.kind === "sampler") {
@@ -220,7 +222,8 @@ export function buildRecipePayload(
     }
     if (config.kind === "tool_config") {
       const built = buildToolProfilePayload(config, errors);
-      for (const provider of built.mcp_providers) {
+      for (const { imported, ...provider } of built.mcp_providers) {
+        if (imported) importedMcpProviders.add(String(provider.name));
         pushUniqueJson(
           "MCP provider",
           String(provider.name),
@@ -242,7 +245,6 @@ export function buildRecipePayload(
       }
       continue;
     }
-    modelConfigs.push(buildModelConfig(config, errors));
     modelConfigConfigs.push(config);
   }
 
@@ -251,22 +253,44 @@ export function buildRecipePayload(
   validateValidatorConfigs(configs, nameToConfig, errors);
   validateModelAliasLinks(modelAliases, modelConfigConfigs, errors);
   validateModelAliasKinds(configs, modelConfigConfigs, errors);
+  const defaultProvider = modelProviderConfigs[0]?.name ?? "";
   validateModelConfigProviders(
     modelConfigConfigs,
     modelAliases,
     modelProviderNames,
     localProviderNames,
     errors,
+    defaultProvider,
   );
-  validateUsedProviders(modelProviderConfigs, modelConfigConfigs, errors);
+  validateUsedProviders(
+    modelProviderConfigs,
+    modelConfigConfigs,
+    errors,
+    modelAliases,
+  );
+  const modelConfigs = modelConfigConfigs.map((config) =>
+    buildModelConfig(config, errors, {
+      local: localProviderNames.has(config.provider.trim() || defaultProvider),
+      used: modelAliases.has(config.name),
+    }),
+  );
   for (const toolAlias of llmToolAliasesUsed) {
     if (!toolConfigJsonByAlias.has(toolAlias)) {
       errors.push(`Tool alias ${toolAlias}: missing tool config.`);
     }
   }
 
+  const uiConfigs = firstSeed
+    ? {
+        ...configs,
+        [firstSeed.id]: {
+          ...firstSeed,
+          name: savedSourceName(Object.values(configs)),
+        },
+      }
+    : configs;
   const uiNodes = nodes.flatMap((node) => {
-    const config = configs[node.id];
+    const config = uiConfigs[node.id];
     if (!config) {
       return [];
     }
@@ -322,8 +346,8 @@ export function buildRecipePayload(
   });
 
   const uiEdges = edges.flatMap((edge) => {
-    const source = edge.source ? configs[edge.source] : null;
-    const target = edge.target ? configs[edge.target] : null;
+    const source = edge.source ? uiConfigs[edge.source] : null;
+    const target = edge.target ? uiConfigs[edge.target] : null;
     if (!(source && target)) {
       return [];
     }
@@ -403,7 +427,7 @@ export function buildRecipePayload(
   if (seedDropProcessor) {
     recipeProcessors.push(seedDropProcessor);
   }
-  const uiAdvancedOpenByNode = collectAdvancedOpenByNode(configs);
+  const uiAdvancedOpenByNode = collectAdvancedOpenByNode(uiConfigs);
 
   return {
     errors,
@@ -412,7 +436,11 @@ export function buildRecipePayload(
         // biome-ignore lint/style/useNamingConvention: api schema
         model_providers: modelProviders,
         // biome-ignore lint/style/useNamingConvention: api schema
-        mcp_providers: mcpProviders,
+        mcp_providers: mcpProviders.map((provider) =>
+          importedMcpProviders.has(String(provider.name))
+            ? { ...provider, imported: true }
+            : provider,
+        ),
         // biome-ignore lint/style/useNamingConvention: api schema
         model_configs: modelConfigs,
         // biome-ignore lint/style/useNamingConvention: api schema

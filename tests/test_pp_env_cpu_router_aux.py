@@ -197,7 +197,7 @@ class _WrapperStage(_Stage):
 def test_wrapper_stage_reads_the_trainer_coefficient_not_the_checkpoint_one(
     plain_helpers, zoo_wrapped
 ):
-    # TRL >= 1.18 keeps the checkpoint's coefficient in config; the step must apply the trainer's.
+    # TRL >= 1.18 keeps the checkpoint's coefficient in config; the step must use the trainer's.
     stage = _WrapperStage(coef = 0.001)
     trainer = _trainer(stage, zoo_wrapped = zoo_wrapped, coef = 0.5)
     pp_env._pp_training_step(trainer, torch.nn.Linear(2, 2), _batch(), num_items_in_batch = 6)

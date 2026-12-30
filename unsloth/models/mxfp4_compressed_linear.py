@@ -156,6 +156,10 @@ def _mxfp4_packed_matmul(x, packed, scale, transpose, out, bias):
     if _zoo_mxfp4_matmul is not None and rows <= _FUSED_MAX_ROWS and x.is_cuda:
         fused = mxfp4_gemm_available(x.device, x.dtype)
         if fused and not transpose:
+            if bias is not None and bias.dim() == 2:
+                return _zoo_mxfp4_matmul(
+                    x, packed, scale, trans = transpose, out = out, bias = None
+                ).add_(bias)
             return _zoo_mxfp4_matmul(x, packed, scale, trans = transpose, out = out, bias = bias)
         if (
             not fused
@@ -181,6 +185,8 @@ class _Mxfp4PackedMatmulFunction(torch.autograd.Function):
     def forward(ctx, x, packed, scale, transpose, bias):
         ctx.save_for_backward(packed, scale)
         ctx.transpose, ctx.x_dtype = transpose, x.dtype
+        ctx.bias_rows = bias is not None and not transpose and bias.dim() == 2
+        ctx.bias_dtype = bias.dtype if bias is not None else None
         return _mxfp4_packed_matmul(x, packed, scale, transpose, None, None if transpose else bias)
 
     @staticmethod
@@ -192,7 +198,13 @@ class _Mxfp4PackedMatmulFunction(torch.autograd.Function):
                 grad_output, packed, scale, not ctx.transpose, None, None
             ).to(ctx.x_dtype)
         if ctx.needs_input_grad[4] and not ctx.transpose:
-            grad_bias = grad_output.reshape(-1, grad_output.shape[-1]).sum(0)
+            grad_bias = (
+                grad_output
+                if ctx.bias_rows
+                else grad_output.reshape(-1, grad_output.shape[-1]).sum(0)
+            )
+            if ctx.bias_dtype is not None and grad_bias.dtype != ctx.bias_dtype:
+                grad_bias = grad_bias.to(ctx.bias_dtype)
         return grad_x, None, None, None, grad_bias
 
 
@@ -279,6 +291,11 @@ def _bounded_dense_matmul_eager(
         if step < _DENSE_MIN_CHUNK_ROWS:
             # Not even a small chunk fits: the tile kernel only needs the output.
             _require_tile_kernel(x)
+            if bias is not None and bias.dim() == 2:
+                out_tile = _zoo_mxfp4_matmul(
+                    x, packed, scale, trans = False, out = y.view(*lead, N), bias = None
+                )
+                return out_tile.view(M, N).add_(bias).view(*lead, N)
             return _zoo_mxfp4_matmul(x, packed, scale, trans = False, out = y, bias = bias)
         try:
             buffer = torch.empty((step, K), dtype = dtype, device = device)
@@ -287,9 +304,10 @@ def _bounded_dense_matmul_eager(
                 weight = dequantize_mxfp4_packed(
                     packed[r0:r1], scale[r0:r1], dtype, out = buffer[: r1 - r0]
                 )
-                y[:, r0:r1] = torch.nn.functional.linear(
-                    x2, weight, None if bias is None else bias[r0:r1]
+                bias_chunk = (
+                    None if bias is None else (bias[:, r0:r1] if bias.dim() == 2 else bias[r0:r1])
                 )
+                y[:, r0:r1] = torch.nn.functional.linear(x2, weight, bias_chunk)
             return y.view(*lead, N)
         except torch.cuda.OutOfMemoryError:
             # Chunks are rewritten whole, so a retry with half the rows restarts cleanly.
@@ -424,6 +442,8 @@ class _Mxfp4PackedLinearFunction(torch.autograd.Function):
         out = _packed_linear(x, packed, scale, bias, _compute_dtype(x))
         ctx.save_for_backward(packed, scale)
         ctx.x_dtype = x.dtype
+        ctx.bias_rows = bias is not None and bias.dim() == 2
+        ctx.bias_dtype = bias.dtype if bias is not None else None
         return out
 
     @staticmethod
@@ -433,7 +453,13 @@ class _Mxfp4PackedLinearFunction(torch.autograd.Function):
         if ctx.needs_input_grad[0]:
             grad_x = mxfp4_packed_matmul(grad_output, packed, scale, transpose = True).to(ctx.x_dtype)
         if ctx.needs_input_grad[3]:
-            grad_bias = grad_output.reshape(-1, grad_output.shape[-1]).sum(0)
+            grad_bias = (
+                grad_output
+                if ctx.bias_rows
+                else grad_output.reshape(-1, grad_output.shape[-1]).sum(0)
+            )
+            if ctx.bias_dtype is not None and grad_bias.dtype != ctx.bias_dtype:
+                grad_bias = grad_bias.to(ctx.bias_dtype)
         return grad_x, None, None, grad_bias
 
 
@@ -448,6 +474,30 @@ class Mxfp4PackedLinear(nn.Linear):
         ):
             return _Mxfp4PackedLinearFunction.apply(x, self.weight_packed, self.weight_scale, bias)
         return _packed_linear(x, self.weight_packed, self.weight_scale, bias, _compute_dtype(x))
+
+    def _unsloth_lora_add(self, x):
+        """Returns fn(delta [M, N]) = delta + bias-free output, rounded once; None if it cannot or for few rows."""
+        from unsloth.kernels.nvfp4 import LORA_ADD_FEW_ROWS
+
+        packed = self.weight_packed
+        if (
+            self.compute_dtype is not torch.bfloat16
+            or x.dtype is not torch.bfloat16
+            or packed.dim() != 2
+            or packed.device != x.device
+            or x.shape[-1] != self.in_features
+            or x.shape[0] <= LORA_ADD_FEW_ROWS
+            or (
+                x.is_cuda
+                and x.shape[0] <= _FUSED_MAX_ROWS
+                and mxfp4_gemm_available(x.device, x.dtype)
+            )
+        ):
+            return None
+        scale = self.weight_scale
+        if torch.is_grad_enabled():
+            return lambda delta: _Mxfp4PackedLinearFunction.apply(x, packed, scale, delta)
+        return lambda delta: _packed_linear(x, packed, scale, delta, torch.bfloat16)
 
     def mxfp4_quant_state(self):
         """Quant state kernels.utils passes next to ``weight_packed``, so fused LoRA never holds a 16-bit weight."""
@@ -759,8 +809,10 @@ def stack_packed_expert_linears(
                         blocks.copy_(linear.weight_packed.view(blocks.shape))
                         stacked_scales[e, rows].copy_(linear.weight_scale)
                         del linear._parameters["weight_packed"], linear._parameters["weight_scale"]
-            setattr(new, f"{target}_blocks", nn.Parameter(stacked_blocks, requires_grad = False))
-            setattr(new, f"{target}_scales", nn.Parameter(stacked_scales, requires_grad = False))
+            for kind, stack in (("blocks", stacked_blocks), ("scales", stacked_scales)):
+                param = nn.Parameter(stack, requires_grad = False)
+                param._is_hf_initialized = True
+                setattr(new, f"{target}_{kind}", param)
         block.experts = new.finalize()
         stacked.append(name)
     return stacked
@@ -803,6 +855,8 @@ def install_compressed_tensors_keep_packed() -> bool:
         return False
     if "_unsloth_keep_packed" in CompressedTensorsHfQuantizer.__dict__:
         return True
+    from .compressed_tensors_bnb import finish_layer_before_spill
+
     original_before = CompressedTensorsHfQuantizer._process_model_before_weight_loading
     original_after = CompressedTensorsHfQuantizer._process_model_after_weight_loading
 
@@ -855,15 +909,33 @@ def install_compressed_tensors_keep_packed() -> bool:
         )
         if adopted:
             self._unsloth_mxfp4_blocks = [name for name, _, _, _ in plan.blocks]
+            self._unsloth_mxfp4_stacked = []
+        if adopted and self._unsloth_mxfp4_blocks:
+
+            def stack_layer(layer):
+                inside = {id(m) for m in layer.modules()}
+                names = [
+                    name
+                    for name in self._unsloth_mxfp4_blocks
+                    if id(model.get_submodule(name)) in inside
+                ]
+                self._unsloth_mxfp4_stacked += stack_packed_expert_linears(model, names)
+                self._unsloth_mxfp4_blocks = [
+                    n for n in self._unsloth_mxfp4_blocks if n not in names
+                ]
+
+            finish_layer_before_spill(model, "mxfp4", stack_layer)
         return result
 
     def _process_model_after_weight_loading(self, model, **kwargs):
         result = original_after(self, model, **kwargs)
         _unwrap_offload_after_lazy_decompress(model)
+        finish_layer_before_spill(model, "mxfp4", None)
         blocks = getattr(self, "_unsloth_mxfp4_blocks", None)
-        if blocks:
+        stacked = self.__dict__.pop("_unsloth_mxfp4_stacked", [])
+        if blocks or stacked:
             self._unsloth_mxfp4_blocks = []
-            stacked = stack_packed_expert_linears(model, blocks)
+            stacked = stacked + stack_packed_expert_linears(model, blocks)
             print(
                 f"Unsloth: Kept the MXFP4 weights packed ({len(stacked)} expert stacks); "
                 "they are dequantized on the fly."
@@ -898,10 +970,9 @@ def _densify(module, stash_packed = True):
     weight = module.dequantize_weight()
     packed = module._parameters.pop("weight_packed")
     scale = module._parameters.pop("weight_scale")
+    module.__dict__.pop("_unsloth_packed_state", None)
     if stash_packed:
         module.__dict__[_PACKED_STATE] = (packed, scale, module.compute_dtype)
-    else:
-        module.__dict__.pop("_unsloth_packed_state", None)
     _swap_class(module, nn.Linear)
     module.weight = nn.Parameter(weight, requires_grad = False)
 
@@ -942,14 +1013,28 @@ def patch_peft_merge_for_mxfp4_packed_linears() -> bool:
     def unmerge(self, *args, **kwargs):
         result = original_unmerge(self, *args, **kwargs)
         base = self.get_base_layer()
-        if _PACKED_STATE in base.__dict__ and not self.merged_adapters:
+        if base.__dict__.get(_PACKED_STATE) and not self.merged_adapters:
             _restore_packed(base)
         return result
+
+    from peft.tuners.tuners_utils import BaseTuner
+
+    original_unload = BaseTuner._unload_and_optionally_merge
+
+    @functools.wraps(original_unload)
+    def _unload_and_optionally_merge(self, *args, **kwargs):
+        model = original_unload(self, *args, **kwargs)
+        # Drop the stash (else a second LoRA's unmerge restores it); keep the key as None: the save writes it dense.
+        for module in model.modules():
+            if _PACKED_STATE in module.__dict__:
+                module.__dict__[_PACKED_STATE] = None
+        return model
 
     merge._unsloth_mxfp4_patched = True
     unmerge._unsloth_mxfp4_patched = True
     LoraLinear.merge = merge
     LoraLinear.unmerge = unmerge
+    BaseTuner._unload_and_optionally_merge = _unload_and_optionally_merge
     return True
 
 

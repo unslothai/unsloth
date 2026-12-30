@@ -13,13 +13,9 @@ export function buildModelProvider(
     return {
       name: config.name,
       endpoint: "",
-      // biome-ignore lint/style/useNamingConvention: api schema
       provider_type: "openai",
-      // biome-ignore lint/style/useNamingConvention: api schema
       extra_headers: {},
-      // biome-ignore lint/style/useNamingConvention: api schema
       extra_body: {},
-      // biome-ignore lint/style/useNamingConvention: api schema
       is_local: true,
     };
   }
@@ -38,15 +34,10 @@ export function buildModelProvider(
   return {
     name: config.name,
     endpoint: config.endpoint,
-    // biome-ignore lint/style/useNamingConvention: api schema
     provider_type: providerType,
-    // biome-ignore lint/style/useNamingConvention: api schema
     api_key_env: config.api_key_env?.trim() || undefined,
-    // biome-ignore lint/style/useNamingConvention: api schema
     api_key: config.api_key?.trim() || undefined,
-    // biome-ignore lint/style/useNamingConvention: api schema
     extra_headers: extraHeaders ?? {},
-    // biome-ignore lint/style/useNamingConvention: api schema
     extra_body: extraBody ?? {},
   };
 }
@@ -68,36 +59,96 @@ function assignFiniteNumber(
   }
 }
 
-const IMAGE_SIZE_PATTERN = /^\d+x\d+$/;
+const LOCAL_SIZE = /^\d{1,5}\s*x\s*\d{1,5}$/;
+const REMOTE_SIZE = /^(?:auto|\d+x\d+)$/i;
+
+function imageNumber(value: unknown): unknown {
+  return typeof value === "string" && value.trim() ? Number(value) : value;
+}
+
+function validateLocalImageOptions(
+  name: string,
+  options: Record<string, unknown>,
+  errors: string[],
+): void {
+  const raw = options.size ?? "";
+  const size = typeof raw === "string" ? raw.trim().toLowerCase() : raw;
+  if (size !== "" && size !== "auto") {
+    if (typeof size !== "string" || !LOCAL_SIZE.test(size)) {
+      errors.push(`Model ${name}: image size must look like 1024x1024.`);
+    } else if (
+      size
+        .split("x")
+        .map(Number)
+        .some((side) => side < 256 || side > 2048 || side % 16 !== 0)
+    ) {
+      errors.push(
+        `Model ${name}: image size must be 256 to 2048 on each side, in steps of 16.`,
+      );
+    }
+  }
+
+  const steps = imageNumber(options.steps);
+  if (
+    steps != null &&
+    !(
+      typeof steps === "number" &&
+      Number.isInteger(steps) &&
+      steps >= 1 &&
+      steps <= 100
+    )
+  ) {
+    errors.push(
+      `Model ${name}: image steps must be a whole number from 1 to 100.`,
+    );
+  }
+  const guidance = imageNumber(options.guidance);
+  if (
+    guidance != null &&
+    !(typeof guidance === "number" && guidance >= 0 && guidance <= 20)
+  ) {
+    errors.push(`Model ${name}: image guidance must be 0 to 20.`);
+  }
+}
 
 function buildImageInferenceParameters(
   config: ModelConfig,
   errors: string[],
+  local: boolean,
+  used: boolean,
 ): Record<string, unknown> {
-  // biome-ignore lint/style/useNamingConvention: api schema
   const inference: Record<string, unknown> = { generation_type: "image" };
-  assignFiniteNumber(
-    inference,
-    "timeout",
-    config.inference_timeout,
-    true,
-  );
+  assignFiniteNumber(inference, "timeout", config.inference_timeout, true);
   const imageOptions: Record<string, unknown> = {};
   const size = config.image_size?.trim();
   if (size) {
-    if (!IMAGE_SIZE_PATTERN.test(size)) {
+    if (!(local || REMOTE_SIZE.test(size))) {
       errors.push(`Model ${config.name}: image size must look like 1024x1024.`);
     }
     imageOptions.size = size;
   }
-  assignFiniteNumber(imageOptions, "steps", config.image_steps, true);
-  assignFiniteNumber(imageOptions, "guidance", config.image_guidance);
+  if (local) {
+    for (const [key, raw] of [
+      ["steps", config.image_steps],
+      ["guidance", config.image_guidance],
+    ] as const) {
+      if (raw?.trim()) {
+        imageOptions[key] = Number(normalizeTypedNumber(raw));
+      }
+    }
+  } else {
+    assignFiniteNumber(imageOptions, "steps", config.image_steps, true);
+    assignFiniteNumber(imageOptions, "guidance", config.image_guidance);
+  }
   const extraBody = parseJsonObject(
     config.inference_extra_body,
     `Model ${config.name} inference extra_body`,
     errors,
   );
   const merged = { ...imageOptions, ...(extraBody ?? {}) };
+  if (local && used) {
+    validateLocalImageOptions(config.name, merged, errors);
+  }
   if (Object.keys(merged).length > 0) {
     inference.extra_body = merged;
   }
@@ -108,9 +159,6 @@ function buildInferenceParameters(
   config: ModelConfig,
   errors: string[],
 ): Record<string, unknown> {
-  if (config.generation === "image") {
-    return buildImageInferenceParameters(config, errors);
-  }
   const inference: Record<string, unknown> = {};
   assignFiniteNumber(inference, "temperature", config.inference_temperature);
   assignFiniteNumber(inference, "top_p", config.inference_top_p);
@@ -137,25 +185,23 @@ function buildInferenceParameters(
 export function buildModelConfig(
   config: ModelConfig,
   errors: string[],
+  { local, used } = { local: false, used: true },
 ): Record<string, unknown> {
-  const inference = buildInferenceParameters(config, errors);
-  const ggufVariant = config.gguf_variant?.trim();
-
+  const image = config.generation === "image";
+  const inference = image
+    ? buildImageInferenceParameters(config, errors, local, used)
+    : buildInferenceParameters(config, errors);
+  const ggufVariant = image && local ? undefined : config.gguf_variant?.trim();
   const model =
-    config.generation === "image" && !config.model.trim()
-      ? "local"
-      : config.model;
+    image && (local || !config.model.trim()) ? "local" : config.model;
 
   return {
     alias: config.name,
     model,
-    // biome-ignore lint/style/useNamingConvention: api schema
     gguf_variant: ggufVariant || undefined,
     provider: config.provider || undefined,
-    // biome-ignore lint/style/useNamingConvention: api schema
     inference_parameters:
       Object.keys(inference).length > 0 ? inference : undefined,
-    // biome-ignore lint/style/useNamingConvention: api schema
     skip_health_check: config.skip_health_check || undefined,
   };
 }

@@ -6,11 +6,14 @@ deps are lazy so importing never fails on a missing one."""
 
 from __future__ import annotations
 
+import calendar
 import codecs
 import contextlib
 import functools
 import io
+import itertools
 import logging
+import math
 import os
 import posixpath
 import re
@@ -18,8 +21,9 @@ import secrets
 import struct
 import sys
 import threading
+import unicodedata
 import zipfile
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from html.parser import HTMLParser
 
@@ -105,7 +109,19 @@ _HTML_BLOCK_TAGS = frozenset(
     " td text textarea th title tr ul xmp".split()
 )
 _HTML_PRE_TAGS = frozenset(("listing", "plaintext", "pre", "textarea", "xmp"))
-_HTML_BOX_TAGS = frozenset(("button", "img", "input", "select"))
+_HTML_BOX_TAGS = frozenset(("button", "img", "select"))
+# Firefox displays month and week as text, like unknown types.
+_HTML_OTHER_INPUT_TYPES = frozenset(
+    "button color file hidden image password range reset submit".split()
+)
+_HTML_DATE = r"([0-9]{4,})-(0[1-9]|1[0-2])-([0-9]{2})"
+_HTML_TIME = r"(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9](?:\.[0-9]{1,3})?)?"
+_HTML_INPUT_FORMS = {
+    "number": re.compile(r"-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"),
+    "date": re.compile(_HTML_DATE),
+    "time": re.compile(_HTML_TIME),
+    "datetime-local": re.compile(f"{_HTML_DATE}[T ]{_HTML_TIME}"),
+}
 _HTML_ROW_GROUPS = frozenset(("thead", "tbody", "tfoot"))
 _HTML_RAW_TEXT = frozenset("iframe noembed noframes plaintext textarea title xmp".split())
 _HTML_LIST_TAGS = frozenset(("dir", "menu", "ol", "ul"))
@@ -193,6 +209,23 @@ class _HtmlTable:
         self.nested = nested
         self.row: list[list | None] | None = None
         self.spans: list[int] = []
+
+
+def _html_input_visible(kind: str, value: str) -> bool:
+    pattern = _HTML_INPUT_FORMS.get(kind)
+    if pattern is None:
+        return kind not in _HTML_OTHER_INPUT_TYPES
+    match = pattern.fullmatch(value)
+    if not match:
+        return False
+    if kind == "number":
+        return math.isfinite(float(value))
+    if kind == "time":
+        return True
+    year, month, day = match.groups()
+    # Leap years repeat every 400 years; don't parse an unbounded integer.
+    last_day = calendar.monthrange(int(year[-4:]), int(month))[1]
+    return bool(year.strip("0")) and 1 <= int(day) <= last_day
 
 
 def _html_int(value) -> int | None:
@@ -506,8 +539,17 @@ class _Stripper(HTMLParser):
                 self._lists[-1][2].append(item)
                 self._label = f"\ue000{self.nonce}.{len(self.labels)}\ue001 "
                 self.labels.append("")
-        elif tag == "input" and (dict(attrs).get("type") or "").lower() in ("checkbox", "radio"):
-            self.handle_data(" ☒ " if "checked" in dict(attrs) else " ☐ ")
+        elif tag == "input" and not self._skip:
+            # HTML keeps the first occurrence of a duplicate attribute.
+            input_attrs = dict(reversed(attrs))
+            input_type = (input_attrs.get("type") or "text").lower()
+            if input_type in ("checkbox", "radio"):
+                self.handle_data(" ☒ " if "checked" in input_attrs else " ☐ ")
+            elif (value := input_attrs.get("value")) and _html_input_visible(input_type, value):
+                value = value.replace("\r", "").replace("\n", "")
+                self.handle_data(f" {value} ")
+            elif not self._pre:
+                self._line.append(" ")
         elif tag in _HTML_BOX_TAGS and not self._skip and not self._pre:
             self._line.append(" ")
         elif tag == "tspan" and not self._skip and any(k in ("x", "y") for k, _ in attrs):
@@ -730,6 +772,15 @@ def _table_guard_enabled(pymupdf4llm) -> bool:
         return False
 
 
+def _reads_pages_apart() -> bool:
+    """Only checked releases: a page's Markdown needs the file's font sizes, but no other page's."""
+    try:
+        import pymupdf4llm
+        return pymupdf4llm.VERSION == _DRAWINGS_PYMUPDF4LLM and _table_guard_enabled(pymupdf4llm)
+    except Exception:
+        return False
+
+
 def _graphics_bboxes(rects: list) -> list:
     """make_edges' clean_graphics clusters (before its has-text check), copied verbatim."""
     import fitz
@@ -769,6 +820,19 @@ def _graphics_bboxes(rects: list) -> list:
     return boxes
 
 
+def _drawn_edges(item) -> list[tuple]:
+    if item[0] == "l":
+        return [item[1:3]]
+    if item[0] == "re":
+        x0, y0, x1, y1 = item[1]
+        ul, ur, ll, lr = (x0, y0), (x1, y0), (x0, y1), (x1, y1)
+    elif item[0] == "qu":
+        ul, ur, ll, lr = item[1]
+    else:
+        return []
+    return [(ul, ll), (ll, lr), (lr, ur), (ur, ul)]
+
+
 def _no_lined_table_possible(page) -> bool:
     """Must stay an upper bound: lines_strict needs 3+ vertical and 3+ horizontal edges for a 2x2 table."""
     if page.rotation != 0:
@@ -790,18 +854,8 @@ def _no_lined_table_possible(page) -> bool:
         rects.append(path["rect"])
         items = path["items"]
         for item in items:
-            if item[0] == "l":
-                line(item[1], item[2])
-            elif item[0] == "re":
-                rx0, ry0, rx1, ry1 = item[1]
-                if abs(ry1 - ry0) >= 1:
-                    v += 2
-                if abs(rx1 - rx0) >= 1:
-                    h += 2
-            elif item[0] == "qu":
-                ul, ur, ll, lr = item[1]
-                for a, b in ((ul, ll), (ll, lr), (lr, ur), (ur, ul)):
-                    line(a, b)
+            for a, b in _drawn_edges(item):
+                line(a, b)
         if path.get("closePath", True) and items and items[0][0] == "l" and items[-1][0] == "l":
             line(items[-1][2], items[0][1])
         if v >= 3 and h >= 3:
@@ -992,6 +1046,272 @@ def _pdf_form_field_lines(page) -> list[str]:
     return list(fields.values())
 
 
+# Chrome draws a right-to-left line from left to right. MuPDF then puts the letters of each word in reading
+# order but not the words (reverse_bidi_line in its stext-device.c; pymupdf/PyMuPDF#5296, no flag for it).
+_RTL_WORD = re.compile(
+    "[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc\U00010800-\U00010fff\U0001e800-\U0001efff]+"
+)
+_BRACKETS = str.maketrans("()[]{}<>«»‹›", ")(][}{><»«›‹")
+# These patterns run on a line whose right-to-left letters are all written as alef.
+_ALEF = "\u05d0"
+_LTR_LETTER = rf"[^\W\d_{_ALEF}]"
+# After Arabic letters a sign or a dash is not part of a number (UAX #9, rules W2 and W4).
+_HEBREW_NUMBER = r"[-+\u2212±#$€£₪]?\d+(?:[-+\u2212±.,:/°′\u00a0\u066b\u066c]\d+)*[%٪‰°′″]*"
+_ARABIC_NUMBER = r"\d+(?:[.,:/\u00a0\u066b\u066c]\d+)*"
+_PHRASE_CHAR = rf"(?:(?!\s[,;\u060c]\S)[^{_ALEF}])"
+_IN_PHRASE = f"{_PHRASE_CHAR}*"
+# Bounded, or a long row of dots is read again from each of them.
+_LETTER_AHEAD = rf"(?={_PHRASE_CHAR}{{0,200}}?{_LTR_LETTER})"
+_HEBREW_PIECES, _ARABIC_PIECES = (
+    re.compile(
+        rf"{_LETTER_AHEAD}(?:{number}|{_LTR_LETTER})"
+        rf"(?:{_IN_PHRASE}(?:{number}|{_LTR_LETTER}))?|{number}|.",
+        re.DOTALL,
+    )
+    for number in (_HEBREW_NUMBER, _ARABIC_NUMBER)
+)
+_CLOSING = re.compile(r"[^\w\s()\[\]{}]*[)\]}]")
+_RTL_WORDS = re.compile(rf"{_ALEF}(?:(?:(?![,;]\s|{_LTR_LETTER}).)*{_ALEF})?", re.DOTALL)
+
+
+@dataclass(slots = True)
+class _Glyph:
+    text: str
+    left: float
+    right: float
+    size: float
+    added: bool = False  # a space MuPDF put into a gap
+
+    @property
+    def thin(self) -> bool:
+        return self.right - self.left < 0.01 * self.size
+
+    @property
+    def middle(self) -> float:
+        return (self.left + self.right) / 2
+
+    @property
+    def bidi(self) -> str:
+        if "\ufc5e" <= self.text[0] <= "\ufc63" or "\ufe70" <= self.text[0] <= "\ufe7f":
+            return "NSM"  # vowel marks with a code of their own, listed as letters
+        return unicodedata.bidirectional(self.text[0])
+
+    @property
+    def rtl(self) -> bool:
+        return self.bidi in ("R", "AL")
+
+
+def _stands_after(left: _Glyph, right: _Glyph) -> bool:
+    return right.left > left.right - 0.1 * right.size
+
+
+def _rtl_glyphs(line: dict) -> list[_Glyph]:
+    dx, dy = line["dir"]
+    chars = []
+    for span in line["spans"]:
+        for char in span["chars"]:
+            x0, y0, x1, y1 = char["bbox"]
+            left, right = sorted((x0 * dx + y0 * dy, x1 * dx + y1 * dy))
+            added = bool(char.get("synthetic"))
+            chars.append(_Glyph(char["c"], left, right, span["size"] or 1, added))
+
+    def at_edge(char: _Glyph, after: _Glyph) -> bool:
+        return abs(char.left - after.right) < 0.02 * char.size
+
+    # Chrome's /ActualText swaps the names of a vowel mark's glyph and its letter's glyph.
+    named = any(char.bidi == "NSM" and not char.thin for char in chars)
+    # The other characters of a ligature (lam-alef) have no width and stand at its right edge; MuPDF
+    # turned them around as well. Nastaliq fonts have letters without a width, which stand anywhere.
+    ligatures = named or all(
+        at_edge(char, after)
+        for char, after in zip(chars, chars[1:])
+        if char.rtl and char.thin and after.bidi != "NSM"
+    )
+
+    glyphs: list[_Glyph] = []
+    strays: list[tuple[_Glyph, int]] = []
+
+    def attach(rest: list[_Glyph]) -> None:
+        for char in rest:
+            mark = char.bidi == "NSM"
+            if glyphs and glyphs[-1].rtl and (mark or at_edge(char, glyphs[-1])):
+                glyphs[-1].text += char.text
+            elif mark:
+                strays.append((char, len(glyphs)))
+            else:
+                glyphs.append(char)
+
+    thin: list[_Glyph] = []
+    index = 0
+    while index < len(chars):
+        char = chars[index]
+        index += 1
+        mark = char.bidi == "NSM"
+        if char.thin and (mark or char.rtl):
+            thin.append(char)
+            continue
+        start = len(thin)
+        if mark or (char.rtl and ligatures):
+            while start and at_edge(thin[start - 1], char):
+                start -= 1
+        if mark:
+            near = [c for c in thin[-1:] + chars[index : index + 1] if c.rtl and c.thin]
+            letter = min(near, key = lambda c: abs(c.left - char.middle), default = None)
+            if letter and thin and letter is thin[-1]:
+                thin.pop()
+                start = min(start, len(thin))
+            elif letter:
+                index += 1
+            char.text = (letter.text if letter else "") + char.text
+        else:
+            while not named and start < len(thin) and thin[start].bidi == "NSM":
+                start += 1
+        attach(thin[:start])
+        char.text += "".join(c.text for c in reversed(thin[start:]))
+        thin = []
+        glyphs.append(char)
+    attach(thin)
+    for mark, place in strays:
+        word = list(itertools.takewhile(lambda g: g.rtl, glyphs[place:]))
+        if word:
+            nearest = min(word, key = lambda g: abs(g.middle - mark.left))
+            nearest.text += mark.text
+    for number in re.finditer(_ARABIC_NUMBER, "".join(g.text[0] for g in glyphs)):
+        if glyphs[number.start()].left > glyphs[number.end() - 1].left:
+            glyphs[slice(*number.span())] = glyphs[slice(*number.span())][::-1]
+    words: list[_Glyph] = []
+    for glyph in glyphs:
+        last = words[-1] if words else None
+        if (
+            last
+            and last.rtl
+            and glyph.rtl
+            and not _stands_after(last, glyph)
+            and last.left - glyph.right < 0.15 * glyph.size
+        ):
+            last.text += glyph.text
+            last.left, last.right = min(last.left, glyph.left), max(last.right, glyph.right)
+        else:
+            words.append(glyph)
+    return words
+
+
+def _split_at_gaps(glyphs: list[_Glyph]) -> list[list[_Glyph]]:
+    runs: list[list[_Glyph]] = []
+    last = None
+    for glyph in sorted((g for g in glyphs if not g.added), key = lambda g: g.left + g.right):
+        gap = 0
+        if last and not last.text.isspace() and not glyph.text.isspace():
+            gap = (glyph.left - last.right) / glyph.size
+        if not last or gap > 0.8:
+            runs.append([])
+        elif gap > 0.15:
+            runs[-1].append(_Glyph(" ", last.right, glyph.left, glyph.size, True))
+        runs[-1].append(glyph)
+        last = glyph
+    order = {id(g): n for n, g in enumerate(glyphs)}
+    return sorted(runs, key = lambda run: min(order.get(id(g), len(order)) for g in run))
+
+
+def _drawn_from_left(glyphs: list[_Glyph]) -> bool:
+    last = None
+    for glyph in glyphs:
+        if glyph.rtl:
+            if last and _stands_after(last, glyph):
+                return True
+            last = glyph
+        elif glyph.text[0].isalpha():
+            last = None
+    return False
+
+
+def _read_run(run: list[_Glyph], rtl_line: bool, mirror: bool) -> str:
+    line = "".join(_ALEF if g.rtl else g.text[0] for g in run)
+    pattern = _ARABIC_PIECES if any(g.bidi == "AL" for g in run) else _HEBREW_PIECES
+    spans = [(0, len(run))] if rtl_line else [m.span() for m in _RTL_WORDS.finditer(line)]
+    text = []
+    done = 0
+    for start, end in spans:
+        text += [g.text for g in run[done:start]]
+        pieces = []
+        while start < end:
+            stop = pattern.match(line, start, end).end()
+            # A bracket opened in a left-to-right phrase is closed in it (UAX #9, rule N0).
+            unclosed = sum((c in "([{") - (c in ")]}") for c in line[start:stop])
+            while stop - start > 1 and unclosed > 0 and (close := _CLOSING.match(line, stop, end)):
+                stop = close.end()
+                unclosed -= 1
+            piece = "".join(g.text for g in run[start:stop])
+            pieces.append(piece.translate(_BRACKETS) if mirror and len(piece) == 1 else piece)
+            start = stop
+        text += reversed(pieces)
+        done = end
+    return "".join(text + [g.text for g in run[done:]])
+
+
+def _rtl_reading_order(page, text: str) -> str:
+    import fitz
+
+    if not _RTL_WORD.search(text):
+        return text
+    rows = text.split("\n")
+    blocks = page.get_text("rawdict", flags = fitz.TEXTFLAGS_TEXT)["blocks"]
+    lines = [line for block in blocks for line in block.get("lines", [])]
+    if len(rows) != len(lines) + 1:
+        return text
+    edges = []
+    split = {}
+    drawn = False
+    for number, line in enumerate(lines):
+        dx, dy = line["dir"]
+        if _RTL_WORD.search(rows[number]) and max(abs(dx), abs(dy)) > 0.99:
+            glyphs = _rtl_glyphs(line)
+            rows[number] = "".join(g.text for g in glyphs)
+            split[number] = _split_at_gaps(glyphs)
+            drawn = drawn or _drawn_from_left(glyphs)
+            edges += [(run[0].left, run[-1].right) for run in split[number]]
+        else:
+            x0, y0, x1, y1 = line["bbox"]
+            edges.append(sorted((x0 * dx + y0 * dy, x1 * dx + y1 * dy)))
+    if not drawn:
+        return "\n".join(rows)
+
+    def more_rtl(chars: str) -> bool:
+        rtl = sum(unicodedata.bidirectional(c) in ("R", "AL") for c in chars)
+        return 2 * rtl > sum(c.isalpha() for c in chars)
+
+    rtl_page = more_rtl(text)
+    lefts, rights = map(sorted, zip(*edges))
+
+    def aligned(sides: list[float], side: float) -> int:
+        return bisect_left(sides, side + 1) - bisect_right(sides, side - 1)
+
+    def is_rtl_line(run: list[_Glyph]) -> bool:
+        mostly_rtl = more_rtl("".join(g.text for g in run))
+        if mostly_rtl and rtl_page:
+            return True
+        left, right = run[0].left, run[-1].right
+        lean = aligned(rights, right) - aligned(lefts, left)
+        if lean:
+            return lean > 0
+        return (rtl_page or mostly_rtl) and left - lefts[0] > rights[-1] - right
+
+    split = {number: [(run, is_rtl_line(run)) for run in runs] for number, runs in split.items()}
+
+    def read(mirror: bool) -> dict[int, str]:
+        return {
+            number: "\n".join(_read_run(run, rtl_line, mirror) for run, rtl_line in runs)
+            for number, runs in split.items()
+        }
+
+    read_rows = read(mirror = False)
+    brackets = "\n".join(read_rows.values())
+    away, facing = r"[)\]}][^()\[\]{}]*[(\[{]", r"[(\[{][^()\[\]{}]*[)\]}]"
+    if len(re.findall(away, brackets)) > len(re.findall(facing, brackets)):
+        read_rows = read(mirror = True)
+    return "\n".join(read_rows.get(number, row) for number, row in enumerate(rows))
+
+
 # The pymupdf4llm release _lines_beside_tables_kept was checked against.
 _TABLE_LINES_PYMUPDF4LLM = "0.3.4"
 
@@ -1044,6 +1364,271 @@ def _spans_outside_cells(textpage, tables, boxes) -> dict[tuple[int, int], list[
     return outside
 
 
+_MONEY = "[$\u00a2-\u00a5\u058f\u060b\u09f2\u09f3\u0e3f\u17db\u20a0-\u20c0\ufdfc\uff04\uffe0\uffe1\uffe5\uffe6]"
+_CURRENCY = rf"(?:{_MONEY}|EUR|USD|GBP|CHF|SEK|NOK|DKK|PLN|R\$|kr\.?|Fr\.?|zł)"
+_AMOUNT = re.compile(
+    rf"\(?[-+\u2212]?\s*(?:{_CURRENCY}\s*)?[-+\u2212]?[0-9]{{1,3}}(?:[ ,.\u00a0]?[0-9]{{3}})*"
+    rf"(?:[.,](?:[0-9]{{1,2}}|[-\u2013]{{1,2}}))?(?:\s*{_CURRENCY})?\)?[-*+]?"
+)
+_PRICE_RANGE = re.compile(
+    rf"({_MONEY})\s*[0-9]+(?:[.,][0-9]{{1,2}})?\s*[-–—]\s*\1\s*[0-9]+(?:[.,][0-9]{{1,2}})?"
+)
+_ITEM_HEADER = re.compile(r"item(?:\s*(?:#|no\.?|id|code))?|sku|id|code", re.IGNORECASE)
+_GROUPED = re.compile(r"(?<=[0-9])[ ,.\u00a0](?=[0-9]{3}(?![0-9]))")
+_NOT_GIVEN = re.compile(r"n/?a", re.IGNORECASE)
+_DASHES = "-\u2010\u2011\u2012\u2013\u2014\u2015"
+_RTL_TEXT = re.compile(r"[\u0590-\u08ff\ufb1d-\ufdfb\ufe70-\ufefc]")
+
+
+def _number(text: str) -> float:
+    text = _GROUPED.sub("", text)
+    try:
+        return float(
+            re.sub("[^0-9.-]", "", re.sub("[\u2212\u2013]", "-", text.replace(",", ".", 1)))
+        )
+    except ValueError:
+        return float("nan")
+
+
+@dataclass(eq = False)
+class _PdfLine:
+    key: tuple[int, int]
+    text: str
+    left: float
+    right: float
+    y: float
+    em: float
+    spans: list[dict]
+    area: int
+    kind: str = ""
+
+
+def _extent(lines: list[_PdfLine]) -> tuple[float, float]:
+    return min(l.left for l in lines), max(l.right for l in lines)
+
+
+def _meets(line: _PdfLine, extent: tuple[float, float]) -> bool:
+    return line.left < extent[1] and line.right > extent[0]
+
+
+def _flat_rules(page) -> list[list[float]]:
+    rules = []
+    for path in page.get_cdrawings():
+        for item in path["items"]:
+            edges = _drawn_edges(item)
+            heights = [y for edge in edges for _, y in edge]
+            if len(edges) == 4 and path["type"] == "f" and max(heights) - min(heights) > 3:
+                continue
+            rules += [
+                [(ay + by) / 2, min(ax, bx), max(ax, bx)]
+                for (ax, ay), (bx, by) in edges
+                if abs(by - ay) <= 3 and ax != bx
+            ]
+    joined = []
+    for at, left, right in sorted(rules):
+        if joined and joined[-1][0] == at and left <= joined[-1][2] + 3:
+            joined[-1][2] = max(joined[-1][2], right)
+        else:
+            joined.append([at, left, right])
+    return joined
+
+
+def _amounts_beside_names(
+    blocks: list[dict],
+    area_of,
+    flat = (),
+) -> dict[tuple[int, int], list[_PdfLine]]:
+    """Amounts drawn as a list beside names, keyed by the name's line; rules mirror amountsBesideNames in pdf-text.ts."""
+    lines, runs = [], [[]]
+    for block_no, block in enumerate(blocks):
+        for line_no, line in enumerate(block.get("lines", ())):
+            spans = [span for span in line["spans"] if span["text"].strip()]
+            area = area_of((block_no, line_no), spans[-1]["bbox"]) if spans else None
+            if area is None:
+                continue
+            text = "".join(span["text"] for span in line["spans"]).strip()
+            if _RTL_TEXT.search(text):
+                return {}
+            l = _PdfLine(
+                (block_no, line_no),
+                text,
+                spans[0]["bbox"][0],
+                max(span["bbox"][2] for span in spans),
+                spans[0]["origin"][1],
+                spans[0]["size"],
+                spans,
+                area,
+            )
+            lines.append(l)
+            if line["dir"][0] > 0.999:
+                if _AMOUNT.fullmatch(text) or _PRICE_RANGE.fullmatch(text):
+                    l.kind = "amount"
+                elif sum(map(str.isalpha, text)) > 1 and not _NOT_GIVEN.fullmatch(text):
+                    l.kind = "name"
+            above = runs[-1][-1] if runs[-1] else None
+            if l.kind != "amount" or not (
+                above
+                and l.y > above.y
+                and min(
+                    abs(l.left - above.left),
+                    abs(l.right - above.right),
+                    abs(l.left - above.left + l.right - above.right) / 2,
+                )
+                < l.em * 0.3
+            ):
+                runs.append([])
+            if l.kind == "amount":
+                runs[-1].append(l)
+    lists = [run for run in runs if len(run) > 2]
+    if not lists:
+        return {}
+
+    by_height = sorted(lines, key = lambda l: l.y)
+    heights = [l.y for l in by_height]
+
+    def row_of(l, reach):
+        start = bisect_right(heights, l.y - l.em * reach)
+        stop = bisect_right(heights, l.y + l.em * reach)
+        return [] if stop - start > 200 else sorted(by_height[start:stop], key = lambda l: l.left)
+
+    def is_before(a, b):
+        return a.right <= b.left + b.em * 0.3
+
+    def names_before(l, row):
+        names = [other for other in row if other.kind == "name" and is_before(other, l)]
+        if not names:
+            return []
+        column = max(names, key = lambda name: name.right)
+        return sorted(
+            (name for name in names if name.right > column.left), key = lambda name: abs(name.y - l.y)
+        )
+
+    def is_apart(l, name, row):
+        across = [rule for rule in flat if rule[1] <= l.left and rule[2] >= l.right]
+        over = next((rule for rule in reversed(across) if rule[0] < l.y), None)
+        under = next((rule for rule in across if rule[0] >= l.y), None)
+        return all(
+            rule
+            and (rule[1] > name.left or rule[2] < name.right)
+            and any(o is not l and o.left >= rule[1] and o.right <= rule[2] for o in row)
+            for rule in (over, under)
+        )
+
+    def place(l):
+        row = row_of(l, 0.4)
+        name = next(iter(names_before(l, row)), None)
+        if name and any(
+            other.y != name.y
+            and other.kind == "name"
+            and other.left < name.right
+            and other.right > name.left
+            and abs(other.y - l.y) - abs(name.y - l.y) < l.em * 0.3
+            for other in row_of(l, 0.8)
+        ):
+            name = None
+        if name and is_apart(l, name, row):
+            name = None
+        last_price = next((i for i in reversed(range(len(row))) if row[i].kind == "amount"), 0)
+        return (
+            name,
+            next((other for other in row if other is not l and is_before(l, other)), None),
+            row[last_price : last_price + 2],
+        )
+
+    places = {l: place(l) for l in lines if l.kind == "amount"}
+    first = sum(
+        (not name and next_ is not None and next_.kind == "name") - (name is not None and not next_)
+        for name, next_, _ in places.values()
+    )
+
+    def is_list_of_names(amounts):
+        names = [places[l][0] for l in amounts]
+        if not all(names):
+            return False
+        top = amounts[0]
+        if all(l.text.isdigit() for l in amounts) and any(
+            h.y < top.y and _meets(h, (top.left, top.right)) and _ITEM_HEADER.fullmatch(h.text)
+            for h in row_of(top, 2.5)
+        ):
+            return False
+        rise = [(l.y - name.y) / l.em for l, name in zip(amounts, names)]
+        is_even = max(rise) - min(rise) < 0.4 and all(
+            abs(b - a) < 0.2 for a, b in zip(rise, rise[1:])
+        )
+        if not is_even and any(abs(r) > 0.3 for r in rise):
+            return False
+        if not re.search(_MONEY, amounts[0].text):
+            value = [_number(l.text) for l in amounts]
+            step = value[1] - value[0]
+            if step and all(abs(b - a - step) < 1e-6 for a, b in zip(value, value[1:])):
+                return False
+            if len({l.text for l in amounts}) == len(amounts) and all(
+                re.fullmatch("0*10*", re.sub("[^0-9]", "", l.text)) for l in amounts
+            ):
+                return False
+        leads = ends_in_name = prose = 0
+        for l, name in zip(amounts, names):
+            _, next_, last = places[l]
+            if [other.kind for other in last] == ["amount", "name"]:
+                before, end = last
+                ends_in_name += first >= 0 or end.left - before.right < before.left - name.right
+            if re.fullmatch("[0-9]+", l.text) and next_ and next_.kind == "name":
+                leads += next_.left - l.right < l.em * 4
+            prose += next(filter(str.isalnum, name.text)).islower()
+        return (
+            leads * 2 < len(amounts)
+            and ends_in_name * 2 < len(amounts)
+            and prose * 3 < len(amounts)
+        )
+
+    kept = {id(amounts): amounts for amounts in lists if is_list_of_names(amounts)}
+    listed = {l for amounts in kept.values() for l in amounts}
+    lists_of = {}
+    for amounts in kept.values():
+        for l in amounts:
+            lists_of.setdefault(places[l][0], []).append(amounts)
+    unsure = [
+        name
+        for l in (lines if kept else ())
+        if l.kind != "name"
+        and l not in listed
+        and (_NOT_GIVEN.fullmatch(l.text) or any(c.isnumeric() or c in _DASHES for c in l.text))
+        for name in names_before(l, row_of(l, 0.8))
+        if abs(name.y - l.y) < name.em * 0.8
+    ]
+    for amounts in kept.values():
+        x = _extent(amounts)
+        row = _extent([*amounts, *(places[l][0] for l in amounts)])
+        steps = sorted(below.y - l.y for l, below in zip(amounts, amounts[1:]))
+        reach = steps[len(steps) // 2] * 1.9
+        top, bottom, em = amounts[0].y - reach, amounts[-1].y + reach, amounts[0].em
+        near = by_height[bisect_right(heights, top - em) : bisect_right(heights, bottom + em)]
+        near = [l for l in near if l in places and places[l][0]]
+        priced = {places[l][0] for l in near if _meets(l, x)}
+        alone = [
+            places[l][0]
+            for l in near
+            if top < l.y < bottom and places[l][0] not in priced and _meets(places[l][0], row)
+        ]
+        if alone:
+            unsure += [*alone, *(places[l][0] for l in amounts)]
+    last_of = {}
+    for l in sorted(listed, key = lambda l: l.left):
+        name = places[l][0]
+        if name in last_of and l.area < last_of[name].area:
+            unsure.append(name)
+        last_of[name] = l
+    while unsure:
+        for amounts in lists_of.get(unsure.pop(), ()):
+            if kept.pop(id(amounts), None):
+                unsure += [places[l][0] for l in amounts]
+    moved = {}
+    for amounts in kept.values():
+        for l in amounts:
+            moved.setdefault(places[l][0], []).append(l)
+    return {name.key: sorted(amounts, key = lambda l: l.left) for name, amounts in moved.items()}
+
+
 # pymupdf4llm drops every line touching a table, though the table prints only its cells.
 @contextlib.contextmanager
 def _lines_beside_tables_kept():
@@ -1056,24 +1641,51 @@ def _lines_beside_tables_kept():
         yield
         return
     parameters, get_raw_lines = pymupdf_rag.Parameters, pymupdf_rag.get_raw_lines
-    outside_bbox, page = pymupdf_rag.outside_bbox, None
+    column_boxes, outside_bbox, page = pymupdf_rag.column_boxes, pymupdf_rag.outside_bbox, None
 
     class PageParameters(parameters):
         def __init__(self):
             nonlocal page
             page = self
-            self.outside_cells, self.printed = None, set()
+            self.outside_cells, self.printed, self.amounts = None, set(), None
+            self.text_boxes = None
+
+    def recorded_boxes(*args, **kwargs):
+        page.text_boxes = column_boxes(*args, **kwargs)
+        return page.text_boxes
+
+    def area_of(key, box):
+        if key in page.outside_cells:
+            return None
+        areas = [box] if page.text_boxes is None else page.text_boxes
+        return next((n for n, area in enumerate(areas) if _covered(box, [(area, 0.8)])), None)
 
     def lines_beside_tables(textpage, *, clip, **kwargs):
-        if not page.tabs:
-            return get_raw_lines(textpage, clip = clip, **kwargs)
         if page.outside_cells is None:
-            page.outside_cells = _spans_outside_cells(textpage, page.tabs, page.tab_rects0)
+            page.outside_cells = (
+                _spans_outside_cells(textpage, page.tabs, page.tab_rects0) if page.tabs else {}
+            )
         blocks = textpage.extractDICT()["blocks"]
+        if page.amounts is None:
+            page.amounts = _amounts_beside_names(blocks, area_of)
+            if page.amounts and (flat := _flat_rules(page.page)):
+                page.amounts = _amounts_beside_names(blocks, area_of, flat)
         for (block, line), spans in page.outside_cells.items():
             blocks[block]["lines"][line]["spans"] = [dict(span) for span in spans]
+        for (block, line), amounts in page.amounts.items():
+            spans = [s for s in blocks[block]["lines"][line]["spans"] if s["text"].strip()]
+            left, top, right, bottom = spans[-1]["bbox"]
+            for n, amount in enumerate(amounts):
+                blocks[amount.key[0]]["lines"][amount.key[1]]["spans"] = []
+                x = (left + right) / 2 + n * 0.01
+                moved = [{**span, "bbox": (x, top, x + 0.01, bottom)} for span in amount.spans]
+                moved[0]["text"] = f" {moved[0]['text']}"
+                spans += moved
+            blocks[block]["lines"][line]["spans"] = spans
         blocks = [b for b in blocks if b["type"] == 0 and not pymupdf_rag.bbox_is_empty(b["bbox"])]
         lines = get_raw_lines(blocks = blocks, clip = clip, **kwargs)
+        if not page.tabs:
+            return lines
         for line in lines:
             rect = line[0]
             for table in page.tab_rects0:
@@ -1096,10 +1708,12 @@ def _lines_beside_tables_kept():
         return lines
 
     pymupdf_rag.Parameters, pymupdf_rag.get_raw_lines = PageParameters, lines_beside_tables
+    pymupdf_rag.column_boxes = recorded_boxes
     try:
         yield
     finally:
         pymupdf_rag.Parameters, pymupdf_rag.get_raw_lines = parameters, get_raw_lines
+        pymupdf_rag.column_boxes = column_boxes
 
 
 def _pdf(
@@ -1111,12 +1725,63 @@ def _pdf(
     plain: frozenset[int] = frozenset()
     while True:
         try:
-            return _read_pdf(source, want_images, max_pages, first_page, plain)
+            return _read_pdf_together(source, want_images, max_pages, first_page, plain)
         except pdf_worker.PdfStopped as exc:
             if plain is None or exc.page in plain:
                 raise
             logger.warning("read again as plain text: %s", exc)
             plain = None if exc.page is None or len(plain) == 3 else plain | {exc.page}
+
+
+# With fewer pages for each, starting another reader costs more than it saves.
+_PAGES_PER_READER = 10
+# A file this small has no text worth a second reader.
+_ONE_READER_BYTES = 50_000
+
+
+def _read_pdf_together(
+    source: str | bytes,
+    want_images: bool,
+    max_pages: int | None,
+    first_page: int,
+    plain: frozenset[int] | None,
+) -> tuple[list[Page], list[ParsedImage], int]:
+    """_read_pdf(), with a long file's pages shared between the readers to spare."""
+    whole = (source, want_images, max_pages, first_page, plain)
+    short = 2 * _PAGES_PER_READER - 1
+    try:
+        size = len(source) if isinstance(source, bytes) else os.path.getsize(source)
+    except OSError:
+        size = 0
+    if (
+        plain is None
+        or size < _ONE_READER_BYTES
+        or (max_pages is not None and max_pages <= short)
+        or not config.PDF_MARKDOWN
+        or not pdf_worker.spare_readers()
+    ):
+        return _read_pdf(*whole)
+    with pdf_worker.place_for_file():
+        total = _read_pdf(*whole, longest = short)
+        if not isinstance(total, int):
+            return total
+        pages = len(range(total)[first_page:][:max_pages])
+        with pdf_worker.spare_places(pages // _PAGES_PER_READER - 1) as spare:
+            # Every reader takes pages from the whole file: pages with slow tables often follow each other.
+            parts = spare and pdf_worker.call_together(
+                _read_pdf_part, [(*whole, (number, 1 + spare)) for number in range(1 + spare)]
+            )
+        if not parts:
+            return _read_pdf(*whole)
+    return (
+        sorted((page for part in parts for page in part[0]), key = lambda page: page.page_number),
+        sorted((image for part in parts for image in part[1]), key = lambda image: image.page_number),
+        total,
+    )
+
+
+def _read_pdf_part(source, want_images, max_pages, first_page, plain, part):
+    return _read_pdf(source, want_images, max_pages, first_page, plain, part = part)
 
 
 @mupdf_isolated()
@@ -1127,7 +1792,13 @@ def _read_pdf(
     max_pages: int | None,
     first_page: int,
     plain: frozenset[int] | None,
-) -> tuple[list[Page], list[ParsedImage], int]:
+    *,
+    longest: int | None = None,
+    part: tuple[int, int] | None = None,
+) -> tuple[list[Page], list[ParsedImage], int] | int:
+    """Only the page count when more than ``longest`` pages are to be read and can be read in parts.
+
+    ``part`` (0, 3) is every third of these pages; it raises without Markdown: other parts have theirs."""
     import fitz
 
     pages: list[Page] = []
@@ -1140,6 +1811,10 @@ def _read_pdf(
             raise ValueError("encrypted PDF requires a password")
         total_pages = doc.page_count
         page_numbers = range(total_pages)[first_page:][:max_pages]
+        if longest is not None and len(page_numbers) > longest and _reads_pages_apart():
+            return total_pages
+        if part:
+            page_numbers = page_numbers[part[0] :: part[1]]
         # Read before pymupdf4llm, which bakes the widgets into page content.
         form_fields = (
             {n: _pdf_form_field_lines(doc[n]) for n in page_numbers} if doc.is_form_pdf else {}
@@ -1148,16 +1823,25 @@ def _read_pdf(
             md = None
         elif plain:
             md = _pdf_markdown(doc, page_numbers, plain)
-        elif max_pages is None and not first_page:
+        elif max_pages is None and not first_page and not part:
             md = _pdf_markdown(doc)
         else:
             md = _pdf_markdown(doc, page_numbers)
+        if part and md is None:
+            raise ValueError("no Markdown for these pages")
         for i, page_number in enumerate(page_numbers):
             page = doc[page_number]
-            plain = page.get_text("text") or ""
+            drawn = plain = page.get_text("text") or ""
+            try:
+                plain = _rtl_reading_order(page, drawn)
+            except Exception:  # noqa: BLE001 - never let word order break ingestion
+                logger.warning("right-to-left text of a PDF page keeps its order", exc_info = True)
             candidate = md[i] if md else ""
+            # pymupdf4llm sorts a line's spans from left to right, whatever order they are read in.
             if (
                 candidate
+                and plain == drawn
+                and _RTL_WORD.findall(candidate) == _RTL_WORD.findall(plain)
                 and not _markdown_corrupted(candidate)
                 and not _markdown_incomplete(candidate, plain)
             ):

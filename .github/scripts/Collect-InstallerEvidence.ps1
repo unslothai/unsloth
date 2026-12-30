@@ -3,26 +3,10 @@
 
 <#
 .SYNOPSIS
-    Record what an Unsloth install left behind, so two commits can be compared.
-
+Record what an Unsloth install left behind, for compare_installer_evidence.py.
 .DESCRIPTION
-    Runs after install.ps1 and writes three files that compare_installer_evidence.py consumes:
-
-      shortcuts.json   every .lnk the installer created, read back through the shell, with the
-                       fields that constitute the launch contract: target, arguments (which carry
-                       -WindowStyle and -ExecutionPolicy), working directory, window style, icon.
-      artifacts.json   the installed files, with the content of the two whose content is a contract
-                       (launch-studio.ps1 and unsloth.cmd), plus which files a second install run
-                       rewrote.
-      (the transcript is captured by the workflow, which owns the installer's stdout)
-
-    Reading the .lnk files back through the shell rather than trusting the installer's own log is
-    the point: a change to the launch transport is invisible in the transcript, and the transcript
-    is what a prose review looks at.
-
-    This script never fails the job. A collection error is recorded in the JSON as an error field so
-    the comparer can call the run VOID, which is a different and more honest outcome than a step
-    that went red for a reason nobody reads.
+Writes shortcuts.json (each .lnk read back through the shell, as the transcript hides launch changes) and artifacts.json.
+Never fails the job: an error is recorded in the JSON, so the comparer calls the run VOID.
 #>
 
 [CmdletBinding()]
@@ -55,14 +39,7 @@ if (-not $ShortcutRoot -or $ShortcutRoot.Count -eq 0) {
 }
 
 function Get-UnslothRootLabel {
-    <#
-    .SYNOPSIS
-    A stable name for a shortcut root that does not vary between the two workspaces.
-
-    Split-Path -Leaf was not stable ENOUGH: it maps the per-user Desktop and CommonDesktopDirectory
-    to the same "Desktop", so a candidate that moved a shortcut from one to the other produced an
-    identical key with identical fields and compared equal.
-    #>
+    # Not Split-Path -Leaf: it gives both Desktop roots the same name.
     param([Parameter(Mandatory = $true)][string]$Path)
     $known = [ordered]@{
         UserDesktop   = [Environment]::GetFolderPath('Desktop')

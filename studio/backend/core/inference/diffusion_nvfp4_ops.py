@@ -140,7 +140,7 @@ def _mm_impl(xq: Any, wq: Any, x_sf: Any, w_sf: Any, alpha: Any, n: int, backend
         if not (fast and tactics.bucketed_enabled()) and _claim_first_call_tune(
             m, xq.shape[1] * 2, n
         ):
-            # Tune before the dispatch plan, which caches FlashInfer's current tactic on first build.
+            # Tune before the dispatch plan, which caches the current tactic on first build.
             try:
                 with flashinfer.autotune(True):
                     return flashinfer.mm_fp4(
@@ -319,7 +319,7 @@ def dequantize_nvfp4_weight(
     *,
     dtype: Any = None,
 ):
-    """Packed NVFP4 operand as a transient dense [N, K] weight, in torchao's exact arithmetic order."""
+    """Dense [N, K] weight from packed NVFP4, in torchao's exact arithmetic order."""
     import torch
 
     if dtype is None:

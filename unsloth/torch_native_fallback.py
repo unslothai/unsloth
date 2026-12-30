@@ -4,6 +4,7 @@
 """Studio loads this file by path in processes that never import unsloth: standard library only at import."""
 
 import glob
+import importlib.util
 import inspect
 import logging
 import os
@@ -28,11 +29,19 @@ def _is_out_of_memory(exc):
     return isinstance(exc, MemoryError) or (isinstance(oom, type) and isinstance(exc, oom))
 
 
+def _named_compiler():
+    cc = os.environ.get("CC")
+    if cc and os.path.basename(cc) == "unsloth-zig-cc":
+        if importlib.util.find_spec("ziglang") is None:
+            return None
+    return cc
+
+
 def _what_is_missing(exc):
     if _BLOCKED in str(exc):
         return str(exc).rstrip(".")
     if sys.platform.startswith("linux"):
-        cc = os.environ.get("CC")
+        cc = _named_compiler()
         if cc is not None and shutil.which(cc) is None:
             return f"CC={cc!r} is not a program that can run; unset CC or set it to gcc"
         cc = cc or shutil.which("gcc") or shutil.which("clang")
@@ -42,7 +51,7 @@ def _what_is_missing(exc):
 
 
 def _what_to_install():
-    cc = os.environ.get("CC")
+    cc = _named_compiler()
     if not sys.platform.startswith("linux") or (cc is not None and shutil.which(cc) is None):
         return None
     include = sysconfig.get_paths().get("include") or ""
@@ -88,7 +97,9 @@ def _driver_ready():
         if _DRIVER["ready"] is None:
             try:
                 from triton.runtime import driver
-                driver.active
+
+                # Triton 3.2 to 3.4 build the driver at the first attribute, not at `active`.
+                getattr(driver.active, "get_current_device", None)
                 _DRIVER["ready"] = True
             except Exception as exc:
                 if _is_out_of_memory(exc):

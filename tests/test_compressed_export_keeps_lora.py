@@ -216,3 +216,93 @@ def test_the_report_leaves_out_layers_that_are_kept(on_grid):
     assert len(survival.lora_quant_survival(net, "FP8_DYNAMIC")) == 1
     kept = survival.lora_quant_survival(net, "FP8_DYNAMIC", keeps_on_grid = True)
     assert (kept is None) == on_grid
+
+
+def _int4_layer(weight, size = 128):
+    quantization = pytest.importorskip("compressed_tensors.quantization")
+    from compressed_tensors.quantization.lifecycle.forward import fake_quantize
+    from compressed_tensors.quantization.utils import calculate_qparams
+
+    args = quantization.QuantizationArgs(
+        num_bits = 4, type = "int", symmetric = True, strategy = "group", group_size = size
+    )
+    groups = weight.reshape(len(weight), -1, size)
+    scale = calculate_qparams(groups.amin(-1), groups.amax(-1), args)[0].to(torch.bfloat16)
+    model = nn.Module()
+    model.proj = nn.Linear(weight.shape[1], len(weight), bias = False, dtype = torch.bfloat16)
+    model.proj.weight.data = weight.to(torch.bfloat16)
+    model.proj.weight_scale = nn.Parameter(scale, requires_grad = False)
+    model.proj.quantization_scheme = quantization.QuantizationScheme(
+        targets = ["Linear"], weights = args
+    )
+
+    def written():
+        weight, scale = model.proj.weight.data.float(), model.proj.weight_scale.data.float()
+        return fake_quantize(weight, scale, torch.zeros_like(scale), args)
+
+    return model, written
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("size", [32, 128])
+@pytest.mark.parametrize("lora", [0.0, 0.003])
+def test_an_int4_export_keeps_the_scales_of_its_base(tmp_path, lora, size, dtype):
+    child = _load("_compressed_quantize.py")
+    weight = _weight()
+    weight[48:] = 0
+    first, written = _int4_layer(weight, size)
+    base, scale = written(), first.proj.weight_scale.data
+    factors, delta = _factors(base, lora, "proj")
+    safetensors.save_file(factors, tmp_path / "lora.safetensors")
+    merged = base.to(dtype)
+    if lora:
+        # A merge rounds a light LoRA by chance.
+        merged = rounding.round_16bit(base + delta, rounding.sample_rows(base), dtype, "proj")
+    model, written = _int4_layer(merged.float(), size)
+    assert not torch.equal(model.proj.weight_scale.data, scale)
+    child._keep_lora(model, str(tmp_path / "lora.safetensors") if lora else "")
+    kept = (model.proj.weight_scale.data == scale)[:48].float().mean()
+    if lora:
+        assert kept > 0.9 and 0.85 < _share(written(), base, delta) < 1.15
+    else:
+        assert kept == 1 and torch.equal(written(), base)
+
+
+@pytest.mark.parametrize(
+    "limit, change", [(-8, -1), (7, 1), (7, 0.46875), (-8, -0.375), (-8, -0.4375)]
+)
+def test_int4_export_keeps_a_lora_at_the_code_limit(tmp_path, limit, change):
+    base = torch.arange(8192).remainder(15).float().reshape(8, -1) - 7
+    base[:, 0] = limit
+    base[:, 1] = -8
+    a = torch.zeros(1, base.shape[1])
+    a[0, 0] = change
+    b = torch.ones(len(base), 1)
+    path = tmp_path / "lora.safetensors"
+    safetensors.save_file({"proj.lora_A": a, "proj.lora_B": b}, path)
+    model, written = _int4_layer(base + b @ a)
+    expected = written()[:, 0]
+    _load("_compressed_quantize.py")._keep_lora(model, str(path))
+    actual = written()[:, 0]
+    if abs(change) == 1:
+        assert torch.equal(actual, expected)
+    else:
+        torch.testing.assert_close(actual, base[:, 0] + change, rtol = 0.004, atol = 0)
+    assert (actual.abs() > abs(limit)).all()
+    assert torch.equal(written()[:, 128:], base[:, 128:])
+
+
+def test_int4_scales_that_do_not_fit_stay_new():
+    first, written = _int4_layer(_weight())
+    base, scale = written(), first.proj.weight_scale.data
+    delta = torch.zeros_like(base)
+    delta[3, 5] = 20 * scale[3, 0].float()
+    new = _int4_layer(base + delta)[0].proj.weight_scale.data
+    merged = (base + delta).to(torch.bfloat16)
+    kept = rounding.keep_int4_scales(merged, lambda i, j: delta[i:j], new)
+    assert kept[3, 0] == new[3, 0] != scale[3, 0]
+    assert (kept == scale).sum() == scale.numel() - 1
+    # Weights not in INT4, and updates without their factors (DoRA, full finetuning), must not be rounded away.
+    assert rounding.keep_int4_scales(_weight().to(torch.bfloat16), None, new) is None
+    trained = (base + _factors(base, 0.003, "proj")[1]).to(torch.bfloat16)
+    assert rounding.keep_int4_scales(trained, None, new) is None

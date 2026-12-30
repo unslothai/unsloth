@@ -28,6 +28,7 @@ from typing import Any
 
 logger = get_logger(__name__)
 
+from utils.code_integrity import failed_import_message
 from utils.native_tls import activate_native_tls
 from utils.happy_eyeballs import activate_happy_eyeballs
 
@@ -285,6 +286,12 @@ def _run_export_security_gates(
             )
             return False
 
+    from core.inference import science_packages
+
+    status = lambda message: _send_response(
+        resp_queue, {"type": "status", "message": message, "ts": time.time()}
+    )
+    refusal = None
     if trust_remote_code:
         from utils.security import evaluate_remote_code_consent_for_targets
 
@@ -309,20 +316,16 @@ def _run_export_security_gates(
                 },
             )
             return False
-        from core.inference.science_packages import add_what_model_code_imports
-
-        refusal = add_what_model_code_imports(_rc)
-        if refusal:
-            _send_response(
-                resp_queue,
-                {
-                    "type": "loaded",
-                    "success": False,
-                    "message": refusal,
-                    "ts": time.time(),
-                },
-            )
-            return False
+        refusal = science_packages.add_what_model_code_imports(_rc, status)
+    refusal = refusal or science_packages.add_what_model_types_import(
+        security_targets, hf_token, status
+    )
+    if refusal:
+        _send_response(
+            resp_queue,
+            {"type": "loaded", "success": False, "message": refusal, "ts": time.time()},
+        )
+        return False
 
     return True
 
@@ -814,8 +817,13 @@ def run_export_process(*, cmd_queue: Any, resp_queue: Any, config: dict) -> None
         from core._msvc_env import gate_torch_compile_on_windows
         gate_torch_compile_on_windows(logger)
     elif sys.platform.startswith("linux"):
-        from core._linux_cc import ensure_linux_c_compiler
+        from core._linux_cc import ensure_linux_c_compiler, tell_when_downloading
         ensure_linux_c_compiler(logger)
+        tell_when_downloading(
+            lambda text: _send_response(
+                resp_queue, {"type": "status", "message": text, "ts": time.time()}
+            )
+        )
 
     # Before transformers/unsloth_zoo: real torchao shim on Windows ROCm, else the stub.
     from core._torchao_stub import install_torchao_windows_rocm_real_or_stub
@@ -858,7 +866,7 @@ def run_export_process(*, cmd_queue: Any, resp_queue: Any, config: dict) -> None
             resp_queue,
             {
                 "type": "error",
-                "error": f"Failed to import ML libraries: {exc}",
+                "error": failed_import_message(exc, "Export"),
                 "stack": traceback.format_exc(limit = 20),
                 "ts": time.time(),
             },

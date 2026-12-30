@@ -108,7 +108,6 @@ type ApiToolStatus = {
   available?: boolean;
   reason?: string;
   limitations?: string[];
-  // biome-ignore lint/style/useNamingConvention: API schema
   protection_state?: string | null;
   remediation?: string | null;
 };
@@ -116,70 +115,43 @@ type ApiToolStatus = {
 type ApiSetupPlan = {
   action?: string | null;
   elevation?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   manual_command?: string | null;
   reason?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   can_run?: boolean;
 };
 
 type ApiWindowsStatus = {
-  // biome-ignore lint/style/useNamingConvention: API schema
   runtime_installed?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   runtime_unsupported?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   allow_dacl_fallback?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   allow_dacl_fallback_saved?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   dacl_locked_by_environment?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   persistent_read_grants?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   persistent_read_grants_saved?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   grants_locked_by_environment?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   host_prep_missing?: string[] | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   prepare_repeats_after_restart?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   builtin_container?: boolean | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   windows_build?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   builtin_container_build?: string | null;
 };
 
 type ApiMemoryStatus = {
-  // biome-ignore lint/style/useNamingConvention: API schema
   limit_gb?: number | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   saved_gb?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   default_gb?: number;
   auto?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   min_gb?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   max_gb?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   locked_by_environment?: boolean;
 };
 
 type ApiFileSizeStatus = {
-  // biome-ignore lint/style/useNamingConvention: API schema
   limit_mb?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   saved_mb?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   default_mb?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   min_mb?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   max_mb?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   locked_by_environment?: boolean;
 };
 
@@ -187,29 +159,21 @@ type ApiSandboxStatus = {
   platform?: string;
   python?: ApiToolStatus;
   terminal?: ApiToolStatus;
-  // biome-ignore lint/style/useNamingConvention: API schema
   terminal_shell?: TerminalShell | null;
   windows?: ApiWindowsStatus | null;
   memory?: ApiMemoryStatus | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   file_size?: ApiFileSizeStatus | null;
   setup?: ApiSetupPlan | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   checked_at?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   grants_restored?: number | null;
 };
 
 type ApiHostPrepJob = {
   id?: string | null;
   state?: HostPrepState;
-  // biome-ignore lint/style/useNamingConvention: API schema
   started_at?: number | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   finished_at?: number | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   exit_code?: number | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   output_tail?: string[];
   steps?: string[];
 };
