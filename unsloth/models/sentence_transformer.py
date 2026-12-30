@@ -566,6 +566,10 @@ def _save_pretrained_torchao(
         FastSentenceTransformer._add_unsloth_branding(save_directory)
     except:
         pass
+    print(
+        "Unsloth: to use `encode()` of this quantized model, put `import unsloth` at the top of your script. "
+        "sentence-transformers alone stops with an error."
+    )
 
 
 def _reads_config_as_complete_model():
@@ -4056,11 +4060,33 @@ def _patch_dense_input_dtype():
     Dense._unsloth_input_dtype = True
 
 
+def _patch_moves_of_torchao_models():
+    """encode() moves the model in inference mode, where torch cannot swap the tensors of a torchao model."""
+    from sentence_transformers import SentenceTransformer
+
+    if getattr(SentenceTransformer.to, "_unsloth_leaves_inference_mode", False):
+        return
+    original = SentenceTransformer.to
+
+    @functools.wraps(original)
+    def to(self, *args, **kwargs):
+        if torch.is_inference_mode_enabled() and any(
+            type(param).__module__.startswith("torchao.") for param in self.parameters()
+        ):
+            with torch.inference_mode(False):
+                return original(self, *args, **kwargs)
+        return original(self, *args, **kwargs)
+
+    to._unsloth_leaves_inference_mode = True
+    SentenceTransformer.to = to
+
+
 def _apply_sentence_transformers_patches():
     _patch_sentence_transformer_trainer()
     _patch_st_trainer_load_from_checkpoint()
     _patch_pooling_float16_accumulation()
     _patch_dense_input_dtype()
+    _patch_moves_of_torchao_models()
 
 
 class _PatchAfterImportLoader(importlib.abc.Loader):
