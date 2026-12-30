@@ -630,3 +630,25 @@ def test_a_parameter_derived_answer_is_never_memoised(monkeypatch):
         "a parameter-derived answer was memoised; the layer can move without any published "
         "value changing, so the next token would go to the device it left"
     )
+
+
+@pytest.mark.parametrize("card", [0, 1])
+def test_a_layer_without_a_card_runs_on_this_processs_card(monkeypatch, card):
+    """offload_layers keeps a layer in host RAM and publishes no card: cuda:0 was the wrong one on later ranks."""
+    from unsloth.models import _utils
+
+    monkeypatch.setattr(
+        _utils,
+        "_as_torch_device",
+        lambda value: torch.device("cuda", value)
+        if value.__class__ is int
+        else torch.device(value),
+    )
+    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: card)
+    layer = _Layer()
+    for _ in range(2):  # the second answer comes from the memo
+        assert _utils.per_layer_device(layer) == (torch.device("cuda", card), card)
+    # A published card always wins.
+    layer._per_layer_device, layer._per_layer_device_index = torch.device("cuda", 0), 0
+    assert _utils.per_layer_device(layer) == (torch.device("cuda", 0), 0)

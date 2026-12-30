@@ -6356,6 +6356,19 @@ def _as_torch_device(value):
     return device
 
 
+def _this_ranks_device(default):
+    """`default` as a device; card 0 means this process's own card (offload_layers publishes none on a layer)."""
+    device = _as_torch_device(default)
+    if (
+        default == 0
+        and device is not None
+        and device.type == "cuda"
+        and torch.cuda.is_initialized()
+    ):
+        return torch.device("cuda", torch.cuda.current_device())
+    return device
+
+
 @functools.lru_cache(maxsize = None)
 def _resolved_published_index(index, default):
     """None means "needs the module": the caller falls through to the unmemoised routes."""
@@ -6459,7 +6472,7 @@ def per_layer_device(module, default = 0):
     from_default = False
     if device is None:
         # `torch.device(default)` may not be constructible, and a device is still owed.
-        device = _as_torch_device(default)
+        device = _this_ranks_device(default)
         if device is None:
             device = _non_meta_device_of_parameters(module) or torch.device("cpu")
         else:
