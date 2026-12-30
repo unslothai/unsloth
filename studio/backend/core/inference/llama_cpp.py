@@ -1270,7 +1270,7 @@ class _LlamaStreamCancelled(Exception):
 
 # vulkan-hpp formats DeviceLostError as "vk::Queue::submit: ErrorDeviceLost".
 _GPU_DEVICE_LOST_MARKERS = ("ErrorDeviceLost", "VK_ERROR_DEVICE_LOST")
-# From b13520 on ggml-vulkan logs this instead of throwing: /health stays 200 and every request gets "Compute error."
+# b13520+ logs device loss instead of throwing: /health stays 200, requests get "Compute error."
 _VULKAN_DEVICE_LOST_LOG = "ggml_vulkan: device lost on "
 _DEVICE_LOST_REPLY_GRACE_S = 0.5
 # ggml-metal latches a failed command buffer until the backend is recreated.
@@ -12193,7 +12193,6 @@ def _stopped_in_vulkan_warmup(output: str) -> bool:
     if not marker:
         return False
     _, _, after = tail.partition("\n")
-    # VK_EXT_device_fault details come before the loss.
     return not after or _VULKAN_DEVICE_LOST_LOG in after
 
 
@@ -76287,7 +76286,6 @@ class LlamaCppBackend:
 
         def _retire():
             time.sleep(_DEVICE_LOST_LOG_GRACE_S)
-            # A startup loss is already stopped: do not hold _respawn_lock through its retries.
             if served_by is not self._process or served_by.poll() is not None:
                 return
             self._retire_device_lost_server(served_by, metal_poison = metal_poison)

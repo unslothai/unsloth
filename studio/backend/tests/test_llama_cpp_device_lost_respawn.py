@@ -316,7 +316,6 @@ def test_retiring_disarms_the_mtp_crash_watchdog(harness):
     assert stop.is_set() and first.poll() is not None
 
 
-# llama.cpp b13520+: the loss is logged, /health stays 200 and requests get "Compute error."
 COMPUTE_ERROR_BODY = json.dumps(
     {"error": {"code": 500, "message": "Compute error.", "type": "server_error"}}
 )
