@@ -1143,6 +1143,10 @@ export const hi = {
     title: "मॉडल धीमा हो गया है",
     description:
       "कोई दूसरा प्रोग्राम ग्राफ़िक्स कार्ड की मेमोरी इस्तेमाल कर रहा है। पूरी गति वापस पाने के लिए उसे बंद करें।",
+    ownDescription:
+      "Unsloth का कोई दूसरा मॉडल, जैसे वॉइस मॉडल, ग्राफ़िक्स कार्ड की मेमोरी इस्तेमाल कर रहा है। उसे मेमोरी से हटाएँ या CPU पर चलाएँ, फिर चैट मॉडल दोबारा लोड करें।",
+    reloadDescription:
+      "ग्राफ़िक्स कार्ड की मेमोरी फिर से खाली है, लेकिन मॉडल का एक हिस्सा अब भी सिस्टम RAM में है। पूरी गति वापस पाने के लिए मॉडल दोबारा लोड करें।",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -3943,6 +3947,8 @@ export const hi = {
         title: "GPU डिवाइस",
         memory: "GPU मेमोरी",
         sharedWithSystemRam: "सिस्टम RAM के साथ साझा",
+        noGgufKernels:
+          "GGUF मॉडल इस कार्ड का उपयोग नहीं करते: इंस्टॉल किए गए llama.cpp इंजन में इसके लिए कोड नहीं है।",
         estimatedAvailable: "अनुमानित उपलब्ध: {value}",
         alsoSystemRam: "सिस्टम RAM से {value} तक और भी उधार ले सकता है",
         llamaCppBuild: "Unsloth optimized llama.cpp का {backend} बिल्ड",
@@ -7373,6 +7379,7 @@ export const hi = {
     selectItem: "{name} चुनें",
     selection: {
       startChat: "चैट शुरू करें",
+      joinClips: "क्लिप जोड़ें",
       move: "ले जाएँ",
       selectAll: "सभी चुनें",
       countOfTotal: "{total} में से {count} चुने गए",
@@ -7384,6 +7391,7 @@ export const hi = {
       chatWithModel: "इस मॉडल से चैट करें",
       editImage: "छवि संपादित करें",
       makeVideo: "वीडियो बनाएँ",
+      joinBefore: "पिछली क्लिप के साथ जोड़ें",
       addToFavorites: "पसंदीदा में जोड़ें",
       regenerateTitle: "शीर्षक फिर से बनाएं",
       removeFromFavorites: "पसंदीदा से हटाएँ",
@@ -9655,6 +9663,10 @@ export const hi = {
       localCounting: "जाँच हो रही है कि कौन सी फ़ाइलें इस मॉडल की हैं…",
       localFiles: "हटाई जाने वाली फ़ाइलें: {count} ({size})",
       localKept: "इस मॉडल का हिस्सा नहीं, फ़ोल्डर में रहेगा: {names}",
+      foreign: "इस फ़ोल्डर में ऐसी फ़ाइलें भी हैं जो Unsloth की नहीं हैं: {names}। वे भी हटा दी जाएँगी।",
+      foreignMore: "{names} और {count} अन्य",
+      foreignFolder: "{name} (फ़ोल्डर, {count} फ़ाइलें)",
+      foreignFolderOne: "{name} (फ़ोल्डर, 1 फ़ाइल)",
       namesPair: "{first} और {second}",
       namesMore: "{first}, {second} और {count} अन्य",
       blocked: "ये साझा एसेट हैं जिनकी {models} को अब भी ज़रूरत है, इसलिए इन्हें अभी हटाया नहीं जा सकता। पहले उन मॉडल को हटाएँ।",
@@ -9663,6 +9675,7 @@ export const hi = {
       deleteAll: "सभी {count} हटाएँ",
       folder: "फ़ोल्डर: {path}",
       reclaimed: "{size} डिस्क स्पेस खाली करता है।",
+      ownParts: "इसमें {assets} में मौजूद इस मॉडल की फ़ाइलें ({size}) भी शामिल हैं।",
       retained: "{size} साझा एसेट डिस्क पर रहते हैं: {assets} की ज़रूरत अब भी {models} को है।",
       freeable: "इससे {size} साझा एसेट ({assets}) भी बचते हैं जिनकी किसी और को ज़रूरत नहीं है। इन्हें डिवाइस पर टैब में जगह खाली करें से हटाएँ।",
     },

@@ -32,7 +32,7 @@ def _nvrtc():
 @pytest.mark.parametrize("capability, bf16", [(75, 0), (80, 1), (86, 1), (89, 0), (120, 1)])
 @pytest.mark.parametrize("share", [1, 4])
 @pytest.mark.parametrize("gate, act", [(1, 0), (1, 1), (1, 2), (1, 3), (0, 0)])
-@pytest.mark.parametrize("stacked", [0, 1])
+@pytest.mark.parametrize("stacked", [0, 1, 2])
 def test_the_kernels_build(capability, bf16, share, gate, act, stacked):
     if torch.version.cuda is None or _nvrtc() is None:
         pytest.skip("this torch brings no NVRTC")
@@ -40,15 +40,17 @@ def test_the_kernels_build(capability, bf16, share, gate, act, stacked):
         "GATE": gate,
         "BF16": bf16,
         "ACT": act,
-        "INTERLEAVED": stacked,
+        "INTERLEAVED": int(stacked > 0),
         "STACKED": stacked,
-        "NESTED": stacked,
-        "DENSE_RW": 1 - stacked,
+        "NESTED": int(stacked > 0),
+        "DENSE_RW": int(stacked == 0),
         "WN": 4,
         "SPLIT": 8,
         "S": share,
     }
-    assert len(C._compile(E._SOURCE, C.options_for(capability, defines))) > 1000
+    source = E._SPOTS_SOURCE if stacked == 2 else E._SOURCE
+    assert ("spots" in source) is (stacked == 2)
+    assert len(C._compile(source, C.options_for(capability, defines))) > 1000
 
 
 def _levels():
@@ -94,6 +96,14 @@ def _experts(n, N, K, nested, stacked, g, device):
         "nested": nested,
         "stacked": stacked,
     }
+    if stacked == 2:
+        apart = [H.aligned(codes[e].cpu().clone()).to(device) for e in reversed(range(n))][::-1]
+        home = torch.zeros(n + n % 2, dtype = torch.int64)
+        home = H.aligned(home).to(device)
+        for e, at in enumerate(apart):
+            home[e] = (at.data_ptr() - home.data_ptr() - e * (N * K // 2)) // 16
+        codes.fill_(0)
+        table.update(w = home.view(torch.uint8), spots = home, keep = apart)
     if not stacked:
         address = lambda t: torch.tensor([row.data_ptr() for row in t], device = device)
         table["keep"] = [codes, scale, absmax2, code2]
@@ -243,6 +253,8 @@ CASES = [
     (0, True, 5, 3, "bfloat16", True, False, "bfloat16", "bfloat16"),
     (3, False, 12, 4, "float16", False, False, None, "float16"),
     (1, False, 2, 4, "bfloat16", True, True, "float16", None),
+    (1, False, 6, 4, "bfloat16", True, 2, "float32", None),
+    (2, True, 2, 4, "float16", False, 2, None, "float32"),
 ]
 
 

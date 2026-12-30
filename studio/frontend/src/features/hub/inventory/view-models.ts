@@ -5,6 +5,7 @@ import { AUDIO_CPP_REPO } from "../../audio/audio-cpp-catalog.ts";
 import { ownerOf, repoOf } from "../lib/format";
 import { looksLikeLocalPath } from "../lib/local-path";
 import { isGgufLike } from "../lib/model-identifiers";
+import { isUnfinishedRow } from "./inventory-dedupe";
 import { normalizeTimestamp } from "./inventory-timestamps";
 import type {
   BackendModelCapabilities,
@@ -158,6 +159,8 @@ export function buildCachedInventoryRow(
   row: {
     repo_id: string;
     size_bytes: number;
+    total_size_bytes?: number | null;
+    elsewhere_size_bytes?: number | null;
     cache_path?: string;
     load_cache_path?: string;
     partial?: boolean;
@@ -221,6 +224,8 @@ export function buildCachedInventoryRow(
     formatVariant: row.format_variant ?? null,
     capabilities,
     bytes: row.size_bytes,
+    totalBytes: row.total_size_bytes ?? undefined,
+    elsewhereBytes: row.elsewhere_size_bytes ?? undefined,
     cachePath: row.cache_path ?? null,
     loadCachePath: row.load_cache_path ?? null,
     lastModified: normalizeTimestamp(row.last_modified),
@@ -335,24 +340,32 @@ export function buildLocalInventoryRows(
         trainingMethod: model.training_method ?? null,
         updatedAt: normalizeTimestamp(model.updated_at),
         bytes: model.size_bytes ?? null,
+        totalBytes: model.total_size_bytes ?? undefined,
+        elsewhereBytes: model.elsewhere_size_bytes ?? undefined,
+        oneFileReady: model.one_file_ready === true,
         partial: model.partial ?? false,
         partialTransport: model.partial_transport ?? null,
         partialResumable: model.partial_resumable === true,
         isStrataPle: model.is_strata_ple,
         companionPrefetch: model.companion_prefetch === true,
+        partOf: model.part_of ?? null,
+        missingParts: model.missing_parts ?? [],
         activeCache: model.active_cache ?? null,
         pipelineTag: model.pipeline_tag ?? null,
         task: model.task ?? null,
         audioType: model.audio_type ?? null,
         audioWorkflows: model.audio_workflows ?? null,
         audioTools: model.audio_tools ?? null,
+        mediaFamily: model.media_family ?? null,
+        problem: model.problem ?? null,
         tags: model.tags,
         libraryName: model.library_name ?? null,
         quantMethod: model.quant_method ?? null,
       };
     })
     .sort((a, b) => {
-      if (Boolean(a.partial) !== Boolean(b.partial)) return a.partial ? 1 : -1;
+      const unfinished = isUnfinishedRow(a);
+      if (unfinished !== isUnfinishedRow(b)) return unfinished ? 1 : -1;
       const sourceWeight = sourceSortWeight(a.source) - sourceSortWeight(b.source);
       if (sourceWeight !== 0) return sourceWeight;
       if (a.updatedAt && b.updatedAt && a.updatedAt !== b.updatedAt) {

@@ -146,6 +146,13 @@ test("complete Hub-backed media models are eligible for their dedicated runtime"
   );
   assert.equal(
     eligible(localModel("/models/image-model"), { mediaRuntime: true }),
+    true,
+  );
+  assert.equal(
+    eligible(
+      localModel("/models/image-model", { problem: "The file is not complete." }),
+      { mediaRuntime: true },
+    ),
     false,
   );
   assert.equal(

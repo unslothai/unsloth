@@ -3728,6 +3728,8 @@ export const it = {
         title: "Dispositivi GPU",
         memory: "Memoria GPU",
         sharedWithSystemRam: "Condivisa con la RAM di sistema",
+        noGgufKernels:
+          "I modelli GGUF non usano questa scheda: il motore llama.cpp installato non ha codice per essa.",
         estimatedAvailable: "Disponibilità stimata: {value}",
         alsoSystemRam: "Può usare anche fino a {value} di RAM di sistema",
         llamaCppBuild: "Unsloth optimized llama.cpp, build {backend}",
@@ -5225,6 +5227,10 @@ export const it = {
     title: "Il modello è rallentato",
     description:
       "Un altro programma sta usando la memoria della scheda grafica. Chiudilo per tornare alla piena velocità.",
+    ownDescription:
+      "Un altro modello di Unsloth, ad esempio quello vocale, sta usando la memoria della scheda grafica. Scaricalo dalla memoria o eseguilo sulla CPU, poi carica di nuovo il modello di chat.",
+    reloadDescription:
+      "La memoria della scheda grafica è di nuovo libera, ma parte del modello è ancora nella RAM di sistema. Carica di nuovo il modello per tornare alla piena velocità.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -7435,6 +7441,7 @@ export const it = {
     selectItem: "Seleziona {name}",
     selection: {
       startChat: "Avvia chat",
+      joinClips: "Unisci clip",
       move: "Sposta",
       selectAll: "Seleziona tutto",
       countOfTotal: "{count} di {total} selezionate",
@@ -7446,6 +7453,7 @@ export const it = {
       chatWithModel: "Chatta con questo modello",
       editImage: "Modifica immagine",
       makeVideo: "Crea un video",
+      joinBefore: "Unisci alla clip precedente",
       addToFavorites: "Aggiungi ai preferiti",
       regenerateTitle: "Rigenera titolo",
       removeFromFavorites: "Rimuovi dai preferiti",
@@ -9732,6 +9740,10 @@ export const it = {
       localCounting: "Verifica dei file che appartengono a questo modello…",
       localFiles: "File che verranno eliminati: {count} ({size})",
       localKept: "Non fa parte di questo modello, resta nella cartella: {names}",
+      foreign: "Questa cartella contiene anche file che non provengono da Unsloth: {names}. Verranno eliminati anche questi.",
+      foreignMore: "{names} e altri {count}",
+      foreignFolder: "{name} (cartella, {count} file)",
+      foreignFolderOne: "{name} (cartella, 1 file)",
       namesPair: "{first} e {second}",
       namesMore: "{first}, {second} e altri {count}",
       blocked: "Si tratta di risorse condivise ancora necessarie a {models}, quindi non possono ancora essere rimosse. Elimina prima quei modelli.",
@@ -9740,6 +9752,7 @@ export const it = {
       deleteAll: "Elimina tutti e {count}",
       folder: "Cartella: {path}",
       reclaimed: "Libera {size} di spazio su disco.",
+      ownParts: "Sono compresi i file di questo modello in {assets} ({size}).",
       retained: "{size} di risorse condivise restano su disco: {assets} è ancora necessario a {models}.",
       freeable: "Restano anche {size} di risorse condivise ({assets}) che non servono a nient'altro. Rimuovile con Libera spazio nella scheda Sul dispositivo.",
     },

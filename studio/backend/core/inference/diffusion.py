@@ -45,6 +45,7 @@ from core._torchao_stub import (
     install_torchao_windows_rocm_stub,
     install_xformers_windows_rocm_stub,
 )
+from core._triton_guard import slower_status
 from hub.utils.hf_cache_state import blob_bytes_present, incomplete_blob_hash
 from hub.utils.hf_errors import modelscope_missing
 from hub.utils.hf_tokens import normalize_token
@@ -53,6 +54,7 @@ from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_m
 from utils.account_context import account_thread, current_account_id
 from utils.hardware import clear_gpu_cache, lost_card
 
+from .damaged_files import damaged_load_message
 from .diffusion_content import (
     assert_local_pick_is_dit,
     content_variant_hint,
@@ -67,7 +69,14 @@ from .diffusion_pickle_guard import install_diffusers_pickle_guard, torch_pickle
 from .diffusion_rocm_discrete import rocm_discrete_streams_int8
 from .diffusion_step_noise import edit_row_seeds, seeded_scheduler_step
 from .image_color import condition_srgb
-from . import diffusion_memory, finished_images, hub_reachability, hub_replay, numpy_huge_pages
+from . import (
+    diffusion_memory,
+    finished_images,
+    hub_reachability,
+    hub_replay,
+    numpy_huge_pages,
+    pin_pace,
+)
 from .diffusion_families import (
     SMALL_DIT_BF16_WHEN_RESIDENT,
     small_dit_rule_excludes,
@@ -220,6 +229,7 @@ from .diffusion_hidream import (
     HIDREAM_LLAMA_BF16_BYTES,
     HIDREAM_LLAMA_REPO,
     hidream_te4_kwargs,
+    hidream_te4_plan_files,
 )
 from .diffusion_krea2 import (
     KREA2_COMPONENT_FOLDERS,
@@ -348,6 +358,8 @@ from .diffusion_memory import (
     finish_encoder_pins_at_load,
     trim_host_heap_after_load,
     finish_background_pins,
+    paused_pin_mib,
+    resume_background_pins,
     start_background_pins,
     stop_background_pins,
     refine_balanced_plan_for_components,
@@ -9529,9 +9541,13 @@ class DiffusionBackend:
         failed_load_cleanup.wait_idle(logger)
         release_token = failed_load_cleanup.request()
         try:
+            from .._gtx10_attention import attend_in_float32_on_gtx10
             from .._triton_guard import ensure_triton_builds
 
-            ensure_triton_builds(logger)
+            ensure_triton_builds(
+                logger, kwargs.get("gpu_ordinal"), "image", replaces = self._state is not None
+            )
+            attend_in_float32_on_gtx10(kwargs.get("gpu_ordinal"), logger)
             fam = detect_family_for_pick(
                 kwargs["repo_id"], kwargs.get("gguf_filename"), kwargs.get("family_override")
             )
@@ -10264,6 +10280,14 @@ class DiffusionBackend:
                             exc, had_token = _hf_token_in_play(kwargs.get("hf_token"))
                         )
                         or dynamo_partial_init_message(exc)
+                        or damaged_load_message(
+                            exc,
+                            local_pick_file(kwargs.get("repo_id"), kwargs.get("gguf_filename"))
+                            or kwargs.get("repo_id"),
+                            *(kwargs.get("text_encoder_files") or ()),
+                            kwargs.get("vae_file"),
+                            kwargs.get("base_repo"),
+                        )
                         or str(exc)
                     )
                 except Exception:  # noqa: BLE001
@@ -12386,6 +12410,22 @@ class DiffusionBackend:
                 checkpoint = skip_transformer_weights,
                 hosted_denoiser = skip_transformer_weights,
             )
+        if getattr(fam, "name", None) == HIDREAM_FAMILY_NAME:
+            from huggingface_hub import HfApi
+            try:
+                te4_revision, te4_files = hidream_te4_plan_files(
+                    HfApi(),
+                    hf_token,
+                    dense = "text_encoder_4" not in budget_te_files
+                    and "text_encoder_4" not in replaced,
+                )
+            except Exception as exc:  # noqa: BLE001
+                plan_failures.append(exc)
+            else:
+                if te4_revision:
+                    revisions[HIDREAM_LLAMA_REPO] = te4_revision
+                required_total += sum(te4_files.values())
+                add_missing_entry(HIDREAM_LLAMA_REPO, list(te4_files), te4_files)
         for ref in component_overrides.files.values() if component_overrides else ():
             if not ref.is_hub:
                 continue
@@ -13553,6 +13593,9 @@ class DiffusionBackend:
                     self._unload_locked()
                 finally:
                     self._release_teardown_locked()
+                from .._triton_guard import card_after_unload
+
+                card_after_unload(logger, gpu_ordinal, "image")
                 # Bind even when the gate skipped, so no stale install reason survives.
                 from .diffusion_nvfp4_install import record_install_reason
 
@@ -19231,6 +19274,79 @@ class DiffusionBackend:
         )
         return torchao_survives_plan(plan, TQ_INT8, reclaimable_host_mib = reclaimable_host_mib)
 
+    def lacks_denoiser_files(
+        self,
+        fam: Any,
+        repo_id: str,
+        *,
+        kind: str,
+        transformer_quant: Optional[str] = None,
+        speed_mode: Optional[str] = None,
+        memory_mode: Optional[str] = None,
+        cpu_offload: bool = False,
+        loras: Any = None,
+        transformer_prequant_path: Any = None,
+        fast_accum: Optional[bool] = None,
+        gpu_ordinal: Optional[int] = None,
+        hf_token: Optional[str] = None,
+    ) -> bool:
+        """Whether a cache-only load of these settings would find no denoiser. Any doubt is False."""
+        from .diffusion_transformer_quant import TQ_SCHEMES
+        from .files_not_here import weights_missing
+
+        if (
+            kind != "pipeline"
+            or fam is None
+            or _is_local_path(repo_id)
+            or transformer_prequant_path
+            or getattr(fam, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME
+        ):
+            return False
+        component = getattr(fam, "denoiser_attr", None) or "transformer"
+        if not weights_missing((repo_id, prefer_ungated_mirror(repo_id)), (component,)):
+            return False
+        cache = hub_cache_dir()
+
+        def cached(scheme: Optional[str]) -> bool:
+            return denoiser_prequant_cached(fam, scheme, base_repo = repo_id, cache_dir = cache)
+
+        auto = transformer_quant is None or str(transformer_quant).strip().lower() in ("", "auto")
+        kept_exact = auto and str(speed_mode or "").strip().lower() == SPEED_OFF
+        if not kept_exact and not _memory_request_forces_offload(memory_mode, cpu_offload):
+            schemes = TQ_SCHEMES if auto else (transformer_quant,)
+            return not any(cached(scheme) for scheme in schemes)
+        if not auto and cached(TQ_INT8):
+            with diffusion_device_scope(gpu_ordinal):
+                # A float16-only card reads the hosted INT8 file for an INT8 pick under any memory setting.
+                if fp16_card_hosted_int8_planned_scheme(
+                    fam,
+                    self._target_for_ordinal(fam, gpu_ordinal),
+                    transformer_quant,
+                    kind = kind,
+                    speed_mode = speed_mode,
+                    forces_offload = True,
+                    has_lora = _has_active_lora(loras),
+                    base = repo_id,
+                    cache_dir = cache,
+                ):
+                    return False
+        planned = self._pipeline_planned_denoiser_scheme(
+            fam,
+            base = repo_id,
+            kind = kind,
+            transformer_quant = transformer_quant,
+            speed_mode = speed_mode,
+            memory_mode = memory_mode,
+            cpu_offload = cpu_offload,
+            loras = loras,
+            gpu_ordinal = gpu_ordinal,
+            repo_id = repo_id,
+            fast_accum = fast_accum,
+            local_files_only = True,
+            hf_token = hf_token,
+        )
+        return planned in (None, PIPELINE_SEED_DECLINED) or not cached(planned)
+
     def _released_transformer_on_disk(self, fetch_base: Any, base: Any, repo_id: Any) -> bool:
         repos = (fetch_base, base, repo_id, prefer_ungated_mirror(base or repo_id or ""))
         return any(self._released_transformer_cached(repo) for repo in dict.fromkeys(repos) if repo)
@@ -20696,9 +20812,11 @@ class DiffusionBackend:
 
             if streams:
                 # the ControlNet's pin limit reads free RAM, so the denoiser's pins must finish first
-                finish_background_pins(state.pipe, cancel)
+                finish_background_pins(state.pipe, cancel, limit = pin_pace.wait_limit_s())
             # A split's resident fit also priced the base pipeline alone.
-            if streams and _offload_controlnet_module(cn_model, state.device, logger):
+            if streams and _offload_controlnet_module(
+                cn_model, state.device, logger, paused_pin_mib(state.pipe)
+            ):
                 pass
             elif calibrated or is_split(state.pipe):
                 del cn_model
@@ -24315,6 +24433,8 @@ class DiffusionBackend:
                                         te_bg_left()
                     except Exception as exc:  # noqa: BLE001 - the groups keep streaming
                         logger.warning("diffusion.memory: re-residency failed: %s", exc)
+                if state is not None:
+                    resume_background_pins(state.pipe)
                 if state is not None and not kick_bg:
                     start_host_copy_build(
                         state.pipe,
@@ -25601,6 +25721,7 @@ class DiffusionBackend:
             "zimage_cfg_split": zimage_cfg_split_status(state.pipe),
             "resolved": resolved,
             "load_notice": getattr(state, "load_notice", None),
+            **slower_status(),
             "generation_defaults": _state_generation_defaults(state),
             "generation_defaults_from_header": _header_names_model(state),
             "workflows": _state_workflows(state),
@@ -26002,7 +26123,12 @@ def _hf_base_model(repo_id: str, hf_token: Optional[str]) -> Optional[str]:
     return base if isinstance(base, str) and base.strip() else None
 
 
-def _offload_controlnet_module(cn_model: Any, device: str, logger: Any) -> bool:
+def _offload_controlnet_module(
+    cn_model: Any,
+    device: str,
+    logger: Any,
+    owed_mib: int = 0,
+) -> bool:
     """Group-offloads one ControlNet; on False the caller must place it resident, or refuse on a calibrated tier."""
     try:
         import inspect
@@ -26045,7 +26171,7 @@ def _offload_controlnet_module(cn_model: Any, device: str, logger: Any) -> bool:
         if use_stream and "low_cpu_mem_usage" in params:
             # page-locked only within the free host RAM, as the denoiser beside it
             pin = _streamed_pin_plan(
-                _module_pin_mib(cn_model),
+                _module_pin_mib(cn_model) + owed_mib,
                 0,
                 device = onload,
                 commit_credit_mib = _mapped_commit_mib((cn_model,)),

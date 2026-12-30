@@ -1240,6 +1240,10 @@ export const id = {
     title: "Model melambat",
     description:
       "Program lain sedang memakai memori kartu grafis. Tutup program itu agar kecepatan penuh kembali.",
+    ownDescription:
+      "Model Unsloth lain, misalnya model suara, sedang memakai memori kartu grafis. Keluarkan model itu dari memori atau jalankan di CPU, lalu muat ulang model obrolan.",
+    reloadDescription:
+      "Memori kartu grafis sudah kosong lagi, tetapi sebagian model masih berada di RAM sistem. Muat ulang model untuk mendapatkan kembali kecepatan penuh.",
   },
   chatMenu: {
     more: "Opsi chat",
@@ -4139,6 +4143,8 @@ export const id = {
         title: "Perangkat GPU",
         memory: "Memori GPU",
         sharedWithSystemRam: "Dibagi dengan RAM sistem",
+        noGgufKernels:
+          "Model GGUF tidak memakai kartu ini: mesin llama.cpp yang terpasang tidak memiliki kode untuknya.",
         estimatedAvailable: "Perkiraan tersedia: {value}",
         alsoSystemRam: "Juga dapat meminjam hingga {value} RAM sistem",
         llamaCppBuild: "Build {backend} Unsloth optimized llama.cpp",
@@ -7728,6 +7734,7 @@ export const id = {
     selectItem: "Pilih {name}",
     selection: {
       startChat: "Mulai chat",
+      joinClips: "Gabungkan klip",
       move: "Pindahkan",
       selectAll: "Pilih semua",
       countOfTotal: "{count} dari {total} dipilih",
@@ -7739,6 +7746,7 @@ export const id = {
       chatWithModel: "Chat dengan model ini",
       editImage: "Edit gambar",
       makeVideo: "Buat video",
+      joinBefore: "Gabungkan dengan klip sebelumnya",
       addToFavorites: "Tambahkan ke Favorit",
       regenerateTitle: "Buat ulang judul",
       removeFromFavorites: "Hapus dari Favorit",
@@ -10049,6 +10057,10 @@ export const id = {
       localCounting: "Memeriksa file yang termasuk model ini…",
       localFiles: "File yang akan dihapus: {count} ({size})",
       localKept: "Bukan bagian dari model ini, tetap di folder: {names}",
+      foreign: "Folder ini juga berisi file yang bukan dari Unsloth: {names}. File tersebut juga akan dihapus.",
+      foreignMore: "{names} dan {count} lainnya",
+      foreignFolder: "{name} (folder, {count} file)",
+      foreignFolderOne: "{name} (folder, 1 file)",
       namesPair: "{first} dan {second}",
       namesMore: "{first}, {second}, dan {count} lainnya",
       blocked: "Ini adalah aset bersama yang masih diperlukan oleh {models}, sehingga belum dapat dihapus. Hapus model tersebut terlebih dahulu.",
@@ -10057,6 +10069,7 @@ export const id = {
       deleteAll: "Hapus semua ({count})",
       folder: "Folder: {path}",
       reclaimed: "Mengosongkan {size} ruang disk.",
+      ownParts: "Ini termasuk file model ini di {assets} ({size}).",
       retained: "{size} aset bersama tetap di disk: {assets} masih diperlukan oleh {models}.",
       freeable: "Ini juga menyisakan {size} aset bersama ({assets}) yang tidak diperlukan lagi oleh apa pun. Hapus dengan Kosongkan ruang di tab Di Perangkat.",
     },

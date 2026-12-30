@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import importlib
+import itertools
 import os
 import types
 
@@ -54,6 +55,7 @@ class _Engine(_FakeBackend):
         self._state = types.SimpleNamespace(
             offload_policy = self.offload,
             repo_id = model_path,
+            display_repo_id = kwargs.get("display_repo_id"),
             base_repo = self.base,
             family = FAMILY,
             hf_token = kwargs.get("hf_token"),
@@ -559,3 +561,93 @@ def test_a_failed_split_on_the_second_card_loads_again(client, engine, monkeypat
         assert "card lost" in router.sequence_split_off
     _load(client)
     assert engine._load_token == 2
+
+
+FP8 = "unsloth/Z-Image-Turbo-FP8"
+OFFICIAL, MIRROR = "Tongyi-MAI/Z-Image-Turbo", "unsloth/Z-Image-Turbo"
+
+
+def _named(client, engine, name, **more):  # noqa: F811
+    engine.validate_load_request = lambda *_args, **_kwargs: FAMILY
+    answer = _post_load(client, model_path = name, **more)
+    assert answer.status_code == 200, answer.text
+    return engine._load_token, engine._state
+
+
+@pytest.mark.parametrize("names", list(itertools.permutations([FP8, OFFICIAL, MIRROR])), ids = str)
+def test_a_model_is_the_same_under_each_of_its_names(client, engine, names):  # noqa: F811
+    for name in names:
+        token, state = _named(client, engine, name)
+        assert token == 1
+        shown = state.display_repo_id or state.repo_id
+        assert shown == name, "the row that was picked has to be the loaded one"
+    assert _named(client, engine, names[0])[1].display_repo_id in (None, names[0])
+
+
+def test_what_the_page_always_sends_is_no_other_setting(client, engine):  # noqa: F811
+    assert _named(client, engine, FP8)[0] == 1
+    page = {"model_kind": "pipeline", "cpu_offload": False, "int8_attention": "auto"}
+    assert _named(client, engine, MIRROR, **page)[0] == 1
+    assert _named(client, engine, MIRROR, **{**page, "int8_attention": "off"})[0] == 2
+
+
+def test_another_model_or_precision_loads(client, engine):  # noqa: F811
+    _named(client, engine, FP8)
+    assert _named(client, engine, OFFICIAL, transformer_quant = "none")[0] == 2
+    assert _named(client, engine, "unsloth/Qwen-Image-FP8", transformer_quant = "none")[0] == 3
+
+
+def test_the_copy_of_the_other_name_is_no_changed_file(client, engine, monkeypatch):  # noqa: F811
+    here = {MIRROR: ("mirror",)}
+    monkeypatch.setattr(same_media_load, "_on_disk", lambda name, *_rest: here.get(name))
+    assert _named(client, engine, FP8)[0] == 1
+    assert _named(client, engine, MIRROR)[0] == 1
+    here[MIRROR] = ("another download",)
+    assert _named(client, engine, MIRROR)[0] == 2
+
+
+def test_a_new_download_of_either_copy_loads_again(client, engine, monkeypatch):  # noqa: F811
+    here = {OFFICIAL: ("official",), MIRROR: ("mirror",)}
+    monkeypatch.setattr(same_media_load, "_on_disk", lambda name, *_rest: here.get(name))
+    assert _named(client, engine, MIRROR)[0] == 1
+    assert _named(client, engine, OFFICIAL)[0] == 1
+    here[MIRROR] = ("new mirror",)
+    assert _named(client, engine, MIRROR)[0] == 2
+    here[OFFICIAL] = ("new official",)
+    assert _named(client, engine, FP8)[0] == 3
+
+
+def test_a_lower_case_official_name_reads_both_copies_too(client, engine, monkeypatch):  # noqa: F811
+    here = {"unsloth/sdxl-turbo": ("mirror",)}
+    monkeypatch.setattr(same_media_load, "_on_disk", lambda name, *_rest: here.get(name))
+    assert _named(client, engine, "unsloth/sdxl-turbo")[0] == 1
+    assert _named(client, engine, "stabilityai/sdxl-turbo")[0] == 1
+
+
+def test_two_names_of_one_folder_stay_two_loads(tmp_path):
+    def key(shown):
+        request = DiffusionLoadRequest(model_path = str(tmp_path), display_repo_id = shown)
+        return same_media_load.load_key(request, None).request
+
+    assert key("a/one") != key("a/two") and key("a/one") == key("a/one")
+
+
+def test_ltx23_fp8_file_and_the_full_model_stay_two_loads():
+    family = detect_video_family("Lightricks/LTX-2.3")
+
+    def key(name):
+        return same_media_load.load_key(
+            VideoLoadRequest(model_path = name), None, None, family
+        ).request
+
+    assert key("unsloth/LTX-2.3-FP8") != key("Lightricks/LTX-2.3")
+    assert key("unsloth/MiniMax-H3-FP8") == key("MiniMaxAI/MiniMax-H3")
+
+
+def test_the_other_name_unloads_nothing(client, engine):  # noqa: F811
+    assert _named(client, engine, FP8)[0] == 1
+    engine.answer = {**engine.answer, "display_repo_id": FP8}
+    answer = _post_load(client, model_path = MIRROR).json()
+    assert engine._load_token == 1 and answer["evicted"] == []
+    engine.answer = {**engine.answer, "repo_id": "Qwen/Qwen-Image", "display_repo_id": None}
+    assert _post_load(client, model_path = MIRROR).json()["evicted"] == ["Qwen/Qwen-Image"]

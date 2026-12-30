@@ -547,6 +547,19 @@ def _query_gpu_inventory(caller: str) -> Any:
     return rows
 
 
+def linux_has_no_nvidia_pci_device() -> bool:
+    """True only when the PCI bus answers without one; WSL's bus never lists the card."""
+    root = "/sys/bus/pci/devices"
+    vendors = set()
+    try:
+        for device in os.listdir(root):
+            with open(os.path.join(root, device, "vendor"), encoding = "utf-8") as f:
+                vendors.add(f.read().strip().lower())
+    except OSError:
+        return False
+    return bool(vendors) and "0x10de" not in vendors and not os.path.exists("/dev/dxg")
+
+
 def _linux_nvidia_procfs_gpu_count() -> int:
     """How many GPUs the NVIDIA kernel driver enumerates under /proc, or 0. One subdirectory per GPU, published whatever nvidia-smi's state is, which is why the installer falls back to it too. Never raises; 0 on any platform without it."""
     if platform.system() != "Linux":
@@ -642,6 +655,31 @@ def get_compute_capabilities() -> dict[int, tuple[int, int]]:
             return {}
         capabilities[int(row[0])] = cap
     return capabilities
+
+
+def cards_with_capability(floor: tuple[int, int]) -> list[int]:
+    """Physical ids of the visible cards at or above ``floor``, in mask order; [] when that is all of them, none,
+    or unknown."""
+    from utils.hardware import mig
+
+    caps = get_compute_capabilities()
+    if len(caps) < 2 or mig.visible_devices(listing = True) is not None:
+        return []
+    mask = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if mask is None:
+        visible = sorted(caps)
+    else:
+        tokens = [token.strip() for token in mask.split(",") if token.strip()]
+        if not all(token.isdecimal() for token in tokens):
+            visible = resolve_uuid_mask(mask.strip()) or []
+        elif os.environ.get("CUDA_DEVICE_ORDER") == "PCI_BUS_ID":
+            visible = [int(token) for token in tokens]
+        else:
+            return []
+    if any(i not in caps for i in visible):
+        return []
+    kept = [i for i in visible if caps[i] >= floor]
+    return kept if len(kept) < len(visible) else []
 
 
 def get_card_identities() -> dict[int, tuple[str, ...]]:

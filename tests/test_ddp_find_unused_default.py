@@ -561,7 +561,7 @@ _DIST_ENV = (
 
 
 def _rank_env(tmp_path):
-    env = dict(os.environ, CUDA_VISIBLE_DEVICES = "", TMPDIR = str(tmp_path))
+    env = dict(os.environ, CUDA_VISIBLE_DEVICES = "", TMPDIR = str(tmp_path), TEST_RANK = "1")
     for name in _DIST_ENV:
         env.pop(name, None)
     return env

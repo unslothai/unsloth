@@ -57,7 +57,7 @@ test("task pills carry a task icon and sizes a hard drive", () => {
   assert.match(inspector, /"image-text-to-text": ScanImageIcon/);
   assert.match(
     inspector,
-    /icon=\{TASK_ICONS\[model\.pipelineTag \?\? ""\] \?\? CubeIcon\}/,
+    /icon=\{TASK_ICONS\[taskTag \?\? ""\] \?\? CubeIcon\}/,
   );
   for (const file of [
     "catalog/models-catalog-rows.tsx",

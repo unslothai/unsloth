@@ -10171,3 +10171,13 @@ html.webkit-cpu-paint .holiday-glint { display: none; }
 @media (prefers-reduced-motion: reduce) {
 	:root [data-slot="sidebar-inner"]::before { animation: none; }
 }
+
+/* A late line moves the buttons; a click for Cancel must not land on Delete, even with reduced motion. */
+[data-slot="alert-dialog-content"] .late-line-shield::after {
+	content: "";
+	position: fixed;
+	inset: 0;
+	z-index: 1;
+	animation: late-line-shield 0.6s forwards !important;
+}
+@keyframes late-line-shield { to { visibility: hidden; } }

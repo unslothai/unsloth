@@ -1193,6 +1193,10 @@ export const th = {
     title: "โมเดลทำงานช้าลง",
     description:
       "โปรแกรมอื่นกำลังใช้หน่วยความจำของการ์ดจอ ปิดโปรแกรมนั้นเพื่อให้กลับมาเร็วเต็มที่",
+    ownDescription:
+      "โมเดลอื่นของ Unsloth เช่น โมเดลเสียง กำลังใช้หน่วยความจำของการ์ดจอ ให้นำโมเดลนั้นออกจากหน่วยความจำหรือรันบน CPU แล้วโหลดโมเดลแชตใหม่อีกครั้ง",
+    reloadDescription:
+      "หน่วยความจำของการ์ดจอว่างแล้ว แต่บางส่วนของโมเดลยังอยู่ใน RAM ของระบบ โหลดโมเดลใหม่อีกครั้งเพื่อให้กลับมาเร็วเต็มที่",
   },
   chatMenu: {
     more: "ตัวเลือกแชท",
@@ -4016,6 +4020,8 @@ export const th = {
         title: "อุปกรณ์ GPU",
         memory: "หน่วยความจำ GPU",
         sharedWithSystemRam: "ใช้ร่วมกับ RAM ของระบบ",
+        noGgufKernels:
+          "โมเดล GGUF ไม่ใช้การ์ดนี้ เพราะเอนจิน llama.cpp ที่ติดตั้งไว้ไม่มีโค้ดสำหรับการ์ดนี้",
         estimatedAvailable: "พร้อมใช้งานโดยประมาณ: {value}",
         alsoSystemRam: "ยืม RAM ของระบบเพิ่มได้สูงสุด {value}",
         llamaCppBuild: "Unsloth optimized llama.cpp รุ่น {backend}",
@@ -7471,6 +7477,7 @@ export const th = {
     selectItem: "เลือก {name}",
     selection: {
       startChat: "เริ่มแชท",
+      joinClips: "รวมคลิป",
       move: "ย้าย",
       selectAll: "เลือกทั้งหมด",
       countOfTotal: "เลือกแล้ว {count} จาก {total}",
@@ -7482,6 +7489,7 @@ export const th = {
       chatWithModel: "แชทกับโมเดลนี้",
       editImage: "แก้ไขรูปภาพ",
       makeVideo: "สร้างวิดีโอ",
+      joinBefore: "รวมกับคลิปก่อนหน้า",
       addToFavorites: "เพิ่มในรายการโปรด",
       regenerateTitle: "สร้างชื่อใหม่",
       removeFromFavorites: "นำออกจากรายการโปรด",
@@ -9747,6 +9755,10 @@ export const th = {
       localCounting: "กำลังตรวจสอบว่าไฟล์ใดเป็นของโมเดลนี้…",
       localFiles: "ไฟล์ที่จะถูกลบ: {count} ({size})",
       localKept: "ไม่ใช่ส่วนของโมเดลนี้ จะยังอยู่ในโฟลเดอร์: {names}",
+      foreign: "โฟลเดอร์นี้ยังมีไฟล์ที่ไม่ได้มาจาก Unsloth: {names} ไฟล์เหล่านี้จะถูกลบด้วย",
+      foreignMore: "{names} และอีก {count} รายการ",
+      foreignFolder: "{name} (โฟลเดอร์, {count} ไฟล์)",
+      foreignFolderOne: "{name} (โฟลเดอร์, 1 ไฟล์)",
       namesPair: "{first} และ {second}",
       namesMore: "{first}, {second} และอีก {count} รายการ",
       blocked: "รายการเหล่านี้เป็นไฟล์ที่ใช้ร่วมกันซึ่ง {models} ยังต้องใช้ จึงยังลบไม่ได้ ให้ลบโมเดลเหล่านั้นก่อน",
@@ -9755,6 +9767,7 @@ export const th = {
       deleteAll: "ลบทั้งหมด {count} รายการ",
       folder: "โฟลเดอร์: {path}",
       reclaimed: "เพิ่มพื้นที่ดิสก์ว่าง {size}",
+      ownParts: "รวมถึงไฟล์ของโมเดลนี้ใน {assets} ({size})",
       retained: "ไฟล์ที่ใช้ร่วมกันขนาด {size} ยังคงอยู่บนดิสก์: {models} ยังต้องใช้ {assets}",
       freeable: "การดำเนินการนี้ยังเหลือไฟล์ที่ใช้ร่วมกันขนาด {size} ({assets}) ที่ไม่มีอะไรใช้แล้ว ลบได้ด้วยเพิ่มพื้นที่ว่างในแท็บในอุปกรณ์",
     },

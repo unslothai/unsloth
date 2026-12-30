@@ -1144,6 +1144,10 @@ export const ru = {
     title: "Модель работает медленнее",
     description:
       "Другая программа использует память видеокарты. Закройте её, чтобы вернуть полную скорость.",
+    ownDescription:
+      "Другая модель Unsloth, например голосовая, занимает память видеокарты. Выгрузите её или запустите на процессоре, затем загрузите модель чата заново.",
+    reloadDescription:
+      "Память видеокарты снова свободна, но часть модели всё ещё находится в оперативной памяти. Загрузите модель заново, чтобы вернуть полную скорость.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -3949,6 +3953,8 @@ export const ru = {
         title: "Устройства GPU",
         memory: "Память GPU",
         sharedWithSystemRam: "Общая с оперативной памятью системы",
+        noGgufKernels:
+          "Модели GGUF не используют эту видеокарту: в установленном движке llama.cpp нет кода для неё.",
         estimatedAvailable: "Примерно доступно: {value}",
         alsoSystemRam: "Может дополнительно занять до {value} системной RAM",
         llamaCppBuild: "Unsloth optimized llama.cpp, сборка {backend}",
@@ -7391,6 +7397,7 @@ export const ru = {
     selectItem: "Выбрать «{name}»",
     selection: {
       startChat: "Начать чат",
+      joinClips: "Объединить клипы",
       move: "Переместить",
       selectAll: "Выбрать все",
       countOfTotal: "Выбрано: {count} из {total}",
@@ -7402,6 +7409,7 @@ export const ru = {
       chatWithModel: "Чат с этой моделью",
       editImage: "Редактировать изображение",
       makeVideo: "Создать видео",
+      joinBefore: "Объединить с предыдущим клипом",
       addToFavorites: "Добавить в избранное",
       regenerateTitle: "Создать название заново",
       removeFromFavorites: "Удалить из избранного",
@@ -9680,6 +9688,10 @@ export const ru = {
       localCounting: "Проверяется, какие файлы относятся к этой модели…",
       localFiles: "Будет удалено файлов: {count} ({size})",
       localKept: "Не относится к этой модели, останется в папке: {names}",
+      foreign: "В этой папке есть и файлы, созданные не Unsloth: {names}. Они тоже будут удалены.",
+      foreignMore: "{names} и ещё {count}",
+      foreignFolder: "{name} (папка, файлов: {count})",
+      foreignFolderOne: "{name} (папка, 1 файл)",
       namesPair: "{first} и {second}",
       namesMore: "{first}, {second} и ещё {count}",
       blocked: "Это общие ресурсы, которые всё ещё нужны {models}, поэтому их пока нельзя удалить. Сначала удалите эти модели.",
@@ -9688,6 +9700,7 @@ export const ru = {
       deleteAll: "Удалить все ({count})",
       folder: "Папка: {path}",
       reclaimed: "Освободит {size} на диске.",
+      ownParts: "Включая файлы этой модели в {assets} ({size}).",
       retained: "{size} общих ресурсов останется на диске: {assets} всё ещё нужны {models}.",
       freeable: "Также останется {size} общих ресурсов ({assets}), которые больше ничему не нужны. Удалите их кнопкой «Освободить место» на вкладке «На устройстве».",
     },

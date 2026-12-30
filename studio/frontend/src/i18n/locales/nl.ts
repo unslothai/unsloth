@@ -1250,6 +1250,10 @@ export const nl = {
     title: "Het model is vertraagd",
     description:
       "Een ander programma gebruikt het geheugen van de grafische kaart. Sluit het om de volle snelheid terug te krijgen.",
+    ownDescription:
+      "Een ander Unsloth-model, zoals het spraakmodel, gebruikt het geheugen van de videokaart. Haal het uit het geheugen of voer het uit op de CPU en laad daarna het chatmodel opnieuw.",
+    reloadDescription:
+      "Het geheugen van de videokaart is weer vrij, maar een deel van het model staat nog in het werkgeheugen. Laad het model opnieuw om de volle snelheid terug te krijgen.",
   },
   chatMenu: {
     more: "Chatopties",
@@ -4173,6 +4177,8 @@ export const nl = {
         title: "GPU-apparaten",
         memory: "GPU-geheugen",
         sharedWithSystemRam: "Gedeeld met systeem-RAM",
+        noGgufKernels:
+          "GGUF-modellen gebruiken deze kaart niet: de geïnstalleerde llama.cpp-engine heeft er geen code voor.",
         estimatedAvailable: "Geschat beschikbaar: {value}",
         alsoSystemRam: "Kan daarnaast tot {value} systeem-RAM lenen",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend}-build",
@@ -7778,6 +7784,7 @@ export const nl = {
     selectItem: "{name} selecteren",
     selection: {
       startChat: "Chat starten",
+      joinClips: "Clips samenvoegen",
       move: "Verplaatsen",
       selectAll: "Alles selecteren",
       countOfTotal: "{count} van {total} geselecteerd",
@@ -7789,6 +7796,7 @@ export const nl = {
       chatWithModel: "Chatten met dit model",
       editImage: "Afbeelding bewerken",
       makeVideo: "Video maken",
+      joinBefore: "Samenvoegen met de vorige clip",
       addToFavorites: "Toevoegen aan favorieten",
       regenerateTitle: "Titel opnieuw genereren",
       removeFromFavorites: "Verwijderen uit favorieten",
@@ -10116,6 +10124,10 @@ export const nl = {
       localCounting: "Controleren welke bestanden bij dit model horen…",
       localFiles: "Bestanden die worden verwijderd: {count} ({size})",
       localKept: "Hoort niet bij dit model en blijft in de map: {names}",
+      foreign: "Deze map bevat ook bestanden die niet van Unsloth komen: {names}. Die worden ook verwijderd.",
+      foreignMore: "{names} en nog {count}",
+      foreignFolder: "{name} (map, {count} bestanden)",
+      foreignFolderOne: "{name} (map, 1 bestand)",
       namesPair: "{first} en {second}",
       namesMore: "{first}, {second} en {count} meer",
       blocked: "Dit zijn gedeelde onderdelen die {models} nog nodig heeft, dus ze kunnen nog niet worden verwijderd. Verwijder eerst die modellen.",
@@ -10124,6 +10136,7 @@ export const nl = {
       deleteAll: "Alle {count} verwijderen",
       folder: "Map: {path}",
       reclaimed: "Maakt {size} schijfruimte vrij.",
+      ownParts: "Dit is inclusief de bestanden van dit model in {assets} ({size}).",
       retained: "{size} aan gedeelde onderdelen blijft op schijf: {assets} is nog nodig voor {models}.",
       freeable: "Hierdoor blijft ook {size} aan gedeelde onderdelen ({assets}) achter die nergens anders voor nodig zijn. Verwijder ze met Ruimte vrijmaken op het tabblad Op apparaat.",
     },

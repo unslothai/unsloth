@@ -430,6 +430,16 @@ def hold_media_import_window(reason: str, log = None):
         _media_import_lock.release()
 
 
+def diffusers_import_window(log):
+    """For a module that imports diffusers while it is imported itself: waits like a load does, and the
+    warm-ups still run afterwards. Python already holds that module's lock here, so nothing that runs
+    inside a media window may import such a module."""
+    _heal_kernels_conflict(log)
+    ensure_dynamo_imported(log = log, reason = "diffusers import")
+    _prime_cuda_driver()
+    return hold_media_import_window("diffusers import", log)
+
+
 _STAGES = (
     ("hardware", _warm_hardware),
     ("inference_backend", _warm_inference_backend),
@@ -973,6 +983,10 @@ def hand_media_imports_to_load(reason: str, log = None) -> None:
     with _media_page_warm_lock:
         _media_load_started = True
     wait_for_media_imports(reason, log)
+
+
+def media_load_started() -> bool:
+    return _media_load_started
 
 
 def wait_for_media_imports(reason: str, log = None) -> None:
