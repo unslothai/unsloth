@@ -81,15 +81,19 @@ def _streamed(*layers):
     return [layer.__dict__["_unsloth_fp8_lora"] for layer in layers], swapper
 
 
+def _same_codes(q, s, wq, ws):
+    # A CPU product may round the last bit by the number of its rows; a row read after its change would be far off.
+    close = torch.allclose(s, ws, rtol = 1e-5) and (q.int() - wq.int()).abs().max() <= 1
+    return close and (q != wq).float().mean() < 1e-3
+
+
 @pytest.mark.parametrize("rows", [96, 128, 129, 256, 1000])
 def test_codes_are_written_over_the_weight_without_reading_a_changed_row(rows):
     weight = _linear(rows, 256).weight.data
     wq, ws = IL.quantize_weight(weight)
     got = weight.clone()
     q, s = IL._codes_in_place(got)
-    # A CPU product may round the last bit by the number of its rows; a row read after its change would be far off.
-    assert torch.allclose(s, ws, rtol = 1e-5) and (q.int() - wq.int()).abs().max() <= 1
-    assert (q != wq).float().mean() < 1e-3
+    assert _same_codes(q, s, wq, ws)
     start, size = got.data_ptr(), got.nbytes
     assert q.data_ptr() == start and s.data_ptr() + s.nbytes <= start + size
 
@@ -103,7 +107,7 @@ def test_codes_live_only_while_the_layer_is_there():
         swapper.enter(0)
         swapper.blocks[0].follower.arrived()  # a layer that stayed makes nothing again
         for layer, state, host, (wq, ws) in zip(layers, states, swapper.host[0], want):
-            assert state.ready and torch.equal(state.wq, wq) and torch.equal(state.ws, ws)
+            assert state.ready and _same_codes(state.wq, state.ws, wq, ws)
             # Whoever reads the weight gets the one in host RAM, never the codes.
             assert layer.weight.data_ptr() == host.data_ptr()
         swapper.leave(0)
