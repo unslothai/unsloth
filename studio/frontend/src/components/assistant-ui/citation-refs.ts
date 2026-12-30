@@ -270,20 +270,20 @@ function numericSupport(
     const source = other.fact ??= fact(phrasing(other.sentence));
     return source.pattern === claim.fact.pattern && !source.values.some((v) => claim.fact.values.includes(v));
   });
-  if (currency) {
-    if (!conflict && phrasing(match.sentence) === phrase) return 1;
-    if (conflict && sentences.some(({ sentence, found }, i) =>
-      i > 0 && /^(?:it|this)\s/i.test(sentence) && found.has(single) &&
-      phrase.endsWith(phrasing(sentence).replace(/^\S+ /, "")) &&
-      wanted.every((term) => found.has(term) || sentences[i - 1]!.found.has(term))
-    )) return 0;
-    const amount = wanted.indexOf(single);
-    if (wanted.every((term, i) => i > amount || match.found.has(term))) return 0;
-  } else if (conflict && sentences.some((other) =>
-    other !== match && !NEGATION.test(other.sentence) &&
-    wanted.every((term) => term === single || other.found.has(term))
-  )) return 0;
-  return conflict ? -1 : 0;
+  // An interior quote may be qualified by a heading, e.g. "Previous pricing".
+  if (!conflict)
+    return currency && match === sentences[0] && phrasing(match.sentence) === phrase ? 1 : 0;
+
+  const subject = wanted.slice(0, Math.max(1, wanted.indexOf(single) - 1));
+  const supported = sentences.some(({ sentence, found }, i) => {
+    if (NEGATION.test(sentence)) return false;
+    if (!currency)
+      return sentences[i] !== match && wanted.every((term) => term === single || found.has(term));
+    if (!found.has(single)) return false;
+    const heading = /^(?:it|this)\s/i.test(sentence) && sentences[i - 1];
+    return subject.every((term) => found.has(term) || (heading && heading.found.has(term)));
+  });
+  return supported ? 0 : -1;
 }
 
 function passageMatcher(
