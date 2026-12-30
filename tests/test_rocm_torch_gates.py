@@ -158,6 +158,7 @@ def test_is_rocm_torch_traces_under_fullgraph():
         _load("unsloth/rocm_build.py").is_rocm_torch,
         _load("unsloth/models/_uma_safetensors.py")._is_rocm_torch,
         _load("unsloth/models/_windows_safetensors.py")._is_rocm_torch,
+        _load("unsloth/optimizers/muon.py")._is_rocm_torch,
     ]
     for is_rocm in helpers:
         torch._dynamo.reset()
