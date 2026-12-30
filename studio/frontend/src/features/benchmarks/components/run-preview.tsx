@@ -111,7 +111,7 @@ export function SettingsPopover({
         align="end"
         className="max-h-[min(60vh,var(--radix-popover-content-available-height))] w-80 overflow-y-auto"
       >
-        <p className="mb-2 text-xs font-semibold">From chat's Run Settings</p>
+        <p className="mb-2 text-xs font-semibold">From chat's settings</p>
         <div className="flex flex-col gap-1">
           {settings.map((b) => (
             <div key={b.field} className="flex justify-between gap-4 text-xs">
@@ -179,7 +179,7 @@ export function SettingsRows({
         />
       )}
       <MetaRow
-        label="Run Settings"
+        label="Run settings"
         value={<SettingsPopover settings={settings} varied={varied} />}
       />
     </>
