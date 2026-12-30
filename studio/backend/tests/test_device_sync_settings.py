@@ -513,6 +513,19 @@ def test_stale_global_prompt_save_keeps_the_other_edit(client):
     assert "baseGlobalSystemPrompt" not in sync.get_client_preferences()
 
 
+def test_prompt_migration_only_fills_missing_fields(client):
+    url = "/api/settings/client-preferences"
+    client.put(url, json = {"globalSystemPrompt": {"systemPrompt": "Newer"}})
+    patch = {
+        "globalSystemPrompt": {},
+        "baseGlobalSystemPrompt": {"systemPrompt": "Old", "systemVariables": "{}"},
+    }
+    assert client.put(url, json = patch).json()["globalSystemPrompt"] == {
+        "systemPrompt": "Newer",
+        "systemVariables": "{}",
+    }
+
+
 @pytest.mark.parametrize("restored", [False, True])
 def test_first_partial_prompt_save_keeps_local_text_unless_restored(client, restored):
     if restored:

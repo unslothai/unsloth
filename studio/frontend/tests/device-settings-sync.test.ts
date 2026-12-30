@@ -500,7 +500,7 @@ test("a global system prompt saved before syncing is uploaded once", async () =>
   await settle();
   stop();
   assert.deepEqual(puts, [
-    { globalSystemPrompt: { systemPrompt: "Use metric units.", systemVariables: "" } },
+    { globalSystemPrompt: {}, baseGlobalSystemPrompt: { systemPrompt: "Use metric units.", systemVariables: "" } },
   ]);
 });
 
@@ -752,6 +752,40 @@ test("a refresh started during initialization wins even when it finishes last", 
   }
 });
 
+for (const conflict of [false, true]) {
+  test(`migration keeps another device's prompt and fills missing variables (conflict=${conflict})`, async () => {
+    freshBrowser();
+    const { saveGlobalPrompt } = await import("../src/features/settings/hooks/use-device-settings-sync.ts");
+    const local = { ...original, systemVariables: "{}" };
+    useGlobalSystemPromptStore.setState(local);
+    const realFetch = globalThis.fetch;
+    let server: Partial<typeof original> | null = null;
+    globalThis.fetch = async (_url, init) => {
+      if (init?.method === "PUT") {
+        const { globalSystemPrompt: patch, baseGlobalSystemPrompt: base } = JSON.parse(String(init.body));
+        if (patch.systemPrompt === "Draft") return new Response(null, { status: 409 });
+        server = { ...base, ...server, ...patch };
+      }
+      return Response.json({ ...empty, globalSystemPrompt: server });
+    };
+    const stop = startClientPreferencesSync();
+    try {
+      await elapse(100);
+      server = { systemPrompt: "Elsewhere" };
+      if (conflict) {
+        const changed = await saveGlobalPrompt({ ...local, systemPrompt: "Draft" }, local);
+        assert.equal(changed?.systemPrompt, "Elsewhere");
+      }
+      await settle();
+      assert.deepEqual(server, { systemPrompt: "Elsewhere", systemVariables: "{}" });
+      assert.equal(readPending().globalSystemPrompt, false);
+    } finally {
+      globalThis.fetch = realFetch;
+      stop();
+    }
+  });
+}
+
 test("a debounced migration cannot overwrite a direct save awaiting its reply", async () => {
   freshBrowser();
   const { saveGlobalPrompt } = await import("../src/features/settings/hooks/use-device-settings-sync.ts");
@@ -850,8 +884,8 @@ for (const update of ["save", "storage", "refresh", "migration", "partial", "lat
       await saving;
       await settle();
       assert.equal(useGlobalSystemPromptStore.getState().systemPrompt, "After");
-      if (local) assert.deepEqual(puts, [{ globalSystemPrompt: updated }]);
-      if (update === "partial") assert.deepEqual(puts, [{ globalSystemPrompt: { systemVariables: "{}" } }]);
+      if (local) assert.deepEqual(puts, [{ globalSystemPrompt: {}, baseGlobalSystemPrompt: updated }]);
+      if (update === "partial") assert.deepEqual(puts, [{ globalSystemPrompt: {}, baseGlobalSystemPrompt: { systemVariables: "{}" } }]);
     } finally {
       globalThis.fetch = realFetch;
       stop();

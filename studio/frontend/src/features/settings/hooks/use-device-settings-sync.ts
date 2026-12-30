@@ -245,6 +245,16 @@ export async function refreshGlobalPrompt(): Promise<void> {
 
 let saving = Promise.resolve();
 
+function migratePrompt(
+  { systemPrompt, systemVariables }: GlobalSystemPrompt,
+  fields: PendingFields,
+  changes: ClientPreferencesChanges = {},
+) {
+  // An empty patch fills only fields still missing at commit time.
+  const base = pendingValue({ systemPrompt, systemVariables }, fields) as Record<string, string>;
+  return saveClientPreferences({ ...changes, globalSystemPrompt: {} }, base);
+}
+
 export async function saveGlobalPrompt(value: GlobalSystemPrompt, base: GlobalSystemPrompt) {
   const account = localStorage.getItem(BROWSER_ACCOUNT_KEY);
   if (accountTransitionPending()) throw new Error("Account changed");
@@ -271,10 +281,15 @@ async function writeGlobalPrompt(
     if (!(error instanceof PromptConflict)) throw error;
   }
   if (accountTransitionPending() || !sameBrowserAccount(account)) throw new Error("Account changed");
-  const unchanged = before === useGlobalSystemPromptStore.getState();
-  if (unchanged && readPending().globalSystemPrompt) markPending(["globalSystemPrompt"], false);
-  if (saved && unchanged) {
-    useGlobalSystemPromptStore.setState(savedPrompt(saved.globalSystemPrompt));
+  const pending = readPending().globalSystemPrompt;
+  let confirmed = saved;
+  if (!saved && pending && before === useGlobalSystemPromptStore.getState()) {
+    confirmed = await migratePrompt(before, pending);
+    if (accountTransitionPending() || !sameBrowserAccount(account)) throw new Error("Account changed");
+  }
+  if (confirmed && before === useGlobalSystemPromptStore.getState()) {
+    if (pending) markPending(["globalSystemPrompt"], false);
+    useGlobalSystemPromptStore.setState(savedPrompt(confirmed.globalSystemPrompt));
   } else {
     await refreshGlobalPrompt();
     if (accountTransitionPending() || !sameBrowserAccount(account)) throw new Error("Account changed");
@@ -291,6 +306,7 @@ export function startClientPreferencesSync(): () => void {
   let cancelled = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const touched = readPending();
+  let promptEdited = false;
   const restoreKey = accountDatabaseName("unsloth_client_prefs_restore");
   const previousRestore = localStorage.getItem(restoreKey);
   const initialPrompt = beginPromptRead();
@@ -323,15 +339,21 @@ export function startClientPreferencesSync(): () => void {
             edited.map((section) => [section, touched[section] as PendingFields]),
           );
           if (edited.length === 0 || switched()) return;
-          await saveClientPreferences(
-            Object.fromEntries(
-              edited.map((section) => [
-                all[section].field,
-                pendingValue(all[section].read(), masks[section]),
-              ]),
-            ),
+          const changes = Object.fromEntries(
+            edited.map((section) => [
+              all[section].field,
+              pendingValue(all[section].read(), masks[section]),
+            ]),
           );
+          const migrate = !promptEdited && masks.globalSystemPrompt;
+          const before = useGlobalSystemPromptStore.getState();
+          const saved = migrate
+            ? await migratePrompt(before, migrate, changes)
+            : await saveClientPreferences(changes);
           if (edits === sent && !switched()) {
+            if (migrate && saved.globalSystemPrompt && before === useGlobalSystemPromptStore.getState())
+              useGlobalSystemPromptStore.setState(savedPrompt(saved.globalSystemPrompt));
+            promptEdited = false;
             for (const section of edited) touched[section] = false;
             clearSent(masks);
           }
@@ -356,6 +378,7 @@ export function startClientPreferencesSync(): () => void {
       if (section === "material") fields = withStyle(fields, next);
       last[section] = next;
       if (fields !== true && fields.length === 0) return;
+      if (section === "globalSystemPrompt") promptEdited = true;
       touch(section, fields);
       if (loaded) pushAll();
     });
