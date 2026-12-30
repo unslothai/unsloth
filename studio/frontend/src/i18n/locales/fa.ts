@@ -1236,6 +1236,10 @@ export const fa = {
     title: "مدل کند شده است",
     description:
       "برنامهٔ دیگری از حافظهٔ کارت گرافیک استفاده می‌کند. آن را ببندید تا سرعت کامل برگردد.",
+    ownDescription:
+      "یک مدل دیگر Unsloth، مثلاً مدل صوتی، از حافظهٔ کارت گرافیک استفاده می‌کند. آن را از حافظه خارج کنید یا روی CPU اجرا کنید، سپس مدل گفت‌وگو را دوباره بارگذاری کنید.",
+    reloadDescription:
+      "حافظهٔ کارت گرافیک دوباره آزاد است، اما بخشی از مدل هنوز در حافظهٔ سیستم مانده است. برای بازگشت به سرعت کامل، مدل را دوباره بارگذاری کنید.",
   },
   chatMenu: {
     more: "گزینه‌های گفتگو",
@@ -1493,6 +1497,8 @@ export const fa = {
       translate: "ترجمه",
       characters: "شخصیت‌ها",
       monitor: "پایش",
+      usage: "مصرف",
+      usageDetails: "نمایش جزئیات مصرف",
       assistants: "دستیارها",
       imagesDescription: "تولید تصویر",
       videoDescription: "تولید ویدیو",
@@ -2441,6 +2447,10 @@ export const fa = {
         searchChats: {
           label: "جستجوی گفتگوها",
           description: "باز کردن پنجرهٔ جستجوی گفتگو",
+        },
+        openAudioTools: {
+          label: "ابزارهای صوتی",
+          description: "باز کردن فهرست همه ابزارهای صوتی",
         },
         openMcpServers: {
           label: "سرورهای MCP",
@@ -3584,15 +3594,19 @@ export const fa = {
         descriptionCpu:
           "نصب سبک (GGUF). هیچ GPU پشتیبانی‌شده‌ای پیدا نشد، بنابراین نصب کامل آموزش روی CPU را اضافه می‌کند.",
         action: "ارتقا به نصب کامل",
-        confirmTitle: "به نصب کامل ارتقا داده شود؟",
+        confirmTitle: "PyTorch باید نصب شود",
         confirmDescription:
-          "این نصب سبک مدل‌های GGUF را اجرا می‌کند. نصب کامل، PyTorch را برای GPU این دستگاه اضافه می‌کند که آموزش، خروجی گرفتن، ویدیو، مدل‌های safetensors و قابلیت‌های بیشتر تولید تصویر را فعال می‌کند. چندین گیگابایت دانلود می‌کند (دست‌کم 5 GB فضای دیسک) و سرور را دوباره راه‌اندازی می‌کند. گفتگوها، مدل‌ها و تنظیمات حفظ می‌شوند. این کار ممکن است چند دقیقه طول بکشد.",
-        confirmDescriptionMlx:
-          "این نصب سبک مدل‌های GGUF/MLX را اجرا می‌کند. نصب کامل، PyTorch را برای GPU این دستگاه اضافه می‌کند که آموزش، خروجی گرفتن، ویدیو، مدل‌های safetensors و قابلیت‌های بیشتر تولید تصویر را فعال می‌کند. چندین گیگابایت دانلود می‌کند (دست‌کم 5 GB فضای دیسک) و سرور را دوباره راه‌اندازی می‌کند. گفتگوها، مدل‌ها و تنظیمات حفظ می‌شوند. این کار ممکن است چند دقیقه طول بکشد.",
+          "آموزش، خروجی گرفتن، ویدیو و تولید سریع تصویر به PyTorch نیاز دارند که ۵ گیگابایت فضای دیسک می‌خواهد.",
         confirmDescriptionCpu:
-          "این نصب سبک مدل‌های GGUF را اجرا می‌کند. هیچ GPU پشتیبانی‌شده‌ای روی این دستگاه پیدا نشد، بنابراین نصب کامل PyTorch را برای CPU اضافه می‌کند که آموزش روی CPU را فعال می‌کند. آموزش روی CPU بسیار کندتر از آموزش روی GPU است. دست‌کم 5 GB فضای دیسک لازم دارد و سرور را دوباره راه‌اندازی می‌کند. گفتگوها، مدل‌ها و تنظیمات حفظ می‌شوند. این کار ممکن است چند دقیقه طول بکشد.",
+          "آموزش روی پردازندهٔ این رایانه به PyTorch نیاز دارد که ۵ گیگابایت فضای دیسک می‌خواهد. بسیار کندتر از کارت گرافیک است.",
         runCommand: "از Unsloth خارج شوید و سپس این دستور را روی رایانه‌ای که روی آن نصب شده اجرا کنید:",
-        confirmAction: "ارتقا",
+        modelTitle: "این مدل به PyTorch نیاز دارد",
+        modelDescription:
+          "PyTorch به ۵ گیگابایت فضای دیسک نیاز دارد. نسخهٔ GGUF بدون آن کار می‌کند.",
+        modelDescriptionNoGguf:
+          "PyTorch به ۵ گیگابایت فضای دیسک نیاز دارد. این مدل نسخهٔ GGUF ندارد.",
+        useGguf: "استفاده از GGUF",
+        installPyTorch: "نصب PyTorch",
         keywords:
           "نصب کامل ارتقا نوع نصب فقط گفتگو افزودن آموزش تنظیم دقیق خروجی ویدیو تولید تصویر full install upgrade chat only gguf training fine-tune pytorch torch export video image generation safetensors",
       },
@@ -4038,6 +4052,15 @@ export const fa = {
       monitorWindowOff: "خاموش",
       monitorRefresh: "نرخ به‌روزرسانی",
       monitorRefreshDescription: "نرخ‌های کندتر در اتصال راه دور از CPU و شبکه کمتری استفاده می‌کنند.",
+      monitorHistoryShort: "ضبط تاریخچه",
+      monitorHistory: "ضبط تاریخچه در پس‌زمینه",
+      monitorHistoryDescription: "تا وقتی Unsloth اجرا می‌شود، حتی بدون باز بودن هیچ نمایشگری، هر {seconds} ثانیه یک اندازه‌گیری ثبت می‌کند و آن را {days} روز نگه می‌دارد. کمی از پردازنده استفاده می‌کند و ممکن است برخی کارت‌های گرافیک لپ‌تاپ را بیدار نگه دارد.",
+      monitorHistorySaved: "تاریخچه ذخیره‌شده",
+      monitorHistorySavedDescription: "{size} از {date}",
+      monitorHistoryClear: "پاک کردن",
+      monitorHistoryClearTitle: "تاریخچه ذخیره‌شده پاک شود؟",
+      monitorHistoryClearDescription: "همه اندازه‌گیری‌های ثبت‌شده حذف می‌شوند. این کار قابل بازگشت نیست.",
+      monitorHistoryError: "به‌روزرسانی تاریخچه نمایشگر ممکن نشد",
       monitorWindowUnit: "دقیقه",
       showFloatingWindow: "نمایش پنجرهٔ شناور",
       showFloatingWindowDescription:
@@ -4102,6 +4125,8 @@ export const fa = {
         title: "دستگاه‌های GPU",
         memory: "حافظهٔ GPU",
         sharedWithSystemRam: "مشترک با RAM سیستم",
+        noGgufKernels:
+          "مدل‌های GGUF از این کارت استفاده نمی‌کنند: موتور llama.cpp نصب‌شده کدی برای آن ندارد.",
         estimatedAvailable: "تخمین فضای در دسترس: {value}",
         alsoSystemRam: "می‌تواند تا {value} از RAM سیستم را نیز قرض بگیرد",
         llamaCppBuild: "نسخهٔ {backend} از Unsloth optimized llama.cpp",
@@ -7683,6 +7708,7 @@ export const fa = {
     selectItem: "انتخاب {name}",
     selection: {
       startChat: "شروع گفتگو",
+      joinClips: "پیوستن کلیپ‌ها",
       move: "انتقال",
       selectAll: "انتخاب همه",
       countOfTotal: "{count} از {total} انتخاب شده",
@@ -7694,6 +7720,7 @@ export const fa = {
       chatWithModel: "گفتگو با این مدل",
       editImage: "ویرایش تصویر",
       makeVideo: "ساخت ویدیو",
+      joinBefore: "پیوستن به کلیپ قبلی",
       addToFavorites: "افزودن به موردعلاقه‌ها",
       regenerateTitle: "تولید دوبارهٔ عنوان",
       removeFromFavorites: "برداشتن از موردعلاقه‌ها",
@@ -9952,7 +9979,7 @@ export const fa = {
     },
     announcement: {
       title: "با پنل کناری جدید آشنا شوید",
-      createTitle: "تصویر، صدا و ویدیو، با نگاهی تازه",
+      createTitle: "با Unsloth Creative Studio آشنا شوید",
       learnMore: "بیشتر بدانید",
       description: "وب را بگردید، فایل‌ها را باز کنید و هر مرحله را درست کنار گفتگو دنبال کنید.",
       editsTitle: "بازبینی، کامیت و Push",

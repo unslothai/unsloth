@@ -1188,6 +1188,10 @@ export const zhTW = {
     title: "模型速度變慢了",
     description:
       "另一個程式正在占用顯示卡記憶體。關閉該程式即可恢復全速。",
+    ownDescription:
+      "另一個 Unsloth 模型（例如語音模型）正在使用顯示卡記憶體。請卸載它或讓它在 CPU 上執行，然後重新載入聊天模型。",
+    reloadDescription:
+      "顯示卡記憶體已重新釋出，但模型的一部分仍在系統記憶體中。重新載入模型即可恢復全速。",
   },
   chatMenu: {
     more: "聊天選項",
@@ -1444,6 +1448,8 @@ export const zhTW = {
       translate: "翻譯",
       characters: "角色",
       monitor: "監控",
+      usage: "用量",
+      usageDetails: "查看用量詳情",
       assistants: "助理",
       imagesDescription: "生成圖片",
       videoDescription: "生成影片",
@@ -2359,6 +2365,10 @@ export const zhTW = {
         searchChats: {
           label: "搜尋聊天",
           description: "開啟聊天搜尋對話框",
+        },
+        openAudioTools: {
+          label: "音訊工具",
+          description: "開啟所有音訊工具清單",
         },
         openMcpServers: {
           label: "MCP 伺服器",
@@ -3457,15 +3467,15 @@ export const zhTW = {
         descriptionCpu:
           "輕量安裝（GGUF）。找不到支援的 GPU，因此完整安裝會加入 CPU 訓練。",
         action: "升級為完整安裝",
-        confirmTitle: "要升級為完整安裝嗎？",
-        confirmDescription:
-          "此輕量安裝可執行 GGUF 模型。完整安裝會為這台電腦的 GPU 加入 PyTorch，以啟用訓練、匯出、影片、safetensors 模型及更多圖片生成功能。這會下載數 GB 的資料（至少需要 5 GB 磁碟空間）並重新啟動伺服器。聊天、模型和設定都會保留。此程序可能需要幾分鐘。",
-        confirmDescriptionMlx:
-          "此輕量安裝可執行 GGUF/MLX 模型。完整安裝會為這台電腦的 GPU 加入 PyTorch，以啟用訓練、匯出、影片、safetensors 模型及更多圖片生成功能。這會下載數 GB 的資料（至少需要 5 GB 磁碟空間）並重新啟動伺服器。聊天、模型和設定都會保留。此程序可能需要幾分鐘。",
-        confirmDescriptionCpu:
-          "此輕量安裝可執行 GGUF 模型。這台電腦找不到支援的 GPU，因此完整安裝會加入 CPU 版的 PyTorch，以啟用 CPU 訓練。CPU 訓練比 GPU 訓練慢得多。這需要至少 5 GB 磁碟空間，並會重新啟動伺服器。聊天、模型和設定都會保留。此程序可能需要幾分鐘。",
+        confirmTitle: "需要安裝 PyTorch",
+        confirmDescription: "訓練、匯出、影片和快速圖像生成需要 PyTorch，它需要 5 GB 磁碟空間。",
+        confirmDescriptionCpu: "在這台電腦的 CPU 上訓練需要 PyTorch，它需要 5 GB 磁碟空間。速度比顯示卡慢得多。",
         runCommand: "結束 Unsloth，然後在安裝它的電腦上執行：",
-        confirmAction: "升級",
+        modelTitle: "此模型需要 PyTorch",
+        modelDescription: "PyTorch 占用 5 GB 磁碟空間。GGUF 版本不需要 PyTorch 就能執行。",
+        modelDescriptionNoGguf: "PyTorch 占用 5 GB 磁碟空間。此模型沒有 GGUF 版本。",
+        useGguf: "使用 GGUF",
+        installPyTorch: "安裝 PyTorch",
         keywords:
           "完整安裝 升級 安裝類型 僅聊天 gguf 加入訓練 訓練 微調 pytorch torch 匯出 影片 圖片生成 safetensors full install upgrade chat only training fine-tune export video image generation",
       },
@@ -3905,6 +3915,15 @@ export const zhTW = {
       monitorWindowOff: "關閉",
       monitorRefresh: "重新整理頻率",
       monitorRefreshDescription: "頻率越低，透過遠端連線時使用的 CPU 和網路越少。",
+      monitorHistoryShort: "記錄歷史",
+      monitorHistory: "在背景記錄歷史",
+      monitorHistoryDescription: "Unsloth 執行期間，即使沒有開啟監視器，也會每 {seconds} 秒讀取一次數據，並保留 {days} 天。會使用少量 CPU，並可能讓部分筆電的 GPU 無法休眠。",
+      monitorHistorySaved: "已儲存的歷史",
+      monitorHistorySavedDescription: "自 {date} 起，共 {size}",
+      monitorHistoryClear: "清除",
+      monitorHistoryClearTitle: "清除已儲存的歷史？",
+      monitorHistoryClearDescription: "所有已記錄的數據都會刪除，且無法復原。",
+      monitorHistoryError: "無法更新監視器歷史",
       monitorWindowUnit: "分鐘",
       showFloatingWindow: "顯示浮動視窗",
       showFloatingWindowDescription:
@@ -3968,6 +3987,8 @@ export const zhTW = {
         title: "GPU 裝置",
         memory: "GPU 記憶體",
         sharedWithSystemRam: "與系統 RAM 共用",
+        noGgufKernels:
+          "GGUF 模型不使用此顯示卡：已安裝的 llama.cpp 引擎沒有適用於它的程式碼。",
         estimatedAvailable: "估計可用：{value}",
         alsoSystemRam: "還可借用最多 {value} 系統 RAM",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend} 版本",
@@ -7386,6 +7407,7 @@ export const zhTW = {
     selectItem: "選取 {name}",
     selection: {
       startChat: "開始聊天",
+      joinClips: "合併片段",
       move: "移動",
       selectAll: "全選",
       countOfTotal: "已選取 {count} 個（共 {total} 個）",
@@ -7397,6 +7419,7 @@ export const zhTW = {
       chatWithModel: "與此模型聊天",
       editImage: "編輯圖片",
       makeVideo: "製作影片",
+      joinBefore: "與前一個片段合併",
       addToFavorites: "加入我的最愛",
       regenerateTitle: "重新產生標題",
       removeFromFavorites: "從我的最愛移除",
@@ -9585,7 +9608,7 @@ export const zhTW = {
     },
     announcement: {
       title: "認識全新的側邊面板",
-      createTitle: "圖片、音訊與影片，煥然一新",
+      createTitle: "認識 Unsloth Creative Studio",
       learnMore: "瞭解詳情",
       description: "在聊天旁瀏覽網頁、開啟檔案並查看每個步驟。",
       editsTitle: "檢視、提交並推送",

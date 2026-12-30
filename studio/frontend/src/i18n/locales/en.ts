@@ -1147,6 +1147,10 @@ export const en = {
     title: "The model is slowed down",
     description:
       "Another program is using the graphics card's memory. Close it to get the full speed back.",
+    ownDescription:
+      "Another Unsloth model, such as the voice model, is using the graphics card's memory. Unload it or run it on the CPU, then load the chat model again.",
+    reloadDescription:
+      "The graphics card's memory is free again, but part of the model is still in system RAM. Load the model again to get the full speed back.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -1404,6 +1408,8 @@ export const en = {
       translate: "Translate",
       characters: "Characters",
       monitor: "Monitor",
+      usage: "Usage",
+      usageDetails: "View usage details",
       assistants: "Assistants",
       // Hover text while the row spins, before this machine's capability is measured.
       imagesDescription: "Generate images",
@@ -2326,6 +2332,10 @@ export const en = {
         searchChats: {
           label: "Search chats",
           description: "Open the chat search dialog",
+        },
+        openAudioTools: {
+          label: "Audio tools",
+          description: "Open the list of all audio tools",
         },
         openMcpServers: {
           label: "MCP servers",
@@ -3427,15 +3437,19 @@ export const en = {
         descriptionCpu:
           "Light install (GGUF). No supported GPU was found, so the full install adds training on the CPU.",
         action: "Upgrade to full install",
-        confirmTitle: "Upgrade to the full install?",
+        confirmTitle: "PyTorch needs to be installed",
         confirmDescription:
-          "This light install runs GGUF models. The full install adds PyTorch for this machine's GPU, which enables training, export, video, safetensors models and additional image generation features. It downloads several gigabytes (at least 5 GB of disk space) and restarts the server. Chats, models and settings are kept. This can take several minutes.",
-        confirmDescriptionMlx:
-          "This light install runs GGUF and MLX models. The full install adds PyTorch for this machine's GPU, which enables training, export, video, safetensors models and additional image generation features. It downloads several gigabytes (at least 5 GB of disk space) and restarts the server. Chats, models and settings are kept. This can take several minutes.",
+          "Training, exporting, video and fast image generation need PyTorch, which needs 5 GB of disk space.",
         confirmDescriptionCpu:
-          "This light install runs GGUF models. No supported GPU was found on this machine, so the full install adds PyTorch for the CPU, which enables training on the CPU. CPU training is much slower than GPU training. It needs at least 5 GB of disk space and restarts the server. Chats, models and settings are kept. This can take several minutes.",
+          "Training on this computer's CPU needs PyTorch, which needs 5 GB of disk space. It is much slower than on a graphics card.",
         runCommand: "Quit Unsloth, then run this on the computer it is installed on:",
-        confirmAction: "Upgrade",
+        modelTitle: "This model needs PyTorch",
+        modelDescription:
+          "PyTorch takes 5 GB of disk space. The GGUF version works without it.",
+        modelDescriptionNoGguf:
+          "PyTorch takes 5 GB of disk space. This model has no GGUF version.",
+        useGguf: "Use GGUF",
+        installPyTorch: "Install PyTorch",
         keywords:
           "full install upgrade install type light install chat only gguf add training train training fine-tune pytorch torch export video image generation safetensors",
       },
@@ -3875,6 +3889,15 @@ export const en = {
       monitorWindowOff: "Off",
       monitorRefresh: "Refresh rate",
       monitorRefreshDescription: "Slower rates use less CPU and network over a remote link.",
+      monitorHistoryShort: "Record history",
+      monitorHistory: "Record history in the background",
+      monitorHistoryDescription: "Takes a reading every {seconds} seconds while Unsloth runs, even with no monitor open, and keeps {days} days. Uses a little CPU and can keep some laptop GPUs awake.",
+      monitorHistorySaved: "Saved history",
+      monitorHistorySavedDescription: "{size} since {date}",
+      monitorHistoryClear: "Clear",
+      monitorHistoryClearTitle: "Clear saved history?",
+      monitorHistoryClearDescription: "Every recorded reading is deleted. This cannot be undone.",
+      monitorHistoryError: "Could not update monitor history",
       monitorWindowUnit: "min",
       showFloatingWindow: "Show floating window",
       showFloatingWindowDescription: "Keep CPU, RAM and GPU usage on screen over Unsloth.",
@@ -3937,6 +3960,8 @@ export const en = {
         title: "GPU devices",
         memory: "GPU memory",
         sharedWithSystemRam: "Shared with system RAM",
+        noGgufKernels:
+          "GGUF models do not use this card: the installed llama.cpp engine has no code for it.",
         estimatedAvailable: "Estimated available: {value}",
         alsoSystemRam: "Can also borrow up to {value} of system RAM",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend} build",
@@ -7388,6 +7413,7 @@ export const en = {
     selectItem: "Select {name}",
     selection: {
       startChat: "Start chat",
+      joinClips: "Join clips",
       move: "Move",
       // The bar's count, with the select all link beside it; {total} is everything currently shown.
       selectAll: "Select all",
@@ -7400,6 +7426,7 @@ export const en = {
       chatWithModel: "Chat with this model",
       editImage: "Edit image",
       makeVideo: "Make a video",
+      joinBefore: "Join with the clip before it",
       addToFavorites: "Add to Favorites",
       regenerateTitle: "Regenerate title",
       removeFromFavorites: "Remove from Favorites",
@@ -10072,7 +10099,7 @@ export const en = {
     },
     announcement: {
       title: "Meet the new side panel",
-      createTitle: "Images, Audio and Video, reimagined",
+      createTitle: "Meet Unsloth Creative Studio",
       learnMore: "Learn more",
       description: "Browse the web, open files and follow each step, right beside your chat.",
       editsTitle: "Review, commit and push",

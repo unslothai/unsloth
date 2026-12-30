@@ -1246,6 +1246,10 @@ export const uk = {
     title: "Модель працює повільніше",
     description:
       "Інша програма використовує пам’ять відеокарти. Закрийте її, щоб повернути повну швидкість.",
+    ownDescription:
+      "Інша модель Unsloth, наприклад голосова, займає пам'ять відеокарти. Вивантажте її або запустіть на процесорі, а потім завантажте модель чату знову.",
+    reloadDescription:
+      "Пам'ять відеокарти знову вільна, але частина моделі досі в оперативній пам'яті. Завантажте модель знову, щоб повернути повну швидкість.",
   },
   chatMenu: {
     more: "Параметри чату",
@@ -1507,6 +1511,8 @@ export const uk = {
       translate: "Переклад",
       characters: "Персонажі",
       monitor: "Монітор",
+      usage: "Використання",
+      usageDetails: "Докладніше про використання",
       assistants: "Асистенти",
       imagesDescription: "Генерувати зображення",
       videoDescription: "Генерувати відео",
@@ -2461,6 +2467,10 @@ export const uk = {
         searchChats: {
           label: "Пошук у чатах",
           description: "Відкрити діалогове вікно пошуку в чатах",
+        },
+        openAudioTools: {
+          label: "Аудіоінструменти",
+          description: "Відкрити список усіх аудіоінструментів",
         },
         openMcpServers: {
           label: "Сервери MCP",
@@ -3624,15 +3634,17 @@ export const uk = {
         descriptionCpu:
           "Полегшена інсталяція (GGUF). Підтримуваний GPU не знайдено, тому повна інсталяція додає навчання на CPU.",
         action: "Перейти на повну інсталяцію",
-        confirmTitle: "Перейти на повну інсталяцію?",
+        confirmTitle: "Потрібно встановити PyTorch",
         confirmDescription:
-          "Ця полегшена інсталяція запускає моделі GGUF. Повна інсталяція додає PyTorch для GPU цього комп’ютера, що вмикає навчання, експорт, відео, моделі safetensors і додаткові функції генерування зображень. Буде завантажено кілька гігабайтів (потрібно щонайменше 5 GB місця на диску), а сервер перезапуститься. Чати, моделі й налаштування зберігаються. Це може тривати кілька хвилин.",
-        confirmDescriptionMlx:
-          "Ця полегшена інсталяція запускає моделі GGUF/MLX. Повна інсталяція додає PyTorch для GPU цього комп’ютера, що вмикає навчання, експорт, відео, моделі safetensors і додаткові функції генерування зображень. Буде завантажено кілька гігабайтів (потрібно щонайменше 5 GB місця на диску), а сервер перезапуститься. Чати, моделі й налаштування зберігаються. Це може тривати кілька хвилин.",
+          "Для навчання, експорту, відео та швидкого створення зображень потрібен PyTorch, який займає 5 ГБ на диску.",
         confirmDescriptionCpu:
-          "Ця полегшена інсталяція запускає моделі GGUF. На цьому комп’ютері не знайдено підтримуваного GPU, тому повна інсталяція додає PyTorch для CPU, що вмикає навчання на CPU. Навчання на CPU набагато повільніше, ніж на GPU. Потрібно щонайменше 5 GB місця на диску, а сервер перезапуститься. Чати, моделі й налаштування збережуться. Це може тривати кілька хвилин.",
+          "Для навчання на процесорі цього комп’ютера потрібен PyTorch, який займає 5 ГБ на диску. Це набагато повільніше, ніж на відеокарті.",
         runCommand: "Закрийте Unsloth, а потім виконайте це на комп'ютері, де його встановлено:",
-        confirmAction: "Оновити",
+        modelTitle: "Цій моделі потрібен PyTorch",
+        modelDescription: "PyTorch займає 5 ГБ на диску. Версія GGUF працює без нього.",
+        modelDescriptionNoGguf: "PyTorch займає 5 ГБ на диску. Ця модель не має версії GGUF.",
+        useGguf: "Використати GGUF",
+        installPyTorch: "Установити PyTorch",
         keywords:
           "повна інсталяція оновлення тип інсталяції лише чат навчання донавчання експорт відео генерування зображень full install upgrade chat only gguf training train fine-tune pytorch torch export video image generation safetensors",
       },
@@ -4078,6 +4090,15 @@ export const uk = {
       monitorWindowOff: "Вимк.",
       monitorRefresh: "Частота оновлення",
       monitorRefreshDescription: "Рідше оновлення використовує менше CPU і мережевого трафіку через віддалене з'єднання.",
+      monitorHistoryShort: "Записувати історію",
+      monitorHistory: "Записувати історію у фоні",
+      monitorHistoryDescription: "Знімає показники кожні {seconds} с, поки працює Unsloth, навіть якщо монітор не відкрито, і зберігає їх {days} днів. Трохи навантажує процесор і на деяких ноутбуках може не давати GPU заснути.",
+      monitorHistorySaved: "Збережена історія",
+      monitorHistorySavedDescription: "{size} з {date}",
+      monitorHistoryClear: "Очистити",
+      monitorHistoryClearTitle: "Очистити збережену історію?",
+      monitorHistoryClearDescription: "Усі записані показники буде видалено. Цю дію не можна скасувати.",
+      monitorHistoryError: "Не вдалося оновити історію монітора",
       monitorWindowUnit: "хв",
       showFloatingWindow: "Показувати плаваюче вікно",
       showFloatingWindowDescription:
@@ -4143,6 +4164,8 @@ export const uk = {
         title: "Пристрої GPU",
         memory: "Пам’ять GPU",
         sharedWithSystemRam: "Спільна із системною RAM",
+        noGgufKernels:
+          "Моделі GGUF не використовують цю відеокарту: у встановленому рушії llama.cpp немає коду для неї.",
         estimatedAvailable: "Орієнтовно доступно: {value}",
         alsoSystemRam: "Може додатково позичити до {value} системної RAM",
         llamaCppBuild: "Unsloth optimized llama.cpp, збірка {backend}",
@@ -7751,6 +7774,7 @@ export const uk = {
     selectItem: "Вибрати: {name}",
     selection: {
       startChat: "Почати чат",
+      joinClips: "Об’єднати кліпи",
       move: "Перемістити",
       selectAll: "Вибрати все",
       countOfTotal: "Вибрано: {count} із {total}",
@@ -7762,6 +7786,7 @@ export const uk = {
       chatWithModel: "Почати чат із цією моделлю",
       editImage: "Редагувати зображення",
       makeVideo: "Створити відео",
+      joinBefore: "Об’єднати з попереднім кліпом",
       addToFavorites: "Додати до вибраного",
       regenerateTitle: "Згенерувати назву повторно",
       removeFromFavorites: "Вилучити з вибраного",
@@ -10031,7 +10056,7 @@ export const uk = {
     },
     announcement: {
       title: "Знайомтеся: нова бічна панель",
-      createTitle: "Зображення, аудіо та відео по-новому",
+      createTitle: "Знайомтеся: Unsloth Creative Studio",
       learnMore: "Докладніше",
       description: "Переглядайте сайти, відкривайте файли та стежте за кожним кроком просто поруч із чатом.",
       editsTitle: "Перевірка, коміт і push",

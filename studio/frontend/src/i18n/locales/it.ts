@@ -1157,6 +1157,8 @@ export const it = {
       translate: "Traduci",
       characters: "Personaggi",
       monitor: "Monitor",
+      usage: "Utilizzo",
+      usageDetails: "Vedi dettagli di utilizzo",
       assistants: "Assistenti",
       imagesDescription: "Genera immagini",
       videoDescription: "Genera video",
@@ -2079,6 +2081,10 @@ export const it = {
         searchChats: {
           label: "Cerca nelle chat",
           description: "Apri la ricerca delle chat",
+        },
+        openAudioTools: {
+          label: "Strumenti audio",
+          description: "Apri l'elenco di tutti gli strumenti audio",
         },
         openMcpServers: {
           label: "Server MCP",
@@ -3195,15 +3201,19 @@ export const it = {
         descriptionCpu:
           "Installazione leggera (GGUF). Non è stata trovata una GPU supportata, quindi l'installazione completa aggiunge l'addestramento sulla CPU.",
         action: "Passa all'installazione completa",
-        confirmTitle: "Passare all'installazione completa?",
+        confirmTitle: "PyTorch deve essere installato",
         confirmDescription:
-          "Questa installazione leggera esegue modelli GGUF. L'installazione completa aggiunge PyTorch per la GPU di questa macchina, abilitando addestramento, esportazione, video, modelli safetensors e altre funzionalità di generazione di immagini. Scarica diversi gigabyte (almeno 5 GB di spazio su disco) e riavvia il server. Le chat, i modelli e le impostazioni vengono mantenuti. L'operazione può richiedere alcuni minuti.",
-        confirmDescriptionMlx:
-          "Questa installazione leggera esegue modelli GGUF/MLX. L'installazione completa aggiunge PyTorch per la GPU di questa macchina, abilitando addestramento, esportazione, video, modelli safetensors e altre funzionalità di generazione di immagini. Scarica diversi gigabyte (almeno 5 GB di spazio su disco) e riavvia il server. Le chat, i modelli e le impostazioni vengono mantenuti. L'operazione può richiedere alcuni minuti.",
+          "Addestramento, esportazione, video e generazione rapida di immagini richiedono PyTorch, che occupa 5 GB di spazio su disco.",
         confirmDescriptionCpu:
-          "Questa installazione leggera esegue modelli GGUF. Su questa macchina non è stata trovata una GPU supportata, quindi l'installazione completa aggiunge PyTorch per la CPU, abilitando l'addestramento sulla CPU. L'addestramento su CPU è molto più lento che su GPU. Richiede almeno 5 GB di spazio su disco e riavvia il server. Le chat, i modelli e le impostazioni vengono mantenuti. L'operazione può richiedere alcuni minuti.",
+          "L’addestramento sulla CPU di questo computer richiede PyTorch, che occupa 5 GB di spazio su disco. È molto più lento che su una scheda grafica.",
         runCommand: "Chiudi Unsloth, poi esegui questo comando sul computer in cui è installato:",
-        confirmAction: "Aggiorna",
+        modelTitle: "Questo modello richiede PyTorch",
+        modelDescription:
+          "PyTorch occupa 5 GB di spazio su disco. La versione GGUF funziona senza.",
+        modelDescriptionNoGguf:
+          "PyTorch occupa 5 GB di spazio su disco. Questo modello non ha una versione GGUF.",
+        useGguf: "Usa GGUF",
+        installPyTorch: "Installa PyTorch",
         keywords:
           "full install upgrade tipo di installazione installazione completa aggiorna solo chat chat only gguf add training addestramento addestrare train fine-tune pytorch torch esportazione video generazione di immagini safetensors",
       },
@@ -3646,6 +3656,15 @@ export const it = {
       monitorWindowOff: "Disattivato",
       monitorRefresh: "Frequenza di aggiornamento",
       monitorRefreshDescription: "Frequenze più basse usano meno CPU e rete su una connessione remota.",
+      monitorHistoryShort: "Registra cronologia",
+      monitorHistory: "Registra la cronologia in background",
+      monitorHistoryDescription: "Rileva i valori ogni {seconds} secondi mentre Unsloth è in esecuzione, anche senza monitor aperti, e li conserva per {days} giorni. Usa un po' di CPU e può tenere attive le GPU di alcuni portatili.",
+      monitorHistorySaved: "Cronologia salvata",
+      monitorHistorySavedDescription: "{size} dal {date}",
+      monitorHistoryClear: "Cancella",
+      monitorHistoryClearTitle: "Cancellare la cronologia salvata?",
+      monitorHistoryClearDescription: "Tutti i valori registrati verranno eliminati. L'operazione non può essere annullata.",
+      monitorHistoryError: "Impossibile aggiornare la cronologia del monitor",
       monitorWindowUnit: "min",
       showFloatingWindow: "Mostra finestra mobile",
       showFloatingWindowDescription: "Mantieni visibile l'uso di CPU, RAM e GPU sopra Unsloth.",
@@ -3709,6 +3728,8 @@ export const it = {
         title: "Dispositivi GPU",
         memory: "Memoria GPU",
         sharedWithSystemRam: "Condivisa con la RAM di sistema",
+        noGgufKernels:
+          "I modelli GGUF non usano questa scheda: il motore llama.cpp installato non ha codice per essa.",
         estimatedAvailable: "Disponibilità stimata: {value}",
         alsoSystemRam: "Può usare anche fino a {value} di RAM di sistema",
         llamaCppBuild: "Unsloth optimized llama.cpp, build {backend}",
@@ -5206,6 +5227,10 @@ export const it = {
     title: "Il modello è rallentato",
     description:
       "Un altro programma sta usando la memoria della scheda grafica. Chiudilo per tornare alla piena velocità.",
+    ownDescription:
+      "Un altro modello di Unsloth, ad esempio quello vocale, sta usando la memoria della scheda grafica. Scaricalo dalla memoria o eseguilo sulla CPU, poi carica di nuovo il modello di chat.",
+    reloadDescription:
+      "La memoria della scheda grafica è di nuovo libera, ma parte del modello è ancora nella RAM di sistema. Carica di nuovo il modello per tornare alla piena velocità.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -7416,6 +7441,7 @@ export const it = {
     selectItem: "Seleziona {name}",
     selection: {
       startChat: "Avvia chat",
+      joinClips: "Unisci clip",
       move: "Sposta",
       selectAll: "Seleziona tutto",
       countOfTotal: "{count} di {total} selezionate",
@@ -7427,6 +7453,7 @@ export const it = {
       chatWithModel: "Chatta con questo modello",
       editImage: "Modifica immagine",
       makeVideo: "Crea un video",
+      joinBefore: "Unisci alla clip precedente",
       addToFavorites: "Aggiungi ai preferiti",
       regenerateTitle: "Rigenera titolo",
       removeFromFavorites: "Rimuovi dai preferiti",
@@ -9673,7 +9700,7 @@ export const it = {
     },
     announcement: {
       title: "Ecco il nuovo pannello laterale",
-      createTitle: "Immagini, audio e video, reinventati",
+      createTitle: "Ecco Unsloth Creative Studio",
       learnMore: "Scopri di più",
       description: "Naviga sul web, apri file e segui ogni passaggio, proprio accanto alla chat.",
       editsTitle: "Rivedi, fai commit e push",

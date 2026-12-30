@@ -90,6 +90,12 @@ def _encode(model):
     return model.encode(TEXTS, convert_to_tensor = True).float().cpu()
 
 
+def _forward(model):
+    # encode() moves the model inside inference mode, which torchao's tensors refuse.
+    with torch.no_grad():
+        return model(model.tokenize(TEXTS))["sentence_embedding"].float().cpu()
+
+
 def _saved(base_dir, tmp_path):
     model = _trained(base_dir)
     folder = str(tmp_path / "lora")
@@ -583,7 +589,7 @@ def test_a_quantized_export_leaves_other_exports_alone(base_dir, tmp_path):
     assert [path.name for path in beside.iterdir()] == ["model.safetensors"]
     assert (beside / "model.safetensors").read_bytes() == b"mine"
     torch.testing.assert_close(
-        _encode(SentenceTransformer(str(out), device = "cpu")), want, atol = 2e-2, rtol = 2e-2
+        _forward(SentenceTransformer(str(out), device = "cpu")), want, atol = 2e-2, rtol = 2e-2
     )
 
 
@@ -615,4 +621,4 @@ def test_an_encoder_in_its_own_folder_is_exported_there(base_dir, tmp_path, quan
     assert not [name for name in files if name.startswith("adapter_")]
     reloaded = SentenceTransformer(out, device = "cpu")
     assert not [name for name, _ in reloaded.named_parameters() if "lora_" in name]
-    torch.testing.assert_close(_encode(reloaded), want, atol = 2e-2, rtol = 2e-2)
+    torch.testing.assert_close(_forward(reloaded), want, atol = 2e-2, rtol = 2e-2)

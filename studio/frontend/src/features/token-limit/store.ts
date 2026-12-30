@@ -41,16 +41,18 @@ export function tokenLimitErrorText(error: unknown): string {
 type TokenLimitState = {
   limit: TokenLimit | null;
   dismissed: string | null;
+  settled: boolean;
 };
 
 const useStore = create<TokenLimitState>(() => ({
   limit: null,
   dismissed: localStorage.getItem(DISMISSED_KEY),
+  settled: false,
 }));
 
 window.addEventListener(AUTH_SESSION_CLEARED_EVENT, () => {
   localStorage.removeItem(DISMISSED_KEY);
-  useStore.setState({ limit: null, dismissed: null });
+  useStore.setState({ limit: null, dismissed: null, settled: false });
 });
 
 const warningKey = (limit: TokenLimit, meter: TokenLimitMeter) =>
@@ -102,7 +104,12 @@ async function request(
   return limit;
 }
 
-export const refreshTokenLimit = () => request().catch(() => null);
+export const refreshTokenLimit = () =>
+  request()
+    .catch(() => null)
+    .finally(() => useStore.setState({ settled: true }));
+
+export const useTokenLimitSettled = () => useStore((state) => state.settled);
 
 export const changeTokenLimit = (
   change: Partial<TokenLimit> & { password?: string },
