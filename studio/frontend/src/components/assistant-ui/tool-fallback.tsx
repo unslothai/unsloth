@@ -363,7 +363,7 @@ function ToolFallbackContent({
       )}
       {...props}
     >
-      <div className="mt-2 flex flex-col gap-2 pl-5">{children}</div>
+      <div className="mt-2 flex-col gap-2 pl-5 [display:var(--tool-details,flex)]">{children}</div>
     </CollapsibleContent>
   );
 }
@@ -420,10 +420,12 @@ function isMcpImageResult(val: unknown): val is McpImageResult {
 
 /** Outside ToolFallbackContent so it stays visible when collapsed. */
 function ToolFallbackMcpApp({
+  serverName,
   toolName,
   result,
   argsText,
 }: {
+  serverName?: string;
   toolName: string;
   result: McpUiToolResult;
   argsText?: string;
@@ -436,6 +438,7 @@ function ToolFallbackMcpApp({
   return (
     <McpAppFrame
       serverId={parts.serverId}
+      serverName={serverName}
       toolName={parts.tool}
       ui={result.ui}
       argsText={argsText}
@@ -682,6 +685,7 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
       />
       {!isCancelled && widget && (
         <ToolFallbackMcpApp
+          serverName={mcpServerFromProvenance(provenance)}
           toolName={toolName}
           result={widget}
           argsText={argsText}

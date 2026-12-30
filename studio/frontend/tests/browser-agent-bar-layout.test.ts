@@ -19,12 +19,12 @@ test("the panel body's 1rem reset is layered, so the agent bar's text-ui-12 appl
   assert.match(BAR, /className="flex shrink-0 [^"]*\btext-ui-12\b/);
 });
 
-test("the agent bar reads Stop, then Deny, Allow, Always allow", () => {
+test("the agent bar reads Stop, then Always allow apart from Deny and Allow", () => {
   const order = [
     "browser.agent.stop",
+    "browser.agentSettings.alwaysAllow",
     "browser.agent.deny",
     "browser.agent.allow",
-    "browser.agentSettings.alwaysAllow",
   ].map((key) => BAR.indexOf(`t("${key}")`));
   assert.ok(order.every((at) => at > 0));
   assert.deepEqual(

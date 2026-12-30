@@ -53,7 +53,8 @@ test("bidi and invisible characters can't reorder or hide what the card shows", 
     forReview?.("https://good.example\u202E@evil.example/"),
     `https://good.example${BS}u202e@evil.example/`,
   );
-  assert.match(frame, /\{forReview\(asking\.name\)\}/);
+  // ApprovalSentence escapes every value it is given.
+  assert.match(frame, /<ApprovalSentence\s+id=\{asking\.link[^}]*\}\s+values=\{\{[^}]*tool: asking\.name/);
 });
 
 test("every default-ignorable character is shown, astral ones included", () => {

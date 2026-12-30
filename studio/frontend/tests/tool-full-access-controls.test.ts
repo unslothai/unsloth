@@ -6,6 +6,9 @@ import test from "node:test";
 import { loadWithStubs, stubJsxRuntime, type StubElement } from "./helpers/module-stubs.ts";
 import { hasChatFullAccess, withChatFullAccess, type ChatFullAccessGrant } from "../src/features/chat/utils/chat-full-access.ts";
 import { alwaysAllowableApp } from "../src/features/computer-use/summary.ts";
+import { approvalRequest } from "../src/components/assistant-ui/approval-request.ts";
+import { splitMcpToolName } from "../src/features/chat/utils/mcp-tool-name.ts";
+import * as reviewText from "../src/lib/review-text.ts";
 import { formatBytes } from "../src/features/hub/lib/format.ts";
 import { installLocalStorageFake } from "./helpers/kit.ts";
 
@@ -23,11 +26,13 @@ function descendants(node: unknown): Node[] {
 }
 
 function label(node: Node): unknown {
-  return descendants(node).map((child) => child.props.children).find((children) => typeof children === "string");
+  return descendants(node).map((child) => child.props.children).find((children) => typeof children === "string") as string | undefined;
 }
 
 function harness({ owner = true, disclosure = false, quoted = false, paid = false, grantedThread = "", scopedFull = false, approvalFor = "", alwaysAllowed = [] as string[] } = {}) {
-  const shortcuts: Array<{ enabled: boolean }> = [];
+  const shortcuts: Array<{ enabled: boolean; run: (event?: unknown) => void }> = [];
+  const armedFor: Array<string | null> = [];
+  let mayApprove = true;
   const requests: unknown[][] = [], grants: ChatFullAccessGrant[] = [], alwaysApps: string[] = [], askBeforePaid: boolean[] = [];
   const values: unknown[] = [];
   let index = 0, epoch = 0;
@@ -60,6 +65,7 @@ function harness({ owner = true, disclosure = false, quoted = false, paid = fals
       "react/jsx-runtime": stubJsxRuntime(),
       react: {
         useCallback: (fn: unknown) => fn,
+        useId: () => "id",
         useEffect: (effect: () => void) => { effects.push(effect); },
         useRef: (value: unknown) => ({ current: value }),
         useState: (initial: unknown) => {
@@ -68,9 +74,20 @@ function harness({ owner = true, disclosure = false, quoted = false, paid = fals
           return [values[slot], (next: unknown) => { values[slot] = next; }];
         },
       },
-      "@/features/chat/utils/mcp-tool-name": { mcpToolFromProvenance: () => undefined },
+      "@/features/chat/utils/mcp-tool-name": { mcpToolFromProvenance: () => undefined, mcpServerFromProvenance: () => undefined, splitMcpToolName },
       "@/features/chat/mcp-tool-permission": { alwaysAllowMcpTool: async () => {} },
       "@/components/ui/button": { Button: "Button" },
+      "@/components/approval-card": {
+        ApprovalActions: "Actions", ApprovalCard: "Card", ApprovalDetails: "Details", ApprovalKey: "Key", ApprovalSentence: "Sentence", ApprovalWarning: "Warning",
+        swallowKey: () => {}, useTypingInField: () => false,
+        useArmedApproval: (_card: unknown, request: string | null) => { armedFor.push(request); return { armed: mayApprove, mayApprove: () => mayApprove }; },
+      },
+      "./approval-request": { approvalRequest },
+      "@/lib/review-text": reviewText,
+      "@/lib/internet-icon": { InternetGlyph: "Icon" },
+      "@/lib/plug-icon": { ConnectorPlugIcon: "plug" },
+      "@/lib/wrench-icon": { WrenchIcon: "wrench" },
+      "@hugeicons/core-free-icons": {},
       "@/components/ui/dropdown-menu": {
         DropdownMenu: "Menu", DropdownMenuContent: "MenuContent", DropdownMenuItem: "MenuItem", DropdownMenuTrigger: "MenuTrigger",
       },
@@ -101,7 +118,8 @@ function harness({ owner = true, disclosure = false, quoted = false, paid = fals
           values ? `${key} ${Object.values(values).join(",")}` : key,
       },
       "@/features/settings": {
-        COMPOSER_INPUT_SELECTOR: "textarea", isSurfaceBackgrounded: () => false, useShortcut: (_id: string, _run: unknown, options: { enabled: boolean }) => { shortcuts.push(options); },
+        COMPOSER_INPUT_SELECTOR: "textarea", isSurfaceBackgrounded: () => false, useShortcut: (_id: string, run: () => void, options: { enabled: boolean }) => { shortcuts.push({ ...options, run }); },
+        useShortcutLabel: () => null,
       },
       "@/features/chat/side-chat-focus": { useChatShortcutClaims: () => () => true },
       "@/features/chat": {
@@ -110,11 +128,11 @@ function harness({ owner = true, disclosure = false, quoted = false, paid = fals
       },
     },
   );
-  const render = (toolName = "terminal") => {
+  const render = (toolName = "terminal", args?: unknown) => {
     if (!approvalFor) confirmation.toolName = toolName;
     index = 0;
     effects = [];
-    const tree = module.ToolConfirmationControls({ toolCallId: "call", toolName, result: undefined, status: { type: "running" } });
+    const tree = module.ToolConfirmationControls({ toolCallId: "call", toolName, args, result: undefined, status: { type: "running" } });
     return descendants(tree);
   };
   const get = (nodes: Node[], type: string, text?: string) => {
@@ -123,8 +141,9 @@ function harness({ owner = true, disclosure = false, quoted = false, paid = fals
     return element;
   };
   return {
-    render, get, requests, shortcuts, grants, state, alwaysApps, askBeforePaid,
+    render, get, requests, shortcuts, armedFor, grants, state, alwaysApps, askBeforePaid,
     setAnswer: (next: () => Promise<boolean>) => { answer = next; },
+    setMayApprove: (next: boolean) => { mayApprove = next; },
     changeAccount: () => { epoch += 1; },
     runEffects: () => { for (const effect of effects) effect(); },
   };
@@ -212,7 +231,7 @@ test("a quoted call waits for a press on its own card", async () => {
     const nodes = h.render("python");
     h.runEffects(); await settle();
     assert.deepEqual(h.requests, []);
-    assert.equal(controls(nodes), "Allow|Deny");
+    assert.equal(controls(nodes), "networkRequest.deny|approvalCard.allowOnce");
     assert.ok(nodes.some((node) => node.props["data-slot"] === "quoted-call"));
   }
   for (const quoted of [false, true]) {
@@ -252,8 +271,8 @@ test("a computer call offers Allow and Deny but never Always allow", async () =>
   h.runEffects();
   await settle();
   assert.deepEqual(h.requests, []);
-  assert.equal(controls(nodes), "Allow|More ways to allow|Full Access|Deny");
-  assert.ok(nodes.some((node) => node.type === "p" && node.props.children === "computerUse.approval.note"));
+  assert.equal(controls(nodes), "networkRequest.deny|browser.agent.allow|More ways to allow|Full Access");
+  assert.ok(nodes.some((node) => node.type === "Warning" && node.props.children === "computerUse.approval.note"));
 });
 
 test("Always allow is its own button, with Full Access behind its chevron", async () => {
@@ -261,14 +280,14 @@ test("Always allow is its own button, with Full Access behind its chevron", asyn
   const remembered: unknown[][] = [];
   h.state.allowToolAlways = (...args: unknown[]) => { remembered.push(args); };
   const nodes = h.render();
-  assert.equal(controls(nodes), "Allow|Always allow|More ways to allow|Full Access|Deny");
-  click(h.get(nodes, "Button", "Always allow"));
+  assert.equal(controls(nodes), "networkRequest.always|More ways to allow|Full Access|networkRequest.deny|approvalCard.allowOnce");
+  click(h.get(nodes, "Button", "networkRequest.always"));
   await settle();
   assert.deepEqual(h.requests, [["project-shared", "approval-a", "allow", false]]);
   assert.deepEqual(remembered, [["project-shared:chat-a", "terminal", undefined]]);
   assert.deepEqual(h.alwaysApps, []);
-  assert.equal(controls(harness({ owner: false }).render()), "Allow|Always allow|Deny");
-  assert.equal(controls(harness({ disclosure: true }).render()), "Share image once|Deny");
+  assert.equal(controls(harness({ owner: false }).render()), "networkRequest.always|networkRequest.deny|approvalCard.allowOnce");
+  assert.equal(controls(harness({ disclosure: true }).render()), "networkRequest.deny|approvalCard.shareOnce");
 });
 
 test("a permission level picked while Always allow is being sent wins over it", async () => {
@@ -278,7 +297,7 @@ test("a permission level picked while Always allow is being sent wins over it", 
     h.state.allowToolAlways = (...args: unknown[]) => { remembered.push(args); };
     let finish!: (ok: boolean) => void;
     h.setAnswer(() => new Promise((resolve) => { finish = resolve; }));
-    click(h.get(h.render(), "Button", "Always allow"));
+    click(h.get(h.render(), "Button", "networkRequest.always"));
     if (picked) h.state.chatPermissionChoiceVersion += 1;
     finish(true);
     await settle();
@@ -293,7 +312,7 @@ test("Ask in another window wins even before the first Always allow finishes", a
   h.state.allowToolAlways = (...args: unknown[]) => { remembered.push(args); };
   let finish!: (ok: boolean) => void;
   h.setAnswer(() => new Promise((resolve) => { finish = resolve; }));
-  click(h.get(h.render(), "Button", "Always allow"));
+  click(h.get(h.render(), "Button", "networkRequest.always"));
   approvals.forgetAlwaysAllowed(new Map(), ["chat-a"]);
   finish(true);
   await settle();
@@ -306,7 +325,7 @@ test("an app new to the chat can be always allowed from its card, a risky call c
   h.state.permissionMode = "auto";
   Object.assign(h.state.toolConfirmations.call, { computerUse: { risks: [], apps: ["Safari"] } });
   const nodes = h.render("computer");
-  assert.ok(nodes.some((node) => node.type === "p" && String(node.props.children).includes("computerUse.approval.because")));
+  assert.ok(nodes.some((node) => node.type === "Warning" && String(node.props.children).includes("computerUse.approval.because")));
   click(h.get(nodes, "Button", "computerUse.approval.alwaysAllowApp Safari"));
   await settle();
   assert.deepEqual(h.requests, [["project-shared", "approval-a", "allow", false]]);
@@ -316,12 +335,12 @@ test("an app new to the chat can be always allowed from its card, a risky call c
   risky.state.permissionMode = "auto";
   Object.assign(risky.state.toolConfirmations.call, { computerUse: { risks: ["Terminal is a terminal"], apps: [] } });
   const riskyNodes = risky.render("computer");
-  assert.equal(controls(riskyNodes), "Allow|More ways to allow|Full Access|Deny");
+  assert.equal(controls(riskyNodes), "networkRequest.deny|browser.agent.allow|More ways to allow|Full Access");
 
   const asking = harness();
   Object.assign(asking.state.toolConfirmations.call, { computerUse: { risks: [], apps: ["Safari"] } });
   assert.equal(asking.render("computer").some((node) => String(node.props.children).startsWith("computerUse.approval.alwaysAllowApp")), false);
-  click(asking.get(asking.render("computer"), "Button", "Allow"));
+  click(asking.get(asking.render("computer"), "Button", "browser.agent.allow"));
   await settle();
   assert.deepEqual(asking.alwaysApps, []);
 });
@@ -363,8 +382,8 @@ test("the card leaves an automatic decision in flight alone and offers retry aft
   const nodes = h.render("python");
   h.runEffects();
   assert.deepEqual(h.requests, []);
-  assert.ok(h.get(nodes, "span", "Could not send your decision. Try again."));
-  click(h.get(nodes, "Button", "Allow"));
+  assert.ok(h.get(nodes, "p", "networkRequest.failed"));
+  click(h.get(nodes, "Button", "approvalCard.allowOnce"));
   await settle();
   assert.deepEqual(h.requests, [["project-shared", "approval-a", "allow", false]]);
 });
@@ -376,15 +395,62 @@ test("a card for paid pictures names the bill, always waits for a click and Alwa
   h.runEffects();
   await settle();
   assert.deepEqual(h.requests, []);
-  assert.equal(controls(nodes), "Allow|Always allow|Deny");
+  assert.equal(controls(nodes), "networkRequest.always|networkRequest.deny|browser.agent.allow");
   assert.ok(nodes.some((node) => node.props["data-slot"] === "paid-picture-ask" && node.props.children === "paidPicture.ask GPT Image,OpenAI,10"));
-  click(h.get(nodes, "Button", "Always allow"));
+  click(h.get(nodes, "Button", "networkRequest.always"));
   await settle();
   assert.deepEqual(h.requests.map((request) => request[2]), ["allow"]);
   assert.deepEqual(h.askBeforePaid, [false]);
 
   const once = harness({ paid: true, approvalFor: "generate_image" });
-  click(once.get(once.render("generate_image"), "Button", "Allow"));
+  click(once.get(once.render("generate_image"), "Button", "browser.agent.allow"));
   await settle();
   assert.deepEqual(once.askBeforePaid, []);
+});
+
+test("the approve key answers only once the whole request was in view", async () => {
+  const h = harness();
+  h.setMayApprove(false);
+  h.render("terminal", { command: "ls" });
+  h.shortcuts[0].run();
+  await settle();
+  assert.deepEqual(h.requests, []);
+  h.setMayApprove(true);
+  h.shortcuts[0].run();
+  await settle();
+  assert.deepEqual(h.requests, [["project-shared", "approval-a", "allow", false]]);
+});
+
+test("the approve key stays off for what needs a closer look", () => {
+  const armed = (toolName: string, args: unknown, extra: object = {}) => {
+    const h = harness();
+    Object.assign(h.state.toolConfirmations.call, extra);
+    h.render(toolName, args);
+    return h.armedFor[0];
+  };
+  assert.equal(armed("terminal", { command: "ls" }), "approval-a");
+  assert.equal(armed("terminal", { command: "ls \u202Etxt.sh" }), null);
+  assert.equal(armed("terminal", { command: "ls", note: "\u200B" }), null);
+  assert.equal(armed("web_search", { url: "https://xn--pple-43d.com/" }), null);
+  assert.equal(armed("computer", {}, { computerUse: { risks: ["Terminal is a terminal"], apps: [] } }), null);
+  const folding = harness();
+  const nodes = folding.render("terminal", { command: "ls", timeout: 5 });
+  for (const details of nodes.filter((node) => node.type === "Details")) {
+    (details.props.onFolded as (folded: boolean) => void)(true);
+    folding.render("terminal", { command: "ls", timeout: 5 });
+    assert.equal(folding.armedFor.at(-1), null);
+    (details.props.onFolded as (folded: boolean) => void)(false);
+    folding.render("terminal", { command: "ls", timeout: 5 });
+    assert.equal(folding.armedFor.at(-1), "approval-a");
+  }
+});
+
+test("the card says what Always allow covers", () => {
+  const scope = (nodes: Node[]) => nodes.filter((node) => node.type === "Sentence").at(-1)?.props;
+  const h = harness();
+  assert.equal(scope(h.render("terminal", { command: "ls" }))?.id, "approvalCard.always.tool");
+  const mcp = scope(h.render("mcp__srv__send", {}));
+  assert.equal(mcp?.id, "approvalCard.always.mcp");
+  assert.deepEqual(mcp?.values, { tool: "send" });
+  assert.equal(scope(harness({ paid: true }).render("generate_image", {}))?.id, "approvalCard.always.paid");
 });

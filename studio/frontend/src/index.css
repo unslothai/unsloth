@@ -149,6 +149,11 @@
 		translate: 0 -50%;
 	}
 
+	/* The approval card right below shows the whole call. */
+	[data-slot="tool-fallback-root"]:has(+ [data-replaces-details]) {
+		--tool-details: none;
+	}
+
 	/* Layered !important beats the code-font-size rule on kbd. */
 	.shortcut-kbd {
 		display: inline-flex;

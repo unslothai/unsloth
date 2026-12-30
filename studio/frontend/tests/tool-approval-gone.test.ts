@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { en } from "../src/i18n/locales/en.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type Module = {
@@ -145,7 +146,8 @@ const CONTROLS = await import("node:fs").then((fs) =>
 );
 
 test("the gone case gets its own copy and does not tell the user to retry", () => {
-  assert.match(CONTROLS, /This request is no longer waiting for an answer\./);
+  assert.match(CONTROLS, /failure === "gone" \? "approvalCard\.gone" : "networkRequest\.failed"/);
+  assert.equal(en.approvalCard.gone, "This request is no longer waiting for an answer.");
   assert.match(
     CONTROLS,
     /failure === "gone"/,
