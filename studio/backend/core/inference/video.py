@@ -2211,9 +2211,7 @@ def h3_gguf_host_fit(
     sizes: Optional[dict[str, int]] = None,
     system_bytes: Optional[int] = None,
 ) -> Any:
-    """Runs before any eviction, install or fetch; whatever cannot be read lets the load go on.
-
-    ``system_bytes`` judges the PC's whole RAM less that much, so the answer does not move with what is running."""
+    """Runs before any eviction, install or fetch; whatever cannot be read lets the load go on."""
     try:
         import psutil
         from huggingface_hub import HfApi
@@ -2297,6 +2295,7 @@ def h3_gguf_host_fit(
         live = None
         # A loaded model is outside Studio's RSS and gets evicted: only total RAM and swap are certain.
         if system_bytes is not None:
+            # Free RAM moves with each load, so a default judged by it would reload another file per request.
             ram -= system_bytes
         elif not (
             arbiter.residents()

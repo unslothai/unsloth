@@ -45,7 +45,6 @@ _COMPANION_TOKENS = (
 )
 
 
-# Per task (H3_TASK_KEYFRAMES, H3_TASK_REFERENCES): the default file, then the larger one for a PC with room.
 _H3_DEFAULT_FILES = {
     "fl2va": ("minimax_h3_fl2va_pruned-UD-Q3_K_XL.gguf", "minimax_h3_fl2va_pruned-Q4_K.gguf"),
     "ref2va": ("minimax_h3_ref2va_pruned-Q3_K.gguf", "minimax_h3_ref2va_pruned-Q4_K.gguf"),
@@ -173,8 +172,6 @@ def h3_default_file(
     repo_id: Optional[str] = None,
     on_disk: Iterable[str] = (),
 ) -> Optional[str]:
-    """The MiniMax-H3 file every caller starts ``h3_task`` with: one on disk that this PC can load, else the one it
-    has room for."""
     task = (h3_task or "").strip().lower() or "fl2va"
     names = _first_split_shard_only(n for n in names if _h3_task_of(n) == task)
     if not names:
@@ -201,7 +198,6 @@ def default_for_this_pc(
     names: Iterable[str],
     repo_id: Optional[str] = None,
 ) -> Optional[str]:
-    """``pick`` unless it is a MiniMax-H3 file; a list with reference files only defaults to one of those."""
     if not pick or not _h3_task_of(pick):
         return pick
     names = list(names)

@@ -672,7 +672,6 @@ def test_the_default_is_a_file_on_disk_that_this_pc_can_load(
     repo, offered = (
         (REPO, [name(quant) for quant in gib]) if place == "cache" else (str(tmp_path), on_disk)
     )
-    # The same file while something is loaded, or a bare name would load another one each time.
     for loaded in (True, False):
         host(total = 40.0, available = 36.0, loaded = loaded)
         assert gd.h3_default_file(offered, "fl2va", repo) == name(want)

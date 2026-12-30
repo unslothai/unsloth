@@ -168,7 +168,6 @@ export interface GgufVariantDetail {
   download_size_bytes?: number;
   estimated_resident_gb?: number | null;
   lookup_table_bytes?: number;
-  /** MiniMax-H3: the file this PC starts with for the row's task. */
   task_default?: boolean;
   pending_drafter_filename?: string | null;
   pending_drafter_size_bytes?: number;

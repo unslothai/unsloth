@@ -249,7 +249,6 @@ def pick_variant(
     wanted = (variant or opt_text(listing.get("default_variant")) or "").lower()
     h3 = _H3_ROW.format(task = re.escape(h3_task or "fl2va"))
     for row in rows:
-        # MiniMax-H3 lists one file per task and quant; an unnamed task is fl2va, as on the load route.
         named = re.match(h3, str(row.get("quant", "")).rsplit("/", 1)[-1], re.IGNORECASE)
         if named and (named[1].lower() == wanted if variant else row.get("task_default") is True):
             return row
