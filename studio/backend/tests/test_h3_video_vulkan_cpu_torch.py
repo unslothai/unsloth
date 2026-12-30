@@ -75,6 +75,7 @@ def pc(monkeypatch, tmp_path):
 
     monkeypatch.setattr(sd_cpp_engine, "find_sd_cpp_binary", lambda: None)
     monkeypatch.setattr(LlamaCppBackend, "_run_vulkan_probe", staticmethod(lambda *_a: []))
+    monkeypatch.setattr(video_mod, "_h3_vulkan_rows_read", None)
     monkeypatch.setattr(sd_cpp_backend, "ensure_sd_cpp_binary", _ensure)
     monkeypatch.setattr(
         sd_cpp_backend,

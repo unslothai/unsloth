@@ -209,7 +209,7 @@ import {
   localCompactionTrigger,
 } from "../utils/auto-compaction";
 import { tabCloseRunFields } from "../utils/keep-running-when-tab-closed";
-import { requestHoldsPaste } from "../utils/pasted-text";
+import { requestHoldsPaste, splitInlinePastes } from "../utils/pasted-text";
 import {
   chatAutoCompactPercent,
   localAutoCompactPercent,
@@ -2796,7 +2796,7 @@ export async function buildLocalTokenCountExtras(
       ...localMediaTools,
       ...taskListTools(codeToolsEnabled || browserTools.length > 0),
       ...askUserTool(),
-      ...connectAppTool(codeToolsEnabled || toolsEnabled || mcpEnabledForChat, mcpEnabledForChat, userTexts(messages)),
+      ...connectAppTool(codeToolsEnabled || toolsEnabled || mcpEnabledForChat),
     ],
     mcp_enabled: mcpEnabledForChat,
     ...mcpServerScope(threadId, state.mcpChatServerIds),
@@ -5223,6 +5223,11 @@ async function deepResearchRunSettings(
           autoinject_min_score: runtime.ragAutoInjectMinScore,
         }
       : undefined;
+  const texts = userTexts(messages);
+  const latest = splitInlinePastes(texts.at(-1) ?? "");
+  const inlinePastes = researchExternalSelection ? [] : latest
+    .filter((part) => part.pasted)
+    .map((part) => part.text.trim());
   return {
     inferenceRequest,
     ...(researchInstructions ? { instructions: researchInstructions } : {}),
@@ -5238,7 +5243,8 @@ async function deepResearchRunSettings(
       blockedDomains: [...runtime.researchWebsitePolicy.blockedDomains],
     },
     ...tabCloseRunFields(runtime.keepRunningWhenTabClosed),
-    ...(requestHoldsPaste(userTexts(messages)) ? { pastedText: true } : {}),
+    ...(requestHoldsPaste(texts, latest) ? { pastedText: true } : {}),
+    ...(inlinePastes.length ? { inlinePastes: [...new Set(inlinePastes)] } : {}),
   };
 }
 
@@ -7960,7 +7966,7 @@ export function createOpenAIStreamAdapter(
                       ...(webFetchEnabledForThisTurn ? ["web_fetch"] : []),
                       ...hostedCodeToolsForThisTurn,
                       ...askUserTool(!options.pairId),
-                      ...(options.pairId ? [] : connectAppTool(studioLocalCodeTools.length > 0 || toolsEnabled || mcpEnabledForChat, mcpEnabledForChat, userTexts(outboundMessages))),
+                      ...(options.pairId ? [] : connectAppTool(studioLocalCodeTools.length > 0 || toolsEnabled || mcpEnabledForChat)),
                     ],
                     mcp_enabled: mcpEnabledForChat,
                     ...mcpServerScope(resolvedThreadId, runtime.mcpChatServerIds, createImageServerId, mcpPillOn),
@@ -8193,7 +8199,7 @@ export function createOpenAIStreamAdapter(
                     ...localMediaTools,
                     ...taskListTools(codeToolsEnabled || browserTools.length > 0),
                     ...askUserTool(!options.pairId),
-                    ...(options.pairId ? [] : connectAppTool(codeToolsEnabled || toolsEnabled || mcpEnabledForChat, mcpEnabledForChat, userTexts(outboundMessages))),
+                    ...(options.pairId ? [] : connectAppTool(codeToolsEnabled || toolsEnabled || mcpEnabledForChat)),
                   ],
                   mcp_enabled: mcpEnabledForChat,
                   ...mcpServerScope(resolvedThreadId, runtime.mcpChatServerIds, createImageServerId, mcpPillOn),

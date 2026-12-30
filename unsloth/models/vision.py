@@ -57,17 +57,6 @@ def _vllm_rope_scaling(
     return dict(scaling)
 
 
-def _embeddings_or_none(model, getter):
-    """transformers 5 defines the getter on every PreTrainedModel but the base may raise, so hasattr is not enough."""
-    fn = getattr(model, getter, None)
-    if fn is None:
-        return None
-    try:
-        return fn()
-    except Exception:
-        return None
-
-
 def _multimodal_auto_classes():
     """For processor selection only, never is_vlm: that would build an image processor for Whisper."""
     import transformers
@@ -187,6 +176,9 @@ def _keep_classifier_padding_side(model, tokenizer, tokenizer_name, **hub_kwargs
 
 
 def _set_padding_side(tokenizer, side):
+    # An audio feature extractor pads waveforms, not prompts.
+    if _is_bare_feature_extractor(tokenizer):
+        return
     if not getattr(getattr(tokenizer, "tokenizer", tokenizer), "_unsloth_keep_padding_side", False):
         tokenizer.padding_side = side
 
@@ -254,11 +246,13 @@ from ._utils import (
     _is_seq2seq_lm_config,
     _own_pad_token_id,
     _set_generate_param,
+    warn_unmatched_lora_targets,
 )
 from ._utils import *
 from ._utils import _ignore_block_swap_params_for_ddp
 from .._gc_kwargs import _gc_keep_layers_env
 from ._utils import generation_checkpointing_mode
+from ._utils import _embeddings_or_none
 from ._utils import eval_generate_state, restore_eval_generate_state
 from ._utils import keep_processor_padding_side, set_processor_padding_side
 from ._generation_blas import with_generation_blas
@@ -316,6 +310,7 @@ from .loader_utils import (
     explain_weight_conversion_error,
     _kwargs_with_resolved_revision,
     _resolved_revision,
+    _checkpoint_tokenizer_dir,
     vlm_gradient_checkpointing_reentrant,
     set_deepspeed_moe_leaf_modules,
     fsdp2_requested,
@@ -6298,6 +6293,7 @@ class FastBaseModel:
                     cache_dir = kwargs.get("cache_dir"),
                     variant = kwargs.get("variant"),
                     index_only = True,
+                    config = model_config,
                 )
 
             _keep_fp8_experts = fp8_experts_stay_fp8_below_sm89(
@@ -6507,9 +6503,13 @@ class FastBaseModel:
                     # A tied input embedding stays; untied per-layer tables still move.
                     offload_spare_embeddings(model, require_frozen = False)
             else:
-                from .loader_utils import refuse_fast_inference_use_async
+                from .loader_utils import (
+                    refuse_fast_inference_subfolder,
+                    refuse_fast_inference_use_async,
+                )
 
                 refuse_fast_inference_use_async(kwargs.get("use_async", False))
+                refuse_fast_inference_subfolder(kwargs)
                 from unsloth_zoo.vllm_utils import (
                     load_vllm,
                     get_vllm_state_dict,
@@ -6730,7 +6730,16 @@ class FastBaseModel:
                 cast_mixed_linear_inputs(model, torch_dtype)
         collect_garbage(after = clean_gpu_cache)
 
-        tokenizer_name = model_name if tokenizer_name is None else tokenizer_name
+        # Not for a checkpoint folder in the Hub cache, whose files are shared.
+        _tokenizer_files_are_local = os.path.isdir(tokenizer_name or model_name)
+        if tokenizer_name is None:
+            tokenizer_name = _checkpoint_tokenizer_dir(
+                model_name,
+                kwargs,
+                token,
+                _revision,
+                auto_processor is AutoProcessor or try_repo_processor,
+            )
         # The loader normally resolves this; the fallback below covers a direct call.
         _tokenizer_revision = _tokenizer_revision_arg
         if _tokenizer_revision is None and tokenizer_name == _revision_repo:
@@ -6748,7 +6757,7 @@ class FastBaseModel:
             )
 
         # Fix the _Unsloth_Patched_ prefix in local config files from old saves (#4085).
-        if os.path.isdir(tokenizer_name):
+        if _tokenizer_files_are_local:
             import json as _json
             for _cfg_name in (
                 "processor_config.json",
@@ -7105,7 +7114,11 @@ class FastBaseModel:
             cache_dir = kwargs.get("cache_dir"),
             revision = _tokenizer_revision,
         )
-        patch_saving_functions(tokenizer, vision = True)
+        # A bare feature extractor or image processor writes its attributes to JSON, patched methods included.
+        from transformers.image_processing_utils import BaseImageProcessor
+
+        if not (_is_bare_feature_extractor(tokenizer) or isinstance(tokenizer, BaseImageProcessor)):
+            patch_saving_functions(tokenizer, vision = True)
 
         from transformers.trainer import Trainer
 
@@ -7481,6 +7494,8 @@ class FastBaseModel:
                 _audio_kwargs["language_tags"] = list(_language_tag_default) + [
                     re.escape(_core_prefix)
                 ]
+        if not _targets_remapped:
+            warn_unmatched_lora_targets(model, target_modules)
         # The caller's leaf list: get_peft_regex adds MLP names to attention-only leaves, which would train experts.
         _moe_detect_target = target_modules if type(target_modules) in (list, tuple) else None
         if _targets_remapped:
