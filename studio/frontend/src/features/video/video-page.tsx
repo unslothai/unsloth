@@ -295,6 +295,7 @@ import {
 } from "@/hooks/use-host-class";
 import type { SlowMediaRows } from "@/lib/slow-media-rows";
 import { clipPrecisionSelection, clipTextEncoderPrecisionSelection } from "@/lib/clip-precision";
+import { loadedCheckpointKey, otherH3Mode } from "@/lib/loaded-checkpoint";
 import {
   type RestoredRecipe,
   pickKeepsRestored,
@@ -1111,7 +1112,7 @@ type PendingH3Load = {
 
 const H3_BF16_REPO = "MiniMaxAI/MiniMax-H3";
 
-function isH3PipelinePick(repoId: string, kind: VideoLoadOptions["kind"], familyOverride?: string): boolean {
+function isH3PipelinePick(repoId: string, kind: string | null | undefined, familyOverride?: string): boolean {
   if (kind !== "pipeline") return false;
   if (familyOverride?.trim().toLowerCase() === "minimax-h3") return true;
   const id = repoId.toLowerCase();
@@ -2058,9 +2059,10 @@ function VideoGenerator({
     videoPresets.storedRecipe,
   ]);
 
-  // Keyed on the schedule too: a GGUF repo holds several variants.
+  const loadedModelId = loadedCheckpointKey(status);
+  // A pick ends when its load lands; only another loadedModelId resets edited settings.
   const loadedModelKey = status?.loaded
-    ? `${status.repo_id ?? ""}|${defaultSteps ?? ""}|${defaultGuidance ?? ""}|${defaultFlowShift ?? ""}|${defaultAudioFlowShift ?? ""}`
+    ? `${loadedModelId}|${status.resident_load_id ?? status.gguf_filename ?? ""}|${defaultSteps ?? ""}|${defaultGuidance ?? ""}|${defaultFlowShift ?? ""}|${defaultAudioFlowShift ?? ""}`
     : null;
   const prevLoadedModelRef = useRef<string | null>(null);
   const formerDefaults = useRef<{
@@ -2070,11 +2072,9 @@ function VideoGenerator({
     flowShift: number | null;
     audioFlowShift: number | null;
   } | null>(null);
-  const loadedModelId = [status?.repo_id, status?.gguf_variant, status?.h3_task].join("|");
   useEffect(() => {
     const modelChanged = loadedModelKey !== prevLoadedModelRef.current;
     prevLoadedModelRef.current = loadedModelKey;
-    if (!modelChanged && loadedModelKey && formerDefaults.current) formerDefaults.current.model = loadedModelId;
     if (modelChanged && loadedModelKey && defaultSteps != null && defaultGuidance != null) {
       setPendingModelDefaults(null);
       const landed = restoredClipLanded(status);
@@ -2084,7 +2084,7 @@ function VideoGenerator({
         pickRecipeSuperseded.current?.() ?? false,
       ) && !landed;
       const former = formerDefaults.current;
-      const reloaded = pickRecipeSuperseded.current == null && former?.model === loadedModelId;
+      const sameModel = former?.model === loadedModelId;
       const startsAt = { steps: residentSteps ?? defaultSteps, guidance: residentGuidance ?? defaultGuidance };
       formerDefaults.current = {
         model: loadedModelId,
@@ -2104,7 +2104,8 @@ function VideoGenerator({
         if (restored.recipe.audio_flow_shift == null) setAudioFlowShift(defaultAudioFlowShift);
       } else if (restored?.step === "passed") restoredClip.current = null;
       if (!applyDefaults) return;
-      if (reloaded && former) {
+      const gaveUpOtherMode = restored?.step === "passed" && otherH3Mode(restored.recipe, status?.h3_task);
+      if (sameModel && former && !gaveUpOtherMode) {
         setSteps((cur) => reloadedValue(cur, former.steps, startsAt.steps));
         setGuidance((cur) => reloadedValue(cur, former.guidance, startsAt.guidance));
         setFlowShift((cur) => reloadedValue(cur, former.flowShift, defaultFlowShift));
@@ -2325,7 +2326,9 @@ function VideoGenerator({
       const reloadModel = recipeModelToReload(video, restoreStatusRef.current, ggufQuantLabel);
       if (reloadModel) {
         restoredClip.current = { recipe: video, step: "waiting" };
-        toast.info(`This clip was made with ${reloadModel}`, { description: recipeModelReloadNote(video, "clip") });
+        toast.info(`This clip was made with ${reloadModel}`, {
+          description: recipeModelReloadNote(video, "clip", isH3PipelinePick(reloadModel, video.model_kind)),
+        });
       }
     },
     [sizeLimits, durationOptions, fpsOptions, durationTargets, frameStep, frameOffset, minFrames, maxFrames, setPickedFps, statusKnown, connectedModels, generator, localRefusal, showPrecisionOf],
@@ -2938,7 +2941,7 @@ function VideoGenerator({
   const currentLoadAdvanced = useCallback(
     (repoId: string, opts: VideoLoadOptions, familyOverrideRequired = true): VideoLoadAdvanced => {
       const controls = loadControlsRef.current;
-      const { transformerQuant, textEncoderQuant } = precisionFor(repoId, opts.filename, opts.displayRepoId);
+      const { transformerQuant, textEncoderQuant } = precisionFor(repoId, opts.filename, opts.displayRepoId, opts.h3Task);
       return {
         memory_mode: controls.memoryMode === "auto" ? undefined : controls.memoryMode,
         speed_mode: controls.speedMode === "auto" ? undefined : controls.speedMode,
@@ -3480,6 +3483,11 @@ function VideoGenerator({
       setPendingH3Load(null);
       if (!pending || !pickGuard.holds(pending.token)) return;
       const revert = quantRevert.current;
+      const restored = restoredClip.current;
+      if (restored?.step === "loading" && otherH3Mode(restored.recipe, task)) {
+        restored.step = "passed";
+        applyVideoModelDefaults(pending.opts.displayRepoId ?? pending.repoId, undefined, pending.repoId);
+      }
       void loadOrStage(
         pending.repoId,
         { ...pending.opts, h3Task: task },
@@ -3493,7 +3501,7 @@ function VideoGenerator({
         }
       });
     },
-    [loadOrStage, pendingH3Load, pickGuard, revertPick],
+    [applyVideoModelDefaults, loadOrStage, pendingH3Load, pickGuard, revertPick],
   );
 
   const cancelH3TaskChoice = useCallback(() => {
@@ -3735,7 +3743,7 @@ function VideoGenerator({
   const loraFamily = loraCapable ? (status?.family ?? null) : null;
   const loraTask = loraCapable ? (status?.h3_task ?? null) : null;
   const bakedLoraSpecs = useMemo(() => heldVideoLoraSpecs(status), [status]);
-  const bakedLoraKey = `${status?.loaded ? (status.repo_id ?? "") : ""}|${JSON.stringify(bakedLoraSpecs)}`;
+  const bakedLoraKey = `${loadedModelId}|${JSON.stringify(bakedLoraSpecs)}`;
   const [seededLoraKey, setSeededLoraKey] = useState(bakedLoraKey);
   if (seededLoraKey !== bakedLoraKey) {
     setSeededLoraKey(bakedLoraKey);
@@ -4620,7 +4628,7 @@ function VideoGenerator({
       blocked: !supportsReferences
         ? otherModel
         : missingReference
-          ? "Add a picture first"
+          ? "Add a picture or video first"
           : referenceAudios.length < 3 && hasReferenceRoom
             ? undefined
             : "No room left",
@@ -4864,7 +4872,7 @@ function VideoGenerator({
               <span className="grid gap-1">
                 <span className="font-medium">Reference to video</span>
                 <span className="text-ui-11 font-normal leading-snug text-muted-foreground">
-                  Images, videos or audio as references.
+                  Add a reference picture or video. Sound is optional.
                 </span>
               </span>
             </Button>

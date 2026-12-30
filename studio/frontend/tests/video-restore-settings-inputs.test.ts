@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import ts from "./helpers/typescript.mjs";
 import { clipPrecisionSelection, clipTextEncoderPrecisionSelection } from "../src/lib/clip-precision.ts";
-import { recipeModelToReload } from "../src/lib/recipe-precision.ts";
+import { recipeModelReloadNote, recipeModelToReload } from "../src/lib/recipe-precision.ts";
 import { readSrc } from "./helpers/kit.ts";
 import { restoredPrecisionOver } from "./helpers/restored-precision.ts";
 
@@ -84,6 +84,39 @@ for (const conditioning of [null, "t2va", "i2va", "l2va", "fl2va", "ref2va", "v2
     assert.equal((state.setRestoreGeneration as (n: number) => number)(1), 2);
   });
 }
+
+test("Restore names the MiniMax-H3 mode that made the clip while the other one is loaded", () => {
+  const model = "MiniMaxAI/MiniMax-H3";
+  const loaded = (h3_task: string | null) => ({ loaded: true, repo_id: model, model_kind: "pipeline", h3_task });
+  for (const conditioning of ["t2va", "i2va", "l2va", "fl2va", "ref2va"]) {
+    const clip = { ...recipe, model, model_kind: "pipeline", conditioning };
+    const [own, other] = conditioning === "ref2va" ? ["ref2va", "fl2va"] : ["fl2va", "ref2va"];
+    const restored = (status: unknown) => {
+      const restoredClip = { current: null };
+      const notes: string[] = [];
+      const { restore } = restoreSettings({
+        restoreStatusRef: { current: status },
+        restoredClip,
+        recipeModelReloadNote,
+        isH3PipelinePick: (repo: string, kind: string) => repo === model && kind === "pipeline",
+        toast: { success() {}, info: (_: string, note: { description: string }) => notes.push(note.description) },
+      });
+      restore(clip);
+      return { waiting: restoredClip.current, notes };
+    };
+    const name = conditioning === "ref2va" ? /“Reference to video”/ : /“Text \/ frames to video”/;
+    for (const status of [loaded(other), null]) {
+      const { waiting, notes } = restored(status);
+      assert.deepEqual(waiting, { recipe: clip, step: "waiting" });
+      assert.equal(notes.length, 1);
+      assert.match(notes[0]!, name);
+    }
+    for (const status of [loaded(own), loaded(null)]) assert.deepEqual(restored(status), { waiting: null, notes: [] });
+  }
+  assert.equal(recipeModelToReload({ model, model_kind: "pipeline" }, loaded("ref2va")), null, "an old clip names no mode");
+  const wan = { model: "Wan-AI/wan", model_kind: "pipeline", conditioning: "i2va" };
+  assert.equal(recipeModelToReload(wan, { loaded: true, repo_id: wan.model, model_kind: "pipeline" }), null);
+});
 
 test("restoring a text-only recipe says nothing is missing", () => {
   for (const conditioning of [null, "t2va"]) {
