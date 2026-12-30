@@ -1907,7 +1907,7 @@ def test_a_staged_download_that_never_starts_clears_the_queue():
         "FAILURE_TOASTS[reason]?.();",
         "queueRef.current = null;",
         "setQueue(null);",
-        "onCancelledRef.current?.();",
+        "onCancelledRef.current?.(reason);",
     ):
         assert step in stopped.group(1), step
 

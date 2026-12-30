@@ -8,6 +8,7 @@ export { noteForSize, offerPickMeta, offerTitle } from "./download-offers";
 export type { DownloadOffersRequest, OfferPlan, PickedEngine } from "./offer-plans";
 export { planSize, refused, useOfferPlans } from "./offer-plans";
 export { useDownloadOffers } from "./use-download-offers";
+export { useMediaGgufHost } from "./use-media-gguf-host";
 export type { StarterOption } from "./starter-choice";
 export { promptAfterStarter } from "./starter-choice";
 export type { ModelRef, Recipe } from "./recipes";

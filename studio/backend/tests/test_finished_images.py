@@ -613,6 +613,74 @@ def test_a_card_or_mac_that_keeps_the_weights_gets_one_request_per_image(monkeyp
     assert [p["batch_count"] for p in server.payloads] == [1, 1, 1]
 
 
+TILES = ("--diffusion-fa", "--vae-tiling", "--vae-tile-size", "1024")
+ENCODER_IN_RAM = ("--params-backend", "te=cpu")
+
+
+@pytest.mark.parametrize(
+    ("device", "flags", "placed", "requests"),
+    [
+        ("vulkan", ("--clip-on-cpu", *ENCODER_IN_RAM, *TILES), None, [1, 1, 1, 1]),
+        ("vulkan", (*ENCODER_IN_RAM, *TILES), None, [1, 1, 1, 1]),
+        ("vulkan", ("--clip-on-cpu", *ENCODER_IN_RAM, "--mmap", *TILES), None, [1, 1, 1, 1]),
+        ("vulkan", ("--clip-on-cpu", *ENCODER_IN_RAM, *TILES, "--vae-on-cpu"), None, [1, 1, 1, 1]),
+        ("cuda", ("--clip-on-cpu", *ENCODER_IN_RAM, *TILES), None, [1, 1, 1, 1]),
+        ("cuda", TILES, True, [1, 1, 1, 1]),
+        ("cuda", TILES, False, [4]),
+        ("cuda", TILES, None, [4]),
+        ("vulkan", ("--offload-to-cpu", "--clip-on-cpu", *TILES), None, [4]),
+        ("cuda", ("--offload-to-cpu", *TILES), None, [4]),
+    ],
+)
+def test_a_card_that_holds_the_picture_model_shows_each_image_and_keeps_it_on_stop(
+    monkeypatch, device, flags, placed, requests
+):
+    import dataclasses
+
+    backend, server = _native_backend(monkeypatch)
+    backend._state = dataclasses.replace(backend._state, device = device, offload_flags = flags)
+    server.weights_on_device = placed
+    saved, render = [], server.img_gen
+
+    def img_gen(payload, **kwargs):
+        images = render(payload, **kwargs)
+        if payload["seed"] + payload["batch_count"] == 11:  # Stop while the fourth image renders
+            backend.cancel_generate()
+            raise SdCppCancelled("sd-server generation was cancelled.")
+        return images
+
+    server.img_gen = img_gen
+    finished = fi.FinishedImages(_saver(saved), None)
+    with pytest.raises(RuntimeError, match = DIFFUSION_CANCELLED_MSG):
+        _generate_native(backend, finished, batch_size = 4)
+    finished.wait()
+    assert [p["batch_count"] for p in server.payloads] == requests
+    assert [seed for _, seed, _ in saved] == ([7, 8, 9] if len(requests) == 4 else [])
+
+
+def test_a_model_moved_back_to_ram_gets_the_rest_as_one_request(monkeypatch):
+    import dataclasses
+
+    backend, server = _native_backend(monkeypatch)
+    held = ("--clip-on-cpu", *ENCODER_IN_RAM, *TILES)
+    backend._state = dataclasses.replace(backend._state, device = "vulkan", offload_flags = held)
+    render, refused = server.img_gen, []
+
+    def img_gen(payload, **kwargs):
+        if len(server.payloads) == 1 and not refused:
+            refused.append(payload["seed"])
+            raise RuntimeError("ErrorOutOfDeviceMemory")
+        return render(payload, **kwargs)
+
+    server.img_gen = img_gen
+    in_ram = ("--offload-to-cpu", "--clip-on-cpu", *TILES)
+    monkeypatch.setattr(backend, "_restart_server_off_card", lambda *_args: (server, in_ram))
+    monkeypatch.setattr(backend, "_hand_over_replacement", lambda *_args, **_kwargs: None)
+    result = _generate_native(backend, fi.FinishedImages(_saver([]), None), batch_size = 4)
+    assert [(p["seed"], p["batch_count"]) for p in server.payloads] == [(7, 1), (8, 1), (9, 2)]
+    assert result["seeds"] == [7, 8, 9, 10]
+
+
 def test_a_batch_with_a_lora_hands_over_each_image_and_stages_the_file_once(monkeypatch, tmp_path):
     import types
 
