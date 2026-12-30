@@ -448,7 +448,8 @@ def _server_slot(
     return H3NativeServerSlot(
         server_binary,
         files,
-        pressure_probe = lambda: host._h3_native_server_pressure(device, gpu_ordinal),
+        # RAM only: these engines keep their weights on the card, which would read as pressure after every clip.
+        pressure_probe = lambda: host._h3_native_server_pressure(None, None),
         extra_args = ("--hires-upscalers-dir", hires_upscaler_ref(upscaler)[0]) if upscaler else (),
     )
 
