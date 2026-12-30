@@ -15,6 +15,7 @@ import shutil
 import sqlite3
 import threading
 from contextlib import closing
+from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Optional
@@ -369,6 +370,10 @@ def _save_scene(db: Path, thread_id: str, scene: dict) -> None:
 
 
 def _cited_documents(value):
+    if isinstance(value, str):
+        from core.inference.tool_loop_controller import _split_rag_sources
+
+        value = _split_rag_sources(value)[1]
     if isinstance(value, dict):
         if isinstance(value.get("documentId"), str):
             yield value["documentId"]
@@ -377,6 +382,14 @@ def _cited_documents(value):
         return
     for part in value:
         yield from _cited_documents(part)
+
+
+def _added_since_last_import(document):
+    from core.external_import import sync
+
+    last = (sync.source_states().get(SOURCE.key) or {}).get("lastImportedAt")
+    added = str(document.get("created_at") or "")
+    return bool(last) and added > datetime.fromtimestamp(last / 1000, timezone.utc).isoformat()
 
 
 def _document_here(scope, document, previous):
@@ -469,7 +482,7 @@ def copy_documents(
                 if match:
                     copies[old] = known[old] = match
                     continue
-                if not mark:
+                if not mark and not _added_since_last_import(document):
                     # An older importer left no IDs. Baseline unmatched uploads as removed.
                     known[old] = None
                     continue

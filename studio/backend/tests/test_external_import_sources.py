@@ -996,12 +996,21 @@ def test_unsloth_reimport_points_new_replies_at_the_copied_documents(
 
 
 def _cite_uploads(other, monkeypatch, tid, turn, *numbers):
+    from core.inference.tools import RAG_SOURCES_SENTINEL
+
     with monkeypatch.context() as m:
         m.setenv("UNSLOTH_STUDIO_HOME", str(other))
-        result = [{"documentId": f"old-doc-{n}"} for n in numbers]
+        sources = [{"documentId": f"old-doc-{n}"} for n in numbers]
+        result = f"Found it.{RAG_SOURCES_SENTINEL}{json.dumps(sources)}"
         call = {"type": "tool-call", "toolCallId": f"c{turn}", "toolName": "search", "args": {}}
         reply = _msg(tid, turn, None, "assistant", [{**call, "result": result}])
         studio_db.sync_chat_messages(tid, [reply], prune_missing = False)
+
+
+def _cited_uploads(reply):
+    from core.inference.tool_loop_controller import _split_rag_sources
+
+    return [source["documentId"] for source in _split_rag_sources(reply["content"][0]["result"])[1]]
 
 
 @pytest.mark.parametrize("automatic", [False, True])
@@ -1045,7 +1054,7 @@ def test_unsloth_sync_indexes_new_citations_without_reviving_deletions(
         doc = _indexed_documents(scope)["lease.txt"]
         assert doc["text"] == text
         reply = studio_db.list_chat_messages(row["id"])[-1]
-        assert reply["content"][0]["result"][-1] == {"documentId": doc["id"]}
+        assert _cited_uploads(reply)[-1] == doc["id"]
     assert update().messages == 0
     _cite_uploads(other, monkeypatch, "t1", 4, 0, 1)
     assert update().indexing_documents == {}
@@ -1056,22 +1065,25 @@ def test_unsloth_sync_indexes_new_citations_without_reviving_deletions(
 
 def test_unsloth_sync_baselines_legacy_scopes(other, monkeypatch, stub_embeddings):
     from core.rag import store
+    from storage import rag_db
 
-    run_import(unsloth.SOURCE, home = other)
-    with studio_db.connection("BEGIN IMMEDIATE") as conn:
-        conn.execute("DELETE FROM external_import_sessions WHERE source = 'unsloth:documents'")
     with monkeypatch.context() as m:
         m.setenv("UNSLOTH_STUDIO_HOME", str(other))
         _add_source_documents(other, [("old.txt", "Deleted here.", {"project_id": "p1"})])
-    _cite_uploads(other, monkeypatch, "t1", 3, 0)
-    assert run_import(unsloth.SOURCE, home = other).indexing_documents == {}
+    sync.import_source("unsloth", home = other)
+    with studio_db.connection("BEGIN IMMEDIATE") as conn:
+        conn.execute("DELETE FROM external_import_sessions WHERE source = 'unsloth:documents'")
+    project = store.project_scope(_thread(unsloth.SOURCE, "t1")["projectId"])
+    conn = rag_db.get_connection()
+    store.delete_document(conn, _indexed_documents(project)["old.txt"]["id"])
+    conn.close()
     with monkeypatch.context() as m:
         m.setenv("UNSLOTH_STUDIO_HOME", str(other))
         _add_source_documents(other, [("new.txt", "New.", {"project_id": "p1"})], start = 1)
-    _cite_uploads(other, monkeypatch, "t1", 4, 0, 1)
-    run_import(unsloth.SOURCE, home = other)
-    project = store.project_scope(_thread(unsloth.SOURCE, "t1")["projectId"])
-    assert list(_indexed_documents(project)) == ["new.txt"]
+    for turn in (3, 4):
+        _cite_uploads(other, monkeypatch, "t1", turn, 0, 1)
+        sync.import_source("unsloth", home = other)
+        assert list(_indexed_documents(project)) == ["new.txt"]
 
 
 def test_unsloth_sync_retries_missing_and_failed_citations(other, monkeypatch, stub_embeddings):
@@ -1102,9 +1114,7 @@ def test_unsloth_sync_retries_missing_and_failed_citations(other, monkeypatch, s
     assert {d["text"] for d in docs.values()} == {"Found.", "Retry."}
     rows = studio_db.list_chat_messages(_thread(unsloth.SOURCE, "t1")["id"])
     for reply in rows[-2:]:
-        assert reply["content"][0]["result"] == [
-            {"documentId": docs[name]["id"]} for name in ("lost.txt", "retry.txt")
-        ]
+        assert _cited_uploads(reply) == [docs[name]["id"] for name in ("lost.txt", "retry.txt")]
 
 
 def test_unsloth_import_indexes_a_few_documents_at_a_time(other, monkeypatch, stub_embeddings):
