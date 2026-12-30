@@ -42,14 +42,13 @@ _BORROWED = (
 
 def _bind(namespace) -> None:
     globals().update({name: namespace[name] for name in _BORROWED if name in namespace})
-    global _PY_PATH_WRITE_CALLS, _PY_PATH_ARCHIVE_CTORS, _PY_ALIASABLE_PATH_CALLS, _PY_MODE_CALLS
+    global _PY_PATH_WRITE_CALLS, _PY_PATH_ARCHIVE_CTORS, _PY_ALIASABLE_PATH_CALLS
     _PY_PATH_WRITE_CALLS = _PY_PATH_WRITE_CALLS | frozenset(
         namespace.get("_AUTO_UNSAFE_PY_WRITE_METHODS", ())
     )
     _PY_PATH_ARCHIVE_CTORS = _PY_PATH_ARCHIVE_CTORS | frozenset(
         namespace.get("_ARCHIVE_CTOR_NAMES", ())
     )
-    _PY_MODE_CALLS |= _PY_PATH_ARCHIVE_CTORS
     _PY_ALIASABLE_PATH_CALLS = (
         frozenset({"open", "fdopen"})
         | _PY_PATH_READ_CALLS
@@ -2458,14 +2457,6 @@ _PY_ARCHIVE_SOURCE_CALLS = frozenset({"write", "writeall", "add"})
 _PY_ARCHIVE_MEMBER_CTORS = frozenset({"ZipFile", "TarFile", "SevenZipFile"})
 
 
-_PY_MODE_CALLS = (
-    frozenset({"open", "fdopen"})
-    | _PY_MODULE_OPEN_CTORS
-    | _PY_PATH_OPENING_CTORS
-    | _PY_ARCHIVE_MEMBER_CTORS
-)
-
-
 def _python_archive_ctor_names(tree) -> "set[str]":
     names: "set[str]" = set()
     for node in _tree_nodes(tree):
@@ -3235,8 +3226,8 @@ def _python_path_operands(tree, aliases = None) -> "list[tuple[str, bool]]":
 def _python_followed_operands(tree) -> "list[tuple[str, bool]]":
     try:
         aliases = _python_path_aliases(tree)
-        ctors, joins, _, functions = aliases
-        handed, unsure = _path_values.calls_with_values(tree, ctors, joins, functions)
+        ctors, joins, *_ = aliases
+        handed, unsure = _path_values.calls_with_values(tree, ctors, joins)
         expanded = ast.Module(body = [tree, *handed]) if handed else tree
         found = _python_path_operands(expanded, aliases)
         if unsure:
