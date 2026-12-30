@@ -267,6 +267,11 @@ test("an amount the passage gives to something else is not cited", () => {
     "The Basic plan costs $25 for the first month. After that it costs $45 per month.",
   ])
     assert.equal(cited(basic, text), " [1]");
+  assert.equal(
+    cited("The monthly cost of the Basic plan is $45.", "The monthly cost of the Family plan is $25. The Basic plan costs $45 per month."),
+    " [1]",
+  );
+  assert.equal(cited("Diagnosis code E11 requires immediate treatment.", "Diagnosis code E11.00 requires immediate treatment."), "");
 });
 
 test("a number in a name or heading need not be in the supporting sentence", () => {
