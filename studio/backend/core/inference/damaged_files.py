@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Says in plain words which model file on the disk is cut off or unreadable. Reads headers only, no torch."""
+"""Finds model files cut off or unreadable. Reads headers only, no torch."""
 
 from __future__ import annotations
 
@@ -37,7 +37,6 @@ def _size(count: int) -> str:
 
 
 def _safetensors_bytes(path: str) -> int:
-    """The exact length: the reader refuses a longer file too."""
     with open(path, "rb") as f:
         head = f.read(8)
         if len(head) < 8:
@@ -47,7 +46,7 @@ def _safetensors_bytes(path: str) -> int:
             raise _Unreadable
         raw = f.read(n)
     if len(raw) < n:
-        # The start of a real header, so the file is cut off, not of another kind.
+        # A JSON start means a real header cut short, not another kind of file.
         if raw[:1] == b"{":
             return 8 + n
         raise _Unreadable
@@ -70,7 +69,7 @@ def _gguf_bytes(path: str) -> int:
     )
     from utils.native_parts import gguf_constants
 
-    # A type without a known size counts as empty, so its file is never called cut off.
+    # Unknown tensor types count as zero bytes, so they never look cut off.
     try:
         sizes = gguf_constants().GGML_QUANT_SIZES
     except ImportError:
@@ -91,7 +90,6 @@ def _gguf_bytes(path: str) -> int:
         except (ValueError, struct.error) as exc:
             raise _Unreadable from exc
         start = f.tell()
-    # A file without tensor data needs no filling up to where it would start.
     return -(-start // alignment) * alignment + end if end else start
 
 
@@ -117,7 +115,6 @@ def _damage(path: str, size: int) -> Optional[str]:
 
 
 def damaged_file_reason(path: Optional[str]) -> Optional[str]:
-    """None for a whole file, for one of another type, and when nothing can be said about it."""
     if not path or not str(path).lower().endswith(_SUFFIXES):
         return None
     try:
@@ -158,7 +155,6 @@ def _model_files(place: str) -> Iterable[str]:
 
 
 def damaged_load_message(exc: BaseException, *places: Optional[str]) -> Optional[str]:
-    """In place of the raw reader error. ``places``: files or folders the load read, the pick first."""
     for place in places:
         if place and os.path.isfile(str(place)) and (reason := damaged_file_reason(str(place))):
             return reason

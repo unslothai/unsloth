@@ -235,7 +235,6 @@ def test_both_experts_are_counted_when_a_load_is_sized(tmp_path, added, monkeypa
 
     fp8 = [name.replace("Q4_K_M.gguf", "fp8_scaled.safetensors") for name in (HIGH, LOW)]
     root = added(_put(tmp_path / "release", *fp8))
-    # No readable header, so the name decides.
     (root / fp8[0]).write_bytes(b"GGUF")
     (root / fp8[1]).write_bytes(b"x" * 5000)
     fam = v._detect_load_family("", HIGH, None)

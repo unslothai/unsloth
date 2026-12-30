@@ -169,7 +169,6 @@ export function useAudioHandoff({
     openAddress,
   ]);
 
-  // A model of the person's own, picked on the Hub page.
   const handedPick = useHandedMediaPick("audio");
   useEffect(() => {
     if (!(active && routeResolved && handedPick)) return;

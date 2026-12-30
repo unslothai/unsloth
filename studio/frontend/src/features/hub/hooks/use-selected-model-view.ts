@@ -33,7 +33,6 @@ const hubStats = (result: HfResult) =>
     ? {}
     : { downloads: result?.downloads, likes: result?.likes };
 
-/** What the file itself says, where the Hub has no card for it. */
 function ownFileFields(row: LocalInventoryRow) {
   return {
     task: row.task ?? null,

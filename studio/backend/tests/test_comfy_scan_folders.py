@@ -123,7 +123,6 @@ _EXPECTED_DIT_FILES = {
 }
 
 
-# Listed with the reason why it cannot run; no page offers it.
 _LISTED_FILES = _EXPECTED_DIT_FILES | {"unsupported_arch_dit.safetensors"}
 
 

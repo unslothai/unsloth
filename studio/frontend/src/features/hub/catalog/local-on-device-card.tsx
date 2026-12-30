@@ -98,7 +98,6 @@ interface LocalOnDeviceCardProps {
   source: LocalModelInfo["source"];
   path: string;
   sizeBytes?: number | null;
-  /** Why this model cannot run, in place of its Run button. */
   problem?: string | null;
   isStrataPle?: boolean;
   /** False for media GGUFs: they run through the media planner, so the KV estimate is wrong. */

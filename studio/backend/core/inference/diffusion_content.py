@@ -214,7 +214,6 @@ def _match_dit(s: dict[str, list[int]]) -> Optional[CheckpointInfo]:
     tops = _tops(keys)
 
     if {"early_stream_modulations", "txt_mode_blocks"} <= tops:
-        # Only the distilled model takes a second time.
         distilled = bool(tops & {"ref_time_in", "target_timestep_embedder"})
         return _dit(
             "flux.3-klein" if distilled else "flux.3-klein-base",

@@ -2198,7 +2198,7 @@ async def list_local_models_response(
                 workflows = catalog_classification.local_audio_workflows(model, audio_type)
                 try:
                     family, problem = catalog_classification.local_media_facts(model, task)
-                except Exception as e:  # noqa: BLE001 -- the row is listed without them
+                except Exception as e:  # noqa: BLE001
                     logger.warning("Could not read a local media model: %s", scrub_paths(e))
                     family = problem = None
                 models.append(

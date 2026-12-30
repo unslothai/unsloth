@@ -3726,7 +3726,6 @@ function VideoGenerator({
     ],
   );
 
-  // A file of the person's own, picked on the Hub page.
   const handedPick = useHandedMediaPick("video");
   useEffect(() => {
     if (!(active && videoPresets.hydrated && handedPick)) return;

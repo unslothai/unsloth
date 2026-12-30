@@ -182,7 +182,6 @@ function ownFileRunsOnAudioPage(
 ): boolean {
   const id = model.loadId;
   const { audioType, audioTools } = model;
-  // Speech recognition cannot open a file of a folder yet.
   if (!id || model.audioUnsupported || task === "automatic-speech-recognition") {
     return false;
   }
@@ -279,7 +278,7 @@ export function hubAudioRunRefused(
   return !hubModelRunsOnAudioPage(model, task);
 }
 
-/** Why an own file has no Run. Without it, a sound file no page takes would be offered as a chat model. */
+/** Without this, a sound file no page takes would be offered as a chat model. */
 export function ownFileProblem(model: SelectedModelView): string | null {
   if (!isOwnFileModel(model)) return null;
   if (model.problem) return model.problem;
@@ -308,7 +307,6 @@ export function isHubModelRunEligible({
   }
 
   if (isOwnFileModel(model)) {
-    // A picture GGUF of no known family would otherwise be offered as a chat model.
     if (ownFileProblem(model)) return false;
     if (mediaRuntime) return hasCompleteInventoryModel(model);
   }

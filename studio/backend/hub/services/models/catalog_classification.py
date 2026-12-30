@@ -732,7 +732,6 @@ def _unsupported_media_reason(file: Optional[Path], family: Optional[str]) -> st
 
 
 def local_media_facts(model, task: Optional[str]) -> tuple[Optional[str], Optional[str]]:
-    """(family, why it cannot run) of a picture or video model of the person's own, as its page would load it."""
     if model.source == "hf_cache":
         return None, None
     if task is None and _is_diffusers_pipeline_dir(Path(model.path)):

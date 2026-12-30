@@ -5661,7 +5661,6 @@ export function ImagesPage({
     ],
   );
 
-  // A file of the person's own, picked on the Hub page.
   const handedPick = useHandedMediaPick("images");
   useEffect(() => {
     if (!(active && imagePresets.hydrated && handedPick)) return;

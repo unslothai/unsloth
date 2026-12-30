@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Stand-in model files as long as their header says, with sparse data, so a load accepts them as whole."""
-
 import json
 import math
 import struct
@@ -19,8 +17,6 @@ def gguf_header(
     arch: str | None = None,
     alignment: int = 32,
 ) -> tuple[bytes, int]:
-    """The bytes before the tensor data, and how many the data takes."""
-
     def s(text):
         b = text.encode()
         return struct.pack("<Q", len(b)) + b
@@ -56,7 +52,7 @@ def write_whole(
     alignment: int = 32,
     size: int = 0,
 ) -> Path:
-    """A GGUF or safetensors file, by its suffix, with these tensors. ``size``: a GGUF of at least so many bytes."""
+    """A GGUF or safetensors file (by suffix) with these tensors, at least ``size`` bytes long."""
     path = Path(path)
     if path.suffix == ".gguf":
         header, data = gguf_header(shapes or {}, arch, alignment)

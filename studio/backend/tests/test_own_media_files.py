@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What the On Device list says about a person's own picture and video files, and what a load says about a damaged one."""
-
 import asyncio
 import json
 import struct
@@ -55,7 +53,6 @@ def _shapes(key: str) -> dict:
 
 
 def _safetensors(path: Path, shapes: dict) -> Path:
-    """Whole for the reader: every tensor is there, as one byte each."""
     header = {
         name: {"dtype": "BF16", "shape": shape, "data_offsets": [i, i + 1]}
         for i, (name, shape) in enumerate(shapes.items())
@@ -160,7 +157,6 @@ def test_a_model_of_no_known_family_is_listed_with_the_reason(listed):
         row = found[name]
         assert row.task == "image-diffusion-unsupported"
         assert "cannot run" in row.problem
-    # What the loaders offer stays as it was.
     assert comfy_models.loose_diffusion_checkpoints(files) == []
 
 
@@ -197,7 +193,6 @@ def test_a_whole_gguf_is_never_called_damaged(tmp_path, alignment):
     shapes = {"a": [3, 5], "b": [7], "c": [2, 2, 9]}
     whole = write_whole(tmp_path / "whole.gguf", shapes, "krea2", alignment)
     assert damaged.damaged_file_reason(str(whole)) is None
-    # Padding after the last tensor is optional.
     raw = whole.read_bytes()
     padding = -(2 * 2 * 9 * 4) % alignment
     whole.write_bytes(raw[: len(raw) - padding])
@@ -222,7 +217,7 @@ def test_the_size_check_agrees_with_the_safetensors_reader(tmp_path):
             with safe_open(str(file), framework = "pt") as handle:
                 handle.keys()
             opens = True
-        except Exception:  # noqa: BLE001 - any refusal
+        except Exception:  # noqa: BLE001
             opens = False
         assert (damaged.damaged_file_reason(str(file)) is None) is opens, i
 
@@ -244,10 +239,8 @@ def test_a_failed_load_names_the_damaged_file(tmp_path):
     _safetensors(folder / "vae" / "good.safetensors", {"a": [1]})
     _cut(_safetensors(folder / "transformer" / "bad.safetensors", {"a": [1], "b": [2]}), 0.99)
     assert "'bad.safetensors'" in damaged.damaged_load_message(raw, None, str(folder))
-    # A file of the Hub cache is not named, but the message is still plain.
     assert "download it again" in damaged.damaged_load_message(raw, "org/model")
     assert damaged.damaged_load_message(RuntimeError("out of memory"), str(folder)) is None
-    # The picked file itself is named whatever its reader said.
     (tmp_path / "empty.gguf").write_bytes(b"")
     said = damaged.damaged_load_message(RuntimeError("bad magic"), str(tmp_path / "empty.gguf"))
     assert "'empty.gguf' cannot be read" in said
@@ -293,7 +286,6 @@ def test_a_download_that_still_runs_is_not_called_damaged(tmp_path, monkeypatch)
 
 
 def test_files_of_a_few_bytes_are_refused_before_the_load(tmp_path):
-    # What a failed download leaves behind; the loaded model would be unloaded for it.
     for i, data in enumerate((b"", b"Entry not found")):
         (tmp_path / f"m{i}.gguf").write_bytes(data)
         with pytest.raises(ValueError, match = rf"'m{i}\.gguf' cannot be read"):
@@ -301,7 +293,6 @@ def test_files_of_a_few_bytes_are_refused_before_the_load(tmp_path):
 
 
 def test_a_gguf_without_tensors_is_whole(tmp_path):
-    # No room is needed up to where the data of a tensor would start.
     path = tmp_path / "words.gguf"
     path.write_bytes(struct.pack("<IIQQ", 0x46554747, 3, 0, 0))
     assert damaged.damaged_file_reason(str(path)) is None

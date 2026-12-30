@@ -90,7 +90,6 @@ test("a person's own picture and video files run on their page, unless something
       false,
     );
   }
-  // Folders the Images page does not list.
   assert.equal(
     mediaRunEligible(mediaModel("text-to-image", "local", "ollama")),
     false,
@@ -114,7 +113,6 @@ test("an own sound model runs on the Audio page as its own model menu lists it",
   assert.equal(opens(own({ task: "text-to-audio" })), true);
   assert.equal(opens(own({ task: "automatic-speech-recognition" })), false);
   assert.equal(opens(own({ task: "text-generation" })), false);
-  // No page takes these, and they are no chat models.
   for (const model of [
     own({ task: "text-to-speech", audioType: "csm" }),
     own({ task: "audio-to-audio" }),
