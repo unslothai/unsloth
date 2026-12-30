@@ -191,6 +191,20 @@ def test_ollama_behind_a_custom_connection_is_recognised(api, fake):
     assert api.get(URL).json()["server"] == "ollama"
 
 
+@pytest.mark.parametrize("fake", ["ollama"], indirect = True)
+def test_an_embedding_model_of_an_older_ollama_loads(api, fake):
+    def older(method, path):
+        if path == "/api/generate":
+            return 400, {"error": "does not support generate"}, {}
+        if path == "/api/embed":
+            fake.loaded.add("org/b:Q8")
+            return 200, {"embeddings": []}, {}
+        return None
+
+    fake.behave = older
+    assert states(api.post(f"{URL}/load", json = {"model": "org/b:Q8"}))["org/b:Q8"] == "loaded"
+
+
 def test_an_unload_waits_for_the_model_to_leave(api, fake, monkeypatch):
     monkeypatch.setattr(server_models, "_UNLOADED_POLL_S", 0.05)
     lists = []

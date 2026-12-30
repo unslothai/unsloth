@@ -165,7 +165,13 @@ class ServerModels:
             "lm_studio": "/api/v1/models/load",
             "ollama": "/api/generate",
         }[state["server"]]
-        await self._send("POST", path, _LOAD_TIMEOUT_S, {"model": model})
+        try:
+            await self._send("POST", path, _LOAD_TIMEOUT_S, {"model": model})
+        except httpx.HTTPStatusError as exc:
+            if state["server"] != "ollama" or exc.response.status_code != 400:
+                raise
+            # Older versions do not mark embedding models in /api/tags; only /api/embed loads those.
+            await self._send("POST", "/api/embed", _LOAD_TIMEOUT_S, {"model": model})
         return await self.state()
 
     async def unload(self, model: str) -> dict:

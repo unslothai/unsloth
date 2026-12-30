@@ -28,7 +28,6 @@ export function ConnectionServerModels({
   const [data, setData] = useState<ServerModels | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const [polls, setPolls] = useState(0);
-  // A slow answer must not replace the newer state an action returned.
   const latest = useRef(0);
   const { resident, loadable, moving } = serverModelGroups(data);
 
@@ -53,11 +52,12 @@ export function ConnectionServerModels({
   }, [moving, pending, data]);
 
   async function change(action: "load" | "unload", model: string) {
-    const request = ++latest.current;
     setPending(model);
     try {
       const next = await changeServerModel(providerId, action, model);
-      if (request === latest.current) setData(next);
+      // Also drops a list asked for during the action, which may show the state before it.
+      latest.current++;
+      setData(next);
     } catch (error) {
       toast.error(`Failed to ${action} ${model}`, {
         description: error instanceof Error ? error.message : undefined,
