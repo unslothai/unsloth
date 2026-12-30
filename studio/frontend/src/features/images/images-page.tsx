@@ -398,7 +398,7 @@ import { ejectWithToast } from "@/lib/media-eject";
 import { useLoadAnywayPrompt } from "@/components/load-anyway-dialog";
 import { readAllowOversizedLoad, retryWhileCurrent, shouldOfferLoadAnyway } from "@/lib/unified-memory-load-refusal";
 import { evictedSlotsFrom, evictedToastOptions, resyncEvicted, type EvictedSlot } from "@/lib/evicted-toast";
-import { failureMessage, isMultiModelRefusal, MULTI_MODEL_REFUSAL_TITLE, refusalHeadersOf } from "@/lib/multi-model-refusal";
+import { failureMessage, isLoadCancelled, isMultiModelRefusal, MULTI_MODEL_REFUSAL_TITLE, refusalHeadersOf } from "@/lib/multi-model-refusal";
 import { isLoadInFlightPhase, watchSavingPhase } from "@/lib/swap-save-phase";
 import { modelMemorySettingsAction } from "@/features/settings/lib/model-memory-action";
 import { MAX_UPLOAD_IMAGE_SIDE, blobToDataUrl, fitImageDataUrl, uploadDataUrl } from "@/lib/image-fit";
@@ -454,8 +454,9 @@ import {
   withLocalizedHint,
   withTransparencyPrompt,
 } from "./edit-conditioning";
+import { toPng } from "./edit-bar/edit-canvas";
 import type { AppliedMask } from "./lib/mask-from-text";
-import { PaintStage, type PaintMemory } from "./paint-stage";
+import { PaintStage, type PaintedLayer, type PaintMemory } from "./paint-stage";
 import { paintForSource } from "./lib/paint-ops";
 import { MaskFromTextPanel } from "./mask-from-text-panel";
 import { DetailerField, useDetailerSegmenter } from "./detailer-field";
@@ -1352,6 +1353,15 @@ function scaleToCanvas(source: CanvasImageSource, w: number, h: number): HTMLCan
   return dst;
 }
 
+async function outpaintFields(
+  picture: HTMLCanvasElement,
+  area: HTMLCanvasElement,
+): Promise<{ image: string; mask: string }> {
+  const image = await uploadDataUrl(picture);
+  if (!image.startsWith("data:image/")) throw new Error("Could not save the extended canvas");
+  return { image, mask: await toPng(area) };
+}
+
 async function buildOutpaint(
   src: string,
   sides: ExtendSides,
@@ -1417,13 +1427,10 @@ async function buildOutpaint(
     const scale = MAX_SIDE / longest;
     const sw = Math.max(1, Math.round(nw * scale));
     const sh = Math.max(1, Math.round(nh * scale));
-    return {
-      image: uploadDataUrl(scaleToCanvas(ic, sw, sh)),
-      mask: scaleToCanvas(mc, sw, sh).toDataURL("image/png"),
-    };
+    return outpaintFields(scaleToCanvas(ic, sw, sh), scaleToCanvas(mc, sw, sh));
   }
 
-  return { image: uploadDataUrl(ic), mask: mc.toDataURL("image/png") };
+  return outpaintFields(ic, mc);
 }
 
 function RecipeRow({
@@ -1981,7 +1988,7 @@ export function ImagesPage({
   const [initImage, setInitImage] = useState<string | null>(null);
   const [strength, setStrength] = useState(0.6);
   const [inpaintStrength, setInpaintStrength] = useState(INPAINT_STRENGTH);
-  const [maskImage, setMaskImage] = useState<string | null>(null);
+  const [maskImage, setMaskImage] = useState<PaintedLayer | null>(null);
   const [initSourceId, setInitSourceId] = useState<string | null>(null);
   const inpaintPaint = useRef<PaintMemory | null>(null);
   const editPaint = useRef<PaintMemory | null>(null);
@@ -2017,7 +2024,7 @@ export function ImagesPage({
   const [matchResolution, setMatchResolution] = useState(1024);
   const [referenceRaise, setReferenceRaise] = useState<ReferenceRaise | null>(null);
   const [pickedLocalizedMode, setLocalizedMode] = useState<LocalizedEditMode | null>(null);
-  const [localizedLayer, setLocalizedLayer] = useState<string | null>(null);
+  const [localizedLayer, setLocalizedLayer] = useState<PaintedLayer | null>(null);
   const [localizedColors, setLocalizedColors] = useState<string[]>([]);
   const [loras, setLoras] = useState<LoraSpecInput[]>([]);
   const [availableLoras, setAvailableLoras] = useState<DiffusionLoraInfo[]>([]);
@@ -3290,7 +3297,7 @@ export function ImagesPage({
     setControlImage(null);
     const rescaled = overLimit
       ? { description: `${base.width} × ${base.height} is over this model's limit, so the output matches Image 1.` }
-      : restored.width !== base.width || restored.height !== base.height
+      : shown.editSizing !== "source" && (restored.width !== base.width || restored.height !== base.height)
         ? { description: `Size scaled to ${restored.width} × ${restored.height} to fit the ${MIN_DIM}-${limits.maxSide} range.` }
         : undefined;
     const conditioned =
@@ -4463,7 +4470,9 @@ export function ImagesPage({
         // Reset the Engine seed or Reapply would replay the refused pick.
         setEngineSeed("");
         dismissLoadToast();
-        if (!offerLoadAnywayFor(err)) reportLoadFailure(err, "Failed to start load");
+        // This page's own Cancel says "Stopped loading the model" already.
+        const cancelledHere = startSeq !== cancelSeq.current && isLoadCancelled(err);
+        if (!cancelledHere && !offerLoadAnywayFor(err)) reportLoadFailure(err, "Failed to start load");
         dropRefusedLoras(err);
         setBusy(null);
         void refreshStatus().finally(() => setFailedLoadReseed((n) => n + 1));
@@ -5799,7 +5808,7 @@ export function ImagesPage({
     );
   };
   const unifiedEditActive = workflow === "edit" && unifiedEdit;
-  const onLocalizedLayer = useCallback((dataUrl: string | null) => setLocalizedLayer(dataUrl), []);
+  const onLocalizedLayer = useCallback((layer: PaintedLayer | null) => setLocalizedLayer(layer), []);
   const onLocalizedColors = useCallback((names: string[]) => setLocalizedColors(names), []);
 
   const renderAdditionalImages = (numberOf: (i: number) => number, hint: string) => (
@@ -6103,7 +6112,7 @@ export function ImagesPage({
         condStrength = strength;
       } else if (isInpaint) {
         condInit = initImage ?? undefined;
-        condMask = maskImage ?? undefined;
+        condMask = maskImage?.png();
         condStrength = inpaintStrength;
         condInpaint = inpaintMaskRequestFields(
           { maskBlur, onlyMasked: inpaintOnlyMasked, padding: inpaintPadding },
@@ -6128,14 +6137,18 @@ export function ImagesPage({
           conditioning,
           localized:
             unifiedEditRun && localizedMode && localizedLayer
-              ? { mode: localizedMode, image: localizedLayer }
+              ? { mode: localizedMode, image: localizedLayer.png() }
               : null,
         });
       } else if (isEdit) {
         condFields = { workflow: "edit", init_image: initImage ?? undefined };
       }
     } catch {
-      toast.error("Could not prepare the source image");
+      toast.error(
+        isInpaint || (unifiedEditRun && localizedMode)
+          ? "Could not prepare the painted area"
+          : "Could not prepare the source image",
+      );
       return;
     }
     let baseSeed: number;
@@ -8423,7 +8436,7 @@ export function ImagesPage({
                       >
                         <PaintPreview
                           image={initImage}
-                          layer={maskImage}
+                          layer={maskImage?.preview ?? null}
                           mode="mask"
                           painting={paintShown}
                           onOpen={openPainter}
@@ -8578,7 +8591,7 @@ export function ImagesPage({
                       <div className="space-y-1.5">
                         <PaintPreview
                           image={initImage}
-                          layer={localizedLayer}
+                          layer={localizedLayer?.preview ?? null}
                           mode={localizedMode}
                           painting={paintShown}
                           onOpen={openPainter}
