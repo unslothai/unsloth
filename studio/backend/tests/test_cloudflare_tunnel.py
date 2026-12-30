@@ -2349,6 +2349,18 @@ def test_the_wait_goes_through_the_proxy_when_the_edge_is_not_reachable(
     assert len(asked) == (ct._ADDRESS_MAX_UNREACHABLE if blocked else 9)
 
 
+@pytest.mark.parametrize("code, expected", [(530, False), (502, False), (403, None), (407, None)])
+def test_a_proxy_block_page_is_not_a_slow_name(monkeypatch, code, expected):
+    import urllib.error
+    import urllib.request
+
+    def _open(req, **_kw):
+        raise urllib.error.HTTPError(req.full_url, code, "answer", None, None)
+
+    monkeypatch.setattr(urllib.request, "urlopen", _open)
+    assert ct._probe_hostname("https://words.trycloudflare.com")[0] is expected
+
+
 def test_without_a_wait_a_slow_name_still_fails_at_once(monkeypatch, slow_name):
     monkeypatch.setattr(ct, "_probe_edge", lambda *_a: pytest.fail("waited"))
     assert ct.start_studio_tunnel(8080) is None

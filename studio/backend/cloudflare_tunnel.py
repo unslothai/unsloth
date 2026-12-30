@@ -446,7 +446,10 @@ def _probe_hostname(url: str) -> Tuple[Optional[bool], str]:
         return False, f"HTTP {response.status} without Studio's health reply"
     except Exception as exc:
         # A proxy reports a name it cannot resolve yet as a 5xx, and a blocked one as a 403.
-        waiting = isinstance(exc, urllib.error.HTTPError) or "connection failed: 5" in str(exc)
+        if isinstance(exc, urllib.error.HTTPError):
+            waiting = exc.code >= 500
+        else:
+            waiting = "connection failed: 5" in str(exc)
         return (False if waiting else None), _describe_error(exc)
 
 
