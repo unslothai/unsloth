@@ -2200,6 +2200,7 @@ def slow_name(monkeypatch):
     monkeypatch.setattr(ct, "verify_public_url", lambda _url: False)
     monkeypatch.setattr(ct, "_edge_addresses", lambda: ["2606:4700::1", "104.16.0.1"])
     monkeypatch.setattr(ct, "_ADDRESS_POLL_DELAY", 0.0)
+    monkeypatch.setattr(ct, "_name_exists", lambda _host: True)
     yield _SlowNameTunnel.made
     ct.stop_studio_tunnel()
 
@@ -2224,6 +2225,26 @@ def test_a_slow_name_keeps_the_same_tunnel_until_it_answers(monkeypatch, slow_na
     )
     status = ct.get_studio_tunnel_status()
     assert (status["state"], status["waiting_for_address"]) == ("online", False)
+
+
+@pytest.mark.parametrize("doh", ["answers", "blocked"])
+def test_the_edge_is_not_asked_for_a_name_that_does_not_exist_yet(monkeypatch, slow_name, doh):
+    exists, asked = iter([False, False, True, True]), []
+
+    def _name_exists(_host):
+        if doh == "blocked":
+            raise OSError("no route")
+        return next(exists)
+
+    def _probe(_address, host, *_a):
+        asked.append(host)
+        return host == "words.trycloudflare.com"
+
+    monkeypatch.setattr(ct, "_name_exists", _name_exists)
+    monkeypatch.setattr(ct, "_probe_edge", _probe)
+    assert ct.start_studio_tunnel(8080, address_wait = 60) == "https://words.trycloudflare.com"
+    early = [] if doh == "blocked" else ["trycloudflare.com"] * 4
+    assert asked == early + ["words.trycloudflare.com"] * 4
 
 
 def test_a_stop_ends_the_wait_for_a_slow_name(monkeypatch, slow_name):

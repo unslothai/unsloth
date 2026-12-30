@@ -315,10 +315,19 @@ def ensure_cloudflared() -> Optional[str]:
         return None
 
 
-def _wait_for_dns(host: str, deadline: float) -> None:
+def _name_exists(host: str) -> bool:
     import json
     import urllib.request
 
+    req = urllib.request.Request(
+        _DOH_URL.format(host = host),
+        headers = {"Accept": "application/dns-json", "User-Agent": "unsloth-studio"},
+    )
+    with urllib.request.urlopen(req, timeout = 5) as response:
+        return bool(json.loads(response.read(65536)).get("Answer"))
+
+
+def _wait_for_dns(host: str, deadline: float) -> None:
     now = time.monotonic()
     deadline = min(deadline, now + _DNS_WAIT_MAX)
     if deadline > now:
@@ -327,12 +336,7 @@ def _wait_for_dns(host: str, deadline: float) -> None:
     while True:
         answered = False
         try:
-            req = urllib.request.Request(
-                _DOH_URL.format(host = host),
-                headers = {"Accept": "application/dns-json", "User-Agent": "unsloth-studio"},
-            )
-            with urllib.request.urlopen(req, timeout = 5) as response:
-                answered = bool(json.loads(response.read(65536)).get("Answer"))
+            answered = _name_exists(host)
             errors = 0
         except Exception:
             errors += 1
@@ -888,7 +892,12 @@ def _wait_for_address(
                 return None
         if not tunnel.is_running():
             return False
-        answers = [_probe_edge(address, host) for address in _edge_addresses()]
+        # Asking the edge for a name that does not exist yet makes it answer 530 for a while after it does.
+        try:
+            asked = host if _name_exists(host) else _EDGE_HOST
+        except Exception:
+            asked = host
+        answers = [_probe_edge(address, asked) for address in _edge_addresses()]
         if True not in answers and False not in answers:
             answers = [_probe_through_proxy(url, host)]
         # A new name still answers 530 now and then for a few seconds, so one good answer is not enough.
