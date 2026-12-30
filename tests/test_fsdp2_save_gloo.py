@@ -1219,6 +1219,41 @@ def test_a_tied_output_layer_is_written_once_as_from_one_process():
     assert results[1]["keys"] == 0
 
 
+@pytest.mark.parametrize("kind", ["tied", "config_untied", "undeclared", "plain_module"])
+def test_only_weights_tied_again_on_load_share_a_tensor(kind):
+    from transformers import Qwen3Config, Qwen3ForCausalLM
+
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from test_fsdp2_native_units import _load_native
+
+    native = _load_native()
+    model = Qwen3ForCausalLM(
+        Qwen3Config(
+            vocab_size = 64,
+            hidden_size = 32,
+            intermediate_size = 64,
+            num_hidden_layers = 2,
+            num_attention_heads = 4,
+            num_key_value_heads = 4,
+            head_dim = 8,
+            tie_word_embeddings = kind in ("tied", "plain_module"),
+        )
+    )
+    names = ["model.embed_tokens.weight", "lm_head.weight"]
+    if kind == "config_untied":
+        model.lm_head.weight = model.model.embed_tokens.weight
+    elif kind == "undeclared":
+        names = [f"model.layers.{i}.mlp.up_proj.weight" for i in range(2)]
+        model.model.layers[1].mlp.up_proj.weight = model.model.layers[0].mlp.up_proj.weight
+    elif kind == "plain_module":
+        model, names = torch.nn.ModuleDict({"m": model}), [f"m.{name}" for name in names]
+    state = {k: v.clone() for k, v in model.state_dict().items()}
+    native._share_tied_tensors(model, state)
+    first, second = (state[name] for name in names)
+    assert torch.equal(first, second)
+    assert (first.data_ptr() == second.data_ptr()) == (kind == "tied")
+
+
 def test_gather_rebuilds_params4bit_with_exact_bytes():
     pytest.importorskip("bitsandbytes")
     results = _run("gather_4bit")
