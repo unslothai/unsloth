@@ -279,6 +279,20 @@ def _csm_tie(config, defaults):
     return True
 
 
+def _tie_of_the_text_part(config, cls):
+    """Transformers 4 writes and reads this in text_config; a 5.x that reads only the top level gives the model a random
+    lm_head, as a tied checkpoint has none."""
+    text, name = config.get("text_config"), "tie_word_embeddings"
+    if name in config or not isinstance(text, dict) or text.get(name) is not True:
+        return False
+    if cls is None:
+        cls = _config_class(config, (None, None))
+    if _is_foreign(cls) or _defaults(cls).get(name) is not False:
+        return False
+    config[name] = True
+    return True
+
+
 def fix_transformers_configs_of_other_versions():
     try:
         import transformers
@@ -301,6 +315,8 @@ def fix_transformers_configs_of_other_versions():
             if isinstance(config, dict):
                 reader = None if cls is base else cls
                 changed = _translate(config, transformers_4, reader = reader)
+                if not transformers_4 and _tie_of_the_text_part(config, reader):
+                    changed.append(str(config.get("model_type")))
                 own = reader is None or not _is_foreign(reader)
                 if (
                     transformers_4

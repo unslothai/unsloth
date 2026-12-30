@@ -283,3 +283,43 @@ def test_gguf_staging_keeps_the_rope_of_the_file(tmp_path, fixed):
     staged = json.loads((tmp_path / "config.json").read_text())
     assert staged["rope_parameters"]["factor"] == 2.0
     assert staged.get("rope_theta", staged["rope_parameters"].get("rope_theta")) == 500000.0
+
+
+def _tie_only_in_the_text_part(config):
+    config = config.to_dict() if hasattr(config, "to_dict") else dict(config)
+    config.pop("tie_word_embeddings", None)
+    config["text_config"]["tie_word_embeddings"] = True
+    return config
+
+
+@pytest.mark.parametrize("model_type", ["qwen2_vl", "qwen2_5_vl", "glm4v", "smolvlm"])
+def test_a_tie_that_only_the_text_part_names_is_read(tmp_path, fixed, model_type):
+    config = _tie_only_in_the_text_part(transformers.CONFIG_MAPPING[model_type]())
+    tied = _read(tmp_path / "tied", config)
+    assert tied.get_text_config().tie_word_embeddings
+    assert V4 or tied.tie_word_embeddings
+    # What the file says at the top wins, and an untied text part stays untied.
+    assert not fixed._tie_of_the_text_part({**config, "tie_word_embeddings": False}, None)
+    config["text_config"]["tie_word_embeddings"] = False
+    assert not fixed._tie_of_the_text_part(config, None)
+
+
+def test_a_merged_qwen2_5_vl_saved_by_transformers_4_keeps_its_lm_head(tmp_path, fixed):
+    text = {**SMALL, "tie_word_embeddings": True, "model_type": "qwen2_5_vl_text"}
+    del text["head_dim"]
+    rope = {"type": "default", "mrope_section": [2, 3, 3], "rope_type": "default"}
+    text["rope_scaling" if V4 else "rope_parameters"] = rope if V4 else {**rope, "rope_theta": 1e4}
+    vision = {"depth": 1, "hidden_size": 32, "intermediate_size": 32, "num_heads": 2}
+    vision.update(out_hidden_size = 64, fullatt_block_indexes = [0])
+    config = transformers.Qwen2_5_VLConfig(
+        text_config = text, vision_config = vision, tie_word_embeddings = True
+    )
+    model = transformers.Qwen2_5_VLForConditionalGeneration(config).eval()
+    model.save_pretrained(tmp_path)
+    config = _tie_only_in_the_text_part(json.loads((tmp_path / "config.json").read_text()))
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    again = transformers.Qwen2_5_VLForConditionalGeneration.from_pretrained(tmp_path).eval()
+    assert torch.equal(again.lm_head.weight, again.get_input_embeddings().weight)
+    ids = torch.arange(5, 15)[None]
+    with torch.no_grad():
+        assert torch.equal(again(input_ids = ids).logits, model(input_ids = ids).logits)
