@@ -1664,7 +1664,8 @@ def convert_sharegpt_with_images_to_vlm_format(
             if missing and (messages_column, image_column) == ("messages", "images"):
                 # In TRL's columns an empty list is a chat without pictures, not a missing one.
                 missing = not is_text_chat(conversation) or not any(
-                    _chatml_role(turn.get("role")) == "assistant" and str(text or "").strip()
+                    _chatml_role(turn.get("from") or turn.get("role")) == "assistant"
+                    and str(text or "").strip()
                     for turn, text in zip(conversation, texts)
                 )
             if missing or marker_count not in (0, len(image_data)):
@@ -1779,6 +1780,12 @@ def convert_sharegpt_with_images_to_vlm_format(
         raise ValueError(
             f"All {total} samples failed during ShareGPT+image conversion — "
             f"no usable samples found.{first_failure}"
+        )
+
+    if first_image is not None and text_count == len(converted_list):
+        raise ValueError(
+            f"None of the {failed_count} samples with an image could be used, "
+            f"only text chats are left.{first_failure}"
         )
 
     logger.info(f"✅ Converted {len(converted_list)}/{total} samples")

@@ -584,6 +584,88 @@ def test_pinned_models_rejects_bad_payloads(client, body):
     assert client.put("/settings/pinned-models", json = body).status_code == 422
 
 
+def _sync_pins(
+    client,
+    base,
+    pins,
+    name = "pinned",
+):
+    response = client.patch("/settings/pinned-models", json = {name: {"base": base, "pins": pins}})
+    assert response.status_code == 200, response.text
+    return response.json()[name]
+
+
+@pytest.mark.parametrize(
+    ("stored", "base", "pins", "expected"),
+    [
+        ("rab", "ab", "xab", "xrab"),
+        ("rab", "ab", "abx", "rabx"),
+        ("rab", "ab", "axb", "raxb"),
+        ("rab", "ab", "b", "rb"),
+        ("rab", "ab", "ba", "rba"),
+        ("b", "ab", "xab", "xb"),
+        ("b", "ab", "ba", "b"),
+        ("cab", "abc", "xabc", "xcab"),
+        ("acbd", "abcd", "bacd", "bacd"),
+        ("xab", "ab", "xab", "xab"),
+        ("b", "ab", "b", "b"),
+        ("rab", "", "bz", "rabz"),
+        ("", "ab", "ab", ""),
+        (None, "ab", "xb", "xb"),
+    ],
+)
+def test_syncing_pins_applies_only_what_the_browser_changed(client, stored, base, pins, expected):
+    if stored is not None:
+        client.put("/settings/pinned-models", json = {"pinned": list(stored)})
+    assert _sync_pins(client, list(base), list(pins)) == list(expected)
+    assert client.get("/settings/pinned-models").json()["pinned"] == list(expected)
+
+
+def test_syncing_pins_leaves_other_lists_and_accounts_alone(client):
+    assert _sync_pins(client, [], ["x", "y"], name = "embedding") == ["x", "y"]
+    stored = client.get("/settings/pinned-models").json()
+    assert stored == {"pinned": None, "connected": None, "embedding": ["x", "y"]}
+    bob = client.get("/settings/pinned-models", headers = {"x-test-account": "bob"}).json()
+    assert bob["embedding"] is None
+
+
+def test_a_full_list_takes_a_new_pin_only_once_another_is_removed(client):
+    full = [f"org/{n}" for n in range(settings.MAX_PINNED_MODELS)]
+    client.put("/settings/pinned-models", json = {"pinned": full})
+    assert _sync_pins(client, full, ["new", *full]) == full
+    assert _sync_pins(client, full, ["new", *full[1:]]) == ["new", *full[1:]]
+
+
+def test_syncing_pins_skips_ones_that_cannot_be_stored(client):
+    too_long = "x" * (settings._MAX_PIN_KEY_LEN + 1)
+    assert _sync_pins(client, [], ["a", "", too_long, "a", "b"]) == ["a", "b"]
+
+
+@pytest.mark.parametrize(
+    "body", [{"other": {"pins": []}}, {"pinned": {}}, {"pinned": {"pins": [1]}}]
+)
+def test_syncing_pins_rejects_bad_payloads(client, body):
+    assert client.patch("/settings/pinned-models", json = body).status_code == 422
+
+
+def test_browsers_syncing_pins_at_once_all_keep_their_edits(account_databases):
+    names = [f"org/{n}" for n in range(8)]
+    barrier = threading.Barrier(len(names))
+
+    def sync(name):
+        change = settings.PinnedModelsPatch(pinned = {"base": [], "pins": [name]})
+        barrier.wait()
+        run_as(ALICE, settings.merge_pinned_models, change, "alice")
+
+    threads = [threading.Thread(target = sync, args = (name,)) for name in names]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    stored = run_as(ALICE, studio_db.get_app_setting, settings.PINNED_MODELS_SETTING_KEY)
+    assert sorted(stored) == names
+
+
 def test_managed_last_model_key_survives_username_rename(client):
     payload = {"id": "alice-model", "kind": "gguf"}
     assert client.put("/settings/last-local-model", json = payload).status_code == 200
