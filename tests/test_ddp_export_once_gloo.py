@@ -10,6 +10,7 @@ if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    os.environ["UNSLOTH_FORCE_CPU"] = "1"
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -156,17 +157,6 @@ def _cases(rank, world, tmp):
         n for n, p in model.named_parameters() if p.requires_grad
     ]
 
-    convert = stand_in("merged_gguf")
-
-    def save_to_gguf(*args, **kwargs):
-        convert()
-        return [os.path.join(tmp, "merged.gguf")], False, False
-
-    save.save_to_gguf = save_to_gguf
-    save.unsloth_save_pretrained_gguf(
-        model, os.path.join(tmp, "merged_gguf"), tokenizer, quantization_method = "q8_0"
-    )
-    out["merged gguf"] = converted()
     save.require_torchao = lambda *a, **k: None
     from unsloth import import_fixes
 
@@ -178,12 +168,59 @@ def _cases(rank, world, tmp):
     )
     out["torchao"] = converted()
     save._unsloth_save_lora_gguf = stand_in("push")
+    start = time.monotonic()
     save.unsloth_push_to_hub_gguf(model, "someone/model", tokenizer, save_method = "lora", token = "x")
+    out["push waited"] = time.monotonic() - start >= 0.5
     out["push"] = converted()
     return out
 
 
-def _worker(rank, world, port, tmp):
+def _merged_gguf(rank, world, tmp):
+    """The real merge and export; only llama.cpp's converter and quantizer are stand-ins."""
+    error = _import_checkout_unsloth()
+    if error is not None:
+        return {"skip": error}
+    import torch.distributed as dist
+    from unsloth import save
+
+    calls = os.path.join(tmp, "calls")
+
+    def made(kind, path):
+        with open(path, "wb") as f:
+            f.write(b"GGUF")
+        with open(calls, "a") as f:
+            f.write(f"{kind}\n")
+        time.sleep(0.5)
+
+    def convert_to_gguf(model_name, input_folder, quantization_type, **kwargs):
+        assert os.path.isfile(os.path.join(input_folder, "model.safetensors"))
+        path = f"{model_name}.{quantization_type.upper()}.gguf"
+        made("convert", path)
+        return [path], False
+
+    def quantize_gguf(input_gguf, output_gguf, quant_type, **kwargs):
+        assert os.path.isfile(input_gguf)
+        made("quantize", output_gguf)
+
+    save.check_llama_cpp = lambda *a, **k: ("llama-quantize", "convert.py")
+    save._download_convert_hf_to_gguf = lambda *a, **k: ("convert.py", None, None)
+    save.convert_to_gguf, save.quantize_gguf = convert_to_gguf, quantize_gguf
+    model, tokenizer = _model(tmp)
+    dist.barrier()
+    result = save.unsloth_save_pretrained_gguf(
+        model, os.path.join(tmp, "out"), tokenizer, quantization_method = "q4_k_m"
+    )
+    dist.barrier()
+    with open(calls) as f:
+        return {
+            "result": result,
+            "exist": all(os.path.isfile(p) for p in result["gguf_files"]),
+            "calls": sorted(f.read().split()),
+            "left": sorted(f for f in os.listdir(result["gguf_directory"])),
+        }
+
+
+def _worker(rank, world, port, tmp, what):
     os.environ.update(
         MASTER_ADDR = "127.0.0.1",
         MASTER_PORT = str(port),
@@ -201,21 +238,21 @@ def _worker(rank, world, port, tmp):
         "gloo", rank = rank, world_size = world, timeout = datetime.timedelta(seconds = 60)
     )
     try:
-        torch.save(_cases(rank, world, tmp), os.path.join(tmp, f"result_{rank}.pt"))
+        torch.save(globals()[what](rank, world, tmp), os.path.join(tmp, f"result_{rank}.pt"))
     finally:
         dist.destroy_process_group()
 
 
-def test_exports_under_ddp():
+def _run(what):
     ctx = multiprocessing.get_context("spawn")
     port = _free_port()
     with tempfile.TemporaryDirectory() as tmp:
         _checkpoint(tmp)
-        procs = [ctx.Process(target = _worker, args = (r, 2, port, tmp)) for r in range(2)]
+        procs = [ctx.Process(target = _worker, args = (r, 2, port, tmp, what)) for r in range(2)]
         for p in procs:
             p.start()
         for p in procs:
-            p.join(300)
+            p.join(600)
         codes = [p.exitcode for p in procs]
         for p in procs:
             if p.is_alive():
@@ -224,6 +261,19 @@ def test_exports_under_ddp():
         results = [torch.load(os.path.join(tmp, f"result_{r}.pt")) for r in range(2)]
     if "skip" in results[0]:
         pytest.skip(f"import unsloth failed on this host: {results[0]['skip']}")
+    return results
+
+
+def test_merged_gguf_called_by_every_process():
+    first, second = _run("_merged_gguf")
+    assert first["calls"] == ["convert", "quantize"], first
+    assert first["exist"] and second["exist"]
+    assert second["result"]["gguf_files"] == first["result"]["gguf_files"]
+    assert not [f for f in first["left"] if f.endswith(".tmp") or f.startswith(".")], first["left"]
+
+
+def test_exports_under_ddp():
+    results = _run("_cases")
     for rank, res in enumerate(results):
         assert res["same"] == ("base-lora-f16.gguf", True, 1)
         assert not [f for f in res["files"] if f.endswith(".tmp")], res["files"]
@@ -237,7 +287,8 @@ def test_exports_under_ddp():
         assert aside == ["lora_adapter_before_merge"], res["merged"]
         assert any(f.endswith(".safetensors") for f in res["merged"])
         assert res["merged gives the trained model back"]
-        assert (res["merged gguf"], res["torchao"], res["push"]) == (1, 1, 1)
+        assert (res["torchao"], res["push"]) == (1, 1)
+        assert res["push waited"] == (rank == 0)  # an upload holds nobody else
     # Process 0 had the error; the other stops too and says whose it was.
     texts = [res["broken"] for res in results]
     assert all("conversion failed (exit 1)" in t for t in texts), texts
@@ -272,3 +323,17 @@ def test_a_writer_that_was_killed_does_not_leave_the_others_waiting(monkeypatch)
     monkeypatch.setattr(ddp_export, "_SEEN", {})  # now as the second process
     with pytest.raises(RuntimeError, match = "has ended before it finished"):
         ddp_export.export_once("folder", "save", None)
+
+
+def test_waiting_for_a_long_export_says_so_once_and_has_no_time_limit(monkeypatch, capsys):
+    import threading
+
+    from unsloth.models import _store_codec, ddp_export
+
+    store = _Store()
+    store.set("x/writer", '{"rank": 0, "pid": %d}' % os.getpid())
+    monkeypatch.setattr(ddp_export, "_SAY_AFTER_SECONDS", 0.2)
+    late = threading.Timer(2.0, store.set, ("x/result", _store_codec.encode(("ok", "file"))))
+    late.start()
+    assert ddp_export._wait(store, "x", "save", "folder") == "file"
+    assert capsys.readouterr().out.count("waiting for process 0, which writes folder") == 1

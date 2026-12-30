@@ -1455,8 +1455,10 @@ def _mtp_head_tensor_names(model):
 
 
 def _is_main_rank():
-    from .models.tp_replica import _ACTIVE
-    if _ACTIVE:  # this process writes for all, under DDP whichever came first
+    import sys
+
+    # this process writes for all, under DDP whichever came first
+    if getattr(sys.modules.get("unsloth.models.tp_replica"), "_ACTIVE", None):
         return True
     try:
         import torch.distributed as dist
@@ -5956,7 +5958,7 @@ def _assert_merge_has_adapter_layers(model):
 
 
 def _ddp_export_once(method):
-    """Plain DDP: one process merges, converts and uploads for all that ask for the same folder or repo."""
+    """Plain DDP: rank 0 alone uploads and nobody waits; one process writes a local folder for all that ask for it."""
 
     def decorate(fn):
         @functools.wraps(fn)
@@ -5964,19 +5966,14 @@ def _ddp_export_once(method):
             # merged_4bit merges into the live model, so every replica must run it.
             if _holds_whole_replica(self) and _is_in_place_merge(fn, (self, *args), kwargs) is None:
                 arguments = _fsdp2_save_arguments(fn, self, args, kwargs)
-                target = arguments.get("save_directory", arguments.get("repo_id"))
+                if method.startswith("push_to_hub") or arguments.get("push_to_hub"):
+                    from .models.tp_replica import tp_world_push
+                    return tp_world_push(method, lambda: fn(self, *args, **kwargs))
+                target = arguments.get("save_directory")
                 # is_main_process = False returns without files, so that call must not stand for the others.
                 if target is not None and arguments.get("is_main_process", True):
                     from .models.ddp_export import export_once
-                    return export_once(
-                        target,
-                        method,
-                        lambda: fn(self, *args, **kwargs),
-                        self,
-                        local = not (
-                            method.startswith("push_to_hub") or arguments.get("push_to_hub")
-                        ),
-                    )
+                    return export_once(target, method, lambda: fn(self, *args, **kwargs), self)
             return fn(self, *args, **kwargs)
 
         return wrapper

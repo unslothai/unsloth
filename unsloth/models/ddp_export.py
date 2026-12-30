@@ -19,12 +19,11 @@ from . import _store_codec
 _SEEN = {}  # export and folder -> the last one this process wrote or waited for
 _GRACE_SECONDS = 10.0
 _READERS_SECONDS = 30.0
+_SAY_AFTER_SECONDS = 60.0
 
 
-def _identity(target, what, local):
-    """Two machines writing the same path may have a disk each; a Hub repo is one place for all of them."""
-    if not local:
-        return [what, "hub", str(target)]
+def _identity(target, what):
+    """Two machines writing the same path may have a disk each."""
     return [what, socket.gethostname(), os.path.realpath(os.path.abspath(os.fspath(target)))]
 
 
@@ -85,13 +84,14 @@ def _write(store, base, what, call, model):
             pass
 
 
-def _wait(store, base, what, local):
+def _wait(store, base, what, target):
+    """No time limit while the writer lives: merging and converting a large model takes long."""
     store.add(base + "/waiting", 1)
-    pause, writer = 0.05, None
+    pause, writer, say_at = 0.05, None, time.monotonic() + _SAY_AFTER_SECONDS
     while not store.check([base + "/result"]):
         if writer is None and store.check([base + "/writer"]):
             writer = json.loads(bytes(store.get(base + "/writer")))
-        if local and writer is not None and not _alive(writer["pid"]):
+        if writer is not None and not _alive(writer["pid"]):
             time.sleep(1.0)  # it may have left its result as its last act
             if store.check([base + "/result"]):
                 break
@@ -99,6 +99,11 @@ def _wait(store, base, what, local):
                 f"Unsloth: `{what}` runs on one process for all, and process {writer['rank']}, which was writing the "
                 "files, has ended before it finished. Look at its output for the reason."
             )
+        if writer is not None and time.monotonic() > say_at:
+            print(
+                f"Unsloth: waiting for process {writer['rank']}, which writes {target}.", flush = True
+            )
+            say_at = float("inf")
         time.sleep(pause)
         pause = min(pause * 1.5, 1.0)
     payload = _store_codec.decode(store.get(base + "/result"))
@@ -114,7 +119,6 @@ def export_once(
     what,
     call,
     model = None,
-    local = True,
 ):
     """Runs `call` on one process that asks for `target`; the others that ask for it return its result."""
     from . import tp_replica
@@ -124,8 +128,8 @@ def export_once(
         return call()
     store = tp_replica._store()
     if store is None:
-        return tp_replica.tp_world_push(what, call)
-    name = hashlib.sha256(json.dumps(_identity(target, what, local)).encode()).hexdigest()[:24]
+        return call()
+    name = hashlib.sha256(json.dumps(_identity(target, what)).encode()).hexdigest()[:24]
     root = f"unsloth_export/{name}"
     try:
         seen, latest = _SEEN.get(name, 0), store.add(root + "/latest", 0)
@@ -139,12 +143,15 @@ def export_once(
         if mine:
             store.set(base + "/writer", json.dumps({"rank": dist.get_rank(), "pid": os.getpid()}))
             store.add(root + "/latest", 1)
-    except (
-        Exception
-    ):  # the process that held the store has left, so nobody else is exporting with us
+    except Exception:
+        # The process that held the store has left, so nobody else is exporting with us.
         return call()
     _SEEN[name] = turn
     if mine:
+        if dist.get_rank():
+            print(
+                f"Unsloth: process {dist.get_rank()} writes {target} itself: process 0 did not ask for that folder "
+                f"within {_GRACE_SECONDS:.0f} seconds."
+            )
         return _write(store, base, what, call, model)
-    print(f"Unsloth: `{what}`: another process writes {target}, waiting for it.")
-    return _wait(store, base, what, local)
+    return _wait(store, base, what, target)
