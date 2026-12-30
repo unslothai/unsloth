@@ -750,7 +750,7 @@ def _continue_from_adapter(get_peft_model):
             if (getattr(config, key, None) or None) != (wanted[key] or None):
                 _refuse_other_lora(f"{key} is {getattr(config, key, None)}, not {wanted[key]}")
         if wanted["modules_to_save"] is None:
-            # Not named, so the adapter has it because of new tokens. A vocabulary with spare rows does not grow at load.
+            # Not named, so new tokens added it; a vocabulary with spare rows did not grow at load.
             table = getattr(encoder.get_input_embeddings(), "modules_to_save", ())
             if name in table:
                 encoder.get_base_model()._need_to_train_embeddings = True

@@ -19269,8 +19269,7 @@ def _embedding_leaves(names):
 
 
 def _own_embedding_names(model):
-    """Paths of the input embedding and the head where a model has neither `embed_tokens` nor `lm_head`:
-    BERT says word_embeddings, ModernBERT tok_embeddings, GPT-NeoX embed_in and embed_out. None = the usual name."""
+    """Paths of the embedding and the head if not called embed_tokens and lm_head (else None), and whether lm_head exists."""
     names, leaves = {}, set()
     # T5 also has its `shared` table as encoder.embed_tokens.
     for name, module in model.named_modules(remove_duplicate = False):
@@ -19297,7 +19296,7 @@ def _modules_for_new_tokens(
     modules_to_save,
     ensure_weight_tying = None,
 ):
-    """`modules_to_save` with what it misses to train new tokens, and whether PEFT must tie the head to the embedding."""
+    """`modules_to_save` with what new tokens need, and whether PEFT must tie the head to the embedding."""
     if modules_to_save is None:
         modules_to_save = []
     elif isinstance(modules_to_save, str):
