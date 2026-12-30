@@ -23,6 +23,7 @@ import {
   residentReloadTarget,
   rememberLoadedEngine,
   sendsEngine,
+  unusedOnNativeEngine,
   withEngineChoice,
 } from "../src/features/images/lib/engine-choice.ts";
 import { formatResolvedValue, resolvedBadge } from "../src/lib/resolved-precision.ts";
@@ -365,3 +366,53 @@ test("the Images page renders and sends the engine through the host filter", () 
   assert.match(source, /engineRequestField\(hostEngineChoice\(target && target === key \? choice : stored\[target\], hostStatus\)\)/);
   assert.doesNotMatch(source, /options=\{ENGINE_OPTIONS\}/);
 });
+
+const unusedList = { attention_backend: { sage: "The native engine (sd.cpp) does not use this setting." } };
+const nativeAuto = {
+  ...ggufOnDiffusers,
+  engine: "sd_cpp",
+  gguf_diffusers_allowed: true,
+  native_unused_settings: unusedList,
+  resolved: { engine: { source: "auto", requested: null } },
+};
+const nativePicked = { ...nativeAuto, resolved: { engine: { source: "explicit", requested: "sd_cpp" } } };
+
+test("settings are greyed only for a load that runs on the native engine", () => {
+  assert.equal(unusedOnNativeEngine(nativeAuto, "auto"), unusedList);
+  assert.equal(unusedOnNativeEngine(nativePicked, "sd_cpp"), unusedList);
+  // Choosing the other engine frees them at once, and choosing native takes them away.
+  assert.equal(unusedOnNativeEngine(nativePicked, "diffusers"), null);
+  const onPyTorch = { ...nativeAuto, engine: "diffusers" };
+  assert.equal(unusedOnNativeEngine(onPyTorch, "auto"), null);
+  assert.equal(unusedOnNativeEngine(onPyTorch, "sd_cpp"), unusedList);
+  // Back to Auto: the host chooses again.
+  assert.equal(unusedOnNativeEngine(nativePicked, "auto"), null);
+  assert.equal(unusedOnNativeEngine({ ...nativePicked, gguf_diffusers_allowed: false }, "diffusers"), unusedList);
+});
+
+test("a server pin decides, another model's load does not take the loaded one's list", () => {
+  assert.equal(unusedOnNativeEngine({ ...nativeAuto, engine_forced: "sd_cpp" }, "diffusers"), unusedList);
+  assert.equal(unusedOnNativeEngine({ ...nativeAuto, engine: "diffusers", engine_forced: "diffusers" }, "sd_cpp"), null);
+  assert.equal(unusedOnNativeEngine(nativeAuto, "auto", { otherModel: true }), null);
+  assert.equal(unusedOnNativeEngine(nativeAuto, "auto", { otherModel: true, withoutPyTorch: true }), unusedList);
+});
+
+test("with nothing loaded the server's list counts, and older servers grey nothing", () => {
+  assert.equal(unusedOnNativeEngine({ loaded: false, native_unused_settings: unusedList }, "auto"), unusedList);
+  assert.equal(unusedOnNativeEngine({ loaded: false }, "auto"), null);
+  assert.equal(unusedOnNativeEngine({ ...nativeAuto, native_unused_settings: undefined }, "auto"), null);
+  assert.equal(unusedOnNativeEngine(null, "auto"), null);
+});
+
+for (const path of ["features/images/images-page.tsx", "features/video/video-page.tsx"]) {
+  test(`${path}: every setting on the server's list is greyed and let go`, () => {
+    const src = readSrc(path);
+    const names = ["speed_mode", "attention_backend", "int8_attention", "transformer_cache"];
+    if (path.includes("images")) names.push("lora_fuse");
+    for (const name of names) {
+      assert.match(src, new RegExp(`withPrecisionDenials\\([^;]{0,400}unusedSettings\\?\\.${name},?\\s*\\)`), name);
+      assert.match(src, new RegExp(`useOfferedPrecision\\([^;]*, unusedSettings\\?\\.${name}(?:, asideFor)?\\);`), name);
+    }
+    assert.match(src, /const encoderDenials = unusedSettings\?\.text_encoder_quant \?\? activeEncoderDenials\(/);
+  });
+}
