@@ -40,11 +40,22 @@ def _collectives(dist):
         return None
 
 
-def _not_for_this_call(store, base, at):
+def _weights(model):
+    """Changes with every training step; the counter alone misses training that talks through other groups only."""
+    import torch
+    try:
+        trained = [p for p in getattr(model, "parameters", list)() if p.requires_grad]
+        return repr(sum(p.detach().sum(dtype = torch.float64).item() for p in trained))
+    except Exception:
+        return None
+
+
+def _not_for_this_call(store, base, at, model):
     """A finished export counts only when it surely was made at this line; one that still runs is waited for."""
     if not store.check([base + "/result"]):
         return False
-    return at is None or json.loads(bytes(store.get(base + "/writer")))["at"] != at
+    writer, weights = json.loads(bytes(store.get(base + "/writer"))), _weights(model)
+    return None in (at, weights) or (writer["at"], writer["weights"]) != (at, weights)
 
 
 def _alive(pid):
@@ -158,7 +169,7 @@ def export_once(
         deadline = time.monotonic() + (_GRACE_SECONDS if rank and not _ALONE else 0)
         while True:
             latest = store.add(root + "/latest", 0)
-            while turn <= latest and _not_for_this_call(store, f"{root}/{turn}", at):
+            while turn <= latest and _not_for_this_call(store, f"{root}/{turn}", at, model):
                 turn += 1
             if turn <= latest or time.monotonic() >= deadline:
                 break
@@ -166,7 +177,8 @@ def export_once(
         base = f"{root}/{turn}"
         mine = turn > latest and store.add(base + "/claim", 1) == 1
         if mine:
-            store.set(base + "/writer", json.dumps({"rank": rank, "pid": os.getpid(), "at": at}))
+            writer = {"rank": rank, "pid": os.getpid(), "at": at, "weights": _weights(model)}
+            store.set(base + "/writer", json.dumps(writer))
             store.add(root + "/latest", 1)
         store.add(f"{root}/seen/{rank}", turn - seen)
     except Exception:
