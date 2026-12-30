@@ -250,6 +250,7 @@ function indexPassage({ number, text }: NumberedPassage): IndexedPassage {
 const MIN_TERMS = 3;
 const MIN_SHARE = 0.7;
 const BOUND = /[<>≤≥]|\b(?:than|at least|at most|under|over|up to|minimum|maximum)\b/iu;
+const PREDICATE = /\s+(?:costs?|charges?|includes?|is|are|has|have|offers?)\s+/iu;
 
 function numericSupport(
   passage: IndexedPassage,
@@ -273,22 +274,29 @@ function numericSupport(
     const source = readFact(other);
     return source.pattern === claim.fact.pattern && !sameValue(source);
   });
-  // An interior quote may be qualified by a heading, e.g. "Previous pricing".
-  if (!conflict)
-    return currency && match === sentences[0] && phrasing(match.sentence) === phrase ? 1 : 0;
+  // A quote in a price history or a correction is not a standalone offer.
+  if (!conflict) {
+    if (!currency || match !== sentences[0] || phrasing(match.sentence) !== phrase) return 0;
+    return sentences.slice(1).every(({ sentence }) =>
+      /^\p{L}+\s+(?:costs?|charges?)\s+\p{Sc}\p{N}/iu.test(sentence)
+    ) ? 1 : 0;
+  }
 
-  const before = wanted.slice(0, wanted.indexOf(single)).filter((term) => term !== "currently");
-  const subject = before.slice(0, Math.max(1, before.length - 1));
-  const supported = sentences.some((entry, i) => {
-    const { sentence, found } = entry;
-    if (NEGATION.test(sentence)) return false;
-    if (!currency)
-      return entry !== match && wanted.every((term) => term === single || found.has(term));
-    if (!found.has(single) && (!HAS_NUMBER.test(sentence) || !sameValue(readFact(entry)))) return false;
-    const heading = /^(?:it|this)\s/i.test(sentence) && sentences[i - 1];
-    return subject.every((term) => found.has(term) || (heading && heading.found.has(term)));
-  });
-  return supported ? 0 : -1;
+  if (/^\p{L}/u.test(single)) {
+    return sentences.some((entry) => entry !== match && !NEGATION.test(entry.sentence) &&
+      wanted.every((term) => term === single || entry.found.has(term))) ? 0 : -1;
+  }
+
+  // A previous value is not a conflict unless the requested value names a different subject.
+  const subject = claim.fact.pattern.split(PREDICATE, 1)[0]!;
+  if (subject.includes("#")) return 0;
+  const names = terms(subject);
+  for (const entry of sentences) {
+    if (!entry.found.has(single) && (!HAS_NUMBER.test(entry.sentence) || !sameValue(readFact(entry)))) continue;
+    if (/^(?:it|this|they|these)\b/i.test(entry.sentence) || !PREDICATE.test(entry.sentence) ||
+        names.every((term) => entry.found.has(term))) return 0;
+  }
+  return -1;
 }
 
 function passageMatcher(

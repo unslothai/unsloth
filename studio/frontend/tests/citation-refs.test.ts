@@ -263,6 +263,13 @@ test("a single price needs support from the sentence shown on hover", () => {
 });
 
 test("a matching price cannot outweigh a better match for the plan", () => {
+  for (const [claim, current] of [
+    ["The Basic plan costs just $45 per month.", "The Basic plan is just $45 per month."],
+    ["The Basic plan includes 5 active users.", "Current Basic plan limits\nIt includes 5 active users."],
+  ]) {
+    const text = "Previous terms\n" + claim.replace("5", "3") + "\nCurrent terms\n" + current;
+    assert.equal(addMissingCitations(claim, [{ number: 1, text }]), claim + " [1]");
+  }
   const business = "The Small Business subscription plan costs $45 per month.";
   assert.equal(addMissingCitations(business, [
     { number: 1, text: business.replace("$45", "$25") },
