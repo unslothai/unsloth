@@ -3096,7 +3096,6 @@ function refuseToSend(chatIds: (string | null | undefined)[], pick: LocalPick | 
   throw new Error(`Not sent: ${reason}. Pick a model, then press Retry.`);
 }
 
-/** Another window, another device or the API can empty the server, and an open page is not told. */
 async function localModelIsGone(
   { params: { checkpoint }, activeGgufVariant, activeNativePathToken, loadedModels, loras, modelLoading }: ChatRuntimeState,
   signal: AbortSignal,
