@@ -7,6 +7,7 @@ import test from "node:test";
 import {
   AXIS_H,
   GROUP_H,
+  HEAD_LIFT,
   STACK_BELOW,
   TOP,
   barColumns,
@@ -38,12 +39,13 @@ test("labelled groups each get a heading band above their rows", () => {
     ],
     0,
   );
-  assert.deepEqual(l.headTops, [TOP, TOP + GROUP_H + 2 * ROW]);
+  const top = TOP - HEAD_LIFT;
+  assert.deepEqual(l.headTops, [top, top + GROUP_H + 2 * ROW]);
   assert.deepEqual(l.rowTops, [
-    [TOP + GROUP_H, TOP + GROUP_H + ROW],
-    [TOP + 2 * GROUP_H + 2 * ROW],
+    [top + GROUP_H, top + GROUP_H + ROW],
+    [top + 2 * GROUP_H + 2 * ROW],
   ]);
-  assert.equal(l.bottom, TOP + 2 * GROUP_H + 3 * ROW);
+  assert.equal(l.bottom, top + 2 * GROUP_H + 3 * ROW);
 });
 
 test("density tightens on the total row count, pending rows included", () => {
