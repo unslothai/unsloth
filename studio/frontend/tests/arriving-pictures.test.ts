@@ -18,6 +18,7 @@ type Hook = { busy: boolean; slots: string[]; note: string | null; pick: Pick; d
 function arriving(onLost?: () => void) {
   const cells: unknown[] = [];
   let at = 0;
+  const toasts: unknown[] = [];
   const reads = new Map<string, (url: string | null) => void>();
   const read = (name: string) => new Promise<string | null>((resolve) => reads.set(name, resolve));
   const { useArrivingPictures, arrivingNote } = loadWithStubs<{
@@ -51,7 +52,7 @@ function arriving(onLost?: () => void) {
       },
     },
     "@/lib/image-fit": { MAX_UPLOAD_IMAGE_SIDE: 4096 },
-    "@/lib/toast": { toast: { error: () => {} } },
+    "@/lib/toast": { toast: { error: (...said: unknown[]) => void toasts.push(said) } },
     "@/lib/utils": {},
   });
   const view = () => {
@@ -65,7 +66,7 @@ function arriving(onLost?: () => void) {
     reads.get(name)?.(url);
     await new Promise((resolve) => setTimeout(resolve, 0));
   };
-  return { view, got, pick, answer, arrivingNote };
+  return { view, got, pick, answer, arrivingNote, toasts };
 }
 
 const file = (name: string) => new File([], name);
@@ -267,6 +268,26 @@ test("the picture field hands its read to the page, or keeps the newest one itse
   const read = async () => "mine";
   await handler<Take>(ZONE, "take", scope)(read);
   assert.deepEqual([handed, got.length], [[read], 1]);
+});
+
+test("a read handed over by the picture field says why it failed, unless it was given up", async () => {
+  const { view, got, pick, toasts } = arriving();
+  const refuse = async () => Promise.reject(new Error("Try a JPEG or PNG."));
+  await pick("start", refuse);
+  assert.deepEqual(toasts, [["Could not read the image", { description: "Try a JPEG or PNG." }]]);
+  void pick("start", refuse);
+  view().drop();
+  await settled();
+  assert.deepEqual([toasts.length, got], [1, []]);
+});
+
+test("the same file can be picked again after Cancel", () => {
+  const picked: unknown[] = [];
+  const target = { files: ["cat.png"], value: "cat.png" };
+  passed<(e: unknown) => void>("components/image-dropzone.tsx", "input", "onChange", {
+    readFile: (one: unknown) => picked.push(one),
+  })({ target });
+  assert.deepEqual([picked, target.value], [["cat.png"], ""]);
 });
 
 test("Images: a picture added while the picture to work on still loads comes after it", async () => {

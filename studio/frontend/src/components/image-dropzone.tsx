@@ -292,7 +292,10 @@ export function ImageDropzone({
         type="file"
         accept="image/*"
         className="hidden"
-        onChange={(e) => readFile(e.target.files?.[0])}
+        onChange={(e) => {
+          readFile(e.target.files?.[0]);
+          e.target.value = "";
+        }}
       />
     </button>
   );
