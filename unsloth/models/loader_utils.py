@@ -4310,6 +4310,11 @@ def _enable_float8_tensor_backward(model: torch.nn.Module):
     for module in model.modules():
         if _is_torchao(module._parameters.get("weight")):
             module._apply = types.MethodType(_torchao_apply, module)
+            shown = getattr(module.__dict__.get("extra_repr"), "__func__", None)
+            if isinstance(shown, functools.partial):
+                shown.__name__ = (
+                    "extra_repr"  # quantize_ leaves it unnamed, and pickle refuses that
+                )
         if not runs_as_plain_linear(module):
             continue
         weight = getattr(module, "weight", None)

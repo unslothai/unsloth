@@ -437,7 +437,6 @@ def test_a_real_move_still_moves_the_weight_once(monkeypatch, layout):
 @LAYOUTS
 def test_a_placed_layer_can_still_be_saved_whole(monkeypatch, layout):
     model = _placed_model(monkeypatch, layout)
-    model[0].__dict__.pop("extra_repr", None)  # quantize_ adds a partial that pickle refuses
     assert "_unsloth_lora_add" in model[0].__dict__
     file = io.BytesIO()
     torch.save(model, file)
