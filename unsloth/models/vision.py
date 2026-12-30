@@ -3451,8 +3451,10 @@ def _from_pretrained_left_padded(loader, name, **kwargs):
 def _apply_whisper_prefix(processor):
     """transformers 4.57 ignores language and task where the repo has a tokenizer.json, and transformers 5 adds
     them to English-only models (eos 50256), which have none."""
+    from transformers import WhisperTokenizer, WhisperTokenizerFast
+
     tokenizer = getattr(processor, "tokenizer", None)
-    if not type(tokenizer).__name__.startswith("WhisperTokenizer"):
+    if not isinstance(tokenizer, (WhisperTokenizer, WhisperTokenizerFast)):
         return processor
     if tokenizer.eos_token_id == 50256:
         tokenizer.language = tokenizer.task = None

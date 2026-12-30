@@ -62,9 +62,14 @@ def test_other_processors_are_left_alone():
     from types import SimpleNamespace
 
     from unsloth.models.vision import _apply_whisper_prefix
+
+    class WhisperTokenizerOfRepoCode:
+        eos_token_id = 50256
+
     for processor in (
         None,
         SimpleNamespace(),
         SimpleNamespace(tokenizer = SimpleNamespace(eos_token_id = 50256)),
+        SimpleNamespace(tokenizer = WhisperTokenizerOfRepoCode()),
     ):
         assert _apply_whisper_prefix(processor) is processor
