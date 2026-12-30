@@ -3104,7 +3104,14 @@ def dense_denoiser_exceeds_host_ram(
         free = _allocatable_host_memory_mib() + int(reclaimable_host_mib)
     except Exception:  # noqa: BLE001 - unsized: nothing shows that the disk is read
         return False
-    if denoiser <= 0 or lockable is None or int8_mib > lockable:
+    if denoiser <= 0 or lockable is None:
+        return False
+    room = lockable
+    if torchao_stream_unpinned():
+        room = max(lockable, free)
+    elif torchao_stream_staged():
+        room = max(lockable, _pin_budget_after_unload_mib(reclaimable_host_mib, pageable = True) or 0)
+    if int8_mib > room:
         return False
     beside = companions if plan.offload_policy != OFFLOAD_GROUP and companions <= lockable else 0
     return denoiser + beside > free

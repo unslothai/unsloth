@@ -629,6 +629,7 @@ from utils.torch_warmup import (
     prewarm_quant_probe_if_image_models_exist,
     reset_background_warm,
     start_background_warm,
+    warm_media_imports_while_idle,
     warm_status,
 )
 from utils.cache_cleanup import (
@@ -962,6 +963,7 @@ def _post_warm_background_work(generation: Optional[int] = None) -> None:
         return
     if _ml_warmup_enabled("quantization"):
         prewarm_quant_probe_if_image_models_exist()
+    warm_media_imports_while_idle(lambda: _post_warm_retired(generation))
 
 
 def clear_compiled_cache_unless_shared(app: FastAPI) -> None:

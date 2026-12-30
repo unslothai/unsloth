@@ -3118,6 +3118,7 @@ export const sv = {
         datasetsDescription: "Förbered Datasets och dess beroenden för förhandsvisningar och bearbetning.",
         mediaLabel: "Bild- och videomodeller",
         mediaDescription: "Förbered Diffusers och delade modellberoenden.",
+        mediaAutomatic: "På automatiskt eftersom en bild- eller videomodell har lästs in under de senaste 14 dagarna.",
         advanced: "Avancerat",
         quantizationLabel: "Förkontroller för bildkvantisering",
         quantizationDescription: "Kontrollera stödet innan en kvantiserad bildmodell läses in för första gången. Kan tillfälligt öka RAM-användningen.",
@@ -9853,6 +9854,9 @@ export const sv = {
       updating: "Uppdaterar…",
     },
     deleteImpact: {
+      localCounting: "Kontrollerar vilka filer som hör till modellen…",
+      localFiles: "Filer som tas bort: {count} ({size})",
+      localKept: "Hör inte till modellen och blir kvar i mappen: {names}",
       namesPair: "{first} och {second}",
       namesMore: "{first}, {second} och {count} till",
       blocked: "Det här är delade resurser som {models} fortfarande behöver, så de kan inte tas bort än. Ta bort de modellerna först.",
