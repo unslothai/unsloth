@@ -15,7 +15,7 @@ import transformers
 from peft import LoraConfig, get_peft_model
 from unsloth.models import _mixed_adapters
 
-TARGETS = ["q_proj", "v_proj", "o_proj", "down_proj"]
+TARGETS = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
 EOS = [2, *range(3, 12)]  # several, so that rows end at different steps
 PROMPT = 9
 
@@ -358,3 +358,84 @@ def test_split_only_where_it_is_faster(model, monkeypatch):
     assert most([layer(1e9, Linear8bitLt)], on_card) == 0
     monkeypatch.setattr(torch.version, "hip", "7.1")
     assert most(card, on_card) == 1  # not timed on a Radeon yet
+
+
+def lora_on(
+    model,
+    targets,
+    names = ("default", "second"),
+):
+    for name in names:
+        config = LoraConfig(r = 2, target_modules = targets, task_type = "CAUSAL_LM")
+        if name == "default":
+            model = get_peft_model(model, config)
+        else:
+            model.add_adapter(name, config)
+    return model.eval()
+
+
+@pytest.fixture(scope = "module")
+def folder(tmp_path_factory):
+    config = transformers.LlamaConfig(
+        vocab_size = 96, hidden_size = 64, intermediate_size = 224, num_hidden_layers = 4, num_attention_heads = 4,
+        num_key_value_heads = 2, max_position_embeddings = 128, pad_token_id = 0, bos_token_id = 1, eos_token_id = 2,
+    )  # fmt: skip
+    path = str(tmp_path_factory.mktemp("llama"))
+    transformers.LlamaForCausalLM(config).save_pretrained(path)
+    return path
+
+
+@pytest.mark.parametrize("bits", [4, 16])
+@pytest.mark.parametrize("targets, kind", [
+    (TARGETS, "split"), ("all-linear", "split"), (["q_proj", "v_proj"], "mixed"), (TARGETS[:4], "mixed"),
+    (TARGETS[4:], "mixed"),
+], ids = ["default", "all-linear", "q and v", "attention", "mlp"])  # fmt: skip
+def test_a_lora_on_a_few_layer_types_stays_mixed(folder, split, bits, targets, kind):
+    kwargs = {}
+    if bits == 4:
+        pytest.importorskip("bitsandbytes")
+        kwargs["quantization_config"] = transformers.BitsAndBytesConfig(load_in_4bit = True)
+        kwargs["device_map"] = "cpu"
+    model = transformers.LlamaForCausalLM.from_pretrained(folder, **kwargs)
+    model = lora_on(model, targets)
+    layer = model.get_base_model().model.layers[0].self_attn.q_proj
+    layer = getattr(layer, "base_layer", layer)
+    assert type(layer).__name__ == ("Linear4bit" if bits == 4 else "Linear")
+    model.generate(**batch(2), adapter_names = ["default", "second"], **settings(max_new_tokens = 2))
+    assert split() == {"split": 0, "mixed": 0} | {kind: 1}
+    model.generate(**batch(2), adapter_names = ["second"] * 2, **settings(max_new_tokens = 2))
+    assert split()["split"] == 1 + (kind == "split"), "one adapter needs no routing at all"
+
+
+def test_only_the_adapters_of_the_call_count(folder):
+    model = transformers.LlamaForCausalLM.from_pretrained(folder)
+    model = lora_on(model, ["q_proj", "v_proj"], ["default", "second"])
+    for name in ("third", "fourth"):
+        model.add_adapter(name, LoraConfig(r = 2, target_modules = TARGETS, task_type = "CAUSAL_LM"))
+    covers = _mixed_adapters._covers_the_model
+    assert covers(model, {"third", "fourth", "__base__"}) and covers(model, {"third"})
+    assert not covers(model, {"default", "second", "__base__"})
+
+
+@pytest.mark.parametrize("name", ["Llama", "Gemma3", "Gemma4", "Qwen3_5", "Mistral3", "GptOss"])
+def test_our_default_lora_covers_the_language_model(monkeypatch, name):
+    """Real sizes without weights; a vision or audio tower has no LoRA when loaded as text."""
+    config = getattr(transformers, name + "Config", None)
+    if config is None:
+        pytest.skip(f"transformers {transformers.__version__} has no {name}")
+    kinds = ("ForConditionalGeneration", "ForCausalLM")
+    cls = next(
+        getattr(transformers, name + kind) for kind in kinds if hasattr(transformers, name + kind)
+    )
+    with torch.device("meta"):
+        model, few = cls(config()), cls(config())
+    stamps = dict(_saved_temp_tokenizer = None, _unsloth_new_model_path = True, max_seq_length = 128)
+    vars(model).update(stamps)  # as from_pretrained does
+    ready = staticmethod(lambda model, *args, **kwargs: model)  # it only prepares training
+    monkeypatch.setattr(unsloth.models.vision.FastBaseModel, "post_patch_model", ready)
+    model = unsloth.FastLanguageModel.get_peft_model(
+        model, r = 2, use_gradient_checkpointing = False, random_state = None
+    )
+    assert _mixed_adapters._covers_the_model(model, {"default"})
+    few = get_peft_model(few, LoraConfig(r = 2, target_modules = ["q_proj", "v_proj"]))
+    assert not _mixed_adapters._covers_the_model(few, {"default"})

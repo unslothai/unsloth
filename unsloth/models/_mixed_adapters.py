@@ -16,6 +16,9 @@ __all__ = ["patch_peft_mixed_batches"]
 # A mixed decode step costs PEFT's per-row routing in every LoRA layer, a split one a fast step per adapter.
 # Every split step reads the whole model, so a large one wins with fewer adapters: (adapters, new tokens for each).
 SMALL_MODEL, LARGE_MODEL, LARGE_BYTES = (8, 4), (4, 8), 3e9
+# A LoRA on fewer layers costs a mixed batch less, but a split step still reads the whole model.
+# Our default LoRA on a hybrid model (Qwen3.5) has 0.51 of the layers, one on the MLPs alone 0.43.
+LAYER_SHARE, WEIGHT_SHARE = 0.5, 0.7
 STATS = {"split": 0, "mixed": 0}
 _ROW_INPUTS = ("input_ids", "inputs", "attention_mask", "token_type_ids")
 _OTHER_INPUTS = ("generation_config", "tokenizer", "logits_to_keep", "num_logits_to_keep")
@@ -114,6 +117,44 @@ def _most_adapters(model, layers, ids, args, kwargs):
     return max(1, min(most, requested_new_tokens(model, args, kwargs) // tokens_each))
 
 
+def _language_layers(model):
+    """The text decoder's blocks, never a vision or audio tower's."""
+    for _ in range(8):
+        children = model._modules
+        if isinstance(children.get("layers"), torch.nn.ModuleList):
+            return children["layers"]
+        paths = ("model", "base_model", "transformer", "language_model", "text_model")
+        model = next((children[path] for path in paths if children.get(path) is not None), None)
+        if model is None:
+            break
+    return ()
+
+
+def _covers_the_model(model, names):
+    """Whether these adapters have LoRA on nearly all linear layers of the language model, as when timed."""
+    from peft.tuners.lora import LoraLayer
+
+    def weights(module):
+        if isinstance(module, torch.nn.Linear):
+            return module.in_features * module.out_features  # a 4-bit weight has another shape
+        return sum(weight.numel() for weight in module.parameters(False) if weight.dim() > 1)
+
+    names, layers, layers_with, size, size_with = names - {"__base__"}, 0, 0, 0, 0
+    todo = list(_language_layers(model))
+    while todo:
+        module = todo.pop()
+        if isinstance(module, LoraLayer):
+            base = module.get_base_layer()
+            share = sum(name in module.lora_A for name in names) / len(names)
+            layers, layers_with = layers + 1, layers_with + share
+            size, size_with = size + weights(base), size_with + share * weights(base)
+        else:
+            layers += isinstance(module, torch.nn.Linear)
+            size += weights(module)
+            todo.extend(module.children())
+    return layers_with >= LAYER_SHARE * layers > 0 and size_with >= WEIGHT_SHARE * size
+
+
 def _rows_per_adapter(model, args, kwargs):
     """{adapter: its rows} if one generate() per adapter gives what the mixed batch would, else None."""
     from peft import PeftModel
@@ -167,7 +208,9 @@ def _rows_per_adapter(model, args, kwargs):
             if "__base__" in module.active_adapters:
                 return None  # called from inside a mixed batch, whose hooks would route these rows
             layers.append(module.get_base_layer())
-    return rows if len(rows) <= _most_adapters(model, layers, ids, args, kwargs) else None
+    if len(rows) > _most_adapters(model, layers, ids, args, kwargs):
+        return None
+    return rows if len(rows) == 1 or _covers_the_model(model, set(rows)) else None
 
 
 @contextlib.contextmanager
