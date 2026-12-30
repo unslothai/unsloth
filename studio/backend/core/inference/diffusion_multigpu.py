@@ -745,6 +745,17 @@ def _smi_util_pct(ordinal: int) -> Optional[float]:
         return None
 
 
+def working_for_others(ordinal: int) -> bool:
+    """Whether a card this load does not run on computes. Read twice: a reading covers up to the last second."""
+    for wait_s in (0.0, _UTIL_SETTLE_S):
+        if wait_s:
+            time.sleep(wait_s)
+        util = _smi_util_pct(ordinal)
+        if util is None or float(util) <= idle_util_limit_pct():
+            return False
+    return True
+
+
 def best_secondary(
     selection: MultiGpuSelection,
     probes: Optional[dict[int, DeviceProbe]] = None,

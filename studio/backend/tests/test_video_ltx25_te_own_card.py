@@ -30,6 +30,7 @@ OOM = torch.OutOfMemoryError("CUDA out of memory")
 class _Selection:
     primary: int = 0
     secondaries: tuple = (1,)
+    automatic: bool = True
 
 
 STREAMED = SimpleNamespace(offload_policy = "streaming", stream_text_encoders = True)
@@ -47,6 +48,11 @@ def host(monkeypatch):
     monkeypatch.setattr(mg, "placement_decision", lambda pipe: SimpleNamespace(chosen = state.chosen))
     monkeypatch.setattr(mg, "models_kept_loaded", lambda: state.kept)
     monkeypatch.setattr(v25, "_cuda_device_uuid", lambda device: None)
+    monkeypatch.setattr(
+        mg, "_smi_util_pct", lambda ordinal: state.util.pop(0) if state.util else 0.0
+    )
+    monkeypatch.setattr(mg, "_UTIL_SETTLE_S", 0.001)
+    state.util = []
     return state
 
 
@@ -56,6 +62,20 @@ def _spare(plan = STREAMED, family = "ltx-2.5"):
 
 def test_the_encoder_gets_the_second_card_when_nothing_else_uses_it(host):
     assert _spare() == 1
+
+
+@pytest.mark.parametrize(
+    "util, automatic, card",
+    [
+        ([90.0, 85.0], True, None),  # a training runs there
+        ([90.0, 0.0], True, 1),  # one burst, for example the end of a chat answer
+        ([None], True, 1),
+        ([90.0, 90.0], False, 1),  # the user named the cards
+    ],
+)
+def test_a_card_that_works_for_another_job_is_left_alone(host, util, automatic, card):
+    host.selection, host.util = _Selection(automatic = automatic), list(util)
+    assert _spare() == card
 
 
 @pytest.mark.parametrize(
