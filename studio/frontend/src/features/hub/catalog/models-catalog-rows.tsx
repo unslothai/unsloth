@@ -58,6 +58,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { missingPartsHint, missingPartsLabel } from "../lib/missing-parts";
 import { paramLabelFromId } from "../lib/view-models";
 import type {
   CachedInventoryRow,
@@ -400,6 +401,7 @@ export function buildRowStatusTooltip({
   isAvailableOnDevice,
   isSharedAsset,
   partialRepoId,
+  missingHint,
   downloading = false,
   unsupported,
   unsupportedReason,
@@ -410,6 +412,7 @@ export function buildRowStatusTooltip({
   isAvailableOnDevice?: boolean;
   isSharedAsset?: boolean;
   partialRepoId?: string;
+  missingHint?: string | null;
   downloading?: boolean;
   unsupported?: boolean;
   unsupportedReason?: string | null;
@@ -437,6 +440,12 @@ export function buildRowStatusTooltip({
       <TooltipLegendRow key="downloading" toneClass={DOWNLOADING_DOT_CLASS}>
         Downloading <span className="font-medium">{partialRepoId}</span>.
         Progress is in the downloads panel.
+      </TooltipLegendRow>,
+    );
+  } else if (partialRepoId && missingHint) {
+    lines.push(
+      <TooltipLegendRow key="partial" toneClass="bg-status-warning">
+        {missingHint}
       </TooltipLegendRow>,
     );
   } else if (partialRepoId) {
@@ -686,12 +695,14 @@ export const InventoryRow = memo(function InventoryRow({
         : (row.repoId ?? row.loadId)
       : undefined;
   const downloading = Boolean(partialRepoId && row.downloading);
+  const missingLabel = missingPartsLabel(row);
   const tooltip = buildRowStatusTooltip({
     isGguf: showFormatDot && row.isGguf,
     isAdapter: showFormatDot && row.modelFormat === "adapter",
     isAvailableOnDevice: !row.partial,
     isSharedAsset: row.companionPrefetch,
     partialRepoId,
+    missingHint: missingPartsHint(row),
     downloading,
     unsupported,
     resourceLabel: isDataset ? "dataset" : "model",
@@ -775,6 +786,14 @@ export const InventoryRow = memo(function InventoryRow({
           aria-label="Verified Unsloth"
           className="hub-verified-badge size-3.5 shrink-0 text-verified"
         />
+      )}
+      {missingLabel && (
+        <>
+          <MetaDivider />
+          <span className="truncate" title={missingLabel}>
+            {missingLabel}
+          </span>
+        </>
       )}
     </span>
   );
@@ -980,6 +999,14 @@ export const InventoryRow = memo(function InventoryRow({
                 <>
                   <MetaDivider />
                   <span className="shrink-0 tabular-nums">{paramLabel}</span>
+                </>
+              )}
+              {missingLabel && (
+                <>
+                  <MetaDivider />
+                  <span className="truncate" title={missingLabel}>
+                    {missingLabel}
+                  </span>
                 </>
               )}
             </span>

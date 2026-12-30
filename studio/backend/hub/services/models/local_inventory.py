@@ -816,6 +816,8 @@ def _scan_hf_cache(
             and not gguf_partial
             and not has_gguf_variant_state
             and _hf_cache_contains_only_metadata(repo_dir)
+            # Its weights can lie in its FP8 / INT8 repository.
+            and not (active_cache and _prequant_stands_in(model_id, scan_path))
         ):
             continue
         if not rows:
@@ -883,8 +885,10 @@ def _scan_hf_cache(
             latest_snapshot
         )
         # A cached FP8/INT8 denoiser serves only loads by repo id, which needs the active cache.
-        stands_in = no_denoiser and active_cache and _prequant_stands_in(model_id, latest_snapshot)
-        if stands_in:
+        denoiser_absent = no_denoiser and not (
+            active_cache and _prequant_stands_in(model_id, latest_snapshot)
+        )
+        if no_denoiser and not denoiser_absent:
             # Without weights in this folder its rows are "unknown", a second entry beside the model's own.
             rows = [
                 row.model_copy(
@@ -900,7 +904,7 @@ def _scan_hf_cache(
                 for row in rows
             ]
         if not snapshot_partial and (
-            (no_denoiser and not stands_in)
+            denoiser_absent
             or hf_cache_scan.snapshot_is_encoder_companion(model_id, repo_dir, latest_snapshot)
         ):
             # Some denoiser shards on disk means a torn download: partial, but not flagged.
@@ -921,6 +925,11 @@ def _scan_hf_cache(
             updated_at = updated_at,
             active_cache = active_cache,
         )
+        if not snapshot_partial and not gguf_partial:
+            for row in rows:
+                row._scan_holds_parts = row.companion_prefetch or (
+                    row.partial and row.model_format == "unknown"
+                )
         found.extend(rows)
     return found
 
@@ -2186,11 +2195,58 @@ async def list_unsloth_models_response() -> LocalModelListResponse:
     return await _account_local_response(response)
 
 
+def _parts_with_their_model(models: List[LocalModelInfo]) -> List[LocalModelInfo]:
+    """A repository of FP8 files or other parts is no model of its own: beside its model it is no row, alone it says
+    what is missing."""
+    if not any(row._scan_holds_parts for row in models):
+        return models
+    try:
+        from hub.utils.companion_assets import _hosted_component_table
+        from hub.utils.model_part_repos import PartRepos
+
+        hosted = _hosted_component_table()
+
+        def holds_parts(row: LocalModelInfo) -> bool:
+            return row._scan_holds_parts and (row.model_id or "").strip().lower() in hosted
+
+        if not any(map(holds_parts, models)):
+            return models
+        parts = PartRepos(hf_cache_scan.all_hf_cache_scans())
+        listed = [
+            row.model_id
+            for row in models
+            if row.source == "hf_cache"
+            and row.model_id
+            and not row.companion_prefetch
+            and not holds_parts(row)
+        ]
+        kept = []
+        for row in models:
+            if holds_parts(row):
+                if parts.belongs_to(row.model_id, listed):
+                    continue
+                if not row.companion_prefetch:
+                    alone = parts.alone(row.model_id)
+                    row = row.model_copy(
+                        update = {
+                            "part_of": alone.part_of or None,
+                            "missing_parts": list(alone.missing),
+                        }
+                    )
+            kept.append(row)
+        return kept
+    except Exception as e:  # noqa: BLE001 -- without it the rows are only less clear
+        logger.warning("Could not match part repositories to their models: %s", scrub_paths(e))
+        return models
+
+
 async def _account_local_response(response):
-    if not _account_access().managed_account():
-        return response
-    models = await asyncio.to_thread(_account_access().filter_model_rows, response.models)
-    return response.model_copy(update = {"models": models})
+    models = response.models
+    if _account_access().managed_account():
+        # Before the parts: a model this account may not see does not hide them.
+        models = await asyncio.to_thread(_account_access().filter_model_rows, models)
+    models = await asyncio.to_thread(_parts_with_their_model, models)
+    return response if models is response.models else response.model_copy(update = {"models": models})
 
 
 @in_scan_memo

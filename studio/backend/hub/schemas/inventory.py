@@ -274,6 +274,8 @@ class LocalModelInfo(BaseModel):
     is_strata_ple: bool = False
     _scan_root: Optional[str] = PrivateAttr(None)
     _scan_model_id: Optional[str] = PrivateAttr(None)
+    # No download of this repository broke off, yet it is no whole model.
+    _scan_holds_parts: bool = PrivateAttr(False)
     _scan_native_context_length: Optional[int] = PrivateAttr(None)
     # {quant: capabilities}, keyed None for a standalone file
     _scan_chat_capabilities: dict[Optional[str], dict] = PrivateAttr(default_factory = dict)
@@ -374,6 +376,15 @@ class LocalModelInfo(BaseModel):
             "Pipeline repo holding only what a GGUF load borrowed (VAE, text encoder): partial "
             "for loading, not an unfinished download."
         ),
+    )
+    part_of: Optional[str] = Field(
+        None,
+        description = "The model whose files this repository holds, such as its FP8 weights, when "
+        "the rest of that model is not here",
+    )
+    missing_parts: List[Literal["model", "text_encoder", "vae", "settings"]] = Field(
+        default_factory = list,
+        description = "What part_of still needs before it can run",
     )
 
     @model_validator(mode = "after")
@@ -553,6 +564,9 @@ class DeleteCachedModelResponse(BaseModel):
     status: str
     repo_id: str
     variant: Optional[str] = None
+    also_deleted: Optional[List[str]] = Field(
+        None, description = "Repositories with this model's own files that went with it"
+    )
 
 
 class DeleteEngramTableResponse(BaseModel):
@@ -606,6 +620,11 @@ class DeleteImpactResponse(BaseModel):
     freeable_companions: List[CompanionAssetInfo] = Field(
         default_factory = list,
         description = "Shared assets that become orphaned by this delete and can then be removed",
+    )
+    own_parts: List[CachedCopyInfo] = Field(
+        default_factory = list,
+        description = "Repositories with this model's own files, such as its FP8 weights, that go "
+        "with it; their bytes are in reclaimed_bytes",
     )
     blocked_by: List[str] = Field(
         default_factory = list,

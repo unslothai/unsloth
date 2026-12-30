@@ -276,6 +276,10 @@ def _delete_impact_blocking(
     )
     retained: list[dict] = []
     freeable: list[dict] = []
+    own_parts: list[dict] = []
+    from hub.utils.model_part_repos import PartRepos
+
+    part_repos = PartRepos(scans)
     offerable = companion_assets.known_companion_base_ids()
     for base_key in sorted(own_bases):
         base_repos = by_id.get(base_key, [])
@@ -289,7 +293,19 @@ def _delete_impact_blocking(
             retained.append(entry)
         # Must match orphan_companions_response's offerability test, since this row points at that list.
         elif base_key in offerable and any(not _repo_holds_denoiser(r) for r in base_repos):
-            freeable.append(entry)
+            if part_repos.belongs_to(base_key, [repo_id, stored_id]):
+                # The list shows these files with the model, so they go with it.
+                own_parts += [
+                    {
+                        "repo_id": str(repo.repo_id),
+                        "size_bytes": _repo_blob_bytes(repo),
+                        "cache_path": str(Path(repo.repo_path)),
+                    }
+                    for repo in base_repos
+                    if not _repo_holds_denoiser(repo)
+                ]
+            else:
+                freeable.append(entry)
 
         # The orphan list is table-only, so never advertise a base known only by a recorded link.
     target_ids = [repo_id, stored_id]
@@ -302,7 +318,8 @@ def _delete_impact_blocking(
     return {
         "repo_id": repo_id,
         "variant": variant,
-        "reclaimed_bytes": reclaimed,
+        "reclaimed_bytes": reclaimed + sum(part["size_bytes"] for part in own_parts),
+        "own_parts": own_parts,
         "cache_path": cache_path,
         "retained_companions": retained,
         "freeable_companions": freeable,

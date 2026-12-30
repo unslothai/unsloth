@@ -132,6 +132,9 @@ export interface LocalModelInfo {
   partial_resumable?: boolean;
   /** Holds only a GGUF load's VAE or text encoder: not a download to continue. */
   companion_prefetch?: boolean;
+  /** The model whose FP8 files or other parts this repository holds, while the rest is not here. */
+  part_of?: string | null;
+  missing_parts?: ModelPart[];
   pipeline_tag?: string | null;
   task?: string | null;
   audio_type?: string | null;
@@ -141,6 +144,8 @@ export interface LocalModelInfo {
   library_name?: string | null;
   quant_method?: string | null;
 }
+
+export type ModelPart = "model" | "text_encoder" | "vae" | "settings";
 
 export type LocalArtifactKind =
   | "diffusers_pipeline"
@@ -413,6 +418,8 @@ export interface DeleteImpact {
   retained_companions: CompanionAssetInfo[];
   freeable_companions: CompanionAssetInfo[];
   blocked_by: string[];
+  /** The model's own FP8 files in other repositories: they go with it and count in reclaimed_bytes. */
+  own_parts?: CachedCopyInfo[];
   /** Copies that must be deleted with this one, in the order the server deletes them. */
   delete_with?: CachedCopyInfo[];
 }
