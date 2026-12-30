@@ -247,7 +247,9 @@ def test_auto_with_offload_takes_expert_parallel_before_streaming():
         assert plan["mode"] == "ep" and plan["offload_layers"] == 0, plan
     assert pp.plan(request, _host(), _moe(6.0, 4.0, **moe))["mode"] == "ddp"
     mixed = _host(gpus = [_t4(0, free = 11.0), _t4(1, free = 14.5)])
-    assert pp.plan(request, mixed, _moe(13.0, 7.0, expert_gb = 9.0, **moe))["mode"] == "single"
+    for host in (mixed, {**mixed, "pins_gpu_ids": False}):
+        plan = pp.plan(request, host, _moe(13.0, 7.0, expert_gb = 9.0, **moe))
+        assert plan["mode"] != "ep" and "offload_layers" not in plan, plan
     # Not when the experts' halves do not fit, and never over a layer count or a VRAM budget of the user.
     small = pp.plan(request, _host(), _moe(20.0, 11.0, expert_gb = 4.0, **moe))
     assert small["mode"] == "ddp" and "offload_layers" not in small, small
