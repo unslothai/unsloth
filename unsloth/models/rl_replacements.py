@@ -10590,10 +10590,12 @@ def grpo_trainer_compute_loss(function_name, function):
             _unsloth_grpo_defer_metric(
                 self, self._metrics[mode]["completion_length"], completion_length
             )
-            _unsloth_grpo_defer_metric(self, self._metrics[mode]["kl"], mean_kl)
+            if self.beta != 0.0:
+                _unsloth_grpo_defer_metric(self, self._metrics[mode]["kl"], mean_kl)
         else:
             _unsloth_grpo_defer_metric(self, self._metrics["completion_length"], completion_length)
-            _unsloth_grpo_defer_metric(self, self._metrics["kl"], mean_kl)
+            if self.beta != 0.0:
+                _unsloth_grpo_defer_metric(self, self._metrics["kl"], mean_kl)
         # Reuses the loss's entropy mean (set only if it scored entropies); no extra vocab pass.
         _entropy_mean = self.__dict__.pop("_unsloth_grpo_entropy_mean", None)
         if _entropy_mean is not None:
