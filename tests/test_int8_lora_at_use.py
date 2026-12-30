@@ -152,7 +152,9 @@ def test_codes_from_one_kernel(rows, cols, nested):
     assert AU.nf4_at_use_refusal(layer, layer.weight.device) is None
     state = AU.Int8NF4AtUseState(layer.weight, layer.weight.device)
     q, s = AU.nf4_codes(*state._packed())
-    dense = bnb.functional.dequantize_4bit(layer.weight.data, layer.weight.quant_state).float()
+    layer.weight.quant_state.dtype = torch.float32  # the true values: bf16 ones favour the codes made from them
+    dense = bnb.functional.dequantize_4bit(layer.weight.data, layer.weight.quant_state)
+    assert dense.dtype == torch.float32
     q0, s0 = IL.quantize_rotated_rows(dense.bfloat16())
     assert torch.allclose(s, s0, rtol = 0.01)
     assert (q.int() - q0.int()).abs().max() <= 1
