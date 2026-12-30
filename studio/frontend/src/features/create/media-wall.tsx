@@ -39,7 +39,7 @@ import { recordKind, recordTitle } from "@/features/audio/records/use-record";
 import { ClipArt, members } from "@/features/audio/simple/clip-list";
 import { useSeenSound } from "@/features/audio/simple/item-wave";
 import { Wave } from "@/features/audio/simple/wave";
-import { usePlayback } from "@/features/library/audio-playback";
+import { usePlaybackOf } from "@/features/library/audio-playback";
 import {
   downloadLibraryItems,
   editLibraryImage,
@@ -567,9 +567,8 @@ const WallTile = memo(function WallTile({
 function SoundTile({ item }: { item: LibraryItem }) {
   const items = useLibraryStore((s) => s.items);
   const all = useMemo(() => members(item, items), [item, items]);
-  const { track, playing, ended } = usePlayback();
+  const playback = usePlaybackOf(item.id);
   const [box, sound] = useSeenSound(item);
-  const loaded = track?.id === item.id && !ended;
   const length = item.audio?.durationS ?? item.media?.durationS ?? sound?.seconds ?? null;
   return (
     <span ref={box} className="absolute inset-0 block text-white">
@@ -578,8 +577,8 @@ function SoundTile({ item }: { item: LibraryItem }) {
       <Wave
         sound={sound}
         length={length}
-        loaded={loaded}
-        playing={loaded && playing}
+        loaded={playback !== "off"}
+        playing={playback === "playing"}
         height={64}
         name={recordTitle(item)}
         className="absolute! inset-x-4 top-[38%] -translate-y-1/2 [&>div:first-child]:opacity-55!"
