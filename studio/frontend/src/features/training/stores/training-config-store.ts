@@ -1921,7 +1921,16 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         },
         applyConfigPatch: (config: BackendModelConfig) => {
           const patch = mapBackendModelConfigToTrainingPatch(config);
-          if (patch.targetModules !== undefined) {
+          // A save writes an empty list for a preset's all-linear with a switch off.
+          const switchesPickLayers =
+            config.lora?.target_modules?.length === 0 &&
+            [
+              patch.finetuneVisionLayers,
+              patch.finetuneLanguageLayers,
+              patch.finetuneAttentionModules,
+              patch.finetuneMLPModules,
+            ].includes(false);
+          if (patch.targetModules !== undefined || switchesPickLayers) {
             _targetModulesEditGeneration += 1;
           }
           for (const key of LORA_PARAM_KEYS) {
@@ -1946,11 +1955,13 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               patch.trainOnCompletions !== undefined;
             return {
               ...patch,
-              // An empty list is what a save writes when the switches pick the layers.
-              ...(config.lora?.target_modules !== undefined &&
-              state.trainingMethod !== "cpt"
-                ? { targetModulesTyped: patch.targetModules !== undefined }
-                : {}),
+              ...(state.trainingMethod === "cpt"
+                ? {}
+                : patch.targetModules !== undefined
+                  ? { targetModulesTyped: true }
+                  : switchesPickLayers
+                    ? { targetModules: ["all-linear"], targetModulesTyped: false }
+                    : {}),
               ...(patch.packing !== undefined || patch.trainOnCompletions !== undefined
                 ? {
                     trainingToggleChoices: {

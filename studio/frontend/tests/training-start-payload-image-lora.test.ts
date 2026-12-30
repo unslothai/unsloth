@@ -155,10 +155,12 @@ test("a saved recipe trains the same layers when it is opened again", () => {
   const yaml = save();
   assert.match(yaml, /target_modules: \[\]/);
   assert.match(save(true), /all-linear/);
-  useTrainingConfigStore.setState(configFor({ targetModulesTyped: true }));
-  store().applyConfigPatch(parseYamlConfig(yaml));
-  assert.equal(store().finetuneMLPModules, false);
-  assert.deepEqual(start(), []);
+  for (const targetModules of [["all-linear"], ["q_proj"]]) {
+    useTrainingConfigStore.setState(configFor({ targetModules, targetModulesTyped: true }));
+    store().applyConfigPatch(parseYamlConfig(yaml));
+    assert.equal(store().finetuneMLPModules, false);
+    assert.deepEqual(start(), []);
+  }
   store().setFinetuneMLPModules(true);
   assert.deepEqual(start(), ["all-linear"]);
   assert.match(save(), /all-linear/);
