@@ -882,3 +882,25 @@ test("MCP set while the project is being read becomes the default only if the pr
     assert.equal(storage.get("unsloth_chat_mcp_enabled"), String(on), project);
   }
 });
+
+test("Research turned on after MCP while the project is being read stays the default", async (t) => {
+  const { useChatRuntimeStore: store } = await boot(t);
+  const { gate, settle } = await projectApps(t, store, { plain: null });
+  const state = store.getState;
+  const saved = () => ["mcp", "deep_research"].map((key) => storage.get(`unsloth_chat_${key}_enabled`));
+  for (const research of [true, false]) {
+    let release = () => {};
+    gate.hold = new Promise((resolve) => (release = resolve));
+    state().setActiveProjectId("plain");
+    state().resetDraftChatSettings();
+    if (!research) state().setDeepResearchEnabled(true);
+    state().setMcpEnabledForChat(true);
+    if (research) state().setDeepResearchEnabled(true);
+    release();
+    await settle();
+    assert.deepEqual(saved(), ["true", String(research)]);
+    state().setActiveProjectId(null);
+    state().resetDraftChatSettings();
+    state().setMcpEnabledForChat(false);
+  }
+});
