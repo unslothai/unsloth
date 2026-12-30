@@ -135,6 +135,7 @@ import {
 import { translate } from "@/i18n";
 import { GuidedTour, useGuidedTourController } from "@/features/tour";
 import { useImageDownloadConsent } from "@/features/images/image-download-consent";
+import { pickReleasedWhileNewest } from "@/features/images/lib/generate-gate";
 import {
   readNativeAttachmentFile,
   registerNativeAttachmentPath,
@@ -1124,6 +1125,7 @@ type PickRevert = {
   appliedGuidance?: number;
   modelSeeded?: boolean;
   familySeeded?: boolean;
+  size?: { former: [number, number]; applied: [number, number]; showFormer: () => void };
 };
 type VideoLoadAdvanced = Pick<
   VideoLoadRequest,
@@ -1295,14 +1297,18 @@ function VideoGenerator({
   // A preset chosen mid-download outlives the pick's defaults and rollback.
   const pickRecipeSuperseded = useRef<(() => boolean) | null>(null);
   const restoredClip = useRef<RestoredRecipe<VideoFileSettings & Pick<Partial<GalleryVideo>, "generator">> | null>(null);
+  const [pickOnTrial, setPickOnTrial] = useState(false);
   const revertPick = useCallback((r: PickRevert) => {
     setQuant(r.prev);
+    setPickOnTrial(false);
     if (restoredClip.current) restoredClip.current.step = "waiting";
     setPendingModelDefaults(null);
     // Equality cannot tell untouched from the same number chosen again.
     if (!pickRecipeSuperseded.current?.()) {
       setSteps((cur) => (cur === r.appliedSteps ? r.steps : cur));
       setGuidance((cur) => (cur === r.appliedGuidance ? r.guidance : cur));
+      const [width, height] = resolutionIntentRef.current;
+      if (r.size && width === r.size.applied[0] && height === r.size.applied[1]) r.size.showFormer();
     }
     if (r.modelSeeded != null) modelSeeded.current = r.modelSeeded;
     if (r.familySeeded != null) familySeeded.current = r.familySeeded;
@@ -1871,7 +1877,13 @@ function VideoGenerator({
     },
     [presetDurationOptions, presetFps, sizeLimits],
   );
+  // Until the load starts, the form's recipe is only on trial: a closed page comes back with the one before it.
+  const deferRecipeSave = useCallback(
+    () => pickOnTrial && busy !== "loading" && !pickRecipeSuperseded.current?.(),
+    [busy, pickOnTrial],
+  );
   const videoPresets = useMediaGenerationPresets({
+    deferRecipeSave,
     kind: "video",
     defaultParams: videoDefaultRecipe,
     currentParams: videoPresetParams,
@@ -1912,6 +1924,7 @@ function VideoGenerator({
       const model = { repoId, family: effectiveFamilyOverride };
       setPendingModelDefaults({ ...builtIn, model });
       if (revert) {
+        setPickOnTrial(true);
         revert.modelSeeded ??= modelSeeded.current;
         revert.familySeeded ??= familySeeded.current;
       }
@@ -1926,7 +1939,13 @@ function VideoGenerator({
       setGuidance(recommended.guidance);
       const savedSize: [number, number] | null =
         saved?.width && saved.height ? [saved.width, saved.height] : null;
-      if (savedSize) showResolution(savedSize);
+      if (savedSize) {
+        if (revert) {
+          const former = revert.size?.former ?? resolutionIntentRef.current;
+          revert.size = { former, applied: savedSize, showFormer: () => showResolution(former) };
+        }
+        showResolution(savedSize);
+      }
       if (revert) {
         revert.appliedSteps = recommended.steps;
         revert.appliedGuidance = recommended.guidance;
@@ -2499,6 +2518,7 @@ function VideoGenerator({
         setBusy(null);
         quantRevert.current?.commitRecipeClaim?.();
         quantRevert.current = null;
+        setPickOnTrial(false);
         return;
       }
       if (p.phase === "error") {
@@ -3134,6 +3154,13 @@ function VideoGenerator({
       let pickToastId = showPickToast();
       // Read before the await: a newer pick replaces quantRevert.
       const ownRevert = quantRevert.current;
+      const revertIfPageLeft = () => {
+        if (pick !== pickSeq.current || !pickReleasedWhileNewest(pickGuard, token)) return;
+        if (ownRevert && quantRevert.current === ownRevert) {
+          revertPick(ownRevert);
+          quantRevert.current = null;
+        }
+      };
       let incompatible: string | null = null;
       let incompatibleCode: string | null = null;
       try {
@@ -3159,6 +3186,7 @@ function VideoGenerator({
         // Report started so this superseded pick's `.then` spares the newer label.
         if (pick !== pickSeq.current || !owns()) {
           pickToast.dismiss(pickToastId);
+          revertIfPageLeft();
           return true;
         }
         setPlannedPrecisionOptions({
@@ -3189,7 +3217,10 @@ function VideoGenerator({
             noun: "videos",
             signal: consent.signal,
           });
-          if (consent.signal.aborted || pick !== pickSeq.current || !owns()) return true;
+          if (consent.signal.aborted || pick !== pickSeq.current || !owns()) {
+            revertIfPageLeft();
+            return true;
+          }
           if (!choice) {
             setPlannedPrecisionOptions(null);
             return false;
@@ -3216,6 +3247,7 @@ function VideoGenerator({
       }
       if (pick !== pickSeq.current || !owns()) {
         pickToast.dismiss(pickToastId);
+        revertIfPageLeft();
         return true;
       }
       if (incompatible) {
@@ -3237,7 +3269,7 @@ function VideoGenerator({
       }
       return handleLoadRef.current(repoId, opts, advanced, pickToastId);
     },
-    [stage, pickGuard, currentLoadAdvanced, pickToast, offerLoadAnyway, dismissLoadAnyway, requestConsent],
+    [stage, pickGuard, currentLoadAdvanced, pickToast, offerLoadAnyway, dismissLoadAnyway, requestConsent, revertPick],
   );
   const loadOrStageRef = useRef(loadOrStage);
   useEffect(() => {
@@ -3835,6 +3867,7 @@ function VideoGenerator({
   const dimOptions = useMemo(() => videoDimOptions(sizeLimits), [sizeLimits]);
   const applySize = (width: number, height: number, keepAspect = false) => {
     const size = fitVideoSize(width, height, sizeLimits);
+    if (quantRevert.current) quantRevert.current.size = undefined;
     resolutionChosen.current = true;
     restoredSizeRef.current = false;
     setSizePicked(true);

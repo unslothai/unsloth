@@ -4414,6 +4414,8 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
         # A plain transformers / PEFT model (not loaded through FastLanguageModel) has no for_training.
         if hasattr(self.model, 'for_training'):
             _use_gc = self.model._unsloth_gradient_checkpointing if hasattr(self.model, '_unsloth_gradient_checkpointing') else getattr(self.args, 'gradient_checkpointing', True)
+            # Set up without checkpointing: it is still True here only when the config asked for it by name.
+            if _use_gc is False: _use_gc = getattr(self.args, 'gradient_checkpointing', False)
             self.model.for_training(use_gradient_checkpointing=_use_gc)
             # Score held-out completions in the same mode as the loss, without disabling checkpointing.
             if mode == "eval":

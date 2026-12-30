@@ -3184,6 +3184,7 @@ export const vi = {
         datasetsDescription: "Chuẩn bị Datasets và các thư viện phụ thuộc để xem trước và xử lý dữ liệu.",
         mediaLabel: "Mô hình hình ảnh và video",
         mediaDescription: "Chuẩn bị Diffusers và các thư viện phụ thuộc dùng chung của mô hình.",
+        mediaAutomatic: "Tự động bật vì một mô hình hình ảnh hoặc video đã được tải trong 14 ngày qua.",
         advanced: "Nâng cao",
         quantizationLabel: "Kiểm tra trước lượng tử hóa hình ảnh",
         quantizationDescription: "Kiểm tra khả năng hỗ trợ trước lần đầu tải mô hình hình ảnh đã lượng tử hóa. Có thể tạm thời làm tăng mức sử dụng RAM.",
@@ -10006,6 +10007,9 @@ export const vi = {
       updating: "Đang cập nhật…",
     },
     deleteImpact: {
+      localCounting: "Đang kiểm tra các tệp thuộc mô hình này…",
+      localFiles: "Tệp sẽ bị xóa: {count} ({size})",
+      localKept: "Không thuộc mô hình này, vẫn ở lại trong thư mục: {names}",
       namesPair: "{first} và {second}",
       namesMore: "{first}, {second} và {count} mục khác",
       blocked: "Đây là các tài nguyên dùng chung mà {models} vẫn cần, nên chưa thể xóa. Hãy xóa các mô hình đó trước.",
