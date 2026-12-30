@@ -54,6 +54,8 @@ export const fr = {
       perSampleResults: "Résultats par échantillon ({count})",
       noSampleData: "Aucune donnée par échantillon disponible",
       noResults: "Aucun résultat de benchmark pour le moment",
+      noResultsHint:
+        "Lancez-en un pour voir le score du modèle, puis comparez-le aux autres ici.",
       noResponse: "(aucune réponse)",
       noValidResponse: "(aucune réponse valide)",
       question: "Question :",

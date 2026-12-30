@@ -193,6 +193,41 @@ def _as_text(value):
     return json.dumps(value, default = str)
 
 
+def _choice_view(s: dict) -> Optional[dict]:
+    """What a multiple-choice sample picked and what was right, in the choices' own words.
+
+    lm_eval only logs a (logprob, is_greedy) pair per choice. None when the pick can't be told, or
+    doesn't agree with the score (mc2 and mutual-information tasks weigh every choice)."""
+    args = s.get("arguments") or []
+    pairs = s.get("filtered_resps") or []
+    if len(pairs) < 2 or len(args) != len(pairs):
+        return None
+    if not all(isinstance(p, (list, tuple)) and p and isinstance(p[0], (int, float)) for p in pairs):
+        return None
+    if not all(isinstance(a, (list, tuple)) and len(a) > 1 and isinstance(a[1], str) for a in args):
+        return None
+    choices = [a[1].strip() for a in args]
+    if len(set(choices)) == 1:
+        # winogrande: the choice is in the context and every continuation is the same.
+        choices = [str(a[0]).strip() for a in args]
+    scores = [float(p[0]) for p in pairs]
+    if "acc_norm" in s:
+        scores = [x / max(1, len(c)) for x, c in zip(scores, choices)]
+    picked = choices[scores.index(max(scores))]
+    target = s.get("target")
+    if isinstance(target, str) and target.strip() not in choices and target.strip().isdigit():
+        target = int(target)
+    if isinstance(target, int) and 0 <= target < len(choices):
+        target = choices[target]
+    if not isinstance(target, str) or (picked == target.strip()) != _sample_correct(s):
+        return None
+    return {
+        "target": target.strip(),
+        "response": picked,
+        "raw_response": "\n".join(f"{c}: {p[0]:.2f}" for c, p in zip(choices, pairs)),
+    }
+
+
 def _headline_filter(data: dict, task_name: str) -> Optional[str]:
     results = data.get("results") or {}
     task_results = (data.get("groups") or {}).get(task_name) or results.get(task_name) or {}
@@ -223,12 +258,12 @@ def extract_samples(data: dict, task_name: str) -> list[dict]:
     for index, s in enumerate(task_samples):
         doc = s.get("doc", {})
         question = doc.get("question", "") if isinstance(doc, dict) else ""
-        if not question:
-            # Tasks like hellaswag have no "question" field; the rendered
-            # prompt is the context of the first request.
-            args = s.get("arguments") or []
-            first = args[0] if args else None
-            if isinstance(first, (list, tuple)) and first and isinstance(first[0], str):
+        args = s.get("arguments") or []
+        first = args[0] if args else None
+        if isinstance(first, (list, tuple)) and first and isinstance(first[0], str):
+            # The rendered prompt stands in where the doc has no question (hellaswag), or has a
+            # field by that name the model never saw (copa's is "cause" or "effect").
+            if not question or str(question).strip() not in first[0]:
                 question = first[0]
         target = s.get("target", "")
         filtered = s.get("filtered_resps", [])
@@ -253,6 +288,7 @@ def extract_samples(data: dict, task_name: str) -> list[dict]:
                 "correct": score is not None and score >= 1.0,
                 # f1, mc2 (truthfulqa_mc2's "acc") and the like give partial credit.
                 "score": score,
+                **(_choice_view(s) or {}),
             }
         )
     return samples

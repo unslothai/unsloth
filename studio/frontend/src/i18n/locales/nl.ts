@@ -1464,6 +1464,8 @@ export const nl = {
       perSampleResults: "Resultaten per sample ({count})",
       noSampleData: "Geen gegevens per sample beschikbaar",
       noResults: "Nog geen benchmarkresultaten",
+      noResultsHint:
+        "Voer er een uit om te zien hoe het model scoort en vergelijk het hier met andere.",
       noResponse: "(geen antwoord)",
       noValidResponse: "(geen geldig antwoord)",
       question: "Vraag:",

@@ -13,6 +13,7 @@ import {
   latestScores,
   metricValue,
   modelLabels,
+  modelName,
   modelsOf,
   scoreboardGroups,
 } from "../src/features/benchmark/lib/score-bars.ts";
@@ -79,10 +80,11 @@ test("scoreboard rows are percent with stderr as the whisker, clamped by the cha
 });
 
 test("a bar label keeps the quant whole when the name has to be cut", () => {
-  assert.equal(barLabel("Llama-3.2-1B-Instruct-GGUF:Q4_K_M"), "Llama-3.2-1B-Instruct-GGUF Q4_K_M");
-  const long = barLabel(`${"x".repeat(60)}:Q8_0`);
+  assert.equal(modelName("unsloth/Llama-3.2-1B-Instruct-GGUF:Q4_K_M"), "Llama-3.2-1B-Instruct \u00b7 Q4_K_M");
+  assert.equal(barLabel("Llama-3.2-1B-Instruct \u00b7 Q4_K_M"), "Llama-3.2-1B-Instruct \u00b7 Q4_K_M");
+  const long = barLabel(`${"x".repeat(60)} \u00b7 Q8_0`);
   assert.equal(long.length, 40);
-  assert.ok(long.endsWith("… Q8_0"));
+  assert.ok(long.endsWith("… \u00b7 Q8_0"));
   assert.equal(barLabel("y".repeat(50)).length, 40);
 });
 
@@ -122,8 +124,8 @@ test("two owners' same-named quants stay separate bars, labelled with the owner"
   ];
   const { groups, labels } = latestScores(both, 7);
   assert.deepEqual(groups[0].bars.map((b) => [b.run.id, b.label]), [
-    ["a", `unsloth/${quant}`],
-    ["b", `bartowski/${quant}`],
+    ["a", "unsloth/Qwen3-4B \u00b7 Q4_K_M"],
+    ["b", "bartowski/Qwen3-4B \u00b7 Q4_K_M"],
     ["c", "Other-Model"],
   ]);
   assert.equal(labels.size, 3);
@@ -134,6 +136,8 @@ test("two owners' same-named quants stay separate bars, labelled with the owner"
   assert.deepEqual(rows.map((r) => r.color), ["#1", "#2", "#3"]);
   assert.notEqual(rows[0].label, rows[1].label);
   assert.equal(modelLabels(["/a/m.gguf", "/b/m.gguf"]).get("/b/m.gguf"), "b/m.gguf");
+  // The GGUF and the original of one repo would both drop to the same name.
+  assert.equal(modelLabels(["o/m", "o/m-GGUF"]).get("o/m-GGUF"), "o/m-GGUF");
 });
 
 test("a run without the picked metric has no bar, not a similar metric's score", () => {

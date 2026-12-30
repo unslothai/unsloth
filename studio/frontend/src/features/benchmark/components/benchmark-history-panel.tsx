@@ -103,6 +103,9 @@ function formatStderr(m: BenchmarkRunMetric): string | null {
   return m.score >= 0 && m.score <= 1 ? (err * 100).toFixed(1) : String(Number(err.toPrecision(4)));
 }
 
+/** lm-eval's "acc,none" is the metric with no filter; a named filter is worth keeping. */
+const metricName = (name: string) => name.replace(/,none$/, "");
+
 function formatDate(iso: string): string {
   try {
     return new Date(iso).toLocaleDateString(undefined, {
@@ -349,6 +352,9 @@ function RunFacts({ detail }: { detail: BenchmarkRunDetail }) {
   const t = useT();
   const headline = runHeadline(detail, t("benchmark.history.accuracy"));
   const metrics = detail.metrics.filter(isDisplayMetric);
+  // A lone metric is the headline already, so only its error is left to say.
+  const [only] = metrics;
+  const error = metrics.length === 1 ? formatStderr(only) : null;
   return (
     <section className={cn(BENCH_CARD, "overflow-hidden")}>
       <div className="flex items-start justify-between gap-6 p-5">
@@ -357,7 +363,7 @@ function RunFacts({ detail }: { detail: BenchmarkRunDetail }) {
             {detail.task}
           </h3>
           <p
-            className="truncate text-ui-12p5 text-muted-foreground"
+            className="text-ui-12p5 text-muted-foreground"
             title={detail.model}
           >
             {modelName(detail.model)} · {formatDate(detail.created_at)}
@@ -368,11 +374,13 @@ function RunFacts({ detail }: { detail: BenchmarkRunDetail }) {
             {headline.pct != null ? `${headline.pct.toFixed(1)}%` : "–"}
           </span>
           <span className="text-ui-11p5 tabular-nums text-muted-foreground">
-            {[headline.label, headline.detail].filter(Boolean).join(" · ")}
+            {[metricName(headline.label), headline.detail, error && `±${error}`]
+              .filter(Boolean)
+              .join(" · ")}
           </span>
         </div>
       </div>
-      {metrics.length > 0 && (
+      {metrics.length > 1 && (
         <dl
           className={cn(
             "flex flex-wrap gap-x-5 gap-y-1 border-t px-5 py-3 text-ui-12 tabular-nums",
@@ -381,7 +389,7 @@ function RunFacts({ detail }: { detail: BenchmarkRunDetail }) {
         >
           {metrics.map((m) => (
             <div key={m.name} className="flex items-baseline gap-1.5">
-              <dt className="text-muted-foreground">{m.name}</dt>
+              <dt className="text-muted-foreground">{metricName(m.name)}</dt>
               <dd className="font-medium text-foreground">
                 {formatMetricValue(m)}
                 {m.score >= 0 && m.score <= 1 ? "%" : ""}
@@ -638,6 +646,7 @@ export function BenchmarkHistoryPanel() {
       <EmptyPanel
         icon={WorkHistoryIcon}
         title={t("benchmark.history.noResults")}
+        body={t("benchmark.history.noResultsHint")}
       />
     );
 

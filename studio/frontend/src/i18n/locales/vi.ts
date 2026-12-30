@@ -1452,6 +1452,8 @@ export const vi = {
       perSampleResults: "Kết quả theo từng mẫu ({count})",
       noSampleData: "Không có dữ liệu theo từng mẫu",
       noResults: "Chưa có kết quả benchmark nào",
+      noResultsHint:
+        "Chạy một bài đánh giá để xem điểm của mô hình, rồi so sánh với các mô hình khác tại đây.",
       noResponse: "(không có phản hồi)",
       noValidResponse: "(không có phản hồi hợp lệ)",
       question: "Câu hỏi:",

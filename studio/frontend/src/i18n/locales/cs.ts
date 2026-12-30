@@ -1453,6 +1453,8 @@ export const cs = {
       perSampleResults: "Výsledky po vzorcích ({count})",
       noSampleData: "Data po vzorcích nejsou k dispozici",
       noResults: "Zatím žádné výsledky benchmarků",
+      noResultsHint:
+        "Spusťte nějaký a uvidíte, jak si model vede. Pak ho tu můžete porovnat s ostatními.",
       noResponse: "(žádná odpověď)",
       noValidResponse: "(žádná platná odpověď)",
       question: "Otázka:",

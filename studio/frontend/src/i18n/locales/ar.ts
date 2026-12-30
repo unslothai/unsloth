@@ -54,6 +54,8 @@ export const ar = {
       perSampleResults: "نتائج كل عينة ({count})",
       noSampleData: "لا توجد بيانات عينات متاحة",
       noResults: "لا توجد نتائج اختبار بعد",
+      noResultsHint:
+        "شغّل اختبارًا لترى نتيجة النموذج، ثم قارنها بنتائج النماذج الأخرى هنا.",
       noResponse: "(لا توجد استجابة)",
       noValidResponse: "(لا توجد استجابة صالحة)",
       question: "السؤال:",

@@ -1445,6 +1445,8 @@ export const fa = {
       perSampleResults: "نتایج به تفکیک نمونه ({count})",
       noSampleData: "داده‌ای به تفکیک نمونه موجود نیست",
       noResults: "هنوز نتیجهٔ بنچمارکی وجود ندارد",
+      noResultsHint:
+        "یک بنچمارک اجرا کنید تا امتیاز مدل را ببینید، سپس آن را همین‌جا با مدل‌های دیگر مقایسه کنید.",
       noResponse: "(بدون پاسخ)",
       noValidResponse: "(بدون پاسخ معتبر)",
       question: "پرسش:",

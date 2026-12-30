@@ -54,6 +54,8 @@ export const zhCN = {
       perSampleResults: "逐样本结果 ({count})",
       noSampleData: "暂无逐样本数据",
       noResults: "暂无基准测试结果",
+      noResultsHint:
+        "运行一次基准测试即可查看模型得分，并在此与其他模型比较。",
       noResponse: "(无响应)",
       noValidResponse: "(无有效响应)",
       question: "问题：",

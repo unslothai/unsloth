@@ -365,7 +365,7 @@ export function BenchmarkPage({ evals }: { evals: EvalsModel }) {
           </SetupCard>
         )}
 
-        <div className="flex min-w-0 flex-col gap-4">
+        <div className="flex min-w-0 flex-col gap-4 self-stretch">
           {showPanel && !isRunning && <EvalRunNote onClose={handleClosePanel} />}
           <EvalScoreboard />
           <BenchmarkHistoryPanel />

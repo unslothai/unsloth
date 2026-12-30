@@ -1459,6 +1459,8 @@ export const es419 = {
       perSampleResults: "Resultados por muestra ({count})",
       noSampleData: "No hay datos por muestra disponibles",
       noResults: "Aún no hay resultados de benchmarks",
+      noResultsHint:
+        "Ejecuta uno para ver qué puntaje obtiene el modelo y luego compáralo aquí con otros.",
       noResponse: "(sin respuesta)",
       noValidResponse: "(sin respuesta válida)",
       question: "Pregunta:",

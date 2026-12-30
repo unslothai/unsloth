@@ -101,6 +101,46 @@ def test_samples_with_one_filter_are_untouched():
     assert len(samples) == 2 and all(s["correct"] for s in samples)
 
 
+def _choice_sample(target, logprobs, **metrics):
+    prompt = "The man turned on the faucet therefore"
+    conts = [" the toilet filled with water.", " water flowed from the spout."]
+    return {
+        "doc_id": 0,
+        "doc": {"question": "effect"},
+        "target": target,
+        "arguments": [(prompt, c) for c in conts],
+        "resps": [[(x, False)] for x in logprobs],
+        "filtered_resps": [(x, False) for x in logprobs],
+        **metrics,
+    }
+
+
+def _one(sample):
+    (row,) = extract_samples({"results": {"copa": {"acc,none": 1.0}}, "samples": {"copa": [sample]}}, "copa")
+    return row
+
+
+@pytest.mark.parametrize("target", [" water flowed from the spout.", 1, "1"])
+def test_a_multiple_choice_sample_reads_as_its_choices(target):
+    row = _one(_choice_sample(target, [-22.5, -25.5], acc = 0.0))
+    assert row["question"] == "The man turned on the faucet therefore"
+    assert row["response"] == "the toilet filled with water."
+    assert row["target"] == "water flowed from the spout."
+    assert row["raw_response"].splitlines()[0] == "the toilet filled with water.: -22.50"
+    assert row["correct"] is False
+
+
+def test_a_length_normalised_score_picks_by_the_normalised_logprob():
+    sample = _choice_sample(0, [-29.0, -28.5], acc = 0.0, acc_norm = 1.0)
+    row = _one(sample)
+    assert row["correct"] and row["response"] == row["target"] == "the toilet filled with water."
+
+
+def test_a_pick_that_disagrees_with_the_score_keeps_the_logged_pairs():
+    row = _one(_choice_sample(0, [-22.5, -25.5], acc = 0.4))
+    assert row["response"] == "[[-22.5, false], [-25.5, false]]"
+
+
 @pytest.mark.parametrize("suffix", ["", "_a1b2c3"])
 def test_a_run_is_dated_from_its_id(suffix):
     data = {"results": {"copa": {"acc,none": 0.8}}, "configs": {"copa": {}}}

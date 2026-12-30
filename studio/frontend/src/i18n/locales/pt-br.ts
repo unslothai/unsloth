@@ -54,6 +54,8 @@ export const ptBR = {
       perSampleResults: "Resultados por amostra ({count})",
       noSampleData: "Nenhum dado por amostra disponível",
       noResults: "Ainda não há resultados de benchmark",
+      noResultsHint:
+        "Execute um para ver a pontuação do modelo e depois compare-o com outros aqui.",
       noResponse: "(sem resposta)",
       noValidResponse: "(sem resposta válida)",
       question: "Pergunta:",

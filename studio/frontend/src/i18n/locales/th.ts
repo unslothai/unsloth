@@ -1400,6 +1400,8 @@ export const th = {
       perSampleResults: "ผลลัพธ์รายตัวอย่าง ({count})",
       noSampleData: "ไม่มีข้อมูลรายตัวอย่าง",
       noResults: "ยังไม่มีผลเบนช์มาร์ก",
+      noResultsHint:
+        "รันเบนช์มาร์กเพื่อดูคะแนนของโมเดล แล้วเปรียบเทียบกับโมเดลอื่นได้ที่นี่",
       noResponse: "(ไม่มีคำตอบ)",
       noValidResponse: "(ไม่มีคำตอบที่ถูกต้อง)",
       question: "คำถาม:",

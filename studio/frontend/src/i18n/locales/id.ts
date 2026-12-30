@@ -1453,6 +1453,8 @@ export const id = {
       perSampleResults: "Hasil per sampel ({count})",
       noSampleData: "Tidak ada data per sampel",
       noResults: "Belum ada hasil benchmark",
+      noResultsHint:
+        "Jalankan satu untuk melihat skor model, lalu bandingkan dengan model lain di sini.",
       noResponse: "(tidak ada respons)",
       noValidResponse: "(tidak ada respons yang valid)",
       question: "Pertanyaan:",

@@ -1396,6 +1396,8 @@ export const zhTW = {
       perSampleResults: "各樣本結果（{count}）",
       noSampleData: "沒有可用的各樣本資料",
       noResults: "尚無基準測試結果",
+      noResultsHint:
+        "執行一次基準測試即可查看模型得分，並在此與其他模型比較。",
       noResponse: "（無回應）",
       noValidResponse: "（無有效回應）",
       question: "問題：",

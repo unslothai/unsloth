@@ -54,6 +54,8 @@ export const ko = {
       perSampleResults: "샘플별 결과 ({count})",
       noSampleData: "샘플별 데이터가 없습니다",
       noResults: "아직 벤치마크 결과가 없습니다",
+      noResultsHint:
+        "벤치마크를 실행하면 모델의 점수가 여기에 표시되고 다른 모델과 비교할 수 있습니다.",
       noResponse: "(응답 없음)",
       noValidResponse: "(유효한 응답 없음)",
       question: "질문:",

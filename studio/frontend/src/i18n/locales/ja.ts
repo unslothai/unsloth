@@ -55,6 +55,8 @@ export const ja = {
       perSampleResults: "サンプルごとの結果 ({count})",
       noSampleData: "サンプルごとのデータはありません",
       noResults: "ベンチマーク結果はまだありません",
+      noResultsHint:
+        "ベンチマークを実行するとモデルのスコアがここに表示され、ほかのモデルと比較できます。",
       noResponse: "(応答なし)",
       noValidResponse: "(有効な応答なし)",
       question: "質問:",

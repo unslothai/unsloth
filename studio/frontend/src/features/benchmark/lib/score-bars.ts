@@ -8,32 +8,36 @@ import type { BenchmarkRunSummary } from "../api/benchmark-api";
 
 export const ACCURACY = "__accuracy__";
 
+/** "repo-GGUF:Q8_0" the way Config sweeps writes it: "repo · Q8_0". */
+const pretty = (name: string): string =>
+  name.replace(/-GGUF(?=:|$)/i, "").replace(/:(?=[^:]+$)/, " · ");
+
+const tail = (model: string, n: number): string =>
+  model.split(/[\\/]/).filter(Boolean).slice(-n).join("/") || model;
+
 export function modelName(model: string): string {
-  return model.split(/[\\/]/).filter(Boolean).pop() ?? model;
+  return pretty(tail(model, 1));
 }
 
 /** Each model's short name, plus its owner (or parent folder) where two would read the same. */
 export function modelLabels(models: string[]): Map<string, string> {
-  const tail = (m: string, n: number) =>
-    m.split(/[\\/]/).filter(Boolean).slice(-n).join("/") || m;
   const out = new Map<string, string>();
   for (const m of models) {
     const clash = (n: number) =>
-      models.some((o) => o !== m && tail(o, n) === tail(m, n));
-    out.set(m, !clash(1) ? tail(m, 1) : !clash(2) ? tail(m, 2) : m);
+      models.some((o) => o !== m && pretty(tail(o, n)) === pretty(tail(m, n)));
+    out.set(m, !clash(1) ? modelName(m) : !clash(2) ? pretty(tail(m, 2)) : m);
   }
   return out;
 }
 
-/** The model as a bar label: the quant ("repo:Q8_0") never truncates, so two quants stay told apart. */
-export function barLabel(model: string, max = 40): string {
-  const cut = model.lastIndexOf(":");
-  const name = cut > 0 ? model.slice(0, cut) : model;
-  const quant = cut > 0 ? model.slice(cut + 1) : "";
-  const room = quant ? max - quant.length - 1 : max;
+/** A label cut to fit a bar: the quant after the last " · " or ":" never is, so two stay told apart. */
+export function barLabel(label: string, max = 40): string {
+  const [, name = label, sep = "", quant = ""] =
+    /^(.*)( \u00b7 |:)([^:]+)$/.exec(label) ?? [];
+  const room = quant ? max - quant.length - sep.length : max;
   const short =
     name.length > room ? `${name.slice(0, Math.max(1, room - 1))}…` : name;
-  return quant ? `${short} ${quant}` : short;
+  return `${short}${sep}${quant}`;
 }
 
 function parseStderr(s: string | null | undefined): number | null {

@@ -51,6 +51,8 @@ export const it = {
       perSampleResults: "Risultati per campione ({count})",
       noSampleData: "Nessun dato per campione disponibile",
       noResults: "Ancora nessun risultato di benchmark",
+      noResultsHint:
+        "Eseguine uno per vedere il punteggio del modello, poi confrontalo qui con gli altri.",
       noResponse: "(nessuna risposta)",
       noValidResponse: "(nessuna risposta valida)",
       question: "Domanda:",

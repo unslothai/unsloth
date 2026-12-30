@@ -51,6 +51,8 @@ export const sv = {
       perSampleResults: "Resultat per exempel ({count})",
       noSampleData: "Inga data per exempel finns",
       noResults: "Inga benchmarkresultat än",
+      noResultsHint:
+        "Kör ett för att se hur modellen klarar sig och jämför den sedan med andra här.",
       noResponse: "(inget svar)",
       noValidResponse: "(inget giltigt svar)",
       question: "Fråga:",

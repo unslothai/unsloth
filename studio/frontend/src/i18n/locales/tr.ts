@@ -1447,6 +1447,8 @@ export const tr = {
       perSampleResults: "Örnek başına sonuçlar ({count})",
       noSampleData: "Örnek başına veri yok",
       noResults: "Henüz kıyaslama sonucu yok",
+      noResultsHint:
+        "Modelin puanını görmek için bir tane çalıştırın, ardından burada diğerleriyle karşılaştırın.",
       noResponse: "(yanıt yok)",
       noValidResponse: "(geçerli yanıt yok)",
       question: "Soru:",

@@ -1460,6 +1460,8 @@ export const pl = {
       perSampleResults: "Wyniki dla poszczególnych próbek ({count})",
       noSampleData: "Brak danych dla poszczególnych próbek",
       noResults: "Brak wyników benchmarków",
+      noResultsHint:
+        "Uruchom jeden, aby zobaczyć wynik modelu, a potem porównaj go tutaj z innymi.",
       noResponse: "(brak odpowiedzi)",
       noValidResponse: "(brak prawidłowej odpowiedzi)",
       question: "Pytanie:",

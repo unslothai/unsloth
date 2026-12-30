@@ -54,6 +54,8 @@ export const he = {
       perSampleResults: "תוצאות לפי דגימה ({count})",
       noSampleData: "אין נתונים לפי דגימה",
       noResults: "עדיין אין תוצאות בנצ'מרק",
+      noResultsHint:
+        "הריצו מבחן אחד כדי לראות את הציון של המודל, ואז השוו אותו כאן לאחרים.",
       noResponse: "(אין תשובה)",
       noValidResponse: "(אין תשובה תקינה)",
       question: "שאלה:",

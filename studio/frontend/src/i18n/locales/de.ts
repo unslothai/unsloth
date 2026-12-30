@@ -54,6 +54,8 @@ export const de = {
       perSampleResults: "Ergebnisse pro Beispiel ({count})",
       noSampleData: "Keine Daten pro Beispiel verfügbar",
       noResults: "Noch keine Benchmark-Ergebnisse",
+      noResultsHint:
+        "Starte einen Benchmark, um zu sehen, wie das Modell abschneidet, und vergleiche es hier mit anderen.",
       noResponse: "(keine Antwort)",
       noValidResponse: "(keine gültige Antwort)",
       question: "Frage:",
