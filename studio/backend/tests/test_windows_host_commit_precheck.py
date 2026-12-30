@@ -588,7 +588,10 @@ class TestWayOut:
                 commit_headroom_mib = int(room_gb * _MIB),
             )
 
-        return backend._windows_commit_way_out(cmd, [(0, free_mib)], env, refusal), refusal(cmd)
+        way_out = backend._windows_commit_way_out(
+            cmd, [(0, free_mib)], env, refusal, avail_mib = int(ram_gb * _MIB)
+        )
+        return way_out, refusal(cmd)
 
     def test_a_smaller_kv_cache_starts_where_f16_is_refused(self, monkeypatch):
         (cmd, note), refused = self._run(monkeypatch, 23, ram_gb = 17.8)
@@ -634,13 +637,24 @@ class TestWayOut:
         (cmd, note), _ = self._run(monkeypatch, 17, "-c", "524288", ctx = 8192)
         assert cmd is None and "context of 262,144 tokens would fit" in note
 
-    @pytest.mark.parametrize("unmapped, need_gb", [((), 22.3), (("--load-mode", "none"), 34.9)])
-    def test_what_the_card_cannot_take_counts_in_ram(self, monkeypatch, unmapped, need_gb):
-        # 16 GB of weights and 17 GB of KV cache on 7 GB: the KV cache of the layers in RAM is charged.
+    @pytest.mark.parametrize(
+        "mode, card_gb, ram_gb, need_gb",
+        [((), 8, 17.8, 22.3), (("--load-mode", "none"), 4, 35, 34.9)],
+    )
+    def test_what_the_card_cannot_take_counts_in_ram(
+        self, monkeypatch, mode, card_gb, ram_gb, need_gb
+    ):
+        # 16 GB of weights (mapped ones are free) and 17 GB of KV cache; 1 GB of the card stays free.
         for room, fits in ((need_gb - 0.2, False), (need_gb + 0.2, True)):
             (cmd, _), refused = self._run(
-                monkeypatch, room, *unmapped, ram_gb = 20 if unmapped else 17.8
+                monkeypatch, room, *mode, free_mib = card_gb * _MIB, ram_gb = ram_gb
             )
+            assert refused and (cmd is not None) is fits
+
+    def test_what_the_card_cannot_take_must_fit_in_free_ram(self, monkeypatch):
+        # 13.4 GB of KV cache in RAM, and 2 GB stay free.
+        for ram, fits in ((12, False), (15.2, False), (15.6, True)):
+            (cmd, _), refused = self._run(monkeypatch, 40, ram_gb = ram)
             assert refused and (cmd is not None) is fits
 
     def test_the_switch_keeps_f16(self, monkeypatch):

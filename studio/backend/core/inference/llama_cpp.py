@@ -35859,6 +35859,7 @@ class LlamaCppBackend:
         env: Mapping[str, str],
         refusal: Callable[[list[str]], Optional[str]],
         *,
+        avail_mib: Optional[int] = None,
         auto_unmapped: bool = False,
     ) -> tuple[Optional[list[str]], str]:
         """For a refused launch: its argv with a q8_0 KV cache where that fits (and a notice), else what would fit."""
@@ -35874,13 +35875,16 @@ class LlamaCppBackend:
             // 1024**2
         )
 
-        def need_mib(argv: list[str]) -> Optional[int]:
+        if avail_mib is None:
+            avail_mib = self._available_system_memory_mib()
+
+        def price(argv: list[str]) -> Optional[tuple[int, int]]:
             # Windows charges GPU memory to commit too. The free memory read here is already net of other programs.
             hidden = getattr(self, "_amd_others_fit_mib", 0)
             target = fit_target_margin_in(argv, env) if hidden else None
             if target is not None and target > hidden:
                 argv = [*argv, "--fit-target", str(int(target - hidden))]
-            priced = self._windows_launch_commit_bytes(
+            return self._windows_launch_commit_bytes(
                 argv,
                 gpus,
                 env,
@@ -35888,11 +35892,18 @@ class LlamaCppBackend:
                 price_gpu = True,
                 price_displaced = True,
             )
-            return priced and sum(priced) // 1024**2 + sidecar_mib + _WINDOWS_SERVER_COMMIT_MIB
+
+        def need_mib(priced: tuple[int, int]) -> int:
+            return sum(priced) // 1024**2 + sidecar_mib + _WINDOWS_SERVER_COMMIT_MIB
 
         def fits(argv: list[str]) -> bool:
-            need = need_mib(argv)
-            return bool(need) and need <= room and refusal(argv) is None
+            priced = price(argv)
+            return (
+                priced is not None
+                and need_mib(priced) <= room
+                and self._windows_host_commit_refusal_message(priced[0], avail_mib, None) is None
+                and refusal(argv) is None
+            )
 
         small = None
         typed = _extra_args_set_any_flag(cmd, _CACHE_TYPE_K_FLAGS | _CACHE_TYPE_V_FLAGS) or any(
@@ -35920,8 +35931,9 @@ class LlamaCppBackend:
                 note = f" A context of {shorter:,} tokens would fit."
                 break
             shorter = shorter // 2 // 256 * 256
-        need = need_mib(small or cmd)
-        if need and need > room:
+        priced = price(small or cmd)
+        need = need_mib(priced) if priced else 0
+        if need > room:
             # With more commit the plan also puts more on the card.
             gb = math.ceil((need - room) / 1024) + 4
             pagefile = _windows_pagefile_state()
@@ -66244,6 +66256,10 @@ class LlamaCppBackend:
                         )
 
                 # Past the Windows commit limit a load fails uncleanly, so refuse before spawn; card-less hosts only get warned.
+                _commit_avail_mib = (
+                    sys.maxsize if _pageable_note == _UNMAPPED_KEPT_NOTE else _preflight_avail_mib
+                )
+
                 def _commit_refusal(argv: list) -> Optional[str]:
                     return self._windows_host_commit_refusal(
                         argv,
@@ -66251,9 +66267,7 @@ class LlamaCppBackend:
                         env,
                         child_has_no_gpu = _child_has_no_gpu
                         and (not _cpu_build or bool(_unusable_gpus)),
-                        avail_mib = sys.maxsize
-                        if _pageable_note == _UNMAPPED_KEPT_NOTE
-                        else _preflight_avail_mib,
+                        avail_mib = _commit_avail_mib,
                         auto_unmapped = _launch_auto_unmapped,
                         shared_gpu_ids = _shared_gpu_ids,
                         integrated_gpu_ids = _vulkan_igpu_ids,
@@ -66266,6 +66280,7 @@ class LlamaCppBackend:
                         _reachable_gpus,
                         env,
                         _commit_refusal,
+                        avail_mib = _commit_avail_mib,
                         auto_unmapped = _launch_auto_unmapped,
                     )
                     if _q8_cmd is not None:
