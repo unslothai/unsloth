@@ -132,8 +132,10 @@ def _local_norm(base, A, B, scaling, dtype):
             return norm
         W = dora._traced_base_weight(base, probe)
         if W is None:
-            from peft.tuners.lora import dora as peft_dora
-            W = peft_dora.dequantize_module_weight(base)
+            from peft.utils.integrations import dequantize_bnb_weight
+
+            # Not dequantize_module_weight: on the CPU it replaces the parameter, and the layout on it is lost.
+            W = dequantize_bnb_weight(weight)
         if W.dtype in dora._HALF:
             W = W.to(dtype) if half is not None else W
             return dora._dora_weight_norm(W, A, B, base, scaling, dtype)
