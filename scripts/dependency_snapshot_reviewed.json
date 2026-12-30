@@ -491,6 +491,24 @@
       ]
     },
     {
+      "file": "studio/backend/core/_triton_guard.py",
+      "code": "f'triton-windows>={floor},<{x64.group(2)}'",
+      "reason": "A command for the user; _triton_windows_spec, one range per torch release.",
+      "versions_from": "studio/backend/core/_msvc_env.py",
+      "packages": [
+        "triton-windows<3.7",
+        "triton-windows>=3.7,<3.8",
+        "triton-windows>=3.8,<3.9",
+        "triton-windows>=3.9,<3.10",
+        "triton-windows>=3.8.0.post28"
+      ]
+    },
+    {
+      "file": "studio/backend/core/_triton_guard.py",
+      "code": "line.split(';')",
+      "reason": "A command for the user, with the triton the installed torch pins, for ROCm from AMD's or PyTorch's index."
+    },
+    {
       "file": "studio/backend/core/inference/cosmos_guardrail_install.py",
       "code": "shutil.which('uv')",
       "reason": "Where uv is; the packages are read in install_command."
