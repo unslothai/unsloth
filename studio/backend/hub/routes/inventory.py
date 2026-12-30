@@ -518,7 +518,7 @@ async def delete_cached_model(
     current_subject: str = Depends(get_current_subject),
 ):
     # `cache_ref` is an API-key caller's only id for a copy; omitting it hits the active root.
-    return await deletion.delete_cached_model_response(
+    return await deletion.delete_model_and_its_parts_response(
         repo_id,
         variant,
         hf_token,

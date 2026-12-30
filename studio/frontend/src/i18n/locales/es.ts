@@ -9746,6 +9746,7 @@ export const es = {
       deleteAll: "Eliminar los {count}",
       folder: "Carpeta: {path}",
       reclaimed: "Libera {size} de espacio en disco.",
+      ownParts: "Esto incluye los archivos de este modelo en {assets} ({size}).",
       retained: "{size} de recursos compartidos se quedan en el disco: {models} todavía necesita {assets}.",
       freeable: "También quedan {size} de recursos compartidos ({assets}) que nada más necesita. Elimínalos con Liberar espacio en la pestaña En el dispositivo.",
     },

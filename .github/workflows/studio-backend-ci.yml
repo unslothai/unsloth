@@ -211,13 +211,13 @@ jobs:
               --ignore-glob=tests/test_diffusion*.py
           - python: '3.13'
             scope: full
-            shard: diffusion+e+f
+            shard: diffusion+f
             # fnmatch cannot negate words: go letter by letter, so test_diffusers* stays in b-d.
             selection: >-
               tests/
               --ignore-glob=tests/*/*
               --ignore-glob=tests/*_test.py
-              --ignore-glob=tests/test_[!d-f]*.py
+              --ignore-glob=tests/test_[!df]*.py
               --ignore-glob=tests/test_d[!i]*.py
               --ignore-glob=tests/test_di[!f]*.py
               --ignore-glob=tests/test_dif[!f]*.py
@@ -236,12 +236,12 @@ jobs:
               --ignore-glob=tests/test_[!aghr]*.py
           - python: '3.13'
             scope: full
-            shard: i-l+p
+            shard: j-l+p
             selection: >-
               tests/
               --ignore-glob=tests/*/*
               --ignore-glob=tests/*_test.py
-              --ignore-glob=tests/test_[!i-lp]*.py
+              --ignore-glob=tests/test_[!j-lp]*.py
           - python: '3.13'
             scope: full
             shard: m+o+q
@@ -263,7 +263,7 @@ jobs:
             shard: rest
             selection: >-
               tests/
-              --ignore-glob=tests/test_[a-rt-z]*.py
+              --ignore-glob=tests/test_[a-df-hj-rt-z]*.py
           - python: '3.11'
             scope: floor-spot-check
             shard: floor
