@@ -243,15 +243,15 @@ const NO_NAME = new Set(
 const ENGLISH = /\b(?:the|and|are|has|have|with|from|costs?|(?:month|year|day|hour)(?:s|ly)?)\b/i;
 /** "$25" supports "less than $45" and "used to cost $45". */
 const BOUND = /\b(?:than|under|below|over|above|up to|at (?:least|most)|within|exceeds?|used to|or (?:more|less))\b/i;
-const INEXACT = /\p{Sm}|\?|[-–(]\s*\p{Sc}?\s*\p{N}/u;
+const INEXACT = /\p{Sm}|\?|[-–(]\s*\p{Sc}?\s*\p{N}|\p{Sc}\s?[\p{N}.,]+\s?[kmb]n?\b/iu;
 const COST = /\b(?:cost|price)s?\b/i;
 /** Any other word can change an amount: "$45 more", "if", "will", "from $45". */
-const HARMLESS = new Set("a an the is are has of for at its our your s cost costs price prices".split(" "));
+const HARMLESS = new Set("a an the is are has of for at s cost costs price prices".split(" "));
 const AMOUNT = /(\p{Sc})?\s?\p{N}[\p{N}.,]*\s?(%|\p{Sc}(?!\s?\p{N})|\p{L}+)?/gu;
 
 /** "45 API calls" does not give a price of $45, nor the other way round. */
 const SIGN = /\p{Sc}/u;
-const CURRENCY = /\p{Sc}|\b(?:usd|eur|gbp|dollars?|euros?)\b/iu;
+const CURRENCY = /\p{Sc}\s?\p{N}|\p{N}\s?\p{Sc}|\b(?:usd|eur|gbp|dollars?|euros?)\b/iu;
 const MONEY = /\p{Sc}|\b(?:usd|eur|gbp|dollar|euro|pound|pric|cost|fee|rate|pa(?:y|id)|charge|bill|earn)/iu;
 
 /** $540 per year does not contradict $45 per month. */
@@ -277,9 +277,9 @@ const units = (text: string): string[] =>
       sign ?? WRITTEN_UNITS.find(([name]) => name.test(unit))?.[1] ?? terms(unit)[0] ?? unit,
   );
 
-/** 45.50 is 45.5, 1,200 is 1200, and 100Mbps is 100, but 45K is not 45. */
+/** 45.50 is 45.5, 1,200 is 1200, and 100Mbps is 100. */
 function plainNumber(term: string): number | string {
-  const digits = term.replace(/(?<=\p{N})(?![kmb]n?$)\p{L}+$/u, "");
+  const digits = term.replace(/(?<=\p{N})\p{L}+$/u, "");
   const value = Number(digits.replace(/,(?=\d{3}(?!\d))/g, "").replace(",", "."));
   return Number.isNaN(value) ? term : value;
 }
@@ -368,9 +368,9 @@ function givesAnotherNumber(
   if (numbers.length !== 1 || !QUANTITY.test(number!) || !passage.terms.has(number!))
     return false;
   if (!ENGLISH.test(claim) || [BOUND, INEXACT, NEGATION].some((other) => other.test(claim))) return false;
-  const [unit] = units(claim);
-  // Money or weight.
-  if (unit === "pound") return false;
+  const [unit, another] = units(claim);
+  // Pounds are money or weight.
+  if (another !== undefined || unit === "pound") return false;
   // A year places a claim in time, as a heading does.
   if (/^(?:19|20)\d\d$/.test(number!) && !SIGN.test(unit!)) return false;
   const words = wanted.filter((term) => term !== number);

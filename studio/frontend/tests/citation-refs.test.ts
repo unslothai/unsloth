@@ -305,6 +305,9 @@ test("an amount the passage gives to something else is not cited", () => {
   const charge = "Alice charges Bob $45 per hour.";
   assert.equal(cited(charge, "Alice charges Bob $25 per hour without a contract. Carol charges $45.", "Bob charges Alice $45 per hour."), "");
   assert.equal(cited("Alice charges $45 per hour.", "Alice charges $25 per hour without a contract. Carol charges $45.", "Alice is charged $45 per hour."), "");
+  const both = "The Basic subscription plan costs $10 and includes 10 seats.";
+  assert.equal(cited(both, both.replace("10 seats", "5 seats"), both.replace("10 seats", "seats")), " [1]");
+  assert.equal(cited("Our Basic plan costs $45 per month.", rejected.replace("The Basic", "Our Basic"), "Your Basic plan costs $45 per month."), "");
   const costco = "The Costco membership costs $45 per year.";
   assert.equal(cited(costco, "The Costco membership costs $25 per year with no setup fee. The PriceSmart membership is $45.", costco.replace("Costco", "PriceSmart")), "");
   const plus = "The Basic Plus plan costs $45 per month.";
@@ -320,6 +323,11 @@ test("an amount the passage gives to something else is not cited", () => {
   );
   assert.equal(
     cited("The Basic plan costs 45 US dollars per month.", "The Basic plan costs 25 US dollars per month initially. The Basic plan costs $45 per month thereafter."),
+    " [1]",
+  );
+  assert.equal(cited("The Falcon cable is 100 m long.", "The Falcon cable is 100m long. The Harbor cable is 100 m long."), " [1]");
+  assert.equal(
+    cited("The $lookup stage reads 45 documents.", "The $lookup stage reads 25 documents initially. It reads 45 documents after initialization."),
     " [1]",
   );
   assert.equal(
