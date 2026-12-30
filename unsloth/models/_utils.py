@@ -8732,7 +8732,9 @@ _KEPT_OUTPUTS_COUNTS = ("used", "layer", "unread", "recount")
 
 
 def _packed_step_keeps(kept, state, before):
-    """Plain steps run with the switch off, as a replay would decode again; so do those after a rejection."""
+    """Whether this step of a packed model may keep outputs. With the switch on a replay decodes a linear's weight
+    again for the backward instead of reusing it, so the steps the trial times without kept outputs run with it off,
+    and so do all that follow a rejection. Such steps count no outputs: the untimed ones before them do."""
     own = state.__dict__
     if state.phase == "plain":
         state.sized_for = max(state.sized_for, state.tokens)
@@ -8752,7 +8754,8 @@ def _packed_step_keeps(kept, state, before):
 
 
 def _bound_the_fill(kept, state, before):
-    """Ends the trial once page-locking outputs takes over a training step: a few percent gain would not repay it."""
+    """Page-locking the first outputs may take as long as one training step. Past that the trial ends, as a gain of
+    some percent would need too many steps to pay for it."""
     device, own = kept._DEVICE, state.__dict__
     filled = before in ("fill", "kept") and state.phase != "off"
     if filled and own.get("_unsloth_locking", 0.0) > own.get("_unsloth_fill_budget", float("inf")):
@@ -8794,7 +8797,8 @@ def _trains_packed_gguf(model):
 
 
 def _packed_facts(trainer):
-    """(decodes over 5% of packed weights, layers compiled). Int8 linears decode nothing; the head is not counted."""
+    """(whether training decodes enough packed weights for kept outputs to save time, whether layers are compiled).
+    Linears that run in int8 decode none, and the one or two left out of int8 for accuracy are too few."""
     seen, facts = trainer.__dict__.get("_unsloth_packed_facts", (0, None))
     if seen < 2:  # the first step may still switch the base to int8 or back
         from .gguf_packed import UnslothGGUFLinear
