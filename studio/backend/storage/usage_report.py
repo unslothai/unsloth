@@ -350,7 +350,7 @@ class _Reader:
         rows = conn.execute(
             f"""
             SELECT model, api_key_id, endpoint, origin, provider_id, provider_model,
-                   COALESCE(fast, 0) AS fast,
+                   provider_name, provider_type, COALESCE(fast, 0) AS fast,
                    prompt_tokens > ? AS long_request,
                    COUNT(*) AS requests, SUM(prompt_tokens) AS input,
                    SUM(completion_tokens) AS output, SUM(total_tokens) AS total,
@@ -362,7 +362,7 @@ class _Reader:
             FROM api_usage_events
             WHERE subject = ? AND created_at >= ? AND created_at < ? {wanted.get(self.source, "")}
             GROUP BY model, api_key_id, endpoint, origin, provider_id, provider_model,
-                     COALESCE(fast, 0), long_request
+                     provider_name, provider_type, COALESCE(fast, 0), long_request
             """,
             (_LONG_CONTEXT, self.subject, since_ms, until_ms),
         ).fetchall()
@@ -397,7 +397,10 @@ class _Reader:
 
     def _served_by(self, row) -> tuple[str, str]:
         provider_id, model = row["provider_id"], row["provider_model"]
-        if not model:
+        if model and row["provider_name"]:
+            saved = _Provider(provider_id, row["provider_name"], row["provider_type"])
+            self.providers.setdefault(provider_id, saved)
+        elif not model:
             model = row["model"]
             if connection_api.is_published_id(model):
                 if self._published is None:

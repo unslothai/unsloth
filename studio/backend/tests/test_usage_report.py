@@ -324,6 +324,17 @@ def test_an_api_request_is_filed_under_the_connection_it_used():
     ]
 
 
+def test_a_deleted_connection_keeps_its_name_and_cost():
+    providers_db.create_provider("p1", "anthropic", "Claude", "https://api.anthropic.com/v1")
+    _use(NOW, 1_000_000, 0, provider_id = "p1", provider_model = "claude-opus-5")
+    _reply(NOW, _spent(1_000_000, 0), _claude())
+    before = _report()
+    assert before["totals"]["cost"]["total"] == 10
+    assert providers_db.delete_provider("p1")
+    assert _report() == before
+    assert [p["label"] for p in _report(source = "api")["providers"]] == ["Claude"]
+
+
 @pytest.mark.parametrize("change", [{"is_enabled": False}, {"base_url": "https://b.test/v1"}])
 def test_an_edited_connection_keeps_the_exact_model_name(change):
     providers_db.create_provider(

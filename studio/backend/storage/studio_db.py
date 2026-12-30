@@ -513,7 +513,9 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             cache_write_tokens INTEGER,
             cache_write_hour_tokens INTEGER,
             fast INTEGER,
-            provider_model TEXT
+            provider_model TEXT,
+            provider_name TEXT,
+            provider_type TEXT
         ) WITHOUT ROWID
         """
     )
@@ -527,6 +529,8 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         ("cache_write_hour_tokens", "INTEGER"),
         ("fast", "INTEGER"),
         ("provider_model", "TEXT"),
+        ("provider_name", "TEXT"),
+        ("provider_type", "TEXT"),
     ):
         if column not in usage_cols:
             conn.execute(f"ALTER TABLE api_usage_events ADD COLUMN {column} {kind}")

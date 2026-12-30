@@ -124,6 +124,13 @@ def _insert_api_usage(receipt: ApiUsageReceipt) -> bool:
     if receipt_id is None or not subject or endpoint is None or not model or status is None:
         return False
 
+    provider = {}
+    if receipt.provider_id:
+        from storage import providers_db
+
+        # Kept with the receipt, so deleting the connection does not lose its name or price.
+        provider = providers_db.get_provider(receipt.provider_id) or {}
+
     conn = get_connection(busy_timeout_seconds = _WRITE_BUSY_TIMEOUT_SECONDS)
     try:
         cursor = conn.execute(
@@ -132,8 +139,8 @@ def _insert_api_usage(receipt: ApiUsageReceipt) -> bool:
                 (id, subject, endpoint, model, status,
                  prompt_tokens, completion_tokens, total_tokens, created_at,
                  cached_tokens, api_key_id, origin, provider_id, cache_write_tokens,
-                 cache_write_hour_tokens, fast, provider_model)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 cache_write_hour_tokens, fast, provider_model, provider_name, provider_type)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 receipt_id,
@@ -153,6 +160,8 @@ def _insert_api_usage(receipt: ApiUsageReceipt) -> bool:
                 _part_of_prompt(receipt.cache_write_hour_tokens, receipt.prompt_tokens),
                 int(receipt.fast),
                 _canonical_text(receipt.provider_model, MAX_MODEL_CHARS),
+                provider.get("display_name"),
+                provider.get("provider_type"),
             ),
         )
         conn.commit()
