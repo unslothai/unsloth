@@ -249,7 +249,8 @@ class _Walk:
             self.state = dict(before)
             found.append(act())
             states.append(self.state)
-        self.state = self._joined(states)
+        same = all(state == before for state in states)
+        self.state = before if same else self._joined(states)
         return self._one_of(*found)
 
     def _perhaps(self, act):
@@ -467,8 +468,8 @@ class _Walk:
 
     def _do_Global(self, node) -> None:
         for name in node.names:
-            home = self.frame
-            while home.outer and (home is self.frame or name not in self.state[home]):
+            home, everywhere = self.frame, isinstance(node, ast.Global)
+            while home.outer and (everywhere or home is self.frame or name not in self.state[home]):
                 home = home.outer
             self.frame.shared[name] = home
 
@@ -721,7 +722,7 @@ class _Walk:
 
     def _attribute(self, owner, name):
         if isinstance(owner, _OneOf):
-            return self._one_of(*(self._attribute(o, name) for o in owner))
+            return self._either([functools.partial(self._attribute, o, name) for o in owner])
         if not isinstance(owner, _Obj) or owner.kind not in ("class", "object"):
             return _UNKNOWN
         cls, found = owner.cls or owner, []

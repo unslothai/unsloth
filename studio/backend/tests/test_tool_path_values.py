@@ -91,6 +91,7 @@ _ASKS = [
 ]
 
 _ASKED_BEFORE = [
+    f"p = '{_FILE}'\ndef outer():\n    p = 'a.txt'\n    def inner():\n        global p\n        open(p)\n    inner()\nouter()",
     f"p = b'{_FILE}'\nopen(p)",
     f"p = 'a.txt'\ndef go():\n    global p\n    try: return\n    finally: p = '{_FILE}'\ngo()\nopen(p)",
     f"for i in [1]:\n    try: break\n    finally: p = '{_FILE}'\nopen(p)",
@@ -431,6 +432,7 @@ def test_either_path_a_branch_picks_is_writable(code):
         "later = filter(lambda _: drop(), [1])",
         "def later():\n    yield 1\n    drop()\nnext(later())",
         "assert True, drop()",
+        "class A:\n    @property\n    def x(self): drop()\nclass B: x = 1\n(A() if flag else B()).x",
         "for i, _ in enumerate([1], 1): i or drop()",
         "for i, _ in enumerate([1], start = 1): i or drop()",
     ],
