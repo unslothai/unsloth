@@ -216,10 +216,19 @@ def test_the_transcript_is_in_the_training_text(parts):
     assert text[0][start:end] == f"{transcript}<|im_end|>\n"
     asked = render([chat[:1]], chat_template = fixed, add_generation_prompt = True)[0][0]
     assert asked == prompt + "<|im_start|>assistant\n"
-    _add_turns()(processor)
-    assert processor.chat_template == fixed  # a template with the turn, as in the -hf repos, stays
+    # Templates that have the turn stay, and an old adapter folder has the template on the tokenizer too.
+    own = _PACKAGE_TEMPLATE.replace(
+        "{%- if add",
+        '{%- for m in messages if m.role == "assistant" -%}{{- m.content -}}{%- endfor -%}{%- if add',
+    )
+    tokenizer = SimpleNamespace(chat_template = _PACKAGE_TEMPLATE)
+    for before, after in (fixed, fixed), (own, own), (None, None):
+        processor = SimpleNamespace(chat_template = before, tokenizer = tokenizer)
+        _add_turns()(processor)
+        assert processor.chat_template == after
+    assert tokenizer.chat_template == fixed
 
 
 def test_fast_model_adds_the_assistant_turn():
     source = LOADER_PATH.read_text(encoding = "utf-8")
-    assert "_add_qwen3_asr_assistant_turns(tokenizer)" in source
+    assert "if _is_qwen3_asr:\n            _add_qwen3_asr_assistant_turns(tokenizer)" in source

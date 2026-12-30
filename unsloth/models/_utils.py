@@ -3462,7 +3462,7 @@ _QWEN3_ASR_ASSISTANT_TURNS = (
     "{%- for m in messages if m.role == 'assistant' -%}"
     "{{- '<|im_start|>assistant\n' -}}{% generation %}"
     "{%- if m.content is string -%}{{- m.content -}}{%- else -%}"
-    "{%- for c in m.content if c.type == 'text' and c.text is defined -%}{{- c.text -}}{%- endfor -%}"
+    "{%- for c in m.content if c.type == 'text' and c.text is string -%}{{- c.text -}}{%- endfor -%}"
     "{%- endif -%}"
     "{{- '<|im_end|>\n' -}}{% endgeneration %}"
     "{%- endfor -%}"
@@ -3470,12 +3470,23 @@ _QWEN3_ASR_ASSISTANT_TURNS = (
 
 
 def _add_qwen3_asr_assistant_turns(processor):
-    template = getattr(processor, "chat_template", None)
-    if (
-        isinstance(template, str)
-        and "assistant'" not in template.split(_QWEN3_ASR_GENERATION_PROMPT)[0]
-    ):
-        processor.chat_template = template.replace(
+    from transformers.utils.chat_template_utils import render_jinja_template
+
+    render = getattr(render_jinja_template, "__wrapped__", render_jinja_template)
+    chat = [
+        {"role": "user", "content": [{"type": "audio", "audio": "clip"}]},
+        {"role": "assistant", "content": "Aone"},
+    ]
+    for owner in (processor, getattr(processor, "tokenizer", None)):
+        template = getattr(owner, "chat_template", None)
+        if not isinstance(template, str) or _QWEN3_ASR_GENERATION_PROMPT not in template:
+            continue
+        try:
+            if "Aone" in render([chat], chat_template = template)[0][0]:
+                continue
+        except Exception:
+            continue
+        owner.chat_template = template.replace(
             _QWEN3_ASR_GENERATION_PROMPT,
             _QWEN3_ASR_ASSISTANT_TURNS + _QWEN3_ASR_GENERATION_PROMPT,
             1,
