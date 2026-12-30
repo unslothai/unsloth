@@ -2669,7 +2669,7 @@ def _streamed_layers(model) -> dict:
     for module in walk_modules(model):
         swapper = module.__dict__.get("_unsloth_block_swap")
         if not isinstance(module, torch.nn.ModuleList) or not callable(
-            getattr(swapper, "follow", None)
+            getattr(swapper, "host_copy", None)
         ):
             continue
         for block, index in zip(swapper.blocks, swapper.indices):
@@ -3733,7 +3733,7 @@ def _enable_fp8_lora(
         _restore_master_before_merge(module)
         converted.append(name)
     for (_, index), (swapper, bases) in followers.items():
-        swapper.follow(index, kernels.StreamedCodes(bases))
+        swapper.follow(index, kernels.StreamedCodes(bases, swapper, index))
     if from_fp8:
         _drop_fp8_quantization_config(model)
     if offloaded and torch.cuda.is_available():

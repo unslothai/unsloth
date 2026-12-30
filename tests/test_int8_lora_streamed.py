@@ -21,7 +21,7 @@ def _cpu_kernel(monkeypatch):
         return codes if out is None else tuple(o.copy_(c) for o, c in zip(out, codes))
 
     monkeypatch.setattr(IL, "quantize_rotated_rows", quantize)
-    monkeypatch.setattr(IL, "_CODE_BUFFERS", {})
+    monkeypatch.setattr(IL, "_STREAM_SCRATCH", {})
 
 
 def _linear(
@@ -53,6 +53,11 @@ class _Swapper:
         self.blocks[self.indices.index(i)].follower = follower
         return CPU
 
+    def host_copy(self, i, param):
+        for m, w in zip(self.linears(i), self.host[i]):
+            if m.weight is param:
+                return w
+
     def enter(self, i):
         for m, w in zip(self.linears(i), self.host[i]):
             m.weight.data = w.clone()
@@ -71,76 +76,104 @@ class _Swapper:
 def _streamed(*layers):
     for layer in layers:
         IL.attach_int8_streamed_base(layer, CPU)
-    return [layer.__dict__["_unsloth_fp8_lora"] for layer in layers], IL.StreamedCodes(layers)
+    swapper = _Swapper(torch.nn.ModuleList([torch.nn.ModuleList(layers)]), [0])
+    swapper.follow(0, IL.StreamedCodes(layers, swapper, 0))
+    return [layer.__dict__["_unsloth_fp8_lora"] for layer in layers], swapper
+
+
+@pytest.mark.parametrize("rows", [96, 128, 129, 256, 1000])
+def test_codes_are_written_over_the_weight_without_reading_a_changed_row(rows):
+    weight = _linear(rows, 256).weight.data
+    wq, ws = IL.quantize_weight(weight)
+    got = weight.clone()
+    q, s = IL._codes_in_place(got)
+    assert torch.equal(q, wq) and torch.equal(s, ws)
+    start, size = got.data_ptr(), got.nbytes
+    assert q.data_ptr() == start and s.data_ptr() + s.nbytes <= start + size
 
 
 def test_codes_live_only_while_the_layer_is_there():
     layers = [_linear(), _linear(384, 256, 1)]
-    states, codes = _streamed(*layers)
+    want = [IL.quantize_weight(layer.weight) for layer in layers]
+    states, swapper = _streamed(*layers)
     assert not any(s.ready or s.wq.numel() for s in states)
     for _ in range(2):
-        codes.arrived()
-        codes.arrived()  # a layer that stayed makes nothing again
-        for layer, state in zip(layers, states):
-            wq, ws = IL.quantize_weight(layer.weight)
+        swapper.enter(0)
+        swapper.blocks[0].follower.arrived()  # a layer that stayed makes nothing again
+        for layer, state, host, (wq, ws) in zip(layers, states, swapper.host[0], want):
             assert state.ready and torch.equal(state.wq, wq) and torch.equal(state.ws, ws)
-        codes.left()
-        assert not any(s.ready or s.wq.numel() for s in states)
+            # Whoever reads the weight gets the one in host RAM, never the codes.
+            assert layer.weight.data_ptr() == host.data_ptr()
+        swapper.leave(0)
+        assert not any(s.ready or s.wq.numel() or s.offloaded for s in states)
     assert [s.quantizations for s in states] == [2, 2]
-    assert [len(v) for v in IL._CODE_BUFFERS.values()] == [1]  # one buffer went round
 
 
-def test_layers_on_the_card_together_never_share_codes():
-    a, b = _linear(seed = 1), _linear(seed = 2)
-    (sa,), ca = _streamed(a)
-    (sb,), cb = _streamed(b)
-    ca.arrived()
-    want = sa.wq.clone()
-    cb.arrived()
-    assert torch.equal(sa.wq, want) and sa.wq.data_ptr() != sb.wq.data_ptr()
-
-
-def test_stale_or_missing_codes_mean_16_bit(monkeypatch):
+def test_new_weights_are_used_at_once():
     layer = _linear()
-    (state,), codes = _streamed(layer)
-    x = torch.randn(64, 128).bfloat16()
-    want = torch.nn.functional.linear(x, layer.weight)
+    (state,), swapper = _streamed(layer)
+    swapper.enter(0)
+    new = _linear(seed = 5).weight.data
+    swapper.host[0][0].copy_(new)  # what BlockSwap's load hook does
+    FL._fp8_requantize_after_load(layer, None)
+    assert state.ready and torch.equal(state.wq, IL.quantize_weight(new)[0])
+    assert torch.equal(layer.weight, new)
+
+
+@pytest.mark.parametrize("bring_back", [FL.restore_fp8_lora_master, FL.detach_fp8_lora_base])
+def test_a_merge_finds_the_16_bit_weight_on_the_card(bring_back):
+    layer = _linear()
+    want, x = layer.weight.data.clone(), torch.randn(64, 128).bfloat16()
+    (state,), swapper = _streamed(layer)
+    swapper.enter(0)
+    place = state.place
+    bring_back(layer)
+    assert not state.ready and not state.offloaded
+    assert torch.equal(layer.weight, want) and layer.weight.data_ptr() == place.data_ptr()
+    assert torch.equal(layer(x), torch.nn.functional.linear(x, want))
+
+
+def test_a_weight_that_does_not_stream_from_ram_stays_16_bit(monkeypatch):
+    layer = _linear()
+    want, x = layer.weight.data.clone(), torch.randn(64, 128).bfloat16()
+    (state,), swapper = _streamed(layer)
+    monkeypatch.setattr(swapper, "host_copy", lambda i, param: None)
     monkeypatch.setattr(IL, "int8_lora_fwd", lambda *a, **k: pytest.fail("int8 without codes"))
-    assert torch.equal(layer(x), want)
-    codes.arrived()
-    assert state._use_fp8(x)
-    FL._fp8_requantize_after_load(layer, None)  # new weights were loaded
-    assert not state.ready and torch.equal(layer(x), want)
-    codes.arrived()  # still on the card: made again from the new weights
-    assert state.ready
-    FL.restore_fp8_lora_master(layer)  # a merge may write the weight
-    assert not state.ready
+    swapper.enter(0)
+    assert not state.ready and torch.equal(layer(x), torch.nn.functional.linear(x, want))
 
 
 def test_a_full_card_runs_the_layer_in_16_bit(monkeypatch):
-    layer = _linear()
-    (state,), codes = _streamed(layer)
+    layer = _linear(1000)
+    want, x = layer.weight.data.clone(), torch.randn(64, 128).bfloat16()
+    (state,), swapper = _streamed(layer)
+    real, calls = IL.quantize_rotated_rows, []
 
     def full(*a, **k):
-        raise torch.cuda.OutOfMemoryError("no room")
+        calls.append(1)
+        if len(calls) == 3:  # some rows are codes already
+            raise torch.cuda.OutOfMemoryError("no room")
+        return real(*a, **k)
 
     with monkeypatch.context() as patch:
         patch.setattr(IL, "quantize_rotated_rows", full)
-        codes.arrived()
-    assert not state.ready and codes.buffer is None
-    codes.arrived()
+        swapper.enter(0)
+    assert len(calls) == 3 and not state.ready and torch.equal(layer.weight, want)
+    assert torch.equal(layer(x), torch.nn.functional.linear(x, want))
+    swapper.leave(0)
+    swapper.enter(0)
     assert state.ready
 
 
 def test_a_detached_layer_is_an_ordinary_linear_again():
     a, b = _linear(seed = 1), _linear(seed = 2)
-    (sa, sb), codes = _streamed(a, b)
+    (sa, sb), swapper = _streamed(a, b)
     weight = a.weight
     FL.detach_fp8_lora_base(a)
     assert (
         "_unsloth_fp8_lora" not in a.__dict__ and "forward" not in a.__dict__ and a.weight is weight
     )
-    codes.arrived()
+    swapper.enter(0)
     assert sb.ready and not sa.ready
 
 
@@ -202,7 +235,7 @@ def test_offloaded_layers_get_the_int8_base(monkeypatch, switch, streamed):
 def test_streamed_layers_have_a_floor_of_their_own(monkeypatch, tokens, steps, streamed):
     resident, away = _linear(seed = 1), _linear(seed = 2)
     IL.attach_int8_lora_base(resident, offload = False)
-    (state,), codes = _streamed(away)
+    _, swapper = _streamed(away)
     away.__dict__["_unsloth_fused_lora_forward"] = object()
     model = torch.nn.ModuleList([resident, away])
     model.config = types.SimpleNamespace(hidden_size = 2048)

@@ -1780,8 +1780,42 @@ def attach_int8_lora_base(module, offload: Optional[bool] = None) -> Int8LoRABas
     return state
 
 
+_STREAM_ROWS = 128  # rows of the first step in _codes_in_place
+_STREAM_SCRATCH = {}  # device -> (int8 buffer, fp32 buffer); every user runs on the compute stream
+
+
+def _stream_scratch(device, rows, cols):
+    q, s = _STREAM_SCRATCH.get(device, (None, None))
+    if q is None or q.numel() < _STREAM_ROWS * cols:
+        q = torch.empty(_STREAM_ROWS * cols, dtype = torch.int8, device = device)
+    if s is None or s.numel() < rows:
+        s = torch.empty(rows, dtype = torch.float32, device = device)
+    _STREAM_SCRATCH[device] = q, s
+    return q, s
+
+
+def _codes_in_place(weight):
+    """quantize_rotated_rows(weight [N, K], 16 bit), written over it: the codes take its first half, the scales follow."""
+    N, K = weight.shape
+    raw = weight.view(torch.int8).view(-1)
+    first, scales = _stream_scratch(weight.device, N, K)
+    row = min(N, _STREAM_ROWS)
+    quantize_rotated_rows(weight[:row], (first[: row * K].view(row, K), scales[:row]))
+    raw[: row * K].copy_(first[: row * K])
+    while row < N:
+        # Codes of rows [row, end) end at byte end * K <= 2 * row * K, where these rows' weights begin.
+        end = min(2 * row, N)
+        out = raw[row * K : end * K].view(end - row, K), scales[row:end]
+        quantize_rotated_rows(weight[row:end], out)
+        row = end
+    ws = raw[N * K : N * K + 4 * N].view(torch.float32)
+    ws.copy_(scales[:N])
+    return raw[: N * K].view(N, K), ws
+
+
 class Int8StreamedBaseState(Int8LoRABaseState):
-    """The base of a layer that offload_layers streams: codes exist only while the layer is on the card."""
+    """The base of a layer that offload_layers streams: its codes take the place of the 16-bit copy that arrived on the
+    card, and until the layer leaves the module's weight is the one in host RAM."""
 
     _unsloth_int8_streamed = True
 
@@ -1789,13 +1823,18 @@ class Int8StreamedBaseState(Int8LoRABaseState):
         self.dtype, self.device = module.weight.dtype, torch.device(device)
         self.shape = (module.out_features, module.in_features)
         self.w8 = self.w8t = self.w_inv = self.w_inv_fwd = self.w_inv_dgrad = self.unit_scale = None
-        self.scaling, self.offloaded, self.quantizations = "int8_rotated", False, 0
+        self.scaling, self.quantizations = "int8_rotated", 0
         with torch.inference_mode(False):
             self.wq = torch.empty(0, dtype = torch.int8, device = self.device)
             self.ws = torch.empty(0, dtype = torch.float32, device = self.device)
         self._gone = (self.wq.data, self.ws.data)
         self.wqt = None
+        self.place = None  # the memory on the card that holds the codes
         self.ready = False
+
+    @property
+    def offloaded(self):
+        return self.place is not None
 
     @property
     def _key(self):
@@ -1803,21 +1842,50 @@ class Int8StreamedBaseState(Int8LoRABaseState):
 
     @_key.setter
     def _key(self, _):
-        # Whoever marks the codes as stale does it here: 16 bit until the layer arrives again.
+        # Whoever marks the codes as stale does it here.
         self.ready = False
 
+    def arrived(self, weight, host):
+        """`weight` just came to the card, `host` is its master."""
+        place = weight.data
+        try:
+            self.wq.data, self.ws.data = _codes_in_place(place)
+        except torch.cuda.OutOfMemoryError:
+            # The layer runs in 16 bit this time.
+            place.copy_(host)
+            self.wq.data, self.ws.data = self._gone
+            return False
+        self.place, weight.data, self.ready = place, host, True
+        self.quantizations += 1
+        return True
+
+    def left(self):
+        self.ready, self.place = False, None
+        self.wq.data, self.ws.data = self._gone
+
     def refresh(self, weight):
+        if self.place is None or self.ready or _compiling():
+            return self
+        with torch.inference_mode(False), torch.no_grad():
+            place, host = self.place, weight.data
+            place.copy_(host)
+            weight.data = place
+            self.place = None
+            self.arrived(weight, host)
         return self
 
     def offload(self, module):
         return False
 
     def restore(self, module):
-        self.ready = False
-        return False
-
-    def _dense(self, W):
-        return W
+        if self.place is None:
+            return False
+        with torch.inference_mode(False), torch.no_grad():
+            place = self.place
+            place.copy_(module.weight.data)
+            module.weight.data = place
+        self.left()
+        return True
 
     def _use_fp8(self, X):
         # Any row count, as the layers that stay on the card: the automatic base has its own token floor.
@@ -1827,63 +1895,37 @@ class Int8StreamedBaseState(Int8LoRABaseState):
         return {"fp8": 0, "int8": 0, "master_device": 0, "master_host": 0}
 
 
-_CODE_BUFFERS = {}  # device -> idle uint8 buffers; every user runs on the compute stream, so reuse needs no wait
-
-
 class StreamedCodes:
-    """A streamed layer's int8 bases (BlockSwap.follow): one kernel makes each one's codes when the layer arrives."""
+    """A streamed layer's int8 bases (BlockSwap.follow): their codes are made when the layer arrives."""
 
-    def __init__(self, bases):
-        self.bases, self.buffer = (
-            [(module, module.__dict__["_unsloth_fp8_lora"]) for module in bases],
-            None,
-        )
-        self.layout, self.nbytes = [], 0
+    def __init__(
+        self,
+        bases,
+        swapper = None,
+        index = None,
+    ):
+        self.bases = [(module, module.__dict__["_unsloth_fp8_lora"]) for module in bases]
+        self.swapper = (lambda: None) if swapper is None else weakref.ref(swapper)
+        self.index = index
         for _, state in self.bases:
-            rows, cols = state.shape
-            self.layout.append((self.nbytes, self.nbytes + rows * cols))
-            self.nbytes += -(-(rows * cols + 4 * rows) // 512) * 512
+            _stream_scratch(state.device, *state.shape)
 
     def arrived(self):
-        live = [
-            (module, state, at)
-            for (module, state), at in zip(self.bases, self.layout)
-            if module.__dict__.get("_unsloth_fp8_lora") is state
-        ]
-        if not live or (self.buffer is not None and all(state.ready for _, state, _ in live)):
+        swapper, made = self.swapper(), 0
+        if swapper is None:
             return
-        device = live[0][1].device
         with torch.inference_mode(False), torch.no_grad():
-            try:
-                if self.buffer is None:
-                    free = _CODE_BUFFERS.setdefault(device, [])
-                    fits = next((i for i, b in enumerate(free) if b.numel() >= self.nbytes), None)
-                    if fits is None:
-                        free.clear()  # too small for this layer
-                        self.buffer = torch.empty(self.nbytes, dtype = torch.uint8, device = device)
-                    else:
-                        self.buffer = free.pop(fits)
-                for module, state, (q0, s0) in live:
-                    rows, cols = state.shape
-                    q = self.buffer[q0:s0].view(torch.int8).view(rows, cols)
-                    s = self.buffer[s0 : s0 + 4 * rows].view(torch.float32)
-                    quantize_rotated_rows(module.weight.detach(), (q, s))
-                    state.wq.data, state.ws.data = q, s
-                    state.quantizations += 1
-                    state.ready = True
-            except torch.cuda.OutOfMemoryError:
-                # The layer runs in 16 bit this time.
-                self.left()
-                return
-        _count("quantize_streamed")
+            for module, state in self.bases:
+                if state.place is not None or module.__dict__.get("_unsloth_fp8_lora") is not state:
+                    continue
+                host = swapper.host_copy(self.index, module.weight)
+                made += host is not None and state.arrived(module.weight, host)
+        if made:
+            _count("quantize_streamed")
 
     def left(self):
         for _, state in self.bases:
-            state.ready = False
-            state.wq.data, state.ws.data = state._gone
-        buffer, self.buffer = self.buffer, None
-        if buffer is not None:
-            _CODE_BUFFERS.setdefault(self.bases[0][1].device, []).append(buffer)
+            state.left()
 
 
 def attach_int8_streamed_base(module, device) -> Int8StreamedBaseState:
