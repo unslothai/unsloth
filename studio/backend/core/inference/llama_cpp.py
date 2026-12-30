@@ -6759,16 +6759,18 @@ class _SmallMmprojPlan(Exception):
         self.today = today
         self.on = on
 
-    def settle(self, plan: _one_card.Plan, chat_tokens: Optional[int]) -> None:
-        # Settings the first look knows nothing of change the context too, so the finished plans are compared.
-        least = max(
+    def least_ctx(self, chat_tokens: Optional[int]) -> int:
+        return max(
             _DFLASH_MMPROJ_SIBLING_MIN_CTX,
-            self.today.ctx * _DFLASH_MMPROJ_SIBLING_KEEP,
+            math.ceil(self.today.ctx * _DFLASH_MMPROJ_SIBLING_KEEP),
             chat_tokens + _DFLASH_MMPROJ_SIBLING_CHAT_ROOM if chat_tokens else 0,
         )
+
+    def settle(self, plan: _one_card.Plan, chat_tokens: Optional[int]) -> None:
+        # Settings the first look knows nothing of change the context too, so the finished plans are compared.
         if self.on and not (
             plan.drafter
-            and plan.ctx >= least
+            and plan.ctx >= self.least_ctx(chat_tokens)
             and plan.slots >= self.today.slots
             and plan.gpu_projector >= self.today.gpu_projector
         ):
@@ -30120,6 +30122,9 @@ class LlamaCppBackend:
                 and _extra_args_device(asked.extra_args, {"--mmproj", "-mm"}) is None
                 and _resolved_mmproj_offload(asked.extra_args, os.environ) is not False
                 and not _device_selection_is_cpu(asked.extra_args, os.environ)
+                # Too little context is left with either.
+                and _kv_offload_from_args(asked.extra_args)
+                and _flash_attn_enabled_from_args(asked.extra_args, env = {})
             ):
                 _card_total = next(
                     (
@@ -30179,8 +30184,10 @@ class LlamaCppBackend:
                                     **plan,
                                     # Auto steps down to 8-bit K/V here. The room covers the reply and the n-gram rows.
                                     "cache_type_kv": "q8_0",
-                                    "n_ctx": asked.open_chat_tokens
-                                    + _DFLASH_MMPROJ_SIBLING_CHAT_ROOM
+                                    # The second look knows the context that the drafter has to leave, before it is fetched.
+                                    "n_ctx": _compared.least_ctx(asked.open_chat_tokens)
+                                    if (_compared := getattr(_SMALL_MMPROJ_PLAN, "plan", None))
+                                    else asked.open_chat_tokens + _DFLASH_MMPROJ_SIBLING_CHAT_ROOM
                                     if asked.open_chat_tokens
                                     else 0,
                                 },
@@ -51351,7 +51358,17 @@ class LlamaCppBackend:
                                 ),
                                 hf_repo = hf_repo,
                                 hf_token = hf_token,
-                                asked = intent,
+                                # A user's launch that went without the drafter does not get it from Auto's plan,
+                                # except where only --fit off or -fa auto kept it away.
+                                asked = None
+                                if _as_auto_trial
+                                and not _as_auto.own.drafter
+                                and not (
+                                    _user_fit_disabled(intent.extra_args)
+                                    and parse_gpu_layers_override(intent.extra_args) is None
+                                )
+                                and _flash_attn_request(intent.extra_args, {}) != "auto"
+                                else intent,
                             )
                         )
                     )
