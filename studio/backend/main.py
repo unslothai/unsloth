@@ -3362,8 +3362,8 @@ def _refresh_dense_quant_capability() -> bool:
 
 
 def _refresh_media_offers() -> None:
-    """Never inside background_media_import: this imports a module that waits for that window, and a
-    download plan importing the same module at that moment would wait for this thread."""
+    """Never inside background_media_import: this imports the MiniMax-H3-Image module, which waits for
+    that window while a download plan imports it, so the two would wait for each other."""
     global _media_cards, _media_offers
     _media_cards = _probe_media_cards()
     _media_offers = _probe_media_offers()
