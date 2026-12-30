@@ -3844,7 +3844,8 @@ function VideoGenerator({
     takeOfferRef.current = (offer) => {
       if (offer.kind !== "gguf") {
         const precision = offer.kind === "full" ? "none" : "auto";
-        if (precisionFor(offer.repoId).transformerQuant !== precision) {
+        const set = precisionFor(offer.repoId);
+        if (set.transformerQuant !== precision || set.textEncoderQuant !== precision) {
           showPrecisionOf(
             { model: offer.repoId, model_kind: offer.loadKind },
             { transformerQuant: precision, textEncoderQuant: precision },

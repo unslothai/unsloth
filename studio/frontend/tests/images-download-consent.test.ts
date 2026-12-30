@@ -485,3 +485,23 @@ test("Auto carries a planned BF16 encoder through both staged and already cached
     assert.equal(settings.text_encoder_quant, undefined);
   }
 });
+
+test("another build taken in the window loads with the precisions it was planned with", () => {
+  for (const file of ["features/images/images-page.tsx", "features/video/video-page.tsx"]) {
+    const body = readSrc(file).match(/takeOfferRef\.current = \(offer\) => \{([\s\S]*?)\n    \};/)![1];
+    const shownFor = (kind: string, transformerQuant: string, textEncoderQuant: string) => {
+      const shown: object[] = [];
+      new Function("offer", "precisionFor", "showPrecisionOf", "handleModelSelect", "offerPickMeta", body)(
+        { kind, repoId: "org/m", loadKind: "pipeline" },
+        () => ({ transformerQuant, textEncoderQuant }),
+        (_of: object, precision: object) => shown.push(precision),
+        () => undefined,
+        () => undefined,
+      );
+      return shown;
+    };
+    assert.deepEqual(shownFor("full", "none", "int8"), [{ transformerQuant: "none", textEncoderQuant: "none" }]);
+    assert.deepEqual(shownFor("fast_fp8", "auto", "none"), [{ transformerQuant: "auto", textEncoderQuant: "auto" }]);
+    assert.deepEqual(shownFor("full", "none", "none"), []);
+  }
+});
