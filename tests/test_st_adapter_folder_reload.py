@@ -540,7 +540,6 @@ def test_a_quantized_export_holds_the_lora_once(base_dir, tmp_path, same_folder)
     with torch.no_grad():
         want = model(dict(batch))["sentence_embedding"].float()
     model.save_pretrained_torchao(out, tokenizer = model.tokenizer, torchao_config = config)
-    # A 16-bit copy was left beside each export, and an adapter in it was loaded on top of the merged weights.
     assert not [name for name in os.listdir(tmp_path) if name.startswith(".unsloth-torchao-")]
     assert not [name for name in os.listdir(out) if name.startswith("adapter_")]
     assert os.path.isdir(os.path.join(out, "lora_adapter_before_merge")) == same_folder
@@ -562,7 +561,6 @@ def test_a_merged_export_into_the_lora_folder_holds_the_lora_once(base_dir, tmp_
     reloaded = SentenceTransformer(folder, device = "cpu")
     assert not [name for name, _ in reloaded.named_parameters() if "lora_" in name]
     torch.testing.assert_close(_encode(reloaded), want, atol = 1e-5, rtol = 1e-5)
-    # The adapter itself is kept, and the live model still trains it.
     kept = os.path.join(folder, "lora_adapter_before_merge")
     assert os.path.isfile(os.path.join(kept, "adapter_model.safetensors"))
     assert [name for name, _ in model.named_parameters() if "lora_" in name]
@@ -576,7 +574,6 @@ def test_a_quantized_export_leaves_other_exports_alone(base_dir, tmp_path):
     for folder, name in ((out, "adapter_model.bin"), (beside, "model.safetensors")):
         folder.mkdir()
         (folder / name).write_bytes(b"mine")
-    # Weights of an older export into the same folder: Transformers 5 writes model.safetensors beside them.
     torch.save(SentenceTransformer(base_dir)[0].auto_model.state_dict(), out / "pytorch_model.bin")
     model.save_pretrained_torchao(
         str(out),

@@ -469,7 +469,6 @@ def _copy_sentence_encoder_for_merge(model, dtype):
 
 
 def _encoder_folder_without_lora(self, save_directory):
-    """The folder an export of merged weights writes the encoder to; an adapter saved there before is moved aside."""
     from ..save import _is_main_rank, _move_aside_lora_adapter
 
     encoder_dir = str(save_directory)
@@ -482,8 +481,7 @@ def _encoder_folder_without_lora(self, save_directory):
 
 
 def _remove_lora_files(folder):
-    """Merged weights hold the LoRA: with its files beside them, Transformers 5 adds it again and Transformers 4 can
-    load the original base instead."""
+    """Drop LoRA files beside merged weights: Transformers 5 re-applies them, Transformers 4 may load the base."""
     from ..save import _LORA_ADAPTER_FILES, _is_main_rank
 
     # An older adapter was moved aside, so a config here is of this save. Without one, the files are the user's.
@@ -553,11 +551,9 @@ def _save_pretrained_torchao(
                 token = token,
             )
         if not push_to_hub:
-            # A model trained with a qat_scheme is written without the suffix.
             written = next((d for d in (written + "-torchao", written) if os.path.isdir(d)), None)
             if written is not None:
                 shutil.copytree(written, transformer_dir, dirs_exist_ok = True)
-                # Transformers would load these older weights instead of the new ones.
                 for name in ("model.safetensors", "model.safetensors.index.json"):
                     stale = os.path.join(transformer_dir, name)
                     if os.path.exists(stale) and not os.path.exists(os.path.join(written, name)):
