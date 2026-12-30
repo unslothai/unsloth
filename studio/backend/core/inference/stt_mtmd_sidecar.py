@@ -186,7 +186,9 @@ def is_available() -> bool:
 
 def _llama_server_child_env(binary: str) -> dict:
     from core.inference.llama_cpp import LlamaCppBackend
-    return LlamaCppBackend._llama_server_env_for_binary(binary)
+    return LlamaCppBackend._leave_out_old_cuda_cards(
+        LlamaCppBackend._llama_server_env_for_binary(binary), binary
+    )
 
 
 def ensure_engine_available() -> str:
@@ -525,6 +527,7 @@ class MtmdSttSidecar:
         self._starting_process: Optional[subprocess.Popen] = None
         # Resident server launched with GPU off for training; kept so later dictation is not stuck on CPU.
         self._gpu_disabled = False
+        self.yielded_gpu = False
         # Apart from _gpu_disabled, so training restarts while the preference survives.
         self._forced_cpu = False
         self._load_cancel_event: Optional[threading.Event] = None
@@ -604,6 +607,7 @@ class MtmdSttSidecar:
             self._binary_path_revision = None
             self._context_length = 0
             self._context_preference = 0
+            self.yielded_gpu = False
 
     def _drain_active_requests(self, deadline: float) -> None:
         """Must not hold _lock: transcribe updates _active_requests under it."""
@@ -774,7 +778,11 @@ class MtmdSttSidecar:
         _context_size: Optional[int] = None,
         _active_request: bool = False,
     ) -> None:
-        from core.inference.audio_device import stt_device_forces_cpu
+        from core.inference.audio_device import (
+            stt_auto_yields_gpu,
+            stt_device_asks_for_gpu,
+            stt_device_forces_cpu,
+        )
 
         if path_revision is None:
             from utils.llama_cpp_path_settings import custom_llama_cpp_path_revision
@@ -818,7 +826,9 @@ class MtmdSttSidecar:
                     )
                 # Never restart a busy server just to move it back to the GPU; the next idle load does it.
                 if self._context_length == context_size and (
-                    self._gpu_disabled == training or other_requests > 0
+                    self._gpu_disabled == training
+                    or (self.yielded_gpu and not (device and stt_device_asks_for_gpu(device)))
+                    or other_requests > 0
                 ):
                     self._context_preference = preference
                     # Recorded though nothing restarts: dropping it sends the next device-less load to the GPU.
@@ -851,9 +861,10 @@ class MtmdSttSidecar:
                     self._loading = False
                     self._load_cancel_event = None
                     self._load_owner_cancel_event = None
-            # Re-read last: training may have started while the old server was reaped.
-            training = _training_active() or forced_cpu
         try:
+            yields = not forced_cpu and stt_auto_yields_gpu(device, model_path, mmproj_path)
+            # Re-read last: training may have started while the old server was reaped.
+            training = _training_active() or forced_cpu or yields
             sock, port = self._reserve_free_port()
             cmd = [
                 binary,
@@ -966,6 +977,7 @@ class MtmdSttSidecar:
                 self._context_preference = preference
                 self._binary_path_revision = path_revision
                 self._gpu_disabled = training
+                self.yielded_gpu = yields
                 self._forced_cpu = forced_cpu
                 self._generation += 1
                 self._schedule_idle_unload_locked()

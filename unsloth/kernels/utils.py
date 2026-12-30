@@ -26,6 +26,7 @@ from ..device_type import (
 from ..bnb_availability import native_kernels_ready
 from ..fake_tensors import cpp_is_fake, dispatch_modes_active as _dispatch_stack
 from ..rocm_build import is_rocm_torch as _is_rocm_torch
+from ..torch_native_fallback import _DRIVER
 from .indexing import long_indexing
 from .input_rounding import apply_rounding_straight_through, shared_input_rounding
 from .fp8 import weight_dequant, fp8_linear, can_use_fp8_rowwise_gemv, fp8_rowwise_gemv
@@ -360,8 +361,23 @@ if importlib.util.find_spec("torchao") is not None:
                 f"Unsloth: `from torchao.quantization import Float8Tensor` failed on version={torchao.__version__}"
             )
         Float8Tensor = type(None)
+    try:
+        from torchao.utils import TorchAOBaseTensor
+    except Exception:
+        TorchAOBaseTensor = ()
 else:
     Float8Tensor = type(None)
+    TorchAOBaseTensor = ()
+
+
+def _torchao_weight_without_transpose(weight):
+    """torchao weights (except Float8) must run through their layer: the fused kernels would transpose them."""
+    return (
+        type(weight)
+        is not torch.nn.Parameter  # fast exit: isinstance() is slow on this per-token path
+        and isinstance(weight, TorchAOBaseTensor)
+        and not isinstance(weight, Float8Tensor)
+    )
 
 
 def float8_block_linear(
@@ -588,9 +604,10 @@ def _has_packed_qweight(proj):
     base_layer = proj._modules.get("base_layer", proj)
     if is_llm_int8_linear(base_layer):
         return True
-    return _packed_base(base_layer) is None and not isinstance(
-        getattr(base_layer, "weight", None), torch_Tensor
-    )
+    if _packed_base(base_layer) is not None:
+        return False
+    weight = getattr(base_layer, "weight", None)
+    return not isinstance(weight, torch_Tensor) or _torchao_weight_without_transpose(weight)
 
 
 def _fp8_lora_state(base_layer, W):
@@ -2457,6 +2474,13 @@ def shim_most_rows(X):
     return rows
 
 
+def _keeps_one_launch(X):
+    """A PC where Triton only runs with the helper in Python: 2 to 4 answers keep the faster launch they had without Triton."""
+    return (
+        _SHIM_ROWS and shim_most_rows(X) >= 256 and getattr(_DRIVER.get("helper"), "IN_USE", False)
+    )
+
+
 def _one_launch_rows(
     N,
     K,
@@ -3146,6 +3170,7 @@ def fast_linear_forward(
         and _USE_NF4_KERNELS
         and _TRITON_GEMV_EAGER
         and _quant_state_dtype(W_quant) != torch_float32
+        and not _keeps_one_launch(X)
         and (rows := _gemv_rows(X, W, W_quant, out)) is not None
     ):
         out = rows

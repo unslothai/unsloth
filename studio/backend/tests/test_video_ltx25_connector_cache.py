@@ -459,7 +459,9 @@ def test_studios_ltx23_clips_run_the_connectors_once_per_prompt(monkeypatch, kin
     pipe = backend._state.pipe
     pipe.scheduler = base._ltx2_modules().scheduler()
     PC.install(pipe)
-    pipe.connectors.register_parameter("waits", torch.nn.Parameter(torch.empty(1, device = "meta")))
+    # Keep a real weight first: diffusers 0.44 uses its device for the prompt.
+    waits = torch.nn.Parameter(torch.empty(1, device = "meta"))
+    list(pipe.connectors.children())[-1].register_parameter("waits", waits)
     calls = []
     pipe.connectors.register_forward_pre_hook(lambda *_a: calls.append("asked"))
     inner = pipe.connectors.forward

@@ -715,3 +715,210 @@ test("a server switched on from a full chat leaves its apps as they were", async
   await addMcpServersToChat(["fs", "weather"], store.getState().mcpChatEpoch);
   assert.deepEqual(store.getState().mcpChatServerIds, ids);
 });
+
+async function projectApps(
+  t: TestContext,
+  store: RuntimeModule["useChatRuntimeStore"],
+  projects: Record<string, string[] | null>,
+) {
+  const { loadWithStubs } = await import("./helpers/module-stubs.ts");
+  const gate = { hold: undefined as Promise<void> | undefined };
+  const { settleProjectApps, watchProjectApps } = loadWithStubs<typeof import("../src/features/chat/api/project-apps.ts")>(
+    new URL("../src/features/chat/api/project-apps.ts", import.meta.url),
+    {
+      "../stores/chat-runtime-store": { useChatRuntimeStore: store },
+      "./chat-api": {
+        CHAT_PROJECTS_UPDATED_EVENT: "projects",
+        getChatProject: async (id: string) => {
+          const mcpServerIds = structuredClone(projects[id]);
+          await gate.hold;
+          return { mcpServerIds };
+        },
+      },
+    },
+  );
+  t.after(watchProjectApps());
+  return { gate, settle: settleProjectApps };
+}
+
+const chatApps = ({ getState }: RuntimeModule["useChatRuntimeStore"]) => [
+  getState().mcpEnabledForChat,
+  getState().mcpChatServerIds,
+];
+
+test("a new chat starts with its project's own apps, and other chats keep MCP off", async (t) => {
+  const { useChatRuntimeStore: store } = await boot(t);
+  const { settle } = await projectApps(t, store, { tickets: ["freescout"], code: ["github", "docs"], none: [], plain: null });
+  const open = async (id: string | null) => {
+    store.getState().setActiveProjectId(id);
+    store.getState().resetDraftChatSettings();
+    await settle();
+    return chatApps(store);
+  };
+  assert.deepEqual(await open("tickets"), [true, ["freescout"]]);
+  assert.deepEqual(await open("code"), [true, ["github", "docs"]]);
+  assert.deepEqual(await open("code"), [true, ["github", "docs"]]);
+  assert.deepEqual(await open("none"), [false, []]);
+  assert.deepEqual(await open("plain"), [false, undefined]);
+  assert.deepEqual(await open("tickets"), [true, ["freescout"]]);
+  assert.deepEqual(await open(null), [false, undefined]);
+});
+
+test("apps changed in a chat of such a project are not the default elsewhere", async (t) => {
+  const runtime = await boot(t);
+  const { useChatRuntimeStore: store } = runtime;
+  const { settle } = await projectApps(t, store, { code: ["github", "docs"] });
+  const state = store.getState;
+  state().selectMcpServers(["mail"]);
+  state().setActiveProjectId("code");
+  state().resetDraftChatSettings();
+  await settle();
+  state().setActiveThreadId("first", { draftMaterialized: true });
+  state().applyThreadScopedSettings("first", null);
+  assert.deepEqual(chatApps(store), [true, ["github", "docs"]]);
+  state().selectMcpServers(["docs"]);
+  state().setMcpEnabledForChat(false);
+  await runtime.awaitThreadScopedSettingsWrite("first");
+  state().setActiveThreadId(null);
+  state().applyThreadScopedSettings(null, null);
+  assert.deepEqual(chatApps(store), [true, ["github", "docs"]]);
+  state().setActiveProjectId(null);
+  state().resetDraftChatSettings();
+  assert.deepEqual(chatApps(store), [true, ["mail"]]);
+  await runtime.flushPendingChatSettings();
+  assert.deepEqual(settingsHttp.puts.at(-1)?.mcpChatServerIds, ["mail"]);
+});
+
+test("a message sent before the project is read still gets its apps, a saved chat does not", async (t) => {
+  const { useChatRuntimeStore: store } = await boot(t);
+  const { gate, settle } = await projectApps(t, store, { code: ["github"] });
+  const state = store.getState;
+  let release = () => {};
+  gate.hold = new Promise((resolve) => (release = resolve));
+  state().setActiveProjectId("code");
+  state().setActiveThreadId("quick", { draftMaterialized: true });
+  state().applyThreadScopedSettings("quick", null);
+  release();
+  await settle();
+  assert.deepEqual(chatApps(store), [true, ["github"]]);
+  state().setActiveProjectId(null);
+  state().setActiveThreadId("saved");
+  state().applyThreadScopedSettings("saved", { mcpEnabledForChat: false });
+  state().setActiveProjectId("code");
+  await settle();
+  assert.deepEqual(chatApps(store), [false, undefined]);
+});
+
+test("a draft follows an edit of its project's apps until apps are picked in it", async (t) => {
+  const { useChatRuntimeStore: store } = await boot(t);
+  const state = store.getState;
+  state().setActiveProjectId("code");
+  const edit = (ids: string[] | null) => state().setProjectMcpServers("code", ids, state().mcpChatEpoch);
+  edit(["github"]);
+  edit(["github", "docs"]);
+  assert.deepEqual(chatApps(store), [true, ["github", "docs"]]);
+  edit(null);
+  assert.deepEqual(chatApps(store), [false, undefined]);
+  edit(["github", "docs"]);
+  state().selectMcpServers(["docs"]);
+  edit(["github", "docs", "mail"]);
+  assert.deepEqual(chatApps(store), [true, ["docs"]]);
+});
+
+test("MCP turned off in a project's new chat stays off when the project is read again", async (t) => {
+  const { useChatRuntimeStore: store } = await boot(t);
+  const { settle } = await projectApps(t, store, { code: ["github"] });
+  store.getState().setActiveProjectId("code");
+  await settle();
+  store.getState().setMcpEnabledForChat(false);
+  await settle();
+  assert.deepEqual(chatApps(store), [false, ["github"]]);
+});
+
+test("MCP or Research set while the project is still being read is kept", async (t) => {
+  const { useChatRuntimeStore: store } = await boot(t);
+  const { gate, settle } = await projectApps(t, store, { code: ["github"], plain: null });
+  const state = store.getState;
+  const during = async (edit: () => void) => {
+    state().setActiveProjectId(null);
+    state().resetDraftChatSettings();
+    state().setMcpEnabledForChat(true);
+    let release = () => {};
+    gate.hold = new Promise((resolve) => (release = resolve));
+    state().setActiveProjectId("code");
+    state().resetDraftChatSettings();
+    edit();
+    release();
+    await settle();
+  };
+  await during(() => state().setMcpEnabledForChat(false));
+  assert.equal(state().mcpEnabledForChat, false);
+  state().resetDraftChatSettings();
+  assert.deepEqual(chatApps(store), [true, ["github"]]);
+  await during(() => state().setDeepResearchEnabled(true));
+  assert.equal(state().deepResearchEnabled, true);
+  assert.equal(state().mcpEnabledForChat, false);
+  await during(() => {});
+  assert.deepEqual(chatApps(store), [true, ["github"]]);
+});
+
+test("MCP set while the project is being read becomes the default only if the project has no apps of its own", async (t) => {
+  const { useChatRuntimeStore: store, flushPendingChatSettings } = await boot(t);
+  const { gate, settle } = await projectApps(t, store, { code: ["github"], plain: null });
+  const state = store.getState;
+  for (const [project, on] of [["code", true], ["plain", false]] as const) {
+    state().setMcpEnabledForChat(true);
+    let release = () => {};
+    gate.hold = new Promise((resolve) => (release = resolve));
+    state().setActiveProjectId(project);
+    state().resetDraftChatSettings();
+    state().setMcpEnabledForChat(false);
+    release();
+    await settle();
+    state().setActiveProjectId(null);
+    state().resetDraftChatSettings();
+    await flushPendingChatSettings();
+    assert.equal(state().mcpEnabledForChat, on, project);
+    assert.equal(storage.get("unsloth_chat_mcp_enabled"), String(on), project);
+  }
+});
+
+test("Research turned on after MCP while the project is being read stays the default", async (t) => {
+  const { useChatRuntimeStore: store } = await boot(t);
+  const { gate, settle } = await projectApps(t, store, { plain: null });
+  const state = store.getState;
+  const saved = () => ["mcp", "deep_research"].map((key) => storage.get(`unsloth_chat_${key}_enabled`));
+  for (const research of [true, false]) {
+    let release = () => {};
+    gate.hold = new Promise((resolve) => (release = resolve));
+    state().setActiveProjectId("plain");
+    state().resetDraftChatSettings();
+    if (!research) state().setDeepResearchEnabled(true);
+    state().setMcpEnabledForChat(true);
+    if (research) state().setDeepResearchEnabled(true);
+    release();
+    await settle();
+    assert.deepEqual(saved(), ["true", String(research)]);
+    state().setActiveProjectId(null);
+    state().resetDraftChatSettings();
+    state().setMcpEnabledForChat(false);
+  }
+});
+
+test("MCP set while the project is being read is remembered for the model it was set on", async (t) => {
+  const { useChatRuntimeStore: store } = await boot(t);
+  const { gate, settle } = await projectApps(t, store, { plain: null });
+  const state = store.getState;
+  const use = (checkpoint: string) => store.setState({ params: { ...state().params, checkpoint } });
+  let release = () => {};
+  gate.hold = new Promise((resolve) => (release = resolve));
+  use("org/a");
+  state().setActiveProjectId("plain");
+  state().setMcpEnabledForChat(true);
+  use("org/b");
+  release();
+  await settle();
+  const pills = JSON.parse(storage.get("unsloth_chat_pills_by_model") ?? "{}");
+  assert.equal(pills["org/a"]?.mcpEnabledForChat, true);
+  assert.equal(pills["org/b"], undefined);
+});

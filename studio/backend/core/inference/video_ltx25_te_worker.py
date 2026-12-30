@@ -1145,8 +1145,19 @@ def _pin_host_copy(model: Any, config: dict) -> int:
             list(host.values()) + list(buffers.values()), _widened_table_bytes(model)
         ):
             return 0
+        from core.inference.pin_pace import PinStop
+
+        stop = PinStop(sum(t.nbytes for t in (*host.values(), *buffers.values())))
         return int(
-            _pin_host_weights(model, host, None, buffer_host = buffers, exact = True, device = device)
+            _pin_host_weights(
+                model,
+                host,
+                None,
+                buffer_host = buffers,
+                exact = True,
+                device = device,
+                stop = stop,
+            )
             or 0
         )
     except Exception as exc:

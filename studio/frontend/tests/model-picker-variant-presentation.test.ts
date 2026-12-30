@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { recommendedQuantByGroup } from "../src/features/model-picker/components/model-selector/variant-order.ts";
 import {
   ggufQuantChipLabel,
   ggufQuantDetailLabel,
@@ -56,7 +57,7 @@ test("MiniMax H3 variants are grouped by generation workflow", () => {
       {
         key: "reference-media",
         title: "Reference media",
-        description: "Generate using reference images, video, or audio.",
+        description: "Add a reference picture or video. Sound is optional.",
         files: [referenceQ8.filename, referenceQ4.filename],
       },
     ],
@@ -151,6 +152,34 @@ test("each workflow prefers the file the server marked for its task", () => {
 
   assert.equal(preferred.get("text-frames"), text);
   assert.equal(preferred.get("reference-media"), referenceQ3);
+});
+
+test("plain Q2_K of MiniMax-H3 is never marked, and its group says why", () => {
+  const files = ["Q2_K", "UD-Q2_K_XL", "Q3_K", "Q4_K"].flatMap((quant, step) =>
+    ["fl2va", "ref2va"]
+      .filter((task) => task === "fl2va" || quant !== "UD-Q2_K_XL")
+      .map((task) => ({
+        ...variant(`minimax_h3_${task}_pruned-${quant}.gguf`, (7 + step) * 1e9),
+        task_default: quant === "Q3_K",
+      })),
+  );
+  const marked = (variants: typeof files, fits: "fits" | "oom", anyBudget = true) =>
+    recommendedQuantByGroup(groupGgufVariantsForPicker(variants), null, {
+      fitOf: () => fits,
+      anyBudget,
+      budgetKnown: anyBudget,
+      cardGb: 0,
+    });
+  assert.equal(marked(files, "oom").get("reference-media"), "minimax_h3_ref2va_pruned-Q3_K");
+  assert.equal(marked(files, "oom").get("text-frames"), "minimax_h3_fl2va_pruned-UD-Q2_K_XL");
+  const onDisk = files.map((entry) => ({ ...entry, task_default: entry.quant.endsWith("-Q2_K") }));
+  for (const known of [true, false]) {
+    for (const quant of marked(onDisk, "fits", known).values()) assert.doesNotMatch(quant, /-Q2_K$/);
+  }
+  assert.equal(marked(files.slice(0, 2), "oom").size, 0);
+  const notes = (variants: typeof files) => groupGgufVariantsForPicker(variants).map((group) => /Q2_K gives/.test(group.description ?? ""));
+  assert.deepEqual(notes(files), [true, true]);
+  assert.deepEqual(notes(files.slice(2)), [false, false]);
 });
 
 test("an H3 quant chip is the quant alone, because the column is capped", () => {

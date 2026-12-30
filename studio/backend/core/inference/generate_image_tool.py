@@ -816,6 +816,8 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
     loop = server_loop()
     if loop is None:
         return ERR_NO_LOOP
+    if cancel_event is not None and cancel_event.is_set():
+        return ERR_STOPPED
     from core.inference import chat_media_swap
     from core.inference.hosted_images import parse_generator
 

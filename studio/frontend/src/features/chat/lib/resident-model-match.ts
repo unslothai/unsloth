@@ -19,6 +19,7 @@ export type ModelPickNames = {
 
 export type ResidentModelStatus = {
   active_model?: string | null;
+  native_load_id?: string | null;
   model_identifier?: string | null;
   gguf_variant?: string | null;
 };
@@ -60,6 +61,7 @@ export function residentModelMatchesPick(
     );
   }
   const loadName = pick.loadPath ?? pick.id;
+  if (status.native_load_id && loadName === status.native_load_id) return true;
   if (modelIdsMatch(status.active_model, loadName)) {
     return true;
   }

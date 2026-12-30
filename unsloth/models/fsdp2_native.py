@@ -3718,6 +3718,42 @@ def native_full_state_dict(
         )
         if is_writer or not cpu_offload:
             state.update(full_frozen_table_state(model))
+    return _share_tied_tensors(model, state)
+
+
+def _names_tied_on_load(model):
+    """Names from_pretrained ties again. Any other shared weight must stay a copy, or saving it raises or loses it."""
+    try:
+        from transformers.modeling_utils import PreTrainedModel, _get_tied_weight_keys
+    except ImportError:
+        return set()
+    if not isinstance(model, PreTrainedModel):
+        return set()
+    tied = getattr(model, "all_tied_weights_keys", None)
+    if tied is not None:
+        return set(tied)
+    if not getattr(model.config.get_text_config(decoder = True), "tie_word_embeddings", True):
+        return set()
+    patterns = _get_tied_weight_keys(model)
+    return {
+        name
+        for name, _ in model.named_parameters(remove_duplicate = False)
+        if any(re.search(pattern, name) for pattern in patterns)
+    }
+
+
+def _share_tied_tensors(model, state):
+    """One gathered tensor per tied weight again: save_pretrained writes a shared tensor once, a copy twice."""
+    tied = _names_tied_on_load(model)
+    groups = {}
+    for name, param in model.named_parameters(remove_duplicate = False) if tied else ():
+        if name in state:
+            groups.setdefault(id(param), []).append(name)
+    for names in groups.values():
+        kept = next((name for name in names if name not in tied), names[0])
+        for name in names:
+            if name in tied:
+                state[name] = state[kept]
     return state
 
 

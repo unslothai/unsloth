@@ -1223,8 +1223,17 @@ def _status_sse(text: str) -> str:
 def _merge_usage(totals: dict[str, Any], usage: Any) -> None:
     if not isinstance(usage, dict):
         return
+    if usage.get("speed") == "fast":
+        totals["speed"] = "fast"
+    # Long prompts cost more, and the sum of several short ones is not a long one.
+    prompts = [
+        _usage_int(each, "largest_prompt_tokens") or _usage_int(each, "prompt_tokens")
+        for each in (totals, usage)
+    ]
+    if all(prompts):
+        totals["largest_prompt_tokens"] = max(prompts)
     for field, value in usage.items():
-        if isinstance(value, bool) or field == "context_tokens":
+        if isinstance(value, bool) or field in ("context_tokens", "largest_prompt_tokens"):
             continue
         if isinstance(value, int):
             totals[field] = totals.get(field, 0) + value
@@ -1244,6 +1253,8 @@ def _update_usage_snapshot(snapshot: dict[str, Any], usage: dict[str, Any]) -> N
         if isinstance(value, bool):
             continue
         if isinstance(value, int):
+            snapshot[field] = value
+        elif field == "speed":
             snapshot[field] = value
         elif field in _USAGE_DETAIL_FIELDS and isinstance(value, dict):
             bucket = snapshot.setdefault(field, {})
@@ -2314,10 +2325,11 @@ async def _stream_with_studio_tools(
             if paid is not None:
                 paid.asked(decision_slot)
                 start_event["paid_picture"] = await asyncio.to_thread(paid.card)
+            sandbox_paths = None
             if needs_confirmation:
                 sandbox_paths = sandbox_paths_for_card(name, arguments, session_id, sandbox_level)
                 if sandbox_paths is not None:
-                    start_event["sandbox_paths"] = sandbox_paths
+                    start_event["sandbox_paths"] = sandbox_paths.card()
             denied = False
             try:
                 yield _status_sse(
@@ -2382,7 +2394,7 @@ async def _stream_with_studio_tools(
                 continue
 
             # Only a call the user answered: the executor lets it reach the host paths it names.
-            host_access_approved = verdict not in (None, "deny")
+            host_access_approved = verdict not in (None, "deny") and (sandbox_paths or True)
             call_begun = threading.Event()
 
             def _invoke(
@@ -2425,7 +2437,7 @@ async def _stream_with_studio_tools(
                 if accepts_kwarg(execute_tool, "conversation_branch"):
                     kwargs["conversation_branch"] = extend_live_branch()
                 if approved and accepts_kwarg(execute_tool, "host_access_approved"):
-                    kwargs["host_access_approved"] = True
+                    kwargs["host_access_approved"] = approved
                 # 0, not the served window: tools would count with a local GGUF loaded at that window.
                 if accepts_kwarg(execute_tool, "context_tokens"):
                     kwargs["context_tokens"] = 0

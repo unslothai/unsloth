@@ -358,7 +358,9 @@ def test_unreadable_or_unknown_header_keeps_the_name_verdict(tmp_path):
     assert dc.offer_as_dit(str(tmp_path / "flux1-dev-odd.safetensors"))
     for name in ("flux1-dev-broken.safetensors", "flux1-dev-odd.safetensors"):
         assert df.detect_family_for_pick(str(tmp_path), name).name == "flux.1"
-        dc.assert_local_pick_is_dit(str(tmp_path), name, "image")
+    dc.assert_local_pick_is_dit(str(tmp_path), "flux1-dev-odd.safetensors", "image")
+    with pytest.raises(ValueError, match = "cannot be read"):
+        dc.assert_local_pick_is_dit(str(tmp_path), "flux1-dev-broken.safetensors", "image")
 
 
 def test_remote_and_override_picks_are_untouched(tmp_path):

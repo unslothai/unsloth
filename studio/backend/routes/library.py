@@ -3,6 +3,7 @@
 
 """Library API over uploads, attachments, media, models and sandbox files; sources in core.library."""
 
+import contextlib
 import gzip
 import hashlib
 import hmac
@@ -226,22 +227,28 @@ def _still_there(item_id: str, fingerprint: Optional[str]) -> bool:
 
 @router.patch("/items")
 def patch_item(body: ItemPatch, current_subject: str = Depends(get_current_subject)) -> dict:
-    with library.overlay_write():
-        fingerprint = library.fingerprint(body.id)
-        if fingerprint is None and library.path_derived(body.id):
-            raise HTTPException(status_code = 404, detail = "Item not found")
-        try:
-            for item_id in library.overlay_ids(body.id):
-                library_db.update_entry(
-                    item_id,
-                    name = body.name.strip() if body.name else None,
-                    favorite = body.favorite,
-                    folder_id = body.folderId,
-                    move = "folderId" in body.model_fields_set,
-                    fingerprint = fingerprint if item_id == body.id else library.fingerprint(item_id),
-                )
-        except KeyError:
-            raise HTTPException(status_code = 404, detail = "Folder not found")
+    guard = library.starring(body.id) if body.favorite else contextlib.nullcontext()
+    try:
+        with guard, library.overlay_write():
+            fingerprint = library.fingerprint(body.id)
+            if fingerprint is None and library.path_derived(body.id):
+                raise HTTPException(status_code = 404, detail = "Item not found")
+            try:
+                for item_id in library.overlay_ids(body.id):
+                    library_db.update_entry(
+                        item_id,
+                        name = body.name.strip() if body.name else None,
+                        favorite = body.favorite,
+                        folder_id = body.folderId,
+                        move = "folderId" in body.model_fields_set,
+                        fingerprint = fingerprint
+                        if item_id == body.id
+                        else library.fingerprint(item_id),
+                    )
+            except KeyError:
+                raise HTTPException(status_code = 404, detail = "Folder not found")
+    except LookupError:
+        raise HTTPException(status_code = 404, detail = "Item not found")
     return {"ok": True}
 
 

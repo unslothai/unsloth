@@ -11,8 +11,9 @@ import { CitationBadge } from "./tool-ui-knowledge-base";
 export const DocumentSourcesGroup: FC<{
   sources: Citation[];
   label?: string;
-}> = ({ sources: all, label = "Document Sources" }) => {
-  const sources = topCitationPerDocument(all);
+  showPages?: boolean;
+}> = ({ sources: all, label = "Document Sources", showPages = false }) => {
+  const sources = topCitationPerDocument(all, showPages);
   if (sources.length === 0) {
     return null;
   }

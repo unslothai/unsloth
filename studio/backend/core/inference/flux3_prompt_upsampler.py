@@ -16,6 +16,7 @@ import os
 import re
 import secrets
 import subprocess
+import sys
 import threading
 import time
 from contextlib import contextmanager, suppress
@@ -300,10 +301,14 @@ _GENERATE_NEEDS_FULL_OFFLOAD: contextvars.ContextVar[bool] = contextvars.Context
 )
 
 
-def _caption_too_slow(layers: Optional[int]) -> bool:
-    if not _GENERATE_NEEDS_FULL_OFFLOAD.get() or _partial_offload_allowed():
+def _too_few_layers(layers: Optional[int]) -> bool:
+    if _partial_offload_allowed():
         return False
     return not (torch_free.torch_absent() and (layers or 0) >= _MOST_GPU_LAYERS)
+
+
+def _caption_too_slow(layers: Optional[int]) -> bool:
+    return _GENERATE_NEEDS_FULL_OFFLOAD.get() and _too_few_layers(layers)
 
 
 def _partial_offload_allowed() -> bool:
@@ -891,15 +896,17 @@ def status() -> dict:
             if _cached_at_any_revision(name) is None
         ]
     )
+    size = (
+        size or UPSAMPLER_FILE_SIZES.get(model_name) or UPSAMPLER_FILE_SIZES[UPSAMPLER_MODEL_FILE]
+    )
+    download = download_status()
     return {
         "supported": find_llama_server_binary() is not None,
         "downloaded": model is not None,
         "loaded": get_sidecar().loaded,
         "repo": UPSAMPLER_REPO,
         "filename": model_name,
-        "size_bytes": size
-        or UPSAMPLER_FILE_SIZES.get(model_name)
-        or UPSAMPLER_FILE_SIZES.get(UPSAMPLER_MODEL_FILE),
+        "size_bytes": size,
         "mmproj_filename": UPSAMPLER_MMPROJ_FILE,
         "mmproj_size_bytes": UPSAMPLER_FILE_SIZES.get(UPSAMPLER_MMPROJ_FILE),
         "mmproj_downloaded": mmproj is not None,
@@ -907,7 +914,8 @@ def status() -> dict:
         "current_downloaded": current_downloaded,
         "current_missing_bytes": sum(UPSAMPLER_FILE_SIZES.get(name, 0) for name in missing),
         "override": overridden,
-        "download": download_status(),
+        "memory": memory_status(size, download["downloading"]),
+        "download": download,
     }
 
 
@@ -1312,6 +1320,76 @@ def plan_gpu_layers(
     return layers if layers >= _MIN_GPU_LAYERS else 0
 
 
+def _plan_start(
+    model_bytes: int,
+    mmproj_bytes: int,
+    context_tokens: Optional[int] = None,
+) -> tuple[int, bool, Optional[int], str]:
+    from core.inference.stt_sidecar import _training_active
+
+    free_mib, _total, device = _accelerator_memory_mib(_resident_cuda_ordinal())
+    # With no GPU owner, offloaded layers would sit outside every eviction.
+    cpu_only = _training_active() or _gpu_unowned()
+    layers = plan_gpu_layers(
+        free_mib,
+        model_bytes,
+        mmproj_bytes,
+        device,
+        cpu_only,
+        overhead_mib = _overhead_mib(context_tokens),
+    )
+    split = not cpu_only and device == "cuda" and free_mib is not None and layers != 99
+    return layers, split, free_mib, device
+
+
+def _picture_in_the_making() -> bool:
+    try:
+        from core.inference.diffusion_engine_router import get_active_diffusion_engine
+        engine = get_active_diffusion_engine()
+        return _engine_loading(engine) or engine._generate_lock.locked()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _reading_needs_a_cuda_context() -> bool:
+    """A start may create the permanent context; the page asking about memory may not."""
+    if torch_free.torch_absent():
+        return False
+    torch = sys.modules.get("torch")
+    return torch is None or (torch.cuda.is_available() and not torch.cuda.is_initialized())
+
+
+def memory_status(model_bytes: int, downloading: bool = False) -> dict:
+    """Whether a start now would fit in free memory; ``fits`` is None when unknown or when something else decides."""
+    from core.inference.stt_sidecar import _training_active
+
+    sidecar = get_sidecar()
+    try:
+        if (
+            downloading
+            or sidecar.loaded
+            or sidecar.is_loading()
+            or find_llama_server_binary() is None
+            or _gpu_unowned()
+            or not _image_model_owns_gpu()
+            or _picture_in_the_making()
+            or _training_active()
+            or _reading_needs_a_cuda_context()
+        ):
+            return {"fits": None}
+        layers, split, free_mib, _device = _plan_start(model_bytes, 0)
+    except Exception:  # noqa: BLE001
+        return {"fits": None}
+    if free_mib is None:
+        return {"fits": None}
+    share = _MOST_GPU_LAYERS / _NUM_LAYERS if torch_free.torch_absent() else 1.0
+    return {
+        "fits": not (split and _too_few_layers(layers)),
+        "needs_free_bytes": int(model_bytes * share + _overhead_mib() * (1 << 20)),
+        "free_bytes": int(free_mib) << 20,
+    }
+
+
 def vram_is_tight(
     free_mib: Optional[int],
     total_mib: Optional[int],
@@ -1534,7 +1612,6 @@ class PromptUpsamplerSidecar:
             _llama_server_child_env,
             _reap,
         )
-        from core.inference.stt_sidecar import _training_active
         from utils.process_lifetime import (
             adopt_pid,
             child_popen_kwargs,
@@ -1545,19 +1622,7 @@ class PromptUpsamplerSidecar:
         model_bytes = os.path.getsize(model)
         mmproj_bytes = os.path.getsize(mmproj) if mmproj else 0
         ordinal = _resident_cuda_ordinal()
-        free_mib, _total, device = _accelerator_memory_mib(ordinal)
-        training = _training_active()
-        # With no GPU owner, offloaded layers would sit outside every eviction.
-        cpu_only = training or _gpu_unowned()
-        layers = plan_gpu_layers(
-            free_mib,
-            model_bytes,
-            mmproj_bytes,
-            device,
-            cpu_only,
-            overhead_mib = _overhead_mib(context_tokens),
-        )
-        split = not cpu_only and device == "cuda" and free_mib is not None and layers != 99
+        layers, split, free_mib, device = _plan_start(model_bytes, mmproj_bytes, context_tokens)
         if split and _caption_too_slow(layers):
             raise UpsamplerUnavailableError(
                 f"{Path(model).name} does not fit in the {free_mib} MiB the image model leaves free on the GPU "
@@ -1620,7 +1685,13 @@ class PromptUpsamplerSidecar:
         log_path = (os.environ.get(ENV_SERVER_LOG) or "").strip()
         log_file = open(log_path, "ab") if log_path else None
         try:
-            env = {**_llama_server_child_env(binary), **key_env, **_child_device_mask(ordinal)}
+            env = {**_llama_server_child_env(binary), **key_env}
+            if mask := _child_device_mask(ordinal):
+                env.update(mask)
+                # The ordinal counts in Studio's own card order.
+                order = os.environ.get("CUDA_DEVICE_ORDER")
+                if env.pop("CUDA_DEVICE_ORDER", None) and order:
+                    env["CUDA_DEVICE_ORDER"] = order
             if layers:
                 keep_vulkan_kernels(env, binary)
             # PDEATHSIG fires when the forking thread exits, so fork from the process-lifetime thread.
