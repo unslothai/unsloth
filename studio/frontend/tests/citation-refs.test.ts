@@ -55,6 +55,7 @@ test("passage numbers become links; other brackets, code and links stay", () => 
   for (const [written, shown] of [
     ["It costs 5 【source:1】【source:2】.", "It costs 5{1}{2}."],
     ["It costs 5【source:2】", "It costs 5{2}"],
+    ["It costs 5 [source:2].", "It costs 5{2}."],
     ["It costs 5 [1, 2].", "It costs 5 [1, 2]."],
     ['It costs 5 [id="1"].', 'It costs 5 [id="1"].'],
     ["It costs 5 (chunk id: 2).", "It costs 5 (chunk id: 2)."],
