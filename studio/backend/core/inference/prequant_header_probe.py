@@ -9,6 +9,8 @@ import threading
 import time
 from typing import Any, Callable, Optional
 
+from .hub_reachability import only_looks
+
 MAX_PROBE_BYTES = 64 * 1024 * 1024
 TIMEOUT_SECONDS = 20.0
 
@@ -191,6 +193,7 @@ def read_hub_checkpoint_header(
     except Exception:  # noqa: BLE001
         return None, None
     deadline = time.monotonic() + timeout_seconds
+    looks = only_looks.set(True)
     try:
         meta = get_hf_file_metadata(
             hf_hub_url(repo_id, filename, revision = revision),
@@ -199,6 +202,8 @@ def read_hub_checkpoint_header(
         )
     except Exception as exc:  # noqa: BLE001
         return None, (False if _is_not_found(exc) else None)
+    finally:
+        only_looks.reset(looks)
     size = getattr(meta, "size", None)
     if not size:
         return None, True

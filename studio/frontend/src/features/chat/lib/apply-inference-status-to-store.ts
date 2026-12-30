@@ -139,6 +139,7 @@ export function loadedModelState(resp: LoadModelResponse) {
     disableVision,
     loadedDisableVision: disableVision,
     loadedVisionDisabledByUser: resp.vision_disabled_by_user ?? false,
+    loadedVisionNeedsGpu: resp.vision_needs_gpu ?? false,
     ...loadedGpuMemoryFields(resp),
     defaultChatTemplate: resp.chat_template ?? null,
     loadedIsMultimodal: isMultimodalResponse(resp),
@@ -585,6 +586,7 @@ export function applyActiveModelStatusToStore(
     activeModelIsLocal: status.is_local_model ?? false,
     specFallbackReason: shownSpecFallbackReason(status),
     mmprojFallbackReason: status.mmproj_fallback_reason ?? null,
+    loadedVisionNeedsGpu: status.vision_needs_gpu ?? false,
     loadedPlacement: loadedPlacementFrom(status),
     specDrafterKind: status.spec_drafter_kind ?? null,
     // Controls follow the server while clean; baselines always describe the resident.
