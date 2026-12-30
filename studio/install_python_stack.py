@@ -655,6 +655,24 @@ def _own_triton_override() -> "list[str]":
     return []
 
 
+_PYPI_TRITON_LEFT_OUT = False
+
+
+def _ensure_pypi_triton() -> None:
+    """The core update left it out for a torch that this pass then replaced, as after a move to an NVIDIA card."""
+    if (
+        not _PYPI_TRITON_LEFT_OUT
+        or _own_triton_override()
+        or _installed_distribution_version("triton")
+    ):
+        return
+    rows = importlib.metadata.requires("torch") or []
+    spec = next(
+        (row.partition(";")[0].strip() for row in rows if re.match(r"triton\b", row)), "triton"
+    )
+    pip_install("Installing triton", "--no-cache-dir", "--no-deps", spec)
+
+
 class _FreezeNewTorchForCoreUpdate:
     def __enter__(self):
         self._path = None
@@ -672,7 +690,8 @@ class _FreezeNewTorchForCoreUpdate:
             or (sys.platform == "darwin" and platform.machine() == "arm64")
         ):
             pins = _resident_torch_trio_pins()
-        lines = pins + _own_triton_override()
+        own_triton = _own_triton_override()
+        lines = pins + own_triton
         if not lines:
             return self
         # uv stacks overrides: merge inherited files without their trio entries.
@@ -702,8 +721,9 @@ class _FreezeNewTorchForCoreUpdate:
             raise SystemExit(1)
         self._path = Path(name)
         os.environ["UV_OVERRIDE"] = safe
-        global _TORCH_FREEZE_ACTIVE
+        global _TORCH_FREEZE_ACTIVE, _PYPI_TRITON_LEFT_OUT
         _TORCH_FREEZE_ACTIVE = bool(pins)
+        _PYPI_TRITON_LEFT_OUT = bool(own_triton)
         return self
 
     def __exit__(self, *exc):
@@ -11257,6 +11277,7 @@ def install_python_stack() -> int:
             return 1
         # The +xpu label drives this swap, so run after torch migrations.
         _ensure_xpu_triton()
+        _ensure_pypi_triton()
 
     if IS_WINDOWS and not NO_TORCH and not _has_usable_nvidia_gpu():
         _win_amd_gpu = False

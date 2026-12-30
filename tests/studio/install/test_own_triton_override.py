@@ -83,18 +83,20 @@ def test_install_sh_leaves_pypi_triton_out(tmp_path, torch, needs, present, drop
     assert lines[1:-1] == ([NEVER] if dropped else [])
 
 
+def _use(monkeypatch, site):
+    def distribution(name):
+        for found in importlib.metadata.distributions(path = [str(site)]):
+            if found.metadata["Name"] == name:
+                return found
+        raise importlib.metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(importlib.metadata, "distribution", distribution)
+
+
 @pytest.fixture
 def resident(monkeypatch, tmp_path):
     def set_up(torch, needs, present):
-        site = _site(tmp_path, torch, needs, present)
-
-        def distribution(name):
-            for found in importlib.metadata.distributions(path = [str(site)]):
-                if found.metadata["Name"] == name:
-                    return found
-            raise importlib.metadata.PackageNotFoundError(name)
-
-        monkeypatch.setattr(importlib.metadata, "distribution", distribution)
+        _use(monkeypatch, _site(tmp_path, torch, needs, present))
         monkeypatch.setattr(ips, "IS_LINUX", True)
         monkeypatch.setattr(sys, "platform", "linux")
         monkeypatch.delenv("UV_OVERRIDE", raising = False)
@@ -141,3 +143,39 @@ def test_no_folder_without_a_space_resolves_as_before(resident, monkeypatch):
     monkeypatch.setattr(ips, "_write_space_free_override", lambda text: ("", None))
     with ips._FreezeNewTorchForCoreUpdate():
         assert "UV_OVERRIDE" not in os.environ
+
+
+@pytest.mark.parametrize(
+    "torch, needs, present, installed",
+    [
+        ("2.11.0+cu128", "triton==3.6.0", False, ["triton==3.6.0"]),
+        ("2.11.0+cpu", None, False, ["triton"]),
+        ("2.11.0+cu128", "triton==3.6.0", True, []),
+        ("2.11.0+rocm7.2", "triton-rocm==3.6.0", True, []),
+    ],
+)
+def test_a_pass_that_changes_the_kind_of_torch_gets_pypi_triton_back(
+    resident, monkeypatch, tmp_path, torch, needs, present, installed
+):
+    calls = []
+    monkeypatch.setattr(ips, "pip_install", lambda label, *args, **kw: calls.append(args[-1]))
+    monkeypatch.setattr(ips, "_PYPI_TRITON_LEFT_OUT", False)
+    resident("2.9.1+rocm6.4", "pytorch-triton-rocm==3.5.1", True)
+    with ips._FreezeNewTorchForCoreUpdate():
+        pass
+    moved = tmp_path / "moved"
+    moved.mkdir()
+    _use(monkeypatch, _site(moved, torch, needs, present))
+    ips._ensure_pypi_triton()
+    assert calls == installed
+
+
+def test_other_environments_never_get_triton_added(resident, monkeypatch):
+    calls = []
+    monkeypatch.setattr(ips, "pip_install", lambda *args, **kw: calls.append(args))
+    monkeypatch.setattr(ips, "_PYPI_TRITON_LEFT_OUT", False)
+    resident("2.11.0+cpu", None, False)
+    with ips._FreezeNewTorchForCoreUpdate():
+        pass
+    ips._ensure_pypi_triton()
+    assert calls == []
