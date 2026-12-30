@@ -1565,9 +1565,9 @@ class Int8LoRABaseState(Fp8LoRABaseState):
                 _count("fwd_16bit")
             result = torch.matmul(X2, self._dense(W).t().to(X2.dtype))
         elif transposed:
-            result = int8_lora_dgrad(X2, self.wq, self.ws, self.wqt, None)
+            result = self._dgrad_op(X2)
         else:
-            result = int8_lora_fwd(X2, self.wq, self.ws)
+            result = self._fwd_op(X2)
         result = result.view(*shape[:-1], result.shape[-1])
         return result if out is None else out.copy_(result)
 
@@ -1587,11 +1587,10 @@ class Int8LoRABaseState(Fp8LoRABaseState):
             and _fused_lora_alpha_ok(alpha)
             and self._use_fp8(X)
             and XA.dtype == X.dtype
-            and Bt.shape[-1] == self.wq.shape[0]
+            and Bt.shape[-1] == self._codes_shape()[0]
             and _fused_lora_ok(X, XA, Bt)
         ):
-            xq, xs = quantize_x(X)
-            result = int8_lora_mm_lora(xq, xs, self.wq, self.ws, XA, Bt, float(alpha), X)
+            result = self._fwd_lora_op(X, XA, Bt, float(alpha))
             return result if out is None else out.copy_(result)
         if transposed:
             result = self.dgrad_lora(X, W, XA, Bt, alpha)
@@ -1603,26 +1602,25 @@ class Int8LoRABaseState(Fp8LoRABaseState):
             _count("dgrad_16bit" if transposed else "fwd_16bit")
             result = delta.addmm_(X, self._dense(W).t().to(X.dtype))
         elif transposed:
-            result = int8_lora_dgrad(X, self.wq, self.ws, self.wqt, delta)
+            result = self._dgrad_op(X, delta)
         else:
-            result = int8_lora_fwd(X, self.wq, self.ws, delta)
+            result = self._fwd_op(X, delta)
         return result if out is None else out.copy_(result)
 
     def dgrad_lora(self, dY, W, L, Rm, alpha):
         if not (
             self._int8_dgrad(dY, W)
             and _fused_dgrad_lora_ok(dY, L, Rm, alpha)
-            and Rm.shape[-1] == self.wq.shape[1]
-            and dY.shape[-1] == self.wq.shape[0]
+            and (dY.shape[-1], Rm.shape[-1]) == tuple(self._codes_shape())
         ):
             return None
-        return int8_lora_dgrad_lora(dY, self.wq, self.ws, self.wqt, L, Rm, float(alpha))
+        return self._dgrad_lora_op(dY, L, Rm, float(alpha))
 
     def dgrad_accum(self, dY, W, delta):
         if not self._int8_dgrad(dY, W):
             _count("dgrad_16bit")
             return delta.addmm_(dY, self._dense(W).to(dY.dtype))
-        return int8_lora_dgrad(dY, self.wq, self.ws, self.wqt, delta)
+        return self._dgrad_op(dY, delta)
 
     def dgrad(
         self,
@@ -1637,8 +1635,33 @@ class Int8LoRABaseState(Fp8LoRABaseState):
                 raise RuntimeError("Unsloth: 16-bit dgrad needs the base weight")
             result = torch.matmul(dY2, self._dense(W).to(dY2.dtype))
         else:
-            result = int8_lora_dgrad(dY2, self.wq, self.ws, self.wqt, None)
+            result = self._dgrad_op(dY2)
         return result.view(*shape[:-1], result.shape[-1])
+
+    # The codes and the products on them, for a subclass that keeps none.
+    def _codes_shape(self):
+        return self.wq.shape
+
+    def _fwd_op(
+        self,
+        X,
+        delta = None,
+    ):
+        return int8_lora_fwd(X, self.wq, self.ws, delta)
+
+    def _fwd_lora_op(self, X, XA, Bt, alpha):
+        xq, xs = quantize_x(X)
+        return int8_lora_mm_lora(xq, xs, self.wq, self.ws, XA, Bt, alpha, X)
+
+    def _dgrad_op(
+        self,
+        dY,
+        delta = None,
+    ):
+        return int8_lora_dgrad(dY, self.wq, self.ws, self.wqt, delta)
+
+    def _dgrad_lora_op(self, dY, L, Rm, alpha):
+        return int8_lora_dgrad_lora(dY, self.wq, self.ws, self.wqt, L, Rm, alpha)
 
 
 class _Int8FrozenLinear(torch.autograd.Function):
@@ -2156,6 +2179,10 @@ class Int8NF4BaseState(Int8LoRABaseState):
         )
         self.refresh(weight)
 
+    @property
+    def runs_int8(self):
+        return self.wq is not None
+
     def refresh(self, weight: torch.Tensor):
         if _compiling():
             return self
@@ -2193,6 +2220,15 @@ class Int8NF4BaseState(Int8LoRABaseState):
         dtype = None,
     ):
         return self._dense(W)
+
+    def _frozen_linear(
+        self,
+        x,
+        delta = None,
+    ):
+        if delta is None:
+            return _Int8FrozenLinear.apply(x, self.proxy, self.wq, self.ws, self.wqt)
+        return _Int8FrozenLinearAdd.apply(delta, x, self.proxy, self.wq, self.ws, self.wqt)
 
     def _int8_dgrad(self, dY, W):
         return self._use_fp8(dY)
@@ -2320,7 +2356,7 @@ def _fp8_row_base(module) -> bool:
 
 def _int8_nf4_base_forward(self, x):
     state = self.__dict__.get("_unsloth_fp8_lora").refresh(self.weight)
-    if state.wq is None:
+    if not state.runs_int8:
         own = getattr(state, "module_methods", {}).get("forward")
         return type(self).forward(self, x) if own is None else own(x)
     x = _fp8.round_input(self, x)
@@ -2331,7 +2367,7 @@ def _int8_nf4_base_forward(self, x):
         _count("fwd_16bit")
         y = torch.nn.functional.linear(x, state._dense(None).to(x.dtype))
     else:
-        y = _Int8FrozenLinear.apply(x, state.proxy, state.wq, state.ws, state.wqt)
+        y = state._frozen_linear(x)
     if self.bias is not None:
         y = y + self.bias.to(y.dtype)
     return y
@@ -2340,24 +2376,24 @@ def _int8_nf4_base_forward(self, x):
 def _int8_nf4_lora_add(self, x):
     """Returns a function: delta -> delta + this layer's output without its bias, rounded once; None if ineligible."""
     state = self.__dict__.get("_unsloth_fp8_lora").refresh(self.weight)
-    if state.wq is None:
+    if not state.runs_int8:
         return None
     x = _fp8.round_input(self, x)
     if not state._use_fp8(x):
         _count("fwd_16bit")
         return lambda delta: torch.addmm(delta, x, state._dense(None).to(x.dtype).t())
-    return lambda delta: _Int8FrozenLinearAdd.apply(
-        delta, x, state.proxy, state.wq, state.ws, state.wqt
-    )
+    return lambda delta: state._frozen_linear(x, delta)
 
 
-def nf4_eligible_base(module) -> Optional[str]:
+def nf4_eligible_base(module, device = None) -> Optional[str]:
+    """`device`: the card the weight runs on, when offload_layers keeps it in host RAM between two uses."""
     nvfp4, fp8 = _nvfp4_base(module), _fp8_row_base(module)
     weight = getattr(module, "weight", None)
     if not nvfp4 and not fp8 and not _is_bnb_4bit_weight(weight):
         return "not a bitsandbytes 4-bit or NVFP4 weight"
-    if not weight.is_cuda:
-        return f"weight on {weight.device}"
+    device = weight.device if device is None else device
+    if device.type != "cuda":
+        return f"weight on {device}"
     if weight.requires_grad:
         return "the base weight is trained"
     quant_state = _packed_quant_state(module)
@@ -2371,7 +2407,7 @@ def nf4_eligible_base(module) -> Optional[str]:
     dtype = getattr(quant_state, "dtype", None)
     if dtype not in (torch.bfloat16, torch.float16):
         return f"4-bit compute dtype {dtype} is not 16 bit"
-    why = _device_refusal(weight.device)
+    why = _device_refusal(device)
     if why is not None:
         return why
     shape = tuple(getattr(quant_state, "shape", ()) or ())
@@ -2412,15 +2448,23 @@ def _nf4_requantize_after_load(module, incompatible_keys):
     state.refresh(weight)
 
 
-def attach_int8_nf4_base(module, offload: bool = True) -> Int8NF4BaseState:
+def attach_int8_nf4_base(
+    module,
+    offload: bool = True,
+    at_use = None,
+) -> Int8NF4BaseState:
+    """`at_use`: the card a layer runs on whose codes are not kept (int8_at_use.py)."""
     import types
 
     state = module.__dict__.get("_unsloth_fp8_lora")
     if state is None:
-        why = nf4_eligible_base(module)
+        why = nf4_eligible_base(module, *([] if at_use is None else [at_use]))
         if why is not None:
             raise ValueError(f"Unsloth: cannot attach the int8 LoRA base: {why}")
-        if _fp8_row_base(module):
+        if at_use is not None:
+            from .int8_at_use import Int8NF4AtUseState
+            state, apply = Int8NF4AtUseState(module.weight, at_use), _fp8_base_apply
+        elif _fp8_row_base(module):
             state, apply = Int8FP8RowBaseState(module), _fp8_row_base_apply
         elif _nvfp4_base(module):
             state, apply = Int8NVFP4BaseState(module.weight), _nvfp4_base_apply

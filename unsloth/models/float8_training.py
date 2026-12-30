@@ -1782,6 +1782,49 @@ def _plan_int8_lora_nf4(model, bases, inputs):
     return part or (), reserve, why
 
 
+_NF4_AT_USE = "_unsloth_int8_lora_nf4_at_use"
+# RTX 3060: the codes take 3.5 ms a use where the 16-bit product takes 10 ms at 1,024 tokens, the int8 one 3 to 5.
+_NF4_AT_USE_MIN_TOKENS = 1024
+
+
+def _nf4_at_use_cards(model, owner, tokens) -> dict:
+    """{id(base): card} for the 4-bit bases that can make their int8 codes at every use."""
+    from . import int8_lora_ddp
+    from ..kernels import int8_at_use
+
+    if os.environ.get("UNSLOTH_INT8_LORA_AT_USE", "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return {}
+    left = owner.__dict__.get(_STREAMED_INT8_RUN)
+    if tokens < _NF4_AT_USE_MIN_TOKENS or (
+        left is not None and left * tokens < _STREAMED_INT8_RUN_TOKENS
+    ):
+        return {}
+    if int8_lora_ddp.mode(model) is not None or _parallel_layout_requested():
+        return {}
+    streams = _streamed_layers(model)
+    swapped = _block_swapped_modules(model)
+    exact, out = int8_exact_linears(model), {}
+    for name, module in model.named_modules():
+        base = getattr(module, "base_layer", None)
+        if base is None or not hasattr(module, "lora_A") or id(base) in exact:
+            continue
+        if id(base) in swapped and id(base) not in streams:
+            continue
+        if _has_variant(module) or _mamba_raw_weight_leaf(model, name):
+            continue  # its 4-bit weight is read directly
+        if not _nf4_linear(base):
+            continue
+        card = streams[id(base)][2] if id(base) in streams else base.weight.device
+        if int8_at_use.nf4_at_use_refusal(base, card) is None:
+            out[id(base)] = card
+    return out
+
+
 def _settle_int8_lora_nf4(
     model,
     inputs,
@@ -1807,8 +1850,6 @@ def _settle_int8_lora_nf4(
     bases = _nf4_int8_candidates(model, exact = ())
     if not bases:
         return _stay(None)
-    if _block_swapped_modules(model):
-        return _stay("layers are offloaded to host RAM")
     device = bases[0].weight.device
     hidden = _model_hidden_size(model)
     if floor is None:
@@ -1817,11 +1858,21 @@ def _settle_int8_lora_nf4(
         return _stay(
             f"{tokens} tokens per micro-batch is below the int8 floor {floor} for hidden size {hidden}"
         )
+    offloaded = _block_swapped_modules(model)
+    at_use = _nf4_at_use_cards(model, owner, tokens) if offloaded else {}
+    if offloaded and not at_use:
+        return _stay("layers are offloaded to host RAM")
     bases = _nf4_int8_candidates(model)
     if not bases:
         return _stay(None)
-    part, reserve, why = _plan_int8_lora_nf4(model, bases, inputs)
-    if not part:
+    if offloaded:
+        # Codes that stay would take the room of layers that could stay.
+        part, reserve, why = (), 0, None
+    else:
+        part, reserve, why = _plan_int8_lora_nf4(model, bases, inputs)
+        if part is not bases:
+            at_use = _nf4_at_use_cards(model, owner, tokens)
+    if not part and not at_use:
         return _stay(why)
     if most is not None and len(part) > most:
         layers = _nf4_int8_layers(model, bases).values()
@@ -1829,18 +1880,28 @@ def _settle_int8_lora_nf4(
         reserve = max(reserve, _longest_int8_reserve(model, inputs) or 0)
     if part is not bases:
         if most is None and _nf4_int8_part_too_short(owner, len(part), len(bases)):
-            steps = owner.__dict__.get("_unsloth_int8_lora_steps")
-            return _stay(
-                f"only {len(part)} of {len(bases)} layers fit in int8, and {steps} steps are too few to win back "
-                "the extra compile time"
+            if not at_use:
+                steps = owner.__dict__.get("_unsloth_int8_lora_steps")
+                return _stay(
+                    f"only {len(part)} of {len(bases)} layers fit in int8, and {steps} steps are too few to win back "
+                    "the extra compile time"
+                )
+            part = ()
+        kept = frozenset(id(base) for base in part)
+        owner.__dict__["_unsloth_int8_lora_nf4_part"] = kept
+        at_use = {key: card for key, card in at_use.items() if key not in kept}
+        owner.__dict__[_NF4_AT_USE] = at_use
+        if at_use:
+            print(
+                f"Unsloth: {len(at_use)} 4-bit Linear layers stay 4-bit in memory and run in int8: the int8 weights are "
+                "made for each product and dropped after it. UNSLOTH_INT8_LORA_AT_USE=0 keeps their 4-bit kernels."
             )
-        owner.__dict__["_unsloth_int8_lora_nf4_part"] = frozenset(id(base) for base in part)
-        if len(part) < len(bases):
+        elif len(part) < len(bases):
             print(
                 f"Unsloth: {len(bases) - len(part)} of the {len(bases)} 4-bit Linear layers stay 4-bit, GPU memory "
                 "has no room for more int8 weights. UNSLOTH_INT8_LORA_PART=0 keeps them all 4-bit."
             )
-    owner.__dict__["_unsloth_int8_lora_nf4_reserve"] = int(reserve)
+    owner.__dict__["_unsloth_int8_lora_nf4_reserve"] = int(reserve or 0)
     _mark(INT8_LORA_NF4_ON)
     try:
         converted = enable_fp8_lora(model, INT8_LORA_RECIPE)
@@ -3272,7 +3333,7 @@ def _reattach_fp8_lora(model):
             if bases:
                 part = frozenset(id(base) for base in _nf4_int8_part(model, bases, reserve))
                 owner.__dict__["_unsloth_int8_lora_nf4_part"] = part
-                if not part:
+                if not part and not owner.__dict__.get(_NF4_AT_USE):
                     _mark_int8_lora_nf4(model, owner, INT8_LORA_NF4_OFF)
                     print(
                         "Unsloth: the 4-bit base keeps its 4-bit kernels for the rest of training."
@@ -3632,6 +3693,7 @@ def _enable_fp8_lora(
     tracked_bases = _fp8_lora_owner(model).__dict__
     auto = int8 and _model_attr(model, "_unsloth_int8_lora_auto", bool) is True
     nf4_part = tracked_bases.get("_unsloth_int8_lora_nf4_part") if nf4 is not None else None
+    nf4_at_use = (tracked_bases.get(_NF4_AT_USE) or {}) if nf4 is not None else {}
     offloaded = 0
     for name, module in model.named_modules():
         base = getattr(module, "base_layer", None)
@@ -3652,6 +3714,17 @@ def _enable_fp8_lora(
         if id(base) in exact:
             skipped[name] = "it writes the first token's largest activation"
             kept.append(id(base))
+            continue
+        card = nf4_at_use.get(id(base)) if base_nf4 else None
+        if card is not None and uses.get(id(base.weight), 0) == 1:
+            kernels.attach_int8_nf4_base(base, offload = False, at_use = card)
+            fused = _frozen_base_lora_forward()
+            if fused is not None:
+                base.__dict__["_unsloth_fused_lora_forward"] = fused
+            else:
+                base.__dict__.pop("_unsloth_fused_lora_forward", None)
+            _restore_master_before_merge(module)
+            converted.append(name)
             continue
         if base_nf4 and nf4_part is not None and id(base) not in nf4_part:
             skipped[name] = "no GPU memory left for its int8 weight"

@@ -606,7 +606,7 @@ def _fp8_lora_state(base_layer, W):
 def _int8_nf4_proxy(base_layer, W):
     state = base_layer.__dict__.get("_unsloth_fp8_lora")
     if state is not None and getattr(type(state), "_unsloth_int8_nf4", False):
-        if state.refresh(base_layer.weight).wq is not None:
+        if state.refresh(base_layer.weight).runs_int8:
             return state.proxy
     return W
 
