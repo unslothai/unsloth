@@ -712,9 +712,13 @@ def _own_pipeline_reads_hosted(own: OwnFile) -> bool:
     """A whole pipeline has its own parts; only a copy of a release also loads the hosted ones."""
     if own.file is not None:
         return False
+    from core.inference.model_ids import hf_cache_repo_id
+
     fam = own.family
     releases = _with_mirrors({fam.base_repo, *(getattr(fam, "named_variant_bases", ()) or ())})
-    return _fold(Path(own.folder).name) in {_fold(r.rsplit("/", 1)[-1]) for r in releases}
+    return _fold(Path(hf_cache_repo_id(own.folder) or own.folder).name) in {
+        _fold(r.rsplit("/", 1)[-1]) for r in releases
+    }
 
 
 @lru_cache(maxsize = 1)

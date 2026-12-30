@@ -275,6 +275,76 @@ def test_a_file_loaded_by_a_typed_path_counts_until_it_is_gone(pc, tmp_path):
     assert pc.free() == [BASE]
 
 
+def hub_copy(root: Path, repo: str, names: tuple, *arch) -> Path:
+    folder = root / f"models--{repo.replace('/', '--')}"
+    for name in names:
+        write_whole(folder / "snapshots" / "rev1" / name, shapes("/" + PICK), *arch)
+    (folder / "refs").mkdir()
+    (folder / "refs" / "main").write_text("rev1", encoding = "utf-8")
+    (folder / "blobs").mkdir()
+    return folder / "snapshots" / "rev1"
+
+
+@pytest.mark.parametrize("sub", ("", "hub"))
+@pytest.mark.parametrize(
+    "names, arch",
+    (
+        ((PICK,), ()),
+        (("mix-Q8_0.gguf", "mix-Q4_0.gguf"), ("qwen_image",)),
+    ),
+)
+def test_a_hub_cache_in_a_custom_folder_counts(pc, sub, names, arch):
+    pc.base()
+    pc.register()
+    hub_copy(pc.folder / sub, "someone/Qwen-Image-2.1-mix", names, *arch)
+    assert pc.free() == [] and pc.ask()["blocked_by"] == ["someone/Qwen-Image-2.1-mix"]
+    with pytest.raises(HTTPException) as refused:
+        pc.delete(BASE)
+    assert refused.value.status_code == 400
+
+
+def test_a_released_pipeline_in_such_a_cache_keeps_the_hosted_files(pc):
+    pc.register()
+    folder = hub_copy(pc.folder, BASE, ("transformer/diffusion_pytorch_model.safetensors",))
+    (folder / "transformer" / "config.json").write_text("{}", encoding = "utf-8")
+    (folder / "model_index.json").write_text(
+        '{"_class_name": "QwenImage21Pipeline", "transformer": ["diffusers", "x"]}',
+        encoding = "utf-8",
+    )
+    own = own_model_files.own_model_files(inventory_scan.all_hf_cache_scans()).files
+    needed = companion_assets.required_companion_bases([], own_files = own)
+    assert needed["unsloth/qwen-image-2.1-fp8"] == {BASE} and BASE.lower() not in needed
+
+
+@pytest.mark.parametrize("source", ("lm_dirs", "omlx_dirs"))
+@pytest.mark.parametrize(
+    "folder, names, typed",
+    (
+        ("mix", (PICK,), False),
+        ("Qwen-Image-2.1", (PICK, "other.safetensors"), False),
+        # Listed without a task, so only a load by path tells what it holds.
+        ("mix", (PICK, "other.safetensors"), True),
+    ),
+)
+def test_files_of_other_apps_count(pc, monkeypatch, tmp_path, source, folder, names, typed):
+    pc.base()
+    sources = local_inventory._local_inventory_sources()._replace(**{source: (tmp_path / "app",)})
+    monkeypatch.setattr(local_inventory, "_local_inventory_sources", lambda: sources)
+    for name in names:
+        pick = write_whole(tmp_path / "app" / "maker" / folder / name, shapes("/" + PICK))
+    if typed:
+        companion_assets.record_companion_link(str(pick), BASE)
+    shown = sorted(names) if len(names) == 1 or typed else [folder]
+    assert pc.free() == [] and pc.ask()["blocked_by"] == shown
+
+
+def test_files_in_the_models_folder_count(pc, monkeypatch, tmp_path):
+    pc.base()
+    monkeypatch.chdir(tmp_path)
+    write_whole(tmp_path / "models" / "mix.safetensors", shapes("/" + PICK))
+    assert pc.free() == [] and pc.ask()["blocked_by"] == ["mix.safetensors"]
+
+
 def test_another_account_sees_no_file_names(pc, monkeypatch):
     from hub.services.models import account_access
 

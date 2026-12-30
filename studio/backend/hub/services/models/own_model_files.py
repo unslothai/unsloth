@@ -72,8 +72,9 @@ def _listed_rows(folders: list[dict], fresh: bool) -> list:
 def _rows_of_typed_paths(rows: list) -> list:
     """A path typed into the picker need not lie in a registered folder, so the loader records its folder."""
     from hub.services.models import catalog_classification, local_inventory
+    from hub.services.models.catalog_classification import _LOADABLE_MEDIA_GGUF_TASKS
 
-    listed = {os.path.realpath(row.path) for row in rows}
+    listed = {os.path.realpath(row.path) for row in rows if row.task in _LOADABLE_MEDIA_GGUF_TASKS}
     listed |= {os.path.dirname(path) for path in listed}
     found = []
     for raw in read_local_folders():
@@ -93,11 +94,17 @@ def _rows_of_typed_paths(rows: list) -> list:
 
 
 def _picks(path: Path, model_format: str) -> list[Optional[str]]:
+    from core.inference.diffusion_content import offer_as_dit
+    from core.inference.diffusion_flux3 import FLUX3_INDEX
     from core.inference.diffusion_local_files import resolve_local_single_file
     from hub.services.models.common import _is_main_gguf_filename, _iter_gguf_paths
 
     if model_format != "gguf":
-        return [resolve_local_single_file(str(path))]
+        name = resolve_local_single_file(str(path))
+        if name or any((path / index).is_file() for index in ("model_index.json", FLUX3_INDEX)):
+            return [name]
+        several = [file.name for file in path.glob("*.safetensors") if offer_as_dit(str(file))]
+        return several or [None]
     names = [file.relative_to(path).as_posix() for file in _iter_gguf_paths(path)]
     return [name for name in names if _is_main_gguf_filename(name)]
 
@@ -147,7 +154,8 @@ def own_model_files(cache_scans, *, fresh: bool = False) -> OwnFiles:
         row
         for row in rows
         if row.task in _LOADABLE_MEDIA_GGUF_TASKS
-        and row.source != "hf_cache"
+        # cache_scans holds Studio's own caches, not one inside a registered folder.
+        and (row.source != "hf_cache" or getattr(row, "_scan_root", None))
         and cached.isdisjoint(_and_parents(row.path))
     ]
     managed = account_access.managed_account()
