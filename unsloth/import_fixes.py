@@ -16261,6 +16261,33 @@ def fix_transformers_awq_gptqmodel_meta_import():
     quantizer_awq.AwqQuantizer.validate_environment = validate_environment
 
 
+def fix_transformers_init_of_integer_weights():
+    """Transformers 5 also initializes the weights of layers on disk, with no effect. Only the int8 ones of a
+    compressed-tensors checkpoint stop there, as torch cannot fill integers with random numbers."""
+    try:
+        from transformers.initialization import TORCH_INIT_FUNCTIONS
+    except Exception:
+        return
+    for name in ("normal_", "trunc_normal_"):
+        init = TORCH_INIT_FUNCTIONS.get(name)
+        if init is None or getattr(init, "_unsloth_skips_integers", False):
+            continue
+
+        def skip_integers(
+            tensor,
+            *args,
+            _init = init,
+            **kwargs,
+        ):
+            if tensor.is_floating_point() or tensor.is_complex():
+                return _init(tensor, *args, **kwargs)
+            return tensor
+
+        functools.update_wrapper(skip_integers, init)
+        skip_integers._unsloth_skips_integers = True
+        TORCH_INIT_FUNCTIONS[name] = skip_integers
+
+
 def fix_compressed_tensors_kv_cache_in_training():
     """UNSLOTH_COMPRESSED_TENSORS_KV_CACHE_QUANT=1 keeps the KV cache rounding in training."""
     if importlib.util.find_spec("compressed_tensors") is None:
