@@ -6310,10 +6310,11 @@ class _FileCheck:
                     continue
                 snapshot = _snapshot_dir_of(str(path))
                 checksum = snapshot and _cached_file_checksum(path, snapshot, variant, read_record)
-                if digest_kind(checksum) != "sha256":
+                kind = digest_kind(checksum)
+                if kind in (None, "git-sha1"):
                     continue
                 self._expected[path] = checksum
-                digest, _ = cached_file_digest(path, "sha256", compute = False, persisted = known)
+                digest, _ = cached_file_digest(path, kind, compute = False, persisted = known)
                 if digest is None and path.is_file():
                     unread.append(path)
                     continue
@@ -6337,7 +6338,12 @@ class _FileCheck:
 
     def _read(self) -> None:
         from core.inference.page_read_ahead import _lowest_priority
-        from hub.utils.snapshot_reuse import _HASH_CHUNK, _remember_digests, cached_file_digest
+        from hub.utils.snapshot_reuse import (
+            _HASH_CHUNK,
+            _remember_digests,
+            cached_file_digest,
+            digest_kind,
+        )
 
         if (os.cpu_count() or 1) <= _FILE_CHECK_YIELDS_CORES:
             _lowest_priority()
@@ -6367,7 +6373,7 @@ class _FileCheck:
             try:
                 digest, _ = cached_file_digest(
                     path,
-                    "sha256",
+                    digest_kind(self._expected[path]),
                     learned = learned,
                     cancel = stopped,
                     **({"progress": progress} if reports else {}),
