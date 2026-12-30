@@ -94,6 +94,117 @@ def test_reverse_step_before_reply_uses_the_previous_rate(tmp_path):
     assert total["estimated"]
 
 
+@pytest.mark.parametrize("actor", ["owner", "x"])
+@pytest.mark.parametrize("midnight", [False, True])
+def test_clock_steps_cancel_between_polls(tmp_path, actor, midnight):
+    boundary = T if midnight else T + 61 * 60_000
+    before, after = (8, 2) if midnight else (2, 8)
+    hw, _, service, reopen = setup(tmp_path, boundary + 20)
+    # Both poll clocks advance by exactly 3 s. Only the request witnesses
+    # the return to the previous tariff, from 780 to 480 ms before the cut.
+    hw.t -= 900
+    hw.window(actor, 0.1, 0.4, 50)
+    rows = [hw.requests[-1]]
+    if actor == "owner":
+        hw.complete(OWNER, "observed", 0.1, 0.4, 50)
+        rows.append(hw.events[OWNER][-1])
+    for row in rows:
+        row.update(
+            started_monotonic = (hw.mono + 100) / 1000,
+            finished_monotonic = (hw.mono + 400) / 1000,
+        )
+    hw.t += 900
+    hw.step()
+    service.tick()
+    for reader in (service, reopen()):
+        view = reader.view(OWNER)
+        total = view["totals"]["All time"]
+        assert total["seconds"] == pytest.approx(3)
+        assert total["kwh"] * J == pytest.approx(600)
+        if actor == "owner":
+            assert total["genCost"] * J == pytest.approx(60 * before)
+            assert total["pricedTokens"] == 50
+            assert not total.get("genEstimated")
+        else:
+            assert total["tokens"] == total["pricedTokens"] == 0
+        # The bracket around each step is uncertain, but the reply is not.
+        prior_seconds = (total["cost"] * J / 200 - 3 * after) / (before - after)
+        assert 0.3 - 1e-6 <= prior_seconds <= 3
+        assert total["estimated"]
+        if midnight:
+            assert view["health"]["dayBefore"]["seconds"] == pytest.approx(prior_seconds)
+
+
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("erase_yesterday", [False, True])
+def test_erase_uses_observed_dates_for_overlapping_replies(tmp_path, restart, erase_yesterday):
+    hw, _, service, reopen = setup(tmp_path, T + 20)
+    hw.t -= 900
+    for start, end, tokens in [(100, 400, 50), (200, 600, 30)]:
+        hw.window("owner", start / 1000, end / 1000, tokens)
+        hw.complete(OWNER, str(start), start / 1000, end / 1000, tokens)
+        for row in (hw.requests[-1], hw.events[OWNER][-1]):
+            row.update(
+                started_monotonic = (hw.mono + start) / 1000,
+                finished_monotonic = (hw.mono + end) / 1000,
+            )
+    hw.t += 900
+    hw.step()
+    service.tick()
+    if restart:
+        service = reopen()
+    group = service.view(OWNER)["totals"]["Generation"]
+    assert group["genSeconds"] == pytest.approx(0.5)
+    assert group["genCost"] * J == pytest.approx(100 * 8)
+    assert group["pricedTokens"] == 80
+    day = "2026-01-01" if erase_yesterday else "2026-01-02"
+    service.delete(OWNER, day, day, 1)
+    for reader in (service, reopen()):
+        totals = reader.view(OWNER)["totals"]
+        expected = 0 if erase_yesterday else 80
+        assert totals["All time"]["tokens"] == totals["All time"]["pricedTokens"] == expected
+        assert totals["Generation"]["tokens"] == totals["Generation"]["pricedTokens"] == expected
+        assert totals["Generation"]["genCost"] * J == pytest.approx(0 if erase_yesterday else 800)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_overlapping_group_ending_across_midnight_can_be_erased(tmp_path, reverse):
+    hw, _, service, reopen = setup(tmp_path, T - 2500)
+    # One request completes on each date. In the reverse case the second
+    # finishes after a backward step, before the clock returns to normal.
+    for start, end, tokens in [(2400, 2850, 50), (2550, 2950, 30)]:
+        hw.window("owner", start / 1000, end / 1000, tokens)
+        hw.complete(OWNER, str(start), start / 1000, end / 1000, tokens)
+        for row in (hw.requests[-1], hw.events[OWNER][-1]):
+            row.update(
+                started_monotonic = (hw.mono + start) / 1000,
+                finished_monotonic = (hw.mono + end) / 1000,
+            )
+            if reverse and end == 2950:
+                row["finished_at"] -= 0.9
+    hw.step()
+    service.tick()
+    service = reopen()
+    totals = service.view(OWNER)["totals"]
+    billed = totals["All time"]
+    assert billed["tokens"] == 80
+    assert billed["kwh"] * J == pytest.approx(600)
+    assert totals["Generation"]["seconds"] == pytest.approx(0.55)
+    if reverse:
+        assert billed["pricedTokens"] == 0
+        assert billed["partialTokens"]
+        assert totals["Generation"]["cost"] > 0
+        assert totals["Generation"]["incomplete"]
+    else:
+        assert billed["pricedTokens"] == 80
+        assert billed["genCost"] * J == pytest.approx(200 * (0.1 * 8 + 0.45 * 2))
+    day = "2026-01-02" if reverse else "2026-01-01"
+    service.delete(OWNER, day, day, 1)
+    totals = reopen().view(OWNER)["totals"]
+    assert totals["All time"]["tokens"] == (30 if reverse else 80)
+    assert totals["All time"]["pricedTokens"] == totals["Generation"]["tokens"] == 0
+
+
 def test_completion_at_poll_boundary_is_an_observation(tmp_path):
     hw, _, service, _ = setup(tmp_path, T + 61 * 60_000 - 2500)
     hw.window("owner", 2.6, 3.0, 50)
