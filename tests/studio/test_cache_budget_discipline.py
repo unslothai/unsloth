@@ -13,7 +13,6 @@ WORKFLOWS = REPO / ".github" / "workflows"
 # Use pip-cache-restore/save: setup-python's `cache: 'pip'` saves on PR refs and evicts main's entry.
 PIP_CACHE_JOBS = {
     ("consolidated-tests-ci.yml", "consolidated"),
-    # Read-only borrowers of consolidated's pip cache: they restore, never save.
     ("consolidated-tests-ci.yml", "consolidated-zoo"),
     ("consolidated-tests-ci.yml", "affected-zoo"),
     ("consolidated-tests-ci.yml", "recorded-zoo"),

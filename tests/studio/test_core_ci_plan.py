@@ -206,9 +206,7 @@ def test_the_gated_jobs_and_nothing_else_follow_the_answer():
     records = "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
     other = "github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'"
     gates = {
-        # An empty answer, from a step that failed, runs both.
         "consolidated-zoo": f"{suite} != 'false' && {suite} != 'affected' && {other}",
-        # The same files on the events the other leaves out.
         "recorded-zoo": records,
         "llama-cpp-smoke": "needs.resolve-zoo-ref.outputs.llama_cpp != 'false'",
         "affected-zoo": f"{suite} == 'affected' && needs.resolve-zoo-ref.outputs.zoo_jobs != '[]'",
