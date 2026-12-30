@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An idle server imports the image libraries only on an install that loads images or video."""
-
 from __future__ import annotations
 
 import os
@@ -46,7 +44,6 @@ def idle(monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, "torch", types.ModuleType("torch"))
     monkeypatch.setattr(host_memory, "usable_host_ram_mib", lambda: 32768)
     monkeypatch.setattr(page_read_ahead, "enabled", lambda: True)
-    monkeypatch.setattr(page_read_ahead, "low_priority_until_needed", lambda: lambda: None)
     monkeypatch.setattr(page_read_ahead, "_busy", lambda: "")
     monkeypatch.setattr(
         page_read_ahead, "_record_path", lambda kind, account: tmp_path / f"{kind}-{account}.json"
@@ -95,7 +92,7 @@ def test_people_who_only_chat_pay_nothing(idle, days_ago):
     began = time.monotonic()
     assert _run() is False
     assert idle.calls == [] and torch_warmup._media_page_warm_thread is None
-    assert time.monotonic() - began < 0.25  # not even the wait
+    assert time.monotonic() - began < 0.25
 
 
 @pytest.mark.parametrize("chosen", [[], ["hardware"], ["media"]])
@@ -160,38 +157,6 @@ def test_a_request_between_two_imports_goes_first(idle, monkeypatch):
     monkeypatch.setattr(torch_warmup, "gate_torch_stack_import", a_chat_message_comes)
     assert _run() is True
     assert idle.calls == ["dynamo", "answered", "dynamo", ("diffusers", False)]
-
-
-@pytest.mark.parametrize("who", ["a request", "a load", "the page", "nobody"])
-def test_a_request_that_waits_for_the_import_gives_it_its_priority_back(idle, monkeypatch, who):
-    idle.loaded(0)
-    monkeypatch.setattr(
-        diffusion_gc_settle, "work_in_flight", lambda: int(who == "a request" and began[0])
-    )
-    began = [False]
-    seen = {}
-    monkeypatch.setattr(
-        page_read_ahead,
-        "low_priority_until_needed",
-        lambda: lambda: seen.setdefault("during the import", "ended" not in seen),
-    )
-
-    def import_that_a_load_waits_for(reason, log = None):
-        began[0] = True
-        if who == "a load":
-            torch_warmup._media_load_started = True
-        if who == "the page":
-            torch_warmup._media_page_opened = True
-        time.sleep(0.4)
-        seen["ended"] = True
-        return False
-
-    monkeypatch.setattr(torch_warmup, "_IDLE_MEDIA_TRIES", 1)
-    monkeypatch.setattr(torch_warmup, "gate_torch_stack_import", import_that_a_load_waits_for)
-    _run()
-    assert seen == (
-        {"ended": True} if who == "nobody" else {"during the import": True, "ended": True}
-    )
 
 
 @pytest.mark.parametrize("what", ["_media_load_started", "_media_page_opened"])
@@ -263,17 +228,6 @@ def test_the_page_does_its_card_checks_once_after_an_idle_import(idle, monkeypat
     assert torch_warmup.warm_media_imports_on_page_open() is False
 
 
-def test_the_priority_of_a_finished_import_is_not_touched(idle, monkeypatch):
-    idle.loaded(0)
-    undone = []
-    monkeypatch.setattr(
-        page_read_ahead, "low_priority_until_needed", lambda: lambda: undone.append(1)
-    )
-    assert _run() is True
-    torch_warmup._raise_idle_warm_priority()
-    assert undone == []
-
-
 def test_switched_off_during_the_wait_nothing_is_imported(idle, monkeypatch):
     idle.loaded(0)
     monkeypatch.setattr(studio_db, "upsert_app_settings", idle.settings.update)
@@ -285,3 +239,18 @@ def test_switched_off_during_the_wait_nothing_is_imported(idle, monkeypatch):
         return False
 
     assert _run(stop) is False and idle.calls == []
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "reads the priority from Linux")
+def test_the_import_keeps_its_normal_priority(idle, monkeypatch):
+    """At a low one it can lose its core while it holds the GIL, and the whole server waits."""
+    idle.loaded(0)
+    seen = []
+
+    def gate(reason, log = None):
+        seen.append(os.getpriority(os.PRIO_PROCESS, threading.get_native_id()))
+        return True
+
+    monkeypatch.setattr(torch_warmup, "gate_torch_stack_import", gate)
+    assert _run() is True
+    assert seen == [os.getpriority(os.PRIO_PROCESS, 0)]

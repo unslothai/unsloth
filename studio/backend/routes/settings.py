@@ -964,14 +964,12 @@ class SystemOneDownloadPlan(BaseModel):
 
 class MlWarmupPayload(BaseModel):
     features: list[MlWarmupFeature]
-    # Another option changed while media was on by itself: that stays so.
     keep_media_automatic: bool = False
 
 
 class MlWarmupResponse(BaseModel):
     features: list[MlWarmupFeature]
     effective_features: list[MlWarmupFeature]
-    # On without having been selected; in effective_features too.
     automatic_features: list[MlWarmupFeature] = []
     disabled_by_env: bool
 

@@ -876,19 +876,16 @@ def test_media_that_is_on_by_itself_is_shown_and_its_switch_ends_it(client, monk
         got = response.json()
         return got["features"], got["effective_features"], got["automatic_features"]
 
-    assert shown() == ([], [], [])  # chat only
+    assert shown() == ([], [], [])
     (tmp_path / "images-a.json").write_text("{}")
     assert shown() == ([], ["media"], ["media"])
-    # Another option on and off again leaves it alone.
     kept = {"keep_media_automatic": True}
     assert shown(["datasets"], **kept) == (["datasets"], ["datasets", "media"], ["media"])
     assert shown() == (["datasets"], ["datasets", "media"], ["media"])
     assert shown([], **kept) == ([], ["media"], ["media"])
-    # Its own switch ends it, and a later load does not bring it back.
     assert shown([]) == ([], [], [])
     (tmp_path / "video-a.json").write_text("{}")
     assert shown() == ([], [], [])
-    # Selected is not automatic, whatever the client asks to keep.
     assert shown(["media"], **kept) == (["media"], ["hardware", "media"], [])
 
 

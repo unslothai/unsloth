@@ -15,7 +15,7 @@ import threading
 import time
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Iterable, Optional
 
 ENV = "UNSLOTH_STUDIO_PAGE_READ_AHEAD"
 _FORMAT = 2
@@ -321,78 +321,11 @@ def _lowest_priority() -> None:
             return
         thread = threading.get_native_id()
         os.setpriority(os.PRIO_PROCESS, thread, 19)
-        _set_io_priority(thread, _IO_IDLE)
+        import platform
 
-
-_IO_IDLE = 3 << 13
-
-
-def _set_io_priority(thread: int, value: int) -> None:
-    import ctypes
-    import platform
-
-    number = {"x86_64": 251, "aarch64": 30}.get(platform.machine())
-    if number is not None:
-        ctypes.CDLL(None).syscall(number, 1, thread, value)  # ioprio_set
-
-
-def _nice_can_be_undone() -> bool:
-    """Linux lets most users only lower a priority, never raise it again. Tried on a thread of its own."""
-    answer: list[bool] = []
-
-    def attempt() -> None:
-        with contextlib.suppress(OSError):
-            thread = threading.get_native_id()
-            was = os.getpriority(os.PRIO_PROCESS, thread)
-            os.setpriority(os.PRIO_PROCESS, thread, was + 1)
-            os.setpriority(os.PRIO_PROCESS, thread, was)
-            answer.append(True)
-
-    worker = threading.Thread(target = attempt, name = "nice-check", daemon = True)
-    worker.start()
-    worker.join()
-    return bool(answer)
-
-
-def low_priority_until_needed() -> Callable[[], None]:
-    """For work that a request may have to wait for, such as an import. Lowers this thread as far as
-    it can be undone; the result undoes it, from any thread."""
-    thread = threading.get_native_id()
-    if sys.platform == "win32":
-        import ctypes
-
-        kernel = ctypes.WinDLL("kernel32")
-        kernel.OpenThread.restype = ctypes.c_void_p
-        kernel.OpenThread.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
-        kernel.SetThreadPriority.argtypes = [ctypes.c_void_p, ctypes.c_int]
-        kernel.CloseHandle.argtypes = [ctypes.c_void_p]
-
-        # Not the background mode: only the thread itself could end that.
-        def set_to(priority: int) -> None:
-            handle = kernel.OpenThread(0x0020, 0, thread)  # THREAD_SET_INFORMATION
-            if handle:
-                kernel.SetThreadPriority(handle, priority)
-                kernel.CloseHandle(handle)
-
-        with contextlib.suppress(Exception):
-            set_to(-15)  # THREAD_PRIORITY_IDLE
-        return lambda: set_to(0)
-    if not sys.platform.startswith("linux"):
-        return lambda: None
-    was = os.getpriority(os.PRIO_PROCESS, thread)
-    lowered = _nice_can_be_undone()
-    with contextlib.suppress(Exception):
-        if lowered:
-            os.setpriority(os.PRIO_PROCESS, thread, 19)
-        _set_io_priority(thread, _IO_IDLE)
-
-    def undo() -> None:
-        with contextlib.suppress(Exception):
-            _set_io_priority(thread, 0)
-            if lowered:
-                os.setpriority(os.PRIO_PROCESS, thread, was)
-
-    return undo
+        number = {"x86_64": 251, "aarch64": 30}.get(platform.machine())
+        if number is not None:
+            ctypes.CDLL(None).syscall(number, 1, thread, 3 << 13)  # ioprio_set, idle class
 
 
 def _chat_needs_the_pc() -> bool:

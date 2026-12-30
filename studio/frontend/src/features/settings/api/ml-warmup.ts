@@ -17,7 +17,6 @@ export type MlWarmupFeature = (typeof ML_WARMUP_FEATURES)[number];
 export type MlWarmupSettings = {
   features: MlWarmupFeature[];
   effectiveFeatures: MlWarmupFeature[];
-  /** On without having been selected. */
   automaticFeatures: MlWarmupFeature[];
   disabledByEnv: boolean;
 };
@@ -79,7 +78,6 @@ export function updateWarmupSelection(
   return ML_WARMUP_FEATURES.filter((item) => next.has(item));
 }
 
-/** Media that is on by itself stays so while another option changes; its own switch ends it. */
 export function keepsMediaAutomatic(
   settings: Pick<MlWarmupSettings, "automaticFeatures">,
   changed: MlWarmupFeature,
