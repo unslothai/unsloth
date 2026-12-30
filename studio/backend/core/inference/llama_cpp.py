@@ -19765,12 +19765,21 @@ def _fits_beside_others_mib(arch: Optional[str], is_vulkan: bool, card_free_mib:
     return 512 - 256
 
 
+def _rocm_build_lends_in_steps(binary: Optional[str]) -> bool:
+    lib_dir = _llama_lib_dir(binary) if binary else None
+    return (
+        _lib_has_bytes(lib_dir, _LLAMA_LIB_GLOBS, _KV_LEND_FREE_KEEP_MARKER)
+        and _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, _KV_LEND_STEP_ENV)
+        and os.environ.get(_HIP_FREE_WAIT_ENV, "").strip() != "0"
+        and _lib_reads_env(lib_dir, _GGML_GPU_LIB_GLOBS["hip"], _HIP_FREE_WAIT_ENV)
+    )
+
+
 def _qwen4_rocm_lends_in_steps(
     model_path: Optional[str], binary: Optional[str], is_vulkan: bool, card_free_mib: int
 ) -> bool:
     """Needs lending in steps and the wait for freed memory: without the wait the card was full at each growth."""
     low, high = _KV_LEND_FREE_MIB_16
-    lib_dir = _llama_lib_dir(binary) if binary else None
     name = _model_file_name(model_path)
     return (
         not is_vulkan
@@ -19780,10 +19789,7 @@ def _qwen4_rocm_lends_in_steps(
         and "LLAMA_KV_LEND" not in os.environ
         and _KV_LEND_STEP_ENV not in os.environ
         and os.environ.get(_SHARE_COMPUTE_BUFFERS_ENV) != "1"
-        and _lib_has_bytes(lib_dir, _LLAMA_LIB_GLOBS, _KV_LEND_FREE_KEEP_MARKER)
-        and _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, _KV_LEND_STEP_ENV)
-        and os.environ.get(_HIP_FREE_WAIT_ENV, "").strip() != "0"
-        and _lib_reads_env(lib_dir, _GGML_GPU_LIB_GLOBS["hip"], _HIP_FREE_WAIT_ENV)
+        and _rocm_build_lends_in_steps(binary)
     )
 
 
@@ -20011,10 +20017,14 @@ def _kv_lend_q4_k_xl_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return "ud-q4_k_xl" in _model_file_name(model) and _kv_lend_launch(cmd, env)
 
 
-def _kv_lend_rocm_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+def _kv_lend_windows_q4_k_m_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """The spawn env drops this row where _windows_radeon_room gives no room."""
     model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
-    return _kv_lend_q4_k_xl_launch(cmd, env) or (
-        sys.platform == "win32" and model.startswith(_QWEN4_Q4_K_M) and _kv_lend_launch(cmd, env)
+    return (
+        sys.platform == "win32"
+        and model.startswith(_QWEN4_Q4_K_M)
+        and _kv_lend_launch(cmd, env)
+        and _rocm_build_lends_in_steps(cmd[0])
     )
 
 
@@ -21516,7 +21526,20 @@ _PIN_OPT_INS = (
         _LLAMA_LIB_GLOBS,
         _QWEN4_ARCHS,
         backends = frozenset({"rocm"}),
-        when = _kv_lend_rocm_launch,
+        when = _kv_lend_q4_k_xl_launch,
+        value = str(_KV_LEND_CELLS),
+        free_mib = _KV_LEND_FREE_MIB_16,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+        sets = ((_SHARE_COMPUTE_BUFFERS_ENV, "0"),),
+        markers = (_KV_LEND_FREE_KEEP_MARKER,),
+    ),
+    _PinOptIn(
+        "LLAMA_KV_LEND",
+        "UNSLOTH_KV_LEND",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _kv_lend_windows_q4_k_m_launch,
         value = str(_KV_LEND_CELLS),
         free_mib = _KV_LEND_FREE_MIB_16,
         drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
@@ -48769,6 +48792,12 @@ class LlamaCppBackend:
                     return gfx
             return _hip_listed_arch_for_load(cmd[0], env)
 
+        def _pin_radeon_room(env: Mapping[str, str]) -> Optional[_WindowsRadeonRoom]:
+            total = getattr(self, "_detected_gpu_total_mib", None)
+            room = _windows_radeon_room(cmd, env, total, self._card_class_free_mib())
+            other = room and (_pin_backend() != "rocm" or self._rocm_plans_as_apu(cmd[0]))
+            return None if other else room
+
         def _pin_cuda_sm() -> Optional[int]:
             ids = child_gpu_physical_ids
             if ids is None:
@@ -48814,6 +48843,9 @@ class LlamaCppBackend:
             # Ahead of the smaller pool that every launch of this card gets.
             at = next(i for i, r in enumerate(rows) if r.env == _LM_POOL_ENV)
             rows = (*rows[:at], _QWEN4_SPILL_PIN, *rows[at:])
+        if sys.platform == "win32" and _arch in _QWEN4_ARCHS:
+            if not _pin_radeon_room({**_env, "LLAMA_KV_LEND": str(_KV_LEND_CELLS)}):
+                rows = tuple(r for r in rows if r.when is not _kv_lend_windows_q4_k_m_launch)
         reserve = (
             _moe_switch(_MEASURED_RESERVE_SWITCH) != "off"
             and not os.environ.get(_DFLASH_CACHE_FIT_TARGET_ENV, "").strip()
@@ -48992,14 +49024,7 @@ class LlamaCppBackend:
                 _env.setdefault(_LM_WHOLE_MAX_ENV, "0.10")
             return _env
         others = getattr(self, "_amd_others_fit_mib", 0)
-        radeon = _windows_radeon_room(
-            cmd,
-            _env,
-            getattr(self, "_detected_gpu_total_mib", None),
-            self._card_class_free_mib(),
-        )
-        if radeon and (_pin_backend() != "rocm" or self._rocm_plans_as_apu(cmd[0])):
-            radeon = None
+        radeon = _pin_radeon_room(_env)
         if radeon:
             others += _WINDOWS_RADEON_UNSEEN_MIB
         if others and _moe_cache_on(cmd, _env) and not cpu_only:

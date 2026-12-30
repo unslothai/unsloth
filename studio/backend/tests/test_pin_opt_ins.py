@@ -2370,7 +2370,7 @@ def test_qwen4_q4_k_m_lends_with_its_prompt_room_on_a_16gb_rx_9060_xt_only(tmp_p
     assert spawned({}, ("--fit-target", "992")) == {}
     assert spawned({pool: "128"}) == {}
     monkeypatch.setattr(lc.sys, "platform", "win32")
-    assert got() == {"LLAMA_KV_LEND": "20480"}
+    assert got() == {}
 
 
 HIP_FA_512 = "GGML_HIP_FA_512_GROUP"

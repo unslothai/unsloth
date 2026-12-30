@@ -179,6 +179,28 @@ def test_ud_q4_k_m_gets_the_launch_of_ud_q4_k_xl(plans, held):
     assert int(env[L._LM_GROW_FLOOR_ENV]) == int(want[L._LM_GROW_FLOOR_ENV]) + 192
 
 
+def test_ud_q4_k_m_lends_only_with_the_room_for_it(tmp_path):
+    on, off = {}, {L._WINDOWS_AMD_COUNTS_OTHERS_ENV: "0"}
+    profiles = {
+        "q4_k_m": Q4_K_M,
+        "older": {**Q4_K_M, **OLDER_LIB},
+        "part_free": {**Q4_K_M, "free_mib": 16000},
+    }
+    launch = f"rocm-win|{QWEN}|v{{}}|g4|r32|{{}}".format
+    runs = [([launch(16, "q4_k_m"), launch(16, "older"), launch(24, "part_free")], on)]
+    runs.append(([launch(16, "q4_k_m")], off))
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    new, old = H.plan_variants(tmp_path, [(*run, release) for run in runs], profiles)
+    lends = {cid.split("|", 2)[2]: "LLAMA_KV_LEND" in r[0]["env_added"] for cid, r in new.items()}
+    assert lends == {
+        "v16|g4|r32|q4_k_m": True,
+        "v16|g4|r32|older": False,
+        "v24|g4|r32|part_free": False,
+    }
+    for row, *_ in old.values():
+        assert "LLAMA_KV_LEND" not in row["env_added"] and row["env_added"][KEPT] == "1024"
+
+
 @pytest.mark.parametrize("model", [*NO_LEND, *KEEPS_CTX])
 @pytest.mark.parametrize("held", HELD)
 def test_every_expert_cache_leaves_room_for_what_the_driver_hides(plans, model, held):
