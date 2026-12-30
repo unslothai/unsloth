@@ -627,7 +627,7 @@ jobs:
           done
           exit "$failed"
 
-      # Fixed-wait pointer checks, two at a time: the tooltip one uses a third of a core. More beside them could flip them.
+      # Fixed-wait pointer checks, two at a time and nothing else beside them: more load could flip them.
       - name: Browser checks for tooltips, the reply stats card and dropdown menus
         working-directory: ${{ github.workspace }}
         timeout-minutes: 15
@@ -1024,7 +1024,7 @@ jobs:
         timeout-minutes: 15
         run: python tests/studio/playwright_long_thread_gate.py
 
-      # `npm test` runs one file fewer than there are cores at a time and leaves a core idle here (measured: 12 to 16% longer).
+      # `npm test` runs one file fewer than there are cores at a time and leaves a core idle here (13 to 19% longer).
       - name: Unit tests
         run: node --experimental-strip-types --test --test-concurrency=5 "tests/**/*.test.ts"
 
