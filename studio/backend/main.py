@@ -3129,6 +3129,8 @@ def _get_cached_system_gpu_info(
                     "gguf_gpu_ids_supported": cross_vendor_info.get("gguf_gpu_ids_supported")
                     is True,
                 }
+                if inference_gpu_info.get("backend") == "cuda":
+                    _flag_nvidia_gpus_without_llama_kernels(inference_gpu_info["devices"])
             else:
                 inference_gpu_info = get_apple_metal_inference_gpu_info() or gpu_info
             if vulkan_info is None:
