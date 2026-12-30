@@ -235,8 +235,10 @@ const MIN_TERMS = 3;
 const MIN_SHARE = 0.7;
 const QUANTITY = /^\p{N}/u;
 const REFERS_BACK = /(?<!\p{L})(?:its?|s?he|his|hers?|this|they|these|their|same|former|latter)(?!\p{L})/iu;
-/** "Each plan" and "the above plan" name no rival of "Basic plan". */
-const NO_NAME = new Set(terms("each every all any both either above said aforementioned"));
+/** "Each plan" and "renewal" name no rival of "Basic plan". */
+const NO_NAME = new Set(
+  terms("each every all any both either above said aforementioned renewal renewing later subsequent following additional extra ongoing continued billing"),
+);
 // REFERS_BACK and COMMON are English; elsewhere "elle" would read as a name.
 const ENGLISH = /\b(?:the|and|are|has|have|with|from|costs?|(?:month|year|day|hour)(?:s|ly)?)\b/i;
 /** "$25" supports "less than $45". */
