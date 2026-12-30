@@ -70,7 +70,7 @@ def hub(monkeypatch, tmp_path):
         found = cache_inventory._scan_cached_models(active_hub_cache = Path(tmp_path))
         return {row["repo_id"]: row for row in found}
 
-    return SimpleNamespace(add = add, rows = rows)
+    return SimpleNamespace(add = add, rows = rows, repos = repos)
 
 
 def test_a_model_of_settings_alone_is_listed_once_its_hosted_files_are_here(hub):
@@ -103,3 +103,39 @@ def test_a_video_model_with_a_hosted_denoiser_is_no_partial_download(hub):
     hub.add(WAN_FP8, {"Wan2.2-TI2V-5B-INT8.pt": 9000})
     row = hub.rows()[WAN]
     assert not row["partial"] and not row["companion"] and row["load_id"] == WAN
+
+
+def test_deleting_a_model_listed_from_its_fp8_repo_names_what_goes_and_who_needs_it(
+    hub, monkeypatch
+):
+    from hub.services.models import companion_cleanup
+    from hub.utils import hf_cache_state
+
+    index = '{"_class_name": "MossImagePipeline", "transformer": ["diffusers", "MossImageTransformer2DModel"]}'
+    settings = {
+        "model_index.json": index,
+        "transformer/config.json": "{}",
+        "vae/diffusion_pytorch_model.safetensors": 200,
+    }
+    sft, base = "unsloth/MOSS-Image-SFT-FP8", "unsloth/MOSS-Image-Base-FP8"
+    hub.add(
+        sft,
+        {
+            **settings,
+            "MOSS-Image-SFT-INT8.safetensors": 5000,
+            "MOSS-Image-SFT-text_encoder-INT8-ConvRot.safetensors": 9000,
+        },
+    )
+    hub.add(base, {**settings, "MOSS-Image-Base-INT8.safetensors": 6000})
+    row = hub.rows()["OpenMOSS-Team/MOSS-Image-SFT"]
+    assert not row["partial"] and not row["companion"]
+
+    scans = [SimpleNamespace(repos = hub.repos)]
+    monkeypatch.setattr(companion_cleanup, "_account_scans", lambda: scans)
+    monkeypatch.setattr(
+        hf_cache_state, "scoped_delete_root", lambda _type, _repo, path: Path(path).parent.resolve()
+    )
+    impact = companion_cleanup._delete_impact_blocking(row["repo_id"], None, row["cache_path"])
+    assert impact["reclaimed_bytes"] > 14_000
+    # The base model reads this text encoder.
+    assert impact["blocked_by"] == [base]
