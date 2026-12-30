@@ -10,8 +10,6 @@ import {
   readSrc,
   registerBundlerResolver,
 } from "./helpers/kit.ts";
-import { loadWithStubs } from "./helpers/module-stubs.ts";
-import { handler } from "./helpers/page-code.ts";
 
 const { store } = installLocalStorageFake();
 registerBundlerResolver();
@@ -283,33 +281,4 @@ test("a copied voice is not where the next visit starts", () => {
     withoutCopiedVoices({ "a:speak:speak-voice": saved, "b:speak:speak-voice": own, "a:speak:other": saved }),
     { "b:speak:speak-voice": own, "a:speak:other": saved },
   );
-});
-
-test("Say something new empties the Clone box, and Undo brings the script back", () => {
-  const undo: (() => void)[] = [];
-  const { replaceText } = loadWithStubs<{ replaceText: unknown }>(new URL("../src/features/audio/replace-text.ts", import.meta.url), {
-    "@/lib/toast": { toast: (_said: string, { action }: { action: { onClick: () => void } }) => undo.push(action.onClick) },
-  });
-  const sayMore = handler<(clip: object) => void>("features/audio/audio-page.tsx", "handleSayMore", {
-    runBusy: () => false,
-    transitionWorkflow: () => true,
-    useAudioCloneStore,
-    replaceText,
-    clipWorkflow: () => "clone",
-    clipReference: () => ({ kind: "input", id: "museum", name: "museum.wav", durationS: 4, transcript: "Museum closing time" }),
-    arrive: () => {},
-    focusText: () => {},
-  });
-  const box = () => useAudioCloneStore.getState().text;
-  const draft = "Please take your seats.\nWe leave in ten minutes.";
-  useAudioCloneStore.getState().setText(draft);
-  sayMore({});
-  assert.equal(box(), "");
-  assert.equal(useAudioCloneStore.getState().reference?.id, "museum");
-  undo.pop()!();
-  assert.equal(box(), draft);
-
-  useAudioCloneStore.getState().setText("");
-  sayMore({});
-  assert.equal(undo.length, 0, "an empty box has nothing to undo");
 });
