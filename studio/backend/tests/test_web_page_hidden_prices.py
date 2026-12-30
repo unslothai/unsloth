@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 from pathlib import Path
@@ -210,3 +211,308 @@ def test_a_visible_split_price_is_not_repeated():
 def test_a_price_after_a_link_left_open_by_its_paragraph_is_read(main_content):
     html = '<p><a href="/p">Pan<div aria-label="Now £5">£5</div>'
     assert "£5" in html_to_markdown(html, main_content = main_content)
+
+
+def test_page_metadata_keeps_the_offer_and_variant_separate_from_visible_prices():
+    details = """<script type="application/ld+json">{"@type":"Product","name":"Boots","offers":[
+        {"@type":"Offer","sku":"red","price":"89.90","priceCurrency":"GBP"},
+        {"@type":"Offer","sku":"blue","price":"99.99","priceCurrency":"EUR"},
+        {"@type":"Offer","price":"missing currency"}]}</script>"""
+    result = _read("<p>Now £49.99</p>" + details)
+    assert "Now £49.99" in result and "report conflicting offers separately" in result
+    offers = [json.loads(line) for line in result.splitlines() if line.startswith("{")]
+    assert [(row["product"], row["sku"], row["offer"]) for row in offers] == [
+        ("Boots", "red", "89.90 GBP"),
+        ("Boots", "blue", "99.99 EUR"),
+    ]
+    assert "missing currency" not in result
+    assert _read('<script type="application/ld+json">broken</script>') == _read("")
+
+
+@pytest.mark.parametrize(
+    "price",
+    [
+        '<p itemprop="price">89<p>123',
+        '<p itemprop="price">89<div>123</div>',
+        '<ul><li itemprop="price">89<li>123</ul>',
+        '<dl><dt>Price<dd itemprop="price">89<dt>Stock<dd>123</dl>',
+        '<table><tr><td itemprop="price">89<td>123</table>',
+    ],
+)
+def test_a_metadata_price_without_an_end_tag_stops_at_the_next_element(price):
+    out = _read(
+        '<div itemscope itemtype="https://schema.org/Product"><h2 itemprop="name">Boots</h2>'
+        '<div itemprop="offers" itemscope itemtype="https://schema.org/Offer">'
+        f'<meta itemprop="priceCurrency" content="GBP">{price}</div></div>'
+    )
+    assert '"offer": "89 GBP"' in out
+
+
+@pytest.mark.parametrize(
+    "price",
+    [
+        '<span itemprop="price">89<template><span>123</span></template></span>',
+        '<span itemprop="price">89</span><template><b><meta itemprop="price" content="0"></b></template>',
+        '<table><tr><td itemprop="price">89<template><td itemprop="price">123</td></template></table>',
+        '<data itemprop="price" value="89">8<sup>9</sup>00</data>',
+        '<data itemprop="price" value="89" aria-label="8900">8900</data>',
+        '<ins itemprop="price" datetime="2026-12-01">89</ins>',
+    ],
+)
+def test_a_metadata_price_is_the_value_its_element_declares(price):
+    out = _read(
+        '<div itemscope itemtype="https://schema.org/Product"><h2 itemprop="name">Boots</h2>'
+        '<div itemprop="offers" itemscope itemtype="https://schema.org/Offer">'
+        f'<meta itemprop="priceCurrency" content="GBP">{price}</div></div>'
+    )
+    assert re.findall('"offer": "(.*?)"', out) == ["89 GBP"]
+
+
+def test_the_last_field_of_a_page_without_end_tags_is_kept():
+    from core.inference._html_to_md import business_details
+    out = business_details(
+        '<body itemscope itemtype="https://schema.org/LocalBusiness"><h2 itemprop="name">Cafe</h2>'
+        '<p itemprop="openingHours">Mo-Fr 09:00-17:00'
+    )
+    assert '"hours": "Mo-Fr 09:00-17:00"' in out
+
+
+def test_a_name_with_an_inner_field_is_whole_and_a_price_stays_a_number():
+    out = _read(
+        '<div itemscope itemtype="https://schema.org/Product">'
+        '<h2 itemprop="name">Phone <span itemprop="model">X</span></h2>'
+        '<div itemprop="offers" itemscope itemtype="https://schema.org/Offer">'
+        '<span itemprop="price">89 <span itemprop="priceCurrency">GBP</span></span></div></div>'
+    )
+    assert '"product": "Phone X"' in out
+    assert '"offer": "89 GBP"' in out
+
+
+def test_an_excerpt_of_a_long_page_never_clips_a_metadata_record():
+    offer = {"@type": "Offer", "price": "12345.67", "priceCurrency": "USD", "sku": "s" * 100}
+    offer |= {"size": "large zephyr", "color": "c" * 80}
+    data = {"@type": "Product", "name": "Zephyr telescope " + "n" * 90, "offers": offer}
+    main = "".join(f"<p>{i}. {PROSE}</p>" for i in range(400))
+    page = f'<main>{main}</main><script type="application/ld+json">{json.dumps(data)}</script>'
+    token = tools._REQUEST_TEXT.set("What does the Zephyr telescope offer cost in USD?")
+    try:
+        out = tools._render_page(("html", "https://shop.example/", page), 16_000, 0)
+    finally:
+        tools._REQUEST_TEXT.reset(token)
+    assert tools._PAGE_READ_ON_RE.search(out)
+    for line in out.splitlines():
+        if '"source"' in line or '"offer"' in line:
+            assert '"offer": "12345.67 USD"' in line
+
+
+def test_an_empty_offer_does_not_hide_the_next_one():
+    offer = '<div itemprop="offers" itemscope itemtype="https://schema.org/Offer">'
+    out = _read(
+        '<div itemscope itemtype="https://schema.org/Product"><h2 itemprop="name">Boots</h2>'
+        f'{offer}</div>{offer}<meta itemprop="priceCurrency" content="GBP">'
+        '<span itemprop="price">89</span></div></div>'
+    )
+    assert '"offer": "89 GBP"' in out
+
+
+def test_a_struck_out_offer_is_the_previous_price_and_a_fax_is_not_a_phone():
+    def offer(price):
+        return (
+            '<div itemprop="offers" itemscope itemtype="https://schema.org/Offer">'
+            '<meta itemprop="priceCurrency" content="GBP">'
+            f'<span itemprop="price">{price}</span></div>'
+        )
+
+    out = _read(
+        '<div itemscope itemtype="https://schema.org/Product"><h2 itemprop="name">Boots</h2>'
+        f"<del>{offer(149)}</del>{offer(89)}</div>"
+        '<div itemscope itemtype="https://schema.org/LocalBusiness"><h2 itemprop="name">Shop</h2>'
+        '<a itemprop="faxNumber" href="tel:+44-20-12345678">Fax only</a></div>'
+        '<div itemscope itemtype="https://schema.org/LocalBusiness"><h2 itemprop="name">Cafe</h2>'
+        '<a itemprop="telephone" href="TEL:+44-20-87654321">Call us</a></div>'
+    )
+    assert re.findall('"role": "(.*?)", "offer": "(.*?)"', out) == [
+        ("previousPrice", "149 GBP"),
+        ("price", "89 GBP"),
+    ]
+    assert re.findall('"telephone": "(.*?)"', out) == ["+44-20-87654321"]
+
+
+@pytest.mark.parametrize("paragraphs", [0, 30])
+def test_metadata_records_stay_whole_across_reads(paragraphs, monkeypatch):
+    monkeypatch.setattr(tools, "_loaded_context_tokens", lambda: None)
+    offers = [
+        {"sku": f"{i}" * 100, "size": "s" * 100, "color": "c" * 100, "price": f"{i}9.90"}
+        for i in range(1, 5)
+    ]
+    data = {
+        "@type": "Product",
+        "name": "Boots",
+        "offers": [{**offer, "priceCurrency": "GBP"} for offer in offers],
+    }
+    main = "".join(f"<p>{i}. {PROSE}</p>" for i in range(paragraphs))
+    page = f'<main>{main}</main><script type="application/ld+json">{json.dumps(data)}</script>'
+    for size in range(1000, 1500, 50):
+        start, found = 0, []
+        while True:
+            out = tools._render_page(("html", "https://shop.example/", page), size, start)
+            found += [line for line in out.splitlines() if '"source"' in line or "GBP" in line]
+            notice = tools._PAGE_READ_ON_RE.search(out)
+            if notice is None:
+                break
+            assert int(notice[2]) > start
+            start = int(notice[2])
+        assert [json.loads(line)["offer"] for line in found] == [
+            f"{offer['price']} GBP" for offer in offers
+        ]
+
+
+def _json_ld(data, **kwargs):
+    return f'<script type="application/ld+json">{json.dumps(data, **kwargs)}</script>'
+
+
+def _product(name, price, **offer):
+    return {
+        "@type": "Product",
+        "name": name,
+        "offers": {"price": price, "priceCurrency": "GBP", **offer},
+    }
+
+
+def test_text_inside_a_metadata_value_belongs_to_it():
+    out = _read(
+        '<div itemscope itemtype="https://schema.org/Product">'
+        '<h2 itemprop="name">Phone <span itemprop="model">X</span><template> old</template></h2>'
+        '<div itemprop="offers" itemscope itemtype="https://schema.org/Offer">'
+        '<meta itemprop="priceCurrency" content="GBP"><b itemprop="price">1<i>2</i>.50</b></div>'
+        '<div itemprop="offers" itemscope itemtype="https://schema.org/Offer">'
+        '<meta itemprop="priceCurrency" content="GBP">'
+        '<b itemprop="price"><i>89</i>.<i>99</i></b></div></div>'
+    )
+    assert re.findall('"product": "(.*?)".*"offer": "(.*?)"', out) == [("Phone X", "89.99 GBP")]
+
+
+def test_metadata_is_readable_in_any_script_and_can_be_sent():
+    page = _json_ld(_product("防水ブーツ", 89, availability = "https://schema.org/InStock"))
+    out = _read(
+        page + _json_ld(_product("Pan \ud800", 12, itemCondition = "http://schema.org/UsedCondition"))
+    )
+    assert '"product": "防水ブーツ", "availability": "InStock"' in out
+    assert '"product": "Pan ?", "itemCondition": "UsedCondition"' in out
+    assert out.encode("utf-8")
+
+
+@pytest.mark.parametrize("scope", ["", "<div itemscope>"])
+def test_a_deep_page_keeps_the_metadata_read_before(scope):
+    out = _read(_json_ld(_product("Boots", 89)) + scope + "<div>" * 200)
+    assert '"offer": "89 GBP"' in out
+
+
+def test_metadata_that_is_not_part_of_the_page_is_not_read():
+    old = _json_ld(_product("Old", 1))
+    old += (
+        '<div itemscope itemtype="https://schema.org/Product"><b itemprop="name">Old</b>'
+        '<meta itemprop="priceCurrency" content="GBP"><b itemprop="price">1</b></div>'
+    )
+    out = _read(
+        f"<!--{old}--><template>{old}</template><textarea>{old}</textarea>"
+        f"<iframe title='a>b' srcdoc='{old}'></iframe><i class=it's data-html = '{old}'>x</i>"
+        + _json_ld(_product("Boots", 89))
+    )
+    assert re.findall('"product": "(.*?)"', out) == ["Boots"]
+
+
+@pytest.mark.parametrize("size", range(900, 2600, 100))
+def test_metadata_that_does_not_fit_beside_the_text_is_read_next(size, monkeypatch):
+    monkeypatch.setattr(tools, "_loaded_context_tokens", lambda: None)
+    links = "".join(f'<li><a href="/boots/{i}">Boots {i}</a></li>' for i in range(5))
+    main = f"<main><p>{PROSE}</p><ul>{links}</ul></main><footer><p>Open 9am to 5pm</p></footer>"
+    page = main + _json_ld([_product(f"Pan {i}", i, sku = "s" * 100) for i in range(1, 6)])
+    page, start, found = ("html", "https://shop.example/", page), 0, []
+    while True:
+        out = tools._render_page(page, size, start)
+        found += re.findall('"offer": "(.*?)"', out)
+        notice = tools._PAGE_READ_ON_RE.search(out)
+        if notice is None:
+            break
+        assert int(notice[2]) > start
+        start = int(notice[2])
+    assert found == [f"{i} GBP" for i in range(1, 6)]
+
+
+def test_a_page_of_only_metadata_is_quoted_whole(monkeypatch):
+    monkeypatch.setattr(tools, "_loaded_context_tokens", lambda: None)
+    offers = [
+        _product(f"Zephyr {i} " + "n" * 100, "12345.67", sku = "s" * 110, color = "c" * 60)
+        for i in range(6)
+    ]
+    token = tools._REQUEST_TEXT.set("What does the Zephyr 5 cost?")
+    try:
+        out = tools._render_page(("html", "https://shop.example/", _json_ld(offers)), 1_000)
+    finally:
+        tools._REQUEST_TEXT.reset(token)
+    records = re.findall(r'\{"source".*', out)
+    assert records and all(record.endswith('"offer": "12345.67 GBP"}') for record in records)
+
+
+def test_metadata_far_into_a_long_page_is_read():
+    product = {**_product("Boots", 89), "description": "d" * 200_000}
+    out = _read("<!-- filler -->" * 60_000 + _json_ld(product))
+    assert '"offer": "89 GBP"' in out
+
+
+def test_a_price_specification_is_a_price_unless_it_has_conditions():
+    spec = {"@type": "UnitPriceSpecification", "priceCurrency": "GBP"}
+    offer = {
+        "priceSpecification": [
+            {**spec, "price": "18.00"},
+            {**spec, "price": "15.00", "valueAddedTaxIncluded": False},
+            {**spec, "price": "20.00", "priceType": "https://schema.org/MSRP"},
+            {**spec, "price": "25.00", "priceType": "https://schema.org/ListPrice"},
+            {**spec, "price": "3.60", "referenceQuantity": {"value": "100", "unitCode": "GRM"}},
+            {**spec, "price": "15.00", "validForMemberTier": {"name": "Gold"}},
+        ]
+    }
+    later = {"price": "12.00", "priceCurrency": "GBP", "validFrom": "2099-01-01"}
+    later["priceSpecification"] = {**spec, "price": "11.00", "validThrough": "2099-02-01"}
+    bulk = {"price": "9.00", "priceCurrency": "GBP", "eligibleQuantity": {"minValue": 10}}
+    out = _read(_json_ld({"@type": "Product", "name": "Coffee", "offers": [offer, later, bulk]}))
+    assert re.findall('"role": "(.*?)", "offer": "(.*?)"', out) == [
+        ("price", "18.00 GBP"),
+        ("price", "15.00 GBP"),
+        ("price", "20.00 GBP"),
+        ("previousPrice", "25.00 GBP"),
+        ("price", "12.00 GBP"),
+        ("price", "11.00 GBP"),
+    ]
+    assert '"validFrom": "2099-01-01", "role": "price", "offer": "12.00 GBP"' in out
+    assert '"validFrom": "2099-01-01", "validThrough": "2099-02-01", "role": "price"' in out
+    assert re.findall('"valueAddedTaxIncluded": "(.*?)", .*"offer": "(.*?)"', out) == [
+        ("false", "15.00 GBP")
+    ]
+    assert '"priceType": "MSRP", "role": "price", "offer": "20.00 GBP"' in out
+
+
+def test_a_quoted_metadata_record_is_whole(monkeypatch):
+    monkeypatch.setattr(tools, "_loaded_context_tokens", lambda: None)
+    offer = _product("Zephyr trail. " + "n" * 100, "12345.67", sku = "s" * 110, color = "c" * 110)
+    page = "".join(f"<p>{i}. {PROSE}</p>" for i in range(60)) + _json_ld(offer)
+    token = tools._REQUEST_TEXT.set("price of the Zephyr trail")
+    try:
+        out = tools._render_page(("html", "https://shop.example/", page), 16_000)
+    finally:
+        tools._REQUEST_TEXT.reset(token)
+    quoted = out.split(tools._PAGE_MATCHES)[1]
+    assert "Zephyr" in quoted and '"offer": "12345.67 GBP"}' in quoted
+
+
+def test_metadata_left_for_later_starts_where_the_shown_text_ends(monkeypatch):
+    monkeypatch.setattr(tools, "_loaded_context_tokens", lambda: None)
+    links = "".join(f'<li><a href="/boots/{i}">Boots {i}</a></li>' for i in range(5))
+    main = f"<main><p>{PROSE}</p><ul>{links}</ul></main>"
+    text = tools._render_page(("html", "https://shop.example/", main), 16_000)
+    assert "/boots/1" in text
+    offers = _json_ld([_product(f"Pan {i}", i, sku = "s" * 100) for i in range(1, 6)])
+    out = tools._render_page(("html", "https://shop.example/", main + offers), len(text) + 50)
+    notice = tools._PAGE_READ_ON_RE.search(out)
+    assert notice.start() == int(notice[2])

@@ -55,6 +55,7 @@ H3_LARGER_DEFAULT_ENV = "UNSLOTH_VIDEO_H3_GGUF_Q4K"
 _H3_LARGER_RAM_GIB = 42.0
 # A Radeon sharing the RAM keeps a text encoder copy there too.
 _H3_LARGER_SHARED_RAM_GIB = 59.0
+_H3_LARGER_SHARED_UNMAPPED_RAM_GIB = 64.0
 # Files mapped from disk: only the denoiser has to stay in RAM.
 _H3_LARGER_MAPPED_RAM_GIB = 28.0
 _H3_LARGER_CARD_GIB = 11.0
@@ -99,7 +100,13 @@ def _h3_larger_file_fits() -> bool:
             return _h3_larger_file_fits_vulkan(ram)
         shares_ram = device_integrated_status()
         if shares_ram is not False:
-            return shares_ram is True and ram >= _H3_LARGER_SHARED_RAM_GIB
+            if shares_ram is not True or ram < _H3_LARGER_SHARED_RAM_GIB:
+                return False
+            if ram >= _H3_LARGER_SHARED_UNMAPPED_RAM_GIB:
+                return True
+            from .video_minimax_h3 import h3_mapping_radeon_shares_ram
+
+            return h3_mapping_radeon_shares_ram() is True
 
         import torch
 

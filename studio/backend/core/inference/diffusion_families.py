@@ -1935,6 +1935,14 @@ def canonical_base(repo_id: Optional[str]) -> str:
     return _MIRROR_UPSTREAM.get(base.lower(), base)
 
 
+def pinned_copy_of(path: Optional[str], repo_id: Optional[str]) -> Optional[str]:
+    from .model_ids import hf_cache_repo_id
+
+    held = hf_cache_repo_id(path)
+    same = held and canonical_base(held).lower() == canonical_base(repo_id).lower()
+    return path if same else None
+
+
 _WEIGHT_SUFFIXES = frozenset({".safetensors", ".bin", ".pt", ".ckpt", ".gguf"})
 
 
@@ -3305,6 +3313,20 @@ def prequant_repo_role(
     if te and not bases:
         bases.append(fam.base_repo)
     return tuple(dict.fromkeys(bases)), tuple(sorted(set(schemes))), tuple(te)
+
+
+def fp8_repo_model(repo_id: Optional[str]) -> Optional[str]:
+    key = (repo_id or "").strip()
+    if not key.lower().endswith("-fp8") or key.lower() not in prequant_only_repo_ids():
+        return None
+    fam = None if _is_local_path(key) else detect_family(key)
+    if fam is None:
+        return None
+    bases = prequant_repo_role(fam, key)[0]
+    if len(bases) != 1:
+        return None
+    # The family rows are lower case; a second spelling would be a second folder in the Hub cache.
+    return next((u for u, _m in _MIRROR_PAIRS if u.lower() == bases[0].lower()), bases[0])
 
 
 def sd_cpp_text_encoder_candidates(fam: DiffusionFamily) -> tuple[tuple[str, str, str], ...]:

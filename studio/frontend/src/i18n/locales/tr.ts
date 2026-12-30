@@ -169,7 +169,7 @@ export const tr = {
     sizeUnknown: "İndirme denetlenemedi. Bağlantınızı kontrol edip bunu yeniden açın.",
     downloaded: "Zaten indirildi",
     fits: "Bu bilgisayara uygun",
-    fitsWithMemory: "Sistem belleğini de kullanarak burada çalışır",
+    fitsWithMemory: "Uygun ama biraz daha yavaş",
     download: "İndir",
     load: "Yükle",
     downloading: "{model} indiriliyor",
@@ -1495,6 +1495,8 @@ export const tr = {
       translate: "Çeviri",
       characters: "Karakterler",
       monitor: "İzleme",
+      usage: "Kullanım",
+      usageDetails: "Kullanım ayrıntılarını gör",
       assistants: "Asistanlar",
       imagesDescription: "Görsel üret",
       videoDescription: "Video üret",
@@ -2450,6 +2452,10 @@ export const tr = {
           label: "Sohbetlerde ara",
           description: "Sohbet arama penceresini açın",
         },
+        openAudioTools: {
+          label: "Ses araçları",
+          description: "Tüm ses araçlarının listesini aç",
+        },
         openMcpServers: {
           label: "MCP sunucuları",
           description: "Bu sohbet için MCP sunucularını yapılandırın",
@@ -2947,8 +2953,16 @@ export const tr = {
           "Daha küçük sınırlar daha az bellek kullanır. Sığmayan kayıtlar daha yüksek bir sınır veya Otomatik gerektirir. Ses ve Yazıya dök bölümlerindeki Qwen3-ASR için geçerlidir.",
         sttContextTokens: "{count} token",
         sttDeviceAuto: "Varsa GPU",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "CPU RAM",
-        sttDeviceAutoDescription: "Varsa GPU'yu, yoksa CPU'yu kullanın.",
+        sttDeviceAutoDescription:
+          "Sohbet modelinin yanında yer varsa GPU'yu, yoksa CPU'yu kullanın.",
+        sttDeviceGpuDescription:
+          "Her zaman GPU'yu kullanın. Sohbet modeli GPU'yu zaten dolduruyorsa sohbet çok yavaşlar.",
+        sttDeviceBesideChat:
+          "GPU belleğini sohbet modeli kullandığı için şimdilik CPU'da çalışıyor. Değiştirmek için GPU'yu seçin.",
+        sttDeviceSlowOnCpu:
+          "Bu model CPU'da yavaştır ve kaydın süresinin birkaç katı kadar sürebilir. Daha küçük bir model çok daha hızlıdır.",
         sttDeviceCpuDescription:
           "Modeli sistem RAM'inde tutun. Metne dönüştürme daha yavaştır ancak GPU belleği kullanılmaz.",
         sttModelSearchPlaceholder: "HF'de herhangi bir modeli arayın",
@@ -3585,15 +3599,17 @@ export const tr = {
         descriptionCpu:
           "Hafif kurulum (GGUF). Desteklenen bir GPU bulunamadı, bu nedenle tam kurulum CPU üzerinde eğitim ekler.",
         action: "Tam kuruluma yükselt",
-        confirmTitle: "Tam kuruluma yükseltilsin mi?",
+        confirmTitle: "PyTorch’un yüklenmesi gerekiyor",
         confirmDescription:
-          "Bu hafif kurulum GGUF modellerini çalıştırır. Tam kurulum, bu makinenin GPU'su için PyTorch ekler; bu da eğitimi, dışa aktarmayı, videoyu, safetensors modellerini ve ek görüntü üretme özelliklerini etkinleştirir. Birkaç gigabayt indirir (en az 5 GB disk alanı) ve sunucuyu yeniden başlatır. Sohbetler, modeller ve ayarlar korunur. Bu işlem birkaç dakika sürebilir.",
-        confirmDescriptionMlx:
-          "Bu hafif kurulum GGUF/MLX modellerini çalıştırır. Tam kurulum, bu makinenin GPU'su için PyTorch ekler; bu da eğitimi, dışa aktarmayı, videoyu, safetensors modellerini ve ek görüntü üretme özelliklerini etkinleştirir. Birkaç gigabayt indirir (en az 5 GB disk alanı) ve sunucuyu yeniden başlatır. Sohbetler, modeller ve ayarlar korunur. Bu işlem birkaç dakika sürebilir.",
+          "Eğitim, dışa aktarma, video ve hızlı görüntü oluşturma için 5 GB disk alanı kaplayan PyTorch gerekir.",
         confirmDescriptionCpu:
-          "Bu hafif kurulum GGUF modellerini çalıştırır. Bu makinede desteklenen bir GPU bulunamadı, bu nedenle tam kurulum CPU için PyTorch ekler; bu da CPU üzerinde eğitimi etkinleştirir. CPU üzerinde eğitim, GPU'ya göre çok daha yavaştır. En az 5 GB disk alanı gerektirir ve sunucuyu yeniden başlatır. Sohbetler, modeller ve ayarlar korunur. Bu işlem birkaç dakika sürebilir.",
+          "Bu bilgisayarın CPU’sunda eğitim için 5 GB disk alanı kaplayan PyTorch gerekir. Ekran kartına göre çok daha yavaştır.",
         runCommand: "Unsloth'tan çıkın, ardından bunu yüklü olduğu bilgisayarda çalıştırın:",
-        confirmAction: "Yükselt",
+        modelTitle: "Bu model PyTorch gerektiriyor",
+        modelDescription: "PyTorch 5 GB disk alanı kaplar. GGUF sürümü onsuz çalışır.",
+        modelDescriptionNoGguf: "PyTorch 5 GB disk alanı kaplar. Bu modelin GGUF sürümü yok.",
+        useGguf: "GGUF kullan",
+        installPyTorch: "PyTorch’u yükle",
         keywords:
           "tam kurulum yükselt kurulum türü yalnızca sohbet gguf eğitim eğit ince ayar pytorch torch dışa aktar video görüntü üretme safetensors full install upgrade chat only training fine-tune export image generation",
       },
@@ -4041,6 +4057,15 @@ export const tr = {
       monitorWindowOff: "Kapalı",
       monitorRefresh: "Yenileme hızı",
       monitorRefreshDescription: "Daha yavaş hızlar, uzak bağlantıda daha az CPU ve ağ kullanır.",
+      monitorHistoryShort: "Geçmişi kaydet",
+      monitorHistory: "Geçmişi arka planda kaydet",
+      monitorHistoryDescription: "Unsloth çalışırken hiçbir monitör açık olmasa bile {seconds} saniyede bir ölçüm alır ve {days} gün saklar. Biraz CPU kullanır ve bazı dizüstü bilgisayarlarda GPU'nun uyumasını engelleyebilir.",
+      monitorHistorySaved: "Kayıtlı geçmiş",
+      monitorHistorySavedDescription: "{date} tarihinden beri {size}",
+      monitorHistoryClear: "Temizle",
+      monitorHistoryClearTitle: "Kayıtlı geçmiş temizlensin mi?",
+      monitorHistoryClearDescription: "Kaydedilen tüm ölçümler silinir. Bu işlem geri alınamaz.",
+      monitorHistoryError: "Monitör geçmişi güncellenemedi",
       monitorWindowUnit: "dk",
       showFloatingWindow: "Kayan pencereyi göster",
       showFloatingWindowDescription:
@@ -8246,6 +8271,11 @@ export const tr = {
     notOnModelScopeBody: "{model}, ModelScope'ta yok, bu yüzden güvenlik denetimleri çalıştırılamadı ve oradan yüklenemiyor. Kullanmak için Ayarlar'dan model kaynağını Hugging Face olarak değiştirin.",
     checksFailedTitle: "Güvenlik denetimleri çalıştırılamadı",
     checksFailedBody: "{model}, {source} kaynağından okunamadı, bu yüzden güvenlik denetimleri tamamlanamadı ve yüklenemiyor. Bağlantınızı ve belirtecinizi kontrol edip yeniden deneyin. {note}",
+    ggufTitle: "Bu model dosyası işaretlendi",
+    ggufBlockedTitle: "Model dosyası engellendi",
+    ggufBody: "{model}, normal bir model dosyasında olmayan bir şey içeriyor. {note}",
+    ggufBlockedNote: "Modelin size zararlı programları indiren veya başlatan komutlar vermesine yol açabilir, bu yüzden yüklenemez. Bu modeli kullanmak için kendi sohbet şablonunuzu ayarlayın.",
+    loadAnyway: "Yine de yükle",
     enableAndContinue: "Etkinleştir ve devam et",
   },
   tour: {
@@ -9969,7 +9999,7 @@ export const tr = {
     },
     announcement: {
       title: "Yeni yan panelle tanışın",
-      createTitle: "Görsel, ses ve video, yeniden tasarlandı",
+      createTitle: "Unsloth Creative Studio ile tanışın",
       learnMore: "Daha fazla bilgi",
       description: "Web'de gezinin, dosyaları açın ve her adımı sohbetinizin hemen yanında izleyin.",
       editsTitle: "İnceleyin, commit ve push edin",
@@ -10641,6 +10671,8 @@ export const tr = {
       memoryOffHint: "Açmak tüm sohbetlerinizi etkiler.",
       apps: "Uygulamalar ve MCP sunucuları",
       appsHint: "Bu projedeki sohbetlerin neleri kullanabileceğini seçin.",
+      appsOwn: "Bu projeye özel uygulamaları kullan",
+      appsOwnHint: "Buradaki yeni sohbetler aşağıda seçilen uygulamalarla başlar. Diğer sohbetler etkilenmez.",
       appsNone: "Henüz açık uygulama veya MCP sunucusu yok.",
       useMemory: "Belleği kullan",
       useMemoryHint: "Buradaki sohbetler yararlı ayrıntıları bir dahaki sefere hatırlar.",

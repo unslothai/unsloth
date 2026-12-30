@@ -54,12 +54,71 @@
   box-shadow: 0 0 0 0.12em color-mix(in srgb, currentColor 16%, transparent);
 }
 
+.audio-intent-scroll {
+  scrollbar-width: none !important;
+}
+.audio-intent-scroll::-webkit-scrollbar {
+  display: none !important;
+}
+
+/* Opaque mix against --background keeps SegmentedPill's 1px cap overlap seamless during resize. */
+html:not(.dark) .audio-intent-strip .audio-intent-pill,
+html:not(.dark) .audio-intent-strip .audio-intent-pill:hover {
+  background-color: color-mix(
+    in oklab,
+    var(--foreground) calc(8% * var(--contrast-wash-gain, 1)),
+    var(--background)
+  );
+  border: 1px solid transparent;
+  box-shadow: none;
+}
+
+html.dark .audio-intent-strip .audio-intent-pill,
+html.dark .audio-intent-strip .audio-intent-pill:hover {
+  background-color: color-mix(
+    in oklab,
+    var(--foreground) calc(10% * var(--contrast-wash-gain, 1)),
+    var(--background)
+  );
+  border: 1px solid transparent;
+  box-shadow: none;
+}
+
+@media (hover: hover) {
+  .audio-intent-option[aria-checked="false"]:hover {
+    background-color: color-mix(
+      in oklab,
+      var(--foreground) calc(4.5% * var(--contrast-wash-gain, 1)),
+      transparent
+    );
+    color: var(--foreground);
+  }
+}
+
+@media (prefers-contrast: more) {
+  html:not(.dark) .audio-intent-strip .audio-intent-option > .audio-intent-pill,
+  html.dark .audio-intent-strip .audio-intent-option > .audio-intent-pill {
+    border-color: color-mix(in srgb, var(--foreground) 35%, transparent);
+  }
+}
+
+@media (forced-colors: active) {
+  html:not(.dark) .audio-intent-strip .audio-intent-option > .audio-intent-pill,
+  html.dark .audio-intent-strip .audio-intent-option > .audio-intent-pill {
+    border: 1.5px solid ButtonText;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .simple-shimmer,
   .simple-in {
     animation: none;
   }
-  .record-word {
+  .record-word,
+  .audio-intent-option {
     transition: none;
+  }
+  .audio-intent-option:active {
+    transform: none;
   }
 }

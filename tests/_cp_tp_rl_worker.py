@@ -91,7 +91,9 @@ if not os.path.isdir(fixture):
         import _tiny_mm
 
         _tiny_mm.VOCAB = V
-        tiny = _tiny_mm.build(vlm, layers = 3 if vlm.startswith("qwen4") else 2, lora = False)
+        tiny = _tiny_mm.build(
+            vlm, layers = 3 if vlm.startswith("qwen4") else 2, lora = False, wide = four
+        )
         for key, value in vars(tiny.config).items():
             if key.endswith(("_token_id", "_token_index")) and value in range(120, 125):
                 setattr(tiny.config, key, value + 380)
@@ -99,7 +101,7 @@ if not os.path.isdir(fixture):
     elif own_layers:
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import _tiny_own_layers
-        _tiny_own_layers.save(arch, fixture, words, V)
+        _tiny_own_layers.save(arch, fixture, words, V, wide = four)
     else:
         config = getattr(transformers, arch + "Config")(**shape)
         getattr(transformers, arch + "ForCausalLM")(config).save_pretrained(fixture)
@@ -526,7 +528,12 @@ torch.save(
         grads = grads,
         state = state,
         is_tp = is_tp,
+        stage = str(getattr(trainer, "_unsloth_pipeline_parallel", None)),
         four_bit = sum(type(m).__name__ == "Linear4bit" for m in trainer.model.modules()),
+        four_bit_experts = sum(
+            type(p).__name__ == "Params4bit" and "experts" in n
+            for n, p in trainer.model.named_parameters()
+        ),
         compile = compile_used,
         blocks_compiled = sum(
             1 for m in trainer.model.modules() if m.__dict__.get("_unsloth_block_checked")

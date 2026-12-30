@@ -3,7 +3,7 @@
 
 import { STRATA_PLE_DESCRIPTION } from "@/features/hub/lib/gguf-filename";
 import { ChevronDownStandardIcon, ChevronRightStandardIcon } from "@/lib/chevron-icons";
-import { upgradeAction } from "@/lib/full-install-prompt";
+import { openFullInstall } from "@/lib/full-install-prompt";
 import {
   compactSearchHaystack,
   createHaystackCache,
@@ -21,7 +21,6 @@ import { sameRowProps } from "./same-row-props";
 import { ModelMemoryBar } from "@/components/model-memory-bar";
 import { shouldRefreshPickerInventoryOnMount } from "@/components/resource-picker/picker-tab-policy";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import {
   Tooltip,
@@ -124,7 +123,6 @@ import {
   useNpuCatalog,
 } from "@/features/npu";
 import {
-  useDebouncedValue,
   useDenseQuantSchemes,
   useSlowMediaRows,
   useGpuInfo,
@@ -135,6 +133,7 @@ import {
   type ModelMemorySource,
   useModelMemory,
 } from "@/hooks/use-model-memory";
+import { usePyTorchCanBeAdded } from "@/hooks/use-full-install-upgrade";
 import type { GpuInfo } from "@/hooks/use-gpu-info";
 import type { MediaListCards } from "@/hooks/use-media-load-cards";
 import { probeMediaCapabilities } from "@/hooks/use-system";
@@ -234,7 +233,11 @@ import {
 } from "./connected-model-meta";
 import { ConnectedModelSettingsDialog } from "./connected-model-settings-dialog";
 import { FolderBrowser } from "./folder-browser";
-import { curatedArtifactIsOfferable } from "./host-artifact-policy";
+import {
+  curatedArtifactIsOfferable,
+  curatedArtifactNeedsPyTorch,
+  curatedGgufFor,
+} from "./host-artifact-policy";
 import { localGgufKindFor } from "./local-gguf-policy";
 import {
   type ModelCapabilities,
@@ -274,6 +277,7 @@ import {
   loadedAt,
   useModelLoadTimes,
 } from "./model-usage";
+import { PickerSearchInput } from "./picker-search-input";
 import { usePinnedConnectedModelsStore } from "./pinned-connected-models";
 import {
   makePinRank,
@@ -4154,8 +4158,7 @@ export function HubModelPicker({
   const [listScrolled, setListScrolled] = useState(false);
   const [listMoreBelow, setListMoreBelow] = useState(false);
   const hfToken = useHfTokenStore((s) => s.token);
-  const [query, setQuery] = useState("");
-  const debouncedQuery = useDebouncedValue(query);
+  const [debouncedQuery, setDebouncedQuery] = useState("");
   const onSearchMore = moreModels?.onSearch;
   useEffect(() => {
     if (open && section === "recommended") onSearchMore?.(debouncedQuery.trim());
@@ -4726,6 +4729,7 @@ export function HubModelPicker({
   const deviceType = usePlatformStore((s) => s.deviceType);
   const isMac = deviceType === "mac";
   const hostClass = useHostClass(mediaCard);
+  const pyTorchCanBeAdded = usePyTorchCanBeAdded();
   const smallSharedGpu = isSmallSharedGpu(gpu);
   const denseQuantSchemes = useDenseQuantSchemes(mediaCard);
   const slowRows = useSlowMediaRows(mediaCard);
@@ -4915,23 +4919,14 @@ export function HubModelPicker({
       if (!catalog) return true;
       if (downloadedSet.has(id.toLowerCase())) return true;
       const hit = artifactForRepoId(id, catalog);
-      return hit ? curatedArtifactIsOfferable(hit.artifact.repoId, hostClass, hit.group) : true;
+      if (!hit) return true;
+      return (
+        curatedArtifactIsOfferable(hit.artifact.repoId, hostClass, hit.group) ||
+        (pyTorchCanBeAdded && curatedArtifactNeedsPyTorch(hit.artifact.repoId, hostClass, hit.group))
+      );
     },
-    [catalog, downloadedSet, hostClass],
+    [catalog, downloadedSet, hostClass, pyTorchCanBeAdded],
   );
-
-  const withFullInstall =
-    hostClass === "torch-free" && catalog
-      ? catalog.filter(
-          (group) =>
-            !group.artifacts.some(
-              (a) =>
-                downloadedSet.has(a.repoId.toLowerCase()) ||
-                curatedArtifactIsOfferable(a.repoId, hostClass, group),
-            ),
-        ).length
-      : 0;
-  const upgrade = withFullInstall > 0 ? upgradeAction() : undefined;
 
   const catalogSeedRows = useMemo<HfModelResult[]>(() => {
     if (!task) return [];
@@ -5978,9 +5973,36 @@ export function HubModelPicker({
           return;
         }
       }
+      const hit = catalog && artifactForRepoId(id, catalog);
+      if (hit && pyTorchCanBeAdded && curatedArtifactNeedsPyTorch(hit.artifact.repoId, hostClass, hit.group)) {
+        const gguf = curatedGgufFor(hit.group, catalog, hostClass);
+        // As a click on the GGUF row's first quant: one on the device, else the recommended one.
+        const useGguf = async (repoId: string) => {
+          const listing = await listGgufVariants(repoId, hfToken || undefined).catch(() => null);
+          const here = listing?.variants?.filter((variant) => variant.downloaded) ?? [];
+          const file =
+            listing &&
+            rowReads.get().leadingGguf(repoId, here.length > 0 ? { ...listing, variants: here } : listing);
+          onSelectProp(repoId, {
+            source: "hub",
+            isLora: false,
+            isGguf: true,
+            ...(file && {
+              ggufVariant: file.quant,
+              ggufFilename: file.filename,
+              isDownloaded: file.downloaded,
+              expectedBytes: ggufVariantExpectedBytes(file),
+            }),
+          });
+        };
+        openFullInstall(hit.group.scope === "video" ? "/video" : "/images", {
+          useGguf: gguf && (() => void useGguf(gguf.repoId)),
+        });
+        return;
+      }
       onSelectProp(id, meta);
     },
-    [task, diffusionTaskById, hubEvidenceById, navigateToPage, onSelectProp, isMac, cachedModels],
+    [task, diffusionTaskById, hubEvidenceById, navigateToPage, onSelectProp, isMac, cachedModels, catalog, hostClass, pyTorchCanBeAdded, hfToken, rowReads],
   );
 
   const fineTunedRows = useMemo(() => {
@@ -6628,7 +6650,8 @@ export function HubModelPicker({
         .filter((id) => !isHiddenModelId(id))
         .filter(owned)
         // Otherwise search re-lands curated rows the host would refuse at load.
-        .filter(curatedOfferable)
+        // Wan 2.2 5B GGUF is only left out of the recommended rows: it runs here, and people type its name.
+        .filter((id) => curatedOfferable(id) || Boolean(catalog && groupForRepoId(id, catalog)?.torchFreeOnly))
         .filter((id) => !recommendedSet.has(id.toLowerCase()))
         .filter(
           (id) =>
@@ -6655,6 +6678,7 @@ export function HubModelPicker({
         ),
     [
       recommendedSet,
+      catalog,
       chatOnly,
       isKnownGgufRepo,
       chatSupportedCheckpointQuant,
@@ -6714,10 +6738,12 @@ export function HubModelPicker({
     const haystack = (model: (typeof externalModels)[number]) =>
       compactSearchHaystack(model.name, model.providerName, model.id);
     const terms = modelSearchTermsFor(debouncedQuery, externalModels, haystack);
+    const matches = (model: (typeof externalModels)[number]) =>
+      !terms.length || compactHaystackHasTerms(haystack(model), terms);
     return externalModels.filter((model) => {
-      if (terms.length && !compactHaystackHasTerms(haystack(model), terms)) {
-        return false;
-      }
+      if (model.text)
+        return matches(model) || externalModels.some((m) => m.offer && m.providerId === model.providerId && matches(m));
+      if (!matches(model)) return false;
       if (connectedModality === "all") return true;
       // Image pages list only connections they generate through; chat marks know only a built-in image tool.
       if (connectedModality === "imageGen" && imageGenPicker) return true;
@@ -6819,6 +6845,7 @@ export function HubModelPicker({
           .flatMap((group) => group.models)
           .sort(
             (a, b) =>
+              Number(!a.text) - Number(!b.text) ||
               (connectedSort === "recent"
                 ? loadedAt(loadTimes, b.id) - loadedAt(loadTimes, a.id)
                 : 0) || a.name.localeCompare(b.name),
@@ -6842,9 +6869,9 @@ export function HubModelPicker({
       for (const group of connectedGroups) {
         if (collapsedConnectedGroups.has(group.providerId)) continue;
         keys.push(
-          ...group.models.map((model) =>
-            makeModelOptionKey("connected", model.id),
-          ),
+          ...group.models
+            .filter((model) => !model.text)
+            .map((model) => makeModelOptionKey("connected", model.id)),
         );
       }
       return keys;
@@ -7189,7 +7216,6 @@ export function HubModelPicker({
   useEffect(() => {
     if (
       cachedReady &&
-      !query.trim() &&
       !debouncedQuery.trim() &&
       formatFilter === "all"
     ) {
@@ -7198,7 +7224,6 @@ export function HubModelPicker({
   }, [
     cachedReady,
     deviceInventoryEmpty,
-    query,
     debouncedQuery,
     formatFilter,
     onDeviceInventoryChange,
@@ -7642,6 +7667,13 @@ export function HubModelPicker({
     model: ExternalModelOption,
     headless = false,
   ) => {
+    if (model.text) {
+      return (
+        <p key={model.id} className="ml-4 px-3.5 py-1.5 text-xs leading-relaxed text-muted-foreground">
+          {headless ? `${model.providerName}: ${model.text}` : model.text}
+        </p>
+      );
+    }
     const optionKey = makeModelOptionKey("connected", model.id);
     const isSelected = value === model.id;
     const isPinned = pinnedConnectedSet.has(model.id);
@@ -7663,7 +7695,8 @@ export function HubModelPicker({
         <div className="min-w-0 flex-1">
           <ModelRow
             label={model.name}
-            about={model.description}
+            meta={model.mark}
+            about={model.offer && !headless ? undefined : model.description}
             tooltipText={
               headless || model.description ? (
                 <>
@@ -7687,7 +7720,7 @@ export function HubModelPicker({
             className={cn(downloadedRowButtonClassName, "pl-3.5")}
           />
         </div>
-        <span className={ROW_ACTIONS_CLASS}>
+        {!model.offer && <span className={ROW_ACTIONS_CLASS}>
           <ModelRowMenu
             ariaLabel={`More options for ${model.name}`}
             pin={{
@@ -7749,7 +7782,7 @@ export function HubModelPicker({
               })
             }
           />
-        </span>
+        </span>}
       </div>
     );
   };
@@ -8245,9 +8278,8 @@ export function HubModelPicker({
               icon={Search01Icon}
               className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
             />
-            <Input
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
+            <PickerSearchInput
+              onSearch={setDebouncedQuery}
               placeholder={
                 showConnected
                   ? "Search connected models"
@@ -8257,8 +8289,6 @@ export function HubModelPicker({
                     ? "Search models"
                     : "Search Unsloth models"
               }
-              data-model-picker-search-input={true}
-              className="field-soft h-(--picker-control-h) border-0 pl-8 pr-8 text-sm"
             />
             {(isLoading || communitySearching) && (
               <Spinner className="pointer-events-none absolute right-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -9092,17 +9122,6 @@ export function HubModelPicker({
             )}
           </div>
         </div>
-        {upgrade ? (
-          <button
-            type="button"
-            data-testid="picker-full-install-footer"
-            onClick={upgrade.onClick}
-            className="flex w-full items-center gap-2 border-t border-border/60 px-3 py-2.5 text-left text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:text-foreground focus-visible:outline-none"
-          >
-            {withFullInstall} more {withFullInstall === 1 ? "model" : "models"} with the full install
-            <HugeiconsIcon icon={ChevronRightStandardIcon} className="ml-auto size-3.5 shrink-0" />
-          </button>
-        ) : null}
         {showNpuFooter && npuCatalog ? (
           <div className="relative">
             {ejectButton ? (

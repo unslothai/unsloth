@@ -3,6 +3,7 @@
 
 import type { TransformersUpgradeInfo } from "@/features/transformers-upgrade";
 import type { ManagedEngineOffer } from "@/features/model-picker";
+import type { GgufReviewResponse } from "@/features/security";
 import type { InferenceEngineId } from "@/lib/managed-engine";
 import type { CustomReasoningConfig } from "../custom-reasoning";
 import type { CpuFallbackReason } from "../lib/gpu-placement";
@@ -145,6 +146,7 @@ export interface ValidateModelResponse {
   requires_trust_remote_code?: boolean;
   custom_code_fallback?: boolean | null;
   requires_security_review?: boolean;
+  gguf_review?: GgufReviewResponse | null;
   context_length?: number | null;
   /** Max gpu-layers is this + 1 (output layer). */
   layer_count?: number | null;
@@ -234,6 +236,7 @@ export interface LoadModelResponse {
   evicted?: string[];
   is_npu?: boolean;
   status: string;
+  native_load_id?: string | null;
   model: string;
   display_name: string;
   is_vision: boolean;
@@ -355,6 +358,7 @@ export interface UnloadModelRequest {
 }
 
 export interface InferenceStatusResponse {
+  model_ref?: string | null;
   yours?: boolean;
   load_in_4bit?: boolean | null;
   engine_parallelism?: "tensor" | "pipeline" | "data";
@@ -371,6 +375,7 @@ export interface InferenceStatusResponse {
   npu_prefill_chunk_len?: number | null;
   npu_img_pre_resize?: number | null;
   active_model: string | null;
+  native_load_id?: string | null;
   model_identifier?: string | null;
   is_vision: boolean;
   is_gguf?: boolean;

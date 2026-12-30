@@ -88,6 +88,7 @@ import {
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
 import { resolveSpeculativeType } from "@/lib/speculative-modes";
 
+import { settleProjectApps } from "./project-apps";
 import { settleChatSkills } from "./project-skills";
 
 const skillsForTools = async (projectId: string | null, messages: Parameters<typeof userTexts>[0]) => {
@@ -286,7 +287,7 @@ import {
   startsNewCodexToolRound,
   type CodexReasoningLedger,
 } from "../codex-reasoning";
-import { type ClaudeSteps, claudeStepFor, withClaudeStep } from "../claude-steps";
+import { type ClaudeSteps, claudeParents, claudeStepFor, withClaudeStep } from "../claude-steps";
 import {
   toolModelNoteTarget,
   toolModelSuffixExtraContent,
@@ -583,6 +584,7 @@ import {
   releaseLiveGenerationRun,
   requestParsesThinkTags,
   usageCacheWriteTokens,
+  usageRateDetails,
 } from "../utils/chat-generation-recovery";
 import {
   generateAudio,
@@ -1156,7 +1158,7 @@ function collectTextParts(message: RunMessage): string[] {
     }
   }
 
-  return textParts;
+  return textParts.filter(Boolean);
 }
 
 function collectImageParts(
@@ -4236,7 +4238,8 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
     // Background auto-load never runs custom code or unsafe files without consent.
     if (
       validation.requires_trust_remote_code ||
-      validation.requires_security_review
+      validation.requires_security_review ||
+      validation.gguf_review
     ) {
       blockedByTrustRemoteCode = true;
       validateFailures += 1;
@@ -5388,6 +5391,7 @@ export function createOpenAIStreamAdapter(
         ? creationClaim.projectId
         : (useChatRuntimeStore.getState().activeProjectId ?? null);
       await useChatRuntimeStore.getState().hydratePersistedSettings();
+      await settleProjectApps();
       // The backend reads settings from SQLite, so flush the debounced mirror.
       await flushPendingChatSettings();
       await awaitPendingQwenDefaultsMigration();
@@ -5569,11 +5573,11 @@ export function createOpenAIStreamAdapter(
             if (!resolution.loadFailureReported) {
               toast.error(
                 resolution.blockedByTrustRemoteCode
-                  ? "This model needs custom code approval"
+                  ? "This model needs your approval"
                   : "No model loaded",
                 {
                   description: resolution.blockedByTrustRemoteCode
-                    ? "Select it from the top bar to review and approve its custom code, or pick another model."
+                    ? "Select it from the top bar to review and approve it, or pick another model."
                     : "Pick a model in the top bar, then retry.",
                 },
               );
@@ -5869,11 +5873,11 @@ export function createOpenAIStreamAdapter(
           if (!resolution.loadFailureReported) {
             toast.error(
               resolution.blockedByTrustRemoteCode
-                ? "This model needs custom code approval"
+                ? "This model needs your approval"
                 : "No model loaded",
               {
                 description: resolution.blockedByTrustRemoteCode
-                  ? "Select it from the top bar to review and approve its custom code, or pick another model."
+                  ? "Select it from the top bar to review and approve it, or pick another model."
                   : "Pick a model in the top bar, then retry.",
               },
             );
@@ -6407,13 +6411,24 @@ export function createOpenAIStreamAdapter(
               sandboxSessionId && folderSession({ sessionId: sandboxSessionId, folder: projectFolder }),
             )
           : { messages: survivingMessages, sandboxAttachments: [] };
-      let outboundMessages = characterOutbound(characterRun, renderedMessages)
-        .flatMap((message) => {
+      const outboundHistory = characterOutbound(characterRun, renderedMessages);
+      const parents = externalProvider?.providerType === "anthropic"
+        ? await claudeParents(
+            outboundHistory.map((message) => toOpenAIMessages(message, replayReasoning)),
+            externalProvider.id,
+            externalSelection?.modelId ?? params.checkpoint,
+          )
+        : [];
+      const resumesTurn = carriedTurn && outboundHistory.at(-1)?.role === "assistant";
+      const claudeParent = parents[outboundHistory.length - (resumesTurn ? 1 : 0)];
+      let outboundMessages = outboundHistory
+        .flatMap((message, index) => {
+          const saved = (message.metadata as { custom?: Record<string, unknown> } | undefined)?.custom;
           const serialized = toOpenAIMessages(
             message,
             replayReasoning,
             isGeminiApiProviderType(externalProvider?.providerType),
-            externalProvider?.providerType === "anthropic",
+            !!parents[index] && saved?.claudeParent === parents[index],
           );
           const [turn] = serialized;
           if (lonePicture && message.id === lonePicture.id && Array.isArray(turn?.content)) {
@@ -7078,7 +7093,9 @@ export function createOpenAIStreamAdapter(
           readOpenAIResponsesReasoning(carriedTurn?.metadata)?.byToolCall ?? {},
       };
       let codexRoundToolCallIds: string[] = [];
-      let claudeSteps = carriedCustom?.claudeSteps as ClaudeSteps | undefined;
+      let claudeSteps = claudeParent && carriedCustom?.claudeParent === claudeParent
+        ? carriedCustom.claudeSteps as ClaudeSteps | undefined
+        : undefined;
       let contextTruncation: OpenAIChatChunk["context_truncated"];
       let compactionMarkers = carriedCustom?.compactionMarkers as
         | CompactionMarker[]
@@ -7127,6 +7144,7 @@ export function createOpenAIStreamAdapter(
         openaiCodexReasoning: codexReasoningLedger,
         openaiResponsesReasoning: openAIResponsesReasoningLedger,
         claudeSteps,
+        claudeParent,
         contextTruncation,
         compactionMarkers,
         providerCompaction,
@@ -8401,6 +8419,7 @@ export function createOpenAIStreamAdapter(
                             ) }
                           : {}),
                         ...(characterRun ? { assistantRoleplay: characterRun.replyMeta } : {}),
+                        ...(claudeParent ? { assistantClaudeParent: claudeParent } : {}),
                         ...tabCloseRunFields(
                           runtime.keepRunningWhenTabClosed,
                         ),
@@ -10313,6 +10332,7 @@ export function createOpenAIStreamAdapter(
               openaiCodexReasoning: codexReasoningLedger,
               openaiResponsesReasoning: openAIResponsesReasoningLedger,
               claudeSteps,
+              claudeParent,
               reasoningCheckpoint,
               contextTruncation,
               compactionMarkers,
@@ -10340,6 +10360,7 @@ export function createOpenAIStreamAdapter(
                       : {}),
                     cachedTokens,
                     cacheWriteTokens,
+                    ...usageRateDetails(meta.usage),
                     modelId: params.checkpoint,
                     ...(contextReasoningKey ? { reasoningKey: contextReasoningKey } : {}),
                     ...contextUsageMarkers([
@@ -10507,6 +10528,7 @@ export function createOpenAIStreamAdapter(
               custom: {
                 ...reasoningDurationTracker.metadata(),
                 claudeSteps,
+                claudeParent,
                 contextTruncation,
                 compactionMarkers,
                 providerCompaction,

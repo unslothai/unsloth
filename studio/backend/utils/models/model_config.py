@@ -1402,6 +1402,14 @@ def commit_listing(repo_id: str, hf_token: HfTokenArg, commit: str) -> Optional[
     return (_commit_listings.get() or {}).get((repo_id, _token_fingerprint(hf_token), commit))
 
 
+def scoped_repo_files(repo_id: str, hf_token: HfTokenArg) -> Optional[list]:
+    """Files with sizes if this request already read them in full; never asks the Hub."""
+    scope = _hub_model_info_scope.get() or {}
+    info, _rejected = scope.get((repo_id, _token_fingerprint(hf_token)), (None, False))
+    files = getattr(info, "siblings", None)
+    return files if files and len(files) <= _MAX_COMPLETE_LISTING else None
+
+
 def scoped_paths_info(repo_id: str, hf_token: HfTokenArg, commit: str, paths: list) -> list:
     scope = _hub_model_info_scope.get() or {}
     info, _rejected = scope.get((repo_id, _token_fingerprint(hf_token)), (None, False))
@@ -2724,7 +2732,7 @@ from utils.models.drafters import (  # noqa: E402
 from utils.models.drafters import (  # noqa: E402
     dspark_preference_key as _drafters_dspark_preference_key,
 )
-from utils.paths.path_utils import is_appledouble_metadata
+from utils.paths.path_utils import is_appledouble_metadata, names_own_place
 from utils.scan_listing import folder_entries, relative_name, scan_is_dir, scan_stat, tree_entries  # noqa: E402
 
 
@@ -4092,7 +4100,7 @@ def decision_layout(
         folder = Path(normalize_path(model_name))
         # Subfolder first, as on the Hub; request validation later refuses an escaping one.
         nested = None
-        if subfolder and not Path(subfolder).is_absolute() and ".." not in Path(subfolder).parts:
+        if subfolder and not names_own_place(subfolder) and ".." not in Path(subfolder).parts:
             nested = _folder_decision_layout(folder / subfolder)
         return nested or _folder_decision_layout(folder)
     from utils.utils import hf_cache_snapshot_dir, hf_env_offline
@@ -5166,13 +5174,18 @@ class ModelConfig:
                     )
                     if verified_file is None:
                         # Only a complete live listing proves absence; reject before unloading.
-                        try:
-                            from huggingface_hub import list_repo_files
-                            repo_files = call_with_anonymous_retry(
-                                lambda token: list_repo_files(identifier, token = token), hf_token
-                            )
-                        except Exception:
-                            repo_files = None
+                        repo_files = [
+                            f.rfilename for f in scoped_repo_files(identifier, hf_token) or ()
+                        ]
+                        if not _gguf_files_for_variant(repo_files, variant):
+                            try:
+                                from huggingface_hub import list_repo_files
+                                repo_files = call_with_anonymous_retry(
+                                    lambda token: list_repo_files(identifier, token = token),
+                                    hf_token,
+                                )
+                            except Exception:
+                                repo_files = None
                         if repo_files and not _gguf_files_for_variant(repo_files, variant):
                             available = ", ".join(v.quant for v in variants)
                             raise ValueError(

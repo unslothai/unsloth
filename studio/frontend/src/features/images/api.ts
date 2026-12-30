@@ -44,6 +44,7 @@ export interface DiffusionStatus {
   chat_swap_model?: string | null;
   loaded: boolean;
   precision_options?: Record<string, string | null> | null;
+  text_encoder_options?: Record<string, string | null> | null;
   precision_options_card?: number | null;
   // False: another account's model; nothing else is sent.
   yours?: boolean;
@@ -179,6 +180,7 @@ export interface DiffusionLoadProgress {
 export interface DiffusionLoadRequest {
   model_path: string;
   display_repo_id?: string;
+  pinned_path?: string;
   gguf_filename?: string;
   // Pipelines: only unsloth org repos, official bases or local paths.
   model_kind?: "gguf" | "single_file" | "pipeline";
@@ -567,6 +569,7 @@ export interface DiffusionDownloadPlan {
   memory_notice?: string | null;
   incompatible_code?: string | null;
   precision_options?: Record<string, string | null> | null;
+  text_encoder_options?: Record<string, string | null> | null;
 }
 
 export async function getDiffusionDownloadPlan(

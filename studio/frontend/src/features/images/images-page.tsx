@@ -20,6 +20,7 @@ import ComparePanel from "./compare/compare-panel";
 import {
   type ComponentProps,
   type DragEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type SetStateAction,
   useCallback,
@@ -55,6 +56,7 @@ import { ImagesIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import {
   ReloadPendingNote,
 } from "@/components/media-generate-bar";
+import { openImageViewer } from "@/components/image-viewer";
 import { ViewerPill } from "@/components/media-viewer";
 import { shortPrompt } from "@/lib/prompt-text";
 
@@ -64,9 +66,11 @@ import {
   registerNativeAttachmentPath,
   useNativeDropTarget,
 } from "@/features/native-intents";
+import { usePyTorchCanBeAdded } from "@/hooks/use-full-install-upgrade";
 import { useImageCrop } from "@/hooks/use-image-crop";
 import { useOnReturn } from "@/hooks/use-on-return";
 import { usePendingReload } from "@/hooks/use-pending-reload";
+import { useOfferedPrecision } from "@/hooks/use-offered-precision";
 import { useRestoredPrecision } from "@/hooks/use-restored-precision";
 import { GuidedTour, useGuidedTourController } from "@/features/tour";
 import { buildImagesTourSteps } from "./tour";
@@ -140,8 +144,9 @@ import {
 } from "@/lib/recipe-precision";
 import { ggufQuantLabel } from "@/features/model-picker";
 import {
+  activeEncoderDenials,
   activePrecisionDenials,
-  deniedSelectionFallback,
+  encoderChoiceHints,
   gpuSelectionKey,
   type PlannedPrecision,
   precisionResidentKey,
@@ -157,6 +162,9 @@ import {
   type AddChoice,
   type ExampleUse,
   type WallExample,
+  ExampleViewer,
+  ViewerPlace,
+  exampleKeyOf,
   AddMenu,
   AdvancedSettings,
   COMPOSER_CARD,
@@ -322,7 +330,7 @@ import { ModelAbilities } from "./model-abilities";
 import { activeTier, draftEnhancement, draftSettings, qualityTiers, sizeChanged, tierSettings } from "./lib/quality-tiers";
 import { estimateLabel, estimateSeconds } from "./lib/time-estimate";
 import { useComputerLoad, useComputerModels } from "./computer-models-api";
-import { type ComputerLoad, isLoadPick } from "./lib/computer-models";
+import { type ComputerLoad, computerRows, findOffer, isLoadPick, loadChoice, loadingLine, parseLoadChoice } from "./lib/computer-models";
 import { ConnectedModelSettings, RunTarget } from "./run-target";
 import { SourceDropzone, type StagePicture } from "./source-dropzone";
 import {
@@ -351,6 +359,7 @@ import {
   downloadFile,
   downloadUrl,
   isDownloadCancelled,
+  urlToBlob,
 } from "@/lib/native-files";
 import { resolveDiffusionGgufFilename } from "@/lib/diffusion-gguf-filename";
 import { createPickGuard, runGgufRepoPick } from "@/lib/diffusion-gguf-pick";
@@ -387,6 +396,7 @@ import {
   diffusionPipelineLoadTarget,
   canChooseImageEncoder,
   diffusionStagingEntries,
+  pinnedPipelinePath,
   stagedDownloadLabel,
 } from "@/lib/diffusion-pipeline-load-target";
 import {
@@ -743,9 +753,10 @@ function useImageModels(
   slowRows: SlowMediaRows,
 ): ModelOption[] {
   const catalog = useImageCatalog();
+  const withPyTorchRows = usePyTorchCanBeAdded();
   return useMemo(
-    () => catalogToModelOptions(catalog, host, denseQuantSchemes, slowRows),
-    [catalog, host, denseQuantSchemes, slowRows],
+    () => catalogToModelOptions(catalog, host, denseQuantSchemes, slowRows, withPyTorchRows),
+    [catalog, host, denseQuantSchemes, slowRows, withPyTorchRows],
   );
 }
 
@@ -1067,11 +1078,6 @@ function RunWall({
     [left, ratio, step, preview, run],
   );
   return <MediaWall {...wall} pending={pending} />;
-}
-
-function RunTimeLeft({ progress }: { progress: RunProgress<DiffusionGenerateProgress> }) {
-  const left = useRunProgress(progress, timeLeft);
-  return left && <span data-testid="images-time-left" className={COMPOSER_ESTIMATE}>{left}</span>;
 }
 
 function RunStopRing({ progress }: { progress: RunProgress<DiffusionGenerateProgress> }) {
@@ -1907,6 +1913,7 @@ export function ImagesPage({
         id: connectedModelId(m),
         name: m.label,
         description: m.remote ? `Runs on ${m.provider_name}` : m.note,
+        mark: m.remote ? "Loaded" : undefined,
         providerId: m.provider_id,
         providerName: m.provider_name,
         providerType: m.provider_type,
@@ -2278,7 +2285,7 @@ export function ImagesPage({
   // Background tabs clamp setInterval, so returning fires one immediate poll.
   const genVisibilityListener = useRef<(() => void) | null>(null);
   const [status, setStatus] = useState<DiffusionStatus | null>(null);
-  const { showPrecisionOf, precisionFor, residentPrecision, reseedPrecision } = useRestoredPrecision(
+  const { showPrecisionOf, precisionFor, residentPrecision, reseedPrecision, restoredModel } = useRestoredPrecision(
     { transformerQuant, textEncoderQuant },
     (choice) => {
       setTransformerQuant(choice.transformerQuant);
@@ -2557,13 +2564,18 @@ export function ImagesPage({
     if (externalModelId === null) localRecipe.current = null;
   }, [externalModelId]);
   const { computers: downloadedThere, look: lookForDownloaded } = useComputerModels();
+  const computerName = (load: ComputerLoad) => connections.find((c) => c.id === load.provider_id)?.name ?? "the other computer";
   const computerLoads = useComputerLoad(externalModelId, (load: ComputerLoad, { models }: ImageConnections) => {
     const ready = load.phase === "ready" && models.find((m) => m.remote && m.provider_id === load.provider_id);
+    if (load.phase === "error") toast.error(`Could not load ${load.label} on ${computerName(load)}`, { description: load.error });
     if (!ready) return;
     if (isLoadPick(load, externalModelId)) pickExternal(connectedModelId(ready), models);
     else toast.success(`${ready.label} is ready on ${ready.provider_name}`);
   });
   const loadsPick = isLoadPick(computerLoads.load, externalModelId);
+  useEffect(() => {
+    if (active && selectorOpen) lookForDownloaded();
+  }, [active, lookForDownloaded, selectorOpen]);
   const loadKnown = computerLoads.known;
   const lostId = lost?.provider_id;
   useEffect(() => {
@@ -4312,10 +4324,16 @@ export function ImagesPage({
     status,
     plannedPrecisionOptions,
     selectedGpu !== "auto" && gpuChoices.some((d) => String(d.index) === selectedGpu) ? selectedGpu : "auto",
+    restoredModel,
   );
-  useEffect(() => {
-    setTransformerQuant((v) => deniedSelectionFallback(v, precisionDenials));
-  }, [precisionDenials, transformerQuant]);
+  useOfferedPrecision("Precision", "Auto", transformerQuant, setTransformerQuant, precisionDenials);
+  const encoderDenials = activeEncoderDenials(
+    status,
+    plannedPrecisionOptions,
+    selectedGpu !== "auto" && gpuChoices.some((d) => String(d.index) === selectedGpu) ? selectedGpu : "auto",
+    restoredModel,
+  );
+  useOfferedPrecision("Text encoder precision", "Default", textEncoderQuant, setTextEncoderQuant, encoderDenials);
 
   const resolvedKey = status?.loaded ? resolvedSeedKey(status.resolved) : null;
   useEffect(() => {
@@ -4828,6 +4846,7 @@ export function ImagesPage({
       opts: ImageLoadOptions,
       picked: LoadAdvanced,
       displayRepoId?: string,
+      pinnedPath?: string,
     ) => {
       // Normalised as handleLoad does, so the plan matches the load.
       const advanced = nativeLoadAdvanced(
@@ -4840,6 +4859,7 @@ export function ImagesPage({
         model_path: repoId,
         // The display id lets the plan redirect a retired copy's snapshot like the load.
         ...(displayRepoId ? { display_repo_id: displayRepoId } : {}),
+        ...(pinnedPath ? { pinned_path: pinnedPath } : {}),
         gguf_filename: opts.filename,
         base_repo: opts.baseRepo,
         model_kind: opts.kind,
@@ -4952,7 +4972,9 @@ export function ImagesPage({
         const plan = await withSettledVramBudget(() =>
           retiredSnapshot
             ? requestDownloadPlan(repoId, opts, advanced, opts.displayRepoId)
-            : requestDownloadPlan(localPipeline ? repoId : opts.displayRepoId ?? repoId, opts, advanced),
+            : localPipeline
+              ? requestDownloadPlan(repoId, opts, advanced)
+              : requestDownloadPlan(opts.displayRepoId ?? repoId, opts, advanced, undefined, pinnedPipelinePath(repoId, opts)),
         );
         // A retired snapshot needs every returned file; a pinned one only its companions.
         const entries = retiredSnapshot
@@ -5013,6 +5035,7 @@ export function ImagesPage({
           setPlannedPrecisionOptions({
             gpu: gpuSelectionKey(advanced.gpu_ids),
             options: plan.precision_options ?? null,
+            encoderOptions: plan.text_encoder_options ?? null,
             repos: [repoId, opts.displayRepoId],
           });
         }
@@ -7069,21 +7092,24 @@ export function ImagesPage({
       />
       <PanelSelect
         label="Text encoder precision"
-        hint={`Shrinks the text encoder to save memory, at some cost to image quality. Default selects an encoder based on the model and available hardware. This may require additional files. Choose Dense (bf16) to use the original encoder. FP8 (storage) supports CPU offload. FP8 (compute) needs an RTX 40 series or newer.${nvfp4Diffusion ? " NVFP4 is the smallest." : ""} The loaded build below reports what was applied.`}
+        hint={`Shrinks the text encoder to save memory, at some cost to image quality. Default selects an encoder based on the model and available hardware. This may require additional files. Choose Dense (bf16) to use the original encoder.${encoderChoiceHints(encoderDenials, nvfp4Diffusion)} The loaded build below reports what was applied.`}
         badge={<ResolvedBadge status={status} controlKey="text_encoder_quant" />}
         value={textEncoderQuant}
         onChange={(v) => setTextEncoderQuant(v as typeof textEncoderQuant)}
-        options={withNvfp4Option(
-          [
-            ["auto", "Default"],
-            // Omitting the field doesn't mean dense: a family default can pick a scheme.
-            ["none", "Dense (bf16)"],
-            ["fp8", "FP8 (storage)"],
-            ["fp8_dynamic", "FP8 (compute)"],
-            ["int8", "INT8"],
-            ["nvfp4", "NVFP4"],
-          ] as SelectOption[],
-          nvfp4Diffusion,
+        options={withPrecisionDenials(
+          withNvfp4Option(
+            [
+              ["auto", "Default"],
+              // Omitting the field doesn't mean dense: a family default can pick a scheme.
+              ["none", "Dense (bf16)"],
+              ["fp8", "FP8 (storage)"],
+              ["fp8_dynamic", "FP8 (compute)"],
+              ["int8", "INT8"],
+              ["nvfp4", "NVFP4"],
+            ] as SelectOption[],
+            nvfp4Diffusion,
+          ),
+          encoderDenials,
         )}
       />
       <PanelSelect
@@ -7328,33 +7354,64 @@ export function ImagesPage({
       : sourceDims
         ? sourceDims.width / sourceDims.height
         : 1;
-  const choosing = noModel && !pickInFlight;
+  const loadingThere = loadsPick ? computerLoads.load : null;
+  const choosing = noModel && !pickInFlight && !loadingThere;
   const loadedName = useMemo(() => loadedMediaName(status), [status]);
   const loadedVariant = loadedMediaVariant(status);
+  const listedModels = useMemo(
+    () => [...externalModels, ...computerRows(unreachableComputers, downloadedThere)],
+    [downloadedThere, externalModels, unreachableComputers],
+  );
+  const loadThere = (providerId: string, model: { id: string; label: string }) => {
+    handleModelSelect(buildExternalModelId(providerId, model.id), { source: "external", isLora: false });
+    computerLoads.start(providerId, model);
+  };
+  const pickListed = (id: string, meta: ModelSelectorChangeMeta) => {
+    const toLoad = parseLoadChoice(id);
+    if (!toLoad) return handleModelSelect(id, meta);
+    if (busy !== null) return;
+    if (computerLoads.load) {
+      toast.error(`${computerLoads.load.label} is still loading. Cancel that first, or wait for it.`);
+      return;
+    }
+    const model = findOffer(downloadedThere, toLoad);
+    if (model) loadThere(toLoad.providerId, model);
+  };
   const modelPicker = (
     <ComposerModel
       choosing={choosing}
-      loading={busy === "loading"}
+      loading={busy === "loading" || loadingThere !== null}
       className={busy === "generating" ? NARROW_HIDDEN : undefined}
     >
       {busy === "loading" && closedLoad && (
         <LoadInlineStatus p={closedLoad} />
       )}
+      {loadingThere && (
+        <ModelLoadCompactStatus
+          label={`Loading on ${computerName(loadingThere)}…`}
+          title={loadingLine(loadingThere, computerName(loadingThere))}
+          progressPercent={loadingThere.fraction === null ? null : loadingThere.fraction * 100}
+        />
+      )}
       <ModelSelector
         triggerDataTour="images-model"
         models={imageModels}
-        externalModels={externalModels}
-        value={(external && externalModelId) || selectorModelId}
+        externalModels={listedModels}
+        value={
+          loadingThere
+            ? loadChoice(loadingThere.provider_id, loadingThere.model)
+            : (external && externalModelId) || selectorModelId
+        }
         loadedModelIdOverride={selectorModelId}
         loadedName={!external && busy !== "unloading" ? loadedName : null}
         loadedGgufVariantOverride={loadedVariant}
         activeGgufVariant={quant}
-        onValueChange={handleModelSelect}
+        onValueChange={pickListed}
         resolveDownloadFootprint={resolveDownloadFootprint}
-        loaded={busy === "unloading" ? false : undefined}
+        loaded={busy === "unloading" || loadingThere ? false : undefined}
         onEject={status?.loaded && busy !== "unloading" ? handleEject : undefined}
         variant="ghost"
-        className={cn(choosing ? COMPOSER_MODEL_CHOOSE : COMPOSER_MODEL, busy === "loading" && NARROW_HIDDEN)}
+        className={cn(choosing ? COMPOSER_MODEL_CHOOSE : COMPOSER_MODEL, (busy === "loading" || loadingThere) && NARROW_HIDDEN)}
         triggerLabel={choosing ? "Select model" : undefined}
         align="end"
         task={IMAGE_GEN_TASKS}
@@ -7387,6 +7444,11 @@ export function ImagesPage({
           <TooltipContent>Stop loading this model</TooltipContent>
         </Tooltip>
       )}
+      {loadingThere && (
+        <Button type="button" variant="outline" size="sm" aria-label="Cancel load" className={COMPOSER_STOP} onClick={computerLoads.cancel}>
+          <span>Cancel<span className={PHONE_HIDDEN}> load</span></span>
+        </Button>
+      )}
     </ComposerModel>
   );
   const toolList: CreateTool[] = [
@@ -7416,8 +7478,8 @@ export function ImagesPage({
       </Button>
     );
   const pictureAwaited = useRef(false);
-  const [stageExample, setStageExample] = useState<{ id: string; dataUrl: string } | null>(null);
-  const { loaded: examplesReady } = useLoadedExampleMarks(active);
+  const [stageExample, setStageExample] = useState<{ id: string; key: string; dataUrl: string } | null>(null);
+  const { marks: exampleMarks, loaded: examplesReady } = useLoadedExampleMarks(active);
   const noPictures =
     useLibraryStore(
       (s) =>
@@ -7565,7 +7627,7 @@ export function ImagesPage({
     void (
       example &&
       readExample(example, (dataUrl) => {
-        setStageExample({ id: example.id, dataUrl });
+        setStageExample({ id: example.id, key: exampleKeyOf(example), dataUrl });
         onRead(dataUrl);
       })
     );
@@ -7697,6 +7759,35 @@ export function ImagesPage({
     else if (target === "describe") void openPicture(source, (dataUrl) => void ideas.offer(dataUrl));
     else addPicture(source, target as WorkflowId);
   };
+  const stageExamples = keptExamples(IMAGE_EXAMPLES, exampleMarks);
+  const openStagePicture = () => {
+    if (!stageUpload) return selected && setViewing(`image:${selected.id}`);
+    if (onExample && stageExample && stageExamples.some(({ id }) => id === stageExample.id))
+      return setViewing(stageExample.key);
+    openImageViewer([
+      {
+        // The viewer lists a picture's edits by its key, so each one needs its own.
+        key: `images-stage:${paintRound}`,
+        title: "",
+        fileName: (type) => `picture.${type.split("/")[1] ?? "png"}`,
+        load: () => urlToBlob(stageUpload),
+      },
+    ]);
+  };
+  const opensPicture = {
+    role: "button",
+    tabIndex: 0,
+    "aria-label": openImageLabel(t, stageUpload || !selected ? "" : selected.prompt),
+    onClick: openStagePicture,
+    onKeyDown: (event: ReactKeyboardEvent) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      openStagePicture();
+    },
+  };
+  const toolStart = stageShown
+    ? { label: activeWorkflowTab.label, icon: activeWorkflowTab.icon, onPick: (example: WallExample) => workOnExample(example) }
+    : undefined;
   const extending =
     workflow === "extend" && initImage && sourceDims && sourceOnStage && busy !== "generating" ? sourceDims : null;
   const runLabel =
@@ -7883,10 +7974,7 @@ export function ImagesPage({
         lookForDownloaded();
       }}
       onPick={(id) => handleModelSelect(id, { source: "external", isLora: false })}
-      onLoad={(providerId, model) => {
-        handleModelSelect(buildExternalModelId(providerId, model.id), { source: "external", isLora: false });
-        computerLoads.start(providerId, model);
-      }}
+      onLoad={loadThere}
       onLocal={() => pickExternal(null)}
     />
   );
@@ -8133,6 +8221,11 @@ export function ImagesPage({
                 </>
               )}
             />
+            {!wallShown && active && pageMode === "create" && (
+              <ViewerPlace>
+                <ExampleViewer examples={stageExamples} onUse={takeExample} toolStart={toolStart} />
+              </ViewerPlace>
+            )}
             <div className={cn("flex min-h-0 flex-1 flex-col", !wallShown && "hidden")} inert={!wallShown || undefined}>
               <RunWall
                 active={active && wallShown}
@@ -8145,15 +8238,7 @@ export function ImagesPage({
                 onEnhance={canEnhance ? (item) => withImage(item, enhanceDraft) : undefined}
                 examples={IMAGE_EXAMPLES}
                 onExample={takeExample}
-                toolStart={
-                  workflow === "create"
-                    ? undefined
-                    : {
-                        label: activeWorkflowTab.label,
-                        icon: activeWorkflowTab.icon,
-                        onPick: (example) => workOnExample(example),
-                      }
-                }
+                toolStart={toolStart}
                 empty={
                   busy === "generating" || !settingUp ? null : (
                     <div className="flex justify-center pt-12 text-center sm:px-[calc(76px*var(--ui-space-scale,1))]">
@@ -8217,28 +8302,25 @@ export function ImagesPage({
                       sides={extendSides}
                       percent={extendPct}
                       onToggle={(side) => setExtendSides((now) => ({ ...now, [side]: !now[side] }))}
+                      open={opensPicture}
                     />
                   ) : stageUpload ? (
-                    <img src={stageUpload} alt="The picture to work on" className="max-h-full max-w-full object-contain" />
+                    <img
+                      {...opensPicture}
+                      src={stageUpload}
+                      alt="The picture to work on"
+                      className="max-h-full max-w-full cursor-zoom-in object-contain"
+                    />
                   ) : selected && selectedSrc ? (
                     <>
                       {comparing && before ? (
                         <CompareSlider before={before} after={selectedSrc} width={selected.width} height={selected.height} />
                       ) : (
                         <img
+                          {...opensPicture}
                           src={selectedSrc}
                           alt={selected.prompt}
                           style={TRANSPARENCY_CHECKER}
-                          role="button"
-                          tabIndex={0}
-                          aria-label={openImageLabel(t, selected.prompt)}
-                          onClick={() => setViewing(`image:${selected.id}`)}
-                          onKeyDown={(event) => {
-                            if (event.key === "Enter" || event.key === " ") {
-                              event.preventDefault();
-                              setViewing(`image:${selected.id}`);
-                            }
-                          }}
                           className="media-stage-shadow max-h-full max-w-full cursor-zoom-in object-contain shadow-sm"
                         />
                       )}
@@ -8344,7 +8426,7 @@ export function ImagesPage({
                 <ComposerDrop active={active} targets={dropTargets} onDrop={dropPicture} />
                 <ComposerPrompt
                   hint={(external ? remote : status)?.prompt_hint || undefined}
-                  save={{ text: prompt, kind: "image" }}
+                  text={prompt}
                   pictures={
                     <>
                     <IdeasLine ideas={ideas} />
@@ -8455,7 +8537,7 @@ export function ImagesPage({
                       sourceLanding.current = Promise.resolve();
                     }}
                   />
-                  {generateButton.notice ? (
+                  {generateButton.notice && !loadingThere ? (
                     <p role="status" data-testid="images-generate-notice" title={generateButton.notice} className={COMPOSER_NOTE}>
                       {generateButton.notice}
                     </p>
@@ -8469,7 +8551,6 @@ export function ImagesPage({
                       {[drafting && "Draft", shownEstimate !== null && estimateLabel(shownEstimate).replace("About ", "~")].filter(Boolean).join(", ")}
                     </span>
                   )}
-                  {busy === "generating" && <RunTimeLeft progress={genProgress} />}
                   {modelPicker}
                   <div className={cn(COMPOSER_RUN, busy === "loading" ? NARROW_HIDDEN : choosing && busy !== "generating" && RUN_AWAY)}>
                     <DictateButton active={active} className={PHONE_HIDDEN} />

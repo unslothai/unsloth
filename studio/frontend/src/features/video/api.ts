@@ -26,6 +26,8 @@ export interface VideoResolvedControl {
 export interface VideoGenerationDefaults {
   steps: number;
   guidance: number;
+  /** Every clip runs at steps and guidance above, whatever is asked. */
+  fixed_recipe?: boolean;
   from_lora?: boolean;
   num_frames: number;
   fps: number;
@@ -60,6 +62,7 @@ export interface VideoStatus {
   model_ref?: string | null;
   loaded: boolean;
   precision_options?: Record<string, string | null> | null;
+  text_encoder_options?: Record<string, string | null> | null;
   precision_options_card?: number | null;
   repo_id: string | null;
   display_repo_id?: string | null;
@@ -155,6 +158,7 @@ export interface VideoLoadProgress {
 export interface VideoLoadRequest {
   model_path: string;
   display_repo_id?: string;
+  pinned_path?: string;
   gguf_filename?: string;
   model_kind?: "gguf" | "single_file" | "pipeline";
   base_repo?: string;

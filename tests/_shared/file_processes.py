@@ -4,7 +4,7 @@
 """Runs each pytest file in a process of its own, so no result depends on which other files run beside it.
 
 ``python tests/_shared/file_processes.py [-n 4] [--junit DIR] FILE... -- PYTEST ARGUMENTS``. Each of the N
-slots imports tests/conftest.py once and forks per file, with its own CPUs, ports and caches."""
+slots imports tests/conftest.py (or ``--conftest``) once and forks per file."""
 
 from __future__ import annotations
 
@@ -30,14 +30,16 @@ def _slug(path: str) -> str:
     return re.sub(r"\W+", "_", path)
 
 
-def _warm() -> None:
+def _warm(conftest: str, modules: list) -> None:
     sys.path.insert(0, _HERE)
     import xdist_cpu_share
 
     names = (*_SET_AGAIN, *xdist_cpu_share.THREAD_VARS, xdist_cpu_share.MARKER)
     before = {name: os.environ.get(name) for name in names}
-    spec = importlib.util.spec_from_file_location("_warm_conftest", CONFTEST)
+    spec = importlib.util.spec_from_file_location("_warm_conftest", conftest)
     spec.loader.exec_module(importlib.util.module_from_spec(spec))
+    for name in modules:
+        importlib.import_module(name)
     for name, value in before.items():
         if value is None:
             os.environ.pop(name, None)
@@ -50,7 +52,11 @@ def _test_file(path: str, args: list) -> None:
     sys.argv = ["pytest", *args]
     code = 1
     try:
+        record = sys.modules.get("ran_record")
+        if record is not None:
+            record.only(path)
         import pytest
+
         code = int(pytest.main([path, *args]))
     except BaseException:  # noqa: BLE001 - the parent prints it
         traceback.print_exc()
@@ -74,7 +80,9 @@ def _end_group(pid: int) -> None:
         pass
 
 
-def _slot(number: int, files: list, args: list, junit, logs: str, queue: int, results: int) -> None:
+def _slot(
+    number: int, files: list, args: list, junit, logs: str, queue: int, results: int, warm: tuple
+) -> None:
     tell = lambda **row: os.write(results, (json.dumps({"slot": number, **row}) + "\n").encode())
     os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
     os.environ["PYTEST_XDIST_WORKER"] = f"gw{number}"
@@ -82,7 +90,7 @@ def _slot(number: int, files: list, args: list, junit, logs: str, queue: int, re
     _output_to(log)
     args = [*args, "--basetemp", os.path.join(logs, f"tmp{number}")]
     try:
-        _warm()
+        _warm(*warm)
     except BaseException:  # noqa: BLE001
         traceback.print_exc()
         tell(broken = log)
@@ -118,6 +126,8 @@ def run(
     args: list,
     workers: int = 4,
     junit: str | None = None,
+    conftest: str = CONFTEST,
+    modules: list = (),
 ) -> int:
     started, logs = time.time(), tempfile.mkdtemp(prefix = "unsloth_files_")
     if junit:
@@ -134,7 +144,7 @@ def run(
             os.close(results)
             code = 1
             try:
-                _slot(number, files, args, junit, logs, queue, tell)
+                _slot(number, files, args, junit, logs, queue, tell, (conftest, modules))
                 code = 0
             finally:
                 os._exit(code)
@@ -213,10 +223,19 @@ def main(argv: list) -> int:
     parser = argparse.ArgumentParser(description = __doc__.splitlines()[0])
     parser.add_argument("-n", type = int, default = 4)
     parser.add_argument("--junit")
+    parser.add_argument("--conftest", default = CONFTEST)
+    parser.add_argument("--import", dest = "modules", default = "", help = "also import these once, a,b")
     parser.add_argument("files", nargs = "+")
     own = parser.parse_args(argv[:split])
     sys.path[0] = os.getcwd()  # python -m pytest
-    return run(list(dict.fromkeys(own.files)), argv[split + 1 :], own.n, own.junit)
+    return run(
+        list(dict.fromkeys(own.files)),
+        argv[split + 1 :],
+        own.n,
+        own.junit,
+        own.conftest,
+        list(filter(None, own.modules.split(","))),
+    )
 
 
 if __name__ == "__main__":

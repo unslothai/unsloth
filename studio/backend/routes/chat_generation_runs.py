@@ -119,6 +119,7 @@ class CreateChatGenerationRun(BaseModel):
     stopWhenUnattended: bool = False
     # Stored on the reply at run creation, so it survives stops and reloads.
     assistantRoleplay: Optional[AssistantRoleplay] = None
+    assistantClaudeParent: Optional[str] = Field(default = None, pattern = r"^[0-9a-f]{64}$")
 
 
 def _normalized_key(key: object) -> str:
@@ -519,6 +520,7 @@ async def create_chat_generation_run(
                     if payload.assistantRoleplay
                     else None
                 ),
+                claude_parent = payload.assistantClaudeParent,
             )
         except db.ChatGenerationConflictError as exc:
             raise HTTPException(status_code = 409, detail = str(exc)) from exc

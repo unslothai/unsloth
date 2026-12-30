@@ -90,7 +90,7 @@
  },
  "video": {
   "rows": [
-   {"match": "fastwan2.2-ti2v-5b-fullattn", "steps": 3, "guidance": 1.0, "nameOnly": true},
+   {"match": "fastwan2.2-ti2v-5b", "steps": 3, "guidance": 1.0, "nameOnly": true},
    {"match": "fastwan2.1-t2v-1.3b", "steps": 3, "guidance": 1.0, "nameOnly": true},
    {"match": "cosmos3-nano", "steps": 35, "guidance": 6.0, "fastGuidance": 1.0, "nameOnly": true},
    {"match": "cosmos3-edge", "steps": 20, "guidance": 6.0, "fastGuidance": 1.0, "nameOnly": true},

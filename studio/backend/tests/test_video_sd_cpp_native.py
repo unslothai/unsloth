@@ -25,7 +25,12 @@ from core.inference import (
     video_cpu_host,
     video_sd_cpp as native,
 )
-from core.inference.sd_cpp_args import SdCppModelFiles, build_sd_cpp_clip_command
+from core.inference.sd_cpp_args import (
+    SdCppClipParams,
+    SdCppModelFiles,
+    build_clip_request,
+    build_sd_cpp_clip_command,
+)
 from core.inference.torch_free import TorchRequiredError
 from core.inference.video_families import detect_video_family
 
@@ -311,6 +316,36 @@ def test_wan_commands():
     assert _opts(_argv(WAN_MOE, guidance = 3.5)[0], *scales) == ["3.5", "3.5"]
 
 
+@pytest.mark.parametrize(
+    "pick, steps, guidance", [(WAN5B, 20, 5.0), (WAN_MOE, 20, 3.5), (WAN5B, 4, 1.0)]
+)
+def test_wan_takes_the_step_grid_of_its_makers(monkeypatch, pick, steps, guidance):
+    cmd = _argv(pick, steps = steps, guidance = guidance)[0]
+    assert _opts(cmd, "--sampling-method", "--scheduler") == ["euler", "simple"]
+    monkeypatch.setenv("UNSLOTH_SD_CPP_FAMILY_SCHEDULER", "0")
+    assert "--scheduler" not in _argv(pick, steps = steps, guidance = guidance)[0]
+
+
+def test_ltx_keeps_its_own_step_grid():
+    for pick in (LTX23, LTX25):
+        assert "--scheduler" not in _argv(pick, steps = 8, guidance = 1.0)[0]
+
+
+def test_the_engine_server_gets_the_step_grid_too():
+    files = SdCppModelFiles(
+        diffusion_model = "/m/low.gguf", high_noise_diffusion_model = "/m/high.gguf"
+    )
+    params = SdCppClipParams(
+        "a cat", 832, 480, 33, steps = 20, moe_boundary = 0.875, scheduler = "simple"
+    )
+    request = build_clip_request(files, params)
+    assert request["sample_params"]["scheduler"] == "simple" and request["moe_boundary"] == 0.875
+    assert (
+        "scheduler"
+        not in build_clip_request(files, replace(params, scheduler = None))["sample_params"]
+    )
+
+
 def test_ltx_commands():
     from core.inference.video_ltx2 import LTX23_DISTILLED_SIGMAS
 
@@ -483,6 +518,7 @@ def engine(monkeypatch, tmp_path):
     monkeypatch.setattr(native, "_native_accelerator", lambda: "auto")
     monkeypatch.setattr(sd_cpp_backend, "ensure_sd_cpp_binary", lambda **_: str(cli))
     monkeypatch.setattr(native, "_publish_expected_bytes", lambda *_a: None)
+    monkeypatch.setattr(video_cpu_host, "cpu_video_host_capacity_mib", lambda *_a: 64 * 1024)
 
     def fetch(_repo, filename, *_a, **_k):
         path = tmp_path / "models" / filename
@@ -544,6 +580,53 @@ def test_clips_render_to_mp4_with_their_frame_size_and_sound(engine):
     clip = engine.backend.generate(prompt = "x", width = 768, height = 512, num_frames = 9)
     assert (clip["width"], clip["height"]) == (768, 512)
     assert clip["has_audio"] is True and clip["steps"] == 8 and clip["guidance"] == 1.0
+
+
+def test_the_fastwan_student_takes_its_own_sampler_and_noise_levels():
+    pick = ("PatiPix/FastWan2.2-TI2V-5B-GGUF", "FastWan2.2-TI2V-5B-Q6_K.gguf")
+    cmd = _argv(pick, steps = 3, guidance = 1.0, dmd_timesteps = (1000, 757, 522))[0]
+    assert _opts(cmd, "--sampling-method", "--steps", "--cfg-scale") == ["lcm", "3", "1"]
+    assert "--scheduler" not in cmd
+    levels = [float(s) for s in _opts(cmd, "--sigmas")[0].split(",")]
+    assert levels == pytest.approx([1.0, 28 / 37, 12 / 23, 0.0])
+
+
+@pytest.mark.parametrize(
+    "pick",
+    [
+        ("Green-Sky/FastWan2.2-TI2V-5B-FullAttn-GGUF", "FastWan2.2-TI2V-5B-q6_k.gguf"),
+        ("PatiPix/FastWan2.2-TI2V-5B-GGUF", "FastWan2.2-TI2V-5B-Q6_K.gguf"),
+    ],
+)
+def test_a_fastwan_file_renders_with_its_three_trained_steps(engine, pick):
+    assert engine.load(pick)["loaded"]
+    size = dict(width = 64, height = 64, num_frames = 5)
+    for asked in ({}, dict(steps = 20, guidance = 5.0, negative_prompt = "blurry", first_frame = _png())):
+        clip = engine.backend.generate(prompt = "x", **size, **asked)
+        assert (clip["steps"], clip["guidance"], clip["applied_flow_shift"]) == (3, 1.0, None)
+        sent = engine.argv()[-1]
+        assert _opts(sent, "--sampling-method", "--steps", "--cfg-scale") == ["lcm", "3", "1"]
+        assert "--negative-prompt" not in sent and ("--init-img" in sent) is bool(asked)
+
+
+def test_a_renamed_fastwan_file_is_known_by_its_weights(engine, monkeypatch):
+    from core.inference import video_dmd
+
+    assert engine.load(WAN5B)["defaults"]["fixed_recipe"] is False
+    read = []
+    monkeypatch.setattr(
+        video_dmd,
+        "gguf_student_identifier",
+        lambda path: read.append(os.path.basename(path)) or "fastwan2.2-ti2v-5b",
+    )
+    defaults = engine.load(WAN5B)["defaults"]
+    assert read == [WAN5B[1]]
+    assert (defaults["steps"], defaults["guidance"], defaults["fixed_recipe"]) == (3, 1.0, True)
+    clip = engine.backend.generate(
+        prompt = "x", width = 64, height = 64, num_frames = 5, steps = 20, guidance = 5.0
+    )
+    assert (clip["steps"], clip["guidance"]) == (3, 1.0)
+    assert _opts(engine.argv()[-1], "--sampling-method", "--steps") == ["lcm", "3"]
 
 
 def test_the_picked_gpu_renders(engine, monkeypatch):

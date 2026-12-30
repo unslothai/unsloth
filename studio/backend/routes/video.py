@@ -318,6 +318,7 @@ async def video_download_plan(
             base_repo = request.base_repo,
             family_override = request.family_override,
             display_repo_id = request.display_repo_id,
+            **({"pinned_path": request.pinned_path} if request.pinned_path else {}),
             model_kind = kind,
             hf_token = request.hf_token,
             text_encoder_quant = request.text_encoder_quant,
@@ -336,6 +337,10 @@ async def video_download_plan(
 
             if not training and not is_h3_native(fam, kind):  # the native engine needs no diffusers
                 warm_media_imports_on_page_open(to_download = plan["total_bytes"])
+            from core.inference.diffusion_precision_offers import (
+                text_encoder_options_on_card,
+                transformer_refusal,
+            )
             from core.inference.diffusion_transformer_quant import plan_precision_options
 
             plan_target = None
@@ -348,6 +353,7 @@ async def video_download_plan(
                 except Exception:  # noqa: BLE001 -- no target, no probe verdicts
                     plan_target = None
 
+            plan_base = request.model_path if kind == "pipeline" else request.base_repo
             plan = {
                 **plan,
                 "precision_options": plan_precision_options(
@@ -360,6 +366,22 @@ async def video_download_plan(
                     # Video's native INT8 offload follows the memory request too; unknown here, so counted as possible.
                     offload = None,
                     modular = bool(getattr(fam, "modular_workflow", None)),
+                    refusal = lambda scheme: transformer_refusal(
+                        fam,
+                        scheme,
+                        model_kind = kind,
+                        base = plan_base,
+                        task = request.h3_task,
+                        target = plan_target,
+                    ),
+                ),
+                "text_encoder_options": await asyncio.to_thread(
+                    text_encoder_options_on_card,
+                    fam,
+                    gpu_ordinal,
+                    model_kind = kind,
+                    base = plan_base,
+                    target = plan_target,
                 ),
             }
         return DiffusionDownloadPlanResponse(**plan)
@@ -912,6 +934,7 @@ def _refuse_page_request_for(request: VideoGenerateRequest, fam, h3_task, engine
     )
     if request.first_frame:
         assert_first_frame_pipeline_available(fam)
+        _check_ltx25_switch_frame(fam, request.first_frame, request.width is None)
     validate_video_reference_conditioning(
         fam,
         h3_task,
@@ -1438,7 +1461,6 @@ async def _start_page_video(
         kind = resolve_video_model_kind(pick.gguf_filename, pick.model_kind)
         engine = "sd_cpp" if is_h3_native(fam, kind) else None
         _refuse_page_request_for(request, fam, expected_partition(pick), engine)
-        _check_ltx25_switch_frame(fam, request.first_frame, request.width is None)
 
     # Before the backend is resolved: the requested model may be the one this brings up.
     try:
@@ -3399,6 +3421,8 @@ async def _start_openai_video(
                 generate_kwargs["decoded_reference_images"] = inputs.decoded_images
             if expected_state is not None:
                 generate_kwargs["expected_state"] = expected_state
+            # Read before the start: a clip can finish before the start call returns.
+            started_at = int(_time.time())
             resolved = await asyncio.to_thread(
                 _begin_video_generate, backend, queued_account, generate_kwargs
             )
@@ -3447,7 +3471,7 @@ async def _start_openai_video(
         seconds_text = body.seconds or "auto"
     job = _VideoJob(
         id = video_id,
-        created_at = created_at if created_at is not None else int(_time.time()),
+        created_at = created_at if created_at is not None else started_at,
         prompt = body.prompt,
         model = public_model_id(
             str(reserved.get("model") or status.get("repo_id") or body.model or "video")

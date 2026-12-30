@@ -115,9 +115,9 @@ _gguf_variant_state_summary = model_common._gguf_variant_state_summary
 _is_diffusers_pipeline_dir = model_common._is_diffusers_pipeline_dir
 
 
-def _prequant_stands_in(model_id: str) -> bool:
-    from core.inference.diffusion_prequant import cached_prequant_stands_in
-    return cached_prequant_stands_in(model_id)
+def _prequant_stands_in(model_id: str, snapshot: Optional[Path]) -> bool:
+    from core.inference.diffusion_prequant import cached_hosted_files_are_the_model
+    return cached_hosted_files_are_the_model(model_id, snapshot)
 
 
 def _account_access():
@@ -883,7 +883,7 @@ def _scan_hf_cache(
             (
                 hf_cache_scan.snapshot_pipeline_missing_denoiser(latest_snapshot)
                 # A cached FP8/INT8 denoiser serves only loads by repo id, which needs the active cache.
-                and not (active_cache and _prequant_stands_in(model_id))
+                and not (active_cache and _prequant_stands_in(model_id, latest_snapshot))
             )
             or hf_cache_scan.snapshot_is_encoder_companion(model_id, repo_dir, latest_snapshot)
         ):

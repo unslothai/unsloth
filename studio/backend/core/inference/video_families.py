@@ -652,7 +652,7 @@ _FAMILIES: tuple[VideoFamily, ...] = (
             "wan-ti2v",
             "wan2.2-ti2v",
             "wan-ti2v-5b",
-            "fastwan2.2-ti2v-5b-fullattn",
+            "fastwan2.2-ti2v-5b",
         ),
         has_audio = False,
         default_steps = 20,
@@ -958,14 +958,18 @@ _UNSUPPORTED_VIDEO_CHECKPOINTS: tuple[tuple[str, str], ...] = (
         _H3_IMAGE_NOT_VIDEO,
     ),
     (
-        # Only the dense-attention DMD students run, and only as Diffusers repos (video_dmd).
+        # Only the dense-attention DMD students run (video_dmd). Every FastWan2.2-TI2V-5B is one: its maker published no
+        # sparse-attention release of that size. It also loads from a GGUF file.
         r"(?:^|[/\\])(?=[^/\\]*(?<![a-z0-9])fastwan(?![a-z]))"
+        r"(?!(?![^/\\]*(?<![a-z0-9])(?:vsa|qad|lora)(?![a-z0-9]))[^/\\]*(?<![a-z0-9])"
+        r"fastwan-?2-2-ti2v-5b(?:(?![a-z0-9])[^/\\]*gguf|[/\\]*$))"
         r"(?!(?![^/\\]*(?:gguf|safetensors))[^/\\]*(?<![a-z0-9])"
         r"fastwan-?2-(?:2-ti2v-5b-fullattn|1-t2v-1-3b)(?![a-z0-9]))[^/\\]*[/\\]*$",
         "This is a FastVideo FastWan checkpoint Unsloth cannot run faithfully: the sparse-attention releases need "
-        "FastVideo's own attention kernels, and the dense-attention DMD students load only as their Diffusers "
-        "repos. Load FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers or FastVideo/FastWan2.1-T2V-1.3B-Diffusers "
-        "(3-step students) or Wan-AI/Wan2.1-T2V-1.3B-Diffusers instead.",
+        "FastVideo's own attention kernels, and of the dense-attention DMD students only the Diffusers repos and the "
+        "FastWan2.2-TI2V-5B GGUF files load. Load FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers, "
+        "Green-Sky/FastWan2.2-TI2V-5B-FullAttn-GGUF or FastVideo/FastWan2.1-T2V-1.3B-Diffusers (3-step students) or "
+        "Wan-AI/Wan2.1-T2V-1.3B-Diffusers instead.",
     ),
     (
         r"(?:^|[/\\])(?=[^/\\]*(?<![a-z0-9])anyflow(?![a-z]))[^/\\]*[/\\]*$",
@@ -996,9 +1000,29 @@ _UNSUPPORTED_VIDEO_CHECKPOINTS: tuple[tuple[str, str], ...] = (
         "pipeline does not provide, so Unsloth cannot run it. Load a plain Wan2.1 text-to-video "
         "checkpoint instead.",
     ),
+    (
+        r"(?:^|[/\\])unsloth[/\\]+hunyuanvideo-1[-.]5-(?:480|720)p-fp8[/\\]*$",
+        "This repo holds only a shrunk copy of the HunyuanVideo-1.5 transformer in a format Unsloth does not read. "
+        "Load hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-480p_t2v or "
+        "hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-720p_t2v instead.",
+    ),
     # Cosmos3 non-generators are listed here, not on the family rows, so detection names no family for them.
     *_COSMOS3_UNSUPPORTED,
 )
+
+
+_VIDEO_FP8_REPOS: dict[str, tuple[str, Optional[str]]] = {
+    "unsloth/minimax-h3-fp8": ("MiniMaxAI/MiniMax-H3", None),
+    "unsloth/ltx-2.3-fp8": ("unsloth/LTX-2.3-FP8", "ltx-2.3-22b-distilled.safetensors"),
+}
+
+
+def fp8_repo_model(repo_id: Optional[str]) -> Optional[tuple[str, Optional[str]]]:
+    key = (repo_id or "").strip()
+    found = _VIDEO_FP8_REPOS.get(key.lower())
+    if found is None or os.path.exists(os.path.expanduser(key)):
+        return None
+    return found
 
 
 def unsupported_video_checkpoint_reason(
@@ -1664,7 +1688,7 @@ def validate_video_reference_conditioning(
 # (steps, guidance) per variant, matched by substring, most specific first.
 _VIDEO_GENERATION_DEFAULTS: tuple[tuple[str, int, float], ...] = (
     # FastWan DMD students: 3 trained timesteps, no CFG; must precede every Wan key.
-    ("fastwan2.2-ti2v-5b-fullattn", 3, 1.0),
+    ("fastwan2.2-ti2v-5b", 3, 1.0),
     ("fastwan2.1-t2v-1.3b", 3, 1.0),
     ("cosmos3-nano", 35, 6.0),
     ("cosmos3-edge", 20, 6.0),
