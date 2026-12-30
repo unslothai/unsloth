@@ -3,6 +3,8 @@
 
 """torchao layers that quantize their input too pass the gradient on, so LoRA learns in every layer."""
 
+import sys
+
 import pytest
 import torch
 
@@ -62,6 +64,63 @@ def test_a_second_call_wraps_nothing_twice():
     torchao_int8.fix_torchao_int8_float16()
     torchao_int8.fix_torchao_int8_gradient()
     assert table[torch.nn.functional.linear] is ours
+
+
+@pytest.mark.parametrize("order", ["fgfg", "gfgf", "ggff"])
+def test_both_repairs_hold_in_any_order(order):
+    layer, _ = _layer("int8", torch.float16)
+    table, linear = _table(layer)
+    ours = table[linear]
+    table[linear] = ours._unsloth_original
+    x = (_input().detach() * 3000).half().requires_grad_()
+    try:
+        for step in order:
+            if step == "f":
+                torchao_int8.fix_torchao_int8_float16()
+            else:
+                torchao_int8.fix_torchao_int8_gradient()
+        both = table[linear]
+        torchao_int8.fix_torchao_int8_float16()
+        assert table[linear] is both
+        out = layer(x)
+        out.backward(torch.ones_like(out))
+        layer.weight.act_quant_kwargs = None
+        weight_only = layer(x)
+    finally:
+        table[linear] = ours
+    assert all(t.isfinite().all() for t in (out, weight_only, x.grad))
+
+
+def test_the_weight_by_keyword():
+    layer, _ = _layer("int8_version_1", bias = True)
+    x, y = _input(), _input()
+    got = torch.nn.functional.linear(input = x, weight = layer.weight, bias = layer.bias)
+    assert torch.equal(got, layer(y))
+    got.sum().backward()
+    layer(y).sum().backward()
+    assert torch.equal(x.grad, y.grad)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Inductor needs a C++ compiler on the CPU")
+@pytest.mark.skipif(
+    not hasattr(getattr(torch.compiler, "config", None), "cache_key_tag"),
+    reason = "torch < 2.7 has no cache key tag",
+)
+def test_a_graph_stored_without_the_repair_is_not_reused(tmp_path, monkeypatch):
+    monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path))
+    layer, _ = _layer("int8")
+    table, linear = _table(layer)
+    ours, config = table[linear], torch.compiler.config
+    tag = config.cache_key_tag
+    table[linear] = ours._unsloth_original
+    config.cache_key_tag = ",".join(t for t in tag.split(",") if "torchao_int8.py" not in t)
+    try:
+        assert not torch.compile(layer)(_input()).requires_grad
+    finally:
+        table[linear] = ours
+        config.cache_key_tag = tag
+        torch._dynamo.reset()
+    assert torch.compile(layer)(_input()).requires_grad
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
@@ -131,7 +190,7 @@ def test_torchao_alone_still_stops_the_gradient(kind):
     layer, _ = _layer(kind)
     table, linear = _table(layer)
     ours = table[linear]
-    table[linear] = ours._unsloth_original
+    table[linear] = ours._unsloth_original or ours._unsloth_gradient
     try:
         assert not layer(_input()).requires_grad
     finally:

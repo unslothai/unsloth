@@ -50,6 +50,7 @@ def _wrap(original):
             return original(func, types, (x.float(), weight, bias), {}).to(_half)
 
     int8_linear._unsloth_original = original
+    int8_linear._unsloth_gradient = getattr(original, "_unsloth_gradient", None)
     return int8_linear
 
 
@@ -124,9 +125,17 @@ class _StraightThrough(torch.autograd.Function):
         return dx, None, dbias, None
 
 
+def _linear_args(
+    input,
+    weight,
+    bias = None,
+):
+    return input, weight, bias
+
+
 def _wrap_gradient(original):
     def int8_linear(func, types, args, kwargs):
-        x, weight = args[0], args[1]
+        x, weight, bias = _linear_args(*args, **(kwargs or {}))
         rounds_input = (
             getattr(weight, "act_quant_kwargs", None) is not None
             or getattr(weight, "activation_quantization", None) is not None
@@ -134,7 +143,6 @@ def _wrap_gradient(original):
         )
         if not (rounds_input and torch.is_grad_enabled() and x.requires_grad):
             return original(func, types, args, kwargs)
-        bias = args[2] if len(args) > 2 else (kwargs or {}).get("bias")
 
         def linear(x, weight, bias):
             return original(func, types, (x, weight, bias), {})
@@ -142,7 +150,7 @@ def _wrap_gradient(original):
         return _StraightThrough.apply(x, weight, bias, linear)
 
     int8_linear._unsloth_gradient = original
-    int8_linear._unsloth_original = getattr(original, "_unsloth_original", original)
+    int8_linear._unsloth_original = getattr(original, "_unsloth_original", None)
     return int8_linear
 
 
@@ -162,4 +170,7 @@ def fix_torchao_int8_gradient():
         if getattr(original, "_unsloth_gradient", None) is None:
             table[torch.nn.functional.linear] = _wrap_gradient(original)
         done = True
+    if done:
+        from .triton_launch import tag_compile_cache
+        tag_compile_cache(__file__)  # a stored graph from before has no gradient
     return done
