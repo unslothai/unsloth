@@ -20,7 +20,7 @@ import threading
 import torch
 from pathlib import Path
 from typing import Optional, Union, Generator, Tuple
-from utils.models import ModelConfig, get_base_model_from_lora
+from utils.models import ModelConfig, get_base_model_from_lora, is_voxtral_model
 from utils.paths import is_model_cached
 from utils.torch_thread import generation_thread
 from utils.transformers_dtype import dtype_kwargs
@@ -1308,6 +1308,14 @@ class InferenceBackend:
             if model_name in self.loading_models:
                 logger.info(f"Model {model_name} is already being loaded")
                 return False
+
+            if config.audio_type == "audio_vlm" and is_voxtral_model(
+                config.base_model if config.is_lora and config.base_model else config.path,
+                _hf_token_for_loader(hf_token),
+            ):
+                from utils.datasets.audio_chat import voxtral_problem
+                if problem := voxtral_problem():
+                    raise RuntimeError(problem)
 
             self.loading_models.add(model_name)
             device_map = get_device_map(gpu_ids)
@@ -2953,6 +2961,11 @@ class InferenceBackend:
         if not system_prompt:
             system_prompt = "You are an assistant that transcribes speech accurately."
 
+        from utils.datasets.audio_chat import audio_prompt_inputs, is_voxtral, takes_plain_turns
+
+        if is_voxtral(processor):
+            tools = None  # Its chat call takes no tools, and no tool turn without the call's id.
+
         # Gemma 3n format: audio goes INTO apply_chat_template, one item per clip in order.
         audio_messages = messages_with_attached_image(
             alternating_turns(messages) if tools is None else messages,
@@ -2969,15 +2982,21 @@ class InferenceBackend:
 
         audio_messages, tools, _ = neutralize_for_render(processor, audio_messages, tools)
 
-        inputs = processor.apply_chat_template(
-            audio_messages,
-            add_generation_prompt = True,
-            tokenize = True,
-            return_dict = True,
-            return_tensors = "pt",
-            truncation = False,
-            **({"tools": tools} if tools else {}),
-        ).to(model.device)
+        template_kwargs = {"tools": tools} if tools else {}
+        if is_voxtral(processor) or takes_plain_turns(processor):
+            clips = [audio_array, *(extra_audio_arrays or ())]
+            inputs = audio_prompt_inputs(processor, [audio_messages], [clips], **template_kwargs)
+        else:
+            inputs = processor.apply_chat_template(
+                audio_messages,
+                add_generation_prompt = True,
+                tokenize = True,
+                return_dict = True,
+                return_tensors = "pt",
+                truncation = False,
+                **template_kwargs,
+            )
+        inputs = inputs.to(model.device)
 
         try:
             from queue import Empty
