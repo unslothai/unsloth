@@ -88,8 +88,6 @@ function setup(
   const taken: DownloadOffer[] = [];
   const agreedOffer = { current: options.agreed ?? null };
   const pendingStagedLoad = { current: null as { advanced: Settings } | null };
-  const pendingDeploy = { current: null as object | null };
-  const keptOnOffer: (object | null)[] = [];
   const pickGuard = createPickGuard();
   const noOp = () => {};
   const scope = {
@@ -98,8 +96,7 @@ function setup(
     pendingConsent: { current: null },
     pickSeq: { current: 0 },
     pendingStagedLoad,
-    pendingDeploy,
-    dropDeploy: () => { pendingDeploy.current = null; },
+    dropDeploy: noOp,
     pendingLoadEntries: { current: null },
     stagedLoadDeferred: { current: false },
     stagedQuantRevert: { current: null },
@@ -149,7 +146,7 @@ function setup(
     canChooseImageEncoder,
     needsOnlyAssets,
     agreedOffer,
-    takeOfferRef: { current: (offer: DownloadOffer) => { keptOnOffer.push(pendingDeploy.current); taken.push(offer); } },
+    takeOfferRef: { current: (offer: DownloadOffer) => { taken.push(offer); } },
     offersOf: (pick: { kind?: string }, planOf: NonNullable<Consent["offers"]>["planOf"]) => ({
       offers: [FAST, GGUF],
       picked: pick.kind === "gguf" ? "gguf" : "fast_fp8",
@@ -173,7 +170,7 @@ function setup(
     } },
   };
   const run = new Function(...Object.keys(scope), outputText)(...Object.values(scope));
-  return { run, loads, plans, targets, prompts, staged, errors, notifications, refusals, engines, taken, agreedOffer, pendingStagedLoad, pendingDeploy, keptOnOffer, pickGuard, consent: scope.pendingConsent as { current: AbortController | null } };
+  return { run, loads, plans, targets, prompts, staged, errors, notifications, refusals, engines, taken, agreedOffer, pendingStagedLoad, pickGuard, consent: scope.pendingConsent as { current: AbortController | null } };
 }
 
 test("a fully cached Images pick still offers the verified encoder choice before loading", async () => {
@@ -233,13 +230,8 @@ test("another build taken in the window is picked instead, and its own files are
     second: async () => ({ entries: [dense], total_bytes: 10 }),
     choose: async ({ offers }) => ({ ...await offers!.planOf(FAST), upgrade: false, offer: FAST }),
   });
-  const running = flow.run(repo, gguf);
-  const deploy = {};
-  flow.pendingDeploy.current = deploy;
-  assert.equal(await running, true);
+  assert.equal(await flow.run(repo, gguf), true);
   assert.deepEqual(flow.taken, [FAST]);
-  assert.deepEqual(flow.keptOnOffer, [null], "the pick of the other build must not drop the trained adapter");
-  assert.equal(flow.pendingDeploy.current, deploy);
   assert.deepEqual([flow.staged.length, flow.loads.length, flow.pendingStagedLoad.current], [0, 0, null]);
   const agreed = flow.agreedOffer.current;
   assert.ok(agreed);
@@ -250,6 +242,17 @@ test("another build taken in the window is picked instead, and its own files are
   const other = setup({ entries: [dense, companion] }, { agreed });
   await other.run(FAST.repoId, { kind: "pipeline" });
   assert.equal(other.prompts.length, 1);
+});
+
+test("a load that bakes LoRAs in offers no other build, which would load without them", async () => {
+  const loras = [{ id: "trained", weight: 1 }];
+  const flow = setup({ entries: [checkpoint, companion] });
+  await flow.run(repo, { kind: "pipeline" }, "hub", undefined, false, undefined, true, { loras });
+  assert.equal(flow.prompts[0].offers, null);
+  assert.deepEqual(flow.pendingStagedLoad.current?.advanced.loras, loras);
+  const plain = setup({ entries: [checkpoint, companion] });
+  await plain.run(repo, { kind: "pipeline" });
+  assert.ok(plain.prompts[0].offers);
 });
 
 test("a model that is here and lacks only its helpers has no other build to choose", async () => {

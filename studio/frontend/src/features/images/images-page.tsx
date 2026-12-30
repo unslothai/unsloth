@@ -5074,8 +5074,8 @@ export function ImagesPage({
             const agreed = agreedOffer.current;
             agreedOffer.current = null;
             const ownFiles = Boolean(advanced.text_encoder_file?.length || advanced.vae_file);
-            // Only missing companions, or files of one's own: nothing to choose between.
-            const offers = canUpgrade || ownFiles || pinnedPipeline || source !== "hub"
+            // Only missing companions, or files of one's own: nothing to choose between. Another build would load without the LoRAs.
+            const offers = canUpgrade || ownFiles || advanced.loras?.length || pinnedPipeline || source !== "hub"
               || (needsOnlyAssets(plan.entries) && !entries.some((e) => e.hostedDenoiser))
               ? null
               : await offersOf(
@@ -5105,11 +5105,7 @@ export function ImagesPage({
               }
               if (offer.kind !== offers.picked) {
                 agreedOffer.current = planKey(choice.entries);
-                // Another build of the same model still takes the trained adapter.
-                const deploy = pendingDeploy.current;
-                pendingDeploy.current = null;
                 takeOfferRef.current(offer);
-                pendingDeploy.current = deploy;
                 return true;
               }
             }
