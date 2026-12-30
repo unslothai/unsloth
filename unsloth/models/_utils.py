@@ -8665,7 +8665,10 @@ def _kept_outputs_step(trainer, inputs):
         on = kept._setting() != "off" and (packed or kept.LINEARS[0])
         _dequant_cache.WINDOWS_MAY_KEEP[0] = on
         if on and not _KEPT_OUTPUTS_KIND["windows"] and _trains_packed_gguf(trainer.model):
-            return _packed_step_keeps(kept, state, phase)
+            on = _packed_step_keeps(kept, state, phase)
+        if phase == "plain" and state.phase == "fill" and not any(state.layer.values()):
+            # Nothing to keep, as with an int8 base: over, before the trial frees the page-locked RAM others use.
+            state.phase, on = "off", False
         return on
     except Exception:
         return False
@@ -8679,17 +8682,21 @@ def _packed_step_keeps(kept, state, before):
     """Whether this step of a packed model may keep outputs. With the switch on a replay decodes a linear's weight
     again for the backward instead of reusing it, so the steps the trial times without kept outputs run with it off,
     and so do all that follow a rejection. Such steps count no outputs: the untimed ones before them do."""
+    own = state.__dict__
     if state.phase == "plain":
-        if before != "plain":
-            state._unsloth_counts = {
-                k: copy.copy(v) if k in ("layer", "unread") else v
-                for k, v in vars(state).items()
-                if k in _KEPT_OUTPUTS_COUNTS
-            }
         state.sized_for = max(state.sized_for, state.tokens)
+        if before == "plain" and "_unsloth_counts" in own:
+            return False
+        if own.get("recount"):
+            return True  # the last step left out outputs that no replay reads: one more counts the rest
+        own["_unsloth_counts"] = {
+            k: copy.copy(own[k]) if k in ("layer", "unread") else own[k]
+            for k in _KEPT_OUTPUTS_COUNTS
+            if k in own
+        }
         return False
     if before == "plain":
-        vars(state).update(state.__dict__.pop("_unsloth_counts", {}))
+        own.update(own.pop("_unsloth_counts", {}))
     return state.phase != "off" or kept._setting() == "on"
 
 

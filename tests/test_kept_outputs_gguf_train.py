@@ -337,3 +337,34 @@ def test_other_calls_keep_their_path(monkeypatch):
     assert gp._keeps_output(module, packed)
     module.training = False
     assert not gp._keeps_output(module, packed)
+
+
+@pytest.mark.parametrize("offloaded", [False, True])
+def test_a_trial_with_nothing_to_keep_leaves_the_page_locked_ram(monkeypatch, offloaded):
+    # As with an int8 base, whose linears decode no weight.
+    from unsloth.models import _decode_promote
+
+    freed, now, begin = [], [0.0], KO.step_begin
+    swap = _Swap() if offloaded else None
+    monkeypatch.setattr(_decode_promote, "_live_swap", lambda model: swap)
+    monkeypatch.setattr(KO, "LINEARS", [offloaded])
+    monkeypatch.setattr(KO, "_free_pool", lambda: freed.append(1))
+    monkeypatch.setattr(KO, "measured_platform", lambda: True)
+    monkeypatch.setenv("UNSLOTH_GC_KEEP_OUTPUTS", "auto")
+    monkeypatch.setattr(KO, "step_begin", lambda tokens: begin(tokens, clock = lambda: now[0]))
+    monkeypatch.setattr(_utils, "_KEPT_OUTPUTS_KIND", {"windows": False, "others": []})
+    monkeypatch.setattr(_utils, "_KEPT_OUTPUTS_SWAP", [lambda: None])
+    KO.reset_kept_outputs()
+    model = torch.nn.Linear(2, 2)
+    model.__dict__["_unsloth_trains_packed_gguf"] = not offloaded
+    trainer, phases, keeps = types.SimpleNamespace(model = model, args = None), [], []
+    for i in range(12):
+        keeps.append(_utils._kept_outputs_step(trainer, {"input_ids": torch.zeros(1, 8)}))
+        phases.append(KO._STATE.phase)
+        # The one linear that decodes is in a layer that is no longer replayed from step 2 on.
+        KO._STATE.recount = i == 1
+        KO._STATE.layer = KO.collections.Counter(linear = 100 * (i < 2))
+        now[0] += 1.0
+    assert "plain" in phases and phases[-1] == "off" and "fill" not in phases and not freed
+    assert offloaded or keeps == [True] * 3 + [False] * 9
+    KO.reset_kept_outputs()
