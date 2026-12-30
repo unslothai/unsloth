@@ -11296,7 +11296,9 @@ def _offload_model_for_quantize_subprocess(model):
         if device_map:
             targets = {str(v).lower() for v in device_map.values()}
             # A cpu spill is safe to move; with disk/meta, .to("cpu") would materialize the whole checkpoint.
-            if not all(t.isdigit() or t.startswith(("cuda", "xpu", "npu")) or t == "cpu" for t in targets):
+            if not all(
+                t.isdigit() or t.startswith(("cuda", "xpu", "npu")) or t == "cpu" for t in targets
+            ):
                 return None
             if not any(t.isdigit() or t.startswith(("cuda", "xpu", "npu")) for t in targets):
                 return None
