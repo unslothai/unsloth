@@ -4939,6 +4939,9 @@ class FastLlamaModel:
         _undo_block_swap_keys = skip_swapped_checkpoint_keys(
             _block_swap_saved, model_config.num_hidden_layers
         )
+        _checkpoint_files, _undo_checkpoint_files = record_checkpoint_files(
+            _block_swap_saved, model_name
+        )
 
         _gguf_embedding_to_host = bool(offload_embedding) and not _is_distributed()
         raise_handler = RaiseUninitialized()
@@ -5234,6 +5237,7 @@ class FastLlamaModel:
         finally:
             raise_handler.remove()
             _undo_block_swap_keys()
+            _undo_checkpoint_files()
             os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = old_hf_transfer
         note_all_cpu_bnb_load(
             model,
@@ -5298,6 +5302,7 @@ class FastLlamaModel:
             local_files_only = kwargs.get("local_files_only", False),
             subfolder = kwargs.get("subfolder"),
             variant = kwargs.get("variant"),
+            files = _checkpoint_files,
         )
         if (
             _offload_layers_auto
