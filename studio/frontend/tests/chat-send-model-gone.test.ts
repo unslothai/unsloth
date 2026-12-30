@@ -74,7 +74,7 @@ const deps = {
 };
 const send = new Function(...Object.keys(deps), js)(...Object.values(deps)) as (
   options: { pairId?: string },
-  queued?: { params: { checkpoint: string } },
+  queued?: { params: { checkpoint: string }; activeGgufVariant?: string | null },
 ) => Promise<string>;
 const shown = () => store.getState().params.checkpoint;
 
@@ -104,14 +104,17 @@ test("a queued message drops the name it was queued with", async () => {
   assert.equal(queued.params.checkpoint, "");
 });
 
-test("a model picked while the server is asked does not answer a message queued for another", async () => {
-  whileAsking = () => store.getState().setCheckpoint("unsloth/picked-GGUF", "Q4_K_M");
-  const queued = { params: { ...store.getState().params } };
-  assert.equal(await send({}, queued), SHOWN);
-  assert.equal(queued.params.checkpoint, SHOWN);
-  assert.equal(shown(), "unsloth/picked-GGUF");
-  assert.deepEqual(reloads, [null]);
-});
+for (const [picked, quant] of [["unsloth/picked-GGUF", "Q4_K_M"], [SHOWN, "Q8_0"]]) {
+  test(`${picked} ${quant} picked while the server is asked does not answer a message queued for another`, async () => {
+    whileAsking = () => store.getState().setCheckpoint(picked, quant);
+    const { params, activeGgufVariant } = store.getState();
+    const queued = { params: { ...params }, activeGgufVariant };
+    assert.equal(await send({}, queued), SHOWN);
+    assert.equal(queued.params.checkpoint, SHOWN);
+    assert.equal(shown(), picked);
+    assert.deepEqual(reloads, [null]);
+  });
+}
 
 test("two messages sent at once share one reload", async () => {
   assert.deepEqual(await Promise.all([send({}), send({})]), ["", ""]);

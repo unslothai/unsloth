@@ -5503,20 +5503,22 @@ export function createOpenAIStreamAdapter(
       }
       let reloading: ReloadedModel | null = null;
       if (!options.pairId && (await localModelIsGone(runtime, abortSignal))) {
-        const { checkpoint } = runtime.params;
+        const { activeGgufVariant: ggufVariant, params: { checkpoint } } = runtime;
         const live = useChatRuntimeStore.getState();
-        if (live.params.checkpoint === checkpoint && !live.modelLoading) {
+        if (live.params.checkpoint === checkpoint && live.activeGgufVariant === ggufVariant && !live.modelLoading) {
           lastReload = {
             id: checkpoint,
             kind: live.loadedIsGguf ? "gguf" : "model",
-            ggufVariant: live.activeGgufVariant,
+            ggufVariant,
             reasoningEnabled: live.reasoningEnabled,
           };
           reloading = lastReload;
           live.clearCheckpoint({ preserveChatRuns: true });
         }
         // Another message can be reloading it already. A model picked meanwhile must not answer.
-        if (!live.params.checkpoint && lastReload?.id === checkpoint) reloading = lastReload;
+        if (!live.params.checkpoint && lastReload?.id === checkpoint && lastReload.ggufVariant === ggufVariant) {
+          reloading = lastReload;
+        }
         if (reloading) {
           runtime = { ...runtime, params: { ...runtime.params, checkpoint: "" } };
           if (queuedRunSettings) queuedRunSettings.params = runtime.params;
