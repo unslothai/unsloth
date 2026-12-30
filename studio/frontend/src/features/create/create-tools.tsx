@@ -5,7 +5,7 @@ import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { type CSSProperties, Fragment, useLayoutEffect, useRef } from "react";
 
 import { usePlatformStore } from "@/config/env";
-import { upgradeAction } from "@/lib/full-install-prompt";
+import { openFullInstall, upgradeAction, useFullInstallPrompt } from "@/lib/full-install-prompt";
 import { useEdgeFades } from "@/hooks/use-edge-fades";
 import { TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
 import { toast } from "@/lib/toast";
@@ -32,29 +32,42 @@ export const TRAIN_TOOL = {
   dataTour: "create-train",
 } satisfies CreateTool;
 
-const TRAIN_NEEDS_PYTORCH = "Training needs PyTorch.";
+type TrainedMedia = "images" | "video" | "audio";
+type Platform = ReturnType<typeof usePlatformStore.getState>;
 
-export function useTrainBlocked(): string | undefined {
+const NEEDS_PYTORCH = "Training needs PyTorch.";
+const NEEDS_GPU = {
+  audio: "Training a speech or transcription model needs an NVIDIA, AMD or Intel GPU that PyTorch supports.",
+  video: "Training a video model needs an NVIDIA, AMD or Intel GPU that PyTorch supports.",
+};
+
+/** A Mac or a CPU trains text and SDXL, but the backend refuses speech and video there. */
+const lacksGpuFor = (media: TrainedMedia, s: Platform): boolean =>
+  media !== "images" && (s.deviceType === "mac" || s.cpuTraining);
+
+export function useTrainBlocked(media: "images" | "audio"): string | undefined {
   return usePlatformStore((s) => {
     if (!s.isTrainUnavailable() || s.capabilitiesUnknown()) return undefined;
+    if (media === "audio" && lacksGpuFor(media, s)) return NEEDS_GPU.audio;
     return s.chatOnlyReason === "no_torch" || s.chatOnlyReason === "no_gpu"
-      ? (s.chatOnlyHint ?? TRAIN_NEEDS_PYTORCH)
+      ? (s.chatOnlyHint ?? NEEDS_PYTORCH)
       : "This install cannot train. Point at Train in the main sidebar to see why.";
   });
 }
 
-/** Why Video cannot train. `refusal`: what keeps local video off, if PyTorch would not bring it. */
+/** `refusal`: the server's reason against local video, which speaks of generating, not training. */
 export function useVideoTrainBlocked(refusal: string | null): string {
   return usePlatformStore((s) => {
-    if (refusal !== null) return refusal;
-    return s.cpuTraining
-      ? "Training a video model needs a graphics card that PyTorch can use."
-      : (s.chatOnlyHint ?? TRAIN_NEEDS_PYTORCH);
+    if (lacksGpuFor("video", s)) return NEEDS_GPU.video;
+    if (s.chatOnlyHint) return s.chatOnlyHint;
+    return s.chatOnlyReason === "no_torch" ? NEEDS_PYTORCH : (refusal ?? NEEDS_PYTORCH);
   });
 }
 
-export function useTrainNeedsPyTorch(): boolean {
-  return usePlatformStore((s) => s.chatOnlyReason === "no_torch" && !s.capabilitiesUnknown());
+export function useTrainNeedsPyTorch(media: TrainedMedia): boolean {
+  return usePlatformStore(
+    (s) => s.chatOnlyReason === "no_torch" && !s.capabilitiesUnknown() && !lacksGpuFor(media, s),
+  );
 }
 
 export interface ToolList {
@@ -99,19 +112,16 @@ function ToolButtons({
   rail?: boolean;
   menu?: ToolMenu;
 }) {
-  const explain = (tool: CreateTool) => {
-    const isApart = tool.id === apart?.id;
-    const install = tool.needsPyTorch ? upgradeAction(page) : undefined;
-    if (install && isApart) {
-      install.onClick();
-      return;
-    }
+  const offerable = useFullInstallPrompt((s) => s.offerable);
+  const asksForPyTorch = Boolean(apart?.blocked && apart.needsPyTorch && offerable);
+  const explain = (tool: CreateTool) =>
     toast.info(tool.blocked, {
       id: "create-tool",
-      action: install ?? (isApart ? undefined : fix),
+      action:
+        (tool.needsPyTorch ? upgradeAction(page) : undefined) ??
+        (tool.id === apart?.id ? undefined : fix),
     });
-  };
-  const button = (tool: CreateTool, open: () => void) => {
+  const button = (tool: CreateTool, open: () => void, opens = !tool.blocked) => {
     const on = value === tool.id;
     return (
       <button
@@ -119,13 +129,13 @@ function ToolButtons({
         data-tour={tool.dataTour}
         type="button"
         aria-pressed={on}
-        aria-disabled={tool.blocked ? true : undefined}
+        aria-disabled={opens ? undefined : true}
         title={
           rail && menu === "closed"
             ? [tool.label, tool.blocked ?? tool.hint].filter(Boolean).join(": ")
             : tool.blocked ?? tool.hint
         }
-        onClick={() => (tool.blocked ? explain(tool) : open())}
+        onClick={() => (opens ? open() : explain(tool))}
         className={cn(
           "group/tool flex shrink-0 cursor-pointer items-center rounded-full text-ui-13 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
           on
@@ -134,7 +144,7 @@ function ToolButtons({
                 "hover:bg-wash-8 hover:text-foreground",
                 rail ? "text-foreground" : "text-muted-foreground",
               ),
-          tool.blocked &&
+          !opens &&
             "opacity-40 hover:bg-transparent hover:text-muted-foreground",
           rail
             ? "h-[calc(40px*var(--ui-space-scale,1))]"
@@ -186,7 +196,9 @@ function ToolButtons({
                 : "mx-0.5 h-4.5 w-px bg-border",
             )}
           />
-          {button(apart, apart.onOpen)}
+          {asksForPyTorch
+            ? button(apart, () => openFullInstall(page), true)
+            : button(apart, apart.onOpen)}
         </>
       )}
     </>

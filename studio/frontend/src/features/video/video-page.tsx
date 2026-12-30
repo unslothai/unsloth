@@ -102,6 +102,7 @@ import {
   IdeasButton,
   IdeasLine,
   useModelSettings,
+  useTrainNeedsPyTorch,
   useVideoTrainBlocked,
   CREATE_PANEL_BODY,
   ComposerPrompt,
@@ -1209,7 +1210,6 @@ export function VideoPage({
   const offerFullInstall =
     fullInstall !== null &&
     hardware.videoUnsupportedReason === "pytorch_not_installed";
-  const pyTorchBringsVideo = offerFullInstall || (fullInstall !== null && hardware.videoNativeOnly);
 
   useEffect(() => {
     if (!active || !isTauri) return;
@@ -1279,7 +1279,6 @@ export function VideoPage({
       localRefusal={refused ? refusal : null}
       cpuExperimental={hardware.videoCpuExperimental}
       nativeOnly={hardware.videoNativeOnly}
-      pyTorchBringsVideo={pyTorchBringsVideo}
     />
   );
 }
@@ -1307,7 +1306,6 @@ function VideoGenerator({
   onInitialReady,
   cpuExperimental = false,
   nativeOnly = false,
-  pyTorchBringsVideo = false,
   connectedModels,
   localRefusal,
 }: {
@@ -1316,7 +1314,6 @@ function VideoGenerator({
   onInitialReady?: () => void;
   cpuExperimental?: boolean;
   nativeOnly?: boolean;
-  pyTorchBringsVideo?: boolean;
   connectedModels: ConnectedVideoModel[];
   localRefusal: string | null;
 }) {
@@ -1547,7 +1544,8 @@ function VideoGenerator({
   const [trainBaseChoice, setTrainBaseChoice] = useState("");
   const navigateToImages = useNavigate();
   const canTrain = !nativeOnly && localRefusal === null;
-  const trainBlocked = useVideoTrainBlocked(pyTorchBringsVideo ? null : localRefusal);
+  const trainBlocked = useVideoTrainBlocked(localRefusal);
+  const trainNeedsPyTorch = useTrainNeedsPyTorch("video");
   const tourSteps = useMemo(
     () => buildVideoTourSteps({ pageMode: pageMode === "train" ? "train" : "create", canTrain }),
     [pageMode, canTrain],
@@ -4630,7 +4628,7 @@ function VideoGenerator({
     apart: {
       ...TRAIN_TOOL,
       blocked: canTrain ? undefined : trainBlocked,
-      needsPyTorch: pyTorchBringsVideo,
+      needsPyTorch: trainNeedsPyTorch,
       onOpen: () => setPageMode("train"),
     },
     value: picking ?? (continuationClip ? "continue" : hasStart ? startFrom : "create"),

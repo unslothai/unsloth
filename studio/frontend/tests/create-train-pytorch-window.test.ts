@@ -12,25 +12,36 @@ import { readSrc } from "./helpers/kit.ts";
 type Tools = typeof import("../src/features/create/create-tools.tsx");
 type Toast = { text: string; action?: { label: string } };
 
-const host = {
+const LIGHT = {
   chatOnlyReason: "no_torch" as string | null,
   chatOnlyHint: null as string | null,
+  deviceType: "windows",
   cpuTraining: false,
   isTrainUnavailable: () => true,
   capabilitiesUnknown: () => false,
 };
+const host = { ...LIGHT };
+const on = (over: Partial<typeof LIGHT> = {}) => Object.assign(host, LIGHT, over);
+
 const toasts: Toast[] = [];
 const { load } = createShell({
   react: { ...react, Fragment: "Fragment" },
   "@/config/env": { usePlatformStore: (select: (state: typeof host) => unknown) => select(host) },
-  "@/lib/full-install-prompt": prompt,
+  "@/lib/full-install-prompt": {
+    ...prompt,
+    useFullInstallPrompt: (select: (state: unknown) => unknown) => select(prompt.useFullInstallPrompt.getState()),
+  },
   "@/lib/toast": {
     toast: { info: (text: string, options: Omit<Toast, "text">) => toasts.push({ text, ...options }) },
   },
 });
-const { ToolRail, TRAIN_TOOL, useTrainBlocked, useVideoTrainBlocked } = load<Tools>("create-tools.tsx");
+const tools = load<Tools>("create-tools.tsx");
+const { ToolRail, TRAIN_TOOL } = tools;
 
-async function press(label: string, offerable: boolean, train: object) {
+const NEEDS_GPU = /needs an NVIDIA, AMD or Intel GPU/;
+const AMD_HINT = "Studio cannot open /dev/kfd; add this user to the render group.";
+
+async function press(id: string, offerable: boolean, train: object) {
   toasts.length = 0;
   prompt.useFullInstallPrompt.setState({ offerable, open: false, openAfter: undefined });
   const page = open(ToolRail as (props: object) => unknown, () => ({
@@ -46,58 +57,88 @@ async function press(label: string, offerable: boolean, train: object) {
     apart: { ...TRAIN_TOOL, onOpen: () => assert.fail("a blocked Train opened"), ...train },
   }));
   await page.settle();
-  const button = page.find("button").find(({ props }) => String(props.title).startsWith(label));
-  assert.ok(button, `no ${label} button`);
+  const button = page.find("button")[["restyle", "edit", "train"].indexOf(id)];
+  assert.ok(button, `no ${id} button`);
   (button.props.onClick as () => void)();
   const { open: asked, openAfter } = prompt.useFullInstallPrompt.getState();
-  return { asked, openAfter, toasts: toasts.map(({ text, action }) => [text, action?.label]) };
+  return {
+    asked,
+    openAfter,
+    greyed: button.props["aria-disabled"] === true && /opacity-40/.test(String(button.props.className)),
+    toasts: toasts.map(({ text, action }) => [text, action?.label]),
+  };
 }
 
-test("Train without PyTorch opens the window at once, and leads back to its page", async () => {
-  const blocked = useTrainBlocked();
+test("Train without PyTorch looks pressable, opens the window at once and leads back to its page", async () => {
+  on();
+  for (const media of ["images", "audio"] as const)
+    assert.equal(tools.useTrainBlocked(media), "Training needs PyTorch.");
+  const blocked = tools.useVideoTrainBlocked(null);
   assert.equal(blocked, "Training needs PyTorch.");
-  assert.deepEqual(await press("Training", true, { blocked, needsPyTorch: true }), {
+  for (const media of ["images", "audio", "video"] as const) assert.equal(tools.useTrainNeedsPyTorch(media), true);
+  assert.deepEqual(await press("train", true, { blocked, needsPyTorch: true }), {
     asked: true,
     openAfter: "/video",
+    greyed: false,
     toasts: [],
   });
 });
 
-test("Train says why where PyTorch cannot be added or would not help, without a button", async () => {
-  host.chatOnlyHint = "Training on this Mac needs MLX, which requires macOS 14 or later.";
-  const blocked = useTrainBlocked();
-  host.chatOnlyHint = null;
-  assert.equal(blocked, "Training on this Mac needs MLX, which requires macOS 14 or later.");
+test("Train is greyed and says why where the window cannot open or would not help", async () => {
   for (const [offerable, needsPyTorch] of [[false, true], [true, false]])
-    assert.deepEqual(await press("Training", offerable, { blocked, needsPyTorch }), {
+    assert.deepEqual(await press("train", offerable, { blocked: AMD_HINT, needsPyTorch }), {
       asked: false,
       openAfter: undefined,
-      toasts: [[blocked, undefined]],
+      greyed: true,
+      toasts: [[AMD_HINT, undefined]],
     });
 });
 
-test("Video names what keeps it from training", () => {
-  assert.equal(useVideoTrainBlocked(null), "Training needs PyTorch.");
-  assert.equal(useVideoTrainBlocked("Video needs a GPU."), "Video needs a GPU.");
-  host.cpuTraining = true;
-  assert.match(useVideoTrainBlocked(null), /graphics card that PyTorch can use/);
-  host.cpuTraining = false;
+test("PyTorch is not offered for speech and video on a computer that cannot train them", () => {
+  for (const over of [{ cpuTraining: true }, { deviceType: "mac" }]) {
+    on(over);
+    assert.match(String(tools.useTrainBlocked("audio")), NEEDS_GPU);
+    assert.match(tools.useVideoTrainBlocked(null), NEEDS_GPU);
+    assert.equal(tools.useTrainNeedsPyTorch("audio"), false);
+    assert.equal(tools.useTrainNeedsPyTorch("video"), false);
+    // SDXL trains there.
+    assert.equal(tools.useTrainBlocked("images"), "Training needs PyTorch.");
+    assert.equal(tools.useTrainNeedsPyTorch("images"), true);
+  }
+});
+
+test("a missing permission is named, also when the server only knows that PyTorch is absent", () => {
+  on({ deviceType: "linux", chatOnlyHint: AMD_HINT });
+  assert.equal(tools.useTrainBlocked("images"), AMD_HINT);
+  assert.equal(tools.useTrainBlocked("audio"), AMD_HINT);
+  assert.equal(tools.useVideoTrainBlocked("Video needs PyTorch. Upgrade to the full install to add it."), AMD_HINT);
+});
+
+test("Video passes on the server's reason unless only PyTorch is missing", () => {
+  on({ chatOnlyReason: "torch_cuda_unavailable" });
+  assert.equal(tools.useVideoTrainBlocked("This host has a GPU, but video cannot use it."), "This host has a GPU, but video cannot use it.");
+  on();
+  assert.equal(tools.useVideoTrainBlocked("Upgrade to the full install to add it."), "Training needs PyTorch.");
 });
 
 test("the other blocked tools keep their message and button", async () => {
-  assert.deepEqual((await press("Restyling", true, {})).toasts, [["Restyling a video needs PyTorch.", "Install PyTorch"]]);
-  assert.deepEqual((await press("This model", true, {})).toasts, [["This model cannot edit.", "Select model"]]);
+  const restyle = await press("restyle", true, {});
+  assert.deepEqual([restyle.greyed, restyle.toasts], [true, [["Restyling a video needs PyTorch.", "Install PyTorch"]]]);
+  assert.deepEqual((await press("edit", true, {})).toasts, [["This model cannot edit.", "Select model"]]);
 });
 
-test("PyTorch is offered only where its window can open", () => {
+test("the pages and the sidebar feed the window the right answer", () => {
   assert.match(
     readSrc("components/app-sidebar.tsx"),
     /const offerable = fullInstall !== null \|\| \(fullInstallOffered && capabilitiesUnknown\);/,
   );
-  const video = readSrc("features/video/video-page.tsx");
-  assert.match(video, /blocked: canTrain \? undefined : trainBlocked,\s*needsPyTorch: pyTorchBringsVideo,/);
   assert.match(
-    video,
-    /const pyTorchBringsVideo = offerFullInstall \|\| \(fullInstall !== null && hardware\.videoNativeOnly\);/,
+    readSrc("features/video/video-page.tsx"),
+    /blocked: canTrain \? undefined : trainBlocked,\s*needsPyTorch: trainNeedsPyTorch,/,
+  );
+  // Music, Change voice, Edit words and Clean & split cannot be trained on any install.
+  assert.match(
+    readSrc("features/audio/audio-page.tsx"),
+    /blocked: workflowTab\.createTrain \? trainBlocked : undefined,/,
   );
 });

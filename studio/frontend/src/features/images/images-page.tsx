@@ -1962,8 +1962,8 @@ export function ImagesPage({
   const [snapback, setSnapback, showSnapback] = usePersistedToggle("unsloth_images_snapback");
   const { rootStyle: railRootStyle } = useMediaRailWidth("images");
   const [quant, setQuant] = useState<string | null>(galleryCache.quant);
-  const trainBlocked = useTrainBlocked();
-  const needsPyTorch = useTrainNeedsPyTorch();
+  const trainBlocked = useTrainBlocked("images");
+  const needsPyTorch = useTrainNeedsPyTorch("images");
   const [prompts, setPrompts] = useState<Record<WorkflowId, string>>(() =>
     Object.fromEntries(
       WORKFLOW_TABS.map(({ id }) => [id, readLastPrompt(`images:${id}`)]),

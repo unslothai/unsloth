@@ -31,6 +31,9 @@ const PAGE = {
   "@/hooks/use-edge-fades": { useEdgeFades: () => undefined },
   "@/hooks/use-composer-text-fade": { useComposerTextFade: () => undefined },
   "@/hooks/use-ui-space-scale": { useUiSpaceScale: () => 1 },
+  "@/lib/full-install-prompt": {
+    useFullInstallPrompt: (select: (state: object) => unknown) => select({ offerable: false }),
+  },
   "@/lib/toast-offset": { watchComposerClearance: () => undefined },
   "./example-marks": {
     useLoadedExampleMarks: () => ({ marks: { cat: "starred" } }),
