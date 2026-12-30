@@ -296,8 +296,14 @@ def test_context_parallel_on_vision_language_and_moe_models_matches_one_process(
         pytest.importorskip("bitsandbytes")
         if arch not in _MOE:
             pytest.skip(reason = "4-bit under cp: the mixture-of-experts models; Qwen3 is below")
-    if run.startswith("eager") and kind != "dpo" and "packed" not in run:
-        pytest.skip(reason = "without block compile: DPO only, to save CI time")
+        if kind == "dpo" and arch.startswith("mm:qwen4") and run.startswith("block"):
+            pytest.skip(
+                reason = "refused: test_moe_dpo_in_4bit_outside_the_measured_cells_stays_refused"
+            )
+    if run.startswith("eager") and kind != "dpo" and "packed" not in run and arch != "Qwen3Moe":
+        pytest.skip(
+            reason = "without block compile: DPO, and SFT / GRPO of Qwen3Moe, to save CI time"
+        )
     if run.endswith("router_loss") and (kind == "grpo" or arch not in _ROUTER_LOSS):
         pytest.skip(reason = "SFT and DPO of the families with a router loss")
     _check(reference, kind, arch, 2, "cp=2", 2, 1, 1, **_DEFAULTS[run])
