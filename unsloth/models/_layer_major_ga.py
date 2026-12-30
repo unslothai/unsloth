@@ -537,7 +537,7 @@ def _compile_abort(trainer, state, why):
 def _compiled(module):
     optimized = getattr(getattr(torch, "_dynamo", None), "OptimizedModule", None)
     # Attribute lookup finds a forward compiled on the instance or on the class.
-    forward = getattr(module, "forward", None)
+    forward = _undisabled(getattr(module, "forward", None))
     return (
         (optimized is not None and isinstance(module, optimized))
         or getattr(module, "_compiled_call_impl", None) is not None
