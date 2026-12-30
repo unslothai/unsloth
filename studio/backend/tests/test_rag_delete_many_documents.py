@@ -141,7 +141,7 @@ def test_two_knowledge_bases_with_the_same_file_keep_a_copy_each(client, rag_con
             answer = client.post(
                 f"/api/rag/knowledge-bases/{kb}/documents",
                 files = {"file": (name, f"alpha bravo {name}".encode())},
-                data = {"relative_path": f"folder/{name}"},
+                data = {"relativePath": f"folder/{name}"},
             ).json()
             list(ingestion.job_events(answer["jobId"]))
             ids.setdefault(kb, []).append(answer["documentId"])
