@@ -672,6 +672,7 @@ class LlamaServerBackend:
         from core.inference.llama_cpp import LlamaCppBackend
 
         LlamaCppBackend._sanitize_p2p_env(env)
+        LlamaCppBackend._drop_empty_llama_args(env)
         strip_copy_serialize_default(env)
         strip_torch_blas_env(env)
         env["LLAMA_SET_ROWS"] = "1"
