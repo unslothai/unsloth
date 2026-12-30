@@ -25,6 +25,7 @@ from hub.utils import inventory_scan as hf_cache_scan
 from hub.utils import download_manifest, download_registry
 from hub.utils.hf_cache_state import iter_repo_cache_dirs, snapshot_selection_key
 from hub.utils.host_paths import scrub_paths
+from hub.utils.model_files_here import ModelFilesHere
 from hub.utils.snapshot_filters import (
     snapshot_download_blob_hashes,
     snapshot_download_size,
@@ -257,6 +258,32 @@ def repo_unique_size_bytes(repo_info) -> int:
         for f in cached_repo_files(revision):
             unique[_blob_key(f, f"{rev_id}:{f.file_name}")] = int(f.size_on_disk or 0)
     return sum(unique.values())
+
+
+def _total_size_fields(
+    files_here,
+    repo_id: str,
+    repo_info,
+    row_size: int,
+    *,
+    task: Optional[str],
+    gguf: bool,
+    audio_type: Optional[str] = None,
+    snapshot = None,
+) -> dict:
+    from hub.services.models.catalog_classification import _LOADABLE_MEDIA_GGUF_TASKS
+
+    if audio_type:
+        elsewhere = files_here.audio_bytes(audio_type, snapshot)
+        own = max(0, row_size - files_here.older_bytes(repo_info, snapshot))
+    elif task in _LOADABLE_MEDIA_GGUF_TASKS:
+        own, elsewhere = files_here.sizes(repo_id, repo_info, gguf = gguf, snapshot = snapshot)
+    else:
+        return {}
+    total = own + elsewhere
+    if total <= 0 or not (total > row_size or files_here.older_bytes(repo_info, snapshot)):
+        return {}
+    return {"total_size_bytes": total, "elsewhere_size_bytes": elsewhere}
 
 
 def _repo_gguf_size_bytes(repo_info) -> int:
@@ -658,6 +685,7 @@ def _scan_cached_gguf(
         variant_states = None
 
     seen_lower: dict[str, dict] = {}
+    files_here = ModelFilesHere(cache_scans)
     repo_cache_roots: dict[str, set[Path]] = {}
     for hf_cache in cache_scans:
         for repo_info in hf_cache.repos:
@@ -759,6 +787,15 @@ def _scan_cached_gguf(
                 row = {
                     "repo_id": repo_id,
                     "size_bytes": row_size,
+                    **_total_size_fields(
+                        files_here,
+                        repo_id,
+                        repo_info,
+                        row_size,
+                        task = row_task,
+                        gguf = True,
+                        snapshot = gguf_identity.load_snapshot or gguf_snapshot,
+                    ),
                     "cache_path": str(repo_info.repo_path),
                     "task": row_task,
                     "audio_type": row_audio_type,
@@ -1416,6 +1453,7 @@ def _scan_cached_models(
         variant_states = None
 
     seen_lower: dict[str, dict] = {}
+    files_here = ModelFilesHere(cache_scans)
     # Across every root: the GGUF and its mirror's diffusers folders can sit in different caches.
     artifact_gguf_keys = _artifact_gguf_repo_ids(cache_scans)
     inspected = 0
@@ -1581,6 +1619,16 @@ def _scan_cached_models(
                 row = {
                     "repo_id": repo_id,
                     "size_bytes": payload.size_bytes,
+                    **_total_size_fields(
+                        files_here,
+                        repo_id,
+                        repo_info,
+                        payload.size_bytes,
+                        task = row_task,
+                        gguf = False,
+                        audio_type = native_audio_type,
+                        snapshot = load_snapshot,
+                    ),
                     "cache_path": str(repo_info.repo_path),
                     "artifact_kind": pipeline_artifact_kind or "unknown",
                     "task": row_task,

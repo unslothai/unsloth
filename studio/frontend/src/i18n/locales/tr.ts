@@ -1234,6 +1234,10 @@ export const tr = {
     title: "Model yavaşladı",
     description:
       "Başka bir program ekran kartının belleğini kullanıyor. Tam hıza dönmek için o programı kapatın.",
+    ownDescription:
+      "Ses modeli gibi başka bir Unsloth modeli ekran kartının belleğini kullanıyor. Onu bellekten kaldırın veya CPU'da çalıştırın, ardından sohbet modelini yeniden yükleyin.",
+    reloadDescription:
+      "Ekran kartının belleği yeniden boş, ancak modelin bir kısmı hâlâ sistem RAM'inde. Tam hıza dönmek için modeli yeniden yükleyin.",
   },
   chatMenu: {
     more: "Sohbet seçenekleri",
@@ -4130,6 +4134,8 @@ export const tr = {
         title: "GPU aygıtları",
         memory: "GPU belleği",
         sharedWithSystemRam: "Sistem RAM'iyle paylaşılıyor",
+        noGgufKernels:
+          "GGUF modelleri bu kartı kullanmaz: yüklü llama.cpp motorunda bu kart için kod yok.",
         estimatedAvailable: "Tahmini kullanılabilir: {value}",
         alsoSystemRam: "Sistem RAM'inden {value} kadar daha ödünç alabilir",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend} derlemesi",

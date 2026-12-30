@@ -14,9 +14,12 @@ import unsloth
 from unsloth.models import loader_utils
 
 ROOT = Path(__file__).resolve().parents[1]
-pytestmark = pytest.mark.skipif(
-    getattr(unsloth, "_IS_MLX", False), reason = "the MLX loader reads models its own way"
-)
+pytestmark = [
+    pytest.mark.xdist_group("test_model_load_hub_requests"),
+    pytest.mark.skipif(
+        getattr(unsloth, "_IS_MLX", False), reason = "the MLX loader reads models its own way"
+    ),
+]
 one_answer = pytest.mark.skipif(
     loader_utils._hub_resolve_revision is None,
     reason = "transformers < 5.18 asks through functions Unsloth does not share",

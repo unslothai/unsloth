@@ -345,6 +345,7 @@ def _whisper_server_child_env(binary: str) -> dict[str, str]:
         for path in bundle_dir.glob(pattern)
     )
     vendored_cuda_dirs: list[str] = []
+    cuda_sms: list[int] = []
     if has_cuda_module:
         try:
             from utils.prebuilt.runtime_libs import python_runtime_dirs
@@ -364,6 +365,9 @@ def _whisper_server_child_env(binary: str) -> dict[str, str]:
                 else None
             )
             vendored_cuda_dirs = vendored_cuda_runtime_dirs(paired_marker or marker)
+            cuda_sms = [
+                int(sm) for sm in (paired_marker or marker or {}).get("supported_sms") or []
+            ]
         except Exception:
             vendored_cuda_dirs = []
     if sys.platform == "win32":
@@ -378,8 +382,10 @@ def _whisper_server_child_env(binary: str) -> dict[str, str]:
             env.setdefault("HSA_ENABLE_DXG_DETECTION", "1")
     existing = [p for p in env.get(var, "").split(os.pathsep) if p]
     env[var] = os.pathsep.join(_dedupe_existing_dirs([*lead, *existing, *vendored_cuda_dirs]))
-    from core.inference.llama_cpp import keep_vulkan_kernels
+    from core.inference.llama_cpp import LlamaCppBackend, keep_vulkan_kernels
 
+    if cuda_sms:
+        LlamaCppBackend._leave_out_old_cuda_cards(env, sms = cuda_sms)
     return keep_vulkan_kernels(env, binary)
 
 

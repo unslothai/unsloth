@@ -644,6 +644,9 @@ SHORTCUT_NOT_AREAS = {
         "switchToExport",
         "logOut",
     ],
+    "opens only on the Audio page; this gate measures the chat page": [
+        "openAudioTools",
+    ],
     "a state change on the chat row or thread with no surface of its own": [
         "archiveChat",
         "markChatUnread",
