@@ -9767,6 +9767,26 @@ def _apple_sysctl(name: str, as_str: bool = False):
         return None
 
 
+# Attention over the chosen cells, the short convolution and the recurrence of a Qwen4 prompt.
+_METAL_PROMPT_KERNELS = (
+    ("GGML_METAL_FA_SPARSE_TENSOR", "UNSLOTH_METAL_SPARSE_ATTENTION"),
+    ("GGML_METAL_CONV_ROWS", "UNSLOTH_METAL_CONV_ROWS"),
+    ("GGML_METAL_GDN_BLOCKS", "UNSLOTH_METAL_GDN_BLOCKS"),
+)
+
+
+def _apple_m5_runs_metal_tensors(sysctl = None) -> bool:
+    """An M5 with macOS 26.2 or later; older systems lack what the kernel multiplies with."""
+    if sys.platform != "darwin":
+        return False
+    read = sysctl or _apple_sysctl
+    if not re.match(r"Apple M5\b", read("machdep.cpu.brand_string", as_str = True) or ""):
+        return False
+    # Not platform.mac_ver(): a Python built with an older SDK is told an older version.
+    version = re.match(r"(\d+)(?:\.(\d+))?", read("kern.osproductversion", as_str = True) or "")
+    return bool(version) and (int(version[1]), int(version[2] or 0)) >= (26, 2)
+
+
 def _argv_puts_moe_experts_on_cpu(argv: Iterable[str], env: Mapping[str, str]) -> bool:
     args = [str(a) for a in argv]
     if _args_put_experts_on_cpu(args, env):
@@ -17707,6 +17727,25 @@ def _inkling_mapped_fits(
     return expert_bytes <= room_mib * 1024 * 1024
 
 
+# Locked experts no longer count as available RAM, so llama.cpp reads them from disk again (#28207).
+_MOE_CACHE_LOCKED_RAM_ENV = "UNSLOTH_MOE_CACHE_LOCKED_RAM"
+# llama.cpp locks nothing when the weights are larger than the free RAM it reads a moment later.
+_MLOCK_FITS_MARGIN_MIB = 512
+
+
+def _moe_cache_reads_locked_experts(argv: Sequence[str], env: Mapping[str, str]) -> bool:
+    """The cache runs over a memory-mapped model that --mlock holds in RAM, and the user left direct I/O alone."""
+    if (
+        _moe_switch(_MOE_CACHE_LOCKED_RAM_ENV, env) == "off"
+        or _moe_switch(_MOE_CACHE_DIRECT_IO_GUARD_ENV, env) == "off"
+        or env.get(_MOE_CACHE_DIRECT_IO_ENV)
+        or not _moe_cache_on(argv, env)
+    ):
+        return False
+    mlock, reserves_ram, direct_io = resolve_effective_load_state(list(argv), env)
+    return mlock and not reserves_ram and not direct_io
+
+
 def _prebuilt_moe_cache_direct_io_broken(binary: Optional[str]) -> bool:
     if not binary:
         return False
@@ -23631,6 +23670,22 @@ _PIN_OPT_INS = (
         table_in_ram = True,
         measured_card_only = True,
     ),
+    # M5 Max, llama-server as Studio starts it, 8K to 96K prompts with all three: 1.33x to 1.41x.
+    *(
+        _PinOptIn(
+            kernel,
+            switch,
+            _GGML_METAL_LIB_GLOBS,
+            _QWEN4_ARCHS,
+            backends = frozenset({"metal"}),
+            host = lambda: _apple_m5_runs_metal_tensors(),  # late bound: tests swap the probe
+        )
+        for kernel, switch in _METAL_PROMPT_KERNELS
+    ),
+)
+
+_QWEN4_ONLY_ENVS = frozenset(
+    {"LLAMA_SERVER_IDLE_SAVE", *(kernel for kernel, _ in _METAL_PROMPT_KERNELS)}
 )
 
 
@@ -38675,6 +38730,15 @@ class LlamaCppBackend:
             avail -= self._other_sized_cache_mib()
         return avail
 
+    def _mlock_fits_ram(self, model_path: Optional[str], lazy_bytes: int) -> bool:
+        """Whether --mlock can hold every weight but the lazily read tables."""
+        avail = self._host_ram_budget_mib()
+        if avail is None or not model_path:
+            return False
+        weights = self._get_gguf_size_bytes(model_path)
+        need = weights - max(0, lazy_bytes) + _MLOCK_FITS_MARGIN_MIB * 1024**2
+        return weights > 0 and need <= avail * 1024**2
+
     def _windows_commit_room_mib(self) -> Optional[int]:
         """Commit a launch can take, page file growth included; None off Windows or unread."""
         headroom = _windows_host_commit_headroom_mib()
@@ -50156,13 +50220,13 @@ class LlamaCppBackend:
             return links.get(ids[0]) if len(ids) == 1 else None
 
         _env = dict(env)
-        if (
-            _arch in _QWEN4_ARCHS
-            and _moe_switch("UNSLOTH_SERVER_IDLE_SAVE") != "on"
-            and not self._is_qwen4_model(_last_flag_value(cmd, frozenset({"-m", "--model"})))
+        if _arch in _QWEN4_ARCHS and not self._is_qwen4_model(
+            _last_flag_value(cmd, frozenset({"-m", "--model"}))
         ):
             # Flash Next has the same architecture and was not measured.
-            rows = tuple(r for r in rows if r.env != "LLAMA_SERVER_IDLE_SAVE")
+            rows = tuple(
+                r for r in rows if r.env not in _QWEN4_ONLY_ENVS or _moe_switch(r.switch) == "on"
+            )
         # Auto names no card for the child, so count the detected ones.
         if child_gpu_physical_ids is None and (getattr(self, "_detected_gpu_count", None) or 0) > 1:
             rows = tuple(
@@ -70147,6 +70211,25 @@ class LlamaCppBackend:
                                 "(llama.cpp prices each loop pass; set %s=0 to keep its choice).",
                                 _MOE_CACHE_DIRECT_IO_ENV,
                                 _INKLING_MAPPED_ONCE_ENV,
+                            )
+                        if _moe_cache_reads_locked_experts(
+                            run_cmd, _attempt_env
+                        ) and self._mlock_fits_ram(
+                            model_path,
+                            self._lazy_read_host_bytes(
+                                model_path,
+                                caps = server_caps,
+                                extra_args = run_cmd,
+                                env = _attempt_env,
+                                auto_resolves_off = _launch_auto_unmapped,
+                            ),
+                        ):
+                            _attempt_env = {**_attempt_env, _MOE_CACHE_DIRECT_IO_ENV: "0"}
+                            logger.info(
+                                "MoE cache: the experts are locked in RAM, launching "
+                                "with %s=0 so they are not read from disk again (%s=0 skips it).",
+                                _MOE_CACHE_DIRECT_IO_ENV,
+                                _MOE_CACHE_LOCKED_RAM_ENV,
                             )
                         # The argv as launched: a managed "--lazy-mode off" leaves no table on disk.
                         _lazy_read_env = _lazy_table_read_env(
