@@ -449,7 +449,10 @@ def test_what_no_run_covers_stays_refused():
         {"compile": "block", "pp": 4},
         {"family": "glm4_moe"},
         {"mode": "full"},
-        {"tp": 2},
+        {"tp": 4},
+        {"tp": 2, "dp": 2},
+        {"tp": 2, "compile": "block"},
+        {"dp": 2, "fsdp2": True, "compile": "block"},
     ):
         caps, query = _query(**kw)
         with pytest.raises(NotImplementedError):
