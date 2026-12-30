@@ -407,10 +407,7 @@ _OXC_SESSION: _OxcWorkerSession | None = None
 
 @contextmanager
 def oxc_validator_session():
-    """OXC batches inside this block share one Node process (off: UNSLOTH_OXC_PERSISTENT_WORKER=0).
-
-    A killed caller closes the worker's stdin, which ends it on every platform.
-    """
+    """OXC batches in this block share one Node process, unless UNSLOTH_OXC_PERSISTENT_WORKER=0."""
     global _OXC_SESSION
     if os.environ.get(_OXC_WORKER_ENV, "1").strip() == "0":
         yield

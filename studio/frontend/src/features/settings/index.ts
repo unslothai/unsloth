@@ -80,6 +80,7 @@ export { useEmbeddingPinsStore } from "./stores/embedding-pins-store";
 export {
   type EmbeddingSwitchResult,
   ejectEmbeddingModel,
+  MULTILINGUAL_EMBEDDING_MODEL,
   embeddingModelName,
   embeddingModelOwner,
   switchEmbeddingModel,
@@ -134,10 +135,12 @@ export { requestSttDownload } from "./stores/stt-download-prompt-store";
 export {
   applyDictationDictionary,
   recordRecentDictation,
+  resolveModelDictationLanguage,
   sttModelName,
   sttModelVariant,
   useVoiceSettingsStore,
   withSttVariant,
+  type SttDevice,
 } from "./stores/voice-settings-store";
 export type { Palette, ResolvedTheme, Theme } from "./stores/theme-store";
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Revealing a chat's sandbox folder drives the host's file manager, so only the owner may."""
-
 from __future__ import annotations
 
 import asyncio

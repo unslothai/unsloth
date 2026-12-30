@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The T4 native W8A8 tile race (``native_prepare``) runs on a layer's first forward: a fresh process reads an
-earlier race back from the disk cache instead of timing it again. CPU only, the race and the card are stubbed."""
-
 from __future__ import annotations
 
 import pytest
@@ -18,7 +15,7 @@ _P = len(cut._NATIVE_RACE_M)
 
 
 class _Wq:
-    """A CUDA-looking int8 weight: ``native_prepare`` reads the shape, card and draws its scales on the device."""
+    """A fake CUDA int8 weight on a CPU device, where native_prepare draws its scales."""
 
     is_cuda = True
     device = torch.device("cpu")
@@ -79,7 +76,6 @@ def test_a_fresh_process_reads_the_native_race_back(env):
     cut.native_prepare(_Wq(9216, 3072), torch.float16, False)
     assert not raced
     assert cut._NATIVE_PLAN == plan
-    # a new shape still races, and only it
     cut.native_prepare(_Wq(3072, 12288), torch.float16, False)
     assert raced == [((3072, 12288), m) for m in cut._NATIVE_RACE_M]
 
@@ -103,7 +99,7 @@ def test_the_native_cache_follows_the_timing_mode_and_switch(env, monkeypatch):
     del raced[:]
     monkeypatch.setenv(cut.CUTLASS_ENV, "force")
     cut.native_prepare(_Wq(3072, 3072), torch.float16, False)
-    assert len(raced) == _P  # a forced pick is its own plan, never the raced one
+    assert len(raced) == _P
     assert len(table) == 2 and all("|native|" in k_ for k_ in table)
 
 

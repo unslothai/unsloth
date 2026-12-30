@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_ENABLE_FLEX_ATTENTION pads to the flex block size when pad_to_multiple_of is left at TRL's default.
-
-TRL <= 1.15 defaults it to None, TRL >= 1.16 to "auto"; both mean the user did not choose one.
-"""
+"""TRL <= 1.15 defaults pad_to_multiple_of to None, TRL >= 1.16 to "auto"."""
 
 from __future__ import annotations
 
@@ -35,7 +32,6 @@ def flex_on(monkeypatch):
 
 
 def _make(config_class, output_dir, **extra):
-    """Pins CPU, since TRL turns bf16=None into True and transformers refuses without an accelerator."""
     kwargs = {"output_dir": str(output_dir)}
     declared = {field.name for field in dataclasses.fields(config_class)}
     for name, value in (("bf16", False), ("fp16", False), ("use_cpu", True)):

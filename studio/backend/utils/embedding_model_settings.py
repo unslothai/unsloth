@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Persisted RAG embedding-model override (Settings -> General). The stored value takes precedence over the ``RAG_EMBEDDING_MODEL`` env default in ``core.rag.config``. Vectors from different models live in different spaces, so documents already indexed under the old model must be re-uploaded after a change (the UI warns about this)."""
-
 from __future__ import annotations
 
 import threading
@@ -12,27 +10,22 @@ from typing import Any, Optional
 from utils.account_context import current_account_id
 
 EMBEDDING_MODEL_SETTING_KEY = "rag_embedding_model"
-# The GGUF repo the picker resolved for that model, stored so the loader opens what was actually downloaded instead of re-deriving a name that may not exist.
 EMBEDDING_GGUF_SETTING_KEY = "rag_embedding_gguf_repo"
-# Which backend that model needs. An embedder with no GGUF still runs fine on sentence-transformers (safetensors), it just costs about 1 GB more memory.
 EMBEDDING_BACKEND_SETTING_KEY = "rag_embedding_backend"
-# Atomic association between the selected model and the artifacts/backend the resolver validated for it. Unlike the override key this may name the env default: an off-convention GGUF still has to stay attached to that model.
+# Ties a model to its validated repo/backend; it may name the env default.
 EMBEDDING_RESOLUTION_SETTING_KEY = "rag_embedding_resolution"
 MAX_EMBEDDING_MODEL_LENGTH = 512
 
-# Consulted on the embedder hot path once per embed/tokenize call during ingestion, so the stored value is cached briefly; writes invalidate in-process and other readers converge within the TTL.
 _CACHE_TTL_S = 2.0
-# typing.Optional, not `str | None`: the future import defers annotations, but a type ALIAS is evaluated at import, and PEP 604 needs 3.10 over a 3.9 floor.
+# Not `|`: Python 3.9 evaluates this alias at import.
 _StoredState = tuple[
     Optional[str], Optional[str], Optional[str], Optional[str], bool, Optional[dict]
 ]
-# The raw record lets a conditional write compare against exactly what is stored.
 _cached: dict[tuple[str, str], tuple[float, _StoredState]] = {}
 _CACHE_MAX = 256
-# Bumped per write so a read overlapping a save cannot cache the pre-save value.
+# Bumped per write so an overlapping read cannot cache the pre-save value.
 _generation: dict[tuple[str, str], int] = {}
 _lock = threading.Lock()
-# Per model, process-local; see remembered_gguf_repo.
 _resolved_gguf_memo: dict[
     tuple[str, str], tuple[Optional[str], Optional[str], bool, Optional[list]]
 ] = {}
@@ -56,7 +49,6 @@ def _invalidate_cache() -> None:
 
 
 def default_embedding_model() -> str:
-    """The env/default model from rag config (``RAG_EMBEDDING_MODEL`` or bge)."""
     from core.rag import config
     return config.EMBEDDING_MODEL
 
@@ -67,7 +59,6 @@ def _coerce_embedding_model(value: Any) -> str | None:
     cleaned = value.strip()
     if not cleaned or len(cleaned) > MAX_EMBEDDING_MODEL_LENGTH:
         return None
-    # Newlines/control chars are never valid in a repo id or path.
     if any(ord(ch) < 32 for ch in cleaned):
         return None
     return cleaned
@@ -85,7 +76,6 @@ def validate_embedding_model(value: Any) -> str:
 
 
 def _coerce_gguf_files(value: Any) -> Optional[list]:
-    """Repo-relative GGUF names from ``value``, or None when it names no family. Same length/control-character rules as every other stored string: this record steers a loader, so it must not carry anything a path join would misread."""
     if not isinstance(value, (list, tuple)):
         return None
     named = [f for f in (_coerce_embedding_model(v) for v in value) if f]
@@ -93,7 +83,7 @@ def _coerce_gguf_files(value: Any) -> Optional[list]:
 
 
 def get_stored_gguf_repo(model: str) -> str | None:
-    """The GGUF repo stored alongside ``model``, or None when it was stored for a different model (a stale pair must not point the loader at the wrong weights)."""
+    """None if stored for another model: a stale pair would load the wrong weights."""
     stored = _get_stored_state()
     if stored[1] != model:
         return None
@@ -102,7 +92,6 @@ def get_stored_gguf_repo(model: str) -> str | None:
 
 
 def _remember_resolution(model: str, stored: _StoredState) -> None:
-    """Keep this process's last resolved repo/backend/pending/files for ``model``."""
     with _lock:
         _resolved_gguf_memo[(current_account_id(), model)] = (
             stored[2],
@@ -118,7 +107,6 @@ def _remembered(model: str) -> tuple[str | None, str | None, bool, list | None] 
 
 
 def _files_of(resolution: Optional[dict]) -> Optional[list]:
-    """The planned GGUF file family recorded in ``resolution``, if it holds one."""
     if not isinstance(resolution, dict):
         return None
     files = resolution.get("gguf_files")
@@ -129,13 +117,12 @@ def _files_of(resolution: Optional[dict]) -> Optional[list]:
 
 
 def remembered_gguf_repo(model: str) -> str | None:
-    """The repo this process last saw resolved for ``model``, if any. One stored record, so saving B makes ``get_stored_gguf_repo(A)`` None while a job pinned to A is still ingesting, moving its identity to the derived ``A-GGUF`` mid-job and splitting one document set across two tags. The memo is process-local and per model, so it lasts as long as the job; a later save for A refreshes it, and a reset drops it."""
+    """The process-local memo keeps a running job's repo after another model is saved."""
     remembered = _remembered(model)
     return remembered[0] if remembered else None
 
 
 def get_stored_backend(model: str) -> str | None:
-    """The backend stored for ``model``, or the one this process last saw for it. Same staleness rule as the repo, and the same reason to survive it: on an auto CPU install a model with no GGUF resolves to sentence-transformers, so losing it drops a still-running job onto the hardware default, which has no GGUF."""
     stored = _get_stored_state()
     if stored[1] == model:
         _remember_resolution(model, stored)
@@ -145,7 +132,6 @@ def get_stored_backend(model: str) -> str | None:
 
 
 def get_stored_gguf_files(model: str) -> list | None:
-    """The GGUF file family the picker planned for ``model``, if one was recorded. Same staleness-plus-memo rule as the backend. Loaders use it to tell the quant the advertised transfer actually delivered from an unrelated one left in the same repo by an earlier setting. None on records written before it was stored, which is why every consumer has to keep working without it."""
     stored = _get_stored_state()
     if stored[1] == model:
         _remember_resolution(model, stored)
@@ -155,7 +141,6 @@ def get_stored_gguf_files(model: str) -> list | None:
 
 
 def get_stored_download_pending(model: str) -> bool:
-    """Whether ``model`` was activated before its required transfer finished. Loaders stay cache-only on this marker instead of recreating the invisible first-index download. It outlives another model's save for the same reason the backend does: forgetting it re-enables that download for a pinned job."""
     stored = _get_stored_state()
     if stored[1] == model:
         _remember_resolution(model, stored)
@@ -165,34 +150,32 @@ def get_stored_download_pending(model: str) -> bool:
 
 
 def clear_stored_download_pending(model: str) -> bool:
-    """Retire the pending marker for ``model`` once its weights are on disk. Nothing else clears it: the picker re-resolves after a transfer but does not save again, so the marker would outlive the download and pin the model cache-only forever. Callers are the loaders, once the cache is proven complete."""
+    """Loaders call this once the cache is proven complete; nothing else clears the marker."""
     stored = _get_stored_state()
     if stored[1] != model or not stored[4]:
         return False
     expected = stored[5]
     if not isinstance(expected, dict):
-        # Pre-atomic layout: the flag lives nowhere this can clear.
         return False
     from storage.studio_db import compare_and_set_app_setting
 
-    # Conditional, not a plain upsert, or a save for another model committing between the read and this write is reverted. Compared as read, not rebuilt, so the guard survives fields this build does not know about.
+    # Compare-and-set, so a concurrent save for another model is not reverted.
     if not compare_and_set_app_setting(
         EMBEDDING_RESOLUTION_SETTING_KEY, expected, {**expected, "download_pending": False}
     ):
         return False
-    # Retire the memo with the record, or a pinned job keeps reading pending=True and stays cache-only after the download landed.
+    # Update the memo too, or a pinned job stays cache-only.
     _remember_resolution(model, (stored[0], stored[1], stored[2], stored[3], False, stored[5]))
     _invalidate_cache()
     return True
 
 
 def get_stored_embedding_model() -> str | None:
-    """The persisted override, or None when unset/invalid."""
     return _get_stored_state()[0]
 
 
 def _get_stored_state(fresh: bool = False) -> _StoredState:
-    """One JSON value: model/repo/backend cannot tear; legacy fields share the SQL statement."""
+    """One JSON value, so model/repo/backend cannot tear."""
     key = (current_account_id(), EMBEDDING_RESOLUTION_SETTING_KEY)
     now = time.monotonic()
     with _lock:
@@ -212,8 +195,8 @@ def _get_stored_state(fresh: bool = False) -> _StoredState:
         )
     except Exception:
         if fresh:
-            raise  # a fresh read confirms the model, which a fallback cannot
-        # Transient store failure: keep the last known value instead of silently reverting the embed/search hot path to the default model, which would mix vector spaces mid-ingestion.
+            raise
+        # Reverting to the default could mix vector spaces mid-ingestion.
         with _lock:
             cached = _cached.get(key)
             if cached is not None:
@@ -230,24 +213,22 @@ def _get_stored_state(fresh: bool = False) -> _StoredState:
         backend = _coerce_embedding_model(resolution.get("backend"))
         download_pending = resolution.get("download_pending") is True
     elif override:
-        # Legacy PR builds stored the association in separate keys. The one-shot read above still gives this compatibility path a consistent snapshot.
         resolved_model = override
         repo = _coerce_embedding_model(settings.get(EMBEDDING_GGUF_SETTING_KEY))
         backend = _coerce_embedding_model(settings.get(EMBEDDING_BACKEND_SETTING_KEY))
     raw = resolution if isinstance(resolution, dict) else None
     value: _StoredState = (override, resolved_model, repo, backend, download_pending, raw)
     with _lock:
-        # Cache only if no save landed mid-read; a pre-save value would mask the new one for the TTL.
         if _generation.get(key, 0) == gen:
             _store_cached(key, value)
     return value
 
 
 def get_rag_embedding_model(fresh: bool = False) -> str:
-    """Stored or default; fresh skips cache to see cross-process saves, raises if unreadable."""
+    """fresh skips the cache to see cross-process saves, and raises if unreadable."""
     stored = _get_stored_state(fresh)
     model = stored[0] or default_embedding_model()
-    # Reading this is how a job pins its model, so record the resolution here: the memo protects a pinned job only if it was populated before another model's save takes the stored record.
+    # A job pins its model here, so memoize before another save replaces the record.
     if stored[1] == model:
         _remember_resolution(model, stored)
     return model
@@ -263,7 +244,6 @@ def set_rag_embedding_model(
     parsed = validate_embedding_model(value)
     from storage.studio_db import upsert_app_settings
 
-    # Saving the default is not an override; keeps is_custom (and the UI's reset affordance) honest.
     stored = parsed if parsed != default_embedding_model() else None
     repo = _coerce_embedding_model(gguf_repo)
     chosen = _coerce_embedding_model(backend)
@@ -283,7 +263,6 @@ def set_rag_embedding_model(
         {
             EMBEDDING_MODEL_SETTING_KEY: stored,
             EMBEDDING_RESOLUTION_SETTING_KEY: resolution,
-            # Retire the pre-atomic spelling on the same commit.
             EMBEDDING_GGUF_SETTING_KEY: None,
             EMBEDDING_BACKEND_SETTING_KEY: None,
         }
@@ -293,14 +272,12 @@ def set_rag_embedding_model(
 
 
 def reset_rag_embedding_model() -> str:
-    """Clear the override; returns the (env/default) model now in effect."""
     from storage.studio_db import upsert_app_settings
 
     restored = default_embedding_model()
-    # The memo survives a reset, but the restored default is not a running job, so write any remembered resolution back durably rather than leave a process-only answer that changes on restart.
+    # Persist the remembered resolution, or the answer would change on restart.
     remembered = _remembered(restored)
     resolution = None
-    # The pending flag counts as much as a repo or a backend: a default saved over a failed resolution legitimately remembers (None, None, True), and that flag is what keeps the first index from starting the implicit download.
     if remembered and (remembered[0] or remembered[1] or remembered[2]):
         resolution = {
             "model": restored,
@@ -323,14 +300,12 @@ def reset_rag_embedding_model() -> str:
 
 EMBEDDING_DEVICE_SETTING_KEY = "rag_embedding_device"
 EMBEDDING_DEVICE_CHOICES = ("auto", "cpu", "gpu")
-# One embedder per process, so the device is installation-wide: read from the owner's store whoever is asking.
-_device_cached: list = []  # [(monotonic time, value)]
-# Same guard as _generation: a read that overlapped a write must not cache the pre-write value.
+# Installation-wide (one embedder per process), so read from the owner's store.
+_device_cached: list = []
 _device_generation = 0
 
 
 def get_stored_embedding_device() -> str:
-    """The device chosen in Settings: ``auto`` when unset, unreadable or unrecognized."""
     now = time.monotonic()
     with _lock:
         if _device_cached and now - _device_cached[0][0] < _CACHE_TTL_S:
@@ -361,7 +336,7 @@ def forget_cached_embedding_device() -> None:
 
 
 def set_embedding_device(device: str) -> bool:
-    """Persist the device; returns whether it changed, so an unchanged save keeps the embedder resident."""
+    """Returns whether it changed, so an unchanged save keeps the embedder resident."""
     if device not in EMBEDDING_DEVICE_CHOICES:
         raise ValueError("Device must be auto, cpu or gpu.")
     forget_cached_embedding_device()

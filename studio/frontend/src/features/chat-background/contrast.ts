@@ -12,7 +12,7 @@ export function contrast(a: RGB, b: RGB): number {
 		y = luminance(b);
 	return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
 }
-/** Largest artwork alpha safe for any image; keeps a deliberately chosen theme contrast below 4.5. */
+/** A theme contrast below 4.5 is deliberately kept as target. */
 export function safeArtworkOpacity(
 	background: RGB,
 	foregrounds: RGB[],

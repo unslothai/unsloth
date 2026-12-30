@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A tab opened after a load has no baseline; status publishes requested_llama_extra_args
-// so a failed switch can restore the previous model's arguments.
-
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -61,7 +58,6 @@ test("the CLI adoption path hydrates settings while it owns the load lease", () 
 });
 
 test("an older backend that omits the field changes nothing for the same model", () => {
-  // undefined means the server does not publish it; keep the first-hand baseline.
   assert.deepEqual(seed(undefined), {});
 });
 
@@ -70,7 +66,7 @@ test("an older backend's model change drops the previous model's arguments", () 
 });
 
 test("the baseline follows a same-model reload from elsewhere", () => {
-  // Other clients can reload with different args, so a pinned baseline would resurrect stale ones.
+  // Other clients can reload with new args, so do not pin the baseline.
   assert.deepEqual(seed(null), { loadedLlamaExtraArgs: null });
   assert.deepEqual(seed(["--a"], { seedLoadParams: false }), {});
   assert.deepEqual(seed(undefined, { model: true, seedLoadParams: false }), {});
@@ -84,7 +80,7 @@ test("the rollback still resends that baseline explicitly", () => {
 });
 
 test("an explicit empty list is kept apart from an unknown one", () => {
-  // Omitting the field makes /load inherit, so a known-empty list must be sent as [].
+  // Omitting the field makes /load inherit, so send a known-empty list as [].
   assert.match(RUNTIME, /loadLlamaExtraArgs !== undefined\s*\n?\s*\? \(loadLlamaExtraArgs \?\? \[\]\)/);
   assert.deepEqual(seed([]), { loadedLlamaExtraArgs: [] });
 });

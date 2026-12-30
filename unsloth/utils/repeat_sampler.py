@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Resumable epochs for TRL's RepeatSampler (no set_epoch): a resume replayed an earlier epoch's prompt order."""
+"""Resumable epochs for TRL's RepeatSampler, which has no set_epoch before TRL 1.21."""
 
 import functools
 
@@ -96,18 +96,19 @@ def make_repeat_sampler_resumable(sampler):
 
 
 def forward_repeat_sampler_set_epoch(dataloader):
-    """Deliver the hook via the batch sampler (survives skip_first_batches); never override an existing set_epoch."""
+    """Goes through the batch sampler, which survives skip_first_batches."""
     batch_sampler = getattr(dataloader, "batch_sampler", None)
     if batch_sampler is None or hasattr(batch_sampler, "set_epoch"):
         return dataloader
     inner = getattr(batch_sampler, "batch_sampler", None)
     sampler = getattr(batch_sampler if inner is None else inner, "sampler", None)
-    hook = getattr(sampler, "_unsloth_set_epoch", None)
+    # TRL 1.21 has its own set_epoch, but accelerate does not reach it on several GPUs after a resume.
+    hook = getattr(sampler, "_unsloth_set_epoch", None) or getattr(sampler, "set_epoch", None)
     if not _is_trl_repeat_sampler(sampler) or not callable(hook):
         return dataloader
     batch_sampler.set_epoch = hook
     batch_sampler._unsloth_set_epoch_forward = True
-    # The tensor parallel bridge forwards on its own marker; set it too so either installed bridge delivers.
+    # The tensor parallel bridge forwards on its own marker, so set it too.
     batch_sampler._unsloth_tp_set_epoch_forward = True
     _install_skip_batch_sampler_set_epoch()
     return dataloader

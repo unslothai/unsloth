@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keep pinned Hugging Face cache paths out of saved model metadata."""
-
 from __future__ import annotations
 
 import os
@@ -46,19 +44,18 @@ def _snapshot_repo_id(value: Any) -> Optional[str]:
         return None
     from hub.utils.paths import is_valid_repo_id
 
-    # A folder named models----srv--run decodes to the host path /srv/run, which is no repo id.
+    # A folder like models----srv--run decodes to a host path, not a repo id.
     return repo_id if is_valid_repo_id(repo_id) else None
 
 
 def _in_hub_cache(value: Any, repo_id: str) -> bool:
-    """Whether the path resolves into a known Hub cache as ``repo_id``'s snapshot; a folder elsewhere is only named like one."""
     from utils.hf_cache_settings import known_hf_hub_caches
 
     identifier = _identifier(value)
     if not identifier:
         return False
     try:
-        # Resolved first: a link from a lookalike folder into the cache names the repo it points at, not its own.
+        # Resolve first: a linked lookalike folder names the cache repo it points at.
         resolved = Path(identifier).expanduser().resolve()
         return _cache_path_matches_repo(resolved, repo_id) and any(
             resolved.is_relative_to(root.resolve()) for root in known_hf_hub_caches()
@@ -80,8 +77,7 @@ def _is_snapshot_root(value: Any) -> bool:
 
 def _set_standard_identity(config: Any, attribute: str, repo_id: str) -> bool:
     value = getattr(config, attribute, None) if config is not None else None
-    # A path inside the snapshot (Spark-TTS loads <snapshot>/LLM) is not the repo root, so the repo id would lose the
-    # subfolder and point PEFT at a root with no config.json (#13411).
+    # Snapshot root only: replacing a subfolder path loses it and breaks PEFT (#13411).
     if not _cache_path_matches_repo(value, repo_id) or not _is_snapshot_root(value):
         return False
     try:
@@ -97,10 +93,6 @@ def restore_hf_cache_repo_identity(
     *,
     expected_repo_id: Optional[str] = None,
 ) -> Optional[str]:
-    """Restores the Hub repo id for an exact snapshot path; loaded weights stay pinned, ordinary local models and custom fields untouched; returns the id if changed.
-
-    The path's spelling alone proves nothing: the id must equal ``expected_repo_id`` or, without one, the path must lie in a known Hub cache.
-    """
     target_repo_id = _snapshot_repo_id(load_target)
     if not target_repo_id:
         return None
@@ -112,7 +104,7 @@ def restore_hf_cache_repo_identity(
             return None
         repo_id = expected
     elif not _in_hub_cache(load_target, target_repo_id):
-        # Nothing else attests the id, and the export merge reads its base weights from whatever it names.
+        # The export merge reads base weights from this id, so it must be attested.
         return None
 
     changed = _set_standard_identity(
@@ -120,7 +112,7 @@ def restore_hf_cache_repo_identity(
         "_name_or_path",
         repo_id,
     )
-    # PreTrainedModel copies name_or_path onto the instance, so updating only the config leaves it stale; PEFT writes that slot to adapter_config.
+    # PreTrainedModel copies name_or_path to the instance; PEFT writes it to adapter_config.
     changed = _set_standard_identity(model, "name_or_path", repo_id) or changed
     changed = _set_standard_identity(model, "_hf_repo", repo_id) or changed
 

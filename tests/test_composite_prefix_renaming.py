@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""transformers 5.4 merges submodule renamings into composite models, dropping bitsandbytes sidecars."""
-
 import os
 import sys
 
@@ -27,7 +25,6 @@ from unsloth.import_fixes import (  # noqa: E402
 
 
 def _skip_a_stand_in(module):
-    """Skips an unsloth stand-in: a real module is a file on disk, while a stub's __file__ is not."""
     path = getattr(module, "__file__", None)
     if not os.path.isfile(path or ""):
         pytest.skip(
@@ -36,7 +33,6 @@ def _skip_a_stand_in(module):
 
 
 def _weight_renaming():
-    """transformers 4.x has no `core_model_loading`, and so no pathology to test."""
     try:
         from transformers import core_model_loading
         from transformers.core_model_loading import WeightRenaming
@@ -58,7 +54,7 @@ def _conversion_mapping():
 
 
 def _unpatched_mapping_fn():
-    """Unwraps to the upstream function: zoo keeps its original in a closure, not __wrapped__."""
+    """zoo keeps the original in a closure, not __wrapped__."""
     fn = _conversion_mapping().get_model_conversion_mapping
     seen = set()
     while id(fn) not in seen:
@@ -82,7 +78,6 @@ def _unpatched_mapping_fn():
 
 
 def _meta_model(model_type, shrink, auto_class):
-    """Real transformers model on meta: its parameter names match a materialised one at no VRAM cost."""
     import transformers
     from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
@@ -111,7 +106,6 @@ def _shrink_qwen3_5(config):
 
 @pytest.fixture
 def composite_model():
-    """A composite Qwen3.5: a text `PreTrainedModel` nested under `model.language_model`."""
     model = _meta_model("qwen3_5", _shrink_qwen3_5, "AutoModelForImageTextToText")
     names = {name for name, _ in model.named_parameters(remove_duplicate = False)}
     assert any(
@@ -122,7 +116,6 @@ def composite_model():
 
 @pytest.fixture
 def standalone_text_model():
-    """The model the offending renaming was actually written for."""
     from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
     if "qwen3_5_text" not in CONFIG_MAPPING:
@@ -141,7 +134,6 @@ def standalone_text_model():
 
 
 def _destructive_renamings(model, conversions):
-    """Conversions that rename a model's own parameter names; these strand bitsandbytes sidecars."""
     WeightRenaming = _weight_renaming()
 
     keys = {name for name, _ in model.named_parameters(remove_duplicate = False)}
@@ -169,7 +161,6 @@ def test_prefixed_pattern_does_not_invent_an_anchor():
 
 
 def test_signature_reads_the_unprocessed_patterns_when_they_are_kept():
-    """`__post_init__` rewrites the live patterns, so two copies must still compare equal."""
     WeightRenaming = _weight_renaming()
 
     one = WeightRenaming(source_patterns = r"^a.b.", target_patterns = r"^a.(?!b.)")
@@ -195,7 +186,6 @@ def test_a_renaming_that_lands_off_the_map_is_destructive():
 
 
 def test_a_renaming_that_matches_nothing_is_not_destructive():
-    """The standalone case in miniature: the entry exists for checkpoint keys, not model keys."""
     WeightRenaming = _weight_renaming()
 
     renaming = WeightRenaming(source_patterns = r"^old.", target_patterns = "new.")
@@ -210,7 +200,6 @@ def test_one_landing_on_a_real_key_outvotes_the_rest():
 
 
 def test_rescoped_renaming_matches_upstreams_doubled_prefix_semantics():
-    """What `PrefixChange.with_submodel_prefix` produces, on a transformers without one."""
     WeightRenaming = _weight_renaming()
 
     renaming = WeightRenaming(
@@ -227,7 +216,6 @@ def test_rescoped_renaming_matches_upstreams_doubled_prefix_semantics():
 
 
 def test_rescoping_refuses_a_replacement_that_is_still_destructive():
-    """An unanchored renaming cannot be scoped away, and must not be claimed to be."""
     WeightRenaming = _weight_renaming()
 
     renaming = WeightRenaming(source_patterns = r"\.gate\.", target_patterns = ".router.")
@@ -236,7 +224,6 @@ def test_rescoping_refuses_a_replacement_that_is_still_destructive():
 
 
 def test_the_probe_agrees_with_what_this_transformers_really_does(composite_model):
-    """The install gate must answer for the behaviour, on whatever version is installed."""
     conversions = _unpatched_mapping_fn()(composite_model)
     leaks = _destructive_renamings(composite_model, conversions)
     rescopes = _transformers_rescopes_submodule_prefix_renamings()
@@ -248,14 +235,12 @@ def test_the_probe_agrees_with_what_this_transformers_really_does(composite_mode
 
 
 def test_rescoping_removes_every_destructive_renaming_from_a_composite(composite_model):
-    """After _rescope_conversions, no conversion may rename a real key; fails on unpatched transformers."""
     conversions = _unpatched_mapping_fn()(composite_model)
     rescoped = _rescope_conversions(composite_model, conversions)
     assert _destructive_renamings(composite_model, rescoped) == []
 
 
 def test_rescoping_keeps_every_conversion_that_was_not_destructive(composite_model):
-    """Only the leaked entries may change: everything else must come back identical."""
     conversions = _unpatched_mapping_fn()(composite_model)
     leaked, _ = _leaked_submodule_prefix_renamings(composite_model)
     rescoped = _rescope_conversions(composite_model, conversions)
@@ -268,7 +253,6 @@ def test_rescoping_keeps_every_conversion_that_was_not_destructive(composite_mod
 
 
 def test_the_standalone_text_model_keeps_its_own_renaming(standalone_text_model):
-    """The standalone text model's renaming reads composite-saved checkpoints; the fix must keep it."""
     conversions = _unpatched_mapping_fn()(standalone_text_model)
     leaked, _ = _leaked_submodule_prefix_renamings(standalone_text_model)
     assert leaked == {}
@@ -279,7 +263,6 @@ def test_the_standalone_text_model_keeps_its_own_renaming(standalone_text_model)
 
 
 def test_a_non_composite_model_is_untouched():
-    """A flat text-only model has no nested `PreTrainedModel`, so there is nothing to leak."""
     model = _meta_model(
         "llama", lambda config: setattr(config, "num_hidden_layers", 2), "AutoModelForCausalLM"
     )
@@ -291,8 +274,7 @@ def test_a_non_composite_model_is_untouched():
 
 @pytest.fixture
 def forced_install(monkeypatch):
-    """Forces the install gate open so install tests are not vacuous on releases the probe declines."""
-    # Reuse the loaded module: re-importing runs `unsloth/__init__`, which needs unsloth_zoo.
+    # Re-importing runs `unsloth/__init__`, which needs unsloth_zoo.
     import_fixes = sys.modules[_transformers_rescopes_submodule_prefix_renamings.__module__]
 
     conversion_mapping = _conversion_mapping()
@@ -303,8 +285,7 @@ def forced_install(monkeypatch):
         if isinstance(getattr(module, "__dict__", None), dict)
         and "get_model_conversion_mapping" in module.__dict__
     ]
-    # Start from upstream's own function: within 5.4.0-5.5.4 importing unsloth already installed
-    # this repair under zoo's MoE wrapper, which publishes no `__wrapped__`.
+    # Within 5.4.0-5.5.4 importing unsloth already installed this repair under zoo's MoE wrapper.
     chain = []
     function = live
     while function is not None and len(chain) < 8:
@@ -331,7 +312,7 @@ def forced_install(monkeypatch):
 def test_installation_is_gated_on_the_probe():
     _conversion_mapping()
     fix_transformers_composite_prefix_renaming()
-    # Walk the whole chain: zoo's MoE wrapper can sit on top of the repair.
+    # zoo's MoE wrapper can sit on top of the repair.
     assert _composite_prefix_renaming_repaired() == (
         not _transformers_rescopes_submodule_prefix_renamings()
     )
@@ -355,7 +336,6 @@ def test_the_patch_is_idempotent_and_undoable(forced_install):
 
 
 def test_the_patch_rebinds_the_copies_other_modules_imported(forced_install):
-    """`from .conversion_mapping import get_model_conversion_mapping` holds the object."""
     conversion_mapping = _conversion_mapping()
     import transformers.modeling_utils as modeling_utils
 
@@ -370,13 +350,10 @@ def test_the_patch_rebinds_the_copies_other_modules_imported(forced_install):
 def test_the_wrapper_returns_the_upstream_mapping_when_it_cannot_reason(
     composite_model, forced_install
 ):
-    """A model it cannot walk must cost the caller nothing but the upstream answer."""
     conversion_mapping = _conversion_mapping()
     forced_install.fix_transformers_composite_prefix_renaming()
 
     class Unwalkable:
-        """Walks for upstream, refuses to walk for us."""
-
         config = composite_model.config
 
         def modules(self):
@@ -391,7 +368,7 @@ def test_the_wrapper_returns_the_upstream_mapping_when_it_cannot_reason(
         def named_buffers(self, *args, **kwargs):
             raise RuntimeError("no")
 
-    # From 5.6 upstream walks `named_modules` itself and raises here too, so there is nothing to keep.
+    # From 5.6 upstream walks `named_modules` itself and raises here too.
     try:
         upstream = _unpatched_mapping_fn()(Unwalkable())
     except Exception as e:
@@ -403,14 +380,12 @@ def test_the_wrapper_returns_the_upstream_mapping_when_it_cannot_reason(
 
 
 def test_a_module_holding_the_pre_zoo_function_is_still_rebound(monkeypatch, forced_install):
-    """Zoo's patch has no __wrapped__, so a module holding the pre-zoo function still needs rebinding."""
     import types
 
     from transformers import conversion_mapping
 
     import_fixes = forced_install
 
-    # Importing unsloth may already have installed this patch.
     pristine = conversion_mapping.get_model_conversion_mapping
     while getattr(pristine, import_fixes._COMPOSITE_PREFIX_RENAMING_FLAG, False):
         unwrapped = getattr(pristine, "__wrapped__", None)
@@ -418,7 +393,7 @@ def test_a_module_holding_the_pre_zoo_function_is_still_rebound(monkeypatch, for
             break
         pristine = unwrapped
 
-    # Zoo's wrapper as zoo spells it: no functools.wraps, no __wrapped__, just its marker.
+    # Mimics zoo's wrapper: no functools.wraps, no __wrapped__, just its marker.
     def zoo_wrapper(
         model,
         key_mapping = None,
@@ -445,11 +420,10 @@ def test_a_module_holding_the_pre_zoo_function_is_still_rebound(monkeypatch, for
 
 
 def test_a_third_party_wrapper_is_kept_in_the_chain(forced_install):
-    """Install on top of third-party wrappers; unwrapping via __wrapped__ would drop one from the chain."""
     import functools
 
     conversion_mapping = _conversion_mapping()
-    # Unwrapped, and without copying __dict__: inheriting this repair's mark would make it decline.
+    # Don't copy __dict__: inheriting this repair's mark would make it decline.
     live = _unpatched_mapping_fn()
     calls = []
 
@@ -476,7 +450,7 @@ def test_a_third_party_wrapper_is_kept_in_the_chain(forced_install):
 
 
 def test_a_vllm_module_holding_its_own_copy_is_rebound(monkeypatch, forced_install):
-    """vLLM imports this function by value at import time, so any copy it holds must be rebound too."""
+    """vLLM imports this function by value, so its copy must be rebound too."""
     import types
 
     conversion_mapping = _conversion_mapping()
@@ -508,7 +482,6 @@ def test_a_vllm_module_holding_its_own_copy_is_rebound(monkeypatch, forced_insta
 def test_an_unrelated_module_keeps_its_own_same_named_function(
     monkeypatch, forced_install, module_name
 ):
-    """The sweep rebinds only true aliases of the upstream function, not unrelated same-named helpers."""
     import types
 
     def mine(*args, **kwargs):
@@ -525,9 +498,7 @@ def test_an_unrelated_module_keeps_its_own_same_named_function(
 
 
 def test_it_defers_to_the_unsloth_zoo_copy_of_the_same_repair(monkeypatch):
-    """Unsloth defers to unsloth_zoo's copy of the repair so only one wrapper is installed."""
     conversion_mapping = pytest.importorskip("transformers.conversion_mapping")
-    # Reuse the loaded module: re-importing runs `unsloth/__init__`, which needs unsloth_zoo.
     import_fixes = sys.modules[_transformers_rescopes_submodule_prefix_renamings.__module__]
 
     if import_fixes._transformers_rescopes_submodule_prefix_renamings():
@@ -553,9 +524,7 @@ def test_it_defers_to_the_unsloth_zoo_copy_of_the_same_repair(monkeypatch):
 
 
 def test_it_finds_the_zoo_mark_under_an_unmarked_wrapper(monkeypatch):
-    """The detector walks the whole wrapper chain, since zoo's MoE wrapper publishes no __wrapped__."""
     conversion_mapping = pytest.importorskip("transformers.conversion_mapping")
-    # Reuse the loaded module: re-importing runs `unsloth/__init__`, which needs unsloth_zoo.
     import_fixes = sys.modules[_transformers_rescopes_submodule_prefix_renamings.__module__]
 
     def zoo_repair():
@@ -574,7 +543,6 @@ def test_it_finds_the_zoo_mark_under_an_unmarked_wrapper(monkeypatch):
 
 def test_the_zoo_detector_cannot_spin_on_a_cycle(monkeypatch):
     conversion_mapping = pytest.importorskip("transformers.conversion_mapping")
-    # Reuse the loaded module: re-importing runs `unsloth/__init__`, which needs unsloth_zoo.
     import_fixes = sys.modules[_transformers_rescopes_submodule_prefix_renamings.__module__]
 
     def a():
@@ -596,7 +564,6 @@ def test_both_probes_see_the_repair_under_the_real_moe_wrapper(monkeypatch):
     moe = pytest.importorskip("unsloth_zoo.temporary_patches.moe_utils_bnb4bit")
     if not hasattr(moe, "patch_bnb4bit_model_conversion_mapping"):
         pytest.skip("this unsloth_zoo has no MoE conversion-mapping patch")
-    # Reuse the loaded module: re-importing runs `unsloth/__init__`, which needs unsloth_zoo.
     import_fixes = sys.modules[_transformers_rescopes_submodule_prefix_renamings.__module__]
 
     def zoo_repair(*args, **kwargs):
@@ -614,7 +581,7 @@ def test_both_probes_see_the_repair_under_the_real_moe_wrapper(monkeypatch):
         getattr(live, "__wrapped__", None) is None
     ), "the MoE wrapper must not publish __wrapped__; see the docstring"
     if getattr(live, "_unsloth_wrapper_inner", None) is None:
-        # An older unsloth_zoo publishes no link, so the repair is invisible; skip, not fail.
+        # An older unsloth_zoo publishes no link, so the repair is invisible.
         pytest.skip("this unsloth_zoo's MoE wrapper publishes no link to what it wrapped")
 
     assert import_fixes._zoo_composite_prefix_renaming_installed() is True
@@ -623,7 +590,6 @@ def test_both_probes_see_the_repair_under_the_real_moe_wrapper(monkeypatch):
 
 def test_the_chain_walk_is_bounded(monkeypatch):
     conversion_mapping = pytest.importorskip("transformers.conversion_mapping")
-    # Reuse the loaded module: re-importing runs `unsloth/__init__`, which needs unsloth_zoo.
     import_fixes = sys.modules[_transformers_rescopes_submodule_prefix_renamings.__module__]
 
     def a():

@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Layout-portable optimizer.pt: expert parallel shards with different Adam steps, and a named optimizer whose
-parameter group splits into one-parameter parts (gloo, 2 ranks)."""
 
 import copy
 import multiprocessing
@@ -10,7 +8,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -50,8 +48,7 @@ def _case_expert_clocks(
     epn.apply_expert_parallel(model, DeviceMesh("cpu", torch.arange(world)))
     bank = model.block.experts.weight
     optimizer = torch.optim.AdamW([bank], lr = 0.01, weight_decay = 0)
-    # apart: rank 1's experts get a gradient on the first step only (Adam step 1 vs rank 0's 8).
-    # idle: rank 1's experts never get a gradient, so its optimizer holds no state for them.
+    # apart: rank 1's experts step only once; idle: they never step, so have no optimizer state.
     for step in range(8):
         bank.grad = torch.ones_like(bank) if rank == 0 or step == 0 or not apart else None
         if idle and rank == 1:
@@ -87,7 +84,6 @@ def _case_named_split_group(rank, world, tmp):
     dst.a = torch.nn.Parameter(distribute_tensor(src.a.detach().clone(), mesh, [Shard(0)]))
     dst.b = torch.nn.Parameter(src.b.detach().clone())
     opt = optimizer(dst)
-    # The mixed DTensor / plain group splits into two one-parameter groups.
     assert fsdp2._split_mixed_param_groups(opt) == 1
     pr.portable_load_optimizer(dst, opt, saved)
     for model, optim in ((dst, opt), (src, src_opt)):
@@ -104,7 +100,6 @@ def _case_named_split_group(rank, world, tmp):
 
 
 def _case_stage_groups(rank, world, tmp, lrs):
-    # Pipeline stages: each rank holds one layer and its own one-group optimizer.
     _, pr, _ = _modules()
     model = torch.nn.Module()
     model.blocks = torch.nn.ModuleList([torch.nn.Identity() for _ in range(world)])
@@ -176,12 +171,12 @@ def _spawn(
 
 def _ok(results):
     assert all(r is not None and "error" not in r for r in results), results
-    for r in results:  # each arm imports its own tree
+    for r in results:
         assert r["file"].startswith(os.path.join(REPO, "unsloth")), (r["file"], REPO)
 
 
 def test_expert_shards_that_stepped_apart_are_not_written_in_one_gpu_form():
-    # One 1-GPU step for both shards mis-scales one shard's next update; rescaling its moments can flip its sign.
+    # One 1-GPU step for both shards mis-scales an update; rescaling moments can flip its sign.
     results = _spawn("_case_expert_clocks", apart = True)
     _ok(results)
     for r in results:
@@ -196,7 +191,7 @@ def test_named_optimizer_split_into_single_parameter_groups_keeps_each_momentum(
     results = _spawn("_case_named_split_group")
     _ok(results)
     for r in results:
-        # The one-parameter parts passed the module-order check, so a and b swapped momentum buffers.
+        # One-parameter parts pass a module-order check; a and b must not swap momentum buffers.
         assert torch.equal(r["a"], r["ref_a"]), (r["a"], r["ref_a"])
         assert torch.equal(r["b"], r["ref_b"]), (r["b"], r["ref_b"])
 
@@ -210,7 +205,6 @@ def test_expert_shard_that_never_stepped_is_not_written_at_its_peers_step():
 
 
 def test_stage_groups_with_different_hyperparameters_are_not_merged():
-    # Merged by index, the 1-GPU group kept stage 0's lr, so stage 1 resumed with a 10x update.
     results = _spawn("_case_stage_groups", lrs = (0.01, 0.001))
     _ok(results)
     for r in results:

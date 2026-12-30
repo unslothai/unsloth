@@ -13,7 +13,9 @@ import {
   audioCppDisplayName,
   isAudioCppFolderId,
 } from "../../audio/audio-cpp-catalog";
+import { useIsAccountOwner } from "@/features/auth/account-session";
 import { hasAuthToken, mustChangePassword } from "@/features/auth/session";
+import { followRunningNpuDownloads } from "@/features/npu/npu-catalog-store";
 import { isTauri } from "@/lib/api-base";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { cn } from "@/lib/utils";
@@ -314,6 +316,12 @@ export function DownloadManagerPanel({
     if (!enabled) return;
     hydrateDownloadManager();
   }, [enabled]);
+
+  // On desktop the panel stays enabled on /login, so signing in has to trigger this too.
+  const isOwner = useIsAccountOwner();
+  useEffect(() => {
+    if (enabled && isOwner) void followRunningNpuDownloads();
+  }, [enabled, isOwner]);
 
   const selectOrderedJobKeys = useMemo(createOrderedJobKeysSelector, []);
   const jobKeys = useDownloadManagerStore(selectOrderedJobKeys);

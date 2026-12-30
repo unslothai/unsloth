@@ -1,12 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""GRPOTrainer subclasses that override ``_compute_loss`` (TRL's GMPOTrainer, user objectives) train their own
-objective under Unsloth instead of the fused GRPO loss.
-
-Unsloth's generated GRPO ``compute_loss`` and scorers are executed from their real rewrites in a stand-in class; TRL's
-GMPO ``_compute_loss`` is executed from TRL's own source (read with ``ast``, since importing unsloth may rebind TRL's
-classes). The float64 oracle is the GMPO objective written out independently of TRL (arXiv 2507.20673, eq. 7, as
-TRL implements it: token clipping in log space, sign-aware, geometric mean over the completion, mean over rows)."""
 
 from __future__ import annotations
 
@@ -41,7 +34,7 @@ def _trl_at_least(minimum):
     return Version(version("trl")) >= Version(minimum)
 
 
-# TRL >= 1.15 scores through its fused lm_head: completion pads score 0, the entropy keeps its gradient.
+# TRL >= 1.15 scores via its fused lm_head: completion pads score 0, entropy keeps its gradient.
 MODERN = _trl_at_least("1.15.0")
 
 
@@ -50,9 +43,7 @@ def _returns_aux_loss():
 
 
 class _Model(torch.nn.Module):
-    """Unsloth-style CausalLM: ``.logits`` is the last hidden state under UNSLOTH_RETURN_HIDDEN_STATES=1 when
-    ``honours_flag`` is set; otherwise it always returns real logits (a forward without hidden-state support).
-    ``embed_tokens`` marks it as a backbone, so the scorer's left-padding mask scope reaches it."""
+    """embed_tokens marks a backbone, so the scorer's left-padding mask scope reaches it."""
 
     def __init__(
         self,
@@ -123,7 +114,6 @@ def _class_method_source(path, class_name, method):
     fn = next((n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == method), None)
     if fn is None:
         return None
-    # Without decorators (TRL's profiling wrapper needs a real trainer).
     return "\n".join(text.split("\n")[fn.lineno - 1 : fn.end_lineno]) + "\n"
 
 
@@ -150,7 +140,6 @@ def _gmpo_compute_loss():
 
 
 def _unsloth_compute_loss():
-    """Unsloth's generated GRPO compute_loss, built from the real rewrite and run in rl_replacements' namespace."""
     stub = "def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):\n    pass\n"
     source = textwrap.dedent(rl.grpo_trainer_compute_loss("compute_loss", stub))
     assert source != stub
@@ -160,7 +149,6 @@ def _unsloth_compute_loss():
 
 
 def _unsloth_scorer():
-    """Unsloth's generated _get_per_token_logps_and_entropies (TRL >= 0.20), or None on TRL without it."""
     grpo = _grpo_module()
     stock = _class_method_source(grpo.__file__, "GRPOTrainer", "_get_per_token_logps_and_entropies")
     if stock is None:
@@ -172,7 +160,7 @@ def _unsloth_scorer():
     )
     import unsloth_zoo.rl_replacements as zoo_rl
 
-    # The generated module inlines zoo's helpers (left packing, autotuning) next to rl_replacements' names.
+    # The generated module inlines zoo's helpers next to rl_replacements' names.
     namespace = dict(vars(grpo))
     for module in (zoo_rl, rl):
         namespace.update({k: v for k, v in vars(module).items() if not k.startswith("__")})
@@ -181,7 +169,6 @@ def _unsloth_scorer():
 
 
 def _unsloth_legacy_scorer():
-    """Unsloth's generated legacy _get_per_token_logps (what TRL 0.18 / 0.19 call)."""
     stub = "def _get_per_token_logps(self, model, input_ids, attention_mask, logits_to_keep, batch_size=None):\n    pass\n"
     source = textwrap.dedent(rl.grpo_trainer__get_per_token_logps("_get_per_token_logps", stub))
     namespace = dict(vars(rl))
@@ -199,7 +186,6 @@ def _reference_logps(
     compute_entropy = False,
     **kwargs,
 ):
-    """TRL's float64 scorer contract on plain logits: log_softmax(logits / T)[target], entropy under no_grad."""
     logits = model(
         input_ids = input_ids, attention_mask = attention_mask, logits_to_keep = logits_to_keep + 1
     ).logits
@@ -243,7 +229,6 @@ def _trainer(
 
 
 def _bind(cls, model, **kwargs):
-    """A real object of ``cls`` carrying the stand-in trainer state."""
     obj = cls.__new__(cls)
     obj.__dict__.update(vars(_trainer(model, **kwargs)))
     return obj
@@ -259,15 +244,15 @@ def _inputs(
     # Ids from 1: 0 is the pad id, which Unsloth's own scorer packs on.
     prompt_ids = torch.randint(1, V, (B, P), generator = gen)
     prompt_mask = torch.ones(B, P, dtype = torch.long)
-    prompt_mask[0, :2] = 0  # left-padded prompt: mixed prompt lengths
+    prompt_mask[0, :2] = 0
     prompt_ids = prompt_ids.masked_fill(prompt_mask == 0, 0)
     completion_ids = torch.randint(1, V, (B, C), generator = gen)
     completion_mask = torch.ones(B, C, dtype = torch.long)
-    completion_mask[1, -3:] = 0  # right-padded completion
-    completion_mask[2, 1:] = 0  # one-token completion
+    completion_mask[1, -3:] = 0
+    completion_mask[2, 1:] = 0
     completion_ids = completion_ids.masked_fill(completion_mask == 0, 0)
     advantages = torch.tensor([1.3, -0.7, 0.4, -1.1], dtype = torch.float64)[:B]
-    # Old policy away from the current one: ratios on both sides of the log-space clip (+-0.4).
+    # Old policy differs enough that ratios fall on both sides of the log-space clip (+-0.4).
     old = torch.randn(B, C, generator = gen, dtype = torch.float64) * 0.5
     inputs = {
         "prompt_ids": prompt_ids,
@@ -292,7 +277,6 @@ def _with_old(
     temperature = 0.7,
     beta = 0.0,
 ):
-    """old = current + offset (no grad), ref = current + 0.3 * offset: exact ratios known to the oracle."""
     ids, mask, k = _ids_and_mask(inputs)
     with torch.no_grad():
         cur, _, _ = _reference_logps(SimpleNamespace(temperature = temperature), model, ids, mask, k)
@@ -316,7 +300,7 @@ def _oracle(cur_logps, inputs, beta, ga):
                 continue
             x = log_r[i, t]
             clipped = x.clamp(-EPS_LOW, EPS_HIGH)
-            # sgn(A) * min(sgn(A) * x, sgn(A) * clip(x)) for A > 0; max for A <= 0 (TRL's convention at A = 0).
+            # TRL's convention at A = 0 is to take the max branch.
             terms.append(torch.minimum(x, clipped) if adv[i] > 0 else torch.maximum(x, clipped))
         geo = (
             torch.exp(torch.stack(terms).mean())
@@ -333,7 +317,6 @@ def _oracle(cur_logps, inputs, beta, ga):
 
 
 def _user_compute_loss(self, model, inputs):
-    """A user objective in the shape TRL documents for subclasses (any TRL with _compute_loss)."""
     ids, mask, k = _ids_and_mask(inputs)
     out = self._get_per_token_logps_and_entropies(model, ids, mask, k, compute_entropy = True)
     cm = inputs["completion_mask"].to(out[0].dtype)
@@ -341,7 +324,6 @@ def _user_compute_loss(self, model, inputs):
 
 
 def _legacy_user_compute_loss(self, model, inputs):
-    """The same objective on TRL 0.18 / 0.19, whose scorer is _get_per_token_logps."""
     ids, mask, k = _ids_and_mask(inputs)
     logps = self._get_per_token_logps(model, ids, mask, k)
     cm = inputs["completion_mask"].to(logps.dtype)
@@ -349,7 +331,6 @@ def _legacy_user_compute_loss(self, model, inputs):
 
 
 def _classes(objective = None, scorer_overrides = None):
-    """(Fused stand-in, subclass, objective): the stand-in carries Unsloth's generated compute_loss and scorers."""
     gmpo = _gmpo_compute_loss() if objective is None else objective
     fused = _unsloth_compute_loss()
 
@@ -376,14 +357,12 @@ def _needs_modern_scorer():
 
 
 def test_subclass_override_is_dispatched_plain_grpo_is_not():
-    """Fails before the fix: the fused compute_loss never reached a subclass _compute_loss."""
     _needs_modern_scorer()
     Fused, Sub, gmpo = _classes(_user_compute_loss)
     model = _Model()
     assert grpo_subclass_compute_loss(_bind(Fused, model)) is None
     assert grpo_subclass_compute_loss(_bind(Sub, model)) is gmpo
 
-    # A subclass that overrides compute_loss and calls super() still reaches its _compute_loss override.
     def compute_loss(
         self,
         model,
@@ -395,7 +374,6 @@ def test_subclass_override_is_dispatched_plain_grpo_is_not():
 
     Wrapper = type("Wrapper", (Sub,), {"compute_loss": compute_loss})
     assert grpo_subclass_compute_loss(_bind(Wrapper, model)) is gmpo
-    # Overriding other methods only keeps the fused loss.
     Other = type("Other", (Fused,), {"log": lambda self, *a: None})
     assert grpo_subclass_compute_loss(_bind(Other, model)) is None
 
@@ -409,7 +387,6 @@ def test_gmpo_loss_matches_trl_and_fp64_oracle(beta, honours_flag):
     raw = _inputs()
     inputs, _ = _with_old(raw, model, beta = beta)
 
-    # TRL's GMPO objective with an exact float64 scorer.
     trl_trainer = _bind(Sub, model, beta = beta)
     trl_trainer._get_per_token_logps_and_entropies = lambda *a, **k: _reference_logps(
         trl_trainer, *a, **k
@@ -424,7 +401,6 @@ def test_gmpo_loss_matches_trl_and_fp64_oracle(beta, honours_flag):
     oracle = _oracle(cur.detach(), inputs, beta, ga = 2)
     assert abs(trl_loss.item() - oracle.item()) < 1e-12
 
-    # Unsloth: the generated fused compute_loss on the GMPO subclass.
     trainer = _bind(Sub, model, beta = beta)
     model.zero_grad()
     model.forwards.clear()
@@ -441,14 +417,12 @@ def test_gmpo_loss_matches_trl_and_fp64_oracle(beta, honours_flag):
     assert abs(loss.item() - oracle.item()) < 1e-6
     for a, b in zip(grads, trl_grads):
         torch.testing.assert_close(a.double(), b.double(), atol = 1e-6, rtol = 1e-5)
-    # GMPO's metrics were logged as TRL logs them.
     assert len(trainer._metrics["train"]["entropy"]) == 1
     assert "clip_ratio/region_mean" in trainer._metrics["train"]
 
 
 @pytest.mark.parametrize("honours_flag", [True, False], ids = ["fused_route", "logits_route"])
 def test_user_subclass_objective_trains_under_unsloth(honours_flag):
-    """Any TRL: a user _compute_loss gets its value and gradient, not the fused GRPO loss."""
     _needs_modern_scorer()
     _, Sub, objective = _classes(_user_compute_loss)
     model = _Model(honours_flag = honours_flag)
@@ -472,7 +446,6 @@ def test_user_subclass_objective_trains_under_unsloth(honours_flag):
 
 
 def test_gmpo_differs_from_the_grpo_objective_the_fused_loss_computes():
-    """What the run silently trained before: GRPO's token-mean clipped ratio, not GMPO's geometric mean."""
     _gmpo_compute_loss()
     model = _Model()
     inputs, cur = _with_old(_inputs(), model)
@@ -490,9 +463,7 @@ def test_gmpo_differs_from_the_grpo_objective_the_fused_loss_computes():
 )
 @pytest.mark.parametrize("honours_flag", [True, False], ids = ["fused_route", "logits_route"])
 def test_rollout_scores_feed_the_subclass_objective(score_key, beta, honours_flag):
-    """Finding 3 / 16: with mixed prompt lengths the generated rollout scorer returned Unsloth's left-packed window
-    (completion + max_left_pad wide), so GMPO's first subtraction raised. The old / reference scores must have the
-    completion's width and, at the rollout's weights, equal the gradient pass exactly (ratio 1, KL 0)."""
+    """Rollout scores must have completion width, not the left-packed window, despite mixed prompt lengths."""
     _needs_modern_scorer()
     try:
         objective = _gmpo_compute_loss()
@@ -518,18 +489,15 @@ def test_rollout_scores_feed_the_subclass_objective(score_key, beta, honours_fla
     with torch.no_grad():
         current = trainer._get_per_token_logps_and_entropies(model, ids, mask, width)[0]
     cm = inputs["completion_mask"].bool()
-    # The scored pass ran in batches of 2 and this one in a single batch: float64 matmuls of different shapes may
-    # differ in the last bit on some CPUs, so exact equality is not the contract. A misaligned window is off by O(1).
+    # Not exact: float64 matmuls batched differently may differ in the last bit on some CPUs.
     torch.testing.assert_close(current[cm], scored[cm], rtol = 0, atol = 1e-12)
     if objective is not _user_compute_loss:
-        # Ratio exactly 1 and KL exactly 0: GMPO's loss is -mean(A) / ga.
         want = -inputs["advantages"].mean() / 2
         assert abs(loss.item() - want.item()) < 1e-12
 
 
 def test_ddp_trainable_head_scores_from_logits(tmp_path):
-    """Finding 1: under DDP(find_unused_parameters=True) a trainable head used outside the forward is marked ready
-    twice. The scorer must take the logits route for every pass; a frozen head keeps the fused route."""
+    """Under DDP(find_unused_parameters=True) a trainable head used outside forward is marked ready twice."""
     _needs_modern_scorer()
     import torch.distributed as dist
 
@@ -560,7 +528,6 @@ def test_ddp_trainable_head_scores_from_logits(tmp_path):
 
 @pytest.mark.parametrize("prior", [None, "0", "1"])
 def test_scorer_restores_the_callers_forward_mode(monkeypatch, prior):
-    """Finding 2: a trailing write left UNSLOTH_RETURN_HIDDEN_STATES at "0" whatever the caller had."""
     if prior is None:
         monkeypatch.delenv("UNSLOTH_RETURN_HIDDEN_STATES", raising = False)
     else:
@@ -589,7 +556,7 @@ def test_vllm_importance_sampling_correction_stays_live_for_subclass_objectives(
             "self.use_vllm and self.vllm_importance_sampling_correction"
         )
     ]
-    assert len(conditions) >= 2  # the ratio, then its metrics / export
+    assert len(conditions) >= 2
     Fused, Sub, _ = _classes(_user_compute_loss) if _unsloth_scorer() else (None, None, None)
     if Fused is None:
         pytest.skip("this TRL has no _get_per_token_logps_and_entropies")
@@ -606,8 +573,6 @@ def test_vllm_importance_sampling_correction_stays_live_for_subclass_objectives(
 
 
 def test_subclass_scoring_methods_and_descriptors_are_honoured():
-    """Findings 5 / 24: the dispatch bound Unsloth's scorer on the instance, shadowing a subclass's own scorer (and
-    the context parallel instance wrapper), and called the objective unbound, which broke descriptors."""
     _needs_modern_scorer()
     calls = []
 
@@ -638,16 +603,15 @@ def test_subclass_scoring_methods_and_descriptors_are_honoured():
 
 @pytest.mark.parametrize("honours_flag", [True, False], ids = ["fused_capable", "logits_only"])
 def test_sampling_candidates_are_scored_like_stock_trl(honours_flag):
-    """TRL >= 1.18 sends vLLM sampling_mask to all scoring passes, normalises over candidates."""
     model = _Model(honours_flag = honours_flag)
     inputs = _inputs()
     ids, mask, k = _ids_and_mask(inputs)
     gen = torch.Generator().manual_seed(5)
     B, K = ids.size(0), 5
     support = torch.randint(0, V, (B, k, K), generator = gen)
-    support[..., 0] = inputs["completion_ids"]  # the sampled token is a candidate
-    support[..., 3:] = -1  # padded candidate lists
-    support[0, 0, 1:] = -1  # a single candidate
+    support[..., 0] = inputs["completion_ids"]
+    support[..., 3:] = -1
+    support[0, 0, 1:] = -1
     support[inputs["completion_mask"] == 0] = -1
     trainer = _trainer(model)
     logps, entropies = grpo_subclass_logps_and_entropies(
@@ -672,7 +636,6 @@ def test_sampling_candidates_are_scored_like_stock_trl(honours_flag):
 
 
 def test_kept_set_reconstruction_is_refused_for_subclass_objectives(monkeypatch):
-    """No recorded candidates: subclasses never use rebuilt top_k/top_p/min_p sets; refuse it."""
     _needs_modern_scorer()
     Fused, Sub, _ = _classes(_user_compute_loss)
     model = _Model()
@@ -693,9 +656,6 @@ def test_kept_set_reconstruction_is_refused_for_subclass_objectives(monkeypatch)
 
 
 def test_legacy_scorer_serves_subclass_objectives():
-    """Finding 8: TRL 0.18 / 0.19 score through _get_per_token_logps, which Unsloth turns into `return None` (the
-    fused loss scores itself). A subclass objective got None. Plain GRPO keeps None, including TRL's positional
-    batch_size call."""
     legacy = _unsloth_legacy_scorer()
     Fused, Sub, objective = _classes(_legacy_user_compute_loss)
     model = _Model()
@@ -722,7 +682,6 @@ def test_legacy_scorer_serves_subclass_objectives():
 
 
 def test_sample_weighting_stands_down_for_subclass_objectives(monkeypatch):
-    """Subclass objectives never apply fused sample weights, so they must not be computed."""
     _needs_modern_scorer()
     Fused, Sub, _ = _classes(_user_compute_loss)
     monkeypatch.setattr(rl, "_unsloth_grpo_sample_weight_mode", lambda: (True, False))
@@ -747,8 +706,6 @@ def test_sample_weighting_stands_down_for_subclass_objectives(monkeypatch):
 
 @pytest.mark.parametrize("honours_flag", [True, False], ids = ["fused_route", "logits_route"])
 def test_scorer_matches_trl_contract(honours_flag):
-    """Arity, float64, completion-pad zeros and entropy gradient follow installed TRL; TRL >= 1.15
-    zeroes pad scores and keeps entropy differentiable, older computes it under no_grad."""
     inputs = _inputs()
     ids, mask, k = _ids_and_mask(inputs)
     model = _Model(honours_flag = honours_flag)
@@ -776,7 +733,6 @@ def test_scorer_matches_trl_contract(honours_flag):
         (ref,) = torch.autograd.grad(want_entropy[cm].sum(), model.mix.weight)
         assert ref.abs().max() > 0
         torch.testing.assert_close(got.double(), ref, atol = 1e-5, rtol = 1e-4)
-    # Under no_grad (rollout scoring) nothing keeps a graph.
     with torch.no_grad():
         logps, entropies = grpo_subclass_logps_and_entropies(
             trainer, model, ids, mask, k, compute_entropy = True
@@ -785,8 +741,7 @@ def test_scorer_matches_trl_contract(honours_flag):
 
 
 def test_trl_stock_scorer_parity_where_it_reads_logits():
-    """Against TRL's own _get_per_token_logps_and_entropies where TRL's reads plain logits (TRL < 1.15; later TRL
-    scores through its fused lm_head, whose contract the test above pins)."""
+    """TRL >= 1.15 scores through its fused lm_head, so stock parity only holds below it."""
     grpo = _grpo_module()
     stock_source = _class_method_source(
         grpo.__file__, "GRPOTrainer", "_get_per_token_logps_and_entropies"
@@ -837,8 +792,6 @@ def test_head_projection_and_forward_run_in_scope(monkeypatch):
 
 
 def test_scorer_edge_inputs():
-    """Findings 22 / 23: an unset trainer temperature reads args.temperature; an empty completion window returns
-    empty scores instead of scoring the prompt; inputs the scorer cannot slice are refused."""
     model = _Model()
     ids, mask, k = _ids_and_mask(_inputs())
     trainer = _trainer(model, temperature = 0.7)
@@ -854,14 +807,12 @@ def test_scorer_edge_inputs():
 
     with pytest.raises(NotImplementedError, match = "pixel_values"):
         grpo_subclass_logps_and_entropies(trainer, model, ids, mask, 3, pixel_values = torch.zeros(1))
-    # None-valued vision keys (GMPO passes them all) are fine.
     grpo_subclass_logps_and_entropies(
         trainer, model, ids, mask, 3, pixel_values = None, num_images = None
     )
 
 
 def test_gmpo_warns_that_it_ignores_the_vllm_correction():
-    """Finding 20: upstream GMPO does not apply vLLM's importance-sampling ratio; say so once."""
     _needs_modern_scorer()
     _, Sub, _ = _classes()
     model = _Model()
@@ -877,8 +828,6 @@ def test_gmpo_warns_that_it_ignores_the_vllm_correction():
 
 
 def test_old_logps_shortcuts_stand_down_for_subclass_losses(monkeypatch):
-    """Unsloth's skip-the-old-policy-forward markers are read only by the fused loss; a subclass loss reads TRL's
-    old_per_token_logps, so TRL must score pi_old for it."""
     _needs_modern_scorer()
     Fused, Sub, _ = _classes(_user_compute_loss)
     monkeypatch.setenv("UNSLOTH_GRPO_ROLLOUT_LOGPROBS_AS_OLD", "1")
@@ -907,7 +856,6 @@ def test_old_logps_shortcuts_stand_down_for_subclass_losses(monkeypatch):
     assert rl._unsloth_grpo_old_logps_store(sub) is False
     with pytest.warns(UserWarning, match = "overrides _compute_loss"):
         assert rl._unsloth_grpo_rollout_logps_as_old(sub, logps, cmask) is False
-    # The plain fused trainer keeps whatever the shortcuts decide (no subclass refusal reason).
     plain = _state(Fused)
 
     with warnings.catch_warnings(record = True) as caught:

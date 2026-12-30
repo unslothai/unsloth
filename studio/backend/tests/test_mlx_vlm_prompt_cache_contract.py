@@ -7,7 +7,7 @@ import pytest
 
 @pytest.mark.parametrize("method", ["find_prefix_length", "update"])
 def test_vlm_prompt_cache_session_takes_every_upstream_keyword(method):
-    # mlx-vlm's stream_generate calls these with whatever keywords its own PromptCacheState takes (0.8.1 added video_timing).
+    # mlx-vlm 0.8.1 added video_timing.
     common = pytest.importorskip("mlx_vlm.generate.common")
     from core.inference.mlx_inference import VLMPromptCacheSession
 

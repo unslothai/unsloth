@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A completeness gate row must carry its cell_id, or excluded_from_rows files the failure under run."""
+"""A completeness gate row needs its cell_id, or the failure is filed under run."""
 
 from __future__ import annotations
 
@@ -66,7 +66,6 @@ def test_the_completeness_verdict_names_the_cell_it_was_taken_from(tmp_path):
 
 
 def test_a_cell_that_lost_messages_is_excluded_as_itself_and_not_as_the_run(tmp_path):
-    """The fallback to the synthetic cell id run is deliberate, so the fix belongs on the writing side."""
     rows, _ = _rows(tmp_path, LOST_MIDDLE)
     excluded = excluded_from_rows(rows)
     assert len(excluded) == 1
@@ -77,7 +76,6 @@ def test_a_cell_that_lost_messages_is_excluded_as_itself_and_not_as_the_run(tmp_
 
 
 def test_coverage_that_does_not_apply_does_not_fail_the_cell(tmp_path):
-    """Fully mounted arms publish no aria-posinset, so coverage does not apply and cannot fail."""
     rows, passed = _rows(
         tmp_path,
         {
@@ -93,7 +91,6 @@ def test_coverage_that_does_not_apply_does_not_fail_the_cell(tmp_path):
 
 
 def test_coverage_that_applies_but_was_never_measured_is_not_a_pass(tmp_path):
-    """An unmeasured coverage state must not pass the gate, or a first-and-last-page store slips back in."""
     rows, passed = _rows(
         tmp_path,
         {
@@ -109,7 +106,6 @@ def test_coverage_that_applies_but_was_never_measured_is_not_a_pass(tmp_path):
 
 
 def test_an_undifferentiated_coverage_None_is_not_a_pass_either(tmp_path):
-    """Payloads from before the state existed have ambiguous coverage; the gate must not pass."""
     rows, passed = _rows(
         tmp_path,
         {"probe_attempted": True, "head_reached": True, "ordinal_coverage_complete": None},
@@ -118,14 +114,13 @@ def test_an_undifferentiated_coverage_None_is_not_a_pass_either(tmp_path):
 
 
 def _coverage(**traverse) -> dict:
-    """What `probe_thread_completeness` would hand the gate, from a real traversal record."""
     got = {"probe_attempted": True, "head_reached": True}
     got.update(ordinal_coverage(traverse, 18))
     return got
 
 
 def test_a_coarse_sweep_over_a_thread_missing_its_middle_does_not_pass_the_gate(tmp_path):
-    """ordinal_coverage and the gate must agree on which None this is, so the test runs both unmodified."""
+    """ordinal_coverage and the gate must agree on each None, so both run unmodified."""
     rows, passed = _rows(
         tmp_path,
         _coverage(
@@ -142,7 +137,6 @@ def test_a_coarse_sweep_over_a_thread_missing_its_middle_does_not_pass_the_gate(
 
 
 def test_a_continuous_sweep_that_saw_every_ordinal_passes_the_gate(tmp_path):
-    """Positive control: a full sweep passes, or 'not a pass' proves nothing."""
     rows, passed = _rows(
         tmp_path,
         _coverage(
@@ -158,8 +152,6 @@ def test_a_continuous_sweep_that_saw_every_ordinal_passes_the_gate(tmp_path):
 
 
 def test_an_arm_that_publishes_no_ordinals_at_all_passes_the_gate(tmp_path):
-    """The other positive control, and the reason a blanket "None fails" would be wrong: this is
-    the shipped build, traversed to the top, publishing nothing for the sweep to count."""
     rows, passed = _rows(
         tmp_path,
         _coverage(
@@ -175,7 +167,6 @@ def test_an_arm_that_publishes_no_ordinals_at_all_passes_the_gate(tmp_path):
 
 
 def test_a_head_that_never_mounted_still_fails_the_cell(tmp_path):
-    """The original verdict, unchanged: the head marker not arriving is data loss on its own."""
     rows, passed = _rows(
         tmp_path,
         {"probe_attempted": True, "head_reached": False, "ordinal_coverage_complete": None},
@@ -185,7 +176,6 @@ def test_a_head_that_never_mounted_still_fails_the_cell(tmp_path):
 
 
 def test_a_probe_that_never_ran_fails_the_cell_rather_than_passing_it(tmp_path):
-    """A probe that never scrolled reports probe_attempted false and must fail the cell, not pass it."""
     rows, passed = _rows(
         tmp_path,
         {"probe_attempted": False, "reason": "the viewport could not be scrolled"},
@@ -195,7 +185,6 @@ def test_a_probe_that_never_ran_fails_the_cell_rather_than_passing_it(tmp_path):
 
 
 def test_every_per_cell_gate_names_its_cell():
-    """Per-cell gates emitted without a cell_id are attributed to the synthetic cell run."""
     import inspect
 
     from studiobench.runtime import session as S

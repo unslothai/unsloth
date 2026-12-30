@@ -5,7 +5,6 @@ import { create } from "zustand";
 
 import type { AdapterDeployRequest } from "@/features/images/stores/image-workflow-store";
 
-/** Video-family adapter from the Train panel or Images; Video bakes it in on next render. */
 interface VideoDeployState {
   pendingDeploy: AdapterDeployRequest | null;
   requestDeploy: (request: AdapterDeployRequest) => void;

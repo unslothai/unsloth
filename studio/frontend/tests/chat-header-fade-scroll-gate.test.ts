@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Over a flat page the header fades round to a one-level seam (Firefox any space, WebKit sRGB), so
-// they stay hidden until their own thread scrolls under the header.
+// The header fade leaves a faint seam over a flat page, so it hides until the thread scrolls under.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -52,7 +51,7 @@ class FakeElement {
   removeEventListener(type: string) {
     this.listeners.delete(type);
   }
-  // Capture phase: every tracked ancestor of the target sees the event, outermost first.
+  // Capture phase: tracked ancestors see the event, outermost first.
   fire(target: FakeElement) {
     const chain: FakeElement[] = [];
     for (let el: FakeElement | null = target; el; el = el.parent) chain.unshift(el);
@@ -165,8 +164,21 @@ test("each fade's parent carries the scroll tracker, and the fades keep Oklab", 
     assert.ok(at > 0, fade);
     const parentOpen = page.lastIndexOf("<div", page.lastIndexOf("<div", at) - 1);
     assert.match(page.slice(parentOpen, at), /ref=\{trackThreadScroll\}\s+data-thread-scroll-host=""/, `${fade} parent`);
-    const cls = page.slice(at, page.indexOf('"', at + 11));
-    assert.match(cls, /bg-gradient-to-b from-background to-transparent/);
-    assert.doesNotMatch(cls, /\/srgb/, "sRGB bands in WebKit");
   }
+  const pane = page.slice(page.indexOf('className="compare-pane-fade '));
+  const cls = pane.slice(0, pane.indexOf('"', 11));
+  assert.match(cls, /bg-gradient-to-b from-background to-transparent/);
+  assert.doesNotMatch(cls, /\/srgb/, "sRGB bands in WebKit");
+  assert.match(readSrc("index.css"), /--chat-header-fade-fill: linear-gradient\(\s*to bottom in oklab,/);
+});
+
+test("the chat fade starts at the top of the header, which paints nothing over it", () => {
+  const page = readSrc("features/chat/chat-page.tsx");
+  assert.match(
+    page,
+    /className="chat-header-fade [^"]*top-\[var\(--studio-content-top-inset,0px\)\] z-20 h-\[calc\(var\(--studio-chat-header-height,48px\)\+var\(--chat-header-fade-tail\)\)\]"/,
+  );
+  const header = page.match(/"pointer-events-none absolute top-\[var\(--studio-content-top-inset,0px\)\][^"]*z-40[^"]*"/)?.[0];
+  assert.ok(header);
+  assert.doesNotMatch(header, /\bbg-/);
 });

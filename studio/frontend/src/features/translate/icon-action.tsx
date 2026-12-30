@@ -18,7 +18,7 @@ export function IconAction({
   iconClassName = "size-4",
   children,
 }: {
-  /** Omit to draw `children` instead, for an icon that is not a Hugeicon. */
+  /** Omit to draw `children`. */
   icon?: IconSvgElement;
   label: string;
   onClick: () => void;

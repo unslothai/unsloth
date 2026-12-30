@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Decode OpenAI embedding token IDs using the packaged cl100k_base vocabulary."""
-
 import base64
 import gzip
 import hashlib
@@ -40,5 +38,4 @@ _TOKEN_BYTES = _load_token_bytes()
 
 
 def decode_tokens(token_ids: list[int]) -> str:
-    # A single UTF-8 character can straddle tokens, so decode the joined bytes.
     return b"".join(_TOKEN_BYTES[token] for token in token_ids).decode("utf-8", errors = "replace")

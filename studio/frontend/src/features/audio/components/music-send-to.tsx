@@ -12,8 +12,8 @@ import { clipWorkflow } from "../workflows";
 
 // history is scoped per page, so these actions appear only on Music.
 const SEND_LABEL: Record<SendAction, string> = {
-  edit: "Edit",
-  extend: "Extend",
+  edit: "Change it",
+  extend: "Make it longer",
 };
 
 const SEND_ICON = {

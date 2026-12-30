@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 against every accelerate distributed backend (fsdp2_launch.NATIVE_BACKEND_TABLE):
-the table names every accelerate DistributedType (accelerate/utils/dataclasses.py DistributedType),
-and each "refuse" row, switched on the way accelerate itself would see it (launch env, plugin
-TrainingArguments, installed torch_xla, an available vendor device, SageMaker env, ParallelismConfig
-env), is refused at the launch step (apply_unsloth_fsdp2_launch_env, env / package / device rows) and
-at Trainer setup (every row), before the model is touched."""
-
 import importlib.machinery
 import re
 import sys
@@ -52,7 +45,6 @@ def _fake_module(monkeypatch, name):
 
 
 def _switch_on(row, monkeypatch):
-    """Turn the row's backend on as accelerate would detect it; returns TrainingArguments."""
     args = types.SimpleNamespace(save_on_each_node = False)
     if row.get("env"):
         monkeypatch.setenv(row["env"][0], "true")
@@ -107,7 +99,7 @@ def test_every_refuse_row_is_refused_at_both_entry_points(native, monkeypatch):
                 native.native_fsdp2_trainer_setup(model = model, phase = "pre", training_args = args)
             assert row["label"] in str(exc.value), (row["type"], str(exc.value))
             assert model.weight is weight and not native.is_native_fsdp2(model), row["type"]
-            if not row.get("args"):  # the launch step sees only the env / installed packages
+            if not row.get("args"):  # The launch step sees only env and installed packages.
                 with pytest.raises(RuntimeError, match = re.escape(row["label"])):
                     launch.apply_unsloth_fsdp2_launch_env()
     assert launch.native_backend_conflicts() == []
@@ -115,8 +107,6 @@ def test_every_refuse_row_is_refused_at_both_entry_points(native, monkeypatch):
 
 
 def test_megatron_lm_launch_is_refused(native, monkeypatch):
-    """accelerate launch --use_megatron_lm exports ACCELERATE_USE_MEGATRON_LM
-    (accelerate/utils/launch.py), which AcceleratorState turns into DistributedType.MEGATRON_LM."""
     launch = sys.modules["unsloth.fsdp2_launch"]
     monkeypatch.setenv("ACCELERATE_USE_MEGATRON_LM", "true")
     with pytest.raises(RuntimeError, match = "Megatron-LM"):
@@ -134,7 +124,7 @@ def test_xla_off_switch_and_cpu_runs_are_not_refused(native, monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     assert launch.native_backend_conflicts(uses_cpu = True) == []
     assert [t for t, _, _ in launch.native_backend_conflicts()] == ["MULTI_XPU"]
-    # A ParallelismConfig env that is a plain shard over every rank is what native FSDP2 does.
+    # A ParallelismConfig plain shard over every rank is what native FSDP2 does.
     monkeypatch.setenv("ACCELERATE_USE_PARALLELISM_CONFIG", "true")
     monkeypatch.setenv("PARALLELISM_CONFIG_DP_SHARD_SIZE", "2")
     assert "PARALLELISM_CONFIG" not in [t for t, _, _ in launch.native_backend_conflicts()]

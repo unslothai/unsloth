@@ -38,7 +38,7 @@ def _instrument():
     send, backward = PipelineStage.get_fwd_send_ops, PipelineStage.backward_one_chunk
 
     def pending(self):
-        # Chunks whose backward has not run: fwd_cache (torch 2.10 - 2.14) or _forward_chunk_states (2.15).
+        # Chunks awaiting backward: fwd_cache (torch 2.10 - 2.14) or _forward_chunk_states (2.15).
         cache = self.__dict__.get("fwd_cache")
         return self.__dict__.get("_forward_chunk_states", {}) if cache is None else cache
 
@@ -290,9 +290,7 @@ def test_pp2_variable_length_keeps_one_built_schedule():
 
 
 def _fake_layout(monkeypatch, native_release):
-    """A PipelineStage without fwd_cache (torch 2.15 layout), optionally with release_fwd_send_outputs."""
     from torch.distributed.pipelining import PipelineStage
-
     ppn._torch_keeps_sent_outputs.cache_clear()
     if native_release:
         monkeypatch.setattr(
@@ -302,7 +300,6 @@ def _fake_layout(monkeypatch, native_release):
         for cls in PipelineStage.__mro__:
             if "release_fwd_send_outputs" in cls.__dict__:
                 monkeypatch.delattr(cls, "release_fwd_send_outputs")
-        # __init__s that no longer create fwd_cache.
         for cls in PipelineStage.__mro__:
             code = getattr(cls.__dict__.get("__init__"), "__code__", None)
             if code is not None and "fwd_cache" in code.co_names:
@@ -311,8 +308,6 @@ def _fake_layout(monkeypatch, native_release):
 
 @pytest.mark.parametrize("native_release", [True, False])
 def test_stage_without_fwd_cache_keeps_torch_stage(monkeypatch, native_release):
-    """torch 2.15 removed PipelineStage.fwd_cache (and frees sent outputs itself): GPipe / 1F1B training stages
-    fall back to torch's own PipelineStage instead of _FreeingStage."""
     from torch.distributed.pipelining import PipelineStage, Schedule1F1B, ScheduleGPipe
 
     _fake_layout(monkeypatch, native_release)
@@ -327,7 +322,6 @@ def test_stage_without_fwd_cache_keeps_torch_stage(monkeypatch, native_release):
 
 
 def test_freeing_stage_without_fwd_cache_sends_unchanged(monkeypatch):
-    """A _FreeingStage on a stage with no fwd_cache returns torch's send ops untouched (no AttributeError)."""
     from torch.distributed.pipelining import PipelineStage
 
     ops = [types.SimpleNamespace(tensor = torch.ones(2, 3))]

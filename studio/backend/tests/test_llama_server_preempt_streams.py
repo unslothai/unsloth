@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Park notices through the production stream readers (aiter_sse_lines lines, raw bytes, sync text)
-and the recurrent-row wait grace."""
-
 from __future__ import annotations
 
 import asyncio
@@ -73,8 +70,6 @@ def _run_lines(
     sse_lines = True,
     **kw,
 ):
-    """The OpenAI / Anthropic / Responses relays: aiter_sse_lines over a real httpx.Response."""
-
     async def run():
         resp = httpx.Response(200, stream = _TimedBytes(now, chunks))
         out = []
@@ -92,8 +87,6 @@ def _run_lines(
 
 
 def _run_bytes(now, chunks, deadline, **kw):
-    """The /v1/completions relay: raw bytes."""
-
     async def run():
         resp = httpx.Response(200, stream = _TimedBytes(now, chunks))
         out = []
@@ -137,8 +130,7 @@ def _run_sync(
         return "".join(LlamaCppBackend._iter_text_cancellable(resp, first_token_deadline = deadline))
 
 
-# A park before the first token with realistic socket splits: a notice cut mid-word, CRLF endings,
-# seven keepalives past a 10 s first-token deadline, then the resume and the first token.
+# Park before first token: split notices, CRLF, keepalives past a 10 s deadline, then resume.
 _PARKED_WIRE = (
     [(5.0, ": pree"), (5.0, "mpted\r\n\r\n")]
     + [
@@ -187,7 +179,7 @@ class TestByteAndSyncReaders:
 
     @pytest.mark.parametrize("reader", ["bytes", "sync"])
     def test_partial_notice_is_not_output(self, clock, reader):
-        # Idle from 1 s to 100 s, then a notice still arriving: the stall clock keeps running.
+        # A notice still arriving does not stop the stall clock.
         wire = [(1.0, _data("a")), (100.0, ": preemp"), (125.0, "ted\n\n"), (126.0, _data("b"))]
         run = _run_bytes if reader == "bytes" else _run_sync
         with pytest.raises(httpx.ReadTimeout, match = "mid-response"):
@@ -195,8 +187,7 @@ class TestByteAndSyncReaders:
 
     @pytest.mark.parametrize("reader", ["lines", "sync"])
     def test_prefill_renewal_does_not_count_an_earlier_park_twice(self, clock, reader):
-        # 100 s parked, then prefill progress renews the deadline to 112 s; at 170 s it has expired
-        # (before: 112 + 100 parked seconds = 212 s).
+        # Renewed deadline is 112 s; adding the 100 s parked again would wrongly give 212 s.
         wire = [
             (1.0, ": preempted\n\n"),
             (50.0, ": preempt-keepalive\n\n"),
@@ -259,7 +250,7 @@ def _hybrid(
     hybrid = True,
 ):
     return types.SimpleNamespace(
-        # A pid of its own: an object() id can be reused by another test's leaked stream count.
+        # Unique pid: an object() id can be reused by another test's leaked stream count.
         _process = types.SimpleNamespace(pid = next(_FAKE_PIDS)),
         _port = 8080,
         _kv_resident_seqs_planned = resident,
@@ -326,7 +317,6 @@ class TestRowWaitGrace:
     @pytest.mark.parametrize("reader", ["lines", "sync"])
     def test_queued_stream_outlives_the_first_token_deadline(self, clock, reader):
         backend = _hybrid(resident = 1)
-        # No notice while it waits for the only row: a ping, then its first token at 201 s.
         wire = [(5.0, ": ping\n\n"), (200.0, ": ping\n\n"), (201.0, _data("ok"))]
 
         def run():
@@ -381,8 +371,6 @@ def test_open_stream_counts_the_stream_and_grants_the_row_wait(monkeypatch):
 
 @pytest.mark.parametrize("behind", [True, False])
 def test_silent_row_wait_gets_no_socket_ceiling_on_the_first_read(clock, monkeypatch, behind):
-    """Responses / Anthropic relays read without prefill tracking; a silent row wait must not hit the
-    finite first-read socket timeout while its logical grace is still running."""
     ceilings = []
     monkeypatch.setattr(
         inference_mod, "_set_stream_response_read_timeout", lambda resp, s: ceilings.append(s)

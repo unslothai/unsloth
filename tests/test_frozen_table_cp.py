@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Context parallelism refuses n-gram lookup table models: a shard would hash without the previous tokens."""
-
 import os
 import sys
 import types
@@ -19,8 +17,7 @@ from unsloth import context_parallel as cp  # noqa: E402
 
 @pytest.fixture(autouse = True)
 def _restore_environ():
-    # ftp.load sets UNSLOTH_FROZEN_TABLE / UNSLOTH_IS_PRESENT / UNSLOTH_ZOO_DISABLE_GPU_INIT in this process; restore
-    # them so later tests (and the subprocesses they spawn) see the session's own environment.
+    # ftp.load sets UNSLOTH_* env vars; restore for later tests.
     keys = ("UNSLOTH_FROZEN_TABLE", "UNSLOTH_IS_PRESENT", "UNSLOTH_ZOO_DISABLE_GPU_INIT")
     saved = {k: os.environ.get(k) for k in keys}
     yield
@@ -40,7 +37,6 @@ def test_cp_refuses_ngram_tables(key):
     model = types.SimpleNamespace(config = config)
     with pytest.raises(NotImplementedError, match = "n-gram lookup tables"):
         cp._check_cp_model(model, 2, "ulysses")
-    # Flip: without the guard the refusal (if any) is about something else.
     saved = cp._ngram_table_blocker
     cp._ngram_table_blocker = lambda c: None
     try:
@@ -68,6 +64,4 @@ def test_a_sequence_shard_hashes_different_ngram_ids(tmp_path):
     whole, half = calls[0][1], calls[1][1]
     tail = whole[:, ftp.SEQ // 2 :]
     assert tail.shape == half.shape
-    assert not torch.equal(
-        tail, half
-    )  # the first n-gram windows of the shard miss the previous tokens
+    assert not torch.equal(tail, half)

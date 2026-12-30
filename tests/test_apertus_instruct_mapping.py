@@ -1,4 +1,4 @@
-"""Each 3-tuple's upstream must be the key's own variant; Apertus Instruct pointed at the base repo."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import os
 

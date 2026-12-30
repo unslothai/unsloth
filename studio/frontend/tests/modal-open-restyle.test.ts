@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * Radix writes to <body> on every modal open. Each rule pinned here turned
- * one of those writes into a full page restyle (~160-185ms at ~15K elements).
- */
+/** Each pinned rule turned a Radix <body> write on modal open into a full page restyle. */
 
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
@@ -12,7 +9,6 @@ import test from "node:test";
 
 import { readSrcAsync } from "./helpers/kit.ts";
 
-/** [selector, declarations] of each innermost rule. */
 function rules(css: string): [string, string][] {
   const bare = css.replace(/\/\*[\s\S]*?\*\//g, "");
   return [...bare.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => [

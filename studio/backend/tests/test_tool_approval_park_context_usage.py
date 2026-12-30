@@ -1,19 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A GGUF run waiting on a tool approval keeps its llama-server slot parked.
-
-The tool loop sends a ``context_usage`` meter frame between the gated ``tool_start`` and the wait
-for the user's decision. That frame is not the answer: the slot must stay parked until a real
-answer (``status`` / ``tool_end``) arrives, or every open approval prompt holds a slot.
-"""
+"""context_usage is not the approval answer: the slot stays parked until status or tool_end."""
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from auth.authentication import get_current_subject
-from core.inference import llama_admission
 from core.inference.llama_admission import LlamaAdmissionLease
 import routes.inference as inference_route
 from .llama_backend_double import FakeLlamaCppBackend
@@ -39,8 +33,6 @@ def lease_log(monkeypatch):
         log.append("unpark")
         return real_unpark(self)
 
-    # Park budget is sized from the host's executor; pin it so the test does not depend on CPU count.
-    monkeypatch.setattr(llama_admission, "_max_parked", lambda capacity: 4)
     monkeypatch.setattr(LlamaAdmissionLease, "park", park)
     monkeypatch.setattr(LlamaAdmissionLease, "unpark_async", unpark_async)
     monkeypatch.setattr(LlamaAdmissionLease, "unpark", unpark)
@@ -117,5 +109,4 @@ def test_context_meter_before_the_wait_does_not_take_the_slot_back(monkeypatch, 
     assert "unpark" not in lease_log[park:wait], (
         "the slot was taken back before the user answered: " + repr(lease_log)
     )
-    # The answer (status / tool_end) takes the slot back.
     assert "unpark" in lease_log[wait:], lease_log

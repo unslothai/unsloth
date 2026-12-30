@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""AMD_SERIALIZE_COPY=3 default for Windows ROCm processes (same seed, same image). CPU only, no torch import."""
-
 from __future__ import annotations
 
 import ast
@@ -62,7 +60,7 @@ def test_shell_override_is_preserved():
 
 
 def test_main_applies_it_before_torch():
-    """main.py calls the helper at module scope, before its first torch import (children inherit os.environ)."""
+    """Must run before the first torch import; children inherit os.environ."""
     src = (Path(__file__).resolve().parent.parent / "main.py").read_text(encoding = "utf-8")
     tree = ast.parse(src)
     call_line = torch_line = None

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Masked terminal password prompt: echo, editing, re-prompt validation and the should-prompt gate."""
-
 from __future__ import annotations
 
 import io
@@ -19,7 +17,7 @@ from auth import terminal_prompt as tp  # noqa: E402
 
 
 def _fake_getch(keys):
-    """Yields one key per _getch() call; a multi-char item is a paste burst in one read."""
+    """A multi-char item is a paste burst in one read."""
     it = iter(keys)
 
     def getch():
@@ -99,7 +97,7 @@ def test_reader_windows_key_prefix_is_ignored(monkeypatch):
 
 
 def test_reader_holds_raw_mode_once_for_whole_line(monkeypatch):
-    # cbreak/no-echo must span the whole line: toggling per key echoes keystrokes in the gap.
+    # Raw mode must span the whole line: toggling per key echoes keystrokes in the gap.
     events = []
 
     class _SpyRawMode:
@@ -314,7 +312,6 @@ def test_resolve_supplied_password_literal_beats_env(monkeypatch):
 
 
 def test_resolve_supplied_password_stdin_beats_env(monkeypatch):
-    # `--password -` reads stdin and short-circuits, so a set env var does not win.
     import io
 
     monkeypatch.setenv(tp.SUPPLIED_PASSWORD_ENV, "env-secret-pw")
@@ -346,7 +343,7 @@ def test_a_raw_exposed_bind_prompts_when_a_terminal_is_attached():
 
 
 def test_a_raw_exposed_bind_stays_silent_without_a_terminal():
-    """Headless raw binds stay silent and keep their deadline; downstream logic assumes a public URL."""
+    """Headless raw binds keep their deadline; downstream logic assumes a public URL."""
     from auth.terminal_prompt import should_prompt_password_change
     for stdin_tty, stderr_tty in ((False, False), (True, False), (False, True)):
         assert (
@@ -362,7 +359,6 @@ def test_a_raw_exposed_bind_stays_silent_without_a_terminal():
 
 
 def test_a_loopback_launch_is_untouched():
-    """Plain `unsloth studio` must be completely unaffected."""
     from auth.terminal_prompt import should_prompt_password_change
     assert (
         should_prompt_password_change(
@@ -391,7 +387,6 @@ def test_an_already_changed_password_never_prompts():
 
 
 def test_the_default_keeps_old_callers_tunnel_only():
-    """bind_is_exposed defaults False, so an old caller behaves as before."""
     from auth.terminal_prompt import should_prompt_password_change
     assert (
         should_prompt_password_change(
@@ -405,7 +400,7 @@ def test_the_default_keeps_old_callers_tunnel_only():
 
 
 def test_the_prompt_banner_does_not_claim_the_internet_for_a_lan_bind(monkeypatch):
-    """A LAN bind is not the public internet; saying so falsely trains people to ignore the banner."""
+    """A LAN bind must not be called the public internet, or users learn to ignore the banner."""
     import io
 
     from auth import terminal_prompt
@@ -416,7 +411,7 @@ def test_the_prompt_banner_does_not_claim_the_internet_for_a_lan_bind(monkeypatc
     monkeypatch.setattr(terminal_prompt, "_read_password", _no_input)
 
     out = io.StringIO()
-    # The read aborts immediately; fine, the banner is written before any read.
+    # The banner is written before any read, so aborting the read is fine.
     terminal_prompt.prompt_for_password_change(
         min_length = 8,
         is_current_password = lambda _c: False,

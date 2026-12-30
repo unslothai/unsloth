@@ -18,6 +18,8 @@ import _launch_plan_harness as H  # noqa: E402
 
 import core.inference.llama_cpp as lc  # noqa: E402
 
+pytestmark = pytest.mark.xdist_group("moe_cache_thin_cpu_share")
+
 
 @pytest.mark.parametrize(
     "share, link, threads, max_share, expected",
@@ -69,6 +71,7 @@ CELLS = {
 
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
+    H.needs_fork()
     root = tmp_path_factory.mktemp("moe_cache_thin_share")
     out = root / "plan.json"
     pat = "^(" + "|".join(c.replace("|", r"\|") for c in CELLS.values()) + ")$"

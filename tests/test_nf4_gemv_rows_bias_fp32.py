@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""The NF4 rows GEMV adds a bias to its fp32 sums before the single cast, as F.linear does: an fp16 sum that
-only fits once the bias is added stays finite. Runs the real kernels in Triton's CPU interpreter, in a fresh
-interpreter that loads nf4_gemv.py from this checkout (no GPU, no unsloth import)."""
-
 import json
 import os
 import subprocess
@@ -77,7 +73,7 @@ def test_rows_gemv_adds_the_bias_before_rounding():
     assert proc.returncode == 0, proc.stdout[-4000:] + proc.stderr[-8000:]
     skipped = [l for l in proc.stdout.splitlines() if l.startswith("SKIP ")]
     if skipped:
-        # Triton 3.9 interpreter rejects the kernel's scalar-masked loads (with or without a bias).
+        # Triton 3.9 interpreter rejects the kernel's scalar-masked loads.
         pytest.skip(
             reason = "this Triton's CPU interpreter cannot run the rows kernel: " + skipped[0][5:]
         )

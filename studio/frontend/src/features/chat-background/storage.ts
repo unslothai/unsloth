@@ -21,7 +21,7 @@ let account = "";
 let revision = 0;
 let patchRevision = 0;
 let committed: ChatBackgroundValue | null = null;
-// Kept with the image it describes: another tab can replace the stored one while this one still shows its own.
+// Kept with its image: another tab can replace the stored one.
 let committedSha: string | null = null;
 let writes: Promise<unknown> = Promise.resolve();
 let hydration: Promise<void> | undefined;
@@ -93,6 +93,33 @@ function currentDatabase() {
 	}
 	return database;
 }
+/** WebKit drops a stored Blob's bytes when its row is rewritten, so hold a copy. */
+async function ownCopy(stored: unknown): Promise<Blob | null> {
+	if (!(stored instanceof Blob)) return null;
+	const agent = typeof navigator === "undefined" ? "" : (navigator.userAgent ?? "");
+	if (!/AppleWebKit/.test(agent) || /Chrom(e|ium)\//.test(agent)) return stored;
+	return stored.arrayBuffer().then(
+		(bytes) => new Blob([bytes], { type: stored.type }),
+		() => stored,
+	);
+}
+/** A closing page can drop its last database write, so a patch is also kept here until it is stored. */
+function keepUnsaved(value: ChatBackgroundValue | null) {
+	try {
+		const key = `${account}:unsaved`;
+		if (value) localStorage.setItem(key, JSON.stringify(sanitizeAdjustments(value)));
+		else localStorage.removeItem(key);
+	} catch {
+		// Storage can be blocked or full.
+	}
+}
+function readUnsaved(): Partial<BackgroundAdjustments> | null {
+	try {
+		return JSON.parse(localStorage.getItem(`${account}:unsaved`) ?? "null");
+	} catch {
+		return null;
+	}
+}
 export function hydrateBackground(): Promise<void> {
 	const db = currentDatabase();
 	if (!hydration) {
@@ -100,15 +127,16 @@ export function hydrateBackground(): Promise<void> {
 		hydration = db
 			.table("backgrounds")
 			.get("current")
-			.then((row) => {
+			.then(async (row) => {
+				const blob = await ownCopy(row?.value?.blob);
 				if (ticket !== revision) return;
-				committed =
-					row?.value?.blob instanceof Blob
-						? { ...sanitizeAdjustments(row.value), blob: row.value.blob }
-						: null;
+				committed = blob ? { ...sanitizeAdjustments(row.value), blob } : null;
 				committedSha =
 					committed && typeof row?.sha256 === "string" ? row.sha256 : null;
 				useBackgroundStore.setState({ value: committed, ready: true });
+				const unsaved = readUnsaved();
+				if (unsaved) patchBackground(unsaved);
+				await writes;
 			})
 			.catch(() => {
 				if (ticket === revision)
@@ -140,6 +168,7 @@ async function persist(
 	if (optimistic) {
 		patchRevision = ticket;
 		useBackgroundStore.setState({ value, error: null });
+		keepUnsaved(value);
 	}
 	const write = writes.then(async () => {
 		// A patch is skipped only for a newer patch: both keep the image and its sha256.
@@ -161,17 +190,21 @@ async function persist(
 	writes = write.catch(() => undefined);
 	try {
 		await write;
-		if (ticket === revision)
+		if (ticket === revision) {
+			keepUnsaved(null);
 			useBackgroundStore.setState({ value, error: null, ready: true });
+		}
 		if (!fromServer) onLocalChange?.();
 		return true;
 	} catch {
-		if (ticket === revision)
+		if (ticket === revision) {
+			keepUnsaved(null);
 			useBackgroundStore.setState({
 				value: committed,
 				error: "storage",
 				ready: true,
 			});
+		}
 		return false;
 	}
 }

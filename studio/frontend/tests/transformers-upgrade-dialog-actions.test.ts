@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// For custom-code models the fallback is the only 4-bit path, so it is offered next to Install.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -13,18 +11,13 @@ import {
 import type { TransformersUpgradeInfo } from "../src/features/transformers-upgrade/types.ts";
 
 const INSTALLABLE: TransformersUpgradeInfo = {
-  // biome-ignore lint/style/useNamingConvention: API schema
   model_type: "muse_glimmer",
-  // biome-ignore lint/style/useNamingConvention: API schema
   pypi_version: "5.15.0",
-  // biome-ignore lint/style/useNamingConvention: API schema
   supported_in_pypi: true,
-  // biome-ignore lint/style/useNamingConvention: API schema
   supported_in_main: true,
 };
 const DEV_ONLY: TransformersUpgradeInfo = {
   ...INSTALLABLE,
-  // biome-ignore lint/style/useNamingConvention: API schema
   supported_in_pypi: false,
 };
 
@@ -91,7 +84,6 @@ test("an upgrade no transformers ships at all offers only Cancel", () => {
   const actions = upgradeDialogActions({
     upgrade: {
       ...DEV_ONLY,
-      // biome-ignore lint/style/useNamingConvention: API schema
       supported_in_main: false,
     },
     phase: "consent",
@@ -109,7 +101,6 @@ test("an upgrade no transformers ships at all offers only Cancel", () => {
 test("a main-only architecture installs transformers main after consent", () => {
   const upgrade: TransformersUpgradeInfo = {
     ...DEV_ONLY,
-    // biome-ignore lint/style/useNamingConvention: API schema
     main_version: "5.19.0.dev0",
   };
   const actions = upgradeDialogActions({
@@ -127,7 +118,6 @@ test("a main-only architecture installs transformers main after consent", () => 
 test("a released version wins over main", () => {
   const upgrade: TransformersUpgradeInfo = {
     ...INSTALLABLE,
-    // biome-ignore lint/style/useNamingConvention: API schema
     main_version: "5.19.0.dev0",
   };
   const actions = upgradeDialogActions({

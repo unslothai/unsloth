@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Frontend source is sliced verbatim into node --experimental-strip-types harnesses."""
-
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -21,7 +20,7 @@ WORKDIR = Path(__file__).resolve().parents[2]
 
 
 def source_path(relative_path: str) -> Path:
-    """Locate a studio source both in this repo and in a vendored checkout."""
+    """The source may live in this repo or a vendored checkout."""
     direct = WORKDIR / relative_path
     if direct.exists():
         return direct
@@ -33,7 +32,7 @@ def read(path: Path) -> str:
 
 
 def require_code_anchor(marker: str, role: str) -> None:
-    """Slice anchors must be code: rewording a comment breaks the slice without changing any behaviour."""
+    """Anchors must be code: rewording a comment would break the slice."""
     if marker.lstrip().startswith(("//", "/*", "{/*")):
         raise AssertionError(
             f"{role} anchor is a comment, so rewording it breaks this test: {marker!r}"
@@ -41,7 +40,6 @@ def require_code_anchor(marker: str, role: str) -> None:
 
 
 def slice_between(text: str, start_marker: str, end_marker: str) -> str:
-    """The source from ``start_marker`` up to (not including) ``end_marker``."""
     require_code_anchor(start_marker, "start")
     require_code_anchor(end_marker, "end")
     start = text.index(start_marker)
@@ -49,8 +47,18 @@ def slice_between(text: str, start_marker: str, end_marker: str) -> str:
     return text[start:end]
 
 
+_PLAIN_FIELD = re.compile(
+    r"""^  (\w+): (?:null|true|false|-?\d+|\[\]|\{\}|"[^"\n]*"),$""", re.MULTILINE
+)
+
+
+def store_defaults(store: str, reducers: str) -> str:
+    reads = set(re.findall(r"\bstate\.(\w+)", reducers))
+    initial = slice_between(store, "create<ChatRuntimeStore>(", "\n  setCheckpoint: ")
+    return "\n".join(m[0] for m in _PLAIN_FIELD.finditer(initial) if m[1] in reads)
+
+
 def require_node(sources: Iterable[Path]) -> None:
-    """Skip unless node can strip types and every sliced source is present."""
     if shutil.which("node") is None:
         pytest.skip("node not available")
     for path in sources:
@@ -72,7 +80,6 @@ def run_harness(
     script: str,
     sources: Sequence[Path] = (),
 ) -> dict:
-    """Runs the harness and parses its last stdout line; given sources, helpers it needs are sliced in."""
     if sources:
         harness_source = resolve_dependencies(harness_source, tuple(sources))
     temp_root.mkdir(parents = True, exist_ok = True)

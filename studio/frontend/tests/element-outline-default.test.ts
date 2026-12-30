@@ -18,7 +18,6 @@ const hex = (value: string): [number, number, number, number] => [
 ];
 
 test("theme borders map onto the slider's foreground mix", () => {
-  // Standard light #e5e5e5 on #fefefd, dark #3a3a3a on #181818.
   assert.equal(
     outlineStrength(hex("#e5e5e5"), hex("#fefefd"), hex("#0f1114")),
     10,
@@ -27,12 +26,10 @@ test("theme borders map onto the slider's foreground mix", () => {
     outlineStrength(hex("#3a3a3a"), hex("#181818"), hex("#fcfcfc")),
     15,
   );
-  // Blueberry light: a tinted border still lands on its strength.
   assert.equal(
     outlineStrength(hex("#abb0c5"), hex("#f6f7fc"), hex("#1c2140")),
     33,
   );
-  // A translucent border is composited over the background first.
   assert.equal(
     outlineStrength([15, 17, 20, 0.09], hex("#fefefd"), hex("#0f1114")),
     9,

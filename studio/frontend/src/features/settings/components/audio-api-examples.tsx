@@ -134,7 +134,7 @@ export function AudioApiExamples({
     if (!showHeading || scrollTarget !== "api-keys-audio-api") return;
     const section = sectionRef.current;
     if (!section) return;
-    // Consumed only after the user scrolls: clearing it re-runs this effect, whose cleanup stops the pinning.
+    // Consume only after the user scrolls: clearing it re-runs this effect and stops the pinning.
     const pin = () => section.scrollIntoView({ block: "start" });
     const observer = new ResizeObserver(pin);
     observer.observe(section.parentElement ?? section);
@@ -164,7 +164,6 @@ export function AudioApiExamples({
       (settings) => !cancelled && setAutoSwitch(settings.enabled),
       () => undefined,
     );
-    // The Model auto-switch switch sits in this same tab.
     const unsubscribe = subscribeOpenAIAutoSwitchSettings((settings) =>
       setAutoSwitch(settings.enabled),
     );
@@ -267,7 +266,6 @@ export function AudioApiExamples({
       <div className="@container">
         <div className="grid grid-cols-1 items-start gap-3 @[34rem]:grid-cols-3">
           <ExampleField label={t("settings.apiKeys.exampleKind")}>
-            {/* One picker for the tabs and the workflows that used to sit in a second row. */}
             <Select value={example} onValueChange={pickExample}>
               <SelectTrigger
                 aria-label={t("settings.apiKeys.exampleKind")}
@@ -276,7 +274,6 @@ export function AudioApiExamples({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent align="start">
-                {/* Grouped too, so these line up with the workflow items. */}
                 <SelectGroup>
                   {AUDIO_API_TABS.filter((id) => id !== "workflows").map(
                     (id) => (

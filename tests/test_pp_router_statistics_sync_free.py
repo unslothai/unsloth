@@ -32,7 +32,7 @@ def test_unmasked_counts_equal_bincount(case):
     assert counts.sum().item() == sum(x.shape[0] for x in logits) * k
 
 
-# Not torch.cuda.is_available(): the CUDA spoof other suites install answers True on a CPU runner.
+# Not torch.cuda.is_available(): other suites' CUDA spoof answers True on CPU runners.
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs a GPU")
 def test_unmasked_statistics_do_not_sync():
     print("pp_native from", pp_native.__file__)

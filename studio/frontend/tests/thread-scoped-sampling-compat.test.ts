@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Snapshots are re-sanitised on every open. Falsy values (temperature 0, topK -1, empty
-// prompt) are deliberate, so fallbacks must use ?? not || or truthiness guards.
+// Falsy values are deliberate: use ??, never ||.
 
 import assert from "node:assert/strict";
 import { register } from "node:module";

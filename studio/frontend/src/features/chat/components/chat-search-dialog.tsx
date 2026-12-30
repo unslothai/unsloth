@@ -31,6 +31,7 @@ import {
 import type { ShortcutId } from "@/features/settings/lib/keyboard-shortcuts";
 import { type TranslationKey, useT } from "@/i18n";
 import { MessageCircleIcon, TestTubeOutlineIcon, TrashIcon } from "@/lib/hugeicons-derived";
+import { buildBeside, buildEnd, useBuilt } from "@/lib/build-later";
 import { cn } from "@/lib/utils";
 import {
   Cancel01Icon,
@@ -55,12 +56,14 @@ import { foldSearchText, searchHaystack } from "@/lib/search-match";
 import { useNavigate } from "@tanstack/react-router";
 import { Command as CommandPrimitive } from "cmdk";
 import { GitBranchIcon, type LucideIcon } from "lucide-react";
+import { flushSync } from "react-dom";
 import {
   type KeyboardEvent,
   type ReactNode,
+  memo,
   useCallback,
   useDeferredValue,
-  useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -85,6 +88,7 @@ import {
   libraryTime,
   useChatSearchSources,
 } from "../hooks/use-chat-search-sources";
+import { useUnloadedChatMatches } from "../hooks/use-unloaded-chat-matches";
 import { useChatSearchStore } from "../stores/chat-search-store";
 import { useChatRowActionsStore } from "../stores/chat-row-actions-store";
 import { usePinnedProjectsStore } from "../stores/pinned-projects-store";
@@ -96,8 +100,10 @@ import {
   type ChatSearchKind,
   type ChatSearchRow,
   type ChatSearchTab,
+  answersSearch,
   filterRows,
   haystackMatches,
+  nearlyAnswersSearch,
   queryTokens,
   recentRows,
   selectVisibleChats,
@@ -105,9 +111,7 @@ import {
   tabStepForKey,
 } from "../utils/chat-search-tabs";
 
-// Mount a few rows during the open animation; the rest follow once it settles.
-const INITIAL_ROW_COUNT = 24;
-const FULL_ROW_REVEAL_MS = 220;
+const LATER_ROWS = { first: 24, turn: "text" } as const;
 
 type WhenKey = "today" | "pastWeek" | "pastMonth" | "older";
 
@@ -179,6 +183,7 @@ interface MenuEntry {
 }
 
 const SEARCH_SURFACE = ".chat-search-surface";
+const NO_CHATS: ChatSearchItem[] = [];
 
 export function ChatSearchDialog() {
   const t = useT();
@@ -206,7 +211,6 @@ export function ChatSearchDialog() {
   const deferredQuery = useDeferredValue(query);
   // The deferred value must not hold a previous filter over a reopened dialog.
   const activeQuery = query === "" ? "" : deferredQuery;
-  const [rowLimit, setRowLimit] = useState(INITIAL_ROW_COUNT);
   const [menuKey, setMenuKey] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const actionsFor = useChatRowActionsStore((s) => s.actionsFor);
@@ -242,7 +246,6 @@ export function ChatSearchDialog() {
       setMoved(false);
       setSelected("");
       setMenuKey(null);
-      setRowLimit(INITIAL_ROW_COUNT);
       setCompactList(
         isCompactChatSearchList(true, otherRows || chatSearchIndexHasRows()),
       );
@@ -253,15 +256,6 @@ export function ChatSearchDialog() {
   ) {
     setCompactList(false);
   }
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const timer = setTimeout(
-      () => setRowLimit(Number.POSITIVE_INFINITY),
-      FULL_ROW_REVEAL_MS,
-    );
-    return () => clearTimeout(timer);
-  }, [isOpen]);
 
   // Only the composer passes: an editor in other fields may chord on Cmd-K.
   useShortcut("searchChats", () => useChatSearchStore.getState().open(), {
@@ -291,6 +285,7 @@ export function ChatSearchDialog() {
         : item;
     });
   }, [items, t]);
+  const unloaded = useUnloadedChatMatches(query, isOpen ? chats : NO_CHATS);
 
   const rowsByKind = useMemo<Record<Exclude<ChatSearchKind, "chats">, Row[]>>(() => {
     const newestChat = new Map<string, number>();
@@ -330,8 +325,15 @@ export function ChatSearchDialog() {
   }, [projects, threads, sources, cachedRows, localRows, navigate, t]);
 
   const matchAll = useCallback(
-    (search: string): Record<ChatSearchKind, Row[]> => ({
-      chats: selectVisibleChats(chats, search).flatMap((tier) =>
+    (
+      search: string,
+      answers = nearlyAnswersSearch,
+    ): Record<ChatSearchKind, Row[]> => ({
+      chats: selectVisibleChats(
+        chats,
+        search,
+        answers(unloaded.answer, search) ? unloaded.answer : undefined,
+      ).flatMap((tier) =>
         tier
           .map((item) => chatRow(item, t, navigate))
           .sort((a, b) => b.time - a.time),
@@ -345,7 +347,7 @@ export function ChatSearchDialog() {
         search,
       ),
     }),
-    [chats, rowsByKind, t, navigate],
+    [chats, unloaded.answer, rowsByKind, t, navigate],
   );
   const matched = useMemo(() => matchAll(activeQuery), [matchAll, activeQuery]);
 
@@ -362,7 +364,7 @@ export function ChatSearchDialog() {
     queried: boolean,
   ): { heading?: string; rows: Row[] }[] =>
     tab !== "all"
-      ? [{ rows: rows[tab].slice(0, rowLimit) }]
+      ? [{ rows: rows[tab] }]
       : queried
         ? CHAT_SEARCH_KINDS.map((kind) => ({
             heading: t(`shell.search.tabs.${kind}`),
@@ -457,10 +459,14 @@ export function ChatSearchDialog() {
   };
 
   const activate = (row: Row) => {
-    // The list can trail the input by a render; only open rows the live query matches.
-    if (query === activeQuery) return go(row.open)();
-    const live = matchAll(query);
-    if (live[row.kind].some((match) => match.key === row.key)) return go(row.open)();
+    // The list can trail the input; only open rows the live query matches.
+    if (query === activeQuery && !unloaded.loading) return go(row.open)();
+    const live = matchAll(query, answersSearch);
+    const inRows = (rows: Record<ChatSearchKind, Row[]>) =>
+      rows[row.kind].some((match) => match.key === row.key);
+    if (inRows(live)) return go(row.open)();
+    // An older chat waits for the server's answer to the live query.
+    if (inRows(matchAll(query))) return;
     if (moved) return;
     const first = groupsFor(live, queryTokens(query).length > 0).find(
       (group) => group.rows.length > 0,
@@ -468,6 +474,22 @@ export function ChatSearchDialog() {
     if (first) go(first.open)();
     else if (showActions) go(() => void triggerShortcut(visibleActions[0].id))();
   };
+
+  const latest = useRef({ activate, openMenu });
+  useLayoutEffect(() => {
+    latest.current = { activate, openMenu };
+  });
+  const calls = useMemo<RowCalls>(
+    () => ({
+      activate: (row) => latest.current.activate(row),
+      openMenu: (key) => {
+        setSelected(key);
+        setMoved(true);
+        latest.current.openMenu(key);
+      },
+    }),
+    [],
+  );
 
   const switchTab = (next: ChatSearchTab) => {
     setTab(next);
@@ -486,12 +508,13 @@ export function ChatSearchDialog() {
     switchTab(next);
   };
 
+  const chatsLoading = loading || unloaded.loading;
   const loadingByTab: Record<ChatSearchTab, boolean> = {
-    chats: loading,
+    chats: chatsLoading,
     projects: !projectsLoaded,
     files: !sources.ready,
     models: !downloadedReady || !sources.ready,
-    all: loading || !projectsLoaded || !sources.ready || !downloadedReady,
+    all: chatsLoading || !projectsLoaded || !sources.ready || !downloadedReady,
   };
   const sourceLoading = loadingByTab[tab];
   const emptyText = sourceLoading
@@ -520,6 +543,12 @@ export function ChatSearchDialog() {
         onValueChange={setSelected}
         onKeyDown={(e) => {
           if (NAVIGATION_KEYS.has(e.key)) setMoved(true);
+          // cmdk moves among the rows that are built.
+          const list = e.currentTarget;
+          if (e.key === "End" || (e.key === "ArrowDown" && e.metaKey)) flushSync(() => buildEnd(list));
+          else if (e.key.startsWith("Arrow") || e.ctrlKey) {
+            flushSync(() => buildBeside(list.querySelector("[cmdk-item][aria-selected=true]")));
+          }
           if (e.key === "Enter" && e.altKey && current) {
             // cmdk skips its own Enter handling once the event is prevented.
             e.preventDefault();
@@ -608,44 +637,29 @@ export function ChatSearchDialog() {
                   heading={group.heading}
                   className="p-0"
                 >
-                  {group.rows.map((row) => {
+                  {group.rows.map((row, index) => {
                     const when = row.meta ?? t(`shell.search.when.${whenKey(row.time)}`);
+                    const menuOpen = menuKey === row.key;
                     return (
-                      <CommandPrimitive.Item
+                      <ResultRow
                         key={row.key}
-                        value={row.key}
-                        onSelect={() => activate(row)}
-                        onContextMenu={(e) => {
-                          e.preventDefault();
-                          setSelected(row.key);
-                          setMoved(true);
-                          openMenu(row.key);
-                        }}
-                        className={ROW_CLASS}
-                      >
-                        <RowGlyph icon={row.icon} />
-                        <span className="min-w-0 flex-1 truncate text-ui-14">
-                          {row.title}
-                        </span>
-                        <span
-                          className={cn(
-                            "shrink-0 text-ui-12 text-muted-foreground",
-                            (current === row.key || menuKey === row.key) && "invisible",
-                          )}
-                        >
-                          {when}
-                        </span>
-                        {(current === row.key || menuKey === row.key) && (
-                          <RowMenu
-                            title={row.title}
-                            subtitle={`${t(`shell.search.kinds.${row.kind}`)} · ${when}`}
-                            entries={menuFor(row)}
-                            open={menuKey === row.key}
-                            onOpenChange={(open) => setMenuKey(open ? row.key : null)}
-                            onCloseFocus={() => inputRef.current?.focus({ preventScroll: true })}
-                          />
-                        )}
-                      </CommandPrimitive.Item>
+                        order={index}
+                        row={row}
+                        when={when}
+                        calls={calls}
+                        menu={
+                          (current === row.key || menuOpen) && (
+                            <RowMenu
+                              title={row.title}
+                              subtitle={`${t(`shell.search.kinds.${row.kind}`)} · ${when}`}
+                              entries={menuFor(row)}
+                              open={menuOpen}
+                              onOpenChange={(open) => setMenuKey(open ? row.key : null)}
+                              onCloseFocus={() => inputRef.current?.focus({ preventScroll: true })}
+                            />
+                          )
+                        }
+                      />
                     );
                   })}
                 </CommandGroup>
@@ -666,7 +680,7 @@ export function ChatSearchDialog() {
             </CommandGroup>
           )}
         </CommandList>
-        <div className="flex items-center gap-5 border-t border-border/40 px-7 py-3 text-ui-12 text-muted-foreground max-sm:hidden">
+        <div className="flex items-center gap-5 border-t border-border/40 px-7 py-3 text-ui-12 text-muted-foreground max-sm:hidden pointer-coarse:hidden">
           <FooterHint label={t("shell.search.footer.close")}>
             <Key>Esc</Key>
           </FooterHint>
@@ -827,6 +841,69 @@ function libraryRow(
   };
 }
 
+interface RowCalls {
+  activate: (row: Row) => void;
+  openMenu: (key: string) => void;
+}
+
+interface ResultRowProps {
+  row: Row;
+  when: string;
+  menu: ReactNode;
+  calls: RowCalls;
+}
+
+/** Rows not near get only their text in idle time, for find in page and screen readers. */
+const ResultRow = memo(function ResultRow({ order, ...result }: ResultRowProps & { order: number }) {
+  const placeholder = useRef<HTMLDivElement>(null);
+  const { row, when, menu, calls } = result;
+  const stage = useBuilt(placeholder, menu ? 0 : order, LATER_ROWS);
+  if (stage === "built") return <BuiltResultRow {...result} />;
+  return (
+    <div
+      ref={placeholder}
+      role="option"
+      aria-selected={false}
+      onClick={() => calls.activate(row)}
+      className={ROW_CLASS}
+    >
+      <span className={GLYPH_CLASS} />
+      {stage === "text" ? (
+        <RowText title={row.title} when={when} />
+      ) : (
+        <span className="text-ui-14">&nbsp;</span>
+      )}
+    </div>
+  );
+});
+
+function RowText({ title, when, hideWhen }: { title: string; when: string; hideWhen?: boolean }) {
+  return (
+    <>
+      <span className="min-w-0 flex-1 truncate text-ui-14">{title}</span>
+      <span className={cn("shrink-0 text-ui-12 text-muted-foreground", hideWhen && "invisible")}>{when}</span>
+    </>
+  );
+}
+
+const BuiltResultRow = memo(function BuiltResultRow({ row, when, menu, calls }: ResultRowProps) {
+  return (
+    <CommandPrimitive.Item
+      value={row.key}
+      onSelect={() => calls.activate(row)}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        calls.openMenu(row.key);
+      }}
+      className={ROW_CLASS}
+    >
+      <RowGlyph icon={row.icon} />
+      <RowText title={row.title} when={when} hideWhen={Boolean(menu)} />
+      {menu}
+    </CommandPrimitive.Item>
+  );
+});
+
 function ActionItem({
   action,
   onSelect,
@@ -854,7 +931,7 @@ function ActionItem({
 const GLYPH_CLASS = "size-[calc(18px*var(--ui-space-scale,1))] shrink-0 text-muted-foreground";
 
 const SHORTCUT_PILL =
-  "inline-flex h-6 min-w-6 shrink-0 items-center justify-center gap-0.5 rounded-full bg-muted px-2 font-sans text-ui-12 text-muted-foreground group-data-selected/row:bg-background group-data-highlighted/dropdown-menu-item:bg-background";
+  "inline-flex pointer-coarse:hidden h-6 min-w-6 shrink-0 items-center justify-center gap-0.5 rounded-full bg-muted px-2 font-sans text-ui-12 text-muted-foreground group-data-selected/row:bg-background group-data-highlighted/dropdown-menu-item:bg-background";
 
 const ALT_KEY =
   typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌥" : "Alt";

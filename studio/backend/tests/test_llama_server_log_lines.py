@@ -200,3 +200,29 @@ def test_coloured_and_timestamp_free_prefixes_keep_their_level(monkeypatch):
         ]
     )._drain_stdout()
     assert _info_lines(log) == [f"[llama-server] {coloured}", f"[llama-server] {bare}"]
+
+
+def test_the_slow_picture_notice_goes_only_while_pictures_are_read_on_the_gpu():
+    on = "0.05.000.000 I mtmd_context: LLAMA_MMPROJ_VISIT: encodes on CUDA0, the projector stays in pinned host memory"
+    ready = "0.40.000.000 I srv  llama_server: server is listening on http://127.0.0.1:8080"
+    no_room = "1.40.000.000 W mtmd_visit_encode: encoding on the CPU, no room: needs 160.00 MiB (said once)"
+    chat = "1.41.000.000 D srv  params_from_: request: W mtmd_visit_encode: encoding on the CPU"
+
+    def reason(*lines):
+        b = _backend(lines)
+        b._mmproj_fallback_reason = "cpu_offload"
+        b._drain_stdout()
+        return b.mmproj_fallback_reason
+
+    assert reason(on, ready) is None
+    assert reason(on, ready, chat) is None
+    assert reason(ready) == "cpu_offload"
+    assert reason(on, ready, no_room) == "cpu_offload"
+    assert reason(ready, on) == "cpu_offload"
+    b = _backend([on, ready])
+    b._mmproj_fallback_reason = "cpu_offload"
+    b._drain_stdout()
+    b._process = None
+    assert b.mmproj_fallback_reason == "cpu_offload"
+    b._process, b._mmproj_fallback_reason = b._mmproj_visit_process, "projector_incompatible"
+    assert b.mmproj_fallback_reason == "projector_incompatible"

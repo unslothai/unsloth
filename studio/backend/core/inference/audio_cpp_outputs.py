@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Stems from a saved separation answer, base64-decoded in chunks from an mmap; json.loads would
-hold ~42 MB of base64 per 180 s stem three times over."""
+"""Decodes stems in chunks from an mmap; json.loads would hold the base64 several times over."""
 
 from __future__ import annotations
 
@@ -26,14 +25,11 @@ NO_STEMS = "The audio runtime returned no stems."
 
 
 class SeparationOutputError(RuntimeError):
-    """The answer has no stem Studio can decode."""
-
     def __init__(self, detail: str = NO_STEMS):
         super().__init__(detail)
 
 
 def _string_end(mm: mmap.mmap, start: int) -> int:
-    """Index of the unescaped quote that closes the JSON string starting at ``start``."""
     pos = start
     while True:
         end = mm.find(b'"', pos)
@@ -61,7 +57,6 @@ def _audio_spans(mm: mmap.mmap) -> list[tuple[int, int]]:
 
 
 def _redacted(mm: mmap.mmap, spans: list[tuple[int, int]]) -> Any:
-    """The document with every audio string replaced by ``"\\u0000span<k>"``, parsed."""
     parts = []
     prev = 0
     for index, (start, end) in enumerate(spans):
@@ -104,8 +99,7 @@ def _span_index(item: dict) -> Optional[int]:
 
 
 def safe_stem_id(raw: Any, taken: set[str]) -> str:
-    """A file-safe id (``[A-Za-z0-9_-]{1,64}``), unique among ``taken`` by a ``_2`` style suffix,
-    ignoring case (Windows and macOS read ``Vocals.wav`` as ``vocals.wav``)."""
+    """Unique ignoring case: Windows and macOS read Vocals.wav as vocals.wav."""
     base = _ID_UNSAFE_RE.sub("_", str(raw or "").strip())[:64] or "stem"
     seen = {item.casefold() for item in taken}
     stem_id = base
@@ -146,7 +140,6 @@ def _decode_span(mm: mmap.mmap, start: int, end: int, dest: Path, chunk: int) ->
 
 
 def riff_info(path: Path) -> dict[str, Any]:
-    """``sample_rate``, ``channels``, ``frames`` from a RIFF/WAVE header; ValueError otherwise."""
     with open(path, "rb") as f:
         header = f.read(12)
         if len(header) < 12 or header[:4] != b"RIFF" or header[8:12] != b"WAVE":
@@ -190,10 +183,7 @@ def extract_named_outputs(
     chunk: int = 4 << 20,
     single_id: Optional[str] = None,
 ) -> list[dict[str, Any]]:
-    """Decode ``named_audio_outputs[*]`` into ``out_dir/<id>.wav``, all or none.
-
-    Top-level ``audio`` is ignored: in a batch answer it repeats the first named output. An s2s
-    answer has only that one, which is saved as ``single_id`` when given."""
+    """All or none. Top-level audio is ignored: in a batch answer it repeats the first named output."""
     json_path = Path(json_path)
     out_dir = Path(out_dir)
     try:

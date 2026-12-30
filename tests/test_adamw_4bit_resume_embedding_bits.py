@@ -205,8 +205,7 @@ print("PROBE " + json.dumps(result))
 
 
 def test_resume_refuses_merging_a_separate_embedding_lr(tmp_path):
-    # Saved at 32 bits with embedding_learning_rate (lr decayed to 0 at the checkpoint), resumed at 8 bits without
-    # it: merging the groups would hand the embedding's base lr to every weight of the decay group.
+    # Merging the groups would give the decay group the embedding's base lr.
     env = {
         k: v
         for k, v in os.environ.items()
@@ -318,9 +317,7 @@ print("PROBE " + json.dumps(result))
 
 
 def test_loraplus_resume_honors_lower_embedding_bits(tmp_path):
-    # Saved at 32 bits with loraplus_lr_ratio and no embedding_learning_rate, resumed at 4 / 8 bits. LoRA+ alone
-    # already groups the lm_head copy apart at the base LR, so the saved optim_bits=32 group override used to win
-    # and kept FP32 moments. The restore must match an explicit, equal embedding_learning_rate bit for bit.
+    # A saved optim_bits=32 group override must not keep FP32 moments under LoRA+.
     pytest.importorskip("peft")
     env = {
         k: v

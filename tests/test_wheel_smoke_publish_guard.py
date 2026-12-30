@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Reads the guard text from .github/workflows/wheel-smoke.yml rather than copying it."""
-
 import subprocess
 import sys
 from pathlib import Path
@@ -26,7 +24,6 @@ def _on_block(wf):
 
 
 def _guard_source():
-    """The Python between `python - <<'PY'` and the closing `PY`."""
     for step in _workflow()["jobs"]["wheel"]["steps"]:
         if step.get("name") == STEP_NAME:
             body = step["run"]
@@ -108,7 +105,6 @@ def test_missing_upload_line_fails(tmp_path):
     ],
 )
 def test_a_shell_no_op_is_not_an_upload(tmp_path, no_op):
-    """A line that names twine but never runs it must not satisfy the check."""
     r = _run_guard(tmp_path, PROLOGUE + no_op + "\n")
     assert r.returncode == 1, r.stdout + r.stderr
     assert "no twine upload line" in r.stdout
@@ -128,7 +124,6 @@ def test_a_shell_no_op_is_not_an_upload(tmp_path, no_op):
     ],
 )
 def test_heredoc_text_is_not_an_upload(tmp_path, heredoc):
-    """Usage text naming the command is text, not the release path."""
     r = _run_guard(tmp_path, PROLOGUE + heredoc)
     assert r.returncode == 1, r.stdout + r.stderr
     assert "no twine upload line" in r.stdout
@@ -136,7 +131,6 @@ def test_heredoc_text_is_not_an_upload(tmp_path, heredoc):
 
 @pytest.mark.parametrize("delimiter", ["USAGE", "'PUBLISH-USAGE'"])
 def test_a_heredoc_does_not_hide_the_real_upload(tmp_path, delimiter):
-    """Skipping heredoc bodies must not skip the invocation that follows one."""
     word = delimiter.strip("'")
     body = PROLOGUE + f"cat <<{delimiter}\ntwine upload dist/*.tar.gz\n{word}\n"
     body += "python -m twine upload dist/*.whl\n"
@@ -146,7 +140,6 @@ def test_a_heredoc_does_not_hide_the_real_upload(tmp_path, delimiter):
 
 @pytest.mark.parametrize("here_string", ['cat <<< "usage"', "cat <<<'publish-usage'"])
 def test_a_here_string_does_not_open_a_heredoc(tmp_path, here_string):
-    """`<<<` contains `<<`; reading it as a heredoc swallowed the real upload."""
     r = _run_guard(tmp_path, PROLOGUE + here_string + "\npython -m twine upload dist/*.whl\n")
     assert r.returncode == 0, r.stdout + r.stderr
 
@@ -161,13 +154,11 @@ def test_a_here_string_does_not_open_a_heredoc(tmp_path, here_string):
     ],
 )
 def test_real_invocation_forms_are_still_recognised(tmp_path, invocation):
-    """Anchoring must not stop the guard seeing how build.sh actually calls it."""
     r = _run_guard(tmp_path, PROLOGUE + invocation + "\n")
     assert r.returncode == 0, r.stdout + r.stderr
 
 
 def test_commented_out_upload_is_not_an_artifact(tmp_path):
-    """A comment mentioning the bad glob must not be read as a real upload."""
     body = PROLOGUE + "# never do: twine upload dist/*\npython -m twine upload dist/*.whl\n"
     r = _run_guard(tmp_path, body)
     assert r.returncode == 0, r.stdout + r.stderr
@@ -193,7 +184,6 @@ def _lint_doc():
 
 
 def test_this_module_runs_in_the_unfiltered_guard_job():
-    """Named explicitly, because testpaths means nothing collects it by accident."""
     runs = "\n".join(
         str(step.get("run", "")) for step in _lint_doc()["jobs"]["workflow-trigger-lint"]["steps"]
     )
@@ -206,7 +196,6 @@ def test_this_module_runs_in_the_unfiltered_guard_job():
 
 
 def test_the_job_that_runs_this_module_has_no_paths_filter():
-    """The premise. A filter here and this module stops seeing workflow-only PRs."""
     doc = _lint_doc()
     on = _on_block(doc)
     for trigger in ("pull_request", "push"):
@@ -248,13 +237,11 @@ def test_heredoc_terminators_follow_bash_rules(tmp_path, body, rc):
     ],
 )
 def test_redirections_are_not_artifacts(tmp_path, upload_line):
-    """`>twine.log` is shell syntax. Counting it failed a valid release line."""
     r = _run_guard(tmp_path, PROLOGUE + upload_line + "\n")
     assert r.returncode == 0, r.stdout + r.stderr
 
 
 def test_a_redirection_does_not_hide_a_non_wheel(tmp_path):
-    """Dropping redirections must not drop the artifact check with them."""
     r = _run_guard(tmp_path, PROLOGUE + "python -m twine upload dist/*.tar.gz >log\n")
     assert r.returncode == 1, r.stdout + r.stderr
     assert "non-wheel" in r.stdout
@@ -269,7 +256,6 @@ def test_a_redirection_does_not_hide_a_non_wheel(tmp_path):
     ],
 )
 def test_a_second_chained_upload_is_still_inspected(tmp_path, upload_line):
-    """Every command on the line counts, not just the first."""
     r = _run_guard(tmp_path, PROLOGUE + upload_line + "\n")
     assert r.returncode == 1, r.stdout + r.stderr
     assert "non-wheel" in r.stdout
@@ -283,13 +269,11 @@ def test_a_second_chained_upload_is_still_inspected(tmp_path, upload_line):
     ],
 )
 def test_a_chained_non_upload_is_not_an_artifact(tmp_path, upload_line):
-    """Segmenting must not turn the other side of an operator into artifacts."""
     r = _run_guard(tmp_path, PROLOGUE + upload_line + "\n")
     assert r.returncode == 0, r.stdout + r.stderr
 
 
 def test_an_assignment_prefix_does_not_hide_a_second_upload(tmp_path):
-    """The visible wheel-only line must not cover for an assignment-prefixed one."""
     body = PROLOGUE + "python -m twine upload dist/*.whl\n"
     body += "TWINE_REPOSITORY_URL=https://example.invalid twine upload dist/*.tar.gz\n"
     r = _run_guard(tmp_path, body)

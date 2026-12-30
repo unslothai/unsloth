@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A one-process CPU resume must not import unsloth.models' __init__: it applies Zoo's GPU patches, which then read
-the stock PEFT Llama 4 expert LoRA built before them as factor-swapped, so every save after the resume wrote the
-other factorization (checkpoint-4's lora_A shapes differed from checkpoint-2's)."""
+"""A one-process CPU resume must not import unsloth.models: Zoo's GPU patches misread Llama 4 expert LoRA."""
 
 from __future__ import annotations
 

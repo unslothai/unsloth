@@ -34,6 +34,9 @@ import {
 } from "../src/features/model-picker/components/model-selector/model-catalog.ts";
 
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
+import { seedServerRecipes } from "./helpers/media-recipes.ts";
+
+seedServerRecipes();
 
 registerBundlerResolver();
 
@@ -44,7 +47,7 @@ const { generationKinds, isVideoFamilyName } = await import(
 const REPO = "MiniMaxAI/MiniMax-H3-Image";
 const GGUF_REPO = "unsloth/MiniMax-H3-Image-GGUF";
 
-// What the backend reports for a loaded MiniMax-H3-Image (diffusion_conditioning for the family).
+// What the backend reports for a loaded MiniMax-H3-Image.
 const H3_IMAGE_CONDITIONING = {
   max_condition_images: 16,
   alpha: false,
@@ -119,8 +122,7 @@ test("it fits the measured L4 and A100 40GB tiers only where a dense quant runs"
 });
 
 test("Apple Silicon and CPU hosts get the GGUF row in place of the pipeline (the backend refuses that load)", () => {
-  // The pipeline load answers "needs an NVIDIA or AMD GPU" there (diffusion_minimax_h3_image.h3_image_device_refusal),
-  // so the family stays in the picker through its sd.cpp GGUF row, which loads on any host.
+  // The pipeline load needs an NVIDIA or AMD GPU; the sd.cpp GGUF row loads on any host.
   const mac = classifyHost({
     deviceType: "mac",
     deviceBackend: "mlx",
@@ -171,8 +173,25 @@ test("the page opens on 6 steps at guidance 1, and the step count is capped at 6
   assert.equal(maxStepsFor(null), null);
   const page = readSrc("features/images/images-page.tsx");
   assert.match(page, /max=\{maxSteps \?\? stepsSliderMax\(/);
-  assert.match(page, /if \(maxSteps !== null && steps > maxSteps\) setSteps\(maxSteps\)/);
+  assert.match(page, /const effectiveSteps = maxSteps === null \? steps : Math\.min\(steps, maxSteps\);/);
+  assert.match(page, /steps: draft\?\.steps \?\? effectiveSteps,/);
   assert.doesNotMatch(page, /disabled=\{maxSteps !== null\}/);
+});
+
+test("the cap of a loaded H3 Image never reaches the steps of the model picked next", () => {
+  const page = readSrc("features/images/images-page.tsx");
+  // Writing the cap into the form left 6 steps on a model that needs 20 to 52.
+  assert.doesNotMatch(page, /setSteps\(maxSteps\)/);
+  const [, expression] = page.match(/const maxSteps = (remote[\s\S]*?);\n/) ?? [];
+  assert.ok(expression);
+  const cap = (remote: object | null, pickInFlight: boolean, family: string | null) =>
+    new Function("remote", "external", "pickInFlight", "status", "maxStepsFor", `return ${expression}`)(
+      remote, remote, pickInFlight, family && { loaded: true, family }, maxStepsFor,
+    );
+  assert.equal(cap(null, false, "minimax-h3-image"), 6);
+  assert.equal(cap(null, true, "minimax-h3-image"), null, "a pick in flight: the form is the next model's");
+  assert.equal(cap(null, false, "flux.2-klein"), null);
+  assert.equal(cap({ family: "minimax-h3-image" }, true, "flux.2-klein"), 6, "a connected model keeps its own cap");
 });
 
 test("its size presets are the 4 MP and 16 MP tables, all inside the backend's limits", () => {
@@ -200,7 +219,6 @@ test("edits take up to 16 pictures, named the way the prompt refers to them", ()
   assert.equal(inputImageReference("minimax-h3-image", 2), "<Picture 2>");
   assert.equal(inputImageWord("qwen-image-edit"), "Image");
   const page = readSrc("features/images/images-page.tsx");
-  // The inputs reuse the page's crop editor (ImageDropzone's cropSubject) under the family's word.
   assert.match(page, /cropSubject=\{`\$\{imageWord\} \$\{numberOf\(i\)\}`\}/);
   assert.match(page, /label=\{`\$\{imageWord\} 1 \(source\)`\}/);
 });

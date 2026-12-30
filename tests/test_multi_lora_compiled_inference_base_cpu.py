@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Compiled Multi-LoRA training on the PyTorch path must backpropagate through a base whose weight (or its
-dequant) is an inference tensor, as the eager path does."""
+"""Compiled training must backpropagate through an inference-tensor base weight or dequant."""
 
 from __future__ import annotations
 
@@ -92,7 +91,7 @@ def test_compiled_backward_through_an_fp8_base(monkeypatch):
     fp8 = pytest.importorskip("transformers.integrations.finegrained_fp8")
     from unsloth.kernels import utils
 
-    # The CPU / XPU dequant builds carry this decorator (the CUDA spoof here picks the CUDA one).
+    # CPU / XPU dequant builds carry this decorator; the CUDA spoof here picks the CUDA one.
     monkeypatch.setattr(
         utils,
         "_fast_dequantize_bnb",

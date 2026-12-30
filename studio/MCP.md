@@ -1,18 +1,93 @@
 # MCP in Unsloth Studio
 
-## Connectors
+## Apps, MCP & Skills
 
-Open **Settings → Connectors** to add a catalog service such as Notion or GitHub, or
-**Custom connector** for any remote MCP endpoint. Use **Manage MCP servers** in chat for
-local commands, multiple HTTP headers and JSON import.
+Everything a chat can use is in **Settings → Apps, MCP & Skills**, on three tabs: **Apps**,
+**MCP servers** and **Skills**. The MCP servers tab also lists the servers Unsloth sets up for
+you, such as Blender, Roblox Studio, Unreal Engine, Unity, Godot and Figma.
 
-The switch in **Settings → Connectors** controls whether the service is available
-across chats. Use the composer's **MCP** menu to choose apps for the current chat.
-Choosing one app while MCP is off starts with that app alone. The project and
+Pick an app on the **Apps** tab to connect it. The **MCP servers** and **Skills** tabs each have a
+button to add your own, and so does the **Add** menu.
+
+**Add MCP** opens a form with a paste box on top. To fill it in yourself, for a server on this
+computer, give it a name and the program that starts it, such as `python3 /path/to/server.py`: a
+whole command line is split into the program and its arguments. The folder and environment variables
+are optional. For a remote server, choose **Remote address** and enter its address and sign-in.
+**Add** connects once and says why if it cannot.
+
+The paste box reads what a guide gives you, and **Open a config file** reads a file:
+
+- JSON or TOML from Claude Desktop, Cursor, VS Code, Zed, opencode, Windsurf, Gemini or Codex
+- a command, such as `npx -y @playwright/mcp@latest`, or an app's address
+- a GitHub, npm or PyPI link, whose README is read for the setup. It is never filled in from this
+  computer's environment variables
+
+Pasting saves and runs nothing. A card shows the command and the full name of the package it
+downloads, and waits for **Connect**: check the name, since a lookalike can use a familiar one. If a
+command has a gap such as `/path/to/folder` or `YOUR_API_KEY`, Studio asks for it. A config with
+several servers opens as a list. A setup read from GitHub also has to be trusted with a tick first.
+Adding an app you already have, under the same name and address, replaces its saved key.
+
+**New skill** opens a form with a name, when to use it, and the instructions. **From GitHub** (a link
+or `owner/repo`) and **From a file** bring in skills that already exist.
+
+You can also ask in a chat: "connect Linear" or a pasted config shows a card with what will
+be added. Nothing is saved or started until you press the button on the card, and a key typed
+there goes to Unsloth Studio, never to the model. To use a second account of a service, open the
+app and choose **Add another account**.
+
+Saved keys, headers and addresses that contain a key are encrypted in Unsloth Studio's database.
+A local program starts when a chat first uses one of its tools, and stops after an hour unused.
+If it had to restart, the model is told that whatever the program held open is gone.
+
+The switch beside an app controls whether it is available across chats. The **MCP** and
+**Skills** menus in the composer pick what the current chat uses; ticking an app or skill turns it on.
+Type `@` or `/` in an empty message to search the same list, or `:` and two letters to paste a
+skill's text into the message.
+Choosing one app while none is on starts with that app alone. New chats start with the
+choice you made last, except one made in a temporary chat, so an app connected later
+starts unticked once you have picked apps. The project and
 assistant can further restrict the selection. Apps excluded by those settings appear
-as **Outside this chat**. Type an app name to search the full connector catalog.
+as **Outside this chat**.
 
-**From your other apps** lists remote servers already set up in Claude Code, Claude, Cursor
+### Skills in a project
+
+A project's **Settings** tab switches skills on or off for that project's chats only. A skill you
+leave alone follows its switch in Settings, including one you add later, and **Use default** puts
+it back. A skill that is off in Settings can be on in one project. In a project chat, the skill
+ticks in the composer change the project, not Settings.
+
+When the project's working folder has skills in `.agents/skills` or `.claude/skills`, the same
+place offers them. They stay out of chats until you turn them on, because they tell the model
+what to do and may come from someone else's repository. A folder skill is used before one of
+yours with the same name, links that lead out of the folder are refused, and choosing another
+folder turns them off again. API keys cannot change any of this.
+
+**Clear app data** in an app's **⋯** menu, or **Clear all app data** at the bottom of the page,
+deletes the saved list of tools, closes the open connection (a program on this computer stops, and
+starts again when next used) and sets tools on **Allow** back to asking. The app, its permission,
+its other settings and its sign-in stay; **Sign out** or **Remove app** end those.
+
+### Permissions
+
+Each app has a permission, used in chats set to **Approve for me**:
+
+| Permission | What runs without asking |
+|---|---|
+| **Ask before changes** (default) | Tools that only read. Anything that may change something asks. |
+| **Always ask** | Nothing. |
+| **Always allow** | Every tool. |
+
+A single tool can be set to **Allow**, **Ask** or **Off**. **Always allow** on an approval
+card saves the same choice for that tool. A tool counts as changing something by its name
+(`send_`, `create_`, `delete_` and so on) or when the server marks it destructive or
+not read-only. A server's own read-only mark never overrides the name. Moving an app to another address drops
+**Always allow**, and API keys cannot change permissions. Unsloth's own tools, the
+editors below and Google Workspace keep the approvals they already had.
+
+### Adding from other apps
+
+**From your other apps** lists servers already set up in Claude Code, Claude, Cursor
 or Codex on the computer running Studio. The list appears only to the owner in a local
 Studio session with Remote and LAN access off. Studio respects the Codex profile in
 `CODEX_HOME` and the Claude Code profile in `CLAUDE_CONFIG_DIR` when configured.
@@ -44,14 +119,14 @@ server that only speaks SSE is detected on the first connection, whatever its ad
 When a tool call fails because a connector needs a sign-in, the chat shows a **Sign in**
 button at that call.
 
-Open a connector to choose its tools. A disabled tool is unavailable to the model and to
+Open an app to choose its tools. A tool that is off is unavailable to the model and to
 embedded MCP apps. **Select none** and **Select all** cover the current list, including
 app-only tools and, when available, the resource reader. Restrictions on temporarily
 missing tools are kept. Codex imports preserve disabled tools and any explicit tool
 allowlist. Newly discovered tools outside that allowlist remain unavailable.
 
 For a custom connector with one saved header, choosing **None** removes the header on
-save. To keep a routing header while changing authentication, use **Manage MCP servers**.
+save. To change several headers, the folder a local program starts in, or image fields, open **All settings**.
 
 Checking a connection lists capabilities without running a tool. GitHub uses a
 fine-grained personal access token. **Replace token** checks the new token before updating
@@ -67,7 +142,9 @@ need another redirect URL. Wait for Studio to exchange the code and list the too
 
 A custom connector left on **OAuth 2.0** whose server asks for no sign-in is saved without
 one. When a provider does not register apps automatically, Studio opens **Advanced** so you
-can enter the client ID and secret of an OAuth app you created with that provider.
+can enter the client ID and secret of an OAuth app you created with that provider. Servers
+that identify apps by their address, such as Home Assistant, need neither. Enter Home
+Assistant's address as its own network settings show it.
 
 Each connector's web sign-in is stored separately on the backend, even when two servers
 share a URL. Cancelling an account switch keeps the previous sign-in. A migrated legacy
@@ -77,7 +154,7 @@ saved by earlier development builds may need a new sign-in.
 
 ### Google Workspace
 
-Open **Settings → Connectors → Google Workspace**. If your operator has supplied
+Open **Settings → Apps, MCP & Skills → Google Workspace**. If your operator has supplied
 a client, click **Connect** beside an app. Otherwise, set up one client for all
 six services. Studio requests access separately for each app.
 
@@ -107,7 +184,7 @@ credentials apply only to the catalog's Google endpoints.
 
 ### Slack
 
-Open **Settings → Connectors → Slack**. Studio uses Slack's hosted MCP server. Each
+Open **Settings → Apps, MCP & Skills → Slack**. Studio uses Slack's hosted MCP server. Each
 Studio account signs in to Slack separately. The OAuth exchange runs on your Studio
 backend, with no Unsloth-hosted OAuth service.
 
@@ -158,7 +235,7 @@ permission to use. Treat text in messages and documents as untrusted content.
 
 #### Dropbox
 
-Choose **Settings → Connectors → Dropbox**. With an operator-supplied app,
+Choose **Settings → Apps, MCP & Skills → Dropbox**. With an operator-supplied app,
 this opens Dropbox consent directly. If Studio asks for an app key, set it up
 once for your account.
 
@@ -193,7 +270,7 @@ Large documents may be truncated.
 
 1. Create a bot in the [Discord Developer Portal](https://discord.com/developers/applications).
    Enable **Message Content Intent** on the Bot page. Discord may require approval.
-2. Open **Settings → Connectors → Discord** and enter the bot token. Studio verifies
+2. Open **Settings → Apps, MCP & Skills → Discord** and enter the bot token. Studio verifies
    the bot and retrieves its public application ID. Use **Replace token** if you rotate it.
 3. Choose **Add to server** if the bot is not installed yet. Studio preselects
    **View Channels** and **Read Message History**. Choose a server and review
@@ -209,7 +286,7 @@ are outside this connector. Follow the [Discord Developer Policy](https://suppor
 
 1. In Telegram, message [@BotFather](https://t.me/BotFather), send `/newbot` and copy the
    token it returns.
-2. Open **Settings → Connectors → Telegram** and paste the token. Studio checks it with
+2. Open **Settings → Apps, MCP & Skills → Telegram** and paste the token. Studio checks it with
    Telegram and stores it on the backend. Use **Replace token** if you revoke it.
 3. Message the bot, or add it to a group. It sees only what is sent after that.
 
@@ -224,7 +301,7 @@ reachable: this is a bot, not your account.
 
 ### GitHub
 
-Open **Settings → Connectors → GitHub** and follow the link to GitHub's
+Open **Settings → Apps, MCP & Skills → GitHub** and follow the link to GitHub's
 [fine-grained token form](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens).
 Studio fills in the name, description and read permissions for repository contents,
 metadata, issues and pull requests. Choose the owner, repositories and expiration.
@@ -246,7 +323,7 @@ Git or pip installs are needed. Subsequent starts use the cache without internet
 The Blender add-on is installed separately. No MCP archive or source is shipped
 in Unsloth Studio's Python package or desktop build.
 
-1. Open **Manage MCP servers → Blender**, approve the execution warning and choose
+1. Open the chat's **MCP** menu, pick **Blender**, approve the execution warning and choose
    **Enable Blender MCP**. Use a tool-capable model with MCP enabled for the chat.
 2. Open **Setup help → Download Blender add-on** for
    [Blender's official page](https://www.blender.org/lab/mcp-server/).
@@ -290,7 +367,7 @@ policy continues to govern Python execution and background Blender processes.
 
 ## Connect Unity, Unreal Engine, Godot, Figma or Roblox Studio
 
-These are **disabled by default** and work like Blender: open the chat's MCP menu, pick
+These are **disabled by default** and work like Blender: open the chat's **MCP** menu, pick
 **Unity** or **Unreal Engine** (Godot, Figma and Roblox Studio are under **More**), approve the
 execution warning and choose **Enable**. Each app runs its own MCP server, so Unsloth Studio downloads
 nothing: it connects to `http://127.0.0.1:<port>/mcp` on the backend machine, or for Roblox Studio
@@ -365,7 +442,7 @@ MCP to listen on `127.0.0.1:8000` with a dedicated private `ServerUrlPath` in
 the form `/mcp-` followed by 48 random hexadecimal characters. Give Studio
 that same path in `UNSLOTH_STUDIO_HOSTED_UNREAL_MCP_ROUTE` and set
 `UNSLOTH_STUDIO_HOSTED_UNREAL_MCP=1`. A signed-in Studio owner can then enable
-Unreal MCP under the chat's MCP menu. The hosted tools inspect, create, and
+Unreal Engine in the chat's **MCP** menu. The hosted tools inspect, create, and
 move actors and save a separate level for each chat.
 
 ## Large tool catalogs
@@ -391,6 +468,24 @@ to five tools ranked against the user's message. Tools a turn loads stay within
 half of the window, the oldest leaving first; a tool too large for that is refused
 with a message naming it.
 
+On a later message, Unsloth looks up tools by itself when the message plainly asks for
+one ("show me my open issues"), and the chat shows it as **Unsloth found tools**. An
+ordinary reply ("give me more details") adds nothing, and the model can always run
+`mcp_tool_search` itself.
+
+On llama.cpp and Strata connections the tool list stays the same for the whole
+chat, so the server can reuse its prompt cache: new matches go after the message.
+For a custom, vLLM, SGLang or Ollama connection, turn on **Keep the MCP tool list
+fixed** in its **Advanced settings**. It is off by default, because servers treat a
+call to a tool missing from the request's own list differently:
+
+- oMLX and vLLM accept it.
+- SGLang drops it unless started with `SGLANG_FORWARD_UNKNOWN_TOOLS=true`, and so do
+  some Ollama models. If the reply comes back empty, Studio asks again with the tools
+  listed, so the server reads the whole chat.
+- llama.cpp can call a different tool instead. Use the **llama.cpp** connection type,
+  which handles this.
+
 To help a local model reuse its prompt cache when a follow-up mentions a new
 topic, start Studio with `UNSLOTH_STUDIO_MCP_SEARCH_ONLY=1`. For oversized
 catalogs, Studio advertises only `mcp_tool_search`, forced tools and tools
@@ -408,7 +503,7 @@ $env:UNSLOTH_STUDIO_MCP_SEARCH_ONLY = "1"; unsloth studio
 
 ## Unsloth Decisions MCP
 
-When the Decision API is on (**Settings → API**), the chat's MCP menu lists
+When the Decision API is on (**Settings → API**), the chat's **MCP** menu lists
 **Unsloth Decisions**. Enable it and a tool-capable chat model can call `decide`,
 which asks the local Laya model the same typed questions `POST /v1/systemone`
 answers (`noul`, `choice` and `score`), with the model chosen in Settings.
@@ -514,7 +609,7 @@ unsloth doctor --mcp
 
 It checks that Unsloth Studio answers, that your key works, and that the MCP
 server is on. It also warns when an agent's tool timeout is under 240 s, because
-long tools such as `load_model` can wait that long.
+a long chat reply, or a load given a longer `wait_s`, can take that long.
 
 #### By hand
 
@@ -543,8 +638,7 @@ codex mcp add unsloth-studio --url http://127.0.0.1:8888/mcp/ --bearer-token-env
 Then set `tool_timeout_sec = 300` under `[mcp_servers.unsloth-studio]` in
 `~/.codex/config.toml`.
 
-**Long calls.** A long chat reply, a song or a first model download can take
-minutes, so raise your client's tool timeout above 240 s. For Codex that is
+**Long calls.** A long chat reply or a song can take minutes, so raise your client's tool timeout above 240 s. For Codex that is
 `tool_timeout_sec = 300` above. For Claude Code, start it with
 `MCP_TOOL_TIMEOUT=300000 claude` (the value is in milliseconds).
 
@@ -584,6 +678,7 @@ mcp_servers:
       "unsloth-studio": {
         "url": "http://127.0.0.1:8888/mcp/",
         "transport": "streamable-http",
+        "requestTimeoutMs": 300000,
         "headers": {
           "Authorization": "Bearer ${UNSLOTH_API_KEY}"
         }
@@ -600,6 +695,7 @@ mcp_servers:
 name = "unsloth_studio"
 transport = "streamable-http"
 url = "http://127.0.0.1:8888/mcp/"
+tool_timeout_sec = 300
 
 [mcp_servers.auth]
 type = "static"
@@ -622,13 +718,38 @@ api_key_format = "Bearer {token}"
           Authorization: !!js '`Bearer ${process.env.UNSLOTH_API_KEY}`'
 ```
 
+**VS Code**, in `.vscode/mcp.json` or your user `mcp.json`. It asks for the key once
+and keeps it:
+
+```json
+{
+  "inputs": [
+    { "type": "promptString", "id": "unsloth-key", "description": "Unsloth Studio API key", "password": true }
+  ],
+  "servers": {
+    "unsloth-studio": {
+      "type": "http",
+      "url": "http://127.0.0.1:8888/mcp/",
+      "headers": {
+        "Authorization": "Bearer ${input:unsloth-key}"
+      }
+    }
+  }
+}
+```
+
+**Gated models.** An API key never uses the Hugging Face token saved in Unsloth
+Studio. To load, download or train a gated model, add a second header beside
+`Authorization`: `X-Unsloth-HF-Token: hf_…`. The agent then never has to see the
+token in chat.
+
 ### Tools
 
 | Tool | What it does |
 |---|---|
 | `studio_status` | What is loaded, loading and running: chat, image, video, speech-to-text and embedding models, training, export and GPUs. |
 | `list_models` | Models Unsloth Studio can serve, by kind or by Audio page `workflow`. With `model`, its training defaults. With `source="catalog"`, the image, video and audio models it can download, with their size and whether they fit on the GPU now. |
-| `load_model` | Load a chat, image, video or speech-to-text model, downloading it first if needed. Leave `kind` out and it is read from the catalog or the model's task. Reports progress, waits up to `wait_s` (240 s by default) and lists what it unloaded. |
+| `load_model` | Load a chat, image, video or speech-to-text model, downloading it first if needed. Leave `kind` out and it is read from the catalog or the model's task. Reports progress, waits up to `wait_s` (50 s by default) and lists what it unloaded. |
 | `unload_model` | Unload a model, or every chat, speech, image, video and speech-to-text model with `kind="all"`. The embedding model stays. |
 | `plan_load` | Preview a load without loading anything: GGUF variants and sizes, bytes to download, and the models it would unload. `kind` is inferred as for `load_model`. |
 | `download_model` | Download a model ahead of time without loading it. Follow it with `get_job`; `load_model` waits for it. `kind` is inferred as for `load_model`. |
@@ -639,22 +760,24 @@ api_key_format = "Bearer {token}"
 | `generate_audio` | Clone, speak, edit, convert, music and separate, on the loaded model or a named `model`. |
 | `transcribe` | Speech to text, or translation to English; `speakers` labels who speaks, and `expected_text` adds a match score. |
 | `analyze_audio` | A clip's duration, loudness, true peak, clipping and speech span, plus a match score against `expected_text`. |
-| `generate_video` | Start a video, with a seed, frame count, last frame and image or audio references. One renders at a time. Poll it with `get_job`. |
+| `generate_video` | Start a video, with a seed, frame count, last frame and image or audio references. One renders at a time and the rest queue. Follow it with `get_job`. |
 | `get_job` | The state of a video, recipe, export, training or load job. With `wait_s` it waits for the job to finish or move on. |
 | `list_media` | Earlier images, audio clips, videos, transcripts and saved voices, a page at a time. |
 | `voices` | List, save, rename and delete saved voices. |
 | `run_recipe` | Validate, preview or run a Data Recipe. |
 | `datasets` | List, check, upload, download and follow training datasets, and upload image datasets for image LoRA training. |
-| `start_training` | Start LLM, text-to-speech or image LoRA training. Follow it with `get_job`. |
+| `start_training` | Start LLM, text-to-speech or image LoRA training. A config with no dataset or an unknown setting is refused. Follow it with `get_job`. |
 | `list_training_runs` | Past runs and their checkpoints, by name. |
-| `export_model` | Export a checkpoint to GGUF, merged weights, a LoRA adapter or the base model. |
+| `export_model` | Export a checkpoint to GGUF, merged weights, a LoRA adapter or the base model. An upload to the Hub is private unless `private` is false. |
+| `find_app_tools` | What the apps shared with agents can do. Listed only while an app is shared. |
+| `use_app_tool` | Run one tool of a shared app. |
 | `cancel` | Stop running work of a given kind; the kinds are listed in the tool's schema. |
 
 Long work keeps running in Unsloth Studio when a tool call times out.
 Follow every long job with `get_job(kind=…, id=…, wait_s=…)`: it checks every 2 s and returns once the job finishes, its status changes (for an export or a training run, also its phase), or `wait_s` runs out.
 `wait_s` is at most 240; 50 stays under Codex's 60 s default tool timeout, and longer waits need a longer client timeout.
-`load_model` waits up to `wait_s` too (240 s when unset), then returns `status: "loading"` and a `job_id` for `get_job(kind="load")`.
-Stop work with `cancel`.
+`load_model` waits up to `wait_s` too (50 s when unset), then returns `status: "loading"` and a `job_id` for `get_job(kind="load")`.
+Stop work with `cancel`; `cancel(kind="load", id=job_id)` stops a load.
 Unsloth Studio runs one export at a time, so `export_model` is refused while another export runs, and cancelling an export job stops only that job's own step.
 
 ### Choose tools
@@ -671,6 +794,22 @@ choices.
 Agents read the tool list when they connect, so an agent that is already
 connected keeps showing a tool you turned off until it reconnects. Its calls to
 that tool are refused at once.
+
+### Connected apps
+
+An agent can use an app connected in **Settings → Apps, MCP & Skills** without a
+second setup. Open the app there and turn on **Share with agents**. The agent then
+gets `find_app_tools` and `use_app_tool`; reconnect it if it was already connected.
+Unsloth Studio makes each call with the saved sign-in, and the agent never sees it.
+
+- Only tools that run without asking work, because an agent's call cannot show an
+  approval card. Any other call is refused and names the tool to set to **Allow** on
+  the app's page. The app's [permission](#permissions) applies as usual.
+- An app or tool that is turned off is off for agents too.
+- Sharing is off by default, is set per account, and cannot be turned on with an API
+  key. Moving the app to another address turns it off.
+- Apps that run as a local command, the editors above and Unsloth's own tools cannot
+  be shared.
 
 ### Kind inference
 

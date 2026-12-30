@@ -10,7 +10,7 @@ export interface BlockCopy {
   note?: TranslationKey;
 }
 
-/** Only a scan that ran may claim findings; every other block says why no check could finish. */
+/** Only a scan that ran may claim findings. */
 export function blockCopy(
   cause: RemoteCodeBlockCause | null,
   source: string,
@@ -33,6 +33,12 @@ export function blockCopy(
         title: "remoteCode.blockedTitle",
         body: customCode,
         note: "remoteCode.blockedNote",
+      };
+    case "gguf_flagged":
+      return {
+        title: "remoteCode.ggufBlockedTitle",
+        body: "remoteCode.ggufBody",
+        note: "remoteCode.ggufBlockedNote",
       };
     case "unscanned_weights":
       return {

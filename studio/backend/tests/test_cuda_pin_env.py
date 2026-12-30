@@ -121,8 +121,7 @@ QWEN38_SPILLED_CMD = [
     "512",
 ]
 
-# The #671 compact fetch pin rides on Qwen4 --moe-cache-mib auto launches; it is covered in
-# test_moe_compact_fetch.py and held off here so each test sees only the pin it targets.
+# Compact fetch is off so each test sees only its own pin.
 NO_COMPACT = {"UNSLOTH_MOE_COMPACT_FETCH": "0"}
 
 
@@ -491,18 +490,44 @@ def test_qwen38_pack_verify_kv_on_measured_cards(total):
     assert _pin(QWEN38_SPILLED_CMD, qwen38_gqa6 = True, total = total) == QWEN38_SPILLED
 
 
-def test_spawn_survives_gpu_selection_failure(tmp_path):
+class _Warnings:
+    """The logger, with the text of its warnings kept."""
+
+    def __init__(self, logger, kept):
+        self._logger, self._kept = logger, kept
+
+    def __getattr__(self, name):
+        return getattr(self._logger, name)
+
+    def warning(self, text, *args, **kwargs):
+        self._kept.append(str(text))
+        return self._logger.warning(text, *args, **kwargs)
+
+
+def test_spawn_survives_gpu_selection_failure(tmp_path, monkeypatch):
     """A planner throw before devices are priced still launches (the pin gate reads the device count)."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from core.inference import llama_cpp
     from test_llama_cpp_placement import _backend, _launch
 
     backend, gguf = _backend(tmp_path, vulkan = False, memory = [(0, 24000, 24000)])
 
+    warnings = []
+    monkeypatch.setattr(
+        llama_cpp,
+        "logger",
+        _Warnings(llama_cpp.logger, warnings),
+    )
+
     def boom(*_args, **_kwargs):
-        raise RuntimeError("injected")
+        # Fails until the planner has given up: the real method never raises, so a later question is answered.
+        if not any("GPU selection failed" in text for text in warnings):
+            raise RuntimeError("injected")
+        return False
 
     backend._sysmem_fallback_risk = boom
     launched = _launch(backend, gguf, speculative_type = "off", n_ctx = 0, n_parallel = 1)
+    assert any("GPU selection failed" in text for text in warnings), "the planner never failed"
     assert launched["cmd"][:2] == ["/fake/llama-server", "-m"]
 
 
@@ -842,7 +867,7 @@ def test_pin_log_line_reports_verify6():
     assert _pin(QWEN38_MTP2_CMD, dict(inherited), qwen38_gqa6 = True) is None
 
 
-POOL = {"LLAMA_MOE_CPU_POOL": "1"}
+POOL = {"LLAMA_MOE_CPU_POOL": "1", "GGML_CPU_EXPERT_PIN": "0"}
 SHARE_CMD = [*QWEN4_CMD, "--moe-cache-cpu-share", "0.75"]
 
 
@@ -890,6 +915,19 @@ def test_cpu_pool_kill_switch_read_from_process_env(monkeypatch):
 @pytest.mark.parametrize("value", ["0", "", "1"])
 def test_inherited_cpu_pool_value_wins(value):
     assert _pin(SHARE_CMD, {"LLAMA_MOE_CPU_POOL": value}, cpu_share = True) is None
+
+
+@pytest.mark.parametrize("value", ["0", "", "1"])
+def test_inherited_expert_pin_wins(value):
+    env = {"GGML_CPU_EXPERT_PIN": value}
+    assert _pin(SHARE_CMD, env, cpu_share = True) == {"LLAMA_MOE_CPU_POOL": "1", **env}
+    assert env == {"GGML_CPU_EXPERT_PIN": value}
+
+
+def test_expert_pin_only_with_our_pool():
+    # No pool from Studio, no pin setting: the user's own pool and launches without a share stay as they are.
+    assert _pin(SHARE_CMD, {"LLAMA_MOE_CPU_POOL": "1"}, cpu_share = True) is None
+    assert "GGML_CPU_EXPERT_PIN" not in (_pin(QWEN4_CMD, qwen4 = True) or {})
 
 
 @pytest.mark.parametrize("backend", ["rocm", "vulkan", "metal", "sycl", "unified"])
@@ -1228,3 +1266,74 @@ def test_fa_q8_inline_needs_one_device(inline_lib):
 def test_fa_q8_inline_skips_other_models(inline_lib):
     assert _inline(GEMMA_CMD, lib_dir = inline_lib, gemma4 = False) is None
     assert _inline(QWEN4_CMD, lib_dir = inline_lib, gemma4 = False, qwen4 = True) == QWEN4
+
+
+MISS = "LLAMA_MOE_CPU_MISS"
+PROMOTE = "LLAMA_MOE_CPU_POOL_PROMOTE"
+
+
+@pytest.fixture
+def miss_lib(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    (tmp_path / "libllama.so").write_bytes(b"\0LLAMA_MOE_CPU_MISS\0")
+    return tmp_path
+
+
+def _miss(
+    lib,
+    switch = None,
+    env = None,
+    cmd = QWEN4_CMD,
+    qwen4 = True,
+    cpu_share = False,
+):
+    return (
+        lc._cuda_pin_env(
+            cmd,
+            {} if env is None else env,
+            gpu_backend = "cuda",
+            single_gpu = True,
+            gemma4 = not qwen4,
+            qwen4 = qwen4,
+            switch_env = {**NO_COMPACT, **(switch or {})},
+            lib_dir = lib,
+            gpu_total_mib = 16311,
+            cpu_share = cpu_share,
+        )
+        or {}
+    )
+
+
+@pytest.mark.parametrize("value", [None, "", "auto", "0", "off"])
+def test_cpu_miss_needs_the_switch(miss_lib, value):
+    switch = {} if value is None else {"UNSLOTH_MOE_CPU_MISS": value}
+    out = _miss(miss_lib, switch)
+    assert MISS not in out and PROMOTE not in out
+
+
+def test_cpu_miss_switch(miss_lib, monkeypatch):
+    on = {"UNSLOTH_MOE_CPU_MISS": "on"}
+    gemma_cache = [*GEMMA_CMD, "--moe-cache-mib", "auto"]
+    for switch in (on, {"UNSLOTH_MOE_CPU_MISS": "1"}):
+        out = _miss(miss_lib, switch)
+        assert out[MISS] == "1" and out[PROMOTE] == "4"
+    assert _miss(miss_lib, on, env = {MISS: "0"}).get(MISS, "0") == "0"
+    assert _miss(miss_lib, on, env = {PROMOTE: "2"})[PROMOTE] == "2"
+    assert _miss(miss_lib, on, cmd = gemma_cache, qwen4 = False)[MISS] == "1"
+    i = QWEN4_CMD.index("--moe-cache-mib")
+    assert MISS not in _miss(miss_lib, on, cmd = QWEN4_CMD[:i] + QWEN4_CMD[i + 2 :])
+    assert MISS not in _miss(None, on)
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _miss(miss_lib, on)[MISS] == "1"
+    (miss_lib / "libllama.so").write_bytes(b"\0nothing\0")
+    assert MISS not in _miss(miss_lib, on)
+
+
+def test_cpu_miss_keeps_workers_pinned(miss_lib):
+    pin, on = "GGML_CPU_EXPERT_PIN", {"UNSLOTH_MOE_CPU_MISS": "on"}
+    share = {"cmd": SHARE_CMD, "cpu_share": True}
+    out = _miss(miss_lib, on, **share)
+    assert out[MISS] == out["LLAMA_MOE_CPU_POOL"] == "1" and pin not in out
+    assert pin not in _miss(None, env = {MISS: "1"}, **share)
+    assert _miss(miss_lib, **share)[pin] == "0"
+    assert _miss(miss_lib, on, env = {MISS: "0"}, **share)[pin] == "0"

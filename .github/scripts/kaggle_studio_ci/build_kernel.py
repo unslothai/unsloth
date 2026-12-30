@@ -1,45 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Build the Kaggle kernel notebook that runs the Unsloth GPU payload.
-
-Sibling of ``.github/scripts/kaggle_t4_ci/build_kernel.py``, and deliberately
-a separate file rather than a flag on it: that one carries a fixed list of
-payload sources inline and runs ``run_t4_smoke.py``, and Unsloth needs a real
-repository on the Kaggle side, which changes the shape of every cell. The
-gate, the launcher and the notebook contract are shared; only the assembly
-differs.
-
-The differences worth knowing, all of them forced:
-
-**A checkout, not a pip install.** Unsloth is installed by ``install.sh
---local``, which builds the frontend, creates the ``unsloth_studio`` venv and
-fetches or builds llama.cpp. That needs the repository on disk, so the kernel
-clones it at the ref under test. A pleasant side effect: the payload the
-kernel runs is the payload at that ref, so payload and code under test cannot
-drift apart.
-
-**Nothing large under /kaggle/working.** That path is 19.5 GB and is also
-what ``kernels output`` ships home. The home directory and ``/tmp`` share a
-~1 TB overlay, so the checkout, the venv, torch, the models, llama.cpp and
-every export live there, and only the evidence is written where Kaggle will
-collect it.
-
-**One payload, not two.** The notebook leg runs one payload per T4 because
-its payload is a single-GPU training script and the second card is free.
-Unsloth is a server, a browser and a llama.cpp process contending for four
-CPU cores; a second copy of all that on the same box measures contention
-rather than Unsloth. The second T4 is left idle on purpose.
-
-**No per-child virtualenv.** ``install.sh`` makes its own, at
-``$UNSLOTH_STUDIO_HOME/unsloth_studio``, and everything Unsloth-side runs
-under that interpreter. The notebook leg's ``uv venv --seed`` dance exists to
-keep two concurrent pip installs apart, and there is only one here.
-
-Usage:
-    python build_kernel.py --payload-dir tests/kaggle/studio_gpu \\
-        --out kernel.ipynb --unsloth-ref <sha>
-"""
+"""Separate from kaggle_t4_ci/build_kernel.py: Unsloth needs a repository checkout, not a pip install."""
 
 from __future__ import annotations
 
@@ -106,11 +68,7 @@ def _code_cell(source: str) -> dict:
 
 
 def _prefetch_builder():
-    """Load ``kaggle_prefetch.py`` by PATH. See the note in
-    ``kaggle_t4_ci/build_kernel.py``: two sibling script directories both ship
-    a ``build_kernel`` and a ``report``, so a plain import here resolves by
-    whichever landed in ``sys.modules`` first.
-    """
+    """Loaded by path: sibling script directories share module names, so a plain import could return the other one."""
     import importlib.util
 
     path = Path(__file__).resolve().parents[1] / "kaggle_prefetch.py"
@@ -123,14 +81,14 @@ def _prefetch_builder():
 
 
 def _models_from(payload_args: str) -> list[str]:
-    """Reads repos from the payload argv, not a second copy of the defaults: --chat-model and
-    --train-model are dispatch inputs, so a wrong prefetch looks like success."""
+    """Reads repos from the payload argv: a prefetch of the wrong models would look like success."""
     tokens = payload_args.split()
     picked = {}
     for flag, default in (
         # Must track run_studio_gpu.py's defaults (tests/kaggle/test_t4_ci_transport.py checks).
         ("--chat-model", "unsloth/Qwen3.5-2B-MTP-GGUF"),
         ("--train-model", "unsloth/Qwen3.5-2B"),
+        ("--mtp-model", "unsloth/Qwen3.5-4B-MTP-GGUF"),
         # Studio loads one quant; an unfiltered snapshot would pull every quant in the repo.
         ("--chat-variant", "UD-Q4_K_XL"),
     ):
@@ -143,8 +101,11 @@ def _models_from(payload_args: str) -> list[str]:
         picked[flag] = value
     # Glob is loose on both ends so split GGUF shards (`-00001-of-00002`) also match.
     variant = picked["--chat-variant"]
-    chat = (picked["--chat-model"], [f"*{variant}*"]) if variant else picked["--chat-model"]
-    return [chat, picked["--train-model"]]
+    chat, mtp = (
+        (picked[flag], [f"*{variant}*"]) if variant else picked[flag]
+        for flag in ("--chat-model", "--mtp-model")
+    )
+    return [chat, picked["--train-model"], mtp]
 
 
 def build_payload_notebook(
@@ -154,35 +115,7 @@ def build_payload_notebook(
     payload_args: str,
     phase: str | None = None,
 ) -> dict:
-    """The notebook that installs Unsloth and runs the payload against it.
-
-    ``phase`` splits that notebook in two, for the merged kernel that runs this
-    payload beside the T4 notebook legs (see ``kaggle_t4_ci/build_kernel.py``).
-    The split point is not arbitrary: everything up to and including the
-    Playwright install is checkout, download and compile, none of which touches
-    a GPU, and the ``verify`` cell is the first thing that requires one -- it
-    refuses with "no CUDA device in the Studio venv" when
-    ``torch.cuda.is_available()`` is False. So
-
-    * ``"install"`` is the GPU-free prefix and can run while both cards are
-      busy training,
-    * ``"test"`` is everything that needs a card, and runs once they are free.
-
-    ``None`` builds the whole thing as one notebook, which is what the
-    standalone Studio workflow still does.
-
-    The two halves communicate through the DISK, not through the interpreter:
-    ``setup`` recomputes the same paths in both (``_pick_work_root`` is
-    deterministic within a session) and the test half re-derives ``VENV_PY``
-    from ``STUDIO_HOME`` rather than inheriting it.
-
-    One trap that is easy to walk into here: the install half must still SEE
-    both GPUs. ``install.sh --local`` resolves torch, and a CPU-only torch
-    resolved by an installer that could not find a device is precisely the
-    regression the verify cell exists to catch. So the caller leaves
-    ``CUDA_VISIBLE_DEVICES`` unset on that lane rather than blanking it; the
-    install reads device capability and never allocates.
-    """
+    """The install half must still see both GPUs, or install.sh may resolve a CPU-only torch."""
     if phase not in (None, "install", "test"):
         raise ValueError(f"phase must be None, 'install' or 'test', not {phase!r}")
 
@@ -227,6 +160,9 @@ pathlib.Path(os.environ["TMPDIR"]).mkdir(parents=True, exist_ok=True)
 # The installer otherwise ends by offering to launch Unsloth, which in a batch
 # kernel is a prompt nobody answers.
 os.environ["UNSLOTH_SKIP_AUTOSTART"] = "1"
+# A stalled git download fails after a minute instead of holding the session.
+os.environ["GIT_HTTP_LOW_SPEED_LIMIT"] = "1000"
+os.environ["GIT_HTTP_LOW_SPEED_TIME"] = "60"
 os.environ["UNSLOTH_DISABLE_STATISTICS"] = "1"
 # T4 is sm_75. If the prebuilt CUDA bundle is unavailable and setup.sh falls
 # through to a source build, this stops it compiling every architecture NVIDIA
@@ -448,7 +384,6 @@ print("{PAYLOAD_SENTINEL} venv " + str(VENV_PY), flush=True)
 
 
 def build_driver(payload: dict, per_run_timeout: int) -> dict:
-    """Kernel notebook that runs the payload notebook under papermill."""
     encoded = base64.b64encode(gzip.compress(json.dumps(payload).encode("utf-8"))).decode("ascii")
 
     setup = f"""import base64, gzip, json, os, pathlib, subprocess, sys, time

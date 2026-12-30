@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A local dataset folder trains on what ``datasets.load_dataset`` calls its train split, not every file."""
-
 from __future__ import annotations
 
 import json
@@ -69,7 +67,7 @@ def test_a_folder_without_split_names_still_loads_every_file(tmp_path):
 
 
 def test_a_folder_with_no_train_split_still_loads_every_file(tmp_path):
-    # Only a validation-named file: picking none of them would leave nothing to train on.
+    # With no train-named file, picking none would leave nothing to train on.
     _rows(tmp_path / "val.jsonl", ROWS)
     _rows(tmp_path / "notes.jsonl", ROWS)
     assert _names(tmp_path) == ["notes.jsonl", "val.jsonl"]
@@ -177,3 +175,88 @@ def test_folder_preview_with_only_empty_shards_is_rejected(tmp_path, monkeypatch
     ) as error:
         _load_local_preview_slice(dataset_path = folder, train_split = "train", preview_size = 10)
     assert error.value.status_code == 400
+
+
+@pytest.mark.parametrize("splits", [None, ("train", "validation"), ("validation",)])
+def test_the_preview_of_a_saved_dataset_shows_the_rows_that_train(tmp_path, monkeypatch, splits):
+    pytest.importorskip("fastapi")
+    datasets = pytest.importorskip("datasets")
+    from hub.schemas.datasets import CheckFormatRequest
+    from hub.services.datasets.formatting import check_format_response
+    from utils.datasets.saved import load_saved_dataset
+    from utils.paths import datasets_root
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+
+    def rows(name):
+        return datasets.Dataset.from_list(
+            [
+                {"instruction": f"{name} {i}", "input": "", "output": f"answer {i}"}
+                for i in range(12)
+            ]
+        )
+
+    saved = datasets.DatasetDict({name: rows(name) for name in splits}) if splits else rows("train")
+    folder = datasets_root() / "saved"
+    saved.save_to_disk(str(folder))
+    shown = check_format_response(CheckFormatRequest(dataset_name = str(folder)))
+    assert shown.columns == ["instruction", "input", "output"] and shown.total_rows == 12
+    assert len(shown.preview_samples) == 10
+    assert f"{(splits or ('train',))[0]} 0" in json.dumps(shown.preview_samples[0])
+    assert len(load_saved_dataset(folder)) == shown.total_rows
+
+
+@pytest.mark.parametrize("read_only", [False, True])
+def test_the_preview_of_a_saved_dataset_writes_nothing(tmp_path, monkeypatch, read_only):
+    pytest.importorskip("fastapi")
+    datasets = pytest.importorskip("datasets")
+    from hub.schemas.datasets import CheckFormatRequest
+    from hub.services.datasets.formatting import check_format_response
+    from utils.datasets import saved
+    from utils.paths import datasets_root
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    monkeypatch.setattr(saved, "_can_write", lambda folder: not read_only)
+    folder = datasets_root() / "saved"
+    turns = [{"from": "human", "value": "q"}, {"from": "gpt", "value": "a"}]
+    datasets.Dataset.from_list([{"conversations": turns}] * 12).save_to_disk(str(folder))
+    before = sorted(tmp_path.rglob("*"))
+    shown = check_format_response(CheckFormatRequest(dataset_name = str(folder)))
+    assert shown.detected_format == "sharegpt" and shown.total_rows == 12
+    assert shown.preview_samples[0]["conversations"][0] == {"role": "user", "content": "q"}
+    assert sorted(tmp_path.rglob("*")) == before
+
+
+def test_the_preview_of_a_saved_dataset_keeps_pictures_and_the_saved_column_choice(tmp_path):
+    datasets = pytest.importorskip("datasets")
+    image = pytest.importorskip("PIL.Image")
+    from utils.datasets.saved import preview_saved_dataset
+
+    rows = {"image": [image.new("RGB", (4, 4), "red")] * 3, "text": list("abc"), "id": [1, 2, 3]}
+    dataset = datasets.Dataset.from_dict(rows)
+    dataset.with_format("numpy", columns = ["image", "text"]).save_to_disk(str(tmp_path / "saved"))
+    preview, total = preview_saved_dataset(tmp_path / "saved", 2)
+    assert (len(preview), total) == (2, 3)
+    assert set(preview[0]) == {"image", "text"}
+    assert preview[0]["image"].size == (4, 4) and preview[1]["text"] == "b"
+
+
+@pytest.mark.parametrize("damage", ["outside", "offsets"])
+def test_the_preview_refuses_a_saved_dataset_that_points_elsewhere(tmp_path, damage):
+    datasets = pytest.importorskip("datasets")
+    from test_arrow_validation import _malformed, _stream_bytes
+    from utils.datasets.saved import preview_saved_dataset
+
+    folder = tmp_path / "saved"
+    features = datasets.Features(v = datasets.LargeList(datasets.Value("uint8")))
+    datasets.Dataset.from_dict({"v": [[1]]}, features = features).save_to_disk(str(folder))
+    arrow = next(folder.glob("*.arrow"))
+    if damage == "offsets":
+        arrow.write_bytes(_malformed(_stream_bytes()))
+    else:
+        arrow.rename(tmp_path / arrow.name)
+        state = json.loads((folder / "state.json").read_text())
+        state["_data_files"] = [{"filename": f"../{arrow.name}"}]
+        (folder / "state.json").write_text(json.dumps(state))
+    with pytest.raises(ValueError, match = "outside its folder" if damage == "outside" else None):
+        preview_saved_dataset(folder, 10)

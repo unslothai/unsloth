@@ -8,15 +8,23 @@ import {
 } from "@/features/chat-background";
 import { ImageViewer } from "@/components/image-viewer";
 import { useAppShellReadySignal } from "@/components/app-readiness";
-import { LazyImportFailure } from "@/components/lazy-import-boundary";
+import {
+  LazyImportBoundary,
+  LazyImportFailure,
+} from "@/components/lazy-import-boundary";
 import { AppSidebar } from "@/components/app-sidebar";
 import { CommandPalette } from "@/components/command-palette";
 import { HolidaySnow } from "@/features/holiday";
+import { useJoinClips } from "@/features/video/join-clips";
+import { NowPlayingMount } from "@/features/library/now-playing-mount";
+import { useEditDownload } from "@/features/images/edit-bar/edit-download";
+import { hasUnfinishedEdits } from "@/features/images/edit-bar/edit-unfinished";
 import { Navbar } from "@/components/navbar";
 import { SidebarEdgeTrigger } from "@/components/sidebar-edge-trigger";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
-import { routeNeedsHardware, videoNavHint } from "@/config/hardware-verdict";
+import { openFullInstall } from "@/lib/full-install-prompt";
+import { noteHardwarePageOpened, routeNeedsHardware } from "@/config/hardware-verdict";
 import { ApiMonitorOverlay } from "@/features/api-monitor/api-monitor-overlay";
 import { DownloadApprovalDialog } from "@/features/browser/download-approval";
 import {
@@ -26,7 +34,7 @@ import {
   hasSettledAuthSession,
   useIsAccountOwner,
 } from "@/features/auth";
-import type { ChatSearch } from "@/features/chat/chat-search";
+import { type ChatSearch, queryParam } from "@/features/chat/chat-search";
 import { loadChatPage, loadedChatPage } from "@/features/chat/load-chat-page";
 import {
   openFolderAsProject,
@@ -35,7 +43,13 @@ import {
 import { startLlamaCppAutoReload } from "@/features/chat/llama-cpp-auto-reload";
 import { StopRunningChatsDialog } from "@/features/chat/components/stop-running-chats-dialog";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import {
+  applyTemporaryChatDefaultAtLaunch,
+  newChatsStartTemporary,
+} from "@/features/chat/utils/temporary-chat-default";
 import { newChatAsDefaultAssistant } from "@/lib/default-assistant";
+import { useDesktopFolderPick } from "@/features/chat/hooks/use-desktop-folder-pick";
+import { useGpuMemoryNotice } from "@/features/chat/hooks/use-gpu-memory-notice";
 import { useSidebarSectionsSync } from "@/features/chat/hooks/use-sidebar-sections-sync";
 import { usePinnedChatsSync } from "@/features/chat/hooks/use-pinned-chats-sync";
 import { useExportRuntimeLifecycle } from "@/features/export";
@@ -50,7 +64,7 @@ import {
 import { ManagedEngineOfferDialog } from "@/features/model-picker/components/managed-engine-offer-dialog";
 import { SharedRunConfigLinkHandler } from "@/features/model-picker/sharing/link-handler";
 import { backfillModelOverrides } from "@/features/model-picker/api/migrate-model-overrides";
-import { hydratePins } from "@/lib/pins-mirror";
+import { startPinsSync } from "@/lib/pins-mirror";
 import { usePersonalizationSync } from "@/features/profile";
 import { useDeviceSettingsSync } from "@/features/settings/hooks/use-device-settings-sync";
 import { ScheduledTaskRunNotifier } from "@/features/scheduled-tasks/run-notifier";
@@ -60,6 +74,8 @@ import {
   useSettingsDialogStore,
 } from "@/features/settings/stores/settings-dialog-store";
 import { SettingsDialogMount } from "@/features/settings/settings-dialog-mount";
+import { UsageDialogMount } from "@/features/usage/usage-dialog-mount";
+import { useUsageDialogStore } from "@/features/usage/usage-dialog-store";
 import { settingsTabVisible } from "@/features/settings/settings-tab-visibility";
 import {
   triggerShortcut,
@@ -74,7 +90,6 @@ import { useTrainingTaskbarProgress } from "@/features/training/hooks/use-traini
 import { useTrainingUnloadGuard } from "@/features/training/hooks/use-training-unload-guard";
 import { TransformersUpgradeDialog } from "@/features/transformers-upgrade";
 import { LlmCompressorConsentDialog } from "@/features/export/components/llm-compressor-consent-dialog";
-import { useNativePathLeasesSupported } from "@/features/native-intents";
 import { useIsMobileShell } from "@/hooks/use-mobile";
 import { useSidebarPin } from "@/hooks/use-sidebar-pin";
 import { useTypeToActivate } from "@/hooks/use-type-to-activate";
@@ -86,6 +101,7 @@ import {
   redirect,
   useMatches,
   useNavigate,
+  useRouter,
   useRouterState,
 } from "@tanstack/react-router";
 import { AnimatePresence, motion } from "motion/react";
@@ -106,7 +122,7 @@ import {
 import { FIND_SCOPE_SURFACE, useSurfaceRef } from "@/lib/surface-registry";
 import { loadAudioPage, loadImagesPage, loadVideoPage } from "../media-page-loaders";
 import { AppProvider } from "../provider";
-import { useDesktopShellReady } from "../desktop-shell-ready";
+import { useDesktopShellReady, useUpdatePopupOpen } from "../desktop-shell-ready";
 import { BlockedOriginPrompt } from "@/features/settings/components/blocked-origin-prompt";
 import { type HelpAction, helpActionAvailable, runHelpAction } from "@/components/help-actions";
 import type { SettingsMenuAction } from "../app-menu-chords";
@@ -145,7 +161,9 @@ function ReloadSnapshotReady() {
   return null;
 }
 
-// reload-snapshot.js runs outside React; mirror privacy state so Temporary Chat is never serialized.
+applyTemporaryChatDefaultAtLaunch(window.location.search);
+
+// reload-snapshot.js must never serialize Temporary Chat.
 function ReloadSnapshotPrivacy() {
   const incognito = useChatRuntimeStore((state) => state.incognito);
 
@@ -211,7 +229,7 @@ function ChatPageLoadFailure({
   );
 }
 
-// Recreate lazy() after failure because it caches failed imports.
+// lazy() caches failed imports, so recreate it after failure.
 function chatPageAttempt(): ComponentType<ChatPageAttemptProps> {
   return (
     loadedChatPage() ??
@@ -234,11 +252,7 @@ function ChatPage(props: ChatPageProps) {
   );
 }
 
-// The layout re-renders on its own state (the Settings flag gating every route shortcut, a route
-// change): without these, each of those re-rendered the sidebar, the navbar and the whole chat
-// page with it. A component that takes no props is one element, made once: React skips a subtree
-// whose element is the one it rendered last. Neither form adds a fiber level, so the useId paths
-// the reload snapshot relies on are unchanged.
+// Constant elements skip layout re-renders and add no fiber level, which would shift reload-snapshot useId paths.
 const appSidebar = <AppSidebar />;
 const navbar = <Navbar />;
 const commandPalette = <CommandPalette />;
@@ -251,12 +265,38 @@ const llmCompressorConsentDialog = <LlmCompressorConsentDialog />;
 const stopRunningChatsDialog = <StopRunningChatsDialog />;
 const imageViewer = <ImageViewer />;
 const ChatPageSlot = memo(ChatPage);
-// Above the composers, which remount per thread: a staged download and its auto-load survive a switch.
+// Above the per-thread composers, so a staged download and its auto-load survive a switch.
 const CreateImageDownloads = lazy(() =>
   import("@/features/chat/create-image-download-dialog").then((m) => ({
     default: m.CreateImageDownloads,
   })),
 );
+
+const EditDownloadHost = lazy(() => import("@/features/images/edit-bar/edit-download-host"));
+
+function EditDownloadMount() {
+  const offer = useEditDownload((state) => state.now?.offer);
+  return offer ? (
+    <LazyImportBoundary fallback={null}>
+      <Suspense fallback={null}>
+        <EditDownloadHost offer={offer} />
+      </Suspense>
+    </LazyImportBoundary>
+  ) : null;
+}
+
+const JoinClipsDialog = lazy(() => import("@/features/video/join-clips-dialog"));
+
+function JoinClipsMount() {
+  const asked = useJoinClips((state) => state.asked);
+  return asked ? (
+    <LazyImportBoundary fallback={null}>
+      <Suspense fallback={null}>
+        <JoinClipsDialog key={asked.clipIds.join()} asked={asked} />
+      </Suspense>
+    </LazyImportBoundary>
+  ) : null;
+}
 
 const ImagesPage = lazy(() =>
   loadImagesPage().then((m) => ({ default: m.ImagesPage })),
@@ -270,7 +310,7 @@ const AudioPage = lazy(() =>
   loadAudioPage().then((m) => ({ default: m.AudioPage })),
 );
 
-// Enabled once the session settles: a read refused mid password change would never retry until reload.
+// A read refused mid password change won't retry until reload, so wait for the session to settle.
 function PersonalizationSyncMount() {
   useRouterState({ select: (s) => s.location.pathname });
   const settled = hasSettledAuthSession();
@@ -295,6 +335,11 @@ function SttDeviceSyncMount() {
 
 function LowDiskNoticeMount() {
   useLowDiskNotice();
+  return null;
+}
+
+function GpuMemoryNoticeMount() {
+  useGpuMemoryNotice();
   return null;
 }
 
@@ -370,6 +415,7 @@ function CredentialBootstrapGate({
   return (
     <>
       <SettingsDialogMount active={active && ready} />
+      <UsageDialogMount active={active && ready} />
       {active && !ready ? <RouteFallback /> : children}
     </>
   );
@@ -389,9 +435,10 @@ const CHAT_ONLY_ALLOWED = new Set([
   "/export",
   "/api-monitor",
   "/monitor",
+  "/usage",
 ]);
 
-// Wait for measured admission: redirecting on an initial guess strands healthy hosts on /chat.
+// Redirecting these pages on an unmeasured guess strands healthy hosts on /chat.
 const SELF_GATED_WHILE_UNKNOWN = ["/studio", "/video"];
 
 function waitsOutUnknownVerdict(pathname: string): boolean {
@@ -406,7 +453,6 @@ function isChatOnlyAllowed(pathname: string, trainAvailable: boolean): boolean {
     return true;
   if (pathname === "/data-recipes" || pathname.startsWith("/data-recipes/"))
     return true;
-  // Characters only need a chat model, which a chat-only host runs.
   if (pathname === "/characters" || pathname.startsWith("/characters/")) return true;
   if (pathname === "/assistants") return true;
   if (pathname === "/images" || pathname.startsWith("/images/")) return true;
@@ -417,19 +463,29 @@ function isChatOnlyAllowed(pathname: string, trainAvailable: boolean): boolean {
 
 export const Route = createRootRoute({
   beforeLoad: async ({ location, preload }) => {
-    await fetchDeviceType({
+    if (!preload && routeNeedsHardware(location.pathname)) noteHardwarePageOpened();
+    const verdictRead = fetchDeviceType({
       // Hover preloads must leave an idle session cold.
       detectHardware: !preload && routeNeedsHardware(location.pathname),
+      confirmTorch: true,
     });
+    // Cold checks take seconds, so these pages open at once and wait for the check themselves.
+    const opensCold =
+      !preload &&
+      routeNeedsHardware(location.pathname) &&
+      usePlatformStore.getState().detectionDeferred;
+    if (opensCold) void verdictRead.catch(() => undefined);
+    else await verdictRead;
     const { isChatOnly, isTrainUnavailable, capabilitiesUnknown, detectionDeferred } =
       usePlatformStore.getState();
     const unmeasured = capabilitiesUnknown();
     if (
       isChatOnly() &&
       !isChatOnlyAllowed(location.pathname, !isTrainUnavailable()) &&
-      // A deferred chat_only is provisional; hardware routes requested detection above.
+      // A deferred chat_only verdict is provisional.
       !(unmeasured && (detectionDeferred || waitsOutUnknownVerdict(location.pathname)))
     ) {
+      if (!preload && usePlatformStore.getState().chatOnlyReason === "no_torch") openFullInstall(location.pathname);
       throw redirect({ to: "/chat" });
     }
   },
@@ -458,23 +514,16 @@ function RootLayout() {
   const isAuthFlowRoute = useMatches({
     select: (matches) => matches.some((match) => match.staticData.isAuthFlow),
   });
-  const chatOnlyMeasured = usePlatformStore(
-    (s) => s.isChatOnly() && !s.capabilitiesUnknown(),
-  );
   const trainBlocked = usePlatformStore(
     (s) => s.isTrainUnavailable() && !s.capabilitiesUnknown(),
   );
-  const chatOnlyReason = usePlatformStore((s) => s.chatOnlyReason);
-  const videoCpuOptIn = usePlatformStore((s) => s.videoCpuOptIn);
-  const cpuTraining = usePlatformStore((s) => s.cpuTraining);
-  const videoDisabled =
-    videoNavHint(chatOnlyMeasured, chatOnlyReason, videoCpuOptIn, cpuTraining) !== undefined;
   const isChatRoute = pathname === "/chat";
-  // The in-page titlebar, shared by Windows and Linux; the data-windows-* names predate Linux using it.
+  // The data-windows-* titlebar names also cover Linux.
   const windowsTitlebar = shouldUseCustomWindowTitlebar();
   const windowsWallpaperPage = !isChatRoute && windowsTitlebar;
   const { pinned, setPinned, togglePinned } = useSidebarPin();
   const navigate = useNavigate();
+  const router = useRouter();
 
   const rawSearch = useRouterState({ select: (s) => s.location.search }) as
     | Record<string, unknown>
@@ -487,6 +536,7 @@ function RootLayout() {
   const rawProject =
     typeof rawSearch?.project === "string" ? rawSearch.project : undefined;
   const rawLive = rawSearch?.live === true ? true : undefined;
+  const rawQuery = queryParam(rawSearch ?? {});
   const liveChatSearch = useMemo<ChatSearch>(
     () => ({
       thread: rawThread,
@@ -494,10 +544,11 @@ function RootLayout() {
       new: rawNew,
       project: rawProject,
       live: rawLive,
+      q: rawQuery,
     }),
-    [rawThread, rawCompare, rawNew, rawProject, rawLive],
+    [rawThread, rawCompare, rawNew, rawProject, rawLive, rawQuery],
   );
-  // Seed search only on /chat; another route's ?project= must not create a phantom chat.
+  // Seed only on /chat; another route's ?project= must not create a phantom chat.
   const [frozenChatSearch, setFrozenChatSearch] = useState<ChatSearch>({});
   const [chatMounted, setChatMounted] = useState(isChatRoute);
   if (isChatRoute && frozenChatSearch !== liveChatSearch) {
@@ -533,7 +584,7 @@ function RootLayout() {
   const isChatLike = isChatRoute || isImagesRoute || isVideoRoute || isAudioRoute;
   const mobileShell = useIsMobileShell();
   const nonChatTopInset = mobileShell
-    ? "pt-14"
+    ? ""
     : "pt-[calc(var(--studio-non-chat-content-top-inset,var(--studio-content-top-inset,0px))-var(--studio-non-chat-scroller-top,0px))] [--studio-titlebar-height:var(--studio-non-chat-content-top-inset,var(--studio-content-top-inset,0px))]";
 
   useTrainingUnloadGuard();
@@ -552,6 +603,7 @@ function RootLayout() {
   });
 
   const settingsDialogOpen = useSettingsDialogStore((s) => s.open);
+  const usageDialogOpen = useUsageDialogStore((s) => s.open);
   const documentTitle =
     settingsDialogOpen && !isAuthFlowRoute ? t("settings.title") : matchedTitle;
 
@@ -561,15 +613,17 @@ function RootLayout() {
       : DEFAULT_DOCUMENT_TITLE;
   }, [documentTitle]);
 
-  // Desktop mounts this root before the port exists; authFetch retries keep the URL it started with.
+  // Desktop mounts before the port exists, and authFetch retries keep the original URL.
   const desktopShellReady = useDesktopShellReady();
+  const updatePopupOpen = useUpdatePopupOpen();
 
   useEffect(() => {
     if (isAuthFlowRoute || !desktopShellReady) {
       return;
     }
     void backfillModelOverrides();
-    void hydratePins();
+    if (hasUnfinishedEdits()) void import("@/features/images/edit-bar/edit-finish").then((m) => m.finishEarlierEdits());
+    return startPinsSync();
   }, [isAuthFlowRoute, desktopShellReady]);
 
   useEffect(() => {
@@ -597,25 +651,31 @@ function RootLayout() {
     // Off Chat, the hidden runtime project must not become the new chat's project.
     const openProjectId = isChatRoute ? chatRuntime.activeProjectId : null;
     const projectId = options?.standalone ? null : openProjectId;
+    const incognito = options?.incognito ?? (!projectId && newChatsStartTemporary());
     chatRuntime.setActiveThreadId(null);
     chatRuntime.setActiveProjectId(projectId);
-    chatRuntime.setIncognito(Boolean(options?.incognito));
-    const plain = () =>
+    chatRuntime.setIncognito(incognito);
+    const plain = (ignoreBlocker = false) =>
       void navigate({
         to: "/chat",
         search: projectId ? { project: projectId } : { new: createNavigationNonce() },
+        ignoreBlocker,
       });
     if (
       !projectId &&
-      !options?.incognito &&
-      newChatAsDefaultAssistant((thread) => void navigate({ to: "/chat", search: { thread } }), plain)
+      !incognito &&
+      newChatAsDefaultAssistant(
+        router.history,
+        (thread) => void navigate({ to: "/chat", search: { thread }, ignoreBlocker: true }),
+        () => plain(true),
+      )
     ) {
       return;
     }
     plain();
   };
 
-  const routeShortcutEnabled = !isAuthFlowRoute && !settingsDialogOpen;
+  const routeShortcutEnabled = !isAuthFlowRoute && !settingsDialogOpen && !usageDialogOpen;
   useShortcut("newChat", () => startNewChat(), {
     enabled: routeShortcutEnabled,
   });
@@ -628,7 +688,7 @@ function RootLayout() {
     enabled: routeShortcutEnabled,
   });
 
-  const pathLeasesSupported = useNativePathLeasesSupported();
+  const pickFolder = useDesktopFolderPick();
   const openingFolder = useOpeningFolder();
   const sidebarMounted = useShortcutAvailable("toggleSidebar", hasAppMenus);
   const findMounted = useShortcutAvailable("findInPage", hasAppMenus);
@@ -655,9 +715,9 @@ function RootLayout() {
       ? () => startNewChat({ incognito: true, standalone: true })
       : null,
     "open-folder":
-      routeShortcutEnabled && pathLeasesSupported && !openingFolder
+      routeShortcutEnabled && pickFolder && !openingFolder
         ? () =>
-            void openFolderAsProject().then((project) => {
+            void openFolderAsProject(pickFolder).then((project) => {
               if (!project) return;
               const chatRuntime = useChatRuntimeStore.getState();
               chatRuntime.setActiveThreadId(null);
@@ -690,11 +750,11 @@ function RootLayout() {
     "go-train": goAction(routeShortcutEnabled && !trainBlocked, goTo("/studio")),
     "go-recipes": goAction(routeShortcutEnabled, goTo("/data-recipes")),
     "go-images": goAction(routeShortcutEnabled, goTo("/images")),
-    "go-video": goAction(routeShortcutEnabled && !videoDisabled, goTo("/video")),
+    "go-video": goAction(routeShortcutEnabled, goTo("/video")),
     "go-audio": goAction(routeShortcutEnabled, goTo("/audio")),
     "go-export": goAction(routeShortcutEnabled, goTo("/export")),
     ...settingsActions,
-  }, desktopShellReady);
+  }, desktopShellReady && !updatePopupOpen);
 
   useShortcut(
     "switchToChat",
@@ -717,7 +777,7 @@ function RootLayout() {
     enabled: routeShortcutEnabled,
   });
   useShortcut("switchToVideo", goTo("/video"), {
-    enabled: routeShortcutEnabled && !videoDisabled,
+    enabled: routeShortcutEnabled,
   });
   useShortcut("switchToAudio", goTo("/audio"), {
     enabled: routeShortcutEnabled,
@@ -729,14 +789,14 @@ function RootLayout() {
   useEffect(() => {
     if (isChatRoute) return;
     const chatRuntime = useChatRuntimeStore.getState();
-    // Clearing the thread id mid-generation remounts the provider and cancels the stream.
+    // Clearing the thread id mid-generation cancels the stream.
     const anyRunning = Object.values(chatRuntime.runningByThreadId).some(
       Boolean,
     );
     if (anyRunning) return;
     chatRuntime.setActiveProjectId(null);
     chatRuntime.setActiveThreadId(null);
-    chatRuntime.setIncognito(false);
+    chatRuntime.setIncognito(newChatsStartTemporary());
   }, [isChatRoute]);
 
   const content = (
@@ -748,6 +808,7 @@ function RootLayout() {
       <ReloadSnapshotPrivacy />
       {!isAuthFlowRoute && <ChatSettingsHydrationMount />}
       {!isAuthFlowRoute && <LowDiskNoticeMount />}
+      {!isAuthFlowRoute && <GpuMemoryNoticeMount />}
       {!isAuthFlowRoute && <OnboardingMount />}
       {!isAuthFlowRoute && <ApiMonitorOverlay />}
       {hfTokenWarningDialog}
@@ -774,6 +835,7 @@ function RootLayout() {
           setPinned={setPinned}
           togglePinned={togglePinned}
           data-wallpaper-workspace=""
+          data-mobile-shell={mobileShell || undefined}
           data-windows-wallpaper-page={windowsWallpaperPage || undefined}
           data-wallpaper-route={isChatRoute ? "chat" : "page"}
           data-wallpaper-media={isImagesRoute || isVideoRoute || isAudioRoute || undefined}
@@ -785,7 +847,7 @@ function RootLayout() {
           {windowsWallpaperPage && (
             <div
               data-slot="page-wallpaper-blur"
-              // AppSidebar's data-windows-glass-frame, which sits under this page only off the mobile sheet.
+              // Matches AppSidebar's data-windows-glass-frame.
               data-sidebar-frame={(pinned && !mobileShell) || undefined}
               aria-hidden="true"
             />
@@ -807,7 +869,7 @@ function RootLayout() {
               className={`relative flex min-h-0 min-w-0 flex-1 basis-0 flex-col ${isChatLike ? "overflow-hidden" : "overflow-visible"} ${isChatLike ? "" : nonChatTopInset}`}
             >
               <FindInPage enabled={routeShortcutEnabled} />
-              {/* Keep generation mounted across routes; active closes hidden page overlays. */}
+              {/* Keep mounted across routes so generation survives. */}
               {shouldMountChat && (
                 <div
                   className={
@@ -893,17 +955,33 @@ function RootLayout() {
               )}
             </div>
           </SidebarInset>
+          {/* Beside the scroller, or the wheel would scroll the page under a menu. */}
+          {isLibraryRoute && (
+            <div
+              aria-hidden="true"
+              className="modal-lock-cover"
+              // A press on the page clears the selection, but not Firefox's right button.
+              onPointerDown={({ button }) => {
+                if (button !== 2 || !CSS.supports("-moz-appearance", "none")) getSelection()?.removeAllRanges();
+              }}
+            />
+          )}
         </SidebarProvider>
       )}
-      {/* These side-effect-only mounts stay last so they cannot shift existing React useId paths. */}
+      {/* Keep these mounts last so existing React useId paths do not shift. */}
       {!isAuthFlowRoute && <HubSourceNoticeMount />}
       {!isAuthFlowRoute && <ScheduledTaskRunNotifier />}
+      {!isAuthFlowRoute && <NowPlayingMount />}
       {!isAuthFlowRoute && <BlockedOriginPrompt />}
       {!isAuthFlowRoute && (
-        <Suspense fallback={null}>
-          <CreateImageDownloads />
-        </Suspense>
+        <LazyImportBoundary fallback={null}>
+          <Suspense fallback={null}>
+            <CreateImageDownloads />
+          </Suspense>
+        </LazyImportBoundary>
       )}
+      {!isAuthFlowRoute && <EditDownloadMount />}
+      {!isAuthFlowRoute && <JoinClipsMount />}
     </>
   );
 

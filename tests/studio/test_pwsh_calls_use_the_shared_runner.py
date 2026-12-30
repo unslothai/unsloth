@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Direct pwsh spawns must go through the shared runner; xdist workers race on one startup cache."""
+"""xdist workers race on one pwsh startup cache, so spawns must use the shared runner."""
 
 from __future__ import annotations
 
@@ -23,10 +23,9 @@ _SPAWNERS = frozenset({"run", "Popen", "call", "check_call", "check_output"})
 
 _PWSH_EXECUTABLES = frozenset({"pwsh", "powershell", "powershell_ise"})
 
-# Switches only PowerShell takes: an argv carrying one is a PowerShell launch whatever argv0 is.
+# An argv with one of these switches is a PowerShell launch whatever argv0 is.
 _PWSH_ONLY_SWITCHES = frozenset({"-noninteractive", "-executionpolicy", "-noprofile"})
 
-# Files allowed to spawn PowerShell directly, keyed by repo-root path since two trees are scanned.
 _ALLOWED_DIRECT_PWSH_CALLS = {
     "tests/test_windows_amd_gpu_scan_fallback.py": (
         "hands the child a hermetic env whose HOME is the per-test tmp_path, so "
@@ -38,7 +37,7 @@ _ALLOWED_DIRECT_PWSH_CALLS = {
 
 
 def _scanned_files() -> list[Path]:
-    """Every .py file, not just test_*.py: a conftest or helper that spawns pwsh reopens the race."""
+    """Every .py file is scanned: a conftest or helper that spawns pwsh reopens the race."""
     files: list[Path] = []
     for root in _SCAN_ROOTS:
         found = sorted(p for p in root.rglob("*.py") if p != _RUNNER)
@@ -48,7 +47,6 @@ def _scanned_files() -> list[Path]:
 
 
 def _is_pwsh_executable(text: str) -> bool:
-    """True for a string that names the PowerShell binary, path or bare name."""
     name = text.replace("\\", "/").rsplit("/", 1)[-1].lower()
     if name.endswith(".exe"):
         name = name[: -len(".exe")]
@@ -56,8 +54,6 @@ def _is_pwsh_executable(text: str) -> bool:
 
 
 class _PwshCallFinder(ast.NodeVisitor):
-    """Resolves PowerShell names bound by assignment, so a renamed constant cannot hide a spawn."""
-
     def __init__(self, pwsh_names: set[str], private_env_names: set[str]) -> None:
         self.pwsh_names = pwsh_names
         self.private_env_names = private_env_names
@@ -97,7 +93,6 @@ class _PwshCallFinder(ast.NodeVisitor):
         return False
 
     def _has_private_cache(self, node: ast.Call) -> bool:
-        """True if env comes from pwsh_env; checked on the AST so it vanishes with the argument"""
         for kw in node.keywords:
             if kw.arg != "env":
                 continue
@@ -121,7 +116,6 @@ class _PwshCallFinder(ast.NodeVisitor):
 
 
 def _pwsh_bound_names(tree: ast.AST) -> set[str]:
-    """Matches any right-hand side naming a PowerShell binary, but only plain Name targets on the left."""
     names: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign):
@@ -138,7 +132,7 @@ def _pwsh_bound_names(tree: ast.AST) -> set[str]:
             and _is_pwsh_executable(child.value)
             for child in ast.walk(value)
         )
-        # A Call on the right is excluded, or `proc = subprocess.run([PWSH, ...])` reads as a shell.
+        # A Call is excluded, or `proc = subprocess.run([PWSH, ...])` reads as a shell.
         aliases_a_known_name = isinstance(
             value, (ast.Name, ast.Tuple, ast.List, ast.Set, ast.BoolOp, ast.IfExp)
         ) and any(isinstance(child, ast.Name) and child.id in names for child in ast.walk(value))
@@ -152,7 +146,6 @@ def _pwsh_bound_names(tree: ast.AST) -> set[str]:
 
 
 def _private_env_names(tree: ast.AST) -> set[str]:
-    """Names bound to a `pwsh_env(...)` result, so a hoisted env still counts as private."""
     names: set[str] = set()
     for node in ast.walk(tree):
         if not isinstance(node, ast.Assign):
@@ -169,7 +162,6 @@ def _private_env_names(tree: ast.AST) -> set[str]:
 
 
 def direct_pwsh_calls(path: Path) -> list[tuple[int, str]]:
-    """Every subprocess spawn of PowerShell in `path` that bypasses the shared runner."""
     tree = ast.parse(path.read_text(encoding = "utf-8"), filename = str(path))
     finder = _PwshCallFinder(_pwsh_bound_names(tree), _private_env_names(tree))
     finder.visit(tree)
@@ -177,7 +169,6 @@ def direct_pwsh_calls(path: Path) -> list[tuple[int, str]]:
 
 
 def scan_tests() -> dict[str, list[tuple[int, str]]]:
-    """{path relative to the repo root: [(lineno, callee), ...]} over every scanned tree."""
     offenders = {}
     for path in _scanned_files():
         calls = direct_pwsh_calls(path)
@@ -188,7 +179,6 @@ def scan_tests() -> dict[str, list[tuple[int, str]]]:
 
 class TestEveryPwshCallUsesTheSharedRunner:
     def test_no_test_file_spawns_powershell_directly(self):
-        """New direct PowerShell calls fail here by line, not as FileLoadException elsewhere."""
         offenders = {
             rel: calls
             for rel, calls in scan_tests().items()
@@ -211,7 +201,6 @@ class TestEveryPwshCallUsesTheSharedRunner:
         )
 
     def test_the_scan_reaches_the_backend_test_tree(self):
-        """Checks a real backend test file is scanned; the root alone can pass with no files."""
         backend = REPO_ROOT / "studio" / "backend" / "tests"
         assert backend in _SCAN_ROOTS, "the backend test tree dropped off the scan roots"
         scanned = _scanned_files()
@@ -221,7 +210,6 @@ class TestEveryPwshCallUsesTheSharedRunner:
 
     @pytest.mark.parametrize("rel", sorted(_ALLOWED_DIRECT_PWSH_CALLS))
     def test_every_allowlist_entry_is_still_needed(self, rel):
-        """Nobody rechecks allowlists; fails once an entry's file stops spawning PowerShell."""
         path = REPO_ROOT / rel
         assert path.is_file(), f"allowlisted {rel} does not exist; drop the entry"
         assert direct_pwsh_calls(path), (
@@ -237,7 +225,6 @@ class TestEveryPwshCallUsesTheSharedRunner:
         ), f"{rel} needs a reason saying why the startup-cache race cannot reach it"
 
     def test_the_scanner_sees_a_direct_call_it_is_shown(self, tmp_path):
-        """Non-vacuity: each shape the guard claims to resolve is detected by the scanner."""
         cases = {
             'import subprocess\nsubprocess.run(["pwsh", "-Command", "echo hi"])\n': 2,
             'import subprocess\nsubprocess.run([r"C:\\Program Files\\PowerShell\\7\\pwsh.exe", "-c"])\n': 2,
@@ -245,7 +232,6 @@ class TestEveryPwshCallUsesTheSharedRunner:
             'import subprocess as sp\nPWSH = shutil.which("pwsh")\nsp.Popen([PWSH, "-c", "x"])\n': 3,
             'import subprocess\nsubprocess.check_output(args = ["pwsh", "-c", "x"])\n': 2,
             'import subprocess\nsubprocess.run(["pwsh", "-c", "x"], env = os.environ.copy())\n': 2,
-            # The interpreter arrives as a parameter, named only by the switches it is given.
             'import subprocess\ndef start(shell):\n    subprocess.Popen([shell, "-NoLogo", "-NonInteractive", "-File", "x.ps1"])\n': 3,
         }
         for source, lineno in cases.items():
@@ -255,13 +241,11 @@ class TestEveryPwshCallUsesTheSharedRunner:
             assert [line for line, _ in found] == [lineno], f"missed: {source!r} -> {found!r}"
 
     def test_the_scanner_does_not_flag_the_shared_runner_or_plain_shells(self, tmp_path):
-        """run_pwsh calls and non-PowerShell spawns must stay unflagged, or the guard is noise."""
         cases = [
             'from unsloth_pwsh_runner import run_pwsh\nrun_pwsh(["pwsh", "-c", "x"])\n',
             'import subprocess\nsubprocess.run(["bash", "-c", "echo hi"])\n',
             'import subprocess\nsubprocess.run([sys.executable, "-c", "print(1)"])\n',
             'import subprocess\ndef start(shell):\n    subprocess.Popen([shell, "-NoLogo", "-NonInteractive"], env = pwsh_env(env))\n',
-            # "pwsh" as prose, not as an argv0.
             'import subprocess\nsubprocess.run(["bash", "-c", "which pwsh"])\n',
             'import subprocess\nsubprocess.run(["pwsh", "-c", "x"], env = pwsh_env())\n',
             'import subprocess\nsubprocess.Popen(["pwsh", "-c", "x"], env = pwsh_env(env))\n',

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fallback import block must bind every name the primary binds; has_resume_state was missed once."""
+"""The fallback import block must bind every name the primary one binds."""
 
 import ast
 import inspect
@@ -11,7 +11,6 @@ import pytest
 
 
 def _import_map(node: ast.AST) -> dict[str, set[str]]:
-    """module -> imported names, for every ``from x import ...`` under *node*."""
     out: dict[str, set[str]] = {}
     for sub in ast.walk(node):
         if isinstance(sub, ast.ImportFrom) and sub.module:
@@ -57,7 +56,6 @@ def test_the_import_fallback_binds_the_same_names(module_path):
 
 
 def test_has_resume_state_is_bound_on_the_module():
-    """The specific regression, checked against the imported module rather than text."""
     from routes import training as training_routes
 
     assert hasattr(training_routes, "has_resume_state")

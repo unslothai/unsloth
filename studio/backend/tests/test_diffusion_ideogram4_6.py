@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Ideogram 4.6 dev: family resolution, the generate kwargs (reference_images per prompt, output at the first
-reference's size), the vendor fp8 and NF4 key conversions, and the vendored diffusers pipeline on a tiny random config.
-CPU only."""
-
 from __future__ import annotations
 
 import json
@@ -18,9 +14,6 @@ from core.inference import diffusion_families as fams
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_diffusion_backend import _FakePipe, _FakeImage, _write_pipeline, fake_runtime  # noqa: E402,F401
-
-
-# ---------------------------------------------------------------- family table
 
 
 @pytest.mark.parametrize(
@@ -63,14 +56,13 @@ def test_ideogram46_family_entry():
     assert fam.condition_pixel_weight == 0.25
     assert fam.max_condition_images == 20
     assert fam.pipeline_only and not fam.gguf_loadable and not fam.single_file_loadable
-    # Negative prompt read only above guidance 1 (the frontend hides it at the default 1).
+    # The negative prompt is read only above guidance 1.
     assert fam.uses_negative_prompt and fam.cfg_kwarg == "guidance_scale"
-    # Aliases kept apart: no Ideogram 4 spelling reaches 4.6 and vice versa.
     i4 = fams.detect_family("ideogram-ai/ideogram-4-fp8")
     assert not set(fam.aliases) & set(i4.aliases)
     assert fams.detect_family("x", override = "ideogram").name == "ideogram-4"
     assert fams.detect_family("x", override = "ideogram-4.6").name == "ideogram-4.6"
-    # In-tree (vendored) pipeline, no unreleased diffusers floor, no unsloth mirror (none exists on the Hub).
+    # The pipeline is vendored, so no diffusers floor applies; no unsloth mirror exists on the Hub.
     assert fams.in_tree_pipeline("Ideogram46Pipeline")
     assert "Ideogram46Pipeline" not in fams._PIPELINE_MIN_DIFFUSERS
     for repo in ("ideogram-ai/Ideogram-4.6-dev", "ideogram-ai/Ideogram-4.6-dev-fp8"):
@@ -99,11 +91,8 @@ def test_ideogram46_bf16_sizes_and_fp8_download_factor():
     assert _BASE_RESIDENT_FACTORS["ideogram-ai/ideogram-4.6-dev-fp8"] == (0.5, 0.54)
 
 
-# ---------------------------------------------------------------- generate kwargs
-
-
 class _Ideogram46FakePipe(_FakePipe):
-    """The real ``Ideogram46Pipeline.__call__`` parameter names, so generate()'s signature gates see them."""
+    """Mirrors Ideogram46Pipeline.__call__ parameter names, which generate()'s signature gates read."""
 
     def __call__(
         self,
@@ -174,7 +163,7 @@ def ideogram46_backend(fake_runtime, tmp_path, monkeypatch):
         return pipe
 
     monkeypatch.setattr(dmod, "load_ideogram46_pipeline", _load)
-    # The fake runtime has no torch: resolve the 4.6 class names to inert stand-ins instead of the vendored source.
+    # The fake runtime has no torch, so 4.6 class names resolve to inert stand-ins.
     from core.inference import diffusion_ideogram4_6 as m
     from test_diffusion_backend import _FakePipeline, _FakeTransformer
 
@@ -204,7 +193,6 @@ def test_t2i_passes_size_and_no_references(ideogram46_backend):
     assert call["reference_images"] is None
     assert (call["width"], call["height"]) == (1024, 768)
     assert call["num_inference_steps"] == 12 and call["guidance_scale"] == 1.0
-    # No negative prompt at the default guidance 1 (one DiT pass per step).
     assert call["negative_prompt"] == ""
 
 
@@ -225,10 +213,10 @@ def test_one_reference_without_size_returns_the_reference_size(ideogram46_backen
     refs = call["reference_images"]
     assert isinstance(refs, list) and len(refs) == 1 and len(refs[0]) == 1
     assert refs[0][0].size == (1000, 750)
-    # No size: the pipeline renders 992 x 736 on its grid and returns 1000 x 750 (and snapback can apply).
+    # With no size, the pipeline renders on its 992 x 736 grid and returns 1000 x 750.
     assert call["width"] is None and call["height"] is None
     assert call["snapback"] is snapback_available()
-    # An explicit size equal to that grid size is still an explicit size ("Match Image 1" sends none).
+    # An explicit size equal to the grid size is still explicit.
     backend.generate(
         prompt = "make the sky green",
         width = 992,
@@ -247,7 +235,6 @@ def test_one_reference_without_size_returns_the_reference_size(ideogram46_backen
         init_image = _png_b64(1040, 1040),
     )
     assert (pipe.last_kwargs["width"], pipe.last_kwargs["height"]) == (1024, 1024)
-    # Any other size is rendered as asked.
     backend.generate(
         prompt = "make the sky green",
         width = 1024,
@@ -317,8 +304,6 @@ def test_reference_budget_helpers():
     }
 
 
-# ---------------------------------------------------------------- checkpoint conversions
-
 torch = pytest.importorskip("torch")
 
 _TINY = dict(
@@ -340,9 +325,7 @@ _REQUIRE_ENV = "UNSLOTH_IDEOGRAM46_REQUIRE"
 
 
 def _require(module: str = "diffusers"):
-    """The vendored transformer and pipeline import diffusers, which Backend CI does not install;
-    studio-vae-seam-guard.yml runs this file with the pinned diffusers, transformers and accelerate and requires them
-    there, so these tests cannot pass by skipping."""
+    """Backend CI lacks diffusers; studio-vae-seam-guard.yml requires it so these tests cannot skip there."""
     import importlib
     import os
 
@@ -361,7 +344,6 @@ def _require_diffusers() -> None:
 
 
 def _require_qwen3_vl():
-    """transformers with Qwen3-VL (the vendored pipeline's text encoder); required where the seam guard runs."""
     import os
 
     transformers = _require("transformers")
@@ -387,7 +369,6 @@ def _quant_fp8(w):
 
 
 def _vendor_layout(state: dict, hidden: int, quant) -> dict:
-    """A diffusers-layout state dict rewritten into the vendor checkpoint layout (fused qkv, ``attention.o``)."""
     out = {}
     for key, value in state.items():
         if ".attention.to_k." in key or ".attention.to_v." in key:
@@ -447,8 +428,7 @@ def test_fp8_checkpoint_converts_onto_the_46_transformer(tmp_path):
 
 
 def test_46_fp8_load_keeps_the_rope_inv_freq_in_fp32(tmp_path):
-    """The fp8 path casts the module to the compute dtype; RoPE ``inv_freq`` (fp32, non persistent) must survive it,
-    since image positions sit past 65536 where a bf16 table is far off."""
+    """RoPE inv_freq must stay fp32: image positions exceed 65536, where a bf16 table is far off."""
     _require_diffusers()
     from safetensors.torch import save_file
 
@@ -483,8 +463,7 @@ def test_46_fp8_load_keeps_the_rope_inv_freq_in_fp32(tmp_path):
 
 
 def _nf4_quantize(w: "torch.Tensor", blocksize: int = 64):
-    """Plain (not double-quantised) bitsandbytes NF4: per-block absmax, nearest code, two codes per byte (high nibble
-    first), row-major. Pure torch, so the split is checked without bitsandbytes."""
+    """Plain NF4, not double-quantised: per-block absmax, two codes per byte, high nibble first, row-major."""
     code = torch.tensor(
         [
             -1.0,
@@ -580,9 +559,6 @@ def test_nf4_split_refuses_rows_that_are_not_whole_blocks():
         m.split_nf4_rows(packed, absmax, (6, 96), 64, (2, 2, 2))
 
 
-# ---------------------------------------------------------------- vendored pipeline, tiny random config
-
-
 def _tiny_pipeline(pmod, tmod):
     import diffusers
     from transformers import Qwen3VLConfig, Qwen3VLModel
@@ -626,7 +602,6 @@ def _tiny_pipeline(pmod, tmod):
 
 
 def _qwen_tokenizer():
-    """A tiny word-level tokenizer with the Qwen chat specials (no download): the pipeline only tokenizes."""
     from tokenizers import Tokenizer, models, pre_tokenizers
     from transformers import PreTrainedTokenizerFast
 
@@ -676,7 +651,6 @@ def test_vendored_pipeline_runs_t2i_and_edits_at_the_first_reference_size():
         generator = torch.Generator().manual_seed(0),
     ).images[0]
     assert out3.size == (300, 260)
-    # Deterministic for a seed.
     again = pipe(
         "make it green",
         reference_images = [[ref_a]],
@@ -767,8 +741,6 @@ def test_vendored_classes_are_used_only_without_the_diffusers_ones(monkeypatch):
 
 
 def test_46_quant_keeps_the_conditioning_projections_dense():
-    """L4, 8 prompts, seed 1000, int8 against bf16: keeping the conditioning / embedding / final projections dense
-    took the median LPIPS 0.032 -> 0.018 and the chalkboard lettering prompt 0.057 -> 0.019 for ~1% of the int8 speed."""
     from core.inference import diffusion_transformer_quant as tq
 
     keep = (
@@ -783,7 +755,6 @@ def test_46_quant_keeps_the_conditioning_projections_dense():
         tokens = tq.exclude_tokens_for_scheme(scheme, "ideogram-4.6")
         assert set(keep) <= set(tokens), scheme
         assert not set(keep) & set(tq.exclude_tokens_for_scheme(scheme, "ideogram-4")), scheme
-    # the per-block attention / MLP Linears stay quantizable
     tokens = tq.exclude_tokens_for_scheme("int8", "ideogram-4.6")
     for name in (
         "layers.5.attention.to_q",
@@ -794,8 +765,7 @@ def test_46_quant_keeps_the_conditioning_projections_dense():
 
 
 def test_46_fp8_repo_reuses_the_hosted_ideogram4_encoder():
-    """The 4.6 fp8 repo's text encoder is byte-identical to Ideogram 4 fp8's (all 1117 tensors, compared on Colab
-    2026-12-14), so its fp8 / int8 ConvRot pre-cast encoders are Ideogram 4's hosted files."""
+    """The 4.6 fp8 text encoder is byte-identical to Ideogram 4 fp8's, so its pre-cast files are shared."""
     import types
 
     from core.inference import diffusion_te_prequant as tpq
@@ -810,7 +780,6 @@ def test_46_fp8_repo_reuses_the_hosted_ideogram4_encoder():
             fam, "ideogram-ai/Ideogram-4.6-dev-fp8", te_quant_mode = scheme, target = cuda
         )["text_encoder"]
         assert (src.kind, src.location) == ("repo", "unsloth/ideogram-4-FP8"), scheme
-        # exactly the files an Ideogram 4 fp8 load resolves for the same request
         want = tpq.te_prequant_sources_for_base(
             fam4, "ideogram-ai/ideogram-4-fp8", te_quant_mode = scheme, target = cuda
         )["text_encoder"]
@@ -820,16 +789,14 @@ def test_46_fp8_repo_reuses_the_hosted_ideogram4_encoder():
         "text_encoder",
         include_pending = True,
     ) == ("unsloth/ideogram-4-FP8", "ideogram-4-text_encoder-INT8-ConvRot.safetensors")
-    # the nf4 repo's encoder is bitsandbytes NF4: no pre-cast file (the bf16 repo's is Qwen-Image-2.1's, tested below)
+    # The nf4 repo's encoder is bitsandbytes NF4, so it has no pre-cast file.
     assert not tpq.te_prequant_sources_for_base(
         fam, "ideogram-ai/Ideogram-4.6-dev-nf4", te_quant_mode = "fp8", target = cuda
     )
 
 
 def test_46_bf16_repo_reuses_the_hosted_qwen_image_2_1_encoder():
-    """The 4.6 bf16 encoder is Qwen-Image-2.1's, byte for byte (749 tensors; Qwen-Image-2.1 adds lm_head, which the
-    hosted files drop). A text-encoder fp8 / int8 request on it resolves the hosted Qwen-Image-2.1 files; the nf4 repo
-    gets none."""
+    """The 4.6 bf16 encoder is byte-identical to Qwen-Image-2.1's, apart from the latter's lm_head."""
     import types
 
     from core.inference import diffusion_te_prequant as tpq
@@ -860,9 +827,7 @@ def test_46_bf16_repo_reuses_the_hosted_qwen_image_2_1_encoder():
 
 
 def test_46_unwraps_a_conditional_generation_encoder():
-    """The hosted Qwen-Image-2.1 files build Qwen3VLForConditionalGeneration; the 4.6 pipeline runs Qwen3VLModel, which
-    is that class's ``.model``. Studio's tags move to the inner module; a full reload unwraps again; the weight-file
-    tag (keyed on the outer names) is dropped so a release snapshots instead."""
+    """Hosted Qwen-Image-2.1 files build Qwen3VLForConditionalGeneration; the 4.6 pipeline runs its .model."""
     from core.inference import diffusion_ideogram4_6 as m
     from core.inference.diffusion_te_preload import RELOAD_ATTR
     from core.inference.diffusion_te_release import WEIGHT_FILES_ATTR
@@ -888,12 +853,7 @@ def test_46_unwraps_a_conditional_generation_encoder():
     assert m.unwrap_text_encoder(plain) is plain and m.unwrap_text_encoder(None) is None
 
 
-# ---------------------------------------------------------------- CUDA graph image scope of the packed sequence
-
-
 class _PackedPipe:
-    """The pipeline's call order: check_inputs (keywords) first, then the denoiser on [conditioning][image]."""
-
     def __init__(self):
         self.transformer = torch.nn.Linear(2, 2)
         self.checked = 0
@@ -931,31 +891,26 @@ def test_packed_image_scope_ignores_the_prompt_length_but_keeps_the_canvas():
     def scope(hidden, module = pipe.transformer):
         return cg._image_scope((), {"hidden_states": hidden, "timestep": torch.zeros(1)}, module)
 
-    # Before tracking, the packed length carries the prompt: every prompt length is a new scope.
     assert scope(pipe("a cat")) != scope(pipe("a cat on a red mat at noon"))
 
     m.track_packed_scopes(pipe)
-    m.track_packed_scopes(pipe)  # idempotent: one wrapper
+    m.track_packed_scopes(pipe)
     assert not hasattr(pipe.check_inputs.__wrapped__, "_unsloth_packed_canvas")
     short = pipe("a cat")
     short_scope = scope(short)
     long = pipe("a cat on a red mat at noon")
     assert short.shape[1] != long.shape[1]
     assert scope(long) == short_scope and pipe.checked == 4
-    # A new canvas or new references is a new scope (it records its own graphs), even at an equal packed length.
     assert scope(pipe("a cat", height = 320, width = 256)) != short_scope
     assert scope(pipe("a cat", height = 256, width = 256)) != short_scope
     ref = types.SimpleNamespace(size = (64, 64))
     assert scope(pipe("a cat", reference_images = [[ref]])) != short_scope
-    # Labelled per call, not per length: the first canvas again is the first scope again (a prompt cache hit skips
-    # encode_prompt, so a label kept per packed length went stale).
+    # A prompt cache hit skips encode_prompt, so a label kept per packed length goes stale.
     assert scope(pipe("a cat")) == short_scope
-    # A positional check_inputs call labels the same canvas as the keyword one.
     pipe.check_inputs("a cat", None, 256, 320, True, None)
     assert scope(short) == short_scope
     pipe.check_inputs("a cat", None, 256, 256, True, None)
     assert scope(short) != short_scope
-    # Other denoisers keep the full shape key.
     assert scope(short, module = None) == cg._image_scope((short,), {})
     assert scope(short, module = torch.nn.Linear(2, 2)) == cg._image_scope((short,), {})
 
@@ -990,3 +945,178 @@ def test_vendored_pipeline_labels_each_packed_length_with_its_canvas():
         )
     assert len(set(lengths)) > 1
     assert len({s for s in scopes}) == 1 and scopes[0][0] == "packed"
+
+
+def _masks_seen(monkeypatch, tmod):
+    seen: list = []
+    stock = tmod.dispatch_attention_fn
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs.get("attn_mask"))
+        return stock(*args, **kwargs)
+
+    monkeypatch.setattr(tmod, "dispatch_attention_fn", spy)
+    return seen
+
+
+def _render(pipe, prompt, **kwargs):
+    return pipe(
+        prompt,
+        height = 256,
+        width = 320,
+        num_inference_steps = 2,
+        generator = torch.Generator().manual_seed(0),
+        output_type = "latent",
+        **kwargs,
+    ).images
+
+
+def test_unpadded_prompt_drops_the_all_true_attention_mask(monkeypatch):
+    _require_diffusers()
+    _require_qwen3_vl()
+    from PIL import Image
+    from core.inference import diffusion_ideogram4_6 as m
+
+    monkeypatch.delenv(m.FULL_SEGMENT_MASK_ENV, raising = False)
+    tmod, pmod = _vendored()
+    pipe = _tiny_pipeline(pmod, tmod)
+    pipe.set_progress_bar_config(disable = True)
+    seen = _masks_seen(monkeypatch, tmod)
+    stock = _render(pipe, "a red cube")
+    assert seen and all(x is not None and bool(x.all()) for x in seen)
+
+    assert m.install_full_segment_mask_drop(pipe)
+    assert m.install_full_segment_mask_drop(pipe)
+    assert len(pipe.transformer._forward_pre_hooks) == 1
+
+    seen.clear()
+    kept = _render(pipe, "a red cube")
+    assert seen and all(x is not None and bool(x.all()) for x in seen)
+    assert torch.equal(kept, stock)
+
+    seen.clear()
+    monkeypatch.setattr(m, "_same_image_without_mask", lambda device: True)
+    dropped = _render(pipe, "a red cube")
+    assert seen and all(x is None for x in seen)
+    assert torch.allclose(dropped, stock, atol = 1e-5)
+
+    reference = Image.new("RGB", (256, 256), "red")
+    padded = (
+        (["a red cube", "a red cube on the sky blue"], {}),
+        # snapback needs OpenCV, which the tests do not require.
+        (
+            ["a red cube", "a red cube"],
+            {"reference_images": [[reference], []], "snapback": False},
+        ),
+    )
+    for prompts, extra in padded:
+        seen.clear()
+        _render(pipe, prompts, **extra)
+        assert seen and all(x is not None and not bool(x.all()) for x in seen)
+
+
+@pytest.mark.parametrize(
+    "name, drops",
+    [
+        ("Tesla T4", True),
+        ("NVIDIA L4", False),
+        ("NVIDIA A100-SXM4-40GB", False),
+        ("NVIDIA GeForce RTX 2080 Ti", False),
+        ("NVIDIA GeForce RTX 5090", False),
+        ("AMD Radeon 8060S", False),
+    ],
+)
+def test_only_cards_with_the_same_image_drop_the_mask(monkeypatch, name, drops):
+    from core.inference import diffusion_ideogram4_6 as m
+
+    asked = []
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda device: asked.append(device) or name)
+    monkeypatch.delenv(m.FULL_SEGMENT_MASK_ENV, raising = False)
+    card = torch.device("cuda", 1)
+    assert m._same_image_without_mask(card) is drops
+    assert asked == [card]  # the card the call runs on, not the current one
+    monkeypatch.setenv(m.FULL_SEGMENT_MASK_ENV, "1")
+    assert m._same_image_without_mask(card)
+    monkeypatch.delenv(m.FULL_SEGMENT_MASK_ENV)
+    for other in ("cpu", "mps", "xpu"):
+        assert not m._same_image_without_mask(torch.device(other))
+
+
+@pytest.mark.parametrize("second, drops", [("Tesla T4", True), ("NVIDIA L4", False), (None, True)])
+def test_a_denoiser_split_over_two_cards_drops_the_mask_only_if_both_may(
+    monkeypatch, second, drops
+):
+    from core.inference import diffusion_ideogram4_6 as m
+
+    names = {0: "Tesla T4", 1: second}
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda device: names[device.index])
+    monkeypatch.delenv(m.FULL_SEGMENT_MASK_ENV, raising = False)
+    monkeypatch.setattr(m, "_single_segment", lambda *_: True)
+
+    def block(device):
+        weight = types.SimpleNamespace(device = torch.device(device))
+        return types.SimpleNamespace(parameters = lambda: iter([weight]))
+
+    # None: the other blocks wait in host memory (offload), which runs no attention.
+    module = types.SimpleNamespace(layers = [block("cuda:0"), block("cuda:1" if second else "cpu")])
+    ids = types.SimpleNamespace(device = torch.device("cuda:0"), dim = lambda: 2)
+    out = m._full_segment_pre_hook(module, (), {"segment_ids": ids})
+    assert (out == ((), {"segment_ids": None})) if drops else out is None
+
+
+def test_single_segment_memo_follows_the_tensor_and_keeps_none_alive():
+    import copy
+    import weakref
+
+    from core.inference import diffusion_ideogram4_6 as m
+
+    module = torch.nn.Linear(2, 2)
+    ids = torch.ones(2, 6, dtype = torch.long)
+    assert m._single_segment(module, ids) and m._single_segment(module, ids)
+    ids[1, 0] = -1
+    assert not m._single_segment(module, ids)
+    with torch.inference_mode():
+        render_ids = torch.ones(1, 6, dtype = torch.long)
+        assert m._single_segment(module, render_ids)
+    gone = weakref.ref(render_ids)
+    copy.deepcopy(module)  # a multi-GPU replica copies the module's attributes
+    del render_ids
+    assert gone() is None
+
+
+def test_masked_and_unmasked_calls_key_separate_cuda_graphs(monkeypatch):
+    from core.inference.diffusion_cuda_graph import graph_key
+    from core.inference.diffusion_ideogram4_6 import FULL_SEGMENT_MASK_ENV, _full_segment_pre_hook
+
+    monkeypatch.setenv(FULL_SEGMENT_MASK_ENV, "1")
+    module = torch.nn.Linear(2, 2)
+    keys = []
+    for first in (1, -1):
+        ids = torch.ones(2, 6, dtype = torch.long)
+        ids[0, 0] = first
+        kwargs = {"hidden_states": torch.zeros(2, 6, 4), "segment_ids": ids}
+        out = _full_segment_pre_hook(module, (), kwargs)
+        keys.append(graph_key(out[1] if out else kwargs))
+        assert kwargs["segment_ids"] is ids
+    assert keys[0] != keys[1]
+
+
+def test_full_segment_mask_drop_switch_and_unpatched_class(monkeypatch):
+    from core.inference import diffusion_ideogram4_6 as m
+
+    # diffusers' own class, which has no marker, always builds its mask from segment_ids.
+    pipe = types.SimpleNamespace(transformer = torch.nn.Linear(2, 2))
+    assert not m.install_full_segment_mask_drop(pipe)
+    assert not pipe.transformer._forward_pre_hooks
+    pipe.transformer._unsloth_optional_segment_ids = True
+    monkeypatch.setenv(m.FULL_SEGMENT_MASK_ENV, "0")
+    assert not m.install_full_segment_mask_drop(pipe)
+    monkeypatch.delenv(m.FULL_SEGMENT_MASK_ENV)
+    assert m.install_full_segment_mask_drop(pipe)
+
+
+def test_46_loader_installs_the_mask_drop():
+    import inspect
+
+    from core.inference import diffusion_ideogram4_6 as m
+    assert "install_full_segment_mask_drop(pipe)" in inspect.getsource(m.load_ideogram46_pipeline)

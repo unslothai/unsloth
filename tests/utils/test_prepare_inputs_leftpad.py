@@ -1,4 +1,5 @@
-"""Guards cached decode against a truncated 2D attention mask and position_ids counting left-pad."""
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Cached decode must not truncate the 2D mask or count left-pad in position_ids."""
 
 import ast
 from pathlib import Path
@@ -37,7 +38,6 @@ def _load_function():
 
 
 def _names_in(node):
-    """All Name ids, attribute names and string constants in a subtree."""
     found = set()
     for sub in ast.walk(node):
         if isinstance(sub, ast.Name):
@@ -70,7 +70,6 @@ def _walk_with_paths(node, path = ()):
 
 
 def _find_mask_branch(func):
-    """The If whose test checks the 2D attention mask (dim() == 2)."""
     for node in ast.walk(func):
         if not isinstance(node, ast.If):
             continue
@@ -129,7 +128,7 @@ def test_cache_position_only_used_as_fallback_for_position_ids():
         if not any(_is_kwargs_position_ids_target(t) for t in node.targets):
             continue
         value_names = _names_in(node.value)
-        # `cp` is the local alias the implementation builds from cache_position.
+        # `cp` is the implementation's local alias of cache_position.
         derives_from_cache_position = any("cache_position" in n for n in value_names) or bool(
             value_names & {"cp"}
         )
@@ -206,7 +205,7 @@ MASK = torch.tensor(
 )
 BS, SEQ = MASK.shape
 
-# Per-row positions: cumsum(-1) - 1 with pad slots filled with 1.
+# cumsum(-1) - 1 per row, with pad slots filled with 1.
 EXPECTED_PREFILL_POSITIONS = torch.tensor(
     [
         [1, 1, 0, 1, 2],
@@ -218,8 +217,6 @@ EXPECTED_PREFILL_POSITIONS = torch.tensor(
 
 
 class FakeDynamicCache:
-    """Minimal stand-in for transformers DynamicCache with a non-empty cache."""
-
     def __init__(self, seq_length):
         self._seq_length = seq_length
 
@@ -231,14 +228,12 @@ class FakeDynamicCache:
 
 
 class FakeModel:
-    """Bare-minimum `self` for _fast_prepare_inputs_for_generation."""
-
     dtype = torch.float32
     config = None
 
 
 class FakeModelWith4DMask(FakeModel):
-    """Variant exposing the HF 4D mask builder; records what it receives."""
+    """Exposes the HF 4D mask builder and records what it receives."""
 
     def __init__(self):
         self.mask_calls = []
@@ -291,7 +286,7 @@ def test_prefill_position_ids_derived_from_left_padded_mask():
 
 @pytest.mark.parametrize("pass_cache_position", [True, False])
 def test_cached_decode_position_ids_ignore_left_padding(pass_cache_position):
-    # Row 0 has 2 pads, so its token is at position 2, not cache_position == PAST_LEN.
+    # Row 0 has 2 pads, so its position differs from cache_position == PAST_LEN.
     input_ids = torch.arange(BS * SEQ).reshape(BS, SEQ)
     kwargs = {"past_key_values": FakeDynamicCache(PAST_LEN)}
     if pass_cache_position:

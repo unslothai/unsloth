@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 import torch
+from tests._card_errors import the_test_itself
 
 ROOT = Path(__file__).resolve().parents[1]
 RL_PY = ROOT / "unsloth" / "models" / "rl.py"
@@ -220,6 +221,7 @@ def _lift():
         "functools": functools,
         "logger": logger,
         "Version": _version,
+        **the_test_itself(),
     }
     exec(compile(ast.Module(body = body, type_ignores = []), str(RL_PY), "exec"), space)
     return space, logger

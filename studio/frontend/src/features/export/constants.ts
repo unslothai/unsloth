@@ -40,7 +40,7 @@ export const QUANT_OPTIONS: {
   value: string;
   label: string;
   recommended?: boolean;
-  imatrix?: boolean; // IQ quants require an importance matrix
+  imatrix?: boolean; // IQ quants need an importance matrix
 }[] = [
   { value: "iq2_xxs", label: "IQ2_XXS", imatrix: true },
   { value: "iq2_m", label: "IQ2_M", imatrix: true },
@@ -77,9 +77,6 @@ export type MergedFormatOption = {
   hint: string;
   formatType?: string;
 };
-
-/** Kept as a string alias for back-compat with callers that typed the old union. */
-export type MergedFormat = string;
 
 export const MERGED_FORMATS: MergedFormatOption[] = [
   {
@@ -227,7 +224,7 @@ export function mergedFormatPayload(value: string): {
 
 export const Q4NX_SOURCE_QUANTS = ["q4_0", "q4_1", "q4_k_m"];
 
-/** Approximate llama.cpp bits per weight; GGUF size ~= fp16_bytes * bpw / 16. */
+/** llama.cpp bits per weight; GGUF bytes ~= fp16_bytes * bpw / 16. */
 export const GGUF_BPW: Record<string, number> = {
   iq2_xxs: 2.06,
   iq2_m: 2.7,
@@ -289,7 +286,7 @@ export interface AdapterSizeInfo {
   ggufOuttype?: string | null;
 }
 
-// lora_A always quantizes to Q8_0; lora_B (rank-long rows) only when rank is a multiple of 32.
+// lora_A is always Q8_0; lora_B only when rank is a multiple of 32.
 function loraGgufBytesPerParam(outtype: string, rank: number | null | undefined): number | null {
   switch (outtype.toLowerCase()) {
     case "q8_0":
@@ -368,7 +365,6 @@ export const GUIDE_STEPS = [
 ];
 
 
-/** A null value means unverified (e.g. full_state without a weight probe). */
 export interface AdapterFeatures {
   dora?: boolean | null;
   full_state?: boolean | null;
@@ -378,7 +374,7 @@ export interface AdapterFeatures {
 
 export type AdapterFormat = "mlx" | "peft";
 
-/** vLLM rejects DoRA / modules_to_save and ignores per-module rank, so require verified LoRA. */
+/** vLLM rejects DoRA / modules_to_save and ignores per-module rank. */
 export function adapterCompatibilityTip(
   format: AdapterFormat,
   features: AdapterFeatures | null | undefined,
@@ -426,7 +422,7 @@ export function adapterCompatibilityTip(
   );
 }
 
-// The image LoRA route reports a path relative to the exports folder unless the user typed an absolute one.
+// Image LoRA paths are relative to exports/ unless absolute.
 export function savedLabel(path: string): string {
   return /^([a-zA-Z]:[\\/]|[\\/])/.test(path) ? path : `exports/${path}`;
 }

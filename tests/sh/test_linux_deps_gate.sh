@@ -1,8 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Only a download transport (curl or wget) is fatal; build tooling is a warning, and git is
-# required only for --local (unsloth-zoo git+https URL).
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -60,7 +58,6 @@ _mk() { printf '#!/bin/sh\n%s\n' "$2" > "$_BIN/$1"; chmod +x "$_BIN/$1"; }
 _SH="${BASH:-/bin/bash}"
 
 _run_gate() {
-    # $1 = STUDIO_LOCAL_INSTALL
     ( PATH="$_BIN"; export PATH
       "$_SH" -c ". '$_HARNESS'; . '$_FN_FILE'; STUDIO_LOCAL_INSTALL=$1; _check_linux_deps; echo \"RC=\$?\"" 2>&1 )
 }
@@ -72,7 +69,7 @@ _out="$(_run_gate false)"
 assert_contains "install proceeds"                       "$_out" "RC=0"
 assert_contains "says the prebuilt is used"              "$_out" "using prebuilt llama.cpp"
 assert_contains "names what is missing"                  "$_out" "cmake"
-# #4986: Debian package names mean nothing on NixOS / Fedora / Arch / SteamOS.
+# #4986: Debian package names mean nothing on NixOS, Fedora, Arch or SteamOS.
 assert_contains "names the compiler, not a Debian package" "$_out" "gcc"
 assert_contains "names the libcurl probe"                "$_out" "curl-config"
 assert_not_contains "no build-essential off apt"         "$_out" "build-essential"
@@ -103,7 +100,6 @@ _out="$(_run_gate false)"
 assert_contains "install proceeds"                       "$_out" "RC=0"
 assert_contains "asks apt for curl"                      "$_out" "APT_CALLED: curl"
 assert_not_contains "does not ask apt for cmake"         "$_out" "APT_CALLED: curl cmake"
-# Build tooling still appears in the warning line, so match the apt call, not names.
 assert_contains    "apt asked for exactly curl"          "$_out" "APT_CALLED: curl
 "
 assert_contains    "build tooling only warned about"     "$_out" "using prebuilt llama.cpp"
@@ -117,7 +113,6 @@ assert_contains "reports everything found"               "$_out" "all system dep
 assert_not_contains "no prebuilt fallback warning"       "$_out" "using prebuilt llama.cpp"
 
 echo "=== apt present: git is auto-installed, because triton_kernels needs it ==="
-# Optional git without this broke "6/14 triton kernels", a git+https requirement.
 rm -f "$_BIN"/*
 _mk curl 'exit 0'
 _mk apt-get 'exit 0'
@@ -159,7 +154,6 @@ _out="$(_run_gate true)"
 assert_contains "install proceeds"                       "$_out" "RC=0"
 
 echo "=== optional apt packages never ask for elevation, in any mode ==="
-# The optional bypass must apply outside TAURI_MODE too, or a piped install still prompts to escalate.
 _APT_FN=$(mktemp)
 {
     sed -n '/^_is_pkg_installed()/,/^}$/p'       "$INSTALL_SH"

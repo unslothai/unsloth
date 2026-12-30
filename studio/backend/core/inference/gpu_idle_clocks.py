@@ -10,11 +10,14 @@ import threading
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
+from core.inference.llama_server_args import iter_flag_values
 from loggers import get_logger
 
 logger = get_logger(__name__)
 
 IDLE_CLOCK_CHECK_ENV = "UNSLOTH_GPU_IDLE_CLOCK_CHECK"
+# Flag added in unslothai/llama.cpp#610.
+KEEPALIVE_FILL_ENV = "GGML_CUDA_KEEPALIVE_FILL"
 _GPU_IDLE_REASON_BIT = 0x1
 _MIN_IDLE_PSTATE = 5
 _MAX_IDLE_MEM_CLOCK_SHARE = 0.5
@@ -76,34 +79,20 @@ def child_gpu_ids(mask: Optional[str], fallback: Sequence[int]) -> list[int]:
     return ids
 
 
-def _flag_values(argv: Sequence[str], names: Iterable[str]) -> list[str]:
-    names = frozenset(names)
-    values = []
-    for i, token in enumerate(argv):
-        token = str(token)
-        key, sep, value = token.partition("=")
-        if key in names:
-            if sep:
-                values.append(value)
-            elif i + 1 < len(argv):
-                values.append(str(argv[i + 1]))
-    return values
-
-
 def argv_splits_layers_on_gpus(argv: Sequence[str]) -> bool:
     argv = list(argv or ())
-    if any(
-        v.strip() == "0" for v in _flag_values(argv, ("--gpu-layers", "-ngl", "--n-gpu-layers"))
-    ):
+    layers = iter_flag_values(argv, ("--gpu-layers", "-ngl", "--n-gpu-layers"))
+    if any(v.strip() == "0" for _, v in layers):
         return False
-    return not any(v.strip().lower() == "none" for v in _flag_values(argv, ("--split-mode", "-sm")))
+    modes = iter_flag_values(argv, ("--split-mode", "-sm"))
+    return not any(v.strip().lower() == "none" for _, v in modes)
 
 
 def participating_gpu_ids(argv: Sequence[str], visible: Sequence[int]) -> list[int]:
     """Visible ids (CUDA ordinal order) the final ``--device`` / ``--tensor-split`` give layers to; [] if unresolvable."""
     argv = list(argv or ())
     visible = [int(i) for i in visible]
-    devices = _flag_values(argv, ("--device", "-dev"))
+    devices = [v for _, v in iter_flag_values(argv, ("--device", "-dev"))]
     picked = list(visible)
     if devices:
         picked = []
@@ -112,7 +101,7 @@ def participating_gpu_ids(argv: Sequence[str], visible: Sequence[int]) -> list[i
             if match is None or int(match.group(1)) >= len(visible):
                 return []
             picked.append(visible[int(match.group(1))])
-    splits = _flag_values(argv, ("--tensor-split", "-ts"))
+    splits = [v for _, v in iter_flag_values(argv, ("--tensor-split", "-ts"))]
     if splits:
         weights = [_number(w) for w in splits[-1].replace("/", ",").split(",")]
         if len(weights) == len(picked) and all(w is not None for w in weights):
@@ -166,18 +155,30 @@ def idle_clocked_gpus(rows: Sequence[ClockRow], gpu_ids: Sequence[int]) -> list[
     return []
 
 
-def idle_clock_message(stuck: Sequence[int], gpu_ids: Sequence[int]) -> str:
+def idle_clock_message(
+    stuck: Sequence[int],
+    gpu_ids: Sequence[int],
+    *,
+    offer_fill: bool = False,
+) -> str:
     ids = ",".join(str(i) for i in sorted(stuck))
     n_loaded = len(set(gpu_ids))
+    fill = (
+        f"To try keeping the cards awake without administrator rights (experimental), set the environment "
+        f"variable {KEEPALIVE_FILL_ENV}=1 and restart Unsloth. "
+        if offer_fill
+        else ""
+    )
     return (
         f"GPUs {ids} stayed in a low-power P-state (P5 or lower, idle memory clock) while this model was "
         f"generating, which can make decode many times slower. With the model split over "
         f"{n_loaded} GPUs each card is busy for only part of every token, so the NVIDIA driver "
         "keeps it idle. Try fewer GPUs (a higher VRAM budget or a shorter context lets Auto "
-        "use fewer, or pick them with --gpus), or set Power management mode to Prefer maximum "
-        "performance for llama-server.exe in the NVIDIA Control Panel. Locking clocks from an "
-        f"administrator prompt also works: nvidia-smi -i {ids} -lgc <min>,<max> and "
-        f"nvidia-smi -i {ids} -lmc <max>,<max> (undo with -rgc and -rmc). "
+        f"use fewer, or pick them with --gpus). {fill}Locking clocks from an "
+        f"administrator prompt works: nvidia-smi -i {ids} -lgc <min>,<max> and "
+        f"nvidia-smi -i {ids} -lmc <max>,<max>, for example 2000,3105 and 10501,10501 on an RTX 4090 "
+        "(nvidia-smi -q -d CLOCK lists your card's maximum). "
+        f"Undo it with nvidia-smi -i {ids} -rgc and nvidia-smi -i {ids} -rmc. "
         f"Set {IDLE_CLOCK_CHECK_ENV}=0 to turn this check off."
     )
 
@@ -252,6 +253,7 @@ class IdleClockMonitor:
         alive: Callable[[], bool],
         interval_s: float = _CHECK_INTERVAL_S,
         max_clean_checks: int = _MAX_CLEAN_CHECKS,
+        offer_fill: bool = False,
     ):
         self.gpu_ids = sorted({int(i) for i in gpu_ids})
         self._read_slots = read_slots
@@ -260,6 +262,7 @@ class IdleClockMonitor:
         self._alive = alive
         self._interval_s = interval_s
         self._max_clean_checks = max_clean_checks
+        self._offer_fill = offer_fill
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self.warned: Optional[str] = None
@@ -293,7 +296,7 @@ class IdleClockMonitor:
         stuck = idle_clocked_gpus(rows, self.gpu_ids)
         if not stuck:
             return False
-        self.warned = idle_clock_message(stuck, self.gpu_ids)
+        self.warned = idle_clock_message(stuck, self.gpu_ids, offer_fill = self._offer_fill)
         self._on_warning(self.warned)
         return True
 

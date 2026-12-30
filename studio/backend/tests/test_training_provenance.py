@@ -341,6 +341,30 @@ def test_resume_route_restores_attested_actual_model_repo(tmp_path):
     assert request.dataset_snapshot_path == str(dataset)
 
 
+@pytest.mark.parametrize("legacy", [True, False])
+def test_vision_target_policy_survives_repeated_resume(legacy):
+    from core.training.training import _build_training_worker_config, _sanitize_db_config
+    from models.training import TrainingStartRequest
+
+    route = _load_training_route()
+    request = TrainingStartRequest(
+        model_name = "org/model",
+        training_type = "LoRA/QLoRA",
+        format_type = "vision",
+        is_dataset_image = True,
+        hf_dataset = "org/data",
+    )
+    stored = _sanitize_db_config(_build_training_worker_config(request.model_dump()))
+    assert stored["auto_vision_targets"] is True
+    if legacy:
+        del stored["auto_vision_targets"]
+    for _ in range(2):
+        *_, overrides = route._prepare_resume_resource_provenance(request, {"config_json": stored})
+        values = {**request.model_dump(), **overrides, "resume_from_checkpoint": "checkpoint-5"}
+        stored = _sanitize_db_config(_build_training_worker_config(values))
+        assert stored["auto_vision_targets"] is not legacy
+
+
 def test_4bit_attestation_rejects_full_precision_selected_snapshot(tmp_path):
     _model_snapshot(tmp_path, "org/selected", "selected-commit")
     dataset = _dataset_snapshot(tmp_path, "org/dataset", "dataset-commit")
@@ -1391,6 +1415,28 @@ def test_pending_current_hub_pins_are_not_treated_as_attested(tmp_path):
     }
 
     assert resource_provenance_allows_resume(config) is False
+
+
+@pytest.mark.parametrize("exact", [True, False])
+def test_a_resume_that_dies_while_loading_can_be_resumed_again(tmp_path, exact):
+    from core.training.provenance import initialize_resource_provenance
+
+    config = {
+        "model_name": "org/model",
+        "actual_model_repo_id": "org/model",
+        "model_snapshot_path": str(_model_snapshot(tmp_path, "org/model", "model-commit")),
+        "hf_dataset": "org/dataset",
+        "dataset_snapshot_path": str(_dataset_snapshot(tmp_path, "org/dataset", "dataset-commit")),
+        "load_in_4bit": False,
+        "resume_from_checkpoint": "/outputs/run/checkpoint-4",
+        "resume_model_load_mode": "unquantized",
+        "require_exact_model_resource": exact,
+        "require_exact_dataset_resource": exact,
+    }
+
+    initialize_resource_provenance(config)
+
+    assert resource_provenance_allows_resume(config) is exact
 
 
 def test_stop_and_save_before_attestation_allows_resume(monkeypatch):

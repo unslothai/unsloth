@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import re
+import unicodedata
 from pathlib import Path
 from typing import Optional
 
@@ -52,3 +54,36 @@ def _tts_system_prompt(language: Optional[str], audio_options: Optional[dict]) -
     )
     voice = str((audio_options or {}).get("voice") or "").strip().lower()
     return f"Perform TTS in {locale} using a {'male' if voice == 'male' else 'female'} voice."
+
+
+# LFM3 skips and repeats sentences in longer text; a wide character takes about as long as three letters.
+_SPEECH_PART_LETTERS = 240
+_SPEECH_BREAKS = (
+    # Not after a title or an initial ("Dr. Lee"), nor before a lowercase word ("etc. and").
+    re.compile(
+        r"(?:(?<!\b[A-Z])(?<!\b[A-Z][a-z])(?<!\b[A-Z][a-z]{2})\.|[!?\u2026\u061f])"
+        r"[\"'\u201d\u2019\u00bb)\]]*\s+(?![a-z])"
+        r"|[\u3002\uff01\uff1f][\"'\u201d\u2019\u300d\u300f\uff09]*|\n+"
+    ),
+    re.compile(r"[,;:\u060c\u2014]\s+|[\u3001\uff0c\uff1b\uff1a]"),
+    re.compile(r"\s+"),
+)
+
+
+def _speech_part_end(text: str) -> int:
+    room = _SPEECH_PART_LETTERS
+    for end, char in enumerate(text):
+        room -= 3 if unicodedata.east_asian_width(char) in "WF" else 1
+        if room < 0:
+            return end
+    return len(text)
+
+
+def split_for_speech(text: str) -> list[str]:
+    parts = []
+    while (end := _speech_part_end(text)) < len(text):
+        breaks = ([m.end() for m in at.finditer(text[: end + 1])] for at in _SPEECH_BREAKS)
+        cut = next((found[-1] for found in breaks if found), end)
+        parts.append(text[:cut].strip())
+        text = text[cut:].lstrip()
+    return [part for part in (*parts, text) if part] or [text]
