@@ -2635,7 +2635,6 @@ def _python_path_fold_aliases(tree) -> "tuple[set, set]":
 
 
 def _python_path_bindings(tree, ctors, joins) -> "dict[str, str]":
-    """Names set to something below a `.parent`, which may be outside the sandbox."""
     names: "dict[str, str]" = {}
     for node in _tree_nodes(tree):
         if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value:

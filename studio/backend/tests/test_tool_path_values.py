@@ -299,7 +299,6 @@ def test_a_script_that_spells_everything_out_gets_exactly_what_it_opens(code):
 
 
 _ALL = f"['{_A}', '{_B}']"
-# Which file is opened, or how, can't be read: it asks, and Allow opens none of them for writing.
 _UNSURE = [
     f"def use(p, write): {{}}\nuse('{_A}', False)\nuse('{_B}', True)".replace("{}", body)
     for body in (
