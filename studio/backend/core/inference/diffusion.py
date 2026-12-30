@@ -632,7 +632,7 @@ from .diffusion_fp16_variant import (
     plan_fp16_twins,
     twin_of,
 )
-from .diffusion_file_recipe import apply_file_recipe, published_model
+from .diffusion_file_recipe import apply_file_recipe, named_base
 from .diffusion_flow_shift import (
     SAMPLE_SIGMAS_KEY,
     apply_comfy_schedule,
@@ -3033,18 +3033,14 @@ def _family_default_ids(
     if getattr(fam, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME:
         # Its 6 steps / guidance 1 are fixed by the checkpoint (PDD heads), whatever the folder is called.
         return (fam.name,)
-    if getattr(fam, "name", None) == "flux.2-klein":
-        named = published_model(fam, filename, repo_id)
-        if named is not None and named.is_distilled is False:
-            return ("flux.2-klein-base",)
+    if getattr(fam, "name", None) == "flux.2-klein" and named_base(filename):
+        return ("flux.2-klein-base",)
     return ()
 
 
 def _header_names_model(state: Any) -> bool:
     """A picked file of ours: its header says which model it is, whatever a user calls the file."""
-    return getattr(state, "kind", None) == "pipeline" and bool(
-        getattr(state, "gguf_filename", None)
-    )
+    return getattr(state, "picked_kind", None) is not None
 
 
 def _state_generation_defaults(state: Any) -> Optional[dict[str, float]]:

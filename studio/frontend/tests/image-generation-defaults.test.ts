@@ -264,6 +264,13 @@ test("a Klein file with Base as a word of its name is not a 4-step model", () =>
     ["someone/base/flux-2-klein-4b-Q4_K.gguf", 4],
   ] as const)
     assert.equal(defaultsFor(id).steps, steps, id);
+  for (const [repo, file, steps] of [
+    ["/models/flux.2-klein-4b", "someMix_Flux2Klein_v4_Base_fp8.safetensors", 20],
+    ["someone/flux.2-klein-4b-mix", "v4_Base.safetensors", 20],
+    ["/models/flux.2-klein-4b", "myDatabase.safetensors", 4],
+    ["someone/x", "base\\flux-2-klein-4b.safetensors", 4],
+  ] as const)
+    assert.equal(defaultsFor(defaultsKeyFor(repo, null, file)).steps, steps, file);
 });
 
 test("the resident recipe prefers the backend-reported one", () => {

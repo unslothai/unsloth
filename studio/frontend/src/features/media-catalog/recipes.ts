@@ -119,6 +119,10 @@ function withFastName(
 
 const imageRows = () => currentMediaCatalog().recipes?.image.rows ?? [];
 
+const namesBase = (file: string) =>
+  WEIGHT_FILE.test(file) &&
+  (file.toLowerCase().split(/[/\\]/).pop() ?? "").split(/[^a-z0-9]+/).includes("base");
+
 function imageRow(id: string): RecipeRow | undefined {
   const name = modelPathIdentity(id).toLowerCase();
   const folded = fold(name);
@@ -128,10 +132,7 @@ function imageRow(id: string): RecipeRow | undefined {
       : name.includes(entry.match) || folded.includes(fold(entry.match)),
   );
   // As on the backend: "flux-2-klein-4b-mix-base.safetensors" is made from the undistilled model.
-  const file = name.split("/").pop() ?? "";
-  return row?.match === "flux.2-klein" &&
-    WEIGHT_FILE.test(file) &&
-    file.split(/[^a-z0-9]+/).includes("base")
+  return row?.match === "flux.2-klein" && namesBase(name)
     ? (imageRows().find((entry) => entry.match === "flux.2-klein-base") ?? row)
     : row;
 }
@@ -219,8 +220,12 @@ export function imageDefaultsKeyFor(
     ggufFilename &&
     (imageFastSteps(ggufFilename) !== null ||
       nameSegments(ggufFilename).some(namesImageModel));
-  if (imageRow(repoId))
-    return fileDecides ? withFile(repoId, ggufFilename) : repoId;
+  const row = imageRow(repoId);
+  if (row)
+    return ggufFilename &&
+      (fileDecides || (row.match === "flux.2-klein" && namesBase(ggufFilename)))
+      ? withFile(repoId, ggufFilename)
+      : repoId;
   const id = fileDecides ? ggufFilename : repoId;
   if (!family) return id;
   return imageFastSteps(id) === null

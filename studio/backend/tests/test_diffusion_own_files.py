@@ -420,13 +420,14 @@ def test_a_renamed_file_keeps_the_steps_of_the_model_in_its_header(
     turbo = "Qwen/Qwen-Image-2.1-Turbo"
     state = types.SimpleNamespace(
         kind = "pipeline",
+        picked_kind = "single_file",
         repo_id = str(_write(tmp_path / folder / name, base_model_id = turbo).parent),
         gguf_filename = name,
         base_repo = turbo,
     )
     assert d._state_generation_defaults(state) == {"steps": 8, "guidance": 1.0}
     assert d._header_names_model(state)
-    state.kind = "single_file"  # any other maker's file: its name is all there is
+    state.picked_kind = None  # any other maker's file: its name is all there is
     assert d._header_names_model(state) is False
 
 

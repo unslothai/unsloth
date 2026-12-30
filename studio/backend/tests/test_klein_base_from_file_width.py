@@ -89,6 +89,18 @@ def test_a_file_made_from_the_undistilled_model_gets_its_steps_and_guidance(
     assert pipe.config["is_distilled"] is (steps == 4)
 
 
+@pytest.mark.parametrize(
+    ("folder", "name"),
+    [
+        ("someone/FLUX.2-klein-base-4B-GGUF", "flux-2-klein-4b-Q4_K.gguf"),
+        ("/models/x", "klein-base/flux2-klein-4b.safetensors"),
+    ],
+)
+def test_a_folder_called_base_does_not_change_a_distilled_file(folder, name):
+    found = d._generation_defaults_for(folder, name, FOUR, family = KLEIN)
+    assert found == {"steps": 4, "guidance": 1.0}
+
+
 def test_a_packed_4_bit_layer_with_half_the_columns_still_names_the_size(tmp_path):
     folder, name = _file(tmp_path / "diffusion_models", "mix-9b-nvfp4.safetensors", 4096, packed = 2)
     assert compat.flux2_inner_dim_for_pick(folder, name) == 4096
