@@ -33,6 +33,8 @@ _MAX_COMMUNITY_PROBES = 96
 _WORKERS = 8
 _DEADLINE_SECONDS = 10.0
 _LIVE_TTL_SECONDS = 300.0
+# For a repo the Hub's audio.cpp list does not name: a download reads its files again anyway.
+_UNNAMED_REPO_KEEP_SECONDS = 3600.0
 # A saved or cache-only answer is retried sooner, but not on every call of an offline host.
 _DEGRADED_TTL_SECONDS = 30.0
 _FAMILY_RE = re.compile(r"^[a-z0-9_]+$")
@@ -44,11 +46,13 @@ _NO_PAGE = "Unsloth Studio has no Audio page for this model yet."
 _cache_lock = threading.Lock()
 _build_lock = threading.Lock()
 _cache: dict[tuple, tuple[float, float, AudioCatalogResponse]] = {}
+_commits: list[tuple[float, dict[str, str]]] = []
 
 
 def forget_audio_catalog() -> None:
     with _cache_lock:
         _cache.clear()
+        _commits.clear()
 
 
 def audio_catalog_payload(*, network: bool = True) -> AudioCatalogResponse:
@@ -348,29 +352,60 @@ def _card(
 def _build(network: bool, specs_dir: Optional[Path]) -> tuple[AudioCatalogResponse, bool]:
     """Returns (catalog, whether every family probe answered)."""
     # The community half needs nothing from the umbrella half, so the two ask the Hub side by side.
+    repos = community_repos()
+    commits = _public_commits([AUDIO_CPP_REPO, *repos]) if network else None
+
+    def listed(repo: str) -> tuple[list[RepoFile], bool, str]:
+        if not network:
+            return *acm.list_files(repo, "", False, network = False), ""
+        # No answer at all: ask for each repo, so that a Hub that is away is noticed as before.
+        keep = 0.0 if commits is None or repo == AUDIO_CPP_REPO else _UNNAMED_REPO_KEEP_SECONDS
+        return acm.list_public_files(repo, (commits or {}).get(repo.lower(), ""), keep)
+
     with ThreadPoolExecutor(1, thread_name_prefix = "audio-catalog") as pool:
-        others = pool.submit(_read_community, network)
-        return _build_with(network, specs_dir, others)
+        others = pool.submit(_read_community, repos, listed, network)
+        return _build_with(network, specs_dir, listed, others)
+
+
+def _public_commits(repos: Sequence[str]) -> Optional[dict[str, str]]:
+    """What each public audio.cpp repo is at now, in one request; None if the Hub was not asked."""
+    if hf_env_offline() or not any(acm._saved_listing(repo) for repo in repos):
+        return None
+    if _commits and time.monotonic() - _commits[0][0] < _LIVE_TTL_SECONDS:
+        return _commits[0][1]
+    from huggingface_hub import HfApi
+
+    try:
+        listed = HfApi(token = False).list_models(
+            filter = "audio.cpp", sort = "downloads", limit = 100, expand = ["sha"]
+        )
+        commits = {info.id.lower(): info.sha for info in listed if info.sha}
+    except Exception as exc:  # noqa: BLE001 - each repo is asked instead
+        logger.debug("audio.cpp catalog: no list of commits: %s", exc)
+        return None
+    _commits[:] = [(time.monotonic(), commits)]
+    return commits
 
 
 @in_scan_memo
-def _read_community(network: bool) -> tuple[dict, dict, bool]:
-    def read(repo: str) -> list[RepoFile]:
-        return acm.list_files(repo, "", False, network = network)[0]
-
-    listings = _bounded({repo: functools.partial(read, repo) for repo in community_repos()})
-    return listings, *_community_headers(listings, network and not hf_env_offline())
+def _read_community(
+    repos: Sequence[str], listed: Callable, network: bool
+) -> tuple[dict, dict, bool]:
+    answers = _bounded({repo: functools.partial(listed, repo) for repo in repos})
+    listings = {repo: files for repo, (files, _from_hub, _commit) in answers.items()}
+    commits = {repo: commit for repo, (_files, _from_hub, commit) in answers.items()}
+    return listings, *_community_headers(listings, network and not hf_env_offline(), commits)
 
 
 def _build_with(
-    network: bool, specs_dir: Optional[Path], others: Future
+    network: bool, specs_dir: Optional[Path], listed: Callable, others: Future
 ) -> tuple[AudioCatalogResponse, bool]:
     index = acm.runtime_specs()
     files: list[RepoFile] = []
-    from_hub = False
+    from_hub, commit = False, ""
     try:
         # Anonymous (False): public repo, so neither cache nor saved file holds a token.
-        files, from_hub = acm.list_files(AUDIO_CPP_REPO, "", False, network = network)
+        files, from_hub, commit = listed(AUDIO_CPP_REPO)
     except Exception as exc:  # noqa: BLE001 - no listing at all degrades to the saved one
         logger.debug("audio.cpp catalog: umbrella listing failed: %s", exc)
     saved = _read_saved()
@@ -413,7 +448,9 @@ def _build_with(
             continue
         variants = sorted(acm._single_file_variants(folder_files, name), key = acm._variant_rank)
         if variants:
-            probes[name] = lambda file = variants[0].files[0]: remote_header(AUDIO_CPP_REPO, file)
+            probes[name] = lambda file = variants[0].files[0]: remote_header(
+                AUDIO_CPP_REPO, file, commit
+            )
     answered = _bounded(probes)
     for name, header in answered.items():
         if header is not None and header.is_audio_cpp and header.family:
@@ -463,7 +500,7 @@ def _reader(headers: dict[str, AudioCppHeader]) -> acm.HeaderReader:
 
 
 def _community_headers(
-    listings: dict[str, list[RepoFile]], online: bool
+    listings: dict[str, list[RepoFile]], online: bool, commits: dict[str, str]
 ) -> tuple[dict[str, dict[str, AudioCppHeader]], bool]:
     jobs: dict[tuple[str, str], Callable[[], Any]] = {}
     for repo, files in listings.items():
@@ -471,7 +508,9 @@ def _community_headers(
         ggufs = [f for f in files if f.path.lower().endswith(".gguf")]
         for group in acm.model_groups(ggufs):
             if online and not any(f.path.lower() in named for f in group):
-                jobs[(repo, group[0].path)] = lambda repo = repo, f = group[0]: remote_header(repo, f)
+                jobs[(repo, group[0].path)] = functools.partial(
+                    remote_header, repo, group[0], commits.get(repo, "")
+                )
     asked = dict(list(jobs.items())[:_MAX_COMMUNITY_PROBES])
     out: dict[str, dict[str, AudioCppHeader]] = {}
     answered = _bounded(asked)

@@ -7,6 +7,7 @@ import json
 import re
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -88,6 +89,9 @@ def env(tmp_path, monkeypatch):
         return NEW_TTS if filename.startswith("New-TTS-GGUF/") else None
 
     monkeypatch.setattr(acm, "_hub_listing", listing)
+    monkeypatch.setattr(
+        acm, "_public_files", lambda repo, commit = "": (acm._hub_listing(repo, "", False), commit)
+    )
     monkeypatch.setattr(acm, "read_remote_header", header)
     runtime = tmp_path / "runtime"
     (runtime / "bin").mkdir(parents = True)
@@ -518,3 +522,57 @@ def test_a_build_looks_for_the_runtime_a_few_times_not_per_variant(env, monkeypa
     catalog.audio_catalog_payload()
     # env stands in for the finder itself, so only the specs are remembered here.
     assert len(looked) < 40
+
+
+def test_a_refresh_and_a_restart_ask_only_for_repos_that_changed(env, monkeypatch):
+    shas = {AUDIO_CPP_REPO: "1" * 40, "Jmica/Drama-3-GGUF": "2" * 40}
+    asked = []
+    monkeypatch.setattr(
+        acm,
+        "_public_files",
+        lambda repo, commit = "": (
+            asked.append(repo) or (acm._hub_listing(repo, "", False), commit or shas[repo])
+        ),
+    )
+
+    class Api:
+        def __init__(self, token = None):
+            assert token is False
+
+        def list_models(self, **_kwargs):
+            asked.append("commits")
+            return [SimpleNamespace(id = repo, sha = sha) for repo, sha in shas.items()]
+
+    monkeypatch.setattr("huggingface_hub.HfApi", Api)
+
+    def later():
+        asked.clear()
+        acm._listing_cache.clear()
+        catalog.forget_audio_catalog()
+        payload = catalog.audio_catalog_payload()
+        assert payload.source == "hub"
+        return [m.model_dump() for m in payload.models]
+
+    first = later()
+    assert sorted(asked) == ["Jmica/Drama-3-GGUF", AUDIO_CPP_REPO]
+    assert later() == first and asked == ["commits"]
+    shas[AUDIO_CPP_REPO] = "3" * 40
+    env["umbrella"].append(RepoFile("Extra-GGUF/new-tts-q8_0.gguf", 300))
+    assert len(later()) == len(first) + 1 and asked == ["commits", AUDIO_CPP_REPO]
+    # A repo the Hub's list does not name is asked for by itself, but not every time.
+    commit = shas.pop("Jmica/Drama-3-GGUF")
+    later()
+    assert asked == ["commits"]
+    monkeypatch.setattr(catalog, "_UNNAMED_REPO_KEEP_SECONDS", 0.0)
+    shas_now, shas["Jmica/Drama-3-GGUF"] = dict(shas), commit
+    monkeypatch.setattr(
+        Api,
+        "list_models",
+        lambda _self, **_kw: [SimpleNamespace(id = r, sha = s) for r, s in shas_now.items()],
+    )
+    later()
+    assert asked == ["Jmica/Drama-3-GGUF"]
+    # No list of commits: every repo is asked for, as when nothing was saved.
+    monkeypatch.setattr(Api, "list_models", lambda _self, **_kw: 1 / 0)
+    later()
+    assert sorted(asked) == ["Jmica/Drama-3-GGUF", AUDIO_CPP_REPO]

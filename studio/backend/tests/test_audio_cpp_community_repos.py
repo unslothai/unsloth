@@ -102,7 +102,9 @@ def test_search_finds_repos_by_tag_and_by_file_and_keeps_look_alikes_out(monkeyp
     monkeypatch.setattr(
         "huggingface_hub.HfApi", lambda token: SimpleNamespace(list_models = list_models)
     )
-    monkeypatch.setattr(acm, "_hub_listing", lambda repo, *_a: [RepoFile(hub[repo][0][0], 1000)])
+    monkeypatch.setattr(
+        acm, "_public_files", lambda repo, _commit: ([RepoFile(hub[repo][0][0], 1000)], "")
+    )
     monkeypatch.setattr(acm, "read_remote_header", lambda repo, *_a, **_kw: hub[repo][0][1])
     found = audio_cpp_search.search("kokoro")
     assert [(row.id, row.tools) for row in found.models] == [
@@ -281,7 +283,9 @@ def test_a_hub_that_stalls_does_not_hold_the_search(monkeypatch):
 @pytest.mark.parametrize("header", [_header("kokoro_tts"), None])
 def test_only_a_header_marks_a_found_repo_as_audio(monkeypatch, header):
     info = SimpleNamespace(id = "ann/tagged", tags = ["audio.cpp"], gated = False, downloads = 1)
-    monkeypatch.setattr(acm, "_hub_listing", lambda *_a: [RepoFile("kokoro-q8_0.gguf", 1000)])
+    monkeypatch.setattr(
+        acm, "_public_files", lambda *_a: ([RepoFile("kokoro-q8_0.gguf", 1000)], "")
+    )
     monkeypatch.setattr(acm, "read_remote_header", lambda *_a, **_kw: header)
     row, answered = audio_cpp_search._row(info)
     assert row.id == "ann/tagged" and answered is (header is not None)
@@ -291,7 +295,7 @@ def test_only_a_header_marks_a_found_repo_as_audio(monkeypatch, header):
 def test_a_repo_whose_config_was_cut_off_is_read_again(monkeypatch):
     info = SimpleNamespace(id = "ann/cut-row", tags = ["audio.cpp"], gated = False, downloads = 1)
     cut = AudioCppHeader("audiocpp", "qwen3_tts", {"tasks": ["tts"]}, complete = False)
-    monkeypatch.setattr(acm, "_hub_listing", lambda *_a: [RepoFile("weights.gguf", 1000)])
+    monkeypatch.setattr(acm, "_public_files", lambda *_a: ([RepoFile("weights.gguf", 1000)], ""))
     monkeypatch.setattr(acm, "read_remote_header", lambda *_a, **_kw: cut)
     row, answered = audio_cpp_search._row(info)
     assert row.id == "ann/cut-row" and answered is False
@@ -477,16 +481,12 @@ def test_after_a_restart_an_unchanged_public_repo_is_not_listed_again(tmp_path, 
         def list_models(self, *, filter, **_kwargs):
             return public if filter == "audio.cpp" else []
 
-        def list_repo_tree(
-            self,
-            repo_id,
-            *,
-            revision = None,
-            **_kwargs,
-        ):
+        def model_info(self, repo_id, *, revision, files_metadata):
+            assert files_metadata
             asked.append((repo_id, revision))
             name = f"{repo_id.partition('/')[2]}-q8_0.gguf"
-            return [SimpleNamespace(path = name, size = 1000, lfs = None)]
+            files = [SimpleNamespace(rfilename = name, size = 1000, lfs = None)]
+            return SimpleNamespace(sha = revision, siblings = files)
 
     headers = []
 

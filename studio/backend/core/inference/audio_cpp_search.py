@@ -179,8 +179,8 @@ def _read(info: Any, key: tuple[str, str]) -> None:
 
 @in_scan_memo
 def _row(info: Any) -> tuple[Optional[AudioCatalogModel], bool]:
-    commit = str(getattr(info, "sha", None) or "")
-    files, from_hub = acm.list_public_commit(info.id, commit)
+    sha = str(getattr(info, "sha", None) or "")
+    files, from_hub, commit = acm.list_public_files(info.id, sha)
     if not from_hub:
         return None, False
     unread: list[str] = []

@@ -1874,32 +1874,28 @@ def _cached_listing(repo_id: str, folder: str) -> list[RepoFile]:
     return sorted(seen.values(), key = lambda f: f.path)
 
 
-def _hub_listing(
-    repo_id: str,
-    folder: str,
-    hf_token: Optional[str],
-    commit: str = "",
-) -> list[RepoFile]:
+def _repo_files(siblings: Iterable[Any]) -> list[RepoFile]:
+    files = (
+        RepoFile(f.rfilename, f.size, str(getattr(f.lfs, "sha256", "") or "").lower())
+        for f in siblings
+    )
+    return sorted(files, key = lambda f: f.path)
+
+
+def _hub_listing(repo_id: str, folder: str, hf_token: Optional[str]) -> list[RepoFile]:
     from huggingface_hub import HfApi
     from utils.models.model_config import scoped_repo_files
 
     prefix = f"{folder.strip('/')}/" if folder else ""
-    known = () if commit else scoped_repo_files(repo_id, hf_token) or ()
-    known = [f for f in known if f.rfilename.startswith(prefix)]
+    known = [
+        f for f in scoped_repo_files(repo_id, hf_token) or () if f.rfilename.startswith(prefix)
+    ]
     if known and all(isinstance(f.size, int) for f in known):
-        files = (
-            RepoFile(f.rfilename, f.size, str(getattr(f.lfs, "sha256", "") or "").lower())
-            for f in known
-        )
-        return sorted(files, key = lambda f: f.path)
+        return _repo_files(known)
 
     api = HfApi(token = hf_token)
     entries = api.list_repo_tree(
-        repo_id,
-        path_in_repo = folder or None,
-        recursive = True,
-        revision = commit or None,
-        repo_type = "model",
+        repo_id, path_in_repo = folder or None, recursive = True, repo_type = "model"
     )
     out = []
     for entry in entries:
@@ -1911,30 +1907,57 @@ def _hub_listing(
     return sorted(out, key = lambda f: f.path)
 
 
-_listing_cache: dict[tuple, tuple[float, list[RepoFile], bool]] = {}
+_listing_cache: dict[tuple, tuple[float, list[RepoFile], bool, str]] = {}
 _listing_lock = threading.Lock()
 _LISTING_TTL_SECONDS = 300.0
 _LISTING_CACHE_MAX = 512
 
 
-def list_public_commit(repo_id: str, commit: str) -> tuple[list[RepoFile], bool]:
-    """Files at a commit the Hub just named to an anonymous caller. A commit never changes, so its
-    list outlives a restart; it is only read back for a repo that is still public."""
-    if hf_env_offline() or not re.fullmatch(r"[0-9a-f]{40}", commit):
-        return list_files(repo_id, "", False, network = True)
+def list_public_files(
+    repo_id: str,
+    commit: str = "",
+    keep_seconds: float = 0.0,
+) -> tuple[list[RepoFile], bool, str]:
+    """(files, whether the Hub named them, their commit) of a public repo, read anonymously and saved.
+
+    A commit never changes, so ``commit`` (what the Hub names today) needs no second listing, not
+    even after a restart. Without it a saved list is good for ``keep_seconds``."""
+    if hf_env_offline():
+        return *list_files(repo_id, "", False), ""
     key = (repo_id.lower(), "", _token_id(False), commit)
-    files = _saved_listing(repo_id, commit)
-    if files is None:
+    with _listing_lock:
+        hit = _listing_cache.get(key)
+    if hit is not None and time.monotonic() - hit[0] < _LISTING_TTL_SECONDS:
+        return list(hit[1]), True, hit[3]
+    saved = _saved_listing(repo_id)
+    if saved is not None and (
+        saved["commit"] == commit if commit else 0 <= time.time() - saved["at"] < keep_seconds
+    ):
+        files, sha = saved["files"], saved["commit"]
+    else:
         try:
-            files = _hub_listing(repo_id, "", False, commit)
+            files, sha = _public_files(repo_id, commit)
         except Exception as exc:  # noqa: BLE001 - as in list_files
             logger.debug("audio.cpp: Hub listing of %s failed: %s", repo_id, exc)
-            return [], False
-        data = {"repo": key[0], "commit": commit}
-        data["files"] = [[f.path, f.size, f.sha256] for f in files]
-        _save_json(lambda: _saved_listing_path(repo_id, create = True), data)
-    _keep_listing(key, files)
-    return list(files), True
+            return _cached_listing(repo_id, ""), False, ""
+        if sha:
+            data = {"repo": key[0], "commit": sha, "at": time.time()}
+            data["files"] = [[f.path, f.size, f.sha256] for f in files]
+            _save_json(lambda: _saved_listing_path(repo_id, create = True), data)
+    _keep_listing(key, files, sha)
+    return list(files), True, sha
+
+
+def _public_files(repo_id: str, commit: str = "") -> tuple[list[RepoFile], str]:
+    from huggingface_hub import HfApi
+    from utils.models.model_config import _MAX_COMPLETE_LISTING
+
+    # One request however many files, where a tree is read in pages, and it names the commit.
+    info = HfApi(token = False).model_info(repo_id, revision = commit or None, files_metadata = True)
+    files = info.siblings or []
+    if len(files) > _MAX_COMPLETE_LISTING or not all(isinstance(f.size, int) for f in files):
+        return _hub_listing(repo_id, "", False), ""
+    return _repo_files(files), str(info.sha or "")
 
 
 def _saved_listing_path(repo_id: str, create: bool = False) -> Optional[Path]:
@@ -1946,27 +1969,33 @@ def _saved_listing_path(repo_id: str, create: bool = False) -> Optional[Path]:
     folder = root / "audio_cpp_listings"
     if create:
         folder.mkdir(exist_ok = True)
-    return folder / f"{hashlib.sha256(repo_id.lower().encode()).hexdigest()[:32]}.json"
+    name = f"{os.environ.get('HF_ENDPOINT', '')} {repo_id.lower()}"
+    return folder / f"{hashlib.sha256(name.encode()).hexdigest()[:32]}.json"
 
 
-def _saved_listing(repo_id: str, commit: str) -> Optional[list[RepoFile]]:
+def _saved_listing(repo_id: str) -> Optional[dict]:
     try:
         path = _saved_listing_path(repo_id)
         if path is None or path.stat().st_size > _MAX_SAVED_HEADER_BYTES:
             return None
         data = json.loads(path.read_text(encoding = "utf-8"))
-        if (data["repo"], data["commit"]) != (repo_id.lower(), commit):
+        if data["repo"] != repo_id.lower():
             return None
-        return [RepoFile(str(name), int(size), str(sha)) for name, size, sha in data["files"]]
+        files = [RepoFile(str(name), int(size), str(sha)) for name, size, sha in data["files"]]
+        return {"commit": str(data["commit"]), "at": float(data["at"]), "files": files}
     except Exception:  # noqa: BLE001 - missing or damaged: ask the Hub
         return None
 
 
-def _keep_listing(key: tuple, files: list[RepoFile]) -> None:
+def _keep_listing(
+    key: tuple,
+    files: list[RepoFile],
+    commit: str = "",
+) -> None:
     with _listing_lock:
         while len(_listing_cache) >= _LISTING_CACHE_MAX:
             _listing_cache.pop(next(iter(_listing_cache)))
-        _listing_cache[key] = (time.monotonic(), files, True)
+        _listing_cache[key] = (time.monotonic(), files, True, commit)
 
 
 def list_files(
