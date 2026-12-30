@@ -222,8 +222,8 @@ const ENGLISH = /\b(?:the|and|are|has|have|with|from|costs?|(?:month|year|day|ho
 /** "$25" supports "less than $45" and "used to cost $45". */
 const BOUND = /\b(?:than|under|below|over|above|up to|at (?:least|most)|within|exceeds?|used to|or (?:more|less))\b/i;
 const INEXACT = /[~<>≤≥≈±+?]|[-−–(]\s*\p{Sc}?\s*\p{N}/u;
-/** Other small words can change an amount: "$45 more", "if", "will", "from $45". */
-const HARMLESS = new Set("a an the is are has of for at its our your s".split(" "));
+/** Any other word can change an amount: "$45 more", "if", "will", "from $45". */
+const HARMLESS = new Set("a an the is are has of for at its our your s cost costs price prices".split(" "));
 const AMOUNT = /(\p{Sc})?\s?\p{N}[\p{N}.,]*\s?(%|\p{Sc}(?!\s?\p{N})|\p{L}+)?/gu;
 
 /** "45 API calls" does not give a price of $45, nor the other way round. */
@@ -371,16 +371,21 @@ function givesAnotherNumber(
 function canReplace(claim: string, wanted: readonly string[], passage: IndexedPassage): boolean {
   const amount = plainNumber(wanted.find((term) => HAS_NUMBER.test(term))!);
   const [unit] = units(claim);
-  const main = (words: Iterable<string>) =>
-    [...words].filter((term) => !HAS_NUMBER.test(term) && !/^(?:costs?|prices?)$/.test(term)).map(singular).join(" ");
-  const small = (text: string) =>
-    (text.toLowerCase().match(/\p{L}+/gu) ?? []).filter((word) => !terms(word).length);
-  const ours = main(wanted);
-  const allowed = new Set([...HARMLESS, ...small(claim)]);
-  return passage.sentences().some(({ sentence, found, amounts }) => {
-    if (amounts().units.length !== 1 || amounts().units[0] !== unit) return false;
-    if (!amounts().before(amount) || INEXACT.test(sentence)) return false;
-    return main(found) === ours && small(sentence).every((word) => allowed.has(word));
+  const said = (text: string) =>
+    (text.normalize("NFKC").toLowerCase().match(/\p{L}+\p{Sc}?/gu) ?? [])
+      .filter((word) => !HARMLESS.has(word))
+      .map(singular)
+      .join(" ");
+  const ours = said(claim);
+  return passage.sentences().some(({ sentence, amounts }) => {
+    const given = amounts();
+    return (
+      given.units.length === 1 &&
+      given.units[0] === unit &&
+      given.before(amount) !== undefined &&
+      !INEXACT.test(sentence) &&
+      said(sentence) === ours
+    );
   });
 }
 
