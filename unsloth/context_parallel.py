@@ -1560,7 +1560,7 @@ class ContextParallelManager:
                 inputs[real_tokens] = self._own_shard(real, inputs["input_ids"].shape[1])
             inputs.pop("attention_mask", None)
             self.full_attention_mask = None
-            self.full_position_ids = self.full_position_ids[:rows]
+            self.full_position_ids = self.full_position_ids[:rows].expand(rows, -1)
             yield
 
     @contextlib.contextmanager
