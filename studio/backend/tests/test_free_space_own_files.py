@@ -359,6 +359,27 @@ def test_files_in_the_models_folder_count(pc, monkeypatch, tmp_path):
     assert pc.free() == [] and pc.ask()["blocked_by"] == ["mix.safetensors"]
 
 
+@pytest.mark.parametrize("route", ("hub", "models"))
+def test_removing_the_folder_releases_a_file_that_was_loaded(pc, tmp_path, route):
+    from routes import models
+
+    pc.base()
+    pc.register()
+    pick = write_whole(pc.folder / "sub" / PICK, shapes("/" + PICK))
+    other = write_whole(tmp_path / "elsewhere" / "z.safetensors", shapes("/" + PICK))
+    for file in (pick, other):
+        companion_assets.record_companion_link(str(file), BASE)
+    assert pc.ask()["blocked_by"] == [PICK, "z.safetensors"]
+    folder = studio_db.list_scan_folders()[0]["id"]
+    if route == "hub":
+        local_inventory.remove_scan_folder_response(folder)
+    else:
+        asyncio.run(models.remove_scan_folder_endpoint(folder, current_subject = "tester"))
+    assert pc.ask()["blocked_by"] == ["z.safetensors"]
+    other.unlink()
+    assert pc.free() == [BASE]
+
+
 def test_another_account_sees_no_file_names(pc, monkeypatch):
     from hub.services.models import account_access
 

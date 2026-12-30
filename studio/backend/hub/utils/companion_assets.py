@@ -113,6 +113,16 @@ def _record_local_folder(checkpoint: Path) -> None:
             )
 
 
+def forget_local_folders(removed: str) -> None:
+    """Without this, a file loaded from a removed model folder would keep its base."""
+    from hub.utils.paths import path_is_same_or_child
+    with _WRITE_LOCK:
+        folders = read_local_folders()
+        kept = [f for f in folders if not path_is_same_or_child(Path(f), Path(removed))]
+        if kept != folders:
+            _write_state(_links_path(create = True, name = _FOLDERS_FILENAME), kept)
+
+
 def _write_state(path: Optional[Path], payload) -> bool:
     if path is None:
         return False
