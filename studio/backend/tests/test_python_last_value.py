@@ -162,3 +162,13 @@ def test_a_warning_above_the_script_does_not_name_the_helper(run, monkeypatch):
     monkeypatch.delenv("PYTHONWARNINGS", raising = False)
     shown = run("import warnings\nwarnings.warn('old name', stacklevel = 2)\n5")
     assert "old name" in shown and "_unsloth_last_value" not in shown and "exec(" not in shown
+
+
+def test_wide_frame_preview_is_bounded_and_reports_shape(run):
+    pytest.importorskip("pandas")
+    code = "import pandas as pd\ntable = pd.DataFrame([range(56)] * 65).add_prefix('field_')\n"
+    preview = run(code + "table", timeout = 120)
+    assert "field_49" in preview and "field_50" not in preview
+    assert re.match(r"\[Showing first \d+ of 65 rows, 50 of 56 columns\]", preview)
+    assert "truncated to" not in preview
+    assert "field_25" not in run(code + "pd.set_option('display.max_columns', 4)\ntable", timeout = 120)

@@ -53,11 +53,54 @@ except BaseException as error:
     sys.excepthook(type(error), error, error.__traceback__)
     sys.exit(1)
 
+
+def _table(value):
+    # pandas has already loaded json. Never import from the user's directory.
+    dumps = sys.modules["json"].dumps
+
+    def cell(item):
+        text = str(item)
+        return text if len(text) <= 120 else text[:119] + "…"
+
+    view = value.iloc[:60, :50]
+    data = {
+        "type": "studio.table.v1",
+        "shape": list(value.shape),
+        "columns": [cell(item) for item in view.columns],
+        "dtypes": [str(item)[:40] for item in view.dtypes],
+        "index": cell(view.index.name) if view.index.name is not None else "",
+        "rows": [],
+    }
+
+    def encode():
+        return dumps(data, separators = (",", ":"), ensure_ascii = False)
+
+    # Keep whole records, including the header, inside the UI preview budget.
+    while len(encode()) > 4500:
+        data["columns"].pop()
+        data["dtypes"].pop()
+    for row in view.itertuples(index = True, name = None):
+        data["rows"].append([cell(item) for item in row[:len(data["columns"]) + 1]])
+        if len(encode()) > 9700:
+            data["rows"].pop()
+            break
+    return encode()
+
+
+def _display(value):
+    if type(value) is getattr(sys.modules.get("pandas"), "DataFrame", None):
+        try:
+            return _table(value)
+        except Exception:
+            pass
+    return value if isinstance(value, str) else repr(value)
+
+
 value = main.__dict__.pop(_NAME, None)
 # repr may print or be slow; a forked child must not write.
 if quiet and value is not None and getpid() == pid:
     try:
-        text = value if isinstance(value, str) else repr(value)
+        text = _display(value)
         more = len(text) - _LIMIT
         if more > 0:
             text = f"{text[:_LIMIT]}\n... ({more} more chars)"
