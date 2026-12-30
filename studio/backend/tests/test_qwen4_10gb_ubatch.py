@@ -17,6 +17,15 @@ from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 Q4 = "/m/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
 IQ3 = "/m/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf"
 GEN3_X16 = 16 * 0.985
+PLAN = dict(
+    picked_q8 = False,
+    kv_type = "f16",
+    block_drafter = True,
+    shared_assistant = lambda: False,
+    slots = 1,
+    ctx = 65536,
+    resident_share = 0.5,
+)
 GEN4_X16 = 16 * 1.969
 
 
@@ -49,6 +58,7 @@ def _keeps(
         tensor_parallel = tp,
         binary = None,
         env = env or {},
+        **PLAN,
     )
 
 
@@ -129,8 +139,8 @@ def test_the_full_step_does_not_read_the_link_of_a_10gb_card(monkeypatch):
         gpu_indices = None,
         tensor_parallel = False,
         binary = None,
-        block_drafter = True,
         env = {},
+        **PLAN,
     )
     assert ask(load_tuning.FULL_STEP_TUNING) == () and reads == []
     assert ask(load_tuning.SMALLER_STEP_TUNING) == (load_tuning.QWEN4_10GB,) and reads == [1]

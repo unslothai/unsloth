@@ -419,8 +419,8 @@ class UbatchLimits:
 
 def spill_ubatch_steps(
     widths: Iterable[int], tuning: Sequence[SpillTuning]
-) -> tuple[list[int], list[SpillTuning]]:
-    """(micro-batches to try, rows that ruled one out by name)."""
+) -> tuple[list[int], list[tuple[int, SpillTuning]]]:
+    """(micro-batches to try, those a row rules out by name)."""
     steps, ruled_out = [], []
     for ubatch in widths:
         if any(row.divides % ubatch for row in tuning):
@@ -429,7 +429,7 @@ def spill_ubatch_steps(
         if row is None:
             steps.append(ubatch)
         else:
-            ruled_out.append(row)
+            ruled_out.append((ubatch, row))
     return steps, ruled_out
 
 

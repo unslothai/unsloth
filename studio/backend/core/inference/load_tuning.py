@@ -21,27 +21,32 @@ GEMMA_PAIR_SWITCH = "UNSLOTH_GEMMA_PREFILL_PAIR"
 
 @dataclass(frozen = True)
 class SpillFacts:
-    """What a row may ask about one load. Probes are callables, so a row that fails earlier runs none."""
+    """What a row may ask about one load. Probes are callables, so a row that fails earlier runs none.
+
+    No defaults: a lookup that left a fact out would silently never match the rows that ask for it.
+    """
 
     architecture: Optional[str]
     file_name: str
     # (index, free MiB) of every card the model may use.
     cards: Sequence[tuple[int, int]]
-    picked_cards: Optional[Sequence[int]] = None
-    tensor_parallel: bool = False
-    ctx: int = 0
-    slots: int = 1
-    kv_type: Optional[str] = None
+    picked_cards: Optional[Sequence[int]]
+    tensor_parallel: bool
+    ctx: int
+    slots: int
+    kv_type: Optional[str]
     # 8-bit K/V picked by hand on a card and model that were timed with it.
-    picked_q8: bool = False
-    block_drafter: bool = False
-    experts: tuple[Optional[int], Optional[int]] = (None, None)
-    resident_share: Optional[float] = None
-    switched_off: Callable[[str], bool] = lambda _name: False
-    backend: Callable[[], Optional[str]] = lambda: None
-    linux_x86: Callable[[], bool] = lambda: False
-    link_gbps: Callable[[], Optional[float]] = lambda: None
-    card_named: Callable[[re.Pattern], bool] = lambda _pattern: False
+    picked_q8: bool
+    block_drafter: bool
+    experts: tuple[Optional[int], Optional[int]]
+    resident_share: Optional[float]
+    switched_off: Callable[[str], bool]
+    # One chat with Gemma's MTP assistant and the expert cache, all as Studio sets them.
+    shared_assistant: Callable[[], bool]
+    backend: Callable[[], Optional[str]]
+    linux_x86: Callable[[], bool]
+    link_gbps: Callable[[], Optional[float]]
+    card_named: Callable[[re.Pattern], bool]
 
 
 @dataclass(frozen = True)
@@ -66,6 +71,7 @@ class SpillTuning:
     max_slots: int = 0
     picked_q8: bool = False
     block_drafter: bool = False
+    shared_assistant: bool = False
     experts: Optional[tuple[int, int]] = None
     # Low inclusive, high exclusive.
     resident_share: Optional[tuple[float, float]] = None
@@ -75,10 +81,20 @@ class SpillTuning:
     skip_ubatches: tuple[int, ...] = ()
     # Take only micro-batches that divide this.
     divides: int = 0
+    # Tried beside the smaller steps while the expert cache is planned.
     add_ubatches: tuple[int, ...] = ()
+    # The batch of an added step, in micro-batches. 0 keeps the batch of the raise.
+    batch_ubatches: int = 0
 
-    def matches(self, facts: SpillFacts) -> bool:
-        return self._load_matches(facts) and self._card_matches(facts) and self._probes_match(facts)
+    def matches(
+        self,
+        facts: SpillFacts,
+        settled: bool = False,
+    ) -> bool:
+        """``settled``: the card already matched in this load, and a failed probe now must not undo it."""
+        return self._load_matches(facts) and (
+            settled or (self._card_matches(facts) and self._probes_match(facts))
+        )
 
     def _load_matches(self, facts: SpillFacts) -> bool:
         share = facts.resident_share
@@ -108,6 +124,8 @@ class SpillTuning:
 
     def _probes_match(self, facts: SpillFacts) -> bool:
         if self.switch and facts.switched_off(self.switch):
+            return False
+        if self.shared_assistant and not facts.shared_assistant():
             return False
         if self.linux_x86 and not facts.linux_x86():
             return False
@@ -186,16 +204,27 @@ GEMMA_PAIR = SpillTuning(
     backend = "cuda",
     above_ctx = 169_999,
     kv_type = "q8_0",
+    max_slots = 1,
+    shared_assistant = True,
     experts = (128, 8),
     resident_share = (0.25, 0.50),
     add_ubatches = (896,),
+    # A 2048 batch would force a third 256-token pass through the host experts.
+    batch_ubatches = 2,
 )
 
 SPILL_TUNING = (QWEN4_10GB, QWEN4_PICKED_Q8, QWEN4_4090, QWEN4_ROCM_LONG_CTX, GEMMA_PAIR)
 FULL_STEP_TUNING = tuple(row for row in SPILL_TUNING if row.min_kept is not None)
 SMALLER_STEP_TUNING = tuple(row for row in SPILL_TUNING if row.skip_ubatches or row.divides)
+ADDED_STEP_TUNING = tuple(row for row in SPILL_TUNING if row.add_ubatches)
+# Looked up before the context is planned, so these rows cannot ask for a context or a resident share.
+PICKED_Q8_TUNING = tuple(row for row in SPILL_TUNING if row.picked_q8)
 
 
-def matching(facts: SpillFacts, rows: Sequence[SpillTuning]) -> tuple[SpillTuning, ...]:
+def matching(
+    facts: SpillFacts,
+    rows: Sequence[SpillTuning],
+    settled: Sequence[SpillTuning] = (),
+) -> tuple[SpillTuning, ...]:
     """The rows that describe this load. Ask only for rows the decision can use: a failed probe is not kept."""
-    return tuple(row for row in rows if row.matches(facts))
+    return tuple(row for row in rows if row.matches(facts, settled = row in settled))
