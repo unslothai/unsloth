@@ -155,6 +155,20 @@ def test_a_damaged_file_is_named(cache, backend, monkeypatch, damaged, symlinks)
         _reload(backend, **settings)
 
 
+@pytest.mark.parametrize("flag", ["-md", "--model-draft", "--spec-draft-model"])
+def test_every_shard_of_a_draft_named_in_the_arguments_is_checked(
+    cache, backend, monkeypatch, flag
+):
+    draft = [f"draft/Small-Q8_0-0000{i}-of-00002.gguf" for i in (1, 2)]
+    snapshot = cache(MAIN, *draft)
+    _hub_lists(monkeypatch, MAIN, *draft)
+    args = ["--spec-type", "draft-simple", flag, str(snapshot / draft[0])]
+    assert str(snapshot / draft[0]) in _load(backend, monkeypatch, extra_args = args)
+    _damage(snapshot / draft[1])
+    with pytest.raises(DamagedModelFile, match = "Small-Q8_0-00002"):
+        _reload(backend, speculative_type = None, extra_args = args)
+
+
 def test_an_unchanged_file_is_read_once(cache, backend, monkeypatch, hashed):
     snapshot = cache(MAIN)
     _hub_lists(monkeypatch, MAIN)

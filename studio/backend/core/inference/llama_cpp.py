@@ -6215,12 +6215,14 @@ def _cached_file_checksum(
 
 def _check_cached_files(
     paths: Iterable[Optional[str]],
+    unused_shard: Optional[str],
     repo: Optional[str],
     variant: Optional[str],
     cancelled: Callable[[], bool],
 ) -> None:
     from concurrent.futures import ThreadPoolExecutor
 
+    from core.inference.offload_layout import split_shard_paths
     from hub.utils.snapshot_reuse import (
         _load_digest_cache,
         _remember_digests,
@@ -6228,9 +6230,12 @@ def _check_cached_files(
         digest_kind,
     )
 
+    files = (file for path in filter(None, paths) for file in split_shard_paths(path) or [path])
     known = _load_digest_cache()
     expected, found = {}, {}
-    for path in map(Path, dict.fromkeys(filter(None, paths))):
+    for path in map(Path, dict.fromkeys(files)):
+        if unused_shard and path.name == os.path.basename(unused_shard):
+            continue
         snapshot = _snapshot_dir_of(str(path))
         checksum = snapshot and _cached_file_checksum(path, snapshot, repo, variant)
         if digest_kind(checksum) == "sha256":
@@ -64821,20 +64826,15 @@ class LlamaCppBackend:
                     else None
                 )
 
-                from core.inference.offload_layout import split_shard_paths
-
-                _unused = os.path.basename(_engram_skip_shard or "")
                 _check_cached_files(
                     (
-                        *(
-                            shard
-                            for shard in split_shard_paths(model_path) or [model_path]
-                            if os.path.basename(shard) != _unused
-                        ),
+                        model_path,
                         launch_mmproj_path if effective_is_vision else None,
                         engram_path,
-                        _last_flag_value(spec_flags, frozenset({"--model-draft"})),
+                        _extra_args_device(extra_args, _LOCAL_DRAFT_FLAGS)
+                        or _last_flag_value(spec_flags, _LOCAL_DRAFT_FLAGS),
                     ),
+                    _engram_skip_shard,
                     hf_repo,
                     hf_variant,
                     _load_cancelled,
