@@ -245,3 +245,26 @@ def test_unsloth_trainer_compute_loss_shifts_vlm_targets(monkeypatch):
     got = _utils._unsloth_pre_compute_loss(trainer, model, dict(inputs)).item()
     assert got == pytest.approx(_oracle(model, inputs, True), abs = 1e-5)
     assert type(trainer.label_smoother) is LabelSmoother
+
+
+@pytest.mark.parametrize("positional", [False, True])
+def test_unsloth_trainer_compute_loss_averages_over_the_step(positional):
+    try:
+        from unsloth.models import _utils
+    except Exception as e:
+        pytest.skip(f"unsloth.models._utils does not import here: {e!r}"[:200])
+    model = _qwen25vl()
+    trainer = _trainer(model)
+    trainer.model_accepts_loss_kwargs = True
+    trainer.args.average_tokens_across_devices = False
+    stock = getattr(Trainer, "_old_compute_loss", Trainer.compute_loss)
+    trainer._old_compute_loss = functools.partial(stock, trainer)
+    inputs = _inputs()
+    count = torch.tensor(2 * int((inputs["labels"][:, 1:] != -100).sum()))
+    if positional:
+        loss = _utils._unsloth_pre_compute_loss(trainer, model, dict(inputs), False, count)
+    else:
+        loss = _utils._unsloth_pre_compute_loss(
+            trainer, model, dict(inputs), num_items_in_batch = count
+        )
+    assert loss.item() == pytest.approx(_oracle(model, inputs, True) / 2, abs = 1e-5)

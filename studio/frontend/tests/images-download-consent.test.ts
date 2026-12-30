@@ -11,10 +11,12 @@ import type {
 } from "../src/components/image-download-consent-dialog.tsx";
 import type { useImageDownloadConsent } from "../src/features/images/image-download-consent.tsx";
 import { pickReleasedWhileNewest } from "../src/features/images/lib/generate-gate.ts";
+import type { DownloadOffer } from "../src/features/media-catalog/download-offers.ts";
 import { createPickGuard } from "../src/lib/diffusion-gguf-pick.ts";
 import {
   canChooseImageEncoder,
   diffusionStagingEntries,
+  needsOnlyAssets,
   pinnedPipelinePath,
   stagedDownloadLabel,
 } from "../src/lib/diffusion-pipeline-load-target.ts";
@@ -28,6 +30,11 @@ const checkpoint = { repo_id: repo, gguf_filename: gguf.filename, files: [gguf.f
 const companion = { repo_id: "unsloth/Qwen-Image-2.1-FP8", gguf_filename: null, files: ["vae/model.safetensors"], bytes: 2, checkpoint: false };
 const encoder = { ...companion, files: ["Qwen-Image-2.1-text_encoder-INT8-ConvRot.safetensors"], bytes: 9_300_000_000 };
 const cached = { reused_text_encoder: "fp8" } as const;
+
+const offer = (kind: "fast_fp8" | "gguf", repoId: string, more = {}) =>
+  ({ kind, repoId, loadKind: kind === "gguf" ? "gguf" : "pipeline", title: "", note: "", best: false, needsCard: false, ...more }) as DownloadOffer;
+const FAST = offer("fast_fp8", "unsloth/Qwen-Image-2.1");
+const GGUF = offer("gguf", repo, { filename: gguf.filename, quant: "Q4" });
 
 // Execute the page callback with a fake backend, staged-download manager and dialog.
 const source = readSrc("features/images/images-page.tsx");
@@ -57,7 +64,9 @@ function setup(
     advanced?: Settings;
     downloadOnly?: boolean;
     planError?: boolean;
+    agreed?: string;
     upgradeReady?: Promise<void>;
+    second?: () => Promise<Partial<DiffusionDownloadPlan>>;
     choose?: (request: Consent) => Promise<ImageDownloadChoice | null>;
   } = {},
 ) {
@@ -69,6 +78,9 @@ function setup(
   const errors: string[] = [];
   const notifications: string[] = [];
   const refusals: unknown[] = [];
+  const engines: object[] = [];
+  const taken: DownloadOffer[] = [];
+  const agreedOffer = { current: options.agreed ?? null };
   const pendingStagedLoad = { current: null as { advanced: Settings } | null };
   const pickGuard = createPickGuard();
   const noOp = () => {};
@@ -111,6 +123,7 @@ function setup(
       plans.push(advanced);
       if (options.planError) throw new Error("Hub unavailable");
       if (_repo === "other/repo") return { entries: [checkpoint], total_bytes: checkpoint.bytes };
+      if (plans.length === 2 && options.second) return options.second();
       if (plans.length === 2) {
         await options.upgradeReady;
         return { entries: [encoder], total_bytes: encoder.bytes };
@@ -123,6 +136,18 @@ function setup(
       return options.choose ? options.choose(request) : { ...request, upgrade: false };
     },
     canChooseImageEncoder,
+    needsOnlyAssets,
+    agreedOffer,
+    takeOfferRef: { current: (offer: DownloadOffer) => { taken.push(offer); } },
+    offersOf: (pick: { kind?: string }, planOf: NonNullable<Consent["offers"]>["planOf"]) => ({
+      offers: [FAST, GGUF],
+      picked: pick.kind === "gguf" ? "gguf" : "fast_fp8",
+      planOf,
+    }),
+    engineModelKey: (id: string, file: string) => `${id}|${file}`,
+    setEngineChoices: (update: (all: object) => object) => { engines.push(update({})); },
+    readEngineChoices: () => ({}),
+    withEngineChoice: (_all: object, key: string, engine: string) => ({ [key]: engine }),
     diffusionStagingEntries,
     pinnedPipelinePath,
     stagedDownloadLabel,
@@ -137,7 +162,7 @@ function setup(
     } },
   };
   const run = new Function(...Object.keys(scope), outputText)(...Object.values(scope));
-  return { run, loads, plans, targets, prompts, staged, errors, notifications, refusals, pendingStagedLoad, pickGuard, consent: scope.pendingConsent as { current: AbortController | null } };
+  return { run, loads, plans, targets, prompts, staged, errors, notifications, refusals, engines, taken, agreedOffer, pendingStagedLoad, pickGuard, consent: scope.pendingConsent as { current: AbortController | null } };
 }
 
 test("a fully cached Images pick still offers the verified encoder choice before loading", async () => {
@@ -168,6 +193,53 @@ test("selecting INT8 replans the same settings, stages only the accepted files a
   assert.deepEqual(flow.pendingStagedLoad.current?.advanced, {
     ...flow.plans[1], require_cached_text_encoder: "int8", local_files_only: true,
   });
+});
+
+test("the engine taken in the window is the one that loads, and it is kept for the file", async () => {
+  const native = { ...companion, repo_id: repo, files: ["vae.safetensors"], bytes: 1 };
+  const flow = setup({ entries: [checkpoint, companion], engine: "diffusers" }, {
+    second: async () => ({ entries: [checkpoint, native], total_bytes: 11, engine: "sd_cpp" }),
+    choose: async ({ offers }) => {
+      assert.ok(offers);
+      assert.equal(offers.picked, "gguf");
+      return { ...await offers.planOf(GGUF, "sd_cpp"), upgrade: false, offer: GGUF, engine: "sd_cpp" };
+    },
+  });
+  await flow.run(repo, gguf);
+  assert.equal(flow.plans[1].engine, "sd_cpp");
+  assert.deepEqual(flow.staged, [diffusionStagingEntries([checkpoint, native], repo, gguf)]);
+  assert.equal(flow.pendingStagedLoad.current?.advanced.engine, "sd_cpp");
+  assert.deepEqual(flow.engines, [{ [`${repo}|Q4.gguf`]: "sd_cpp" }]);
+  const kept = setup({ entries: [checkpoint, companion], engine: "diffusers" });
+  await kept.run(repo, gguf);
+  assert.equal(kept.pendingStagedLoad.current?.advanced.engine, "auto");
+  assert.deepEqual(kept.engines, []);
+});
+
+test("another build taken in the window is picked instead, and its own files are not asked for again", async () => {
+  const dense = { ...checkpoint, repo_id: FAST.repoId, gguf_filename: null, files: ["transformer/model.safetensors"] };
+  const flow = setup({ entries: [checkpoint, companion] }, {
+    second: async () => ({ entries: [dense], total_bytes: 10 }),
+    choose: async ({ offers }) => ({ ...await offers!.planOf(FAST), upgrade: false, offer: FAST }),
+  });
+  assert.equal(await flow.run(repo, gguf), true);
+  assert.deepEqual(flow.taken, [FAST]);
+  assert.deepEqual([flow.staged.length, flow.loads.length, flow.pendingStagedLoad.current], [0, 0, null]);
+  const agreed = flow.agreedOffer.current;
+  assert.ok(agreed);
+  const next = setup({ entries: [dense] }, { agreed });
+  await next.run(FAST.repoId, { kind: "pipeline" });
+  assert.deepEqual([next.prompts.length, next.staged.length, next.agreedOffer.current], [0, 1, null]);
+  // Other files than those agreed to are asked for.
+  const other = setup({ entries: [dense, companion] }, { agreed });
+  await other.run(FAST.repoId, { kind: "pipeline" });
+  assert.equal(other.prompts.length, 1);
+});
+
+test("a model that is here and lacks only its helpers has no other build to choose", async () => {
+  const flow = setup({ entries: [companion] });
+  await flow.run(repo, gguf);
+  assert.equal(flow.prompts[0].offers, null);
 });
 
 test("cancelling a cached or new model's companion download starts neither a job nor a load", async () => {
@@ -411,5 +483,25 @@ test("Auto carries a planned BF16 encoder through both staged and already cached
     assert.equal(settings.local_files_only, true);
     assert.equal(settings.planned_te_bf16_auto, true);
     assert.equal(settings.text_encoder_quant, undefined);
+  }
+});
+
+test("another build taken in the window loads with the precisions it was planned with", () => {
+  for (const file of ["features/images/images-page.tsx", "features/video/video-page.tsx"]) {
+    const body = readSrc(file).match(/takeOfferRef\.current = \(offer\) => \{([\s\S]*?)\n    \};/)![1];
+    const shownFor = (kind: string, transformerQuant: string, textEncoderQuant: string) => {
+      const shown: object[] = [];
+      new Function("offer", "precisionFor", "showPrecisionOf", "handleModelSelect", "offerPickMeta", body)(
+        { kind, repoId: "org/m", loadKind: "pipeline" },
+        () => ({ transformerQuant, textEncoderQuant }),
+        (_of: object, precision: object) => shown.push(precision),
+        () => undefined,
+        () => undefined,
+      );
+      return shown;
+    };
+    assert.deepEqual(shownFor("full", "none", "int8"), [{ transformerQuant: "none", textEncoderQuant: "none" }]);
+    assert.deepEqual(shownFor("fast_fp8", "auto", "none"), [{ transformerQuant: "auto", textEncoderQuant: "auto" }]);
+    assert.deepEqual(shownFor("full", "none", "none"), []);
   }
 });

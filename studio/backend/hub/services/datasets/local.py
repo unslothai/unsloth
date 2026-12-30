@@ -472,7 +472,13 @@ def _load_local_preview_slice(*, dataset_path: Path, train_split: str, preview_s
 
     single_file = True
     if dataset_path.is_dir():
+        from utils.datasets.saved import preview_saved_dataset
         from utils.paths import dataset_files_in_dir
+
+        # save_to_disk folders hold JSON manifests, which would otherwise be shown as the rows.
+        saved = preview_saved_dataset(dataset_path, preview_size)
+        if saved is not None:
+            return saved
 
         try:
             files = dataset_files_in_dir(dataset_path)

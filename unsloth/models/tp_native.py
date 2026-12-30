@@ -9960,6 +9960,13 @@ def _tp_unpack_adam_shards(inner, saved):
 
 def _load_optimizer_local_state(optimizer, saved):
     from .fsdp2_native import _inner_optimizer
+    from .portable_resume import saved_muon_groups
+    with saved_muon_groups(None, _inner_optimizer(optimizer), saved):
+        _load_local_state(optimizer, saved)
+
+
+def _load_local_state(optimizer, saved):
+    from .fsdp2_native import _inner_optimizer
 
     from .portable_resume import _adapt_torchao_adam
 

@@ -4125,6 +4125,7 @@ def _refuse_private_push_to_public_repo(
         return
     from huggingface_hub.utils import RepositoryNotFoundError
 
+    is_private = error = None
     try:
         if api is None:
             api = HfApi(token = token)
@@ -4133,9 +4134,14 @@ def _refuse_private_push_to_public_repo(
         # A bare name was never resolved to its owner, so its 404 proves nothing.
         if isinstance(exc, RepositoryNotFoundError) and "/" in str(repo_id):
             return
-        print(f"Unsloth: Could not confirm the visibility of {repo_id} ({exc}); continuing.")
-        return
-    if is_private is False:
+        error = exc
+    if is_private is None:
+        raise RuntimeError(
+            f"Unsloth: private=True was requested, but the Hugging Face Hub did not say whether {repo_id!r} is "
+            "private. Stopping the upload so private weights are not published. Check your connection and token, "
+            "then try again."
+        ) from error
+    if not is_private:
         raise RuntimeError(
             f"Unsloth: private=True was requested but the Hugging Face repo {repo_id!r} already exists and is "
             "public. Refusing to upload so private weights are not published. Make the repo private on the Hub, "
@@ -4178,33 +4184,74 @@ def _keep_hub_model_card(
         return True
 
 
-def _say_if_a_lora_stays_on_the_hub(
+# In the order in which Transformers looks for them.
+_HUB_WEIGHT_FILES = (
+    "model.safetensors",
+    "model.safetensors.index.json",
+    "pytorch_model.bin",
+    "pytorch_model.bin.index.json",
+)
+_PUSHED = contextvars.ContextVar("unsloth_pushed", default = None)
+
+
+def _names_in(folder):
+    return [path.name for path in Path(folder).glob("*")]
+
+
+def _note_push(folder, commit):
+    pushed = _PUSHED.get()
+    if pushed is not None:
+        pushed["written"] = _names_in(folder)
+        pushed["revision"] = getattr(commit, "pr_revision", None)
+
+
+def _say_what_stays_on_the_hub(
     repo_id,
+    written,
     token = None,
     folder = "",
+    revision = None,
 ):
     """Called after merged weights were uploaded. Files of the user on the Hub are never deleted."""
     try:
         repo_id, _ = _determine_username(os.fspath(repo_id), None, token)
-        name = f"{folder}/adapter_config.json" if folder else "adapter_config.json"
-        if HfApi(token = token).file_exists(repo_id, name):
+        folder = f"{folder}/" if folder else ""
+        new = next((name for name in _HUB_WEIGHT_FILES if name in written), None)
+        # Only a file that Transformers looks for first, and that this push did not write, hides the new weights.
+        first = _HUB_WEIGHT_FILES[: _HUB_WEIGHT_FILES.index(new)] if new else ()
+        names = [folder + name for name in ("adapter_config.json", *first)]
+        info = HfApi(token = token).get_paths_info(repo_id, names, revision = revision)
+        found = {file.path for file in info}
+        if names[0] in found:
             print(
-                f"Unsloth: {repo_id} still holds a LoRA adapter ({name}) from an earlier upload. Nothing was "
+                f"Unsloth: {repo_id} still holds a LoRA adapter ({names[0]}) from an earlier upload. Nothing was "
                 "deleted, but loading this repo can apply that LoRA on top of the merged weights, or load the base "
                 "model instead of them. Delete that file on the Hub, or push to a new repo."
+            )
+        loaded = next((name for name in names[1:] if name in found), None)
+        if loaded:
+            print(
+                f"Unsloth: {repo_id} still holds {loaded} from an earlier upload. Nothing was deleted, but "
+                f"Transformers loads that file instead of the new {folder}{new}, so this repo still gives the OLD "
+                "weights. Delete that file on the Hub, or push to a new repo."
             )
     except Exception:
         pass  # Only a hint: the upload itself is done.
 
 
-def _checks_the_hub_for_an_old_lora(fn):
+def _checks_the_hub_for_old_files(fn):
     import inspect
 
     signature = inspect.signature(fn)
 
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
-        result = fn(*args, **kwargs)
+        pushed = {}
+        reset = _PUSHED.set(pushed)
+        try:
+            result = fn(*args, **kwargs)
+        finally:
+            _PUSHED.reset(reset)
         given = signature.bind(*args, **kwargs).arguments
         repo_id = given.get("repo_id")
         if repo_id is None and given.get("push_to_hub"):
@@ -4214,7 +4261,12 @@ def _checks_the_hub_for_an_old_lora(fn):
             and given.get("is_main_process", True)
             and not _is_adapter_save_method(given.get("save_method"))
         ):
-            _say_if_a_lora_stays_on_the_hub(repo_id, given.get("token"))
+            _say_what_stays_on_the_hub(
+                repo_id,
+                pushed.get("written", ()),
+                given.get("token"),
+                revision = pushed.get("revision") or given.get("revision"),
+            )
         return result
 
     return wrapper
@@ -9652,6 +9704,7 @@ def _push_merged_to_hub_revision(save_kwargs):
             ),
             commit_description = save_kwargs["commit_description"],
         )
+        _note_push(directory, commit)
         destination = getattr(commit, "pr_url", None)
         if destination is None:
             destination = f"https://huggingface.co/{repo_id}"
@@ -10724,7 +10777,7 @@ def _fsdp2_merged_gather_options(model, args, kwargs):
     offload_to_cpu = lambda self, args, kwargs: _fsdp2_merged_offload(self, args, kwargs),
     gather_options = _fsdp2_merged_gather_options,
 )
-@_checks_the_hub_for_an_old_lora
+@_checks_the_hub_for_old_files
 def unsloth_generic_save_pretrained_merged(
     self,
     save_directory: Union[str, os.PathLike],
@@ -10903,7 +10956,7 @@ def unsloth_generic_save_pretrained_merged(
     offload_to_cpu = lambda self, args, kwargs: _fsdp2_merged_offload(self, args, kwargs),
     gather_options = _fsdp2_merged_gather_options,
 )
-@_checks_the_hub_for_an_old_lora
+@_checks_the_hub_for_old_files
 def unsloth_generic_push_to_hub_merged(
     self,
     repo_id: str,
@@ -11070,6 +11123,27 @@ def _refuse_public_torchao_push(repo_id, private, token):
         _refuse_private_push_to_public_repo(repo_id, private, token = token)
 
 
+@contextmanager
+def _notes_saved_files(item, written):
+    """`push_to_hub` saves into a temporary folder and uploads it: adds the names of those files to `written`."""
+    save, own = item.save_pretrained, vars(item).get("save_pretrained")
+
+    @functools.wraps(save)
+    def save_pretrained(folder, *args, **kwargs):
+        result = save(folder, *args, **kwargs)
+        written.extend(_names_in(folder))
+        return result
+
+    item.save_pretrained = save_pretrained
+    try:
+        yield
+    finally:
+        if own is None:
+            del item.save_pretrained
+        else:
+            item.save_pretrained = own
+
+
 def _push_torchao_model(
     model,
     tokenizer,
@@ -11077,6 +11151,7 @@ def _push_torchao_model(
     token,
     private = None,
 ):
+    written = []
     for item in (model, tokenizer):
         # Only Transformers 4 takes these, and without use_temp_dir it saves into a local folder named like the repo.
         keywords = (
@@ -11084,8 +11159,9 @@ def _push_torchao_model(
             if _honours_safe_serialization(item.push_to_hub)
             else {}
         )
-        item.push_to_hub(repo_id, token = token, private = private, **keywords)
-    _say_if_a_lora_stays_on_the_hub(repo_id, token)
+        with _notes_saved_files(item, written):
+            item.push_to_hub(repo_id, token = token, private = private, **keywords)
+    _say_what_stays_on_the_hub(repo_id, written, token)
 
 
 def _unsloth_save_torchao_with_attached_config(
@@ -12160,7 +12236,7 @@ def _unsloth_save_compressed_tensors(
 
         if push_to_hub:
             print(f"Unsloth: Uploading {scheme} checkpoint to '{repo_id}' ...")
-            _upload_folder_or_keep(
+            commit = _upload_folder_or_keep(
                 api,
                 work_tmp,
                 merge_kwargs.get("private", None),
@@ -12172,6 +12248,7 @@ def _unsloth_save_compressed_tensors(
                 create_pr = merge_kwargs.get("create_pr", False),
                 revision = merge_kwargs.get("revision", None),
             )
+            _note_push(out_dir, commit)
             datasets = merge_kwargs.get("datasets", None)
             if datasets:
                 try:
@@ -12449,7 +12526,7 @@ def _unsloth_save_torchao(
 
         if push_to_hub:
             print(f"Unsloth: Uploading torchao {kind} checkpoint to '{repo_id}' ...")
-            _upload_folder_or_keep(
+            commit = _upload_folder_or_keep(
                 api,
                 work_tmp,
                 merge_kwargs.get("private", None),
@@ -12461,6 +12538,7 @@ def _unsloth_save_torchao(
                 create_pr = merge_kwargs.get("create_pr", False),
                 revision = merge_kwargs.get("revision", None),
             )
+            _note_push(out_dir, commit)
             datasets = merge_kwargs.get("datasets", None)
             if datasets:
                 try:

@@ -880,6 +880,7 @@ def _scan_hf_cache(
         rows = _precision_folder_rows(model_id, repo_dir, rows)
         for row in rows:
             row._scan_unfinished = snapshot_partial or gguf_partial
+            row._scan_gguf_unfinished = gguf_partial and has_gguf_variant_state
         # Denoiser-less pipeline: partial so no picker loads it, flagged so the Hub offers no Continue.
         latest_snapshot = hf_cache_scan.latest_snapshot_dir(repo_dir)
         no_denoiser = not snapshot_partial and hf_cache_scan.snapshot_pipeline_missing_denoiser(
@@ -2208,6 +2209,7 @@ def _parts_with_their_model(models: List[LocalModelInfo]) -> List[LocalModelInfo
         def holds_parts(row: LocalModelInfo) -> bool:
             return (
                 getattr(row, "_scan_holds_parts", False)
+                and not row.one_file_ready
                 and (row.model_id or "").strip().lower() in hosted
             )
 
@@ -2238,7 +2240,7 @@ def _parts_with_their_model(models: List[LocalModelInfo]) -> List[LocalModelInfo
                     row = row.model_copy(
                         update = {
                             "part_of": alone.part_of or None,
-                            "missing_parts": list(alone.missing),
+                            "missing_parts": list(alone.missing) or row.missing_parts,
                         }
                     )
             kept.append(row)
@@ -2253,7 +2255,38 @@ async def _account_local_response(response):
     if _account_access().managed_account():
         models = await asyncio.to_thread(_account_access().filter_model_rows, models)
     models = await asyncio.to_thread(_parts_with_their_model, models)
+    models = _one_file_rows_by_their_model(models)
     return response if models is response.models else response.model_copy(update = {"models": models})
+
+
+def _one_file_rows_by_their_model(models: List[LocalModelInfo]) -> List[LocalModelInfo]:
+    def renamed(row: LocalModelInfo) -> bool:
+        model = getattr(row, "_scan_one_file_of", None)
+        return bool(model) and model.lower() != (row.model_id or "").lower()
+
+    if not any(map(renamed, models)):
+        return models
+    listed: dict[str, bool] = {}
+    for row in models:
+        if row.source == "hf_cache" and row.active_cache and row.model_id:
+            key = row.model_id.lower()
+            listed[key] = listed.get(key, False) or not row.partial or row.one_file_ready
+    found = []
+    for row in models:
+        model = row._scan_one_file_of if renamed(row) else None
+        if model and (
+            model.lower() not in listed or (row.one_file_ready and not listed[model.lower()])
+        ):
+            row = row.model_copy(
+                update = {
+                    "id": model if row.id == row.model_id else row.id,
+                    "load_id": model if row.load_id == row.model_id else row.load_id,
+                    "model_id": model,
+                    "display_name": model.split("/")[-1],
+                }
+            )
+        found.append(row)
+    return found
 
 
 @in_scan_memo
@@ -2371,7 +2404,7 @@ def _with_one_file_sizes(models: List[LocalModelInfo]) -> List[LocalModelInfo]:
 
     if not any(map(may_be_one_file, models)):
         return models
-    from hub.utils.model_files_here import ModelFilesHere
+    from hub.utils.model_files_here import ModelFilesHere, one_file_model_id
 
     files_here = ModelFilesHere(hf_cache_scan.all_hf_cache_scans())
     found = []
@@ -2379,13 +2412,18 @@ def _with_one_file_sizes(models: List[LocalModelInfo]) -> List[LocalModelInfo]:
         repo = files_here.holds(row.model_id, row.path) if may_be_one_file(row) else None
         if repo is not None:
             own, elsewhere, missing = files_here.one_file_model(row.model_id, repo)
+            # An unfinished file beside a whole model belongs to something else.
+            named = missing is not None and (bool(missing) or not row._scan_unfinished)
             row = row.model_copy(
                 update = {
                     "total_size_bytes": own + elsewhere if elsewhere else None,
                     "elsewhere_size_bytes": elsewhere or None,
                     "one_file_ready": missing == () and not row._scan_unfinished,
+                    "missing_parts": [] if row._scan_unfinished else list(missing or ()),
                 }
             )
+            if named and not row._scan_gguf_unfinished and row.active_cache:
+                row._scan_one_file_of = one_file_model_id(row.model_id)
         found.append(row)
     return found
 
