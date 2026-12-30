@@ -136,6 +136,23 @@ def reference_output_size(
     return match_source_size(fam, source_size, side, own_edit_size = False)
 
 
+def off_by_rounding(
+    source: tuple,
+    width: int,
+    height: int,
+    multiple: int = 16,
+) -> bool:
+    """The size is the source's shape at some scale, off by the grid alone. Far from square, rounding also moves the
+    area, so the scale by area can be more than a step off."""
+    sw, sh = source
+    scale = math.sqrt(width * height / float(sw * sh))
+    if max(abs(sw * scale - width), abs(sh * scale - height)) <= multiple:
+        return True
+    half = multiple / 2
+    least = max((width - half) / sw, (height - half) / sh)
+    return least <= min((width + half) / sw, (height + half) / sh)
+
+
 def fitted_photo_size(
     source: tuple[int, int],
     width: int,
@@ -144,8 +161,8 @@ def fitted_photo_size(
 ) -> tuple[int, int]:
     """The output's size for a photo of its shape, else the photo's own shape at the output's area."""
     sw, sh = source
-    scale = math.sqrt(width * height / float(sw * sh))
-    if max(abs(sw * scale - width), abs(sh * scale - height)) > multiple:
+    if not off_by_rounding(source, width, height, multiple):
+        scale = math.sqrt(width * height / float(sw * sh))
         w, h = (max(multiple, round(side * scale / multiple) * multiple) for side in (sw, sh))
         return w, h
     return int(width), int(height)

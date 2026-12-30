@@ -640,7 +640,9 @@ def test_router_statistics_sum_over_stages_to_transformers_loss():
             assert torch.allclose(a, b, rtol = 1e-5, atol = 1e-8)
 
 
-def test_unsloth_non_reentrant_checkpoint_counts_as_non_reentrant():
+@pytest.mark.parametrize("swapped", [False, True])
+def test_unsloth_non_reentrant_checkpoint_counts_as_non_reentrant(swapped):
+    """`swapped`: offload_layers wrapped the checkpoint function of the layers it moves."""
     import functools
 
     import torch.utils.checkpoint as torch_checkpoint
@@ -657,6 +659,13 @@ def test_unsloth_non_reentrant_checkpoint_counts_as_non_reentrant():
         for m in model.modules():
             if getattr(m, "gradient_checkpointing", False) is True:
                 m._gradient_checkpointing_func = func
+                if swapped:
+                    swapper = BlockSwap.__new__(BlockSwap)
+                    assert swapper._wrap_checkpoint(m, 0)
+                    assert m._gradient_checkpointing_func is not func
+
+    if swapped:
+        from unsloth_zoo.block_swap import BlockSwap
 
     model = build(aux = True)
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": False})

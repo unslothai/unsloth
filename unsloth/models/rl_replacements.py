@@ -714,7 +714,10 @@ def dpo_trainer_fix_data_collator(call_args, extra_args):
         and "processing_class" in call_args
     ):
         fix_collator = (
-            "if isinstance(data_collator, TransformersDataCollatorForLanguageModeling) and hasattr(train_dataset, 'column_names'):\n"
+            "from unsloth.models._own_collator import is_own_collator\n"
+            "if (isinstance(data_collator, TransformersDataCollatorForLanguageModeling)\n"
+            "        and not is_own_collator(data_collator, TransformersDataCollatorForLanguageModeling)\n"
+            "        and hasattr(train_dataset, 'column_names')):\n"
             "    column_names = set(_unsloth_dataset_column_names(train_dataset))\n"
             "    is_dpo_dataset = ({'chosen', 'rejected'}.issubset(column_names) or\n"
             "                      {'prompt_input_ids', 'chosen_input_ids', 'rejected_input_ids'}.issubset(column_names))\n"
@@ -7674,13 +7677,15 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                             # Unverified shape: defer until the packed reference exists, so a declined packed path wastes no PG forward.
                             _pg_forward_fn = _pg_run_forward
                 except Exception as _pg_err:
+                    from unsloth.out_of_memory import is_out_of_memory
+
                     _pg_result = None
                     _pg_use = False
                     _pg_skip_pk = False
                     _pg_forward_fn = None
                     # Compile failures recur every step, so disable PG persistently; an OOM is transient and skips one batch.
-                    if isinstance(_pg_err, torch.cuda.OutOfMemoryError) or isinstance(
-                        getattr(_pg_err, "inner_exception", None), torch.cuda.OutOfMemoryError
+                    if is_out_of_memory(_pg_err) or is_out_of_memory(
+                        getattr(_pg_err, "inner_exception", None)
                     ):
                         torch.cuda.empty_cache()
                     else:
@@ -8062,17 +8067,15 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                                         flush = True,
                                     )
                 except Exception as _pk_err:
+                    from unsloth.out_of_memory import is_out_of_memory
+
                     _pk_hidden = None
                     _pk_sel = None
                     _pk_result = None
                     _pk_use = False
-                    if isinstance(_pk_err, torch.cuda.OutOfMemoryError):
+                    if is_out_of_memory(_pk_err):
                         torch.cuda.empty_cache()
-                    if (
-                        isinstance(_pk_err, torch.cuda.OutOfMemoryError)
-                        and _pk_in_packed
-                        and _pk_T is not None
-                    ):
+                    if is_out_of_memory(_pk_err) and _pk_in_packed and _pk_T is not None:
                         # An OOM here means this flattened length does not fit, not that packing is wrong: still pack smaller batches.
                         _pk_unsafe = getattr(
                             unwrapped_model, "_unsloth_seq_packing_nograd_unsafe_T", None
@@ -8148,9 +8151,11 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                                 unwrapped_model._unsloth_prefix_grouper_nograd_unsafe = _pg_u
                             _pg_use = False
                     except Exception as _pg_err3:
+                        from unsloth.out_of_memory import is_out_of_memory
+
                         _pg_result = None
                         _pg_use = False
-                        if isinstance(_pg_err3, torch.cuda.OutOfMemoryError):
+                        if is_out_of_memory(_pg_err3):
                             torch.cuda.empty_cache()
                         os.environ["UNSLOTH_RETURN_HIDDEN_STATES"] = (
                             "0" if _unsloth_head_hooked else "1"
