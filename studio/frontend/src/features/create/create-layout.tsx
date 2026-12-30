@@ -948,7 +948,7 @@ export function CreatePanel({
           marginTop: "calc(-1*var(--create-top))",
         }}
         className={cn(
-          // Under the window titlebar's edge (z-45), so its line runs across.
+          // Below the titlebar line (z-45).
           "run-settings-neutral hint-on-hover relative z-[44] outline-none w-[var(--media-rail-width,336px)] shrink-0 border-l border-panel-edge bg-panel-surface font-heading text-panel-surface-fg",
           "@max-[56rem]:absolute @max-[56rem]:inset-y-0 @max-[56rem]:right-0 @max-[56rem]:shadow-2xl",
           "@max-[44rem]:w-[min(calc(24rem*var(--ui-space-scale,1)),90%)] @max-[44rem]:!max-w-none",

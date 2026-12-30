@@ -6451,7 +6451,7 @@ body[data-edit-bar-open] [data-overlay-rail] {
 	background-clip: padding-box;
 }
 
-/* Inset, not narrower: the lane stays the width --classic-scrollbar-width measures. */
+/* Inset, not narrower: --classic-scrollbar-width measures the lane. */
 :root.client-windows [data-media-rail-root] :not(.image-prompt-box)::-webkit-scrollbar-thumb {
 	border: 1px solid transparent;
 	background-clip: padding-box;

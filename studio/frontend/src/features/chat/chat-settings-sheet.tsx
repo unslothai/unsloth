@@ -1766,7 +1766,7 @@ export function ChatSettingsPanel({
       data-chat-settings-layout={dockSlot ? "popover" : "docked"}
       inert={!open}
       className={cn(
-        // Docked, under the window titlebar's edge (z-45), so its line runs across.
+        // Below the titlebar line (z-45).
         dockSlot ? "z-50" : "z-[44]",
         "relative shrink-0 font-heading",
         open ? "w-(--chat-settings-width)" : "w-0 overflow-hidden",

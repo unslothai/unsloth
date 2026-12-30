@@ -4,7 +4,6 @@
 import { markComposerScrollEdges } from "@/lib/composer-scroll-fade";
 import { type RefObject, useEffect } from "react";
 
-/** For a prompt box outside chat, with the `composer-text-fade` class. */
 export function useComposerTextFade(
   box: RefObject<HTMLElement | null>,
   text: string,
@@ -18,7 +17,6 @@ export function useComposerTextFade(
       return;
     }
     const mark = () => markComposerScrollEdges(field as HTMLTextAreaElement);
-    // Reports once on observe, so new text is marked too.
     const observer = new ResizeObserver(mark);
     observer.observe(field);
     field.addEventListener("scroll", mark, { passive: true });
