@@ -36101,7 +36101,6 @@ class LlamaCppBackend:
         shared_gpu_ids: Iterable[int] = (),
         integrated_gpu_ids: Iterable[int] = (),
     ) -> tuple[Optional[list[str]], str]:
-        """(argv that fits, notice) or (None, advice); commit_gap_mib: free card memory the rows lack."""
         room = self._windows_commit_room_mib()
         raw = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"}))
         if room is None or not str(raw or "").isdigit():
@@ -36117,7 +36116,7 @@ class LlamaCppBackend:
         if avail_mib is None:
             avail_mib = self._available_system_memory_mib()
 
-        # An expert cache can copy or page-lock what it maps, so a mapped launch goes without Studio's own.
+        # An expert cache can copy or page-lock what it maps, so mapped launches drop Studio's own.
         mapped, mapped_env = self._drop_moe_cache(cmd), dict(env)
         mapped, changed = (
             (cmd, [])
@@ -36135,7 +36134,6 @@ class LlamaCppBackend:
             env: Mapping[str, str],
             rows: Iterable[tuple] = gpus,
         ) -> Optional[tuple[int, int]]:
-            # The free memory read here is already net of other programs and of the commit gap.
             hidden = getattr(self, "_amd_others_fit_mib", 0) + commit_gap_mib
             target = fit_target_margin_in(argv, env) if hidden else None
             if target is not None and target > hidden:
@@ -36207,18 +36205,16 @@ class LlamaCppBackend:
             f" The {ctx:,}-token context does not fit with an f16 KV cache, so the KV cache was "
             "set to q8_0; long-context generation is slower."
         )
-        # Mapping comes last: prompts are then read at 0.4 to 0.5 of the speed (RTX 5090, 6 GB used).
+        # Mapping comes last: mapped prompts read at 0.4 to 0.5 of the speed (RTX 5090, 6 GB used).
         steps = [([*cmd, *q8], env, q8_note)] if q8 else []
         if changed:
             steps.append((mapped, mapped_env, _COMMIT_MAPPED_NOTE))
             if q8:
                 steps.append(([*mapped, *q8], mapped_env, _COMMIT_MAPPED_NOTE + q8_note))
-        # Beside another model the refusal stands: the load loop frees that model, which can keep the settings.
         if self._other_servers_running():
             steps = []
 
         def step_for(size: Sequence[str], refused: bool) -> Optional[tuple]:
-            """The first step that fits; one that drops the user's load mode is tried only where the load is refused."""
             for argv, argv_env, notice in steps:
                 if (refused or argv_env is env) and fits([*argv, *size], argv_env):
                     return argv, argv_env, notice
@@ -36264,7 +36260,6 @@ class LlamaCppBackend:
             for p, e in ((price(argv, e, whole), e) for argv, e in launches)
             if p and in_ram(p)
         ]
-        # A larger page file leaves nothing to map, unless the RAM is what refuses the launch.
         sizes = [n for n, unmapped in sizes if unmapped] or [n for n, _ in sizes]
         need = min(sizes, default = room)
         if need > room:
@@ -45864,7 +45859,6 @@ class LlamaCppBackend:
             return True
         if _WINDOWS_COMMIT_TEXT_RE.search(output):
             return True
-        # The plan already needed more than there is; an allocation of known size is judged by the commit seen.
         planned_over = bool(commit_note) and (
             commit_low_mib is None or not _failed_alloc_mib(output)
         )
@@ -66752,7 +66746,6 @@ class LlamaCppBackend:
                     self._last_load_warning = (
                         f"{self._last_load_warning or ''}{_as_auto.load_note}".strip()
                     )
-                # From the intent: a trial of Auto's launch leaves the user's context out of the plan.
                 _typed_ctx = parse_ctx_override(intent.extra_args) or intent.n_ctx or 0
                 # An auto-derived context already has its own reserve: only a refusal changes it.
                 _own_ctx = (
