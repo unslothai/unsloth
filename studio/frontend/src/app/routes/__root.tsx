@@ -936,6 +936,8 @@ function RootLayout() {
               )}
             </div>
           </SidebarInset>
+          {/* Beside the scroller, or the wheel would scroll the page under a menu. */}
+          {isLibraryRoute && <div aria-hidden="true" className="modal-lock-cover" />}
         </SidebarProvider>
       )}
       {/* Keep these mounts last so existing React useId paths do not shift. */}
