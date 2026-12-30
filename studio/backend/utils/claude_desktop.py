@@ -274,14 +274,14 @@ def _powershell(script: str) -> str:
     return _run(["powershell", "-NoProfile", "-Command", script]).stdout.strip()
 
 
-def _windows_app() -> Optional[list[str]]:
+def _windows_app() -> Optional[str]:
     squirrel = _local_app_data() / "AnthropicClaude" / "Update.exe"
     if squirrel.is_file():
-        return [str(squirrel), "--processStart", "claude.exe"]
+        return subprocess.list2cmdline([str(squirrel), "--processStart", "claude.exe"])
     # Windows denies a packaged app's own .exe to other programs. WMI can't run its alias, cmd can.
     alias = _local_app_data() / "Microsoft/WindowsApps/Claude_pzs8sxrjxfjjc/claude-desktop.exe"
     if os.path.lexists(alias):
-        return ["cmd.exe", "/d", "/c", "start", "", str(alias)]
+        return f'cmd.exe /d /c start "" "{alias}"'
     with contextlib.suppress(OSError, subprocess.SubprocessError):
         executable = _powershell(
             """
@@ -295,7 +295,7 @@ def _windows_app() -> Optional[list[str]]:
             """
         )
         if executable:
-            return [executable]
+            return subprocess.list2cmdline([executable])
     return None
 
 
@@ -320,7 +320,7 @@ def _open_windows_app(settings: dict) -> None:
         }
         if ($result.ReturnValue -ne 0) { exit 1 }
     """
-    env = {**os.environ, **settings, "UNSLOTH_DESKTOP_COMMAND": subprocess.list2cmdline(command)}
+    env = {**os.environ, **settings, "UNSLOTH_DESKTOP_COMMAND": command}
     try:
         result = subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],

@@ -104,6 +104,7 @@ def test_windows_packaged_launch_passes_context_and_checks_result(tmp_path, monk
 
 @pytest.mark.parametrize("returncode", [0, 1])
 def test_windows_packaged_launch_goes_through_the_app_alias(tmp_path, monkeypatch, returncode):
+    tmp_path = tmp_path / "A&B"
     alias = tmp_path / "Microsoft/WindowsApps/Claude_pzs8sxrjxfjjc/claude-desktop.exe"
     alias.parent.mkdir(parents = True)
     alias.touch()
@@ -127,8 +128,7 @@ def test_windows_packaged_launch_goes_through_the_app_alias(tmp_path, monkeypatc
         desktop.open_app(8192)
 
     (env,) = launches
-    assert env["UNSLOTH_DESKTOP_COMMAND"].startswith('cmd.exe /d /c start "" ')
-    assert env["UNSLOTH_DESKTOP_COMMAND"].endswith(desktop.subprocess.list2cmdline([str(alias)]))
+    assert env["UNSLOTH_DESKTOP_COMMAND"] == f'cmd.exe /d /c start "" "{alias}"'
     assert env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "8192"
     assert env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "2048"
     assert env["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] == "90"
