@@ -1,15 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Files that Trainer's own list leaves out of the uploads during training (`push_to_hub = True`)."""
-
 import functools
 import os
 import shutil
 
 
 def copy_for_hub(trainer, checkpoint_folder, names):
-    """Copies `names` from the checkpoint into the folder that is uploaded. False: skip this upload."""
     # Only the main process has push_in_progress.
     if not trainer.is_world_process_zero() or trainer.args.hub_strategy == "end":
         return True
@@ -25,7 +22,6 @@ def copy_for_hub(trainer, checkpoint_folder, names):
 
 
 def upload_mtp_head_during_training():
-    """A LoRA checkpoint keeps the trained MTP head in files of its own beside the adapter."""
     from transformers import Trainer
 
     original = Trainer._push_from_checkpoint

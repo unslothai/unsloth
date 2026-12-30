@@ -2321,7 +2321,6 @@ def test_push_to_hub_uploads_a_model_that_loads(
         create_repo = lambda repo_id, **kwargs: types.SimpleNamespace(repo_id = repo_id),
         upload_folder = upload_folder,
     )
-    # transformers 5 goes through hf_api(), 4 calls the two functions.
     if hasattr(trainer_module, "hf_api"):
         monkeypatch.setattr(trainer_module, "hf_api", lambda: hub)
     else:
@@ -2362,7 +2361,6 @@ def test_push_to_hub_uploads_a_model_that_loads(
     for a, b in zip(decision._logits(reloaded, items, tokenizer.pad_token_id), want):
         torch.testing.assert_close(a, b, atol = 5e-3, rtol = 5e-3)
     if hub_strategy == "checkpoint":
-        # The checkpoint folder keeps the exact weights, to go on from.
         saved = tmp_path / "run" / "checkpoint-2" / "model.safetensors"
         assert (uploads[3][1] / saved.name).read_bytes() == saved.read_bytes()
         trainer(3).train(resume_from_checkpoint = str(uploads[3][1]))

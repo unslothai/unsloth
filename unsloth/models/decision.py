@@ -1305,7 +1305,6 @@ class DecisionTrainer(Trainer):
             self.model.save_pretrained_merged(output, tokenizer)
             torch.save(self.args, str(output / "training_args.bin"))
             return
-        # Adapters plus the head, not one state dict holding the (shared-weight) backbone.
         if hasattr(self.model.encoder, "peft_config"):
             _save_clef_adapter(self.model, output, tokenizer, exact = True)
         else:

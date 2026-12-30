@@ -29,7 +29,6 @@ HEAD_FILES = ("mtp_head.safetensors", "mtp_head.json")
 
 
 def _hub(monkeypatch, tmp_path):
-    """Keeps every upload as a folder; nothing goes to the Hub."""
     uploads = []
 
     def upload_folder(
@@ -49,7 +48,6 @@ def _hub(monkeypatch, tmp_path):
         create_repo = lambda repo_id, **kwargs: types.SimpleNamespace(repo_id = repo_id),
         upload_folder = upload_folder,
     )
-    # transformers 5 goes through hf_api(), 4 calls the two functions.
     if hasattr(trainer_module, "hf_api"):
         monkeypatch.setattr(trainer_module, "hf_api", lambda: hub)
     else:
@@ -83,7 +81,7 @@ def _model(lora):
 
 
 class _MoveHead(TrainerCallback):
-    """Another head after every step, so a head of an earlier step is seen."""
+    """Moves the head every step, so an earlier step's head would not match the current one."""
 
     def __init__(self, head):
         self.head = head
@@ -145,7 +143,6 @@ def test_hub_saves_hold_the_trained_mtp_head(tmp_path, monkeypatch, hub_strategy
         for name, value in head.state_dict().items():
             assert torch.equal(reloaded.state_dict()[name], value), name
     if folders and lora:
-        # Going on from the uploaded checkpoint gives the weights of a run that was never stopped.
         (whole, _), (resumed, _) = trainer(3), trainer(3)
         whole.train(resume_from_checkpoint = str(tmp_path / "run" / "checkpoint-2"))
         resumed.train(resume_from_checkpoint = str(uploads[3][1]))
@@ -174,7 +171,7 @@ def test_no_new_head_beside_an_older_upload(
         ),
         is_world_process_zero = lambda: main_process,
     )
-    if main_process:  # Trainer sets it on the main process only
+    if main_process:
         trainer.push_in_progress = types.SimpleNamespace(is_done = lambda: not running)
     assert copy_for_hub(trainer, str(tmp_path / "checkpoint"), HEAD_FILES) == goes_on
     assert (tmp_path / "run" / "mtp_head.safetensors").exists() == copied
