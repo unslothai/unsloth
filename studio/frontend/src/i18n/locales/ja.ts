@@ -2304,6 +2304,10 @@ export const ja = {
           label: "チャットを検索",
           description: "チャット検索ダイアログを開きます",
         },
+        openAudioTools: {
+          label: "オーディオツール",
+          description: "すべてのオーディオツールの一覧を開く",
+        },
         openMcpServers: {
           label: "MCP サーバー",
           description: "このチャットの MCP サーバーを設定します",
@@ -3354,15 +3358,17 @@ export const ja = {
         descriptionCpu:
           "軽量インストール (GGUF)。対応 GPU が見つからないため、フルインストールでは CPU でのトレーニングが追加されます。",
         action: "フルインストールにアップグレード",
-        confirmTitle: "フルインストールにアップグレードしますか？",
+        confirmTitle: "PyTorch のインストールが必要です",
         confirmDescription:
-          "この軽量インストールは GGUF モデルを実行します。フルインストールでは、このマシンの GPU 向けの PyTorch が追加され、トレーニング、エクスポート、動画、safetensors モデル、その他の画像生成機能が使えるようになります。数 GB（5 GB 以上のディスク容量）をダウンロードしてサーバーを再起動します。チャット、モデル、設定は保持されます。数分かかる場合があります。",
-        confirmDescriptionMlx:
-          "この軽量インストールは GGUF/MLX モデルを実行します。フルインストールでは、このマシンの GPU 向けの PyTorch が追加され、トレーニング、エクスポート、動画、safetensors モデル、その他の画像生成機能が使えるようになります。数 GB（5 GB 以上のディスク容量）をダウンロードしてサーバーを再起動します。チャット、モデル、設定は保持されます。数分かかる場合があります。",
+          "トレーニング、エクスポート、動画、高速な画像生成には PyTorch が必要です。PyTorch には 5 GB のディスク容量が必要です。",
         confirmDescriptionCpu:
-          "この軽量インストールは GGUF モデルを実行します。このマシンには対応 GPU が見つからないため、フルインストールでは CPU 向けの PyTorch が追加され、CPU でのトレーニングが使えるようになります。CPU でのトレーニングは GPU よりも大幅に遅くなります。5 GB 以上のディスク容量が必要で、サーバーを再起動します。チャット、モデル、設定は保持されます。数分かかる場合があります。",
+          "このコンピュータの CPU でのトレーニングには PyTorch が必要です。PyTorch には 5 GB のディスク容量が必要です。グラフィックカードよりもかなり遅くなります。",
         runCommand: "Unsloth を終了し、インストール先のコンピューターで次のコマンドを実行してください:",
-        confirmAction: "アップグレード",
+        modelTitle: "このモデルには PyTorch が必要です",
+        modelDescription: "PyTorch は 5 GB のディスク容量を使います。GGUF 版は PyTorch なしで動作します。",
+        modelDescriptionNoGguf: "PyTorch は 5 GB のディスク容量を使います。このモデルに GGUF 版はありません。",
+        useGguf: "GGUF を使う",
+        installPyTorch: "PyTorch をインストール",
         keywords:
           "full install upgrade インストールの種類 フルインストール アップグレード チャット専用 chat only gguf add training トレーニング 学習 train fine-tune pytorch torch エクスポート 動画 画像生成 safetensors",
       },
