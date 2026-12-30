@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-type Pick = (slot: string | null, source: unknown, use: (url: string) => void) => Promise<void>;
+type Pick = (slot: string | null, source: unknown, take: (url: string) => void) => Promise<void>;
 type Hook = { busy: boolean; slots: string[]; note: string | null; pick: Pick; drop: (slot?: string) => void };
 
 function arriving() {
@@ -35,11 +35,11 @@ function arriving() {
     "@/features/library/actions": {
       openLibraryImage: async (
         item: { name: string },
-        use: (url: string) => void,
+        take: (url: string) => void,
         current: () => boolean,
       ) => {
         const url = await read(item.name);
-        if (url && current()) use(url);
+        if (url && current()) take(url);
       },
     },
     "@/lib/image-fit": { MAX_UPLOAD_IMAGE_SIDE: 4096 },

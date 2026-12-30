@@ -15,12 +15,12 @@ export const ARRIVING_NOTE_MS = 400;
 
 export async function openPicture(
   source: PictureSource,
-  use: (dataUrl: string) => void,
+  take: (dataUrl: string) => void,
   current?: () => boolean,
 ): Promise<void> {
-  if (!(source instanceof File)) return openLibraryImage(source, use, current);
+  if (!(source instanceof File)) return openLibraryImage(source, take, current);
   const dataUrl = await readPicture(source, MAX_UPLOAD_IMAGE_SIDE);
-  if (dataUrl && (!current || current())) use(dataUrl);
+  if (dataUrl && (!current || current())) take(dataUrl);
 }
 
 export function arrivingNote(slots: readonly string[]): string | null {
@@ -50,14 +50,14 @@ export function useArrivingPictures() {
     [show],
   );
   const pick = useCallback(
-    async (into: string | null, source: PictureSource, use: (dataUrl: string) => void) => {
+    async (into: string | null, source: PictureSource, take: (dataUrl: string) => void) => {
       const slot = into ?? `picture ${++count.current}`;
       const claim = Symbol(slot);
       claims.current.set(slot, claim);
       show();
       const current = () => claims.current.get(slot) === claim;
       try {
-        await openPicture(source, use, current);
+        await openPicture(source, take, current);
       } finally {
         if (current()) drop(slot);
       }
