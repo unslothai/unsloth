@@ -76,7 +76,16 @@ def _codes_for(row, dtype):
     return levels
 
 
-def _run(method, rows, *, stop_after, dtype, events, monkeypatch):
+def _run(
+    method,
+    rows,
+    *,
+    stop_after,
+    dtype,
+    events,
+    monkeypatch,
+    first_speaker = None,
+):
     class Codec:
         @classmethod
         def from_pretrained(cls, name):
@@ -137,7 +146,7 @@ def _run(method, rows, *, stop_after, dtype, events, monkeypatch):
                 {
                     "audio": {"array": np.array([i], dtype = np.float32), "sampling_rate": 24000},
                     "text": "say %d" % i,
-                    "speaker": "alice" if i % 2 else None,
+                    "speaker": first_speaker if i == 0 else ("alice" if i % 2 else None),
                 }
                 for i in range(count)
             ]
@@ -246,3 +255,48 @@ def test_the_codec_is_freed_when_no_row_survives(monkeypatch):
     )
     assert result[0][0] == "raised"
     assert events.count(("codec_to", "cpu")) == 2
+
+
+def test_numeric_speaker_zero_gets_the_same_prompt_as_string_zero(monkeypatch):
+    method = _load_method()
+
+    def ids(speaker):
+        result, _ = _run(
+            method,
+            1,
+            stop_after = None,
+            dtype = torch.int64,
+            events = [],
+            monkeypatch = monkeypatch,
+            first_speaker = speaker,
+        )
+        return result["input_ids"][0]
+
+    assert ids(0) == ids("0")
+    assert ids(0) != ids(None)
+    assert ids("") == ids(None)
+    assert ids(1) == ids("1")
+
+
+@pytest.mark.parametrize("name", ["_preprocess_snac_dataset", "_preprocess_bicodec_dataset"])
+def test_orpheus_and_spark_name_speaker_zero(name):
+    (prompt,) = [
+        node
+        for node in ast.walk(ast.parse(_load_method(name)))
+        if isinstance(node, ast.IfExp) and isinstance(node.body, ast.JoinedStr)
+    ]
+    code = compile(ast.Expression(prompt), name, "eval")
+
+    def text(speaker):
+        example = {"source": speaker}
+        return eval(
+            code, {"example": example, "speaker_col": "source", "has_source": True, "text": "hi"}
+        )
+
+    assert [text(speaker) for speaker in (0, 1, "0", "", None)] == [
+        "0: hi",
+        "1: hi",
+        "0: hi",
+        "hi",
+        "hi",
+    ]

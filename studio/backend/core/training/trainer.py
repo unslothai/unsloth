@@ -3107,7 +3107,7 @@ class UnslothTrainer:
 
             text_prompt = (
                 f"{example[speaker_col]}: {text}"
-                if has_source and example.get(speaker_col)
+                if has_source and example.get(speaker_col) not in (None, "")
                 else text
             )
             text_ids = tokenizer.encode(text_prompt, add_special_tokens = True)
@@ -3252,7 +3252,7 @@ class UnslothTrainer:
 
             text_content = (
                 f"{example[speaker_col]}: {text}"
-                if has_source and example.get(speaker_col)
+                if has_source and example.get(speaker_col) not in (None, "")
                 else text
             )
 
