@@ -8026,6 +8026,33 @@ _rfi_newest() {
     sed -n "s/^$1==\([0-9][0-9A-Za-z.+!-]*\).*/\1/p" "$_rfi_out"
     rm -f "$_rfi_out"
 }
+# uv reuses a package list for 10 minutes, so keep --refresh-package. Python, not timeout(1): macOS lacks it.
+_read_newest_unsloth() {
+    _newest_unsloth=""
+    [ "${PACKAGE_NAME:-unsloth}" = unsloth ] && [ "${STUDIO_LOCAL_INSTALL:-false}" != true ] || return 0
+    _newest_unsloth=$("$_VENV_PY" -I -c '
+import os, re, subprocess, sys, tempfile
+os.environ["UV_HTTP_RETRIES"] = "1"
+with tempfile.TemporaryDirectory() as scratch:
+    out = scratch + "/probe.txt"
+    argv = ["uv", "pip", "compile", "--python", sys.executable, "--no-deps", "--resolution", "highest"]
+    argv += ["--no-header", "--no-annotate", "--quiet", "--output-file", out, "-"]
+    argv += ["--refresh-package", "unsloth", "--refresh-package", "unsloth-zoo"]
+    null = subprocess.DEVNULL
+    subprocess.run(argv, input=b"unsloth\nunsloth-zoo\n", stdout=null, stderr=null, timeout=8, check=True)
+    print(re.search(r"(?m)^unsloth==([0-9][0-9A-Za-z.+!-]*)", open(out).read()).group(1))
+' 2>/dev/null) || _newest_unsloth=""
+}
+_warn_if_unsloth_stayed_behind() {
+    [ -n "${_newest_unsloth:-}" ] || return 0
+    "$_VENV_PY" -I -c '
+import re, sys
+a, b = ([int(n) for n in re.findall("[0-9]+", v.split("+")[0])] for v in sys.argv[1:])
+sys.exit(a >= b)
+' "$1" "$_newest_unsloth" 2>/dev/null || return 0
+    substep "[WARN] unsloth $_newest_unsloth is out, but $1 stays installed: a package that the newer version needs" "$C_WARN"
+    substep "is not available for this setup yet. Run \"unsloth studio update\" again later." "$C_WARN"
+}
 _rfi_no_torch_pair() {
     "$_VENV_PY" -I - "$1" "$2" <<'UNSLOTH_PAIR_PY'
 def _no_torch_pair(unsloth_spec, zoo_spec, use_uv=True, uv_executable="uv", install_env=None):
@@ -8140,6 +8167,7 @@ _relax_unsloth_floors_to_index() {
             > "$_UNSLOTH_FEED_CEILING_MARKER" 2>/dev/null || true
     fi
 }
+_read_newest_unsloth
 _relax_unsloth_floors_to_index
 
 if [ "$_MIGRATED" = true ]; then
@@ -8487,6 +8515,7 @@ elif [ -n "$_installed_package_version" ]; then
         _installed_package_change=" (was $_PREV_PACKAGE_VERSION)"
     fi
     step "$PACKAGE_NAME" "$_installed_package_version installed$_installed_package_change"
+    _warn_if_unsloth_stayed_behind "$_installed_package_version"
 else
     substep "[WARN] installed $PACKAGE_NAME version could not be determined" "$C_WARN"
 fi
