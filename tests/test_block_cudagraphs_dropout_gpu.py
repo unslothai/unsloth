@@ -50,7 +50,6 @@ def _sdpa(self, q, k, v, mask):
 
 
 def _routed(self, q, k, v, mask):
-    """The attention call of the fast forwards where xFormers is the backend."""
     dropout = ad.training_dropout(self)
     config = ad.AttentionConfig(backend = ad.XFORMERS, n_kv_heads = HEADS, n_groups = 1).with_dropout(
         dropout
@@ -71,8 +70,6 @@ def _routed(self, q, k, v, mask):
 
 
 class RedrawnDropout(torch.autograd.Function):
-    """xFormers' attention dropout: backward draws a mask of its own."""
-
     @staticmethod
     def attention(q, k, v, p):
         q, k, v = (t.transpose(1, 2) for t in (q, k, v))
@@ -143,7 +140,7 @@ def _padded_mask(side):
         mask[1, :, :, -20:] = False
     else:
         mask[1, :, :, :20] = False
-    # A padding token sees itself, as the models do it: a row without any key is NaN.
+    # Padding rows attend to themselves, as the models do: a row with no key is NaN.
     return mask | torch.eye(LENGTH, dtype = torch.bool, device = "cuda")
 
 
@@ -156,7 +153,6 @@ def _run(
     monkeypatch,
     seeded = True,
 ):
-    """Gradients and loss of every step on one batch without an optimizer, and the replays of the last step."""
     from torch._inductor.cudagraph_trees import CUDAGraphTreeManager as Manager
 
     replays = [0]
@@ -192,7 +188,7 @@ def _run(
 
 
 def _differences(a, b):
-    """One number per step: a maximum could hide a NaN."""
+    """Relative norm per step, not a max: a max could hide a NaN."""
     return [float((x - y).norm() / y.norm()) for x, y in zip(a, b)]
 
 
@@ -205,7 +201,6 @@ def test_attention_dropout_has_the_gradients_of_eager_code(side, gc, monkeypatch
     assert replays or gc == "nonreentrant"
     assert all(d < 2e-3 for d in _differences(got, want))
     assert graphed == pytest.approx(losses, rel = 1e-4)
-    # The test can fail: another mask is far away.
     assert all(d > 0.05 for d in _differences(want[1:], want[:-1]))
 
 
