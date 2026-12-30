@@ -737,6 +737,11 @@ class TestWayOut:
         # A chip that shares the RAM is counted as one pool elsewhere.
         assert self._run(monkeypatch, 17, ctx = 262144, shared = {0}) == ((None, ""), None)
 
+    def test_other_models_hold_all_the_commit_and_ram_is_short(self, monkeypatch):
+        """The prompt caches of other models can take the room below zero: the refusal must still come through."""
+        (cmd, note), refused = self._run(monkeypatch, -1, ram_gb = 3)
+        assert refused and cmd is None and "page file" not in note
+
     def test_a_larger_page_file_is_no_advice_where_ram_is_short(self, monkeypatch):
         assert "page file" in self._run(monkeypatch, 17)[0][1]
         assert "page file" not in self._run(monkeypatch, 17, ram_gb = 12)[0][1]

@@ -36161,7 +36161,7 @@ class LlamaCppBackend:
         # With a larger page file the launch can take the whole card.
         whole = [(row[0], max(row[1], int((card_mib or {}).get(row[0]) or 0))) for row in gpus]
         sizes = [need_mib(p) for p in (price(argv, whole) for argv in launches) if p and in_ram(p)]
-        need = min(sizes, default = 0)
+        need = min(sizes, default = room)
         if need > room:
             gb = math.ceil((need - room) / 1024) + 4
             if 0 < max(sizes) - room - gb * 1024 <= _WINDOWS_COMMIT_CLEARLY_OVER_MIB:
