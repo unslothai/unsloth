@@ -12,6 +12,7 @@ import { usePinnedModelsStore } from "@/features/model-picker";
 import { translate } from "@/i18n";
 import { type GalleryKind, notifyGalleryChanged } from "@/lib/gallery-flags";
 import { keepUnchanged } from "@/lib/keep-unchanged";
+import { takeTurns } from "@/lib/settle-each";
 import {
   type LibraryFolder,
   type LibraryItem,
@@ -94,6 +95,10 @@ let inFlight = 0;
 let edits = 0;
 let stale = false;
 let undos: (() => void)[] = [];
+// A bulk edit shows at once and is sent a few requests at a time.
+let inTurn = takeTurns();
+// Told once the last edit in flight is done: the open pages reload their whole list each time.
+const changedGalleries = new Set<GalleryKind>();
 
 export const useLibraryStore = create<LibraryState>((set, get) => {
   async function optimistic(
@@ -109,7 +114,13 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
     edits += 1;
     inFlight += 1;
     try {
-      await request();
+      await inTurn(() => {
+        // Another account may have signed in while this one waited.
+        if (getAuthSessionEpoch() !== epoch) {
+          throw new Error(translate("library.toast.signedOutBeforeSave"));
+        }
+        return request();
+      });
     } catch (error) {
       if (started === session) {
         stale = true;
@@ -125,6 +136,11 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
       throw error;
     } finally {
       if (started === session) inFlight -= 1;
+      if (started === session && inFlight === 0) {
+        const kinds = [...changedGalleries];
+        changedGalleries.clear();
+        kinds.forEach(notifyGalleryChanged);
+      }
       if (started === session && inFlight === 0 && stale) {
         stale = false;
         const pending = undos;
@@ -253,7 +269,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
           if (getAuthSessionEpoch() !== epoch) return;
           const kind = id.split(":", 1)[0]!;
           const gallery = GALLERIES[kind];
-          if (gallery) notifyGalleryChanged(gallery);
+          if (gallery) changedGalleries.add(gallery);
           if (kind !== "attachment") return;
           set((state) => ({ items: state.items.filter((item) => !versions.includes(item.id)) }));
           for (const version of versions) {
@@ -335,6 +351,8 @@ if (typeof window !== "undefined") {
     inFlight = 0;
     stale = false;
     undos = [];
+    inTurn = takeTurns();
+    changedGalleries.clear();
     useLibraryStore.setState({ items: [], folders: [], status: "idle", error: null });
     clearCachedObjectUrls();
   });
