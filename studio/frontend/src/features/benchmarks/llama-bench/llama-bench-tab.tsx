@@ -35,6 +35,7 @@ import {
   ResultsHeading,
   RunClock,
   RunningCard,
+  ScrollX,
   SettingLine,
   SetupCard,
 } from "../components/bench-parts";
@@ -72,6 +73,11 @@ const modelLine = (model: string, variant: string | null) =>
   [modelShort(model), variant].filter(Boolean).join(" · ");
 const rate = (n: number) =>
   n >= 100 ? n.toFixed(0) : n >= 10 ? n.toFixed(1) : n.toFixed(2);
+/** The spread, to as many digits as the speed it belongs to. */
+const spread = (row: LlamaBenchRow) => {
+  const digits = row.avg_ts >= 100 ? 0 : row.avg_ts >= 10 ? 1 : 2;
+  return `± ${(row.stddev_ts || 0).toFixed(digits)}`;
+};
 
 /** Toggle chips for a set of sizes; at least one stays on unless `allowNone`. */
 function SizeChips({
@@ -316,10 +322,12 @@ function RateBars({
   title,
   rows,
   color,
+  alignWith,
 }: {
   title: string;
   rows: LlamaBenchRow[];
   color: string;
+  alignWith: string[];
 }): ReactElement | null {
   if (rows.length === 0) return null;
   const max = niceMax(
@@ -339,16 +347,17 @@ function RateBars({
               low: r.avg_ts - (r.stddev_ts || 0),
               high: r.avg_ts + (r.stddev_ts || 0),
               color,
-              tail: `± ${rate(r.stddev_ts || 0)}`,
+              tail: spread(r),
               tip: [
                 `${title} · ${r.test}`,
-                `${rate(r.avg_ts)} ± ${rate(r.stddev_ts || 0)} tok/s`,
+                `${rate(r.avg_ts)} ${spread(r)} tok/s`,
                 `${r.samples_ts.map(rate).join(", ")} tok/s`,
               ],
             })),
           },
         ]}
         max={max}
+        alignWith={alignWith}
         format={(v) => `${rate(v)} tok/s`}
         axisLabel="Tokens / sec"
       />
@@ -383,6 +392,7 @@ function Results({
       null,
     );
   const palette = useFamilyColors();
+  const tests = rows.map((r) => r.test);
   const bestPp = best(pp);
   const bestTg = best(tg);
   return (
@@ -440,8 +450,18 @@ function Results({
         />
       </StatStrip>
       <section className={cn(BENCH_CARD, "min-w-0")}>
-        <RateBars title="Prompt processing" rows={pp} color={palette.mtp} />
-        <RateBars title="Generation" rows={tg} color={palette.ngram} />
+        <RateBars
+          title="Prompt processing"
+          rows={pp}
+          color={palette.mtp}
+          alignWith={tests}
+        />
+        <RateBars
+          title="Generation"
+          rows={tg}
+          color={palette.ngram}
+          alignWith={tests}
+        />
       </section>
     </div>
   );
@@ -492,7 +512,7 @@ function SavedRuns(): ReactElement | null {
           {runs.length}
         </span>
       </h2>
-      <div className="@container/runs mt-3 overflow-x-auto [scrollbar-width:thin]">
+      <ScrollX className="@container/runs mt-3">
         <table className="w-full border-collapse text-ui-12">
           <thead>
             <tr className="text-left text-ui-11 text-muted-foreground [&>th]:whitespace-nowrap [&>th]:px-3 [&>th]:pb-2 [&>th]:font-normal [&>th:first-child]:pl-5">
@@ -556,7 +576,7 @@ function SavedRuns(): ReactElement | null {
             })}
           </tbody>
         </table>
-      </div>
+      </ScrollX>
     </section>
   );
 }
@@ -638,7 +658,12 @@ export function LlamaBenchTab({
         ) : (
           <LlamaBenchSetup model={model} variant={variant} />
         )}
-        <div className="flex min-w-0 flex-col gap-4">
+        <div
+          className={cn(
+            "flex min-w-0 flex-col gap-4",
+            !shown && runs.length === 0 && "self-stretch",
+          )}
+        >
           {error && <ErrorNote>{error}</ErrorNote>}
           {shown ? (
             <Results
