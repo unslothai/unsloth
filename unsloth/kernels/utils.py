@@ -3178,10 +3178,12 @@ def fast_linear_forward(
         # The 4bit gemv kernels are fp16/bf16 only.
         out = fast_gemv(X, W, W_quant, out = out)
     elif (
-        2 <= bsz <= _GEMV_MAX_ROWS
-        and _USE_NF4_KERNELS
-        and _TRITON_GEMV_EAGER
-        and _quant_state_dtype(W_quant) != torch_float32
+        (
+            few_rows := 2 <= bsz <= _GEMV_MAX_ROWS
+            and _USE_NF4_KERNELS
+            and _TRITON_GEMV_EAGER
+            and _quant_state_dtype(W_quant) != torch_float32
+        )
         and not _one_launch_first(X, W_quant)
         and (rows := _gemv_rows(X, W, W_quant, out)) is not None
     ):
@@ -3196,6 +3198,14 @@ def fast_linear_forward(
         and (rows := _shim_one_launch(X.view(bsz, in_dim), W, W_quant, bias, out)) is not None
     ):
         out, bias = rows, None
+    elif (
+        # The one launch was asked first and declined (fp4, bf16 on a T4, another autocast, switched off).
+        few_rows
+        and not unpack
+        and _SHIM_ROWS
+        and (rows := _gemv_rows(X, W, W_quant, out)) is not None
+    ):
+        out = rows
     elif (
         # The bitsandbytes stand-in, only where bitsandbytes would run its fused gemm_4bit (T4 fp16).
         _SHIM_ROWS

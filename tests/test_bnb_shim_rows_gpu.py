@@ -367,6 +367,30 @@ def test_two_to_four_answers_take_the_faster_kernel_of_the_card():
     }
 
 
+def test_two_to_four_answers_of_an_fp4_layer_keep_the_rows_gemv():
+    # The one launch reads nf4 only: what it declines goes on to _gemv_rows, not to an unpacked weight.
+    out = run(
+        """
+        major, minor = torch.cuda.get_device_capability()
+        U._SHIM_ONE_LAUNCH = (10 * major + minor,)
+        U._gemv_rows_cap = lambda device: 4
+        U._one_launch_first = lambda X, state: True
+        inner, took = U._gemv_rows, []
+        U._gemv_rows = lambda *a, **k: (lambda rows: (took.append(rows is not None), rows)[1])(inner(*a, **k))
+        lin = bnb.nn.Linear4bit(1152, 1024, bias = False, compute_dtype = dtype, quant_type = "fp4").to(dtype).cuda()
+        errs = []
+        for M in (2, 3, 4):
+            X = torch.randn(M, 1, 1152, dtype = dtype, device = "cuda")
+            with torch.inference_mode():
+                y = U.fast_linear_forward(lin, X)
+            ref = reference(X, lin.weight.data, lin.weight.quant_state)
+            errs.append(float((y.reshape(M, -1).float() - ref).abs().max() / ref.abs().max()))
+        print("OUT " + json.dumps([lin.weight.quant_state.quant_type, U.SHIM_ROWS_STATS["one"], took, max(errs)]))
+        """
+    )
+    assert out[:3] == ["fp4", 0, [True] * 3] and out[3] < 2**-6, out
+
+
 def test_plain_and_recorded_steps_take_the_one_launch():
     out = run(
         """
