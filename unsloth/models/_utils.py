@@ -3327,7 +3327,6 @@ def _get_text_only_key_mapping(parent_config, text_config):
 
 
 _TEXT_ONLY_PARENT_MODEL_TYPES = {}
-# Per-thread, set only during one text-only `get_model_conversion_mapping` call.
 _TEXT_ONLY_LOOKUP_OVERRIDES = threading.local()
 _TEXT_ONLY_PREFIX_RENAME = r"^language_model\.model\."
 
@@ -3350,6 +3349,23 @@ def _parent_conversions_for_text_only(parent_model_type):
     return kept
 
 
+def _install_conversion_lookup_overrides(conversion_mapping):
+    # Installed once, never swapped per call: concurrent loads would race on the module global.
+    lookup = conversion_mapping.get_checkpoint_conversion_mapping
+    if getattr(lookup, "_unsloth_text_only_carry", False):
+        return
+
+    @functools.wraps(lookup)
+    def get_checkpoint_conversion_mapping(model_type, *args, **kwargs):
+        overrides = getattr(_TEXT_ONLY_LOOKUP_OVERRIDES, "value", None)
+        if overrides and model_type in overrides:
+            return copy.deepcopy(overrides[model_type])
+        return lookup(model_type, *args, **kwargs)
+
+    get_checkpoint_conversion_mapping._unsloth_text_only_carry = True
+    conversion_mapping.get_checkpoint_conversion_mapping = get_checkpoint_conversion_mapping
+
+
 def _install_text_only_conversion_carry():
     """Give text-only VLM loads (Unsloth key_mapping, no own conversions) the VLM's conversions."""
     try:
@@ -3362,18 +3378,7 @@ def _install_text_only_conversion_carry():
     if original is None or getattr(original, "_unsloth_text_only_carry", False):
         return
 
-    # Installed once, never swapped per call: concurrent loads would race on the module global.
-    if not getattr(lookup, "_unsloth_text_only_carry", False):
-
-        @functools.wraps(lookup)
-        def get_checkpoint_conversion_mapping(model_type, *args, **kwargs):
-            overrides = getattr(_TEXT_ONLY_LOOKUP_OVERRIDES, "value", None)
-            if overrides and model_type in overrides:
-                return copy.deepcopy(overrides[model_type])
-            return lookup(model_type, *args, **kwargs)
-
-        get_checkpoint_conversion_mapping._unsloth_text_only_carry = True
-        conversion_mapping.get_checkpoint_conversion_mapping = get_checkpoint_conversion_mapping
+    _install_conversion_lookup_overrides(conversion_mapping)
 
     @functools.wraps(original)
     def get_model_conversion_mapping(
@@ -3939,6 +3944,38 @@ def _nested_qwen3_5_key_mapping(
     if not nested or any(re.search(p, n) for p in key_mapping or () for n in nested):
         return None
     return dict(_NESTED_QWEN3_5_KEY_MAPPING)
+
+
+@contextlib.contextmanager
+def _qwen3_5_split_experts(config, model_name, **where):
+    """Lend Transformers 5.5.2-5.6.0 the per-expert Qwen3.5 MoE rule on this thread while loading: it also reverses saves."""
+    key, rules = "qwen3_5_moe_text", None
+    try:
+        if getattr(config, "model_type", None) in ("qwen3_5_moe", key):
+            from transformers import conversion_mapping as cm
+
+            known = cm.get_checkpoint_conversion_mapping
+            rule = known("qwen2_moe")
+            if rule and not any(
+                type(c).__name__ == "WeightConverter"
+                for name in ("qwen3_5_moe", key)
+                for c in known(name) or []
+            ):
+                names = _checkpoint_weight_names(model_name, **where) or ()
+                if any(".mlp.experts.0.gate_proj.weight" in name for name in names):
+                    _install_conversion_lookup_overrides(cm)
+                    rules = (known(key) or []) + rule
+    except Exception as error:
+        logger.info(f"Unsloth: Could not lend Transformers the Qwen3.5 MoE expert rule ({error})")
+    if rules is None:
+        yield
+        return
+    previous = getattr(_TEXT_ONLY_LOOKUP_OVERRIDES, "value", None)
+    _TEXT_ONLY_LOOKUP_OVERRIDES.value = {**(previous or {}), key: rules}
+    try:
+        yield
+    finally:
+        _TEXT_ONLY_LOOKUP_OVERRIDES.value = previous
 
 
 def _merge_key_mapping(kwargs, mapping):
@@ -8667,14 +8704,18 @@ def _kept_outputs_tokens(trainer, inputs):
 
 def _kept_outputs_step(trainer, inputs):
     kept = _dequant_cache._KEPT
+    _dequant_cache.WINDOWS_MAY_KEEP[0] = False
     if kept is None:
         return False
+    vars(kept._DEVICE).pop("take", None)
     try:
         from ._decode_promote import _live_swap
 
         swap = _live_swap(getattr(trainer, "model", None))
         swap = swap if getattr(swap, "blocks", None) else None
-        packed = swap is None and _trains_packed_gguf(trainer.model)
+        gguf = _trains_packed_gguf(getattr(trainer, "model", None))
+        decodes, compiled = _packed_facts(trainer) if gguf else (False, False)
+        packed = swap is None and decodes
         if packed:
             # With every layer on the card the copies of a packed model's outputs have the link for themselves.
             swap = trainer.model
@@ -8691,7 +8732,7 @@ def _kept_outputs_step(trainer, inputs):
                 int(getattr(args, "gradient_accumulation_steps", 1) or 1), 1
             )
         state = kept._STATE
-        steps = state.steps
+        steps, phase = state.steps, state.phase
         kept.step_begin(_kept_outputs_tokens(trainer, inputs))
         _KEPT_OUTPUTS_BEFORE[0] = (
             state,
@@ -8702,12 +8743,80 @@ def _kept_outputs_step(trainer, inputs):
                 "sized_for": state.sized_for,
             },
         )
+        on = kept._setting() != "off" and (packed or kept.LINEARS[0])
+        _dequant_cache.WINDOWS_MAY_KEEP[0] = on
+        # Compiled layers read the switch while traced: changing it would compile them all again.
+        eager = on and gguf and not compiled and not _KEPT_OUTPUTS_KIND["windows"]
+        if eager:
+            on = _packed_step_keeps(kept, state, phase)
+        if (
+            phase == "plain"
+            and state.phase == "fill"
+            and not (any(state.layer.values()) or any(state.used.values()))
+        ):
+            # Nothing to keep: over, before the trial frees the page-locked RAM that others use.
+            state.phase = "off"
         if packed:
-            # Once the trial has rejected it, replays reuse their decoded weights for the backward again.
-            return state.phase != "off" and kept._setting() != "off"
-        return kept.LINEARS[0]
+            _bound_the_fill(kept, state, phase)
+        if eager and state.phase == "off":
+            on = False
+        return on
     except Exception:
         return False
+
+
+_KEPT_OUTPUTS_COUNTS = ("used", "layer", "unread", "recount")
+
+
+def _packed_step_keeps(kept, state, before):
+    """Whether this step of a packed model may keep outputs. With the switch on a replay decodes a linear's weight
+    again for the backward instead of reusing it, so the steps the trial times without kept outputs run with it off,
+    and so do all that follow a rejection. Such steps count no outputs: the untimed ones before them do."""
+    own = state.__dict__
+    if state.phase == "plain":
+        state.sized_for = max(state.sized_for, state.tokens)
+        if before == "plain" and "_unsloth_counts" in own:
+            return False
+        if own.get("recount"):
+            return True
+        own["_unsloth_counts"] = {
+            k: copy.copy(own[k]) if k in ("layer", "unread") else own[k]
+            for k in _KEPT_OUTPUTS_COUNTS
+            if k in own
+        }
+        return False
+    if before == "plain":
+        own.update(own.pop("_unsloth_counts", {}))
+    return state.phase != "off" or kept._setting() == "on"
+
+
+def _bound_the_fill(kept, state, before):
+    """Page-locking the first outputs may take as long as one training step. Past that the trial ends, as a gain of
+    some percent would need too many steps to pay for it."""
+    device, own = kept._DEVICE, state.__dict__
+    filled = before in ("fill", "kept") and state.phase != "off"
+    if filled and own.get("_unsloth_locking", 0.0) > own.get("_unsloth_fill_budget", float("inf")):
+        state.phase = "off"
+        kept._free_pool()
+    if before == "plain" and state.phase == "fill":
+        steps = max(state.steps - own.get("_unsloth_plain_from", 0), 1)
+        own["_unsloth_fill_budget"] = (
+            state.plain_wall / steps * getattr(kept, "MICRO_BATCHES", [1])[0]
+        )
+    elif before != "plain" and state.phase == "plain":
+        own["_unsloth_plain_from"] = state.steps
+    if state.phase in ("fill", "kept"):
+        take, budget = device.take, own.get("_unsloth_fill_budget", float("inf"))
+
+        def bounded(t):
+            if own.get("_unsloth_locking", 0.0) > budget:
+                return None
+            start = time.perf_counter()
+            block = take(t)
+            own["_unsloth_locking"] = own.get("_unsloth_locking", 0.0) + time.perf_counter() - start
+            return block
+
+        device.take = bounded
 
 
 def _trains_packed_gguf(model):
@@ -8722,6 +8831,36 @@ def _trains_packed_gguf(model):
             for m in model.modules()
         )
     return known
+
+
+def _packed_facts(trainer):
+    """(whether training decodes enough packed weights for kept outputs to save time, whether layers are compiled).
+    Linears that run in int8 decode none, and the one or two left out of int8 for accuracy are too few."""
+    seen, facts = trainer.__dict__.get("_unsloth_packed_facts", (0, None))
+    if seen < 2:  # the first step may still switch the base to int8 or back
+        from .gguf_packed import UnslothGGUFLinear
+
+        decoded, whole, compiled = 0, 0, False
+        for name, m in trainer.model.named_modules():
+            forward = getattr(m, "forward", None)
+            compiled = (
+                compiled
+                or getattr(forward, "_unsloth_block_compiled", False)
+                or hasattr(forward, "_torchdynamo_orig_callable")
+                or getattr(m, "_compiled_call_impl", None) is not None
+            )
+            if isinstance(m, UnslothGGUFLinear):
+                if re.search(r"\.\d+\.", f"{name}."):
+                    n = m.out_features * m.in_features
+                    whole += n
+                    decoded += n * (m.__dict__.get("_unsloth_gguf_int8_ok") is not True)
+                continue
+            for p in m._parameters.values():
+                if getattr(p, "packed_format", None) == "gguf":
+                    whole, decoded = whole + p.numel(), decoded + p.numel()
+        facts = decoded > 0.05 * whole, compiled
+        trainer.__dict__["_unsloth_packed_facts"] = (seen + 1, facts)
+    return facts
 
 
 def _unsloth_model_parallel_marker(model, flag):
@@ -19118,7 +19257,8 @@ def get_moe_target_modules(model, target_modules = None) -> List[str]:
     want_up = bool(target_set & {"up_proj", "gate_up_proj"})
     want_down = "down_proj" in target_set
 
-    targets = set()
+    others = tuple(tag for tag in ("ffn", "feed_forward") if tag in target_modules)
+    targets, every, asked = set(), [], []
     for name, module in model.named_modules():
         if not isinstance(module, torch.nn.ModuleList) or len(module) == 0:
             continue
@@ -19149,7 +19289,18 @@ def get_moe_target_modules(model, target_modules = None) -> List[str]:
         # One entry per expert index; leaf.<i> matches expert i in every layer.
         for expert_index in range(len(module)):
             targets.add(f"{leaf}.{expert_index}")
+        every.append(name)
+        if isinstance(target_modules, str):
+            leaves = _moe_regex_reachable_mlp_leaves(target_modules, (parent + ".",), others) or ()
+            meant = {"down_proj"} if is_down else {"gate_up_proj"}
+            meant |= {"gate_proj"} if is_gate else set()
+            meant |= {"up_proj"} if is_up else set()
+            if meant & target_set & set(leaves):
+                asked += [f"{name}.{expert_index}" for expert_index in range(len(module))]
 
+    # A regex for some layers needs full expert paths; a short name reaches every layer.
+    if asked and len({path.rpartition(".")[0] for path in asked}) < len(every):
+        return sorted(asked)
     return sorted(targets)
 
 
@@ -19162,7 +19313,8 @@ def add_moe_target_modules(target_modules, moe_module_targets):
         if target_modules == "all-linear":
             return target_modules
         leaves = sorted({t.rsplit(".", 1)[0] for t in moe_module_targets})
-        expert_alt = r".*\.experts\.(?:" + "|".join(re.escape(leaf) for leaf in leaves) + r")\.\d+"
+        prefix = "" if "." in leaves[0] else r".*\.experts\."
+        expert_alt = prefix + "(?:" + "|".join(re.escape(leaf) for leaf in leaves) + r")\.\d+"
         return f"(?:{target_modules})|(?:{expert_alt})"
     target_modules = list(target_modules)
     return target_modules + [t for t in moe_module_targets if t not in target_modules]

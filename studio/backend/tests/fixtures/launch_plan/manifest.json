@@ -88,6 +88,18 @@
    "header_bytes": 4232576,
    "size": 3530492736
   },
+  "unsloth__Qwen3.5-2B-MTP-GGUF/Qwen3.5-2B-UD-Q4_K_XL.gguf": {
+   "header_bytes": 3020320,
+   "size": 1384902048
+  },
+  "unsloth__Qwen3.5-2B-MTP-GGUF/mmproj-BF16.gguf": {
+   "header_bytes": 17984,
+   "size": 671372864
+  },
+  "unsloth__Qwen3.5-2B-MTP-GGUF/mmproj-F16.gguf": {
+   "header_bytes": 17984,
+   "size": 668227136
+  },
   "unsloth__Qwen3.5-35B-A3B-GGUF/Qwen3.5-35B-A3B-UD-Q4_K_XL.gguf": {
    "header_bytes": 3046912,
    "size": 22241950336
@@ -477,6 +489,13 @@
    "weights": [
     "unsloth__NemoChonk-Nano-95B-A7B-Preview-GGUF/UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf",
     "unsloth__NemoChonk-Nano-95B-A7B-Preview-GGUF/UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf"
+   ]
+  },
+  "qwen35_2b_mtp_q4kxl": {
+   "repo": "unsloth/Qwen3.5-2B-MTP-GGUF",
+   "revision": "e05864f8066d874d5f85aaff007ae57a2a7d1efe",
+   "weights": [
+    "unsloth__Qwen3.5-2B-MTP-GGUF/Qwen3.5-2B-UD-Q4_K_XL.gguf"
    ]
   },
   "qwen35_35b_a3b_q4kxl": {

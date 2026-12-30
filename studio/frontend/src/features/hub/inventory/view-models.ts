@@ -5,6 +5,7 @@ import { AUDIO_CPP_REPO } from "../../audio/audio-cpp-catalog.ts";
 import { ownerOf, repoOf } from "../lib/format";
 import { looksLikeLocalPath } from "../lib/local-path";
 import { isGgufLike } from "../lib/model-identifiers";
+import { isUnfinishedRow } from "./inventory-dedupe";
 import { normalizeTimestamp } from "./inventory-timestamps";
 import type {
   BackendModelCapabilities,
@@ -339,6 +340,9 @@ export function buildLocalInventoryRows(
         trainingMethod: model.training_method ?? null,
         updatedAt: normalizeTimestamp(model.updated_at),
         bytes: model.size_bytes ?? null,
+        totalBytes: model.total_size_bytes ?? undefined,
+        elsewhereBytes: model.elsewhere_size_bytes ?? undefined,
+        oneFileReady: model.one_file_ready === true,
         partial: model.partial ?? false,
         partialTransport: model.partial_transport ?? null,
         partialResumable: model.partial_resumable === true,
@@ -358,7 +362,8 @@ export function buildLocalInventoryRows(
       };
     })
     .sort((a, b) => {
-      if (Boolean(a.partial) !== Boolean(b.partial)) return a.partial ? 1 : -1;
+      const unfinished = isUnfinishedRow(a);
+      if (unfinished !== isUnfinishedRow(b)) return unfinished ? 1 : -1;
       const sourceWeight = sourceSortWeight(a.source) - sourceSortWeight(b.source);
       if (sourceWeight !== 0) return sourceWeight;
       if (a.updatedAt && b.updatedAt && a.updatedAt !== b.updatedAt) {

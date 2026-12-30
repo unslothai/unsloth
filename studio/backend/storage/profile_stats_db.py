@@ -303,13 +303,10 @@ def _fork_clones(
     pruned: Optional[set[str]] = None,
 ):
     # Walking every chat's ancestry is slow, and only forks need it.
-    if (
-        pruned is not None
-        and not conn.execute(
-            "SELECT 1 FROM chat_threads WHERE forked_from_thread_id IS NOT NULL "
-            "UNION ALL SELECT 1 FROM chat_usage_links LIMIT 1"
-        ).fetchone()
-    ):
+    if not conn.execute(
+        "SELECT 1 FROM chat_threads WHERE forked_from_thread_id IS NOT NULL "
+        "UNION ALL SELECT 1 FROM chat_usage_links LIMIT 1"
+    ).fetchone():
         return {}, {}
     clones = {}
     sources = {}

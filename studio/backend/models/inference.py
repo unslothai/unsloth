@@ -388,7 +388,7 @@ class LoadRequest(BaseModel):
             "Speculative decoding mode for GGUF models. Canonical values: "
             "'auto' (platform-aware: DSpark when the model ships a sidecar, "
             "else DFlash when it ships one, else MTP on MTP GGUFs, ngram-mod "
-            "fallback for sub-3B), "
+            "fallback for sub-3B models without a Radeon GPU (ROCm) that holds the head too), "
             "'mtp' (force draft-mtp only on both GPU and CPU), "
             "'dspark' (force a draft-dspark sidecar), "
             "'dflash' (force a draft-dflash sidecar), "
@@ -7593,6 +7593,11 @@ class DiffusionStatusResponse(BaseModel):
         description = "Engine UNSLOTH_DIFFUSION_ENGINE pins (diffusers | sd_cpp); a load's own engine pick "
         "is ignored while set. Null when unset.",
     )
+    native_unused_settings: Optional[Dict[str, Dict[str, str]]] = Field(
+        None,
+        description = "Load setting -> value -> why it does nothing on the native engine (stable-diffusion.cpp). Sent when the "
+        "loaded pick runs or can run on it, and always on an install without PyTorch.",
+    )
     native_engine_eligible: bool = Field(
         False,
         description = "Whether the loaded pick is a GGUF of a family the native sd.cpp engine can run "
@@ -9679,6 +9684,11 @@ class VideoStatusResponse(BaseModel):
         description = "Explicit text encoder precision (fp8, fp8_dynamic, int8, nvfp4) -> why it is not offered for the "
         "loaded model (the model has no such encoder file and no way to make it, or the card cannot run it), or null when it "
         "can be asked for. Null as a whole when nothing is loaded.",
+    )
+    native_unused_settings: Optional[Dict[str, Dict[str, str]]] = Field(
+        None,
+        description = "Load setting -> value -> why it does nothing on the native engine (stable-diffusion.cpp). Null when the "
+        "loaded model runs on PyTorch.",
     )
     precision_options_card: Optional[int] = Field(
         None,

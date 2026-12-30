@@ -42,14 +42,13 @@ _BORROWED = (
 
 def _bind(namespace) -> None:
     globals().update({name: namespace[name] for name in _BORROWED if name in namespace})
-    global _PY_PATH_WRITE_CALLS, _PY_PATH_ARCHIVE_CTORS, _PY_ALIASABLE_PATH_CALLS, _PY_MODE_CALLS
+    global _PY_PATH_WRITE_CALLS, _PY_PATH_ARCHIVE_CTORS, _PY_ALIASABLE_PATH_CALLS
     _PY_PATH_WRITE_CALLS = _PY_PATH_WRITE_CALLS | frozenset(
         namespace.get("_AUTO_UNSAFE_PY_WRITE_METHODS", ())
     )
     _PY_PATH_ARCHIVE_CTORS = _PY_PATH_ARCHIVE_CTORS | frozenset(
         namespace.get("_ARCHIVE_CTOR_NAMES", ())
     )
-    _PY_MODE_CALLS |= _PY_PATH_ARCHIVE_CTORS
     _PY_ALIASABLE_PATH_CALLS = (
         frozenset({"open", "fdopen"})
         | _PY_PATH_READ_CALLS
@@ -2458,14 +2457,6 @@ _PY_ARCHIVE_SOURCE_CALLS = frozenset({"write", "writeall", "add"})
 _PY_ARCHIVE_MEMBER_CTORS = frozenset({"ZipFile", "TarFile", "SevenZipFile"})
 
 
-_PY_MODE_CALLS = (
-    frozenset({"open", "fdopen"})
-    | _PY_MODULE_OPEN_CTORS
-    | _PY_PATH_OPENING_CTORS
-    | _PY_ARCHIVE_MEMBER_CTORS
-)
-
-
 def _python_archive_ctor_names(tree) -> "set[str]":
     names: "set[str]" = set()
     for node in _tree_nodes(tree):
@@ -2643,82 +2634,17 @@ def _python_path_fold_aliases(tree) -> "tuple[set, set]":
     return ctors, joins
 
 
-def _python_path_bindings(
-    tree,
-    ctors = None,
-    joins = None,
-) -> dict:
-    bindings: dict = {}
-    extra: "dict[str, list[str]]" = {}
+def _python_path_bindings(tree, ctors, joins) -> "dict[str, str]":
+    """Names set to something below a `.parent`, which may be outside the sandbox."""
+    names: "dict[str, str]" = {}
     for node in _tree_nodes(tree):
-        if isinstance(node, ast.Assign):
-            targets, value = list(node.targets), node.value
-        elif isinstance(node, ast.NamedExpr):
-            targets, value = [node.target], node.value
-        elif isinstance(node, ast.AnnAssign) and node.value is not None:
-            targets, value = [node.target], node.value
-        else:
-            continue
-        pairs = []
-        for target in targets:
-            if isinstance(target, ast.Tuple) and isinstance(value, (ast.Tuple, ast.List)):
-                pairs.extend(zip(target.elts, value.elts))
-            else:
-                pairs.append((target, value))
-        for target, bound in pairs:
-            if not isinstance(target, ast.Name):
-                continue
-            try:
-                folded = _folded_path(bound, bindings, ctors, joins)
-            except Exception:  # noqa: BLE001 - folding is best effort
-                continue
-            # Fold each alternate of a derived name, or an outside path is missed.
-            derived: "list[str]" = []
-            if extra:
-                for used in {n.id for n in ast.walk(bound) if isinstance(n, ast.Name)}:
-                    for alternate in _capped_alternates(extra.get(used, ())):
-                        try:
-                            other = _folded_path(bound, {**bindings, used: alternate}, ctors, joins)
-                        except Exception:  # noqa: BLE001 - folding is best effort
-                            continue
-                        if isinstance(other, str) and other and "\x00" not in other:
-                            derived.append(other)
-            if not isinstance(folded, str) or not folded or "\x00" in folded:
-                for candidate in _capped_alternates(derived):
-                    extra.setdefault(target.id, []).append(candidate)
-                continue
-            if target.id in bindings and bindings[target.id] != folded:
-                extra.setdefault(target.id, []).append(folded)
-            else:
-                bindings[target.id] = folded
-            for candidate in _capped_alternates(derived):
-                if candidate != bindings.get(target.id):
-                    extra.setdefault(target.id, []).append(candidate)
-    if extra:
-        bindings[_REBOUND_PATHS_KEY] = extra
-    return bindings
-
-
-# Private key inside the bindings map holding `name -> [other paths it was bound to]`.
-_REBOUND_PATHS_KEY = "\x00__rebound__"
-
-
-_MAX_REBOUND_ALTERNATES = 8
-
-
-_MAX_REBOUND_NAMES = 3
-
-
-def _capped_alternates(values) -> "list[str]":
-    """Approval-needing paths rank first, so the cap does not drop them for harmless ones."""
-    values = list(values)
-    if len(values) <= _MAX_REBOUND_ALTERNATES:
-        return values
-
-    ranked: "list[list[str]]" = [[], [], []]
-    for value in values:
-        ranked[_approval_rank(value)].append(value)
-    return (ranked[0] + ranked[1] + ranked[2])[:_MAX_REBOUND_ALTERNATES]
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value:
+            text = _folded_path(node.value, names, ctors, joins)
+            if text and len(text) < 1 << 16 and "\x00" not in text:
+                for target in getattr(node, "targets", None) or [node.target]:
+                    if isinstance(target, ast.Name) and ("\x02" in text or target.id not in names):
+                        names[target.id] = text
+    return {name: text for name, text in names.items() if "\x02" in text}
 
 
 def _approval_rank(value: str) -> int:
@@ -2736,15 +2662,13 @@ def _windows_folder_elsewhere(text: str) -> bool:
     return os.sep == "/" and text.replace("/", "\\").lower().startswith(_WINDOWS_OWN_ROOTS)
 
 
-def _sequence_elements(node, containers) -> "list":
+def _sequence_elements(node) -> "list":
     if node is None:
         return []
     if isinstance(node, (ast.List, ast.Tuple)):
         return list(node.elts)
     if isinstance(node, ast.Dict):
-        return [e for value in node.values for e in _sequence_elements(value, containers)]
-    if isinstance(node, ast.Name) and node.id in containers:
-        return [ast.Constant(value = path) for path in containers[node.id]]
+        return [e for value in node.values for e in _sequence_elements(value)]
     return [node]
 
 
@@ -2775,70 +2699,6 @@ def _python_fileinput_readers(tree) -> "set[str]":
                 if entry.name in ("input", "FileInput"):
                     names.add(entry.asname or entry.name)
     return names
-
-
-def _python_container_nodes(tree) -> dict:
-    containers: dict = {}
-    for node in _tree_nodes(tree):
-        if isinstance(node, ast.AnnAssign) and node.value is not None:
-            targets, value = [node.target], node.value
-        elif isinstance(node, ast.Assign):
-            targets, value = node.targets, node.value
-        else:
-            continue
-        if not isinstance(value, (ast.List, ast.Tuple, ast.Dict)):
-            continue
-        for target in targets:
-            if isinstance(target, ast.Name):
-                containers.setdefault(target.id, []).append(value)
-    return containers
-
-
-def _literal_container_paths(node) -> "list[str]":
-    if isinstance(node, (ast.List, ast.Tuple)):
-        elements = node.elts
-    elif isinstance(node, ast.Dict):
-        elements = node.values
-    else:
-        return []
-    return [
-        element.value
-        for element in elements
-        if isinstance(element, ast.Constant)
-        and isinstance(element.value, str)
-        and _looks_absolute(element.value)
-    ]
-
-
-def _subscript_literal_paths(node, containers) -> "list[str]":
-    target = node.value
-    paths = (
-        list(containers.get(target.id, ()))
-        if isinstance(target, ast.Name)
-        else _literal_container_paths(target)
-    )
-    index = node.slice
-    if isinstance(index, ast.Constant) and isinstance(index.value, int) and paths:
-        exact = _exact_indexed_path(target, containers, index.value)
-        if exact is not None:
-            return [exact]
-    return _capped_alternates(paths)
-
-
-def _exact_indexed_path(target, containers, index: int) -> "str | None":
-    if isinstance(target, (ast.List, ast.Tuple)):
-        elements = target.elts
-    else:
-        return None
-    if not all(
-        isinstance(element, ast.Constant) and isinstance(element.value, str) for element in elements
-    ):
-        return None
-    try:
-        value = elements[index].value
-    except IndexError:
-        return None
-    return value if _looks_absolute(value) else None
 
 
 _PY_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
@@ -2943,26 +2803,19 @@ def _python_path_operands(tree, aliases = None) -> "list[tuple[str, bool]]":
     ctors, joins, module_aliases, function_aliases = aliases or _python_path_aliases(tree)
     qualified_names = _python_qualified_names(tree)
     instance_readers = _python_instance_reader_names(tree)
-    bindings = _python_path_bindings(tree, ctors, joins)
-    rebound = bindings.get(_REBOUND_PATHS_KEY) or {}
     # Function aliases (`from zipfile import ZipFile as Z`) count like module ones.
     archive_aliases = {**module_aliases, **function_aliases}
     archive_ctors = _python_archive_ctor_names(tree)
     path_objects = _python_path_object_names(tree, ctors)
+    above = _python_path_bindings(tree, ctors, joins)
     archive_objects = _python_archive_object_names(tree, archive_aliases, archive_ctors)
-    container_nodes = _python_container_nodes(tree)
-    containers = {
-        name: paths
-        for name, nodes in container_nodes.items()
-        if (paths := [path for node in nodes for path in _literal_container_paths(node)])
-    }
     fileinput_readers = _python_fileinput_readers(tree)
     operands: "list[tuple[str, bool]]" = []
     prints: list = []
     opened: list = []
 
     def is_root(node) -> bool:
-        return _is_filesystem_root(_folded_path(node, bindings, ctors, joins) or "")
+        return _is_filesystem_root(_folded_path(node, above, ctors, joins) or "")
 
     at_root = any(
         "chdir" in (getattr(node.func, "attr", ""), getattr(node.func, "id", ""))
@@ -2983,25 +2836,16 @@ def _python_path_operands(tree, aliases = None) -> "list[tuple[str, bool]]":
                     continue
                 if isinstance(piece, ast.Constant) and isinstance(piece.value, str):
                     words.extend(_shell_words(piece.value))
-                elif isinstance(piece, ast.Name):
-                    # Split a folded command string so `subprocess.run(cmd, shell = True)` is scanned.
-                    folded = bindings.get(piece.id)
-                    if isinstance(folded, str) and folded:
-                        words.extend(_shell_words(folded))
-                    for path in rebound.get(piece.id, ()):
-                        words.extend(_shell_words(path))
+                elif isinstance(piece, ast.Name) and piece.id in above:
+                    words.extend(_shell_words(above[piece.id]))
         # `executable =` launches that binary; argv[0] is only the child's name for itself.
         for keyword in keywords:
             if keyword.arg == "executable":
                 add(keyword.value, False)
         head = argv[0] if argv else None
-        if isinstance(head, (ast.List, ast.Tuple)) or (
-            isinstance(head, ast.Name) and head.id in containers
-        ):
-            argv0 = next(iter(_sequence_elements(head, containers)), None)
-            if argv0 is not None:
-                add(argv0, False)
-        elements = _sequence_elements(head, containers) if head else []
+        elements = _sequence_elements(head)
+        if isinstance(head, (ast.List, ast.Tuple)) and elements:
+            add(elements[0], False)
         literals = [
             e.value for e in elements if isinstance(e, ast.Constant) and isinstance(e.value, str)
         ]
@@ -3031,38 +2875,16 @@ def _python_path_operands(tree, aliases = None) -> "list[tuple[str, bool]]":
         if isinstance(node, ast.NamedExpr):
             node = node.value
         if isinstance(node, ast.Starred):
-            for element in _sequence_elements(node.value, containers):
+            for element in _sequence_elements(node.value):
                 if element is not node.value:
                     add(element, writing)
             return
         try:
-            folded = _folded_path(node, bindings, ctors, joins)
+            folded = _folded_path(node, above, ctors, joins)
         except Exception:  # noqa: BLE001
             return
         if isinstance(folded, str) and folded:
             operands.append((folded, writing))
-        elif isinstance(node, ast.Subscript):
-            for path in _subscript_literal_paths(node, containers):
-                operands.append((path, writing))
-        # Order is not tracked, so every value a rebound name held counts.
-        if isinstance(node, ast.Name) and node.id in rebound:
-            operands.extend((path, writing) for path in rebound[node.id])
-            return
-        names = [
-            piece.id
-            for piece in ast.walk(node)
-            if isinstance(piece, ast.Name) and piece.id in rebound
-        ]
-        for rebound_name in list(dict.fromkeys(names))[:_MAX_REBOUND_NAMES]:
-            for alternate in rebound[rebound_name]:
-                try:
-                    refolded = _folded_path(
-                        node, {**bindings, rebound_name: alternate}, ctors, joins
-                    )
-                except Exception:  # noqa: BLE001 - folding is best effort
-                    continue
-                if isinstance(refolded, str) and refolded and refolded != folded:
-                    operands.append((refolded, writing))
 
     for node in _tree_nodes(tree):
         if not isinstance(node, ast.Call):
@@ -3165,10 +2987,10 @@ def _python_path_operands(tree, aliases = None) -> "list[tuple[str, bool]]":
             name in instance_readers.get(receiver_name, ())
             or name in _chained_instance_reader_methods(func.value, module_aliases)
         ):
-            for element in _sequence_elements(first, containers):
+            for element in _sequence_elements(first):
                 add(element, False)
         elif name in _PY_QUALIFIED_READ_CALLS.get(library, ()):
-            for element in (first, *_sequence_elements(first, containers)):
+            for element in (first, *_sequence_elements(first)):
                 add(element, False)
         elif (name in ("input", "FileInput") and is_method and receiver_name == "fileinput") or (
             not is_method and func.id in fileinput_readers
@@ -3176,7 +2998,7 @@ def _python_path_operands(tree, aliases = None) -> "list[tuple[str, bool]]":
             given = first
             if given is None:
                 given = next((kw.value for kw in _call_keywords(node) if kw.arg == "files"), None)
-            for element in _sequence_elements(given, containers):
+            for element in _sequence_elements(given):
                 add(element, False)
         elif name in ("connect", "Connection") and receiver_name in ("sqlite3", "apsw"):
             # sqlite creates a missing file, so this is a write unless the URI is read-only.
@@ -3214,12 +3036,8 @@ def _python_path_operands(tree, aliases = None) -> "list[tuple[str, bool]]":
                 add(node.args[position], False)
         for keyword in _call_keywords(node):
             if keyword.arg in _PY_PATH_KWARGS_BY_CALL.get(name, ()):
-                given = [keyword.value]
-                if name == "load_dataset":
-                    given += container_nodes.get(getattr(keyword.value, "id", ""), ())
-                for value in given:
-                    for element in _sequence_elements(value, containers):
-                        add(element, False)
+                for element in _sequence_elements(keyword.value):
+                    add(element, False)
             elif keyword.arg in _PY_PATH_DEST_KWARGS:
                 add(keyword.value, True)
             elif keyword.arg in _PY_PATH_KWARGS:
@@ -3235,8 +3053,8 @@ def _python_path_operands(tree, aliases = None) -> "list[tuple[str, bool]]":
 def _python_followed_operands(tree) -> "list[tuple[str, bool]]":
     try:
         aliases = _python_path_aliases(tree)
-        ctors, joins, _, functions = aliases
-        handed, unsure = _path_values.calls_with_values(tree, ctors, joins, functions)
+        ctors, joins, *_ = aliases
+        handed, unsure = _path_values.calls_with_values(tree, ctors, joins)
         expanded = ast.Module(body = [tree, *handed]) if handed else tree
         found = _python_path_operands(expanded, aliases)
         if unsure:
