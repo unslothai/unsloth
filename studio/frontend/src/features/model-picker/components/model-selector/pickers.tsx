@@ -6692,9 +6692,9 @@ export function HubModelPicker({
       for (const group of connectedGroups) {
         if (collapsedConnectedGroups.has(group.providerId)) continue;
         keys.push(
-          ...group.models.map((model) =>
-            makeModelOptionKey("connected", model.id),
-          ),
+          ...group.models
+            .filter((model) => !model.text)
+            .map((model) => makeModelOptionKey("connected", model.id)),
         );
       }
       return keys;
@@ -7490,6 +7490,13 @@ export function HubModelPicker({
     model: ExternalModelOption,
     headless = false,
   ) => {
+    if (model.text) {
+      return (
+        <p key={model.id} className="ml-4 px-3.5 py-1.5 text-xs leading-relaxed text-muted-foreground">
+          {headless ? `${model.providerName}: ${model.text}` : model.text}
+        </p>
+      );
+    }
     const optionKey = makeModelOptionKey("connected", model.id);
     const isSelected = value === model.id;
     const isPinned = pinnedConnectedSet.has(model.id);
@@ -7511,7 +7518,8 @@ export function HubModelPicker({
         <div className="min-w-0 flex-1">
           <ModelRow
             label={model.name}
-            about={model.description}
+            meta={model.mark}
+            about={model.offer ? undefined : model.description}
             tooltipText={
               headless || model.description ? (
                 <>
@@ -7535,7 +7543,7 @@ export function HubModelPicker({
             className={cn(downloadedRowButtonClassName, "pl-3.5")}
           />
         </div>
-        <span className={ROW_ACTIONS_CLASS}>
+        {!model.offer && <span className={ROW_ACTIONS_CLASS}>
           <ModelRowMenu
             ariaLabel={`More options for ${model.name}`}
             pin={{
@@ -7597,7 +7605,7 @@ export function HubModelPicker({
               })
             }
           />
-        </span>
+        </span>}
       </div>
     );
   };

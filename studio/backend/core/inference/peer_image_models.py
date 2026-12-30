@@ -17,32 +17,40 @@ MAKING_IMAGE = "It is making an image right now. Try again when it is done."
 MAKING_VIDEO = "It is making a video right now. Try again when it is done."
 ANSWERING = "A chat is being answered there right now. Try again when it is done."
 LOADING = "It is loading another model right now. Try again when it is done."
+FILES_MISSING = (
+    "It was downloaded there but not used yet, so files it needs are missing{size}. Load it once on the Images page "
+    "of that computer, which downloads them."
+)
+
+
+def files_missing(missing: int) -> str:
+    from core.inference.media_switch_errors import UNSIZED_MISSING
+    size = "" if missing == UNSIZED_MISSING else f" (about {missing / 1e9:.1f} GB)"
+    return FILES_MISSING.format(size = size)
 
 
 def _listed() -> dict[str, tuple[str, MediaModelPick]]:
     """{id: (label, pick)}. Two models of one name are left out: a load could not tell them apart."""
     from core.inference.chat_image_models import DRAWS, EDITS, chat_image_models
-    from core.inference.remote_unsloth_images import _model_label, model_id
-    from core.inference.model_ids import display_model_name
+    from core.inference.remote_unsloth_images import model_id, model_label
     from hub.utils.gguf import extract_quant_token
 
     rows = []
     for model in chat_image_models(DRAWS | EDITS):
         name = model.repo_id or model.name
         filename = model.pick.gguf_filename
-        quant = (
-            extract_quant_token(filename) if filename and model.pick.model_kind == "gguf" else None
-        )
-        label = _model_label(display_model_name(name))
-        rows.append(
-            (
-                model_id({"repo_id": name, "gguf_filename": filename}),
-                f"{label} {quant}" if quant else label,
-                model.pick,
-            )
-        )
-    seen = Counter(id for id, _, _ in rows)
-    return {id: (label[:300], pick) for id, label, pick in rows if seen[id] == 1 and len(id) <= 300}
+        gguf = model.pick.model_kind == "gguf"
+        quant = extract_quant_token(filename) if filename and gguf else None
+        label = model_label(name, filename, quant, own_file = not (model.repo_id and gguf))
+        id = model_id({"repo_id": name, "gguf_filename": filename})
+        rows.append((id, label, name, model.pick))
+    seen = Counter(id for id, *_ in rows)
+    same = Counter(label.lower() for _, label, *_ in rows)
+    return {
+        id: ((f"{label} ({name})" if same[label.lower()] > 1 else label)[:300], pick)
+        for id, label, name, pick in rows
+        if seen[id] == 1 and len(id) <= 300
+    }
 
 
 def listed_models(status: dict) -> list[dict[str, str]]:

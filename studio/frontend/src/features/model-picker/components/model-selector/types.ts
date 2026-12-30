@@ -51,6 +51,12 @@ export interface ExternalModelOption extends ModelOption {
   providerName: string;
   providerType: string;
   order?: number;
+  /** Shown at the end of the row. */
+  mark?: string;
+  /** Not a model of the connection yet, so it has no menu and no settings. */
+  offer?: boolean;
+  /** The row is only this text and cannot be picked. */
+  text?: string;
 }
 
 export interface ModelSelectorChangeMeta {

@@ -102,6 +102,7 @@ import { VramBudgetControl } from "@/features/settings/components/vram-budget-co
 import { NATIVE_GPU_HINT, takesVramBudget, useDiffusionGpuChoices, useGpuDevices } from "@/hooks/use-gpu-info";
 import { useMediaLoadCards } from "@/hooks/use-media-load-cards";
 import { usePersistedChoice } from "@/hooks/use-persisted-choice";
+import { REMOTE_UNSLOTH_PROVIDER_TYPE } from "@/features/chat/provider-types";
 import { ModelSelector } from "@/features/model-picker/components/model-selector";
 import {
   explicitFamily,
@@ -319,7 +320,7 @@ import { ModelAbilities } from "./model-abilities";
 import { activeTier, draftEnhancement, draftSettings, qualityTiers, sizeChanged, tierSettings } from "./lib/quality-tiers";
 import { estimateLabel, estimateSeconds } from "./lib/time-estimate";
 import { useComputerLoad, useComputerModels } from "./computer-models-api";
-import { type ComputerLoad, isLoadPick } from "./lib/computer-models";
+import { type ComputerLoad, computerRows, findOffer, isLoadPick, loadChoice, loadingLine, parseLoadChoice } from "./lib/computer-models";
 import { ConnectedModelSettings, RunTarget } from "./run-target";
 import { SourceDropzone, type StagePicture } from "./source-dropzone";
 import {
@@ -2482,13 +2483,18 @@ export function ImagesPage({
     if (externalModelId === null) localRecipe.current = null;
   }, [externalModelId]);
   const { computers: downloadedThere, look: lookForDownloaded } = useComputerModels();
+  const computerName = (load: ComputerLoad) => connections.find((c) => c.id === load.provider_id)?.name ?? "the other computer";
   const computerLoads = useComputerLoad(externalModelId, (load: ComputerLoad, { models }: ImageConnections) => {
     const ready = load.phase === "ready" && models.find((m) => m.remote && m.provider_id === load.provider_id);
+    if (load.phase === "error") toast.error(`Could not load ${load.label} on ${computerName(load)}`, { description: load.error });
     if (!ready) return;
     if (isLoadPick(load, externalModelId)) pickExternal(connectedModelId(ready), models);
     else toast.success(`${ready.label} is ready on ${ready.provider_name}`);
   });
   const loadsPick = isLoadPick(computerLoads.load, externalModelId);
+  useEffect(() => {
+    if (active && selectorOpen) lookForDownloaded();
+  }, [active, lookForDownloaded, selectorOpen]);
   const loadKnown = computerLoads.known;
   const lostId = lost?.provider_id;
   useEffect(() => {
@@ -7154,33 +7160,67 @@ export function ImagesPage({
       : sourceDims
         ? sourceDims.width / sourceDims.height
         : 1;
-  const choosing = noModel && !pickInFlight;
+  const loadingThere = loadsPick ? computerLoads.load : null;
+  const choosing = noModel && !pickInFlight && !loadingThere;
   const loadedName = useMemo(() => loadedMediaName(status), [status]);
   const loadedVariant = loadedMediaVariant(status);
+  const listedModels = useMemo(
+    () => [
+      ...externalModels.map((m) => (m.providerType === REMOTE_UNSLOTH_PROVIDER_TYPE ? { ...m, mark: "Loaded" } : m)),
+      ...computerRows(unreachableComputers, downloadedThere),
+    ],
+    [downloadedThere, externalModels, unreachableComputers],
+  );
+  const loadThere = (providerId: string, model: { id: string; label: string }) => {
+    handleModelSelect(buildExternalModelId(providerId, model.id), { source: "external", isLora: false });
+    computerLoads.start(providerId, model);
+  };
+  const pickListed = (id: string, meta: ModelSelectorChangeMeta) => {
+    const toLoad = parseLoadChoice(id);
+    if (!toLoad) return handleModelSelect(id, meta);
+    if (busy !== null) return;
+    if (computerLoads.load) {
+      toast.error(`${computerLoads.load.label} is still loading. Cancel that first, or wait for it.`);
+      return;
+    }
+    const model = findOffer(downloadedThere, toLoad);
+    if (model) loadThere(toLoad.providerId, model);
+  };
   const modelPicker = (
     <ComposerModel
       choosing={choosing}
-      loading={busy === "loading"}
+      loading={busy === "loading" || loadingThere !== null}
       className={busy === "generating" ? NARROW_HIDDEN : undefined}
     >
       {busy === "loading" && closedLoad && (
         <LoadInlineStatus p={closedLoad} />
       )}
+      {loadingThere && (
+        <ModelLoadCompactStatus
+          label={`Loading on ${computerName(loadingThere)}…`}
+          title={loadingLine(loadingThere, computerName(loadingThere))}
+          progressPercent={loadingThere.fraction === null ? null : loadingThere.fraction * 100}
+        />
+      )}
       <ModelSelector
         triggerDataTour="images-model"
         models={imageModels}
-        externalModels={externalModels}
-        value={(external && externalModelId) || selectorModelId}
+        externalModels={listedModels}
+        value={
+          loadingThere
+            ? loadChoice(loadingThere.provider_id, loadingThere.model)
+            : (external && externalModelId) || selectorModelId
+        }
         loadedModelIdOverride={selectorModelId}
         loadedName={!external && busy !== "unloading" ? loadedName : null}
         loadedGgufVariantOverride={loadedVariant}
         activeGgufVariant={quant}
-        onValueChange={handleModelSelect}
+        onValueChange={pickListed}
         resolveDownloadFootprint={resolveDownloadFootprint}
-        loaded={busy === "unloading" ? false : undefined}
+        loaded={busy === "unloading" || loadingThere ? false : undefined}
         onEject={status?.loaded && busy !== "unloading" ? handleEject : undefined}
         variant="ghost"
-        className={cn(choosing ? COMPOSER_MODEL_CHOOSE : COMPOSER_MODEL, busy === "loading" && NARROW_HIDDEN)}
+        className={cn(choosing ? COMPOSER_MODEL_CHOOSE : COMPOSER_MODEL, (busy === "loading" || loadingThere) && NARROW_HIDDEN)}
         triggerLabel={choosing ? "Select model" : undefined}
         align="end"
         task={IMAGE_GEN_TASKS}
@@ -7212,6 +7252,11 @@ export function ImagesPage({
           </TooltipTrigger>
           <TooltipContent>Stop loading this model</TooltipContent>
         </Tooltip>
+      )}
+      {loadingThere && (
+        <Button type="button" variant="outline" size="sm" aria-label="Cancel load" className={COMPOSER_STOP} onClick={computerLoads.cancel}>
+          <span>Cancel<span className={PHONE_HIDDEN}> load</span></span>
+        </Button>
       )}
     </ComposerModel>
   );
@@ -7674,10 +7719,7 @@ export function ImagesPage({
         lookForDownloaded();
       }}
       onPick={(id) => handleModelSelect(id, { source: "external", isLora: false })}
-      onLoad={(providerId, model) => {
-        handleModelSelect(buildExternalModelId(providerId, model.id), { source: "external", isLora: false });
-        computerLoads.start(providerId, model);
-      }}
+      onLoad={loadThere}
       onLocal={() => pickExternal(null)}
     />
   );
@@ -8239,7 +8281,7 @@ export function ImagesPage({
                       }
                     />
                   </div>
-                  {generateButton.notice ? (
+                  {generateButton.notice && !loadingThere ? (
                     <p role="status" data-testid="images-generate-notice" title={generateButton.notice} className={COMPOSER_NOTE}>
                       {generateButton.notice}
                     </p>

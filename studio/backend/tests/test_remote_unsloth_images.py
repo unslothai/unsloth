@@ -826,6 +826,60 @@ def test_two_models_of_one_name_are_not_offered(loadable):
     assert [m["id"] for m in computer["models"]] == [OFFERED["model"]]
 
 
+def test_files_of_a_folder_are_told_apart_and_named_alike_once_loaded(loadable):
+    from core.inference.chat_image_models import ChatImageModel
+    from core.inference.media_model_index import MediaModelPick
+
+    def own(
+        name,
+        filename,
+        kind = "gguf",
+    ):
+        path = f"/home/ann/{name}"
+        return ChatImageModel(name, MediaModelPick(path, path, filename, kind))
+
+    loadable.disk[:] = [
+        own("mixed", "flux1-merge-Q4_K_M.gguf"),
+        own("mixed", "cyber.gguf"),
+        own("one/z", "z-image-Q4_K_M.gguf"),
+        own("two/z", "z-image-Q4_K_M.gguf"),
+        own("krea", "krea2-int8.safetensors", "single_file"),
+    ]
+    (computer,) = loadable.client.get(PEER_MODELS).json()["computers"]
+    assert [m["label"] for m in computer["models"]] == [
+        "flux1-merge-Q4_K_M",
+        "cyber",
+        "z-image-Q4_K_M (one/z)",
+        "z-image-Q4_K_M (two/z)",
+        "krea2-int8",
+    ]
+    status = {
+        "repo_id": "/home/ann/mixed",
+        "display_repo_id": "mixed",
+        "gguf_filename": "flux1-merge-Q4_K_M.gguf",
+        "dtype": "gguf",
+    }
+    model = remote_unsloth_images.describe_model(status, 4, 1.0)
+    assert (model["id"], model["label"]) == ("mixed:flux1-merge-Q4_K_M.gguf", "flux1-merge-Q4_K_M")
+
+
+@pytest.mark.parametrize(
+    "missing,size", [(2_500_000_000, "missing (about 2.5 GB)."), (None, "missing.")]
+)
+def test_missing_files_are_said_with_the_computer_that_lacks_them(
+    loadable, monkeypatch, missing, size
+):
+    from core.inference import media_locality
+    from core.inference.media_switch_errors import UNSIZED_MISSING
+
+    absent = UNSIZED_MISSING if missing is None else missing
+    monkeypatch.setattr(media_locality, "cached_build", lambda owner, pick: (absent, {}))
+    loadable.load()
+    error = loadable.ended()["error"]
+    assert size in error and "Images page of that computer" in error
+    assert loadable.started == []
+
+
 def test_a_picked_model_is_loaded_there_and_nothing_is_loaded_here(loadable):
     assert loadable.load().json()["phase"] == "loading"
     _wait(lambda: loadable.started)
@@ -911,17 +965,26 @@ def test_a_computer_closed_during_the_load_ends_it(loadable, monkeypatch):
     assert ended["phase"] == "error" and "could not be reached" in ended["error"]
 
 
-@pytest.mark.parametrize("answer", [404, 403, 500])
-def test_an_older_unsloth_or_a_key_that_may_not_load_offers_nothing(loadable, answer):
+@pytest.mark.parametrize("answer", [403, 500])
+def test_a_key_that_may_not_load_offers_nothing(loadable, answer):
     loadable.block = loadable.off = lambda request: httpx.Response(answer, json = {})
     assert loadable.client.get(PEER_MODELS).json() == {"computers": []}
     assert loadable.load().status_code == 409
     assert loadable.started == []
 
 
+def test_an_older_unsloth_there_is_named_as_the_reason(loadable):
+    loadable.block = loadable.off = lambda request: httpx.Response(404, json = {})
+    (computer,) = loadable.client.get(PEER_MODELS).json()["computers"]
+    assert computer["models"] == [] and "Update it" in computer["problem"]
+    assert loadable.load().status_code == 409
+    assert loadable.started == []
+
+
 def test_with_several_accounts_there_nothing_is_offered(loadable, monkeypatch):
     monkeypatch.setattr(ri.account_access, "account_scope", lambda: "owner")
-    assert loadable.client.get(PEER_MODELS).json() == {"computers": []}
+    (computer,) = loadable.client.get(PEER_MODELS).json()["computers"]
+    assert computer["models"] == [] and "Several accounts use Unsloth there" in computer["problem"]
     own = {"host": f"{PEER}:8888", "authorization": f"Bearer {KEY}"}
     order = {"model": OFFERED["model"], "load_token": "a-token-of-mine"}
     url = f"http://{PEER}:8888/api/inference/images/peer-models/load"
