@@ -796,11 +796,14 @@ def _research_pictures(run: dict) -> list[dict]:
 
 
 def _kept_slot(run: dict) -> Any:
+    return _slot_of(_run_inference_request(run).get("model") or run["config"].get("model"))
+
+
+def _slot_of(model: str | None) -> Any:
     # As chat routes the run's requests; None is the primary.
     from core.inference import model_slots
     from routes.inference import _loaded_satisfies
 
-    model = _run_inference_request(run).get("model") or run["config"].get("model")
     kept = model_slots.visible()
     return model_slots.serving_slot(model, kept, _loaded_satisfies) if model and kept else None
 
@@ -1008,13 +1011,17 @@ def _local_prompt_tokens(messages: list[dict], inference: dict[str, Any] | None)
             pictures += sum(_picture_tokens(p) for p in parts if p.get("type") == "image_url")
             content = "".join(p["text"] for p in parts if isinstance(p.get("text"), str))
         texts.append({**message, "content": content})
-    try:
+
+    def count() -> int:
         from routes.inference import get_llama_cpp_backend
         llama = get_llama_cpp_backend()
-        if llama.is_loaded:
-            tokens = llama.count_chat_tokens(texts)
-            if isinstance(tokens, int) and tokens > 0:
-                return tokens + pictures
+        return llama.count_chat_tokens(texts) if llama.is_loaded else 0
+
+    try:
+        from core.inference import model_slots
+        tokens = model_slots.in_slot(_slot_of((inference or {}).get("model")), count)
+        if isinstance(tokens, int) and tokens > 0:
+            return tokens + pictures
     except Exception:
         logger.debug("research.tokenizer_unavailable", exc_info = True)
     return None

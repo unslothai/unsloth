@@ -664,3 +664,25 @@ def test_a_call_counts_a_long_prompt_off_the_event_loop_and_a_short_one_not_at_a
 
     assert sent == [16_384, 16_384]
     assert [len(text) for text in counted] == [450_000]
+
+
+def test_tokens_are_counted_by_the_model_the_run_uses(monkeypatch):
+    from core import research_runs as worker
+    from core.inference import model_slots
+    from core.inference.orchestrator import routed_slot
+    from routes import inference as routes
+
+    class Backend:
+        is_loaded = True
+
+        def count_chat_tokens(self, _messages):
+            return 900 if routed_slot.get() == "kept" else 10
+
+    monkeypatch.setattr(routes, "get_llama_cpp_backend", Backend)
+    monkeypatch.setattr(model_slots, "visible", lambda: ["kept"])
+    monkeypatch.setattr(
+        model_slots, "serving_slot", lambda model, _kept, _ok: "kept" if model == "extra" else None
+    )
+    messages = [{"role": "user", "content": "hi"}]
+    assert worker._local_prompt_tokens(messages, {"model": "extra"}) == 900
+    assert worker._local_prompt_tokens(messages, {"model": "main"}) == 10
