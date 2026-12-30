@@ -405,7 +405,7 @@ test("the Train header leads its page links with the API button, which opens the
   // As Start sends it: the CPU training verdict drops a drafter the hidden section cannot untick.
   assert.match(
     button,
-    /buildTrainingStartPayload\(\s*config,\s*null,\s*null,\s*usePlatformStore\.getState\(\)\.isCpuTrainingHost\(\),\s*\)/,
+    /buildTrainingStartPayload\(\s*config,\s*null,\s*null,\s*usePlatformStore\.getState\(\)\.isCpuTrainingHost\(\),\s*usePlatformStore\.getState\(\)\.deviceType === "mac",\s*\)/,
   );
   assert.match(button, /\.openTrainingApi\(/);
   const tabs = readSrc("features/settings/components/api-example-tabs.tsx");
