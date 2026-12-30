@@ -7,7 +7,7 @@ import sys
 
 import pytest
 import torch
-from real_accelerator import has_real_cuda
+from real_accelerator import has_real_cuda, has_real_nvidia
 
 _OPT = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "unsloth", "optimizers"
@@ -135,9 +135,7 @@ def _ns64(X):
 
 
 _skip_no_cuda_triton = pytest.mark.skipif(
-    not has_real_cuda()
-    or torch.version.hip is not None
-    or importlib.util.find_spec("triton") is None,
+    not has_real_nvidia() or importlib.util.find_spec("triton") is None,
     reason = "needs CUDA and Triton",
 )
 
