@@ -344,6 +344,32 @@ class TestAStoredCudaChoiceBelowTheFloorFallsBackToDetection:
             self._select(monkeypatch, (12, 8))
         assert not isinstance(excinfo.value, m.BackendUnavailable)
 
+    def test_the_vulkan_bundle_does_not_hide_the_driver(self, monkeypatch):
+        monkeypatch.delenv("GGML_VK_VISIBLE_DEVICES", raising = False)
+        monkeypatch.setattr(m, "_nvcc_available", lambda: False)
+        monkeypatch.setattr(
+            m, "_vulkan_gpu_devices", lambda: (m._VulkanGpuName("card", 0x10DE, 4),)
+        )
+        monkeypatch.setattr(m, "apply_approved_hashes", lambda attempts, _checksums: attempts)
+        monkeypatch.setattr(
+            m,
+            "iter_resolved_published_releases",
+            lambda *_a, **_k: iter(
+                [m.ResolvedPublishedRelease(_release_with("linux-vulkan"), None)]
+            ),
+        )
+        select = {
+            "llama_tag": "latest",
+            "published_repo": "unslothai/llama.cpp",
+            "published_release_tag": "",
+            "host": host("Linux", (12, 2)),
+        }
+        with pytest.raises(m.BackendUnavailable, match = "NVIDIA driver reports CUDA 12.2"):
+            m.select_backend_install(backend = "cuda", **select)
+        assert m.select_backend_install(backend = "auto", **select).choice.install_kind == (
+            "linux-vulkan"
+        )
+
 
 class TestLinuxBelowTheFloorTakesTheVulkanBundle:
     """A Linux PC with driver 535 compiled llama.cpp for the processor; Windows already took Vulkan."""
@@ -424,9 +450,11 @@ def test_the_sentence_names_the_packages_vulkan_lacks(
     assert "install" not in m._old_driver_hint(host("Windows", (12, 2)))
 
 
-def test_setup_names_the_driver_when_only_the_source_build_is_left(tmp_path, monkeypatch, capfd):
+@pytest.mark.parametrize("vulkan", [False, True])
+def test_setup_names_the_driver_only_without_a_working_vulkan(tmp_path, monkeypatch, capfd, vulkan):
     """setup.sh prints the sentence after this marker when its build ends on the processor."""
     monkeypatch.setattr(m, "detect_host", lambda *a, **k: host("Linux", (12, 2)))
+    monkeypatch.setattr(m, "_old_nvidia_driver_takes_vulkan", lambda _host: vulkan)
 
     def no_bundle(*a, **k):
         raise m.PrebuiltFallback("no prebuilt")
@@ -436,5 +464,5 @@ def test_setup_names_the_driver_when_only_the_source_build_is_left(tmp_path, mon
         m.install_prebuilt(tmp_path / "llama.cpp", "latest", "unslothai/llama.cpp", "")
     assert stop.value.code == m.EXIT_FALLBACK
     out = "".join(capfd.readouterr())
-    assert out.count(m.NO_CUDA_PREBUILT_NOTICE) == 1
-    assert "supports CUDA 12.2" in out and "550 or newer" in out
+    assert out.count(m.NO_CUDA_PREBUILT_NOTICE) == (0 if vulkan else 1)
+    assert ("550 or newer" in out) is not vulkan

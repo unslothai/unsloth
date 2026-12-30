@@ -6939,7 +6939,7 @@ _NVIDIA_PCI_VENDOR = 0x10DE
 
 
 def _old_nvidia_driver_takes_vulkan(host: HostInfo) -> bool:
-    """A driver below the CUDA floor whose own Vulkan reaches the card; with nvcc the source build still gives CUDA."""
+    """With nvcc the source build still gives CUDA."""
     return (
         host.is_linux
         and host.is_x86_64
@@ -10662,6 +10662,14 @@ def select_backend_install(
         raise BackendUnavailable(
             "no CUDA prebuilt runs on a Jetson before CUDA 13; source-building instead"
         )
+    if (
+        route.backend == "cuda"
+        and route.host.is_linux
+        and driver_below_cuda_prebuilt_floor(route.host)
+        and (route.published_repo or DEFAULT_PUBLISHED_REPO) == DEFAULT_PUBLISHED_REPO
+    ):
+        # Else each release's Vulkan plan is resolved, then dropped without naming the driver.
+        raise BackendUnavailable(cuda_driver_floor_message(route.host))
     try:
         requested_tag, release_plans = resolve_simple_install_release_plans(
             llama_tag, route.host, route.published_repo, route.published_release_tag
@@ -11058,6 +11066,8 @@ def install_prebuilt(
             no_cuda is None
             and backend in (None, "auto", "cuda")
             and host is not None
+            # With a working Vulkan the driver is not what failed.
+            and (backend == "cuda" or not _old_nvidia_driver_takes_vulkan(host))
             and (old_driver := _old_driver_hint(host))
         ):
             log(NO_CUDA_PREBUILT_NOTICE + old_driver)
@@ -11532,7 +11542,6 @@ def _packages_nvidia_vulkan_lacks() -> list[str]:
 
 
 def _old_driver_hint(host: HostInfo) -> str | None:
-    """For the engine list in Settings and the summary of setup.sh."""
     if not host.has_usable_nvidia or not driver_below_cuda_prebuilt_floor(host):
         return None
     version = ".".join(map(str, host.driver_cuda_version[:2]))
