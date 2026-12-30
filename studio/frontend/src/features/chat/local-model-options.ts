@@ -77,6 +77,9 @@ export function chatLocalModelOptions(
       modelId: model.model_id ?? undefined,
       modelFormat: model.model_format ?? undefined,
       formatVariant: model.format_variant ?? undefined,
+      ...(model.capabilities?.requires_variant === true && {
+        requiresVariant: true,
+      }),
       audioType: model.audio_type ?? undefined,
     });
   }

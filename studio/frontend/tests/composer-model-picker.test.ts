@@ -2523,6 +2523,7 @@ test("custom-folder HF cache models flow through chatLocalModelOptions -> CUSTOM
       modelId?: string;
       modelFormat?: string;
       formatVariant?: string;
+      requiresVariant?: boolean;
       isGguf?: boolean;
       isDirectGguf?: boolean;
     },
@@ -2642,6 +2643,32 @@ test("custom-folder HF cache models flow through chatLocalModelOptions -> CUSTOM
       format_variant: null,
       capabilities: { can_chat: true },
     },
+    // 6b. Precision-folder snapshot (requires_variant: true) in a different folder alongside a whole-checkpoint active safetensors row -> preserved
+    {
+      id: `${snap("D:\\folder-a\\hub", "mlx-community/Qwen3-8B", "p1")}\\4bit`,
+      load_id: `${snap("D:\\folder-a\\hub", "mlx-community/Qwen3-8B", "p1")}\\4bit`,
+      path: `${snap("D:\\folder-a\\hub", "mlx-community/Qwen3-8B", "p1")}\\4bit`,
+      display_name: "Qwen3-8B-4bit",
+      source: "hf_cache" as const,
+      active_cache: false,
+      model_id: "mlx-community/Qwen3-8B",
+      model_format: "safetensors",
+      format_variant: null,
+      capabilities: { can_chat: true, requires_variant: true },
+    },
+    // 6c. Precision-folder snapshot (requires_variant: true) in the same folder as the active safetensors row -> suppressed
+    {
+      id: `${snap("E:\\old\\hub", "mlx-community/Qwen3-8B", "p2")}\\4bit`,
+      load_id: `${snap("E:\\old\\hub", "mlx-community/Qwen3-8B", "p2")}\\4bit`,
+      path: `${snap("E:\\old\\hub", "mlx-community/Qwen3-8B", "p2")}\\4bit`,
+      display_name: "Qwen3-8B-same-folder",
+      source: "hf_cache" as const,
+      active_cache: false,
+      model_id: "mlx-community/Qwen3-8B",
+      model_format: "safetensors",
+      format_variant: null,
+      capabilities: { can_chat: true, requires_variant: true },
+    },
     // 7. Alternate format_variant: active cache has unqualified GGUF (null), custom folder has Q4_K_M -> preserved
     {
       id: snap("E:\\old\\hub", "unsloth/Qwen3.8-27B-GGUF", "f6") + "\\model-Q4_K_M.gguf",
@@ -2730,6 +2757,7 @@ test("custom-folder HF cache models flow through chatLocalModelOptions -> CUSTOM
       ["Unknown-Partial-GGUF", "custom", "localGguf"],
       ["Qwen3.8-27B-GGUF", "custom", "local"],
       ["Qwen3-8B", "custom", "local"],
+      ["Qwen3-8B-4bit", "custom", "local"],
       ["Qwen3.8-27B-GGUF-Q4_K_M", "custom", "local"],
     ],
   );
@@ -3080,11 +3108,12 @@ test("pathMatchesCacheRepo and isShadowedByActiveCacheRow keep uncached custom-f
   );
 
   // Whole-checkpoint cachedModels (requires_variant false/omitted) suppress across folders when complete and format/variant match.
+  const wholeRepoB = String.raw`C:\hub\models--org--Whole-Checkpoint`;
   const wholeCachedModel = [
     {
       repo_id: "org/Whole-Checkpoint",
       load_id: "org/Whole-Checkpoint",
-      cache_path: String.raw`C:\hub\models--org--Whole-Checkpoint`,
+      cache_path: wholeRepoB,
       partial: false,
       model_format: "safetensors",
       format_variant: null,
@@ -3104,4 +3133,51 @@ test("pathMatchesCacheRepo and isShadowedByActiveCacheRow keep uncached custom-f
     ),
     true,
   );
+
+  // 6. Symmetry: inactive precision-folder local row (requiresVariant: true) vs whole-checkpoint active cachedModels row.
+  const customPrecisionSnap =
+    String.raw`E:\custom\hub\models--org--Whole-Checkpoint\snapshots\rev1\4bit`;
+  const sameFolderPrecisionSnap = `${wholeRepoB}\\snapshots\\rev1\\4bit`;
+  const wholeCachedModelNoCaps = [
+    {
+      repo_id: "org/Whole-Checkpoint",
+      load_id: "org/Whole-Checkpoint",
+      cache_path: wholeRepoB,
+      partial: false,
+      model_format: "safetensors",
+      format_variant: null,
+    },
+  ];
+  // Different folder: precision-folder local row stays visible alongside an ordinary safetensors active checkpoint.
+  for (const activeRows of [wholeCachedModel, wholeCachedModelNoCaps]) {
+    assert.equal(
+      isShadowedByActiveCacheRow(
+        {
+          id: customPrecisionSnap,
+          localSource: "hf_cache",
+          modelId: "org/Whole-Checkpoint",
+          modelFormat: "safetensors",
+          requiresVariant: true,
+        },
+        [],
+        activeRows,
+      ),
+      false,
+    );
+    // Same folder: duplicate pointing into the same cache_path is still suppressed.
+    assert.equal(
+      isShadowedByActiveCacheRow(
+        {
+          id: sameFolderPrecisionSnap,
+          localSource: "hf_cache",
+          modelId: "org/Whole-Checkpoint",
+          modelFormat: "safetensors",
+          requiresVariant: true,
+        },
+        [],
+        activeRows,
+      ),
+      true,
+    );
+  }
 });

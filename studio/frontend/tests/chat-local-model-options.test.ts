@@ -190,6 +190,7 @@ test("inactive custom-folder hf_cache snapshots are admitted under Custom Folder
   assert.equal(gguf?.modelId, "unsloth/gemma-4-26B-A4B-it-qat-GGUF");
   assert.equal(gguf?.modelFormat, "gguf");
   assert.equal(gguf?.formatVariant, undefined);
+  assert.equal(gguf?.requiresVariant, undefined);
 
   assert.equal(st?.id, stSnap);
   assert.equal(st?.baseModel, "Custom Folders");
@@ -198,6 +199,56 @@ test("inactive custom-folder hf_cache snapshots are admitted under Custom Folder
   assert.equal(st?.modelId, "XHToken/Spark-X2.6-4B");
   assert.equal(st?.modelFormat, "safetensors");
   assert.equal(st?.formatVariant, "bf16");
+  assert.equal(st?.requiresVariant, undefined);
+
+  // Precision-folder inactive hf_cache snapshot forwards requires_variant -> requiresVariant.
+  const precisionSnap =
+    String.raw`E:\custom\hub\models--org--Mixed-Repo\snapshots\rev1\4bit`;
+  const ordinarySnap =
+    String.raw`E:\custom\hub\models--org--Ordinary-Repo\snapshots\rev1`;
+  const variantOptions = chatLocalModelOptions([
+    row({
+      id: precisionSnap,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      load_id: precisionSnap,
+      path: precisionSnap,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      display_name: "Mixed-Repo",
+      source: "hf_cache",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      active_cache: false,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      model_id: "org/Mixed-Repo",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      model_format: "safetensors",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      format_variant: null,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      capabilities: { can_chat: true, requires_variant: true },
+    }),
+    row({
+      id: ordinarySnap,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      load_id: ordinarySnap,
+      path: ordinarySnap,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      display_name: "Ordinary-Repo",
+      source: "hf_cache",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      active_cache: false,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      model_id: "org/Ordinary-Repo",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      model_format: "safetensors",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      format_variant: null,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      capabilities: { can_chat: true, requires_variant: false },
+    }),
+  ]);
+  assert.equal(variantOptions.length, 2);
+  assert.equal(variantOptions[0]?.requiresVariant, true);
+  assert.equal(variantOptions[1]?.requiresVariant, undefined);
 
   // POSIX paths differing only by case stay distinct (Linux filesystems are case-sensitive).
   const posixOptions = chatLocalModelOptions([

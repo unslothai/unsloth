@@ -46,6 +46,8 @@ export interface LoraModelOption extends ModelOption {
   modelFormat?: string;
   /** Backend-reported format/quant variant when distinct variants coexist for one repo. */
   formatVariant?: string;
+  /** Backend indicates this row represents a variant-bearing repo (e.g. MLX precision folders). */
+  requiresVariant?: boolean;
   exportType?: "lora" | "merged" | "gguf";
   sizeBytes?: number | null;
   audioType?: string | null;

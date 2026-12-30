@@ -437,11 +437,12 @@ export function pathMatchesCacheRepo(
  * entry is demonstrably complete (`partial === false`) and matches repo ID,
  * compatible format, and strict normalized `format_variant`.
  *
- * Variant-bearing repos (`cachedGguf`, and `cachedModels` with
- * `capabilities.requires_variant === true` such as MLX precision folders) only
- * expose repo-level `partial` and `format_variant: null`, so repo-ID equality
- * cannot prove quant/variant coverage across different folders. Those rows are
- * only shadowed when `pathMatchesCacheRepo()` confirms the same cache repo or
+ * Variant-bearing repos (`cachedGguf`, and `cachedModels` when either the
+ * active row has `capabilities.requires_variant === true` or the local row has
+ * `requiresVariant === true`, such as MLX precision folders) only expose
+ * repo-level `partial` and `format_variant: null`, so repo-ID equality cannot
+ * prove quant/variant coverage across different folders. Those rows are only
+ * shadowed when `pathMatchesCacheRepo()` confirms the same cache repo or
  * snapshot path.
  */
 export function isShadowedByActiveCacheRow(
@@ -451,6 +452,7 @@ export function isShadowedByActiveCacheRow(
     modelId?: string;
     modelFormat?: string;
     formatVariant?: string;
+    requiresVariant?: boolean;
     isGguf?: boolean;
     isDirectGguf?: boolean;
   },
@@ -496,12 +498,15 @@ export function isShadowedByActiveCacheRow(
     }
   }
   for (const repo of cachedModels) {
+    const requiresVariant =
+      repo.capabilities?.requires_variant === true ||
+      lora.requiresVariant === true;
     if (
       repo.partial === false &&
       norm(repo.repo_id) === repoId &&
       normalizeDedupFormat(repo.model_format, "checkpoint") === format &&
       norm(repo.format_variant) === variant &&
-      (repo.capabilities?.requires_variant !== true ||
+      (!requiresVariant ||
         pathMatchesCacheRepo(lora.id, repo.load_id, repo.cache_path))
     ) {
       return true;

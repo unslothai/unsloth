@@ -902,6 +902,7 @@ export interface LocalModelInfo {
   audio_type?: string | null;
   audio_workflows?: string[] | null;
   audio_tools?: string[] | null;
+  capabilities?: CachedRepoCapabilities | null;
 }
 
 interface LocalModelListResponse {
