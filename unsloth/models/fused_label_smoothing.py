@@ -224,8 +224,6 @@ def _shift_missed(trainer, model):
 
 
 class _StepLabelSmoother:
-    """Transformers < 5.15 averages each micro-batch, and Trainer does not divide that by the accumulation steps."""
-
     def __init__(self, original, num_items_in_batch, count):
         self.original = original
         self.num_items_in_batch = num_items_in_batch
@@ -245,11 +243,9 @@ class _StepLabelSmoother:
         active = (labels != self.ignore_index).sum().to(loss.device)
         divisor = self.num_items_in_batch
         if self.count is not None and not torch.is_grad_enabled():
-            # Evaluation also counted the first column, which nothing predicts.
             divisor = self.count([{"labels": labels, "shift_labels": labels}], loss.device)
         if isinstance(divisor, torch.Tensor):
             divisor = divisor.to(loss.device)
-        # The average of no tokens is nan.
         return (loss * (active / divisor)).masked_fill(active == 0, 0.0)
 
 
@@ -259,7 +255,6 @@ def _over_the_step(trainer, smoother, num_items_in_batch):
         or not isinstance(smoother, _LabelSmoother)
         # Trainer passes the count by version, whatever a subclass accepts.
         or _accepts_num_items(_LabelSmoother)
-        # Without loss kwargs Trainer divides the average of each micro-batch itself.
         or not getattr(trainer, "model_accepts_loss_kwargs", False)
         or os.environ.get("UNSLOTH_LABEL_SMOOTHING_STEP_COUNT", "1") == "0"
     ):
@@ -438,8 +433,6 @@ def shift_missed_label_smoothing(
     call,
     num_items_in_batch = None,
 ):
-    """Shifts targets for causal VLMs Trainer does not shift (plain Trainer / Seq2SeqTrainer / native FSDP2),
-    and averages over the whole step where Transformers does not."""
     if not isinstance(trainer.label_smoother, _LabelSmoother):
         return call()
     return _call_with_repairs(trainer, call, num_items_in_batch, _shift_missed(trainer, model))

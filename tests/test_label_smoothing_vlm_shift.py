@@ -249,7 +249,6 @@ def test_unsloth_trainer_compute_loss_shifts_vlm_targets(monkeypatch):
 
 @pytest.mark.parametrize("positional", [False, True])
 def test_unsloth_trainer_compute_loss_averages_over_the_step(positional):
-    # A Trainer subclass may hand num_items_in_batch to super().compute_loss by position.
     try:
         from unsloth.models import _utils
     except Exception as e:

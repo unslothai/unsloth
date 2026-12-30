@@ -142,7 +142,6 @@ def test_matches_stock_label_smoother(eps, num_items, tmp_path):
 
 @pytest.mark.parametrize("way", ["fused", "stock_smoother", "plain_trainer", "switched_off"])
 def test_the_loss_is_averaged_over_the_whole_step(way, tmp_path, monkeypatch):
-    # LabelSmoother averages one micro-batch before Transformers 5.15; two of them gave twice the gradients.
     if way == "switched_off":
         monkeypatch.setenv("UNSLOTH_LABEL_SMOOTHING_STEP_COUNT", "0")
     if way == "stock_smoother":
@@ -179,7 +178,6 @@ def _repaired(
 
 
 def test_a_smoother_subclass_runs_on_every_transformers(tmp_path):
-    # Trainer >= 5.15 passes num_items_in_batch, also to a subclass that takes it only as **kwargs.
     class Doubled(LabelSmoother):
         def __call__(
             self,
@@ -212,7 +210,6 @@ def test_a_micro_batch_without_targets_adds_nothing(tmp_path):
 
 
 def test_evaluation_averages_over_the_predicted_tokens(tmp_path):
-    # Before Transformers 5.14 its count includes the first column, which made eval_loss too small.
     model = LlamaForCausalLM()
     trainer = _trainer(Trainer, model, 0.1, tmp_path)
     trainer.model_accepts_loss_kwargs = True
