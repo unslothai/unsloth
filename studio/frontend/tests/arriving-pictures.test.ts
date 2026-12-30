@@ -457,3 +457,27 @@ test("a picture removed while it is measured does not run the press", () => {
   draw();
   assert.deepEqual([held(), runs], [null, []]);
 });
+
+test("Video: restoring any clip, a restyled one too, drops the pictures still read and the press", () => {
+  for (const clip of [{ conditioning: "restyle" }, { generator: "cloud" }]) {
+    const calls: string[] = [];
+    const nothing = () => {};
+    const restore = handler<(video: unknown) => void>(VIDEO, "restoreSettings", {
+      useCallback: (fn: unknown) => fn,
+      dropArriving: () => calls.push("dropped"),
+      restoredClip: {},
+      pickRecipeSuperseded: {},
+      connectedVideoForRestore: () => null,
+      connectedRestoreNote: () => "",
+      CONDITIONING_INPUTS: {},
+      toast: { success: () => calls.push("restored") },
+      ...Object.fromEntries(
+        "setRestyleRecipe setPageMode showComposer setNegativePrompt setConnectedSettings setHeldStart setFirstFrame setLastFrame"
+          .split(" ")
+          .map((name) => [name, nothing]),
+      ),
+    });
+    restore(clip);
+    assert.deepEqual(calls, ["dropped", "restored"]);
+  }
+});

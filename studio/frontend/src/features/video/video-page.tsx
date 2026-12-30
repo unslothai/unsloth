@@ -2252,6 +2252,7 @@ function VideoGenerator({
   }, [status]);
   const restoreSettings = useCallback(
     (video: VideoFileSettings & Pick<Partial<GalleryVideo>, "generator">) => {
+      dropArriving();
       if (video.conditioning === "restyle") {
         setRestyleRecipe({ prompt: video.prompt ?? "", seed: String(video.seed ?? "") });
         setPageMode("restyle");
@@ -2325,7 +2326,6 @@ function VideoGenerator({
         }
       }
 
-      dropArriving();
       setHeldStart(null);
       setFirstFrame(null);
       setLastFrame(null);
@@ -2350,7 +2350,7 @@ function VideoGenerator({
         toast.info(`This clip was made with ${reloadModel}`, { description: recipeModelReloadNote(video, "clip") });
       }
     },
-    [sizeLimits, durationOptions, fpsOptions, durationTargets, frameStep, frameOffset, minFrames, maxFrames, setPickedFps, statusKnown, connectedModels, generator, localRefusal, showPrecisionOf],
+    [sizeLimits, durationOptions, fpsOptions, durationTargets, frameStep, frameOffset, minFrames, maxFrames, setPickedFps, statusKnown, connectedModels, generator, localRefusal, showPrecisionOf, dropArriving],
   );
 
   const importFileRef = useRef<HTMLInputElement>(null);
