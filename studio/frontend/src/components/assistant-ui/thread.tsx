@@ -55,7 +55,7 @@ import { AutoReadAloud } from "@/components/assistant-ui/auto-read-aloud";
 import { VoiceShortcuts } from "@/components/assistant-ui/voice-shortcuts";
 import { SelectionQuoteLayer } from "@/components/assistant-ui/selection-quote-layer";
 import { ComposerQuoteChips } from "@/components/assistant-ui/composer-quote-chips";
-import { createAnnotationsFile } from "@/features/chat/utils/document-annotations";
+import { copyableAnnotationsText, createAnnotationsFile } from "@/features/chat/utils/document-annotations";
 import { useSelectionQuotes } from "@/features/chat/quotes/selection-quotes-store";
 import { CompactionDivider } from "@/components/assistant-ui/compaction-divider";
 import { ModelSwitchCaption } from "@/components/assistant-ui/model-switch-caption";
@@ -9670,8 +9670,9 @@ const CopyButton: FC = () => {
   const { copied, copy } = useCopyFeedback(COPY_RESET_MS);
 
   const handleCopy = () => {
-    const pasted = attachmentsPastedText(aui.message().getState().attachments);
-    const text = [replyText(aui.message()), pasted]
+    const attachments = aui.message().getState().attachments;
+    const copiedAttachments = attachmentsPastedText(attachments, copyableAnnotationsText);
+    const text = [replyText(aui.message()), copiedAttachments]
       .filter((part) => part.length > 0)
       .join("\n\n");
     void copy(text);
