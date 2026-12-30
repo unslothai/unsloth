@@ -173,9 +173,6 @@ export function servedInferenceCheckpointId(
   status: InferenceStatusResponse,
 ): string | null {
   if (!status.active_model) return null;
-  if (status.native_load_id && status.serving_checkpoints?.[0] === status.native_load_id) {
-    return status.native_load_id;
-  }
   return status.model_identifier ?? status.active_model;
 }
 
