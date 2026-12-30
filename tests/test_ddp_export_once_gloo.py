@@ -119,6 +119,10 @@ def _cases(rank, world, tmp):
     one = gguf("same")
     out["same"] = (os.path.basename(one), os.path.isfile(one), converted())
     out["files"] = sorted(os.listdir(os.path.join(tmp, "same")))
+    ggml = save.unsloth_convert_lora_to_ggml_and_save_locally(
+        model, os.path.join(tmp, "ggml"), tokenizer
+    )
+    out["ggml"] = (os.path.isfile(ggml), converted())
     # The same folder again is a new export, not the old result.
     out["again"] = (os.path.isfile(gguf("same")), converted())
     out["two folders"] = (os.path.isfile(gguf(f"own{rank}")), converted())
@@ -167,6 +171,9 @@ def _cases(rank, world, tmp):
         model, os.path.join(tmp, "torchao"), tokenizer, torchao_config = object()
     )
     out["torchao"] = converted()
+    save._unsloth_save_openvino = stand_in("openvino")
+    save.unsloth_save_pretrained_openvino(model, os.path.join(tmp, "openvino"), tokenizer)
+    out["openvino"] = converted()
     save._unsloth_save_lora_gguf = stand_in("push")
     start = time.monotonic()
     save.unsloth_push_to_hub_gguf(model, "someone/model", tokenizer, save_method = "lora", token = "x")
@@ -220,6 +227,60 @@ def _merged_gguf(rank, world, tmp):
         }
 
 
+def _turns(rank, world, tmp):
+    """Which process writes, and whose result the other gets, when they do not call at the same time."""
+    error = _import_checkout_unsloth()
+    if error is not None:
+        return {"skip": error}
+    import torch.distributed as dist
+    from unsloth.models import ddp_export
+
+    ddp_export._GRACE_SECONDS = 4.0
+    out = {}
+
+    def export(
+        case,
+        folder,
+        result,
+        seconds = 0.2,
+    ):
+        wrote, start = [], time.monotonic()
+
+        def call():
+            time.sleep(seconds)
+            wrote.append(rank)
+            return result
+
+        got = ddp_export.export_once(os.path.join(tmp, folder), "save", call)
+        out.setdefault(case, []).append((got, bool(wrote), time.monotonic() - start >= 4.0))
+
+    def train():
+        dist.all_reduce(torch.ones(1))
+
+    for step in range(3):
+        train()
+        if rank == 1:
+            export("callback on process 1", f"checkpoint{step}", step)
+    train()
+    if rank == 1:
+        export("folder used before", "best", "old")
+    train()
+    if rank == 0:
+        export("folder used before", "best", "new")
+        for step in range(2):
+            export("guarded, then every process", "last", step)
+    train()
+    time.sleep(1.0 * (rank == 0))
+    ddp_export._ALONE.clear()
+    export("guarded, then every process", "last", "final")
+    train()
+    time.sleep(1.5 * rank)
+    export("one process late", "late", "first")
+    export("one process late", "late", "second", 3.0)
+    train()
+    return out
+
+
 def _worker(rank, world, port, tmp, what):
     os.environ.update(
         MASTER_ADDR = "127.0.0.1",
@@ -260,7 +321,7 @@ def _run(what):
         assert codes == [0, 0]
         results = [torch.load(os.path.join(tmp, f"result_{r}.pt")) for r in range(2)]
     if "skip" in results[0]:
-        pytest.skip(f"import unsloth failed on this host: {results[0]['skip']}")
+        pytest.skip(reason = f"import unsloth failed on this host: {results[0]['skip']}")
     return results
 
 
@@ -272,11 +333,24 @@ def test_merged_gguf_called_by_every_process():
     assert not [f for f in first["left"] if f.endswith(".tmp") or f.startswith(".")], first["left"]
 
 
+def test_each_process_gets_the_export_of_its_own_call():
+    first, second = _run("_turns")
+    # (result, wrote it, waited for process 0)
+    assert second["callback on process 1"] == [(0, True, True), (1, True, False), (2, True, False)]
+    assert second["folder used before"] == [("old", True, False)]
+    assert first["folder used before"] == [("new", True, False)]
+    assert first["guarded, then every process"][-1] == ("final", True, False)
+    assert second["guarded, then every process"] == [("final", False, False)]
+    assert first["one process late"] == [("first", True, False), ("second", True, False)]
+    assert second["one process late"] == [("first", False, False), ("second", False, False)]
+
+
 def test_exports_under_ddp():
     results = _run("_cases")
     for rank, res in enumerate(results):
         assert res["same"] == ("base-lora-f16.gguf", True, 1)
         assert not [f for f in res["files"] if f.endswith(".tmp")], res["files"]
+        assert res["ggml"] == (True, 1)
         assert res["again"] == (True, 1)
         assert res["two folders"] == (True, 2)
         assert res["guarded"] == 1
@@ -287,7 +361,7 @@ def test_exports_under_ddp():
         assert aside == ["lora_adapter_before_merge"], res["merged"]
         assert any(f.endswith(".safetensors") for f in res["merged"])
         assert res["merged gives the trained model back"]
-        assert (res["torchao"], res["push"]) == (1, 1)
+        assert (res["torchao"], res["openvino"], res["push"]) == (1, 1, 1)
         assert res["push waited"] == (rank == 0)  # an upload holds nobody else
     # Process 0 had the error; the other stops too and says whose it was.
     texts = [res["broken"] for res in results]
@@ -312,15 +386,15 @@ def test_a_writer_that_was_killed_does_not_leave_the_others_waiting(monkeypatch)
 
     from unsloth.models import ddp_export, tp_replica
 
-    store, dist = _Store(), SimpleNamespace(get_world_size = lambda: 2, get_rank = lambda: 1)
+    store, dist = _Store(), SimpleNamespace(get_world_size = lambda: 3, get_rank = lambda: 1)
     monkeypatch.setattr(tp_replica, "_dist", lambda: dist)
     monkeypatch.setattr(tp_replica, "_store", lambda: store)
     monkeypatch.setattr(ddp_export, "_alive", lambda pid: False)
-    monkeypatch.setattr(ddp_export, "_SEEN", {})
+    monkeypatch.setattr(ddp_export, "_ALONE", [])
     monkeypatch.setattr(ddp_export, "_GRACE_SECONDS", 0.1)
     monkeypatch.setattr(ddp_export, "_write", lambda *a: "written")
     assert ddp_export.export_once("folder", "save", None) == "written"
-    monkeypatch.setattr(ddp_export, "_SEEN", {})  # now as the second process
+    dist.get_rank = lambda: 2  # now as another process
     with pytest.raises(RuntimeError, match = "has ended before it finished"):
         ddp_export.export_once("folder", "save", None)
 

@@ -8632,6 +8632,7 @@ def _unsloth_save_lora_gguf(
 
 
 @_model_parallel_refuses_save("push_to_hub_ggml")
+@_ddp_export_once("push_to_hub_ggml")
 @_fsdp2_export_on_rank0("push_to_hub_ggml", adapter_only = lambda model, arguments: True)
 def unsloth_convert_lora_to_ggml_and_push_to_hub(
     self,
@@ -8664,6 +8665,7 @@ def unsloth_convert_lora_to_ggml_and_push_to_hub(
 
 
 @_model_parallel_refuses_save("save_pretrained_ggml")
+@_ddp_export_once("save_pretrained_ggml")
 @_fsdp2_export_on_rank0("save_pretrained_ggml", adapter_only = lambda model, arguments: True)
 def unsloth_convert_lora_to_ggml_and_save_locally(
     self,
@@ -12558,6 +12560,7 @@ def _unsloth_save_openvino(
 
 
 @_model_parallel_refuses_save("save_pretrained_openvino")
+@_ddp_export_once("save_pretrained_openvino")
 @_fsdp2_export_on_rank0("save_pretrained_openvino")
 def unsloth_save_pretrained_openvino(
     self,
@@ -12586,6 +12589,7 @@ def unsloth_save_pretrained_openvino(
 
 
 @_model_parallel_refuses_save("push_to_hub_openvino")
+@_ddp_export_once("push_to_hub_openvino")
 @_fsdp2_export_on_rank0("push_to_hub_openvino")
 def unsloth_push_to_hub_openvino(
     self,

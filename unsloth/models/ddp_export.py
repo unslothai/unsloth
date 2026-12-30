@@ -5,7 +5,7 @@
 
 Process 0 writes. The others that ask for the same folder wait, and get its result or its error. Process 0 waits for
 nobody, so `if rank == 0: model.save_pretrained_gguf(...)` works. A folder process 0 does not ask for within
-_GRACE_SECONDS is written by the first process that does."""
+_GRACE_SECONDS is written by the first process that does, which from then on writes without that wait."""
 
 import contextlib
 import hashlib
@@ -16,15 +16,35 @@ import time
 
 from . import _store_codec
 
-_SEEN = {}  # export and folder -> the last one this process wrote or waited for
+_ALONE = []  # not empty: process 0 once did not ask, so a callback on this process waits at its first save only
 _GRACE_SECONDS = 10.0
 _READERS_SECONDS = 30.0
 _SAY_AFTER_SECONDS = 60.0
 
 
 def _identity(target, what):
-    """Two machines writing the same path may have a disk each."""
-    return [what, socket.gethostname(), os.path.realpath(os.path.abspath(os.fspath(target)))]
+    """Two machines or containers writing the same path may have a disk each."""
+    try:
+        pids = os.readlink("/proc/self/ns/pid")
+    except OSError:
+        pids = ""
+    folder = os.path.realpath(os.path.abspath(os.fspath(target)))
+    return [what, socket.gethostname(), pids, folder]
+
+
+def _collectives(dist):
+    """Collectives run so far: the same number on every process at the same line of the script."""
+    try:
+        return dist.distributed_c10d._get_default_group()._get_sequence_number_for_group()
+    except Exception:
+        return None
+
+
+def _of_an_earlier_line(store, base, at):
+    return (
+        store.check([base + "/result"])
+        and json.loads(bytes(store.get(base + "/writer")))["at"] != at
+    )
 
 
 def _alive(pid):
@@ -130,28 +150,33 @@ def export_once(
     if store is None:
         return call()
     name = hashlib.sha256(json.dumps(_identity(target, what)).encode()).hexdigest()[:24]
-    root = f"unsloth_export/{name}"
+    root, rank = f"unsloth_export/{name}", dist.get_rank()
     try:
-        seen, latest = _SEEN.get(name, 0), store.add(root + "/latest", 0)
-        deadline = time.monotonic() + (_GRACE_SECONDS if dist.get_rank() else 0)
-        while latest <= seen and time.monotonic() < deadline:
-            time.sleep(0.05)
+        at, seen = _collectives(dist), store.add(f"{root}/seen/{rank}", 0)
+        turn = seen + 1
+        deadline = time.monotonic() + (_GRACE_SECONDS if rank and not _ALONE else 0)
+        while True:
             latest = store.add(root + "/latest", 0)
-        turn = latest if latest > seen else seen + 1
+            while turn <= latest and _of_an_earlier_line(store, f"{root}/{turn}", at):
+                turn += 1
+            if turn <= latest or time.monotonic() >= deadline:
+                break
+            time.sleep(0.05)
         base = f"{root}/{turn}"
-        mine = latest <= seen and store.add(base + "/claim", 1) == 1
+        mine = turn > latest and store.add(base + "/claim", 1) == 1
         if mine:
-            store.set(base + "/writer", json.dumps({"rank": dist.get_rank(), "pid": os.getpid()}))
+            store.set(base + "/writer", json.dumps({"rank": rank, "pid": os.getpid(), "at": at}))
             store.add(root + "/latest", 1)
+        store.add(f"{root}/seen/{rank}", turn - seen)
     except Exception:
         # The process that held the store has left, so nobody else is exporting with us.
-        return call()
-    _SEEN[name] = turn
-    if mine:
-        if dist.get_rank():
-            print(
-                f"Unsloth: process {dist.get_rank()} writes {target} itself: process 0 did not ask for that folder "
-                f"within {_GRACE_SECONDS:.0f} seconds."
-            )
-        return _write(store, base, what, call, model)
-    return _wait(store, base, what, target)
+        return _write(None, None, what, call, model)
+    if not mine:
+        return _wait(store, base, what, target)
+    if rank and not _ALONE:
+        _ALONE.append(what)
+        print(
+            f"Unsloth: process {rank} writes {target} itself: process 0 did not ask for that folder within "
+            f"{_GRACE_SECONDS:.0f} seconds."
+        )
+    return _write(store, base, what, call, model)
