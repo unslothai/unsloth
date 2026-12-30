@@ -76,7 +76,7 @@ import {
   parseExternalModelId,
   providerModelSupportsStudioTools,
 } from "../external-providers";
-import { isOllamaManifestRef, otherQuantDefaults } from "../utils/qwen-sampling-table";
+import { isOllamaManifestRef, otherQuantDefaults, resolveQwenThinkingParams } from "../utils/qwen-sampling-table";
 import { type RagSource, parseRagSource } from "../utils/rag-source";
 import {
   type ChatPresetSource,
@@ -3048,13 +3048,21 @@ function inheritedParams(sent: ChatRuntimeStore): InheritedParams {
   const globalEdits = sent.rememberParamsPerModel ? null : { ...inferenceParamMutationVersions() };
   let defaults: ThreadScopedSettings | undefined;
   return (live, checkpoint) => {
+    const cap = loadedContextFor(checkpoint) ?? undefined;
+    const recommended = {
+      ...live.loadedSampling,
+      maxTokens: cap ?? sent.params.maxTokens,
+      ...(live.supportsReasoning
+        ? resolveQwenThinkingParams(checkpoint, live.reasoningAlwaysOn || live.reasoningEnabled, live.activeGgufVariant)
+        : null),
+    };
     const own = getReplayedParams(
       sent.rememberParamsPerModel,
       rowsForQuant(live, sent.paramsByModel, checkpoint),
-      { ...sent.params, ...recommendedValuesForPick(live.loadedSampling, sent.activePresetSource, sent.presetEditedKeys) },
+      { ...sent.params, ...recommendedValuesForPick(recommended, sent.activePresetSource, sent.presetEditedKeys) },
       checkpoint,
       true,
-      loadedContextFor(checkpoint) ?? undefined,
+      cap,
     );
     defaults ??= chat?.resolved ?? newChatParams(chat?.state ?? sent, checkpoint);
     if (live.params.checkpoint !== checkpoint) return { ...own, ...defaults };
