@@ -47526,6 +47526,8 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
             )
             if extra_timings:
                 upstream_body["timings_per_token"] = True
+            if not _one_completion(body):
+                api_monitor.expect_many_outputs(monitor_id)
             upstream_stream_options = dict(body.get("stream_options") or {})
             upstream_stream_options["include_usage"] = True
             upstream_body["stream_options"] = upstream_stream_options
@@ -57818,6 +57820,8 @@ async def _openai_passthrough_stream_admitted(
         )
         if extra_timings:
             body["timings_per_token"] = True
+        if _wants_multiple_choices(payload):
+            api_monitor.expect_many_outputs(monitor_id)
         client_wants_usage = _wants_stream_usage(payload)
         upstream_stream_options = dict(body.get("stream_options") or {})
         upstream_stream_options["include_usage"] = True

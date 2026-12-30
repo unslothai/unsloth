@@ -219,6 +219,8 @@ class ApiMonitorEntry:
     predicted_n: Optional[int] = None
     prior_tokens: int = 0
     terminal_only: bool = False
+    # Several outputs: engine counters and usage are per output, so only deltas cover them all.
+    many_outputs: bool = False
 
     # Tool cards count for TTFT but not the token-rate clock.
     first_decode_monotonic: Optional[float] = None
@@ -582,6 +584,12 @@ class ApiMonitor:
                 if entry is not None:
                     entry.terminal_only = True
 
+    def expect_many_outputs(self, entry_id: Optional[str]) -> None:
+        with self._lock:
+            entry = self._find_locked(entry_id)
+            if entry is not None:
+                entry.many_outputs = True
+
     def set_server(
         self, entry_id: Optional[str], server_model: Optional[str], context_length: Optional[int]
     ) -> None:
@@ -850,7 +858,9 @@ class ApiMonitor:
             entry = self._find_locked(entry_id)
             if entry is None:
                 return
-            if predicted_n and entry.status == "running":
+            # A terminal-only reply relays its final timings while still running: a total, not a live count.
+            live = not (entry.terminal_only or entry.many_outputs)
+            if predicted_n and live and entry.status == "running":
                 entry.predicted_n = max(entry.predicted_n or 0, entry.prior_tokens + predicted_n)
                 if predicted_n == 1 and entry.first_token_monotonic is None:
                     entry.first_token_monotonic = time.monotonic()
@@ -1041,6 +1051,8 @@ class ApiMonitor:
             tokens = entry.completion_tokens
             if tokens is None:
                 tokens = entry.predicted_n
+            if entry.many_outputs and entry.stream_deltas:
+                tokens = max(tokens or 0, entry.stream_deltas)
             if entry.predicted_n is not None:
                 counted = tokens
             elif entry.stream_deltas:

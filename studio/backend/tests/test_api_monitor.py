@@ -2207,3 +2207,62 @@ def test_a_responses_row_names_the_server_after_the_model_switch(monkeypatch):
 )
 def test_per_token_counters_measure_only_a_request_with_one_completion(body, single):
     assert inference_route._one_completion(body) is single
+
+
+def test_final_timings_of_a_wrapped_reply_are_not_a_live_count(monkeypatch):
+    from core.inference import api_monitor as module
+
+    inf = inference_route
+    clock = [10000.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+    monitor = ApiMonitor()
+    monkeypatch.setattr(inf, "api_monitor", monitor)
+    owner = _start(monitor, subject = "u", endpoint = "/v1/responses")
+    token = inf._monitor_perf_sink.set({"monitor_id": owner})
+    try:
+        inf._expect_terminal_usage(None)
+        clock[0] += 9
+        since = monitor.activity("u", 60, None)["sampled_at"]
+        clock[0] += 1
+        timings = {"predicted_n": 100, "predicted_ms": 10000.0, "predicted_per_second": 10.0}
+        inf._monitor_usage(None, {"completion_tokens": 100}, timings = timings)
+    finally:
+        inf._monitor_perf_sink.reset(token)
+    [row] = monitor.activity("u", 60, since)["models"]
+    assert (row["live"], row["unmeasured"]) == (0, True)
+    monitor.set_usage(owner, completion_tokens = 100)
+    monitor.finish(owner)
+    [row] = monitor.activity("u", 60, since)["models"]
+    assert (row["settled"], row["unmeasured"], row["output_tokens"]) == (0, True, 100)
+    assert monitor.get(owner)["tok_per_sec"] == 10
+
+
+def test_a_stream_with_several_outputs_counts_all_of_them(monkeypatch):
+    from core.inference import api_monitor as module
+
+    inf = inference_route
+    clock = [10000.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+    monitor = ApiMonitor()
+    monkeypatch.setattr(inf, "api_monitor", monitor)
+    key = _start(monitor, subject = "u", endpoint = "/v1/completions")
+    monitor.expect_many_outputs(key)
+
+    def stream(first, last):
+        for n in range(first, last + 1):
+            for index in (0, 1):
+                choice = {"index": index, "text": "a", "finish_reason": None}
+                chunk = {"choices": [choice], "timings": {"predicted_n": n}}
+                inf._monitor_openai_sse_line(key, "data: " + json.dumps(chunk))
+
+    stream(1, 10)
+    start = monitor.activity("u", 60, None)
+    assert start["models"][0]["live"] == 20
+    clock[0] += 1
+    stream(11, 20)
+    assert monitor.activity("u", 60, start["sampled_at"])["models"][0]["live"] == 40
+    # llama-server reports usage per output, so the last one is not the total.
+    monitor.set_usage(key, completion_tokens = 20)
+    monitor.finish(key)
+    [row] = monitor.activity("u", 60, start["sampled_at"])["models"]
+    assert (row["settled"], row["output_tokens"], row["unmeasured"]) == (40, 40, False)
