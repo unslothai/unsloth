@@ -572,11 +572,12 @@ def test_readiness_check_is_best_effort(idle_child, monkeypatch):
 def test_a_server_that_listens_itself_needs_no_process_scan(monkeypatch):
     psutil = pytest.importorskip("psutil")
 
-    def _scanned(*_a, **_k):
-        raise AssertionError("listing children or every socket reads every process on the machine")
-
-    monkeypatch.setattr(psutil.Process, "children", _scanned)
-    monkeypatch.setattr(psutil, "net_connections", _scanned)
+    # Recorded, not raised: the check swallows exceptions.
+    scans = []
+    monkeypatch.setattr(
+        psutil.Process, "children", lambda *_a, **_k: scans.append("children") or []
+    )
+    monkeypatch.setattr(psutil, "net_connections", lambda *_a, **_k: scans.append("sockets") or [])
     code = (
         "import socket, time; s = socket.create_server(('127.0.0.1', 0)); "
         "print(s.getsockname()[1], flush = True); time.sleep(60)"
@@ -584,6 +585,7 @@ def test_a_server_that_listens_itself_needs_no_process_scan(monkeypatch):
     child = subprocess.Popen([sys.executable, "-c", code], stdout = subprocess.PIPE, text = True)
     try:
         assert _server_on(child, int(child.stdout.readline()))._port_is_ours() is True
+        assert scans == []
     finally:
         child.kill()
         child.wait()
