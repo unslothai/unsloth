@@ -245,7 +245,7 @@ const ENGLISH = /\b(?:the|and|are|has|have|with|from|costs?|(?:month|year|day|ho
 const BOUND = /\b(?:than|under|below|over|above|up to|at (?:least|most)|within|exceeds?|used to|or (?:more|less))\b/i;
 /** Other small words can change an amount: "$45 more", "if", "from $45". */
 const HARMLESS = new Set("a an the is are be has have of for in on at to its our your this as and with will s".split(" "));
-const AMOUNT = /(\p{Sc})?\s?\p{N}[\p{N}.,]*\s?(%|\p{L}+)?/gu;
+const AMOUNT = /(\p{Sc})?\s?\p{N}[\p{N}.,]*\s?(%|\p{Sc}(?!\s?\p{N})|\p{L}+)?/gu;
 
 /** "45 API calls" does not give a price of $45, nor the other way round. */
 const SIGN = /\p{Sc}/u;
@@ -387,13 +387,13 @@ function givesAnotherNumber(
   return !sentences.some(givesTo(claim, wanted));
 }
 
-/** A passage takes the place of a rejected one only for a sentence with the words of the claim: "Family",
- *  "per year", "additional" or a second amount could each change what the amount is for. */
+/** A passage takes the place of a rejected one only for a sentence with the words of the claim in the same
+ *  order: "Family", "per year", "additional" or a second amount could each change what the amount is for. */
 function canReplace(claim: string, wanted: readonly string[], passage: IndexedPassage): boolean {
   const amount = plainNumber(wanted.find((term) => HAS_NUMBER.test(term))!);
   const [unit] = units(claim);
   const main = (words: Iterable<string>) =>
-    new Set([...words].filter((term) => !HAS_NUMBER.test(term) && !/^(?:costs?|prices?)$/.test(term)).map(singular));
+    [...words].filter((term) => !HAS_NUMBER.test(term) && !/^(?:costs?|prices?)$/.test(term)).map(singular).join(" ");
   const small = (text: string) =>
     (text.toLowerCase().match(/\p{L}+/gu) ?? []).filter((word) => !terms(word).length);
   const ours = main(wanted);
@@ -401,12 +401,7 @@ function canReplace(claim: string, wanted: readonly string[], passage: IndexedPa
   return passage.sentences().some(({ sentence, found, amounts }) => {
     if (amounts().units.length !== 1 || amounts().units[0] !== unit) return false;
     if (!amounts().before(amount) || /[~<>≤≥≈±+?]|[-−–(]\p{Sc}?\p{N}/u.test(sentence)) return false;
-    const theirs = main(found);
-    return (
-      theirs.size === ours.size &&
-      [...theirs].every((term) => ours.has(term)) &&
-      small(sentence).every((word) => allowed.has(word))
-    );
+    return main(found) === ours && small(sentence).every((word) => allowed.has(word));
   });
 }
 
