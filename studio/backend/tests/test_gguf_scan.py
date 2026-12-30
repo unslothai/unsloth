@@ -160,6 +160,9 @@ def test_a_template_too_large_to_check_needs_its_own_approval(tmp_path):
     assert review_gguf(first) is None
     other = _gguf(tmp_path / "b.gguf", {"tokenizer.chat_template": "a" * (size - 1) + "b"})
     assert review_gguf(other) is not None
+    assert review_gguf(other, own_template = SAFE) is None
+    rerank = _gguf(tmp_path / "c.gguf", {"tokenizer.chat_template.rerank": "c" * size})
+    assert review_gguf(rerank, own_template = SAFE) is not None
 
 
 def test_the_users_own_template_replaces_the_files(tmp_path):

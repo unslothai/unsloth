@@ -424,18 +424,14 @@ def review_gguf(
     except Exception:  # noqa: BLE001
         shards = [path]
     contents = [c for c in (_cached(_parse, shard) for shard in shards) if c]
-    findings: list[Finding] = []
     templates = [t for c in contents for t in c.templates]
+    too_large = [key for c in contents for key in c.too_large]
     if (own_template or "").strip():
         # llama.cpp reads the rerank prompt from the file even then.
         templates = [t for t in templates if t[0] == _RERANK_KEY]
         templates.append(("your chat template", own_template))
-    else:
-        findings += [
-            Finding(HIGH, key, "Chat template is too large to check")
-            for c in contents
-            for key in c.too_large
-        ]
+        too_large = [key for key in too_large if key == _RERANK_KEY]
+    findings = [Finding(HIGH, key, "Chat template is too large to check") for key in too_large]
     flagged = []
     for name, text in templates:
         if found := scan_chat_template(text, name):
