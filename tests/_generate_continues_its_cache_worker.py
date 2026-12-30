@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-import functools
 import sys
 from pathlib import Path
 
@@ -24,18 +23,66 @@ OPTIONS = dict(
 )
 
 
-@functools.lru_cache(maxsize = None)
-def _folder(repo):
-    from huggingface_hub import snapshot_download
-    return snapshot_download(repo)
+TEXT = dict(
+    vocab_size = 512,
+    hidden_size = 16,
+    intermediate_size = 32,
+    num_hidden_layers = 2,
+    num_attention_heads = 4,
+    num_key_value_heads = 2,
+    head_dim = 8,
+    max_position_embeddings = 4096,
+)
 
 
-@pytest.fixture(params = ["tiny-Gemma3ForConditionalGeneration", "tiny-LlamaForCausalLM-3.2"])
-def model(request):
+def _save(family, folder):
+    """Built here: the Hub refuses requests of busy CI machines (429)."""
+    import transformers
+    from tokenizers import Tokenizer, models
+
+    if family == "gemma3":
+        text = dict(TEXT, sliding_window = 1024, layer_types = ["sliding_attention", "full_attention"])
+        vision = dict(
+            hidden_size = 16,
+            intermediate_size = 32,
+            num_hidden_layers = 1,
+            num_attention_heads = 2,
+            image_size = 28,
+            patch_size = 14,
+            vision_use_head = False,
+        )
+        tokens = dict(boi_token_index = 500, eoi_token_index = 501, image_token_index = 502)
+        config = transformers.Gemma3Config(
+            text_config = text, vision_config = vision, mm_tokens_per_image = 4, **tokens
+        )
+        kind = transformers.Gemma3ForConditionalGeneration
+    else:
+        config = transformers.LlamaConfig(**TEXT, tie_word_embeddings = True)
+        kind = transformers.LlamaForCausalLM
+    torch.manual_seed(0)
+    kind(config).save_pretrained(folder)
+    words = {"<unk>": 0, "<eos>": 1, **{f"t{i}": i for i in range(2, 512)}}
+    transformers.PreTrainedTokenizerFast(
+        tokenizer_object = Tokenizer(models.WordLevel(words, unk_token = "<unk>")),
+        unk_token = "<unk>",
+        eos_token = "<eos>",
+        pad_token = "<eos>",
+    ).save_pretrained(folder)
+
+
+@pytest.fixture(scope = "module", params = ["gemma3", "llama"])
+def folder(request, tmp_path_factory):
+    path = tmp_path_factory.mktemp(request.param)
+    _save(request.param, path)
+    return str(path)
+
+
+@pytest.fixture
+def model(folder):
     from unsloth import FastModel
 
     model, _ = FastModel.from_pretrained(
-        _folder(f"trl-internal-testing/{request.param}"),
+        folder,
         load_in_4bit = False,
         dtype = torch.float32,
         max_seq_length = 2048,
