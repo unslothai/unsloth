@@ -16,17 +16,18 @@ test("a document that had failed before the chat opened is not reported", () => 
 
 test("a failure is reported once, whether the list or the page sees it first", () => {
   const failures = createDocumentFailures();
-  failures.shown([row("doc", "running")]);
+  failures.started("doc");
   assert.equal(failures.listed([row("doc", "failed")])?.id, "doc");
-  assert.equal(failures.shown([row("doc", "failed")]), undefined);
+  assert.equal(failures.failed("doc"), false);
 });
 
 test("a retried document that fails again is reported again", () => {
   const failures = createDocumentFailures();
-  failures.shown([row("doc", "pending")]);
-  assert.equal(failures.shown([row("doc", "failed")])?.id, "doc");
-  assert.equal(failures.shown([row("doc", "running")]), undefined);
-  assert.equal(failures.shown([row("doc", "failed")])?.id, "doc");
+  failures.started("doc");
+  assert.equal(failures.failed("doc"), true);
+  assert.equal(failures.listed([row("doc", "failed")]), undefined);
+  failures.started("doc");
+  assert.equal(failures.failed("doc"), true);
 });
 
 test("a finished or removed document is not a failure", () => {

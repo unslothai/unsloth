@@ -3,33 +3,37 @@
 
 type Row = { id: string; filename: string; status: string };
 
-/** Finds documents that failed while being watched, not ones that had failed before. */
 export function createDocumentFailures() {
-  const failed = new Set<string>();
-  const indexing = new Set<string>();
+  const reported = new Set<string>();
+  const local = new Set<string>();
   let hasList = false;
 
-  const newlyFailed = (rows: readonly Row[], anyNew: boolean): Row | undefined => {
-    let found: Row | undefined;
-    for (const row of rows) {
-      const wasIndexing = indexing.delete(row.id);
-      if (row.status === "failed") {
-        if (!failed.has(row.id) && (wasIndexing || anyNew)) found ??= row;
-        failed.add(row.id);
-        continue;
-      }
-      failed.delete(row.id);
-      if (row.status === "pending" || row.status === "running") indexing.add(row.id);
-    }
-    return found;
+  const failed = (id: string) => {
+    local.delete(id);
+    if (reported.has(id)) return false;
+    reported.add(id);
+    return true;
   };
 
   return {
-    shown: (rows: readonly Row[]) => newlyFailed(rows, false),
+    started(id: string) {
+      reported.delete(id);
+      local.add(id);
+    },
+    failed,
     listed: (rows: readonly Row[]) => {
-      const anyNew = hasList;
+      let found: Row | undefined;
+      for (const row of rows) {
+        if (row.status === "failed") {
+          const notify = hasList || local.has(row.id);
+          if (failed(row.id) && notify) found ??= row;
+        } else {
+          reported.delete(row.id);
+          if (row.status === "completed") local.delete(row.id);
+        }
+      }
       hasList = true;
-      return newlyFailed(rows, anyNew);
+      return found;
     },
   };
 }

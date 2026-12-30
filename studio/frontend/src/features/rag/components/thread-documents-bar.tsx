@@ -116,6 +116,7 @@ import { RagDocumentTrigger } from "./rag-document-trigger";
 import { fetchSourceFile } from "./source-file";
 import { EXPIRY_GRACE_MS } from "./staged-source";
 import {
+  type DocumentFailureHandler,
   type RagUploadItem,
   type TrackedDocument,
   uploadItemFromIntent,
@@ -171,7 +172,7 @@ function KnowledgeBaseIndexingWatch({
 }: {
   kbId: string;
   onChange: (kbId: string, active: boolean) => void;
-  onFailed?: (filename: string) => void;
+  onFailed?: DocumentFailureHandler;
 }) {
   const lister = useCallback(() => listKnowledgeBaseDocuments(kbId), [kbId]);
   const { hasIndexing, loading } = useRagDocuments({ type: "kb", kbId }, lister, { onFailed });
@@ -1046,7 +1047,7 @@ export function ThreadDocumentsBar({
   besideProjectId?: string | null;
   besideThreadId?: string | null;
   onIndexingChange?: (active: boolean) => void;
-  onDocumentFailed?: (filename: string) => void;
+  onDocumentFailed?: DocumentFailureHandler;
 }) {
   const ragEnabled = useChatRuntimeStore((s) => s.ragEnabled);
   const ragSource = useChatRuntimeStore((s) => s.ragSource);

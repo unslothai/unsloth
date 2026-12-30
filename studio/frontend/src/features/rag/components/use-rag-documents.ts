@@ -107,6 +107,7 @@ export type RagDocumentScope =
   | { type: "project"; projectId: string };
 
 type Lister = () => Promise<RagDocument[]>;
+export type DocumentFailureHandler = (filename: string, scope: RagDocumentScope | null) => void;
 
 const REFRESH_RETRIES = 3;
 
@@ -141,7 +142,7 @@ function reportFailureAfterLeaving(
 export function useRagDocuments(
   scope: RagDocumentScope | null,
   lister: Lister,
-  { keepFailed = false, onFailed }: { keepFailed?: boolean; onFailed?: (filename: string) => void } = {},
+  { keepFailed = false, onFailed }: { keepFailed?: boolean; onFailed?: DocumentFailureHandler } = {},
 ) {
   const [documents, setDocuments] = useState<TrackedDocument[]>([]);
   const [loading, setLoading] = useState(false);
@@ -151,15 +152,11 @@ export function useRagDocuments(
   useEffect(() => {
     documentsRef.current = documents;
   }, [documents]);
-  const onFailedRef = useRef(onFailed);
+  const onFailedRef = useRef<((filename: string) => void) | undefined>(undefined);
   useEffect(() => {
-    onFailedRef.current = onFailed;
-  }, [onFailed]);
-  const failures = useRef(createDocumentFailures());
-  useEffect(() => {
-    const failed = failures.current.shown(documents);
-    if (failed) onFailedRef.current?.(failed.filename);
-  }, [documents]);
+    onFailedRef.current = onFailed && ((filename) => onFailed(filename, scope));
+  }, [onFailed, scope]);
+  const failures = useRef<ReturnType<typeof createDocumentFailures> | null>(null);
   const sigByDocId = useRef<Map<string, string>>(new Map());
   // Files only: a native drop's path token is spent on first use.
   const retryItems = useRef<Map<string, RagUploadItem>>(new Map());
@@ -217,6 +214,7 @@ export function useRagDocuments(
   const trackJob = useCallback(
     (jobId: string, documentId: string, filename: string) => {
       if (trackedJobs.current.has(jobId)) return;
+      (failures.current ??= createDocumentFailures()).started(documentId);
       const controller = new AbortController();
       trackedJobs.current.set(jobId, controller);
       const session = getAuthSessionEpoch();
@@ -244,6 +242,7 @@ export function useRagDocuments(
           sigByDocId.current.delete(documentId);
           setDocuments((rows) => rows.filter((row) => row.id !== documentId));
         } else if (status === "failed") {
+          if (failures.current?.failed(documentId)) onFailedRef.current?.(filename);
           sigByDocId.current.delete(documentId);
           patchDoc(documentId, {
             status: "failed",
@@ -356,7 +355,7 @@ export function useRagDocuments(
               (keepFailed && !isLinkedFolderManaged(row))),
         );
         if (refreshSeq.current !== requestId) return true;
-        const failed = failures.current.listed(listed);
+        const failed = (failures.current ??= createDocumentFailures()).listed(listed);
         if (failed) onFailedRef.current?.(failed.filename);
         setDocuments((prev) => {
           const prevById = new Map(prev.map((p) => [p.id, p]));
@@ -453,7 +452,7 @@ export function useRagDocuments(
       uploadInFlightRef.current = false;
       retryItems.current.clear();
       replacing.current.clear();
-      failures.current = createDocumentFailures();
+      failures.current = null;
       setUploading(false);
       // Keep synchronous so StrictMode's effect replay cannot cancel the only refresh.
       setDocuments([]);
@@ -654,11 +653,14 @@ export function useRagDocuments(
           if (cancelled() || status === 404 || status === 409) {
             return false;
           }
-        } else if (item.kind === "file") {
-          retryItems.current.set(tempId, item);
-          patchDoc(tempId, { status: "failed", error: message, progress: null });
         } else {
-          setDocuments((rows) => rows.filter((row) => row.id !== tempId));
+          onFailedRef.current?.(name);
+          if (item.kind === "file") {
+            retryItems.current.set(tempId, item);
+            patchDoc(tempId, { status: "failed", error: message, progress: null });
+          } else {
+            setDocuments((rows) => rows.filter((row) => row.id !== tempId));
+          }
         }
         toast.error(`Couldn't upload ${name}`, { description: message });
       }
@@ -736,6 +738,7 @@ export function useRagDocuments(
           }
         } catch (err) {
           if (generation !== uploadGenerationRef.current) return;
+          onFailedRef.current?.(itemName(fresh[0].item));
           const tempIds = new Set(fresh.map((f) => f.tempId));
           setDocuments((rows) => rows.filter((row) => !tempIds.has(row.id)));
           toast.error("Couldn't attach documents", {

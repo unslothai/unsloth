@@ -529,6 +529,7 @@ import {
 } from "@/features/rag/api/rag-api";
 import { useRagAvailabilityStore } from "@/features/rag/api/rag-availability";
 import { ThreadDocumentsBar } from "@/features/rag/components/thread-documents-bar";
+import type { RagDocumentScope } from "@/features/rag";
 import { KnowledgeBaseComposerButton } from "@/features/rag/components/knowledge-base-composer-button";
 import { useUserProfileStore } from "@/features/profile/stores/user-profile-store";
 import { buildHolidayWelcome, HolidayComposerFrost, HolidayHolly, useHolidayGreetings } from "@/features/holiday";
@@ -779,6 +780,7 @@ type PromptQueueItem = QueuedPrompt & {
   held?: boolean;
   editDraft?: string;
   awaitedDocuments?: Set<string>;
+  initialDocumentProbe?: Promise<boolean>;
   failedDocument?: string;
   /** Sent by the queue, not a click: must not scroll the reader. */
   automatic: boolean;
@@ -984,11 +986,16 @@ function liveIndexingCoversKnowledgeBases(knowledgeBaseIds: string[]) {
 async function targetHasIndexingDocuments(item: PromptQueueItem) {
   const awaited = (item.awaitedDocuments ??= new Set());
   const waitsFor = (documents: { id: string; filename: string; status: string }[]) => {
+    let active = false;
     for (const doc of documents) {
-      if (indexingDocument(doc)) awaited.add(doc.id);
-      else if (awaited.delete(doc.id) && doc.status === "failed") item.failedDocument ??= doc.filename;
+      if (indexingDocument(doc)) {
+        awaited.add(doc.id);
+        active = true;
+      } else if (awaited.delete(doc.id) && doc.status === "failed") {
+        item.failedDocument ??= doc.filename;
+      }
     }
-    return documents.some(indexingDocument);
+    return active;
   };
   let waiting = item.target.isIndexing();
   const threadId = item.target.getDocumentThreadId();
@@ -1038,24 +1045,28 @@ async function targetHasIndexingDocuments(item: PromptQueueItem) {
   }
 }
 
-/** A document can fail before the queued prompt's turn comes. */
-function learnAwaitedDocuments(item: PromptQueueItem) {
-  void targetHasIndexingDocuments(item);
+function learnAwaitedDocuments(items: PromptQueueItem[]) {
+  const awaited = new Set<string>();
+  for (const item of items) item.awaitedDocuments = awaited;
+  const probe = targetHasIndexingDocuments(items[0]);
+  for (const item of items) item.initialDocumentProbe = probe;
 }
 
-function noteFailedDocument(threadIds: string[], filename: string) {
+function noteFailedDocument(threadIds: string[], filename: string, scope: RagDocumentScope | null) {
   if (threadIds.length === 0) return;
   for (const run of getPromptQueueRunsForThreadIds(threadIds)) {
     for (const item of run.items) {
-      if (!item.dispatched) item.failedDocument ??= filename;
+      if (item.dispatched) continue;
+      if (scope?.type === "kb" && !item.target.knowledgeBaseIds.includes(scope.kbId)) continue;
+      if ((!scope || scope.type === "thread") && !item.target.usesThreadDocuments) continue;
+      item.failedDocument ??= filename;
     }
   }
 }
 
 function holdForFailedDocument(run: PromptQueueRun, filename: string) {
   for (const item of run.items) {
-    item.failedDocument = undefined;
-    item.awaitedDocuments = undefined;
+    if (item.failedDocument === filename) item.failedDocument = undefined;
   }
   holdPromptQueueRun(run);
   toast.error(translate("shell.navigation.chatQueuePaused"), {
@@ -1208,6 +1219,11 @@ async function dispatchQueuedPrompt(
   ) {
     parkUntilTargetIdle(run);
     return;
+  }
+  if (item.initialDocumentProbe) {
+    await item.initialDocumentProbe;
+    item.initialDocumentProbe = undefined;
+    if (!isActivePromptQueueItem(run, item, generation)) return;
   }
   const hasIndexingDocuments = await targetHasIndexingDocuments(item);
   if (!isActivePromptQueueItem(run, item, generation)) {
@@ -1893,10 +1909,8 @@ function startPromptQueue(
   const newItems = filtered.map((prompt) =>
     createQueuedPrompt(prompt, target, steering),
   );
-  for (const item of newItems) {
-    void readQueuedPromptFiles(item);
-    learnAwaitedDocuments(item);
-  }
+  for (const item of newItems) void readQueuedPromptFiles(item);
+  learnAwaitedDocuments(newItems);
   const openRun = findPromptQueueRunByTarget(target);
   if (openRun) dropTakenOverPrompts(openRun);
   const existingRun = findPromptQueueRunByTarget(target);
@@ -4689,8 +4703,8 @@ const Composer: FC<{
     setIndexingActive(active);
   }, []);
   const handleDocumentFailed = useCallback(
-    (filename: string) => {
-      noteFailedDocument(promptQueueThreadIds, filename);
+    (filename: string, scope: RagDocumentScope | null) => {
+      noteFailedDocument(promptQueueThreadIds, filename, scope);
       if (!pendingSendRef.current && !sendAfterDictationRef.current) return;
       cancelQueuedSendRef.current?.();
       toast.error(translate("chatComposer.toast.messageNotSent"), {

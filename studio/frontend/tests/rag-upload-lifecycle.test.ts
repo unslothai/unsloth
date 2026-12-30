@@ -259,6 +259,7 @@ test("failed scope resolution cannot upload into the previous chat", async () =>
     await flush();
     await hook.upload([report()], Promise.resolve(null));
     assert.deepEqual(app.uploads, []);
+    assert.deepEqual(app.failed, ["report.pdf"]);
     assert.deepEqual(app.errors, ["Couldn't attach documents"]);
   } finally {
     app.dispose();
@@ -325,6 +326,7 @@ test("an original job failure is preserved after its event stream ends", async (
       [{ id: "doc", status: "failed", error: "Invalid PDF" }],
     );
     assert.equal(after.canRetry("doc"), true);
+    assert.deepEqual(app.failed, ["report.pdf"]);
     assert.deepEqual(app.errors, ["Couldn't index report.pdf"]);
   } finally {
     app.dispose();
@@ -383,6 +385,7 @@ test("a refused upload stays as a failed chip and Retry sends the same file agai
     const failed = hook.documents[0];
     assert.equal(failed?.status, "failed");
     assert.equal(failed?.error, "Server busy");
+    assert.deepEqual(app.failed, ["report.pdf"]);
     assert.equal(hook.canRetry(failed!.id), true);
     assert.deepEqual(app.errors, ["Couldn't upload report.pdf"]);
 
