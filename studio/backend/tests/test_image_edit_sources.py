@@ -302,6 +302,18 @@ def test_taking_marks_out_keeps_the_transparency_of_the_result(clear_source):
     assert out.getpixel((150, 236)) == source.getpixel((150, 236))
 
 
+@pytest.mark.parametrize("mode", ["LA", "P"])
+def test_taking_marks_out_keeps_the_transparency_of_a_result_that_is_not_rgba(mode):
+    source = Image.new("RGB", (512, 512), (140, 140, 140))
+    marked = source.copy()
+    ImageDraw.Draw(marked).ellipse((60, 60, 240, 240), outline = (20, 20, 20), width = 8)
+    edited = marked.convert("RGBA")
+    edited.paste((0, 0, 0, 0), (300, 300, 512, 512))
+    out = image_snapback.without_marks(edited.convert(mode), marked, source).convert("RGBA")
+    assert out.getpixel((480, 480))[3] == 0
+    assert out.getpixel((150, 64)) == (140, 140, 140, 255)
+
+
 @pytest.mark.parametrize("size", [(256, 256), (1024, 1024)])
 def test_marks_are_taken_out_of_a_result_of_another_size(size):
     from routes.inference import _snapback_edit

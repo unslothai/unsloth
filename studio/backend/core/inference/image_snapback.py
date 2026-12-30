@@ -111,8 +111,8 @@ def without_marks(output: Any, marked: Any, clean: Any) -> Any:
         return output
     # Wider than the mark itself: its softened edge is not an exact copy.
     cover = Image.fromarray((copied * 255).astype(np.uint8)).filter(ImageFilter.MaxFilter(9))
-    if output.mode == "RGBA":
-        result = output.copy()
+    if output.has_transparency_data:
+        result = output.convert("RGBA")
         result.paste(clean.convert("RGBA"), mask = cover)
     else:
         result = output.convert("RGB")
