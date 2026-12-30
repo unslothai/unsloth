@@ -159,6 +159,7 @@ from .diffusion_multigpu import (
     FLUX2_PAIRS_ENV,
     current_selection,
     end_cfg_render,
+    time_steps_when_idle,
     flux3_rows_pair_render,
     release_cfg_prefix_kv,
     cfg_replica_is_current,
@@ -1018,20 +1019,39 @@ def _negative_prompt_engaged(family: DiffusionFamily, guidance: float) -> bool:
 _CFG_WITHOUT_NEGATIVE_PROMPT_FAMILIES = frozenset(("flux.2-klein",))
 
 
+def _request_guided(pipe: Any, family: DiffusionFamily, guidance: float) -> bool:
+    """Whether each step runs a second, unconditional branch."""
+    if not family.uses_guidance or (family.name == "flux.2-klein" and _flux2_klein_distilled(pipe)):
+        return False
+    own_negative = family.name in _CFG_WITHOUT_NEGATIVE_PROMPT_FAMILIES and float(guidance) > 1.0
+    return bool(own_negative or _negative_prompt_engaged(family, guidance))
+
+
+def _begin_two_card_render(state: Any, guidance: Any) -> None:
+    from .diffusion_batch_race import load_key
+    from .diffusion_multigpu import begin_image_render
+
+    try:
+        guided = _request_guided(state.pipe, state.family, float(guidance))
+    except Exception:  # noqa: BLE001 - unknown: the first step finds out
+        guided = None
+
+    def model() -> str:
+        loras = sorted(
+            str(n) for n, _path, w in getattr(state.pipe, "_unsloth_loras", ()) or () if w
+        )
+        return f"{load_key(state)}|{loras}"
+
+    begin_image_render(state.pipe, guided, model)
+
+
 def _note_multigpu_default_request(
     pipe: Any, family: DiffusionFamily, *identifiers: Optional[str]
 ) -> None:
     try:
         steps, guidance = default_generation_params(*identifiers)
         distilled = family.name == "flux.2-klein" and _flux2_klein_distilled(pipe)
-        own_negative = (
-            family.name in _CFG_WITHOUT_NEGATIVE_PROMPT_FAMILIES and float(guidance) > 1.0
-        )
-        guided = bool(
-            family.uses_guidance
-            and not distilled
-            and (own_negative or _negative_prompt_engaged(family, guidance))
-        )
+        guided = _request_guided(pipe, family, guidance)
         if guided or (family.uses_negative_prompt and family.uses_guidance and not distilled):
             why = f"default guidance {float(guidance):g}"
         else:
@@ -23276,6 +23296,7 @@ class DiffusionBackend:
                     state.pipe._unsloth_peak_cfg = _negative_prompt_engaged(state.family, guidance)
                 except Exception:  # noqa: BLE001 - an unknown guidance mode records nothing
                     state.pipe._unsloth_peak_cfg = None
+                _begin_two_card_render(state, guidance)
                 whole_tier = None
                 if _hires_pass is None and not aux_pass and not bg_eager:
                     try:
@@ -23958,6 +23979,8 @@ class DiffusionBackend:
                     # stopped between two steps; here, while no user's render can have begun its own
                     _release_prefix_kv(getattr(state, "pipe", None))
                 end_cfg_render(getattr(state, "pipe", None))
+                if not batch_idle_race.racing():
+                    time_steps_when_idle(getattr(state, "pipe", None), self._generate_lock, logger)
                 end_cfg_batch_render(getattr(state, "pipe", None))
                 from .diffusion_krea2_text_cache import end_render as end_krea2_text_render
 
@@ -24876,7 +24899,11 @@ class DiffusionBackend:
         need_mib: Optional[int] = None,
     ) -> int:
         """Lend an idle model's resident text encoders to another load; MiB freed, 0 while the slot is held."""
-        if not self._generate_lock.acquire(blocking = False):
+        from .diffusion_multigpu import timing_a_step
+
+        state = self._state
+        waits = timing_a_step(getattr(state, "pipe", None))
+        if not self._generate_lock.acquire(timeout = _COPY_RELEASE_WAIT_S if waits else 0):
             return 0
         try:
             state = self._state
@@ -24893,12 +24920,13 @@ class DiffusionBackend:
         pipe = getattr(self._state, "pipe", None)
         if pipe is None or not _copy_armed(pipe):
             return False
-        idle = batch_idle_race.running()
+        from .diffusion_multigpu import release_idle_copy, timing_a_step
+
+        idle = batch_idle_race.running() or timing_a_step(pipe)
         batch_idle_race.activity()
         if not self._generate_lock.acquire(timeout = _COPY_RELEASE_WAIT_S if idle else 0):
             return False
         try:
-            from .diffusion_multigpu import release_idle_copy
             return release_idle_copy(pipe, reason, wanted, logger)
         finally:
             self._generate_lock.release()
