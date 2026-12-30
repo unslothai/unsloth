@@ -41437,6 +41437,7 @@ async def produce_openai_chat_completions(
                                     erased = _gguf_decode["erased"]
                                 if target is None or _reclaim_stop.is_set():
                                     return
+                                # A server that saves idle chats clears them itself; an erase would lose the prefix.
                                 if (
                                     erased
                                     or _openai_llama_admission_can_yield(llama_backend)
