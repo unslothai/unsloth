@@ -4,7 +4,7 @@
 """Pydantic Hub inventory schemas, kept independent of upstream models/models.py by design."""
 
 from pydantic import Field, PrivateAttr, model_validator
-from typing import Dict, List, Literal, Optional
+from typing import Dict, List, Literal, Optional, Tuple
 
 from core.inference.audio_workflows import inventory_audio_workflows
 from utils.lazy_model import BaseModel
@@ -582,6 +582,8 @@ class LocalDeletePlanResponse(BaseModel):
     kept: List[str] = Field(default_factory = list, description = "The first few files that stay")
     kept_count: int = 0
     refusal: Optional[str] = Field(None, description = "Why the delete would be refused")
+    foreign: List[Tuple[str, Optional[int]]] = []
+    foreign_count: int = 0
 
 
 class DeleteCachedModelResponse(BaseModel):
