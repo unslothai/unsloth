@@ -3,7 +3,9 @@
 
 """Pydantic schemas for Benchmark API."""
 
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import ConfigDict, Field
+
+from utils.lazy_model import BaseModel
 from typing import Optional, Any
 
 
