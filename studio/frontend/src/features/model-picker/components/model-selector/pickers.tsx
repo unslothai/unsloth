@@ -5974,7 +5974,7 @@ export function HubModelPicker({
         }
       }
       const hit = catalog && artifactForRepoId(id, catalog);
-      if (hit && pyTorchCanBeAdded && curatedArtifactNeedsPyTorch(id, hostClass, hit.group)) {
+      if (hit && pyTorchCanBeAdded && curatedArtifactNeedsPyTorch(hit.artifact.repoId, hostClass, hit.group)) {
         const gguf = curatedGgufFor(hit.group, catalog, hostClass);
         // As a click on the GGUF row's first quant: one on the device, else the recommended one.
         const useGguf = async (repoId: string) => {

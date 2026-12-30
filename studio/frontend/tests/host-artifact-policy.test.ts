@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  artifactForRepoId,
   IMAGE_CATALOG,
   VIDEO_CATALOG,
   catalogToModelOptions,
@@ -347,6 +348,8 @@ test("where PyTorch can be added, a light install lists every row and asks for t
     }
   }
   assert.equal(curatedArtifactNeedsPyTorch("someone/else", "torch-free", IMAGE_CATALOG[0]), false);
+  const original = artifactForRepoId("Tongyi-MAI/Z-Image-Turbo", IMAGE_CATALOG)!;
+  assert.equal(curatedArtifactNeedsPyTorch(original.artifact.repoId, "torch-free", original.group), true);
   const rows = catalogToModelOptions(IMAGE_CATALOG, "torch-free", [], undefined, true);
   const nameOf = (id: string) => rows.find((row) => row.id === id)?.name;
   assert.equal(nameOf("black-forest-labs/flux-3-image-klein"), "FLUX.3 Image Klein (Fast)");

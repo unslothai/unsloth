@@ -62,6 +62,8 @@ test("a picked model that needs PyTorch asks before anything loads, and offers i
   const asks = picker.indexOf("openFullInstall(hit.group.scope");
   assert.ok(asks > 0 && asks < picker.indexOf("onSelectProp(id, meta);"), "the pick loads before it asks");
   assert.match(picker, /leadingGguf\(repoId, here\.length > 0[\s\S]*?ggufFilename: file\.filename[\s\S]*?useGguf: gguf && \(\(\) => void useGguf\(gguf\.repoId\)\)/);
+  // By the catalog's own id: a copy from the original publisher is picked under another one.
+  assert.match(picker, /if \(hit && pyTorchCanBeAdded && curatedArtifactNeedsPyTorch\(hit\.artifact\.repoId, hostClass, hit\.group\)\)/);
   const dialog = readSrc("features/settings/components/full-install-dialog.tsx");
   assert.match(dialog, /fullInstall\.useGguf[\s\S]*?"common\.cancel"[\s\S]*?fullInstall\.installPyTorch/);
 });
