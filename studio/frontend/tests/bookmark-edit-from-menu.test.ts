@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** A closing menu takes the focus back: an editor opened before that closed again at once. */
-
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as search from "../src/lib/search-match.ts";
@@ -54,7 +52,6 @@ for (const [path, component, props] of places) {
       await page.settle();
       return kept;
     };
-    // Closed without a choice: the focus goes back to the bookmark.
     assert.equal(await close(), false);
     assert.equal(editorOpen(), false);
     page.find("MenuRow", { children: "browser.bookmarks.edit" })[0].props.onSelect();
