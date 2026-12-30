@@ -535,3 +535,33 @@ def test_used_only_where_triton_cannot_compile(monkeypatch, tmp_path):
     for other in (dict(name = "hip_utils"), dict(src = b"a later Triton"), dict(load_module = False)):
         with pytest.raises(RuntimeError, match = "C compiler"):
             ask(missing, **other)
+
+
+def test_studios_copy_and_the_package_share_one_helper(monkeypatch, tmp_path):
+    """Studio loads torch_native_fallback.py by path and may ask first; kernels/utils.py reads the package's copy."""
+    monkeypatch.setenv("TRITON_CACHE_DIR", str(tmp_path))
+    monkeypatch.delenv(helper.SWITCH, raising = False)
+    monkeypatch.delitem(sys.modules, "_unsloth_triton_driver_without_cc", raising = False)
+    build = pytest.importorskip("triton.runtime.build")
+    entry = "_compile_so" if hasattr(build, "_compile_so") else "compile_module_from_src"
+
+    def original(src, **kwargs):
+        raise RuntimeError("Failed to find C compiler.")
+
+    monkeypatch.setattr(build, entry, original)
+    copies = []
+    for name in ("_studios_copy", "_packages_copy"):
+        path = os.path.join(ROOT, "unsloth", "torch_native_fallback.py")
+        spec = importlib.util.spec_from_file_location(name, path)
+        copies.append(importlib.util.module_from_spec(spec))
+        spec.loader.exec_module(copies[-1])
+    studio, package = copies
+    try:
+        studio._serve_triton_without_compiler()
+        first = studio._DRIVER["helper"]
+        monkeypatch.setattr(first, "KNOWN", {first._key(b"known"): "triton"})
+        assert getattr(build, entry)(src = b"known", name = "cuda_utils").launch is first.launch
+        package._serve_triton_without_compiler()
+        assert package._DRIVER["helper"] is first and first.IN_USE
+    finally:
+        sys.modules.pop("_unsloth_triton_driver_without_cc", None)
