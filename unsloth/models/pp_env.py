@@ -926,6 +926,7 @@ def pp_trainer_refusals(
             trainer_cls, args, layout, model, train_dataset, eval_dataset
         )
     _refuse_uncarried_router_aux_at_init(trainer_cls, args, model)
+    _refuse_reentrant_router_aux_at_init(trainer_cls, args, model)
     _refuse_unmatched_lr_groups(args, model, layout)
 
 
@@ -1078,6 +1079,21 @@ def _refuse_split_router_aux_at_init(
         )
         if m > 1 and train and not whole:
             raise NotImplementedError(_split_router_aux_message(layout.env_vars, m))
+
+
+def _refuse_reentrant_router_aux_at_init(trainer_cls, args, model):
+    """The Trainer turns checkpointing on in train(), after the split's own check."""
+    options = getattr(args, "gradient_checkpointing_kwargs", None) or {}
+    if (
+        not getattr(args, "gradient_checkpointing", False)
+        or options.get("use_reentrant") is not True
+        or getattr(args, "_unsloth_pinned_reentrant", False)  # undone after init (models/rl.py)
+        or not _router_aux_coef_at_init(trainer_cls, args, model)
+    ):
+        return
+    from .pp_native import _REENTRANT_ROUTER_AUX
+
+    raise ValueError(_REENTRANT_ROUTER_AUX)
 
 
 def _dp_info(stage):

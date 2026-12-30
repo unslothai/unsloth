@@ -2669,6 +2669,15 @@ def _check_torch_pipelining():
             )
 
 
+_REENTRANT_ROUTER_AUX = (
+    "Unsloth: pipeline parallelism carries the router auxiliary loss only without gradient checkpointing or "
+    "with torch's non-reentrant one: reentrant checkpointing would drop its gradient. Leave use_reentrant = True "
+    "out of gradient_checkpointing_kwargs. If it still stops (Transformers 4 or TRL below 1), load the model and add "
+    "LoRA with use_gradient_checkpointing = False. Or train without the auxiliary loss (router_aux_loss_coef = 0.0 "
+    "in SFTConfig, or config.output_router_logits = False)."
+)
+
+
 def _refuse_aux_with_reentrant_checkpointing(
     model,
     config,
@@ -2678,12 +2687,7 @@ def _refuse_aux_with_reentrant_checkpointing(
     if not (getattr(config, "output_router_logits", False) if on is None else on):
         return
     if non_reentrant_checkpointing_only(model) is False:
-        raise ValueError(
-            "Unsloth: pipeline parallelism carries the router auxiliary loss only without gradient checkpointing or "
-            "with torch's non-reentrant one: reentrant checkpointing would drop its gradient. Load the model and add "
-            "LoRA with use_gradient_checkpointing = False (Transformers 5 with TRL 1.x needs no change), or train "
-            "without the auxiliary loss (router_aux_loss_coef = 0.0 in SFTConfig, or config.output_router_logits = False)."
-        )
+        raise ValueError(_REENTRANT_ROUTER_AUX)
 
 
 def _check_schedule(model, spec, props):
