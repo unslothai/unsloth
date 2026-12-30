@@ -2851,7 +2851,8 @@ def test_a_dropped_file_keeps_one_name_beside_another_model(backends, monkeypatc
     dropped.model_identifier = "/home/bob/models/my-model.Q4_K_M.gguf"
     dropped.hf_variant = "Q4_K_M"
     dropped._native_grant_backed = True
-    dropped._native_display_label = "my-model.Q4_K_M.gguf"
+    label = "my-model.Q4_K_M.gguf"
+    dropped._native_display_label = label
     dropped._native_load_id = "load-1"
 
     async def slot_status(subject):
@@ -2866,7 +2867,6 @@ def test_a_dropped_file_keeps_one_name_beside_another_model(backends, monkeypatc
         )
 
     monkeypatch.setattr(inf, "_slot_status", slot_status)
-    label = "my-model.Q4_K_M.gguf"
     away = asyncio.run(inf.get_status("s", model = other.model_identifier))
     back = asyncio.run(inf.get_status("s", model = label))
     assert away.native_load_id is None
@@ -2874,10 +2874,12 @@ def test_a_dropped_file_keeps_one_name_beside_another_model(backends, monkeypatc
     assert away.serving_checkpoints == [other.model_identifier, label]
     assert back.serving_checkpoints == [label, other.model_identifier]
 
+    monkeypatch.setattr(inf, "_native_model_labels", {})
+    assert inf._native_model_label(dropped.model_identifier, label) == label
     other.model_identifier = f"/other/{label}"
     other.hf_variant = dropped.hf_variant
     other._native_grant_backed = True
-    other._native_display_label = inf._native_model_label(other, label)
+    other._native_display_label = inf._native_model_label(other.model_identifier, label)
     other._native_load_id = "load-2"
     twins = asyncio.run(inf.get_status("s"))
     assert len(twins.serving) == len(twins.serving_checkpoints) == 2
@@ -2890,6 +2892,11 @@ def test_a_dropped_file_keeps_one_name_beside_another_model(backends, monkeypatc
     dropped.unload_model()
     remaining = asyncio.run(inf.get_status("s", model = "load-2"))
     assert remaining.serving_checkpoints == [other._native_display_label]
+    assert inf._native_model_label(other.model_identifier, label) == other._native_display_label
+    assert not inf._names_the_resident_gguf(other, label)
+    assert model_slots.in_slot(extra if dropped_first else None, inf._monitor_active_model) == (
+        "my-model.Q4_K_M (2):Q4_K_M"
+    )
 
 
 def test_status_reads_embedding_detection_once_per_file():

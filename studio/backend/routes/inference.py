@@ -11383,7 +11383,10 @@ async def _wait_for_model_switch_idle(
 def _llama_public_model_id(llama_backend, fallback: Optional[str] = None) -> Optional[str]:
     return (
         getattr(llama_backend, "_openai_advertised_id", None)
-        or public_model_id(getattr(llama_backend, "model_identifier", None))
+        or public_model_id(
+            getattr(llama_backend, "_native_display_label", None)
+            or getattr(llama_backend, "model_identifier", None)
+        )
         or public_model_id(fallback)
         or fallback
     )
@@ -11427,13 +11430,17 @@ def _llama_status_model_ids(llama_backend) -> "tuple[Optional[str], Optional[str
     return display_model_id, (None if native_grant_backed else model_id)
 
 
-def _native_model_label(backend, label: str) -> str:
-    # Chats retain this name even if another file with the same name leaves.
+_native_model_labels: dict[tuple[str, str], str] = {}
+
+
+def _native_model_label(path: str, label: str) -> str:
+    # Reload can tear down the entire slot. Chats still name the same file.
+    account = current_account_id()
+    key = (account, os.path.normcase(path))
+    if key in _native_model_labels:
+        return _native_model_labels[key]
     taken = {
-        name.casefold()
-        for other in (_llama_cpp_backend, *(slot.llama for slot in model_slots.visible()))
-        if other is not backend and other.is_loaded
-        if (name := getattr(other, "_native_display_label", None))
+        name.casefold() for (owner, _), name in _native_model_labels.items() if owner == account
     }
     stem, suffix = os.path.splitext(label)
     candidate = label
@@ -11441,6 +11448,9 @@ def _native_model_label(backend, label: str) -> str:
     while candidate.casefold() in taken:
         index += 1
         candidate = f"{stem} ({index}){suffix}"
+    if len(_native_model_labels) >= 10_000:
+        _native_model_labels.pop(next(iter(_native_model_labels)))
+    _native_model_labels[key] = candidate
     return candidate
 
 
@@ -21291,10 +21301,13 @@ def _ollama_ref_for_link(model_path: str) -> Optional[str]:
 def _names_the_resident_gguf(llama_backend, model_path: str) -> bool:
     """/unload must accept the published repo id of a scan-folder GGUF, not only its directory (#13766)."""
     identifier = llama_backend.model_identifier
-    if (
-        identifier == model_path
-        or is_registered_native_path_label(identifier, model_path)
-        or _names_the_resident_model(identifier, model_path)
+    label = getattr(llama_backend, "_native_display_label", None)
+    if identifier == model_path or (
+        not label
+        and (
+            is_registered_native_path_label(identifier, model_path)
+            or _names_the_resident_model(identifier, model_path)
+        )
     ):
         return True
     # A load in flight can still carry the previous model's advertised id.
@@ -21304,7 +21317,7 @@ def _names_the_resident_gguf(llama_backend, model_path: str) -> bool:
 
     published = [
         getattr(llama_backend, "_openai_advertised_id", None),
-        getattr(llama_backend, "_native_display_label", None),
+        label,
         getattr(llama_backend, "_native_load_id", None),
         _llama_public_model_id(llama_backend),
     ]
@@ -23659,6 +23672,8 @@ async def _load_model_impl(
         if native_access_deferred:
             await asyncio.to_thread(account_access.require_model_access, model_identifier)
 
+        if native_grant_backed:
+            model_log_label = _native_model_label(model_identifier, model_log_label)
         public_model_identifier = _public_model_identifier(request.model_path, model_identifier)
         request = await asyncio.to_thread(
             _careful_after_pc_restart,
@@ -24508,8 +24523,6 @@ async def _load_model_impl(
 
             _gguf_audio = llama_backend._audio_type
             _gguf_is_audio = llama_backend._is_audio
-            if native_grant_backed:
-                model_log_label = _native_model_label(llama_backend, model_log_label)
             llama_backend._native_load_id = uuid.uuid4().hex if native_grant_backed else None
             llama_backend._native_display_label = model_log_label if native_grant_backed else None
             llama_backend._native_grant_backed = bool(native_grant_backed)
