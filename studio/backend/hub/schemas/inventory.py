@@ -531,6 +531,16 @@ class RemoveScanFolderResponse(BaseModel):
     ok: bool
 
 
+class LocalDeletePlanResponse(BaseModel):
+    """What deleting an On Device row removes. Names are relative to the row's folder."""
+
+    file_count: int = 0
+    size_bytes: int = 0
+    kept: List[str] = Field(default_factory = list, description = "The first few files that stay")
+    kept_count: int = 0
+    refusal: Optional[str] = Field(None, description = "Why the delete would be refused")
+
+
 class DeleteCachedModelResponse(BaseModel):
     status: str
     repo_id: str

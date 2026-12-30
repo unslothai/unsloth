@@ -853,6 +853,7 @@ export const ModelInspector = memo(function ModelInspector({
             <LocalOnDeviceCard
               showMemoryBar={!runsOnMediaRuntime}
               modelId={model.id}
+              inventoryId={model.inventoryId}
               displayName={model.title}
               repoId={model.hubRepoId}
               sourceLabel={model.owner === model.sourceLabel ? "" : model.sourceLabel}
