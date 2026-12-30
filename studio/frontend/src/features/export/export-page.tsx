@@ -236,7 +236,6 @@ export function ExportPage() {
       ? s.summary.quantLevels
       : [];
   });
-  // Kept while another method is open; they count for GGUF only.
   const quantLevels = exportMethod === "gguf" ? pickedQuants : NO_QUANTS;
   const [useImatrix, setUseImatrix] = useState(false);
   const [npuQ4nx, setNpuQ4nx] = useState(false);
