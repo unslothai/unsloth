@@ -769,7 +769,7 @@ def lora_needs_download(
 ) -> str:
     size = f" ({missing / 1e9:.1f} GB)" if missing and missing > 0 else ""
     return (
-        f"with a LoRA, '{model}' needs its full-size {part} here, which is not downloaded{size}. "
+        f"with this LoRA, '{model}' needs its full-size {part} here, which is not downloaded{size}. "
         "Load the model with the LoRA once on the Images page, which downloads it, or omit loras."
     )
 

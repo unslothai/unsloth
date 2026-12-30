@@ -19313,7 +19313,12 @@ class DiffusionBackend:
 
         auto = transformer_quant is None or str(transformer_quant).strip().lower() in ("", "auto")
         kept_exact = auto and str(speed_mode or "").strip().lower() == SPEED_OFF
-        if not kept_exact and not _memory_request_forces_offload(memory_mode, cpu_offload):
+        # Not every hosted file takes a LoRA, nor on every card: with one, the load's own plan decides below.
+        if (
+            not kept_exact
+            and not _memory_request_forces_offload(memory_mode, cpu_offload)
+            and not _has_active_lora(loras)
+        ):
             schemes = TQ_SCHEMES if auto else (transformer_quant,)
             return not any(cached(scheme) for scheme in schemes)
         if not auto and cached(TQ_INT8):
