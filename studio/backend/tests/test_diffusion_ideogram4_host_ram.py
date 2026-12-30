@@ -261,6 +261,37 @@ def test_a_plan_that_counts_the_stored_size_is_kept_by_the_load():
     assert storage is True and "Not enough system RAM" in refuse
 
 
+def _repo_plan(
+    monkeypatch,
+    repo,
+    card_gib,
+    lora = False,
+):
+    import types
+
+    from core.inference import diffusion as mod
+    from core.inference.diffusion_families import detect_family
+    from core.inference.diffusion_memory import DeviceMemory
+
+    total = card_gib * 1024
+    monkeypatch.setattr(
+        mod,
+        "settled_snapshot_device_memory",
+        lambda *a, **k: DeviceMemory("cuda", "cuda", "discrete_vram", total - 500, total),
+    )
+    return mod.DiffusionBackend()._plan_memory(
+        types.SimpleNamespace(device = "cuda", backend = "cuda", supports_model_cpu_offload = True),
+        None,
+        repo,
+        detect_family(repo),
+        None,
+        False,
+        kind = "pipeline",
+        repo_id = repo,
+        lora = lora,
+    )
+
+
 @pytest.mark.parametrize(
     "repo, card_gib, lora, setting, stored, keeps_denoiser",
     [
@@ -278,36 +309,26 @@ def test_a_plan_that_counts_the_stored_size_is_kept_by_the_load():
 def test_an_ideogram_fp8_denoiser_is_widened_only_if_nothing_leaves_the_card(
     monkeypatch, repo, card_gib, lora, setting, stored, keeps_denoiser
 ):
-    import types
-
     from core.inference import diffusion as mod
-    from core.inference.diffusion_families import detect_family
-    from core.inference.diffusion_memory import (
-        OFFLOAD_NONE,
-        DeviceMemory,
-        plan_keeps_transformer_resident,
-    )
+    from core.inference.diffusion_memory import OFFLOAD_NONE, plan_keeps_transformer_resident
 
     if setting:
         monkeypatch.setenv(ide.FP8_STORAGE_ENV, setting)
-    total = card_gib * 1024
-    monkeypatch.setattr(
-        mod,
-        "settled_snapshot_device_memory",
-        lambda *a, **k: DeviceMemory("cuda", "cuda", "discrete_vram", total - 500, total),
-    )
-    plan = mod.DiffusionBackend()._plan_memory(
-        types.SimpleNamespace(device = "cuda", backend = "cuda", supports_model_cpu_offload = True),
-        None,
-        repo,
-        detect_family(repo),
-        None,
-        False,
-        kind = "pipeline",
-        repo_id = repo,
-        lora = lora,
-    )
+    plan = _repo_plan(monkeypatch, repo, card_gib, lora)
     assert bool(plan.estimates.get(mod.DENOISER_FP8_STORED)) is stored
     assert (plan.offload_policy == OFFLOAD_NONE or plan_keeps_transformer_resident(plan)) is (
         keeps_denoiser
     )
+
+
+@pytest.mark.parametrize("card_gib", [48, 24, 12])
+@pytest.mark.parametrize(
+    "repo", ["Qwen/Qwen-Image", "black-forest-labs/FLUX.1-dev", "ideogram-ai/Ideogram-4.6-dev"]
+)
+def test_a_bf16_repository_is_planned_at_its_whole_size(monkeypatch, repo, card_gib):
+    from core.inference import diffusion as mod
+
+    plan = _repo_plan(monkeypatch, repo, card_gib)
+    assert mod.DENOISER_FP8_STORED not in plan.estimates
+    monkeypatch.setattr(mod, "ideogram4_stored_saving_mib", lambda _mib: 0)
+    assert plan == _repo_plan(monkeypatch, repo, card_gib)

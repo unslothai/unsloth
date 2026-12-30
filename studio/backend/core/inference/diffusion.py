@@ -20323,9 +20323,11 @@ class DiffusionBackend:
             ):
                 # A local fp8 mirror never matches base_repo by name, so read fp8 from shard headers; nf4 stays packed.
                 is_narrow_base = ideogram4_repo_is_fp8(repo_id)
+            # Every narrow Ideogram 4 base is the fp8 one; the Ideogram 4.6 base is bf16.
+            stores_fp8 = is_narrow_base and fam.name == IDEOGRAM4_FAMILY_NAME
             if not is_narrow_base and fam.name == IDEOGRAM46_FAMILY_NAME and repo_id:
                 # The vendor fp8 repo widens to bf16 at load; nf4 stays packed.
-                is_narrow_base = _release_repo_id(
+                is_narrow_base = stores_fp8 = _release_repo_id(
                     repo_id
                 ).lower() == "ideogram-ai/ideogram-4.6-dev-fp8" or bool(
                     local_repo is not None
@@ -20341,7 +20343,7 @@ class DiffusionBackend:
                     model_dense_mib = (
                         table_mib if model_dense_mib is None else max(model_dense_mib, table_mib)
                     )
-                    if not lora:
+                    if stores_fp8 and not lora:
                         repo_fp8_saving_mib = ideogram4_stored_saving_mib(
                             int(table[0] * (1000.0**3) / (1024.0 * 1024.0))
                         )
