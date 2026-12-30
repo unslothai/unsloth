@@ -3077,9 +3077,14 @@ export function ImagesPage({
   const arriving = usePressWhileArriving<{ form: GenerateForm; toQueue: boolean }>("Your image is made");
   const { drop: dropArriving, pressed, press, forget: dropPress } = arriving;
   const pictureComing = arriving.busy;
+  useEffect(() => {
+    if (!controlnetSupported) dropArriving("control");
+  }, [controlnetSupported, dropArriving]);
   // An added picture lands after the one added before it and after the newest picture to work on.
   const addedLanding = useRef<Promise<unknown>>(Promise.resolve());
   const sourceLanding = useRef<Promise<unknown>>(Promise.resolve());
+  /** The place in the settings panel of each additional picture that was read there. */
+  const referencePlaces = useRef(new Map<string, number>());
   const livePreviewShown = busy === "generating" && livePreview && hasPreview;
   const stagePreviewShown = livePreviewShown && !pickedDuringRun;
   const setViewing = useCreateView((s) => s.setViewing);
@@ -6050,6 +6055,27 @@ export function ImagesPage({
   const onLocalizedLayer = useCallback((layer: PaintedLayer | null) => setLocalizedLayer(layer), []);
   const onLocalizedColors = useCallback((names: string[]) => setLocalizedColors(names), []);
 
+  // A picture still being read keeps its place in the panel, also when one before it is removed.
+  const readReference = (place: number, read: () => Promise<string>) => {
+    const places = referencePlaces.current;
+    const slot = [...places].find(([, at]) => at === place)?.[0] ?? `reference ${places.size}`;
+    places.set(slot, place);
+    void arriving.pick(slot, read, (dataUrl) => {
+      const at = places.get(slot);
+      setReferenceImages((prev) =>
+        at !== undefined && prev[at] === "" ? prev.map((p, j) => (j === at ? dataUrl : p)) : [...prev, dataUrl],
+      );
+    });
+  };
+  const controlOn = (read: () => Promise<string>) => void arriving.pick("control", read, setControlImage);
+  const removeReference = (place: number) => {
+    for (const [slot, at] of referencePlaces.current) {
+      if (at === place) arriving.drop(slot);
+      if (at >= place) referencePlaces.current.set(slot, at === place ? -1 : at - 1);
+    }
+    setReferenceImages((prev) => prev.filter((_, j) => j !== place));
+  };
+
   const renderAdditionalImages = (numberOf: (i: number) => number, hint: string) => (
     <>
       {referenceImages.map((img, i) => (
@@ -6060,6 +6086,7 @@ export function ImagesPage({
               onChange={(v) =>
                 setReferenceImages((prev) => prev.map((p, j) => (j === i ? (v ?? "") : p)))
               }
+              onRead={(read) => readReference(i, read)}
               removeLabel={`Remove ${imageWord.toLowerCase()} ${numberOf(i)}`}
               cropSubject={`${imageWord} ${numberOf(i)}`}
             />
@@ -6068,7 +6095,7 @@ export function ImagesPage({
               variant="secondary"
               size="sm"
               className="w-full"
-              onClick={() => setReferenceImages((prev) => prev.filter((_, j) => j !== i))}
+              onClick={() => removeReference(i)}
             >
               <HugeiconsIcon icon={TrashIcon} className="size-3.5" />
               Remove {imageWord.toLowerCase()} {numberOf(i)}
@@ -7765,7 +7792,7 @@ export function ImagesPage({
     };
   });
   const removePicture = (index: number) => {
-    if (index > 0) return setReferenceImages((prev) => prev.filter((_, i) => i !== index - 1));
+    if (index > 0) return removeReference(index - 1);
     const [next, ...rest] = usesExtras ? referenceImages.filter(Boolean) : [];
     handleInitChange(next ?? null);
     if (next) setReferenceImages(rest);
@@ -7938,7 +7965,7 @@ export function ImagesPage({
     if (generateButton.action === "queue") return void handleQueue();
     startGenerate();
   };
-  const inputCount = [initImage, ...referenceImages].filter(Boolean).length;
+  const inputCount = [initImage, controlImage, ...referenceImages].filter(Boolean).length;
   const inputsBefore = useRef(0);
   useEffect(() => {
     const removed = inputCount < inputsBefore.current;
@@ -7948,7 +7975,7 @@ export function ImagesPage({
     const queues = pressed.toQueue && canQueue && (busy === "generating" ? compareRun === null : queueWaiting);
     if (busy !== null && !(queues && busy === "generating")) return;
     dropPress();
-    const form = { ...pressed.form, workflow, initImage, initSourceId, maskImage, localizedLayer, referenceImages };
+    const form = { ...pressed.form, workflow, initImage, initSourceId, maskImage, localizedLayer, referenceImages, controlImage };
     if (queues) void handleQueue(form);
     else startGenerate(form);
   });
@@ -9423,7 +9450,12 @@ export function ImagesPage({
                       {controlnetNote && <p className="text-xs text-muted-foreground">{controlnetNote}</p>}
                       {controlnetId && (
                         <>
-                          <ImageDropzone value={controlImage} onChange={setControlImage} cropSubject="Control image" />
+                          <ImageDropzone
+                            value={controlImage}
+                            onChange={setControlImage}
+                            onRead={controlOn}
+                            cropSubject="Control image"
+                          />
                           <div className="flex items-center gap-2">
                             <span className="shrink-0 text-xs text-muted-foreground">Control type</span>
                             <Select value={controlType} onValueChange={setControlType}>

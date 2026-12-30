@@ -435,6 +435,7 @@ function imagesPress(toQueue: boolean) {
     maskImage: null,
     localizedLayer: null,
     referenceImages: ["second"],
+    controlImage: "map",
     inputCount: 1,
     inputsBefore: { current: 0 },
     pageMode: "create",
@@ -459,6 +460,7 @@ const pressedImage = {
   maskImage: null,
   localizedLayer: null,
   referenceImages: ["second"],
+  controlImage: "map",
 };
 
 test("Images: Generate pressed while a picture is read draws once, as pressed, with that picture", () => {
@@ -615,4 +617,75 @@ test("leaving Create for another tool drops the press on both pages", () => {
     page.draw({ pageMode: "create", arriving: { busy: false }, pictureComing: false });
     assert.deepEqual([page.held(), page.runs], [null, []]);
   }
+});
+
+function imagesPanel(refs: string[]) {
+  let lost = 0;
+  const { view, answer } = arriving(() => lost++);
+  const page = { refs, control: null as string | null };
+  const scope: Record<string, unknown> = {
+    get arriving() {
+      return view();
+    },
+    referencePlaces: { current: new Map() },
+    setReferenceImages: (next: (prev: string[]) => string[]) => void (page.refs = next(page.refs)),
+    setControlImage: (url: string) => void (page.control = url),
+  };
+  const reads = new Map<string, (url: string) => void>();
+  const read = (name: string) => () => new Promise<string>((resolve) => void reads.set(name, resolve));
+  const land = async (name: string) => {
+    reads.get(name)?.(name);
+    await settled();
+  };
+  return {
+    page,
+    view,
+    answer,
+    land,
+    lost: () => lost,
+    put: (place: number, name: string) => handler<(place: number, read: unknown) => void>(IMAGES, "readReference", scope)(place, read(name)),
+    remove: (place: number) => handler<(place: number) => void>(IMAGES, "removeReference", scope)(place),
+    control: (name: string) => handler<(read: unknown) => void>(IMAGES, "controlOn", scope)(read(name)),
+  };
+}
+
+test("Images: a second picture put into the settings panel is one the page waits for, in its own place", async () => {
+  const { page, view, put, land } = imagesPanel(["", ""]);
+  put(0, "large");
+  put(1, "small");
+  await land("small");
+  assert.deepEqual([page.refs, view().busy], [["", "small"], true]);
+  put(0, "other");
+  await land("large");
+  await land("other");
+  assert.deepEqual([page.refs, view().busy], [["other", "small"], false]);
+});
+
+test("Images: removing a picture from the panel gives up its read and moves the later ones up", async () => {
+  const { page, view, put, remove, land, lost } = imagesPanel(["", "kept", ""]);
+  put(2, "late");
+  remove(1);
+  assert.equal(lost(), 0);
+  put(0, "gone");
+  remove(0);
+  assert.equal(lost(), 1);
+  await land("gone");
+  await land("late");
+  assert.deepEqual([page.refs, view().busy], [["late"], false]);
+});
+
+test("Images: a picture whose place was taken meanwhile replaces nothing", async () => {
+  const { page, put, land } = imagesPanel([""]);
+  put(0, "late");
+  page.refs = ["added"];
+  await land("late");
+  assert.deepEqual(page.refs, ["added", "late"]);
+});
+
+test("Images: a control picture is one the page waits for", async () => {
+  const { page, view, control, land } = imagesPanel([]);
+  control("map");
+  assert.deepEqual([view().busy, view().slots, page.control], [true, ["control"], null]);
+  await land("map");
+  assert.deepEqual([view().busy, page.control], [false, "map"]);
 });
