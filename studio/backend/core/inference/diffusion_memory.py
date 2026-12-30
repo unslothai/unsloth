@@ -3739,6 +3739,16 @@ def _cgroup_capped_capacity(memory: DeviceMemory) -> DeviceMemory:
     )
 
 
+def pool_after_unloading(memory: DeviceMemory) -> DeviceMemory:
+    """The GPU's pool once a media load unloaded what it replaces: a container needs room beside that."""
+    if memory.free_mib is None or not sys.platform.startswith("linux"):
+        return memory
+    from .gpu_residency import media_load_frees_vram_mib
+
+    free = int(memory.free_mib) + sum(media_load_frees_vram_mib().values())
+    return replace(memory, free_mib = min(free, int(memory.total_mib or free)))
+
+
 def unified_capacity_memory(memory: DeviceMemory) -> DeviceMemory:
     """Sets free to total, so models already resident do not shrink the pick."""
     return _cgroup_capped_capacity(_unified_capacity_memory(memory))

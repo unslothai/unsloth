@@ -331,6 +331,26 @@ def test_a_container_with_a_busy_gpu_is_asked_what_the_load_asks(
     assert (message is not None) is refused
 
 
+def test_room_the_outgoing_model_leaves_on_the_gpu_is_not_room_beside_it(monkeypatch, sizes):
+    from core.inference import gpu_residency
+
+    _pc(monkeypatch, ram_gib = 56, pool_gib = 47, ram_free_gib = 54)
+    _busy_gpu(monkeypatch, 34, 47)
+    _target(monkeypatch)
+    monkeypatch.setattr(V, "replaceable_ram_mib", lambda _now: 0)
+    monkeypatch.setattr(gpu_residency, "media_load_frees_vram_mib", lambda: {0: 13 * GIB})
+    assert _before_download("ltx-2", LTX_23, kind = "gguf", file_gb = 22.0) is not None
+
+
+def test_memory_the_outgoing_model_holds_on_the_gpu_is_not_free_ram(monkeypatch, sizes):
+    _pc(monkeypatch, ram_gib = 56, pool_gib = 47, ram_free_gib = 48)
+    _busy_gpu(monkeypatch, 34, 47)
+    _target(monkeypatch)
+    monkeypatch.setattr(V, "replaceable_ram_mib", lambda _now: 0)
+    monkeypatch.setattr(V.VideoBackend, "_outgoing_device_mib", lambda *_a: 6 * GIB)
+    assert _before_download("ltx-2", LTX_23, kind = "gguf", file_gb = 22.0) is not None
+
+
 def test_the_answer_before_a_download_is_never_stricter_than_the_load(
     fake_runtime, monkeypatch, tmp_path
 ):
