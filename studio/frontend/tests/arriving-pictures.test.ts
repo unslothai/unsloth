@@ -126,16 +126,23 @@ function imagesPage(opens: "reference" | "create", extras = 9) {
     initImage: null as string | null,
     refs: [] as string[],
   };
+  // As in React, a change shows after a drawing: at once inside flushSync, else later.
+  const drawn = { ...page };
+  const draw = () => void Object.assign(drawn, page);
+  const change = (next: Partial<typeof page>) => {
+    Object.assign(page, next);
+    setTimeout(draw, 0);
+  };
   const PATH = "features/images/images-page.tsx";
   const scope: Record<string, unknown> = {
     get workflow() {
-      return page.workflow;
+      return drawn.workflow;
     },
     get initImage() {
-      return page.initImage;
+      return drawn.initImage;
     },
     get takesMoreImages() {
-      return page.workflow === "reference" && page.refs.length < extras;
+      return drawn.workflow === "reference" && drawn.refs.length < extras;
     },
     get arriving() {
       return view();
@@ -144,13 +151,16 @@ function imagesPage(opens: "reference" | "create", extras = 9) {
     addedLast: { current: 0 },
     addedLanding: { current: Promise.resolve() },
     sourceLanding: { current: Promise.resolve() },
-    flushSync: (draw: () => void) => draw(),
+    flushSync: (update: () => void) => {
+      update();
+      draw();
+    },
     pictureIdOf: () => undefined,
-    setReferenceImages: (next: (prev: string[]) => string[]) => (page.refs = next(page.refs)),
+    setReferenceImages: (next: (prev: string[]) => string[]) => change({ refs: next(page.refs) }),
     withTypedWords: (open: () => void) => open(),
-    setWorkflow: (tool: string) => (page.workflow = tool),
-    workOn: (url: string) => (page.initImage = url),
-    applyEditSource: (url: string) => Object.assign(page, { initImage: url, workflow: "reference" }),
+    setWorkflow: (tool: string) => change({ workflow: tool }),
+    workOn: (url: string) => change({ initImage: url }),
+    applyEditSource: (url: string) => change({ initImage: url, workflow: "reference" }),
   };
   scope.sourceLanded = handler(PATH, "sourceLanded", scope);
   scope.latestAddSource = { current: handler(PATH, "addSource", scope) };

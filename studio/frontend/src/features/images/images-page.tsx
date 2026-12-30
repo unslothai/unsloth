@@ -3138,8 +3138,10 @@ export function ImagesPage({
       try {
         const kept = await readImageSources(image.id, slots);
         if (epoch !== sourceEpoch.current) return;
-        handleInitChange(kept.init, image.sources?.init?.id);
-        if (kept.references.length > 0) setReferenceImages(kept.references);
+        flushSync(() => {
+          handleInitChange(kept.init, image.sources?.init?.id);
+          if (kept.references.length > 0) setReferenceImages(kept.references);
+        });
         const paint = kept.mask ?? kept.marks;
         if (kept.init && paint) {
           setPendingMask({ image: kept.init, dataUrl: paint, additive: false, marks: layer === "annotate" });
@@ -7299,7 +7301,7 @@ export function ImagesPage({
     do await (seen = sourceLanding.current);
     while (seen !== sourceLanding.current);
   };
-  const addPicture =(source: PictureSource, tool?: WorkflowId) => {
+  const addPicture = (source: PictureSource, tool?: WorkflowId) => {
     const claimed = editRequest.current;
     const before = addedLanding.current;
     addedLanding.current = arriving.pick(
@@ -7317,7 +7319,7 @@ export function ImagesPage({
       .pick("source", source, (dataUrl) => {
         arrived = true;
         if (claimed === editRequest.current)
-          onRead(dataUrl, typeof source === "function" ? undefined : pictureIdOf(source));
+          flushSync(() => onRead(dataUrl, typeof source === "function" ? undefined : pictureIdOf(source)));
       })
       .then(() => {
         if (!arrived && claimed === editRequest.current) addedLast.current = claimed;
