@@ -209,6 +209,7 @@ test("Video: references are numbered in the order picked, also when one between 
         return view();
       },
       referenceLanding: { current: Promise.resolve() },
+      liveInputs: { current: { refusesReferences: false } },
       hasReferenceRoom: true,
       stageReferenceImage: (url: string) => url,
       setReferenceImages: (next: (prev: string[]) => string[]) => void (refs = next(refs)),
@@ -223,6 +224,26 @@ test("Video: references are numbered in the order picked, also when one between 
     await answer("a");
     assert.deepEqual([refs, view().busy], [broken ? ["a", "c"] : ["a", "b", "c"], false]);
   }
+});
+
+test("Video: a reference that arrives after a switch to a model without references is left out", async () => {
+  const { view, answer } = arriving();
+  let refs: string[] = [];
+  const liveInputs = { current: { refusesReferences: false } };
+  const add = handler<(source: unknown) => void>(VIDEO, "addReference", {
+    arriving: view(),
+    referenceLanding: { current: Promise.resolve() },
+    liveInputs,
+    hasReferenceRoom: true,
+    stageReferenceImage: (url: string) => url,
+    setReferenceImages: (next: (prev: string[]) => string[]) => void (refs = next(refs)),
+  });
+  add(file("a"));
+  await answer("a");
+  add(file("late"));
+  liveInputs.current = { refusesReferences: true };
+  await answer("late");
+  assert.deepEqual([refs, view().busy], [["a"], false]);
 });
 
 test("Video: a picture put into the settings panel is one the page waits for", async () => {

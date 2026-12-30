@@ -1674,8 +1674,9 @@ function VideoGenerator({
 
   const supportsContinuation = !hosted && supportsVideoContinuation(status);
   const supportsNegative = hosted ? hosted.supports_negative_prompt : status?.supports_cfg !== false;
-  const liveInputs = useRef({ firstFrame, lastFrame, continuationClip });
-  liveInputs.current = { firstFrame, lastFrame, continuationClip };
+  const refusesReferences = status?.loaded === true && !supportsReferences;
+  const liveInputs = useRef({ firstFrame, lastFrame, continuationClip, refusesReferences });
+  liveInputs.current = { firstFrame, lastFrame, continuationClip, refusesReferences };
   const dropContinuationClip = useCallback((why: string) => {
     if (!liveInputs.current.continuationClip) return;
     setContinuationClip(null);
@@ -1685,13 +1686,13 @@ function VideoGenerator({
     if (status?.loaded && !supportsContinuation) setContinuationClip(null);
   }, [status?.loaded, supportsContinuation]);
   useEffect(() => {
-    if (status?.loaded && !supportsReferences) {
+    if (refusesReferences) {
       setReferenceImages([]);
       setReferenceVideos([]);
       setReferenceAudios([]);
       setCropPictureIndex(null);
     }
-  }, [status?.loaded, supportsReferences]);
+  }, [refusesReferences]);
   useEffect(() => {
     if (!canPickReferenceSize) setReferenceImageSize("match");
   }, [canPickReferenceSize]);
@@ -4696,10 +4697,12 @@ function VideoGenerator({
     const landed = arriving.pick(
       null,
       source,
-      (dataUrl) =>
+      (dataUrl) => {
+        if (liveInputs.current.refusesReferences) return;
         setReferenceImages((prev) =>
           prev.length < 9 && hasReferenceRoom ? [...prev, stageReferenceImage(dataUrl)] : prev,
-        ),
+        );
+      },
       () => before,
     );
     referenceLanding.current = before.then(() => landed);
