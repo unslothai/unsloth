@@ -3015,7 +3015,10 @@ export function ImagesPage({
       },
     [selected, selectedThumb],
   );
-  const arriving = useArrivingPictures();
+  // Generate pressed while a picture is still read: drawn as pressed, with that picture.
+  const [pressedForm, setPressedForm] = useState<GenerateForm | null>(null);
+  const dropPress = useCallback(() => setPressedForm(null), []);
+  const arriving = useArrivingPictures(dropPress);
   const { drop: dropArriving } = arriving;
   const pictureComing = arriving.busy;
   // An added picture lands after the one added before it and after the newest picture to work on.
@@ -6691,7 +6694,7 @@ export function ImagesPage({
   const noModel = status !== null && !status.loaded && !external && !rememberedModel && busy === null;
   const upscaled = workflow === "upscale" && sourceDims ? upscaledSize(sourceDims, upscaleFactor) : null;
   const needsPaint = workflow === "inpaint" && Boolean(initImage) && !maskImage;
-  const generateButton = generateGate({
+  const gateInput = {
     busy,
     presetsHydrated: imagePresets.hydrated,
     loaded: Boolean(status?.loaded),
@@ -6715,7 +6718,10 @@ export function ImagesPage({
           : prompt.trim()
             ? null
             : "",
-  });
+  };
+  const generateButton = generateGate(gateInput);
+  const pressGate = generateGate({ ...gateInput, missing: prompt.trim() ? null : "" });
+  const canPress = pictureComing && pressedForm === null && !pressGate.disabled && pressGate.action === "generate";
   const estimate = useMemo(() => {
     if (detailerOn || controlnetEngaged || workflow === "upscale" || workflow === "extend") return null;
     if (hiresRequest(hires, hiresCapability, workflow) !== undefined) return null;
@@ -7400,6 +7406,7 @@ export function ImagesPage({
   }, [watched, shelved, initSourceId, olderVersion, workflow, handleInitChange]);
   const pickTool = (id: string) => {
     const next = id as WorkflowId;
+    dropPress();
     setWorkflow(next);
     pictureAwaited.current = next !== "create" && !stagePicture;
     const source = initImage ? { id: initSourceId, onStage: stageUpload !== null } : null;
@@ -7657,6 +7664,15 @@ export function ImagesPage({
     const doubled = isSecondClick(startedAt.current, performance.now());
     if (!doubled && !pictureComing && imagePresets.hydrated && prompt.trim()) void handleQueue();
   };
+  const startGenerate = (submitted?: GenerateForm) => {
+    if (starting.current) return;
+    starting.current = true;
+    startedAt.current = performance.now();
+    startRun("image");
+    void handleGenerateWithRecall(submitted).finally(() => {
+      starting.current = false;
+    });
+  };
   const generateNow = () => {
     if (ideas.writing) return;
     if (noModel && !pickInFlight && prompt.trim()) {
@@ -7670,16 +7686,16 @@ export function ImagesPage({
         toast.info("One run at a time with this model. Start the next when this one is ready.", { id: "one-run" });
       return;
     }
+    if (canPress) return setPressedForm(generateForm);
     if (generateButton.disabled || pictureComing) return;
     if (generateButton.action === "queue") return void handleQueue();
-    if (starting.current) return;
-    starting.current = true;
-    startedAt.current = performance.now();
-    startRun("image");
-    void handleGenerateWithRecall().finally(() => {
-      starting.current = false;
-    });
+    startGenerate();
   };
+  useEffect(() => {
+    if (!pressedForm || pictureComing || busy !== null) return;
+    setPressedForm(null);
+    startGenerate({ ...pressedForm, workflow, initImage, initSourceId, maskImage, localizedLayer, referenceImages });
+  });
   const canEnhance = !external && busy === null && Boolean(status?.loaded) && isWorkflowEnabled("upscale", supported);
   const [enhanceQueued, setEnhanceQueued] = useState<{ count: number; batchSize: number } | null>(null);
   const enhanceDraft = async (image: GalleryImage) => {
@@ -8388,7 +8404,7 @@ export function ImagesPage({
                     />
                   </div>
                   <ArrivingNote
-                    note={arriving.note}
+                    note={arriving.note && pressedForm ? `${arriving.note} Your image is made after that.` : arriving.note}
                     onCancel={() => {
                       arriving.drop();
                       sourceLanding.current = Promise.resolve();
@@ -8456,7 +8472,7 @@ export function ImagesPage({
                         )}
                         <RunArrow
                           type="submit"
-                          disabled={generateButton.disabled || ideas.writing || pictureComing}
+                          disabled={(pictureComing ? !canPress : generateButton.disabled) || ideas.writing}
                           label={runLabel}
                           hint={needsPaint ? "Paint an area first" : undefined}
                         />

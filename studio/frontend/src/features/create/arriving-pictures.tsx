@@ -40,8 +40,8 @@ export function arrivingNote(slots: readonly string[]): string | null {
   return slots.length === 1 ? "Reading the picture…" : `Reading ${slots.length} pictures…`;
 }
 
-/** A dropped or replaced read settles at once: nothing waits for it. */
-export function useArrivingPictures() {
+/** A dropped or replaced read settles at once: nothing waits for it. `onLost`: a picture failed, or all were dropped. */
+export function useArrivingPictures(onLost?: () => void) {
   const [slots, setSlots] = useState<readonly string[]>([]);
   const [noted, setNoted] = useState(false);
   const claims = useRef(new Map<string, () => void>());
@@ -56,9 +56,10 @@ export function useArrivingPictures() {
         claims.current.get(key)?.();
         claims.current.delete(key);
       }
+      if (slot === undefined) onLost?.();
       show();
     },
-    [show],
+    [onLost, show],
   );
   const pick = useCallback(
     (
@@ -76,7 +77,7 @@ export function useArrivingPictures() {
         const land = async () => {
           let read: string | null = null;
           await openPicture(source, (dataUrl) => (read = dataUrl), current);
-          if (read === null) return;
+          if (read === null) return void (current() && onLost?.());
           await after?.();
           if (current()) take(read);
         };
@@ -85,7 +86,7 @@ export function useArrivingPictures() {
           settle();
         });
       }),
-    [drop, show],
+    [drop, onLost, show],
   );
   const busy = slots.length > 0;
   useEffect(() => {

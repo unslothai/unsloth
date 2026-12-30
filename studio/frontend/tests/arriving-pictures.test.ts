@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { loadWithStubs } from "./helpers/module-stubs.ts";
-import { handler } from "./helpers/page-code.ts";
+import { effect, handler } from "./helpers/page-code.ts";
 
 type Pick = (
   slot: string | null,
@@ -15,13 +15,13 @@ type Pick = (
 ) => Promise<void>;
 type Hook = { busy: boolean; slots: string[]; note: string | null; pick: Pick; drop: (slot?: string) => void };
 
-function arriving() {
+function arriving(onLost?: () => void) {
   const cells: unknown[] = [];
   let at = 0;
   const reads = new Map<string, (url: string | null) => void>();
   const read = (name: string) => new Promise<string | null>((resolve) => reads.set(name, resolve));
   const { useArrivingPictures, arrivingNote } = loadWithStubs<{
-    useArrivingPictures: () => Hook;
+    useArrivingPictures: (onLost?: () => void) => Hook;
     arrivingNote: (slots: string[]) => string | null;
   }>(new URL("../src/features/create/arriving-pictures.tsx", import.meta.url), {
     react: {
@@ -55,7 +55,7 @@ function arriving() {
   });
   const view = () => {
     at = 0;
-    return useArrivingPictures();
+    return useArrivingPictures(onLost);
   };
   const got: string[] = [];
   const pick = (slot: string | null, source: unknown) =>
@@ -259,4 +259,64 @@ test("Images: a finished picture taken as reference can be cancelled, and one ad
   stage({ id: "gone", read: () => Promise.reject(new Error("404")) });
   await settled();
   assert.deepEqual([page.initImage, view().busy], ["made", false]);
+});
+
+test("a Generate that waits is told when a picture fails or all are cancelled, not when one is replaced", async () => {
+  let lost = 0;
+  const { view, pick, answer } = arriving(() => lost++);
+  void pick("start", file("old"));
+  void pick("start", file("new"));
+  await answer("old", null);
+  await answer("new");
+  assert.equal(lost, 0);
+  void pick(null, file("broken"));
+  await answer("broken", null);
+  assert.equal(lost, 1);
+  void pick(null, file("slow"));
+  view().drop();
+  await answer("slow", null);
+  assert.equal(lost, 2);
+});
+
+test("Images: Generate pressed while a picture is read draws once, as pressed, with that picture", () => {
+  const drawn: unknown[] = [];
+  const page: Record<string, unknown> = {
+    pressedForm: { prompt: "a red kite", steps: 4, workflow: "create", initImage: null, referenceImages: [] },
+    prompt: "the next one",
+    pictureComing: true,
+    busy: null,
+    workflow: "reference",
+    initImage: "photo",
+    initSourceId: "id",
+    maskImage: null,
+    localizedLayer: null,
+    referenceImages: ["second"],
+    setPressedForm: (next: unknown) => (pressed = next),
+    startGenerate: (form: unknown) => drawn.push(form),
+  };
+  let pressed = page.pressedForm;
+  const draw = () => {
+    page.pressedForm = pressed;
+    effect("features/images/images-page.tsx", "if (!pressedForm || pictureComing", page)();
+  };
+  draw();
+  page.pictureComing = false;
+  page.busy = "unloading";
+  draw();
+  assert.deepEqual(drawn, []);
+  page.busy = null;
+  draw();
+  draw();
+  assert.deepEqual(drawn, [
+    {
+      prompt: "a red kite",
+      steps: 4,
+      workflow: "reference",
+      initImage: "photo",
+      initSourceId: "id",
+      maskImage: null,
+      localizedLayer: null,
+      referenceImages: ["second"],
+    },
+  ]);
 });
