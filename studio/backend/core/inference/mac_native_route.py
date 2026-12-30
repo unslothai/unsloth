@@ -81,6 +81,12 @@ _LISTED_GGUFS_MAC = _LISTED_GGUFS + (
     "unsloth/FLUX.1-Kontext-dev-GGUF",
     "unsloth/FLUX.2-dev-GGUF",
 )
+# MiniMax-H3 has its own check of the computer: it can read its weights from the disk.
+_LISTED_VIDEO_GGUFS_MAC = (
+    "unsloth/Wan2.2-TI2V-5B-GGUF",
+    "unsloth/LTX-2.3-GGUF",
+    "unsloth/LTX-2.5-GGUF",
+)
 
 _GGUF_BYTES: dict[tuple[str, str], int] = {}
 
@@ -276,6 +282,14 @@ def _mlx_draws(fam: DiffusionFamily) -> bool:
     return mlx_selection(fam, model_kind = "gguf", gguf_filename = "model-Q4_K_M.gguf")[0]
 
 
+def _largest_that_loads(loads: Any, total_mib: int) -> float:
+    low, high = 0, total_mib
+    while high - low > 16:
+        middle = (low + high) // 2
+        low, high = (middle, high) if loads(middle) else (low, middle)
+    return round(low / 1024, 2)
+
+
 def largest_gguf_gib() -> dict[str, float]:
     """Per repo, the largest picture GGUF that a load accepts here. 0: none."""
     from core.inference import diffusion_memory as dm
@@ -311,10 +325,44 @@ def largest_gguf_gib() -> dict[str, float]:
             (engine and _native_holds(fam, base, mib << 20, target, best))
             or not _outgrows(fam, base, mib << 20, target, best)
         )
-        low, high = 0, total
-        while high - low > 16:
-            middle = (low + high) // 2
-            low, high = (middle, high) if loads(middle) else (low, middle)
-        found[repo.lower()] = round(low / 1024, 2)
+        found[repo.lower()] = _largest_that_loads(loads, total)
     _LARGEST[key] = found
     return found
+
+
+def largest_video_gguf_gib() -> dict[str, float]:
+    """As above for the video GGUFs on a Mac, from the check a load makes before its download."""
+    from core.inference import diffusion_memory as dm
+    from core.inference.video import get_video_backend
+    from core.inference.video_families import detect_video_family
+
+    total, _free = dm._system_memory_mib()
+    if resolve_diffusion_device_target().backend != "mps" or total is None:
+        return {}
+    key = ("video", total, dm._metal_working_set_mib()[0])
+    if key not in _LARGEST:
+        backend = get_video_backend()
+        found = {}
+        for repo in _LISTED_VIDEO_GGUFS_MAC:
+            fam = detect_video_family(repo)
+            if fam is None:
+                continue
+            loads = lambda mib: (  # noqa: E731
+                backend._shortfall_before_download(
+                    fam,  # noqa: B023
+                    kind = "gguf",
+                    base = fam.base_repo,  # noqa: B023
+                    scheme = None,
+                    checkpoint_bytes = mib << 20,
+                    transformer_bytes = 0,
+                    text_encoder_quant = None,
+                    memory_mode = None,
+                    gpu_ordinal = None,
+                    hf_token = None,
+                    ltx25_dev = False,
+                )
+                is None
+            )
+            found[repo.lower()] = _largest_that_loads(loads, total)
+        _LARGEST[key] = found
+    return _LARGEST[key]

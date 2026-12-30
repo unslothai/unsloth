@@ -457,3 +457,24 @@ def test_a_refused_file_names_the_size_that_loads(mac, monkeypatch):
         assert "lower quant" not in message
     monkeypatch.setattr(route, "_LARGEST", {(8192, WORKING_SET[8]): {}})
     assert "a lower quant of the main model will not fit" in refused(KLEIN_4B)
+
+
+@pytest.mark.parametrize(
+    "gb, wan, ltx25", [(8, False, False), (24, False, False), (32, True, False)]
+)
+def test_the_video_page_learns_which_files_load(mac, monkeypatch, gb, wan, ltx25):
+    import core.inference.video as video
+    from core.inference import mac_native_route as route
+
+    mac(gb)
+    answer = lambda *_a, **_k: _target()  # noqa: E731
+    monkeypatch.setattr(video, "resolve_diffusion_device_target", answer)
+    monkeypatch.setattr(route, "_LARGEST", {})
+    limits = route.largest_video_gguf_gib()
+    # Sizes of the Q4_K_M and UD-Q4_K_XL files, GiB.
+    assert (3.2 <= limits["unsloth/wan2.2-ti2v-5b-gguf"]) is wan
+    assert (13.0 <= limits["unsloth/ltx-2.5-gguf"]) is ltx25
+    assert limits["unsloth/ltx-2.3-gguf"] < 13.2
+    assert "unsloth/minimax-h3-gguf" not in limits
+    mac(gb, backend = "cuda")
+    assert route.largest_video_gguf_gib() == {}
