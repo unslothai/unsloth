@@ -405,6 +405,7 @@ import {
 } from "@/lib/diffusion-route-search";
 import { createMediaLoadToast } from "@/lib/media-load-toast";
 import { type RunProgress, createRunProgress, useRunProgress } from "@/lib/run-progress";
+import { showSlowerNotice } from "@/lib/slower-notice-toast";
 import { toast } from "@/lib/toast";
 import { ejectWithToast } from "@/lib/media-eject";
 import { useLoadAnywayPrompt } from "@/components/load-anyway-dialog";
@@ -3911,6 +3912,7 @@ export function ImagesPage({
             duration: 15000,
           });
         }
+        showSlowerNotice("Pictures take longer on this computer", loaded);
         if (loaded.processor_notice) {
           toast.warning("Graphics card not used", {
             description: loaded.processor_notice,
@@ -7635,13 +7637,14 @@ export function ImagesPage({
   const addPicture = (source: PictureSource, tool?: WorkflowId) => {
     const claimed = editRequest.current;
     const before = addedLanding.current;
-    addedLanding.current = arriving.pick(
+    const landed = arriving.pick(
       null,
       source,
       // Drawn at once, so the next one sees this one in place.
       (dataUrl) => flushSync(() => latestAddSource.current(dataUrl, pictureIdOf(source), { claimed, from: workflow, tool })),
       () => before.then(sourceLanded),
     );
+    addedLanding.current = before.then(() => landed);
   };
   const readSource = (source: PictureSource | (() => Promise<string>), onRead: (dataUrl: string, galleryId?: string) => void) => {
     const claimed = ++editRequest.current;

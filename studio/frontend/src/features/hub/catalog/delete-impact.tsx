@@ -57,6 +57,7 @@ export function useLocalDeletePlan(
   open: boolean,
   path: string | null | undefined,
   id?: string,
+  trained?: boolean,
 ): LocalDeleteQuestion {
   const asked = open && Boolean(path);
   const [plan, setPlan] = useState<LocalDeletePlan | null>(null);
@@ -64,7 +65,7 @@ export function useLocalDeletePlan(
     setPlan(null);
     if (!asked || !path) return;
     let cancelled = false;
-    fetchLocalDeletePlan(path, id)
+    fetchLocalDeletePlan(path, id, trained)
       .catch((err: unknown) => ({
         file_count: 0,
         size_bytes: 0,
@@ -81,7 +82,7 @@ export function useLocalDeletePlan(
     return () => {
       cancelled = true;
     };
-  }, [asked, path, id]);
+  }, [asked, path, id, trained]);
   return { plan, blocked: asked && (!plan || Boolean(plan.refusal)) };
 }
 
@@ -123,6 +124,27 @@ export function LocalDeletePlanSummary({ plan, blocked }: LocalDeleteQuestion) {
           {kept}
         </span>
       )}
+    </span>
+  );
+}
+
+export function ForeignFilesNote({ path }: { path: string | null | undefined }) {
+  const t = useT();
+  const { foreign, foreign_count = 0 } = useLocalDeletePlan(true, path, undefined, true).plan ?? {};
+  if (!foreign?.length) return null;
+  const names = foreign
+    .map(([name, count]) => {
+      if (count === null) return name;
+      if (count === 1) return t("composerModelPicker.deleteImpact.foreignFolderOne", { name });
+      return t("composerModelPicker.deleteImpact.foreignFolder", { name, count });
+    })
+    .join(", ");
+  const count = foreign_count - foreign.length;
+  return (
+    <span className="late-line-shield mt-2 block break-words text-ui-12p5 text-foreground" data-testid="delete-foreign">
+      {t("composerModelPicker.deleteImpact.foreign", {
+        names: count > 0 ? t("composerModelPicker.deleteImpact.foreignMore", { names, count }) : names,
+      })}
     </span>
   );
 }

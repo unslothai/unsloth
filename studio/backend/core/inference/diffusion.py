@@ -45,6 +45,7 @@ from core._torchao_stub import (
     install_torchao_windows_rocm_stub,
     install_xformers_windows_rocm_stub,
 )
+from core._triton_guard import slower_status
 from hub.utils.hf_cache_state import blob_bytes_present, incomplete_blob_hash
 from hub.utils.hf_errors import modelscope_missing
 from hub.utils.hf_tokens import normalize_token
@@ -25647,6 +25648,7 @@ class DiffusionBackend:
             "zimage_cfg_split": zimage_cfg_split_status(state.pipe),
             "resolved": resolved,
             "load_notice": getattr(state, "load_notice", None),
+            **slower_status(),
             "generation_defaults": _state_generation_defaults(state),
             "generation_defaults_from_header": _header_names_model(state),
             "workflows": _state_workflows(state),

@@ -7709,6 +7709,14 @@ class DiffusionStatusResponse(BaseModel):
         None,
         description = "What to tell the user about the last load: a damaged model file it did not use (null when none)",
     )
+    slower_notice: Optional[str] = Field(
+        None,
+        description = "Why the loaded model runs uncompiled and slower, and what to install (null when it does not)",
+    )
+    slower_command: Optional[str] = Field(
+        None,
+        description = "The install command in slower_notice (null when it has none)",
+    )
     processor_notice: Optional[str] = Field(
         None,
         description = "Why the loaded model runs on the processor of a computer with a graphics card (null when it does not)",
@@ -9893,6 +9901,14 @@ class VideoStatusResponse(BaseModel):
     load_notice: Optional[str] = Field(
         None,
         description = "What to tell the user about the last load: a damaged model file it did not use (null when none)",
+    )
+    slower_notice: Optional[str] = Field(
+        None,
+        description = "Why the loaded model runs uncompiled and slower, and what to install (null when it does not)",
+    )
+    slower_command: Optional[str] = Field(
+        None,
+        description = "The install command in slower_notice (null when it has none)",
     )
     processor_notice: Optional[str] = Field(
         None,

@@ -57,6 +57,7 @@ from loggers import get_logger
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 from utils.native_parts import is_installed
 
+from .._triton_guard import slower_status
 from .diffusion_int8_attention import annotate_resolved as int8_annotate_resolved
 from .diffusion_int8_cutlass_preraced import video_load_scope as preraced_video_load_scope
 from .diffusion_int8_attention import resolve_policy as int8_attention_policy
@@ -147,7 +148,6 @@ from .diffusion_device import (
     pin_cuda_ordinal,
     placed_cuda_ordinal,
     auto_cuda_ordinal_for_load,
-    refuse_card_older_than_engine,
     refuse_card_without_torch_kernels,
     resolve_diffusion_device_target,
     resolve_selected_cuda_ordinal,
@@ -985,7 +985,8 @@ def assert_video_precision_available(
         # H3 GGUFs run on sd.cpp, which brings its own kernels.
         refuse_card_without_torch_kernels(gpu_ordinal)
     else:
-        refuse_card_older_than_engine(gpu_ordinal)
+        from .sd_cpp_backend import refuse_card_without_a_build
+        refuse_card_without_a_build(gpu_ordinal)
     from .diffusion_nvfp4_flag import refuse_disabled_nvfp4
 
     refuse_disabled_nvfp4(
@@ -10411,8 +10412,9 @@ class VideoBackend:
                 or video_sd_cpp.takes_gpu_pick()
                 else None
             )
-            if video_sd_cpp.takes_gpu_pick():
-                refuse_card_older_than_engine(gpu_ordinal)
+        if gpu_ids and video_sd_cpp.takes_gpu_pick():
+            from .sd_cpp_backend import refuse_card_without_a_build
+            refuse_card_without_a_build(gpu_ordinal)
         gpu_ordinals = (
             resolve_selected_cuda_ordinals(gpu_ids)
             if gpu_ids
@@ -11643,7 +11645,7 @@ class VideoBackend:
         )
         accelerator = preferred_accelerator(requested_accelerator, selected_card)
         if accelerator != requested_accelerator and not cuda_build_lacks_card(
-            requested_accelerator
+            requested_accelerator, selected_card
         ):
             logger.warning(
                 "video.sd_cpp_accelerator_recorded_fallback: using the %s stable-diffusion.cpp build, "
@@ -11770,6 +11772,12 @@ class VideoBackend:
         # The class too: two builds can both enumerate a GPU, so the boolean re-vet cannot tell them apart.
         if decided_accelerator is _UNREAD_ACCELERATOR:
             decided_accelerator = _installed_accelerator_of(binary)
+        if (
+            card_notice is None
+            and native_device != "cpu"
+            and cuda_build_lacks_card(decided_accelerator, selected_card)
+        ):
+            card_notice = processor_notice("cuda", binary, selected_card, what = "clips")
         if cancel_event.is_set():
             raise RuntimeError(VIDEO_CANCELLED_MSG)
 
@@ -11831,6 +11839,7 @@ class VideoBackend:
             sd_cpp_accelerator_device_verdict,
             sd_cpp_binary_vets_for_h3,
             sd_cpp_device_named,
+            vulkan_twin_on_bus,
         )
         from .sd_cpp_engine import is_managed_binary
 
@@ -11882,6 +11891,8 @@ class VideoBackend:
                 if native_device == "cpu"
                 else sd_cpp_device_name_for_ordinal(binary, native_ordinal)
             )
+            if native_device_name is None:
+                native_device_name = vulkan_twin_on_bus(binary, native_ordinal)
             if native_device_name is None and native_ordinal is not None:
                 # `Vulkan0` is not a physical index; pin by card name instead.
                 selected_name, selected_position = _physical_card_name(native_ordinal)
@@ -12261,9 +12272,9 @@ class VideoBackend:
                         speed_mode = SPEED_MAX if h3_sage else SPEED_OFF,
                         processor_notice = card_notice,
                         engine_build = (
-                            video_sd_cpp.engine_build(binary)
+                            video_sd_cpp.engine_build(binary, selected_card)
                             if native_device == "vulkan"
-                            else engine_build_info(requested_accelerator, binary)
+                            else engine_build_info(requested_accelerator, binary, selected_card)
                         ),
                         resolved = build_resolved_record(
                             {
@@ -24792,6 +24803,7 @@ class VideoBackend:
             "request_prefetch": request_prefetch_status(getattr(state, "pipe", None)),
             "resolved": resolved,
             "load_notice": getattr(state, "load_notice", None),
+            **({} if getattr(state, "engine", None) == "sd_cpp" else slower_status()),
             "processor_notice": getattr(state, "processor_notice", None),
             "engine_build": getattr(state, "engine_build", None),
         }
