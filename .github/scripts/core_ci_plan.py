@@ -127,6 +127,7 @@ def check(name: str, workflow: str, pyproject: str) -> list[str]:
 
 
 def zoo_inputs(event: str, changed: list[str]) -> set[str]:
+    """The ZOO_SUITE_INPUTS a run may change; all of them when it is not a pull request."""
     if event != "pull_request" or not changed:
         return set(ZOO_SUITE_INPUTS)
     return {
@@ -141,6 +142,7 @@ ZOO_ANSWERS = {
     "--zoo-suite": bool,
     # zoo_ci_plan.py can pick the test files: nothing but unsloth/ changes.
     "--zoo-affected": lambda inputs: inputs == {"unsloth/"},
+    # The llama.cpp build imports unsloth_zoo alone.
     "--llama-cpp": lambda inputs: bool(inputs - {"unsloth/"}),
 }
 

@@ -2,6 +2,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+"""Runs unsloth_zoo test files from its checkout, each in a process of its own (tests/_shared/file_processes.py).
+
+``python zoo_files.py FILE...`` or, for a whole shard, ``python zoo_files.py --shard 1/2``."""
+
 import sys
 import tempfile
 import types
@@ -15,6 +19,7 @@ import pytest_file_shard  # noqa: E402
 from zoo_ci_plan import SERIAL  # noqa: E402
 
 ARGS = ["-q", "-rs", "--tb=short"]
+# Needs a GPU; the full suite leaves it out too.
 ARGS += [
     "--deselect",
     "tests/test_unsloth_zoo_lora_merge.py::test_merge_lora_moves_cpu_inputs_to_active_device",

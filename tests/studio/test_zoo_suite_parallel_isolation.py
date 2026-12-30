@@ -236,6 +236,7 @@ def test_a_selection_runs_in_the_core_job_only_when_it_is_short() -> None:
 
 
 def test_every_zoo_file_is_collected_by_the_zoo_job() -> None:
+    """The Core jobs no longer collect unsloth_zoo's tests only to look for import errors."""
     assert "--collect-only" not in WORKFLOW.read_text(encoding = "utf-8")
     assert " tests/ " in _zoo_parallel() and "-k " not in _zoo_parallel()
 

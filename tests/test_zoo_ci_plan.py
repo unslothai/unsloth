@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+"""zoo_ci_plan.py must name every unsloth_zoo test file a change can affect, and all when it cannot tell."""
+
 import gzip
 import json
 import os
@@ -58,6 +60,7 @@ def _commit(repo, files):
 
 @pytest.fixture
 def run(tmp_path, monkeypatch):
+    """run(change, zoo_change, **record) plans a pull request; the record is of the state before both."""
     repo, zoo, parts, records = (tmp_path / n for n in ("repo", "zoo", "parts", "records"))
     for folder, files in ((repo, UNSLOTH), (zoo, ZOO)):
         folder.mkdir()
@@ -65,7 +68,7 @@ def run(tmp_path, monkeypatch):
         _commit(folder, files)
     monkeypatch.setattr(shared, "REPO", repo)
     monkeypatch.setattr(shared, "Git", shared.Git)  # merge() replaces it
-    monkeypatch.setattr(plan, "MOST", 1.1)
+    monkeypatch.setattr(plan, "MOST", 1.1)  # three files are soon most of the suite
     monkeypatch.setattr(shared, "_trigger_paths", lambda suite: ["unsloth/**"])
     empty = {k: [] for k in ("ran", "modules", "reads", "lists", "source", "imports")}
     for setup in (OLD, NEW):
@@ -160,13 +163,14 @@ def test_a_function_no_test_ran_runs_nothing(run):
         {"unsloth/fixes.py": UNSLOTH["unsloth/fixes.py"].replace("return 1", "return 2")},
         {"unsloth/__init__.py": UNSLOTH["unsloth/__init__.py"] + "import missing\n"},
         {"unsloth/data.json": "{}"},
+        # unsloth_zoo reads it by name.
         {"unsloth/fixes.py": UNSLOTH["unsloth/fixes.py"].replace("def lazy", "def lazy2")},
     ],
     ids = ["run by import", "import statement", "not python", "used by the package"],
 )
 def test_what_every_test_depends_on_runs_the_full_suite(run, change):
     out = run(change)
-    if out["zoo_suite"] == "affected":
+    if out["zoo_suite"] == "affected":  # MOST is off here
         assert _named(out) == {SAVES, FIXES, ALONE}
     else:
         assert out == {"zoo_suite": "true", "inside": "{}", "jobs": "[]"}

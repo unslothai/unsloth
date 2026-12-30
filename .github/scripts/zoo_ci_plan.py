@@ -2,6 +2,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+"""Plans the unsloth_zoo test files a change of unsloth/ can affect, for each version setup by itself.
+
+The rules are those of distributed_ci_plan.py. What the record does not cover, or any error, runs everything."""
+
 from __future__ import annotations
 
 import collections
@@ -21,17 +25,17 @@ import core_ci_plan  # noqa: E402
 import distributed_ci_plan as shared  # noqa: E402
 
 WORKERS = 4
-START_SECONDS = 60
+START_SECONDS = 60  # pytest and its workers import torch, transformers, TRL and unsloth
 UNKNOWN_SECONDS = 60
 INSIDE_MINUTES = 8  # up to this the Core job of the same setup runs them; it has the environment
-SHARDS = 2
+SHARDS = 2  # the full suite's
 JOB_MINUTES = 40
 MOST = 0.6  # of the suite's time; above it the full shards run
 SERIAL = re.compile(
     r"tests/test_hf_xet_fallback\.py"
 )  # zoo_files.py runs it alone: it measures times
 KINDS = ("ran", "modules", "reads", "lists", "source", "programs")
-SKIPPED = "skipped on this host"
+SKIPPED = "skipped on this host"  # zoo_ran_record.py writes it
 # Also in a string that is code. Not f"unsloth.models.{name}": the record has that load.
 START = r"(?:^|\\n|[\"'])[ \t]*"
 IMPORT = re.compile(START + r"from\s+unsloth((?:\.\w+)*)\s+import\s+(\([^)]*\)|[^\n#]+)", re.M)
@@ -39,6 +43,8 @@ NAMED = re.compile(START + r"(?:import\s+)?unsloth((?:\.\w+)+)(?=[ \t]*(?:[\"'#\
 
 
 class Git(shared.Git):
+    """unsloth/ from this repository, tests/ from the unsloth_zoo checkout at both commits."""
+
     def __init__(self, zoo):
         super().__init__()
         self.zoo, self._tests = Path(zoo), None
@@ -70,10 +76,12 @@ class Git(shared.Git):
         return super().run(*args)
 
     def changed(self, base: str, head: str) -> list:
+        # core_ci_plan.ZOO_SUITE_INPUTS answers for everything outside unsloth/.
         return [row for row in super().changed(base, head) if row[0].startswith("unsloth/")]
 
 
 def mentions(zoo, tree: dict) -> dict:
+    """{file of unsloth/: {file of the unsloth_zoo package that names it: (the names it can take from there, those it imports, a hash of its text)}}"""
     modules = {}
     for path in tree:
         if path.startswith("unsloth/") and path.endswith(".py"):
@@ -107,7 +115,7 @@ def mentions(zoo, tree: dict) -> dict:
 
 
 def _uses(by_zoo: dict) -> dict:
-    """Keyed by hash: a changed zoo file's uses of a module count as new."""
+    """With the hash: code that is changed may call another of the names it imported before."""
     return {
         path: {
             f"{source}@{digest} {name}"
@@ -124,7 +132,7 @@ class Record(shared.Record):
         self.by_zoo, self.imports = by_zoo, imports
 
     def named(self, name: str, path: str) -> set:
-        """A value unsloth_zoo reads from an unsloth module shows in no recording; a load does."""
+        """A value that unsloth_zoo itself reads from a module of unsloth shows in no recording; a load does."""
         for source, (names, *_) in self.by_zoo.get(path, {}).items():
             if name in names and not self.imports(path, name):
                 raise shared.Everything(f"{source} uses {name} of {path}")
@@ -132,6 +140,7 @@ class Record(shared.Record):
 
 
 def affected(git: Git, base: str, head: str, data: dict) -> set:
+    """The test files to run in the setup of the record, or shared.Everything."""
     now = git.tests()
     current = {path for path in now if re.search(r"/test_[^/]*\.py$", path)}
     words = {
@@ -141,6 +150,7 @@ def affected(git: Git, base: str, head: str, data: dict) -> set:
     stems = {shared._module(path) for path in git.tree(head) if path.startswith("unsloth/")}
 
     def imports(path, name):
+        """Whether the name is a module there, not a value: the record shows who loads a module."""
         units = [git.units(git.tree(commit).get(path)) for commit in (base, head)]
         return name in stems and not any(
             kind + name in unit for unit in units for kind in ("f:", "c:", "s:")
@@ -174,6 +184,7 @@ def minutes(files, seconds: dict) -> float:
 
 
 def split(files: set, seconds: dict) -> list:
+    """Whole files, the longest first, in as few jobs as JOB_MINUTES allows and no more than the full suite's."""
     count = min(SHARDS, max(1, math.ceil(minutes(files, seconds) / JOB_MINUTES - 0.25)))
     jobs = [[0.0, i, []] for i in range(count)]
     for path in sorted(files, key = lambda path: (-seconds.get(path, UNKNOWN_SECONDS), path)):
@@ -193,6 +204,7 @@ def combos(exclude: str) -> list:
 
 
 def load(path: Path, versions: dict) -> dict:
+    """The record, if it may be used."""
     if not path.is_file():
         raise shared.Everything("no record")
     with gzip.open(path, "rt", encoding = "utf-8") as f:
@@ -214,6 +226,7 @@ def plan(
     head: str = "HEAD",
     versions_of = None,
 ) -> dict:
+    """zoo_suite: "true" runs the full shards; "affected" what `inside` (per setup) and `jobs` name."""
     git, inside, jobs, whole = Git(zoo), {}, [], 0
     setups = combos(exclude)
     versions = versions_of or _versions()
@@ -287,6 +300,7 @@ def join(setups: list) -> None:
 
 
 def merge(folder: str, zoo: str, out: str) -> None:
+    """Joins FOLDER/<setup>/*.json.gz, one of each shard, with its *.versions.json."""
     shared.Git = lambda: Git(zoo)
     Path(out).mkdir(parents = True, exist_ok = True)
     git = Git(zoo)
@@ -319,7 +333,7 @@ def main(argv: list) -> int:
     try:
         with contextlib.redirect_stdout(sys.stderr):  # stdout is the job's output
             out = plan(*argv[2:])
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 - any failure runs every test
         print(
             f"::warning::running the whole unsloth_zoo suite: {type(e).__name__}: {e}",
             file = sys.stderr,
