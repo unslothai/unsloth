@@ -105,7 +105,7 @@ const { StoryStage } = loadWithStubs<{ StoryStage: (props: any) => unknown }>(
         getState: () => ({ refresh: async () => undefined }),
       }),
     },
-    "@/features/create": { RunArrow: "RunArrow" },
+    "@/features/create": { RunArrow: "RunArrow", useCreateView: { getState: () => ({ dictating: false }) } },
     "../simple/box": { Getting: "Getting" },
     "../simple/look": { ...looks, colourAt: () => "", SmallButton: "SmallButton" },
     "./story-add": storyAdd,
@@ -195,6 +195,31 @@ const until = async (phase: string) => {
   for (let i = 0; i < 400 && run.useStoryRun.getState().phase !== phase; i += 1) await new Promise((go) => setTimeout(go, 1));
   assert.equal(run.useStoryRun.getState().phase, phase);
 };
+
+function shortcut(view: ReturnType<typeof open>, modifier: "ctrlKey" | "metaKey") {
+  const button = view.find("RunArrow")[0].props;
+  assert.equal(button.disabled, false);
+  if (button.ref) button.ref.current = { click: button.onClick };
+  const editor = field(view).props;
+  let prevented = false;
+  const { value } = editor;
+  const currentTarget = { value, selectionStart: value.length, selectionEnd: value.length };
+  const event = { key: "Enter", [modifier]: true, currentTarget, preventDefault: () => { prevented = true; } };
+  document.execCommand = () => assert.fail("A shortcut must not insert a speaker");
+  editor.onKeyDown({ ...event, nativeEvent: { isComposing: true } });
+  assert.equal(prevented, false);
+  editor.onKeyDown({ ...event, nativeEvent: { isComposing: false } });
+  assert.equal(prevented, true);
+}
+
+test("modified Enter in the podcast script runs the Read action without adding a speaker", async () => {
+  const { shown, view } = await page("");
+  await write(view, SHOW);
+  shortcut(view, "ctrlKey");
+  await until("done");
+  assert.equal(shown.text, SHOW);
+  assert.equal(run.useStoryRun.getState().job?.kind, "talk");
+});
 
 test("a story that stopped is still there after something else was written", async () => {
   const { shown, voices, press, has, write, view } = await page(SHOW);
@@ -316,14 +341,16 @@ test("a pasted long story and a short one are read at once", async (t) => {
   view.close();
 });
 
-test("Read takes the last letters of a long story along", async (t) => {
+for (const action of ["Read", "Cmd+Enter"]) test(`${action} takes the last letters of a long story along`, async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { shown, view } = await page(LONG);
   await pen(view, "Edit text");
   await write(view, `${LONG}Zoe: The very last line.`);
-  view.find("RunArrow")[0].props.onClick();
+  if (action === "Read") view.find("RunArrow")[0].props.onClick();
+  else shortcut(view, "metaKey");
   await view.settle();
   await view.settle();
+  assert.ok(run.useStoryRun.getState().job);
   assert.equal(run.useStoryRun.getState().job?.text, shown.text);
   assert.match(shown.text, /The very last line/);
   view.close();

@@ -74,6 +74,7 @@ from core.training.low_precision import (
     low_precision_module_counts,
     write_base_precision_note,
 )
+from utils.audio_tokens import _reset_english_only_whisper_prefix
 from utils.datasets.audio_decode import ensure_audio_decoding
 from utils.datasets.audio_rows import (
     ArrowRows,
@@ -358,14 +359,17 @@ def _drop_hf_stdout_callbacks(trainer) -> None:
 _FORCED_16BIT_AUDIO_TYPES = frozenset({"csm", "whisper", "bicodec", "dac"})
 
 
-def _reset_english_only_whisper_prefix(processor):
-    """English-only Whisper (eos 50256) must get no language or task token, or transcripts shift."""
-    tokenizer = getattr(processor, "tokenizer", None)
-    if getattr(tokenizer, "eos_token_id", None) != 50256:
-        return False
-    tokenizer.language = tokenizer.task = None
-    tokenizer.set_prefix_tokens()
-    return True
+def _save_whole_processor(trainer, processor):
+    """A full checkpoint has no base model to take its tokenizer from. As `processing_class` it would make
+    Trainer rewrite the special tokens in the model's config."""
+    save = trainer._save
+
+    def save_with_processor(output_dir = None, state_dict = None):
+        save(output_dir, state_dict)
+        if trainer.args.should_save:
+            processor.save_pretrained(output_dir or trainer.args.output_dir)
+
+    trainer._save = save_with_processor
 
 
 def _audio_vlm_auto_model_kwargs(multimodal: bool) -> dict:
@@ -2573,6 +2577,7 @@ class UnslothTrainer:
         modules_to_save: list = None,
         random_state: int = 3407,
         use_pissa: bool = False,
+        auto_vision_targets: bool | None = None,
     ) -> bool:
         try:
             if self.model is None:
@@ -2653,7 +2658,8 @@ class UnslothTrainer:
                     use_pissa = use_pissa,
                 )
 
-            # LoRA/QLoRA. "all-linear" is a PEFT keyword targeting every linear layer.
+            if auto_vision_targets is None:
+                auto_vision_targets = not target_modules
             if isinstance(target_modules, list) and "all-linear" in target_modules:
                 if len(target_modules) == 1:
                     target_modules = "all-linear"
@@ -2776,6 +2782,13 @@ class UnslothTrainer:
                 logger.info(f"  - Finetune language layers: {finetune_language_layers}")
                 logger.info(f"  - Finetune attention modules: {finetune_attention_modules}")
                 logger.info(f"  - Finetune MLP modules: {finetune_mlp_modules}\n")
+                # Studio's text defaults miss vision projections like qkv and proj.
+                if (
+                    auto_vision_targets
+                    and isinstance(target_modules, list)
+                    and set(target_modules) == set(_STUDIO_DEFAULT_TARGETS)
+                ):
+                    target_modules = None
 
                 self.model = FastVisionModel.get_peft_model(
                     self.model,
@@ -5119,6 +5132,8 @@ class UnslothTrainer:
                     trainer_kwargs["eval_dataset"] = eval_dataset
 
                 self.trainer = Seq2SeqTrainer(**trainer_kwargs)
+                if getattr(self, "_full_finetuning", False):
+                    _save_whole_processor(self.trainer, self.tokenizer)
                 _route_loraplus(self.trainer, training_args.get("loraplus_lr_ratio"))
                 self.trainer.add_callback(self._create_progress_callback())
                 self._attach_early_stopping(training_args)

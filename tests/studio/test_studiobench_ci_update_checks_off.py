@@ -13,6 +13,7 @@ REPO = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO / ".github" / "workflows"
 SWITCH = "UNSLOTH_DISABLE_UPDATE_CHECK"
 _BROWSER = re.compile(r"playwright install|-m studiobench|studiobench\.")
+_DRIVES = re.compile(r"python3? \S*playwright_\w+\.py|run-studio-[\w-]*(?:browser|lane)\.sh")
 KNOWN = {
     ("studio-ui-smoke.yml", "ui-smoke"),
     ("studio-windows-ui-smoke.yml", "ui-smoke"),
@@ -46,7 +47,10 @@ def test_every_browser_job_turns_update_checks_off(key):
     workflow, name = key
     job = _browser_jobs()[key]
     env = job.get("env") or {}
-    assert str(env.get(SWITCH)) == "1", (
+    drivers = [s for s in job.get("steps") or [] if _DRIVES.search(str(s.get("run", "")))]
+    # A job that also runs API phases sets it only where a browser runs, so those keep the check.
+    own = drivers and all(str((s.get("env") or {}).get(SWITCH)) == "1" for s in drivers)
+    assert str(env.get(SWITCH)) == "1" or own, (
         f"{workflow} job {name!r} drives a browser without {SWITCH}=1, so a release published "
         "mid-run can put an update card over the controls its scripts click"
     )

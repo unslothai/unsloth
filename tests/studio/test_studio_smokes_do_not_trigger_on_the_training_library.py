@@ -11,11 +11,9 @@ REPO = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO / ".github" / "workflows"
 
 STUDIO_SMOKES = (
-    "studio-api-smoke.yml",
     "studio-inference-smoke.yml",
     "studio-ui-smoke.yml",
     "studio-update-smoke.yml",
-    "studio-windows-api-smoke.yml",
     "studio-windows-inference-smoke.yml",
     "studio-windows-ui-smoke.yml",
     "studio-mac-ui-smoke.yml",

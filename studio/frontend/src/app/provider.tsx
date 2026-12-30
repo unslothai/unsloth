@@ -1027,6 +1027,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
       force: true,
       // The open page's beforeLoad will not rerun, so it asks for detection here.
       detectHardware: routeNeedsHardware(pathnameRef.current),
+      confirmTorch: true,
     }).catch(() => undefined);
   }, [status, desktopAuthReady]);
 

@@ -1787,7 +1787,7 @@ def _audio_cpp_repo_audio_type(
         model = audio_cpp_models.resolve(name, None, hf_token, network = not offline)
     except Exception:  # noqa: BLE001 - unknown, not "not audio.cpp"
         return None
-    if model is None:
+    if model is None or audio_cpp_models.is_chat_by_name(model, name):
         return None
     return model.audio_type or ""
 
