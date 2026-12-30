@@ -19,7 +19,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
+from pydantic import AliasChoices, ConfigDict, Field, field_validator
 
 from auth.authentication import get_current_subject
 from core.inference.message_content import message_text_with_pastes
@@ -34,6 +34,7 @@ from hub.services.models import account_access
 from storage import mcp_servers_db, providers_db
 from storage.studio_db import get_chat_message, get_chat_thread, upsert_chat_message
 from utils.current_date_prompt_settings import current_date_prompt_line
+from utils.lazy_model import BaseModel
 
 router = APIRouter()
 _SENSITIVE_KEY_EXACT = {
