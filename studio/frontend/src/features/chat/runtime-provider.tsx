@@ -3429,7 +3429,10 @@ function useStudioRuntimeAdapters(
     ],
   );
 
-  const dictation = useMemo(() => new StudioDictationAdapter(), []);
+  const dictation = useMemo(
+    () => new StudioDictationAdapter({ getThreadId: () => aui.threadListItem().getState().id }),
+    [aui],
+  );
   const temporaryEnds = useTemporaryEnds(aui);
   const speech = useMemo(
     () =>

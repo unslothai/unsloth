@@ -71,57 +71,44 @@ function withAudioDuration(seconds: number, run: () => Promise<void>) {
   });
 }
 
-test("recording actions stay with their own composer in either mount order", async () => {
+test("the transcript opens in the chat the recording was added to, in either mount order", async () => {
   for (const order of [["main", "side"], ["side", "main"]]) {
     const opened: string[] = [];
-    const [first, second] = order;
-    const releaseFirst = setRecordingTranscriptTarget(() => opened.push(first), first);
-    const releaseSecond = setRecordingTranscriptTarget(() => opened.push(second), second);
-    try {
-      const a = loadAdapter({ hasAudioInput: false }, first);
-      const b = loadAdapter({ hasAudioInput: true }, second);
-      await assert.rejects(a.adapter.add({ file: audio(10) }));
-      await assert.rejects(b.adapter.add({ file: audio(audioUtils.MAX_AUDIO_SIZE + 1) }));
-      a.toasts[0].options.action?.onClick();
-      b.toasts[0].options.action?.onClick();
-      assert.deepEqual(opened, order);
-      releaseSecond();
-      await assert.rejects(a.adapter.add({ file: audio(10) }));
-      a.toasts[1].options.action?.onClick();
-      b.toasts[0].options.action?.onClick();
-      assert.deepEqual(opened, [...order, first]);
-    } finally {
-      releaseFirst();
-      releaseSecond();
-    }
+    const releases = order.map((id) => setRecordingTranscriptTarget(id, id, () => opened.push(id)));
+    const { adapter, toasts } = loadAdapter({ hasAudioInput: false }, "main");
+    await assert.rejects(adapter.add({ file: audio(10) }));
+    toasts[0].options.action?.onClick();
+    releases[order.indexOf("side")]();
+    await assert.rejects(adapter.add({ file: audio(10) }));
+    toasts[1].options.action?.onClick();
+    assert.deepEqual(opened, ["main", "main"], `${order}`);
+    releases[order.indexOf("main")]();
   }
 });
 
-test("a delayed duration check and a stale action cannot open a replacement draft", () =>
+test("a late action opens in the same chat, but not in the next draft on its thread", () =>
   withAudioDuration(3600, async () => {
-    const opened: File[] = [];
-    const open = (file: File) => opened.push(file);
-    const old = setRecordingTranscriptTarget(open, "main");
+    const opened: string[] = [];
+    const show = (owner: string, name: string) =>
+      setRecordingTranscriptTarget("main", owner, () => opened.push(name));
+    let release = show("main:0", "draft");
     const { adapter, toasts } = loadAdapter({ hasAudioInput: true });
     const pending = adapter.add({ file: audio(10_000_000) });
-    const current = setRecordingTranscriptTarget(open, "main");
-    old();
-    try {
-      await assert.rejects(pending, /longer than 30 minutes/);
-      toasts[0].options.action?.onClick();
-      assert.deepEqual(opened, []);
-      const file = audio(10_000_000);
-      await assert.rejects(adapter.add({ file }), /longer than 30 minutes/);
-      toasts[1].options.action?.onClick();
-      assert.deepEqual(opened, [file]);
-    } finally {
-      current();
-    }
+    release();
+    release = show("main:0", "draft after dictating");
+    await assert.rejects(pending, /longer than 30 minutes/);
+    toasts[0].options.action?.onClick();
+    release();
+    release = show("main:1", "next draft");
+    toasts[0].options.action?.onClick();
+    release();
+    toasts[0].options.action?.onClick();
+    assert.deepEqual(opened, ["draft after dictating"]);
   }));
 
 test("a recording over the size limit offers its transcript", async () => {
   const opened: File[] = [];
-  const release = setRecordingTranscriptTarget((file) => opened.push(file), "main");
+  const release = setRecordingTranscriptTarget("main", "main", (file) => opened.push(file));
   const { adapter, toasts } = loadAdapter({ hasAudioInput: true });
   const file = audio(audioUtils.MAX_AUDIO_SIZE + 1);
   await assert.rejects(adapter.add({ file }), /exceeds 25MB limit/);
@@ -133,7 +120,7 @@ test("a recording over the size limit offers its transcript", async () => {
 
 test("a small file longer than 30 minutes is refused before it is sent", () =>
   withAudioDuration(3600, async () => {
-    const release = setRecordingTranscriptTarget(() => {}, "main");
+    const release = setRecordingTranscriptTarget("main", "main", () => {});
     const { adapter, toasts } = loadAdapter({ hasAudioInput: true });
     await assert.rejects(adapter.add({ file: audio(10 * 1024 * 1024) }), /longer than 30 minutes/);
     assert.ok(toasts[0].options.action);
@@ -152,7 +139,7 @@ async function withShort<T>(run: () => Promise<T>): Promise<T> {
 }
 
 test("a model without audio input offers the transcript, and none without a composer", async () => {
-  const release = setRecordingTranscriptTarget(() => {}, "main");
+  const release = setRecordingTranscriptTarget("main", "main", () => {});
   const { adapter, toasts } = loadAdapter({ hasAudioInput: false, name: "Qwen3" });
   await assert.rejects(adapter.add({ file: audio(10) }), /Qwen3 cannot accept audio/);
   release();

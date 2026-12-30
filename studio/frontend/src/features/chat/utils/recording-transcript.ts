@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { composerTargets } from "./composer-targets.ts";
+
 export interface RecordingProgress {
   percent: number;
   minutesLeft: number | null;
@@ -27,19 +29,22 @@ export function transcriptFileName(recordingName: string): string {
 }
 
 type OpenRecording = (file: File) => void;
-const targets = new Map<string, OpenRecording>();
+const targets = composerTargets<{ owner: string; open: OpenRecording }>();
 
-export function setRecordingTranscriptTarget(open: OpenRecording, threadId: string): () => void {
-  // A toast can outlive a draft, even when the next draft reuses its local id.
-  const target = (file: File) => {
-    if (targets.get(threadId) === target) open(file);
-  };
-  targets.set(threadId, target);
-  return () => {
-    if (targets.get(threadId) === target) targets.delete(threadId);
-  };
+export function setRecordingTranscriptTarget(
+  threadId: string,
+  owner: string,
+  open: OpenRecording,
+): () => void {
+  return targets.set(threadId, { owner, open });
 }
 
 export function recordingTranscriptTarget(threadId: string): OpenRecording | null {
-  return targets.get(threadId) ?? null;
+  const added = targets.get(threadId);
+  if (!added) return null;
+  return (file) => {
+    // The next draft can reuse this one's thread id.
+    const current = targets.get(threadId);
+    if (current?.owner === added.owner) current.open(file);
+  };
 }
