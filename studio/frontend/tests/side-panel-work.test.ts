@@ -54,7 +54,7 @@ function studio() {
   const input = (props: Props) => (inputs.set("input", props), null);
   const button = (props: Props) => (inputs.set(String(props["data-project-row"]), props), props.children as react.ReactNode);
   const make = (jsx: typeof jsxRuntime.jsx) => (type: unknown, props: Props, key?: string) =>
-    jsx((type === "input" ? input : type === "button" ? button : type) as string, props, key);
+    jsx((type === "input" ? input : type === "button" ? button : type) as react.ElementType, props, key);
   const t = (key: string) => key;
   const own: Record<string, object> = {
       react,
