@@ -194,3 +194,23 @@ def test_an_emoji_frame_fits_the_preview_the_page_accepts(run):
     assert table["shape"] == [60, 2] and table["rows"]
     # tool-output-text.ts measures the text in UTF-16 units.
     assert len(preview.encode("utf-16-le")) // 2 <= 9700
+
+
+def test_a_wide_first_row_drops_columns_instead_of_the_row(run):
+    pytest.importorskip("pandas")
+    code = (
+        "import pandas as pd\npd.DataFrame({f'{i:02}' + 'c' * 78: ['v' * 120] for i in range(50)})"
+    )
+    table = json.loads(run(code, timeout = 120))
+    assert table["shape"] == [1, 50]
+    assert len(table["rows"]) == 1
+    assert len(table["rows"][0]) == len(table["columns"]) + 1 == len(table["dtypes"]) + 1 > 10
+
+
+def test_control_characters_in_a_cell_are_escaped(run):
+    pytest.importorskip("pandas")
+    preview = run(
+        "import pandas as pd\npd.DataFrame({'quote': ['\\x93Hi\\x9d', '\\x7f']})", timeout = 120
+    )
+    assert not any(0x7F <= ord(char) < 0xA0 for char in preview)
+    assert [row[1] for row in json.loads(preview)["rows"]] == ["\x93Hi\x9d", "\x7f"]

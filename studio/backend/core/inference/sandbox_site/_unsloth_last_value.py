@@ -73,7 +73,9 @@ def _table(value):
     }
 
     def encode():
-        return dumps(data, separators = (",", ":"), ensure_ascii = False)
+        text = dumps(data, separators = (",", ":"), ensure_ascii = False)
+        # The page strips terminal codes first, and these characters can start one.
+        return text.translate({code: f"\\u{code:04x}" for code in range(0x7F, 0xA0)})
 
     def size():
         # The page counts UTF-16 units, two for an emoji.
@@ -85,6 +87,9 @@ def _table(value):
         data["dtypes"].pop()
     for row in view.itertuples(index = True, name = None):
         data["rows"].append([cell(item) for item in row[: len(data["columns"]) + 1]])
+        while size() > 9700 and len(data["rows"]) == 1 and len(data["columns"]) > 1:
+            for part in (data["columns"], data["dtypes"], data["rows"][0]):
+                part.pop()
         if size() > 9700:
             data["rows"].pop()
             break
