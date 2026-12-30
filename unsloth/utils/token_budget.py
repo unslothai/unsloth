@@ -612,7 +612,7 @@ def _repeat_length_groups_after_a_resume(sampler):
     try:
         from accelerate.data_loader import DataLoaderDispatcher, DataLoaderShard
         from transformers import Trainer
-    except ImportError:
+    except Exception:  # transformers may raise a RuntimeError here
         return
     init, order, eval_sampler = sampler.__init__, sampler.__iter__, Trainer._get_eval_sampler
     sampler._unsloth_epoch, sampler._unsloth_seed = 0, None
