@@ -1050,9 +1050,9 @@ class Selection:
         done = set()
         while self.names:
             path, name, how = self.names.pop()
-            if (path, name) in done or name == "__all__":
+            if (path, name, how) in done or name == "__all__":
                 continue
-            done.add((path, name))
+            done.add((path, name, how))
             if how != LIBRARY:
                 self.tests |= self.named(name, path)
             for user, key, unit in self.users[name]:

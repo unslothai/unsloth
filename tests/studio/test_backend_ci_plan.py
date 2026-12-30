@@ -259,6 +259,16 @@ def test_a_name_that_is_imported_as_the_users_own_name_is_followed(repo):
     assert _change(repo, "KIND = 1", "KIND = 2", other, loads) == {TWO}
 
 
+def test_a_constant_and_an_attribute_of_one_name_are_both_followed(repo):
+    names = "studio/backend/core/names.py"
+    text = BASE[MODULE].replace("import KIND", "import limit")
+    text = text.replace("def helper(x):\n    return x", "def helper(x):\n    return x + limit")
+    _commit(repo, {MODULE: text, names: "limit = 1\nclass Box:\n    limit = 1\n"})
+    record = _record(repo, {name: {"modules": [MODULE, names]} for name in ALL})
+    _commit(repo, {names: "limit = 2\nclass Box:\n    limit = 2\n"})
+    assert _selected(repo, record) == {ONE}
+
+
 def test_a_function_that_two_modules_call_at_load(repo):
     names, other = "studio/backend/core/names.py", "studio/backend/core/other.py"
     text = BASE[MODULE].replace("import KIND", "import tell as _tell\nfrom core.other import MOST")
