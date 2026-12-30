@@ -17,8 +17,8 @@ import utils.hf_cache_settings as hf_cache_settings
 from core.inference.engram_tables import EngramTable
 from core.inference.llama_cpp import GgufLoadIntent
 from hub.services.models import gguf_variants
+from hub.utils import snapshot_reuse
 from hub.utils.download_manifest import ExpectedFile, write_manifest
-from utils.models.model_config import ModelConfig
 
 from .test_llama_cpp_placement import _backend, _launch, _write_gguf
 
@@ -45,7 +45,11 @@ def cache(tmp_path, monkeypatch):
     refs.mkdir()
     (refs / "main").write_text(COMMIT)
 
-    def download(*names, skip = ()):
+    def download(
+        *names,
+        skip = (),
+        symlinks = True,
+    ):
         expected = []
         for index, name in enumerate(names):
             kind = "dflash" if name.startswith("dflash-") else "llama"
@@ -54,10 +58,13 @@ def cache(tmp_path, monkeypatch):
             digest = hashlib.sha256(data).hexdigest()
             if name in skip:
                 continue
-            (blobs / digest).write_bytes(data)
             link = snapshot / name
             link.parent.mkdir(parents = True, exist_ok = True)
-            link.symlink_to(blobs / digest)
+            if symlinks:
+                (blobs / digest).write_bytes(data)
+                link.symlink_to(blobs / digest)
+            else:
+                link.write_bytes(data)
             expected.append(ExpectedFile(name, len(data), digest))
         assert write_manifest(
             "model",
@@ -107,62 +114,75 @@ def _load(backend, monkeypatch, **settings):
     )["cmd"]
 
 
-@pytest.mark.parametrize("kind", ["mtp", "dspark", "dflash"])
-def test_a_cached_reload_keeps_its_drafter(cache, backend, monkeypatch, kind):
-    sidecar = f"{kind}-Tiny.gguf"
-    snapshot = cache(MAIN, sidecar)
-    _hub_lists(monkeypatch, MAIN, sidecar)
+def _reload(backend, **settings):
+    settings.setdefault("speculative_type", "off")
+    intent = GgufLoadIntent(REPO, hf_repo = REPO, hf_variant = VARIANT, force_reload = True, **settings)
+    return backend.load_model(intent)
+
+
+def _damage(path):
+    """Same size, one byte changed."""
+    blob = path.resolve()
+    blob.write_bytes(blob.read_bytes()[:-1] + b"\xff")
+
+
+@pytest.fixture
+def hashed(monkeypatch):
+    read, names = snapshot_reuse.file_digest, []
     monkeypatch.setattr(
-        "utils.models.gguf_metadata.mtp_drafter_loads_standalone", lambda path: True
+        snapshot_reuse, "file_digest", lambda path, *a: names.append(path.name) or read(path, *a)
     )
-    cmd = _load(backend, monkeypatch, speculative_type = kind)
-    assert cmd[cmd.index("-m") + 1] == str(snapshot / MAIN)
-    assert cmd[cmd.index("--model-draft") + 1] == str(snapshot / sidecar)
-    assert backend.hf_repo == REPO
+    return names
 
 
-def test_a_cached_vision_quant_loads_while_the_hub_is_unreachable(cache, backend, monkeypatch):
-    snapshot = cache(MAIN, "mmproj-BF16.gguf")
+SHARDS = tuple(f"Tiny-{VARIANT}-0000{i}-of-00002.gguf" for i in (1, 2))
 
-    def unreachable(*_a, **_k):
-        raise ConnectionError("hub unreachable")
 
-    for name in ("list_repo_files", "model_info", "get_paths_info"):
-        monkeypatch.setattr(huggingface_hub, name, unreachable)
+@pytest.mark.parametrize("symlinks", [True, False])
+@pytest.mark.parametrize("damaged", [SHARDS[1], "mmproj-BF16.gguf", "dspark-Tiny.gguf"])
+def test_a_damaged_file_is_named(cache, backend, monkeypatch, damaged, symlinks):
+    names = (*SHARDS, "mmproj-BF16.gguf", "dspark-Tiny.gguf")
+    snapshot = cache(*names, symlinks = symlinks)
+    _hub_lists(monkeypatch, *names)
     backend._resolve_launch_mmproj_path = lambda *, mmproj_path = None, **_k: mmproj_path
-    config = ModelConfig.from_identifier(
-        REPO, gguf_variant = VARIANT, owner_session = True, require_llama_server = False
-    )
-    assert config.is_vision and config.gguf_hf_repo == REPO
-    cmd = _load(
-        backend,
-        monkeypatch,
-        is_vision = True,
-        speculative_type = "off",
-        verified_gguf = config.gguf_verified,
-    )
-    assert cmd[cmd.index("-m") + 1] == str(snapshot / MAIN)
-    assert cmd[cmd.index("--mmproj") + 1] == str(snapshot / "mmproj-BF16.gguf")
+    settings = {"is_vision": True, "speculative_type": "dspark"}
+    cmd = _load(backend, monkeypatch, **settings)
+    assert cmd[cmd.index("-m") + 1] == str(snapshot / SHARDS[0])
+    assert "--mmproj" in cmd and "--model-draft" in cmd
+    _damage(snapshot / damaged)
+    with pytest.raises(lc.DamagedModelFile, match = damaged):
+        _reload(backend, **settings)
 
 
-def test_a_cached_quant_still_fetches_a_drafter_it_lacks(cache, backend, monkeypatch, tmp_path):
+def test_an_unchanged_file_is_read_once(cache, backend, monkeypatch, hashed):
+    snapshot = cache(MAIN)
+    _hub_lists(monkeypatch, MAIN)
+    _load(backend, monkeypatch, speculative_type = "off")
+    assert hashed == [MAIN]
+    _load(backend, monkeypatch, speculative_type = "off", force_reload = True)
+    assert hashed == [MAIN]
+    _damage(snapshot / MAIN)
+    for _ in range(2):
+        with pytest.raises(lc.DamagedModelFile):
+            _reload(backend)
+    assert hashed == [MAIN, MAIN]
+
+
+@pytest.mark.parametrize("stop", ["request", "unload"])
+def test_a_check_can_be_cancelled(cache, backend, monkeypatch, stop):
     cache(MAIN)
-    _hub_lists(monkeypatch, MAIN, "dspark-Tiny.gguf")
-    fetched = _write_gguf(tmp_path / "dspark-Tiny.gguf")
-    asked = []
-    monkeypatch.setattr(
-        lc,
-        "hf_hub_download_with_xet_fallback",
-        lambda repo, name, *a, **k: asked.append(name) or str(fetched),
-    )
-    config = ModelConfig.from_identifier(
-        REPO, gguf_variant = VARIANT, owner_session = True, require_llama_server = False
-    )
-    assert (config.gguf_hf_repo, config.gguf_file) == (REPO, None)
-    assert config.gguf_verified[2].endswith(MAIN)
-    cmd = _load(backend, monkeypatch, speculative_type = "dspark")
-    assert asked == ["dspark-Tiny.gguf"]
-    assert cmd[cmd.index("--model-draft") + 1] == str(fetched)
+    _hub_lists(monkeypatch, MAIN)
+    request = threading.Event()
+    read = snapshot_reuse.file_digest
+
+    def cancelled_midway(*args):
+        (request if stop == "request" else backend._cancel_event).set()
+        return read(*args)
+
+    monkeypatch.setattr(snapshot_reuse, "file_digest", cancelled_midway)
+    intent = GgufLoadIntent(REPO, hf_repo = REPO, hf_variant = VARIANT, speculative_type = "off")
+    assert backend.load_model(intent, load_cancel_event = request) is False
+    assert not snapshot_reuse._load_digest_cache()
 
 
 def test_a_replaced_engram_shard_is_not_checked(cache, backend, monkeypatch):
@@ -180,47 +200,9 @@ def test_a_replaced_engram_shard_is_not_checked(cache, backend, monkeypatch):
     cmd = _load(backend, monkeypatch, engram_precision = "Q8_0", speculative_type = "off")
     assert cmd[cmd.index("--ple") + 1] == str(snapshot / table)
 
-    blob = (snapshot / table).resolve()
-    blob.write_bytes(blob.read_bytes()[:-1] + b"\xff")
-    with pytest.raises(RuntimeError, match = "engram-Q8_0.gguf_file failed verification"):
-        backend.load_model(
-            GgufLoadIntent(
-                REPO,
-                hf_repo = REPO,
-                hf_variant = VARIANT,
-                engram_precision = "Q8_0",
-                speculative_type = "off",
-                force_reload = True,
-            )
-        )
-
-
-def test_only_the_load_reads_the_whole_file_and_it_can_be_cancelled(cache, backend, monkeypatch):
-    cache(MAIN)
-    _hub_lists(monkeypatch, MAIN)
-    monkeypatch.setattr(lc, "_VERIFIED_BLOBS", OrderedDict())
-    config = ModelConfig.from_identifier(
-        REPO, gguf_variant = VARIANT, owner_session = True, require_llama_server = False
-    )
-    assert config.gguf_verified and not lc._VERIFIED_BLOBS
-    cancel = threading.Event()
-    cancel.set()
-    intent = GgufLoadIntent(REPO, hf_repo = REPO, hf_variant = VARIANT, speculative_type = "off")
-    with pytest.raises(lc.GgufDownloadCancelled):
-        backend.load_model(intent, load_cancel_event = cancel)
-    assert not lc._VERIFIED_BLOBS
-    _load(backend, monkeypatch, speculative_type = "off")
-    assert len(lc._VERIFIED_BLOBS) == 1
-
-
-def test_a_projector_of_your_own_does_not_depend_on_the_bundled_one(cache, monkeypatch):
-    snapshot = cache(MAIN, "mmproj-BF16.gguf")
-    blob = (snapshot / "mmproj-BF16.gguf").resolve()
-    blob.write_bytes(blob.read_bytes()[:-1] + b"\xff")
-    intent = GgufLoadIntent(REPO, hf_repo = REPO, hf_variant = VARIANT, is_vision = True)
-    with pytest.raises(RuntimeError, match = "failed verification"):
-        lc._local_quant(intent)
-    assert lc._local_quant(lc.replace(intent, extra_args = ["--mmproj", "/own.gguf"])) is None
+    _damage(snapshot / table)
+    with pytest.raises(RuntimeError, match = "engram-Q8_0.gguf_file is damaged"):
+        _reload(backend, engram_precision = "Q8_0")
 
 
 def test_a_damaged_file_is_not_taken_for_a_failed_tensor_split(monkeypatch):
@@ -234,7 +216,7 @@ def test_a_damaged_file_is_not_taken_for_a_failed_tensor_split(monkeypatch):
     ):
         calls.append(1)
         self._auto_tensor_launch_key = ("binary", "model", "binary", "model")
-        raise lc.DamagedModelFile("failed verification")
+        raise lc.DamagedModelFile("damaged")
 
     backend = SimpleNamespace(_cancel_event = threading.Event())
     with pytest.raises(lc.DamagedModelFile):

@@ -4183,22 +4183,33 @@ _FIXED_IMAGE_TOKENS = {"gemma3": 256}
 
 
 _FULL_SIZE_IMAGE_PROJECTORS = frozenset({"inkling", "kimik31", "minicpm_ocr_1_0", "step3vl"})
+_MIN_TILED_IMAGE_PIXELS = 4_500_000
+_IMAGE_LIMIT_RE = re.compile(
+    r"load_hparams: (image_size|image_max_pixels|preproc_tiles):\s+(?:\d+ - )?(\d+)"
+)
 
 
 def _image_pixels_needed(
-    projector: Optional[str], launch_args: Optional[list[str]] = None
+    lines: Iterable[str],
+    projector: Optional[str],
+    launch_args: Sequence[str] = (),
 ) -> Optional[int]:
-    if (projector or "").strip().lower() in _FULL_SIZE_IMAGE_PROJECTORS:
+    projector = (projector or "").strip().lower()
+    if projector in _FULL_SIZE_IMAGE_PROJECTORS:
         return None
-    # Use the final process arguments, including automatic detail settings
-    # and retry changes. Only known patch mergers have a fixed conversion.
-    patch = _MERGED_PATCH_PX.get((projector or "").strip().lower())
-    if patch and launch_args:
-        maximum = extra_args_image_max_tokens(launch_args, {})
-        minimum = extra_args_image_min_tokens(launch_args, {})
-        if maximum and (not minimum or minimum <= maximum):
-            return 2 * maximum * patch**2
-    # Unknown or tiled projector. Keep the original and let the runtime resize it.
+    limits = {m[1]: int(m[2]) for m in map(_IMAGE_LIMIT_RE.search, lines) if m}
+    if "preproc_tiles" in limits:
+        # Tiles go beyond image_max_pixels, which then bounds only the overview.
+        tiled = limits["preproc_tiles"] * limits.get("image_size", 0) ** 2
+        return max(_MIN_TILED_IMAGE_PIXELS, tiled) if tiled else None
+    if limits.get("image_max_pixels"):
+        # Twice the limit: the server resizes once more, and small text blurs when sizes are close.
+        return 2 * limits["image_max_pixels"]
+    # A build that logs no limits still obeys the launch flag.
+    patch = _MERGED_PATCH_PX.get(projector)
+    tokens = extra_args_image_max_tokens(launch_args, {}) if patch else None
+    if tokens and tokens >= (extra_args_image_min_tokens(launch_args, {}) or 0):
+        return 2 * tokens * patch**2
     return None
 
 
@@ -6188,183 +6199,67 @@ def hf_gguf_load_in_flight(hf_repo: str) -> bool:
         return _LOADS_IN_FLIGHT.get(key, 0) > 0
 
 
-_VERIFIED_BLOBS: "collections.OrderedDict[tuple, None]" = collections.OrderedDict()
-
-
-def _verified_local_blob(
-    path,
-    identity,
-    digest,
-    cancelled = None,
-):
-    key = (str(path), identity, digest)
-    if key in _VERIFIED_BLOBS:
-        return True
-
-    def fingerprint(info):
-        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
-
-    with open(path, "rb") as stream:
-        if fingerprint(os.fstat(stream.fileno())) != identity:
-            return False
-        hasher = hashlib.sha256()
-        for block in iter(lambda: stream.read(4 << 20), b""):
-            if cancelled is not None and cancelled():
-                raise GgufDownloadCancelled("The load was cancelled")
-            hasher.update(block)
-        if hasher.hexdigest() != digest or fingerprint(os.fstat(stream.fileno())) != identity:
-            return False
-    _VERIFIED_BLOBS[key] = None
-    while len(_VERIFIED_BLOBS) > 128:
-        _VERIFIED_BLOBS.popitem(last = False)
-    return True
-
-
-def _verify_cache_blob(
-    target: Path,
-    name: str,
-    digest: str,
-    cancelled = None,
-) -> None:
-    info = target.stat()
-    identity = info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
-    if not _verified_local_blob(target, identity, digest, cancelled):
-        raise DamagedModelFile(f"Cached model file {name} failed verification. Download it again.")
-
-
-def _verify_launch_cache(
-    model_path,
-    projector_path,
-    repo,
-    variant,
-    engram_path = None,
-    skip_shard = None,
-    cancelled = None,
-) -> None:
-    """Check the files actually selected, including ordinary Hub loads and projector retries."""
-    from core.inference.offload_layout import split_shard_paths
+def _cached_file_checksum(
+    path: Path, snapshot: Path, repo: Optional[str], variant: Optional[str]
+) -> Optional[str]:
+    """The SHA-256 the Hub gave a cached file: its blob's name, else (no symlinks) the download record."""
     from hub.utils.download_manifest import read_manifest
 
-    manifests = {}
-    paths = list(split_shard_paths(model_path) or [model_path])
-    paths += [path for path in (projector_path, engram_path) if path]
-    for path in paths:
-        snapshot = _snapshot_dir_of(path)
-        if not snapshot or not snapshot.parent.parent.name.startswith("models--"):
-            continue
-        name = Path(os.path.abspath(path)).relative_to(snapshot).as_posix()
-        if name == skip_shard:
-            continue
-        if snapshot not in manifests:
-            expected = {}
-            if repo and variant:
-                record = read_manifest(
-                    "model", repo, variant, hub_cache = _hub_cache_dir_for_snapshot_path(path)
-                )
-                if (
-                    record
-                    and record.commit_hash == snapshot.name
-                    and record.repo_id.casefold() == repo.casefold()
-                    and (record.variant or "").casefold() == variant.casefold()
-                ):
-                    expected = {item.path: item for item in record.expected_files}
-            manifests[snapshot] = expected
-        item = manifests[snapshot].get(name)
-        target = Path(path).resolve(strict = True)
-        if item and item.size and target.stat().st_size != item.size:
-            raise DamagedModelFile(
-                f"Cached model file {name} has the wrong size. Download it again."
-            )
-        # Repository-local Hub blobs use the LFS SHA-256 as filename. Shared
-        # storage may use another naming scheme, so prefer the manifest.
-        digest = item.sha256 if item else None
-        if not digest and target.parent == (snapshot.parent.parent / "blobs").resolve():
-            digest = target.name
-        if digest and re.fullmatch(r"[a-fA-F0-9]{64}", digest):
-            _verify_cache_blob(target, name, digest.lower(), cancelled)
-
-
-def _local_quant(
-    intent: GgufLoadIntent,
-    *,
-    hashed: bool = True,
-    cancelled: Optional[Callable[[], bool]] = None,
-) -> Optional[GgufLoadIntent]:
-    """Pin a complete Studio download; hf_repo stays so the load still finds its companions."""
-    from hub.utils.download_manifest import read_manifest, verify_against_disk
-    from utils.account_context import is_owner_context, via_api_key_context
-    from utils.utils import force_hf_offline_state
-    from hub.utils.hf_tokens import cache_reads_authorized
-
-    repo, variant = intent.hf_repo, intent.hf_variant
-    if (
-        not repo
-        or not variant
-        or intent.hf_token
-        or intent.gguf_path
-        or intent.mmproj_path
-        or intent.engram_precision
-        or intent.mtp_draft_path
-        or intent.dspark_draft_path
-        or intent.dflash_draft_path
-        or intent.gguf_lora_path
-        or intent.audio_codec_path
-        or _extra_args_device(intent.extra_args, {"--mmproj", "-mm"})
-        or not is_owner_context()
-        or via_api_key_context()
-        or force_hf_offline_state()[1]
-        or not cache_reads_authorized(intent.hf_token, repo_id = repo)
-    ):
+    target = path.resolve()
+    if target.parent == (snapshot.parent.parent / "blobs").resolve():
+        return target.name
+    if not repo or not variant:
         return None
-    vision = (
-        intent.is_vision
-        and not intent.disable_vision
-        and not extra_args_disable_mmproj(intent.extra_args)
+    record = read_manifest("model", repo, variant, hub_cache = str(snapshot.parent.parent.parent))
+    if record is None or record.commit_hash != snapshot.name:
+        return None
+    name = Path(os.path.abspath(path)).relative_to(snapshot).as_posix()
+    return next((item.sha256 for item in record.expected_files if item.path == name), None)
+
+
+def _check_cached_files(
+    paths: Iterable[Optional[str]],
+    repo: Optional[str],
+    variant: Optional[str],
+    cancelled: Callable[[], bool],
+) -> None:
+    """Raises DamagedModelFile for a Hub file that differs from its checksum; an unchanged file is read once."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from hub.utils.snapshot_reuse import (
+        _load_digest_cache,
+        _remember_digests,
+        cached_file_digest,
+        digest_kind,
     )
-    try:
-        path = cached_gguf_for_load(repo, variant, strict = True, require_mmproj = vision)
-        snapshot = _snapshot_dir_of(path) if path else None
-        if not snapshot:
-            return None
-        manifest = read_manifest(
-            "model", repo, variant, hub_cache = _hub_cache_dir_for_snapshot_path(path)
-        )
-        if (
-            not manifest
-            or manifest.commit_hash != snapshot.name
-            or manifest.repo_id.casefold() != repo.casefold()
-            or (manifest.variant or "").casefold() != variant.casefold()
-            or not verify_against_disk(manifest, snapshot).ok
-        ):
-            return None
-        expected = {item.path: item for item in manifest.expected_files}
-        sizes = _cached_variant_sizes(repo, variant, path)
-        if not sizes:
-            return None
-        names = [name for name, _ in sizes]
-        projectors = [name for name in expected if "mmproj" in Path(name).name.lower()]
-        if vision and len(projectors) != 1:
-            return None
-        projector = _pick_mmproj(projectors, weight = names[0]) if vision else None
-        if vision and not projector:
-            return None
-        if projector:
-            names.append(projector)
-        for name in names:
-            item = expected.get(name)
-            if not item or not item.size:
-                return None
-            target = (snapshot / name).resolve(strict = True)
-            if not target.is_relative_to(snapshot.parent.parent.resolve()):
-                return None
-            digest = item.sha256 or target.name
-            if not re.fullmatch("[a-f0-9]{64}", digest):
-                return None
-            if hashed:
-                _verify_cache_blob(target, name, digest, cancelled)
-        return replace(intent, verified_gguf = (repo, variant, path, sizes))
-    except (OSError, ValueError):
-        return None
+
+    known = _load_digest_cache()
+    expected, found = {}, {}
+    for path in map(Path, dict.fromkeys(filter(None, paths))):
+        snapshot = _snapshot_dir_of(str(path))
+        checksum = snapshot and _cached_file_checksum(path, snapshot, repo, variant)
+        if digest_kind(checksum) == "sha256":
+            expected[path] = checksum
+            found[path], _ = cached_file_digest(
+                path, "sha256", compute = False, persisted = lambda: known
+            )
+    unread = [path for path, digest in found.items() if digest is None and path.is_file()]
+    if unread:
+        logger.info("Checking %s against the checksums", ", ".join(path.name for path in unread))
+        learned: dict = {}
+
+        def read(path: Path) -> Optional[str]:
+            return cached_file_digest(path, "sha256", learned = learned, cancel = cancelled)[0]
+
+        with ThreadPoolExecutor(max_workers = 4, thread_name_prefix = "gguf-check") as pool:
+            found.update(zip(unread, pool.map(read, unread)))
+        _remember_digests(learned)
+    for path, digest in found.items():
+        if digest is not None and digest != expected[path]:
+            raise DamagedModelFile(
+                f"The model file {path.name} is damaged: it does not match its checksum. "
+                "Delete the model and download it again."
+            )
 
 
 def _with_gguf_load_marker(load: Callable):
@@ -6394,11 +6289,6 @@ def _with_gguf_load_marker(load: Callable):
                 raise RuntimeError(
                     f"'{hf_repo}' is currently being downloaded by the download manager"
                 )
-            stop = load_cancel_event.is_set if load_cancel_event is not None else None
-            local = _local_quant(intent, cancelled = stop) if hf_repo else None
-            if local is not None:
-                logger.info("Loading verified local quant %s %s", hf_repo, intent.hf_variant)
-                intent = local
             with hub_replay.chat_load(intent) as session:
                 hub_replay.keep_answers()
                 loaded = load(self, intent, load_cancel_event = load_cancel_event)
@@ -26159,12 +26049,12 @@ class LlamaCppBackend:
         process = self._process
         cached = getattr(self, "_image_pixels_needed", None)
         if cached is None or cached[0] is not process:
-            args = getattr(process, "args", None)
             cached = (
                 process,
                 _image_pixels_needed(
+                    list(self._stdout_lines),
                     self._mmproj_projector_type,
-                    list(args) if isinstance(args, (list, tuple)) else None,
+                    getattr(process, "args", None) or (),
                 ),
             )
             if self._healthy:
@@ -64936,16 +64826,29 @@ class LlamaCppBackend:
                     else None
                 )
 
-                # Not on retries: a retry may use the CPU projector, no flash attention, or --fit.
-                _verify_launch_cache(
-                    model_path,
-                    launch_mmproj_path if effective_is_vision else None,
+                from core.inference.offload_layout import split_shard_paths
+
+                _unused = os.path.basename(_engram_skip_shard or "")
+                _check_cached_files(
+                    (
+                        *(
+                            shard
+                            for shard in split_shard_paths(model_path) or [model_path]
+                            if os.path.basename(shard) != _unused
+                        ),
+                        launch_mmproj_path if effective_is_vision else None,
+                        engram_path,
+                        _last_flag_value(spec_flags, frozenset({"--model-draft"})),
+                    ),
                     hf_repo,
                     hf_variant,
-                    engram_path,
-                    _engram_skip_shard,
                     _load_cancelled,
                 )
+                if _load_cancelled():
+                    logger.info("Load cancelled while its files were checked")
+                    return False
+
+                # Not on retries: a retry may use the CPU projector, no flash attention, or --fit.
                 _image_detail_flags: list = []
                 if launch_mmproj_path and effective_is_vision:
                     cmd.extend(["--mmproj", launch_mmproj_path])

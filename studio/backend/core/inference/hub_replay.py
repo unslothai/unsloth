@@ -219,16 +219,20 @@ def _unsigned(location: str, asked: str) -> str:
     return location.split("?", 1)[0]
 
 
-_install_lock = threading.Lock()
-
-
 def _install() -> bool:
-    from huggingface_hub.utils import get_session
+    from huggingface_hub.utils import _http, get_session
 
-    # Respect client factories supplied by hosts. The Studio factory also
-    # configures replacement clients when the Hub rotates a connection.
-    with _install_lock:
-        return _replay_through(get_session())
+    make_client = getattr(_http, "_GLOBAL_CLIENT_FACTORY", None)
+    if make_client is not None and not getattr(make_client, "_studio_replay", False):
+
+        def factory() -> Any:
+            client = make_client()
+            _replay_through(client)
+            return client
+
+        factory._studio_replay = True
+        _http._GLOBAL_CLIENT_FACTORY = factory
+    return _replay_through(get_session())
 
 
 def _replay_through(client: Any) -> bool:
@@ -532,8 +536,7 @@ def _open_chat(repo: Any, variant: Optional[str], request: Any) -> Optional[_Cha
             return None
         table = getattr(request, "engram_precision", None)
         known = cached_gguf_files_known(repo, variant, table)
-        # Never replay HTTP responses for a different revision or a gated model.
-        opened = _open("chat", request, {"repo": repo}, replay = known is not None and not variant)
+        opened = _open("chat", request, {"repo": repo}, replay = known is not None)
         if opened is None:
             return None
         if force_hf_offline_state()[1]:

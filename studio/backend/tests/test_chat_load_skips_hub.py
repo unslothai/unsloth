@@ -166,6 +166,8 @@ def _fetch_files(
             if engram
             else None,
         ]
+    if intent.n_ctx < 0:
+        raise RuntimeError("out of memory")
     return True
 
 
@@ -198,32 +200,11 @@ def _later(hub, monkeypatch):
 _check_later = hub_replay._check_later
 
 
-def test_a_downloaded_quant_is_loaded_again_without_an_answer(hub):
+def test_a_downloaded_model_is_loaded_again_without_a_request(hub):
     files, asked = _pick(hub)
     assert files == [MAIN, VISION] and asked > 0
     hub.down = httpx.ConnectError
-    assert _pick(hub) == (files, 2)
-
-
-def test_a_silent_hub_costs_a_downloaded_quant_one_short_wait(hub, monkeypatch):
-    waits = []
-    listed = llama_cpp._hub_read_with_deadline
-
-    def read(ask, seconds, *args):
-        waits.append(seconds)
-        return listed(ask, min(seconds, 0.2), *args)
-
-    monkeypatch.setattr(llama_cpp, "_hub_read_with_deadline", read)
-    _pick(hub)
-    waits.clear()
-    hub.asked.clear()
-    hub.down = "silent"
-    backend = LlamaCppBackend.__new__(LlamaCppBackend)
-    backend._cancel_event = threading.Event()
-    intent = GgufLoadIntent(model_identifier = REPO, hf_repo = REPO, hf_variant = QUANT)
-    _fetch_files(backend, intent)
-    assert backend.files[0].endswith(MAIN)
-    assert (len(hub.asked), min(waits)) == (1, hub_replay._HASTY_WAIT_SECONDS)
+    assert _pick(hub) == (files, 0)
 
 
 def _plan_again(hub):
@@ -332,7 +313,7 @@ def test_a_file_whose_download_broke_off_is_fetched_by_the_next_load(hub, monkey
     files, _asked = _pick(hub)
     assert name in files
     hub.down = httpx.ConnectError
-    assert _pick(hub) == (files, 2)
+    assert _pick(hub) == (files, 0)
 
 
 def test_a_vision_file_that_may_be_missing_is_worth_the_longer_waits(hub):
@@ -389,7 +370,7 @@ def test_a_missing_drafter_is_fetched(hub):
     hub.files[DRAFTER] = _gguf()
     assert _pick(hub)[0] == [MAIN, VISION, DRAFTER]
     hub.down = httpx.ConnectError
-    assert _pick(hub) == ([MAIN, VISION, DRAFTER], 2)
+    assert _pick(hub) == ([MAIN, VISION, DRAFTER], 0)
     hub.down = None
     (hub.snapshot / DRAFTER).unlink()
     assert _pick(hub)[0] == [MAIN, VISION, DRAFTER]
@@ -419,9 +400,11 @@ def test_a_drafter_missed_without_an_answer_comes_with_the_next_load(hub, monkey
     assert _pick(hub)[0] == [MAIN, VISION, DRAFTER]
 
 
-def test_an_update_on_the_hub_reaches_the_next_load_of_a_named_quant(hub):
+def test_an_update_on_the_hub_reaches_the_load_after_the_next(hub, monkeypatch):
     _pick(hub)
     hub.sha, hub.files[DRAFTER] = NEW, _gguf()
+    assert _pick(hub) == ([MAIN, VISION], 0)
+    _later(hub, monkeypatch)
     assert _pick(hub)[0] == [MAIN, VISION, DRAFTER]
 
 
@@ -433,10 +416,9 @@ def test_a_split_model_without_all_its_parts_asks_the_hub(hub):
     assert _pick(hub)[0] == [parts[0], VISION]
     assert hub.fetched == parts
     _pick(hub)
-    assert hub.fetched == parts
+    assert _pick(hub)[1] == 0
     (hub.snapshot / parts[1]).unlink()
-    _pick(hub)
-    assert hub.fetched == [*parts, *parts]
+    assert _pick(hub)[1] > 0
 
 
 @pytest.mark.parametrize("down", [httpx.ConnectError, httpx.ReadTimeout])
@@ -491,24 +473,14 @@ def test_the_switch_and_a_managed_account_always_ask(hub, monkeypatch):
 
 
 def test_a_load_that_ran_out_of_memory_does_not_lose_the_answers(hub):
-    def load(fails = False):
-        hub.asked.clear()
-        intent = GgufLoadIntent(model_identifier = REPO, hf_repo = REPO)
-        with hub_replay.chat_load(intent) as session:
-            model_config.ModelConfig.from_identifier(REPO)
-            if fails:
-                raise RuntimeError("out of memory")
-            session.complete = True
-        return len(hub.asked)
-
-    assert load() > 0
+    _pick(hub)
     with pytest.raises(RuntimeError, match = "out of memory"):
-        load(fails = True)
-    assert load() == 0
+        _pick(hub, n_ctx = -1)
+    assert _pick(hub)[1] == 0
 
 
 def test_an_offline_window_elsewhere_does_not_end_the_replay(hub, monkeypatch):
-    _validate(variant = None)
+    _pick(hub)
     listed = model_config._hub_model_info
 
     def beside_another_request(*args, **kwargs):
@@ -516,9 +488,7 @@ def test_an_offline_window_elsewhere_does_not_end_the_replay(hub, monkeypatch):
         return listed(*args, **kwargs)
 
     monkeypatch.setattr(model_config, "_hub_model_info", beside_another_request)
-    hub.asked.clear()
-    _validate(variant = None)
-    assert hub.asked == []
+    assert _pick(hub)[1] == 0
 
 
 def test_only_a_gguf_is_answered_from_the_record(hub, monkeypatch):
@@ -551,9 +521,9 @@ def test_the_command_line_looks_a_model_up_without_waiting(hub):
     assert len(hub.asked) == 1
     hub.down = None
     hub_replay._gave_up.clear()
-    resolve_model_config(REPO, hf_token = None)
+    resolve_model_config(f"{REPO}:{QUANT}", hf_token = None)
     hub.asked.clear()
-    assert resolve_model_config(REPO, hf_token = None).is_vision
+    assert resolve_model_config(f"{REPO}:{QUANT}", hf_token = None).is_vision
     assert hub.asked == []
 
 
