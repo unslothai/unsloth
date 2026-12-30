@@ -767,6 +767,11 @@ def test_small_powers_of_e_are_not_all_equal():
     spec = {"type": "numeric_match"}
     replies = [r"\frac{1}{e^{20}}", "2.061153622e-9", "0", "e^{-50}", "-20"]
     assert _score(spec, replies, ["e^{-20}"] * 5) == [1, 1, 0, 0, 0]
+    assert _score(spec, ["e^{-50}", "e^{-20}"], ["0.000000002061153622"] * 2) == [0, 1]
+    # The word "e" does not make the tolerance relative.
+    endings = ["", " e pronto.", "\nPortanto, e isso é tudo."]
+    replies = [f"The answer is 0.00000050001{end}" for end in endings]
+    assert _score(spec, replies, ["0.0000005"] * 3) == [1] * 3
 
 
 def test_numeric_match_reads_scientific_notation_answers():

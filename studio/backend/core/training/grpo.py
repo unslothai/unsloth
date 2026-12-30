@@ -940,7 +940,8 @@ def _exact_match(spec: dict) -> Callable:
 
 def _uses_scientific_notation(text: str) -> bool:
     """Only the number being graded counts, not earlier steps in the solution."""
-    if _EULER.search(text):
+    # The word "e" beside a plain number does not count.
+    if _EULER.search(text) and _root_or_pi_number(text) not in (False, parse_number(text)):
         return True
     last = _last_number_text(text.replace("\N{MINUS SIGN}", "-"))
     if last and "e" in last.lower():
