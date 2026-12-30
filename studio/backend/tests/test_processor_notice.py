@@ -196,7 +196,6 @@ def test_a_clip_on_a_card_the_kept_cuda_build_does_not_know_is_explained(
     served,  # noqa: F811
     monkeypatch,
 ):
-    """The build that fits could not be downloaded, so the CUDA one stays installed."""
     gap = "has no code for this graphics card"
     monkeypatch.setattr(bk, "_cuda_build_gap", lambda _card = None: gap)
     monkeypatch.setattr(bk, "_build_for_old_nvidia_card", lambda _card = None: "cuda")

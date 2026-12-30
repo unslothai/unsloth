@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A GTX 10 picked for pictures and clips, beside a newer NVIDIA card or a second old one."""
-
 from __future__ import annotations
 
 import hashlib
@@ -30,8 +28,6 @@ GTX_1070 = "NVIDIA GeForce GTX 1070"
 
 @pytest.fixture
 def cards(old_card, monkeypatch):  # noqa: F811
-    """``pc(names)``: nvidia-smi's order; ``vulkan``: the engine's order, by position in ``names``."""
-
     def pc(
         *names,
         torch = True,
@@ -107,7 +103,6 @@ def _activate(ordinal):
 
 @pytest.fixture
 def load(monkeypatch):
-    """One picture load on ``ordinal``; returns the state the engine draws with."""
     monkeypatch.setattr(
         sd_cpp_multigpu, "file_mib", lambda path: {"/m/z.gguf": 4800}.get(path, 300)
     )
@@ -310,10 +305,8 @@ def test_an_h3_clip_asks_the_same_question(cards, monkeypatch):
     [
         ((GTX, GTX_1070), [0, 1]),
         ((GTX, GTX_1070), [1, 0]),
-        # One model twice: only the bus tells them apart.
         ((GTX, GTX), [0, 1]),
         ((GTX, GTX), [1, 0]),
-        # An older card beside a newer one, which Vulkan may count first or last.
         ((GTX, RTX), [1, 0]),
     ],
 )
@@ -336,7 +329,6 @@ def test_the_picked_cards_own_memory_is_read(cards, load, monkeypatch):
     load(0)
     load(1)
     load(None)
-    # The GTX 1080 Ti has 8000 MiB free, the GTX 1070 9000; nobody picked: the engine's first, Vulkan0.
     assert [free for free, _total in read] == [8000, 9000, 9000]
 
 

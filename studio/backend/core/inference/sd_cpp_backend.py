@@ -1308,7 +1308,7 @@ def physical_card_name(ordinal: Optional[int]) -> "tuple[Optional[str], Optional
 
 
 def vulkan_twin_on_bus(binary: Optional[str], ordinal: Optional[int]) -> Optional[str]:
-    """Two cards of one model: the driver may count them for Vulkan in another order than nvidia-smi does."""
+    """Vulkan may number two cards of one model in another order than nvidia-smi."""
     wanted = _normalized_card_name(physical_card_name(ordinal)[0] or "")
     twins = set()
     for line in (sd_cpp_device_listing(binary) or "").splitlines() if binary and wanted else ():
@@ -1335,7 +1335,7 @@ def vulkan_twin_on_bus(binary: Optional[str], ordinal: Optional[int]) -> Optiona
             name = f"Vulkan{row['index']}"
             if name in twins and nvidia._normalize_bus_id(row.get("pci_id") or "") == bus:
                 return name
-    except Exception as exc:  # noqa: BLE001 -- the position decides, as for other cards
+    except Exception as exc:  # noqa: BLE001
         logger.debug("could not match the Vulkan devices by bus: %s", exc)
     return None
 
@@ -2001,7 +2001,6 @@ def _card_identity(device: dict) -> Optional[str]:
     return ":".join(parts) or None
 
 
-# Ends the identity of a GTX 900 / 10 picked beside a newer NVIDIA card; no other NVIDIA card has an identity.
 _NO_CUDA_BUILD = "@no CUDA build"
 
 
@@ -3455,7 +3454,7 @@ def _install_down_the_ladder(_install: Callable[..., Any], accelerator: str) -> 
                 raise _installer_module().UnrunnableBuildError(
                     known, accelerator = current, asset = "", tag = None
                 )
-            # Beside an old card, the pick of a card switches between the CUDA and the Vulkan build.
+            # Beside an old card a pick may switch CUDA and Vulkan builds: keep the archives.
             keep = {"keep_archives": True} if cuda_ordinals_older_than_engine() else {}
             path = _install(**_install_kwargs(current), **keep)
         except Exception as exc:  # noqa: BLE001
@@ -4421,7 +4420,6 @@ _IGPU_RESIDENT_FLAGS = (
 
 
 def _vulkan_card_row(binary: Optional[str], device_name: Optional[str] = None) -> Optional[dict]:
-    """The pinned device, else the one sd.cpp takes by itself."""
     if not binary or (os.environ.get(VULKAN_CARD_READING_ENV) or "").strip().lower() in (
         "0",
         "off",

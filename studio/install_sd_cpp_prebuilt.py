@@ -1213,13 +1213,12 @@ def _keep_archive(kept: Optional[Path], archive: Path, digest: Optional[str]) ->
         kept.mkdir(exist_ok = True)
         _link_or_copy(archive, part)
         os.replace(part, kept / archive.name)
-    except OSError as exc:  # a full disk only costs the next change a download
+    except OSError as exc:
         print(f"sd-cli: could not keep {archive.name} ({exc})", flush = True)
         _unlink_if_possible(part)
 
 
 def _drop_kept_archives(kept: Path, release: Optional[dict]) -> None:
-    """Keeps only what belongs to ``release``; None keeps nothing."""
     names = {asset["name"] for asset in (release or {}).get("assets", [])}
     try:
         for path in kept.iterdir() if kept.is_dir() and not kept.is_symlink() else ():
@@ -1650,7 +1649,6 @@ def install(
     check_cancelled: Optional[Callable[[], None]] = None,
     keep_archives: bool = False,
 ) -> Path:
-    """``keep_archives``: a later change back to this build needs no download."""
     target = install_dir or default_install_dir()
     # Own target only if created, empty or marked, else uninstall could wipe user files.
     marker = target / OWNERSHIP_MARKER
