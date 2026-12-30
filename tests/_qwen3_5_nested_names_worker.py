@@ -17,14 +17,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "version_compat"))
 from test_trl_fake_train_cpu import _cpu_only_torch  # noqa: E402, F401
 import _zoo_aggressive_cuda_spoof as _spoof  # noqa: E402
 
-# conftest undoes the harness's spoof after the first file that loads it.
 _spoof.apply()
 
 TINY = "trl-internal-testing/tiny-Qwen3_5ForConditionalGeneration-NoThink"
 
 
 def _nested(name, whole):
-    """`whole` = how many saves moved all parts; 0 = only the vision tower was moved."""
     if name.startswith("model.visual.") or (whole and name.startswith("model.language_model.")):
         return "model." + "language_model." * max(whole, 1) + name[len("model.") :]
     return name
@@ -73,7 +71,6 @@ def _load(
 
     if not hasattr(transformers, "Qwen3_5ForConditionalGeneration"):
         pytest.skip(reason = "this Transformers has no Qwen3.5")
-    # The harness has no card for the fused layer that Transformers builds at load.
     monkeypatch.setattr(torch.cuda, "current_device", lambda: torch.device("cpu"))
     options = {"load_in_4bit": False, "dtype": torch.float32, **options}
     return getattr(unsloth, loader).from_pretrained(

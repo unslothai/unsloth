@@ -4434,7 +4434,7 @@ class FastModel(FastBaseModel):
                     f"Unsloth: {old_model_name} uses the qwen-asr package layout; "
                     "converting it to transformers' Qwen3-ASR format while loading."
                 )
-        # Read from the repo's own config, before text_only replaces it. vLLM reads the files itself.
+        # Read the repo's own config before text_only replaces it; vLLM reads the files itself.
         _nested_key_mapping = None
         if not fast_inference:
             _nested_key_mapping = _nested_qwen3_5_key_mapping(
@@ -4732,7 +4732,7 @@ class FastModel(FastBaseModel):
             )
 
         _allow_perblock_checkpoint(model_config)
-        # First, so that a text-only load finds its layers under the usual names.
+        # Ahead of the text-only renames, which expect the usual names.
         if _nested_key_mapping:
             _merge_key_mapping(kwargs, _nested_key_mapping)
         model, tokenizer = FastBaseModel.from_pretrained(
