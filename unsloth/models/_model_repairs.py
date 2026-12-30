@@ -48,7 +48,7 @@ def repair_olmo3_sliding_rope():
         position_ids = args[1] if len(args) > 1 else kwargs["position_ids"]
         config = module.config
         dim = getattr(config, "head_dim", None) or config.hidden_size // config.num_attention_heads
-        # Not a buffer (a meta-device load would leave it empty), and on x.device (a CPU copy breaks CUDA graphs).
+        # Not a buffer (a meta-device load would leave it empty), and on x.device (else a copy from the CPU per forward).
         steps = torch.arange(0, dim, 2, device = x.device).float() / dim
         inv_freq = 1.0 / config.rope_parameters["rope_theta"] ** steps
         angles = position_ids[:, :, None].float() * inv_freq
