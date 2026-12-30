@@ -32,7 +32,8 @@ const scope: Record<string, unknown> = {
   initImage: null,
   editRequest: { current: 0 },
   addedLast: { current: 0 },
-  landing: { current: null },
+  addedLanding: { current: Promise.resolve() },
+  sourceLanding: { current: Promise.resolve() },
   flushSync: (draw: () => void) => draw(),
   usedPrompts: { current: { create: "a red fox", edit: OLD, reference: "", transform: "" } },
   get latestPrompts() {

@@ -11,7 +11,7 @@ type Pick = (
   slot: string | null,
   source: unknown,
   take: (url: string) => void,
-  after?: Promise<unknown>,
+  after?: () => Promise<unknown>,
 ) => Promise<void>;
 type Hook = { busy: boolean; slots: string[]; note: string | null; pick: Pick; drop: (slot?: string) => void };
 
@@ -51,6 +51,7 @@ function arriving() {
       },
     },
     "@/lib/image-fit": { MAX_UPLOAD_IMAGE_SIDE: 4096 },
+    "@/lib/toast": { toast: { error: () => {} } },
   });
   const view = () => {
     at = 0;
@@ -142,7 +143,8 @@ function imagesPage(opens: "reference" | "create", extras = 9) {
     },
     editRequest: { current: 0 },
     addedLast: { current: 0 },
-    landing: { current: Promise.resolve() },
+    addedLanding: { current: Promise.resolve() },
+    sourceLanding: { current: Promise.resolve() },
     flushSync: (draw: () => void) => draw(),
     pictureIdOf: () => undefined,
     setReferenceImages: (next: (prev: string[]) => string[]) => (page.refs = next(page.refs)),
@@ -151,11 +153,15 @@ function imagesPage(opens: "reference" | "create", extras = 9) {
     workOn: (url: string) => (page.initImage = url),
     applyEditSource: (url: string) => Object.assign(page, { initImage: url, workflow: "reference" }),
   };
+  scope.sourceLanded = handler(PATH, "sourceLanded", scope);
   scope.latestAddSource = { current: handler(PATH, "addSource", scope) };
   type Add = (source: unknown, tool?: string) => void;
   const add = handler<Add>(PATH, "addPicture", scope);
   const workOnPicked = handler<(source: unknown, onRead: unknown) => void>(PATH, "readSource", scope);
-  return { page, answer, add, work: (source: unknown) => workOnPicked(source, scope.workOn), view };
+  scope.readSource = workOnPicked;
+  scope.handleInitChange = scope.workOn;
+  const stage = handler<(picture: { id: string; read: () => Promise<string> }) => void>(PATH, "takePicture", scope);
+  return { page, answer, add, stage, work: (source: unknown) => workOnPicked(source, scope.workOn), view };
 }
 
 test("Images: a second reference picked while the first still loads keeps both, in the order picked", async () => {
@@ -197,4 +203,51 @@ test("Images: a model that takes one picture works on the newest one", async () 
   await one.answer("newer");
   await one.answer("slow");
   assert.equal(one.page.initImage, "newer", "an older pick does not replace a newer one");
+});
+
+const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+test("Images: a reference that arrives before a newer picture to work on stays, also when that one fails", async () => {
+  for (const [newer, init, refs] of [["newer", "newer", ["early"]], [null, "early", []]] as const) {
+    const { page, answer, add, work, view } = imagesPage("reference");
+    add({ name: "early" });
+    work({ name: "newer" });
+    await answer("early");
+    assert.equal(view().busy, true);
+    await answer("newer", newer);
+    assert.deepEqual([page.initImage, page.refs, view().busy], [init, refs, false]);
+  }
+});
+
+test("Images: a read that never answers holds nothing back once it is replaced or cancelled", async () => {
+  const { page, answer, add, work, view } = imagesPage("reference");
+  work({ name: "hangs" });
+  add({ name: "added" });
+  await answer("added");
+  work({ name: "source" });
+  await answer("source");
+  assert.deepEqual([page.initImage, page.refs, view().busy], ["source", ["added"], false]);
+  add({ name: "hangs too" });
+  view().drop();
+  add({ name: "next" });
+  await answer("next");
+  assert.deepEqual([page.refs, view().busy], [["added", "next"], false]);
+});
+
+test("Images: a finished picture taken as reference can be cancelled, and one added after it follows it", async () => {
+  const { page, answer, add, stage, view } = imagesPage("reference");
+  stage({ id: "hangs", read: () => new Promise(() => {}) });
+  assert.equal(view().busy, true);
+  view().drop();
+  assert.equal(view().busy, false);
+  let read = (_: string) => {};
+  stage({ id: "made", read: () => new Promise((resolve) => (read = resolve)) });
+  add({ name: "added" });
+  await answer("added");
+  read("made");
+  await settled();
+  assert.deepEqual([page.initImage, page.refs, view().busy], ["made", ["added"], false]);
+  stage({ id: "gone", read: () => Promise.reject(new Error("404")) });
+  await settled();
+  assert.deepEqual([page.initImage, view().busy], ["made", false]);
 });

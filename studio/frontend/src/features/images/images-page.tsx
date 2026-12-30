@@ -2951,12 +2951,12 @@ export function ImagesPage({
       },
     [selected, selectedThumb],
   );
-  const [openingPicture, setOpeningPicture] = useState(false);
   const arriving = useArrivingPictures();
   const { drop: dropArriving } = arriving;
-  const pictureComing = arriving.busy || openingPicture;
-  // Settles when the newest picked picture has landed: one added after it waits for that.
-  const landing = useRef<Promise<unknown>>(Promise.resolve());
+  const pictureComing = arriving.busy;
+  // An added picture lands after the one added before it and after the newest picture to work on.
+  const addedLanding = useRef<Promise<unknown>>(Promise.resolve());
+  const sourceLanding = useRef<Promise<unknown>>(Promise.resolve());
   const livePreviewShown = busy === "generating" && livePreview && hasPreview;
   const stagePreviewShown = livePreviewShown && !pickedDuringRun;
   const setViewing = useCreateView((s) => s.setViewing);
@@ -3270,6 +3270,7 @@ export function ImagesPage({
     usedPrompts.current = { ...usedPrompts.current, [reopened]: enhanceRestore.prompt };
     if (enhanceRestore.enhance !== null) setEnhanceOverride(enhanceRestore.enhance);
     dropArriving();
+    sourceLanding.current = Promise.resolve();
     handleInitChange(null);
     setReferenceImages(
       reopened === "create" ? [] : Array.from({ length: image.reference_image_count ?? 0 }, () => ""),
@@ -3300,7 +3301,7 @@ export function ImagesPage({
     // An imported file names images kept on the computer that made it, so only the gallery's own can be read back.
     const slots = via === "restore" ? restorableSlots(image) : null;
     if (slots) {
-      landing.current = restoreInputs(image, slots, rescaled);
+      sourceLanding.current = restoreInputs(image, slots, rescaled);
     } else if (conditioned) {
       toast.success(`Settings restored. Add ${conditioned} again to reproduce this image.`, rescaled);
     } else {
@@ -7173,15 +7174,8 @@ export function ImagesPage({
     blocked: isWorkflowEnabled(id, supported) ? undefined : "The loaded model cannot do this. Pick another model.",
   })),
   ];
-  const takePicture = (picture: StagePicture) => {
-    const claimed = ++editRequest.current;
-    setOpeningPicture(true);
-    landing.current = picture
-      .read()
-      .then((dataUrl) => claimed === editRequest.current && handleInitChange(dataUrl, picture.id))
-      .catch(() => toast.error("Could not read the image"))
-      .finally(() => setOpeningPicture(false));
-  };
+  const takePicture = (picture: StagePicture) =>
+    void readSource(picture.read, (dataUrl) => handleInitChange(dataUrl, picture.id));
   const stageButton = stagePicture &&
     offersStagePicture({ workflow, hasSource: Boolean(initImage), sourceOnStage, generating: busy === "generating" }) && (
       <Button
@@ -7278,6 +7272,7 @@ export function ImagesPage({
       },
     });
   };
+  // The newest claim that an earlier added picture may still follow.
   const addedLast = useRef(0);
   /** `from` is the tool that was open when the picture was picked, `tool` the one it was dropped on. */
   const addSource = (
@@ -7302,23 +7297,36 @@ export function ImagesPage({
   const latestAddSource = useRef(addSource);
   latestAddSource.current = addSource;
   const pictureIdOf = (source: PictureSource) => (source instanceof File ? undefined : galleryIdOf(source));
+  const sourceLanded = async () => {
+    let seen;
+    do await (seen = sourceLanding.current);
+    while (seen !== sourceLanding.current);
+  };
   /** Pictures added one after the other all land, in the order they were picked. */
   const addPicture = (source: PictureSource, tool?: WorkflowId) => {
     const claimed = editRequest.current;
-    landing.current = arriving.pick(
+    const before = addedLanding.current;
+    addedLanding.current = arriving.pick(
       null,
       source,
       // Drawn at once, so the next one sees this one in place.
       (dataUrl) => flushSync(() => latestAddSource.current(dataUrl, pictureIdOf(source), { claimed, from: workflow, tool })),
-      landing.current,
+      () => before.then(sourceLanded),
     );
   };
-  const readSource = (source: PictureSource, onRead: (dataUrl: string, galleryId?: string) => void) => {
+  const readSource = (source: PictureSource | (() => Promise<string>), onRead: (dataUrl: string, galleryId?: string) => void) => {
     const claimed = ++editRequest.current;
-    const read = arriving.pick("source", source, (dataUrl) => {
-      if (claimed === editRequest.current) onRead(dataUrl, pictureIdOf(source));
-    });
-    landing.current = read;
+    let arrived = false;
+    const read = arriving
+      .pick("source", source, (dataUrl) => {
+        arrived = true;
+        if (claimed === editRequest.current)
+          onRead(dataUrl, typeof source === "function" ? undefined : pictureIdOf(source));
+      })
+      .then(() => {
+        if (!arrived && claimed === editRequest.current) addedLast.current = claimed;
+      });
+    sourceLanding.current = read;
     return read;
   };
   const readExample = async ({ src, name }: WallExample, onRead: (dataUrl: string) => void) => {
@@ -8214,7 +8222,7 @@ export function ImagesPage({
                     note={arriving.note}
                     onCancel={() => {
                       arriving.drop();
-                      landing.current = Promise.resolve();
+                      sourceLanding.current = Promise.resolve();
                     }}
                   />
                   {generateButton.notice ? (

@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { LibraryItem } from "@/features/library";
 import { openLibraryImage } from "@/features/library/actions";
 import { MAX_UPLOAD_IMAGE_SIDE } from "@/lib/image-fit";
+import { toast } from "@/lib/toast";
 
 import { COMPOSER_NOTE } from "./composer";
 import { readPicture } from "./composer-pictures";
@@ -16,10 +17,17 @@ export type PictureSource = File | LibraryItem;
 export const ARRIVING_NOTE_MS = 400;
 
 export async function openPicture(
-  source: PictureSource,
+  source: PictureSource | (() => Promise<string>),
   take: (dataUrl: string) => void,
   current?: () => boolean,
 ): Promise<void> {
+  if (typeof source === "function") {
+    const read = await source().catch(() => null);
+    if (current && !current()) return;
+    if (read) take(read);
+    else toast.error("Could not read the image");
+    return;
+  }
   if (!(source instanceof File)) return openLibraryImage(source, take, current);
   const dataUrl = await readPicture(source, MAX_UPLOAD_IMAGE_SIDE);
   if (dataUrl && (!current || current())) take(dataUrl);
@@ -33,11 +41,11 @@ export function arrivingNote(slots: readonly string[]): string | null {
   return slots.length === 1 ? "Reading the picture…" : `Reading ${slots.length} pictures…`;
 }
 
-/** Pictures still being read, by slot: another Start replaces the first one, an End leaves it alone. Without a slot, none is replaced. `after` holds a picture back until an earlier one has landed. */
+/** Pictures still being read, by slot: another Start replaces the first one, an End leaves it alone. Without a slot, none is replaced. `after` holds a picture back until an earlier one has landed. A dropped or replaced read settles at once: nothing waits for it. */
 export function useArrivingPictures() {
   const [slots, setSlots] = useState<readonly string[]>([]);
   const [noted, setNoted] = useState(false);
-  const claims = useRef(new Map<string, symbol>());
+  const claims = useRef(new Map<string, () => void>());
   const count = useRef(0);
   const show = useCallback(() => {
     const now = [...claims.current.keys()];
@@ -45,29 +53,39 @@ export function useArrivingPictures() {
   }, []);
   const drop = useCallback(
     (slot?: string) => {
-      if (slot === undefined) claims.current.clear();
-      else claims.current.delete(slot);
+      for (const key of slot === undefined ? [...claims.current.keys()] : [slot]) {
+        claims.current.get(key)?.();
+        claims.current.delete(key);
+      }
       show();
     },
     [show],
   );
   const pick = useCallback(
-    async (into: string | null, source: PictureSource, take: (dataUrl: string) => void, after?: Promise<unknown>) => {
-      const slot = into ?? `picture ${++count.current}`;
-      const claim = Symbol(slot);
-      claims.current.set(slot, claim);
-      show();
-      const current = () => claims.current.get(slot) === claim;
-      try {
-        let read: string | null = null;
-        await openPicture(source, (dataUrl) => (read = dataUrl), current);
-        if (read === null) return;
-        await after;
-        if (current()) take(read);
-      } finally {
-        if (current()) drop(slot);
-      }
-    },
+    (
+      into: string | null,
+      source: PictureSource | (() => Promise<string>),
+      take: (dataUrl: string) => void,
+      after?: () => Promise<unknown>,
+    ) =>
+      new Promise<void>((settle) => {
+        const slot = into ?? `picture ${++count.current}`;
+        claims.current.get(slot)?.();
+        claims.current.set(slot, settle);
+        show();
+        const current = () => claims.current.get(slot) === settle;
+        const land = async () => {
+          let read: string | null = null;
+          await openPicture(source, (dataUrl) => (read = dataUrl), current);
+          if (read === null) return;
+          await after?.();
+          if (current()) take(read);
+        };
+        void land().finally(() => {
+          if (current()) drop(slot);
+          settle();
+        });
+      }),
     [drop, show],
   );
   const busy = slots.length > 0;
