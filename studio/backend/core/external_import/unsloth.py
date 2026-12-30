@@ -775,6 +775,8 @@ def _newer_in_source(
     db: Path, session_id: str, project: Optional[dict], chat: str, name: str, local: Path
 ) -> bool:
     from core import library
+    if not local.is_file():
+        return True
     try:
         home, folder = _download_folder(db, session_id, project)
         versions = _saved_versions(home, folder, project, chat, {name})

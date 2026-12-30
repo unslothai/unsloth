@@ -1617,7 +1617,7 @@ def test_unsloth_import_keeps_a_link_without_its_original_tool_call(other, monke
     assert studio_db.sandbox_is_referenced_elsewhere(tid)
 
 
-@pytest.mark.parametrize("case", ["deleted", "unlisted"])
+@pytest.mark.parametrize("case", ["deleted", "unlisted", "missing"])
 def test_unsloth_import_links_the_latest_version_of_a_file(other, monkeypatch, case):
     from core.inference import tools
 
@@ -1635,7 +1635,8 @@ def test_unsloth_import_links_the_latest_version_of_a_file(other, monkeypatch, c
         return studio_db.list_chat_messages(tid)
 
     for n, data in ((3, b"first"), (4, b"second")):
-        (folder / "report.csv").write_bytes(data)
+        if case != "missing":
+            (folder / "report.csv").write_bytes(data)
         result = {"sessionId": "t2", "files": [{"name": "report.csv"}]}
         call = {"type": "tool-call", "toolCallId": f"c{n}", "toolName": "python", "result": result}
         rows = reply(n, [call])
