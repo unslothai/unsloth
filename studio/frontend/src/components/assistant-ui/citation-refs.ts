@@ -243,6 +243,7 @@ const NO_NAME = new Set(
 const ENGLISH = /\b(?:the|and|are|has|have|with|from|costs?|(?:month|year|day|hour)(?:s|ly)?)\b/i;
 /** "$25" supports "less than $45" and "used to cost $45". */
 const BOUND = /\b(?:than|under|below|over|above|up to|at (?:least|most)|within|exceeds?|used to|or (?:more|less))\b/i;
+const INEXACT = /[~<>≤≥≈±+?]|[-−–(]\s*\p{Sc}?\s*\p{N}/u;
 /** Other small words can change an amount: "$45 more", "if", "will", "from $45". */
 const HARMLESS = new Set("a an the is are has of for at its our your s".split(" "));
 const AMOUNT = /(\p{Sc})?\s?\p{N}[\p{N}.,]*\s?(%|\p{Sc}(?!\s?\p{N})|\p{L}+)?/gu;
@@ -365,7 +366,7 @@ function givesAnotherNumber(
   const [number] = numbers;
   if (numbers.length !== 1 || !QUANTITY.test(number!) || !passage.terms.has(number!))
     return false;
-  if (!ENGLISH.test(claim) || BOUND.test(claim) || NEGATION.test(claim)) return false;
+  if (!ENGLISH.test(claim) || [BOUND, INEXACT, NEGATION].some((other) => other.test(claim))) return false;
   const [unit] = units(claim);
   // Money or weight.
   if (unit === "pound") return false;
@@ -400,7 +401,7 @@ function canReplace(claim: string, wanted: readonly string[], passage: IndexedPa
   const allowed = new Set([...HARMLESS, ...small(claim)]);
   return passage.sentences().some(({ sentence, found, amounts }) => {
     if (amounts().units.length !== 1 || amounts().units[0] !== unit) return false;
-    if (!amounts().before(amount) || /[~<>≤≥≈±+?]|[-−–(]\s*\p{Sc}?\s*\p{N}/u.test(sentence)) return false;
+    if (!amounts().before(amount) || INEXACT.test(sentence)) return false;
     return main(found) === ours && small(sentence).every((word) => allowed.has(word));
   });
 }
