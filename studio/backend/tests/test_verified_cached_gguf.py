@@ -47,7 +47,7 @@ def cache(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(lc, "_hf_offline_if_unreachable", nullcontext)
     monkeypatch.setattr(snapshot_reuse, "hub_remote_digests", lambda *_a: lambda *_b: {})
-    monkeypatch.setattr(lc, "_HUB_CHECKSUMS_ASKED", set())
+    monkeypatch.setattr(lc, "_HUB_CHECKSUMS_ASKED", {})
     monkeypatch.setattr(gguf_variants, "_VARIANT_REQUIREMENT_LAST_KNOWN", OrderedDict())
     monkeypatch.setattr(gguf_variants, "_VARIANT_REQUIREMENT_FORGOTTEN", False)
     snapshot = root / f"models--{REPO.replace('/', '--')}" / "snapshots" / COMMIT
@@ -420,7 +420,7 @@ QUESTION = ("model", REPO, COMMIT, sorted(SHARDS))
 
 
 def _forget_the_run(monkeypatch):
-    monkeypatch.setattr(lc, "_HUB_CHECKSUMS_ASKED", set())
+    monkeypatch.setattr(lc, "_HUB_CHECKSUMS_ASKED", {})
 
 
 def test_without_a_record_the_hub_is_asked_once_for_good(hub, backend, monkeypatch, hashed):
@@ -456,11 +456,9 @@ def test_a_late_answer_does_not_hold_up_the_load_and_serves_the_next(hub, backen
     assert hub.asked == [QUESTION]
 
 
-@pytest.mark.parametrize(
-    "status,final", [(401, True), (403, True), (404, True), (429, False), (503, False), (0, False)]
-)
-def test_a_refusal_is_kept_and_no_answer_is_asked_for_again_after_a_new_start(
-    hub, monkeypatch, status, final, hashed
+@pytest.mark.parametrize("status", [401, 403, 404, 429, 503, 0])
+def test_a_refusal_or_no_answer_is_asked_for_again_after_a_new_start(
+    hub, monkeypatch, status, hashed
 ):
     # A refused token is followed by the same question without it.
     monkeypatch.setattr(huggingface_hub, "get_token", lambda: None)
@@ -476,8 +474,30 @@ def test_a_refusal_is_kept_and_no_answer_is_asked_for_again_after_a_new_start(
             _check([str(hub.root / SHARDS[0])], None, VARIANT, lambda: False)
             hub.ended()
         _forget_the_run(monkeypatch)
-    assert hub.asked == [QUESTION] * (1 if final else 2)
+    assert hub.asked == [QUESTION] * 2
     assert not hashed
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_a_token_added_after_a_refusal_asks_again(hub, monkeypatch, saved):
+    token = None
+    monkeypatch.setattr(huggingface_hub, "get_token", lambda: token if saved else None)
+
+    def load():
+        check = lc._FileCheck(lambda: False, None if saved else token)
+        check.add([str(hub.root / SHARDS[0])], None, VARIANT)
+        hub.ended()
+        check.wait()
+
+    hub.fault = lambda: _refused(403)
+    load()
+    token, hub.fault = "hf_added", lambda: None
+    load()
+    assert hub.asked == [QUESTION] * 2
+    _damage(hub.root / SHARDS[1])
+    with pytest.raises(DamagedModelFile, match = SHARDS[1]):
+        load()
+    assert hub.asked == [QUESTION] * 2
 
 
 @pytest.mark.parametrize("how", ["setting", "unreachable"])

@@ -6255,12 +6255,12 @@ def _hub_checksum_key(path: Path, snapshot: Path) -> Optional[str]:
     return f"hub|{repo}|{snapshot.name}|{name}"
 
 
-# One question per file; without any answer the next one comes after a new start of Studio.
-_HUB_CHECKSUMS_ASKED: set[str] = set()
+# Who asked last. A refusal or no answer is asked again after a new start of Studio or with another token.
+_HUB_CHECKSUMS_ASKED: dict[str, int] = {}
 
 
 def _ask_hub_for_checksums(keys: Collection[str], hf_token: Optional[str]) -> dict[str, str]:
-    """An answer is kept for good, also "" for a refusal or a file without a checksum."""
+    """An answer is kept for good, also "" for a file without a checksum. A refusal is no answer."""
     from huggingface_hub.errors import OfflineModeIsEnabled
     from hub.utils.hf_tokens import call_with_anonymous_retry
     from hub.utils.snapshot_reuse import _remember_digests, digest_kind, hub_remote_digests
@@ -6279,14 +6279,12 @@ def _ask_hub_for_checksums(keys: Collection[str], hf_token: Optional[str]) -> di
                     hf_token,
                 )
         except OfflineModeIsEnabled:
-            _HUB_CHECKSUMS_ASKED.difference_update(asked.values())
+            for key in asked.values():
+                _HUB_CHECKSUMS_ASKED.pop(key, None)
             continue
         except Exception as exc:  # noqa: BLE001 - no verdict on the file
             logger.info("The Hub named no checksum for %s: %s", ", ".join(names), exc)
-            status = getattr(getattr(exc, "response", None), "status_code", None) or 0
-            if not 400 <= status < 500 or status in (408, 429):
-                continue
-            found = {}
+            continue
         for name, key in asked.items():
             answers[key] = found[name] if digest_kind(found.get(name)) == "sha256" else ""
     _remember_digests(answers)
@@ -6465,12 +6463,16 @@ class _FileCheck:
 
     def _ask_hub(self, unlisted: Mapping[str, Path]) -> None:
         """Beside the load, which never waits for the answer: a late one serves the next load."""
+        from hub.utils.hf_tokens import _sent_credential
         from utils.utils import hf_user_offline, hub_offline_scope
 
-        wanted = {k: v for k, v in unlisted.items() if k not in _HUB_CHECKSUMS_ASKED}
-        if not wanted or hf_user_offline() or hub_offline_scope() or hub_replay.gave_up():
+        if not unlisted or hf_user_offline() or hub_offline_scope() or hub_replay.gave_up():
             return
-        _HUB_CHECKSUMS_ASKED.update(wanted)
+        asker = hash(_sent_credential(self._hf_token))
+        wanted = {k: v for k, v in unlisted.items() if _HUB_CHECKSUMS_ASKED.get(k) != asker}
+        if not wanted:
+            return
+        _HUB_CHECKSUMS_ASKED.update(dict.fromkeys(wanted, asker))
 
         def ask() -> None:
             answers = _ask_hub_for_checksums(wanted, self._hf_token)
