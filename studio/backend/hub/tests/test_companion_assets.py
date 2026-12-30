@@ -1166,6 +1166,7 @@ def test_an_h3_image_gguf_does_not_hold_the_encoder_only_the_pipeline_reads(monk
 
 
 def _h3_on_disk(cache, repo_id, files):
+    """The loader's VAE check reads the folder, so these files exist."""
     repo = _repo(repo_id, files, cache = str(cache))
     index = {"weight_map": {str(i): Path(name).name for i, (name, _size) in enumerate(H3_SHARDS)}}
     for file in repo.revisions[0].files:
