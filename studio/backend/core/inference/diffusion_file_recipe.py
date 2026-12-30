@@ -9,7 +9,7 @@ from pathlib import PurePosixPath
 from typing import Any, NamedTuple, Optional
 
 from .diffusion_families import canonical_base
-from .family_name_match import model_identity
+from .family_name_match import _CONTAINER_SEGMENT, _LOCAL_PATH, model_identity
 
 
 class PublishedModel(NamedTuple):
@@ -155,3 +155,61 @@ def apply_file_recipe(
             "diffusion.file_recipe: the file is %s, its companions come from %s", own.repos[0], base
         )
     return True
+
+
+# Our repos and the publisher's hold the released weights only.
+_RELEASED_OWNERS = frozenset({"unsloth"})
+_PACKAGING = re.compile(
+    r"(?<![a-z0-9])(?:"
+    r"(?:ud[-_])?i?q\d+(?:[-_](?:k|xxs|xs|s|m|l|xl|nl|cr|[0-9]))*|"
+    r"b?f16|f32|fp(?:4|8|16|32)|int[48]|nvfp4|mxfp4|\d+(?:\.\d+)?bpw|\d{5}-of-\d{5}"
+    r")(?![a-z0-9])"
+)
+_NEUTRAL_WORDS = frozenset(
+    # "base" is safe here: transformer_variant_differs_from_base tells a base model from its distilled one.
+    "base gguf ggufs diffusion model models transformer unet dit imatrix quant quants quantized sd sdcpp cpp".split()
+)
+
+
+def _name_words(name: str) -> frozenset[str]:
+    text = re.sub(r"\.(?:gguf|safetensors)$", "", (name or "").lower())
+    return frozenset(re.findall(r"[a-z]+|\d+", _PACKAGING.sub(" ", text))) - _NEUTRAL_WORDS
+
+
+def gguf_is_released_model(
+    fam: Any, base: Optional[str], gguf_filename: Optional[str], *identifiers: Optional[str]
+) -> bool:
+    """Prebuilt files and the base repo hold the released weights, so they may stand in for a GGUF of those only.
+    Model cards call fine-tunes "quantized" too: any word in a name that the release does not have counts as one."""
+    base = canonical_base(base)
+    if not gguf_filename or not base:
+        return False
+    owner, _, leaf = base.lower().rpartition("/")
+    spellings = [_name_words(n) for n in (leaf, fam.name, *getattr(fam, "aliases", ()))]
+    known = frozenset().union(*spellings)
+
+    def named(words: frozenset[str]) -> bool:
+        return any(spelling and spelling <= words for spelling in spellings)
+
+    names = [gguf_filename.replace("\\", "/")]
+    for identifier in identifiers:
+        if not identifier or canonical_base(identifier) == base:
+            continue
+        text = model_identity(identifier)
+        if _LOCAL_PATH.match(identifier) and "models--" not in identifier.lower():
+            # The user's own folder names say nothing unless they name the model.
+            folder = PurePosixPath(text).name
+            if named(_name_words(folder)):
+                names.append(folder)
+            continue
+        own, _, repo = text.partition("/")
+        if own.lower() in (_RELEASED_OWNERS | {owner}):
+            return True
+        names.append(repo or own)
+    words = [
+        _name_words(part)
+        for name in names
+        for part in name.split("/")
+        if part and not _CONTAINER_SEGMENT.match(part)
+    ]
+    return all(w <= known for w in words) and any(named(w) for w in words)

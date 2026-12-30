@@ -65,6 +65,26 @@ from core.inference.diffusion_families import (
 
 
 @pytest.fixture(autouse = True)
+def _placeholder_ggufs_are_released(monkeypatch):
+    """ "m.gguf" and the like stand for the released model here; every other name is judged for real."""
+    from core.inference import diffusion as dmod
+
+    real = dmod.gguf_is_released_model
+
+    def judged(fam, base, gguf_filename, *identifiers):
+        hub_names = [
+            i for i in identifiers if i and not str(i).startswith(("/", "\\")) and ":" not in i
+        ]
+        if not hub_names and re.fullmatch(
+            r"(?:m|x|model|weights)(?:-q\w+)?\.gguf", (gguf_filename or "m.gguf").lower()
+        ):
+            return True
+        return real(fam, base, gguf_filename, *identifiers)
+
+    monkeypatch.setattr(dmod, "gguf_is_released_model", judged)
+
+
+@pytest.fixture(autouse = True)
 def _unmeasured_torchao(monkeypatch):
     """Pin "no measured torchao" so the installed release does not decide the offload tiers."""
     from core.inference import diffusion_memory
@@ -6491,6 +6511,62 @@ def test_auto_quant_takes_a_hosted_prequant_that_is_already_cached(
     _load_m(backend, tmp_path)
 
     assert len(_dense_calls(calls, backend)) == 1
+
+
+@pytest.mark.parametrize(
+    "repo, filename, base, replaced",
+    [
+        ("leejet/Z-Image-Turbo-GGUF", "z_image_turbo-Q4_K.gguf", "Tongyi-MAI/Z-Image-Turbo", True),
+        (
+            "RunDiffusion/Juggernaut-Z-Image",
+            "Juggernaut_Z_V1-q4_k_m.gguf",
+            "Tongyi-MAI/Z-Image",
+            False,
+        ),
+        (
+            "wikeeyang/Z-Image-Turbo-Art",
+            "Z-Image-Turbo-Art-Q4_K.gguf",
+            "Tongyi-MAI/Z-Image-Turbo",
+            False,
+        ),
+        (None, "my-finetune.gguf", "Tongyi-MAI/Z-Image-Turbo", False),
+    ],
+)
+@pytest.mark.parametrize("dense_on_disk", [False, True])
+def test_auto_never_swaps_a_fine_tuned_gguf_for_the_released_weights(
+    dense_on_disk, repo, filename, base, replaced, fake_runtime, tmp_path, monkeypatch
+):
+    _stub_hosted_prequant(monkeypatch, cached = True)
+    calls = _spy_dense_quant(monkeypatch)
+    (tmp_path / filename).write_bytes(b"gguf")
+    backend = _cuda_backend(tmp_path, monkeypatch)
+
+    status = backend.load_pipeline(
+        str(tmp_path),
+        gguf_filename = filename,
+        family_override = "z-image",
+        base_repo = base,
+        display_repo_id = repo,
+        _transformer_prefetched = dense_on_disk,
+    )
+
+    assert len(_dense_calls(calls, backend)) == int(replaced)
+    if not replaced:
+        assert status["transformer_quant"] is None
+        assert _FakeTransformer.last["path"].endswith(filename)
+        assert "may be a fine-tune" in status["resolved"]["transformer_quant"]["reason"]
+
+
+def test_an_explicit_precision_is_refused_for_a_fine_tuned_gguf(
+    fake_runtime, tmp_path, monkeypatch
+):
+    _stub_hosted_prequant(monkeypatch, cached = True)
+    calls = _spy_dense_quant(monkeypatch)
+    backend = _cuda_backend(tmp_path, monkeypatch)
+
+    with pytest.raises(RuntimeError, match = "may be a fine-tune"):
+        _load_m(backend, tmp_path, transformer_quant = "fp8", display_repo_id = "someone/Z-Image-Style")
+    assert _dense_calls(calls, backend) == []
 
 
 @pytest.mark.parametrize("loras", [[("adapter", 0.0)], [("a", 0.0), ("b", 0.0)]])

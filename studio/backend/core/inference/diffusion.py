@@ -633,7 +633,7 @@ from .diffusion_fp16_variant import (
     plan_fp16_twins,
     twin_of,
 )
-from .diffusion_file_recipe import apply_file_recipe
+from .diffusion_file_recipe import apply_file_recipe, gguf_is_released_model
 from .diffusion_flow_shift import (
     SAMPLE_SIGMAS_KEY,
     apply_comfy_schedule,
@@ -7926,6 +7926,14 @@ class DiffusionBackend:
             kwargs.get("_checkpoint_base"),
         ):
             return False
+        if not kwargs.get("transformer_prequant_path") and not gguf_is_released_model(
+            fam,
+            kwargs.get("base_repo"),
+            kwargs.get("gguf_filename"),
+            kwargs.get("repo_id"),
+            kwargs.get("display_repo_id"),
+        ):
+            return False
         try:
             # A definite-offload policy skips the dense build, so widening would waste a multi-GB pull.
             mm = normalize_memory_mode(kwargs.get("memory_mode"))
@@ -13821,10 +13829,9 @@ class DiffusionBackend:
                 # No dense fallback without a prefetched transformer/ (it would pull inline), so a failed prequant load raises.
                 dense_fallback_allowed = bool(_transformer_prefetched)
                 # 2509 / original Edit GGUFs resolve to the 2511 base, whose transformer/ is another model.
-                if (
-                    kind == "gguf"
-                    and normalize_transformer_quant(transformer_quant) is not None
-                    and transformer_variant_differs_from_base(
+                other_weights = None
+                if kind == "gguf" and normalize_transformer_quant(transformer_quant) is not None:
+                    if transformer_variant_differs_from_base(
                         fam,
                         base,
                         gguf_filename,
@@ -13832,14 +13839,23 @@ class DiffusionBackend:
                         repo_id,
                         display_repo_id,
                         checkpoint_base,
-                    )
-                ):
-                    dense_declined = True
-                    if transformer_quant_decline is None:
-                        transformer_quant_decline = (
+                    ):
+                        other_weights = (
                             f"{base} has a different transformer than this GGUF, so only the GGUF "
                             "itself can run it"
                         )
+                    # A file the caller names is his own choice.
+                    elif not transformer_prequant_path and not gguf_is_released_model(
+                        fam, base, gguf_filename, repo_id, display_repo_id
+                    ):
+                        other_weights = (
+                            f"the name of this GGUF differs from {base}, so it may be a fine-tune, "
+                            f"and a build from {base} would lose its changes"
+                        )
+                if other_weights is not None:
+                    dense_declined = True
+                    if transformer_quant_decline is None:
+                        transformer_quant_decline = other_weights
                     if transformer_quant_pinned is None:
                         loras = None
                         transformer_quant = "off"
