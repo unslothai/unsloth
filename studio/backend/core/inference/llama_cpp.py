@@ -17165,7 +17165,7 @@ class _PinOptIn:
     markers: tuple = ()
     hip_archs: frozenset = frozenset()
     cuda_sms: frozenset = frozenset()
-    cuda_name: str = ""  # nvidia-smi name of the launch's single GPU; unknown = off
+    cuda_name: str = ""
     # Host link (GB/s) of the launch's single NVIDIA GPU; unknown = off.
     min_link_gbps: Optional[float] = None
     max_link_gbps: Optional[float] = None
@@ -18832,7 +18832,6 @@ _QWEN4_Q4_K_M_PROMPT_SETS = (("LLAMA_MOE_PROMPT_CHAIN", "1"), ("LLAMA_MOE_EXPERT
 
 
 def _qwen4_q4_k_m_prompts_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """Only beside the longer drafts, whose fit target (1344 MiB) pays for the prompt switches as well."""
     ctx = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or ""
     return (
         _qwen4_copy_drafts_q4_k_m(cmd, env)
@@ -19600,9 +19599,7 @@ def _qwen4_long_chats_argv(
     free_mib: Optional[Sequence[int]],
     sm: Callable[[], Optional[int]],
 ) -> Optional[list[str]]:
-    """Two long chats on a 16 GB RTX 50: each prompt group briefly takes ~620 MiB, leaving 224-226 MiB free.
-
-    1088 left 262 MiB. LLAMA_SERVER_WRITE_SHARE took 14 MiB more on an RTX 4090 held to this memory, hence 32 on top."""
+    """16 GB RTX 50, two long chats: 224-226 MiB free. 1088 left 262; LLAMA_SERVER_WRITE_SHARE took 14 more, so 32 on top."""
     low, high = _KV_LEND_FREE_MIB_16
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     flags = ("--fit-target", "-fitt")
@@ -22576,7 +22573,7 @@ _PIN_OPT_INS = (
             (frozenset({86}), _QWEN4_4090_FREE_MIB, _qwen4_copy_drafts_desktop_sm86),
         )
     ),
-    # UD-Q4_K_M on an RTX 4090 at PCIe 4.0 x16: 31,600-token prompts 1.17x, 8K 1.11x, writing the same, 412 MiB stay free.
+    # Measured: UD-Q4_K_M on an RTX 4090 at PCIe 4.0 x16, 1.17x on 31,600-token prompts.
     # Rows run in the order of their first variable, and this one needs the reserve of the drafts: so not under the chain's name.
     _PinOptIn(
         "LLAMA_MOE_PROMPT_IDS_ONCE",
@@ -22712,7 +22709,7 @@ def _pin_opt_in_env(
             if switch != "on" and row.table_in_ram:
                 if not (table_in_ram() if callable(table_in_ram) else table_in_ram):
                     continue
-            if switch != "on" and row.cuda_name:  # after the other checks: runs nvidia-smi
+            if switch != "on" and row.cuda_name:
                 if (cuda_name() if callable(cuda_name) else cuda_name) != row.cuda_name:
                     continue
             if row.cpu_only and not (_args_keep_target_on_cpu(cmd, env) or _weights_on_cpu()):
@@ -32722,7 +32719,7 @@ class LlamaCppBackend:
         try:
             from utils.hardware import nvidia
             return dict(nvidia.query_rows("index,name", timeout = 10) or ()).get(str(gpu_idx))
-        except Exception as e:  # noqa: BLE001 -- an unknown card gets nothing
+        except Exception as e:  # noqa: BLE001
             logger.debug("GPU name query failed: %s", e)
             return None
 

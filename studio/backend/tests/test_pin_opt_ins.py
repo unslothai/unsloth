@@ -5970,7 +5970,6 @@ def test_q4_k_m_reads_prompts_with_the_chain_on_an_rtx4090(tmp_path, linux, monk
         {"cuda_name": None},
     ):
         assert chain(**change) == no, change
-    # The name is asked for this launch only: it runs nvidia-smi.
     asked = []
 
     def name():
@@ -5979,10 +5978,8 @@ def test_q4_k_m_reads_prompts_with_the_chain_on_an_rtx4090(tmp_path, linux, monk
 
     assert chain(cuda_name = name) == on and asked == [1]
     assert chain(["--parallel", "4"], cuda_name = name) == no and asked == [1]
-    # Without the drafts or their kernels the launch keeps less video memory free.
     for name in (COPY_DRAFTS, "GGML_CUDA_HC_STEP_FUSE", *PROMPT_CHAIN):
         assert chain(without = name) == no, name
-    # A value set by hand stays alone.
     assert chain(env = {"LLAMA_MOE_PROMPT_CHAIN": "0"}) == ("0", None, None)
     for name in (*PROMPT_CHAIN, COPY_DRAFTS):
         with monkeypatch.context() as m:
