@@ -201,21 +201,18 @@ test("the zip is written in a worker, and on the page when none runs", async (t)
     "c.md": strToU8("two"),
   };
   const page = globalThis as { Worker?: unknown };
-  const fake = (
-    post: (
-      worker: {
-        onmessage?: (event: object) => void;
-        onerror?: (event: object) => void;
-        onmessageerror?: (event: object) => void;
-      },
-      data: typeof files,
-    ) => void,
-  ) => {
+  type Handler = (event: object) => void;
+  class FakeWorker {
+    onmessage?: Handler;
+    onerror?: Handler;
+    onmessageerror?: Handler;
+  }
+  const fake = (post: (worker: FakeWorker) => void) => {
     const calls: string[] = [];
-    page.Worker = class {
-      postMessage(data: typeof files) {
+    page.Worker = class extends FakeWorker {
+      postMessage() {
         calls.push("post");
-        queueMicrotask(() => post(this, data));
+        queueMicrotask(() => post(this));
       }
       terminate() {
         calls.push("terminate");
@@ -224,7 +221,9 @@ test("the zip is written in a worker, and on the page when none runs", async (t)
     return calls;
   };
   const own = page.Worker;
-  t.after(() => (page.Worker = own));
+  t.after(() => {
+    page.Worker = own;
+  });
   const done = new Uint8Array([1, 2]);
   let calls = fake((worker) => worker.onmessage?.({ data: done }));
   assert.equal(await zipFiles(files), done);
