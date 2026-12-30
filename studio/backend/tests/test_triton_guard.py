@@ -349,6 +349,78 @@ out(verdicts = verdicts, builds = len(builds), kept = sys.modules["triton"] is s
     }
 
 
+_CARDS = """
+cards = {cards!r}
+torch.version.hip = {hip!r}
+torch.cuda.device_count = lambda: len(cards)
+torch.cuda.get_device_capability = lambda index = None: tuple(cards[index or 0])
+torch.cuda.get_device_name = lambda index = None: "Card %d" % (index or 0)
+logging.getLogger("core._triton_guard").setLevel(logging.INFO)
+told = []
+class Told(logging.Handler):
+    def emit(self, record):
+        told.append(record.getMessage())
+logging.getLogger("core._triton_guard").addHandler(Told())
+def build():
+    return healthy
+"""
+
+
+@pytest.mark.parametrize(
+    "cards, hip, on",
+    [
+        ([(6, 1)], None, False),
+        ([(5, 2), (6, 1)], None, False),
+        ([(7, 0)], None, True),
+        ([(7, 5)], None, True),
+        ([(6, 1), (8, 6)], None, True),
+        ([(6, 1)], "7.2", True),
+    ],
+    ids = ["gtx10", "gtx900_and_gtx10", "volta", "gtx16", "gtx10_beside_rtx", "rocm"],
+)
+def test_a_card_older_than_triton_supports_never_tries_a_compile(cards, hip, on):
+    got = _run(
+        _STUB_TRITON
+        + _CARDS.format(cards = cards, hip = hip)
+        + """
+verdicts = [guard.ensure_triton_builds(), guard.ensure_triton_builds()]
+disabled, value, runtime = bool(torch._dynamo.config.disable), None, None
+if disabled:
+    from core.inference.diffusion_speed import torch_compile_runtime_available
+    value = torch.compile(lambda x: x + 1, backend = lambda gm, inputs: 1 / 0)(torch.zeros(1)).item()
+    runtime = torch_compile_runtime_available()
+out(verdicts = verdicts, kept = sys.modules["triton"] is stub, builds = len(builds), disabled = disabled, value = value,
+    runtime = runtime, told = told, warnings = records)
+"""
+    )
+    assert got["verdicts"] == [on, on] and got["kept"] is on
+    assert got["builds"] == (1 if on else 0) and got["disabled"] is not on
+    assert got["warnings"] == []
+    if on:
+        assert got["told"] == []
+    else:
+        assert got["value"] == 1.0 and got["runtime"] is False
+        major, minor = cards[0]
+        assert got["told"] == [
+            f"Triton and torch.compile stay off: Card 0 has compute capability {major}.{minor}, and Triton needs 7.0 "
+            "or newer. Pictures and videos still work, only slower."
+        ]
+
+
+def test_beside_a_newer_card_only_the_old_one_unpacks_gguf_uncompiled():
+    got = _run(
+        _STUB_TRITON
+        + _CARDS.format(cards = [(6, 1), (8, 6)], hip = None)
+        + """
+from core.inference import diffusion_speed as speed
+speed.torch_compile_runtime_available = lambda: True
+target = lambda index: types.SimpleNamespace(backend = "cuda", ordinal = index)
+out(compiled = [speed._gguf_dequant_compilable(True, True, True, target(i)) for i in (0, 1, None)])
+"""
+    )
+    assert got["compiled"] == [False, True, False]
+
+
 @pytest.mark.parametrize(
     "error",
     ["MemoryError()", "torch.OutOfMemoryError('CUDA out of memory')", "KeyboardInterrupt()"],

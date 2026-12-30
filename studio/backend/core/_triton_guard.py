@@ -28,6 +28,9 @@ _STILL_WORKS = (
     "not load now"
 )
 
+# torch's inductor refuses older cards (GTX 900 / 10): GPUTooOldForTriton.
+TRITON_MIN_CAPABILITY = (7, 0)
+
 _LOCK = threading.Lock()
 _CHECKED = False
 _OFF_REASON: str | None = None
@@ -68,6 +71,29 @@ def note_refusal(exc: BaseException) -> bool:
         return False
     os.environ[REFUSED_ENV] = "1"
     return True
+
+
+def card_below_triton(index: int | None = None) -> str | None:
+    """Why neither Triton nor torch.compile has code for this NVIDIA card, or None."""
+    try:
+        import torch  # noqa: PLC0415
+
+        if getattr(torch.version, "hip", None):
+            return None
+        major, minor = torch.cuda.get_device_capability(index)[:2]
+        if (major, minor) >= TRITON_MIN_CAPABILITY:
+            return None
+        name = torch.cuda.get_device_name(index)
+    except Exception:  # noqa: BLE001 - an unread card keeps today's path
+        return None
+    lowest = ".".join(map(str, TRITON_MIN_CAPABILITY))
+    return f"{name} has compute capability {major}.{minor}, and Triton needs {lowest} or newer"
+
+
+def _only_cards_below_triton() -> str | None:
+    import torch  # noqa: PLC0415
+    reasons = [card_below_triton(i) for i in range(torch.cuda.device_count())]
+    return reasons[0] if reasons and all(reasons) else None
 
 
 def _off_already() -> str | None:
@@ -311,6 +337,15 @@ def ensure_triton_builds(log: logging.Logger | None = None) -> bool:
                 _switch_off(off)
                 log.info(
                     "Triton stays off: %s. %s. Restart Studio to try again.", off, _STILL_WORKS
+                )
+                _CHECKED = True
+                return False
+            too_old = _only_cards_below_triton()
+            if too_old is not None:
+                _switch_off(too_old)
+                log.info(
+                    "Triton and torch.compile stay off: %s. Pictures and videos still work, only slower.",
+                    too_old,
                 )
                 _CHECKED = True
                 return False
