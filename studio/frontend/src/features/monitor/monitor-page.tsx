@@ -98,11 +98,25 @@ import {
   MetricCard,
   SURFACE,
   clampPercent,
+  formatChartTime,
   formatClock,
   formatMs,
   formatTokPerSec,
   latest,
+  peakSeries,
 } from "./monitor-parts";
+import {
+  historyAvailable,
+  isHistoryWindow,
+  useHistoryStatus,
+  useRecordedHistory,
+} from "./history-store";
+import {
+  endNow,
+  fillGaps,
+  recordedGpuKey,
+  recordedSamples,
+} from "./recorded-history";
 import { monitorSummary } from "./monitor-summary";
 import { TimeSeriesChart } from "./time-series";
 import {
@@ -124,6 +138,7 @@ const VIEW_OPTIONS = [
   { value: "detailed", label: "Detailed" },
 ] as const satisfies readonly { value: MonitorView; label: string }[];
 const MAX_CHART_POINTS = 900;
+const DAY_MS = 86_400_000;
 const USAGE_TEXT = {
   ok: undefined,
   warm: "text-amber-600 dark:text-amber-400",
@@ -424,6 +439,8 @@ function ModelCard({
   const inWindow = recentRequests(api, Number.POSITIVE_INFINITY).filter(
     (entry) => entry.started_at >= serverNow - windowMs / 1000,
   );
+  // The request log is short, so it cannot speak for a whole day.
+  const span = windowMs < DAY_MS ? `in ${windowLabel(windowMs)}` : "in the recent log";
   const outputInWindow = inWindow.reduce(
     (sum, entry) => sum + (entry.completion_tokens ?? 0),
     0,
@@ -501,7 +518,7 @@ function ModelCard({
             formatValue={(value) =>
               value == null ? "–" : `${formatTokPerSec(value)} tok/s`
             }
-            formatTime={(t) => formatClock(t)}
+            formatTime={(t) => formatChartTime(t, windowMs)}
           />
           {peak === 0 && (
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-ui-12 text-muted-foreground">
@@ -558,7 +575,7 @@ function ModelCard({
         <StatTile
           label="Requests"
           value={String(inWindow.length)}
-          hint={`${formatTokens(outputInWindow)} tokens out in ${windowLabel(windowMs)}`}
+          hint={`${formatTokens(outputInWindow)} tokens out ${span}`}
         />
       </dl>
     </section>
@@ -624,6 +641,10 @@ function CpuCard({
               color: COLORS.primary,
               values: samples.map((s) => s.cpu),
             },
+            ...peakSeries(
+              COLORS.primary,
+              samples.map((s) => s.peak?.cpu),
+            ),
           ]}
           formatValue={(value) =>
             value == null ? "–" : `${Math.round(value)}%`
@@ -722,6 +743,10 @@ function MemoryCard({
               color: COLORS.secondary,
               values: samples.map((s) => s.ramUsedGb),
             },
+            ...peakSeries(
+              COLORS.secondary,
+              samples.map((s) => s.peak?.ramUsedGb),
+            ),
           ]}
           formatValue={(value) => (value == null ? "–" : formatGiB(value))}
         />
@@ -798,13 +823,9 @@ function GpuCard({
   const vramUsed = device.vram_used_gb ?? null;
   const temperature = device.temperature_c ?? null;
   const power = device.power_draw_w ?? null;
-  const series = (
-    pick: (reading: MonitorSample["gpus"][number]) => number | null,
-  ) =>
-    samples.map((sample) => {
-      const reading = sample.gpus.find((entry) => entry.key === gpu.key);
-      return reading ? pick(reading) : null;
-    });
+  const readings = samples.map((sample) =>
+    sample.gpus.find((entry) => entry.key === gpu.key),
+  );
   const showsLoad = load != null;
   const showsVram = !showsLoad && vramTotalGb !== null && vramUsed != null;
   const level = temperature != null ? temperatureLevel(temperature) : "ok";
@@ -851,8 +872,17 @@ function GpuCard({
             {
               label: showsLoad ? "Load" : "VRAM",
               color: COLORS.warm,
-              values: series((reading) => (showsLoad ? reading.load : reading.vramUsedGb)),
+              values: readings.map(
+                (reading) =>
+                  (showsLoad ? reading?.load : reading?.vramUsedGb) ?? null,
+              ),
             },
+            ...peakSeries(
+              COLORS.warm,
+              readings.map((reading) =>
+                showsLoad ? reading?.peak?.load : reading?.peak?.vramUsedGb,
+              ),
+            ),
           ]}
           formatValue={(reading) =>
             reading == null
@@ -1011,7 +1041,7 @@ function IoRow({
           },
         ]}
         formatValue={(value) => formatRate(value)}
-        formatTime={(t) => formatClock(t)}
+        formatTime={(t) => formatChartTime(t, windowMs)}
       />
     </div>
   );
@@ -1556,12 +1586,16 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
   const temperatureUnit = useTemperatureUnit();
   const detailed = view === "detailed";
   const customMinutes = useMonitorWindowStore((state) => state.customMinutes);
+  const historyStatus = useHistoryStatus();
+  const hasHistory = historyAvailable(historyStatus);
   const windowMs = selectedWindowMs(
     useMonitorWindowStore((state) => state.windowMs),
     customMinutes,
+    hasHistory,
   );
+  const recorded = useRecordedHistory(windowMs, hasHistory, paused);
   const setWindowMs = useMonitorWindowStore((state) => state.setWindowMs);
-  const windowOptions = monitorWindows(customMinutes).map((value) => ({
+  const windowOptions = monitorWindows(customMinutes, hasHistory).map((value) => ({
     value,
     label: windowLabel(value),
   }));
@@ -1578,11 +1612,28 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
     energyWh: energyTotals,
   } = useLiveReadings(paused);
   const now = latest(allSamples)?.t ?? Date.now();
-  const samples = useMemo(
+  const history = useMemo(
     () =>
-      thinSamples(samplesInWindow(allSamples, now, windowMs), MAX_CHART_POINTS),
-    [allSamples, now, windowMs],
+      recorded &&
+      recordedSamples(
+        recorded,
+        new Map(
+          monitorGpus(system).map((gpu) => [recordedGpuKey(system, gpu), gpu.key]),
+        ),
+      ),
+    [recorded, system],
   );
+  const samples = useMemo(() => {
+    if (hasHistory && isHistoryWindow(windowMs)) {
+      return endNow(
+        samplesInWindow(history ?? [], now, windowMs),
+        latest(allSamples),
+        (recorded?.bucket_s ?? 0) * 1000,
+      );
+    }
+    const live = history ? fillGaps(allSamples, history) : allSamples;
+    return thinSamples(samplesInWindow(live, now, windowMs), MAX_CHART_POINTS);
+  }, [allSamples, hasHistory, history, now, recorded, windowMs]);
   const phase = modelPhase(api);
   const status = headerStatus(phase, failures, paused);
   const gpus = monitorGpus(system);
@@ -1765,6 +1816,7 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
     windowMs,
     windowOptions,
     setWindowMs,
+    recording: historyStatus?.enabled === true,
     summary: () => monitorSummary({ api, system, counters, gpus: gpus.map((gpu) => gpu.device), at: new Date() }),
   };
 }
@@ -1772,7 +1824,8 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
 export function MonitorPage(): ReactElement {
   const [paused, setPaused] = useState(false);
   const [view, setView] = useMonitorView();
-  const { widgets, status, stale, windowMs, windowOptions, setWindowMs, summary } = useMonitorCards(view, paused);
+  const { widgets, status, stale, windowMs, windowOptions, setWindowMs, recording, summary } =
+    useMonitorCards(view, paused);
   const [editing, setEditing] = useState(false);
 
   useEffect(() => {
@@ -1806,6 +1859,7 @@ export function MonitorPage(): ReactElement {
           </div>
           <p className="text-sm text-muted-foreground">
             Live hardware and model activity on this machine.
+            {recording && " Recording history in the background."}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 max-sm:w-full max-sm:justify-between">

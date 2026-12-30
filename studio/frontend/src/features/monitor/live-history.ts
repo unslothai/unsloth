@@ -61,6 +61,8 @@ export interface GpuSample {
   vramUsedGb: number | null;
   temperatureC: number | null;
   powerW: number | null;
+  /** Set when a recorded sample averages several readings. */
+  peak?: Omit<GpuSample, "key" | "peak">;
 }
 
 export interface MonitorSample {
@@ -76,6 +78,7 @@ export interface MonitorSample {
   diskWrite: number | null;
   netRecv: number | null;
   netSent: number | null;
+  peak?: { cpu: number | null; ramUsedGb: number | null };
 }
 
 export const MONITOR_WINDOWS_MS = [60_000, 300_000, 900_000] as const;

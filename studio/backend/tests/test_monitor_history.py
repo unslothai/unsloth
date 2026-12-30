@@ -1,0 +1,249 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+from __future__ import annotations
+
+import threading
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+import core.inference.api_monitor as api_monitor_module
+from auth.authentication import get_current_subject
+from core import monitor_history
+from core.inference.api_monitor import ApiMonitor
+from routes import monitor_history as history_route
+from storage import monitor_history_db as store, studio_db
+from storage.monitor_history_db import GpuReading, Reading
+from utils.account_context import AccountContext, bind_account
+
+NOW = 1_800_000_000
+
+SYSTEM = {
+    "ram_used_gb": 12.5,
+    "gpu": {
+        "available": True,
+        "backend": "cuda",
+        "devices": [
+            {
+                "index": 0,
+                "index_kind": "physical",
+                "name": "NVIDIA RTX 4090",
+                "gpu_utilization_pct": 40,
+                "vram_used_gb": 8.0,
+                "temperature_c": 55,
+                "power_draw_w": None,
+            }
+        ],
+    },
+    "inference_gpu": {"available": True, "backend": "cuda", "devices": [{"index": 0}]},
+}
+
+
+@pytest.fixture(autouse = True)
+def studio_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    monkeypatch.setattr(studio_db, "_schema_ready", set())
+    yield tmp_path
+    monitor_history.shutdown()
+
+
+def _threads() -> list[str]:
+    return [t.name for t in threading.enumerate() if t.name == "monitor-history"]
+
+
+def test_nothing_records_until_the_owner_opts_in(studio_home):
+    monitor_history.start(lambda: SYSTEM)
+    assert monitor_history.status()["enabled"] is False
+    assert _threads() == []
+    assert not store.history_path().exists()
+
+
+def test_opting_in_records_and_opting_out_stops_but_keeps_the_history():
+    taken = threading.Event()
+
+    def read():
+        taken.set()
+        return SYSTEM
+
+    monitor_history.start(read)
+    monitor_history.set_history_enabled(True)
+    assert _threads() == ["monitor-history"]
+    assert taken.wait(10)
+    monitor_history.set_history_enabled(False)
+    assert _threads() == []
+    samples = monitor_history.load_history(3600, 400)["samples"]
+    assert samples[-1]["ram"] == 12.5
+    assert samples[-1]["gpus"][0]["key"] == "gpu:physical:0:NVIDIA RTX 4090"
+    assert samples[-1]["gpus"][0]["power"] is None
+
+
+def test_the_choice_survives_a_restart():
+    monitor_history.start(lambda: SYSTEM)
+    monitor_history.set_history_enabled(True)
+    monitor_history.shutdown()
+    assert _threads() == []
+    monitor_history.start(lambda: SYSTEM)
+    assert _threads() == ["monitor-history"]
+
+
+def test_a_card_only_llama_cpp_uses_is_recorded_beside_the_training_card():
+    vulkan = {"index": 1, "index_kind": "vulkan", "name": "Radeon", "vram_used_gb": 2}
+    found = monitor_history.gpu_readings(
+        SYSTEM["gpu"], {"available": True, "backend": "vulkan", "devices": [vulkan]}
+    )
+    assert [gpu.key for gpu in found] == [
+        "gpu:physical:0:NVIDIA RTX 4090",
+        "inference:vulkan:1:Radeon",
+    ]
+    assert monitor_history.gpu_readings(None, {"available": False, "devices": [vulkan]}) == []
+
+
+def _minute(start: int, cpus: list[float], **extra) -> list[Reading]:
+    return [Reading(t = start + 10 * i, cpu = cpu, **extra) for i, cpu in enumerate(cpus)]
+
+
+def test_minutes_keep_the_average_and_the_peak_after_the_detail_expires():
+    start = NOW // 60 * 60
+    gpus = (GpuReading("gpu:physical:0:A", load = 10, temp = 40),)
+    hot = (GpuReading("gpu:physical:0:A", load = 100, temp = 80),)
+    readings = _minute(start, [10, 10, 10, 10, 10], gpus = gpus, decode = 0.0)
+    store.save([*readings, Reading(t = start + 50, cpu = 70, gpus = hot, decode = 90.0)], now = start + 60)
+    later = start + 2 * 24 * 3600
+    store.save([Reading(t = later, cpu = 5)], now = later)
+
+    assert [s["cpu"] for s in store.load(3600, 400, now = later)["samples"]] == [5]
+    week = store.load(7 * 24 * 3600, 1000, now = later)["samples"]
+    assert week[0]["cpu"] == 20 and week[0]["peak"]["cpu"] == 70
+    # A short reply is not averaged away.
+    assert week[0]["decode"] == 90
+    gpu = week[0]["gpus"][0]
+    assert (gpu["load"], gpu["peak"]["load"], gpu["temp"], gpu["peak"]["temp"]) == (
+        25,
+        100,
+        46.7,
+        80,
+    )
+
+
+def test_a_minute_split_across_two_writes_is_counted_whole():
+    start = NOW // 60 * 60
+    store.save(_minute(start, [0, 0, 0]), now = start + 29)
+    store.save([Reading(t = start + 30, cpu = 90)], now = start + 61)
+    store.save([Reading(t = start + 70, cpu = 1)], now = start + 71)
+    minute = store.load(7 * 24 * 3600, 1000, now = start + 71)["samples"][0]
+    assert minute["cpu"] == 22.5
+
+
+def test_old_history_is_deleted_on_its_own():
+    old = NOW - store.SUMMARY_KEEP_S - 3600
+    store.save([Reading(t = old, cpu = 1)], now = old + 60)
+    assert store.usage()["oldest_at"] is not None
+    store.save([Reading(t = NOW, cpu = 2)], now = NOW)
+    assert store.usage()["oldest_at"] == NOW
+
+
+def test_a_day_is_thinned_to_what_a_chart_can_show():
+    start = NOW - 24 * 3600
+    store.save([Reading(t = start + 10 * i, cpu = i % 100) for i in range(8640)], now = NOW)
+    day = store.load(24 * 3600, 400, now = NOW)
+    assert day["bucket_s"] == 220
+    assert 390 <= len(day["samples"]) <= 401
+    assert day["samples"][5]["peak"]["cpu"] > day["samples"][5]["cpu"]
+
+
+def test_clear_empties_the_history_and_gives_the_space_back():
+    store.save(_minute(NOW, [1.0] * 6000), now = NOW + 60_000)
+    size = store.history_path().stat().st_size
+    monitor_history.clear_history()
+    assert store.usage() == {"size_bytes": 0, "oldest_at": None}
+    assert store.history_path().stat().st_size < size / 4
+
+
+def test_rates_do_not_average_a_sleeping_machine(monkeypatch):
+    clock = [float(NOW)]
+    monkeypatch.setattr(monitor_history.time, "time", lambda: clock[0])
+    recorder = monitor_history.MonitorHistoryRecorder(lambda: SYSTEM)
+    assert recorder._read().disk_read is None
+    clock[0] += 3600
+    assert recorder._read().cpu is None
+
+
+def _finished(monitor: ApiMonitor, clock: list[float], *, tokens: int, seconds: float) -> None:
+    entry = monitor.start(endpoint = "/v1/chat/completions", method = "POST", model = "m", prompt = "")
+    clock[0] += seconds
+    monitor.set_perf(entry, decode_ms = seconds * 1000, tok_per_sec = tokens / seconds)
+    monitor.finish(entry)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(api_monitor_module.time, "monotonic", lambda: now[0])
+    return now
+
+
+def test_replies_one_after_another_do_not_add_up(clock):
+    monitor = ApiMonitor()
+    for _ in range(4):
+        _finished(monitor, clock, tokens = 100, seconds = 2)
+    clock[0] += 1
+    assert monitor.generation_speeds(10)[0] == 50
+
+
+def test_replies_side_by_side_add_up(clock):
+    monitor = ApiMonitor()
+    ids = [
+        monitor.start(endpoint = "/v1/chat/completions", method = "POST", model = "m", prompt = "")
+        for _ in range(3)
+    ]
+    clock[0] += 4
+    for entry in ids:
+        monitor.set_perf(entry, decode_ms = 4000, tok_per_sec = 20)
+        monitor.finish(entry)
+    assert monitor.generation_speeds(10)[0] == 60
+
+
+def test_idle_reads_zero_and_a_disabled_monitor_reads_unknown(clock):
+    monitor = ApiMonitor()
+    _finished(monitor, clock, tokens = 100, seconds = 2)
+    clock[0] += 60
+    assert monitor.generation_speeds(10) == (0.0, 0.0)
+    assert ApiMonitor(enabled = False).generation_speeds(10) is None
+
+
+def _client(account: AccountContext | None = None) -> TestClient:
+    async def subject():
+        if account is not None:
+            bind_account(account)
+        return "someone"
+
+    app = FastAPI()
+    app.include_router(history_route.router, prefix = "/api/system/history")
+    app.dependency_overrides[get_current_subject] = subject
+    return TestClient(app)
+
+
+def test_the_owner_turns_it_on_reads_it_and_clears_it():
+    monitor_history.start(lambda: SYSTEM)
+    client = _client()
+    assert client.get("/api/system/history/settings").json()["enabled"] is False
+    assert client.put("/api/system/history/settings", json = {"enabled": "yes"}).status_code == 422
+    turned_on = client.put("/api/system/history/settings", json = {"enabled": True}).json()
+    assert turned_on["enabled"] and turned_on["recording"] and turned_on["keep_days"] == 30
+    assert client.get("/api/system/history?window_s=3600").json()["bucket_s"] == 10
+    client.put("/api/system/history/settings", json = {"enabled": False})
+    assert client.delete("/api/system/history").json()["oldest_at"] is None
+    assert client.get("/api/system/history").json()["samples"] == []
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [("get", "/settings"), ("put", "/settings"), ("get", ""), ("delete", "")],
+)
+def test_other_accounts_cannot_see_or_change_it(method, path):
+    client = _client(AccountContext("bob-id", "bob"))
+    body = {"json": {"enabled": True}} if method == "put" else {}
+    assert getattr(client, method)(f"/api/system/history{path}", **body).status_code == 403
+    assert monitor_history.history_enabled() is False

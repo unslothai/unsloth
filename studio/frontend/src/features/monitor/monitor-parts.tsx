@@ -39,6 +39,38 @@ export function formatClock(t: number, seconds = true): string {
   );
 }
 
+export function formatChartTime(t: number, windowMs: number): string {
+  if (windowMs < 86_400_000) {
+    return formatClock(t);
+  }
+  return new Date(t).toLocaleString(
+    [],
+    withTimeFormat({
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    }),
+  );
+}
+
+/** A line for the highs an averaged range hides; nothing on live samples. */
+export function peakSeries(
+  color: string,
+  values: readonly (number | null | undefined)[],
+): ChartSeries[] {
+  return values.some((value) => value !== undefined)
+    ? [
+        {
+          label: "Peak",
+          color: `color-mix(in oklab, ${color} 45%, transparent)`,
+          values: values.map((value) => value ?? null),
+          fill: false,
+        },
+      ]
+    : [];
+}
+
 export function formatTokPerSec(
   value: number | null | undefined,
   digits = 1,
@@ -260,7 +292,7 @@ export function CardChart({
       windowMs={windowMs}
       max={max}
       formatValue={formatValue}
-      formatTime={(t) => formatClock(t)}
+      formatTime={(t) => formatChartTime(t, windowMs)}
     />
   );
 }

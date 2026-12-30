@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import type { MonitorGpu } from "../src/components/monitor-cards.ts";
+import { monitorGpus } from "../src/components/monitor-cards.ts";
+import type { MonitorSample } from "../src/features/monitor/live-history.ts";
+import {
+  type RecordedSample,
+  endNow,
+  fillGaps,
+  recordedGpuKey,
+  recordedSamples,
+} from "../src/features/monitor/recorded-history.ts";
+import {
+  HISTORY_WINDOWS_MS,
+  monitorWindows,
+  selectedWindowMs,
+  windowLabel,
+} from "../src/features/monitor/window-store.ts";
+import type { SystemInfoResponse } from "../src/hooks/use-system.ts";
+import { readSrc } from "./helpers/kit.ts";
+
+function live(t: number, gap?: boolean): MonitorSample {
+  return {
+    t,
+    ...(gap ? { gap } : {}),
+    cpu: 1,
+    cpuTempC: null,
+    ramUsedGb: 1,
+    gpus: [],
+    decode: null,
+    prefill: null,
+    diskRead: null,
+    diskWrite: null,
+    netRecv: null,
+    netSent: null,
+  };
+}
+
+function recorded(t: number, cpu = 50): RecordedSample {
+  const values = { load: 10, vram: 4, temp: 40, power: null };
+  return {
+    t,
+    cpu,
+    cpu_temp: 60,
+    ram: 12,
+    decode: 30,
+    prefill: 0,
+    disk_read: 1,
+    disk_write: 2,
+    net_recv: 3,
+    net_sent: 4,
+    peak: { cpu: 90, ram: 14 },
+    gpus: [
+      { key: "gpu:physical:0:RTX", ...values, peak: { ...values, load: 99 } },
+    ],
+  };
+}
+
+test("long ranges appear only with a recording", () => {
+  assert.deepEqual(monitorWindows(null).map(windowLabel), ["1m", "5m", "15m"]);
+  assert.deepEqual(monitorWindows(null, true).map(windowLabel), [
+    "1m",
+    "5m",
+    "15m",
+    "1h",
+    "24h",
+    "7d",
+    "30d",
+  ]);
+  assert.deepEqual(monitorWindows(60, true).map(windowLabel), [
+    "1m",
+    "5m",
+    "15m",
+    "1h",
+    "24h",
+    "7d",
+    "30d",
+  ]);
+  const week = HISTORY_WINDOWS_MS[2];
+  assert.equal(selectedWindowMs(week, null, true), week);
+  assert.equal(selectedWindowMs(week, null), 300_000);
+});
+
+test("a recorded card is matched to the live one, whichever inventory lists it", () => {
+  const device = (name: string, index: number, kind: string) => ({
+    index,
+    index_kind: kind,
+    name,
+    memory_total_gb: 24,
+  });
+  const system = {
+    gpu: {
+      available: true,
+      backend: "cuda",
+      devices: [device("RTX", 0, "physical")],
+    },
+    inference_gpu: {
+      available: true,
+      backend: "cuda+vulkan",
+      devices: [device("RTX", 0, "physical"), device("Radeon", 1, "vulkan")],
+    },
+  } as unknown as SystemInfoResponse;
+  assert.deepEqual(
+    monitorGpus(system).map((gpu) => recordedGpuKey(system, gpu)),
+    ["gpu:physical:0:RTX", "inference:vulkan:1:Radeon"],
+  );
+  const only = {
+    gpu: { available: false, devices: [] },
+    inference_gpu: system.inference_gpu,
+  };
+  const [first] = monitorGpus(
+    only as unknown as SystemInfoResponse,
+  ) as MonitorGpu[];
+  assert.equal(
+    recordedGpuKey(only as unknown as SystemInfoResponse, first),
+    "inference:physical:0:RTX",
+  );
+});
+
+test("recorded samples take the live card's key, and peaks only when averaged", () => {
+  const keys = new Map([["gpu:physical:0:RTX", "0"]]);
+  const [averaged] = recordedSamples(
+    { bucket_s: 180, samples: [recorded(1000)] },
+    keys,
+  );
+  assert.equal(averaged.t, 1_000_000);
+  assert.equal(averaged.gpus[0].key, "0");
+  assert.equal(averaged.gpus[0].peak?.load, 99);
+  assert.deepEqual(averaged.peak, { cpu: 90, ramUsedGb: 14 });
+  const [detail] = recordedSamples(
+    { bucket_s: 10, samples: [recorded(1000)] },
+    keys,
+  );
+  assert.equal(detail.peak, undefined);
+  assert.equal(detail.gpus[0].peak, undefined);
+});
+
+test("time when nothing was recorded breaks the line", () => {
+  const samples = recordedSamples(
+    { bucket_s: 60, samples: [recorded(0), recorded(60), recorded(600)] },
+    new Map(),
+  );
+  assert.deepEqual(
+    samples.map((sample) => sample.gap ?? false),
+    [false, false, true],
+  );
+});
+
+test("the recording fills the stretch when no monitor was open", () => {
+  const history = [0, 10, 20, 30, 40, 50].map((s) => live(s * 1000));
+  const merged = fillGaps(
+    [live(1000), live(2000), live(48_000, true), live(49_000)],
+    history,
+  );
+  assert.deepEqual(
+    merged.map((sample) => sample.t / 1000),
+    [1, 2, 20, 30, 48, 49],
+  );
+  assert.equal(merged[4].gap, false);
+  const untouched = [live(1000), live(500_000, true)];
+  assert.deepEqual(fillGaps(untouched, []), untouched);
+});
+
+test("a long chart ends at the live reading", () => {
+  const old = [live(0), live(60_000)];
+  assert.equal(endNow(old, live(90_000, true), 60_000).at(-1)?.gap, false);
+  assert.equal(endNow(old, live(900_000), 60_000).at(-1)?.gap, true);
+  assert.equal(endNow(old, undefined, 60_000).length, 2);
+  assert.equal(endNow([], live(5), 60_000).length, 1);
+});
+
+test("nothing asks for history unless the owner has one", () => {
+  const src = readSrc("features/monitor/history-store.ts");
+  assert.match(src, /if \(isOwner\) \{/);
+  assert.match(src, /if \(!available \|\| paused\) \{\s*return;/);
+  assert.match(
+    readSrc("features/settings/tabs/resources-tab.tsx"),
+    /<MonitorWindowSetting \/>\s*<MonitorHistorySetting \/>/,
+  );
+});

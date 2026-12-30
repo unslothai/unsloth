@@ -67,6 +67,7 @@ import {
   MonitorRefreshSetting,
   MonitorWindowSetting,
 } from "../components/monitor-window-setting";
+import { MonitorHistorySetting } from "../components/monitor-history-setting";
 import { ProjectsHomeSetting } from "../components/projects-home-setting";
 import { SettingsRow } from "../components/settings-row";
 import { SettingsSection } from "../components/settings-section";
@@ -1484,6 +1485,7 @@ export function ResourcesTab() {
       <SettingsSection title={t("settings.resources.monitorPage")}>
         <MonitorRefreshSetting />
         <MonitorWindowSetting />
+        <MonitorHistorySetting />
       </SettingsSection>
 
       {isOwner ? <DeveloperModeSection /> : null}
