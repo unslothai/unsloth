@@ -3,7 +3,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { playbackSeconds } from "@/features/library/audio-playback";
+import { onPlaybackChange, playbackSeconds } from "@/features/library/audio-playback";
 import { cn } from "@/lib/utils";
 import { formatSeconds, resamplePeaks } from "../components/waveform-peaks";
 import type { RecordSound } from "../records/record-sound";
@@ -74,7 +74,12 @@ export function Wave({
       if (playing && loaded) frame = requestAnimationFrame(draw);
     };
     draw();
-    return () => cancelAnimationFrame(frame);
+    // A paused clip can still be sought from another player.
+    const stop = loaded && !playing ? onPlaybackChange(draw) : undefined;
+    return () => {
+      stop?.();
+      cancelAnimationFrame(frame);
+    };
   });
   const [now, setNow] = useState(0);
   useEffect(() => {
