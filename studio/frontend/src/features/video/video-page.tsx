@@ -206,6 +206,7 @@ import { NATIVE_GPU_HINT, useDiffusionGpuChoices } from "@/hooks/use-gpu-info";
 import { useHardwareInfo } from "@/hooks/use-hardware-info";
 import { usePersistedToggle } from "@/hooks/use-persisted-toggle";
 import { usePendingReload } from "@/hooks/use-pending-reload";
+import { useOfferedPrecision } from "@/hooks/use-offered-precision";
 import { useRestoredPrecision } from "@/hooks/use-restored-precision";
 import { Button } from "@/components/ui/button";
 import {
@@ -309,7 +310,6 @@ import { reseedAction } from "@/lib/failed-load-reseed";
 import {
   activeEncoderDenials,
   activePrecisionDenials,
-  deniedSelectionFallback,
   encoderChoiceHints,
   gpuSelectionKey,
   type PlannedPrecision,
@@ -1457,7 +1457,7 @@ function VideoGenerator({
   const cancelOnAdmit = useRef(false);
   const genVisibilityListener = useRef<(() => void) | null>(null);
   const [status, setStatus] = useState<VideoStatus | null>(null);
-  const { showPrecisionOf, precisionFor, residentPrecision, reseedPrecision } = useRestoredPrecision(
+  const { showPrecisionOf, precisionFor, residentPrecision, reseedPrecision, restoredModel } = useRestoredPrecision(
     { transformerQuant, textEncoderQuant },
     (choice) => {
       setTransformerQuant(choice.transformerQuant);
@@ -2129,18 +2129,16 @@ function VideoGenerator({
     status,
     plannedPrecisionOptions,
     selectedGpu !== "auto" && gpuChoices.some((d) => String(d.index) === selectedGpu) ? selectedGpu : "auto",
+    restoredModel,
   );
-  useEffect(() => {
-    setTransformerQuant((v) => deniedSelectionFallback(v, precisionDenials));
-  }, [precisionDenials, transformerQuant]);
+  useOfferedPrecision("Precision", "Auto", transformerQuant, setTransformerQuant, precisionDenials);
   const encoderDenials = activeEncoderDenials(
     status,
     plannedPrecisionOptions,
     selectedGpu !== "auto" && gpuChoices.some((d) => String(d.index) === selectedGpu) ? selectedGpu : "auto",
+    restoredModel,
   );
-  useEffect(() => {
-    setTextEncoderQuant((v) => deniedSelectionFallback(v, encoderDenials));
-  }, [encoderDenials, textEncoderQuant]);
+  useOfferedPrecision("Text encoder precision", "Default", textEncoderQuant, setTextEncoderQuant, encoderDenials);
   useEffect(() => {
     const record = status?.loaded ? status.resolved : null;
     const afterFailedLoad = failedLoadReseed !== handledFailedLoadReseed.current;

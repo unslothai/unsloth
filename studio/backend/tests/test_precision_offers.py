@@ -151,6 +151,55 @@ def test_the_list_and_the_refusal_agree_for_every_model(card, name):
             )
 
 
+@pytest.mark.parametrize("name", CARDS)
+def test_the_list_never_hides_what_a_load_of_another_copy_accepts(card, name):
+    target = card(name)
+    for fam in (*VIDEO.values(), *IMAGE.values()):
+        listed = offers.text_encoder_options(
+            fam, model_kind = "pipeline", base = "someone/fine-tune", target = target
+        )
+        for mode in TE_MODES:
+            if listed[mode] and "runs FP8 (storage) instead" not in listed[mode]:
+                assert _ask(fam, mode, base = "someone/fine-tune"), (fam.name, mode, listed[mode])
+
+
+def test_a_wan_fine_tune_on_a_mac_is_refused_before_its_download(card):
+    card("mac")
+    wan = VIDEO["wan2.2-ti2v-5b"]
+    assert _ask(wan, "int8") is None
+    assert "not to this copy of the model" in _ask(wan, "int8", base = "someone/fine-tune")
+
+
+@pytest.mark.parametrize("name", ["minimax-h3", "minimax-h3-image"])
+def test_a_minimax_h3_gguf_is_not_said_to_run_fp8_for_int8(card, name):
+    fam = VIDEO.get(name) or IMAGE[name]
+    for target in (None, card("rtx50")):
+        listed = offers.text_encoder_options(fam, model_kind = "gguf", target = target)
+        assert not any(listed.values())
+
+
+def test_the_list_judges_the_card_the_model_is_on(card, monkeypatch):
+    target = card("rtx50")
+    current = [0]
+
+    @contextlib.contextmanager
+    def scope(ordinal):
+        before, current[0] = current[0], ordinal if ordinal is not None else current[0]
+        try:
+            yield
+        finally:
+            current[0] = before
+
+    monkeypatch.setattr(device_mod, "diffusion_device_scope", scope)
+    monkeypatch.setattr(
+        torch.cuda, "get_device_capability", lambda *_a, **_k: [(8, 6), (8, 9)][current[0]]
+    )
+    ask = lambda ordinal: offers.text_encoder_options_on_card(
+        VIDEO["wan2.2-ti2v-5b"], ordinal, model_kind = "pipeline", target = target
+    )["fp8_dynamic"]
+    assert ask(0) and ask(1) is None
+
+
 @pytest.mark.parametrize("name", ["minimax-h3", "minimax-h3-image"])
 @pytest.mark.parametrize("card_name", CARDS)
 def test_minimax_h3_takes_only_its_int8_encoder_on_every_card(card, name, card_name):
@@ -188,9 +237,13 @@ def test_hidream_is_refused_before_the_download_when_one_encoder_has_no_such_for
 
 
 def test_the_opt_in_fallback_still_loads_the_full_encoder(card, monkeypatch):
-    card("rtx50")
+    target = card("rtx50")
     monkeypatch.setenv("UNSLOTH_DIFFUSION_ALLOW_PRECISION_FALLBACK", "1")
-    assert _ask(VIDEO["minimax-h3"], "fp8") is None
+    h3 = VIDEO["minimax-h3"]
+    assert _ask(h3, "fp8") is None
+    listed = offers.text_encoder_options(h3, model_kind = "pipeline", target = target)
+    assert listed == dict.fromkeys(TE_MODES)
+    assert _transformer(h3, target)["mxfp8"] is None
 
 
 def test_the_list_needs_no_card_no_hub_and_no_torchao_import(card, monkeypatch):

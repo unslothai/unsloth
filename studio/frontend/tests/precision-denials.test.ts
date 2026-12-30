@@ -90,7 +90,7 @@ for (const path of ["features/images/images-page.tsx", "features/video/video-pag
       src,
       /const precisionDenials = activePrecisionDenials\(\s*status,\s*plannedPrecisionOptions,\s*selectedGpu !== "auto" && gpuChoices\.some/,
     );
-    assert.match(src, /setTransformerQuant\(\(v\) => deniedSelectionFallback\(v, precisionDenials\)\);/);
+    assert.match(src, /useOfferedPrecision\("Precision", "Auto", transformerQuant, setTransformerQuant, precisionDenials\);/);
     assert.match(
       src,
       /setPlannedPrecisionOptions\(\{\s*gpu: gpuSelectionKey\(advanced\.gpu_ids\),\s*options: plan\.precision_options \?\? null,\s*encoderOptions: plan\.text_encoder_options \?\? null,\s*repos: \[repoId, opts\.displayRepoId\],\s*\}\);/,
@@ -169,6 +169,17 @@ test("the text encoder follows its own list, for the loaded model and for a pick
   assert.equal(activeEncoderDenials(null, null), null);
 });
 
+test("the loaded model does not judge a precision restored for another model", () => {
+  const h3 = { loaded: true, repo_id: "MiniMaxAI/MiniMax-H3", precision_options: { nvfp4: "no" }, text_encoder_options: H3_ENCODER };
+  const wan = "Wan-AI/Wan2.2-TI2V-5B-Diffusers";
+  assert.equal(deniedSelectionFallback("fp8", activeEncoderDenials(h3, null, "auto", wan)), "fp8");
+  assert.equal(deniedSelectionFallback("nvfp4", activePrecisionDenials(h3, null, "auto", wan)), "nvfp4");
+  assert.equal(deniedSelectionFallback("fp8", activeEncoderDenials(h3, null, "auto", null)), "auto");
+  const planned = { gpu: "auto", options: null, encoderOptions: { fp8: "no bf16" }, repos: [wan.toLowerCase()] };
+  assert.equal(activeEncoderDenials(h3, planned, "auto", wan), planned.encoderOptions);
+  assert.equal(activeEncoderDenials(h3, { ...planned, repos: [h3.repo_id] }, "auto", wan), null);
+});
+
 test("the hint names only the encoder choices this model has", () => {
   assert.equal(encoderChoiceHints(H3_ENCODER, true), "");
   assert.match(encoderChoiceHints({ ...H3_ENCODER, fp8: null }, true), /^ FP8 \(storage\) works with CPU offload\.$/);
@@ -184,6 +195,7 @@ for (const path of ["features/images/images-page.tsx", "features/video/video-pag
     assert.match(block, /withPrecisionDenials\(\s*withNvfp4Option\([\s\S]*encoderDenials,\s*\)/);
     assert.match(block, /encoderChoiceHints\(encoderDenials, nvfp4Diffusion\)/);
     assert.doesNotMatch(block, /safe pick/);
-    assert.match(src, /setTextEncoderQuant\(\(v\) => deniedSelectionFallback\(v, encoderDenials\)\);/);
+    assert.match(src, /useOfferedPrecision\("Text encoder precision", "Default", textEncoderQuant, setTextEncoderQuant, encoderDenials\);/);
+    assert.equal(src.match(/\? selectedGpu : "auto",\s*restoredModel,\s*\);/g)?.length, 2);
   });
 }

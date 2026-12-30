@@ -379,7 +379,7 @@ from .diffusion_precision import (
 from .diffusion_precision_offers import (
     te_family_refusal,
     te_loads_its_own_file,
-    text_encoder_options,
+    text_encoder_options_on_card,
     transformer_refusal,
 )
 from .family_name_match import model_identity
@@ -2690,6 +2690,9 @@ def _assert_video_precision_for_target(
         te_prequant_sources_for_base,
     )
 
+    loading_base = (
+        checkpoint_repo if model_kind == "pipeline" else None
+    ) or resolve_video_base_repo(fam, base_repo, checkpoint_repo)
     if (
         te_mode == "int8"
         and model_kind in ("pipeline", "single_file")
@@ -2697,6 +2700,13 @@ def _assert_video_precision_for_target(
         and int8_convrot_te_runs_on(target)
     ):
         missing = explicit_int8_unavailable_reason(fam, getattr(fam, "base_repo", None), target)
+        if not missing and not te_prequant_sources_for_base(
+            fam, loading_base, te_quant_mode = te_mode, target = target
+        ):
+            missing = (
+                f"the published INT8 text encoder belongs to {fam.base_repo}, not to this copy of the "
+                "model"
+            )
         if missing:
             raise RuntimeError(
                 precision_refusal_message(
@@ -2724,8 +2734,7 @@ def _assert_video_precision_for_target(
             te_mode == "fp8"
             and te_prequant_sources_for_base(
                 fam,
-                (checkpoint_repo if model_kind == "pipeline" else None)
-                or resolve_video_base_repo(fam, base_repo, checkpoint_repo),
+                loading_base,
                 te_quant_mode = te_mode,
                 target = target,
             )
@@ -24340,11 +24349,8 @@ class VideoBackend:
                 # Per request: never part of a calibration key.
                 speed_optims = [*speed_optims, "ltx25_fused_guidance"]
         default_steps, default_guidance = _generation_defaults(state)
-        next_load_target = precision_target(
-            state.device,
-            state.dtype,
-            state.placed_ordinal if state.placed_ordinal is not None else state.gpu_ordinal,
-        )
+        card = state.placed_ordinal if state.placed_ordinal is not None else state.gpu_ordinal
+        next_load_target = precision_target(state.device, state.dtype, card)
         return {
             "loaded": True,
             "repo_id": state.repo_id,
@@ -24401,8 +24407,12 @@ class VideoBackend:
                     target = next_load_target,
                 ),
             ),
-            "text_encoder_options": text_encoder_options(
-                fam, model_kind = state.kind, base = state.base_repo, target = next_load_target
+            "text_encoder_options": text_encoder_options_on_card(
+                fam,
+                card,
+                model_kind = state.kind,
+                base = state.base_repo,
+                target = next_load_target,
             ),
             # The card those verdicts were judged on, so a pick for another card does not inherit its probe failures.
             "precision_options_card": physical_gpu_id_for_ordinal(

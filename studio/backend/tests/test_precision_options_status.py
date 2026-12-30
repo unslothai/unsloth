@@ -196,7 +196,7 @@ def test_status_and_plan_routes_fill_it():
         assert re.search(
             r'"precision_options": precision_options\( ?(state\.family\.name|fam\.name),', flat
         )
-        assert "target = precision_target( state.device, state.dtype," in flat
+        assert "next_load_target = precision_target(state.device, state.dtype, card)" in flat
         assert "model_kind = state.kind," in flat
         # These verdicts describe the next load, which may offload, so the resident policy isn't assumed.
         assert "model_kind = state.kind, # These verdicts describe the NEXT load" in flat
@@ -207,7 +207,10 @@ def test_status_and_plan_routes_fill_it():
         )
         assert '"precision_options_card": None,' in flat
         assert '"text_encoder_options": None,' in flat
-        assert '"text_encoder_options": text_encoder_options(' in flat
+        assert re.search(
+            r'"text_encoder_options": text_encoder_options_on_card\( ?(state\.family|fam), card,',
+            flat,
+        )
         assert (
             '"precision_options_card": physical_gpu_id_for_ordinal( state.placed_ordinal if state.placed_ordinal is not None else state.gpu_ordinal )'
             in flat

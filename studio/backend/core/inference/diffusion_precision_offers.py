@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import Any, NamedTuple, Optional
 
+from .diffusion_auto_policy import precision_fallback_allowed
 from .diffusion_precision import (
     TE_QUANT_FP8,
     TE_QUANT_FP8_DYNAMIC,
@@ -130,6 +131,10 @@ def text_encoder_options(
     from .diffusion_precision import int8_te_becomes_fp8
 
     options: dict[str, Optional[str]] = {mode: None for mode in TE_QUANT_MODES}
+    if precision_fallback_allowed():
+        return options
+    # sd.cpp runs a MiniMax-H3 GGUF with the encoder file that comes with it.
+    own_encoder = _name(fam) in (H3_VIDEO, H3_IMAGE) and model_kind == "gguf"
     for mode in TE_QUANT_MODES:
         try:
             refusal = te_family_refusal(fam, mode, model_kind = model_kind, base = base)
@@ -137,7 +142,7 @@ def text_encoder_options(
                 options[mode] = refusal.reason
             elif te_loads_its_own_file(fam, model_kind) or nvfp4_blocked(mode):
                 continue
-            elif mode == TE_QUANT_INT8 and int8_te_becomes_fp8(_name(fam)):
+            elif mode == TE_QUANT_INT8 and int8_te_becomes_fp8(_name(fam)) and not own_encoder:
                 options[mode] = (
                     f"{_label(fam)} has no INT8 text encoder; an INT8 request runs FP8 (storage) instead"
                 )
@@ -167,7 +172,7 @@ def transformer_refusal(
     target: Any = None,
 ) -> Optional[str]:
     """Why a full pipeline cannot take this transformer precision, as far as the model and the kind of card tell."""
-    if fam is None or model_kind != "pipeline":
+    if fam is None or model_kind != "pipeline" or precision_fallback_allowed():
         return None
     name = _name(fam)
     if getattr(fam, "modular_workflow", None):

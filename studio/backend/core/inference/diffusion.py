@@ -569,7 +569,7 @@ from .diffusion_precision import (
 from .diffusion_precision_offers import (
     te_family_refusal,
     te_loads_its_own_file,
-    text_encoder_options,
+    text_encoder_options_on_card,
     transformer_refusal,
 )
 from .diffusion_te_lean import lean_text_encode
@@ -25291,11 +25291,8 @@ class DiffusionBackend:
             **lora_gate
         )
         baked_loras, baked_lora_specs = _visible_baked_loras(state.pipe)
-        next_load_target = precision_target(
-            state.device,
-            state.dtype,
-            state.placed_ordinal if state.placed_ordinal is not None else state.gpu_ordinal,
-        )
+        card = state.placed_ordinal if state.placed_ordinal is not None else state.gpu_ordinal
+        next_load_target = precision_target(state.device, state.dtype, card)
         return {
             "loaded": True,
             "repo_id": state.repo_id,
@@ -25354,8 +25351,9 @@ class DiffusionBackend:
                     target = next_load_target,
                 ),
             ),
-            "text_encoder_options": text_encoder_options(
+            "text_encoder_options": text_encoder_options_on_card(
                 state.family,
+                card,
                 model_kind = state.kind,
                 base = state.base_repo,
                 target = next_load_target,
