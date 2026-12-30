@@ -5,6 +5,8 @@ import type { PromptEntry, PromptKind } from "@/features/chat/api/prompts-api";
 import type { LibraryItem } from "@/features/library";
 import { matchesSearch, searchTerms } from "@/lib/search-match";
 
+import { promptIdentity } from "./wall-items";
+
 const NAME_LENGTH = 60;
 
 export function nameFor(text: string): string {
@@ -17,18 +19,10 @@ export function nameFor(text: string): string {
 
 const inOneLine = (text: string) => text.trim().split(/\s+/).join(" ");
 
-// Older listings may have a shortened preview without a key. Never delete on a prefix.
-const knownPrompt = (media: LibraryItem["media"]) =>
-  !media?.promptCut || media.promptKey || media.originalPromptKey;
-
 export const savedAs = (entries: readonly PromptEntry[], text: string, item?: LibraryItem) => {
-  const media = item?.media;
-  if (!knownPrompt(media)) return undefined;
-  if (media?.promptKey)
-    return entries.find((entry) => entry.promptKey === media.promptKey);
-  const wanted = inOneLine(text);
+  const wanted = item ? promptIdentity(item) : inOneLine(text);
   if (!wanted) return undefined;
-  return entries.find((entry) => inOneLine(entry.text) === wanted);
+  return entries.find((entry) => entry.promptKey === wanted || inOneLine(entry.text) === wanted);
 };
 
 export function savedFor(
@@ -52,12 +46,8 @@ export function pictureOf(
 ): LibraryItem | undefined {
   const own = items.find(({ id }) => id === entry.itemId);
   if (own) return own;
-  const text = inOneLine(entry.text);
+  const wanted = entry.promptKey ?? inOneLine(entry.text);
   return items
-    .filter((item) => {
-      const media = item.media;
-      if (item.archived || !media?.prompt || !knownPrompt(media)) return false;
-      return media.promptKey ? media.promptKey === entry.promptKey : media.prompt.trim() === text;
-    })
+    .filter((item) => !item.archived && promptIdentity(item) === wanted)
     .sort((a, b) => b.createdAt - a.createdAt)[0];
 }

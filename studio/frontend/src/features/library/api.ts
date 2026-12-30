@@ -48,7 +48,6 @@ export interface LibraryMedia {
   prompt: string;
   promptCut?: boolean;
   promptKey?: string;
-  originalPromptKey?: string;
   draft?: boolean;
   orderAt?: number | null;
   edited?: boolean;

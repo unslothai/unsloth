@@ -166,9 +166,11 @@ test("history keeps distinct endings but only the latest copy of a whole prompt"
     cut("new-blue", 3, "blue"),
     cut("yellow", 4, "yellow"),
     cut("unknown", 5),
+    item("image:lines", { createdAt: 6, ...media({ prompt: "a fox", promptCut: true }) }),
+    item("image:line", { createdAt: 0, ...media({ prompt: "a fox" }) }),
   ];
   assert.deepEqual(ids(pastPromptItems(library, "image")), [
-    "image:unknown", "image:yellow", "image:new-blue", "image:red", "image:exact",
+    "image:lines", "image:unknown", "image:yellow", "image:new-blue", "image:red", "image:exact",
   ]);
 });
 

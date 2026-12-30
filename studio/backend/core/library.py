@@ -558,10 +558,10 @@ _MEDIA_PROMPT_CHARS = 500
 
 
 def prompt_key(line: str) -> dict:
-    """Long one-line prompts need a shared identity on Library tiles and saved entries."""
-    if len(line) <= _MEDIA_PROMPT_CHARS:
+    """Tells a prompt as long as a tile's cut from others with the same beginning."""
+    if len(line) < _MEDIA_PROMPT_CHARS:
         return {}
-    return {"promptKey": hashlib.sha256(line.encode()).hexdigest()}
+    return {"promptKey": hashlib.sha256(line.encode("utf-8", "surrogatepass")).hexdigest()}
 
 
 def _media_details(record: dict) -> dict:
@@ -571,7 +571,7 @@ def _media_details(record: dict) -> dict:
     line = " ".join(full.split())
     prompt = line[:_MEDIA_PROMPT_CHARS]
     source = image_sources.entry(record.get("sources"), "init")
-    details = {
+    return {
         "width": record.get("width"),
         "height": record.get("height"),
         "durationS": record.get("duration_s"),
@@ -584,10 +584,6 @@ def _media_details(record: dict) -> dict:
         "workflow": record.get("workflow"),
         "sourceId": (source or {}).get("id"),
     }
-    # Bookmarks collapse whitespace. History also distinguishes original formatting.
-    if line != full:
-        details["originalPromptKey"] = hashlib.sha256(full.encode()).hexdigest()
-    return details
 
 
 def pins_to_favorites() -> None:

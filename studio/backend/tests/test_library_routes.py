@@ -748,7 +748,7 @@ def test_a_prompt_the_listing_shortens_is_there_in_full(client, monkeypatch):
         assert client.get(url, params = {"id": missing}).status_code == 404
 
 
-def test_shortened_prompts_are_keyed_by_the_whole_trimmed_text(client, monkeypatch):
+def test_shortened_prompts_are_keyed_by_the_whole_text(client, monkeypatch):
     monkeypatch.setattr(library, "_SOURCES", (library._image_items,))
     start = "word " * 100
     prompts = [start + "red", start + "blue", "  " + start + "blue\n", start + "yellow"]
@@ -758,6 +758,15 @@ def test_shortened_prompts_are_keyed_by_the_whole_trimmed_text(client, monkeypat
     assert all(row["prompt"] == start and row["promptCut"] for row in media)
     red, blue, repeat, yellow = [row["promptKey"] for row in media]
     assert blue == repeat and len({red, blue, yellow}) == 3
+
+
+@pytest.mark.parametrize("length, keyed", [(499, False), (500, True)])
+def test_a_prompt_as_long_as_the_cut_is_keyed(length, keyed):
+    assert ("promptKey" in library._media_details({"prompt": "x" * length})) is keyed
+
+
+def test_half_an_emoji_does_not_hide_the_gallery():
+    assert library._media_details({"prompt": "x" * 500 + "\ud83d"})["promptKey"]
 
 
 def test_bookmarks_match_whole_prompts_with_spacing_collapsed(client, monkeypatch):
@@ -771,7 +780,6 @@ def test_bookmarks_match_whole_prompts_with_spacing_collapsed(client, monkeypatc
     items = _items(client)[0]
     plain, wrapped = [items[f"image:{id}"]["media"] for id in (first, second)]
     assert plain["promptKey"] == wrapped["promptKey"]
-    assert wrapped["originalPromptKey"] != wrapped["promptKey"]
     url = "/api/prompts/entries"
     entry = {"id": "p", "name": "Blue", "text": multi, "createdAt": 1, "updatedAt": 1}
     saved = client.put(f"{url}/p", json = entry).json()

@@ -682,7 +682,7 @@ function PastPrompts({
           <PromptRow
             key={item.id}
             text={wallPrompt(item).trim()}
-            past={true}
+            past
             item={item}
             kind={kind}
             onPick={() => onPick(item)}

@@ -59,6 +59,15 @@ const withoutExtension = (name: string) =>
 export const wallPrompt = (item: LibraryItem): string =>
   item.media?.prompt || withoutExtension(item.fileName ?? item.name);
 
+const CUT_LENGTH = 500;
+
+// An older backend sends no key, and a cut prompt without one must not match another.
+export function promptIdentity({ media }: LibraryItem): string | undefined {
+  if (media?.promptKey) return media.promptKey;
+  if (media?.promptCut && [...media.prompt].length >= CUT_LENGTH) return undefined;
+  return media?.prompt?.trim() || undefined;
+}
+
 export function wallName(item: LibraryItem): string {
   const own = item.fileName ?? item.name;
   if (item.name === own) return wallPrompt(item);
@@ -91,12 +100,10 @@ export function pastPromptItems(
     )
     .sort((a, b) => b.createdAt - a.createdAt)
     .filter((item) => {
-      const whole = item.media?.originalPromptKey ?? item.media?.promptKey;
-      // An older listing may only have a preview. Keep it rather than guessing.
-      if (item.media?.promptCut && !whole) return true;
-      const key = whole ? `full:${whole}` : `text:${wallPrompt(item).trim()}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
+      const prompt = promptIdentity(item);
+      if (!prompt) return true;
+      if (seen.has(prompt)) return false;
+      seen.add(prompt);
       return true;
     });
 }

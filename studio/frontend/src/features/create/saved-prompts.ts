@@ -102,6 +102,7 @@ export const useSavedPrompts = create<SavedPrompts>((set, get) => {
         updatedAt: now,
         kind,
         itemId: item?.id ?? null,
+        promptKey: item?.media?.promptKey,
       });
     },
     remove: async (entry) => {
