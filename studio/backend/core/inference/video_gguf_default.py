@@ -181,6 +181,8 @@ def h3_default_file(
     names = _first_split_shard_only(n for n in names if _h3_task_of(n) == task)
     if not names:
         return None
+    # As the page marks it: a broken picture is no reason to save a download or to fit in memory.
+    names = [n for n in names if not _h3_unusable(n)] or names
     if repo_id and Path(repo_id).expanduser().is_dir():
         held = list(names)
     else:
@@ -189,9 +191,6 @@ def h3_default_file(
             for n in (*on_disk, *(_cached_names(repo_id) if repo_id else ()))
         }
         held = [n for n in names if n.replace("\\", "/").lower() in ready]
-        if not all(_h3_unusable(n) for n in names):
-            # A broken picture is no reason to save the download.
-            held = [n for n in held if not _h3_unusable(n)]
     for system_bytes in (_H3_SYSTEM_BYTES, 0):
         left = list(held)
         while left and (pick := _h3_pick(left, task)):
