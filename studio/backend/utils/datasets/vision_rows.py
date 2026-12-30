@@ -7,6 +7,8 @@ import functools
 _DECODED_SHARE = 0.35
 # Decoded bytes of a row from which threads save time: a picture of 512 x 384.
 THREADS_FROM = 512 * 384 * 4
+# After this many small rows in a row, reading headers costs more than threads save.
+_SMALL_RUN = 16
 
 
 class _StoredPicture:
@@ -91,10 +93,14 @@ class PictureKeeper:
     def __init__(self):
         self.rows, self.left = [], int(_free_bytes() * _DECODED_SHARE)
         self.waiting = 0  # decoded bytes of the rows read ahead of add()
-        self.has_large = False
+        self.small_run = _SMALL_RUN  # small rows since the last large one
 
     def __len__(self):
         return len(self.rows)
+
+    @property
+    def has_large(self):
+        return self.small_run < _SMALL_RUN
 
     def add(self, row):
         from PIL import Image
@@ -109,7 +115,7 @@ class PictureKeeper:
             return image
 
         _with_pictures(row, measure)
-        self.has_large = self.has_large or size >= THREADS_FROM
+        self.small_run = 0 if size >= THREADS_FROM else self.small_run + 1
         if size + self.waiting > self.left:
             row = _with_pictures(row, lambda image: getattr(image, "unsloth_stored", image))
         else:

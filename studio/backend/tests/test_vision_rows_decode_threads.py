@@ -347,3 +347,22 @@ def test_llava_rows_without_an_images_column(threads):
     threads(4)
     rows = Dataset.from_dict({"messages": [[{"role": "user", "content": "Hi"}]] * 3})
     assert len(fc.convert_llava_to_vlm_format(rows)) == 3
+
+
+@pytest.mark.parametrize("make", ALL)
+def test_headers_are_not_read_through_a_run_of_small_rows(make, tmp_path, threads, monkeypatch):
+    encode, measured, measure = _jpeg, [], fc._decoded_bytes
+
+    def _mostly_small(i, damaged = False):
+        monkeypatch.setitem(globals(), "SIZE", (512, 384) if i in (0, 60) else (64, 48))
+        return encode(i, damaged)
+
+    monkeypatch.setitem(globals(), "_jpeg", _mostly_small)
+    convert, kwargs = make(tmp_path, 90)
+    monkeypatch.setitem(globals(), "SIZE", (512, 384))
+    monkeypatch.setattr(
+        fc, "_decoded_bytes", lambda *args: measured.append(measure(*args)) or measured[-1]
+    )
+    threads(4)
+    assert len(convert(**kwargs)) >= 89
+    assert 0 < len(measured) <= 50
