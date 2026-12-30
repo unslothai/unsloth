@@ -44,6 +44,7 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type ComponentProps,
+  Fragment,
   useCallback,
   useEffect,
   useMemo,
@@ -359,13 +360,22 @@ function RunFacts({ detail }: { detail: BenchmarkRunDetail }) {
       <div className="flex items-start justify-between gap-6 p-5">
         <div className="flex min-w-0 flex-col gap-0.5">
           <h3 className="[overflow-wrap:anywhere] font-heading text-ui-18 font-semibold leading-tight tracking-[-0.02em] text-foreground">
-            {detail.task}
+            {/* Task names are long and joined by underscores, so a line breaks after one. */}
+            {detail.task.split(/(?<=_)/).map((part, i) => (
+              <Fragment key={`${i}-${part}`}>
+                {part}
+                <wbr />
+              </Fragment>
+            ))}
           </h3>
           <p
             className="text-ui-12p5 text-muted-foreground"
             title={detail.model}
           >
-            {modelName(detail.model)} · {formatDate(detail.created_at)}
+            {modelName(detail.model)} ·{" "}
+            <span className="whitespace-nowrap">
+              {formatDate(detail.created_at)}
+            </span>
           </p>
         </div>
         <div className="flex shrink-0 flex-col items-end gap-0.5">
@@ -442,7 +452,7 @@ function OpenedRuns({
         variant="ghost"
         size="sm"
         onClick={onBack}
-        className="-ml-2 self-start gap-1 text-muted-foreground hover:text-foreground"
+        className="relative z-10 -ml-2 self-start gap-1 text-muted-foreground hover:text-foreground"
       >
         <HugeiconsIcon icon={ArrowLeftIcon} className="size-4" />
         {t("benchmark.history.back")}
@@ -452,7 +462,8 @@ function OpenedRuns({
           <Spinner className="size-5" />
         </div>
       ) : (
-        <div className="flex gap-4 overflow-x-auto pb-1">
+        // Room for the cards' shadow, which a scroller cuts off at its edge.
+        <div className="-mx-6 -mt-6 -mb-9 flex gap-4 overflow-x-auto px-6 pt-6 pb-9">
           {details.map((detail) => (
             <div
               key={detail.id}
