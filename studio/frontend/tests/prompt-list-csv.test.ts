@@ -175,9 +175,24 @@ test("Import reads Studio CSVs by header from either Prompt Storage tab", async 
   }
 });
 
-test("Import keeps the selected reader for custom headers and JSONL", async () => {
+test("Import reads Studio JSONL by record shape from either Prompt Storage tab", async () => {
+  for (const tab of ["prompts", "lists"]) {
+    assert.deepEqual(await listCsv(tab).importFile('\n{"name":"Trip","items":["One","Two"]}\n', "a.jsonl"), {
+      prompts: [], lists: [{ name: "Trip", items: ["One", "Two"] }], refreshed: ["lists"],
+    });
+    assert.deepEqual(await listCsv(tab).importFile('{"name":"Greeting","text":"Hello"}', "a.jsonl"), {
+      prompts: ["Hello"], lists: [], refreshed: ["prompts"],
+    });
+  }
+});
+
+test("Import keeps the open tab for files Studio did not write", async () => {
   const custom = "name,body,notes\nGreeting,Hello,World";
-  assert.deepEqual((await listCsv().importFile(custom)).prompts, ["Hello"]);
-  const json = '{"name":"Greeting","text":"Hello"}';
-  assert.deepEqual((await listCsv().importFile(json, "a.jsonl")).prompts, ["Hello"]);
+  assert.deepEqual((await listCsv("prompts").importFile(custom)).prompts, ["Hello"]);
+  assert.deepEqual((await listCsv("lists").importFile(custom)).lists, [{ name: "Greeting", items: ["World"] }]);
+  for (const text of ["", "null", "not json", '{"text":"a","items":["b"]}']) {
+    for (const tab of ["prompts", "lists"]) {
+      assert.deepEqual((await listCsv(tab).importFile(text, "a.jsonl")).refreshed, [tab]);
+    }
+  }
 });
