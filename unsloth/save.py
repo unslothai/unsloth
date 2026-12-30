@@ -1660,7 +1660,9 @@ def _has_expert_lora(model):
 
 def _trains_only_projector_parts(model):
     """LoRA on vision / audio layers alone: a GGUF export keeps all of it in the mmproj file."""
-    if not isinstance(model, PeftModel):
+    if not isinstance(model, PeftModel) or any(
+        getattr(config, "bias", "none") == "all" for config in model.peft_config.values()
+    ):
         return False
     trained = [
         name
@@ -1668,7 +1670,8 @@ def _trains_only_projector_parts(model):
         if any(
             isinstance(part, (torch.nn.ModuleDict, torch.nn.ParameterDict)) and len(part) > 0
             for part in (
-                getattr(module, x, None) for x in ("lora_A", "lora_embedding_A", "modules_to_save")
+                getattr(module, x, None)
+                for x in ("lora_A", "lora_embedding_A", "modules_to_save", "trainable_tokens_delta")
             )
         )
     ]

@@ -29,6 +29,8 @@ def _model(targets, **kwargs):
         (["vision_tower.proj", "embed_vision.proj", "audio_tower.proj"], {}, True),
         (["vision_tower.proj", "language_model.proj"], {}, False),
         (["language_model.proj"], {}, False),
+        (["vision_tower.proj"], {"bias": "lora_only"}, True),
+        (["vision_tower.proj"], {"bias": "all"}, False),
         (["vision_tower.proj"], {"modules_to_save": ["language_model.proj"]}, False),
     ],
 )
