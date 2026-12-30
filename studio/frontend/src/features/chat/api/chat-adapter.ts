@@ -349,6 +349,7 @@ import {
   beginServerModelWait,
   statusPollSignal,
 } from "../lib/server-model-wait";
+import { pollSignal, withAbort } from "@/features/hub/lib/abort-signals";
 import {
   readIdleUnloadArmed,
   syncInferenceStatusToStore,
@@ -5002,20 +5003,29 @@ async function localModelIsGone(
 ): Promise<boolean> {
   if (!checkpoint || modelLoading || isExternalModelId(checkpoint)) return false;
   if (isDisplacedChatSelection(checkpoint, activeGgufVariant)) return false;
-  const status = await getInferenceStatus(
-    signal,
-    servedCheckpoint(loadedModels, checkpoint, activeGgufVariant),
-  ).catch(() => null);
-  if (!status || status.loading?.length) return false;
-  if (
-    status.active_model &&
-    !isSpeechOnlyStatus(status) &&
-    !isTranslationHeldSlot(status.active_model, checkpoint)
-  ) {
+  // A server that is slow to answer must not hold the message back.
+  const limit = pollSignal(signal, 1_000);
+  try {
+    const status = await withAbort(
+      getInferenceStatus(limit.signal, servedCheckpoint(loadedModels, checkpoint, activeGgufVariant)),
+      limit.signal,
+    );
+    // `yours: false`: another account's model, which a message must not push out.
+    if (status.loading?.length || status.yours === false) return false;
+    if (
+      status.active_model &&
+      !isSpeechOnlyStatus(status) &&
+      !isTranslationHeldSlot(status.active_model, checkpoint)
+    ) {
+      return false;
+    }
+    // After an idle unload the server loads the model again by itself.
+    return !isIdleUnloadedStatus(status, await withAbort(readIdleUnloadArmed(), limit.signal));
+  } catch {
     return false;
+  } finally {
+    limit.dispose();
   }
-  // After an idle unload the server loads the model again by itself.
-  return !isIdleUnloadedStatus(status, await readIdleUnloadArmed());
 }
 
 async function resolveQueuedEmptyLocalModel(abortSignal: AbortSignal, connectedPicked: () => boolean): Promise<{
@@ -5479,7 +5489,7 @@ export function createOpenAIStreamAdapter(
         const { checkpoint } = runtime.params;
         const live = useChatRuntimeStore.getState();
         if (live.params.checkpoint === checkpoint && !live.modelLoading) {
-          if (!live.loras.some((lora) => lora.id === checkpoint)) {
+          if (!live.activeNativePathToken && !live.loras.some((lora) => lora.id === checkpoint)) {
             // The page can show a model that it did not load: reload that one, not an older pick.
             recordLastLocalModelLoad({
               id: checkpoint,

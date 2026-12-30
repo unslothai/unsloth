@@ -17,6 +17,7 @@ const { isExternalModelId } = await import("../src/features/chat/external-provid
 const { servedCheckpoint } = await import("../src/features/hub/lib/model-identity.ts");
 const displaced = await import("../src/features/chat/lib/displaced-chat-model.ts");
 const speech = await import("../src/features/chat/lib/speech-only-status.ts");
+const { pollSignal, withAbort } = await import("../src/features/hub/lib/abort-signals.ts");
 const { isTranslationHeldSlot } = await import("../src/lib/translation-models.ts");
 
 const ADAPTER = readSrc("features/chat/api/chat-adapter.ts");
@@ -43,6 +44,9 @@ const CLOUD = "external::provider::cloud";
 const EMPTY = { active_model: null, loading: [] };
 let status: Record<string, unknown> | null = EMPTY;
 let idleUnload = false;
+let statusHangs = false;
+let settingsHang = false;
+const NEVER = new Promise<never>(() => {});
 let asked: string[] = [];
 let recorded: unknown[] = [];
 const deps = {
@@ -50,12 +54,15 @@ const deps = {
   ...speech,
   isExternalModelId,
   isTranslationHeldSlot,
+  pollSignal,
+  withAbort,
   servedCheckpoint,
   useChatRuntimeStore: store,
-  readIdleUnloadArmed: async () => idleUnload,
+  readIdleUnloadArmed: async () => (settingsHang ? NEVER : idleUnload),
   recordLastLocalModelLoad: (record: unknown) => recorded.push(record),
   getInferenceStatus: async (_signal: AbortSignal, model: string) => {
     asked.push(model);
+    if (statusHangs) return NEVER;
     if (!status) throw new Error("server away");
     return status;
   },
@@ -68,9 +75,10 @@ const shown = () => store.getState().params.checkpoint;
 
 beforeEach(() => {
   [status, idleUnload, asked, recorded] = [EMPTY, false, [], []];
+  [statusHangs, settingsHang] = [false, false];
   displaced.clearChatModelDisplaced();
   store.getState().setCheckpoint(SHOWN, "Q4_K_M");
-  store.setState({ modelLoading: false, loadedIsGguf: true, loras: [] });
+  store.setState({ modelLoading: false, loadedIsGguf: true, activeNativePathToken: null, loras: [] });
 });
 
 test("a model unloaded elsewhere is loaded again by the next message", async () => {
@@ -96,6 +104,12 @@ test("a LoRA is not kept as the last used model", async () => {
   assert.deepEqual(recorded, []);
 });
 
+test("a model opened from a file on this computer is not kept as the last used one", async () => {
+  store.setState({ activeNativePathToken: "token" });
+  assert.equal(await send({}), "");
+  assert.deepEqual(recorded, []);
+});
+
 const KEEPS: Record<string, () => void> = {
   "a chat model is loaded": () => {
     status = { active_model: SHOWN, loading: [] };
@@ -105,6 +119,9 @@ const KEEPS: Record<string, () => void> = {
   },
   "a load is running on the server": () => {
     status = { active_model: null, loading: [SHOWN] };
+  },
+  "another account's model is loaded": () => {
+    status = { loaded: [], loading: [], yours: false };
   },
   "the server cannot be read": () => {
     status = null;
@@ -120,6 +137,18 @@ for (const [name, change] of Object.entries(KEEPS)) {
     change();
     assert.equal(await send({}), SHOWN);
     assert.equal(shown(), SHOWN);
+  });
+}
+
+for (const what of ["status", "idle setting"]) {
+  test(`a server that never answers with its ${what} holds the message for about a second`, async () => {
+    if (what === "status") statusHangs = true;
+    else settingsHang = true;
+    const keepAlive = setTimeout(() => {}, 10_000);
+    const start = performance.now();
+    assert.equal(await send({}), SHOWN);
+    clearTimeout(keepAlive);
+    assert.ok(performance.now() - start < 5_000);
   });
 }
 
