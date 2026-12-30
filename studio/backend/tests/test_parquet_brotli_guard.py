@@ -46,10 +46,40 @@ show("STREAM", lambda: list(load_dataset("parquet", streaming = True, **options)
 show("FILE", lambda: pq.ParquetFile(path).read())
 show("TABLE", lambda: pq.read_table(path))
 show("PANDAS", lambda: pandas.read_parquet(path))
+folder = Path(path).parent
+show("FOLDER", lambda: pq.read_table(folder))
+show("LIST", lambda: pq.read_table([path]))
+show("DATASET", lambda: pq.ParquetDataset(folder).read())
+show("PANDAS_FOLDER", lambda: pandas.read_parquet(folder))
+later = Path(cache).parent / "later"
+later.mkdir()
+for index in range(40):
+    pq.write_table(pyarrow.table({{"n": [index]}}), later / f"{{index:02}}.parquet")
+(later / "39.parquet").write_bytes(Path(path).read_bytes())
+show("MANY", lambda: pq.read_table(later, columns = ["n"]))
+try:
+    files = [str(later / "00.parquet"), path]
+    load_dataset("parquet", data_files = files, split = "train", cache_dir = cache, columns = ["n"])
+    print("REASON none")
+except Exception as exc:
+    print("REASON", "Snappy or ZSTD" in str(exc))
 preview = _read_parquet_preview([Path(path)], 2)
 print("PREVIEW", "refused" if preview is None else len(preview[0]))
 """
-READS = ["LOAD", "STREAM", "FILE", "TABLE", "PANDAS"]
+READS = [
+    "LOAD",
+    "STREAM",
+    "FILE",
+    "TABLE",
+    "PANDAS",
+    "FOLDER",
+    "LIST",
+    "DATASET",
+    "PANDAS_FOLDER",
+]
+
+
+READ = [*(f"{label} 3" for label in READS), "MANY 42", "REASON none", "PREVIEW 2"]
 
 
 def _write(path: Path, compression) -> Path:
@@ -64,7 +94,8 @@ def _probe(
     compression,
     before: str = "",
 ) -> list[str]:
-    path = _write(tmp_path / "rows.parquet", compression)
+    (tmp_path / "data").mkdir()
+    path = _write(tmp_path / "data" / "rows.parquet", compression)
     done = subprocess.run(
         [
             sys.executable,
@@ -81,7 +112,7 @@ def _probe(
         timeout = 300,
     )
     assert done.returncode == 0, done.stderr[-3000:]
-    labels = tuple([*READS, "PREVIEW"])
+    labels = tuple([*READS, "MANY", "REASON", "PREVIEW"])
     return [line for line in done.stdout.splitlines() if line.startswith(labels)]
 
 
@@ -90,19 +121,21 @@ def _probe(
 def test_an_old_pyarrow_refuses_brotli_on_every_path(tmp_path, version, before) -> None:
     # One late column is enough: every column chunk names its own codec.
     lines = _probe(tmp_path, version, {"text": "snappy", "n": "brotli"}, before)
-    assert lines == [f"{label} refused" for label in [*READS, "PREVIEW"]]
+    # The later file of a dataset is refused inside datasets, which would replace the reason.
+    refused = [f"{label} refused" for label in [*READS, "MANY"]]
+    assert lines == [*refused, "REASON True", "PREVIEW refused"]
 
 
 @pytest.mark.parametrize("compression", ["snappy", "zstd", "gzip"])
 def test_other_codecs_are_read_as_before(tmp_path, compression) -> None:
     lines = _probe(tmp_path, "23.0.1", compression)
-    assert lines == [*(f"{label} 3" for label in READS), "PREVIEW 2"]
+    assert lines == READ
 
 
 @pytest.mark.parametrize("version", ["26.0.1", "27.0.0"])
 def test_a_fixed_pyarrow_reads_brotli(tmp_path, version) -> None:
     lines = _probe(tmp_path, version, "brotli")
-    assert lines == [*(f"{label} 3" for label in READS), "PREVIEW 2"]
+    assert lines == READ
 
 
 @pytest.mark.parametrize("version, refused", [("1.5.6", True), ("2.0.0", True), ("2.0.1", False)])
@@ -134,6 +167,51 @@ def test_a_recipe_seed_is_checked_before_duckdb_reads_it(
             rows("brotli")
     else:
         assert rows("brotli") == 3
+
+
+def test_checking_a_remote_seed_opens_it_no_more_often(monkeypatch) -> None:
+    pytest.importorskip("data_designer")
+    duckdb = pytest.importorskip("duckdb")
+    from core.data_recipe import service
+    from data_designer.engine.resources.seed_reader import LocalFileSeedReader
+    from fsspec.implementations.memory import MemoryFileSystem
+
+    service._apply_data_designer_seed_brotli_patch()
+    opened = []
+
+    class Remote(MemoryFileSystem):
+        cachable = False
+
+        def _open(self, *args, **kwargs):
+            opened.append(args)
+            return super()._open(*args, **kwargs)
+
+    class Reader(LocalFileSeedReader):
+        def create_duckdb_connection(self):
+            connection = duckdb.connect()
+            connection.register_filesystem(Remote())
+            return connection
+
+        def get_dataset_uri(self):
+            return "memory://seed.parquet"
+
+    table = pa.table({"text": ["a", "b", "c"], "pair": [{"x": 1, "y": 2}] * 3})
+
+    def opens(version, compression = "snappy"):
+        with Remote().open("memory://seed.parquet", "wb") as handle:
+            pq.write_table(table, handle, row_group_size = 2, compression = compression)
+        monkeypatch.setattr(duckdb, "__version__", version)
+        opened.clear()
+        reader = Reader()
+        reader.attach(None, None)
+        assert reader.get_column_names() == ["text", "pair"]
+        assert reader.get_seed_dataset_size() == 3
+        reader.create_batch_reader(batch_size = 3, index_range = None, shuffle = False)
+        return len(opened)
+
+    assert opens("1.5.6") == opens("2.0.1")
+    with pytest.raises(ValueError, match = "Brotli"):
+        opens("1.5.6", "brotli")
 
 
 def test_the_seed_preview_says_why(monkeypatch, tmp_path) -> None:

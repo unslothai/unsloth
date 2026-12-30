@@ -497,18 +497,41 @@ def _apply_data_designer_seed_brotli_patch() -> None:
     if getattr(SeedReader, "_unsloth_seed_brotli_patch_applied", False):
         return
 
+    original_connection = SeedReader._get_duckdb_connection
+    original_size = SeedReader.get_seed_dataset_size
     original_create = SeedReader.create_batch_reader
+
+    def _check_once(self: Any) -> int | None:
+        # Once per attachment: a short seed is read again for every batch.
+        connection = self._get_duckdb_connection()
+        if getattr(self, "_unsloth_brotli_checked", None) is connection:
+            return None
+        rows = check_duckdb_source(connection, self.get_dataset_uri())
+        self._unsloth_brotli_checked = connection
+        return rows
+
+    @functools.wraps(original_connection)
+    def _patched_connection(self: Any) -> Any:
+        fresh = getattr(self, "_duckdb_conn", None) is None
+        connection = original_connection(self)
+        if fresh:
+            # Every query parses the footer again without it.
+            connection.execute("SET parquet_metadata_cache = true")
+        return connection
+
+    @functools.wraps(original_size)
+    def _patched_size(self: Any) -> int:
+        # Each query on a Hub file is one more request, so the check answers the count too.
+        rows = _check_once(self)
+        return original_size(self) if rows is None else rows
 
     @functools.wraps(original_create)
     def _patched_create(self: Any, *args: Any, **kwargs: Any) -> Any:
-        self._ensure_attached()
-        connection = self._get_duckdb_connection()
-        # Once per attachment: a short seed is read again for every batch.
-        if getattr(self, "_unsloth_brotli_checked", None) is not connection:
-            check_duckdb_source(connection, self.get_dataset_uri())
-            self._unsloth_brotli_checked = connection
+        _check_once(self)
         return original_create(self, *args, **kwargs)
 
+    SeedReader._get_duckdb_connection = _patched_connection
+    SeedReader.get_seed_dataset_size = _patched_size
     SeedReader.create_batch_reader = _patched_create
     setattr(SeedReader, "_unsloth_seed_brotli_patch_applied", True)
 
