@@ -3449,14 +3449,13 @@ def _from_pretrained_left_padded(loader, name, **kwargs):
 
 
 def _apply_whisper_prefix(processor):
-    """transformers 4.57 ignores language and task where the repo has a tokenizer.json, and transformers 5 adds
-    them to English-only models (eos 50256), which have none."""
+    """Re-apply the language and task transformers 4.57 drops; English-only models (eos 50256) get neither."""
     from transformers import WhisperTokenizer, WhisperTokenizerFast
 
     tokenizer = getattr(processor, "tokenizer", None)
     if not isinstance(tokenizer, (WhisperTokenizer, WhisperTokenizerFast)):
         return processor
-    # CrisperWhisper's vocab has holes: transformers 4.57 looks its tokens up at wrong ids, its loaded prefix is right.
+    # CrisperWhisper's vocab has holes: 4.57 looks up wrong ids, so its loaded prefix is kept.
     loaded = tokenizer("").input_ids[:1]
     if loaded and loaded != [tokenizer.convert_tokens_to_ids("<|startoftranscript|>")]:
         return processor

@@ -90,7 +90,7 @@ def test_english_only_whisper_gets_no_language_or_task_token():
         def set_prefix_tokens(self):
             self.calls.append(True)
 
-    # The last one is CrisperWhisper on Transformers 4.57, whose loaded prefix must stay.
+    # Last row: CrisperWhisper on Transformers 4.57, whose loaded prefix must stay.
     for end, looked_up, english_only, called in (
         (50256, SOT, True, [True]),
         (EOT, SOT, False, [True]),
@@ -105,7 +105,6 @@ def test_english_only_whisper_gets_no_language_or_task_token():
 
 
 def whisper_tokenizer_files(folder, english_only):
-    """The layout of the published repositories: a tokenizer.json whose prefix names no language."""
     from tokenizers import Tokenizer, models, processors
 
     end, start = (50256, 50257) if english_only else (50257, 50258)

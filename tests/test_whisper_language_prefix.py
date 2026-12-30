@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""whisper_language and whisper_task must reach the labels: transformers 4.57 drops them with a tokenizer.json."""
-
 import json
 
 import pytest
@@ -11,7 +9,6 @@ import unsloth  # noqa: F401
 
 
 def whisper_tokenizer_files(folder, english_only):
-    """The layout of the published repositories: a tokenizer.json whose prefix names no language."""
     from tokenizers import Tokenizer, models, processors
 
     end, start = (50256, 50257) if english_only else (50257, 50258)
@@ -76,7 +73,6 @@ def test_other_processors_are_left_alone():
 
 
 def test_vocab_with_holes_keeps_the_ids_it_was_loaded_with(tmp_path):
-    """unsloth/CrisperWhisper: no tokenizer.json, and ids missing between the words."""
     from types import SimpleNamespace
 
     transformers = pytest.importorskip("transformers")
