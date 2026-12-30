@@ -11,6 +11,7 @@ import re
 import time
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional
 
 import httpx
@@ -84,14 +85,31 @@ def _model_label(name: Optional[str]) -> str:
     return re.sub(r"-GGUF$", "", name or "Image model", flags = re.IGNORECASE)
 
 
-def model_label(name: str, filename: Optional[str], quant: Optional[str], *, own_file: bool) -> str:
-    """One rule for a loaded and a downloaded model. ``own_file``: the file names the model, not its repo or folder."""
+def _stem(filename: str) -> str:
+    stem = filename.replace("\\", "/").rpartition("/")[2].rpartition(".")[0]
+    return re.sub(r"-\d{5}-of-\d{5}$", "", stem)
+
+
+def _several_models(folder: str) -> bool:
+    try:
+        names = [p.name for p in Path(folder).iterdir()]
+    except OSError:
+        return False
+    checkpoints = (n for n in names if n.lower().endswith((".gguf", ".safetensors")))
+    return len({_stem(n) for n in checkpoints}) > 1
+
+
+def model_label(
+    name: str, filename: Optional[str], quant: Optional[str], folder: Optional[str]
+) -> str:
+    """One name for a model while it is on disk and once it is loaded. In a folder of one's own with several
+    models the file names it; the name of the folder would fit them all."""
     from core.inference.model_ids import display_model_name
 
-    if filename and own_file:
-        return _model_label(filename.replace("\\", "/").rpartition("/")[2].rpartition(".")[0])
+    if filename and folder and _several_models(folder):
+        return _stem(filename)
     label = _model_label(display_model_name(name))
-    return f"{label} {quant}" if quant else label
+    return f"{label} {quant}" if quant and quant.lower() not in label.lower() else label
 
 
 def describe_model(status: Mapping[str, Any], steps: int, guidance: float) -> dict[str, Any]:
@@ -104,11 +122,12 @@ def describe_model(status: Mapping[str, Any], steps: int, guidance: float) -> di
     quant = status.get("gguf_variant") or (
         extract_quant_token(filename) if filename and gguf else None
     )
-    in_folder = os.path.isabs(str(status.get("repo_id") or ""))
+    path = str(status.get("repo_id") or "")
+    folder = path if os.path.isabs(path) else None
     width, height = default_txt2img_size(status) or (1024, 1024)
     return {
         "id": model_id(status),
-        "label": model_label(name, filename, quant, own_file = in_folder or not gguf),
+        "label": model_label(name, filename, quant, folder),
         "family": status.get("family"),
         "workflows": list(status.get("workflows") or ["txt2img"]),
         "defaults": {"steps": steps, "guidance": guidance, "width": width, "height": height},
@@ -361,6 +380,29 @@ def _error_reason(response: httpx.Response) -> str:
             str(item["msg"]) for item in detail if isinstance(item, dict) and item.get("msg")
         )
     return _one_line(detail) or f"It answered with an error (HTTP {response.status_code})."
+
+
+_PART_WORDS = {
+    "model": "model file",
+    "text_encoder": "text encoder",
+    "vae": "VAE",
+    "tokenizer": "tokenizer",
+}
+
+
+def _files_missing(response: httpx.Response, name: str) -> Optional[str]:
+    from core.inference.peer_image_models import FILES_MISSING
+
+    try:
+        detail = response.json().get("detail")
+    except (ValueError, AttributeError):
+        return None
+    if not isinstance(detail, dict) or detail.get("code") != FILES_MISSING:
+        return None
+    parts = detail.get("missing")
+    words = [_PART_WORDS[p] for p in parts if p in _PART_WORDS] if isinstance(parts, list) else []
+    what = f"its {' and '.join(words)}" if words else "files it needs"
+    return f"On {name}, open Images and load this model once: it is missing {what}."
 
 
 def _number(value: Any, low: float, high: float) -> Optional[float]:
@@ -817,7 +859,8 @@ class RemoteImageLoad:
             )
         )
         if response.status_code != 200:
-            raise RemoteImageError(409, _error_reason(response))
+            missing = _files_missing(response, self.name)
+            raise RemoteImageError(409, missing or _error_reason(response))
 
     async def _until_ready(self) -> None:
         seen_at = time.monotonic()

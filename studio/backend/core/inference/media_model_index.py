@@ -263,7 +263,6 @@ class _Row:
     active: bool
     folded: bool
     task: Optional[str]
-    partial: bool = False
 
 
 @in_scan_memo
@@ -310,11 +309,9 @@ def _scan_rows() -> list[_Row]:
     for info in (*listed, *folded_copies.values()):
         try:
             active = is_active_cache(info)
-            partial = _pull_is_incomplete(info)
-            if partial and not active:
+            if _pull_is_incomplete(info):
                 continue
-            folded = id(info) in folded_copies
-            rows.append(_Row(info, active, folded, _local_model_task(info), partial))
+            rows.append(_Row(info, active, id(info) in folded_copies, _local_model_task(info)))
         except Exception as exc:  # noqa: BLE001 -- one unreadable model must not hide the rest
             logger.debug("media auto-switch: skipped %s: %s", getattr(info, "id", "?"), exc)
     return rows
@@ -325,7 +322,7 @@ def _task_picks(rows: list[_Row], task: str) -> dict[str, MediaModelPick]:
     active_picks: dict[str, MediaModelPick] = {}
     folded_picks: dict[str, MediaModelPick] = {}
     for row in rows:
-        if row.task != task or row.partial:
+        if row.task != task:
             continue
         info, active = row.info, row.active
         try:
@@ -552,27 +549,8 @@ def picks_by_row(task: str) -> list[tuple[Any, list[MediaModelPick]]]:
                 ],
             )
             for row in rows
-            if row.task == task and not row.partial
+            if row.task == task
         ]
-
-
-def cached_checkpoints(task: str) -> list[tuple[str, str]]:
-    """(repo id, file) of the checkpoints at the top of cached repos, such as the builds of one -FP8 repo.
-    A repo fetched for one file counts as a partial pull, so the index has no row for it."""
-    from utils.account_context import current_account_id
-
-    found = []
-    for row in _cached_rows(current_account_id())[1]:
-        if not row.active or row.folded or row.task != task or not row.info.model_id:
-            continue
-        try:
-            root = _resolve_load_dir(Path(row.info.path).expanduser())
-            files = [p.name for p in root.glob("*.safetensors") if p.is_file()]
-        except OSError:
-            continue
-        repo_id = row.info.model_id
-        found += [(repo_id, name) for name in sorted(files) if _loader_can_open(repo_id, name)]
-    return found
 
 
 def available_media_model_ids(task: str) -> list[str]:
@@ -690,7 +668,6 @@ __all__ = [
     "VIDEO_TASK",
     "MediaModelPick",
     "available_media_model_ids",
-    "cached_checkpoints",
     "expected_partition",
     "identity_key",
     "invalidate_index",

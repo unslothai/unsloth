@@ -281,22 +281,21 @@ def test_the_edit_list_names_models_that_change_pictures(library, monkeypatch):
     assert listed(chat_models.DRAWS) == ["sdxl-only.safetensors"]
 
 
-def test_the_builds_of_an_fp8_repo_are_listed_file_by_file(library, monkeypatch):
-    from test_comfy_file_detection import _row, _write_safetensors
+def test_a_model_whose_denoiser_lies_in_its_fp8_repo_is_listed(library, monkeypatch):
+    from core.inference import diffusion_prequant
 
     monkeypatch.setenv("UNSLOTH_DIFFUSION_CPU_GGUF_DIFFUSERS_FALLBACK", "1")
-    repo = "unsloth/Z-Image-Turbo-FP8"
-    builds = ["Z-Image-Turbo-FP8.safetensors", "Z-Image-Turbo-INT8.safetensors"]
-    encoder = "Z-Image-Turbo-text_encoder-FP8.safetensors"
-    folder = library("fp8", *builds, encoder, repo_id = repo)
-    for name, like in [(b, "z_image_int8_convrot.safetensors") for b in builds] + [
-        (encoder, "qwen_3_4b.safetensors")
-    ]:
-        _write_safetensors(folder / name, _row(like)["shapes"])
-    # The repo holds more builds than were fetched, so it counts as a partial pull.
-    monkeypatch.setattr(index, "_pull_is_incomplete", lambda info: True)
-    monkeypatch.setattr(chat_models, "_cached_repo_file", lambda path, name: folder / name)
-    assert _files() == [(repo, build) for build in builds]
+    repo = "unsloth/Z-Image-Turbo"
+    folder = library("base", "transformer/config.json", repo_id = repo)
+    pipeline = {
+        "_class_name": "ZImagePipeline",
+        "transformer": ["diffusers", "ZImageTransformer2DModel"],
+    }
+    (folder / "model_index.json").write_text(json.dumps(pipeline))
+    assert _files() == []
+    monkeypatch.setattr(diffusion_prequant, "cached_prequant_stands_in", lambda name: name == repo)
+    index.invalidate_index()
+    assert _files() == [(repo, "")]
 
 
 def test_a_checkpoint_only_pytorch_runs_is_not_listed_without_it(library, monkeypatch):

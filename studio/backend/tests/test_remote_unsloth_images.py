@@ -826,35 +826,39 @@ def test_two_models_of_one_name_are_not_offered(loadable):
     assert [m["id"] for m in computer["models"]] == [OFFERED["model"]]
 
 
-def test_files_of_a_folder_are_told_apart_and_named_alike_once_loaded(loadable):
+def test_files_of_a_folder_are_told_apart_and_named_alike_once_loaded(loadable, tmp_path):
     from core.inference.chat_image_models import ChatImageModel
     from core.inference.media_model_index import MediaModelPick
 
-    def own(
-        name,
-        filename,
-        kind = "gguf",
-    ):
-        path = f"/home/ann/{name}"
-        return ChatImageModel(name, MediaModelPick(path, path, filename, kind))
-
-    loadable.disk[:] = [
-        own("mixed", "flux1-merge-Q4_K_M.gguf"),
-        own("mixed", "cyber.gguf"),
-        own("one/z", "z-image-Q4_K_M.gguf"),
-        own("two/z", "z-image-Q4_K_M.gguf"),
-        own("krea", "krea2-int8.safetensors", "single_file"),
+    models = [
+        ("cyber", "cyber.gguf"),
+        ("mixed", "flux1-merge-Q4_K_M.gguf"),
+        ("mixed", "flux1-merge-Q8_0.gguf"),
+        ("my-zimage", "z-image-Q4_K_M.gguf"),
+        ("one/z", "z-image-Q4_K_M.gguf"),
+        ("two/z", "z-image-Q4_K_M.gguf"),
+        ("best-Q4_K_M", "best-Q4_K_M.gguf"),
     ]
+    loadable.disk.clear()
+    for name, filename in models:
+        folder = tmp_path / "own" / name
+        folder.mkdir(parents = True, exist_ok = True)
+        (folder / filename).touch()
+        pick = MediaModelPick(str(folder), str(folder), filename, "gguf")
+        loadable.disk.append(ChatImageModel(name, pick))
     (computer,) = loadable.client.get(PEER_MODELS).json()["computers"]
+    assert [m["id"] for m in computer["models"]] == [f"{name}:{file}" for name, file in models]
     assert [m["label"] for m in computer["models"]] == [
-        "flux1-merge-Q4_K_M",
         "cyber",
-        "z-image-Q4_K_M (one/z)",
-        "z-image-Q4_K_M (two/z)",
-        "krea2-int8",
+        "flux1-merge-Q4_K_M",
+        "flux1-merge-Q8_0",
+        "my-zimage Q4_K_M",
+        "z Q4_K_M (one/z)",
+        "z Q4_K_M (two/z)",
+        "best-Q4_K_M",
     ]
     status = {
-        "repo_id": "/home/ann/mixed",
+        "repo_id": str(tmp_path / "own/mixed"),
         "display_repo_id": "mixed",
         "gguf_filename": "flux1-merge-Q4_K_M.gguf",
         "dtype": "gguf",
@@ -864,19 +868,23 @@ def test_files_of_a_folder_are_told_apart_and_named_alike_once_loaded(loadable):
 
 
 @pytest.mark.parametrize(
-    "missing,size", [(2_500_000_000, "missing (about 2.5 GB)."), (None, "missing.")]
+    "parts,said",
+    [
+        (["text_encoder"], "it is missing its text encoder."),
+        (["text_encoder", "vae", "../../x"], "it is missing its text encoder and VAE."),
+        ([], "it is missing files it needs."),
+    ],
 )
 def test_missing_files_are_said_with_the_computer_that_lacks_them(
-    loadable, monkeypatch, missing, size
+    loadable, monkeypatch, parts, said
 ):
     from core.inference import media_locality
-    from core.inference.media_switch_errors import UNSIZED_MISSING
 
-    absent = UNSIZED_MISSING if missing is None else missing
-    monkeypatch.setattr(media_locality, "cached_build", lambda owner, pick: (absent, {}))
+    monkeypatch.setattr(media_locality, "cached_build", lambda owner, pick: (2_500_000_000, {}))
+    monkeypatch.setattr(media_locality, "missing_parts", lambda owner, pick: parts)
     loadable.load()
     error = loadable.ended()["error"]
-    assert size in error and "Images page of that computer" in error
+    assert error == f"On Office PC, open Images and load this model once: {said}"
     assert loadable.started == []
 
 

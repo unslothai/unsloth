@@ -63154,7 +63154,7 @@ async def load_peer_image_model(
             raise HTTPException(status_code = 404, detail = "That model is no longer there.")
         missing, build = await asyncio.to_thread(cached_build, DIFFUSION, pick)
         if missing:
-            detail = peer_image_models.files_missing(missing)
+            detail = await asyncio.to_thread(peer_image_models.files_missing, pick)
             raise HTTPException(status_code = 409, detail = detail)
         await _start_load(
             DIFFUSION,

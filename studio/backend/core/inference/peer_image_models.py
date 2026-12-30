@@ -17,16 +17,19 @@ MAKING_IMAGE = "It is making an image right now. Try again when it is done."
 MAKING_VIDEO = "It is making a video right now. Try again when it is done."
 ANSWERING = "A chat is being answered there right now. Try again when it is done."
 LOADING = "It is loading another model right now. Try again when it is done."
-FILES_MISSING = (
-    "It was downloaded there but not used yet, so files it needs are missing{size}. Load it once on the Images page "
-    "of that computer, which downloads them."
-)
+FILES_MISSING = "files_missing"
 
 
-def files_missing(missing: int) -> str:
-    from core.inference.media_switch_errors import UNSIZED_MISSING
-    size = "" if missing == UNSIZED_MISSING else f" (about {missing / 1e9:.1f} GB)"
-    return FILES_MISSING.format(size = size)
+def files_missing(pick: MediaModelPick) -> dict[str, Any]:
+    """The refusal of a load that would have to download. The asking computer says it in its own words."""
+    from core.inference.gpu_arbiter import DIFFUSION
+    from core.inference.media_locality import missing_parts
+
+    return {
+        "code": FILES_MISSING,
+        "message": "Files this model needs are missing there. Load it once on the Images page of that computer.",
+        "missing": missing_parts(DIFFUSION, pick),
+    }
 
 
 def _listed() -> dict[str, tuple[str, MediaModelPick]]:
@@ -41,7 +44,8 @@ def _listed() -> dict[str, tuple[str, MediaModelPick]]:
         filename = model.pick.gguf_filename
         gguf = model.pick.model_kind == "gguf"
         quant = extract_quant_token(filename) if filename and gguf else None
-        label = model_label(name, filename, quant, own_file = not (model.repo_id and gguf))
+        folder = None if model.repo_id else model.pick.model_path
+        label = model_label(name, filename, quant, folder)
         id = model_id({"repo_id": name, "gguf_filename": filename})
         rows.append((id, label, name, model.pick))
     seen = Counter(id for id, *_ in rows)

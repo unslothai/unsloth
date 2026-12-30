@@ -4,13 +4,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Optional
+from typing import Any, Optional
 
 from core.inference.media_model_index import (
     IMAGE_TASK,
     MediaModelPick,
     _cached_repo_file,
-    cached_checkpoints,
     identity_key,
     picks_by_row,
     same_identity,
@@ -47,42 +46,36 @@ def _loads_for_chat(pick: MediaModelPick, workflows: frozenset[str] = DRAWS) -> 
         )
     except Exception:  # noqa: BLE001 -- whatever the loader refuses is not offered
         return False
-    return not workflows.isdisjoint(_family_workflows(family)) and _runs_here(pick)
+    return not workflows.isdisjoint(_family_workflows(family)) and _runs_here(pick, family)
 
 
-def _runs_here(pick: MediaModelPick) -> bool:
-    """False for a checkpoint only PyTorch runs, on a computer without it or without a GPU it can use."""
-    from core.inference.media_locality import detected_image_family, predicted_engine
-    from core.inference.sd_cpp_engine import ENGINE_DIFFUSERS
-    from core.inference.torch_free import torch_absent
+def _runs_here(pick: MediaModelPick, family: Any) -> bool:
+    """Asks the refusals a load meets here first, such as a checkpoint that needs PyTorch."""
+    from core.inference.diffusion_engine_router import refuse_diffusers_without_torch
+    from core.inference.media_locality import predicted_engine
 
-    family = detected_image_family(pick)
-    if family is None:
-        return True
+    kind = pick.model_kind or "pipeline"
     try:
-        engine = predicted_engine(pick, family)
-    except ValueError:
+        refuse_diffusers_without_torch(family, kind, predicted_engine(pick, family))
+    except (ValueError, RuntimeError):
         return False
-    return engine != ENGINE_DIFFUSERS or not torch_absent()
+    return True
 
 
 def chat_image_models(workflows: frozenset[str] = DRAWS) -> list[ChatImageModel]:
+    from core.inference.media_auto_switch import _prequant_base_as_repo
     from core.inference.media_locality import normalized_pick
 
     models: dict[tuple[str, Optional[str]], ChatImageModel] = {}
     for info, picks in picks_by_row(IMAGE_TASK):
         repo_id = info.model_id if info.source == "hf_cache" else None
-        for pick in map(normalized_pick, picks):
+        # A base whose denoiser lies in its FP8 / INT8 repo loads by its repo id only.
+        for pick in (_prequant_base_as_repo(normalized_pick(p)) for p in picks):
             key = (identity_key(repo_id or pick.model_path), pick.gguf_filename)
             if key in models or not _loads_for_chat(pick, workflows):
                 continue
             model_id = repo_id or pick.model_path
             models[key] = ChatImageModel(pick.model_id, replace(pick, model_id = model_id), repo_id)
-    for repo_id, filename in cached_checkpoints(IMAGE_TASK):
-        key = (identity_key(repo_id), filename)
-        pick = MediaModelPick(repo_id, repo_id, filename, "single_file")
-        if key not in models and _loads_for_chat(pick, workflows):
-            models[key] = ChatImageModel(repo_id, pick, repo_id)
     return sorted(models.values(), key = lambda m: (m.name.lower(), m.pick.gguf_filename or ""))
 
 
