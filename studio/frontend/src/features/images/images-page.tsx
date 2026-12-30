@@ -7668,30 +7668,35 @@ export function ImagesPage({
       })
     );
   const previewRequest = useRef(0);
-  const showItem = (item: LibraryItem) => {
-    const galleryId = galleryIdOf(item);
-    if (!galleryId) return void readSource(item, workOn);
+  // Only the newest one is shown: an older record can arrive later.
+  const previewRecord = (galleryId: string, show: (image: GalleryImage) => void) => {
     const edit = editRequest.current;
     const claimed = ++previewRequest.current;
-    pictureAwaited.current = false;
     void imageRecord(galleryId).then(
       (image) => {
-        const upload = latestHoldsUpload.current;
-        if (
-          edit !== editRequest.current ||
-          claimed !== previewRequest.current ||
-          !stripPickShowsOnly(useImageWorkflowStore.getState().workflow, upload)
-        )
-          return;
-        uploadAside.current = upload;
-        pickVersion(image);
+        if (edit === editRequest.current && claimed === previewRequest.current) show(image);
       },
       () => toast.error("Could not open the image"),
     );
   };
+  const showItem = (item: LibraryItem) => {
+    const galleryId = galleryIdOf(item);
+    if (!galleryId) return void readSource(item, workOn);
+    pictureAwaited.current = false;
+    previewRecord(galleryId, (image) => {
+      const upload = latestHoldsUpload.current;
+      if (!stripPickShowsOnly(useImageWorkflowStore.getState().workflow, upload)) return;
+      uploadAside.current = upload;
+      pickVersion(image);
+    });
+  };
   const showSourceAgain = () => {
+    if (initSourceId !== null)
+      return previewRecord(initSourceId, (image) => {
+        pickVersion(image);
+        setStageView("paint");
+      });
     previewRequest.current += 1;
-    if (initSourceId !== null) return showSource(initSourceId);
     setUploadOnStage(true);
     setPickedDuringRun(true);
     setStageView("paint");
@@ -8223,7 +8228,7 @@ export function ImagesPage({
                 onPick={pickStripItem}
                 onReorder={() => {
                   // The stage shows the first picture until one is picked: keep it there, not the moved one.
-                  if (selected && selected.id !== selectedId) {
+                  if (!stageUpload && selected && selected.id !== selectedId) {
                     galleryCache.selectedId = selected.id;
                     setSelectedId(selected.id);
                   }

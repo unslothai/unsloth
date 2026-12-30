@@ -50,12 +50,18 @@ test("a picked strip picture is only shown in Reference or beside an upload, els
   }
 
   const page = readSrc("features/images/images-page.tsx");
-  const show = page.slice(page.indexOf("const showItem ="), page.indexOf("const pickStripItem ="));
+  const show = page.slice(page.indexOf("const previewRecord ="), page.indexOf("const pickStripItem ="));
   assert.match(show, /const edit = editRequest\.current;\s*const claimed = \+\+previewRequest\.current;/);
   assert.match(
     show,
-    /edit !== editRequest\.current \|\|\s*claimed !== previewRequest\.current \|\|\s*!stripPickShowsOnly\(useImageWorkflowStore\.getState\(\)\.workflow, upload\)\s*\)\s*return;\s*uploadAside\.current = upload;\s*pickVersion\(image\);/,
+    /if \(edit === editRequest\.current && claimed === previewRequest\.current\) show\(image\);/,
   );
+  assert.match(
+    show,
+    /if \(!stripPickShowsOnly\(useImageWorkflowStore\.getState\(\)\.workflow, upload\)\) return;\s*uploadAside\.current = upload;\s*pickVersion\(image\);/,
+  );
+  // The source's own thumbnail follows the same order.
+  assert.match(show, /const showSourceAgain = \(\) => \{\s*if \(initSourceId !== null\)\s*return previewRecord\(initSourceId,/);
   // An example has its own tile in the strip, so it is not an upload.
   assert.match(page, /const holdsUpload = Boolean\(initImage\) && initSourceId === null && !onExample;/);
 });
