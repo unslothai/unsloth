@@ -278,6 +278,7 @@ def _answers(folder, file, kind):
     return json.loads([l for l in p.stdout.splitlines() if l.startswith("OUT ")][-1][4:])
 
 
+@pytest.mark.allow_network
 @pytest.mark.parametrize(
     "key", helper.KNOWN, ids = [v.replace(" ", "-") for v in helper.KNOWN.values()]
 )

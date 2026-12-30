@@ -461,6 +461,8 @@ def serve_without_compiler():
                 or _key(src) not in KNOWN
             ):
                 raise
+            if sys.platform == "win32":  # after the message that Windows blocks a file
+                print("Unsloth: Triton works without cuda_utils.", file = sys.stderr, flush = True)
             return _module()
 
     setattr(compile_module, _MARK, True)
