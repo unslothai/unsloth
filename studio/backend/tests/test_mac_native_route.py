@@ -423,14 +423,21 @@ def test_the_page_keeps_its_own_rule_for_what_mlx_draws(mac, monkeypatch):
     assert turbo not in limits and limits[KLEIN[0].lower()] == 2
 
 
-def test_without_the_native_engine_the_limit_is_pytorchs(mac, monkeypatch):
+@pytest.mark.parametrize(
+    "env, value",
+    [
+        ("UNSLOTH_DIFFUSION_MAC_NATIVE_WHEN_SHORT", "0"),
+        ("UNSLOTH_DIFFUSION_ENGINE", "diffusers"),
+        ("UNSLOTH_DIFFUSION_SD_CPP", "0"),
+    ],
+)
+def test_without_the_native_engine_the_limit_is_pytorchs(mac, monkeypatch, env, value):
     from core.inference import mac_native_route as route
 
     mac(24)
     monkeypatch.setattr(route, "_LARGEST", {})
     both = route.largest_gguf_gib()[QWEN21[0].lower()]
-    monkeypatch.setattr(route, "_LARGEST", {})
-    monkeypatch.setenv(route.MAC_NATIVE_WHEN_SHORT_ENV, "0")
+    monkeypatch.setenv(env, value)
     assert QWEN21_Q3[2] / 1024 < route.largest_gguf_gib()[QWEN21[0].lower()] < both
 
 

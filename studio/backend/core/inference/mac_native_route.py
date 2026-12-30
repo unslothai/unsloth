@@ -281,6 +281,16 @@ def _mlx_draws(fam: DiffusionFamily) -> bool:
     return mlx_selection(fam, model_kind = "gguf", gguf_filename = "model-Q4_K_M.gguf")[0]
 
 
+def _native_engine_allowed() -> bool:
+    """As the engine router: a pin wins over the native engine's own switch."""
+    from core.inference import diffusion_engine_router as router
+
+    forced, sd_cpp, _mps = router._engine_config()
+    if forced in (router.ENGINE_DIFFUSERS, router.ENGINE_SD_CPP):
+        return forced == router.ENGINE_SD_CPP
+    return sd_cpp not in router._DISABLE_TOKENS
+
+
 def _largest_that_loads(loads: Any, total_mib: int) -> float:
     low, high = 0, total_mib
     while high - low > 16:
@@ -312,11 +322,16 @@ def largest_gguf_gib() -> dict[str, float]:
         for repo in (_LISTED_GGUFS_MAC if mac else ())
         if (fam := detect_family(repo)) is not None and _mlx_draws(fam)
     }
-    key = (total, working_set, frozenset(by_mlx))
+    switch = MAC_NATIVE_WHEN_SHORT_ENV if mac else APU_NATIVE_WHEN_SHORT_ENV
+    native = _native_engine_allowed() and os.environ.get(switch, "").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+    key = (total, working_set, native, frozenset(by_mlx))
     if key in _LARGEST:
         return _LARGEST[key]
-    switch = MAC_NATIVE_WHEN_SHORT_ENV if mac else APU_NATIVE_WHEN_SHORT_ENV
-    native = os.environ.get(switch, "").strip().lower() not in ("0", "false", "no", "off")
     found = {}
     for repo in _LISTED_GGUFS_MAC if mac else _LISTED_GGUFS:
         fam = detect_family(repo)
