@@ -110,3 +110,18 @@ test("a run whose answer was lost never takes another run's result", async (t) =
   // Never reached the server: the last run's result isn't this one's.
   assert.equal(await outcome(ended("theirs", "success")), "The benchmark request failed");
 });
+
+test("Stop isn't offered for another account's run, and comes back when one isn't granted", async () => {
+  const store = await setup({
+    cancelBenchmark: async () => ({ success: true, details: { cancelled: false } }),
+  });
+  const { applyBackendStatus } = store.getState();
+  applyBackendStatus({ is_benchmark_active: true, can_cancel: false });
+  assert.deepEqual([store.getState().isRunning, store.getState().canCancel], [true, false]);
+  applyBackendStatus({ is_benchmark_active: true, can_cancel: true });
+  assert.equal(store.getState().canCancel, true);
+  const stop = store.getState().requestCancel();
+  assert.equal(store.getState().cancelRequested, true);
+  await stop;
+  assert.equal(store.getState().cancelRequested, false);
+});

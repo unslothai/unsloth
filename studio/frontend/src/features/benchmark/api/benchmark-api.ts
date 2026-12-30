@@ -42,6 +42,8 @@ export interface BenchmarkStatus {
   is_benchmark_active: boolean;
   /** The `run_token` of the run this status is about. */
   run_token?: string | null;
+  /** False for another account's run. */
+  can_cancel?: boolean;
   last_op_status?: "success" | "error" | "cancelled" | null;
   last_op_error?: string | null;
 }

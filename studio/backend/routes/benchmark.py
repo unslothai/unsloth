@@ -692,7 +692,9 @@ async def get_benchmark_status(
         backend = get_benchmark_backend()
         if _run_hidden_from(backend, current_account()):
             # Busy-ness stays visible so Run reports the 409, nothing else does.
-            return BenchmarkStatusResponse(is_benchmark_active = backend.is_active())
+            return BenchmarkStatusResponse(
+                is_benchmark_active = backend.is_active(), can_cancel = False
+            )
         error = backend.get_last_error()
         if error and not host_paths_visible(via_api_key):
             error = redact_paths_in_text(error)

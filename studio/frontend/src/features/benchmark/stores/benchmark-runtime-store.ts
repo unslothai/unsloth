@@ -104,6 +104,7 @@ interface BenchmarkRuntimeState {
   result: string | null;
   error: string | null;
   cancelRequested: boolean;
+  canCancel: boolean;
   hasHydrated: boolean;
   backendActive: boolean;
   runId: number;
@@ -145,6 +146,7 @@ const initialState: BenchmarkRuntimeState = {
   result: null,
   error: null,
   cancelRequested: false,
+  canCancel: true,
   hasHydrated: false,
   backendActive: false,
   runId: 0,
@@ -162,7 +164,11 @@ export const useBenchmarkRuntimeStore = create<BenchmarkRuntimeStore>()((set, ge
 
   applyBackendStatus: (status) =>
     set((state) => {
-      const base = { hasHydrated: true, backendActive: status.is_benchmark_active };
+      const base = {
+        hasHydrated: true,
+        backendActive: status.is_benchmark_active,
+        canCancel: state.ownsRun || status.can_cancel !== false,
+      };
       if (status.is_benchmark_active && !state.isRunning && !state.ownsRun) {
         return {
           ...base,
@@ -222,6 +228,8 @@ export const useBenchmarkRuntimeStore = create<BenchmarkRuntimeStore>()((set, ge
       }
       await sleep(CANCEL_RETRY_MS);
     } while (ownsRun && get().isRunning && get().runId === runId);
+    // Not stopped, and not this tab's to keep asking for: Stop comes back.
+    if (!ownsRun && get().runId === runId) set({ cancelRequested: false });
   },
 
   run: async (checkpointPath, task, extraParams) => {
@@ -256,6 +264,7 @@ export const useBenchmarkRuntimeStore = create<BenchmarkRuntimeStore>()((set, ge
       result: null,
       error: null,
       cancelRequested: false,
+      canCancel: true,
     });
 
     const isCurrent = () => get().runId === runId;

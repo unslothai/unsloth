@@ -72,6 +72,9 @@ class BenchmarkStatusResponse(BaseModel):
         None,
         description = "The run_token of the run this status is about, so a client can tell its own",
     )
+    can_cancel: bool = Field(
+        True, description = "False when the run belongs to another account, which /cancel refuses"
+    )
 
 
 class BenchmarkOperationResponse(BaseModel):

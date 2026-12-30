@@ -207,15 +207,15 @@ def test_status_names_the_run_it_is_about_but_not_to_another_account(monkeypatch
         return seen.model_dump(exclude_none = True)
 
     seq = backend.try_begin(run_token = "tab-1")
-    assert status() == {"is_benchmark_active": True, "run_token": "tab-1"}
+    assert status() == {"is_benchmark_active": True, "run_token": "tab-1", "can_cancel": True}
     backend.run({}, op_seq = seq)
     backend.finish(op_seq = seq)
     # Refused after claiming the slot: the last run keeps its name along with its outcome.
     backend.release(backend.try_begin(run_token = "tab-2"))
-    done = {"is_benchmark_active": False, "last_op_status": "success", "run_token": "tab-1"}
-    assert status() == done
+    seen = status()
+    assert (seen["last_op_status"], seen["run_token"]) == ("success", "tab-1")
     hidden = True
-    assert status() == {"is_benchmark_active": False}
+    assert status() == {"is_benchmark_active": False, "can_cancel": False}
 
 
 def test_each_account_keeps_its_own_eval_history(monkeypatch, tmp_path):

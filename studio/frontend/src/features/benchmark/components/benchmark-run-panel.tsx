@@ -101,6 +101,7 @@ export function EvalRunningPanel({
   const progress = useBenchmarkRuntimeStore((s) => s.progressPercent);
   const eta = useBenchmarkRuntimeStore((s) => s.progressDetail?.eta);
   const stopping = useBenchmarkRuntimeStore((s) => s.cancelRequested);
+  const canCancel = useBenchmarkRuntimeStore((s) => s.canCancel);
   const requestCancel = useBenchmarkRuntimeStore((s) => s.requestCancel);
   const { count, elapsed } = useRunCount();
   const doing = stage || t(progress > 0 ? PHASE_LABEL_KEY.running : PHASE_LABEL_KEY.starting);
@@ -121,7 +122,7 @@ export function EvalRunningPanel({
       stopLabel={t("common.cancel")}
       stopNote={<RunLog />}
       stopping={stopping}
-      onStop={() => void requestCancel()}
+      onStop={canCancel ? () => void requestCancel() : undefined}
     >
       {model && (
         <MetaRow
