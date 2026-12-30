@@ -164,6 +164,22 @@ def test_the_planned_rest_of_a_prompt(target, ubatch, env, low):
     assert lc._prompt_rest_too_low(cmd, env, 288, 224) is low
 
 
+@pytest.mark.parametrize("flag", ["--batch-size", "-b"])
+@pytest.mark.parametrize(
+    "batch, env, low",
+    [
+        ("1024", {}, True),
+        ("2048", {RESERVE: "224"}, True),
+        ("8192", {RESERVE: "224"}, True),
+        ("2048", {"LLAMA_MOE_LAYER_MAJOR_BATCH": "0"}, False),
+    ],
+)
+def test_a_typed_batch_size_still_grows_to_the_group_size(flag, batch, env, low):
+    from core.inference import llama_cpp as lc
+    cmd = ["llama-server", "--ubatch-size", "1024", "--fit-target", "512", flag, batch]
+    assert lc._prompt_rest_too_low(cmd, env, 288, 224) is low
+
+
 @pytest.mark.parametrize("name", [POOL, GRAPHS])
 def test_a_value_of_the_user_stays_alone(monkeypatch, name):
     from core.inference import llama_cpp as lc
