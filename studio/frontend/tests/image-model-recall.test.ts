@@ -398,6 +398,7 @@ test("a new model pick cancels recalled generation and retires the staged load",
     dismissLoadAnyway: () => {
       scope.loadAnyway.dismissed += 1;
     },
+    dropDeploy: () => {},
   };
   new Function(...Object.keys(scope), outputText)(...Object.values(scope));
   assert.equal(scope.pickToast.dismissed, 1);
