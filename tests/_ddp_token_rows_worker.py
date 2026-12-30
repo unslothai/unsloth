@@ -27,8 +27,39 @@ torch._dynamo.config.disable = True
 rank = int(os.environ["RANK"])
 torch.distributed.init_process_group("gloo")
 
+name = "trl-internal-testing/tiny-Qwen3ForCausalLM"
+if sys.argv[2] == "gemma3n":
+    # Up to transformers 5.5.4 its last two layers have a k_proj / v_proj that they never run.
+    from transformers import AutoTokenizer, Gemma3nForCausalLM, Gemma3nTextConfig
+
+    tokenizer = AutoTokenizer.from_pretrained(name)
+    config = Gemma3nTextConfig(
+        vocab_size = len(tokenizer),
+        vocab_size_per_layer_input = len(tokenizer),
+        hidden_size = 32,
+        hidden_size_per_layer_input = 2,
+        intermediate_size = [64] * 4,
+        num_hidden_layers = 4,
+        num_attention_heads = 1,
+        num_key_value_heads = 1,
+        head_dim = 32,
+        num_kv_shared_layers = 2,
+        laurel_rank = 8,
+        layer_types = ["sliding_attention", "full_attention"] * 2,
+        activation_sparsity_pattern = [0.0] * 4,
+        pad_token_id = tokenizer.pad_token_id,
+        bos_token_id = None,
+        eos_token_id = tokenizer.eos_token_id,
+    )
+    name = str(out / "model")
+    if rank == 0:
+        torch.manual_seed(0)
+        Gemma3nForCausalLM(config).save_pretrained(name)
+        tokenizer.save_pretrained(name)
+    torch.distributed.barrier()
+
 model, tokenizer = FastLanguageModel.from_pretrained(
-    "trl-internal-testing/tiny-Qwen3ForCausalLM",
+    name,
     load_in_4bit = False,
     dtype = torch.float32,
     max_seq_length = 64,
