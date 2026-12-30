@@ -4288,6 +4288,11 @@ def _torchao_lora_add(self, x):
     return lambda delta: _TorchaoLinearAdd.apply(delta, x, weight.data)
 
 
+# As for _torchao_apply: a loaded layer has its class's own forward, and None, which nn.Module keeps here, as LoRA add.
+_float8_tensor_linear_forward.__name__ = "forward"
+_float8_tensor_lora_add.__name__ = _torchao_lora_add.__name__ = "_compiled_call_impl"
+
+
 def _enable_float8_tensor_backward(model: torch.nn.Module):
     from ..kernels.utils import Float8Tensor
     from ._mamba_lora import (
