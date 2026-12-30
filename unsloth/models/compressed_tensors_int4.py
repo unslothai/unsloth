@@ -82,6 +82,32 @@ class _Int4LinearFunction(torch.autograd.Function):
         return grad_x, None, None, grad_bias
 
 
+class _Int4LinearAdd(torch.autograd.Function):
+    """delta + x @ W.T for x [M, K], rounded once: a LoRA term nothing else reads."""
+
+    @staticmethod
+    def forward(ctx, delta, x, packed, module):
+        from ..kernels.int4_packed import int4_dequantize
+
+        ctx.module = module
+        ctx.save_for_backward(packed)
+        W = int4_dequantize(packed, module.quant_state, x.dtype)
+        if torch.compiler.is_compiling():
+            return torch.addmm(delta, x, W.t())
+        ctx.mark_dirty(delta)
+        return delta.addmm_(x, W.t())
+
+    @staticmethod
+    def backward(ctx, grad_output):
+        from ..kernels.int4_packed import int4_matmul_t
+
+        grad_x = None
+        if ctx.needs_input_grad[1]:
+            (packed,) = ctx.saved_tensors
+            grad_x = int4_matmul_t(grad_output, packed, ctx.module.quant_state)
+        return grad_output, grad_x, None, None
+
+
 class Int4PackedLinear(nn.Linear):
     """``nn.Linear`` over a compressed-tensors packed integer weight (frozen)."""
 
@@ -143,6 +169,19 @@ class Int4PackedLinear(nn.Linear):
             x.to(qs.dtype), self._parameters["weight_packed"], qs, fast = not self.training
         )
         return out if bias is None else out + bias.to(out.dtype)
+
+    def _unsloth_lora_add(self, x):
+        """Returns fn(delta [M, N]) = delta + bias-free output, rounded once; None if it cannot or in eval mode."""
+        packed = self._parameters["weight_packed"]
+        if (
+            not self.training
+            or packed.dim() != 2
+            or packed.device != x.device
+            or x.dtype is not torch.bfloat16
+            or self.quant_state.dtype is not torch.bfloat16
+        ):
+            return None
+        return lambda delta: _Int4LinearAdd.apply(delta, x, packed, self)
 
     def train(self, mode = True):
         qs = self.__dict__.get("_int4_quant_state")
