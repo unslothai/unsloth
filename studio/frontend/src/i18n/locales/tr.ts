@@ -2450,6 +2450,10 @@ export const tr = {
           label: "Sohbetlerde ara",
           description: "Sohbet arama penceresini açın",
         },
+        openAudioTools: {
+          label: "Ses araçları",
+          description: "Tüm ses araçlarının listesini aç",
+        },
         openMcpServers: {
           label: "MCP sunucuları",
           description: "Bu sohbet için MCP sunucularını yapılandırın",
@@ -3593,15 +3597,17 @@ export const tr = {
         descriptionCpu:
           "Hafif kurulum (GGUF). Desteklenen bir GPU bulunamadı, bu nedenle tam kurulum CPU üzerinde eğitim ekler.",
         action: "Tam kuruluma yükselt",
-        confirmTitle: "Tam kuruluma yükseltilsin mi?",
+        confirmTitle: "PyTorch’un yüklenmesi gerekiyor",
         confirmDescription:
-          "Bu hafif kurulum GGUF modellerini çalıştırır. Tam kurulum, bu makinenin GPU'su için PyTorch ekler; bu da eğitimi, dışa aktarmayı, videoyu, safetensors modellerini ve ek görüntü üretme özelliklerini etkinleştirir. Birkaç gigabayt indirir (en az 5 GB disk alanı) ve sunucuyu yeniden başlatır. Sohbetler, modeller ve ayarlar korunur. Bu işlem birkaç dakika sürebilir.",
-        confirmDescriptionMlx:
-          "Bu hafif kurulum GGUF/MLX modellerini çalıştırır. Tam kurulum, bu makinenin GPU'su için PyTorch ekler; bu da eğitimi, dışa aktarmayı, videoyu, safetensors modellerini ve ek görüntü üretme özelliklerini etkinleştirir. Birkaç gigabayt indirir (en az 5 GB disk alanı) ve sunucuyu yeniden başlatır. Sohbetler, modeller ve ayarlar korunur. Bu işlem birkaç dakika sürebilir.",
+          "Eğitim, dışa aktarma, video ve hızlı görüntü oluşturma için 5 GB disk alanı kaplayan PyTorch gerekir.",
         confirmDescriptionCpu:
-          "Bu hafif kurulum GGUF modellerini çalıştırır. Bu makinede desteklenen bir GPU bulunamadı, bu nedenle tam kurulum CPU için PyTorch ekler; bu da CPU üzerinde eğitimi etkinleştirir. CPU üzerinde eğitim, GPU'ya göre çok daha yavaştır. En az 5 GB disk alanı gerektirir ve sunucuyu yeniden başlatır. Sohbetler, modeller ve ayarlar korunur. Bu işlem birkaç dakika sürebilir.",
+          "Bu bilgisayarın CPU’sunda eğitim için 5 GB disk alanı kaplayan PyTorch gerekir. Ekran kartına göre çok daha yavaştır.",
         runCommand: "Unsloth'tan çıkın, ardından bunu yüklü olduğu bilgisayarda çalıştırın:",
-        confirmAction: "Yükselt",
+        modelTitle: "Bu model PyTorch gerektiriyor",
+        modelDescription: "PyTorch 5 GB disk alanı kaplar. GGUF sürümü onsuz çalışır.",
+        modelDescriptionNoGguf: "PyTorch 5 GB disk alanı kaplar. Bu modelin GGUF sürümü yok.",
+        useGguf: "GGUF kullan",
+        installPyTorch: "PyTorch’u yükle",
         keywords:
           "tam kurulum yükselt kurulum türü yalnızca sohbet gguf eğitim eğit ince ayar pytorch torch dışa aktar video görüntü üretme safetensors full install upgrade chat only training fine-tune export image generation",
       },

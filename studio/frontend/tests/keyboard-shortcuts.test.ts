@@ -1455,6 +1455,7 @@ test("every action has a useShortcut call site", async () => {
     "../src/features/browser/browser-panel.tsx",
     "../src/features/browser/browser-toggle.tsx",
     "../src/features/chat/workspace-surfaces.tsx",
+    "../src/features/audio/simple/tool-jump.tsx",
   ];
   const sources = await Promise.all(
     files.map((file) => readFile(new URL(file, import.meta.url), "utf8")),
