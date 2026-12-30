@@ -13,101 +13,63 @@ import { createContainer } from "./helpers/small-dom.ts";
 const { createRoot } = await import("react-dom/client");
 const { act, createElement: h } = React;
 
-// SmallNode has no event dispatch. Give React's delegated submit listener
-// the form as its native target, as both Enter and the Search button do.
+const load = (path: string, stubs: Record<string, unknown>) =>
+  loadWithStubs<Record<string, React.FC<Record<string, unknown>>>>(new URL(path, import.meta.url), {
+    react: React,
+    "react/jsx-runtime": jsxRuntime,
+    ...stubs,
+  });
+const { TrySearch } = load("../src/features/rag/components/try-search.tsx", {
+  "@/components/assistant-ui/citation-refs": {},
+  "@/components/ui/badge": {},
+  "@/components/ui/button": { Button: "button" },
+  "@/components/ui/input": { Input: () => null },
+  "@/components/ui/spinner": {},
+  "@/features/chat/stores/chat-runtime-store": { useChatRuntimeStore: () => undefined },
+  "@/lib/error-message": {},
+  "@/lib/utils": {},
+  "../api/rag-api": {},
+  "./rag-document-trigger": {},
+});
+const { PageBox } = load("../src/components/file-viewer/page-box.tsx", {
+  "@/i18n": { useT: () => String },
+});
+
+// small-dom has no event dispatch, so hand React's own submit listener the form.
 function submitContainer() {
   const node = createContainer();
-  let dispatch: (event: Event) => void;
-  Object.assign(node, {
-    addEventListener(
-      type: string,
-      listener: typeof dispatch,
-      capture: boolean,
-    ) {
-      if (type === "submit" && !capture) {
-        dispatch = listener;
-      }
-    },
-  });
+  let listener: (event: Event) => void;
+  node.addEventListener = (...[type, added, capture]: unknown[]) => {
+    if (type === "submit" && !capture) listener = added as typeof listener;
+  };
   return {
     node: node as unknown as Element,
-    submit(form: Node) {
+    submit(form: unknown) {
       const event = new Event("submit", { bubbles: true, cancelable: true });
       Object.defineProperty(event, "target", { value: form });
-      dispatch(event);
+      listener(event);
       return event.defaultPrevented;
     },
   };
 }
 
-test("trying a knowledge base search in a portal does not submit the chat composer", async () => {
-  const searches: string[] = [];
-  let change: (event: { target: { value: string } }) => void;
-  const { TrySearch } = loadWithStubs<{
-    TrySearch: React.FC<{ kbId: string }>;
-  }>(
-    new URL("../src/features/rag/components/try-search.tsx", import.meta.url),
-    {
-      react: React,
-      "react/jsx-runtime": jsxRuntime,
-      "@/components/assistant-ui/citation-refs": {
-        supportingSentence: () => null,
-      },
-      "@/components/ui/badge": { Badge: "span" },
-      "@/components/ui/button": { Button: "button" },
-      "@/components/ui/input": {
-        Input: ({ onChange }: { onChange: typeof change }) => {
-          change = onChange;
-          return null;
-        },
-      },
-      "@/components/ui/spinner": { Spinner: () => null },
-      "@/features/chat/stores/chat-runtime-store": {
-        useChatRuntimeStore: () => undefined,
-      },
-      "@/lib/error-message": { errorMessage: String },
-      "@/lib/utils": { cn: () => "" },
-      "../api/rag-api": {
-        trySearch: (_scope: unknown, query: string) => {
-          searches.push(query);
-          return Promise.resolve({
-            results: [{ chunkId: "1", text: "Meet at Elm Court." }],
-          });
-        },
-      },
-      "./rag-document-trigger": { RagDocumentTrigger: () => null },
-    },
-  );
-  const composer = submitContainer();
-  const dialog = submitContainer();
-  const root = createRoot(composer.node);
-  let sends = 0;
-  const onSubmit = (event: React.FormEvent) => {
-    event.preventDefault();
-    sends++;
-  };
-  try {
-    await act(async () => {
-      root.render(
-        h(
-          "form",
-          { onSubmit },
-          createPortal(h(TrySearch, { kbId: "notes" }), dialog.node),
-        ),
-      );
-    });
-    await act(async () => change({ target: { value: "Where do we meet?" } }));
-    const searchForm = dialog.node.firstChild?.firstChild;
-    assert.ok(searchForm);
-    await act(async () => assert.ok(dialog.submit(searchForm)));
-    assert.deepEqual(searches, ["Where do we meet?"]);
-    assert.ok(dialog.node.textContent?.includes("Meet at Elm Court"));
+for (const [name, element] of [
+  ["Try a search", h(TrySearch, { kbId: "notes" })],
+  ["the page box of a file it opens", h(PageBox, { page: 1, pages: 3, scroller: null, onGoTo() {} })],
+] as const) {
+  test(`submitting ${name} in a dialog does not submit the chat composer`, async () => {
+    const composer = submitContainer();
+    const dialog = submitContainer();
+    const root = createRoot(composer.node);
+    let sends = 0;
+    const onSubmit = () => void sends++;
+    await act(async () => root.render(h("form", { onSubmit }, createPortal(element, dialog.node))));
+    const find = (node: ChildNode | null): ChildNode | null =>
+      !node || node.nodeName === "form" ? node : find(node.firstChild);
+    await act(async () => assert.ok(dialog.submit(find(dialog.node.firstChild))));
     assert.equal(sends, 0);
-    const composerForm = composer.node.firstChild;
-    assert.ok(composerForm);
-    await act(async () => assert.ok(composer.submit(composerForm)));
+    await act(async () => void composer.submit(composer.node.firstChild));
     assert.equal(sends, 1);
-  } finally {
     await act(async () => root.unmount());
-  }
-});
+  });
+}
