@@ -1507,6 +1507,43 @@ def test_unsloth_import_keeps_chat_downloads(other, monkeypatch, reimport):
     )
 
 
+def test_unsloth_import_keeps_a_link_without_its_original_tool_call(other, monkeypatch):
+    from core.inference import tools
+
+    folder = other / "sandbox" / "t1"
+    folder.mkdir(parents = True)
+    (folder / "my report.csv").write_bytes(b"kept")
+    (folder / "unrelated.csv").write_bytes(b"ignore")
+    _add_source_reply(
+        other,
+        monkeypatch,
+        "t1-m2",
+        _text("[report](my%20report.csv)"),
+        metadata = {"responseDetails": {"sessionId": "t1"}},
+    )
+    run_import(unsloth.SOURCE, home = other)
+    tid = thread_id_for(unsloth.SOURCE, "t1")
+    session = studio_db.list_chat_messages(tid)[-1]["metadata"]["responseDetails"]["sessionId"]
+    copied = Path(tools.reply_workdir(session))
+    assert (copied / "my report.csv").read_bytes() == b"kept"
+    assert not (copied / "unrelated.csv").exists()
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        link = _msg(
+            "t1",
+            4,
+            "t1-m3",
+            "assistant",
+            _text("[same](my%20report.csv)"),
+            metadata = {"responseDetails": {"sessionId": "t1"}},
+        )
+        studio_db.sync_chat_messages("t1", [link], prune_missing = False)
+    run_import(unsloth.SOURCE, home = other)
+    assert (
+        studio_db.list_chat_messages(tid)[-1]["metadata"]["responseDetails"]["sessionId"] == session
+    )
+
+
 def test_unsloth_sync_separates_a_local_file_of_the_same_name(other, monkeypatch):
     from core.inference import tools
 
@@ -1530,7 +1567,9 @@ def test_unsloth_sync_separates_a_local_file_of_the_same_name(other, monkeypatch
     assert local.read_bytes() == b"local"
 
 
-@pytest.mark.parametrize("case", ["compare", "move", "fork", "orphan", "no_blob", "middle", "deep"])
+@pytest.mark.parametrize(
+    "case", ["compare", "move", "fork", "orphan", "no_blob", "middle", "deep", "removed"]
+)
 def test_unsloth_keeps_each_project_result_version(other, monkeypatch, case):
     from core.backup import contents
     from core.inference import file_history, tools
@@ -1550,7 +1589,7 @@ def test_unsloth_keeps_each_project_result_version(other, monkeypatch, case):
                 m.setattr(file_history, "MAX_FILE_BYTES", 1)
             tid = "t1" if moved or not n else "t2"
             pid = "p4" if moved and n else "p3"
-            if fork and n:
+            if (fork or case == "removed") and n:
                 pid = None
             elif not n or moved:
                 studio_db.upsert_chat_project(
@@ -1574,6 +1613,13 @@ def test_unsloth_keeps_each_project_result_version(other, monkeypatch, case):
             message = _msg(tid, k, f"{tid}-m{k-1}", "assistant", [call])
             studio_db.sync_chat_messages(tid, [message], prune_missing = False)
         file_history.close_store(history.root)
+        if case == "removed":
+            project = studio_db.get_chat_project("p3")
+            studio_db.delete_chat_project("p3")
+            tools.record_orphaned_project(
+                "p3", project["sandboxPath"], root_path = project["rootPath"]
+            )
+            assert Path(tools.reply_workdir("project-p3@0")) == Path(project["sandboxPath"])
         if case == "move":
             (Path(workdir) / "report.csv").unlink()
         if fork:

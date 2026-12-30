@@ -16,6 +16,7 @@ from contextlib import closing
 from functools import partial
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Optional
+from urllib.parse import unquote
 
 from pydantic import ValidationError
 
@@ -395,8 +396,63 @@ def copy_documents(
         studio_db.remap_chat_thread_document_ids(thread_id, copies)
 
 
-def _tool_results(message):
+def _reply_links(message):
+    from core.backup.contents import is_plain_name
+    from markdown_it import MarkdownIt
     for part in message["content"] or []:
+        if not isinstance(part, dict) or part.get("type") != "text":
+            continue
+        text = part.get("text")
+        if not isinstance(text, str) or "]" not in text:
+            continue
+        for token in MarkdownIt().parse(text):
+            for child in token.children or ():
+                if child.type not in ("link_open", "image"):
+                    continue
+                href = child.attrGet("href" if child.type == "link_open" else "src") or ""
+                path = href.partition("?")[0].partition("#")[0].removeprefix("./")
+                if ":" in path or path.startswith(("/", "www.")) or "%2f" in path.lower():
+                    continue
+                name = unquote(path)
+                if is_plain_name(name) and "." in name.rsplit("/", 1)[-1]:
+                    yield name
+
+
+def _retained_project(db, project_id):
+    from core import library
+    from core.inference import tools
+
+    record = (
+        db.parent.resolve() / "orphaned-projects" / tools._orphan_record_name("project", project_id)
+    )
+    try:
+        with library._open_regular(str(record)) as handle:
+            kept = json.loads(handle.read(4096))
+        if kept["id"] == project_id and not kept["chat"] and isinstance(kept["rootPath"], str):
+            return {
+                "rootPath": kept["rootPath"],
+                "unmarkedFolder": 0,
+                "folders": [{"workingFolder": None}],
+            }
+    except (OSError, LookupError, TypeError, ValueError):
+        pass
+    return None
+
+
+def _file_refs(message):
+    metadata = message.get("metadata")
+    if isinstance(metadata, dict) and isinstance(metadata.get("custom"), dict):
+        metadata = metadata["custom"]
+    details = metadata.get("responseDetails") if isinstance(metadata, dict) else None
+    fallback = details.get("folder") if isinstance(details, dict) else None
+    if isinstance(details, dict) and isinstance(details.get("sessionId"), str):
+        yield (
+            None,
+            details,
+            set(_reply_links(message)) if message.get("role") == "assistant" else set(),
+            fallback,
+        )
+    for index, part in enumerate(message["content"] or []):
         if isinstance(part, dict) and part.get("type") == "tool-call":
             result = part.get("result")
             if (
@@ -415,7 +471,7 @@ def _tool_results(message):
                     )
                     if receipt:
                         names.add(receipt[1])
-                yield result, names
+                yield index, result, names, fallback
 
 
 def _copy_chat_files(
@@ -443,9 +499,14 @@ def _copy_chat_files(
             saved = by_id.get(message["id"])
             if not saved:
                 continue
-            for (result, _), (local, names) in zip(_tool_results(message), _tool_results(saved)):
-                if names and studio_db.split_import_session(local["sessionId"])[0] == thread_id:
-                    previous[result["sessionId"]] = local["sessionId"]
+            local = {i: ref["sessionId"] for i, ref, _, _ in _file_refs(saved)}
+            for i, result, names, _ in _file_refs(message):
+                if (
+                    names
+                    and i in local
+                    and studio_db.split_import_session(local[i])[0] == thread_id
+                ):
+                    previous[result["sessionId"]] = local[i]
                     used.setdefault(result["sessionId"], set()).update(names)
 
     def destination(old):
@@ -471,7 +532,11 @@ def _copy_chat_files(
                 row = conn.execute(
                     "SELECT * FROM chat_projects WHERE id=?", (old[len(prefix) :],)
                 ).fetchone()
-            projects[old] = studio_db._chat_project_from_row(row) if row else None
+            projects[old] = (
+                studio_db._chat_project_from_row(row)
+                if row
+                else _retained_project(db, old[len(prefix) :])
+            )
         project = projects[old]
         slot = record.pop("folder", fallback)
         if project:
@@ -486,16 +551,11 @@ def _copy_chat_files(
         return None
 
     for message in messages:
-        metadata = message.get("metadata")
-        if isinstance(metadata, dict) and isinstance(metadata.get("custom"), dict):
-            metadata = metadata["custom"]
-        details = metadata.get("responseDetails") if isinstance(metadata, dict) else None
-        fallback = details.get("folder") if isinstance(details, dict) else None
-        if isinstance(details, dict):
-            remap(details)
-        for result, names in _tool_results(message):
+        for index, result, names, fallback in _file_refs(message):
             old = remap(result, fallback)
             if old:
+                if index is None:
+                    names -= used.get(old, set())
                 files.setdefault(old, set()).update(names)
             elif "sessionId" not in result:
                 summary.missing_documents.extend(sorted(names))
