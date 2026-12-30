@@ -131,7 +131,6 @@ def _and_parents(path: str) -> list[str]:
 
 
 def own_model_files(cache_scans, *, fresh: bool = False) -> OwnFiles:
-    """Blocks, so call it off the event loop. ``fresh`` is for a delete."""
     from hub.services.models import account_access
     from hub.services.models.catalog_classification import _LOADABLE_MEDIA_GGUF_TASKS
 

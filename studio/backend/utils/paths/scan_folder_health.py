@@ -155,7 +155,6 @@ def scan_folder_status(path: str) -> str:
 
 
 def unread_scan_path(path: str) -> Optional[str]:
-    """What the last scan could not read: ``path`` itself, a folder below it, or None."""
     entry = _failed.get(path)
     return None if entry is None else entry[1]
 

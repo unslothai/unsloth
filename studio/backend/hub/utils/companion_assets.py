@@ -114,7 +114,6 @@ def _record_local_folder(checkpoint: Path) -> None:
 
 
 def forget_local_folders(removed: str) -> None:
-    """Without this, a file loaded from a removed model folder would keep its base."""
     from hub.utils.paths import path_is_same_or_child
     with _WRITE_LOCK:
         folders = read_local_folders()
@@ -670,7 +669,7 @@ def required_companion_asset_files(
                     files.setdefault(_normalise(repo), set()).add(filename)
     for own in own_files:
         for repo, filename in _own_native_files(own):
-            # Subfolder files are no quant a delete can name.
+            # A delete can only name top-level files.
             if filename and "/" not in filename:
                 files.setdefault(_normalise(repo), set()).add(filename)
     return files
@@ -690,7 +689,7 @@ def _own_native_files(own: OwnFile) -> set[tuple[str, str]]:
             for item in native_files(own.family, own.folder, own.file)
             if not Path(item.repo).is_absolute()
         }
-    except Exception as exc:  # noqa: BLE001 -- half of an expert pair names no companions
+    except Exception as exc:  # noqa: BLE001
         logger.debug("Native files unavailable for %s: %s", own.name, exc)
         return set()
 
@@ -715,7 +714,6 @@ def _own_file_bases(own: OwnFile) -> set[str]:
 
 
 def _own_pipeline_reads_hosted(own: OwnFile) -> bool:
-    """A whole pipeline has its own parts; only a copy of a release also loads the hosted ones."""
     if own.file is not None:
         return False
     from core.inference.model_ids import hf_cache_repo_id

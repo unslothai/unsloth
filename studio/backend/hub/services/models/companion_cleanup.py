@@ -472,7 +472,6 @@ def _orphan_companions_blocking() -> dict:
     own = own_model_files(scans)
     unread = [*own.unread, *own.unread_parts]
     if own.unread:
-        # A model in there may need any of them.
         return {"companions": [], "total_bytes": 0, "unread_folders": unread, "withheld": True}
     required = companion_assets.required_companion_bases(scans, own_files = own.files)
     known = companion_assets.known_companion_base_ids()
