@@ -8842,6 +8842,8 @@ export const es419 = {
         "Falló un paso de la comparación; los mensajes restantes no se enviaron.",
       queueProgress: "Mensaje {current} / {total}",
       queuePausedDescription: "No se pudo enviar el siguiente mensaje. Reanuda la cola para volver a intentarlo.",
+      messageNotSent: "Mensaje no enviado",
+      documentFailedDescription: "No se pudo procesar {name}. Aún puedes enviar el mensaje sin ese archivo.",
       messageNotQueued: "El mensaje no se agregó a la cola",
       messageNotQueuedDescription: "El chat o la configuración cambiaron. Envíalo de nuevo.",
       queueStartFailed: "No se pudo iniciar la cola de mensajes",

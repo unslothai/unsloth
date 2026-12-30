@@ -8412,6 +8412,8 @@ export const en = {
       queueStoppedDescription: "A compare step failed; remaining prompts were not sent.",
       queueProgress: "Prompt {current} / {total}",
       queuePausedDescription: "The next prompt could not be sent. Resume the queue to try again.",
+      messageNotSent: "Message not sent",
+      documentFailedDescription: "{name} could not be processed. You can still send without it.",
       messageNotQueued: "Message was not queued",
       messageNotQueuedDescription: "The chat or settings changed. Send it again.",
       queueStartFailed: "Could not start prompt queue",

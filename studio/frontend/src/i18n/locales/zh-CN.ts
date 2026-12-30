@@ -8213,6 +8213,8 @@ export const zhCN = {
       queueStoppedDescription: "某个对比步骤失败，剩余的提示词未发送。",
       queueProgress: "提示词 {current} / {total}",
       queuePausedDescription: "无法发送下一条消息。请恢复队列以重试。",
+      messageNotSent: "消息未发送",
+      documentFailedDescription: "无法处理 {name}。你仍可以不带此文件发送。",
       messageNotQueued: "消息未加入队列",
       messageNotQueuedDescription: "聊天或设置已更改。请重新发送。",
       queueStartFailed: "无法启动消息队列",
