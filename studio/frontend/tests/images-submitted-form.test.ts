@@ -99,3 +99,10 @@ test("Generate reads the whole form from what was submitted", () => {
     if (name !== "steps") assert.match(run, new RegExp(`\\b${name}\\b`), name);
   }
 });
+
+test("cancelling the load drops the picture that waits for it", () => {
+  const unload = page.slice(page.indexOf("const handleUnload = useCallback("));
+  const first = unload.slice(0, unload.indexOf("await "));
+  assert.match(first, /pendingRecalledGeneration\.current = null;/);
+  assert.match(page, /const handleCancelLoad = useCallback\(async \(\) => \{[^}]*await handleUnload\(\)/);
+});
