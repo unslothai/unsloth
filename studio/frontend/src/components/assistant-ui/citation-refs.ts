@@ -357,13 +357,18 @@ function passageMatcher(
     const total = weights.reduce((sum, w) => sum + w, 0);
     let best: IndexedPassage | undefined;
     let most = MIN_SHARE;
+    let rejected = false;
     for (const passage of indexed) {
       const held = weights.filter((_, i) => passage.terms.has(wanted[i]!));
       const share = held.reduce((sum, w) => sum + w, 0) / total;
       const wins =
         share === most ? !(best && best.number < passage.number) : share > most;
-      if (wins && !givesAnotherNumber(sentence, wanted, passage)) [best, most] = [passage, share];
+      if (!wins) continue;
+      if (givesAnotherNumber(sentence, wanted, passage)) rejected = true;
+      else [best, most] = [passage, share];
     }
+    // "Family costs $45" alone must not replace the rejected passage.
+    if (rejected && !best?.terms.has(subject(sentence)[0]!)) return null;
     return best && !contradicts(sentence, wanted, best) ? best.number : null;
   };
 }

@@ -279,6 +279,9 @@ test("an amount the passage gives to something else is not cited", () => {
   const paraphrase = "The Basic plan price is $45 per month.";
   assert.equal(cited(basic, wrong, paraphrase), cited(basic, "", paraphrase));
   assert.equal(cited(basic, paraphrase, wrong), cited(basic, paraphrase));
+  const family = "The Family plan costs $45 per month.";
+  assert.equal(cited(basic, wrong.replace("month.", "month with no setup fee."), family), "");
+  assert.equal(cited(basic, family, wrong), "");
   const terse = "The Basic plan costs $25. Family costs $45 per month.";
   for (const text of [wrong, swapped, terse, wrong.replace("The Family", "After May the Family"), wrong.replace("costs", "currently costs")]) {
     assert.equal(cited(basic, text), "");
