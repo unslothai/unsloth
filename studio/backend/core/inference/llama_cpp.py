@@ -22607,6 +22607,7 @@ _PIN_OPT_INS = (
         )
         for free_mib, sms in _QWEN4_12GB_LEND_CARDS
     ),
+    # Model file left mapped (about 32 GB of RAM), 2026-12-30, 32K prompts: RTX 5070 1.41x, RTX 3060 1.25x.
     *(
         _PinOptIn(
             name,
