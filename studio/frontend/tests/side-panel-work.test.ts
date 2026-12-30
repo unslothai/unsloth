@@ -20,7 +20,7 @@ Object.assign(globalThis.window, {
   clearTimeout,
 });
 
-// Also after a failed assertion: a page left open keeps its timers, and the run would never end.
+// Unmounts after failed assertions too, so no page's timers are left for a later test to tick.
 const opened: { unmount: () => void }[] = [];
 afterEach(() => react.act(async () => {
   for (const root of opened.splice(0)) root.unmount();
