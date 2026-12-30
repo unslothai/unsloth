@@ -1240,6 +1240,10 @@ export const id = {
     title: "Model melambat",
     description:
       "Program lain sedang memakai memori kartu grafis. Tutup program itu agar kecepatan penuh kembali.",
+    ownDescription:
+      "Model Unsloth lain, misalnya model suara, sedang memakai memori kartu grafis. Keluarkan model itu dari memori atau jalankan di CPU, lalu muat ulang model obrolan.",
+    reloadDescription:
+      "Memori kartu grafis sudah kosong lagi, tetapi sebagian model masih berada di RAM sistem. Muat ulang model untuk mendapatkan kembali kecepatan penuh.",
   },
   chatMenu: {
     more: "Opsi chat",

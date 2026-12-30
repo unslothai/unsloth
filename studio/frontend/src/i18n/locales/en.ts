@@ -1147,6 +1147,10 @@ export const en = {
     title: "The model is slowed down",
     description:
       "Another program is using the graphics card's memory. Close it to get the full speed back.",
+    ownDescription:
+      "Another Unsloth model, such as the voice model, is using the graphics card's memory. Unload it or run it on the CPU, then load the chat model again.",
+    reloadDescription:
+      "The graphics card's memory is free again, but part of the model is still in system RAM. Load the model again to get the full speed back.",
   },
   // The chat header's "…" menu.
   chatMenu: {
