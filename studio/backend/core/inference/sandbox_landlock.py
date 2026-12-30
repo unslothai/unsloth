@@ -73,7 +73,9 @@ def abstract_scope_supported() -> bool:
     os.close(write_fd)
     answer = b""
     try:
-        if select.select([read_fd], [], [], _PROBE_TIMEOUT_SECONDS)[0]:
+        poller = select.poll()  # select() refuses descriptors from 1024 on
+        poller.register(read_fd, select.POLLIN)
+        if poller.poll(_PROBE_TIMEOUT_SECONDS * 1000):
             answer = os.read(read_fd, 1)
     except OSError:
         answer = b""
