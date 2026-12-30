@@ -7210,7 +7210,7 @@ def _unsloth_pre_compute_loss(self, model, inputs, *args, **kwargs):
             self,
             model,
             lambda: self._old_compute_loss(model, inputs, *args, **kwargs),
-            num_items_in_batch,
+            args[1] if len(args) > 1 else num_items_in_batch,
         )
     outputs = self._old_compute_loss(model, inputs, *args, **kwargs)
     return outputs
