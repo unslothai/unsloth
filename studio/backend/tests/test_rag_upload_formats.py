@@ -181,3 +181,16 @@ def test_corrupt_documents_fail_then_valid_upload_succeeds(
         scope, None, "corrupt", path.name, str(path), background = False
     )
     assert ingestion.get_job_status(retry)["status"] == "completed"
+
+
+@pytest.mark.parametrize(
+    "relative_path, name",
+    [
+        ("/../Book/.\u200b/notes.md", "Book/notes.md"),
+        ("x" * 199 + "/" + "/".join(["y" * 199] * 6) + "/notes.md", "notes.md"),
+        (None, "notes.md"),
+    ],
+)
+def test_a_folder_upload_keeps_its_path_as_the_name(relative_path, name):
+    from routes.rag import _folder_label
+    assert _folder_label(relative_path, "notes.md") == name

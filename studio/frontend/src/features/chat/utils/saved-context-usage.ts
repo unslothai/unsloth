@@ -40,7 +40,7 @@ export function isSummedToolLoopUsage(
   );
 }
 
-function revisionOf(custom: Record<string, unknown> | undefined): number {
+export function revisionOf(custom: Record<string, unknown> | undefined): number {
   const revision = custom?.revision;
   return typeof revision === "number" && Number.isInteger(revision) && revision > 0 ? revision : 0;
 }

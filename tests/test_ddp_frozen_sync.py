@@ -1,13 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""DDP's start broadcast flattens every parameter into a bucket, a second copy of the largest tensor: Gemma4 E2B's
-frozen 4.4 GiB per-layer embedding ran a 2xT4 LoRA run out of memory in DistributedDataParallel.__init__. A LoRA
-model's frozen weights are identical on every rank (one checkpoint) and get no gradient, so DDP skips them;
-trainable weights are still broadcast and averaged.
-
-Dynamo's DDPOptimizer splits what it compiles during a DDP forward at bucket boundaries; Unsloth's compiled
-layer functions then save different tensors in a non-reentrant checkpoint recompute (run in backward, unsplit)
-than in the forward: CheckpointError on Gemma4 E2B under DDP. The DDP defaults turn the split off."""
 
 from __future__ import annotations
 
@@ -30,8 +22,7 @@ CASES = [
 ]
 
 
-@pytest.fixture(scope = "module")
-def ranks():
+def _spawn(target, *args):
     import torch.multiprocessing as mp
 
     from tests._rendezvous_port import free_port
@@ -39,22 +30,24 @@ def ranks():
     ctx = mp.get_context("spawn")
     queue = ctx.Queue()
     port = free_port()
-    procs = [
-        ctx.Process(target = worker.run_rank, args = (rank, port, queue, CASES)) for rank in range(2)
-    ]
+    procs = [ctx.Process(target = target, args = (rank, port, queue, *args)) for rank in range(2)]
     for p in procs:
         p.start()
     results = dict(queue.get(timeout = 600) for _ in procs)
     for p in procs:
         p.join(60)
-    for rank, out in results.items():
+    for out in results.values():
         assert "error" not in out, out["error"]
     return results
 
 
+@pytest.fixture(scope = "module")
+def ranks():
+    return _spawn(worker.run_rank, CASES)
+
+
 def test_lora_frozen_weights_are_not_broadcast(ranks):
     assert ranks[1]["peft"]["frozen"] == 1.0
-    # Trainable weights still start from rank 0 and train in sync.
     assert ranks[1]["peft"]["trainable"] == ranks[0]["peft"]["trainable"] == 0.0
     assert ranks[0]["peft"]["grad"] == ranks[1]["peft"]["grad"]
 
@@ -70,3 +63,75 @@ def test_dynamo_does_not_split_graphs_at_ddp_buckets(ranks):
         assert ranks[rank]["peft"]["optimize_ddp"] is False
         assert ranks[rank]["full"]["optimize_ddp"] is False
         assert ranks[rank]["graph_split"]["optimize_ddp"] is True
+
+
+def test_new_trainer_reduces_a_reactivated_adapter(monkeypatch):
+    from types import SimpleNamespace
+
+    import torch
+
+    peft = pytest.importorskip("peft")
+    monkeypatch.delenv("UNSLOTH_DDP_SYNC_FROZEN", raising = False)
+    defaults = worker.load_defaults()
+    config = peft.LoraConfig(r = 2, target_modules = ["1"])
+    model = peft.get_peft_model(worker.build(0, False), config)
+    model.add_adapter("other", config)
+    keep = "base_model.model.0.weight"
+    model._ddp_params_and_buffers_to_ignore = [keep]
+    accelerator = SimpleNamespace(ddp_handler = None)
+    monkeypatch.setattr(torch._dynamo.config, "optimize_ddp", False)
+    for adapter in ("default", "other", "default"):
+        model.set_adapter(adapter)
+        model.get_parameter(keep).requires_grad_(adapter == "other")
+        defaults._prepare_ddp_handler(accelerator, model)
+        ignored = set(model._ddp_params_and_buffers_to_ignore)
+        assert keep in ignored
+        for name, p in model.named_parameters():
+            if ".lora_" in name:
+                assert (name in ignored) == (not p.requires_grad)
+                if p.requires_grad:
+                    assert not getattr(p, "_ddp_ignored", False)
+
+
+def test_every_trainer_averages_its_adapter_text_and_tower():
+    pytest.importorskip("peft")
+    results = _spawn(worker.run_second_trainer)[0]
+    assert len(results) == 11
+    for case, (gap, largest) in results.items():
+        assert largest > 0, case
+        assert gap == 0, (case, results)
+
+
+def _switched(monkeypatch, edit = lambda model: None):
+    from types import SimpleNamespace
+
+    import torch
+
+    peft = pytest.importorskip("peft")
+    monkeypatch.delenv("UNSLOTH_DDP_SYNC_FROZEN", raising = False)
+    monkeypatch.setattr(torch._dynamo.config, "optimize_ddp", False)
+    defaults = worker.load_defaults()
+    config = peft.LoraConfig(r = 2, target_modules = ["1"])
+    model = peft.get_peft_model(worker.build(0, False), config)
+    model.add_adapter("other", config)
+    accelerator = SimpleNamespace(ddp_handler = None)
+    defaults._prepare_ddp_handler(accelerator, model)
+    edit(model)
+    model.set_adapter("other")
+    defaults._prepare_ddp_handler(accelerator, model)
+    return set(model._ddp_params_and_buffers_to_ignore)
+
+
+USER = "base_model.model.1.lora_B.other.weight"
+
+
+@pytest.mark.parametrize("replace", [False, True])
+def test_a_name_the_user_excludes_between_trainers_stays(monkeypatch, replace):
+    def edit(model):
+        ours = [] if replace else list(model._ddp_params_and_buffers_to_ignore)
+        model._ddp_params_and_buffers_to_ignore = ours + [USER]
+
+    ignored = _switched(monkeypatch, edit)
+    assert USER in ignored
+    assert USER.replace("lora_B", "lora_A") not in ignored
+    assert USER not in _switched(monkeypatch)

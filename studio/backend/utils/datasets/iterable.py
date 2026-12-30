@@ -1,11 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Helpers for dataset iterable detection."""
-
 
 def is_streaming_dataset(dataset) -> bool:
-    """Return True for iterable datasets that do not support eager map kwargs."""
     try:
         from datasets import IterableDataset as HfIterableDataset
         if isinstance(dataset, HfIterableDataset):
@@ -25,10 +22,7 @@ def take_rows(
     count: int,
     batch_size: int = 1000,
 ) -> list:
-    """``list(stream.take(count))``, batched for typed streams: per-row reads rebuild the Arrow schema each row.
-
-    Untyped, formatted (stacked-array batches) or schema-mismatched (ArrowException) streams read row by row.
-    """
+    """Batched for typed streams: per-row reads rebuild the Arrow schema each row."""
     taken = stream.take(count)
     if (
         not getattr(stream, "features", None)

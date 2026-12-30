@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Xet writes chunks out of order, so progress reads 0% then jumps, which looks like a hang.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -52,7 +50,7 @@ test("a start that is already stopping shows nothing", () => {
 });
 
 test("the predicate does not decide the cap", () => {
-  // The limit lives on the server (utils/xet_notice_settings.py); a copy here could only drift.
+  // The limit lives in utils/xet_notice_settings.py; a copy here could drift.
   const notice = noticeModule as Record<string, unknown>;
   assert.equal(notice.XET_NOTICE_LIMIT, undefined);
   assert.equal(notice.XET_NOTICE_STORAGE_KEY, undefined);
@@ -66,8 +64,7 @@ test("the copy reassures, in plain words", () => {
 });
 
 test("the copy stays short enough to clear the hub toolbar", () => {
-  // Measured: a longer description covered the Model hub filter row; 110 chars keeps it clear.
-  // Applies to the BASE description only; the composed form is chat-only.
+  // A description over 110 chars covered the Model hub filter row; base text only.
   assert.ok(
     XET_NOTICE_TITLE.length <= 32,
     `title is ${XET_NOTICE_TITLE.length} chars, budget 32`,
@@ -94,7 +91,6 @@ test("the caller's line is folded in rather than raised as a second toast", () =
 });
 
 test("a caller with nothing to add leaves the notice alone", () => {
-  // The Hub passes none: nothing auto-loads there.
   assert.equal(composeNoticeDescription(), XET_NOTICE_DESCRIPTION);
   assert.equal(composeNoticeDescription(null), XET_NOTICE_DESCRIPTION);
   assert.equal(

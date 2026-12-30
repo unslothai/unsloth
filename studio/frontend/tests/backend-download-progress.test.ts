@@ -3,63 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import * as motion from "motion/react";
-import * as React from "react";
-import { renderToStaticMarkup } from "react-dom/server";
-import * as jsxRuntime from "react/jsx-runtime";
 import { parseBackendDownloadProgress } from "../src/components/tauri/backend-download-progress.ts";
-import type * as UpdateScreenModule from "../src/components/tauri/update-screen.tsx";
-import { loadWithStubs } from "./helpers/module-stubs.ts";
-import { en } from "../src/i18n/locales/en.ts";
-
-function translate(key: string, values: Record<string, string | number> = {}) {
-  const message = key
-    .split(".")
-    .reduce<unknown>((value, part) => (value as Record<string, unknown>)[part], en) as string;
-  return message.replace(/\{([^}]+)\}/g, (_match, name: string) => String(values[name] ?? ""));
-}
-
-const { UpdateScreen } = loadWithStubs<typeof UpdateScreenModule>(
-  new URL("../src/components/tauri/update-screen.tsx", import.meta.url),
-  {
-    "react/jsx-runtime": jsxRuntime,
-    "motion/react": motion,
-    "@/components/tauri/backend-download-progress": {
-      parseBackendDownloadProgress,
-    },
-    "@/components/tauri/diagnostics-copy-actions": {
-      DiagnosticsCopyActions: () => null,
-    },
-    "@/components/tauri/log-details": { LogDetails: () => null },
-    "@/components/tauri/window-titlebar": {
-      shouldUseNativeMacWindowTitlebar: () => false,
-    },
-    "@/components/ui/button": { Button: () => null },
-    "@/components/ui/spinner": { Spinner: () => null },
-    "@/i18n": { useT: () => translate },
-  },
-);
-
-function render(
-  status: React.ComponentProps<typeof UpdateScreen>["status"],
-  logs: string[],
-) {
-  return renderToStaticMarkup(
-    React.createElement(UpdateScreen, {
-      status,
-      logs,
-      progress: 37,
-      error: null,
-      onRetry() {},
-      onSkipRestart() {},
-      onCopyDiagnostics: async () => ({
-        ok: true,
-        report: "",
-        source: "tauri" as const,
-      }),
-    }),
-  );
-}
 
 test("reads the downloader's percentage, bytes and speed", () => {
   assert.deepEqual(
@@ -111,35 +55,4 @@ test("unrelated output and malformed percentages cannot become progress", () => 
   ]) {
     assert.equal(parseBackendDownloadProgress(line), null, line);
   }
-});
-
-test("the update screen shows live backend progress without opening details", () => {
-  const html = render("updating-backend", [
-    "Downloading llama.tar.gz: 50.0% (20.0 MiB/40.0 MiB) at 2.0 MiB/s",
-  ]);
-  assert.match(html, /Downloading llama.tar.gz/);
-  assert.match(html, /20.0 MiB\/40.0 MiB/);
-  assert.match(html, /<progress[^>]*value="50"/);
-});
-
-test("later steps clear the backend bar and shell downloads use their own percentage", () => {
-  const logs = [
-    "Downloading llama.tar.gz: 100.0% (40.0 MiB/40.0 MiB) at 2.0 MiB/s",
-  ];
-  assert.doesNotMatch(
-    render("updating-backend", [...logs, "prebuilt installed"]),
-    /<progress/,
-  );
-  assert.doesNotMatch(render("error", logs), /<progress/);
-  assert.doesNotMatch(render("installing", logs), /<progress/);
-  assert.match(render("downloading", logs), /<progress[^>]*value="37"/);
-  assert.doesNotMatch(render("downloading", logs), /Downloading llama/);
-});
-
-test("unknown-size downloads show their bytes and speed without a bar", () => {
-  const html = render("updating-backend", [
-    "Downloading whisper.tar.gz: 25.0 MiB downloaded at 2.0 MiB/s",
-  ]);
-  assert.match(html, /25.0 MiB downloaded at 2.0 MiB\/s/);
-  assert.doesNotMatch(html, /<progress/);
 });

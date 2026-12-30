@@ -232,7 +232,7 @@ test("each example picks a downloaded model that can run it, loaded first", () =
   assert.equal(S.pickAudioApiModel(models, "separate"), null);
 });
 
-test("music and clone-only models never speak, and an unknown repo uses the family hints", () => {
+test("music and clone-only models never speak, and an unknown repo only does that", () => {
   const models = [
     tts(cpp("ACE-Step1.5-GGUF")),
     tts(cpp("Qwen3-TTS-12Hz-0.6B-Base-GGUF")),
@@ -240,12 +240,11 @@ test("music and clone-only models never speak, and an unknown repo uses the fami
   assert.equal(S.pickAudioApiModel(models, "speak"), null);
   assert.equal(
     S.pickAudioApiModel([tts("someone/IndexTTS2-GGUF")], "clone"),
-    "someone/IndexTTS2-GGUF",
-  );
-  assert.equal(
-    S.pickAudioApiModel([tts("someone/IndexTTS2-GGUF")], "speak"),
     null,
   );
+  const answered = { ...tts("someone/IndexTTS2-GGUF"), workflows: ["clone"] };
+  assert.equal(S.pickAudioApiModel([answered], "clone"), answered.id);
+  assert.equal(S.pickAudioApiModel([answered], "speak"), null);
   assert.equal(
     S.pickAudioApiModel([tts("unsloth/orpheus-3b-0.1-ft")], "speak"),
     "unsloth/orpheus-3b-0.1-ft",
@@ -333,6 +332,33 @@ test("the key is the revealed one, else the placeholder this server admits", () 
   assert.equal(S.audioApiKey(null, { ...local, scope: "full" }), "not-needed");
   assert.equal(
     S.audioApiKey(null, { ...local, scope: "inference" }),
+    "sk-unsloth-YOUR_KEY",
+  );
+  assert.equal(
+    S.audioApiKey(null, { ...local, scope: "inference" }, "speak"),
+    "not-needed",
+  );
+  assert.equal(
+    S.audioApiKey(
+      null,
+      {
+        base: "http://192.168.1.20:8888",
+        tunnel: false,
+        exposure: null,
+        scope: "inference",
+      },
+      "speak",
+    ),
+    "not-needed",
+  );
+  for (const example of ["clone", "transcribe", "separate"] as const) {
+    assert.equal(
+      S.audioApiKey(null, { ...local, scope: "inference" }, example),
+      "sk-unsloth-YOUR_KEY",
+    );
+  }
+  assert.equal(
+    S.audioApiKey(null, { ...local, tunnel: true, scope: "inference" }, "speak"),
     "sk-unsloth-YOUR_KEY",
   );
   assert.equal(

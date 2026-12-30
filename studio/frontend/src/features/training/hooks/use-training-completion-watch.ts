@@ -19,7 +19,6 @@ import {
 
 const WATCH_INTERVAL_MS = 6000;
 
-/** Keeps the sidebar fresh off the Train page; mount once in an always-rendered shell. */
 export function useTrainingCompletionWatch(): void {
   const active = useTrainingRuntimeStore(isTrainingStartPending);
 
@@ -33,25 +32,25 @@ export function useTrainingCompletionWatch(): void {
       const initial = useTrainingRuntimeStore.getState();
       const requestKey = trainingStatusRequestKey(initial);
       try {
-        const status = await getTrainingStatus(requestKey);
+        const status = await getTrainingStatus(requestKey, {
+          held: initial,
+        });
         const runtime = useTrainingRuntimeStore.getState();
         if (!cancelled && isTrainingStatusRequestCurrent(requestKey, runtime)) {
           runtime.applyStatus(status);
         }
       } catch {
-        // Transient network/auth hiccup; the next tick retries.
+        // Next tick retries.
       }
     });
 
     const id = window.setInterval(() => {
-      // On the Train page the lifecycle poll already fetches this status every 3 s.
       if (isTrainingStatusPolledElsewhere()) return;
       void tick();
     }, WATCH_INTERVAL_MS);
     return () => {
       cancelled = true;
       window.clearInterval(id);
-      // Recheck disk on stop: the worker downloads after start; forced to read after writes.
       void checkDiskSpace({ force: true });
     };
   }, [active]);

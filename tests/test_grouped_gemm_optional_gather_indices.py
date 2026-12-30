@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""gather_indices may be None when nothing permutes; forward and dX must not dereference it."""
-
 import sys
 from pathlib import Path
 
@@ -39,8 +37,6 @@ def _operands(device, requires_grad = False):
 
 
 def test_the_default_survives_the_wrapper_when_nothing_permutes():
-    """On CPU the call has to die inside `grouped_gemm_forward` on its device
-    assert. An AttributeError instead means the wrapper dereferenced None."""
     X, W, m_sizes = _operands("cpu")
     with pytest.raises(AssertionError, match = "must be on CUDA"):
         grouped_gemm(
@@ -56,7 +52,6 @@ def test_the_default_survives_the_wrapper_when_nothing_permutes():
 
 @pytest.mark.parametrize("permute_x, permute_y", [(True, False), (False, True)])
 def test_permuting_without_indices_still_fails_with_the_explicit_message(permute_x, permute_y):
-    """Guard makes gather_indices optional, so it must fire before anything dereferences None."""
     X, W, m_sizes = _operands("cpu")
     with pytest.raises(AssertionError, match = "gather_indices is required"):
         grouped_gemm(
@@ -72,8 +67,6 @@ def test_permuting_without_indices_still_fails_with_the_explicit_message(permute
 
 @requires_cuda
 def test_forward_matches_the_dummy_index_workaround():
-    """`torch.arange(total_tokens)` is what callers pass today to get past the
-    crash, and the kernel never reads it, so both paths must agree exactly."""
     X, W, m_sizes = _operands("cuda")
     dummy = torch.arange(TOTAL_TOKENS, device = "cuda", dtype = torch.int32)
 
@@ -112,13 +105,7 @@ def test_forward_matches_the_dummy_index_workaround():
 @requires_cuda
 @pytest.mark.parametrize("topk", [1, 2, 4])
 def test_backward_matches_the_dummy_index_workaround(topk):
-    """`grouped_gemm_dX` sized its output off `gather_indices.shape[0]`, so the
-    backward pass has to be exercised separately from the forward.
-
-    Parametrised on topk because at topk = 1 the replacement (`M_total`) and the
-    thing it replaces coincide, so that case alone cannot tell a correct fix from
-    one that only holds when dX's `[NUM_TOKENS * TOPK, K]` output is `M_total`.
-    """
+    """topk = 1 alone would hide a wrong fix."""
     grads = {}
     for name, gather_indices in (
         ("none", None),

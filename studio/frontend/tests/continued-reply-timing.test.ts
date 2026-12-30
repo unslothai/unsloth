@@ -84,6 +84,7 @@ test("a continued reply's tokens, time and speed cover the whole answer", () => 
   assert.equal(server.draft_n, 64, "a pass without drafts adds none");
   assert.equal(server.draft_n_accepted, 16);
   assert.ok(Math.abs(server.predicted_per_second - (127 + 10) / 4.1) < 1e-9);
+  assert.ok(Math.abs(server.predicted_per_token_ms - 4100 / (127 + 10)) < 1e-9);
   assert.equal(timing.tokensPerSecond, server.predicted_per_second);
 });
 
@@ -159,4 +160,20 @@ test("Continue carries the figures and the adapter adds them on every way a pass
   assert.match(live, /resumeTiming: passSoFar \? addPass\(priorTiming, passSoFar\(\)\) : priorTiming,/);
   const partial = adapter.slice(adapter.indexOf("const partialTiming = withPriorTiming("));
   assert.match(partial, /resumeTiming: passSoFar \? addPass\(priorTiming, passSoFar\(\)\) : priorTiming,/);
+});
+
+test("continuing two rate-less passes leaves the rate unset", () => {
+  const burst = { source: "studio", predicted_n: 40, predicted_ms: 2 };
+  const merged = withPriorServerTimings({ ...burst }, { ...burst } as unknown as Record<string, number>) as Record<string, unknown>;
+  assert.equal(merged.predicted_n, 80);
+  assert.equal("predicted_per_second" in merged, false);
+});
+
+test("a rate-less pass does not dilute the other pass's rate", () => {
+  const merged = withPriorServerTimings(
+    { source: "studio", predicted_n: 30, predicted_ms: 40 },
+    { predicted_n: 50, predicted_ms: 80, predicted_per_second: 625 } as Record<string, number>,
+  ) as Record<string, unknown>;
+  assert.equal(merged.predicted_per_second, 625);
+  assert.equal(merged.predicted_n, 80);
 });

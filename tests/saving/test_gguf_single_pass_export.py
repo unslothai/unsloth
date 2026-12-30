@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A direct f32/f16/bf16/q8_0 export takes one pass; k-quants and imatrix keep the two-pass route."""
-
 from __future__ import annotations
 
 import contextlib
@@ -37,8 +35,6 @@ def test_choose_first_conversion_imatrix_forces_two_pass():
 
 
 class _Harness:
-    """Monkeypatched convert/quantize recording calls and creating real files."""
-
     def __init__(
         self,
         monkeypatch,
@@ -191,6 +187,45 @@ def test_parallel_quants_env_kill_switch(monkeypatch, tmp_path):
     assert h.max_concurrency == 1
 
 
+def _container(monkeypatch, tmp_path, limit, used):
+    import types
+
+    import psutil
+
+    xet = pytest.importorskip("unsloth_zoo.hf_xet_tuning")
+    pytest.importorskip("unsloth_zoo.memory_budget")
+    cgroup = tmp_path / "cgroup"
+    cgroup.mkdir()
+    (cgroup / "memory.max").write_text(str(limit))
+    (cgroup / "memory.current").write_text(str(used))
+    gib = 1024**3
+    monkeypatch.delenv("UNSLOTH_HOST_BUDGET_CGROUP", raising = False)
+    monkeypatch.setattr(
+        psutil,
+        "virtual_memory",
+        lambda: types.SimpleNamespace(total = 1024 * gib, available = 512 * gib),
+    )
+    monkeypatch.setattr(xet, "_cgroup_v2_dirs", lambda: [cgroup])
+    monkeypatch.setattr(xet, "_cgroup_v1_dirs", lambda controller: [])
+    monkeypatch.setattr(save_mod, "IS_KAGGLE_ENVIRONMENT", False)
+    monkeypatch.setattr(save_mod, "IS_COLAB_ENVIRONMENT", False)
+
+
+def test_parallel_quants_respect_a_container_memory_limit(monkeypatch, tmp_path):
+    # The 4-byte base needs 10 bytes for two llama-quantize passes; the container has 6 left.
+    _container(monkeypatch, tmp_path, limit = 1 << 20, used = (1 << 20) - 6)
+    h = _Harness(monkeypatch, tmp_path, quantize_delays = {"q4_k_m": 0.05, "q5_k_m": 0.05})
+    _run(tmp_path, ["q4_k_m", "q5_k_m"])
+    assert h.max_concurrency == 1, "two quantize passes would not fit in the container"
+
+
+def test_parallel_quants_still_overlap_in_a_roomy_container(monkeypatch, tmp_path):
+    _container(monkeypatch, tmp_path, limit = 1 << 30, used = 0)
+    h = _Harness(monkeypatch, tmp_path, quantize_delays = {"q4_k_m": 0.2, "q5_k_m": 0.2})
+    _run(tmp_path, ["q4_k_m", "q5_k_m"])
+    assert h.max_concurrency == 2
+
+
 def test_duplicate_methods_quantize_once(monkeypatch, tmp_path):
     h = _Harness(monkeypatch, tmp_path)
     _run(tmp_path, ["q4_k_m", "q4_k_m"])
@@ -219,8 +254,6 @@ def _merge_weights(tmp_path):
 
 
 def test_a_disposable_merge_is_reclaimed_when_the_disk_is_tight(monkeypatch, tmp_path):
-    """End to end: the flag has to survive the trip from save_to_gguf down to the
-    reclamation, not just exist at both ends."""
     _Harness(monkeypatch, tmp_path)
     weights = _merge_weights(tmp_path)
     _tight_disk(monkeypatch)
@@ -234,7 +267,6 @@ def test_a_disposable_merge_is_reclaimed_when_the_disk_is_tight(monkeypatch, tmp
 
 
 def test_the_ownership_record_survives_the_same_trip(monkeypatch, tmp_path):
-    """Files in `preexisting_weights` are the caller's; a tight-disk save_to_gguf must not reclaim them."""
     _Harness(monkeypatch, tmp_path)
     weights = _merge_weights(tmp_path)
     _tight_disk(monkeypatch)
@@ -257,8 +289,6 @@ def test_an_export_that_cannot_say_what_it_owns_reclaims_nothing(monkeypatch, tm
 
 
 def test_a_merge_the_caller_owns_survives_the_same_export(monkeypatch, tmp_path):
-    """Same tight disk, default flag: nothing is deleted, which is what every
-    existing caller of save_to_gguf gets."""
     _Harness(monkeypatch, tmp_path)
     weights = _merge_weights(tmp_path)
     _tight_disk(monkeypatch)

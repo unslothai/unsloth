@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CLI decisions that decide what a run means, each a one-line condition whose failure was silent."""
-
 from __future__ import annotations
 
 import json
@@ -42,8 +40,6 @@ def _side(
 
 
 def test_two_self_installed_copies_of_one_ref_are_a_null_control():
-    """`--branch main --ab main`: same build, two ports, and it is the calibration run."""
-
     sides = [
         _side("base", "main", "http://127.0.0.1:5399", True),
         _side("treatment", "main", "http://127.0.0.1:5400", True),
@@ -60,8 +56,6 @@ def test_two_refs_are_never_a_null_control():
 
 
 def test_two_attached_studios_at_different_urls_are_not_a_null_control():
-    """Nothing here can see what is deployed at either URL, so equal refs prove nothing."""
-
     sides = [
         _side("base", "main", "http://127.0.0.1:5401", False),
         _side("treatment", "main", "http://127.0.0.1:5402", False),
@@ -85,9 +79,6 @@ def _inject_args(attach, attach_b, *extra):
 
 
 def test_injecting_stream_cost_into_two_arms_on_one_origin_is_refused():
-    """REGRESSION. `--attach U --attach-b U` is the cheapest null control there is -- one Unsloth,
-    no installs -- and it is the obvious place to check that the metric can see a known cost."""
-
     args = _inject_args(
         "http://127.0.0.1:5401", "http://127.0.0.1:5401", "--inject-stream-cost-ms", "3"
     )
@@ -99,9 +90,7 @@ def test_injecting_stream_cost_into_two_arms_on_one_origin_is_refused():
 
 
 def test_a_trailing_slash_does_not_make_one_origin_into_two():
-    """`--attach-b http://host:5401/` and `--attach http://host:5401` are the same server. The
-    acquisition loop strips the slash before it ever reaches `origin_scoped`, so a check that did
-    not would pass this and inject into both arms anyway."""
+    """The run strips a trailing slash before origin_scoped, so this check must too."""
 
     args = _inject_args(
         "http://127.0.0.1:5401", "http://127.0.0.1:5401/", "--inject-stream-cost-ms", "3"
@@ -121,8 +110,6 @@ def test_a_trailing_slash_does_not_make_one_origin_into_two():
     ],
 )
 def test_one_origin_spelled_two_ways_is_still_one_origin(attach, attach_b):
-    """One origin under many spellings: http://studio:80 and HTTP://STUDIO must both match http://studio."""
-
     args = _inject_args(attach, attach_b, "--inject-stream-cost-ms", "3")
     problem = stream_cost_injection_problem(side_specs(args, "main"), args.inject_stream_cost_ms)
 
@@ -132,7 +119,7 @@ def test_one_origin_spelled_two_ways_is_still_one_origin(attach, attach_b):
 
 
 def test_the_predicate_and_the_refusal_read_the_same_origin():
-    """origin_scoped (typed URL) and arm_origins (canonicalised) must agree or a pair gates onto nothing."""
+    """origin_scoped and arm_origins must agree, or an arm's script gates onto nothing."""
 
     from studiobench.__main__ import arm_origins
     from studiobench.runtime.ab import origin_scoped
@@ -143,7 +130,7 @@ def test_the_predicate_and_the_refusal_read_the_same_origin():
 
 
 def test_localhost_and_the_loopback_address_are_two_origins():
-    """localhost and 127.0.0.1 are two browser origins, so canonicalisation must not fold them together."""
+    """localhost and 127.0.0.1 are two browser origins and must not be folded together."""
 
     args = _inject_args(
         "http://localhost:8000", "http://127.0.0.1:8000", "--inject-stream-cost-ms", "3"
@@ -154,9 +141,7 @@ def test_localhost_and_the_loopback_address_are_two_origins():
 
 
 def test_an_attached_side_and_a_self_installed_one_on_the_same_port_are_refused():
-    """The mixed case. A side this run installs is launched on `--port` and serves at
-    `http://127.0.0.1:{port}`, so an `--attach` URL naming that port is the same origin twice
-    without either flag looking like it."""
+    """A self-installed side serves at 127.0.0.1:{port}, so --attach on that port shares its origin."""
 
     args = parse_args(
         [
@@ -185,10 +170,6 @@ def test_two_origins_may_inject():
 
 
 def test_a_self_installed_pair_may_inject():
-    """`--branch main --ab main` installs the same ref twice and launches the copies on `--port`
-    and `--port + 1`, so their origins differ by construction. This is the null control the
-    injection is most likely to be run against and it must keep working."""
-
     args = parse_args(["--branch", "main", "--ab", "main", "--inject-stream-cost-ms", "3"])
     assert (
         stream_cost_injection_problem(side_specs(args, "main"), args.inject_stream_cost_ms) is None
@@ -196,8 +177,6 @@ def test_a_self_installed_pair_may_inject():
 
 
 def test_one_origin_without_the_injection_is_still_allowed():
-    """One attached Unsloth driven twice is a null control; refusing it would drop calibration."""
-
     args = _inject_args("http://127.0.0.1:5401", "http://127.0.0.1:5401")
     assert stream_cost_injection_problem(side_specs(args, "main"), None) is None
 
@@ -208,7 +187,7 @@ def test_a_single_side_is_never_refused():
 
 
 def test_one_attached_studio_driven_twice_under_two_labels_is_still_a_null_control():
-    """One attached server under two labels is a null control: the URL, not the ref, names the build."""
+    """The URL, not the ref, names an attached build."""
 
     sides = [
         _side("base", "main", "http://127.0.0.1:5401", False),
@@ -218,8 +197,6 @@ def test_one_attached_studio_driven_twice_under_two_labels_is_still_a_null_contr
 
 
 def test_an_attached_treatment_pointed_at_the_installed_base_is_a_null_control():
-    """The mixed form of the same thing: `--attach-b` naming the Unsloth this run just launched."""
-
     sides = [
         _side("base", "main", "http://127.0.0.1:5399", True, commit = "a" * 40),
         _side("treatment", "fix", "http://127.0.0.1:5399", False),
@@ -228,8 +205,6 @@ def test_an_attached_treatment_pointed_at_the_installed_base_is_a_null_control()
 
 
 def test_two_owned_installs_of_different_refs_are_still_an_ordinary_ab():
-    """Owned sides get port and port + 1 so their URLs differ; ref and commit still decide."""
-
     sides = [
         _side("base", "main", "http://127.0.0.1:5399", True, commit = "a" * 40),
         _side("treatment", "fix", "http://127.0.0.1:5400", True, commit = "b" * 40),
@@ -238,8 +213,6 @@ def test_two_owned_installs_of_different_refs_are_still_an_ordinary_ab():
 
 
 def test_a_ref_that_moved_between_the_two_installs_is_not_a_null_control():
-    """A ref that advanced between the two installs is not a null control: same ref, different builds."""
-
     sides = [
         _side("base", "main", "http://127.0.0.1:5399", True, commit = "a" * 40),
         _side("treatment", "main", "http://127.0.0.1:5400", True, commit = "b" * 40),
@@ -248,8 +221,6 @@ def test_a_ref_that_moved_between_the_two_installs_is_not_a_null_control():
 
 
 def test_two_installs_of_one_ref_that_resolved_to_one_commit_are_a_null_control():
-    """The control: the calibration run this tool exists to support still classifies."""
-
     sides = [
         _side("base", "main", "http://127.0.0.1:5399", True, commit = "a" * 40),
         _side("treatment", "main", "http://127.0.0.1:5400", True, commit = "a" * 40),
@@ -258,9 +229,7 @@ def test_two_installs_of_one_ref_that_resolved_to_one_commit_are_a_null_control(
 
 
 def test_a_side_with_no_commit_to_declare_is_judged_as_before():
-    """An empty commit on either side is not a difference -- the rule `commit_problems` already
-    states. Nothing behind an attached URL declares a commit, and neither does a payload written
-    before commits were recorded, so the build check must not start refusing them."""
+    """An empty commit is not a difference: attached URLs and old payloads declare none."""
 
     sides = [
         _side("base", "main", "http://127.0.0.1:5399", True, commit = "a" * 40),
@@ -270,8 +239,6 @@ def test_a_side_with_no_commit_to_declare_is_judged_as_before():
 
 
 def test_the_table_names_both_builds_when_one_ref_resolved_to_two():
-    """ "main -> main" over two different commits would read as a null control on a screenshot."""
-
     sides = [
         _side("base", "main", "http://127.0.0.1:5399", True, commit = "a" * 40),
         _side("treatment", "main", "http://127.0.0.1:5400", True, commit = "b" * 40),
@@ -350,8 +317,6 @@ def test_an_engine_with_a_note_is_not_installed():
 
 
 def test_a_fully_resumed_run_is_a_success():
-    """Every cell was already complete, so the requested output exists. Exit 0."""
-
     assert completion_exit_code([], resumed = 4) == 0
 
 
@@ -413,9 +378,7 @@ def _payload(tmp_path, rungs, cells):
 
 
 def _resumed_payload(tmp_path, first, then, cells):
-    """One payload, two sessions: a run that promised `first`, and the `--resume` that promised
-    `then`. A resume APPENDS its own `run_meta`, which is how a longer ladder gets into a file that
-    already has one -- `rungs` is deliberately not a payload identity axis precisely so it can."""
+    """A resume appends its own run_meta, so rungs is deliberately not a payload identity axis."""
 
     return _write(tmp_path / "payload.jsonl", _rows(first, cells) + _rows(then, [], session = "s2"))
 
@@ -432,8 +395,6 @@ def test_a_payload_without_a_run_meta_row_says_nothing(tmp_path):
 
 
 def test_report_scores_the_rung_the_run_promised_and_never_reached(tmp_path, capsys):
-    """The standard run died before 100K. Reporting it must not quietly become a quick run."""
-
     path = _payload(tmp_path, ["1K", "10K", "100K"], [1_000, 10_000])
     assert main(["--report", str(path)]) == 0
     summary = (tmp_path / "summary.md").read_text(encoding = "utf-8")
@@ -441,8 +402,6 @@ def test_report_scores_the_rung_the_run_promised_and_never_reached(tmp_path, cap
 
 
 def test_a_rung_a_resume_added_is_still_owed_by_the_payload(tmp_path):
-    """The ladder is every rung any session promised, so a resume's added rung is still owed."""
-
     path = _resumed_payload(tmp_path, ["1K"], ["1K", "10K"], [1_000])
     assert recorded_ladder(path) == ["1K", "10K"]
 
@@ -456,8 +415,6 @@ def test_the_report_declares_the_rung_the_resume_promised_and_never_reached(tmp_
 
 
 def test_a_resume_that_promised_no_new_rung_reports_the_same_ladder(tmp_path):
-    """The control: folding the headers may not invent a rung out of an ordinary continuation."""
-
     path = _resumed_payload(tmp_path, ["1K", "10K"], ["1K", "10K"], [1_000, 10_000])
     assert recorded_ladder(path) == ["1K", "10K"]
     assert main(["--report", str(path)]) == 0
@@ -476,8 +433,6 @@ def _rungs(value):
 
 
 def test_a_space_after_the_comma_is_the_same_ladder():
-    """Spaces around the commas in --rungs must not leave a rung name with a leading space."""
-
     assert _rungs("1K, 10K") == ["1K", "10K"]
     assert _rungs(" 1K , 10K ") == ["1K", "10K"]
 
@@ -488,8 +443,6 @@ def test_a_lowercase_suffix_is_the_same_ladder():
 
 
 def test_an_empty_field_is_not_a_rung():
-    """A trailing or doubled comma is a typo, not a request for a nameless rung."""
-
     assert _rungs("1K,,10K") == ["1K", "10K"]
     assert _rungs("1K,10K,") == ["1K", "10K"]
 
@@ -509,8 +462,6 @@ def test_a_value_naming_no_rung_at_all_is_refused():
 
 
 def test_the_tier_still_supplies_the_ladder_when_rungs_is_not_given():
-    """The control: normalising the override may not disturb the default path."""
-
     assert planned_rungs(parse_args(["--tier", "standard"])) == ["1K", "10K", "100K"]
     assert planned_rungs(parse_args(["--tier", "fast"])) == ["100K"]
 

@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Streaming display strips stay output-identical to the full strip on every prefix, without re-stripping
-the whole turn per token once an open call or a markup mention is in it.
-
-Three per-token strips are covered: the generator's ``StreamingMarkupStripper`` (its open-call gate now also
-takes ``<function=NAME>`` bodies and non-JSON ``<tool_call>`` bodies), the route's ``_StreamingDisplayStrip``
-(holds ``P + <tool_call>|<function=NAME> + B`` at P), and ``_ReasoningSpanGuard`` (the Messages API strip, which
-used to run the full strip on every content event)."""
-
 import random
 import sys
 from pathlib import Path
@@ -33,7 +25,7 @@ NAME_GATES = (ENABLED, None, set())
 
 
 class _FullStripEveryToken(StreamingMarkupStripper):
-    """The generator stripper with its open-call gate off: every token strips the open tail."""
+    """Open-call gate off: every token strips the open tail."""
 
     __slots__ = ()
 
@@ -237,6 +229,44 @@ def _count_route_strips(monkeypatch):
     return calls
 
 
+def _scan_fast(monkeypatch, on: bool = True):
+    """UNSLOTH_STUDIO_STREAM_SCAN_FAST is read once at import; flip both modules that hold it."""
+    monkeypatch.setattr(parser, "_STREAM_SCAN_FAST", on)
+    monkeypatch.setattr(inference, "_STREAM_SCAN_FAST", on)
+
+
+def test_stream_function_word_continuation(monkeypatch):
+    _scan_fast(monkeypatch)
+    calls = _count_route_strips(monkeypatch)
+    prep = StreamingMarkupStripper(ENABLED)
+    display = _StreamingDisplayStrip(auto_heal_tool_calls = True, enabled_tool_names = ENABLED)
+    text = "```cpp\n#include <functional>\nstd::function<int()> f;\n```\n"
+    for i in range(1, len(text) + 1):
+        assert prep.strip(text[:i]) == text[:i]
+        assert display.strip(text[:i]) == text[:i]
+    assert calls == [0]
+    assert prep._first == -1
+    assert not display._marked
+
+
+@pytest.mark.parametrize(
+    "sep", ["=python", ' name="python"', '\tname="python"', '\u2003name="python"']
+)
+def test_stream_function_real_tag_after_word(monkeypatch, sep):
+    _scan_fast(monkeypatch)
+    source = "#include <functional>\n<function" + sep + "><parameter=code>1</parameter></function>"
+    prep = StreamingMarkupStripper(ENABLED)
+    display = _StreamingDisplayStrip(auto_heal_tool_calls = True, enabled_tool_names = ENABLED)
+    for i in range(1, len(source) + 1):
+        text = source[:i]
+        assert prep.strip(text) == prep._full_strip(text)
+        assert display.strip(text) == _strip_tool_xml_for_display(
+            text, auto_heal_tool_calls = True, enabled_tool_names = ENABLED
+        )
+    assert "<parameter" not in prep.strip(source)
+    assert "<parameter" not in display.strip(source)
+
+
 def _write_file_stream(tokens: int, prefix: str = "I'll write it.\n\n"):
     text = prefix + "<tool_call>\n<function=write_file>\n<parameter=path>\na.py\n</parameter>\n"
     text += "<parameter=content>\n" + _CODE * (tokens // 20 + 1)
@@ -312,7 +342,7 @@ def test_route_hold_releases_on_the_close_split_at_every_offset():
     ],
 )
 def test_route_hold_does_not_arm_on_a_backticked_tag(text):
-    # A tag closed by backticks is a mention a mention-aware strip keeps, so the hold must not pin the display.
+    # A backticked tag is a mention the strip keeps, so the hold must not pin the display.
     for names in NAME_GATES:
         strip = _StreamingDisplayStrip(auto_heal_tool_calls = True, enabled_tool_names = names)
         for cut in range(1, len(text) + 1):
@@ -333,9 +363,14 @@ def test_span_guard_skips_the_full_strip_on_plain_prose(monkeypatch):
     assert calls[0] == 0
 
 
-def test_gemma_scan_finds_what_finditer_finds():
-    """Literal-anchored scan used by ``_needs_whole_buffer``; same first promotable match as the regex sweep."""
+def test_a_seed_envelope_streams_as_it_strips():
+    text, g = "x <seed:tool_call>.</seed:tool_call>", StreamingMarkupStripper(None, seg_final = 0)
+    for k in range(1, len(text) + 1):
+        assert g.strip(text[:k]) == parser.strip_tool_markup(text[:k]), text[:k]
+    assert inference._strip_tool_xml_for_display(text, auto_heal_tool_calls = True) == "x "
 
+
+def test_gemma_scan_finds_what_finditer_finds():
     def _reference(text, start, names):
         start = text.find(parser._GEMMA_BARE_SENTINEL, start)
         if start < 0:
@@ -368,3 +403,34 @@ def test_gemma_scan_finds_what_finditer_finds():
             assert parser._promotable_gemma_call_pos(text, start, names) == _reference(
                 text, start, names
             ), (text, start)
+
+
+def test_stream_gemma_prefix_prose(monkeypatch):
+    _scan_fast(monkeypatch)
+    calls = _count_route_strips(monkeypatch)
+    strip = _StreamingDisplayStrip(auto_heal_tool_calls = True, enabled_tool_names = ENABLED)
+    text = ""
+    parts = ["def f(c", "all", ": ", "di", "ct", ") -> str:\n", "    # API call: ", "a ", "test\n"]
+    for part in parts + [_CODE] * 50:
+        text += part
+        assert strip.strip(text) == text
+    assert calls[0] == 0
+
+
+def test_stream_gemma_prefix_split_and_reset(monkeypatch):
+    _scan_fast(monkeypatch)
+    for names in NAME_GATES:
+        strip = _StreamingDisplayStrip(auto_heal_tool_calls = True, enabled_tool_names = names)
+        for text in (
+            "call \n : \tweb_search \n {q:1}",
+            "call:call:web_search{q:1}",
+            "call:\u00e9.x-y\u2000{q:1}",
+            "call: dict) prose\n<tool_call>abc</tool_call>Done",
+            "call: example\n<think>x</think>call:web_search{q:1}",
+            "call:python{code:1} call:web_search{q:2}",
+        ):
+            for end in range(1, len(text) + 1):
+                prefix = text[:end]
+                assert strip.strip(prefix) == _strip_tool_xml_for_display(
+                    prefix, auto_heal_tool_calls = True, enabled_tool_names = names
+                ), (text, end)

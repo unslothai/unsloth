@@ -38,15 +38,23 @@ class _DiskBestWeights:
         self.token = token
         self.directory = directory
 
-    @classmethod
-    def capture(cls, trainable, output_dir):
-        import torch
-
+    @staticmethod
+    def _staging(output_dir):
         if output_dir:
             Path(output_dir).mkdir(parents = True, exist_ok = True)
         directory = tempfile.TemporaryDirectory(
             prefix = EARLY_STOPPING_SNAPSHOT_PREFIX, dir = output_dir
         )
+        from core.export.reap import _register_staging
+
+        _register_staging(directory.name)
+        return directory
+
+    @classmethod
+    def capture(cls, trainable, output_dir):
+        import torch
+
+        directory = cls._staging(output_dir)
         snapshot = cls(Path(directory.name) / "weights.pt", uuid.uuid4().hex, directory)
         try:
             # torch.save copies one storage at a time to the host, so no full host copy is built.
@@ -71,6 +79,9 @@ class _DiskBestWeights:
         target = self.checkpoint_path(state_file, self.token)
         if target.is_file():
             return
+        self._link_or_copy(target)
+
+    def _link_or_copy(self, target):
         try:
             os.link(self.path, target)
         except OSError:
@@ -81,6 +92,17 @@ class _DiskBestWeights:
                 os.replace(pending, target)
             finally:
                 pending.unlink(missing_ok = True)
+
+    def pin(self, output_dir):
+        # Trainer can rotate the resume checkpoint before our next on_save.
+        directory = self._staging(output_dir)
+        path = Path(directory.name) / "weights.pt"
+        try:
+            self._link_or_copy(path)
+        except Exception:
+            directory.cleanup()
+            raise
+        self.path, self.directory = path, directory
 
     def load(self):
         import torch
@@ -128,6 +150,49 @@ def _shard_signature(model, trainable):
     return hashlib.sha256(encoded.encode()).hexdigest()
 
 
+def _replicated_world() -> bool:
+    """More than one rank, each holding every trainable parameter whole (DDP)."""
+    try:
+        import torch.distributed as dist
+        return dist.is_available() and dist.is_initialized() and dist.get_world_size() > 1
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _collective_device():
+    import torch
+    import torch.distributed as dist
+
+    if dist.get_backend() == "nccl" and torch.cuda.is_available():
+        return torch.device("cuda", torch.cuda.current_device())
+    return torch.device("cpu")
+
+
+def _from_rank0(flag: bool) -> bool:
+    """Rank 0's flag on every rank (a collective)."""
+    import torch
+    import torch.distributed as dist
+
+    value = torch.tensor([int(bool(flag))], dtype = torch.int32, device = _collective_device())
+    dist.broadcast(value, src = 0)
+    return bool(value.item())
+
+
+def _broadcast_from_rank0(tensors) -> None:
+    import torch
+    import torch.distributed as dist
+
+    device = _collective_device()
+    with torch.no_grad():
+        for tensor in tensors:
+            if tensor.device == device:
+                dist.broadcast(tensor.data, src = 0)
+            else:
+                buffer = tensor.detach().to(device)
+                dist.broadcast(buffer, src = 0)
+                tensor.data.copy_(buffer)
+
+
 def create_early_stopping_callback(
     patience: int,
     user_stopped = None,
@@ -136,11 +201,7 @@ def create_early_stopping_callback(
     pipeline_parallel: bool = False,
     sharded: bool = False,
 ):
-    """HF TrainerCallback: counts evaluations whose eval_loss is not below the best so far, stops the run after
-    ``patience`` of them in a row, and, like load_best_model_at_end (and zoo's MLX trainer), copies the best
-    evaluation's trainable weights back when the run finishes, so the final save holds them.
-    Its own bookkeeping, not EarlyStoppingCallback, which needs metric_for_best_model and restores nothing without
-    load_best_model_at_end, and that needs checkpoints Studio does not write by default."""
+    """Own early stopping that restores the best weights; HF's needs load_best_model_at_end and checkpoints for that."""
     from transformers import TrainerCallback
 
     if pipeline_parallel or sharded:
@@ -197,6 +258,18 @@ def create_early_stopping_callback(
                 self._restore_rank_weights(model, rank_snapshot, progress)
             else:
                 self._best_weights = weights
+            try:
+                if (
+                    isinstance(self._best_weights, _DiskBestWeights)
+                    and getattr(args, "save_total_limit", None)
+                    and folder.resolve().parent == Path(args.output_dir).resolve()
+                    and (sharded or state.is_world_process_zero)
+                ):
+                    self._best_weights.pin(args.output_dir)
+            except OSError as exc:
+                logger.warning(
+                    f"Could not protect the best weights from checkpoint rotation: {exc}"
+                )
 
         def _restore_rank_weights(self, model, snapshot, progress):
             trainable = self._trainable_parameters(model)
@@ -376,8 +449,12 @@ def create_early_stopping_callback(
         ):
             # User stops never restore, even at patience's limit; optimizer state is current.
             user_stop = user_stopped is not None and user_stopped()
+            # DDP: above MAX_BEST_WEIGHTS_BYTES only rank 0 keeps the best weights, so rank 0 decides and sends them.
+            replicated = not sharded and _replicated_world()
             if sharded:
                 user_stop = not _agree(not user_stop)
+            elif replicated:
+                user_stop = _from_rank0(user_stop)
             if user_stop:
                 # Studio's manual stop writes its resume checkpoint after on_train_end.
                 return
@@ -388,6 +465,8 @@ def create_early_stopping_callback(
                     finished and self.best_step is not None and self.best_step != state.global_step
                 )
                 can_restore = needs_restore and best is not None and model is not None
+                if replicated:
+                    can_restore = _from_rank0(can_restore)
                 if not (_agree(can_restore) if sharded else can_restore):
                     self.restore_failed = needs_restore and (
                         sharded or getattr(state, "is_world_process_zero", True)
@@ -395,7 +474,10 @@ def create_early_stopping_callback(
                     return
 
                 # A helper, so mapped tensors are freed before cleanup: Windows cannot delete a mapped file.
-                self._copy_best_weights(model, best)
+                if replicated:
+                    self._restore_from_rank0(model, best)
+                else:
+                    self._copy_best_weights(model, best)
                 self.restored = True
                 logger.info(
                     f"Restored the weights from step {self.best_step} (eval loss {self.best_loss:.4f})\n"
@@ -428,6 +510,19 @@ def create_early_stopping_callback(
             with torch.no_grad():
                 for param, weight in pairs:
                     param.copy_(weight)
+
+        def _restore_from_rank0(self, model, best):
+            import torch.distributed as dist
+
+            error = None
+            if dist.get_rank() == 0:
+                try:
+                    self._copy_best_weights(model, best)
+                except Exception as exc:  # noqa: BLE001 -- every rank must reach the flag broadcast
+                    error = exc
+            if not _from_rank0(error is None):
+                raise error or ValueError("rank 0 could not restore the best weights")
+            _broadcast_from_rank0(list(self._trainable_parameters(model).values()))
 
         def release_best_weights(self):
             best, self._best_weights = self._best_weights, None
@@ -482,6 +577,19 @@ def create_early_stopping_callback(
                 logger.warning(f"Could not keep a copy of the best weights: {exc}")
 
     return EvalLossEarlyStopping()
+
+
+def early_stopping_summary(callback) -> str:
+    if callback is None:
+        return ""
+    summary = (
+        f"Stopped early at step {callback.stopped_at}. " if callback.stopped_at is not None else ""
+    )
+    if callback.restored:
+        summary += f"Kept the weights from step {callback.best_step} (eval loss {callback.best_loss:.4f}). "
+    elif callback.restore_failed:
+        summary += f"Could not restore the best weights from step {callback.best_step}. "
+    return summary
 
 
 def attach_early_stopping(

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO: skip the old-policy forward under the vLLM IS correction when generation is aligned."""
-
 from __future__ import annotations
 
 import ast
@@ -68,12 +66,12 @@ def _trainer(
 @pytest.mark.parametrize(
     "ga, spg, num_iterations, aligned",
     [
-        (4, 4, 1, True),  # TRL default: steps_per_generation = gradient_accumulation_steps
-        (4, 2, 1, True),  # two generations per optimizer step, both on the same weights
-        (4, 2, 2, True),  # both iterations inside one optimizer step
+        (4, 4, 1, True),
+        (4, 2, 1, True),
+        (4, 2, 2, True),
         (1, 1, 1, True),
         (4, 4, 2, False),  # second iteration after an optimizer step: pi_old is stale
-        (2, 4, 1, False),  # one generation spans two optimizer steps
+        (2, 4, 1, False),
         (4, 3, 1, False),
         (1, 1, 2, False),
     ],
@@ -86,7 +84,7 @@ def test_skip_exactly_when_trl_calls_generation_aligned(
     decide = _helpers()["_unsloth_grpo_old_logps_from_new"]
     trainer = _trainer(ga, spg, num_iterations)
     assert decide(trainer) is aligned
-    # TRL's own test, verbatim: aligned exactly when it would leave old_per_token_logps None without IS.
+    # TRL's own alignment test, verbatim.
     assert aligned == (ga % (spg * num_iterations) == 0)
 
 
@@ -146,6 +144,16 @@ _FAKE_TRL = """
 """
 
 
+# TRL >= 1.20 dropped the vLLM IS clause: pi_old is scored only for misaligned generation.
+_FAKE_TRL_1_20 = _FAKE_TRL.replace(
+    """if self.args.gradient_accumulation_steps % generate_every != 0 or (
+                self.use_vllm and self.vllm_importance_sampling_correction
+            ):""",
+    "if self.args.gradient_accumulation_steps % generate_every != 0:",
+)
+assert _FAKE_TRL_1_20 != _FAKE_TRL
+
+
 def _patched(source = _FAKE_TRL):
     from unsloth.models.rl_replacements import grpo_trainer__generate_and_score_completions
     return grpo_trainer__generate_and_score_completions("_generate_and_score_completions", source)
@@ -154,6 +162,7 @@ def _patched(source = _FAKE_TRL):
 def _run_fake(
     monkeypatch,
     env = None,
+    source = _FAKE_TRL,
     **trainer_kwargs,
 ):
     if env is None:
@@ -162,7 +171,7 @@ def _run_fake(
         monkeypatch.setenv("UNSLOTH_GRPO_OLD_LOGPS_FROM_POLICY", env)
     monkeypatch.delenv("UNSLOTH_GRPO_ROLLOUT_LOGPROBS_AS_OLD", raising = False)
     # Import the real modules before the stub zoo goes in, or they would bind to it.
-    patched = _patched()
+    patched = _patched(source)
     _Zoo(monkeypatch, True)
     helpers = _helpers()
     ns = {
@@ -182,8 +191,9 @@ def _run_fake(
     return out, calls
 
 
-def test_aligned_vllm_is_batch_skips_the_forward_and_is_marked(monkeypatch):
-    out, calls = _run_fake(monkeypatch)
+@pytest.mark.parametrize("source", [_FAKE_TRL, _FAKE_TRL_1_20], ids = ["trl", "trl_1_20"])
+def test_aligned_vllm_is_batch_skips_the_forward_and_is_marked(monkeypatch, source):
+    out, calls = _run_fake(monkeypatch, source = source)
     assert calls == []
     assert "old_per_token_logps" not in out
     assert (
@@ -194,17 +204,29 @@ def test_aligned_vllm_is_batch_skips_the_forward_and_is_marked(monkeypatch):
 @pytest.mark.parametrize(
     "env, kwargs, scored",
     [
-        ("0", {}, True),  # kill switch: TRL's forward
+        ("0", {}, True),
         (None, dict(num_iterations = 2), True),  # misaligned: pi_old is stale, scored
-        (None, dict(correction = False), False),  # IS off and aligned: TRL already skips
+        (None, dict(correction = False), False),
         (None, dict(correction = False, num_iterations = 2), True),
     ],
 )
-def test_other_batches_follow_trl(monkeypatch, env, kwargs, scored):
-    out, calls = _run_fake(monkeypatch, env = env, **kwargs)
+@pytest.mark.parametrize("source", [_FAKE_TRL, _FAKE_TRL_1_20], ids = ["trl", "trl_1_20"])
+def test_other_batches_follow_trl(monkeypatch, env, kwargs, scored, source):
+    out, calls = _run_fake(monkeypatch, env = env, source = source, **kwargs)
     assert bool(calls) is scored
     assert ("old_per_token_logps" in out) is scored
     assert "unsloth_old_logps_from_new" not in out
+
+
+def test_trl_1_20_condition_gets_the_vllm_is_clause_back():
+    patched = _patched(_FAKE_TRL_1_20)
+    assert (
+        "elif self.args.gradient_accumulation_steps % generate_every != 0 or "
+        "(self.use_vllm and getattr(self, 'vllm_importance_sampling_correction', False)):"
+        in patched
+    )
+    # The older multi-line condition already carries it and is left alone.
+    assert "!= 0 or (self.use_vllm and getattr(" not in _patched()
 
 
 def test_installed_trl_gets_the_skip():
@@ -222,8 +244,8 @@ def test_installed_trl_gets_the_skip():
         if isinstance(n, ast.FunctionDef) and n.name == "_generate_and_score_completions"
     )
     source = "    " + ast.get_source_segment(module_source, node)
-    if "vllm_importance_sampling_correction" not in source:
-        pytest.skip("this TRL has no vLLM importance sampling correction")
+    if "sampling_per_token_logps" not in source:
+        pytest.skip("this TRL has no vLLM sampling logprobs")
     patched = _patched(source)
     ast.parse(textwrap.dedent(patched))
     skip = re.search(
@@ -238,6 +260,12 @@ def test_installed_trl_gets_the_skip():
     assert patched.index("self._get_per_token_logps_and_entropies(", skip.end()) > skip.end()
     assert 'output["unsloth_old_logps_from_new"] = torch.ones(' in patched
     assert "if self.use_vllm and self.vllm_importance_sampling_correction:" not in patched
+    # Every TRL must score pi_old under vLLM IS unless Unsloth opts out; 1.20+ needs it re-added.
+    condition = patched[skip.end() : patched.index(":\n", skip.end())]
+    assert re.search(
+        r"self\.use_vllm and (?:self\.|getattr\(self, ')vllm_importance_sampling_correction",
+        condition,
+    )
 
 
 def test_compute_loss_forwards_the_marker():

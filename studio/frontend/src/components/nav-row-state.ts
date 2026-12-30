@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Import-free so it is testable: app-sidebar.tsx pulls in the whole shell.
+// Import-free so it is testable.
 
 export type NavRowState = {
   disabled?: boolean;
@@ -11,7 +11,6 @@ export type NavRowState = {
   pendingTooltip?: string;
 };
 
-/** A pending row stays enabled and spins rather than guessing a gray-out; both sites share it. */
 export function resolveNavRowState(row: NavRowState): {
   disabled?: boolean;
   tooltip?: string;
@@ -34,7 +33,6 @@ export function resolveNavRowState(row: NavRowState): {
   };
 }
 
-/** More needs two or more rows; `shown` leaves More but is counted first. */
 export function placeNavRows<Id extends string>(
   rows: readonly { id: Id; pinned: boolean }[],
   shown: Id | null,

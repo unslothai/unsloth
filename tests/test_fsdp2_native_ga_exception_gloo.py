@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2: a micro-batch raising inside a GA window must not leak partial unsharded grads.
-Raise mid-window or in the final backward, catch, zero_grad, run a clean step; grads must equal the
-same clean step on a fresh model."""
-
+import copy
+import importlib.util
 import multiprocessing
 import os
 
@@ -14,6 +12,7 @@ if multiprocessing.parent_process() is not None or getattr(
     os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
 
 import sys  # noqa: E402
+import types  # noqa: E402
 
 import pytest  # noqa: E402
 import torch  # noqa: E402
@@ -37,6 +36,20 @@ class _Boom(torch.autograd.Function):
         raise RuntimeError("simulated out of memory in backward")
 
 
+def _fast_grad_params():
+    # Importing unsloth_zoo needs the real unsloth package, so load this file alone.
+    spec = importlib.util.find_spec("unsloth_zoo")
+    path = os.path.join(os.path.dirname(spec.origin), "fast_grad_params.py") if spec else None
+    if path is None or not os.path.exists(path):
+        return None
+    if "_ga_exception_fast_grad" not in sys.modules:
+        mod_spec = importlib.util.spec_from_file_location("_ga_exception_fast_grad", path)
+        module = importlib.util.module_from_spec(mod_spec)
+        sys.modules["_ga_exception_fast_grad"] = module
+        mod_spec.loader.exec_module(module)
+    return sys.modules["_ga_exception_fast_grad"]
+
+
 def _model(native, layout):
     torch.manual_seed(0)
     model = _build(REPO_ID, "AutoModelForCausalLM")
@@ -49,6 +62,10 @@ def _model(native, layout):
             for n, p in model.named_parameters():
                 if "lora_B" in n:
                     p.normal_(0, 0.02, generator = g)
+        # The loaders give every model an instance zero_grad, shadowing the class patch.
+        fast_grad = _fast_grad_params()
+        if fast_grad is not None:
+            assert fast_grad.enable_fast_grad_params(model)
     native.shard_model(
         model, native.FSDP2Config(param_dtype = torch.float32, fit_layout = layout == "lora")
     )
@@ -126,7 +143,6 @@ def _run(native, layout, mode, boom_at, torch_reset):
     _step(native, fresh, rank)
     fresh_grads = _grads(fresh)
     engaged = getattr(native, "FSDP2_GA_RESETS", [0])[0] - resets[0]
-    # zero_grad after clean steps must never reset.
     for m in (model, fresh):
         m.zero_grad(set_to_none = True)
     _step(native, model, rank)
@@ -143,7 +159,7 @@ def _worker(rank, world, port, out, path):
             (layout, mode, boom_at, torch_reset): _run(native, layout, mode, boom_at, torch_reset)
             for layout in ("full", "lora")
             for mode in MODES
-            for boom_at in (1, MICRO - 1)  # inside the no_sync window, and in the final backward
+            for boom_at in (1, MICRO - 1)
             for torch_reset in (True, False)
         }
         if rank == 0:
@@ -180,3 +196,29 @@ def test_ga_exception_does_not_leak_partial_grads(tmp_path):
                 break
     print("GA_EXCEPTION_BAD", bad)
     assert not bad, bad
+
+
+def test_loader_instance_zero_grad_still_resets_an_abandoned_window(monkeypatch):
+    native = _load_native()
+
+    class Root(torch.nn.Linear):
+        pass
+
+    model = Root(2, 2)
+    inner = []
+
+    def loader_zero_grad(self, *a, **k):
+        inner.append(self)
+
+    model.__dict__["zero_grad"] = types.MethodType(loader_zero_grad, model)
+    setattr(model, native._NATIVE_FLAG, True)
+    resets = []
+    monkeypatch.setattr(native, "_iteration_dirty", lambda m: True)
+    monkeypatch.setattr(native, "_reset_native_iteration", lambda m: resets.append(m))
+    native._wrap_zero_grad(model)
+    native._wrap_zero_grad(model)
+    model.zero_grad()
+    assert resets == [model] and inner == [model]
+    clone = copy.deepcopy(model)
+    clone.zero_grad()
+    assert resets == [model, clone] and inner == [model, clone]

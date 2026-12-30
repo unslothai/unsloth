@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Gemma2 builds its own sliding and global training masks; a left pad query must still attend only itself
-(the shared branch's repair, #18272), else the softcapping kernels softmax it over every key."""
+"""A left pad query must attend only itself (#18272)."""
 
 import types
 
@@ -24,7 +23,6 @@ class _CaptureLayer(torch.nn.Module):
         super().__init__()
         self.seen = seen
         self.n_layers = n_layers
-        # Skips the shared rotary build: these layers never read position embeddings.
         self.self_attn = types.SimpleNamespace(rotary_emb = None)
 
     def forward(
@@ -110,15 +108,12 @@ def test_left_pad_queries_attend_only_themselves(dtype):
                 if pad[b, i]:
                     assert torch.equal(allowed[b, 0, i], eye[i]), (b, i, allowed[b, 0, i])
                 else:
-                    # Real-token rows are the converter's, bit for bit.
                     assert torch.equal(mask[b, 0, i], reference[b, 0, i]), (b, i)
-        # The last pad query predicts the first real token: changing later values must not move it.
         later = V.clone()
         later[0, :, 2:] += 3.0
         out = _softcap_attention(Q, K, V, mask)
         moved = _softcap_attention(Q, K, later, mask)
         assert torch.equal(out[0, :, :2], moved[0, :, :2])
-        # Real-token outputs are unchanged bitwise against the converter's mask.
         real = ~pad[:, None, :, None].expand_as(out)
         expected = _softcap_attention(Q, K, V, reference)
         assert torch.equal(out[real], expected[real])
@@ -133,7 +128,6 @@ def test_eval_masks_are_untouched():
 
 @pytest.mark.parametrize("dtype", [torch.bool, torch.float32, torch.bfloat16])
 def test_repair_matches_masked_fill_form(dtype):
-    # The single-output rewrite equals the two masked_fill form it replaced, bit for bit.
     torch.manual_seed(0)
     mask_2d = (torch.rand(4, 7) > 0.4).long()
     keep = torch.rand(4, 1, 7, 7) > 0.5

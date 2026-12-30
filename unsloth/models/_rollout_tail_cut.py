@@ -1,34 +1,7 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Opt-in GRPO rollout tail cut for colocated vLLM generation and the non-vLLM generate() decode loop.
-
-A colocated `llm.generate` call decodes until its longest row ends. Once every row still running belongs to a
-group that already has `k_min` finished siblings, the remaining rows are stopped and returned as partial
-completions (sufficiency-gated termination, TailRoll, arXiv 2611.22206). Cut rows are handled exactly like
-length-truncated rows: they keep their reward in the group statistics and `mask_truncated_completions = True`
-removes them from the loss. The cut only engages when that masking is on, so the objective never changes silently.
-
-Without vLLM the same rule runs in the graphed generate() loop (_decode_row_compaction): cut rows stop at the step it
-first holds, keep their tokens, and other rows' random draws are unchanged. Eager and refused calls are not cut.
-
-Off unless UNSLOTH_ROLLOUT_TAIL_CUT=<k_min> is set:
-  UNSLOTH_ROLLOUT_TAIL_CUT_MAX_FRAC   most rows cut per generate call, as a fraction of its rows (default 0.125)
-  UNSLOTH_ROLLOUT_TAIL_CUT_MIN_TOKENS a row is cut only after this many generated tokens (default 128)
-"""
+"""Opt-in GRPO rollout tail cut (UNSLOTH_ROLLOUT_TAIL_CUT=<k_min>), after TailRoll, arXiv 2611.22206."""
 
 import contextlib
 import os
@@ -73,8 +46,7 @@ def tail_cut_settings():
 
 
 class CutRows(list):
-    """(row index in the rollout, completion tokens) of every cut row; num_rows = rows requested so far.
-    Rows are named by position, not by tokens: a naturally finished sibling can hold the same tokens."""
+    """(row index in the rollout, completion tokens) per cut row; siblings can hold identical tokens."""
 
     __slots__ = ("num_rows",)
 
@@ -88,7 +60,6 @@ def _key(ids):
 
 
 def cut_row_flags(trainer, completion_ids):
-    """Per row: True when the row is a tail-cut partial completion of the latest rollout."""
     rows = getattr(trainer, "_unsloth_tail_cut_rows", None)
     if not rows:
         return None
@@ -108,7 +79,7 @@ def cut_row_flags(trainer, completion_ids):
 
 
 def _innermost(fn, name = "_generate_and_score_completions"):
-    """Follow Unsloth's method wrappers (closures over the original method, or __wrapped__) to the source body."""
+    """Follow Unsloth's method wrappers (closures or __wrapped__) to the source body."""
     for _ in range(8):
         inner = getattr(fn, "__wrapped__", None)
         if inner is None:
@@ -149,11 +120,7 @@ def _masking_site_patched(trainer_class):
 
 
 class TailCutEngine:
-    """Wraps one vLLM LLMEngine's add_request / step for the duration of a rollout.
-
-    Requests are asked for cumulative outputs, so the latest output of a running row is its partial completion
-    (vLLM builds finished outputs the same way for FINAL_ONLY). Rows are grouped by arrival order, `group_size`
-    consecutive requests per group, and a group is only trusted when its rows share one prompt."""
+    """Requests ask for cumulative outputs, so a running row's latest output is its partial completion."""
 
     def __init__(
         self,
@@ -194,7 +161,6 @@ class TailCutEngine:
         self.batch_rows = 0
         self.batch_cut = 0
 
-    # -- wrapped engine methods ----------------------------------------------------------------------------
     def add_request(self, original, *args, **kwargs):
         if not self.running:
             self._reset_batch()
@@ -218,9 +184,7 @@ class TailCutEngine:
         out = original(*args, **kwargs)
         rid = str(request_id)
         self.order[rid] = self.batch_rows
-        self.index[rid] = (
-            self.num_rows
-        )  # position in the whole rollout (every generate call of the scope)
+        self.index[rid] = self.num_rows  # position in the whole rollout, across generate calls
         self.running.add(rid)
         self.batch_rows += 1
         self.num_rows += 1
@@ -249,7 +213,6 @@ class TailCutEngine:
             returned.extend(self._maybe_cut())
         return returned
 
-    # -- decisions --------------------------------------------------------------------------------------
     def _check_prompt(self, rid, output):
         if rid in self.checked:
             return
@@ -438,7 +401,7 @@ def rollout_tail_cut_scope(trainer):
         return
     engine = _engine_of(trainer)
     state = TailCutEngine(engine, group_size, k_min, max_frac, min_tokens)
-    # The same list grows as rows are cut, so the truncation check inside `_generate` (clipped_ratio) sees them too.
+    # The same list grows as rows are cut, so the truncation check inside `_generate` sees them too.
     trainer._unsloth_tail_cut_rows = state.cut_rows
     original_add = engine.add_request
     original_step = engine.step

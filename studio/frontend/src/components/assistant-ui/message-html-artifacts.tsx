@@ -3,10 +3,6 @@
 
 "use client";
 
-// After an assistant message finishes, one browser card per fenced html block is appended, skipping
-// messages a render_html tool already rendered and full documents the in-place collapse handles;
-// React jsx and tsx blocks get a card after the HTML ones, code staying in place.
-
 import {
   memoOnArray,
   partsHaveRenderableRenderHtmlTool,
@@ -19,7 +15,7 @@ import {
 import { useAuiState } from "@assistant-ui/react";
 import { type FC, useMemo } from "react";
 
-// Cannot occur in chat text; keeps a fence from being stitched across non-text parts.
+// Cannot occur in chat text; stops fences stitching across non-text parts.
 const PART_SEPARATOR = "\u0000";
 
 const visibleTextBlob = memoOnArray(
@@ -46,8 +42,7 @@ export const MessageHtmlArtifacts: FC = () => {
   const loadedIsDiffusion = useChatRuntimeStore(
     (state) => state.loadedIsDiffusion,
   );
-  // Full documents are already shown by the in-place collapse, except for diffusion (code stays
-  // inline there); this picks the path, not whether fenced HTML renders.
+  // Diffusion keeps full documents inline.
   const collapsesFullDocs = collapseHtmlArtifacts && !loadedIsDiffusion;
 
   const fences = useMemo(() => {

@@ -483,3 +483,52 @@ test("a whitespace run longer than a chunk is walked back once, not once per chu
   assert.deepEqual(records, [{ a: 1, b: 2 }, { c: 3 }]);
   assert.ok(walked < 2 * text.length, `walked ${walked} chars of a ${text.length}-char file`);
 });
+
+test("a Studio backup parses the same at every chunk size, and a cut one is reported once", async () => {
+  const backup = {
+    exportedAt: "2026-12-07T00:00:00.000Z",
+    version: 1,
+    threadCount: 1,
+    projects: [],
+    threads: [{ id: "t", title: 'a } and ] with "quotes" and \\ slashes' }],
+    messages: TRICKY,
+    attachmentOriginals: { abc: "AAAA", def: "" },
+    extra: { n: -1.5e3, flag: true, nothing: null, list: [] },
+  };
+  const text = JSON.stringify(backup, null, 2);
+  for (const size of [1, 2, 7, 64, text.length]) {
+    assert.deepEqual(await collect(text, size), [backup], `chunk size ${size}`);
+  }
+  assert.deepEqual(await collect(`${text}\n${JSON.stringify(TRICKY[0])}`, 5), [backup, TRICKY[0]]);
+
+  let malformed = 0;
+  const records: unknown[] = [];
+  for await (const record of streamJsonRecords(asChunks(text.slice(0, -40), 9), {
+    onMalformed: () => malformed++,
+  })) records.push(record);
+  assert.deepEqual(records, []);
+  assert.equal(malformed, 1);
+});
+
+test("the file is closed when an import stops early or a backup is damaged", async () => {
+  const backup = JSON.stringify({ exportedAt: "x", version: 1, threads: [] }, null, 2);
+  for (const [text, stopEarly] of [
+    [`${backup}\n{"a":1}\n{"b":2}`, true],
+    [backup.slice(0, -5), false],
+    ['{"a":1}\n{"b":2}', true],
+  ] as const) {
+    let closed = false;
+    async function* source() {
+      try {
+        for (let i = 0; i < text.length; i += 4) yield { text: text.slice(i, i + 4), bytes: 4 };
+      } finally {
+        closed = true;
+      }
+    }
+    for await (const record of streamJsonRecords(source())) {
+      assert.ok(record);
+      if (stopEarly) break;
+    }
+    assert.ok(closed, text);
+  }
+});

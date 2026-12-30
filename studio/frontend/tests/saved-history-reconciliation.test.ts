@@ -6,9 +6,9 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
-import type { MessageStatus } from "@assistant-ui/react";
+import type { ExportedMessageRepository, MessageStatus } from "@assistant-ui/react";
 
 import { registerBundlerResolver } from "./helpers/kit.ts";
 
@@ -97,6 +97,32 @@ for (const savedText of ["Partial reply", "Finished reply"]) {
   });
 }
 
+test("a reply another tab finished brings its time and statistics along", () => {
+  const runtime = assistantRuntime("assistant-1", "Partial");
+  const message = {
+    ...runtime,
+    metadata: { ...runtime.metadata, custom: { incomplete: { reason: "interrupted" }, localView: true } },
+  };
+  const reconcile = (text: string, metadata: Record<string, unknown>) =>
+    reconcileOrdinarySavedMessagesInExport(
+      { messages: [{ parentId: "user-1", message }] },
+      [{ ...storedAssistant("assistant-1", text), metadata }],
+      { editingMessageId: null },
+    ).messages[0].message.metadata as { timing?: unknown; custom: Record<string, unknown> };
+
+  const running = reconcile("Partial reply", { incomplete: { reason: "interrupted" }, serverTimings: { cache_n: 1 } });
+  assert.equal(running.timing, undefined);
+  assert.equal(running.custom.serverTimings, undefined);
+
+  const timing = { streamStartTime: 1, totalStreamTime: 5180, totalChunks: 3, toolCallCount: 0 };
+  const saved = { timing, serverTimings: { predicted_per_second: 9 }, stopReason: "stop", notShown: true };
+  const finished = reconcile("Partial reply, finished", saved);
+  assert.deepEqual(finished.timing, timing);
+  assert.equal(reconcile("Partial reply", { ...saved, incomplete: { reason: "cancelled" } }).timing, undefined);
+  const { notShown: _, ...statistics } = saved;
+  assert.deepEqual(finished.custom, { incomplete: undefined, localView: true, ...statistics });
+});
+
 test("a saved interruption becomes visible without a new text delta", () => {
   const runtime = assistantRuntime("assistant-1", "Partial reply");
   const stored = {
@@ -127,6 +153,106 @@ test("an older checkpoint cannot clear an interruption on a longer reply", () =>
     { editingMessageId: null },
   );
 
+  assert.equal(changed, false);
+  assert.equal(messages[0].message, message);
+});
+
+test("a reply shortened in another window replaces the longer open reply", () => {
+  const runtime = assistantRuntime("assistant-1", "Blue is a color. Violet is another.");
+  let imported: ExportedMessageRepository | undefined;
+  const view = {
+    threadListItem: () => ({ getState: () => ({ remoteId: "thread-1" }) }),
+    thread: () => ({
+      export: () => ({ headId: "assistant-1", messages: [{ parentId: "user-1", message: runtime }] }),
+      import: (data: ExportedMessageRepository) => {
+        imported = data;
+      },
+    }),
+  };
+
+  const changed = reconcileOrdinarySavedMessagesInView(
+    view,
+    "thread-1",
+    [{ ...storedAssistant("assistant-1", "Blue is a color."), metadata: { revision: 1 } }],
+    { editingMessageId: null, toThreadMessage: () => assert.fail("nothing to append") },
+  );
+
+  assert.equal(changed, true);
+  const message = imported?.messages[0].message;
+  assert.deepEqual(message?.content, [{ type: "text", text: "Blue is a color." }]);
+  assert.equal(message?.metadata.custom.revision, 1);
+});
+
+test("a shorter checkpoint at the same edit revision keeps the longer reply", () => {
+  const runtime = assistantRuntime("assistant-1", "Blue is a color. Violet is another.");
+  const message = { ...runtime, metadata: { ...runtime.metadata, custom: { revision: 1 } } };
+  const { changed, messages } = reconcileOrdinarySavedMessagesInExport(
+    { messages: [{ parentId: "user-1", message }] },
+    [{ ...storedAssistant("assistant-1", "Blue is a color."), metadata: { revision: 1 } }],
+    { editingMessageId: null },
+  );
+
+  assert.equal(changed, false);
+  assert.equal(messages[0].message, message);
+});
+
+test("a restored reply still advances the other window's edit revision", () => {
+  const runtime = assistantRuntime("assistant-1", "Blue is a color.");
+  const { changed, messages } = reconcileOrdinarySavedMessagesInExport(
+    { messages: [{ parentId: "user-1", message: runtime }] },
+    [{ ...storedAssistant("assistant-1", "Blue is a color."), metadata: { revision: 2 } }],
+    { editingMessageId: null },
+  );
+  assert.equal(changed, true);
+  assert.equal(messages[0].message.metadata.custom.revision, 2);
+});
+
+test("a saved edit drops the previous Gemini continuation replay", () => {
+  const runtime = assistantRuntime("assistant-1", "Blue is a color. Violet is another.");
+  const message = {
+    ...runtime,
+    metadata: {
+      ...runtime.metadata,
+      custom: {
+        geminiContinuationReplay: {
+          turns: [{ text: "Blue is a color.", thoughtSignature: "signature" }],
+          visiblePrefix: "Blue is a color. Violet is another.",
+        },
+        localView: true,
+      },
+    },
+  };
+  const { changed, messages } = reconcileOrdinarySavedMessagesInExport(
+    { messages: [{ parentId: "user-1", message }] },
+    [{ ...storedAssistant("assistant-1", "Blue is a color."), metadata: { revision: 1 } }],
+    { editingMessageId: null },
+  );
+  assert.equal(changed, true);
+  assert.deepEqual(messages[0].message.metadata.custom, { localView: true, revision: 1 });
+});
+
+test("a reply edited in another window takes over what that window kept of Claude's tool steps", () => {
+  const step = (signature: string) => ({ toolu_1: [{ type: "thinking", signature }] });
+  const runtime = assistantRuntime("assistant-1", "Blue is a color. Violet is another.");
+  const message = { ...runtime, metadata: { ...runtime.metadata, custom: { claudeSteps: step("old") } } };
+  for (const claudeSteps of [undefined, step("new")]) {
+    const { messages } = reconcileOrdinarySavedMessagesInExport(
+      { messages: [{ parentId: "user-1", message }] },
+      [{ ...storedAssistant("assistant-1", "Blue is a color."), metadata: { revision: 1, claudeSteps } }],
+      { editingMessageId: null },
+    );
+    assert.deepEqual(messages[0].message.metadata.custom.claudeSteps, claudeSteps);
+  }
+});
+
+test("a read from before a local edit cannot restore the longer reply", () => {
+  const runtime = assistantRuntime("assistant-1", "Blue is a color.");
+  const message = { ...runtime, metadata: { ...runtime.metadata, custom: { revision: 1 } } };
+  const { changed, messages } = reconcileOrdinarySavedMessagesInExport(
+    { messages: [{ parentId: "user-1", message }] },
+    [storedAssistant("assistant-1", "Blue is a color. Violet is another.")],
+    { editingMessageId: null },
+  );
   assert.equal(changed, false);
   assert.equal(messages[0].message, message);
 });
@@ -221,6 +347,34 @@ test("a superseded reconciliation generation is dropped", () => {
   const second = beginSavedHistoryReconciliation(threadId);
   assert.equal(isSavedHistoryReconciliationSuperseded(threadId, first), true);
   assert.equal(isSavedHistoryReconciliationSuperseded(threadId, second), false);
+});
+
+test("history refresh leaves a chat that is still loading to the history loader", () => {
+  let touched = false;
+  const view = {
+    threadListItem: () => ({ getState: () => ({ remoteId: "thread-1" }) }),
+    thread: () => ({
+      getState: () => ({ isLoading: true, messages: [] }),
+      export: () => {
+        touched = true;
+        return { headId: null, messages: [] };
+      },
+      import: () => {
+        touched = true;
+      },
+    }),
+  };
+  const changed = reconcileOrdinarySavedMessagesInView(
+    view,
+    "thread-1",
+    [storedAssistant("assistant-1", "Saved reply")],
+    {
+      editingMessageId: null,
+      toThreadMessage: (record) => assistantRuntime(record.id, "Saved reply"),
+    },
+  );
+  assert.equal(changed, false);
+  assert.equal(touched, false);
 });
 
 test("reconcileOrdinarySavedMessagesInView imports without writing storage", () => {
@@ -325,7 +479,7 @@ test("recoverCurrentThread reconciles ordinary saved messages", () => {
   assert.ok(reconcileGuarded, "reconciliation must skip legacy fallback reads");
   assert.match(
     readFileSync(source, "utf8"),
-    /subscribeThreadSwitchRecovery\([\s\S]*?recoverCurrentThread,\s*\)/,
+    /subscribeThreadSwitchRecovery\([\s\S]*?recoverCurrentThread,\s*\(\) => ownsVisibleThread\(\) && aui\.thread\(\)\.getState\(\)\.isLoading,/,
     "a thread switch must reconcile the view",
   );
 });
@@ -465,9 +619,16 @@ test("switching threads reconciles only the view that owns the new active thread
     for (const listener of listeners) listener(state, prev);
   };
   const recovered: string[] = [];
+  let loading = false;
   const stops = ["thread-1", "thread-2"].map((own) =>
-    subscribeThreadSwitchRecovery(store, (id) => id === own, () => recovered.push(own)),
+    subscribeThreadSwitchRecovery(store, (id) => id === own, () => recovered.push(own), () => loading),
   );
+  set("thread-2");
+  loading = true;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(recovered, [], "the initial history load owns the read");
+  loading = false;
+  set(null);
   set("thread-2");
   set(null);
   set("thread-1");
@@ -570,6 +731,38 @@ test("confirmed remote deletion removes an open reply and re-parents surviving t
       | undefined)?.revision;
   assert.equal(revision("follow-up"), 1);
   assert.equal(revision("next"), undefined);
+});
+
+test("remote parent repair keeps the same snapshot's saved reply revision", () => {
+  let open = {
+    headId: "reply",
+    messages: [
+      { parentId: null, message: userRuntime("root", "root") },
+      { parentId: "root", message: userRuntime("deleted", "deleted") },
+      { parentId: "deleted", message: assistantRuntime("reply", "reply") },
+    ],
+  };
+  const replay = {
+    turns: [{ text: "reply", thoughtSignature: "signature" }],
+    visiblePrefix: "reply",
+  };
+  const server = [
+    stored("root", "user", null, 1),
+    { ...stored("reply", "assistant", "root", 3), metadata: { revision: 1, geminiContinuationReplay: replay } },
+  ];
+  const view = {
+    threadListItem: () => ({ getState: () => ({ remoteId: "thread-1" }) }),
+    thread: () => ({ export: () => open as never, import: (updated: typeof open) => { open = updated; } }),
+  };
+  assert.equal(reconcileOrdinarySavedMessagesInView(view as never, "thread-1", server, {
+    editingMessageId: null,
+    toThreadMessage: toRuntime,
+    topology: { messages: server, confirmedAtRead: new Set(["root", "deleted", "reply"]) },
+  }), true);
+  assert.equal(open.messages[1].parentId, "root");
+  const custom = open.messages[1].message.metadata.custom as Record<string, unknown>;
+  assert.equal(custom.revision, 1);
+  assert.deepEqual(custom.geminiContinuationReplay, replay);
 });
 
 test("a mixed legacy thread keeps its loaded chain when nothing was deleted", () => {
@@ -693,4 +886,45 @@ test("regrowing after a remote edit and delete keeps the viewed root", () => {
   assert.equal(changed, true);
   assert.deepEqual(new Set(output?.messages.map(({ message }) => message.id)), new Set(["u1", "u1e", "a1e"]));
   assert.equal(output?.headId, "u1");
+});
+
+test("a first prompt edited in another window is added as a sibling root", () => {
+  let output: { headId?: string | null; messages: { parentId: string | null; message: { id: string } }[] } | undefined;
+  const view = {
+    threadListItem: () => ({ getState: () => ({ remoteId: "thread-1" }) }),
+    thread: () => ({
+      export: () => openView() as never,
+      import: (updated: typeof output) => { output = updated; },
+    }),
+  };
+  const server = [
+    stored("u1", "user", null, 1),
+    stored("a1", "assistant", "u1", 2),
+    stored("u1e", "user", null, 3),
+    stored("a1e", "assistant", "u1e", 4),
+  ];
+  const changed = reconcileOrdinarySavedMessagesInView(view as never, "thread-1", server as never, {
+    editingMessageId: null,
+    toThreadMessage: toRuntime,
+    idsAtRead: new Set(["u1", "a1"]),
+  });
+  assert.equal(changed, true);
+  assert.deepEqual(output?.messages.map(({ message, parentId }) => [message.id, parentId]), [
+    ["u1", null],
+    ["a1", "u1"],
+    ["u1e", null],
+    ["a1e", "u1e"],
+  ]);
+  assert.equal(output?.headId, "a1");
+});
+
+test("unparented legacy turns do not become sibling roots", () => {
+  assert.equal(
+    appendExternalStoredTurns(
+      openView() as never,
+      [stored("u1", "user", null, 1), stored("a1", "assistant", null, 2), stored("u2", "user", null, 3), stored("a2", "assistant", null, 4)],
+      toRuntime,
+    ),
+    null,
+  );
 });

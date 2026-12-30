@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ComfyUI detection: separator-insensitive family names and header-based DiT recognition."""
-
 from __future__ import annotations
 
 import json
@@ -26,11 +24,6 @@ _AUDIT = {k: v for k, v in _FIXTURE.items() if not k.startswith("diffusers/")}
 _DIFFUSERS = {k: v for k, v in _FIXTURE.items() if k.startswith("diffusers/")}
 
 
-# --------------------------------------------------------------------------------------------
-# Name matching
-# --------------------------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     "text, expected",
     [
@@ -51,7 +44,6 @@ def test_token_in_name_is_separator_insensitive_but_segment_bounded():
     assert token_in_name("lumina-2", "ComfyUI/models/checkpoints/lumina_2.safetensors")
     assert not token_in_name("kontext", "kontextual.safetensors")
     assert not token_in_name("ltx", "voltxa.safetensors")
-    # a token never spans a path separator
     assert not token_in_name("qwen-image", "qwen/image.safetensors")
 
 
@@ -90,7 +82,7 @@ def test_override_accepts_any_separator_spelling():
 
 
 def _old_token_in_needle(token: str, needle: str) -> bool:
-    """The matcher main shipped before separator normalisation, kept to prove nothing regressed."""
+    """The matcher before separator normalisation, kept to catch regressions."""
     return re.search(r"(?:^|[-_./\\])" + re.escape(token) + r"(?:$|[-_./\\])", needle) is not None
 
 
@@ -131,13 +123,11 @@ def _corpus() -> set[str]:
     return names
 
 
-# Names main matched to one family and this change deliberately matches to another: ComfyUI's
-# ``qwen_image_2.1_*`` files were read as plain Qwen-Image because ``qwen-image-2.1`` needed hyphens.
+# Intended move: qwen_image_2.1 files were read as plain Qwen-Image for lack of hyphens.
 _INTENDED_RENAMES = {("qwen-image", "qwen-image-2.1")}
 
 
 def test_every_previously_detected_name_keeps_its_family():
-    """Separator normalisation only adds matches; the one move allowed is the Qwen-Image-2.1 correction."""
     changed = []
     for needle in sorted(_corpus()):
         low = needle.lower()
@@ -155,7 +145,6 @@ def test_every_previously_detected_name_keeps_its_family():
 
 
 def test_audit_name_table_before_vs_after():
-    """Before/after name verdicts for the audit files: no regression, listed gaps closed."""
     regressions, gained, renamed = [], 0, 0
     for rel, row in _AUDIT.items():
         base = rel.split("/")[-1]
@@ -183,17 +172,11 @@ def test_generation_defaults_read_comfy_names():
     assert df.default_generation_params("hidream_i1_dev_fp8.safetensors") == (28, 0.0)
     assert df.default_generation_params("qwen_image_2512_bf16.safetensors") == (50, 4.0)
     assert df.default_generation_params("flux-2-klein-base-4b.safetensors") == (20, 5.0)
-    # unchanged spellings keep their row
     assert df.default_generation_params("Tongyi-MAI/Z-Image-Turbo") == (8, 0.0)
     assert (
         vf.video_generation_variant("Wan2_2-T2V-A14B-LOW_fp8_e4m3fn_scaled_KJ.safetensors")
         == "a14b"
     )
-
-
-# --------------------------------------------------------------------------------------------
-# Header classification
-# --------------------------------------------------------------------------------------------
 
 
 def _audit_role_from_path(rel: str) -> str | None:
@@ -253,17 +236,12 @@ def test_unsupported_architectures_are_dits_without_a_family():
     )
 
 
-# --------------------------------------------------------------------------------------------
-# File-level behaviour: header-only reads, refusal, family resolution for a pick
-# --------------------------------------------------------------------------------------------
-
-
 def _write_safetensors(
     path: Path,
     shapes: dict,
     meta: dict | None = None,
 ) -> Path:
-    """Header-only safetensors (data section absent): the classifier never reads past the header."""
+    """No data section: the classifier never reads past the header."""
     header = {k: {"dtype": "BF16", "shape": v, "data_offsets": [0, 0]} for k, v in shapes.items()}
     if meta:
         header["__metadata__"] = meta
@@ -433,7 +411,7 @@ def test_classifier_is_torch_free():
 
 
 def test_qwen_image_21_header_wins_over_a_plain_qwen_image_name(tmp_path):
-    """A Qwen-Image-2.1 DiT read as plain Qwen-Image is rebuilt at the wrong width (4096 vs 3072)."""
+    """A 2.1 DiT read as plain Qwen-Image is rebuilt at the wrong width."""
     _write_safetensors(
         tmp_path / "qwen_image_mine.safetensors", _row("qwen_image_2.1_bf16.safetensors")["shapes"]
     )
@@ -454,7 +432,7 @@ def test_flux1_dev_krea_schnell_defaults(tmp_path):
         2.5,
     )
     assert df.default_generation_params("krea2_turbo_bf16.safetensors") == (8, 0.0)
-    # renamed files: the keys separate schnell (no guidance_in) from dev / Krea-dev
+    # The keys separate schnell, which has no guidance_in, from dev and Krea-dev.
     _write_safetensors(
         tmp_path / "a.safetensors", _row("flux1-krea-dev_fp8_scaled.safetensors")["shapes"]
     )
@@ -508,14 +486,14 @@ def test_listing_offers_only_what_single_file_loading_accepts(tmp_path):
         folder / "wan2.2_ti2v_5B_fp16.safetensors",
         _row("/wan2.2_ti2v_5B_fp16.safetensors")["shapes"],
     )
-    # one A14B expert: the video loader refuses a single-file pick of a dual-expert family
+    # The video loader refuses a single-file pick of a dual-expert family.
     _write_safetensors(
         folder / "wan2.2_t2v_low_noise_14B_fp16.safetensors",
         _row("/wan2.2_t2v_low_noise_14B_fp16.safetensors")["shapes"],
     )
     h3 = _row("/minimax_h3_fl2va_int8_convrot.safetensors")["shapes"]
     _write_safetensors(folder / "minimax_h3_fl2va_int8_convrot.safetensors", h3)
-    # a renamed H3 denoiser: modular loading needs the ComfyUI name to pick its partition
+    # Modular loading needs a renamed H3 file's ComfyUI name to pick its partition.
     _write_safetensors(folder / "renamed_video_model.safetensors", h3)
     names = {p.name for p in comfy_models.loose_diffusion_checkpoints(folder)}
     assert names == {"wan2.2_ti2v_5B_fp16.safetensors", "minimax_h3_fl2va_int8_convrot.safetensors"}
@@ -532,7 +510,7 @@ def test_malformed_safetensors_shape_reads_as_unreadable(tmp_path):
 
 
 def test_defaults_lookup_order_of_a_renamed_flux1_dev_file():
-    # the OpenAI images route and the load share this order: file name, header variant, repo, base
+    # The OpenAI images route and the load share this lookup order.
     assert df.default_generation_params(
         "my_model.safetensors",
         "flux.1-dev",
@@ -563,7 +541,7 @@ def test_resident_single_file_answers_only_for_its_own_file():
 @pytest.mark.parametrize("name", ["flux1-fill-dev.safetensors", "my_flux_model.safetensors"])
 def test_recognised_unsupported_dit_is_refused_whatever_its_name(tmp_path, name):
     shapes = dict(_row("/flux1-krea-dev_fp8_scaled.safetensors")["shapes"])
-    shapes["img_in.weight"] = [3072, 384]  # FLUX.1 Fill: the name says flux1, the header says Fill
+    shapes["img_in.weight"] = [3072, 384]  # The name says flux1, but the header says FLUX.1 Fill.
     _write_safetensors(tmp_path / name, shapes)
     assert df.detect_family_for_pick(str(tmp_path), name, None) is None
     with pytest.raises(ValueError, match = "cannot load"):

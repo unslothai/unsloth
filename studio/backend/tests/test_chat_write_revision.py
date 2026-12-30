@@ -129,6 +129,33 @@ def test_an_unchanged_resave_moves_no_revision(client):
     assert _revisions(client)[0] > before[0]
 
 
+def test_project_changes_move_the_history_revision(client):
+    project = {"id": "p1", "name": "Alpha", "createdAt": 1, "updatedAt": 1}
+    changes = [
+        lambda: client.post("/api/chat/projects", json = project),
+        lambda: client.patch("/api/chat/projects/p1", json = {"name": "Beta", "updatedAt": 2}),
+        lambda: client.patch("/api/chat/projects/p1", json = {"archived": True}),
+        lambda: client.patch("/api/chat/projects/p1", json = {"archived": False}),
+        lambda: client.delete("/api/chat/projects/p1"),
+    ]
+    revision = _revisions(client)[1]
+    for change in changes:
+        assert change().status_code == 200
+        assert _revisions(client)[1] > revision
+        revision = _revisions(client)[1]
+        assert client.get("/api/chat/projects?include_archived=true").status_code == 200
+        assert _revisions(client)[1] == revision
+
+
+def test_an_unchanged_project_resave_moves_no_revision(client):
+    project = {"id": "p1", "name": "Alpha", "createdAt": 1, "updatedAt": 1}
+    client.post("/api/chat/projects", json = project)
+    before = _revisions(client)
+    assert client.post("/api/chat/projects", json = project).status_code == 200
+    assert client.patch("/api/chat/projects/p1", json = {"name": "Alpha"}).status_code == 200
+    assert _revisions(client) == before
+
+
 def test_updated_at_still_ratchets_forward(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "Projects"))
@@ -144,9 +171,46 @@ def test_updated_at_still_ratchets_forward(tmp_path, monkeypatch):
 
 def test_cross_origin_clients_can_read_the_header():
     import main
+
     exposed = [
         header
         for middleware in main.app.user_middleware
         for header in middleware.kwargs.get("expose_headers", ())
     ]
     assert HEADER in exposed
+    assert chat_history.CHAT_SOURCE_HEADER in exposed
+
+
+def test_reading_a_thread_reports_the_revision_its_messages_are_at(client):
+    client.post("/api/chat/threads", json = _thread())
+    seen = set()
+    for i in range(3):
+        client.put(f"/api/chat/threads/t1/messages/m{i}", json = _message(f"m{i}", i))
+        read = client.get("/api/chat/threads/t1/messages")
+        assert len(read.json()["messages"]) == i + 1
+        assert int(read.headers[HEADER]) == _revisions(client)[0]
+        seen.add(read.headers[HEADER])
+    assert len(seen) == 3
+    again = client.get("/api/chat/threads/t1/messages")
+    assert again.headers[HEADER] == read.headers[HEADER]
+    poll = client.get("/api/chat/revision?threadId=t1")
+    assert (
+        poll.headers[chat_history.CHAT_SOURCE_HEADER]
+        == again.headers[chat_history.CHAT_SOURCE_HEADER]
+    )
+
+
+def test_a_write_during_a_thread_read_leaves_the_reported_revision_behind(client, monkeypatch):
+    client.post("/api/chat/threads", json = _thread())
+    client.put("/api/chat/threads/t1/messages/m0", json = _message("m0", 0))
+    list_messages = chat_history.list_chat_messages
+
+    def list_after_a_write(thread_id):
+        monkeypatch.setattr(chat_history, "list_chat_messages", list_messages)
+        client.put("/api/chat/threads/t1/messages/m1", json = _message("m1", 1))
+        return list_messages(thread_id)
+
+    monkeypatch.setattr(chat_history, "list_chat_messages", list_after_a_write)
+    read = client.get("/api/chat/threads/t1/messages")
+    assert len(read.json()["messages"]) == 2
+    assert int(read.headers[HEADER]) < _revisions(client)[0]

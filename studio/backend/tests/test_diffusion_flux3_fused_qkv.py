@@ -1,11 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 Q / K / V as one int8 GEMM (diffusion_int8_gemm.merge_payloads + diffusion_flux_convrot_fused): the
-weights become row slices of one buffer (no second copy), the merged GEMM's columns equal the three GEMMs bit for
-bit, and anything that is not the merged plain swapped Linear runs the three GEMMs. CPU, fake int8 weights."""
-
 import types
+import weakref
 
 import pytest
 
@@ -16,8 +13,6 @@ from core.inference import diffusion_int8_gemm as G  # noqa: E402
 
 
 class _W:
-    """A plain per-row int8 weight's payload (torchao ``Int8Tensor`` stand-in)."""
-
     def __init__(self, qdata, scale):
         self.qdata, self.scale = qdata, scale
 
@@ -85,7 +80,6 @@ def test_merge_shares_one_buffer_and_matches_three_gemms(monkeypatch):
     wq, ws, n, fused = merged
     assert (tuple(wq.shape), tuple(ws.shape), n, fused) == ((144, 64), (144,), 3, True)
     for i, (m, (q0, s0)) in enumerate(zip((attn.to_q, attn.to_k, attn.to_v), before)):
-        # the weights are row slices of the merged buffer: one copy in memory, values unchanged
         assert m.weight.qdata.untyped_storage().data_ptr() == wq.untyped_storage().data_ptr()
         assert m.weight.qdata.data_ptr() == wq[48 * i].data_ptr()
         assert m.weight.scale.untyped_storage().data_ptr() == ws.untyped_storage().data_ptr()
@@ -167,12 +161,11 @@ def test_merge_qkv_needs_the_switch_and_a_resident_flux3(monkeypatch):
     assert F.merge_qkv(t) == 0 and F.fused_qkv_count(t) == 0
     monkeypatch.delenv(F.FLUX3_FUSED_QKV_ENV)
     assert F.merge_qkv(t) == 2 and F.fused_qkv_count(t) == 2
-    assert F.merge_qkv(t) == 2  # idempotent
+    assert F.merge_qkv(t) == 2
 
 
 def test_int8_attention_route_keeps_three_gemms(monkeypatch):
-    """The INT8 attention kernel's quantisers read Q / K / V as the projections wrote them: on that route the merged
-    rows stay unused (L4: +2.3% per step merged); torch attention takes the merged GEMM."""
+    """On the INT8 attention route the merged rows stay unused; torch attention takes the merged GEMM."""
     monkeypatch.setattr(G, "_OP_HANDLE", _ref_gemm)
     attn = _Attn()
     merged = G.merge_payloads((attn.to_q, attn.to_k, attn.to_v))
@@ -201,3 +194,47 @@ def test_int8_attention_route_keeps_three_gemms(monkeypatch):
     del attn.processor
     F._shared_qkv(attn, x)
     assert seen == [None, merged, merged]
+
+
+@pytest.mark.parametrize("int8_attention", (True, False))
+def test_a_streamed_group_frees_its_joined_rows(int8_attention):
+    from core.inference import diffusion_memory as dm
+
+    attn = _Attn()
+    attn.processor = types.SimpleNamespace(_unsloth_int8 = int8_attention)
+    parts = (attn.to_q, attn.to_k, attn.to_v)
+    host = [(m.weight.qdata.clone(), m.weight.scale.clone()) for m in parts]
+    want = _gemms_of(attn)
+    merged = G.merge_payloads(parts)
+    rows = weakref.ref(merged[0])
+    attn.__dict__[F._QKV_ATTR] = (*parts, merged)
+    del merged
+
+    def offload_():
+        for m, (q, s) in zip(parts, host):
+            m.weight.qdata, m.weight.scale = q, s
+
+    group = types.SimpleNamespace(modules = [torch.nn.Sequential(attn)], offload_ = offload_)
+    group._unsloth_streamed_hooks = (None, offload_)
+    dm._release_group(group)
+    assert (rows() is None) is int8_attention
+    assert (F._QKV_ATTR in attn.__dict__) is not int8_attention
+    for a, b in zip(want, _gemms_of(attn)):
+        assert torch.equal(a, b)
+
+
+def test_a_route_switched_off_later_does_not_look_for_the_dropped_rows(monkeypatch):
+    attn = _Attn()
+    attn.processor = types.SimpleNamespace(_unsloth_int8 = True)
+    parts = (attn.to_q, attn.to_k, attn.to_v)
+    attn.__dict__[F._QKV_ATTR] = (*parts, G.merge_payloads(parts))
+    assert F.drop_unread_qkv([torch.nn.Sequential(attn)]) == 1
+    seen = []
+    monkeypatch.setattr(G, "shared_rotq_linears", lambda x, linears, **k: seen.append(k))
+    attn.processor._unsloth_int8 = False
+    F._shared_qkv(attn, None)
+    assert seen == [{}]
+
+
+def _gemms_of(attn):
+    return [m.weight.qdata.clone() for m in (attn.to_q, attn.to_k, attn.to_v)]

@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""With auto-compaction off, a tool result may use the window up to the reply floor (#13784).
-
-Reported at a 160K window with Max output tokens: from 120K (75%) on, every MCP result came
-back as `(output omitted: N chars, no context room left)`. The result budget reserved
-`prompt_budget`'s quarter of the window for the reply, which is the fit compaction trims to;
-with compaction off nothing trims, llama-server admits up to the window, and the
-pre-execution gate already admits up to the reply floor.
-"""
-
 from __future__ import annotations
 
 import json
@@ -37,7 +28,7 @@ from test_no_progress_tool_results import (  # noqa: E402
 _CTX = 160_000
 _SPENT = 120_500
 _MCP_TOOL = "mcp__2e0d1d7fd32e4799__execute_code"
-_OUTPUT = "print(1)\n" * 170  # 1530 chars, the size from the report
+_OUTPUT = "print(1)\n" * 170
 
 
 def _tool(name):
@@ -59,7 +50,7 @@ def _batch(name, calls):
     )
 
 
-def _run_one_call(
+def _run_batch(
     monkeypatch,
     *,
     context_overflow,
@@ -104,10 +95,15 @@ def _run_one_call(
     )
     results = [e.get("result", "") for e in events if e.get("type") == "tool_end"]
     assert received, "the tool never ran"
+    return received, results
+
+
+def _run_one_call(monkeypatch, **kwargs):
+    received, results = _run_batch(monkeypatch, **kwargs)
     return received[0], results
 
 
-# None is what the route sends with the switch off; "error" is the frontend's own field.
+# None is what the route sends with the switch off; "error" is the frontend's field.
 @pytest.mark.parametrize("context_overflow", [None, "error"])
 def test_compaction_off_prices_the_result_to_the_reply_floor(monkeypatch, context_overflow):
     budget, results = _run_one_call(monkeypatch, context_overflow = context_overflow)
@@ -124,15 +120,14 @@ def test_compaction_off_still_honours_a_smaller_output_cap(monkeypatch):
     assert budget == int((_CTX - 4096) * 0.99) - _SPENT
 
 
-def test_compaction_on_keeps_the_fit_target(monkeypatch):
+def test_compaction_on_lets_a_result_cross_the_threshold(monkeypatch):
     budget, _ = _run_one_call(monkeypatch, context_overflow = "truncate_oldest")
 
-    # 0.99 * 120K - 120.5K: the fit compaction trims to, unchanged.
-    assert budget == 0
+    assert budget == (int((_CTX - _reply_floor(_CTX)) * 0.99) - _SPENT) // 2
 
 
 def test_compaction_off_keeps_the_reserve_while_media_is_unpriced(monkeypatch):
-    # The count strips images, so only the quarter reserve stands between the result and them.
+    # The count strips images, so only the quarter reserve covers them.
     image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}
     budget, _ = _run_one_call(
         monkeypatch,
@@ -168,7 +163,6 @@ def test_compaction_off_reserves_the_images_a_result_can_add(monkeypatch, tool_n
 
 
 def test_compaction_off_keeps_the_reserve_when_pending_calls_are_estimated(monkeypatch):
-    # The thread counts exactly but the batch's pending arguments do not.
     def _count(
         messages,
         _unused = None,
@@ -183,3 +177,26 @@ def test_compaction_off_keeps_the_reserve_when_pending_calls_are_estimated(monke
     on, _ = _run_one_call(monkeypatch, context_overflow = "truncate_oldest", count = _count, calls = 2)
 
     assert off == on
+
+
+def test_a_parallel_batch_prices_its_pending_calls_exactly(monkeypatch):
+    # Refuses two trailing assistant messages, as llama-server does.
+    rejected = []
+
+    def _count(
+        messages,
+        _unused = None,
+        tools = None,
+        **_k,
+    ):
+        roles = [m.get("role") for m in messages]
+        if roles[-2:] == ["assistant", "assistant"]:
+            rejected.append(roles)
+            raise RuntimeError("Cannot have 2 or more assistant messages at the end of the list.")
+        return _SPENT if tools is not None else 100 * messages[-1]["content"].count("call_")
+
+    budgets, _ = _run_batch(monkeypatch, context_overflow = None, count = _count, calls = 3)
+
+    assert rejected == []
+    room = int((_CTX - _reply_floor(_CTX)) * 0.99)
+    assert budgets == [(room - _SPENT - 200) // 3, (room - _SPENT - 100) // 2, room - _SPENT]

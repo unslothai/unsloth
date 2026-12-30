@@ -1,4 +1,4 @@
-"""Covers _ensure_cuda_torch and the Windows _ensure_expected_torch_flavor, fully mocked, no GPU."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import importlib.util
 import inspect
@@ -30,7 +30,6 @@ _detect_cuda_torch_index_url = stack_mod._detect_cuda_torch_index_url
 
 
 def _dotted_cuda(tag):
-    """ "cu128" -> "12.8", the torch.version.cuda form. Minor is the last digit."""
     digits = tag[2:] if tag.startswith("cu") else tag
     if not digits.isdigit() or len(digits) < 2:
         return ""
@@ -57,9 +56,6 @@ def _make_run(
     smi_rc = 0,
     compute_caps = ("8.6",),
 ):
-    """subprocess.run side_effect: the shared torch probe runs sys.executable with text stdout,
-    while the nvidia-smi probes use the smi path with text=True, keyed on the executable."""
-
     def _run(cmd, *args, **kwargs):
         result = MagicMock()
         exe = str(cmd[0]) if cmd else ""
@@ -105,7 +101,7 @@ def _run_cuda_repair(
     index_url = None,
     probe = False,
 ):
-    """Mocked host; machine pins platform.machine() so the arch policy is the same on any test host."""
+    """machine pins platform.machine() so the arch policy is the same on any test host."""
     env = {}
     if rocm_marker:
         env["UNSLOTH_ROCM_TORCH_INSTALLED"] = "1"
@@ -157,7 +153,6 @@ def _run_cuda_repair(
 
 
 def _index_url(mock_pip) -> str:
-    """Return the --index-url value from the recorded pip_install call."""
     args = [str(a) for a in mock_pip.call_args.args]
     return args[args.index("--index-url") + 1]
 
@@ -173,7 +168,6 @@ class TestCudaRepairFires:
         assert mock_pip.call_args.kwargs["constrain"] is False
 
     def test_rocm_in_version_string_triggers_repair(self):
-        # AMD SDK wheels may encode rocm in __version__ without torch.version.hip.
         mock_pip = _run_cuda_repair(torch_state = "hip")
         assert mock_pip.call_count == 1
 
@@ -188,7 +182,7 @@ class TestCudaRepairFires:
         assert "cu128" in _index_url(mock_pip)
 
     def test_cvd_hidden_but_explicit_cuda_pin_repairs(self):
-        # An explicit cu* pin skips all host-GPU probing, so a CVD hide must not suppress repair.
+        # An explicit cu* pin skips host-GPU probing, so a CVD hide must not suppress repair.
         for _cvd in ("-1", ""):
             mock_pip = _run_cuda_repair(
                 nvidia = False,
@@ -247,8 +241,6 @@ class TestCudaRepairSkips:
         mock_pip.assert_not_called()
 
     def test_a_cuda_request_this_run_outranks_the_pinned_cpu_record(self, monkeypatch):
-        """UNSLOTH_TORCH_BACKEND=cuda names a GPU family, so the old pinned cpu record no longer
-        speaks for this run and a CPU wheel a later step left behind is repaired."""
         monkeypatch.delenv("UNSLOTH_TORCH_BACKEND_SOURCE", raising = False)
         with (
             patch.object(stack_mod, "_RECORDED_TORCH_TAG", "cpu"),
@@ -314,7 +306,6 @@ class TestCudaRepairSkips:
         mock_pip.assert_not_called()
 
     def test_custom_mirror_leaf_not_treated_as_cuda_pin(self):
-        # A leaf like /custom or /current is not a CUDA pin.
         for _leaf in ("custom", "current"):
             mock_pip = _run_cuda_repair(
                 nvidia = False,
@@ -342,7 +333,7 @@ class TestCudaRepairSkips:
 
 
 class TestTorchBackendDerivationFromPin:
-    """Pinned leaf needs _is_cuda_family_leaf (^cu[0-9]), not startswith cu; /current must stay empty."""
+    """The pinned leaf must match ^cu[0-9], not just a cu prefix, so /current stays empty."""
 
     @staticmethod
     def _derive(env):
@@ -575,7 +566,6 @@ class TestPreTuringWheelFamily:
             mock_pip.assert_not_called()
 
     def test_untagged_cuda_build_uses_the_runtime_family(self):
-        # An untagged build still reports torch.version.cuda, so it is always classifiable.
         mock_pip = _run_cuda_repair(
             torch_state = "cuda||2.11.0",
             cuda_version = "13.0",
@@ -672,9 +662,6 @@ class TestPreTuringWheelFamily:
 
 # The updater runs setup.ps1 -> install_python_stack.py, never install.ps1.
 class TestTheRepairReadsTheDriverLibrary:
-    """nvidia-smi absent or stale left the pre-Turing repair blind; the driver library
-    lists the same capabilities (#10985 taught the index selector, not the repair)."""
-
     def test_the_inventory_supplies_the_sms_when_nvidia_smi_cannot(self):
         inventory = SimpleNamespace(cuda_driver_version = (13, 0), devices = [{"compute_cap": "7.0"}])
         with patch.object(stack_mod, "_nvidia_library_inventory", return_value = inventory):
@@ -708,9 +695,6 @@ class TestTheRepairReadsTheDriverLibrary:
 
 
 class TestACpuWheelTheInstallRecordedAsCudaIsRepaired:
-    """Linux only recorded the expected flavour; a dependency step that resolved torch from
-    PyPI left a CPU wheel on a GPU host until the next fresh install."""
-
     def test_the_recorded_cuda_family_brings_cuda_torch_back(self):
         with patch.object(stack_mod, "_RECORDED_TORCH_TAG", "cu128"):
             mock_pip = _run_cuda_repair(torch_state = "cpu", cuda_version = "12.8")
@@ -949,16 +933,12 @@ class TestExpectedTorchFlavorSkips:
 
     @pytest.mark.parametrize("backend", ["cpu", "auto"])
     def test_a_non_gpu_backend_is_a_no_op(self, backend):
-        """Decided without resolving the expectation: cpu and unrecognised values are
-        deliberate whatever the handover said, and this exit costs no GPU probe."""
         ok, mock_pip = _run_flavor_invariant(backend = backend)
         assert ok is True
         mock_pip.assert_not_called()
 
     @pytest.mark.parametrize("backend", ["rocm", "xpu"])
     def test_a_gpu_backend_that_disagrees_with_the_handover_is_a_no_op(self, backend):
-        """An explicit ROCm or XPU pin beats a cu124 handover, which only records what the install
-        arm happened to do, so this pass stays out of it."""
         ok, mock_pip = _run_flavor_invariant(backend = backend, expected_env = "cu124")
         assert ok is True
         mock_pip.assert_not_called()
@@ -1087,8 +1067,7 @@ class TestExpectedTorchFlavorResolution:
 
 
 class TestTorchFlavorTagVocabulary:
-    """_torch_flavor_tag is compared against tags install.ps1 and setup.ps1 produced, so
-    it has to classify identically."""
+    """Tags must classify identically to those install.ps1 and setup.ps1 produce."""
 
     @pytest.mark.parametrize(
         "version,tag",
@@ -1109,8 +1088,6 @@ class TestTorchFlavorTagVocabulary:
 
 
 class TestUnknownFamilyPinIsNotOverridden:
-    """An unknown-family index pin is applied verbatim, so a stale manifest tag must not override it."""
-
     def test_a_simple_mirror_pin_suppresses_the_manifest_fallback(self):
         ok, mock_pip = _run_flavor_invariant(
             installed = "2.11.0+cpu",
@@ -1122,7 +1099,6 @@ class TestUnknownFamilyPinIsNotOverridden:
         mock_pip.assert_not_called()
 
     def test_a_readable_cuda_pin_still_repairs(self):
-        """Narrowness: the escape must not disable a normal cu* mirror."""
         ok, mock_pip = _run_flavor_invariant(
             installed = "2.11.0+cpu",
             repaired = "2.6.0+cu124",
@@ -1136,8 +1112,6 @@ class TestUnknownFamilyPinIsNotOverridden:
 
 
 class TestExpectedXpuFlavorIsEnforced:
-    """Expected xpu from setup.ps1 is enforced: dependency steps re-resolve torch from PyPI."""
-
     def test_an_xpu_venv_that_lost_torch_to_pypi_is_repaired(self):
         ok, mock_pip = _run_flavor_invariant(
             installed = "2.11.0+cpu", repaired = "2.9.1+xpu", expected_env = "xpu"
@@ -1162,7 +1136,6 @@ class TestExpectedXpuFlavorIsEnforced:
         mock_pip.assert_called_once()
 
     def test_a_cuda_mask_does_not_cancel_an_xpu_repair(self):
-        """CUDA_VISIBLE_DEVICES hides an NVIDIA GPU, not an Arc one."""
         ok, mock_pip = _run_flavor_invariant(
             installed = "2.11.0+cpu",
             repaired = "2.9.1+xpu",
@@ -1173,7 +1146,6 @@ class TestExpectedXpuFlavorIsEnforced:
         mock_pip.assert_called_once()
 
     def test_rocm_is_delegated_rather_than_rebuilt_here(self):
-        """ROCm is delegated to _ensure_rocm_torch for its per-arch AMD index, before dependency steps."""
         ok, mock_pip = _run_flavor_invariant(
             installed = "2.11.0+cpu",
             repaired = "2.11.0+rocm7.2",
@@ -1190,7 +1162,6 @@ class TestExpectedXpuFlavorIsEnforced:
         assert ok is True
 
     def test_a_rocm_repair_that_does_not_take_fails_the_update(self):
-        """The state that used to be written as a successful CPU-only manifest."""
         ok, mock_pip = _run_flavor_invariant(
             installed = "2.11.0+cpu", repaired = None, expected_env = "rocm"
         )
@@ -1200,7 +1171,7 @@ class TestExpectedXpuFlavorIsEnforced:
 
 
 class TestTheDelegatedRocmRepairIsVerifiedByFamily:
-    """_torch_build_is_gpu is family-blind, so a delegated ROCm repair must be verified by family too."""
+    """_torch_build_is_gpu is family-blind."""
 
     def test_a_repair_that_left_a_cuda_wheel_now_fails(self):
         ok, mock_pip = _run_flavor_invariant(
@@ -1244,8 +1215,6 @@ class TestTheDelegatedRocmRepairIsVerifiedByFamily:
 
 
 class TestAPinnedCpuIndexIsEnforcedToo:
-    """Only a pinned /cpu index is enforced against a GPU wheel; an empty-probe cpu handover is not."""
-
     def test_a_gpu_wheel_under_a_pinned_cpu_index_is_repaired(self):
         pin = "https://download.pytorch.org/whl/cpu"
         ok, mock_pip = _run_flavor_invariant(
@@ -1260,7 +1229,7 @@ class TestAPinnedCpuIndexIsEnforcedToo:
         assert "--force-reinstall" in [str(a) for a in mock_pip.call_args.args]
 
     def test_a_published_cpu_tag_with_no_pin_is_still_left_alone(self):
-        # setup.ps1 publishes cpu when nvidia-smi finds nothing; a healthy cu124 venv must not be downgraded
+        # setup.ps1 publishes cpu when nvidia-smi finds nothing.
         ok, mock_pip = _run_flavor_invariant(
             installed = "2.6.0+cu124",
             expected_env = "cpu",
@@ -1301,8 +1270,6 @@ class TestAPinnedCpuIndexIsEnforcedToo:
 
 
 class TestWindowsOnArmPreservesCudaOnlyForAnInferredExpectation:
-    """On win_arm64, keeping a CUDA build only holds for a derived expectation, not a CPU pin."""
-
     _PIN = "https://download.pytorch.org/whl/cpu"
 
     def test_an_explicit_cpu_pin_still_repairs_a_cuda_venv(self):
@@ -1352,7 +1319,6 @@ class TestWindowsOnArmPreservesCudaOnlyForAnInferredExpectation:
         mock_pip.assert_not_called()
 
     def test_an_emulated_x64_interpreter_on_an_arm64_machine_still_repairs(self):
-        """The win_arm64 shortcut keys on the interpreter, so emulated x64 Python on ARM64 still repairs."""
         ok, mock_pip = _run_flavor_invariant(
             installed = "2.9.1+cu118",
             repaired = "2.10.0+cu128",
@@ -1366,7 +1332,7 @@ class TestWindowsOnArmPreservesCudaOnlyForAnInferredExpectation:
 
 
 class TestWindowsOnArmKeepsTheNoTorchaudioException:
-    """No win_arm64 torchaudio wheel exists on any index, so the repair must not ask for one."""
+    """No win_arm64 torchaudio wheel exists on any index."""
 
     def test_torchaudio_is_dropped_on_windows_arm64(self):
         ok, mock_pip = _run_flavor_invariant(repaired = "2.10.0+cu124", win_arm64 = True)
@@ -1396,8 +1362,6 @@ class TestWindowsOnArmKeepsTheNoTorchaudioException:
 
 
 class TestTheRequestedFamilyIsVerifiedAfterEveryRepair:
-    """A wrong-family GPU build, such as cu124 for a /cu128 request, must fail the update."""
-
     @pytest.mark.parametrize("landed", ["2.6.0+cu124", "2.11.0+rocm7.2", "2.9.1+xpu"])
     def test_a_wheel_from_the_wrong_family_fails(self, landed):
         ok, _mock_pip = _run_flavor_invariant(
@@ -1437,8 +1401,6 @@ class TestTheRequestedFamilyIsVerifiedAfterEveryRepair:
 
 
 class TestAnUntaggedGpuWheelIsNotACpuMatch:
-    """An untagged CUDA or ROCm wheel is not a cpu match; the runtime probe markers tell them apart."""
-
     def test_an_untagged_cuda_wheel_under_a_cpu_pin_is_repaired(self):
         ok, mock_pip = _run_flavor_invariant(
             installed = "2.6.0",
@@ -1463,8 +1425,6 @@ class TestAnUntaggedGpuWheelIsNotACpuMatch:
 
 
 class TestAnExplicitPinOutranksTheManifest:
-    """A pin is this run's instruction, so it must outrank the manifest's record of an earlier run."""
-
     def test_a_new_family_pin_beats_a_stale_manifest(self):
         ok, mock_pip = _run_flavor_invariant(
             installed = "2.10.0+cu124",
@@ -1523,8 +1483,6 @@ class TestAnExplicitPinOutranksTheManifest:
 
 
 class TestExplicitlyPinnedGpuFlavorsAreStillEnforced:
-    """Explicit GPU pins, XPU included, must be enforced; the unknown-family gate predates XPU."""
-
     def test_a_pinned_xpu_backend_is_enforced_when_it_agrees(self):
         ok, mock_pip = _run_flavor_invariant(
             installed = "2.11.0+cpu",
@@ -1546,8 +1504,6 @@ class TestExplicitlyPinnedGpuFlavorsAreStillEnforced:
         mock_pip.rocm_repair.assert_called_once()
 
     def test_an_xpu_index_pin_repairs_from_that_pin(self):
-        """The pin's leaf IS the expected family, so it is not an unknown pin at all --
-        and it is the right index to repair from."""
         pin = "https://mirror.corp.example/whl/xpu"
         ok, mock_pip = _run_flavor_invariant(
             installed = "2.11.0+cpu",
@@ -1561,8 +1517,6 @@ class TestExplicitlyPinnedGpuFlavorsAreStillEnforced:
 
 
 class TestSetupPs1CudaOnDiskFallback:
-    """Asserts setup.ps1 keeps the CUDA family from torch/version.py when a wedged driver hangs torch."""
-
     def test_the_classifier_exists_and_keeps_the_family(self):
         assert "function Get-VenvTorchCudaTag" in _SETUP_SRC
         assert "function Test-VenvTorchIsCuda" in _SETUP_SRC
@@ -1577,8 +1531,7 @@ class TestSetupPs1CudaOnDiskFallback:
         assert "$installedTorchTag = Get-VenvTorchCudaTag" in chain
 
     def test_it_does_not_disturb_the_callers_match_state(self):
-        """A bare -match would clobber $Matches in the caller's scope; the stale-venv
-        block reads $Matches[1] a few lines above."""
+        """A bare -match would clobber $Matches, which the caller's stale-venv block reads."""
         block = _SETUP_SRC[_SETUP_SRC.index("function Get-VenvTorchCudaTag") :][:1400]
         assert "[regex]::Match(" in block
 
@@ -1588,8 +1541,6 @@ if __name__ == "__main__":
 
 
 class TestThePackagesTiedToTheTorchReleaseAreResettled:
-    """A torch release change invalidates torchao and xFormers builds, so they are reselected or removed."""
-
     def _resync(
         self,
         before,
@@ -1603,7 +1554,7 @@ class TestThePackagesTiedToTheTorchReleaseAreResettled:
         calls = {"torchao": [], "removed": []}
 
         def _try(*a, **k):
-            # Returns a bool like the real pip_install_try; append() returns None, which reads as failure.
+            # Return a bool like pip_install_try; append() returns None, which reads as failure.
             calls["torchao"].append([str(x) for x in a])
             return not torchao_install_fails
 
@@ -1658,8 +1609,6 @@ class TestThePackagesTiedToTheTorchReleaseAreResettled:
         assert any("torchao==0.17.0" in " ".join(c) for c in calls["torchao"])
 
     def test_a_flavor_change_within_one_cuda_major_re_pins_torchao(self):
-        """A no-op while every host took PyPI's one build; different wheels now that the
-        install is pinned to the leaf matching torch."""
         calls = self._resync("2.10.0+cu124", "2.10.0+cu128")
         assert calls["torchao"], "the leaf moved, so the pinned build has to be re-selected"
         assert any("cu128" in " ".join(c) for c in calls["torchao"]), calls["torchao"]
@@ -1669,13 +1618,11 @@ class TestThePackagesTiedToTheTorchReleaseAreResettled:
         assert calls["torchao"] and not any("--index-url" in c for c in calls["torchao"])
 
     def test_a_cpu_to_xpu_move_re_pins_torchao(self):
-        """Neither side names a CUDA major, so None == None skipped the resync entirely."""
         calls = self._resync("2.10.0+cpu", "2.10.0+xpu")
         assert calls["torchao"], "cpu to xpu changes the build even at one release"
         assert any("/xpu" in " ".join(c) for c in calls["torchao"]), calls["torchao"]
 
     def test_a_build_that_kept_its_leaf_is_still_left_alone(self):
-        """The widened test must not have become "always re-pin"."""
         assert self._resync("2.10.0+cu128", "2.10.0+cu128")["torchao"] == []
         assert self._resync("2.10.0", "2.10.0")["torchao"] == []
 
@@ -1715,13 +1662,11 @@ class TestThePackagesTiedToTheTorchReleaseAreResettled:
         assert calls["removed"] == []
 
     def test_a_torchao_that_cannot_be_reinstalled_across_a_cuda_major_is_removed(self):
-        """A torchao built for CUDA 12 cannot load under cu130, so an unreachable reinstall removes it."""
         calls = self._resync("2.10.0+cu124", "2.10.0+cu130", torchao_install_fails = True)
         assert calls["torchao"], "the CUDA major moved, so the pin is re-selected"
         assert calls["removed"] == ["torchao"]
 
     def test_a_release_only_move_that_cannot_reinstall_keeps_torchao(self):
-        """No CUDA-major change, so the resident build still loads: this one IS the slow path."""
         calls = self._resync("2.11.0+cu124", "2.10.0+cu124", torchao_install_fails = True)
         assert calls["torchao"], "the release moved, so the pin is re-selected"
         assert calls["removed"] == [], "a same-major torchao is slower, not broken"
@@ -1885,8 +1830,6 @@ class TestTheResidentXformersBuildIsReadFromDisk:
 
 
 class TestTheLinuxRepairRemovesAnXformersItsTorchCannotImport:
-    """Remove incompatible xFormers even when the final repair leaves torch unchanged (#11545)."""
-
     def _evict(
         self,
         mismatch,
@@ -1933,8 +1876,6 @@ class TestTheLinuxRepairRemovesAnXformersItsTorchCannotImport:
 
 
 class TestTheResyncNoticesItsOwnFailures:
-    """Both resync halves signal failure by return value, and the caller must check it."""
-
     def _resync_with(
         self,
         *,
@@ -2004,7 +1945,6 @@ class TestThePostRepairCheckUsesTheSameRuleAsThePreRepairOne:
             assert stack_mod._installed_flavor_tag_now() == "cpu"
 
     def test_an_untagged_xpu_wheel_does_not_satisfy_a_cpu_expectation(self):
-        """Untagged XPU builds set only torch.version.xpu, so they must not satisfy a cpu pin."""
         with (
             patch.object(
                 stack_mod,
@@ -2016,7 +1956,6 @@ class TestThePostRepairCheckUsesTheSameRuleAsThePreRepairOne:
             assert stack_mod._installed_flavor_tag_now("cpu") == "xpu"
 
     def test_the_cpu_pin_repair_agrees_with_the_check_that_triggers_it(self):
-        """The cpu repair's GPU predicate must see untagged XPU builds, or the post-repair check fails."""
         source = inspect.getsource(stack_mod._ensure_cpu_torch)
         predicate = source[source.index("_is_gpu_build = ") :]
         predicate = predicate[: predicate.index("if not _is_gpu_build")]
@@ -2033,8 +1972,6 @@ class TestThePostRepairCheckUsesTheSameRuleAsThePreRepairOne:
 
 
 class TestAFailedGpuPinIsNotADeliberateCpuChoice:
-    """A CPU fallback after a failed GPU pin is not a deliberate choice, so repair guidance still shows."""
-
     @staticmethod
     def _pinned(
         monkeypatch,
@@ -2094,7 +2031,6 @@ class TestAFailedGpuPinIsNotADeliberateCpuChoice:
         assert self._pinned(monkeypatch, "cpu", recorded = ("cpu", True)) is True
 
     def test_a_gpu_request_this_run_retires_the_old_cpu_record(self, monkeypatch):
-        """A GPU request this run retires an older pinned-CPU record instead of reviving it."""
         assert (
             self._pinned(
                 monkeypatch,
@@ -2116,7 +2052,6 @@ class TestAFailedGpuPinIsNotADeliberateCpuChoice:
         assert stack_mod._expected_torch_flavor_was_pinned("cpu") is True
 
     def test_an_authoritative_url_silences_a_stale_family(self, monkeypatch):
-        """A URL that names no flavor must not inherit a stale family, or CPU is recorded as deliberate."""
         assert (
             self._pinned(
                 monkeypatch,
@@ -2142,7 +2077,6 @@ class TestAFailedGpuPinIsNotADeliberateCpuChoice:
         )
 
     def test_the_provenance_check_reads_the_family_only_through_the_shared_resolver(self):
-        """One read of the pair, so the precedence cannot be bypassed by a second one."""
         body = inspect.getsource(stack_mod._expected_torch_flavor_was_pinned)
         assert "UNSLOTH_TORCH_INDEX_FAMILY" not in body, (
             "the family has to come through _explicit_torch_index_family(), which applies "
@@ -2155,8 +2089,7 @@ class TestAFailedGpuPinIsNotADeliberateCpuChoice:
 
 
 class TestTheWindowsXpuTritonSwapReachesADirectRun:
-    """setup.ps1 performs the swap after this script exits; a direct run has no such
-    postlude, and the core install pulls triton-windows over torch's XPU triton."""
+    """setup.ps1 swaps triton after this script exits; a direct run has no such step."""
 
     def test_the_handover_variable_gates_it(self):
         source = inspect.getsource(stack_mod._ensure_xpu_triton)
@@ -2176,8 +2109,6 @@ class TestTheWindowsXpuTritonSwapReachesADirectRun:
 
 
 class TestTheDelegatedRocmRepairKeepsTheArm64Exception:
-    """The Windows ROCm install drops torchaudio on arm64, which has no win_arm64 wheel."""
-
     def test_the_windows_rocm_install_drops_torchaudio_on_arm64(self):
         source = inspect.getsource(stack_mod._ensure_rocm_torch)
         block = source[source.index("_windows_rocm_torch_pkg_specs_for(") :][:1200]
@@ -2196,8 +2127,6 @@ class TestTheDelegatedRocmRepairKeepsTheArm64Exception:
 
 
 class TestADefinitiveImportFailureIsNotADriverHang:
-    """setup.ps1 must split a timeout from a definitive import failure before trusting the disk label."""
-
     _SOURCE = (PACKAGE_ROOT / "studio" / "setup.ps1").read_text(encoding = "utf-8")
 
     def test_the_probe_distinguishes_a_timeout_from_an_answer(self):
@@ -2225,8 +2154,6 @@ class TestADefinitiveImportFailureIsNotADriverHang:
 
 
 class TestARepairedTorchThatCannotImport:
-    """A torch that ran but would not import is definitive, not a reason to read version.py from disk."""
-
     def _probe(self, monkeypatch, *, ran, importable, version):
         monkeypatch.setattr(
             stack_mod,
@@ -2254,7 +2181,6 @@ class TestARepairedTorchThatCannotImport:
         assert sentinel, "falsy would be swallowed by the ambiguity branch"
 
     def test_the_update_fails_rather_than_reporting_success(self, monkeypatch):
-        """End to end: a cu124 repair whose wheel will not import must not return True."""
         lines = []
         monkeypatch.setattr(stack_mod, "IS_WINDOWS", True)
         monkeypatch.setattr(stack_mod, "IS_MACOS", False)
@@ -2287,8 +2213,6 @@ class TestARepairedTorchThatCannotImport:
 
 
 class TestACpuHandoverDoesNotDisarmTheInvariant:
-    """A cpu handover from an empty GPU probe is still enforced, and the manifest can overrule it."""
-
     def test_a_cpu_handover_is_overruled_by_a_recorded_cuda_flavor(self):
         ok, mock_pip = _run_flavor_invariant(
             expected_env = "cpu",
@@ -2351,7 +2275,6 @@ class TestACpuHandoverDoesNotDisarmTheInvariant:
         assert mock_pip.call_count == 0
 
     def test_the_enforced_tag_reaches_the_manifest(self, monkeypatch):
-        """One resolved tag feeds both the invariant and the manifest record, so the two cannot disagree."""
         monkeypatch.setenv("UNSLOTH_EXPECTED_TORCH_TAG", "cpu")
         monkeypatch.delenv("UNSLOTH_TORCH_INDEX_URL", raising = False)
         monkeypatch.setattr(stack_mod, "_RECORDED_TORCH_TAG", "cu128")
@@ -2363,8 +2286,7 @@ class TestACpuHandoverDoesNotDisarmTheInvariant:
         assert stack_mod._recordable_torch_flavor_tag(resolved) == "cu128"
 
     def test_the_driver_probe_finds_a_windows_nvidia_smi_off_path(self, monkeypatch, tmp_path):
-        """Both nvidia-smi probes must search the same Windows locations, or the family defaults to
-        cu126."""
+        """Both nvidia-smi probes must search the same Windows locations, else the family defaults to cu126."""
         program_files = tmp_path / "Program Files"
         smi = program_files / "NVIDIA Corporation" / "NVSMI" / "nvidia-smi.exe"
         smi.parent.mkdir(parents = True)
@@ -2387,14 +2309,13 @@ class TestACpuHandoverDoesNotDisarmTheInvariant:
         )
 
     def test_a_which_result_is_trusted_without_an_isfile_check(self, monkeypatch):
-        """shutil.which already proved the path runnable; an isfile check would reject bare nvidia-smi."""
+        """shutil.which already proved the path runnable; isfile would reject bare nvidia-smi."""
         monkeypatch.setattr(stack_mod, "IS_WINDOWS", False)
         monkeypatch.setattr(stack_mod.shutil, "which", lambda name, *a, **k: "nvidia-smi")
         monkeypatch.setattr(stack_mod.os.path, "isfile", lambda p: "nvidia-smi" not in str(p))
         assert stack_mod._nvidia_smi_path() == "nvidia-smi"
 
     def test_the_family_probe_walks_past_a_stale_candidate(self, monkeypatch, tmp_path):
-        """A stale nvidia-smi on PATH must not decide the family; the probe walks on to the working copy."""
         working = tmp_path / "nvidia-smi.exe"
         working.write_text("")
         monkeypatch.setattr(stack_mod, "IS_WINDOWS", False)
@@ -2421,8 +2342,6 @@ class TestACpuHandoverDoesNotDisarmTheInvariant:
         assert stack_mod._detect_cuda_torch_index_url().endswith("/cu128")
 
     def test_a_banner_without_a_gpu_does_not_decide_the_family(self, monkeypatch, tmp_path):
-        """A banner alone is not enough: nvidia-smi -L must list a GPU, or a stale copy decides the
-        family."""
         working = tmp_path / "nvidia-smi.exe"
         working.write_text("")
         monkeypatch.setattr(stack_mod, "IS_WINDOWS", False)
@@ -2513,12 +2432,12 @@ class TestACpuHandoverDoesNotDisarmTheInvariant:
         assert "def _handover_torch_flavor_tag(" in source
 
 
-# What a localized nvidia-smi writes, which -X utf8 decodes as UTF-8 (#10173).
+# A localized nvidia-smi writes GBK, which -X utf8 decodes as UTF-8 (#10173).
 _LOCALIZED_NVIDIA_SMI = (
     "import sys\n"
     "if sys.argv[1:] == ['--query-gpu=compute_cap', '--format=csv,noheader,nounits']:\n"
     "    sys.stdout.buffer.write(b'8.6\\n')\n"
-    # -L is the GPU-presence predicate; without this arm the test passes only with a real nvidia-smi.
+    # -L is the GPU-presence check; without this arm the test needs a real nvidia-smi.
     "elif sys.argv[1:] == ['-L']:\n"
     "    sys.stdout.buffer.write(b'GPU 0: NVIDIA GeForce RTX 4090 (UUID: GPU-x)\\n')\n"
     "else:\n"

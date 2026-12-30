@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""/api/inference/validate and /load must surface an actionable "install the runtime"
-message when a GGUF model's llama-server is missing, not a generic error."""
-
 import asyncio
 import importlib.util
 import unittest
@@ -56,7 +53,6 @@ class TestValidateGgufRuntimeMessage(unittest.TestCase):
         self.assertNotEqual(err.detail, "Invalid model")
 
     def test_other_runtime_errors_do_not_get_gguf_message(self):
-        # A plain RuntimeError must not get the GGUF "install the runtime" message.
         route = _load_route_module("inf_route_runtime_msg_2", "routes/inference.py")
         err = self._validate(route, "not/a-real-model", RuntimeError("totally different failure"))
         self.assertEqual(err.status_code, 400)
@@ -66,8 +62,6 @@ class TestValidateGgufRuntimeMessage(unittest.TestCase):
 
 
 class TestLoadGgufRuntimeMessage(unittest.TestCase):
-    """/api/inference/load surfaces the same message (not a 500) when the runtime is missing."""
-
     def _load(self, route, model_path, side_effect):
         request = LoadRequest(model_path = model_path)
         backend = MagicMock(active_model_name = None)  # no resident model -> reach from_identifier
@@ -100,8 +94,7 @@ class TestLoadGgufRuntimeMessage(unittest.TestCase):
 
 
 class TestLoadPathPropagatesRuntimeError(unittest.TestCase):
-    """The default (non-tensor) GGUF load raises LlamaServerNotFoundError when the runtime is
-    missing; it must reach load_model's 400 arm, not a generic 500."""
+    """The default GGUF load's LlamaServerNotFoundError must reach load_model's 400 arm, not a 500."""
 
     def test_tensor_fallback_propagates_missing_runtime(self):
         from core.inference.tensor_fallback import load_with_tensor_fallback

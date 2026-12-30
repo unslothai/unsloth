@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-// A synthetic thread with switchable mount modes, so the readiness gate can be shown passing and
-// failing in a real browser. It mirrors only the app's DOM contract, not its timing.
 
 (() => {
   const MODES = [
@@ -10,15 +8,12 @@
     "windowed",
     "windowed_no_total",
     "windowed_at_top",
-    // Looks like `windowed` at the bottom; only the completeness probe's walk to the top catches it.
     "windowed_lost_head",
-    // Keeps first and last page only; the marker check passes, the ordinals reveal the gap.
     "windowed_lost_middle",
     "windowed_flat",
     // Malformed ordinal contracts. Zero: aria-posinset is 1-based.
     "windowed_zero_ordinals",
     "windowed_duplicate_ordinals",
-    // Window index published as the thread position, the likeliest accidental bug.
     "windowed_from_one",
     // Halfway up, scrollTop jumps 600px once re-anchoring on taller rows, skipping a row.
     "windowed_anchor_jump",
@@ -112,7 +107,6 @@
           }
           list.appendChild(el);
         }
-        // Spacers keep the scroll extent equal to the whole thread.
         const above = mode === "full" || mode === "mounting" ? 0 : startIndex * ROW_PX;
         const below =
           mode === "full" || mode === "mounting"
@@ -183,7 +177,7 @@
           );
         });
       }
-      // Mirrors decideThreadCopy in thread-copy-from-store.ts with real Selection semantics.
+      // Mirrors decideThreadCopy in thread-copy-from-store.ts.
       if (opts.copyFromStore) {
         viewport.addEventListener("copy", (event) => {
           const selection = window.getSelection();

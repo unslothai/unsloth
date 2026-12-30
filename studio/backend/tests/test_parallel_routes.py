@@ -91,8 +91,14 @@ def test_plan_reports_a_refusal_inline(client, spoof):
     assert body["requested_mode"] == "ddp" and body["mode"] == "single"
 
 
-def _request(mode, spec = None):
-    return types.SimpleNamespace(parallel_mode = mode, parallel_spec = spec)
+def _request(
+    mode,
+    spec = None,
+    row_sharded = False,
+):
+    return types.SimpleNamespace(
+        parallel_mode = mode, parallel_spec = spec, fsdp2_row_sharded_embedding = row_sharded
+    )
 
 
 def _kwargs():
@@ -111,6 +117,36 @@ def test_start_plan_step_pins_gpus_and_spec(spoof):
     assert kwargs["parallel"]["spec"] == "dp=2" and kwargs["gpu_ids"] == [0, 1]
     # Rank r runs on the r-th id of the mask the worker writes, which is parallel.gpu_ids.
     assert kwargs["parallel"]["gpu_ids"] == kwargs["gpu_ids"]
+
+
+@pytest.mark.parametrize(
+    "need, mode, offload, sent",
+    [
+        (20.0, "fsdp2", "auto", 0),  # 11 GB sharded fits each GPU: nothing to stream
+        (40.0, "fsdp2", "auto", "auto"),
+        (20.0, "fsdp2", 4, 4),
+        (20.0, "tp", "auto", "auto"),
+    ],
+)
+def test_start_plan_step_sends_offload_layers(spoof, monkeypatch, need, mode, offload, sent):
+    monkeypatch.setattr(
+        parallel_plan, "offload_axes", lambda: ["cp", "dp", "ep", "fsdp", "pp", "tp"]
+    )
+    spoof["need"] = need
+    kwargs = {**_kwargs(), "offload_layers": offload}
+    asyncio.run(training_routes._plan_parallel_training(_request(mode), kwargs, None))
+    assert kwargs["parallel"]["mode"] == mode and kwargs["offload_layers"] == sent, kwargs
+
+
+@pytest.mark.parametrize(
+    "budget", [{"offload_vram_gb": 6.0}, {"offload_vram_gb_per_device": [None, 6.0]}]
+)
+def test_start_plan_step_keeps_auto_with_a_vram_budget(spoof, monkeypatch, budget):
+    monkeypatch.setattr(parallel_plan, "offload_axes", lambda: ["dp", "fsdp"])
+    spoof["need"] = 20.0
+    kwargs = {**_kwargs(), "offload_layers": "auto", **budget}
+    asyncio.run(training_routes._plan_parallel_training(_request("fsdp2"), kwargs, None))
+    assert kwargs["offload_layers"] == "auto", kwargs
 
 
 def test_start_plan_step_refuses_with_400(spoof):
@@ -153,3 +189,36 @@ def test_unnarrowable_mask_reports_gpu_ids_in_rank_order(spoof, monkeypatch, ord
     kwargs = _kwargs()
     asyncio.run(training_routes._plan_parallel_training(_request("ddp"), kwargs, None))
     assert kwargs["parallel"]["gpu_ids"] == expected and kwargs["gpu_ids"] is None
+
+
+@pytest.mark.parametrize(
+    "mode, row_sharded, expected",
+    [("fsdp2", True, "1"), ("fsdp2", False, None), ("ddp", True, None)],
+)
+def test_row_sharded_embedding_reaches_the_rank_env_only_for_fsdp2(
+    spoof, mode, row_sharded, expected
+):
+    from core.training.parallel_launch import _PLAN_ENV, ROW_SHARDED_EMBEDDING_ENV
+
+    kwargs = _kwargs()
+    asyncio.run(
+        training_routes._plan_parallel_training(
+            _request(mode, row_sharded = row_sharded), kwargs, None
+        )
+    )
+    assert kwargs["parallel"]["mode"] == mode
+    assert (kwargs["parallel"].get("env") or {}).get(ROW_SHARDED_EMBEDDING_ENV) == expected
+    assert ROW_SHARDED_EMBEDDING_ENV in _PLAN_ENV
+
+
+def test_row_sharded_embedding_defaults_off_and_names_cores_env():
+    from pathlib import Path
+
+    from core.training.parallel_launch import ROW_SHARDED_EMBEDDING_ENV
+    from models.training import TrainingStartRequest
+
+    assert TrainingStartRequest.model_fields["fsdp2_row_sharded_embedding"].default is False
+    core = Path(__file__).resolve().parents[3] / "unsloth" / "models" / "fsdp2_row_embedding.py"
+    source = core.read_text(encoding = "utf-8")
+    assert f'ROW_SHARDED_ENV = "{ROW_SHARDED_EMBEDDING_ENV}"' in source
+    assert 'os.environ.get(ROW_SHARDED_ENV, "0")' in source

@@ -653,7 +653,12 @@ def _prequant_dir(root, name, scheme):
     return folder
 
 
-def _checkpoint_route_calls(image_path, video_path, monkeypatch):
+def _checkpoint_route_calls(
+    image_path,
+    video_path,
+    monkeypatch,
+    filename = None,
+):
     from models.inference import DiffusionLoadRequest, VideoLoadRequest
     from routes import inference as image_routes
     from routes import video as video_routes
@@ -662,13 +667,14 @@ def _checkpoint_route_calls(image_path, video_path, monkeypatch):
     monkeypatch.setattr(video_routes.account_access, "managed_account", lambda: False)
     monkeypatch.setattr(image_routes.account_access, "require_idle_other_accounts", lambda: None)
     monkeypatch.setattr(video_routes.account_access, "require_idle_other_accounts", lambda: None)
-    image = DiffusionLoadRequest(model_path = image_path)
-    video = VideoLoadRequest(model_path = video_path)
+    image = DiffusionLoadRequest(model_path = image_path, gguf_filename = filename)
+    video = VideoLoadRequest(model_path = video_path, gguf_filename = filename)
+    picked = {"user_initiated": True} if filename else {}
     return [
         lambda: image_routes.diffusion_download_plan(image, current_subject = "u"),
-        lambda: image_routes.load_diffusion_model_gated(image, "u"),
+        lambda: image_routes.load_diffusion_model_gated(image, "u", **picked),
         lambda: video_routes.video_download_plan(video, current_subject = "u"),
-        lambda: video_routes.load_video_model_gated(video, "u"),
+        lambda: video_routes.load_video_model_gated(video, "u", **picked),
     ]
 
 
@@ -788,3 +794,137 @@ def test_enabled_an_nvfp4_checkpoint_as_the_model_proceeds(tmp_path, monkeypatch
     with pytest.raises(RuntimeError, match = "reached the backend"):
         _run(calls[0]())
     assert reached == [True]
+
+
+def _makers_file(path):
+    """One layer as the makers store it: packed blocks beside a ``comfy_quant`` record."""
+    import torch
+    from safetensors.torch import save_file
+
+    save_file(
+        {
+            "a.weight": torch.zeros((128, 32), dtype = torch.uint8),
+            "a.weight_scale": torch.zeros((128, 4), dtype = torch.uint8),
+            "a.weight_scale_2": torch.tensor(0.01),
+            "a.comfy_quant": torch.tensor(list(b'{"format":"nvfp4"}'), dtype = torch.uint8),
+        },
+        str(path),
+    )
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_the_makers_nvfp4_files_pass_the_switch(tmp_path, monkeypatch, cached):
+    """An older card gets the INT8 file of the same model, a Blackwell card opens the file itself."""
+    from core.inference import diffusion_nvfp4_route as route
+    from core.inference import diffusion_prequant as dpq
+
+    for media, repo, name, base in route._VENDOR_NVFP4_FILES:
+        name = name.rsplit("/", 1)[-1]
+        if cached:
+            snap = tmp_path / repo.replace("/", "--")
+            snap.mkdir()
+            _makers_file(snap / name)
+            monkeypatch.setattr(dpq, "_cached_snapshot_dirs", lambda repo, snap = snap: [str(snap)])
+        for filename in (name, None) if repo.lower().endswith("-nvfp4") else (name,):
+            flag.refuse_disabled_nvfp4_checkpoint(repo, None, filename)
+            pick = dict(media = media, model_path = repo, gguf_filename = filename)
+            older = route.plan_nvfp4_route(**pick, profile = route.DeviceProfile("nvidia", ((8, 9),)))
+            assert older.updates["model_path"] == base
+            assert older.updates["transformer_quant"] == "int8"
+            assert (
+                route.plan_nvfp4_route(**pick, profile = route.DeviceProfile("nvidia", ((12, 0),)))
+                is None
+            )
+
+
+def test_a_makers_file_reaches_the_backend_through_every_route(tmp_path, monkeypatch):
+    reached = []
+
+    def _stop(*args, **kwargs):
+        reached.append(True)
+        raise RuntimeError("reached the backend")
+
+    monkeypatch.setattr("core.inference.diffusion.get_diffusion_backend", _stop)
+    folder = tmp_path / "klein-nvfp4"
+    folder.mkdir()
+    _makers_file(folder / "flux-2-klein-4b-nvfp4.safetensors")
+    for path in ("black-forest-labs/FLUX.2-klein-4b-nvfp4", "someone/klein-nvfp4", str(folder)):
+        calls = _checkpoint_route_calls(path, path, monkeypatch)
+        with pytest.raises(RuntimeError, match = "reached the backend"):
+            _run(calls[0]())
+    assert len(reached) == 3
+
+
+def test_only_the_picked_file_of_a_folder_is_judged(tmp_path, monkeypatch):
+    from core.inference import diffusion_prequant as dpq
+
+    folder = _prequant_dir(tmp_path, "models", "nvfp4")
+    _prequant_dir(tmp_path, "other", "fp8")
+    (tmp_path / "other" / "model.safetensors").rename(folder / "z-fp8.safetensors")
+    monkeypatch.setattr(dpq, "_cached_snapshot_dirs", lambda repo: [str(folder)])
+    for path in (str(folder), "someone/several-files"):
+        flag.refuse_disabled_nvfp4_checkpoint(path, None, "z-fp8.safetensors")
+        with pytest.raises(ValueError, match = DISABLED):
+            flag.refuse_disabled_nvfp4_checkpoint(path, None, "model.safetensors")
+
+
+def test_a_mirror_of_an_unsloth_file_is_refused_before_its_download(monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    from core.inference.diffusion_prequant import PREQUANT_FORMAT
+    from core.inference.prequant_safetensors import UNSLOTH_FORMAT_KEY, UNSLOTH_METADATA_KEY
+    from fastapi import HTTPException
+
+    asked = []
+
+    def _header(
+        self,
+        repo,
+        name,
+        token = None,
+    ):
+        asked.append(token)
+        stated = {UNSLOTH_FORMAT_KEY: PREQUANT_FORMAT}
+        stated[UNSLOTH_METADATA_KEY] = json.dumps({"scheme": "nvfp4"})
+        return SimpleNamespace(metadata = stated, tensors = {})
+
+    monkeypatch.setattr("huggingface_hub.HfApi.parse_safetensors_file_metadata", _header)
+    repo, name = "someone/z-image-mirror-nvfp4", "z-image-turbo.safetensors"
+    for call in _checkpoint_route_calls(repo, repo, monkeypatch, filename = name):
+        with pytest.raises(HTTPException) as exc:
+            _run(call())
+        assert (exc.value.status_code, exc.value.detail) == (
+            400,
+            flag.nvfp4_checkpoint_disabled_message(),
+        )
+    assert asked
+    asked.clear()
+    flag.refuse_disabled_nvfp4_checkpoint("someone/other-nvfp4", None, name)
+    assert not asked, "a load that may only read the cache asks the Hub nothing"
+
+
+def test_the_loader_gives_an_unsloth_file_the_same_refusal(tmp_path, monkeypatch):
+    from core.inference.diffusion_comfy_quant import refuse_comfy_quant
+
+    path = str(_prequant_dir(tmp_path, "renamed", "nvfp4") / "model.safetensors")
+    with pytest.raises(ValueError) as exc:
+        refuse_comfy_quant(path)
+    assert str(exc.value) == flag.nvfp4_checkpoint_disabled_message()
+    _enable(monkeypatch)
+    refuse_comfy_quant(path)
+
+
+def test_enabled_a_prequant_folder_named_nvfp4_is_still_routed(tmp_path, monkeypatch):
+    from core.inference import diffusion_nvfp4_route as route
+
+    _enable(monkeypatch)
+    folder = tmp_path / "klein-nvfp4"
+    folder.mkdir()
+    _makers_file(folder / "a.safetensors")
+    got = route.plan_nvfp4_route(
+        model_path = "Tongyi-MAI/Z-Image-Turbo",
+        transformer_prequant_path = str(folder),
+        profile = route.DeviceProfile("nvidia", ((8, 9),)),
+    )
+    assert got.updates == {"transformer_prequant_path": None, "transformer_quant": "int8"}

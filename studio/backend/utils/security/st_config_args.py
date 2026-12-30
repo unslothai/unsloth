@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A sentence-transformers model's own sentence_bert_config.json feeds model_args / config_args /
-tokenizer_args into from_pretrained. The keys refused here run code from the repo (an unrestricted
-torch.load of its pickle, a Hub kernel import) or reach outside it; the caller's kwargs still can set
-them. Same rule as unsloth/models/sentence_transformer.py. install() is idempotent."""
+"""Repo-config keys that run code or escape the repo are refused; the caller's kwargs can still set them."""
 
 from __future__ import annotations
 
@@ -14,6 +11,7 @@ import re
 
 logger = logging.getLogger(__name__)
 
+# Same list as _ST_CONFIG_REFUSED_ARGS in unsloth/models/sentence_transformer.py.
 _REFUSED_ARGS = frozenset(
     {
         "weights_only",

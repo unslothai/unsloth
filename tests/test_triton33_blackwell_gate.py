@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Triton < 3.3 aborts the process lowering tl.dot for sm_100 / sm_120 (CPU: capability and version faked)."""
-
 import pytest
 import torch
 
@@ -12,6 +10,8 @@ SL = pytest.importorskip("unsloth.kernels.rocm_skinny_linear")
 
 def _fake(monkeypatch, cap):
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: cap)
+    # Otherwise ROCm torch refuses int8 before reading the faked capability.
+    monkeypatch.setattr(IL, "is_rocm_torch", lambda *a, **k: False)
 
 
 @pytest.mark.skipif(IL.triton is None, reason = "needs Triton")
@@ -54,7 +54,7 @@ def test_skinny_all_blackwell_needs_triton_3_3(monkeypatch, cap, version, expect
     assert SL.skinny_linear_supported(torch.device("cuda", 0)) is expected
 
 
-# Triton 3.3.0 (pinned by the torch 2.7.0 wheel) admits sm_100 but still fails the tl.dot build for sm_110 / sm_12x.
+# Triton 3.3.0 (torch 2.7.0 wheel) admits sm_100 but fails the tl.dot build for sm_110 / sm_12x.
 @pytest.mark.skipif(IL.triton is None, reason = "needs Triton")
 @pytest.mark.parametrize(
     "cap,version,refused",

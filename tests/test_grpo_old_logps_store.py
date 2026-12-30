@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO num_iterations > 1: pi_old comes from the first loss pass over each micro-batch, not a second
-no-grad forward over the generation batch, and the later iterations reuse it."""
-
 from __future__ import annotations
 
 import ast
@@ -71,8 +68,6 @@ def _first_pass_inside_one_optimizer_step(
     num_iterations,
     generations = 6,
 ):
-    """Brute force over TRL's schedule: every generation starts on an optimizer step and its first pass
-    over every micro-batch ends before the next one, so that pass scores the rollout weights."""
     generate_every = spg * num_iterations
     for start in range(0, generations * generate_every, generate_every):
         if start % ga != 0:
@@ -97,7 +92,6 @@ def test_gate_is_exactly_the_aligned_multi_iteration_schedule(
     gates = _gates()
     trainer = _trainer(ga, spg, num_iterations, use_vllm = vllm_is, correction = vllm_is)
     store = gates["_unsloth_grpo_old_logps_store"](trainer)
-    # TRL already leaves pi_old None when every iteration sits in one optimizer step.
     trl_skips = ga % (spg * num_iterations) == 0
     expected = (
         num_iterations > 1
@@ -105,7 +99,6 @@ def test_gate_is_exactly_the_aligned_multi_iteration_schedule(
         and _first_pass_inside_one_optimizer_step(ga, spg, num_iterations)
     )
     assert store is expected
-    # Never both: the single-iteration skip owns the aligned case.
     assert not (store and gates["_unsloth_grpo_old_logps_from_new"](trainer))
 
 
@@ -322,14 +315,13 @@ def test_first_pass_keeps_pi_old_and_later_passes_reuse_it():
     compute_loss = _compute_loss(zoo)
     trainer = _loss_trainer()
     inputs = _buffered()
-    for _ in range(3):  # num_iterations = 3 over one buffered micro-batch
+    for _ in range(3):
         compute_loss(trainer, trainer.model, inputs)
     first, second, third = zoo.calls
     assert first["old"] is None
     assert (
         first["kwargs"]["old_logps_from_new"] is True and first["kwargs"]["store_old_logps"] is True
     )
-    # Iteration 1: pi_old is the scored policy itself, so the ratio is exactly 1.
     assert torch.equal(
         torch.exp(first["new"] - first["new"].detach()), torch.ones(B, C, dtype = torch.float64)
     )

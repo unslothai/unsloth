@@ -5,13 +5,16 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { useT } from "@/i18n";
+import { cn } from "@/lib/utils";
 import { type KeyboardEvent, useEffect, useState } from "react";
 import {
+  AUTO_SWITCH_UPDATED_EVENT,
   type OpenAIAutoSwitchSettings,
   type OpenAIAutoSwitchUpdate,
   loadOpenAIAutoSwitchSettings,
   updateOpenAIAutoSwitchSettings,
 } from "../api/openai-auto-switch";
+import { useServerSetting } from "../hooks/use-server-setting";
 import { SettingsRow } from "./settings-row";
 import { SettingsSection } from "./settings-section";
 
@@ -109,35 +112,14 @@ export function MediaIdleUnloadSetting({
   residencyKey,
 }: { residencyKey?: unknown }) {
   const t = useT();
-  const [settings, setSettings] = useState<OpenAIAutoSwitchSettings | null>(
-    null,
-  );
-  const [draft, setDraft] = useState("0");
-  const [error, setError] = useState<string | null>(null);
-  const [isSaving, setIsSaving] = useState(false);
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: residencyKey only triggers the re-read
-  useEffect(() => {
-    let cancelled = false;
-    void loadOpenAIAutoSwitchSettings()
-      .then((loaded) => {
-        if (cancelled) return;
-        setSettings(loaded);
-        setDraft(String(loaded.mediaAutoUnloadIdleSeconds));
-        setError(null);
-      })
-      .catch((loadError) => {
-        if (cancelled) return;
-        setError(
-          loadError instanceof Error
-            ? loadError.message
-            : t("settings.general.modelAutoSwitch.loadError"),
-        );
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [t, residencyKey]);
+  const { settings, error, setError, saving, save } = useServerSetting({
+    reloadKey: residencyKey,
+    load: loadOpenAIAutoSwitchSettings,
+    loadError: t("settings.general.modelAutoSwitch.loadError"),
+    saveError: t("settings.general.modelAutoSwitch.saveError"),
+  });
+  const [edit, setEdit] = useState<string | null>(null);
+  const draft = edit ?? String(settings?.mediaAutoUnloadIdleSeconds ?? 0);
 
   const handleSave = async () => {
     const mediaAutoUnloadIdleSeconds = parseIdleSeconds(draft);
@@ -145,39 +127,25 @@ export function MediaIdleUnloadSetting({
       setError(t("settings.general.modelAutoSwitch.idleError"));
       return;
     }
-    setIsSaving(true);
-    setError(null);
-    try {
-      const saved = await updateOpenAIAutoSwitchSettings({
-        mediaAutoUnloadIdleSeconds,
-      });
-      setSettings(saved);
-      setDraft(String(saved.mediaAutoUnloadIdleSeconds));
-    } catch (saveError) {
-      setError(
-        saveError instanceof Error
-          ? saveError.message
-          : t("settings.general.modelAutoSwitch.saveError"),
-      );
-    } finally {
-      setIsSaving(false);
-    }
+    const saved = await save(() =>
+      updateOpenAIAutoSwitchSettings({ mediaAutoUnloadIdleSeconds }),
+    );
+    if (saved) setEdit(null);
   };
 
   return (
     <MediaIdleUnloadRow
       draftSeconds={draft}
-      onDraftChange={setDraft}
+      onDraftChange={setEdit}
       onSave={() => void handleSave()}
       settings={settings}
-      isSaving={isSaving}
+      isSaving={saving}
       error={error}
     />
   );
 }
 
 // Also shown in the Images / Video API section; each copy reloads when the other saves.
-const AUTO_SWITCH_UPDATED_EVENT = "unsloth-auto-switch-updated";
 
 export function MediaAutoSwitchRow() {
   const t = useT();
@@ -246,12 +214,16 @@ export function MediaAutoSwitchRow() {
   );
 }
 
-export function ModelAutoSwitchSection() {
+// `compact`: the API monitor's copy, which sits under its own "Multiple models" row, so no heading.
+export function ModelAutoSwitchSection({
+  compact = false,
+}: { compact?: boolean } = {}) {
   const t = useT();
   const [settings, setSettings] = useState<OpenAIAutoSwitchSettings | null>(
     null,
   );
-  const [draftIdleSeconds, setDraftIdleSeconds] = useState("0");
+  const [idleEdit, setIdleEdit] = useState<string | null>(null);
+  const draftIdleSeconds = idleEdit ?? String(settings?.autoUnloadIdleSeconds ?? 0);
   const [error, setError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
@@ -261,7 +233,6 @@ export function ModelAutoSwitchSection() {
       .then((loaded) => {
         if (cancelled) return;
         setSettings(loaded);
-        setDraftIdleSeconds(String(loaded.autoUnloadIdleSeconds));
         setError(null);
       })
       .catch((loadError) => {
@@ -297,7 +268,7 @@ export function ModelAutoSwitchSection() {
       setSettings(saved);
       window.dispatchEvent(new Event(AUTO_SWITCH_UPDATED_EVENT));
       if (syncDraft) {
-        setDraftIdleSeconds(String(saved.autoUnloadIdleSeconds));
+        setIdleEdit(null);
       }
     } catch (saveError) {
       setError(
@@ -365,9 +336,14 @@ export function ModelAutoSwitchSection() {
   };
 
   const idleDisabled = !settings?.enabled || isSaving;
+  const idleDirty =
+    settings !== null && parseIdleSeconds(draftIdleSeconds) !== settings.autoUnloadIdleSeconds;
 
   return (
-    <SettingsSection title={t("settings.general.modelAutoSwitch.sectionTitle")}>
+    <SettingsSection
+      title={t("settings.general.modelAutoSwitch.sectionTitle")}
+      hideHeading={compact}
+    >
       <SettingsRow
         label={t("settings.general.modelAutoSwitch.enable")}
         description={t("settings.general.modelAutoSwitch.enableDescription")}
@@ -419,7 +395,7 @@ export function ModelAutoSwitchSection() {
         }
       >
         <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1.5">
+          <div className={cn("flex items-center gap-1.5", compact && "relative")}>
             <Input
               type="number"
               min={0}
@@ -429,20 +405,32 @@ export function ModelAutoSwitchSection() {
                 "settings.general.modelAutoSwitch.idleSecondsAriaLabel",
               )}
               disabled={idleDisabled}
-              onChange={(event) => setDraftIdleSeconds(event.target.value)}
+              onChange={(event) => {
+                const value = event.target.value;
+                setIdleEdit(value === String(settings?.autoUnloadIdleSeconds) ? null : value);
+              }}
               onKeyDown={saveOnEnter(handleSaveIdle, idleDisabled)}
-              className="h-control w-24"
+              className={cn("h-control w-24", compact && "pr-7")}
             />
-            <span className="text-xs font-medium text-muted-foreground">s</span>
+            <span
+              className={cn(
+                "text-xs font-medium text-muted-foreground",
+                compact && "pointer-events-none absolute right-3",
+              )}
+            >
+              s
+            </span>
           </div>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={idleDisabled}
-            onClick={handleSaveIdle}
-          >
-            {isSaving ? t("common.saving") : t("common.save")}
-          </Button>
+          {!compact || idleDirty || isSaving ? (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={idleDisabled}
+              onClick={handleSaveIdle}
+            >
+              {isSaving ? t("common.saving") : t("common.save")}
+            </Button>
+          ) : null}
         </div>
       </SettingsRow>
       <SettingsRow

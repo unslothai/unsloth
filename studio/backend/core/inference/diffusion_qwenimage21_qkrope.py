@@ -436,6 +436,7 @@ def _check(device: Any, dtype: Any) -> dict:
                     "exact": False,
                     "fusion": fusion,
                     "why": f"{type(exc).__name__}: {exc}"[:200],
+                    "error": True,  # never persisted
                 }
             for name, a, b in zip("qkv", got, ref):
                 if tuple(a.shape) != tuple(b.shape) or not torch.equal(a, b):
@@ -456,6 +457,42 @@ def _capturing(device: Any) -> bool:
         return True
 
 
+# Bump when the check changes in a way the source digest does not see.
+_PERSIST_VERSION = 1
+
+
+def _store() -> Any:
+    from .diffusion_probe_cache import CardStore
+    return CardStore(
+        "qwenimage21_qkrope",
+        ("diffusion_qwenimage21_qkrope.py", "diffusion_qwenimage21_rope.py"),
+        extra = lambda: {"version": _PERSIST_VERSION},
+    )
+
+
+# ``_check`` verdicts per card across processes (card, driver, torch, Triton, env and both files in the key).
+_STORE = _store()
+
+
+def _stored(index: int, dtype: Any) -> Optional[dict]:
+    found = _STORE.get(index, str(dtype).replace("torch.", ""))
+    if not isinstance(found, dict) or not isinstance(found.get("exact"), bool):
+        return None
+    fusion = found.get("fusion")
+    if fusion is not None and not (
+        isinstance(fusion, list) and all(isinstance(f, str) for f in fusion)
+    ):
+        return None
+    if found["exact"] and fusion is None:
+        return None
+    return {
+        "exact": found["exact"],
+        "fusion": None if fusion is None else tuple(fusion),
+        "why": str(found.get("why") or ""),
+        "persisted": True,
+    }
+
+
 def verdict(device: Any, dtype: Any) -> Optional[dict]:
     import torch
 
@@ -470,9 +507,23 @@ def verdict(device: Any, dtype: Any) -> Optional[dict]:
     with _LOCK:
         found = _VERDICTS.get(key)
         if found is None:
+            found = _stored(int(index), dtype)
+        if found is None:
             try:
                 with torch.no_grad(), torch.inference_mode(False), torch.cuda.device(dev):
                     found = _check(dev, dtype)
+                if not found.get("error"):
+                    _STORE.put(
+                        int(index),
+                        str(dtype).replace("torch.", ""),
+                        {
+                            "exact": bool(found.get("exact")),
+                            "fusion": None
+                            if found.get("fusion") is None
+                            else list(found["fusion"]),
+                            "why": str(found.get("why") or "")[:200],
+                        },
+                    )
             except torch.OutOfMemoryError:
                 return None
             except Exception as exc:  # noqa: BLE001
@@ -481,7 +532,7 @@ def verdict(device: Any, dtype: Any) -> Optional[dict]:
                     "fusion": None,
                     "why": f"{type(exc).__name__}: {exc}"[:200],
                 }
-            _VERDICTS[key] = found
+        _VERDICTS[key] = found
     return found
 
 

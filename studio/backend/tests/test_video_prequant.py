@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pre-quantized denoiser route; refusals sit before the diffusers check, so no diffusers needed."""
+"""Refusals sit before the diffusers check, so no diffusers is needed."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ def _shared_setup_1():
 
 @pytest.fixture(autouse = True)
 def _assume_the_restricted_load_is_available(monkeypatch):
-    """Stubs torchao availability so planning tests do not depend on this host's torchao install."""
+    """Stubbed so planning tests do not depend on this host's torchao install."""
     import core.inference.diffusion_prequant as _pq
 
     monkeypatch.setattr(
@@ -129,7 +129,6 @@ def test_h3_int8_keeps_the_plain_denoiser_as_its_fallback():
 
 
 def _h3_with_only_the_pt_cached(monkeypatch):
-    """The H3 int8 source with only its declared ConvRot .pt in the HF cache."""
     import os
 
     import huggingface_hub
@@ -153,7 +152,6 @@ def _h3_with_only_the_pt_cached(monkeypatch):
 
 
 def test_the_h3_primary_name_is_what_memory_planning_credits(monkeypatch):
-    # Offline the load can only use what is on disk, so the cached .pt is what it resolves to.
     # Pinned offline: online, the answer depends on whether the Hub has the .safetensors twin.
     src, seen = _h3_with_only_the_pt_cached(monkeypatch)
     assert cached_checkpoint_path(src, online = False) == "/cache/blobs/h3"
@@ -164,8 +162,7 @@ def test_the_h3_primary_name_is_what_memory_planning_credits(monkeypatch):
 def test_online_the_cached_h3_pt_counts_only_once_its_safetensors_twin_is_known_absent(
     monkeypatch, twin_absent
 ):
-    # Online, an uncached .safetensors ahead of the .pt is what the load downloads unless the Hub
-    # is known not to have it, so the cached .pt is credited only then.
+    # Online, the cached .pt counts only if the Hub is known not to have the .safetensors twin.
     from core.inference import diffusion_prequant as pq
 
     src, _ = _h3_with_only_the_pt_cached(monkeypatch)
@@ -204,7 +201,6 @@ def test_a_task_specific_row_beats_the_task_agnostic_one():
 
 
 def test_a_task_specific_artifact_gets_no_filename_fallback():
-    # Another partition's denoiser would be wrong; only this artifact's two containers are tried.
     fam = _fam(
         prequant_repos = (("int8", "unsloth/Test-FP8"),),
         prequant_filenames = (
@@ -283,8 +279,7 @@ def test_h3_keyframe_and_text_only_resolve_exactly_what_they_resolved_before(tas
 
 
 def test_the_h3_partition_task_matches_the_reference_workflow_name():
-    # The registry spells the task as a literal to stay import-free; pin it to the constant the
-    # loader and the download planner branch on, so the two cannot drift apart silently.
+    # The registry spells the task as a literal to stay import-free; pin it to the constant.
     from core.inference.video_minimax_h3 import H3_TASK_REFERENCES
     fam = detect_video_family("MiniMaxAI/MiniMax-H3")
     assert fam.prequant_partition_tasks == (H3_TASK_REFERENCES,)
@@ -330,7 +325,7 @@ def test_a_modular_family_refuses_a_single_file_load_before_anything_downloads()
     with pytest.raises(ValueError) as excinfo:
         backend.validate_load_request(
             "MiniMaxAI/MiniMax-H3",
-            # A ComfyUI-quantized denoiser file is the one H3 single file Studio loads; anything else is refused.
+            # A ComfyUI-quantized denoiser file is the one H3 single file Studio loads.
             gguf_filename = "qwen3vl_32b_minimax_h3_bf16.safetensors",
             model_kind = "single_file",
         )
@@ -370,7 +365,6 @@ def test_auto_is_never_refused():
 
 
 def _forced_target(device):
-    """Forced diffusion target on device so a device-keyed refusal runs without that hardware."""
     from core.inference.diffusion_device import DiffusionDeviceTarget
     return lambda: DiffusionDeviceTarget(
         device = device,
@@ -385,7 +379,7 @@ def _forced_target(device):
 
 
 def test_the_modular_pipeline_is_refused_on_metal(monkeypatch):
-    # Refuse MPS before the ~145 GB download: auto CPU offload needs mem_get_info, torch.mps lacks it.
+    # Refuse MPS before the download: auto CPU offload needs mem_get_info, torch.mps lacks it.
     monkeypatch.setattr(
         "core.inference.video.resolve_diffusion_device_target", _forced_target("mps")
     )
@@ -495,7 +489,6 @@ def test_pinning_unhooks_the_denoiser_and_places_it():
 
 
 def test_pinning_still_places_the_module_when_the_manager_is_unrecognisable():
-    """Best-effort on the hook surgery: an unmanaged module must still end up on the device."""
     from core.inference.diffusion_prequant import pin_prequantized_module
 
     transformer = _FakeModule()
@@ -522,7 +515,6 @@ def test_an_unset_denoiser_request_keeps_the_released_weights():
 
 
 def test_the_dense_denoiser_is_pinned_only_when_it_actually_fits():
-    """Pin the dense denoiser only when it fits: an optimisation, so the fit check stays conservative."""
     import torch
 
     from core.inference.video import _h3_dense_denoiser_resident_bytes
@@ -571,7 +563,6 @@ def test_the_dense_denoiser_is_pinned_only_when_it_actually_fits():
 
 
 def test_the_pin_decision_itself_refuses_a_card_that_cannot_hold_it():
-    """The pin comparison is asserted on its own: getting it wrong is an OOM, not a slow generation."""
     from core.inference.video import _h3_dense_denoiser_fits
 
     sizes = (66_300_000_000, 33_000_000_000)
@@ -586,7 +577,6 @@ def test_the_pin_decision_itself_refuses_a_card_that_cannot_hold_it():
 
 
 def test_the_released_conditioner_is_reachable_through_the_load_api():
-    """none/off must survive both request gates, or the released bf16 conditioner is unreachable."""
     from pydantic import ValidationError
 
     from core.inference.diffusion_precision import normalize_te_quant
@@ -608,10 +598,7 @@ def test_the_released_conditioner_is_reachable_through_the_load_api():
 
 
 def test_the_opt_out_spellings_reach_the_h3_tri_state():
-    """Reaching the model is only useful if the tri-state then reads them as the dense pin rather
-    than folding them into the unset branch that takes the hosted checkpoint."""
     from core.inference.video import _h3_precision_pinned_dense, _h3_precision_unset
-
     for opt_out in ("none", "off", "OFF", " none "):
         assert _h3_precision_pinned_dense(opt_out) is True
         assert _h3_precision_unset(opt_out) is False
@@ -621,7 +608,6 @@ def test_the_opt_out_spellings_reach_the_h3_tri_state():
 
 
 def test_speed_off_declines_the_dense_pin_but_never_the_prequantized_one():
-    """speed=off declines the dense pin but never the pre-quantized one, which torchao needs."""
     import ast
     import inspect
     import textwrap
@@ -653,7 +639,6 @@ def test_speed_off_declines_the_dense_pin_but_never_the_prequantized_one():
 
 
 def test_the_dense_placement_is_fenced_on_the_load_token():
-    """Fence the dense placement on the load token before placing, so a superseded worker stops."""
     import ast
     import inspect
     import textwrap
@@ -672,8 +657,8 @@ def test_the_dense_placement_is_fenced_on_the_load_token():
         and isinstance(n.ctx, ast.Load)
     )
     fence = _line(
-        lambda n: isinstance(n, ast.Compare)
-        and "_load_token" in ast.dump(n)
+        lambda n: isinstance(n, ast.Call)
+        and getattr(n.func, "id", None) == "stop_check"
         and n.lineno > load_components
     )
     placement = _line(
@@ -690,7 +675,6 @@ def _h3_family():
 
 
 def test_the_planned_sizing_matches_the_measured_one_it_stands_in_for():
-    """Pre-load sizing and the post-load pin must agree exactly, except for the denoiser term."""
     import torch
 
     from core.inference.video import (
@@ -701,7 +685,7 @@ def test_the_planned_sizing_matches_the_measured_one_it_stands_in_for():
     fam = _h3_family()
 
     class _Weight:
-        """Fake weight reporting only numel, element_size and is_meta, so no real 66 GB tensor is built."""
+        """No real 66 GB tensor is built."""
 
         is_meta = False
 
@@ -733,7 +717,7 @@ def test_the_planned_sizing_matches_the_measured_one_it_stands_in_for():
 
 
 def test_auto_takes_the_hosted_denoiser_even_on_a_card_with_room_to_spare(monkeypatch):
-    """int8 is the default, not a fallback: spare VRAM is no reason to pick bf16, and int8 alters output."""
+    """int8 is the default, not a fallback: spare VRAM is no reason to pick bf16."""
     fam, torch, vid = _shared_setup_1()
     monkeypatch.setattr(vid, "_h3_auto_precision_ok", lambda target = None: True, raising = False)
     monkeypatch.setattr(vid, "_h3_free_device_bytes", lambda device: 500 * 1000**3)
@@ -753,7 +737,7 @@ def test_auto_takes_the_hosted_denoiser_even_on_a_card_with_room_to_spare(monkey
 
 
 def test_auto_takes_the_hosted_denoiser_when_the_released_one_cannot_stay_resident(monkeypatch):
-    """CPU offload blocks regional compile (194 s vs 23.7 s), so auto takes the hosted denoiser."""
+    """CPU offload blocks regional compile, so auto takes the hosted denoiser."""
     fam, torch, vid = _shared_setup_1()
     monkeypatch.setattr(vid, "_h3_auto_precision_ok", lambda target = None: True, raising = False)
     monkeypatch.setattr(vid, "_h3_free_device_bytes", lambda device: 80 * 1000**3)
@@ -814,7 +798,7 @@ def test_the_auto_fallback_is_declined_when_nothing_can_answer(monkeypatch):
 
 
 def test_an_explicit_speed_off_keeps_the_released_denoiser(monkeypatch):
-    """speed_mode=off must stay bit-exact; hosted checkpoints re-roll the sample, so decline them."""
+    """speed_mode=off must stay bit-exact; hosted checkpoints re-roll the sample."""
     fam, torch, vid = _shared_setup_1()
     monkeypatch.setattr(vid, "_h3_auto_precision_ok", lambda target = None: True, raising = False)
     monkeypatch.setattr(vid, "_h3_free_device_bytes", lambda device: 80 * 1000**3)
@@ -838,7 +822,6 @@ def test_an_explicit_speed_off_keeps_the_released_denoiser(monkeypatch):
 
 
 def test_the_automatic_substitution_needs_the_exact_base_model(monkeypatch):
-    """Auto substitution requires the exact base repo; a look-alike derivative must not lend weights."""
     fam, torch, vid = _shared_setup_1()
     monkeypatch.setattr(vid, "_h3_auto_precision_ok", lambda target = None: True, raising = False)
     monkeypatch.setattr(vid, "_h3_free_device_bytes", lambda device: 80 * 1000**3)
@@ -861,7 +844,6 @@ def test_the_automatic_substitution_needs_the_exact_base_model(monkeypatch):
 
 
 def test_auto_keeps_int8_on_every_card_size_and_lets_the_fit_pick_the_placement(monkeypatch):
-    """The fit picks placement, not precision: a small card is no reason to take bf16."""
     fam, torch, vid = _shared_setup_1()
     monkeypatch.setattr(vid, "_h3_auto_precision_ok", lambda target = None: True, raising = False)
 
@@ -883,8 +865,7 @@ def test_auto_keeps_int8_on_every_card_size_and_lets_the_fit_pick_the_placement(
 
 
 def test_without_group_offload_the_hosted_denoiser_still_has_to_fit_pinned(monkeypatch):
-    """Without group offload pinning is the only placement; where the pin does not fit, the released
-    denoiser in the rotation is the configuration that runs."""
+    """Without group offload, pinning is the only placement for the hosted denoiser."""
     import core.inference.diffusion_prequant as pq
 
     fam, torch, vid = _shared_setup_1()
@@ -915,8 +896,7 @@ def test_without_group_offload_the_hosted_denoiser_still_has_to_fit_pinned(monke
 
 
 def test_a_pinned_denoiser_is_sized_beside_the_larger_rotating_component_not_their_sum():
-    """A pinned denoiser sits beside the larger rotating part, not their sum; summing over-counts by
-    the ~11 GB VAE term and refuses pins that fit; only the whole-set-resident question sums."""
+    """A pinned denoiser sits beside the larger rotating part, not their sum."""
     import torch
 
     from core.inference.video import _h3_dense_denoiser_resident_bytes, _h3_planned_denoiser_bytes
@@ -950,7 +930,7 @@ def test_a_pinned_denoiser_is_sized_beside_the_larger_rotating_component_not_the
 
 
 def test_the_fallback_is_resolved_before_the_download_is_planned(monkeypatch):
-    """Plan the download after resolving the fallback, or the 66.3 GB dense denoiser is staged anyway."""
+    """Plan the download after resolving the fallback, or the dense denoiser is staged anyway."""
     import inspect
     import types
 
@@ -1005,7 +985,6 @@ def _h3_placement_probe(
     denoiser_gb,
     speed = "default",
 ):
-    """Drive just the placement decision: does this load install the CPU-offload rotation?"""
     from core.inference import video as vid
 
     monkeypatch.setattr(
@@ -1020,7 +999,6 @@ def _h3_placement_probe(
 
 
 def test_a_card_that_holds_everything_does_not_install_the_offload_rotation(monkeypatch):
-    """No offload rotation on a card that holds everything: it only adds host-RAM and bus traffic."""
     assert _h3_placement_probe(monkeypatch, free_gb = 183, te_gb = 40, denoiser_gb = 66) is True
 
 
@@ -1029,7 +1007,6 @@ def test_a_card_that_cannot_hold_everything_keeps_the_rotation(monkeypatch):
 
 
 def test_speed_off_keeps_the_rotation_even_on_a_card_that_could_hold_everything(monkeypatch):
-    """Resident sets trade long-clip headroom for speed; only explicit speed_mode=off keeps the rotation."""
     from core.inference import video as vid
     assert (
         _h3_placement_probe(monkeypatch, free_gb = 183, te_gb = 40, denoiser_gb = 66, speed = vid.SPEED_OFF)
@@ -1046,7 +1023,6 @@ def test_an_unreadable_card_keeps_the_rotation(monkeypatch):
 
 
 def _moe_fam(**kwargs):
-    """A dual-expert MoE family (Wan2.2-A14B's shape) hosting both experts in one repo."""
     return _fam(
         is_moe = True,
         prequant_repos = (("nvfp4", "org/test-quantized"),),
@@ -1062,7 +1038,7 @@ def test_the_components_a_family_seeds_are_its_denoisers():
 
 
 def test_the_second_expert_is_addressed_through_the_task_slot():
-    """The second expert is addressed through the task slot; nvfp4 resolves no .pt container at all."""
+    """nvfp4 resolves no .pt container at all."""
     from core.inference.video_denoiser_prequant import denoiser_prequant_sources
 
     sources = denoiser_prequant_sources(_moe_fam(), "nvfp4", "org/test-video")
@@ -1076,7 +1052,6 @@ def test_the_second_expert_is_addressed_through_the_task_slot():
 
 
 def test_every_component_or_none():
-    """Partial coverage is not coverage: every component or none."""
     from core.inference.video_denoiser_prequant import denoiser_prequant_sources
 
     single = _fam(prequant_repos = (("nvfp4", "org/test-NVFP4"),))
@@ -1093,7 +1068,6 @@ def test_every_component_or_none():
 
 
 def _stub_prequant_loader(monkeypatch, outcomes):
-    """Record every ``load_prequantized_transformer`` call and return ``outcomes`` in order."""
     import gc
     import sys
     import types
@@ -1118,7 +1092,6 @@ def _stub_prequant_loader(monkeypatch, outcomes):
 
 
 def test_seeding_loads_every_expert_into_its_own_component(monkeypatch):
-    """Seeding loads every expert into its own component, from its own config."""
     from core.inference.video_denoiser_prequant import denoiser_prequant_pipe_kwargs
 
     first, second = object(), object()
@@ -1152,7 +1125,6 @@ def test_seeding_loads_every_expert_into_its_own_component(monkeypatch):
 
 
 def test_a_second_expert_that_will_not_load_seeds_nothing(monkeypatch):
-    """A second expert that will not load seeds nothing and releases what was loaded."""
     from core.inference.video_denoiser_prequant import denoiser_prequant_pipe_kwargs
 
     calls, events = _stub_prequant_loader(monkeypatch, [object(), None])
@@ -1200,7 +1172,6 @@ def _video_auto(
     fam = None,
     **over,
 ):
-    """``_video_auto_denoiser_scheme`` with the device selector stubbed to ``scheme``."""
     from core.inference import video as vid
 
     def _select(
@@ -1243,7 +1214,6 @@ def test_the_conventional_auto_scheme_needs_an_artifact_for_every_expert(monkeyp
 
 
 def test_auto_is_handed_the_probe_that_lets_it_reach_a_prequant_only_scheme(monkeypatch):
-    """AUTO offers nvfp4 only where a hosted checkpoint provably covers THIS load."""
     assert _video_auto(monkeypatch, scheme = "nvfp4") == "nvfp4"
     probe = _video_auto.calls[-1]["has_prequant"]
     assert probe("nvfp4") is True
@@ -1261,10 +1231,8 @@ def test_speed_off_and_the_modular_workflow_are_never_seeded_here(monkeypatch):
 
 
 def test_an_explicit_scheme_keeps_its_seed_under_speed_off(monkeypatch):
-    """An explicit scheme under Speed="off" is honored, so the plan keeps the hosted checkpoint."""
     assert _video_auto(monkeypatch, scheme = "nvfp4", speed_mode = "off", requested = "nvfp4") == "nvfp4"
     from core.inference.diffusion_transformer_quant import select_transformer_quant_scheme
-
     assert select_transformer_quant_scheme(object(), "off") is None
 
 
@@ -1338,7 +1306,7 @@ def _a14b_auto(
 
 
 def test_the_a14b_auto_plan_never_seeds_ungated_nvfp4(monkeypatch):
-    """No accuracy-gate record covers the hosted A14B NVFP4 experts, so auto keeps the ladder even on flashinfer."""
+    """No accuracy-gate record covers the hosted A14B NVFP4 experts."""
     seeded, chosen = _a14b_auto(monkeypatch, backend = "flashinfer")
     assert chosen == "int8"
     assert seeded == "int8"
@@ -1353,14 +1321,13 @@ def test_the_a14b_auto_plan_seeds_nvfp4_where_a_gate_record_and_flashinfer_serve
 
 
 def test_the_a14b_auto_plan_stays_on_the_ladder_on_the_torchao_backend(monkeypatch):
-    # The ladder's int8 is hosted, so the plan seeds the scheme auto would otherwise quantise at load.
+    # The ladder's int8 is hosted, so the plan seeds it.
     seeded, chosen = _a14b_auto(monkeypatch, backend = "torchao")
     assert chosen == "int8"
     assert seeded == "int8"
 
 
 def test_the_a14b_auto_plan_stays_on_the_ladder_with_only_one_expert_hosted(monkeypatch):
-    """One expert hosted is uncovered, not partly covered."""
     import dataclasses
 
     from core.inference.video_families import detect_video_family
@@ -1382,7 +1349,6 @@ def test_the_a14b_auto_plan_falls_through_when_the_fp4_kernel_is_missing(monkeyp
 
 
 def _planned_denoiser_request(monkeypatch, fam, **load_kwargs):
-    """The scheme the download planner hands ``_denoiser_prequant_verified``; only the Hub probe is stubbed."""
     from core.inference import video as vid
 
     backend = vid.VideoBackend()
@@ -1431,7 +1397,7 @@ def test_a_conventional_plan_drops_no_shard_the_load_will_not_seed(monkeypatch):
 
 
 def test_a_seed_the_plan_declined_is_pinned_into_the_load(monkeypatch):
-    """The plan runs with the PREVIOUS pipeline resident, so its decline travels as its own value, not None."""
+    """The plan runs with the previous pipeline resident, so its decline is its own value, not None."""
     from core.inference import video as vid
     from core.inference.video_families import detect_video_family
 
@@ -1497,7 +1463,6 @@ def test_the_seeded_denoiser_repo_is_claimed_against_a_concurrent_delete(monkeyp
 
 
 def test_both_experts_of_an_moe_resolve_to_one_claimed_repo():
-    """The two A14B experts are two files in ONE repo, so the claim names it once."""
     from core.inference.video_families import detect_video_family
 
     a14b = detect_video_family("Wan-AI/Wan2.2-T2V-A14B-Diffusers")
@@ -1547,7 +1512,7 @@ def test_the_seeded_denoiser_artifact_is_fetched_under_the_load_cancel_event(mon
         _load_token = 1,
         _cancel_event = cancel,
         transformer_quant = "nvfp4",
-        # pinned: on a CUDA host an unset request also plans the hosted FP8 text encoder, a second fetch
+        # Pinned: on CUDA an unset request also plans the hosted FP8 text encoder, a second fetch.
         text_encoder_quant = "off",
     )
 
@@ -1558,7 +1523,6 @@ def test_the_seeded_denoiser_artifact_is_fetched_under_the_load_cancel_event(mon
 
 
 def test_the_seed_plan_credits_the_resident_pipelines_memory(monkeypatch):
-    """The plan credits the resident pipeline's bytes, not other tenants', capped by the total."""
     import core.inference.video as vid
     from core.inference.diffusion_memory import DeviceMemory
     from core.inference.video_families import detect_video_family
@@ -1608,7 +1572,7 @@ def test_the_planner_hands_the_resident_pipelines_bytes_to_the_seed_plan(monkeyp
         )[1],
     )
     captured: dict = {}
-    # The artifact-sized plan stays resident; the bf16 one (scheme=None) does not, so auto would quantise.
+    # The artifact-sized plan stays resident; the bf16 one (scheme=None) does not.
     monkeypatch.setattr(
         vid,
         "_video_seed_stays_resident",
@@ -1630,8 +1594,6 @@ def test_the_planner_hands_the_resident_pipelines_bytes_to_the_seed_plan(monkeyp
 
 @pytest.mark.parametrize("requested, expected", [("auto", None), ("fp8", "fp8")])
 def test_the_planner_keeps_the_dense_shards_where_auto_keeps_bf16(monkeypatch, requested, expected):
-    """bf16 fits resident: auto runs the released bf16 DiT, so neither the artifact nor a shard skip is planned. An
-    explicit scheme is a request and still seeds."""
     import core.inference.video as vid
     from core.inference.video_families import detect_video_family
 
@@ -1655,7 +1617,6 @@ def test_the_planner_keeps_the_dense_shards_where_auto_keeps_bf16(monkeypatch, r
 
 
 def test_only_the_resident_bytes_on_the_target_card_are_credited():
-    """Only bytes on the target card are credited; a storage shared by two tensors counts once."""
     import core.inference.video as vid
 
     def tensor(index, ptr, nbytes):
@@ -1726,7 +1687,6 @@ def test_unreadability_is_reported_only_when_it_is_what_kept_bfloat16(monkeypatc
 
 
 def test_an_explicit_cached_scheme_seeds_even_when_another_scheme_is_hosted(monkeypatch):
-    """HunyuanVideo-1.5 hosts nvfp4; an explicit locally cached int8 must still seed."""
     from core.inference import video as vid
     from core.inference import video_denoiser_prequant as vdp
 

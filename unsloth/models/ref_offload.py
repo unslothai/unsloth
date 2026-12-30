@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_OFFLOAD_REF_MODEL=1: full fine-tuning GRPO / RLOO keeps the frozen reference in pinned host memory
-and copies it bit for bit onto the GPU only for each reference scoring call.
-
-Declined (reference stays resident): DeepSpeed, FSDP, sync_ref_model, PEFT, multi-device or hooked
-dispatch, and non-dense / quantized / meta parameters."""
+"""UNSLOTH_OFFLOAD_REF_MODEL=1: full finetuning GRPO / RLOO keeps the reference in host memory between scorings."""
 
 from __future__ import annotations
 
@@ -39,6 +35,15 @@ def _log(message):
         print(f"Unsloth: reference offload: {message}", flush = True)
 
 
+def _request_exact_pinned():
+    # Exact-size pinned blocks on torch 2.14+ CUDA; a no-op if already on or unsupported.
+    try:
+        from unsloth_zoo.gradient_checkpointing import _maybe_enable_exact_pinned
+        _maybe_enable_exact_pinned()
+    except Exception:
+        pass
+
+
 class HostResidentParameters:
     """Keeps ``module``'s parameters in (pinned) host memory; ``load`` puts a GPU copy in place."""
 
@@ -46,12 +51,14 @@ class HostResidentParameters:
         self.device = device
         self.entries = []
         self.nbytes = 0
+        _request_exact_pinned()
         for parameter in module.parameters():  # deduplicated: tied weights move once
-            host = parameter.data.detach().to("cpu", copy = True)
-            try:
-                host = host.pin_memory()
+            data = parameter.data.detach()
+            try:  # straight into pinned memory: a card writes there many times faster than into pageable memory
+                host = torch.empty_like(data, device = "cpu", pin_memory = True).copy_(data)
             except RuntimeError:
-                pass  # pinning can fail (WSL, pinned limit): a pageable copy is slower, not wrong
+                # pinning can fail (WSL, pinned limit): a pageable copy is slower, not wrong
+                host = data.to("cpu", copy = True)
             self.entries.append((parameter, host))
             self.nbytes += host.numel() * host.element_size()
         self.resident = True

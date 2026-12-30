@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""pdf_regions_for_chunks reads each page once per run and matches per-chunk location."""
-
 import random
 
 import pytest
@@ -27,7 +25,7 @@ _WORDS = [
 
 
 def _pdf(tmp_path):
-    """Five dense pages: page 1 is empty, page 3 is rotated."""
+    """Page 1 is empty and page 3 is rotated."""
     rng = random.Random(7)
     doc = pymupdf.open()
     for i in range(5):
@@ -47,7 +45,6 @@ def _pdf(tmp_path):
 
 
 def _one_by_one(path, pages, chunks):
-    """Each chunk located on a freshly opened page, as before the memo."""
     doc = pymupdf.open(str(path))
     try:
         return [
@@ -87,7 +84,7 @@ def test_regions_match_per_chunk_location_in_page_order(tmp_path, get_text_calls
 
 
 def test_regions_match_when_pages_interleave(tmp_path, get_text_calls):
-    """A page revisited after another page must not reuse the other page's words."""
+    """A page revisited after another must not reuse the other page's words."""
     path, pages, chunks = _pdf(tmp_path)
     shuffled = list(chunks)
     random.Random(1).shuffle(shuffled)

@@ -3,7 +3,6 @@
 
 const LIST_SEPARATOR = /[\n,]/;
 
-/** One path per line or comma separated. */
 export function splitComponentFileList(raw: string | null | undefined): string[] {
   if (!raw) {
     return [];
@@ -14,7 +13,7 @@ export function splitComponentFileList(raw: string | null | undefined): string[]
     .filter((part) => part.length > 0);
 }
 
-/** Only a single-file / GGUF transformer takes these, so plan and load requests stay identical. */
+/** Keeps plan and load requests identical. */
 export function componentFileFields(
   kind: string | null | undefined,
   textEncoderFiles: string | readonly string[] | undefined,

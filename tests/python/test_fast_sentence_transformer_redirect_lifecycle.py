@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Auto*.from_pretrained must be restored even if the Transformer constructor raises (try/finally)."""
 
 from __future__ import annotations
@@ -27,8 +28,7 @@ _STUB_KEYS = (
 
 @pytest.fixture(autouse = True)
 def _restore_sys_modules():
-    """Snapshot the stubbed module entries and restore them after each test so a
-    downstream real `import transformers` doesn't pick up our stub."""
+    """Keeps our stubs out of later real imports."""
     saved = {k: sys.modules.get(k) for k in _STUB_KEYS}
     try:
         yield

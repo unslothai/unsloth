@@ -102,10 +102,10 @@ def main():
         try:
             # Gated sources fail first, so the survivors' share is known before the full load.
             pools[name] = dd.load_source(name, "train", limit = 1, seed = args.seed)
-        except Exception as exc:  # gated or unavailable sources are reported and skipped
+        except Exception as exc:
             print(f"skipping {name}: {type(exc).__name__}: {str(exc)[:160]}")
     per_source = max(1, -(-args.rows // max(1, len(pools))))
-    # 2x headroom so decontamination and converter drops do not force resampling.
+    # Headroom for decontamination and converter drops.
     pools = {
         name: dd.load_source(name, "train", limit = 2 * per_source, seed = args.seed) for name in pools
     }

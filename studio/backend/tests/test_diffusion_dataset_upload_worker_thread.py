@@ -19,6 +19,8 @@ from PIL import Image
 import routes.training as training
 from auth.authentication import get_current_subject
 
+from ._loop_probe import LoopProbe
+
 
 def _png_bytes() -> bytes:
     buf = io.BytesIO()
@@ -59,9 +61,10 @@ def _parts(names):
 
 def test_other_requests_are_served_while_an_upload_works(app, ds_root, monkeypatch):
     real_summary = training._diffusion_dataset_summary
+    probe = LoopProbe()
 
     def slow_summary(folder):
-        time.sleep(0.4)
+        probe.block()
         return real_summary(folder)
 
     monkeypatch.setattr(training, "_diffusion_dataset_summary", slow_summary)
@@ -76,18 +79,16 @@ def test_other_requests_are_served_while_an_upload_works(app, ds_root, monkeypat
                     files = _parts(["a.png", "a.txt"]),
                 )
             )
-            ticks = 0
-            while not upload.done():
-                await client.get("/tick")
-                ticks += 1
+            while not probe.entered.is_set() and not upload.done():
                 await asyncio.sleep(0.01)
-            return await upload, ticks
+            await client.get("/tick")
+            probe.loop_ran.set()
+            return await upload
 
-    res, ticks = asyncio.run(main())
+    res = asyncio.run(main())
     assert res.status_code == 200, res.text
     assert res.json()["image_count"] == 1 and res.json()["caption_count"] == 1
-    # Blocking on the loop would serve no tick during the 0.4 s summary.
-    assert ticks >= 5
+    assert probe.loop_stayed_free
 
 
 def test_cancelled_request_keeps_lock_until_worker_finishes():

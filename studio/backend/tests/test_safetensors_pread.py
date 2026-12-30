@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``safetensors_pread.py``: on Windows a media load reads transformers' safetensors shards with the ``pread`` backend
-instead of torch's copy-on-write file mapping (#9977), and every other platform keeps the byte-identical mmap path.
-CPU only."""
-
 from __future__ import annotations
 
 import inspect
@@ -36,7 +32,6 @@ def _clean(monkeypatch):
 
 
 def _record_backends(monkeypatch):
-    """Spy under the patch: the backend keyword each transformers safe_open call carried (None = default mmap)."""
     seen = []
     real = modeling_utils.safe_open
 
@@ -109,7 +104,6 @@ def _save_llama(path, dtype):
 
 @requires_backend
 def test_windows_fp32_load_reads_with_pread_and_matches_mmap(monkeypatch, tmp_path):
-    """The reported path: an fp32 checkpoint loaded at bf16 through transformers' from_pretrained."""
     model_cls = _save_llama(tmp_path, torch.float32)
     seen = _record_backends(monkeypatch)
     dense = model_cls.from_pretrained(tmp_path, dtype = torch.bfloat16)
@@ -213,14 +207,14 @@ def test_video_load_runs_inside_the_scope():
         (torch.bfloat16, torch.float32, (), "pread"),
         (torch.float16, torch.float16, (), None),
         (torch.bfloat16, torch.bfloat16, (), None),
-        # the small-host route loads this component at its stored dtype: its mapping is the weight
+        # small-host route loads this at stored dtype: its mapping is the weight
         (torch.bfloat16, torch.float16, ("text_encoder",), None),
         (torch.int8, torch.float16, (), None),
         (torch.bfloat16, None, (), None),
-        # fp32 loaded at fp32 (CPU fallback) is the loaded weight; fp32 converted down reads through pread
+        # fp32 at fp32 is the loaded weight; converted fp32 uses pread
         (torch.float32, torch.float32, (), None),
         (torch.float32, torch.bfloat16, (), "pread"),
-        # the video scope (no target dtype) keeps its fp32-only rule
+        # video scope (no target dtype) stays fp32-only
         (torch.float32, None, (), "pread"),
     ],
 )
@@ -242,7 +236,6 @@ def test_converted_shard_backend_choice(monkeypatch, tmp_path, stored, convert_t
 
 @requires_backend
 def test_converting_bf16_load_reads_with_pread_and_matches_mmap(monkeypatch, tmp_path):
-    """#14513: a bf16 encoder loaded at fp16 (fp16-only GPU) reads through pread, weights unchanged."""
     model_cls = _save_llama(tmp_path, torch.bfloat16)
     seen = _record_backends(monkeypatch)
     dense = model_cls.from_pretrained(tmp_path, dtype = torch.float16)
@@ -295,7 +288,6 @@ print("PEAK_MIB", (counters().PeakPagefileUsage - base) >> 20)
 @pytest.mark.skipif(sys.platform != "win32", reason = "process commit is a Windows counter")
 @requires_backend
 def test_windows_converting_load_commits_about_one_copy(tmp_path):
-    """Windows bf16 load as fp16: mmap commits stored bytes plus the fp16 copy; pread does not."""
     import subprocess
     import warnings
     from pathlib import Path
@@ -334,8 +326,7 @@ def test_windows_converting_load_commits_about_one_copy(tmp_path):
             next(l for l in out.stdout.splitlines() if l.startswith("PEAK_MIB")).split()[1]
         )
     warnings.warn(f"windows commit for a {stored_mib} MiB bf16 -> fp16 load: {peaks}")
-    # windows-latest, 1426 MiB: mmap 3477, pread 2077 (both carry ~0.6 GB of load-time allocations besides the
-    # fp16 copy); pread drops the copy-on-write charge for the stored bytes
+    # pread drops the copy-on-write commit charge for the stored bytes.
     assert peaks["mmap"] - peaks["pread"] >= stored_mib * 0.85, peaks
 
 
@@ -343,26 +334,25 @@ def test_windows_converting_load_commits_about_one_copy(tmp_path):
 @pytest.mark.parametrize(
     "stored, convert_to, keep, sent",
     [
-        (torch.bfloat16, torch.float16, (), None),  # converted: this scope asks for pread itself
+        (torch.bfloat16, torch.float16, (), None),  # converted: this scope asks for pread
         (
             torch.bfloat16,
             torch.bfloat16,
             (),
             True,
-        ),  # same dtype: mmap, unsloth's pread patch told to keep it
+        ),  # same dtype: keep mmap
         (
             torch.bfloat16,
             torch.float16,
             ("text_encoder",),
             True,
-        ),  # small-host route keeps the encoder mapped
+        ),  # small-host route keeps mmap
     ],
 )
 def test_unsloth_windows_pread_patch_below_keeps_this_scopes_mmap_choices(
     monkeypatch, tmp_path, stored, convert_to, keep, sent
 ):
-    """unsloth (transformers 5.0 - 5.16 on Windows) wraps safe_open to default every CPU open to pread; inside a media
-    load this scope's mmap choices win via ``_unsloth_keep_mmap``."""
+    """unsloth's safe_open patch defaults to pread; _unsloth_keep_mmap keeps this scope's mmap."""
     import functools
 
     from safetensors.torch import save_file
@@ -391,7 +381,7 @@ def test_unsloth_windows_pread_patch_below_keeps_this_scopes_mmap_choices(
 @requires_backend
 @pytest.mark.parametrize("passed, expected", [("pread", "mmap"), (None, None), ("mmap", "mmap")])
 def test_kept_shard_overrides_a_callers_pread(monkeypatch, tmp_path, passed, expected):
-    """transformers >= 5.17 passes backend="pread" on Windows itself; a shard the small-host route keeps stays mapped."""
+    """transformers >= 5.17 passes backend="pread" on Windows itself."""
     from safetensors.torch import save_file
 
     comp = tmp_path / "text_encoder"
@@ -409,7 +399,6 @@ def test_kept_shard_overrides_a_callers_pread(monkeypatch, tmp_path, passed, exp
 
 @requires_backend
 def test_concurrent_loads_keep_their_own_rules(monkeypatch, tmp_path):
-    """An image load's keep / convert rules never reach a video load running in another thread (multi-model policy)."""
     from safetensors.torch import save_file
 
     image, video = tmp_path / "image" / "text_encoder", tmp_path / "video" / "text_encoder"
@@ -447,16 +436,12 @@ def test_concurrent_loads_keep_their_own_rules(monkeypatch, tmp_path):
             h.get_slice("w")[...]
         release.set()
         worker.join(5)
-    assert (
-        seen[str(video / "model.safetensors")] == "pread"
-    )  # its fp32 encoder, despite the image's keep entry
-    assert seen[str(image / "model.safetensors")] is None  # the image's routed encoder stays mapped
+    assert seen[str(video / "model.safetensors")] == "pread"
+    assert seen[str(image / "model.safetensors")] is None
 
 
 @requires_backend
 def test_a_thread_outside_any_scope_keeps_unsloths_default(monkeypatch, tmp_path):
-    """While a video scope holds the process-wide wrapper, an eager image-side load in another thread (HiDream's Llama)
-    gets no keep flag, so unsloth's Windows pread patch still applies there."""
     import functools
 
     from safetensors.torch import save_file
@@ -495,7 +480,6 @@ def test_a_thread_outside_any_scope_keeps_unsloths_default(monkeypatch, tmp_path
 
 
 def test_tensor_spans_refuses_an_out_of_range_header_length(tmp_path, monkeypatch):
-    """A corrupt shard's header length is bounded before any read, so it cannot drive a huge allocation."""
     import struct
 
     import core.inference.safetensors_pread as sp

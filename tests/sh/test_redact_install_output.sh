@@ -1,8 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# uv/pip failure text embeds the --index-url verbatim, so _redact_install_output strips
-# user:token@ and ?token= secrets. Mirrors install_python_stack.py and the ps1 copies.
+# Strips secrets from --index-url; mirrors install_python_stack.py and the ps1 copies.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"

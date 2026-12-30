@@ -138,38 +138,18 @@ test("generic and mixed repositories retain their existing presentation", () => 
   ]);
 });
 
-test("each workflow prefers the same quantization and build as the default", () => {
-  const textRecommended = variant("minimax_h3_fl2va-Q4_K_M.gguf", 20_000);
-  const referenceMatching = variant("minimax_h3_ref2va-Q4_K_M.gguf", 30_000);
-  const referenceCloser = variant("minimax_h3_ref2va_pruned-Q6_K.gguf", 20_001);
-  const groups = groupGgufVariantsForPicker([
-    referenceCloser,
-    textRecommended,
-    referenceMatching,
-  ]);
-
-  const preferred = preferredGgufVariantByGroup(groups, textRecommended.quant);
-
-  assert.equal(preferred.get("text-frames"), textRecommended);
-  assert.equal(preferred.get("reference-media"), referenceMatching);
-});
-
-test("each workflow uses the nearest-size fallback for different quant names", () => {
-  const textRecommended = variant(
-    "minimax_h3_fl2va_pruned-UD-Q3_K_XL.gguf",
-    9_559,
-  );
-  const referenceQ3 = variant("minimax_h3_ref2va_pruned-Q3_K.gguf", 8_716);
+test("each workflow prefers the file the server marked for its task", () => {
+  const text = variant("minimax_h3_fl2va_pruned-UD-Q3_K_XL.gguf", 9_559);
+  const referenceQ3 = {
+    ...variant("minimax_h3_ref2va_pruned-Q3_K.gguf", 8_716),
+    task_default: true,
+  };
   const referenceQ4 = variant("minimax_h3_ref2va_pruned-Q4_K.gguf", 11_381);
-  const groups = groupGgufVariantsForPicker([
-    referenceQ4,
-    textRecommended,
-    referenceQ3,
-  ]);
+  const groups = groupGgufVariantsForPicker([referenceQ4, text, referenceQ3]);
 
-  const preferred = preferredGgufVariantByGroup(groups, textRecommended.quant);
+  const preferred = preferredGgufVariantByGroup(groups, text.quant);
 
-  assert.equal(preferred.get("text-frames"), textRecommended);
+  assert.equal(preferred.get("text-frames"), text);
   assert.equal(preferred.get("reference-media"), referenceQ3);
 });
 
@@ -241,5 +221,22 @@ test("a lowercase quant key displays in quant case, but the key stays raw", () =
   assert.equal(
     ggufVariantPickerLabel({ ...raw, display_label: "bf16 · full" }),
     "bf16 · full",
+  );
+});
+
+test("a key naming no quant shows as GGUF, not its clipped file stem (#21197)", () => {
+  assert.equal(ggufQuantChipLabel("PaddleOCR-VL-1.8-GGUF"), "GGUF");
+  assert.equal(ggufQuantChipLabel("distilled/model"), "GGUF");
+  assert.equal(ggufQuantChipLabel("Qwen3-4B-Instruct"), "GGUF");
+  assert.equal(
+    ggufQuantChipLabel("paddleocr-vl-1.8-f16"),
+    "paddleocr-vl-1.8-f16",
+  );
+  assert.equal(ggufQuantChipLabel("MXFP4_MOE"), "MXFP4_MOE");
+  assert.equal(ggufQuantChipLabel("TQ1_0"), "TQ1_0");
+  assert.equal(ggufQuantChipLabel("IQ4_XS-3.53bpw"), "IQ4_XS-3.53bpw");
+  assert.equal(
+    ggufQuantDetailLabel("PaddleOCR-VL-1.8-GGUF"),
+    "PaddleOCR-VL-1.8-GGUF",
   );
 });

@@ -19,7 +19,7 @@ async function invokeNative<T>(
 }
 
 export interface NativeDocumentFolderSelection {
-  /** Opaque directory lease, deliberately not a filesystem path. */
+  /** Opaque directory lease, not a path. */
   token: string;
   displayName: string;
   expiresAtMs?: number;
@@ -36,18 +36,12 @@ export async function pickNativeDocumentFolder(): Promise<NativeDocumentFolderSe
   );
 }
 
-export async function drainNativeIntents(): Promise<NativeIntent[]> {
-  if (!isTauri) return [];
-  return invokeNative<NativeIntent[]>("drain_native_intents");
-}
-
 export async function pickHuggingFaceCacheDir(): Promise<string | null> {
   if (!isTauri) return null;
   return invokeNative<string | null>("pick_hugging_face_cache_dir");
 }
 
-/** Desktop owner's OS folder dialog. `undefined` = use the in-app browser (web app,
- * managed account confined to its workspace, or the dialog failed to open). */
+/** `undefined`: use the in-app browser. */
 export async function pickNativeModelFolder(
   isOwner: boolean,
 ): Promise<string | null | undefined> {
@@ -57,6 +51,10 @@ export async function pickNativeModelFolder(
   } catch {
     return undefined;
   }
+}
+
+export async function pickNativeWorkingFolder(): Promise<string | null> {
+  return invokeNative<string | null>("pick_native_working_folder");
 }
 
 export async function registerNativeModelPath(
@@ -100,10 +98,6 @@ export async function consumeNativePathToken(
 
 export async function revealPathToken(token: string): Promise<void> {
   return invokeNative<void>("reveal_path_token", { token });
-}
-
-export async function openPathToken(token: string): Promise<void> {
-  return invokeNative<void>("open_path_token", { token });
 }
 
 // Tauri validates that the path is a real directory.

@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The HNSW tier answers only at the reader's epoch, keeps appends in its exact delta, and falls back to vec0 on
-deletes, re-embeds and a missing wheel."""
-
 import os
+import sqlite3
+from contextlib import closing
 
 import pytest
 
@@ -155,6 +154,32 @@ def test_a_restart_catches_up_appends_made_while_it_was_down(rag_conn, monkeypat
     assert len(entry.ann.delta_keys) == 4
     hits, scanned = _dense(rag_conn, new[1], 3)
     assert not scanned and hits[0][0] == "e:1"
+
+
+def test_the_wal_is_synced_before_a_generation_is_saved(rag_conn, monkeypatch):
+    path = rag_conn.execute("PRAGMA database_list").fetchone()[2]
+    rag_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+    fsync, save = os.fsync, vec_ann.save
+    steps = []
+
+    def record_fsync(fd):
+        steps.append(("sync", os.fstat(fd).st_ino))
+        fsync(fd)
+
+    def record_save(*args):
+        steps.append(("save", None))
+        return save(*args)
+
+    with closing(sqlite3.connect(path)) as reader:
+        # Pinned at the last checkpoint, where a PASSIVE checkpoint returns without a sync.
+        reader.execute("BEGIN")
+        reader.execute("SELECT count(*) FROM chunks").fetchall()
+        _add(rag_conn, "kb", "d", _vectors(300))
+        monkeypatch.setattr(os, "fsync", record_fsync)
+        monkeypatch.setattr(vec_ann, "save", record_save)
+        _warm(rag_conn, _vectors(1)[0])
+    wal = ("sync", os.stat(path + "-wal").st_ino)
+    assert wal in steps[: steps.index(("save", None))]
 
 
 def test_superseded_generations_are_deleted(rag_conn):

@@ -1,13 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows does not overcommit: a GGUF load whose private host memory (an unmapped spill past
-free VRAM, plus the host share of the KV cache) exceeds min(available RAM, commit headroom) is
-refused before llama-server starts, instead of failing part way through the load."""
-
 from __future__ import annotations
 
 import inspect
+import re
 import sys
 
 import pytest
@@ -22,7 +19,6 @@ _GB = 1024**3
 _MIB = 1024
 _message = LlamaCppBackend._windows_host_commit_refusal_message
 
-# One 32 GB card with 30 GB free.
 _CARD = [(0, 30 * _MIB)]
 
 
@@ -92,8 +88,7 @@ class TestMessage:
 class TestPreLaunch:
     @pytest.fixture(autouse = True)
     def _discrete_cards_only(self, monkeypatch):
-        """The mocked cards are discrete: on a host with a real integrated or unified GPU the live probes
-        would otherwise claim them (tests that model one patch these again)."""
+        """The cards are mocked, so live probes must not claim the host's real integrated or unified GPU."""
         monkeypatch.setattr(
             LlamaCppBackend, "_integrated_cuda_gpu_ids", staticmethod(lambda: set())
         )
@@ -102,7 +97,6 @@ class TestPreLaunch:
         )
 
     def test_unmapped_spill_past_commit_headroom_is_refused(self, windows):
-        # 70 GB GGUF on a 32 GB card copies about 40 GB into private host memory.
         msg = _backend()._windows_host_commit_refusal(
             _cmd("--no-mmap", "--n-cpu-moe", "40"),
             _CARD,
@@ -126,7 +120,7 @@ class TestPreLaunch:
 
     def test_fake_commit_headroom_is_read_when_not_passed(self, windows, monkeypatch):
         monkeypatch.setattr(diffusion_memory, "_windows_commit_headroom_mib", lambda: 8 * _MIB)
-        # conftest stubs the module-level reader; restore the real one, which asks diffusion_memory.
+        # conftest stubs the module-level reader, so restore the real one.
         monkeypatch.setattr(
             llama_cpp_module, "_windows_host_commit_headroom_mib", _REAL_COMMIT_READER
         )
@@ -136,7 +130,6 @@ class TestPreLaunch:
         assert msg is not None and "commit" in msg
 
     def test_mapped_spill_charges_no_commit(self, windows):
-        # Mapped weights are file-backed; the advisory, not this check, speaks for them.
         assert (
             _backend(kv_gb = 0)._windows_host_commit_refusal(
                 _cmd(), _CARD, {}, avail_mib = 4 * _MIB, commit_headroom_mib = 4 * _MIB
@@ -155,10 +148,9 @@ class TestPreLaunch:
         assert msg is not None
 
     def test_layer_split_puts_its_share_of_kv_on_the_host(self, windows):
-        # 40 of 70 GB spill: about 57% of a 32 GB cache, 18 GB, sits in host RAM.
+        # 40 of 70 GB spill, so about 18 GB of the 32 GB cache sits in host RAM.
         kwargs = dict(avail_mib = 96 * _MIB, commit_headroom_mib = 16 * _MIB)
         assert _backend(kv_gb = 32)._windows_host_commit_refusal(_cmd(), _CARD, {}, **kwargs)
-        # Experts on the CPU keep the attention layers, and their KV, on the GPU.
         assert (
             _backend(kv_gb = 32)._windows_host_commit_refusal(
                 _cmd("--n-cpu-moe", "40"), _CARD, {}, **kwargs
@@ -167,12 +159,11 @@ class TestPreLaunch:
         )
 
     def test_lazy_tables_neither_spill_nor_pull_kv_to_the_host(self, windows):
-        # 120 GB file, 100 GB of it lazy-mapped tables: 20 GB resident fits 30 GB free with its KV.
+        # 100 GB of the 120 GB file is lazy-mapped tables, leaving 20 GB resident.
         backend = _backend(model_gb = 120, kv_gb = 32)
         backend._lazy_read_host_bytes = lambda *a, **k: 100 * _GB
         kwargs = dict(avail_mib = 96 * _MIB, commit_headroom_mib = 8 * _MIB)
         assert backend._windows_host_commit_refusal(_cmd("--no-mmap"), _CARD, {}, **kwargs) is None
-        # Without the discount the same file spills 90 GB.
         backend._lazy_read_host_bytes = lambda *a, **k: 0
         assert backend._windows_host_commit_refusal(_cmd("--no-mmap"), _CARD, {}, **kwargs)
 
@@ -203,11 +194,9 @@ class TestPreLaunch:
         _backend(seen = seen)._windows_host_commit_refusal(
             [*base, "-c", "8192", "-ctk", "f16", "-np", "2"], _CARD, env, **kwargs
         )
-        # K from argv (f16), V from the environment (q8_0): each priced at its own type.
         assert seen[-2:] == [(8192, "f16", 2), (8192, "q8_0", 2)]
 
     def test_k_and_v_are_priced_at_their_own_types(self, windows):
-        # A 32 GB f16 cache with q4_0 K costs about 20.5 GB: not refused with 24 GB usable.
         backend = _backend()
         backend._kv_lora_rank = None
         per_axis = {"f16": 32 * _GB, "q4_0": 9 * _GB}
@@ -215,7 +204,6 @@ class TestPreLaunch:
         cmd = ["llama-server", "-m", "model.gguf", "--no-kv-offload", "-c", "8192", "-ctk", "q4_0"]
         kwargs = dict(avail_mib = 96 * _MIB, commit_headroom_mib = 26 * _MIB)
         assert backend._windows_host_commit_refusal(cmd, _CARD, {}, **kwargs) is None
-        # Both axes in f16 (32 GB) is refused at the same headroom.
         cmd_f16 = ["llama-server", "-m", "model.gguf", "--no-kv-offload", "-c", "8192"]
         assert backend._windows_host_commit_refusal(cmd_f16, _CARD, {}, **kwargs)
         # MLA caches K only, so V's type does not enter.
@@ -231,13 +219,11 @@ class TestPreLaunch:
         ],
     )
     def test_a_hand_set_layer_count_caps_the_vram_credit(self, windows, extra, env):
-        # 20 GB fits 30 GB free, but -ngl 1 of 40 layers leaves almost all of it on the CPU.
         backend = _backend(model_gb = 20, kv_gb = 0)
         backend._n_layers = 40
         kwargs = dict(avail_mib = 96 * _MIB, commit_headroom_mib = 12 * _MIB)
         cmd = _cmd("--no-mmap", *extra)
         assert backend._windows_host_commit_refusal(cmd, _CARD, env, **kwargs)
-        # -1 (every layer) and no count keep the free-VRAM credit.
         cmd = _cmd("--no-mmap", "-ngl", "-1")
         assert backend._windows_host_commit_refusal(cmd, _CARD, {}, **kwargs) is None
         assert backend._windows_host_commit_refusal(_cmd("--no-mmap"), _CARD, {}, **kwargs) is None
@@ -250,7 +236,6 @@ class TestPreLaunch:
         assert backend._windows_host_commit_refusal(cmd, _CARD, {}, **kwargs) is None
 
     def test_a_layer_count_keeps_host_kv_beside_experts_on_the_cpu(self, windows):
-        # --cpu-moe keeps attention on the GPU only for the layers -ngl puts there.
         backend = _backend(model_gb = 20, kv_gb = 32)
         backend._n_layers = 40
         kwargs = dict(avail_mib = 96 * _MIB, commit_headroom_mib = 24 * _MIB)
@@ -259,7 +244,6 @@ class TestPreLaunch:
         assert backend._windows_host_commit_refusal(_cmd("--cpu-moe"), _CARD, {}, **kwargs) is None
 
     def test_mixed_cache_types_follow_the_key_and_value_widths(self, windows):
-        # K 192 wide at f16, V 128 wide at q4_0: 32 GB if both were f16, 9 GB if both q4_0.
         backend = _backend()
         backend._kv_lora_rank = None
         backend._kv_key_length, backend._kv_value_length = 192, 128
@@ -276,6 +260,35 @@ class TestPreLaunch:
         assert backend._windows_host_commit_refusal(
             cmd, _CARD, {}, avail_mib = 96 * _MIB, commit_headroom_mib = 24 * _MIB
         )
+
+    @pytest.mark.parametrize(
+        "types, fits, refused",
+        [
+            # With the indexer at q8_0 this is 17.44 GB; averaging K and V would give 18.38 GB.
+            (("-ctk", "q8_0"), 19.5, 19),
+            # 19.31 GB with the indexer at f16; averaging would price 18.38 GB.
+            (("-ctv", "q8_0"), 22, 21),
+        ],
+    )
+    def test_mixed_cache_types_price_the_indexer_at_the_key_type(
+        self, windows, types, fits, refused
+    ):
+        backend = _backend()
+        backend._kv_lora_rank = None
+        backend._kv_key_length, backend._kv_value_length = 256, 256
+        attention = {"f16": 20 * _GB, "q8_0": int(10.625 * _GB)}
+        indexer = {"f16": 4 * _GB, "q8_0": int(2.125 * _GB)}
+        backend._estimate_kv_cache_bytes = (
+            lambda n_ctx, cache_type = None, **k: attention[cache_type] + indexer[cache_type]
+        )
+        backend._indexer_kv_bytes = lambda n_ctx, cache_type_kv = None, **k: indexer[cache_type_kv]
+        cmd = ["llama-server", "-m", "model.gguf", "--no-kv-offload", "-c", "8", *types]
+        refusal = backend._windows_host_commit_refusal
+        assert (
+            refusal(cmd, _CARD, {}, avail_mib = 96 * _MIB, commit_headroom_mib = int(fits * _MIB))
+            is None
+        )
+        assert refusal(cmd, _CARD, {}, avail_mib = 96 * _MIB, commit_headroom_mib = int(refused * _MIB))
 
     @pytest.mark.parametrize(
         "extra, env, want",
@@ -306,17 +319,15 @@ class TestPreLaunch:
         [(("--cpu-moe",), {}), ((), {"LLAMA_ARG_CPU_MOE": "1"}), (("--n-cpu-moe", "40"), {})],
     )
     def test_cpu_pinned_experts_take_no_vram_credit(self, windows, extra, env):
-        # 20 GB with 16 GB of experts fits 30 GB free, but --cpu-moe keeps the experts in host RAM.
         backend = _backend(model_gb = 20, kv_gb = 0)
         backend._n_layers = 40
         backend._gguf_tensor_scan = lambda _path: ("qwen3moe", {}, 16 * _GB)
         kwargs = dict(avail_mib = 96 * _MIB, commit_headroom_mib = 8 * _MIB)
         assert backend._windows_host_commit_refusal(_cmd("--no-mmap", *extra), _CARD, env, **kwargs)
-        # Mapped, the same experts are file-backed and charge no commit.
         assert backend._windows_host_commit_refusal(_cmd(*extra), _CARD, env, **kwargs) is None
 
     def test_cpu_experts_and_a_layer_count_take_their_union(self, windows):
-        # 40 GB, 32 GB of experts, --cpu-moe -ngl 20 of 40: 32 GB + half of the other 8 stay behind.
+        # The 32 GB of pinned experts plus half of the other 8 GB stay on the CPU.
         backend = _backend(model_gb = 40, kv_gb = 0)
         backend._n_layers = 40
         backend._gguf_tensor_scan = lambda _path: ("qwen3moe", {}, 32 * _GB)
@@ -333,8 +344,7 @@ class TestPreLaunch:
         )
 
     def test_pinned_experts_in_cpu_layers_are_not_counted_twice(self, windows):
-        # 40 GB, 32 GB experts, 40 layers, -ngl 20 --n-cpu-moe 20: the pinned experts are all in the
-        # CPU half already, so the CPU keeps 20 GB, not 28.
+        # The pinned experts are already in the CPU half, so the CPU keeps 20 GB, not 28.
         backend = _backend(model_gb = 40, kv_gb = 0)
         backend._n_layers = 40
         backend._gguf_tensor_scan = lambda _path: ("qwen3moe", {}, 32 * _GB)
@@ -350,6 +360,32 @@ class TestPreLaunch:
             cmd, _CARD, {}, commit_headroom_mib = 21 * _MIB, **kwargs
         )
 
+    @pytest.mark.parametrize(
+        "pagefile, refused",
+        [(None, True), (("system", 0), True), (("system", 12 * _MIB), False)],
+    )
+    def test_page_file_growth_counts_as_free_commit(self, windows, monkeypatch, pagefile, refused):
+        state = pagefile and llama_cpp_module._WindowsPagefile(*pagefile)
+        monkeypatch.setattr(llama_cpp_module, "_windows_pagefile_state", lambda: state)
+        monkeypatch.setattr(
+            llama_cpp_module, "_windows_host_commit_headroom_mib", lambda: 30 * _MIB
+        )
+        msg = _backend(kv_gb = 0)._windows_host_commit_refusal(
+            _cmd("--no-mmap"), _CARD, {}, avail_mib = 96 * _MIB
+        )
+        assert bool(msg) is refused
+
+    def test_page_file_growth_does_not_raise_the_ram_limit(self, windows, monkeypatch):
+        state = llama_cpp_module._WindowsPagefile("system", 64 * _MIB)
+        monkeypatch.setattr(llama_cpp_module, "_windows_pagefile_state", lambda: state)
+        monkeypatch.setattr(
+            llama_cpp_module, "_windows_host_commit_headroom_mib", lambda: 30 * _MIB
+        )
+        msg = _backend(kv_gb = 0)._windows_host_commit_refusal(
+            _cmd("--no-mmap"), _CARD, {}, avail_mib = 41 * _MIB
+        )
+        assert msg and "system RAM" in msg
+
     def test_a_looped_model_places_weights_by_physical_layers(self, windows):
         # 24 physical layers visited twice (48 cache slots): -ngl 25 offloads every weight.
         backend = _backend(model_gb = 20, kv_gb = 8)
@@ -357,12 +393,11 @@ class TestPreLaunch:
         cmd = _cmd("--no-mmap", "-ngl", "25")
         kwargs = dict(avail_mib = 96 * _MIB, commit_headroom_mib = 4 * _MIB)
         assert backend._windows_host_commit_refusal(cmd, _CARD, {}, **kwargs) is None
-        # -ngl 12 leaves half of the physical layers, and about half of the cache, on the CPU.
         cmd = _cmd("--no-mmap", "-ngl", "12")
         assert backend._windows_host_commit_refusal(cmd, _CARD, {}, **kwargs)
 
     def test_an_unloaded_mtp_head_is_not_priced(self, windows):
-        # 40 GB file with a 3 GB NextN head llama.cpp skips without draft-mtp: 7 GB stays behind.
+        # llama.cpp skips the 3 GB NextN head without draft-mtp.
         backend = _backend(model_gb = 40, kv_gb = 0)
         backend._unloaded_nextn_bytes = lambda _path: 3 * _GB
         kwargs = dict(avail_mib = 96 * _MIB, commit_headroom_mib = 10 * _MIB)
@@ -371,7 +406,7 @@ class TestPreLaunch:
         assert backend._windows_host_commit_refusal(cmd, _CARD, {}, **kwargs)
 
     def test_flash_attention_off_does_not_price_v_twice(self, windows):
-        # The estimator floors V at f16 with flash attention off: the q4_0-K figure is the cache.
+        # The estimator floors V at f16 when flash attention is off.
         backend = _backend()
         backend._kv_lora_rank = None
         per_axis = {"f16": 32 * _GB, "q4_0": int(20.5 * _GB)}
@@ -382,14 +417,13 @@ class TestPreLaunch:
         assert backend._windows_host_commit_refusal(cmd, _CARD, {}, **kwargs) is None
 
     def test_host_kv_share_follows_the_layers_that_allocate_cache(self, windows):
-        # 35 layers, the last 15 share KV: -ngl 15 offloads only those, so the CPU holds it all.
+        # The last 15 of 35 layers share KV, and -ngl 15 offloads only those.
         backend = _backend(model_gb = 20, kv_gb = 20)
         backend._n_layers, backend._shared_kv_layers = 35, 15
         backend._kv_layer_weights = lambda *a, **k: []
         kwargs = dict(avail_mib = 96 * _MIB, commit_headroom_mib = 16 * _MIB)
         cmd = _cmd("-ngl", "15")
         assert backend._windows_host_commit_refusal(cmd, _CARD, {}, **kwargs)
-        # Per-layer weights, when the estimator has them, decide the share.
         backend._kv_layer_weights = lambda *a, **k: [0] * 20 + [1] * 15
         assert backend._windows_host_commit_refusal(cmd, _CARD, {}, **kwargs) is None
         assert backend._windows_host_kv_share(20 / 35, 35, 8, {}) == 0
@@ -412,27 +446,23 @@ class TestPreLaunch:
         assert backend._windows_host_commit_refusal(_cmd("--no-mmap"), cards, {}, **kwargs)
 
     def test_layers_without_kv_heads_hold_no_host_kv(self, windows):
-        # Hybrid layout [0, 0, 8, 4]: the two CPU layers have no attention, so no host KV.
         backend = _backend(model_gb = 20, kv_gb = 24)
         backend._n_layers, backend._n_kv_heads_by_layer = 4, [0, 0, 8, 4]
         backend._kv_layer_weights = lambda *a, **k: []
         assert backend._windows_host_kv_share(0.5, 4, 8, {}) == 0
         kwargs = dict(avail_mib = 96 * _MIB, commit_headroom_mib = 8 * _MIB)
         assert backend._windows_host_commit_refusal(_cmd("-ngl", "2"), _CARD, {}, **kwargs) is None
-        # Attention on the CPU side does count: [8, 4, 0, 0] keeps the whole cache there.
         backend._n_kv_heads_by_layer = [8, 4, 0, 0]
         assert backend._windows_host_commit_refusal(_cmd("-ngl", "2"), _CARD, {}, **kwargs)
 
     def test_recurrent_state_follows_its_own_layers(self, windows):
-        # Jamba-like [0, 8, 0, 0], -ngl 2: the attention layer (all growing KV) is on the CPU, but only one
-        # of the three recurrent layers is.
+        # Jamba-like: the attention layer and only one of three recurrent layers are on the CPU.
         backend = _backend(model_gb = 20, kv_gb = 16)
         backend._n_layers, backend._n_kv_heads_by_layer = 4, [0, 8, 0, 0]
         backend._kv_layer_weights = lambda *a, **k: []
         backend._rollback_state_bytes = lambda n_parallel = 1: 12 * _GB  # 4 GB per recurrent layer
         kwargs = dict(avail_mib = 96 * _MIB)
         cmd = _cmd("-ngl", "2")
-        # Host: 4 GB attention KV + 4 GB of recurrent state = 8 GB, not the whole 16.
         assert (
             backend._windows_host_commit_refusal(
                 cmd, _CARD, {}, commit_headroom_mib = 11 * _MIB, **kwargs
@@ -493,8 +523,232 @@ class TestPreLaunch:
 
 def test_load_model_refuses_before_the_spawn():
     src = inspect.getsource(LlamaCppBackend.load_model)
-    check = src.index("self._windows_host_commit_refusal(")
+    check = src.rindex("self._windows_host_commit_refusal(")
     assert check < src.index("launched_with_mmproj = ")
     assert check < src.index("_last_spawn_cmd = list(cmd)")
-    # After the pageable rewrite, so it judges the load mode that actually launches.
     assert src.index("self._page_an_oversized_unmapped_load(") < check
+
+
+class TestWayOut:
+    """Before a refusal: a q8_0 KV cache where that fits, else the context and page file that would."""
+
+    def _run(
+        self,
+        monkeypatch,
+        room_gb,
+        *extra,
+        free_mib = 8 * _MIB,
+        others_mib = 0,
+        env = None,
+        ctx = 524288,
+        head_dim = 128,
+        sidecar_gb = 0,
+        ram_gb = 64,
+        commit_gap_mib = 0,
+        card_mib = None,
+        shared = (),
+    ):
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(
+            LlamaCppBackend, "_integrated_cuda_gpu_ids", staticmethod(lambda: set())
+        )
+        monkeypatch.setattr(
+            LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: set())
+        )
+        backend = _backend(model_gb = 16)
+        backend._amd_others_fit_mib = others_mib
+        backend._context_length = 524288
+        backend._kv_key_length = backend._kv_value_length = head_dim
+        backend._gguf_read_bytes = lambda path, **_: int(
+            (16 if path == "model.gguf" else sidecar_gb) * _GB
+        )
+        backend._windows_commit_room_mib = lambda: int(room_gb * _MIB)
+        backend._estimate_compute_buffer_bytes = lambda **k: 0
+        backend._compute_buffer_ctx_bytes = lambda *a, **k: 0
+        sizes = {"q8_0": 17, None: 32, "f16": 32}
+        backend._estimate_kv_cache_bytes = lambda n, kind = None, **k: int(
+            sizes[kind] * _GB * n / 524288
+        )
+        cmd = [
+            "llama-server",
+            "-m",
+            "model.gguf",
+            "-c",
+            str(ctx),
+            "--flash-attn",
+            "on",
+            "--fit",
+            "on",
+        ]
+        cmd += extra
+        env = env or {}
+
+        def refusal(argv):
+            return backend._windows_host_commit_refusal(
+                argv,
+                [(0, free_mib)],
+                env,
+                avail_mib = int(ram_gb * _MIB),
+                commit_headroom_mib = int(room_gb * _MIB),
+            )
+
+        way_out = backend._windows_commit_way_out(
+            cmd,
+            [(0, free_mib)],
+            env,
+            refusal,
+            avail_mib = int(ram_gb * _MIB),
+            commit_gap_mib = commit_gap_mib,
+            card_mib = card_mib,
+            integrated_gpu_ids = shared,
+        )
+        return way_out, refusal(cmd)
+
+    def test_a_smaller_kv_cache_starts_where_f16_is_refused(self, monkeypatch):
+        (cmd, note), refused = self._run(monkeypatch, 23, ram_gb = 17.8)
+        assert refused and cmd[-4:] == ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+        assert "524,288-token context" in note and "q8_0" in note
+
+    @pytest.mark.parametrize(
+        "extra, env",
+        [
+            (("--cache-type-k", "f16"), {}),
+            ((), {"LLAMA_ARG_CACHE_TYPE_V": "f16"}),
+            (("--flash-attn", "off"), {}),
+        ],
+    )
+    def test_a_kv_type_the_user_set_stays(self, monkeypatch, extra, env):
+        (cmd, note), _ = self._run(monkeypatch, 23, *extra, ram_gb = 17.8, env = env)
+        assert cmd is None and "tokens would fit" in note
+
+    @pytest.mark.parametrize(
+        "extra, env, head_dim",
+        [
+            (("--split-mode", "tensor"), {}, 128),
+            ((), {"LLAMA_ARG_SPLIT_MODE": "tensor"}, 128),
+            (("--no-kv-offload",), {}, 128),
+            ((), {}, 100),
+        ],
+    )
+    def test_q8_0_is_not_used_where_the_planner_would_not(self, monkeypatch, extra, env, head_dim):
+        (cmd, _), refused = self._run(
+            monkeypatch, 23, *extra, ram_gb = 17.8, env = env, head_dim = head_dim
+        )
+        assert refused and cmd is None
+
+    @pytest.mark.parametrize("flag", ["--mmproj", "--model-draft"])
+    def test_the_projector_and_the_drafter_count_too(self, monkeypatch, flag):
+        assert self._run(monkeypatch, 23, flag, "side.gguf", ram_gb = 17.8)[0][0] is not None
+        assert (
+            self._run(monkeypatch, 23, flag, "side.gguf", ram_gb = 17.8, sidecar_gb = 2)[0][0] is None
+        )
+
+    def test_the_context_llama_cpp_reads_is_the_one_named(self, monkeypatch):
+        assert "524,288-token" in self._run(monkeypatch, 23, ctx = 0, ram_gb = 17.8)[0][1]
+        (cmd, note), _ = self._run(monkeypatch, 17, "-c", "524288", ctx = 8192)
+        assert cmd is None and "context of 262,144 tokens would fit" in note
+
+    @pytest.mark.parametrize(
+        "mode, card_gb, ram_gb, need_gb",
+        [((), 8, 17.8, 22.3), (("--load-mode", "none"), 4, 35, 34.9)],
+    )
+    def test_what_the_card_cannot_take_counts_in_ram(
+        self, monkeypatch, mode, card_gb, ram_gb, need_gb
+    ):
+        for room, fits in ((need_gb - 0.2, False), (need_gb + 0.2, True)):
+            (cmd, _), refused = self._run(
+                monkeypatch, room, *mode, free_mib = card_gb * _MIB, ram_gb = ram_gb
+            )
+            assert refused and (cmd is not None) is fits
+
+    def test_what_the_card_cannot_take_must_fit_in_free_ram(self, monkeypatch):
+        for ram, fits in ((12, False), (15.2, False), (15.6, True)):
+            (cmd, _), refused = self._run(monkeypatch, 40, ram_gb = ram)
+            assert refused and (cmd is not None) is fits
+
+    @pytest.mark.parametrize("layers, fits", [("99", False), ("8", True)])
+    def test_without_fit_the_card_must_hold_the_layers_asked_for(self, monkeypatch, layers, fits):
+        monkeypatch.setattr(LlamaCppBackend, "_n_layers", 32, raising = False)
+        card = {"free_mib": (4 if layers == "99" else 12) * _MIB, "ram_gb": 20}
+        extra = ("--fit", "off", "-ngl", layers)
+        (cmd, note), refused = self._run(monkeypatch, 40, *extra, **card)
+        assert refused and (cmd is not None) is fits and "page file" not in note
+
+    def test_beside_another_model_the_kv_cache_stays_f16(self, monkeypatch):
+        monkeypatch.setattr(LlamaCppBackend, "_other_servers_running", lambda self: True)
+        assert self._run(monkeypatch, 23, ram_gb = 17.8)[0][0] is None
+
+    def test_the_switch_keeps_f16(self, monkeypatch):
+        monkeypatch.setenv(llama_cpp_module._KV_STEP_ENV, "off")
+        assert self._run(monkeypatch, 23, ram_gb = 17.8)[0][0] is None
+
+    def test_the_card_memory_counts_too(self, monkeypatch):
+        (cmd, note), refused = self._run(monkeypatch, 17)
+        assert refused and cmd is None
+        assert "context of 262,144 tokens would fit" in note and "Virtual memory" in note
+        fit = ("--fit-target", str(8 * _MIB + 1024))
+        assert self._run(monkeypatch, 17, *fit, others_mib = 8 * _MIB)[0] == (None, note)
+        assert self._run(monkeypatch, 17, *fit, commit_gap_mib = 8 * _MIB)[0] == (None, note)
+
+    def test_the_context_named_starts_and_fits(self, monkeypatch):
+        named = 0
+        for room in range(6, 34):
+            (cmd, note), refused = self._run(monkeypatch, room)
+            tokens = re.search(r"context of ([\d,]+) tokens would fit", note)
+            if not refused or not tokens:
+                continue
+            named += 1
+            ctx = int(tokens[1].replace(",", ""))
+            (cmd, note), refused = self._run(monkeypatch, room, ctx = ctx)
+            assert note == "" if cmd is None else "q8_0" in cmd
+            assert cmd is not None or refused is None
+        assert named
+
+    def test_the_page_file_named_is_enough(self, monkeypatch):
+        named = 0
+        for room in range(6, 34):
+            for card in (None, {0: 16 * _MIB}):
+                (_cmd_q8, note), refused = self._run(monkeypatch, room, card_mib = card)
+                more = re.search(r"by about (\d+) GB, under", note)
+                if not refused or not more:
+                    continue
+                named += 1
+                free = (card or {0: 8 * _MIB})[0]
+                (cmd, note), refused = self._run(monkeypatch, room + int(more[1]), free_mib = free)
+                assert note == "" if cmd is None else "q8_0" in cmd
+                assert cmd is not None or refused is None
+        assert named
+
+    def test_a_launch_that_only_passes_the_check_of_the_ram(self, monkeypatch):
+        (cmd, note), refused = self._run(monkeypatch, 17, ctx = 262144)
+        assert refused is None and cmd[-4:] == ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+        assert "262,144-token context" in note
+        kv = ("--cache-type-k", "f16")
+        (cmd, note), refused = self._run(monkeypatch, 17, *kv, ctx = 262144)
+        assert refused is None and cmd is None
+        for room, stepped in ((21.6, False), (21, False), (20.5, True)):
+            (cmd, _), refused = self._run(monkeypatch, room, ctx = 262144)
+            assert refused is None and (cmd is not None) is stepped, room
+        assert self._run(monkeypatch, 17, ctx = 262144, shared = {0}) == ((None, ""), None)
+
+    def test_other_models_hold_all_the_commit_and_ram_is_short(self, monkeypatch):
+        (cmd, note), refused = self._run(monkeypatch, -1, ram_gb = 3)
+        assert refused and cmd is None and "page file" not in note
+
+    def test_a_larger_page_file_is_no_advice_where_ram_is_short(self, monkeypatch):
+        assert "page file" in self._run(monkeypatch, 17)[0][1]
+        assert "page file" not in self._run(monkeypatch, 17, ram_gb = 12)[0][1]
+
+    def test_without_a_reading_nothing_is_advised(self, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "win32")
+        backend = _backend()
+        backend._windows_commit_room_mib = lambda: None
+        assert backend._windows_commit_way_out(_cmd(), _CARD, {}, lambda argv: "no") == (None, "")
+
+    @pytest.mark.parametrize("mode", ["system", "custom", "none"])
+    def test_a_page_file_that_windows_manages_is_not_suggested_again(self, monkeypatch, mode):
+        state = llama_cpp_module._WindowsPagefile(mode, 0)
+        monkeypatch.setattr(llama_cpp_module, "_windows_pagefile_state", lambda: state)
+        note = self._run(monkeypatch, 17)[0][1]
+        assert ("let Windows manage" in note) is (mode != "system")
+        assert "raise" in note and "Virtual memory" in note

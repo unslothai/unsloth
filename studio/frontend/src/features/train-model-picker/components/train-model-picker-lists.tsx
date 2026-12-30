@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { isHfAuthError } from "@/components/resource-picker/hf-error";
 import { hubResourceIdsEqual } from "@/components/resource-picker/hub-resource-id";
 import { PickerHubPaginationFooter } from "@/components/resource-picker/picker-pagination";
@@ -18,7 +19,7 @@ import {
 } from "@/components/ui/tooltip";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
-import type { VramFitStatus } from "@/lib/vram";
+import type { TrainFitStatus } from "@/lib/vram";
 import { FolderSearchIcon } from "@/lib/folder-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { Ref } from "react";
@@ -26,7 +27,7 @@ import type { TrainModelDeviceItem } from "./train-model-picker-view-model";
 
 export interface TrainModelVramView {
   est: number;
-  status: VramFitStatus | null;
+  status: TrainFitStatus | null;
   detail: string | null;
 }
 
@@ -128,7 +129,27 @@ export function TrainModelDeviceList({
   }
   return (
     <ul className="flex flex-col gap-0.5 p-0.5">
-      {items.map((model) => (
+      {items.map((model) =>
+        model.disabledReason ? (
+          <li key={model.key}>
+            <div
+              aria-disabled={true}
+              className="flex w-full cursor-not-allowed items-center rounded-md px-2 py-1.5 text-left text-xs opacity-50"
+            >
+              <span className="block min-w-0 flex-1">
+                <span className="block truncate">
+                  {model.title || model.id}
+                </span>
+                <span className="block text-ui-10p5 leading-snug text-muted-foreground">
+                  {model.disabledReason}
+                </span>
+              </span>
+              <span className="ml-2 shrink-0 rounded-full border border-border/60 px-1.5 py-0.5 text-ui-10 font-medium leading-none text-muted-foreground">
+                GGUF
+              </span>
+            </div>
+          </li>
+        ) : (
         <li key={model.key}>
           <SelectablePickerItem
             active={activeKey === model.key}
@@ -145,12 +166,18 @@ export function TrainModelDeviceList({
                 {model.path}
               </TooltipContent>
             </Tooltip>
+            {model.modelFormat === "gguf" && (
+              <span className="ml-2 shrink-0 rounded-full border border-border/60 px-1.5 py-0.5 text-ui-10 font-medium leading-none text-muted-foreground">
+                GGUF
+              </span>
+            )}
             <span className="ml-2 shrink-0 rounded-full border border-border/60 px-1.5 py-0.5 text-ui-10 font-medium leading-none text-muted-foreground">
               {model.sourceLabel}
             </span>
           </SelectablePickerItem>
         </li>
-      ))}
+        ),
+      )}
       {warning && (
         <li className="flex items-center justify-between gap-3 px-2 py-1 text-ui-10p5 text-muted-foreground/80">
           {warningContent}
@@ -230,6 +257,7 @@ export function TrainModelHubList({
         {ids.map((id) => {
           const fit = vramMap.get(id);
           const exceeds = fit?.status === "exceeds";
+          const offloads = fit?.status === "offload";
           const tight = fit?.status === "tight";
           return (
             <li key={id}>
@@ -252,8 +280,8 @@ export function TrainModelHubList({
                   <TooltipContent side="left" className="max-w-xs break-all">
                     {id}
                     {fit && fit.est > 0 && gpuTotalGb != null && (
-                      <span className="mt-1 block text-ui-10">
-                        {exceeds
+                      <span className="mt-1 block break-normal text-ui-10">
+                        {exceeds || offloads
                           ? t("studio.modelPicker.vramNeeds", {
                               est: fit.est,
                               total: gpuTotalGb,
@@ -266,6 +294,8 @@ export function TrainModelHubList({
                             : t("studio.modelPicker.vramApprox", {
                                 est: fit.est,
                               })}
+                        {offloads &&
+                          ` · ${t("composerModelPicker.fit.ramOffloadingHint")}`}
                       </span>
                     )}
                   </TooltipContent>
@@ -276,9 +306,11 @@ export function TrainModelHubList({
                       {t("studio.modelPicker.vramOomBadge")}
                     </span>
                   )}
-                  {tight && (
+                  {(tight || offloads) && (
                     <span className="text-ui-9 font-semibold text-amber-500">
-                      {t("studio.modelPicker.vramTightBadge")}
+                      {offloads
+                        ? t("composerModelPicker.fit.ramOffloading")
+                        : t("studio.modelPicker.vramTightBadge")}
                     </span>
                   )}
                   {fit?.detail && (

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""unsloth#3551: GRPO generation and logprob passes must not run FSDP under inference mode."""
-
 from __future__ import annotations
 
 import pytest
@@ -88,7 +86,7 @@ def test_fsdp2_trains_after_a_generation_pass(no_launcher, tmp_path):
 
 
 def test_fsdp2_under_inference_mode_is_the_reported_failure(no_launcher, tmp_path):
-    """Negative control: what the helper returned before unsloth#3551."""
+    """Negative control for unsloth#3551."""
     with pytest.raises(RuntimeError, match = "[Ii]nference tensor"):
         _fsdp2_generate_then_train(tmp_path, lambda model: torch.inference_mode())
 
@@ -121,7 +119,6 @@ def test_deepspeed_accelerator_state_scores_under_no_grad(no_launcher):
 
 @pytest.mark.parametrize("stage, inference", [("0", True), ("1", True), ("2", True), ("3", False)])
 def test_a_known_zero_stage_below_3_keeps_inference_mode(no_launcher, stage, inference):
-    """ZeRO-1/2 keep whole parameters, so only ZeRO-3 needs no_grad for generation."""
     no_launcher.setenv("ACCELERATE_USE_DEEPSPEED", "true")
     no_launcher.setenv("ACCELERATE_DEEPSPEED_ZERO_STAGE", stage)
     assert _mode_inside(torch.nn.Linear(2, 2)) == (inference, False)

@@ -14,7 +14,6 @@ const quant = (name: string, gb: number, downloaded = false) => ({
   size_bytes: gb * GB,
   downloaded,
 });
-// 8 GB fits, up to 12 GB is tight, above that out of memory.
 const fitOf = (bytes: number): GgufFitClass =>
   bytes <= 8 * GB ? "fits" : bytes <= 12 * GB ? "ram" : "oom";
 const budget = { fitOf, anyBudget: true, budgetKnown: true, cardGb: 0 };
@@ -35,7 +34,6 @@ test("both pickers order quants: downloaded, fitting largest first, tight, then 
     ordered.map((v) => v.quant),
     ["Q2_K", "Q4_K_M", "Q6_K", "Q8_0", "BF16"],
   );
-  // The default fits, so it stays the recommendation and leads its tier.
   assert.deepEqual([...recommended], ["Q4_K_M"]);
 });
 

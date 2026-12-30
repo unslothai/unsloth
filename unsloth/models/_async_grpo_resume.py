@@ -1,33 +1,17 @@
-# Unsloth - 2x faster, 60% less VRAM LLM training and finetuning
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""AsyncGRPOTrainer resume without retraining the groups consumed after a hole (TRL >= 1.19).
+"""Resumes AsyncGRPOTrainer without retraining groups consumed after TRL's cursor (TRL >= 1.19).
 
-TRL checkpoints one cursor, the first group not yet trained or dropped, and a resume generates again from there. Groups
-finish out of order, so every group consumed after that hole is generated and trained a second time after a resume.
-This keeps TRL's cursor and records those groups beside it (``unsloth_rollout_state.json``); after the resume, their
-regenerated rows are counted as dropped groups (their tokens still credited to the rollout worker's token allowance),
-so each prompt is trained once and the trainer stops at the same group count.
-"""
+TRL >= 1.21 records them itself; this still covers checkpoints an older TRL wrote."""
 
 import functools
 import itertools
 import json
 import logging
 import os
+
+from ._method_to_wrap import method_to_wrap
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +37,7 @@ def _consumed_ahead(trainer):
 
 
 class _SkipConsumedQueue:
-    """The rollout queue as the trainer reads it, with a resumed run's already-trained groups turned into drops."""
+    """Rollout queue that turns a resumed run's already-trained groups into drops."""
 
     def __init__(self, queue, trainer, dataset):
         self._queue = queue
@@ -80,6 +64,58 @@ class _SkipConsumedQueue:
         # An int is TRL's dropped-group marker: the group counts as consumed for the cursor and the stop target.
         return int(item.group_id)
 
+    def get_nowait(self):
+        # TRL >= 1.21 drains the queue with it: __getattr__ would hand out the raw queue's, which skips nothing.
+        return self.get(block = False)
+
+
+def _skip_consumed_loop():
+    # Imported by top-level module name so the rollout child unpickles it without importing Unsloth.
+    import sys
+
+    folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_async_grpo_rollout")
+    if folder not in sys.path:
+        sys.path.append(folder)
+    import _unsloth_async_grpo_rollout
+
+    return _unsloth_async_grpo_rollout.skip_consumed_loop
+
+
+def _unwrap_loop_cls(loop_cls):
+    if isinstance(loop_cls, functools.partial) and loop_cls.func is _skip_consumed_loop():
+        return loop_cls.args[0]
+    return loop_cls
+
+
+def _routes_through_filter_prompt(loop_cls):
+    import inspect
+
+    # Rejecting consumed prompts on top of a custom filter_prompt can empty an epoch, and TRL then raises.
+    owner = next((k for k in loop_cls.__mro__ if "filter_prompt" in vars(k)), None)
+    if (
+        owner is None
+        or owner.__name__ != "AsyncRolloutLoop"
+        or not owner.__module__.startswith("trl.")
+    ):
+        return False
+    try:
+        return "filter_prompt" in inspect.getsource(loop_cls._repeat_iterator)
+    except (AttributeError, OSError, TypeError):
+        return False
+
+
+def _skip_before_generation(trainer, skip):
+    """Make the worker's loop reject `skip` (absolute prompt indices) before generating them."""
+    worker = getattr(trainer, "rollout_worker", None)
+    loop_cls = getattr(worker, "_loop_cls", None)
+    if loop_cls is None or getattr(worker, "_process", None) is not None:
+        return False  # no loop class to wrap, or the child already runs
+    loop_cls = _unwrap_loop_cls(loop_cls)
+    if not isinstance(loop_cls, type) or not _routes_through_filter_prompt(loop_cls):
+        return False
+    worker._loop_cls = functools.partial(_skip_consumed_loop(), loop_cls, sorted(skip))
+    return True
+
 
 def _wrap_save_checkpoint(original):
     @functools.wraps(original)
@@ -104,17 +140,28 @@ def _wrap_save_checkpoint(original):
     return _save_checkpoint
 
 
+def _trl_restores_cursor(trainer, checkpoint):
+    # Mirrors TRL's resume conditions: rollout_state.json present and a map-style Dataset.
+    from datasets import Dataset
+    return os.path.isfile(os.path.join(checkpoint, "rollout_state.json")) and isinstance(
+        getattr(trainer, "train_dataset", None), Dataset
+    )
+
+
 def _wrap_inner_training_loop(original):
     @functools.wraps(original)
     def _inner_training_loop(self, *args, **kwargs):
         # Reset first, so a later train() call never carries a previous resume's groups.
         self._unsloth_resume_skip = set()
         self._unsloth_resume_cursor = None
+        worker = getattr(self, "rollout_worker", None)
+        if isinstance(getattr(worker, "_loop_cls", None), functools.partial):
+            worker._loop_cls = _unwrap_loop_cls(worker._loop_cls)
         checkpoint = kwargs.get("resume_from_checkpoint")
         if checkpoint is not None and self.accelerator.is_main_process:
             path = os.path.join(checkpoint, STATE_FILE)
             try:
-                if os.path.isfile(path):
+                if os.path.isfile(path) and _trl_restores_cursor(self, checkpoint):
                     with open(path, encoding = "utf-8") as f:
                         state = json.load(f)
                     self._unsloth_resume_cursor = int(state["prompt_index"])
@@ -135,10 +182,10 @@ def _wrap_get_train_dataloader(original):
         skip = getattr(self, "_unsloth_resume_skip", None)
         dataset = getattr(self, "_rollout_dataset", None)
         if skip and dataset is not None and getattr(dataset, "queue", None) is not None:
-            # Only for the cursor these groups were recorded against: TRL restarts at prompt 0 when it could not
-            # reposition the worker (no rollout_state.json, an IterableDataset).
+            # TRL restarts at prompt 0 when it could not reposition the worker, so the recorded groups do not apply.
             start = self.rollout_worker._loop_kwargs.get("dataset_start_index")
             if start == self._unsloth_resume_cursor:
+                _skip_before_generation(self, skip)
                 if not isinstance(dataset.queue, _SkipConsumedQueue):
                     dataset.queue = _SkipConsumedQueue(dataset.queue, self, dataset)
             else:
@@ -168,7 +215,7 @@ def _trl_has_resume_cursor(trainer_class):
 def patch_async_grpo_resume(trainer_class):
     """Wrap TRL's AsyncGRPOTrainer checkpoint / resume; a no-op on TRL without the resume cursor (< 1.19)."""
     names = ("_save_checkpoint", "_inner_training_loop", "get_train_dataloader")
-    methods = [getattr(trainer_class, name, None) for name in names]
+    methods = [method_to_wrap(trainer_class, name) for name in names]
     if not all(callable(m) for m in methods) or getattr(methods[0], "_unsloth_resume", False):
         return False
     if not _trl_has_resume_cursor(trainer_class):

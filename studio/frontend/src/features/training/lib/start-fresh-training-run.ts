@@ -30,12 +30,16 @@ import { useTrainingRuntimeStore } from "../stores/training-runtime-store";
 import type { TrainingConfigState, TrainingConfigStore } from "../types/config";
 import type { CheckFormatResponse } from "../types/datasets";
 import { cacheLocalPathMatchesSelection } from "./cache-reference";
+import { offloadForLayout } from "./parallel-plan";
 import {
   createDatasetCacheUsabilityIdentity,
   trainingDatasetCacheRejections,
 } from "./dataset-cache-rejection";
 import { checkDecisionDatasetColumns } from "./decision-dataset";
-import { shouldUseVisionDatasetCheck } from "./fresh-dataset-check";
+import {
+  readsOwnColumns,
+  shouldUseVisionDatasetCheck,
+} from "./fresh-dataset-check";
 import { isMissingLocalDatasetCacheError } from "./local-cache-errors";
 import { isRawTextDatasetFormat } from "./training-methods";
 import { normalizeTrainingStartError } from "./training-start-errors";
@@ -291,8 +295,7 @@ export async function startFreshTrainingRun(): Promise<boolean> {
     if (useTrainingRuntimeStore.getState().stopRequested) {
       return attempt.cancel();
     }
-    // Upgrade consent first, as in chat, since a newer transformers changes what loads. Carry its
-    // custom-code verdict forward; the gate's fallback reads a flag a fresh run leaves false.
+    // Upgrade consent first: newer transformers changes what loads.
     const upgradeVerdict = { requiresTrustRemoteCode: false };
     if (
       !(await confirmSelectedModelTransformersUpgrade(
@@ -551,14 +554,28 @@ async function submitFreshTrainingRun(
     return attempt.cancel(translate(validation.errorKey));
   }
 
+  const built = buildTrainingStartPayload(
+    attempt.config,
+    hfToken,
+    getCachedSystemInfo(),
+    usePlatformStore.getState().isCpuTrainingHost(),
+  );
+  const parallelFields = currentParallelRequestFields();
+  const offloadLayers = offloadForLayout(
+    built.offload_layers,
+    parallelFields,
+    useTrainingParallelStore.getState().capabilities,
+  );
   const payload = {
-    ...buildTrainingStartPayload(
-      attempt.config,
-      hfToken,
-      getCachedSystemInfo(),
-      usePlatformStore.getState().isCpuTrainingHost(),
-    ),
-    ...currentParallelRequestFields(),
+    ...built,
+    ...parallelFields,
+    ...(offloadLayers === built.offload_layers
+      ? {}
+      : {
+          offload_layers: offloadLayers,
+          offload_vram_gb: null,
+          offload_vram_gb_per_device: null,
+        }),
   };
   if (!attempt.enterTransport()) {
     return false;
@@ -685,6 +702,7 @@ function needsManualMapping(
   isAudio: boolean,
 ): boolean {
   return (
+    !readsOwnColumns(config.trainingMethod) &&
     !isRawTextDatasetFormat(config.datasetFormat) &&
     (check.requires_manual_mapping ||
       check.detected_format === "custom_heuristic") &&

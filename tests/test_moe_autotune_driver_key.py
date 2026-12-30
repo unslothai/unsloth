@@ -134,3 +134,84 @@ def test_nvrm_version_line_parses(ac):
     assert ac._parse_nvrm_version(line_open) == "590.48.01"
     assert ac._parse_nvrm_version(line_old) == "535.104.05"
     assert ac._parse_nvrm_version("garbage") is None
+
+
+class _Nvml:
+    def __init__(self, version):
+        self.version = version
+
+    def nvmlInit_v2(self):
+        return 0
+
+    def nvmlSystemGetDriverVersion(self, buf, length):
+        buf.value = self.version.encode()
+        return 0
+
+    def nvmlShutdown(self):
+        return 0
+
+
+class _Cuda:
+    def cuDriverGetVersion(self, out):
+        out._obj.value = 12090
+        return 0
+
+
+def _hide_files(monkeypatch, files):
+    import builtins
+
+    real_open = builtins.open
+
+    def fake_open(path, *args, **kwargs):
+        path = str(path)
+        if path.startswith(("/proc/driver/nvidia", "/sys/module/amdgpu")):
+            if path in files:
+                import io
+                return io.StringIO(files[path])
+            raise FileNotFoundError(path)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", fake_open)
+
+
+def _key(ac):
+    return ac._get_cache_key(
+        dtype = torch.bfloat16, device_capability = (9, 0), device_model = ac._device_model(), **DIMS
+    )
+
+
+def test_driver_patch_releases_without_procfs_get_distinct_keys(ac, monkeypatch):
+    import ctypes
+
+    _hide_files(monkeypatch, {})
+    monkeypatch.setattr(ac, "is_rocm_torch", lambda *a: False)
+    keys = []
+    for build in ("576.02", "576.57"):
+
+        def cdll(name, build = build):
+            if "nvidia-ml" in name or "nvml" in name:
+                return _Nvml(build)
+            if "cuda" in name:
+                return _Cuda()
+            raise OSError(name)
+
+        monkeypatch.setattr(ctypes, "CDLL", cdll)
+        ac.clear_cache()
+        keys.append(_key(ac))
+    assert keys[0] != keys[1], "driver patch releases collide on the CUDA API level"
+
+
+def test_rocm_driver_versions_get_distinct_keys(ac, monkeypatch):
+    import ctypes
+
+    def no_lib(name):
+        raise OSError(name)
+
+    monkeypatch.setattr(ctypes, "CDLL", no_lib)
+    monkeypatch.setattr(ac, "is_rocm_torch", lambda *a: True)
+    keys = []
+    for build in ("6.12.12", "6.14.14"):
+        _hide_files(monkeypatch, {"/sys/module/amdgpu/version": build + "\n"})
+        ac.clear_cache()
+        keys.append(_key(ac))
+    assert keys[0] != keys[1], "amdgpu driver builds collide"

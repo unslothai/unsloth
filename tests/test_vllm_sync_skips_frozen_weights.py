@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL's own vLLM engine (fast_inference = False): frozen weights without an adapter are sent on
-the first sync only. The engine must still end every sync holding exactly what a full sync gives,
-and everything is sent again once the engine drops its weights."""
+"""TRL's own vLLM engine gets adapter-less frozen weights only on the first sync, unless it drops them."""
 
 import types
 from contextlib import nullcontext
@@ -40,8 +38,6 @@ class _Engine(_WeightRecorder):
 
 
 class _LLM:
-    """Fake vllm.LLM: sleep(level = 2) drops the weights, as vLLM does."""
-
     def __init__(self, engine):
         self.engine = engine
         self.llm_engine = types.SimpleNamespace(
@@ -105,7 +101,6 @@ def _step(model):
 
 
 def _full_sync_state(model, vllm_mode):
-    """What the engine holds after the same sync with the skip turned off."""
     import os
 
     trainer, engine = _merged_trainer(model, vllm_mode)
@@ -359,11 +354,10 @@ def single_rank_mesh():
     tensor_api = pytest.importorskip("torch.distributed.tensor")
     created = not dist.is_initialized()
     if created:
-        import socket
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            port = sock.getsockname()[1]
-        dist.init_process_group("gloo", init_method = f"tcp://127.0.0.1:{port}", rank = 0, world_size = 1)
+        from tests._rendezvous_port import free_port
+        dist.init_process_group(
+            "gloo", init_method = f"tcp://127.0.0.1:{free_port()}", rank = 0, world_size = 1
+        )
     from torch.distributed.device_mesh import init_device_mesh
 
     try:
