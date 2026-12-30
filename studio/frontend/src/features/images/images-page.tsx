@@ -7371,7 +7371,8 @@ export function ImagesPage({
   const stageShown = workflow !== "create";
   const wallShown = !stageShown || (!initImage && !selected && busy !== "generating");
   const showWall = () => setWorkflow("create");
-  const stageUpload = uploadOnStage ? initImage : null;
+  // It also comes back when the picture shown in its place is archived or deleted.
+  const stageUpload = uploadOnStage || (initSourceId === null && selected?.id !== selectedId) ? initImage : null;
   const sourceOnStage = stageUpload !== null || (initSourceId !== null && initSourceId === selected?.id);
   const withImage = (item: LibraryItem, use: (image: GalleryImage) => unknown) =>
     void imageRecord(item.id.slice("image:".length)).then(use).catch((error) =>
@@ -7687,6 +7688,13 @@ export function ImagesPage({
       },
       () => toast.error("Could not open the image"),
     );
+  };
+  const showSourceAgain = () => {
+    previewRequest.current += 1;
+    if (initSourceId !== null) return showSource(initSourceId);
+    setUploadOnStage(true);
+    setPickedDuringRun(true);
+    setStageView("paint");
   };
   const pickStripItem = (item: LibraryItem) => (pickShowsOnly ? showItem(item) : void readSource(item, workOn));
   useEffect(() => {
@@ -8487,6 +8495,7 @@ export function ImagesPage({
                         src,
                         label: `${imageWord} ${at + 1}`,
                         badge: composerImages.length > 1 ? String(at + 1) : undefined,
+                        onShow: at === 0 && !sourceOnStage ? showSourceAgain : undefined,
                       }))}
                       onRemove={(index) => removePicture(shownSources[index].at)}
                     />

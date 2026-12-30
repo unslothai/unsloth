@@ -60,6 +60,16 @@ test("a picked strip picture is only shown in Reference or beside an upload, els
   assert.match(page, /const holdsUpload = Boolean\(initImage\) && initSourceId === null && !onExample;/);
 });
 
+test("an uploaded picture that left the stage can be shown again, and returns when nothing else is shown", () => {
+  const page = readSrc("features/images/images-page.tsx");
+  assert.match(
+    page,
+    /const stageUpload = uploadOnStage \|\| \(initSourceId === null && selected\?\.id !== selectedId\) \? initImage : null;/,
+  );
+  assert.match(page, /onShow: at === 0 && !sourceOnStage \? showSourceAgain : undefined,/);
+  assert.match(readSrc("features/create/composer-pictures.tsx"), /type="button"[\s\S]*?onClick=\{onShow\}/);
+});
+
 test("where the strip only shows pictures, the one on the stage can be used while a run is in progress", () => {
   const at = { hasSource: true, sourceOnStage: false, generating: true } as const;
   assert.equal(offersStagePicture({ ...at, pickShowsOnly: true }), true);
