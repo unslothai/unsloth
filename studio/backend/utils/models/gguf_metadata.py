@@ -500,7 +500,6 @@ def iter_gguf_kv(f, kv_count: int) -> Iterator[Tuple[str, int]]:
 def iter_gguf_tensor_offsets(
     f, tensor_count: int
 ) -> Iterator[Tuple[bytes, Tuple[int, ...], int, int]]:
-    """Yield ``(name, shape, GGML type, offset in the tensor data)``."""
     if tensor_count > _MAX_COUNT:
         raise ValueError(f"GGUF with {tensor_count} tensors")
     for _ in range(tensor_count):
