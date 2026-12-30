@@ -134,8 +134,8 @@ _ATTACHMENT = re.compile(
     r"^(?:\[(?:PDF|DOCX|HTML|ODS|ODT|XLSX|PPTX|RTF): [^\n]*\]\n"
     r"|<(attachment|attachment_lines|pasted_text) name=[^\n]*>\n(?s:.*?)\n</\1>"
     r"|\[[^\n]* is saved at [^\n]+ in the python tool's working directory[^\n]*\]$"
-    r"|\[[^\n]*: its text is below, so answer from it\. For calculations, the python tool has the file at "
-    r"path = \"[^\n]*\]$"
+    r"|\[(?P<python_file>[^\n]*): its text is below, so answer from it\. "
+    r"For calculations, the python tool has the file at path = \"[^\n]*\]$"
     r"|\[[^\n]*(?:: only the python tool can read this file| could not be uploaded, so it cannot be read)\]$)",
     re.MULTILINE,
 )
@@ -1003,16 +1003,9 @@ def _notes(
         attachment = _ATTACHMENT.search(text)
         typed = (text[: attachment.start()] if attachment else text).strip()
         item = _neutralise(typed)
-        # With Python on, the composer puts a path note immediately before the paste.
-        if (
-            not typed
-            and attachment
-            and attachment[0].startswith("[")
-            and ": its text is below," in attachment[0]
-        ):
-            note = _ATTACHED.match(text, attachment.start())
+        if not typed and attachment and (name := attachment["python_file"]):
             paste = _ATTACHED.match(text, attachment.end() + 1)
-            if note and paste and paste[1] == "pasted_text" and note[4] == paste[2]:
+            if paste and paste[1] == "pasted_text" and paste[2] == name:
                 attachment = _ATTACHMENT.match(text, paste.start())
         if not typed and attachment and attachment.group(1) == "pasted_text":
             item = typed = attachment.group(0).partition("\n")[2].rpartition("\n")[0]
