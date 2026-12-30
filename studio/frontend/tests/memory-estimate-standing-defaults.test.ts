@@ -13,6 +13,9 @@ import { readSrc, readText } from "./helpers/kit.ts";
 const CONFIG_PAGE = readSrc("features/model-picker/components/model-config-page.tsx");
 const APPLY_CONFIG = readSrc("features/model-picker/model-config/apply-per-model-config.ts");
 const NORMALIZE_CONFIG = readSrc("features/model-picker/model-config/per-model-config.ts");
+const RUNTIME = readSrc("features/chat/hooks/use-chat-model-runtime.ts");
+const ADAPTER = readSrc("features/chat/api/chat-adapter.ts");
+const COMPOSER = readSrc("features/chat/shared-composer.tsx");
 const BUDGET_SETTINGS = readText("../../backend/utils/vram_budget_settings.py");
 
 test("only Manual is persisted per model, so an absent mode is not Auto", () => {
@@ -24,6 +27,29 @@ test("the load path resolves an absent mode from the standing preference", () =>
     APPLY_CONFIG,
     /gpuMemoryMode:[\s\S]{0,200}config\.gpuMemoryMode \?\? readPersistedGpuMemoryMode\(\)/,
   );
+});
+
+test("the GPU Memory select shows the standing mode when the model has none", () => {
+  assert.match(CONFIG_PAGE, /const \[standingMode\] = useState\(readPersistedGpuMemoryMode\);/);
+  assert.match(
+    CONFIG_PAGE,
+    /const mode = config\.gpuMemoryMode \?\? \(isDiffusion \? "auto" : standingMode\);/,
+  );
+});
+
+test("a model's own Manual is never saved as the standing preference", () => {
+  for (const [source, config] of [
+    [RUNTIME, "pendingLoadConfig\\?"],
+    [ADAPTER, "config"],
+    [COMPOSER, "ownConfig"],
+  ]) {
+    const saves = source.match(/^\s*persistGpuMemoryModeOnLoad\(/gm) ?? [];
+    const guarded = new RegExp(
+      `if \\(${config}\\.gpuMemoryMode !== "manual"\\) \\{\\s*persistGpuMemoryModeOnLoad\\(`,
+    );
+    assert.equal(saves.length, 1);
+    assert.match(source, guarded);
+  }
 });
 
 test("the panel resolves the same absence the same way", () => {
