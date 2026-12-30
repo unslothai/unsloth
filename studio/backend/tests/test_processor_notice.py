@@ -189,3 +189,18 @@ def test_a_clip_after_the_build_failed_for_pictures_is_explained(
     assert h3_on("linux", card)[0] == "cpu"
     assert "does not run on this PC, so clips" in _video_notice(served.backend.status())
     assert "does not run on this PC, so clips" in _video_notice(served.load(WAN5B))
+
+
+def test_a_clip_on_a_card_the_kept_cuda_build_does_not_know_is_explained(
+    h3_on,  # noqa: F811
+    served,  # noqa: F811
+    monkeypatch,
+):
+    """The build that fits could not be downloaded, so the CUDA one stays installed."""
+    gap = "has no code for this graphics card"
+    monkeypatch.setattr(bk, "_cuda_build_gap", lambda _card = None: gap)
+    monkeypatch.setattr(bk, "_build_for_old_nvidia_card", lambda _card = None: "cuda")
+    assert h3_on("linux", NVIDIA)[0] == "cuda"
+    for status in (served.backend.status(), served.load(WAN5B)):
+        notice = _video_notice(status)
+        assert gap in notice and "clips cannot be made. Connect this PC to the internet" in notice
