@@ -443,17 +443,19 @@ def test_a_ddp_plan_counts_the_gradient_buckets():
 
 
 @pytest.mark.parametrize(
-    "size, name, more",
+    "size, name, length, more",
     [
-        (3 * GIB, "layers.0.mlp.lora_A", 3),
-        (3 * GIB, "layers.0.mlp.experts.lora_A", 5),
-        (GIB // 2, "layers.0.mlp.experts.lora_A", 0),
+        (3 * GIB, "layers.0.mlp.lora_A", 2048, 3),
+        (3 * GIB, "layers.0.mlp.experts.lora_A", 2048, 5),
+        (3 * GIB, "layers.0.mlp.experts.lora_A", 256, 4),
+        (GIB // 2, "layers.0.mlp.experts.lora_A", 2048, 0),
     ],
 )
 def test_a_ddp_plan_makes_room_for_the_gradients_of_a_large_lora_at_the_planned_batch(
-    size, name, more
+    size, name, length, more
 ):
     ns, state, model = _loaded(free = 2 * GIB, swapped = 3)
+    model.max_seq_length = length
     model._unsloth_offload_layers_auto_ddp = True
     p = types.SimpleNamespace(
         nbytes = size, requires_grad = True, numel = lambda: 0, element_size = lambda: 4
