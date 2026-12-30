@@ -2206,16 +2206,47 @@ def fp8_checkpoint_before_peft(
     return 0
 
 
+def _per_block_swap_line(model, full_finetuning, qat_scheme, fp8_to_16bit):
+    """The line about the int8 base staying off, None where UNSLOTH_LORA_BASE_INT8=1 would not turn it on either."""
+    try:
+        kind = _loaded_base_kind(model)
+        is_fp8 = kind == "quantized" and _fp8_base_convertible(model)
+        if (
+            (kind is not None and not is_fp8)
+            or full_finetuning
+            or qat_scheme is not None
+            or (_parallel_layout_requested() and not _tensor_parallel_alone())
+            or int8_lora_unavailable(device = _single_cuda_device(model)) is not None
+        ):
+            return None
+    except Exception:
+        return None
+    return (
+        f"Unsloth: the automatic int8 LoRA base is off: {INT8_LORA_AUTO_PER_BLOCK_SWAP}; training stays in "
+        f"{'FP8' if is_fp8 and not fp8_to_16bit else '16 bit'}. UNSLOTH_LORA_BASE_INT8=1 turns it on anyway."
+    )
+
+
 def int8_lora_from_env(
     model,
     full_finetuning = False,
     qat_scheme = None,
     fast_inference = False,
+    fp8_to_16bit = False,
 ):
-    """Returns the int8 LoRA recipe or None, decided after loading when the base's precision is known; never raises."""
+    """Returns the int8 LoRA recipe or None, decided after loading when the base's precision is known; never raises.
+    `fp8_to_16bit`: the loader dequantizes this FP8 base when int8 stays off (text only)."""
     if model is None:
         return None
-    if not int8_lora_requested():
+    requested = int8_lora_requested()
+    # The request is for a 16-bit base; a 4-bit one keeps the automatic switch it has without the variable.
+    asked_on_4bit = (
+        requested
+        and _loaded_base_kind(model) is not None
+        and not _fp8_base_convertible(model)
+        and _nf4_base_convertible(model)
+    )
+    if not requested or asked_on_4bit:
         from . import int8_lora_stage
 
         if int8_lora_stage.note_load(model, full_finetuning, qat_scheme, fast_inference):
@@ -2229,11 +2260,15 @@ def int8_lora_from_env(
             )
         except Exception:
             why = "probe failed"
-        if why == INT8_LORA_AUTO_PER_BLOCK_SWAP:
-            print(
-                f"Unsloth: the automatic int8 LoRA base is off: {why}; training stays in 16 bit. "
-                "UNSLOTH_LORA_BASE_INT8=1 turns it on anyway."
-            )
+        if asked_on_4bit and why is not None:
+            if os.environ.get("RANK", "0") == "0":
+                print(
+                    f"Unsloth: UNSLOTH_LORA_BASE_INT8=1 is ignored here: the base stays 4-bit ({why})."
+                )
+        elif why == INT8_LORA_AUTO_PER_BLOCK_SWAP and os.environ.get("RANK", "0") == "0":
+            line = _per_block_swap_line(model, full_finetuning, qat_scheme, fp8_to_16bit)
+            if line is not None:
+                print(line)
         if why is not None:
             return None
         try:

@@ -108,7 +108,7 @@ import {
 } from "@/features/create";
 import type { LibraryItem } from "@/features/library";
 import { useLibraryStore } from "@/features/library/store";
-import { ArrivingNote, openPicture, useArrivingPictures, type PictureSource } from "@/features/create/arriving-pictures";
+import { ArrivingNote, openPicture, usePressWhileArriving, type PictureSource } from "@/features/create/arriving-pictures";
 import { referenceUploadSide } from "@/lib/image-fit";
 import { flushSync } from "react-dom";
 import {
@@ -186,6 +186,9 @@ import {
   videoDefaultsKeyFor,
   type StarterEntry,
   type StarterOption,
+  type DownloadOffer,
+  offerPickMeta,
+  useDownloadOffers,
   useVideoCatalog,
 } from "@/features/media-catalog";
 import { type RestyleRecipe, VideoRestylePanel } from "./restyle-panel";
@@ -278,7 +281,6 @@ import {
 } from "@/features/model-picker/components/model-selector/family-override";
 import { VIDEO_GEN_TASKS } from "@/features/model-picker/components/model-selector/pickers";
 import {
-  type HostClass,
   hostOffersDensePrecision,
 } from "@/features/model-picker/components/model-selector/host-artifact-policy";
 import {
@@ -288,13 +290,12 @@ import {
   loadSpecFor,
 } from "@/features/model-picker/components/model-selector/model-catalog";
 import {
-  useDenseQuantSchemes,
+  type MediaHost,
   useHostClass,
+  useMediaHost,
   useNvfp4Diffusion,
   useNvfp4DiffusionKnown,
-  useSlowMediaRows,
 } from "@/hooks/use-host-class";
-import type { SlowMediaRows } from "@/lib/slow-media-rows";
 import { clipPrecisionSelection, clipTextEncoderPrecisionSelection } from "@/lib/clip-precision";
 import { loadedCheckpointKey, otherH3Mode } from "@/lib/loaded-checkpoint";
 import {
@@ -353,6 +354,7 @@ import { createPickGuard, runGgufRepoPick } from "@/lib/diffusion-gguf-pick";
 import { diffusionRoutePick } from "@/lib/diffusion-route-pick";
 import { useDiffusionPickToast } from "@/lib/use-diffusion-pick-toast";
 import {
+  INT8_OPTION,
   PRECISION_REFUSAL_TITLE,
   denseTextEncoderBuildLabel,
   denseTransformerBuildLabel,
@@ -377,6 +379,7 @@ import {
 import {
   diffusionPipelineLoadTarget,
   diffusionStagingEntries,
+  needsOnlyAssets,
   pinnedPipelinePath,
   stagedDownloadRepoId,
 } from "@/lib/diffusion-pipeline-load-target";
@@ -391,6 +394,7 @@ import {
 } from "@/lib/native-files";
 import { createMediaLoadToast } from "@/lib/media-load-toast";
 import { type RunProgress, createRunProgress, useRunProgress } from "@/lib/run-progress";
+import { showSlowerNotice } from "@/lib/slower-notice-toast";
 import { toast } from "@/lib/toast";
 import { ejectWithToast } from "@/lib/media-eject";
 import { useLoadAnywayPrompt } from "@/components/load-anyway-dialog";
@@ -492,16 +496,12 @@ import {
 } from "./video-queue";
 import { videoReapplyTarget } from "./video-reapply";
 
-function useVideoModels(
-  host: HostClass,
-  denseQuantSchemes: readonly string[],
-  slowRows: SlowMediaRows,
-): ModelOption[] {
+function useVideoModels({ hostClass, denseQuantSchemes, slowRows, mediaOffers }: MediaHost): ModelOption[] {
   const catalog = useVideoCatalog();
   const withPyTorchRows = usePyTorchCanBeAdded();
   return useMemo(
-    () => catalogToModelOptions(catalog, host, denseQuantSchemes, slowRows, withPyTorchRows),
-    [catalog, host, denseQuantSchemes, slowRows, withPyTorchRows],
+    () => catalogToModelOptions(catalog, hostClass, denseQuantSchemes, slowRows, mediaOffers, withPyTorchRows),
+    [catalog, hostClass, denseQuantSchemes, slowRows, mediaOffers, withPyTorchRows],
   );
 }
 
@@ -1101,6 +1101,22 @@ function RecipeRow({
 
 type Busy = "loading" | "unloading" | null;
 type FollowedClip = { provider: string | null };
+type ClipForm = {
+  prompt: string;
+  negativePrompt: string;
+  seed: string;
+  runs: number;
+  steps: number;
+  guidance: number;
+  numFrames: number;
+  fps: number;
+  flowShift: number | null;
+  audioFlowShift: number | null;
+  referenceImageSize: "match" | "max";
+  continuationKeep: VideoContinuationKeep;
+  connectedSettings: ConnectedVideoSettings;
+  livePreview: boolean;
+};
 const CONNECTED_SETTINGS_KEY = "unsloth_video_connected_settings";
 const EMPTY_LORA_CATALOG: DiffusionLoraInfo[] = [];
 type H3Task = NonNullable<VideoLoadRequest["h3_task"]>;
@@ -1382,6 +1398,11 @@ function VideoGenerator({
   const [aspect, setAspect] = useState(() => matchAspect(...FALLBACK_RESOLUTION_PRESETS[0]!).key);
   // A family's first-render size must not replace a chosen/restored one.
   const resolutionChosen = useRef(false);
+  // The clip whose size the form holds, until another size is chosen.
+  const sizeOfClip = useRef<Pick<VideoFileSettings, "model" | "conditioning"> | null>(null);
+  // The size chosen by hand on the last visit: the stored form does not say who set its size.
+  const [storedHandSize, storeHandSize] = usePersistedChoice("unsloth_video_hand_size", "");
+  const handSize = useRef<string | null>(storedHandSize);
   const durationChosen = useRef(false);
   const [sizePicked, setSizePicked] = useState(false);
   const resolutionIntentRef = useRef(resolutionIntent);
@@ -1389,8 +1410,9 @@ function VideoGenerator({
     resolutionIntentRef.current = resolutionIntent;
   }, [resolutionIntent]);
   const [portrait, setPortrait] = useState(false);
-  const arriving = useArrivingPictures();
-  const { drop: dropArriving } = arriving;
+  const arriving = usePressWhileArriving<{ form: ClipForm; model: string; drawn: boolean }>("Your video is made");
+  const { drop: dropArriving, pressed, press, forget: dropPress } = arriving;
+  const referenceLanding = useRef<Promise<void>>(Promise.resolve());
   const [firstFrame, storeFirstFrame] = useState<string | null>(null);
   const [lastFrame, storeLastFrame] = useState<string | null>(null);
   const setFirstFrame = useCallback((next: string | null) => {
@@ -1404,6 +1426,7 @@ function VideoGenerator({
   const [continuationClip, setContinuationClip] = useState<ReferenceMedia | null>(null);
   const [continuationKeep, setContinuationKeep] = useState<VideoContinuationKeep>("last");
   const [keyframeAspect, setKeyframeAspect] = useState<[number, number] | null>(null);
+  const [measuredSource, setMeasuredSource] = useState<string | null>(null);
   // Separate lists keep Ref2VA's request order: image, video, audio.
   const [referenceImages, setReferenceImages] = useState<StagedReferenceImage[]>([]);
   const [cropPictureIndex, setCropPictureIndex] = useState<number | null>(null);
@@ -1503,7 +1526,8 @@ function VideoGenerator({
   });
   const mediaCard = cardForRow(mediaCards.answer);
   const hostClass = useHostClass(mediaCard);
-  const videoModels = useVideoModels(hostClass, useDenseQuantSchemes(mediaCard), useSlowMediaRows(mediaCard));
+  const videoModels = useVideoModels(useMediaHost(mediaCard, selectorOpen));
+  const offersOf = useDownloadOffers("video", mediaCard);
   const [pageMode, setPageMode] = useState<"create" | "restyle" | "train">("create");
   const recipeOpen = useCreateView((s) => s.recipeOpen);
   useEffect(() => {
@@ -1560,6 +1584,9 @@ function VideoGenerator({
   const dismissLoadToast = loadToast.dismiss;
   const pickToast = useDiffusionPickToast();
   const { requestConsent, consentDialog } = useImageDownloadConsent();
+  // The files of an offer taken in that window: its own load does not ask again.
+  const agreedOffer = useRef<string | null>(null);
+  const takeOfferRef = useRef<(offer: DownloadOffer) => void>(() => {});
   const pendingConsent = useRef<AbortController | null>(null);
   useEffect(() => {
     if (!active) pendingConsent.current?.abort();
@@ -1651,8 +1678,9 @@ function VideoGenerator({
 
   const supportsContinuation = !hosted && supportsVideoContinuation(status);
   const supportsNegative = hosted ? hosted.supports_negative_prompt : status?.supports_cfg !== false;
-  const liveInputs = useRef({ firstFrame, lastFrame, continuationClip });
-  liveInputs.current = { firstFrame, lastFrame, continuationClip };
+  const refusesReferences = status?.loaded === true && !supportsReferences;
+  const liveInputs = useRef({ firstFrame, lastFrame, continuationClip, refusesReferences });
+  liveInputs.current = { firstFrame, lastFrame, continuationClip, refusesReferences };
   const dropContinuationClip = useCallback((why: string) => {
     if (!liveInputs.current.continuationClip) return;
     setContinuationClip(null);
@@ -1662,13 +1690,13 @@ function VideoGenerator({
     if (status?.loaded && !supportsContinuation) setContinuationClip(null);
   }, [status?.loaded, supportsContinuation]);
   useEffect(() => {
-    if (status?.loaded && !supportsReferences) {
+    if (refusesReferences) {
       setReferenceImages([]);
       setReferenceVideos([]);
       setReferenceAudios([]);
       setCropPictureIndex(null);
     }
-  }, [status?.loaded, supportsReferences]);
+  }, [refusesReferences]);
   useEffect(() => {
     if (!canPickReferenceSize) setReferenceImageSize("match");
   }, [canPickReferenceSize]);
@@ -1737,11 +1765,14 @@ function VideoGenerator({
   useEffect(() => {
     if (!canvasSource) {
       setKeyframeAspect(null);
+      setMeasuredSource(null);
       return;
     }
     let cancelled = false;
     const done = (size: [number, number] | null) => {
-      if (!cancelled) setKeyframeAspect(size && size[0] > 0 && size[1] > 0 ? size : null);
+      if (cancelled) return;
+      setKeyframeAspect(size && size[0] > 0 && size[1] > 0 ? size : null);
+      setMeasuredSource(canvasSource);
     };
     if (canvasKeyframe) {
       const img = new Image();
@@ -1775,12 +1806,11 @@ function VideoGenerator({
   const shownSize = (sourceSized && matchedResolution) || videoSize;
 
   const videoPresetParams = useMemo<VideoGenerationPresetParams>(() => {
-    // MiniMax-H3: the picture's shape goes with the picture, the chosen size stays for the next clip.
-    const resolution = (sourceSized && !keepsCanvas && matchedResolution) || videoSize;
+    // The picture's size goes with the picture: the next clip or visit starts from the form's own.
     return {
       negativePrompt,
-      width: resolution[0],
-      height: resolution[1],
+      width: videoSize[0],
+      height: videoSize[1],
       durationSeconds: durationIntentSeconds,
       steps,
       guidance,
@@ -1788,7 +1818,7 @@ function VideoGenerator({
       audioFlowShift,
       fps: pendingPresetFps ? pendingPresetFps.fps : status?.defaults != null && fpsOptions ? fps : null,
     };
-  }, [audioFlowShift, durationIntentSeconds, flowShift, fps, fpsOptions, guidance, pendingPresetFps, status?.defaults, keepsCanvas, matchedResolution, negativePrompt, sourceSized, videoSize, steps]);
+  }, [audioFlowShift, durationIntentSeconds, flowShift, fps, fpsOptions, guidance, pendingPresetFps, status?.defaults, negativePrompt, videoSize, steps]);
   const defaultSteps = status?.defaults?.steps;
   const defaultGuidance = status?.defaults?.guidance;
   const fixedNote = fixedRecipeNote(status?.defaults, steps, guidance);
@@ -1875,6 +1905,9 @@ function VideoGenerator({
       if (!statusKnown) setPendingPresetFps({ fps: rate });
       else if (rate != null) setPickedFps(rate);
       setResolutionIntent(size);
+      resolutionChosen.current = handSize.current === `${params.width}x${params.height}`;
+      sizeOfClip.current = null;
+      handSize.current = null;
       const matched = videoSizeAspect(size[0], size[1], sizeLimits, ASPECT_RATIOS);
       setAspect(matched.key);
       setPortrait(matched.portrait);
@@ -1923,6 +1956,9 @@ function VideoGenerator({
     normalizeParams: normalizeVideoPresetParams,
     untouchedIsFresh: true,
   });
+  useEffect(() => {
+    if (videoPresets.hydrated) storeHandSize(resolutionChosen.current ? `${videoSize[0]}x${videoSize[1]}` : "");
+  }, [sizePicked, storeHandSize, videoPresets.hydrated, videoSize]);
   const claimVideoRecipe = videoPresets.claimRecipe;
   const videoFormClaimId = videoPresets.formClaimId;
   const formSettings = useRef<{ steps: number; guidance: number }>(VIDEO_DEFAULT_GEN);
@@ -2016,10 +2052,13 @@ function VideoGenerator({
     if (has === hadKeyframeRef.current) return;
     if (has && !matchedResolution && !shapeRefused) return;
     hadKeyframeRef.current = has;
-    // A restored MiniMax-H3 clip's own size stays when its picture is added again.
-    setMatchSource(has && autoMatchSource && !(keepsCanvas && restoredSizeRef.current));
+    // A restored clip's own size stays when its picture is added again, where this model can draw it.
+    const drawable = videoSize[0] === resolutionIntent[0] && videoSize[1] === resolutionIntent[1];
+    const matches = matchedResolution?.[0] === videoSize[0] && matchedResolution[1] === videoSize[1];
+    const keepsRestored = restoredSizeRef.current && (keepsCanvas || (drawable && !matches));
+    setMatchSource(has && autoMatchSource && !keepsRestored);
     if (has) restoredSizeRef.current = false;
-  }, [autoMatchSource, canvasSource, keepsCanvas, matchedResolution, shapeRefused]);
+  }, [autoMatchSource, canvasSource, keepsCanvas, matchedResolution, resolutionIntent, shapeRefused, videoSize]);
 
   const restoredClipLanded = useCallback(
     (loaded: VideoStatus | null) =>
@@ -2027,6 +2066,7 @@ function VideoGenerator({
     [],
   );
   const prevFamilyRef = useRef<string | null>(null);
+  const sizedModel = useRef("");
   const prevFpsRef = useRef(fps);
   useEffect(() => {
     const familyChanged = loadedFamily !== prevFamilyRef.current;
@@ -2038,12 +2078,27 @@ function VideoGenerator({
       videoPresets.storedRecipe,
       pickRecipeSuperseded.current?.() ?? false,
     ) && !restoredClipLanded(status);
-    if (familyChanged && loadedFamily && applyFamilyDefault && !resolutionChosen.current) {
+    // Reapply and another precision load the same model again: its size stays as it is.
+    const model = loadedCheckpointKey(status);
+    const newModel = model !== "" && model !== sizedModel.current;
+    if (newModel) sizedModel.current = model;
+    const clip = newModel && !restoredClipLanded(status) ? sizeOfClip.current : null;
+    const held = heldVideoSize(...resolutionIntentRef.current, sizeLimits);
+    const undrawable = clip !== null && held.some((side, i) => side !== resolutionIntentRef.current[i]);
+    if (undrawable || (clip && /minimax[-_]?h3/i.test(clip.model ?? "") && otherH3Mode(clip, status?.h3_task))) {
+      sizeOfClip.current = null;
+      resolutionChosen.current = false;
+    }
+    if (newModel && applyFamilyDefault && !resolutionChosen.current) {
       const firstSize: [number, number] | null | undefined =
         residentWidth && residentHeight
           ? [residentWidth, residentHeight]
           : familyFirstRenderResolution(status?.defaults, resolutionPresets, resolutionIntentRef.current);
       if (firstSize) showResolution(firstSize);
+      if (firstSize && undrawable)
+        toast.info(`Video size set to ${firstSize[0]}x${firstSize[1]}`, {
+          description: "This model cannot draw the size of the restored clip.",
+        });
     }
     if (familyChanged && loadedFamily) familySeeded.current = true;
     if (familyChanged && loadedFamily && familyDefaultFrames && applyFamilyDefault && !durationChosen.current) {
@@ -2071,6 +2126,7 @@ function VideoGenerator({
     resolutionPresets,
     restoredClipLanded,
     showResolution,
+    sizeLimits,
     status,
     videoPresets.storedRecipe,
   ]);
@@ -2171,13 +2227,18 @@ function VideoGenerator({
     restoredModel,
   );
   useOfferedPrecision("Precision", "Auto", transformerQuant, setTransformerQuant, precisionDenials);
-  const encoderDenials = activeEncoderDenials(
+  const unusedSettings = restoredModel === null ? status?.native_unused_settings : null;
+  const encoderDenials = unusedSettings?.text_encoder_quant ?? activeEncoderDenials(
     status,
     plannedPrecisionOptions,
     selectedGpu !== "auto" && gpuChoices.some((d) => String(d.index) === selectedGpu) ? selectedGpu : "auto",
     restoredModel,
   );
   useOfferedPrecision("Text encoder precision", "Default", textEncoderQuant, setTextEncoderQuant, encoderDenials);
+  useOfferedPrecision("Speed", "Auto", speedMode, setSpeedMode, unusedSettings?.speed_mode);
+  useOfferedPrecision("Attention", "Auto", attentionBackend, setAttentionBackend, unusedSettings?.attention_backend);
+  useOfferedPrecision(INT8_ATTENTION_LABEL, "Auto", int8Attention, setInt8Attention, unusedSettings?.int8_attention);
+  useOfferedPrecision("Step cache", "Auto", transformerCache, setTransformerCache, unusedSettings?.transformer_cache);
   useEffect(() => {
     const record = status?.loaded ? status.resolved : null;
     const afterFailedLoad = failedLoadReseed !== handledFailedLoadReseed.current;
@@ -2249,6 +2310,7 @@ function VideoGenerator({
   }, [status]);
   const restoreSettings = useCallback(
     (video: VideoFileSettings & Pick<Partial<GalleryVideo>, "generator">) => {
+      dropArriving();
       if (video.conditioning === "restyle") {
         setRestyleRecipe({ prompt: video.prompt ?? "", seed: String(video.seed ?? "") });
         setPageMode("restyle");
@@ -2294,6 +2356,7 @@ function VideoGenerator({
       if (video.width && video.height) {
         const size = fitVideoSize(video.width, video.height, sizeLimits);
         resolutionChosen.current = true;
+        sizeOfClip.current = video;
         setResolutionIntent([video.width, video.height]);
         const matched = videoSizeAspect(size[0], size[1], sizeLimits, ASPECT_RATIOS);
         setAspect(matched.key);
@@ -2321,6 +2384,7 @@ function VideoGenerator({
           setNumFrames(clipFrames);
         }
       }
+
       setHeldStart(null);
       setFirstFrame(null);
       setLastFrame(null);
@@ -2347,7 +2411,7 @@ function VideoGenerator({
         });
       }
     },
-    [sizeLimits, durationOptions, fpsOptions, durationTargets, frameStep, frameOffset, minFrames, maxFrames, setPickedFps, statusKnown, connectedModels, generator, localRefusal, showPrecisionOf],
+    [sizeLimits, durationOptions, fpsOptions, durationTargets, frameStep, frameOffset, minFrames, maxFrames, setPickedFps, statusKnown, connectedModels, generator, localRefusal, showPrecisionOf, dropArriving],
   );
 
   const importFileRef = useRef<HTMLInputElement>(null);
@@ -2555,6 +2619,7 @@ function VideoGenerator({
             duration: 15000,
           });
         }
+        showSlowerNotice("Videos take longer on this computer", loaded);
         if (loaded.processor_notice) {
           toast.warning("Graphics card not used", {
             description: loaded.processor_notice,
@@ -3220,8 +3285,8 @@ function VideoGenerator({
       let incompatible: string | null = null;
       let incompatibleCode: string | null = null;
       try {
-        const plan = await getVideoDownloadPlan({
-          model_path: opts.displayRepoId ?? repoId,
+        const planFor = (id: string, opts: VideoLoadOptions, advanced: VideoLoadAdvanced) => getVideoDownloadPlan({
+          model_path: id,
           pinned_path: pinnedPipelinePath(repoId, opts),
           gguf_filename: opts.filename,
           base_repo: opts.baseRepo,
@@ -3240,6 +3305,7 @@ function VideoGenerator({
           // A LoRA bakes into the dense denoiser: the plan must not stage a hosted quantized one.
           ...(videoLoraKind(opts.kind) && videoLoraSpecs(opts.loras, true) ? { loras: videoLoraSpecs(opts.loras, true) } : {}),
         });
+        const plan = await planFor(opts.displayRepoId ?? repoId, opts, advanced);
         // Report started so this superseded pick's `.then` spares the newer label.
         if (pick !== pickSeq.current || !owns()) {
           pickToast.dismiss(pickToastId);
@@ -3268,10 +3334,28 @@ function VideoGenerator({
           pickToast.dismiss(pickToastId);
           const consent = new AbortController();
           pendingConsent.current = consent;
-          const choice = await requestConsent({
+          const agreed = agreedOffer.current;
+          agreedOffer.current = null;
+          const companionsOnly = needsOnlyAssets(plan.entries) && !entries.some((e) => e.hostedDenoiser);
+          const offers = opts.displayRepoId || opts.baseRepo || companionsOnly
+            ? null
+            : await offersOf(
+                { repoId, kind: opts.kind, filename: opts.filename, precision: advanced.transformer_quant },
+                async (offer) => {
+                  const target = { kind: offer.loadKind, filename: offer.filename };
+                  const precision = offer.kind === "full" ? "none" : undefined;
+                  const found = await planFor(offer.repoId, target, {
+                    ...currentLoadAdvanced(offer.repoId, target, familyOverrideRequired),
+                    ...(offer.kind !== "gguf" && { transformer_quant: precision, text_encoder_quant: precision }),
+                  });
+                  return { plan: found, entries: diffusionStagingEntries(found.entries, offer.repoId, target) };
+                },
+              );
+          const choice = agreed === JSON.stringify(entries) ? { plan, entries, upgrade: false } : await requestConsent({
             model: opts.displayRepoId ?? repoId,
             plan,
             entries,
+            offers,
             noun: "videos",
             signal: consent.signal,
           });
@@ -3282,6 +3366,11 @@ function VideoGenerator({
           if (!choice) {
             setPlannedPrecisionOptions(null);
             return false;
+          }
+          if ("offer" in choice && choice.offer && offers && choice.offer.kind !== offers.picked) {
+            agreedOffer.current = JSON.stringify(choice.entries);
+            takeOfferRef.current(choice.offer);
+            return true;
           }
           pickToastId = showPickToast();
           pendingStagedLoad.current = {
@@ -3328,7 +3417,7 @@ function VideoGenerator({
       }
       return handleLoadRef.current(repoId, opts, advanced, pickToastId);
     },
-    [stage, pickGuard, currentLoadAdvanced, pickToast, offerLoadAnyway, dismissLoadAnyway, requestConsent, revertPick],
+    [stage, pickGuard, currentLoadAdvanced, pickToast, offerLoadAnyway, dismissLoadAnyway, requestConsent, revertPick, offersOf],
   );
   const loadOrStageRef = useRef(loadOrStage);
   useEffect(() => {
@@ -3755,6 +3844,22 @@ function VideoGenerator({
     ],
   );
 
+  useEffect(() => {
+    takeOfferRef.current = (offer) => {
+      if (offer.kind !== "gguf") {
+        const precision = offer.kind === "full" ? "none" : "auto";
+        const set = precisionFor(offer.repoId);
+        if (set.transformerQuant !== precision || set.textEncoderQuant !== precision) {
+          showPrecisionOf(
+            { model: offer.repoId, model_kind: offer.loadKind },
+            { transformerQuant: precision, textEncoderQuant: precision },
+          );
+        }
+      }
+      handleModelSelect(offer.repoId, offerPickMeta(offer));
+    };
+  }, [handleModelSelect, precisionFor, showPrecisionOf]);
+
   const handedPick = useHandedMediaPick("video");
   useEffect(() => {
     if (!(active && videoPresets.hydrated && handedPick)) return;
@@ -3945,6 +4050,7 @@ function VideoGenerator({
     const size = fitVideoSize(width, height, sizeLimits);
     if (quantRevert.current) quantRevert.current.size = undefined;
     resolutionChosen.current = true;
+    sizeOfClip.current = null;
     restoredSizeRef.current = false;
     setSizePicked(true);
     setResolutionIntent(size);
@@ -3990,7 +4096,21 @@ function VideoGenerator({
     setPortrait((p) => !p);
   };
 
-  const handleGenerate = useCallback(async (confirmed = false) => {
+  const clipForm = useMemo(
+    () => ({
+      prompt, negativePrompt, seed, runs, steps, guidance, numFrames, fps, flowShift, audioFlowShift,
+      referenceImageSize, continuationKeep, connectedSettings, livePreview,
+    }),
+    [
+      prompt, negativePrompt, seed, runs, steps, guidance, numFrames, fps, flowShift, audioFlowShift,
+      referenceImageSize, continuationKeep, connectedSettings, livePreview,
+    ],
+  );
+  const handleGenerate = useCallback(async (confirmed = false, submitted?: ClipForm) => {
+    const {
+      prompt, negativePrompt, seed, runs, steps, guidance, numFrames, fps, flowShift, audioFlowShift,
+      referenceImageSize, continuationKeep, connectedSettings, livePreview,
+    } = submitted ?? clipForm;
     if (admitting.current || isSecondClick(submittedAt.current, performance.now())) return;
     if (!prompt.trim()) {
       toast.error("Prompt is empty");
@@ -4032,7 +4152,7 @@ function VideoGenerator({
     }
     const summary = hosted && !confirmed ? orderSummary(hosted, connectedSettings, runs) : null;
     if (hosted && summary?.asksFirst) {
-      const order = () => void handleGenerateRef.current(true);
+      const order = () => void handleGenerateRef.current(true, submitted);
       setOrderAsk({ provider: hosted.provider_name, clips: runs, order, ...summary });
       return;
     }
@@ -4220,7 +4340,7 @@ function VideoGenerator({
     if (seeds.length > 1) await (runsQueued.current = queueRuns(seeds.slice(1)));
   }, [
     addMoreClip,
-    connectedSettings,
+    clipForm,
     defaultGuidance,
     defaultSteps,
     fixedNote,
@@ -4228,17 +4348,8 @@ function VideoGenerator({
     heldStart,
     hosted,
     modelKnown,
-    runs,
     setGenStep,
-    livePreview,
-    prompt,
-    negativePrompt,
-    guidance,
-    seed,
     generateCanvas,
-    numFrames,
-    fps,
-    steps,
     status?.supports_cfg,
     status?.model_ref,
     supportsFirstFrame,
@@ -4250,15 +4361,11 @@ function VideoGenerator({
     referenceVideos,
     referenceAudios,
     canPickReferenceSize,
-    referenceImageSize,
-    flowShift,
     defaultFlowShift,
-    audioFlowShift,
     defaultAudioFlowShift,
     canPickAudioFlowShift,
     supportsContinuation,
     continuationClip,
-    continuationKeep,
     startGenPoll,
     startQueuePoll,
     storeVideoJob,
@@ -4296,7 +4403,32 @@ function VideoGenerator({
       emptyNote
     );
   const readyToGenerate =
-    !arriving.busy && (hosted !== null || (status?.loaded === true && statusKnown && pendingPresetFps == null));
+    hosted !== null || (status?.loaded === true && statusKnown && pendingPresetFps == null);
+  const runHeld = recoveringVideo || addingRuns || (!hosted && busy !== null) || !readyToGenerate;
+  const canRun = !runHeld && pressed === null && Boolean(prompt.trim());
+  const pressModel = hosted ? generator : `${status?.model_ref}|${status?.h3_task}`;
+  const runOrRemember = () => {
+    if (!arriving.busy) return void handleGenerate();
+    if (admitting.current || isSecondClick(submittedAt.current, performance.now())) return;
+    press({ form: clipForm, model: pressModel, drawn: false });
+  };
+  const measuringPicture = canvasSource !== null && measuredSource !== canvasSource;
+  const inputCount =
+    [firstFrame ?? heldStart, lastFrame, continuationClip].filter(Boolean).length +
+    referenceImages.length + referenceVideos.length + referenceAudios.length;
+  const inputsBefore = useRef(0);
+  useEffect(() => {
+    const removed = inputCount < inputsBefore.current;
+    inputsBefore.current = inputCount;
+    if (pressed && (removed || pageMode !== "create")) return dropPress();
+    if (!pressed || arriving.busy) return;
+    if (pressed.model !== pressModel) return dropPress();
+    if (runHeld || measuringPicture) return;
+    // The size that follows the picture is set in this drawing and read in the next one.
+    if (!pressed.drawn) return press({ ...pressed, drawn: true });
+    dropPress();
+    void handleGenerate(false, pressed.form);
+  });
 
   const loadControls = (
     <>
@@ -4308,18 +4440,21 @@ function VideoGenerator({
         badge={<ResolvedBadge status={status} controlKey="speed_mode" />}
         value={speedMode}
         onChange={(v) => setSpeedMode(v as typeof speedMode)}
-        options={[
-          ["auto", "Auto"],
-          ["off", "Off (bit-exact)"],
-          ["eager", "Eager"],
-          ["default", "Default (compile)"],
-          ["max", "Max"],
-        ]}
+        options={withPrecisionDenials(
+          [
+            ["auto", "Auto"],
+            ["off", "Off (bit-exact)"],
+            ["eager", "Eager"],
+            ["default", "Default (compile)"],
+            ["max", "Max"],
+          ],
+          unusedSettings?.speed_mode,
+        )}
       />
       {!status?.loaded || status.model_kind === "pipeline" ? (
         <PanelSelect
           label="Precision"
-          hint="How the model computes. Auto picks per model and GPU: usually INT8 (or FP8 where the card has it), quantising the transformer onto low-precision tensor cores, but it keeps plain bf16 for models where quantising was measured as no faster or visibly different, and when the device or memory plan can't take it, so Auto is not always the fastest choice. The header reports what Auto picked. Off always runs bf16."
+          hint="How the model computes. Auto picks per model and GPU: usually Fast FP8 (INT8, or FP8 where the card has it), quantising the transformer onto low-precision tensor cores, but it keeps plain bf16 for models where quantising was measured as no faster or visibly different, and when the device or memory plan can't take it, so Auto is not always the fastest choice. The header reports what Auto picked. Off always runs bf16."
           badge={<ResolvedBadge status={status} controlKey="transformer_quant" />}
           value={transformerQuant}
           onChange={(v) => setTransformerQuant(v as typeof transformerQuant)}
@@ -4331,7 +4466,7 @@ function VideoGenerator({
                   withNvfp4Option(
                     [
                       ["fp8", "FP8"],
-                      ["int8", "INT8"],
+                      ["int8", INT8_OPTION],
                       ["nvfp4", "NVFP4 (Blackwell)"],
                       ["mxfp8", "MXFP8 (Blackwell)"],
                     ] as SelectOption[],
@@ -4391,13 +4526,16 @@ function VideoGenerator({
         badge={<ResolvedBadge status={status} controlKey="attention_backend" />}
         value={attentionBackend}
         onChange={(v) => setAttentionBackend(v as typeof attentionBackend)}
-        options={[
-          ["auto", "Auto"],
-          ["native", "Native SDPA"],
-          ["cudnn", "cuDNN"],
-          ["flash3", "FlashAttention 3"],
-          ["sage", "SageAttention (INT8)"],
-        ]}
+        options={withPrecisionDenials(
+          [
+            ["auto", "Auto"],
+            ["native", "Native SDPA"],
+            ["cudnn", "cuDNN"],
+            ["flash3", "FlashAttention 3"],
+            ["sage", "SageAttention (INT8)"],
+          ],
+          unusedSettings?.attention_backend,
+        )}
       />
       <PanelSelect
         label={INT8_ATTENTION_LABEL}
@@ -4405,7 +4543,7 @@ function VideoGenerator({
         badge={<ResolvedBadge status={status} controlKey="int8_attention" />}
         value={int8Attention}
         onChange={(v) => setInt8Attention(v as Int8AttentionChoice)}
-        options={INT8_ATTENTION_OPTIONS}
+        options={withPrecisionDenials(INT8_ATTENTION_OPTIONS, unusedSettings?.int8_attention)}
       />
       <PanelSelect
         label="Step cache"
@@ -4413,12 +4551,15 @@ function VideoGenerator({
         badge={<ResolvedBadge status={status} controlKey="transformer_cache" />}
         value={transformerCache}
         onChange={(v) => setTransformerCache(v as typeof transformerCache)}
-        options={[
-          ["auto", "Auto"],
-          ["off", "Off"],
-          ["fbcache", "First-Block-Cache"],
-          ["static", "Static skip"],
-        ]}
+        options={withPrecisionDenials(
+          [
+            ["auto", "Auto"],
+            ["off", "Off"],
+            ["fbcache", "First-Block-Cache"],
+            ["static", "Static skip"],
+          ],
+          unusedSettings?.transformer_cache,
+        )}
       />
       </>
       )}
@@ -4583,24 +4724,34 @@ function VideoGenerator({
       .catch((error) =>
         toast.error("Could not open the video", { description: error instanceof Error ? error.message : undefined }),
       );
-  const startOn = (source: PictureSource) =>
+  const startOn = (source: PictureSource | (() => Promise<string>)) =>
     void arriving.pick("start", source, (dataUrl) => {
       if (!supportsFirstFrame) return holdStart({ dataUrl });
       setStartFrom("animate");
       setFirstFrame(dataUrl);
       dropContinuationClip("a start frame replaces it");
     });
-  const endOn = (source: PictureSource) =>
+  const endOn = (source: PictureSource | (() => Promise<string>)) =>
     void arriving.pick("end", source, (dataUrl) => {
       setLastFrame(dataUrl);
       dropContinuationClip("an end frame replaces it");
     });
-  const addReference = (source: PictureSource) =>
-    void arriving.pick(null, source, (dataUrl) =>
-      setReferenceImages((prev) =>
-        prev.length < 9 && hasReferenceRoom ? [...prev, stageReferenceImage(dataUrl)] : prev,
-      ),
+  const addReference = (source: PictureSource | (() => Promise<string>)) => {
+    // Read side by side, numbered in the order picked.
+    const before = referenceLanding.current;
+    const landed = arriving.pick(
+      null,
+      source,
+      (dataUrl) => {
+        if (liveInputs.current.refusesReferences) return;
+        setReferenceImages((prev) =>
+          prev.length < 9 && hasReferenceRoom ? [...prev, stageReferenceImage(dataUrl)] : prev,
+        );
+      },
+      () => before,
     );
+    referenceLanding.current = before.then(() => landed);
+  };
   const hasOrAwaits = (slot: "start" | "end", frame: string | null) => frame !== null || arriving.slots.includes(slot);
   const addStart = supportsReferences
     ? addReference
@@ -4736,9 +4887,9 @@ function VideoGenerator({
       else setSelectorOpen(true);
       return;
     }
-    if (recoveringVideo || addingRuns || (!hosted && busy !== null) || !prompt.trim() || !readyToGenerate) return;
+    if (!canRun) return;
     if (useCreateView.getState().dictating) return;
-    void handleGenerate();
+    runOrRemember();
   };
   // Enter flushes the typed prompt first; the run starts from the render that has it.
   const [submitAsk, setSubmitAsk] = useState(0);
@@ -5198,8 +5349,8 @@ function VideoGenerator({
                         </Button>
                         <RunArrow
                           label={runs > 1 ? `Queue ${runs} more` : "Queue"}
-                          disabled={recoveringVideo || addingRuns || (!hosted && busy !== null) || !prompt.trim() || ideas.writing || !readyToGenerate}
-                          onClick={() => void handleGenerate()}
+                          disabled={!canRun || ideas.writing}
+                          onClick={runOrRemember}
                         />
                       </>
                     ) : needsModel ? null : (
@@ -5226,7 +5377,7 @@ function VideoGenerator({
                         <RunArrow
                           type="submit"
                           label="Generate"
-                          disabled={recoveringVideo || (!hosted && busy !== null) || !prompt.trim() || ideas.writing || !readyToGenerate}
+                          disabled={!canRun || ideas.writing}
                         />
                       </>
                     )}
@@ -5295,10 +5446,8 @@ function VideoGenerator({
                         <ImageDropzone
                           key={restoreGeneration}
                           value={firstFrame}
-                          onChange={(next) => {
-                            setFirstFrame(next);
-                            if (next) dropContinuationClip("a start frame replaces it");
-                          }}
+                          onChange={setFirstFrame}
+                          onRead={startOn}
                           label="Click or drop"
                           removeLabel="Remove start frame"
                         />
@@ -5310,10 +5459,8 @@ function VideoGenerator({
                         <ImageDropzone
                           key={restoreGeneration}
                           value={lastFrame}
-                          onChange={(next) => {
-                            setLastFrame(next);
-                            if (next) dropContinuationClip("an end frame replaces it");
-                          }}
+                          onChange={setLastFrame}
+                          onRead={endOn}
                           label="Click or drop"
                           removeLabel="Remove end frame"
                         />
@@ -5398,10 +5545,8 @@ function VideoGenerator({
                         <ImageDropzone
                           key={restoreGeneration}
                           value={null}
-                          onChange={(next) =>
-                            next &&
-                            setReferenceImages((prev) => [...prev, stageReferenceImage(next)])
-                          }
+                          onChange={() => {}}
+                          onRead={addReference}
                           label="Add"
                           className="h-24"
                           maxSide={referenceUploadSide}

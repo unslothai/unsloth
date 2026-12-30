@@ -1236,6 +1236,10 @@ export const fa = {
     title: "مدل کند شده است",
     description:
       "برنامهٔ دیگری از حافظهٔ کارت گرافیک استفاده می‌کند. آن را ببندید تا سرعت کامل برگردد.",
+    ownDescription:
+      "یک مدل دیگر Unsloth، مثلاً مدل صوتی، از حافظهٔ کارت گرافیک استفاده می‌کند. آن را از حافظه خارج کنید یا روی CPU اجرا کنید، سپس مدل گفت‌وگو را دوباره بارگذاری کنید.",
+    reloadDescription:
+      "حافظهٔ کارت گرافیک دوباره آزاد است، اما بخشی از مدل هنوز در حافظهٔ سیستم مانده است. برای بازگشت به سرعت کامل، مدل را دوباره بارگذاری کنید.",
   },
   chatMenu: {
     more: "گزینه‌های گفتگو",
@@ -4121,6 +4125,8 @@ export const fa = {
         title: "دستگاه‌های GPU",
         memory: "حافظهٔ GPU",
         sharedWithSystemRam: "مشترک با RAM سیستم",
+        noGgufKernels:
+          "مدل‌های GGUF از این کارت استفاده نمی‌کنند: موتور llama.cpp نصب‌شده کدی برای آن ندارد.",
         estimatedAvailable: "تخمین فضای در دسترس: {value}",
         alsoSystemRam: "می‌تواند تا {value} از RAM سیستم را نیز قرض بگیرد",
         llamaCppBuild: "نسخهٔ {backend} از Unsloth optimized llama.cpp",
@@ -10013,6 +10019,10 @@ export const fa = {
       localCounting: "در حال بررسی فایل‌های متعلق به این مدل…",
       localFiles: "فایل‌هایی که حذف می‌شوند: {count} ({size})",
       localKept: "جزو این مدل نیست و در پوشه می‌ماند: {names}",
+      foreign: "این پوشه فایل‌هایی هم دارد که از Unsloth نیستند: {names}. آن‌ها هم حذف می‌شوند.",
+      foreignMore: "{names} و {count} مورد دیگر",
+      foreignFolder: "{name} (پوشه، {count} فایل)",
+      foreignFolderOne: "{name} (پوشه، ۱ فایل)",
       namesPair: "{first} و {second}",
       namesMore: "{first}، {second} و {count} مورد دیگر",
       blocked: "این‌ها دارایی‌های مشترکی هستند که {models} هنوز به آن‌ها نیاز دارد، بنابراین فعلاً حذف نمی‌شوند. ابتدا آن مدل‌ها را حذف کنید.",
@@ -10021,6 +10031,7 @@ export const fa = {
       deleteAll: "حذف همهٔ {count} مورد",
       folder: "پوشه: {path}",
       reclaimed: "{size} از فضای دیسک آزاد می‌شود.",
+      ownParts: "این شامل فایل‌های این مدل در {assets} ({size}) هم می‌شود.",
       retained: "{size} از دارایی‌های مشترک روی دیسک می‌ماند: {models} هنوز به {assets} نیاز دارد.",
       freeable: "این کار همچنین {size} از دارایی‌های مشترک ({assets}) را باقی می‌گذارد که چیز دیگری به آن‌ها نیاز ندارد. آن‌ها را با «آزادسازی فضا» در زبانهٔ «روی دستگاه» حذف کنید.",
     },

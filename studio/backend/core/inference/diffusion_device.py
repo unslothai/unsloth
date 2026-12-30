@@ -628,8 +628,55 @@ def _faster_card(
         return chosen
 
 
+# The oldest capability our stable-diffusion.cpp CUDA build has code for: a GTX 900 / 10 is below it.
+_ENGINE_MIN_CAPABILITY = (7, 0)
+
+
+def cuda_ordinals_older_than_engine() -> set[int]:
+    """GTX 900 / 10 cards beside a newer NVIDIA card; empty when all cards are old, all are new, or it is unknown."""
+    try:
+        from utils.hardware import hardware as hw
+        from utils.hardware import nvidia
+
+        cards = torchless_cuda_cards()
+        if cards is not None:
+            visible = [card["index"] for card in cards]
+        elif hw.IS_ROCM or hw._cuda_instance_ids_active() or not hw._cuda_order_matches_smi():
+            return set()
+        else:
+            visible = hw.get_parent_visible_gpu_ids()
+        if len(visible) < 2:
+            return set()
+        caps = nvidia.get_compute_capabilities()
+        old = {
+            ordinal
+            for ordinal, index in enumerate(visible)
+            if index in caps and caps[index] < _ENGINE_MIN_CAPABILITY
+        }
+        newer = any(caps.get(index, (0, 0)) >= _ENGINE_MIN_CAPABILITY for index in visible)
+        return old if newer else set()
+    except Exception:  # noqa: BLE001 -- unknown cards: nothing is left out
+        return set()
+
+
+def refuse_card_older_than_engine(ordinal: Optional[int]) -> None:
+    """The native engine ends with a crash on such a card, so a pick by hand is answered here."""
+    if ordinal is None or ordinal not in cuda_ordinals_older_than_engine():
+        return
+    from utils.hardware import hardware as hw
+
+    cards = torchless_cuda_cards()
+    index = hw.get_parent_visible_gpu_ids()[ordinal] if cards is None else cards[ordinal]["index"]
+    raise ValueError(
+        f"GPU {index} is too old for the native image and video engine, which has no code for it. "
+        "Choose the newer NVIDIA card or let Unsloth pick the GPU."
+    )
+
+
 def rank_cuda_ordinals(ordinals: list[int]) -> list[int]:
     missing = _ordinals_without_torch_kernels()
+    if len(ordinals) > 1:
+        missing = missing | cuda_ordinals_older_than_engine()
     return _rank_by_free_vram([o for o in ordinals if o not in missing]) + sorted(
         o for o in ordinals if o in missing
     )
@@ -833,6 +880,7 @@ def resolve_auto_cuda_ordinal(**rule: Any) -> Optional[int]:
     except Exception:  # noqa: BLE001 -- unreadable setting: the default ranking
         budgeted = False
     outgoing = _outgoing_vram_bytes()
+    left_out = {visible[ordinal] for ordinal in cuda_ordinals_older_than_engine()}
     free_by_ordinal: dict[int, float] = {}
     free, totals_by_index, room, links = {}, {}, {}, {}
     for device in devices:
@@ -841,7 +889,7 @@ def resolve_auto_cuda_ordinal(**rule: Any) -> Optional[int]:
             device.get("vram_total_gb"),
             device.get("vram_used_gb"),
         )
-        if index not in visible or total is None or used is None:
+        if index not in visible or index in left_out or total is None or used is None:
             continue
         free_bytes = max(float(total) - float(used), 0.0) * 1024**3
         free_bytes = min(free_bytes + outgoing.get(index, 0), float(total) * 1024**3)

@@ -1143,6 +1143,10 @@ export const ja = {
     title: "モデルの速度が低下しています",
     description:
       "別のプログラムがグラフィックカードのメモリを使用しています。そのプログラムを閉じると、元の速度に戻ります。",
+    ownDescription:
+      "音声モデルなど、Unsloth の別のモデルがグラフィックカードのメモリを使用しています。そのモデルをアンロードするか CPU で実行してから、チャットモデルを読み込み直してください。",
+    reloadDescription:
+      "グラフィックカードのメモリは再び空きましたが、モデルの一部がまだシステム RAM に残っています。モデルを読み込み直すと、元の速度に戻ります。",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -3894,6 +3898,8 @@ export const ja = {
         title: "GPU デバイス",
         memory: "GPUメモリ",
         sharedWithSystemRam: "システムRAMと共有",
+        noGgufKernels:
+          "GGUFモデルはこのカードを使用しません。インストール済みのllama.cppエンジンにこのカード用のコードがありません。",
         estimatedAvailable: "推定空き容量: {value}",
         alsoSystemRam: "システムRAMからさらに最大 {value} を借用可能",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend} ビルド",
@@ -9539,6 +9545,10 @@ export const ja = {
       localCounting: "このモデルのファイルを確認しています…",
       localFiles: "削除されるファイル: {count} ({size})",
       localKept: "このモデルのものではないため、フォルダーに残ります: {names}",
+      foreign: "このフォルダーには Unsloth が作成したものではないファイルも含まれています: {names}。これらも削除されます。",
+      foreignMore: "{names}、ほか {count} 件",
+      foreignFolder: "{name} (フォルダー、{count} ファイル)",
+      foreignFolderOne: "{name} (フォルダー、1 ファイル)",
       namesPair: "{first} と {second}",
       namesMore: "{first}、{second} ほか {count} 件",
       blocked: "これらは {models} がまだ必要とする共有アセットのため、まだ削除できません。先にそれらのモデルを削除してください。",
@@ -9547,6 +9557,7 @@ export const ja = {
       deleteAll: "{count} 件すべて削除",
       folder: "フォルダー: {path}",
       reclaimed: "{size} のディスク容量を解放します。",
+      ownParts: "{assets} にあるこのモデルのファイル ({size}) も含まれます。",
       retained: "{size} の共有アセットはディスクに残ります: {assets} は {models} がまだ必要としています。",
       freeable: "これにより、ほかに必要とされていない共有アセット ({assets}) が {size} 残ります。「デバイス上」タブの「空き容量を確保」で削除できます。",
     },

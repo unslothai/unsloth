@@ -627,6 +627,7 @@ from utils.torch_warmup import (
     background_media_import,
     gate_torch_stack_import,
     join_background_warm,
+    media_load_started,
     prewarm_diffusers_if_image_models_exist,
     prewarm_quant_probe_if_image_models_exist,
     reset_background_warm,
@@ -932,6 +933,7 @@ def _post_warm_background_work(generation: Optional[int] = None) -> None:
                     _structlog.get_logger(__name__).debug(
                         "quantised streaming capability skipped: %s", _qs_exc
                     )
+        _measure_media_offers_once()
 
     if _post_warm_retired(generation):
         return
@@ -2944,6 +2946,14 @@ def _flag_rocm_gpus_without_llama_kernels(devices: list) -> None:
             dev["no_llama_kernels"] = True
 
 
+def _flag_nvidia_gpus_without_llama_kernels(devices: list) -> None:
+    from core.inference.llama_cpp import LlamaCppBackend
+    kept = LlamaCppBackend._cuda_sm_survivors()
+    for dev in devices if kept else ():
+        if dev.get("index_kind") == "physical" and dev.get("index") not in kept:
+            dev["no_llama_kernels"] = True
+
+
 _SYSTEM_GPU_MIN_AGE_SECONDS = 1.0
 _SYSTEM_GPU_PROBE_SPACING = 4.0
 
@@ -3087,6 +3097,8 @@ def _get_cached_system_gpu_info(
         llama_uses_vulkan, gpu_ids_supported = _gguf_pin_support(logger, refresh = not within_window)
         if not llama_uses_vulkan and visibility_backend == "rocm":
             _flag_rocm_gpus_without_llama_kernels(enriched_devices)
+        elif not llama_uses_vulkan and visibility_backend == "cuda" and len(enriched_devices) > 1:
+            _flag_nvidia_gpus_without_llama_kernels(enriched_devices)
         gpu_info = {
             **visibility_info,
             "available": visibility_info.get("available", False),
@@ -3127,6 +3139,8 @@ def _get_cached_system_gpu_info(
                     "gguf_gpu_ids_supported": cross_vendor_info.get("gguf_gpu_ids_supported")
                     is True,
                 }
+                if inference_gpu_info.get("backend") == "cuda":
+                    _flag_nvidia_gpus_without_llama_kernels(inference_gpu_info["devices"])
             else:
                 inference_gpu_info = get_apple_metal_inference_gpu_info() or gpu_info
             if vulkan_info is None:
@@ -3227,6 +3241,15 @@ def _probe_slow_media_rows() -> dict[str, bool]:
         return {}
 
 
+def _probe_media_offers() -> list[dict]:
+    try:
+        from core.inference.diffusion_device import resolve_diffusion_device_target
+        from core.inference.media_offers import media_offers
+        return media_offers(resolve_diffusion_device_target())
+    except Exception:  # noqa: BLE001 -- a capability probe must never fail a status request
+        return []
+
+
 def _probe_media_gguf_limits() -> dict[str, float]:
     limits: dict[str, float] = {}
     try:
@@ -3239,7 +3262,7 @@ def _probe_media_gguf_limits() -> dict[str, float]:
     return limits
 
 
-def _probe_media_cards() -> dict[str, dict]:
+def _probe_media_cards(with_offers: bool = True) -> dict[str, dict]:
     try:
         from core.inference.diffusion_device import (
             physical_gpu_id_for_ordinal,
@@ -3249,6 +3272,7 @@ def _probe_media_cards() -> dict[str, dict]:
             auto_scheme_candidates_cached,
             dense_quant_host_capable,
         )
+        from core.inference.media_offers import media_offers
         from core.inference.media_row_speed import slow_media_rows
 
         import torch
@@ -3266,6 +3290,8 @@ def _probe_media_cards() -> dict[str, dict]:
                 "dense_quant_schemes": list(auto_scheme_candidates_cached(target)) if dense else [],
                 "slow_media_rows": slow_media_rows(target),
             }
+            if with_offers:
+                cards[str(index)]["media_offers"] = media_offers(target)
         first = next(iter(cards.values()), None)
         return cards if any(card != first for card in cards.values()) else {}
     except Exception:  # noqa: BLE001 -- a capability probe must never fail a status request
@@ -3340,6 +3366,7 @@ _dense_quant_scheme_ladder: list[str] = []
 _slow_media_rows: dict[str, bool] = {}
 _media_cards: dict[str, dict] = {}
 _media_gguf_limits: dict[str, float] = {}
+_media_offers: Optional[list[dict]] = None
 
 
 def _refresh_dense_quant_capability() -> bool:
@@ -3350,9 +3377,47 @@ def _refresh_dense_quant_capability() -> bool:
     _dense_quant_scheme_ladder = _probe_dense_quant_schemes() if _dense_quant_capability else []
     _refresh_image_gguf_vulkan()
     _slow_media_rows = _probe_slow_media_rows()
-    _media_cards = _probe_media_cards()
+    if _media_offers is None:
+        _media_cards = _probe_media_cards(with_offers = False)
     _media_gguf_limits = _probe_media_gguf_limits()
     return _dense_quant_capability
+
+
+def _refresh_media_offers() -> None:
+    """Never inside background_media_import: this imports the MiniMax-H3-Image module, which waits for
+    that window while a download plan imports it, so the two would wait for each other."""
+    global _media_cards, _media_offers
+    _media_cards = _probe_media_cards()
+    _media_offers = _probe_media_offers()
+
+
+_MEDIA_OFFERS_JOIN_S = 0.5
+_media_offers_lock = threading.Lock()
+_media_offers_thread: Optional[threading.Thread] = None
+
+
+def _media_offers_worker() -> None:
+    # A load that has just started imports diffusers itself: never beside it.
+    for _ in range(60):
+        if not media_load_started() or _media_stack_ready():
+            break
+        time.sleep(0.5)
+    _refresh_media_offers()
+
+
+def _measure_media_offers_once() -> None:
+    """On its own thread: the first import of diffusers takes seconds, and the page waits for the hardware
+    in the same answer. Until then the offers are null and the page asks again."""
+    global _media_offers_thread
+    if _media_offers is not None or _media_capabilities_pending():
+        return
+    with _media_offers_lock:
+        thread = _media_offers_thread
+        if thread is None or not thread.is_alive():
+            thread = threading.Thread(target = _media_offers_worker, name = "media-offers", daemon = True)
+            _media_offers_thread = thread
+            thread.start()
+    thread.join(_MEDIA_OFFERS_JOIN_S)
 
 
 _DENSE_QUANT_REPROBE_S = 5.0
@@ -3370,7 +3435,10 @@ def _dense_quant_supported() -> bool:
             or now - _dense_quant_probed_at >= _DENSE_QUANT_REPROBE_S
         ):
             _dense_quant_probed_at = now
-            return _refresh_dense_quant_capability()
+            capable = _refresh_dense_quant_capability()
+            if _media_offers is not None:
+                _refresh_media_offers()
+            return capable
     return bool(_dense_quant_capability)
 
 
@@ -3435,6 +3503,16 @@ def _media_capabilities_pending() -> bool:
     return not _media_probe_failed and (
         _dense_quant_capability is None or _quantised_streaming_capability is None
     )
+
+
+def _current_media_offers() -> Optional[list[dict]]:
+    """Null until this PC has been measured, so a list never sorts by a guess."""
+    from core.inference.torch_free import torch_absent
+
+    if torch_absent():
+        from core.inference.media_offers import media_offers
+        return media_offers(None, native_gpu = _refresh_native_media_gpu())
+    return None if _media_capabilities_pending() else _media_offers
 
 
 def _nvidia_backend() -> bool:
@@ -3671,6 +3749,7 @@ def get_system_info(
                 except Exception as exc:
                     _media_probe_failed = True
                     logger.debug("quantised streaming capability unavailable: %s", exc)
+        _measure_media_offers_once()
 
     gpu_info, inference_gpu_info = _get_cached_system_gpu_info(
         logger,
@@ -3773,9 +3852,10 @@ def get_system_info(
         "dense_quant_schemes": _dense_quant_schemes(),
         "slow_media_rows": dict(_slow_media_rows),
         "media_cards": dict(_media_cards),
+        "media_offers": (_offers := _current_media_offers()),
         "media_gguf_max_gb": dict(_media_gguf_limits),
         "quantised_streaming": _quantised_streaming(),
-        "media_capabilities_pending": _media_capabilities_pending(),
+        "media_capabilities_pending": _media_capabilities_pending() or _offers is None,
         "diffusers_offload_tiers": _diffusers_offload_tiers(gpu_info),
         "nvfp4_diffusion": _nvfp4_diffusion_enabled(),
         "checkpoint_quant_formats": (_quant_formats := _checkpoint_quant_formats()),

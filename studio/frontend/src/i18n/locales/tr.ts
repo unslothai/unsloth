@@ -1234,6 +1234,10 @@ export const tr = {
     title: "Model yavaşladı",
     description:
       "Başka bir program ekran kartının belleğini kullanıyor. Tam hıza dönmek için o programı kapatın.",
+    ownDescription:
+      "Ses modeli gibi başka bir Unsloth modeli ekran kartının belleğini kullanıyor. Onu bellekten kaldırın veya CPU'da çalıştırın, ardından sohbet modelini yeniden yükleyin.",
+    reloadDescription:
+      "Ekran kartının belleği yeniden boş, ancak modelin bir kısmı hâlâ sistem RAM'inde. Tam hıza dönmek için modeli yeniden yükleyin.",
   },
   chatMenu: {
     more: "Sohbet seçenekleri",
@@ -4130,6 +4134,8 @@ export const tr = {
         title: "GPU aygıtları",
         memory: "GPU belleği",
         sharedWithSystemRam: "Sistem RAM'iyle paylaşılıyor",
+        noGgufKernels:
+          "GGUF modelleri bu kartı kullanmaz: yüklü llama.cpp motorunda bu kart için kod yok.",
         estimatedAvailable: "Tahmini kullanılabilir: {value}",
         alsoSystemRam: "Sistem RAM'inden {value} kadar daha ödünç alabilir",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend} derlemesi",
@@ -10039,6 +10045,10 @@ export const tr = {
       localCounting: "Bu modele ait dosyalar kontrol ediliyor…",
       localFiles: "Silinecek dosyalar: {count} ({size})",
       localKept: "Bu modelin parçası değil, klasörde kalır: {names}",
+      foreign: "Bu klasörde Unsloth’tan gelmeyen dosyalar da var: {names}. Onlar da silinir.",
+      foreignMore: "{names} ve {count} tane daha",
+      foreignFolder: "{name} (klasör, {count} dosya)",
+      foreignFolderOne: "{name} (klasör, 1 dosya)",
       namesPair: "{first} ve {second}",
       namesMore: "{first}, {second} ve {count} tane daha",
       blocked: "Bunlar {models} için hâlâ gereken paylaşılan varlıklar, bu yüzden henüz kaldırılamaz. Önce o modelleri silin.",
@@ -10047,6 +10057,7 @@ export const tr = {
       deleteAll: "{count} modelin tümünü sil",
       folder: "Klasör: {path}",
       reclaimed: "{size} disk alanı boşaltır.",
+      ownParts: "Buna bu modelin {assets} içindeki dosyaları da dahildir ({size}).",
       retained: "{size} paylaşılan varlık diskte kalır: {assets}, {models} için hâlâ gerekli.",
       freeable: "Bu işlem ayrıca başka hiçbir şeyin ihtiyaç duymadığı {size} paylaşılan varlık ({assets}) bırakır. Bunları Cihazda sekmesindeki Alan boşalt ile kaldırın.",
     },

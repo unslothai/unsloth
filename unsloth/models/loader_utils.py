@@ -3446,6 +3446,21 @@ def _offline_quantize_to_fp8(
         cache_name += "-rev-" + readable + "-" + digest
     if text_config is not None:
         cache_name += "-text-only"
+    from ._utils import (
+        RaiseUninitialized,
+        _has_split_qwen3_5_experts,
+        _nested_qwen3_5_key_mapping,
+        _qwen3_5_split_experts,
+    )
+
+    split_experts = _qwen3_5_split_experts(config, model_name, token = token, revision = revision)
+    nested_names = _nested_qwen3_5_key_mapping(config, model_name, token = token, revision = revision)
+    if nested_names:
+        # Copies made without the renames hold random weights.
+        cache_name += "-renamed"
+    if _has_split_qwen3_5_experts(config, model_name, token = token, revision = revision) != False:
+        # Copies made without the check below, on Transformers 5.5.2 to 5.6.0, may hold random experts.
+        cache_name += "-checked"
     new_model_name = os.path.join(temp_dir, cache_name)
     print(f"Unsloth: Quantizing '{model_name}' to fp8, using model_name='{new_model_name}' instead")
     if os.path.lexists(new_model_name):
@@ -3455,7 +3470,11 @@ def _offline_quantize_to_fp8(
         shutil.rmtree(new_model_name, ignore_errors = True)
     converted = not (os.path.isdir(new_model_name) and _fp8_copies.hold(new_model_name))
     if converted:
-        from ._utils import _apply_text_only_key_mapping
+        from ._utils import (
+            _apply_text_only_key_mapping,
+            _drop_text_only_key_mapping,
+            _merge_key_mapping,
+        )
 
         # Under torchrun every rank converts: keep each on its own GPU, not all of them on "auto".
         local_rank = os.environ.get("LOCAL_RANK")
@@ -3473,6 +3492,8 @@ def _offline_quantize_to_fp8(
         if text_config is not None:
             _apply_text_only_key_mapping(load_kwargs, config, text_config)
             config = text_config
+        if nested_names:
+            _merge_key_mapping(load_kwargs, nested_names)
         auto_model = AutoModelForImageTextToText if is_vlm else AutoModelForCausalLM
         auto_processor = AutoProcessor if is_vlm else AutoTokenizer
         skips = None
@@ -3510,14 +3531,24 @@ def _offline_quantize_to_fp8(
         from .onthefly_quant import no_expert_packing
 
         # The copy keeps the experts in 16 bit: a merged save and other settings read them from it.
-        with sync_load_when_quantizing(qconfig, config), to_host as held, no_expert_packing():
-            model = auto_model.from_pretrained(
-                model_name,
-                config = config,
-                revision = revision,
-                token = token,
-                **load_kwargs,
-            )
+        with (
+            sync_load_when_quantizing(qconfig, config),
+            to_host as held,
+            no_expert_packing(),
+            split_experts,
+        ):
+            check = RaiseUninitialized(unused = False)
+            try:
+                model = auto_model.from_pretrained(
+                    model_name,
+                    config = config,
+                    revision = revision,
+                    token = token,
+                    **load_kwargs,
+                )
+            finally:
+                check.remove()
+        _drop_text_only_key_mapping(model, nested_names)
         if held is not None and held.disk:
             raise RuntimeError(
                 "Unsloth: load_in_fp8 converts this model through host RAM, and there is not enough of it free. "
@@ -4207,6 +4238,56 @@ def _float8_tensor_lora_add(self, x):
     return add
 
 
+class _TorchaoLinearAdd(torch.autograd.Function):
+    """delta + X @ W.T for a torchao integer weight, rounded once: a LoRA term nothing else reads."""
+
+    @staticmethod
+    def forward(ctx, delta, X, weight):
+        W = _torchao_decode(weight, X.dtype)
+        if ctx.needs_input_grad[1]:
+            ctx.save_for_backward(W)  # as torchao's own linear does
+        ctx.mark_dirty(delta)
+        return delta.addmm_(X, W.t())
+
+    @staticmethod
+    def backward(ctx, dY):
+        dX = dY @ ctx.saved_tensors[0] if ctx.needs_input_grad[1] else None
+        return dY, dX, None
+
+
+def _torchao_decode(weight, dtype):
+    codes, scale = getattr(weight, "qdata", None), getattr(weight, "scale", None)
+    if type(weight).__name__ == "Int8Tensor" and scale.numel() == codes.shape[0]:
+        # torchao's linear ignores the zero point here too.
+        return codes.to(dtype).mul_(scale.reshape(-1, 1).to(dtype))
+    return weight.dequantize().to(dtype)
+
+
+def _torchao_decodes(weight):
+    """True for weight-only integer weights, which torchao's linear decodes in the input dtype."""
+    return (
+        type(weight).__name__ in ("Int8Tensor", "IntxUnpackedToInt8Tensor")
+        and getattr(weight, "act_quant_kwargs", None) is None
+        and getattr(weight, "act_pre_scale", None) is None
+        and getattr(weight, "activation_quantization", None) is None
+    )
+
+
+def _torchao_lora_add(self, x):
+    weight, slots = self.weight, self.__dict__
+    if (
+        ("forward" in slots and "_hf_hook" not in slots)  # replaced after the load: it must run
+        or weight.requires_grad
+        or x.dtype is not torch.bfloat16
+        or weight.device != x.device
+        or not _torchao_decodes(weight)
+    ):
+        return None
+    if torch.compiler.is_compiling():
+        return lambda delta: torch.addmm(delta, x, _torchao_decode(weight, x.dtype).t())
+    return lambda delta: _TorchaoLinearAdd.apply(delta, x, weight.data)
+
+
 def _enable_float8_tensor_backward(model: torch.nn.Module):
     from ..kernels.utils import Float8Tensor
     from ._mamba_lora import (
@@ -4235,6 +4316,8 @@ def _enable_float8_tensor_backward(model: torch.nn.Module):
             setattr(module, forward_slot(module), forward)
             if isinstance(getattr(weight, "data", weight), Float8Tensor):
                 module._unsloth_lora_add = types.MethodType(_float8_tensor_lora_add, module)
+        elif _is_torchao(weight) and _torchao_decodes(weight.data):
+            module._unsloth_lora_add = types.MethodType(_torchao_lora_add, module)
 
 
 def _tag_model_with_fp8_torchao_config(model: torch.nn.Module, fp8_mode: str):
@@ -6386,6 +6469,21 @@ def _unpack_offloaded_compressed_tensors(model):
     return tuple(hooks)
 
 
+def _freeze_layers_on_disk(model):
+    """compressed-tensors 0.19 casts a trainable layer from disk after marking it (0.20: before), so PEFT gets a
+    computed tensor that it cannot freeze."""
+    # Never import it here: every model load passes through.
+    disk = getattr(sys.modules.get("compressed_tensors.offload.cache"), "DiskCache", None)
+    onload = inspect.unwrap(getattr(disk, "onload", len))
+    if "to_tensor" not in getattr(getattr(onload, "__code__", None), "co_names", ()):
+        return
+    for module in model.modules():
+        if isinstance(module._parameters, disk):
+            for tensor in module._parameters.offloaded_values.values():
+                if tensor is not None and tensor.requires_grad:
+                    tensor.requires_grad_(False)
+
+
 def _prepare_compressed_tensors_model(model, full_finetuning = False):
     _read_packed_layers_in_their_own_dtype(model)
     offloaded = _unpack_offloaded_compressed_tensors(model)
@@ -6401,7 +6499,9 @@ def _prepare_compressed_tensors_model(model, full_finetuning = False):
             _leave_compressed_tensors_out(module)
         return
     if not _route_compressed_tensors_fp8_to_unsloth(model):
-        if _decompress_compressed_tensors_model(model):
+        decompressed = _decompress_compressed_tensors_model(model)
+        _freeze_layers_on_disk(model)
+        if decompressed:
             _note_fp8_decompressed_for_lora(model)
 
 
@@ -6945,6 +7045,34 @@ def warn_if_bitsandbytes_quantized_nothing(
     return True
 
 
+def stop_for_mlx_checkpoint(
+    model_config,
+    model_name,
+    token = None,
+):
+    """MLX writes its bits and group size as a quantization_config without a method, which nothing here can read."""
+    quant = getattr(model_config, "quantization_config", None)
+    if not isinstance(quant, dict) or quant.get("quant_method"):
+        return
+    if "bits" not in quant or "group_size" not in quant:
+        return
+    original = None
+    if not os.path.exists(str(model_name)):
+        try:
+            from huggingface_hub import HfApi
+
+            card = HfApi().model_info(model_name, token = token, timeout = 5).card_data
+            original = getattr(card, "base_model", None)
+            original = original[0] if isinstance(original, list) and original else original
+        except Exception:
+            pass
+    instead = f'"{original}"' if isinstance(original, str) else "the original model"
+    raise ValueError(
+        f"Unsloth: `{model_name}` is quantized for MLX, which only runs on a Mac with Apple Silicon. "
+        f"Load {instead} instead, with `load_in_4bit = True` if memory is short."
+    )
+
+
 def check_and_disable_bitsandbytes_loading(
     model_config,
     load_in_4bit = True,
@@ -7002,6 +7130,8 @@ def check_and_disable_bitsandbytes_loading(
         ):
             quant_method = get_quant_type(model_config)
 
+    if quant_method is None:
+        stop_for_mlx_checkpoint(model_config, model_name, token)
     if quant_method is None or quant_method == "bitsandbytes":
         return load_in_4bit, load_in_8bit, quant_method
 

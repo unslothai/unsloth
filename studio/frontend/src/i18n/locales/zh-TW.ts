@@ -1188,6 +1188,10 @@ export const zhTW = {
     title: "模型速度變慢了",
     description:
       "另一個程式正在占用顯示卡記憶體。關閉該程式即可恢復全速。",
+    ownDescription:
+      "另一個 Unsloth 模型（例如語音模型）正在使用顯示卡記憶體。請卸載它或讓它在 CPU 上執行，然後重新載入聊天模型。",
+    reloadDescription:
+      "顯示卡記憶體已重新釋出，但模型的一部分仍在系統記憶體中。重新載入模型即可恢復全速。",
   },
   chatMenu: {
     more: "聊天選項",
@@ -3983,6 +3987,8 @@ export const zhTW = {
         title: "GPU 裝置",
         memory: "GPU 記憶體",
         sharedWithSystemRam: "與系統 RAM 共用",
+        noGgufKernels:
+          "GGUF 模型不使用此顯示卡：已安裝的 llama.cpp 引擎沒有適用於它的程式碼。",
         estimatedAvailable: "估計可用：{value}",
         alsoSystemRam: "還可借用最多 {value} 系統 RAM",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend} 版本",
@@ -9642,6 +9648,10 @@ export const zhTW = {
       localCounting: "正在檢查哪些檔案屬於此模型…",
       localFiles: "將刪除的檔案：{count} 個（{size}）",
       localKept: "不屬於此模型，會留在資料夾中：{names}",
+      foreign: "此資料夾中還有不是由 Unsloth 建立的檔案：{names}。它們也會被刪除。",
+      foreignMore: "{names} 以及另外 {count} 項",
+      foreignFolder: "{name}（資料夾，{count} 個檔案）",
+      foreignFolderOne: "{name}（資料夾，1 個檔案）",
       namesPair: "{first} 和 {second}",
       namesMore: "{first}、{second} 及其他 {count} 個",
       blocked: "這些是 {models} 仍需要的共用資源，因此暫時無法移除。請先刪除那些模型。",
@@ -9650,6 +9660,7 @@ export const zhTW = {
       deleteAll: "刪除全部 {count} 個",
       folder: "資料夾：{path}",
       reclaimed: "將釋放 {size} 的磁碟空間。",
+      ownParts: "其中包括此模型在 {assets} 中的檔案（{size}）。",
       retained: "{size} 的共用資源會保留在磁碟上：{models} 仍需要 {assets}。",
       freeable: "這也會留下 {size} 不再被其他項目需要的共用資源（{assets}）。可在「裝置上」分頁中使用「釋放空間」將其移除。",
     },

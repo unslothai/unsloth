@@ -1142,6 +1142,10 @@ export const ko = {
     title: "모델이 느려졌습니다",
     description:
       "다른 프로그램이 그래픽 카드의 메모리를 사용하고 있습니다. 해당 프로그램을 닫으면 원래 속도로 돌아옵니다.",
+    ownDescription:
+      "음성 모델 같은 다른 Unsloth 모델이 그래픽 카드 메모리를 사용하고 있습니다. 그 모델을 언로드하거나 CPU에서 실행한 다음 채팅 모델을 다시 로드하세요.",
+    reloadDescription:
+      "그래픽 카드 메모리가 다시 비었지만 모델 일부가 아직 시스템 RAM에 있습니다. 모델을 다시 로드하면 원래 속도로 돌아옵니다.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -3907,6 +3911,8 @@ export const ko = {
         title: "GPU 장치",
         memory: "GPU 메모리",
         sharedWithSystemRam: "시스템 RAM과 공유",
+        noGgufKernels:
+          "GGUF 모델은 이 카드를 사용하지 않습니다. 설치된 llama.cpp 엔진에 이 카드용 코드가 없습니다.",
         estimatedAvailable: "예상 사용 가능: {value}",
         alsoSystemRam: "시스템 RAM에서 최대 {value}까지 추가로 사용 가능",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend} 빌드",
@@ -9577,6 +9583,10 @@ export const ko = {
       localCounting: "이 모델에 속한 파일을 확인하는 중…",
       localFiles: "삭제될 파일: {count}개 ({size})",
       localKept: "이 모델의 파일이 아니므로 폴더에 남습니다: {names}",
+      foreign: "이 폴더에는 Unsloth에서 만들지 않은 파일도 있습니다: {names}. 이 파일들도 함께 삭제됩니다.",
+      foreignMore: "{names} 외 {count}개",
+      foreignFolder: "{name} (폴더, 파일 {count}개)",
+      foreignFolderOne: "{name} (폴더, 파일 1개)",
       namesPair: "{first} 및 {second}",
       namesMore: "{first}, {second} 외 {count}개",
       blocked: "{models}에서 아직 필요한 공유 자산이므로 지금은 제거할 수 없습니다. 먼저 해당 모델을 삭제하세요.",
@@ -9585,6 +9595,7 @@ export const ko = {
       deleteAll: "{count}개 모두 삭제",
       folder: "폴더: {path}",
       reclaimed: "디스크 공간 {size}을(를) 확보합니다.",
+      ownParts: "{assets}에 있는 이 모델의 파일({size})도 포함됩니다.",
       retained: "공유 자산 {size}은(는) 디스크에 남습니다. {assets}은(는) 여전히 {models}에서 필요합니다.",
       freeable: "다른 곳에서 필요하지 않은 공유 자산 {size}({assets})도 남습니다. 기기 탭의 공간 확보로 제거하세요.",
     },

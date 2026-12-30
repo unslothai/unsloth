@@ -1144,6 +1144,10 @@ export const ptBR = {
     title: "O modelo está mais lento",
     description:
       "Outro programa está usando a memória da placa de vídeo. Feche-o para recuperar a velocidade total.",
+    ownDescription:
+      "Outro modelo do Unsloth, como o modelo de voz, está usando a memória da placa de vídeo. Descarregue-o ou execute-o na CPU e carregue o modelo de chat novamente.",
+    reloadDescription:
+      "A memória da placa de vídeo está livre de novo, mas parte do modelo ainda está na RAM do sistema. Carregue o modelo novamente para recuperar toda a velocidade.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -3955,6 +3959,8 @@ export const ptBR = {
         title: "Dispositivos de GPU",
         memory: "Memória da GPU",
         sharedWithSystemRam: "Compartilhada com a RAM do sistema",
+        noGgufKernels:
+          "Os modelos GGUF não usam esta placa: o mecanismo llama.cpp instalado não tem código para ela.",
         estimatedAvailable: "Disponibilidade estimada: {value}",
         alsoSystemRam: "Também pode usar até {value} da RAM do sistema",
         llamaCppBuild: "Unsloth optimized llama.cpp, build {backend}",
@@ -9688,6 +9694,10 @@ export const ptBR = {
       localCounting: "Verificando quais arquivos pertencem a este modelo…",
       localFiles: "Arquivos que serão excluídos: {count} ({size})",
       localKept: "Não faz parte deste modelo e fica na pasta: {names}",
+      foreign: "Esta pasta também contém arquivos que não são do Unsloth: {names}. Eles também serão excluídos.",
+      foreignMore: "{names} e mais {count}",
+      foreignFolder: "{name} (pasta, {count} arquivos)",
+      foreignFolderOne: "{name} (pasta, 1 arquivo)",
       namesPair: "{first} e {second}",
       namesMore: "{first}, {second} e mais {count}",
       blocked: "Estes são recursos compartilhados de que {models} ainda precisa, então ainda não podem ser removidos. Exclua esses modelos primeiro.",
@@ -9696,6 +9706,7 @@ export const ptBR = {
       deleteAll: "Excluir todos os {count}",
       folder: "Pasta: {path}",
       reclaimed: "Libera {size} de espaço em disco.",
+      ownParts: "Isso inclui os arquivos deste modelo em {assets} ({size}).",
       retained: "{size} de recursos compartilhados continuam no disco: {assets} ainda é necessário para {models}.",
       freeable: "Isso também deixa {size} de recursos compartilhados ({assets}) de que nada mais precisa. Remova-os com Liberar espaço na aba No dispositivo.",
     },

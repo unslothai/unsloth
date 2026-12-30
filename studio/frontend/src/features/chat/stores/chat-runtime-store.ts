@@ -3842,6 +3842,7 @@ type ChatRuntimeStore = {
   loadedDisableVision: boolean | null;
   disableVision: boolean;
   loadedVisionDisabledByUser: boolean | null;
+  loadedVisionNeedsGpu: boolean;
   gpuMemoryMode: "auto" | "manual";
   loadedGpuMemoryMode: "auto" | "manual" | null;
   loadedCpuFallback: boolean;
@@ -4635,6 +4636,18 @@ let loadEdits: {
 } | null = null;
 
 export let samplingEditVersion = 0;
+
+/** Tokens the open chat (the longest of `threadIds`) holds, undefined for an empty one. A count made for another model is close enough here. */
+export function openChatTokens(
+  state: Pick<ChatRuntimeStore, "activeThreadId" | "contextUsageByThreadId">,
+  threadIds: (string | null | undefined)[] = [state.activeThreadId],
+): number | undefined {
+  const tokens = threadIds.map((id) => {
+    const usage = id ? state.contextUsageByThreadId[id] : undefined;
+    return usage?.recountedTokens ?? usage?.contextTokens ?? usage?.totalTokens ?? 0;
+  });
+  return Math.ceil(Math.max(0, ...tokens)) || undefined;
+}
 
 export function modelOnPage(state: Pick<ChatRuntimeStore, "loadingModelPick" | "params">): string {
   const pick = state.loadingModelPick;
@@ -5952,6 +5965,7 @@ function unloadedModelState() {
     loadedDisableVision: null,
     disableVision: false,
     loadedVisionDisabledByUser: null,
+    loadedVisionNeedsGpu: false,
     gpuMemoryMode: readPersistedGpuMemoryMode(),
     loadedGpuMemoryMode: null,
     loadedCpuFallback: false,
@@ -6926,6 +6940,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
               activeModelIsLocal: false,
               specFallbackReason: null,
               mmprojFallbackReason: null,
+              loadedVisionNeedsGpu: false,
               loadedPlacement: null,
               specDrafterKind: null,
             }

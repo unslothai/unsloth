@@ -115,7 +115,6 @@ import {
 import { IMAGE_GEN_TASKS } from "@/features/model-picker/components/model-selector/pickers";
 import { PillTabs } from "@/features/model-picker/components/model-selector/pill-tabs";
 import {
-  type HostClass,
   hostOffersDensePrecision,
 } from "@/features/model-picker/components/model-selector/host-artifact-policy";
 import {
@@ -126,13 +125,12 @@ import {
   loadSpecFor,
 } from "@/features/model-picker/components/model-selector/model-catalog";
 import {
-  useDenseQuantSchemes,
+  type MediaHost,
   useHostClass,
+  useMediaHost,
   useNvfp4Diffusion,
   useNvfp4DiffusionKnown,
-  useSlowMediaRows,
 } from "@/hooks/use-host-class";
-import type { SlowMediaRows } from "@/lib/slow-media-rows";
 import { reseedAction } from "@/lib/failed-load-reseed";
 import { clipPrecisionSelection, clipTextEncoderPrecisionSelection } from "@/lib/clip-precision";
 import {
@@ -313,6 +311,8 @@ import { CompareSlider } from "./compare-slider";
 import { restorableSlots } from "./lib/edit-history";
 import {
   currentMediaCatalog,
+  type DownloadOffer,
+  offerPickMeta,
   promptAfterStarter,
   type ModelRef,
   type Recipe,
@@ -320,6 +320,7 @@ import {
   savedSettingsFor,
   type StarterEntry,
   type StarterOption,
+  useDownloadOffers,
   useImageCatalog,
 } from "@/features/media-catalog";
 import { useExampleHandoff } from "@/features/create/library-examples";
@@ -366,6 +367,7 @@ import { createPickGuard, runGgufRepoPick } from "@/lib/diffusion-gguf-pick";
 import { diffusionRoutePick } from "@/lib/diffusion-route-pick";
 import { useDiffusionPickToast } from "@/lib/use-diffusion-pick-toast";
 import {
+  INT8_OPTION,
   PRECISION_REFUSAL_TITLE,
   denseTextEncoderBuildLabel,
   denseTransformerBuildLabel,
@@ -395,6 +397,7 @@ import {
 import {
   diffusionPipelineLoadTarget,
   canChooseImageEncoder,
+  needsOnlyAssets,
   diffusionStagingEntries,
   pinnedPipelinePath,
   stagedDownloadLabel,
@@ -405,6 +408,7 @@ import {
 } from "@/lib/diffusion-route-search";
 import { createMediaLoadToast } from "@/lib/media-load-toast";
 import { type RunProgress, createRunProgress, useRunProgress } from "@/lib/run-progress";
+import { showSlowerNotice } from "@/lib/slower-notice-toast";
 import { toast } from "@/lib/toast";
 import { ejectWithToast } from "@/lib/media-eject";
 import { useLoadAnywayPrompt } from "@/components/load-anyway-dialog";
@@ -574,7 +578,7 @@ import {
   withWebpExif,
 } from "./lib/image-metadata";
 import { useLibrarySettingsStore } from "@/features/library/settings-store";
-import { ArrivingNote, openPicture, useArrivingPictures, type PictureSource } from "@/features/create/arriving-pictures";
+import { ArrivingNote, openPicture, usePressWhileArriving, type PictureSource } from "@/features/create/arriving-pictures";
 import { downloadLibraryItems, galleryIdOf } from "@/features/library/actions";
 import { useLibraryStore } from "@/features/library/store";
 import { useVideoStartHandoffStore } from "@/stores/video-start-handoff";
@@ -682,6 +686,7 @@ import {
   engineOptionsFor,
   hostEngineChoice,
   type EngineChoice,
+  type PickedEngine,
   engineModelKey,
   engineRequestField,
   engineSelectVisible,
@@ -697,6 +702,7 @@ import {
   residentReloadTarget,
   rememberLoadedEngine,
   sendsEngine,
+  unusedOnNativeEngine,
   withEngineChoice,
 } from "./lib/engine-choice";
 import {
@@ -748,16 +754,12 @@ function sendsTransformerQuant(kind: string | null | undefined, repoId: string):
   );
 }
 
-function useImageModels(
-  host: HostClass,
-  denseQuantSchemes: readonly string[],
-  slowRows: SlowMediaRows,
-): ModelOption[] {
+function useImageModels({ hostClass, denseQuantSchemes, slowRows, mediaOffers }: MediaHost): ModelOption[] {
   const catalog = useImageCatalog();
   const withPyTorchRows = usePyTorchCanBeAdded();
   return useMemo(
-    () => catalogToModelOptions(catalog, host, denseQuantSchemes, slowRows, withPyTorchRows),
-    [catalog, host, denseQuantSchemes, slowRows, withPyTorchRows],
+    () => catalogToModelOptions(catalog, hostClass, denseQuantSchemes, slowRows, mediaOffers, withPyTorchRows),
+    [catalog, hostClass, denseQuantSchemes, slowRows, mediaOffers, withPyTorchRows],
   );
 }
 
@@ -1547,7 +1549,7 @@ function RecipePopover({
           {image.model ? <RecipeRow label="Model" value={image.model} /> : null}
           {image.gguf_filename ? <RecipeRow label="File" value={image.gguf_filename} mono /> : null}
           {image.transformer_quant ? (
-            <RecipeRow label="Transformer" value={image.transformer_quant} />
+            <RecipeRow label="Transformer" value={formatResolvedValue("transformer_quant", image.transformer_quant)} />
           ) : null}
           {image.text_encoder_quant ? (
             <RecipeRow label="TE quant" value={image.text_encoder_quant} />
@@ -2375,7 +2377,8 @@ export function ImagesPage({
   });
   const mediaCard = cardForRow(mediaCards.answer);
   const hostClass = useHostClass(mediaCard);
-  const imageModels = useImageModels(hostClass, useDenseQuantSchemes(mediaCard), useSlowMediaRows(mediaCard));
+  const imageModels = useImageModels(useMediaHost(mediaCard, selectorOpen));
+  const offersOf = useDownloadOffers("image", mediaCard);
   const [images, setImages] = useState<GalleryImage[]>(() => galleryCache.images);
   const [hasMore, setHasMore] = useState(() => galleryCache.hasMore);
   const [selectedId, setSelectedId] = useState<string | null>(() => galleryCache.selectedId);
@@ -2456,6 +2459,9 @@ export function ImagesPage({
   const stagedQuantRevert = useRef<PickRevert | null>(null);
   const pickSeq = useRef(0);
   const { requestConsent, consentDialog } = useImageDownloadConsent();
+  // The files of an offer taken in that window: its own load does not ask again.
+  const agreedOffer = useRef<string | null>(null);
+  const takeOfferRef = useRef<(offer: DownloadOffer) => void>(() => {});
   const pendingConsent = useRef<AbortController | null>(null);
   const lastLoadRevert = useRef<{ prev: typeof lastLoad.current } | null>(null);
   const pendingDeploy = useRef<{ loraId: string; family: string; families: string[] } | null>(
@@ -2702,8 +2708,11 @@ export function ImagesPage({
       const applied = pickRecipe(recommended, lorasRef.current, sortedLorasRef.current);
       setSteps(applied.steps);
       setGuidance(applied.guidance);
-      const nativeSize =
-        published?.width && published.height
+      // Only settings saved for this model replace a size chosen by hand.
+      const keepsSize = sizeChosen.current && !(saved?.width && saved.height);
+      const nativeSize = keepsSize
+        ? null
+        : published?.width && published.height
           ? { width: published.width, height: published.height }
           : defaultSizeFor(recipeKey);
       if (nativeSize) {
@@ -3065,11 +3074,8 @@ export function ImagesPage({
       },
     [selected, selectedThumb],
   );
-  // Generate pressed while a picture is still read: drawn as pressed, with that picture.
-  const [pressedForm, setPressedForm] = useState<GenerateForm | null>(null);
-  const dropPress = useCallback(() => setPressedForm(null), []);
-  const arriving = useArrivingPictures(dropPress);
-  const { drop: dropArriving } = arriving;
+  const arriving = usePressWhileArriving<{ form: GenerateForm; toQueue: boolean }>("Your image is made");
+  const { drop: dropArriving, pressed, press, forget: dropPress } = arriving;
   const pictureComing = arriving.busy;
   // An added picture lands after the one added before it and after the newest picture to work on.
   const addedLanding = useRef<Promise<unknown>>(Promise.resolve());
@@ -3910,6 +3916,7 @@ export function ImagesPage({
             duration: 15000,
           });
         }
+        showSlowerNotice("Pictures take longer on this computer", loaded);
         if (loaded.processor_notice) {
           toast.warning("Graphics card not used", {
             description: loaded.processor_notice,
@@ -3962,6 +3969,9 @@ export function ImagesPage({
             setPageSize(start);
             setWidth(start.width);
             setHeight(start.height);
+            const matched = matchAspect(start.width, start.height);
+            setAspect(matched.key);
+            setPortrait(matched.portrait);
             toast.info(`Picture size set to ${start.width}x${start.height}`, {
               description: start.fromLoad
                 ? "This model runs on the processor here, so it starts small: 1024x1024 takes more than three times as long. You can choose a larger size at any time."
@@ -4316,7 +4326,7 @@ export function ImagesPage({
       const { key, choice, stored, status: hostStatus } = engineSelection.current;
       if (advanced.engine) return engineRequestField(hostEngineChoice(advanced.engine, hostStatus));
       const target = engineModelKey(repoId, opts.filename);
-      return engineRequestField(hostEngineChoice(target && target === key ? choice : stored[target], hostStatus));
+      return engineRequestField(hostEngineChoice(target && target === key ? choice : readEngineChoices()[target] ?? stored[target], hostStatus));
     },
     [],
   );
@@ -4335,13 +4345,23 @@ export function ImagesPage({
     restoredModel,
   );
   useOfferedPrecision("Precision", "Auto", transformerQuant, setTransformerQuant, precisionDenials);
-  const encoderDenials = activeEncoderDenials(
+  const unusedSettings = unusedOnNativeEngine(status, engineChoice, {
+    withoutPyTorch: needsPyTorch,
+    otherModel: restoredModel !== null,
+  });
+  const asideFor = `${residentPrecisionKey}|${status?.engine ?? ""}|${restoredModel ?? ""}`;
+  const encoderDenials = unusedSettings?.text_encoder_quant ?? activeEncoderDenials(
     status,
     plannedPrecisionOptions,
     selectedGpu !== "auto" && gpuChoices.some((d) => String(d.index) === selectedGpu) ? selectedGpu : "auto",
     restoredModel,
   );
-  useOfferedPrecision("Text encoder precision", "Default", textEncoderQuant, setTextEncoderQuant, encoderDenials);
+  useOfferedPrecision("Text encoder precision", "Default", textEncoderQuant, setTextEncoderQuant, encoderDenials, asideFor);
+  useOfferedPrecision("Speed", "Auto", speedMode, setSpeedMode, unusedSettings?.speed_mode, asideFor);
+  useOfferedPrecision("Attention", "Auto", attentionBackend, setAttentionBackend, unusedSettings?.attention_backend, asideFor);
+  useOfferedPrecision(INT8_ATTENTION_LABEL, "Auto", int8Attention, setInt8Attention, unusedSettings?.int8_attention, asideFor);
+  useOfferedPrecision("Step cache", "Auto", transformerCache, setTransformerCache, unusedSettings?.transformer_cache, asideFor);
+  useOfferedPrecision(LORA_FUSE_CONTROL_LABEL, "Auto", loraFuse, setLoraFuse, unusedSettings?.lora_fuse, asideFor);
 
   const resolvedKey = status?.loaded ? resolvedSeedKey(status.resolved) : null;
   useEffect(() => {
@@ -4990,6 +5010,19 @@ export function ImagesPage({
           : diffusionStagingEntries(plan.entries, repoId, opts);
         return { plan, entries };
       };
+      const planOffer = async (offer: DownloadOffer, engine?: PickedEngine) => {
+        const target = { kind: offer.loadKind, filename: offer.filename };
+        const own = currentLoadAdvanced(offer.repoId, familyOverrideRequired, false, target);
+        const precision = offer.kind === "full" ? "none" : undefined;
+        const plan = await withSettledVramBudget(() =>
+          requestDownloadPlan(offer.repoId, target, {
+            ...own,
+            ...(offer.kind !== "gguf" && { transformer_quant: precision, text_encoder_quant: precision }),
+            engine: engine ?? engineFor(offer.repoId, target, own),
+          }),
+        );
+        return { plan, entries: diffusionStagingEntries(plan.entries, offer.repoId, target) };
+      };
       let planned = false;
       try {
         let { plan, entries } = await planFor(advanced);
@@ -5011,16 +5044,43 @@ export function ImagesPage({
           if (canUpgrade || entries.length > 0) {
             pickToast.dismiss(pickToastId);
             pickToastId = undefined;
-            const choice = await requestConsent({
+            const agreed = agreedOffer.current;
+            agreedOffer.current = null;
+            const ownFiles = Boolean(advanced.text_encoder_file?.length || advanced.vae_file);
+            // Only missing companions, or files of one's own: nothing to choose between.
+            const offers = canUpgrade || ownFiles || pinnedPipeline || source !== "hub"
+              || (needsOnlyAssets(plan.entries) && !entries.some((e) => e.hostedDenoiser))
+              ? null
+              : await offersOf(
+                  { repoId: opts.displayRepoId ?? repoId, kind: opts.kind, filename: opts.filename, precision: advanced.transformer_quant },
+                  planOffer,
+                );
+            const choice = agreed === planKey(entries) ? { plan, entries, upgrade: false } : await requestConsent({
               model: opts.displayRepoId ?? repoId,
               plan,
               entries,
+              offers,
               signal: controller.signal,
               getUpgrade: canUpgrade ? () => planFor({ ...advanced, text_encoder_quant: "int8" }) : undefined,
             });
             if (!choice && !superseded()) {
               setPlannedPrecisionOptions(null);
               return false;
+            }
+            if (choice?.offer && offers && !superseded()) {
+              const { offer, engine } = choice;
+              if (engine) {
+                advanced = { ...advanced, engine };
+                const key = engineModelKey(offer.repoId, offer.filename);
+                // Written now: the load of a taken offer reads it before the next render.
+                withEngineChoice(readEngineChoices(), key, engine);
+                setEngineChoices((all) => ({ ...all, [key]: engine }));
+              }
+              if (offer.kind !== offers.picked) {
+                agreedOffer.current = planKey(choice.entries);
+                takeOfferRef.current(offer);
+                return true;
+              }
             }
             if (choice) {
               ({ plan, entries } = choice);
@@ -5681,6 +5741,22 @@ export function ImagesPage({
       pickExternal,
     ],
   );
+
+  useEffect(() => {
+    takeOfferRef.current = (offer) => {
+      if (offer.kind !== "gguf") {
+        const precision = offer.kind === "full" ? "none" : "auto";
+        const set = precisionFor(offer.repoId);
+        if (set.transformerQuant !== precision || set.textEncoderQuant !== precision) {
+          showPrecisionOf(
+            { model: offer.repoId, model_kind: offer.loadKind },
+            { transformerQuant: precision, textEncoderQuant: precision },
+          );
+        }
+      }
+      handleModelSelect(offer.repoId, offerPickMeta(offer));
+    };
+  }, [handleModelSelect, precisionFor, showPrecisionOf]);
 
   const handedPick = useHandedMediaPick("images");
   useEffect(() => {
@@ -6734,14 +6810,14 @@ export function ImagesPage({
     }
   }, [watchArriving]);
 
-  const handleQueue = useCallback(async () => {
+  const handleQueue = useCallback(async (submitted?: GenerateForm) => {
     if (isSecondClick(startedAt.current, performance.now())) return;
     if (!imagePresets.hydrated) return;
     if (tryLoras) {
       offerLoraReload(loraReloadReason(status, loras) ?? "");
       return;
     }
-    await handleGenerate(true);
+    await handleGenerate(true, submitted);
     await imageQueue.refresh();
   }, [handleGenerate, imagePresets.hydrated, imageQueue.refresh, tryLoras, offerLoraReload, status, loras]);
   const queueAction = useCallback(
@@ -6814,7 +6890,7 @@ export function ImagesPage({
   };
   const generateButton = generateGate(gateInput);
   const pressGate = generateGate({ ...gateInput, missing: prompt.trim() ? null : "" });
-  const canPress = pictureComing && pressedForm === null && !pressGate.disabled && pressGate.action === "generate";
+  const canPress = pictureComing && pressed === null && !pressGate.disabled && pressGate.action !== "reload";
   const estimate = useMemo(() => {
     if (detailerOn || controlnetEngaged || workflow === "upscale" || workflow === "extend") return null;
     if (hiresRequest(hires, hiresCapability, workflow) !== undefined) return null;
@@ -7059,20 +7135,23 @@ export function ImagesPage({
         badge={<ResolvedBadge status={status} controlKey="speed_mode" />}
         value={speedMode}
         onChange={(v) => setSpeedMode(v as typeof speedMode)}
-        options={[
-          ["auto", "Auto"],
-          ["off", "Off (bit-exact)"],
-          ["eager", "Eager"],
-          ["default", "Default (compile)"],
-          ["max", "Max"],
-        ]}
+        options={withPrecisionDenials(
+          [
+            ["auto", "Auto"],
+            ["off", "Off (bit-exact)"],
+            ["eager", "Eager"],
+            ["default", "Default (compile)"],
+            ["max", "Max"],
+          ],
+          unusedSettings?.speed_mode,
+        )}
       />
       {!status?.loaded
       || (sendsTransformerQuant(status.model_kind, status.repo_id ?? "")
           && !isNativeEngineStatus(status)) ? (
         <PanelSelect
           label="Precision"
-          hint="How the model computes. Auto picks per model and GPU: usually INT8 (or FP8 where the card has it), quantising the transformer onto low-precision tensor cores, but it keeps BF16 for models where quantising was measured as no faster or visibly different, so Auto is not always the fastest choice. The loaded build reports what Auto picked. A GGUF pick reaches it by loading the FULL base model instead of the GGUF, and falls back to the GGUF as-is when the device, VRAM or disk can't take it; an official pipeline is already dense and is quantised in place, falling back to plain BF16. Off runs the checkpoint as-is."
+          hint="How the model computes. Auto picks per model and GPU: usually Fast FP8 (INT8, or FP8 where the card has it), quantising the transformer onto low-precision tensor cores, but it keeps BF16 for models where quantising was measured as no faster or visibly different, so Auto is not always the fastest choice. The loaded build reports what Auto picked. A GGUF pick reaches it by loading the FULL base model instead of the GGUF, and falls back to the GGUF as-is when the device, VRAM or disk can't take it; an official pipeline is already dense and is quantised in place, falling back to plain BF16. Off runs the checkpoint as-is."
           badge={<ResolvedBadge status={status} controlKey="transformer_quant" />}
           value={transformerQuant}
           onChange={(v) => setTransformerQuant(v as typeof transformerQuant)}
@@ -7084,7 +7163,7 @@ export function ImagesPage({
                   withNvfp4Option(
                     [
                       ["fp8", "FP8"],
-                      ["int8", "INT8"],
+                      ["int8", INT8_OPTION],
                       ["nvfp4", "NVFP4 (Blackwell)"],
                       ["mxfp8", "MXFP8 (Blackwell)"],
                     ] as SelectOption[],
@@ -7141,13 +7220,16 @@ export function ImagesPage({
         badge={<ResolvedBadge status={status} controlKey="attention_backend" />}
         value={attentionBackend}
         onChange={(v) => setAttentionBackend(v as typeof attentionBackend)}
-        options={[
-          ["auto", "Auto"],
-          ["native", "Native SDPA"],
-          ["cudnn", "cuDNN"],
-          ["flash3", "FlashAttention 3"],
-          ["sage", "SageAttention (INT8)"],
-        ]}
+        options={withPrecisionDenials(
+          [
+            ["auto", "Auto"],
+            ["native", "Native SDPA"],
+            ["cudnn", "cuDNN"],
+            ["flash3", "FlashAttention 3"],
+            ["sage", "SageAttention (INT8)"],
+          ],
+          unusedSettings?.attention_backend,
+        )}
       />
       <PanelSelect
         label={INT8_ATTENTION_LABEL}
@@ -7155,7 +7237,7 @@ export function ImagesPage({
         badge={<ResolvedBadge status={status} controlKey="int8_attention" />}
         value={int8Attention}
         onChange={(v) => setInt8Attention(v as Int8AttentionChoice)}
-        options={INT8_ATTENTION_OPTIONS}
+        options={withPrecisionDenials(INT8_ATTENTION_OPTIONS, unusedSettings?.int8_attention)}
       />
       <PanelSelect
         label="Step cache"
@@ -7163,12 +7245,15 @@ export function ImagesPage({
         badge={<ResolvedBadge status={status} controlKey="transformer_cache" />}
         value={transformerCache}
         onChange={(v) => setTransformerCache(v as typeof transformerCache)}
-        options={[
-          ["auto", "Auto"],
-          ["off", "Off"],
-          ["fbcache", "First-Block-Cache"],
-          ["static", "Static skip"],
-        ]}
+        options={withPrecisionDenials(
+          [
+            ["auto", "Auto"],
+            ["off", "Off"],
+            ["fbcache", "First-Block-Cache"],
+            ["static", "Static skip"],
+          ],
+          unusedSettings?.transformer_cache,
+        )}
       />
       <PanelSwitch
         label="CPU offload"
@@ -7612,13 +7697,14 @@ export function ImagesPage({
   const addPicture = (source: PictureSource, tool?: WorkflowId) => {
     const claimed = editRequest.current;
     const before = addedLanding.current;
-    addedLanding.current = arriving.pick(
+    const landed = arriving.pick(
       null,
       source,
       // Drawn at once, so the next one sees this one in place.
       (dataUrl) => flushSync(() => latestAddSource.current(dataUrl, pictureIdOf(source), { claimed, from: workflow, tool })),
       () => before.then(sourceLanded),
     );
+    addedLanding.current = before.then(() => landed);
   };
   const readSource = (source: PictureSource | (() => Promise<string>), onRead: (dataUrl: string, galleryId?: string) => void) => {
     const claimed = ++editRequest.current;
@@ -7819,9 +7905,11 @@ export function ImagesPage({
       : generateButton.label;
   const shownEstimate = busy === null && !generateButton.disabled && !ideas.writing ? estimate : null;
   const starting = useRef(false);
+  const canQueueNow = imagePresets.hydrated && Boolean(prompt.trim()) && !(pictureComing && pressed);
   const queueAnother = () => {
-    const doubled = isSecondClick(startedAt.current, performance.now());
-    if (!doubled && !pictureComing && imagePresets.hydrated && prompt.trim()) void handleQueue();
+    if (isSecondClick(startedAt.current, performance.now()) || !canQueueNow) return;
+    if (pictureComing) press({ form: generateForm, toQueue: true });
+    else void handleQueue();
   };
   const startGenerate = (submitted?: GenerateForm) => {
     if (starting.current) return;
@@ -7845,15 +7933,24 @@ export function ImagesPage({
         toast.info("One run at a time with this model. Start the next when this one is ready.", { id: "one-run" });
       return;
     }
-    if (canPress) return setPressedForm(generateForm);
+    if (canPress) return press({ form: generateForm, toQueue: pressGate.action === "queue" });
     if (generateButton.disabled || pictureComing) return;
     if (generateButton.action === "queue") return void handleQueue();
     startGenerate();
   };
+  const inputCount = [initImage, ...referenceImages].filter(Boolean).length;
+  const inputsBefore = useRef(0);
   useEffect(() => {
-    if (!pressedForm || pictureComing || busy !== null) return;
-    setPressedForm(null);
-    startGenerate({ ...pressedForm, workflow, initImage, initSourceId, maskImage, localizedLayer, referenceImages });
+    const removed = inputCount < inputsBefore.current;
+    inputsBefore.current = inputCount;
+    if (pressed && (removed || pageMode !== "create")) return dropPress();
+    if (!pressed || pictureComing) return;
+    const queues = pressed.toQueue && canQueue && (busy === "generating" ? compareRun === null : queueWaiting);
+    if (busy !== null && !(queues && busy === "generating")) return;
+    dropPress();
+    const form = { ...pressed.form, workflow, initImage, initSourceId, maskImage, localizedLayer, referenceImages };
+    if (queues) void handleQueue(form);
+    else startGenerate(form);
   });
   const canEnhance = !external && busy === null && Boolean(status?.loaded) && isWorkflowEnabled("upscale", supported);
   const [enhanceQueued, setEnhanceQueued] = useState<{ count: number; batchSize: number } | null>(null);
@@ -8554,7 +8651,7 @@ export function ImagesPage({
                     />
                   </div>
                   <ArrivingNote
-                    note={arriving.note && pressedForm ? `${arriving.note} Your image is made after that.` : arriving.note}
+                    note={arriving.note}
                     onCancel={() => {
                       arriving.drop();
                       sourceLanding.current = Promise.resolve();
@@ -8595,7 +8692,7 @@ export function ImagesPage({
                           {stopButtonLabel({ stopping, done: genDone, count })}
                         </Button>
                         {canQueue && compareRun === null && (
-                          <RunArrow label="Queue" onClick={queueAnother} disabled={!imagePresets.hydrated || !prompt.trim() || pictureComing} />
+                          <RunArrow label="Queue" onClick={queueAnother} disabled={!canQueueNow} />
                         )}
                       </>
                     ) : choosing ? null : (
@@ -9449,7 +9546,7 @@ export function ImagesPage({
                         badge={<ResolvedBadge status={status} controlKey="lora_fuse" />}
                         value={loraFuse}
                         onChange={(v) => setLoraFuse(v as LoraFuseChoice)}
-                        options={LORA_FUSE_OPTIONS}
+                        options={withPrecisionDenials(LORA_FUSE_OPTIONS, unusedSettings?.lora_fuse)}
                       />
                       )}
                     </PanelGroup>

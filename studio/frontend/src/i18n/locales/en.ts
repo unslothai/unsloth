@@ -1147,6 +1147,10 @@ export const en = {
     title: "The model is slowed down",
     description:
       "Another program is using the graphics card's memory. Close it to get the full speed back.",
+    ownDescription:
+      "Another Unsloth model, such as the voice model, is using the graphics card's memory. Unload it or run it on the CPU, then load the chat model again.",
+    reloadDescription:
+      "The graphics card's memory is free again, but part of the model is still in system RAM. Load the model again to get the full speed back.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -3956,6 +3960,8 @@ export const en = {
         title: "GPU devices",
         memory: "GPU memory",
         sharedWithSystemRam: "Shared with system RAM",
+        noGgufKernels:
+          "GGUF models do not use this card: the installed llama.cpp engine has no code for it.",
         estimatedAvailable: "Estimated available: {value}",
         alsoSystemRam: "Can also borrow up to {value} of system RAM",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend} build",
@@ -10133,6 +10139,10 @@ export const en = {
       localCounting: "Checking which files belong to this model…",
       localFiles: "Files that will be deleted: {count} ({size})",
       localKept: "Not part of this model, stays in the folder: {names}",
+      foreign: "This folder also holds files that did not come from Unsloth: {names}. They are deleted too.",
+      foreignMore: "{names} and {count} more",
+      foreignFolder: "{name} (folder, {count} files)",
+      foreignFolderOne: "{name} (folder, 1 file)",
       namesPair: "{first} and {second}",
       namesMore: "{first}, {second} and {count} more",
       blocked: "These are shared assets that {models} still needs, so they cannot be removed yet. Delete those models first.",
@@ -10141,6 +10151,7 @@ export const en = {
       deleteAll: "Delete all {count}",
       folder: "Folder: {path}",
       reclaimed: "Frees {size} of disk space.",
+      ownParts: "This includes the files of this model in {assets} ({size}).",
       retained: "{size} of shared assets stay on disk: {assets} is still needed by {models}.",
       freeable: "This also leaves {size} of shared assets ({assets}) that nothing else needs. Remove them with Free up space on the On Device tab.",
     },

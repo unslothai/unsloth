@@ -595,6 +595,14 @@
       "reason": "Loads unsloth/model_capabilities.py by its fixed name, from the unsloth/ tree beside Studio or the installed unsloth package (find_spec); no model metadata or request input picks the path."
     },
     {
+      "file": "studio/backend/utils/gguf_archs.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "4df05e5db23d6424",
+      "count": 1,
+      "reason": "Loads the installed gguf package's own constants.py (plain tables), located via find_spec, without importing the rest of the package."
+    },
+    {
       "file": "studio/backend/utils/hardware/hardware.py",
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",

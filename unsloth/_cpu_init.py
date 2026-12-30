@@ -94,6 +94,12 @@ from .import_fixes import fix_transformers_fp8_modulelist_experts
 fix_transformers_fp8_modulelist_experts()
 del fix_transformers_fp8_modulelist_experts
 
+# Must run before any config is read.
+from ._config_versions import fix_transformers_configs_of_other_versions
+
+fix_transformers_configs_of_other_versions()
+del fix_transformers_configs_of_other_versions
+
 # Tokenizer files naming host paths (vocab_file, vocab, merges, ...); the GPU route installs it in _gpu_init.
 from .import_fixes import fix_transformers_tokenizer_config_vocab_file_override
 
@@ -140,6 +146,12 @@ install_cpu_training_defaults()
 try:
     from ._accelerate_amp_scope import install_accelerate_amp_scope
     install_accelerate_amp_scope()
+except Exception:
+    pass
+
+try:
+    from ._frame_block import install_frame_block
+    install_frame_block()
 except Exception:
     pass
 
@@ -1081,6 +1093,9 @@ def _cpu_from_pretrained(
             kwargs.get("model_name", args[0] if args else None), adapter_base, where
         )
         _register_cpu_text_only_class(config)
+        _load_by_file("_model_repairs", "models", "_model_repairs.py").repair_model_type(
+            config.get("model_type")
+        )
     tokenizer_hub = contextlib.nullcontext()
     if kwargs.get("gguf_file"):
         tokenizer_hub = _gguf_packed_module()._gguf_tokenizer_hub(
@@ -1442,6 +1457,38 @@ def _install_cpu_lr_groups_optimizer():
 
 _install_cpu_lr_groups()
 _install_cpu_lr_groups_optimizer()
+
+
+def _install_cpu_label_smoothing_shift(trainer_cls):
+    import functools
+
+    original = vars(trainer_cls).get("compute_loss")
+    if original is None or getattr(original, "_unsloth_cpu_label_smoothing", False):
+        return
+
+    @functools.wraps(original)
+    def compute_loss(self, model, inputs, *args, **kwargs):
+        if getattr(self, "label_smoother", None) is None or "labels" not in inputs:
+            return original(self, model, inputs, *args, **kwargs)
+        smoothing = _load_by_file("_cpu_label_smoothing", "models", "fused_label_smoothing.py")
+        return smoothing.shift_missed_label_smoothing(
+            self,
+            model,
+            lambda: original(self, model, inputs, *args, **kwargs),
+            args[1] if len(args) > 1 else kwargs.get("num_items_in_batch"),
+        )
+
+    compute_loss._unsloth_cpu_label_smoothing = True
+    trainer_cls.compute_loss = compute_loss
+
+
+try:
+    from transformers import Trainer as _HFTrainer
+    _install_cpu_label_smoothing_shift(_HFTrainer)
+    del _HFTrainer
+except ImportError:
+    pass
+_install_cpu_label_smoothing_shift(_SFTTrainer)
 
 
 def _cpu_experimental_rl_config(name):

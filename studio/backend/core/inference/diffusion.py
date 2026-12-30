@@ -45,6 +45,7 @@ from core._torchao_stub import (
     install_torchao_windows_rocm_stub,
     install_xformers_windows_rocm_stub,
 )
+from core._triton_guard import slower_status
 from hub.utils.hf_cache_state import blob_bytes_present, incomplete_blob_hash
 from hub.utils.hf_errors import modelscope_missing
 from hub.utils.hf_tokens import normalize_token
@@ -228,6 +229,7 @@ from .diffusion_hidream import (
     HIDREAM_LLAMA_BF16_BYTES,
     HIDREAM_LLAMA_REPO,
     hidream_te4_kwargs,
+    hidream_te4_plan_files,
 )
 from .diffusion_krea2 import (
     KREA2_COMPONENT_FOLDERS,
@@ -9539,9 +9541,13 @@ class DiffusionBackend:
         failed_load_cleanup.wait_idle(logger)
         release_token = failed_load_cleanup.request()
         try:
+            from .._gtx10_attention import attend_in_float32_on_gtx10
             from .._triton_guard import ensure_triton_builds
 
-            ensure_triton_builds(logger)
+            ensure_triton_builds(
+                logger, kwargs.get("gpu_ordinal"), "image", replaces = self._state is not None
+            )
+            attend_in_float32_on_gtx10(kwargs.get("gpu_ordinal"), logger)
             fam = detect_family_for_pick(
                 kwargs["repo_id"], kwargs.get("gguf_filename"), kwargs.get("family_override")
             )
@@ -12404,6 +12410,22 @@ class DiffusionBackend:
                 checkpoint = skip_transformer_weights,
                 hosted_denoiser = skip_transformer_weights,
             )
+        if getattr(fam, "name", None) == HIDREAM_FAMILY_NAME:
+            from huggingface_hub import HfApi
+            try:
+                te4_revision, te4_files = hidream_te4_plan_files(
+                    HfApi(),
+                    hf_token,
+                    dense = "text_encoder_4" not in budget_te_files
+                    and "text_encoder_4" not in replaced,
+                )
+            except Exception as exc:  # noqa: BLE001
+                plan_failures.append(exc)
+            else:
+                if te4_revision:
+                    revisions[HIDREAM_LLAMA_REPO] = te4_revision
+                required_total += sum(te4_files.values())
+                add_missing_entry(HIDREAM_LLAMA_REPO, list(te4_files), te4_files)
         for ref in component_overrides.files.values() if component_overrides else ():
             if not ref.is_hub:
                 continue
@@ -13571,6 +13593,9 @@ class DiffusionBackend:
                     self._unload_locked()
                 finally:
                     self._release_teardown_locked()
+                from .._triton_guard import card_after_unload
+
+                card_after_unload(logger, gpu_ordinal, "image")
                 # Bind even when the gate skipped, so no stale install reason survives.
                 from .diffusion_nvfp4_install import record_install_reason
 
@@ -25623,6 +25648,7 @@ class DiffusionBackend:
             "zimage_cfg_split": zimage_cfg_split_status(state.pipe),
             "resolved": resolved,
             "load_notice": getattr(state, "load_notice", None),
+            **slower_status(),
             "generation_defaults": _state_generation_defaults(state),
             "generation_defaults_from_header": _header_names_model(state),
             "workflows": _state_workflows(state),

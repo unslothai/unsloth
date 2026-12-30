@@ -1248,6 +1248,10 @@ export const pl = {
     title: "Model działa wolniej",
     description:
       "Inny program używa pamięci karty graficznej. Zamknij go, aby przywrócić pełną szybkość.",
+    ownDescription:
+      "Inny model Unsloth, na przykład model głosowy, używa pamięci karty graficznej. Usuń go z pamięci lub uruchom na procesorze, a potem wczytaj model czatu ponownie.",
+    reloadDescription:
+      "Pamięć karty graficznej jest znowu wolna, ale część modelu nadal znajduje się w pamięci RAM. Wczytaj model ponownie, aby odzyskać pełną szybkość.",
   },
   chatMenu: {
     more: "Opcje czatu",
@@ -4171,6 +4175,8 @@ export const pl = {
         title: "Urządzenia GPU",
         memory: "Pamięć GPU",
         sharedWithSystemRam: "Współdzielona z systemową pamięcią RAM",
+        noGgufKernels:
+          "Modele GGUF nie używają tej karty: zainstalowany silnik llama.cpp nie ma dla niej kodu.",
         estimatedAvailable: "Szacunkowo dostępne: {value}",
         alsoSystemRam: "Może dodatkowo pożyczyć do {value} systemowej pamięci RAM",
         llamaCppBuild: "Unsloth optimized llama.cpp, kompilacja {backend}",
@@ -10103,6 +10109,10 @@ export const pl = {
       localCounting: "Sprawdzanie, które pliki należą do tego modelu…",
       localFiles: "Pliki do usunięcia: {count} ({size})",
       localKept: "Nie należy do tego modelu, zostaje w folderze: {names}",
+      foreign: "Ten folder zawiera też pliki, które nie pochodzą z Unsloth: {names}. One też zostaną usunięte.",
+      foreignMore: "{names} i jeszcze {count}",
+      foreignFolder: "{name} (folder, liczba plików: {count})",
+      foreignFolderOne: "{name} (folder, 1 plik)",
       namesPair: "{first} i {second}",
       namesMore: "{first}, {second} i {count} więcej",
       blocked: "To zasoby współdzielone, których nadal potrzebuje {models}, więc nie można ich jeszcze usunąć. Najpierw usuń te modele.",
@@ -10111,6 +10121,7 @@ export const pl = {
       deleteAll: "Usuń wszystkie ({count})",
       folder: "Folder: {path}",
       reclaimed: "Zwalnia {size} miejsca na dysku.",
+      ownParts: "Obejmuje to pliki tego modelu w {assets} ({size}).",
       retained: "{size} zasobów współdzielonych pozostaje na dysku: {assets} jest nadal potrzebne dla {models}.",
       freeable: "Pozostawia to również {size} zasobów współdzielonych ({assets}), których nic innego nie potrzebuje. Usuń je za pomocą opcji Zwolnij miejsce na karcie Na urządzeniu.",
     },

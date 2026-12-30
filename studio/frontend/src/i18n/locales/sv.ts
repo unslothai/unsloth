@@ -1197,6 +1197,10 @@ export const sv = {
     title: "Modellen har blivit långsammare",
     description:
       "Ett annat program använder grafikkortets minne. Stäng det för att få tillbaka full hastighet.",
+    ownDescription:
+      "En annan Unsloth-modell, till exempel röstmodellen, använder grafikkortets minne. Ta bort den ur minnet eller kör den på processorn och ladda sedan chattmodellen igen.",
+    reloadDescription:
+      "Grafikkortets minne är ledigt igen, men en del av modellen ligger kvar i arbetsminnet. Ladda modellen igen för att få tillbaka full hastighet.",
   },
   chatMenu: {
     more: "Chattalternativ",
@@ -4063,6 +4067,8 @@ export const sv = {
         title: "GPU-enheter",
         memory: "GPU-minne",
         sharedWithSystemRam: "Delas med systemets RAM",
+        noGgufKernels:
+          "GGUF-modeller använder inte det här kortet: den installerade llama.cpp-motorn saknar kod för det.",
         estimatedAvailable: "Uppskattat tillgängligt: {value}",
         alsoSystemRam: "Kan även låna upp till {value} system-RAM",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend}-bygge",
@@ -9891,6 +9897,10 @@ export const sv = {
       localCounting: "Kontrollerar vilka filer som hör till modellen…",
       localFiles: "Filer som tas bort: {count} ({size})",
       localKept: "Hör inte till modellen och blir kvar i mappen: {names}",
+      foreign: "Mappen innehåller också filer som inte kommer från Unsloth: {names}. De tas också bort.",
+      foreignMore: "{names} och {count} till",
+      foreignFolder: "{name} (mapp, {count} filer)",
+      foreignFolderOne: "{name} (mapp, 1 fil)",
       namesPair: "{first} och {second}",
       namesMore: "{first}, {second} och {count} till",
       blocked: "Det här är delade resurser som {models} fortfarande behöver, så de kan inte tas bort än. Ta bort de modellerna först.",
@@ -9899,6 +9909,7 @@ export const sv = {
       deleteAll: "Ta bort alla {count}",
       folder: "Mapp: {path}",
       reclaimed: "Frigör {size} diskutrymme.",
+      ownParts: "Det omfattar modellens filer i {assets} ({size}).",
       retained: "{size} delade resurser ligger kvar på disken: {assets} behövs fortfarande av {models}.",
       freeable: "Detta lämnar också kvar {size} delade resurser ({assets}) som inget annat behöver. Ta bort dem med Frigör utrymme på fliken På enheten.",
     },

@@ -1180,6 +1180,10 @@ export const he = {
     title: "המודל הואט",
     description:
       "תוכנה אחרת משתמשת בזיכרון של כרטיס המסך. סגירתה תחזיר את המהירות המלאה.",
+    ownDescription:
+      "מודל אחר של Unsloth, למשל מודל הקול, משתמש בזיכרון של כרטיס המסך. הסירו אותו מהזיכרון או הריצו אותו על המעבד, ואז טענו מחדש את מודל הצ'אט.",
+    reloadDescription:
+      "הזיכרון של כרטיס המסך פנוי שוב, אבל חלק מהמודל עדיין נמצא בזיכרון המערכת. טענו את המודל מחדש כדי לחזור למהירות המלאה.",
   },
   chatMenu: {
     more: "אפשרויות צ'אט",
@@ -3980,6 +3984,8 @@ export const he = {
         title: "התקני GPU",
         memory: "זיכרון GPU",
         sharedWithSystemRam: "משותף עם RAM המערכת",
+        noGgufKernels:
+          "מודלי GGUF אינם משתמשים בכרטיס הזה: במנוע llama.cpp המותקן אין קוד עבורו.",
         estimatedAvailable: "זמין משוער: {value}",
         alsoSystemRam: "יכול לשאול גם עד {value} מ-RAM המערכת",
         llamaCppBuild: "Unsloth optimized llama.cpp, גרסת {backend}",
@@ -9713,6 +9719,10 @@ export const he = {
       localCounting: "בודק אילו קבצים שייכים למודל הזה…",
       localFiles: "קבצים שיימחקו: {count} ({size})",
       localKept: "לא חלק מהמודל הזה, נשאר בתיקייה: {names}",
+      foreign: "בתיקייה הזו יש גם קבצים שלא הגיעו מ-Unsloth: {names}. גם הם יימחקו.",
+      foreignMore: "{names} ועוד {count}",
+      foreignFolder: "{name} (תיקייה, {count} קבצים)",
+      foreignFolderOne: "{name} (תיקייה, קובץ אחד)",
       namesPair: "{first} ו-{second}",
       namesMore: "{first}, {second} ועוד {count}",
       blocked: "אלה נכסים משותפים ש-{models} עדיין צריך, ולכן אי אפשר להסיר אותם עדיין. מחק קודם את המודלים האלה.",
@@ -9721,6 +9731,7 @@ export const he = {
       deleteAll: "מחיקת כל ה-{count}",
       folder: "תיקייה: {path}",
       reclaimed: "משחרר {size} של שטח דיסק.",
+      ownParts: "זה כולל את הקבצים של המודל הזה ב-{assets} ({size}).",
       retained: "{size} של נכסים משותפים נשארים בדיסק: {models} עדיין צריך את {assets}.",
       freeable: "פעולה זו גם משאירה {size} של נכסים משותפים ({assets}) ששום דבר אחר לא צריך. הסר אותם באמצעות פינוי מקום בלשונית במכשיר.",
     },

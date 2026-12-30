@@ -18,7 +18,7 @@ import types  # noqa: E402
 from unittest.mock import MagicMock  # noqa: E402
 
 import pytest  # noqa: E402
-from datasets import Dataset  # noqa: E402
+from datasets import Dataset, DatasetDict  # noqa: E402
 
 try:  # noqa: E402
     from ._muon_stand_in import use_muon_stand_in
@@ -216,6 +216,19 @@ def test_embedding_run_evaluates_on_eval_folder_validation_split(run_embedding, 
         eval_steps = 0.25,
     )
 
+    assert _rows(trainer["eval_dataset"]) == _pairs("eval", 5)
+
+
+def test_embedding_run_reads_a_saved_dataset_folder(run_embedding, tmp_path):
+    saved = tmp_path / "saved"
+    DatasetDict(
+        train = Dataset.from_list(_pairs("train", 40)), val = Dataset.from_list(_pairs("eval", 5))
+    ).save_to_disk(str(saved))
+    trainer, _, _ = run_embedding(
+        local_datasets = [str(saved)], local_eval_datasets = [str(saved)], eval_steps = 0.25
+    )
+
+    assert _rows(trainer["train_dataset"]) == _pairs("train", 40)
     assert _rows(trainer["eval_dataset"]) == _pairs("eval", 5)
 
 
