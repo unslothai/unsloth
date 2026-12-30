@@ -51,6 +51,23 @@ export interface ComposerModelPickerSource {
   };
 }
 
+const NOT_READ_BY_ROWS: ReadonlySet<string> = new Set<keyof ComposerModelPickerSource>([
+  "open",
+  "configRequest",
+  "activeModelConfig",
+  "loadedContextLength",
+]);
+
+/** Whether the picker's rows would draw and act the same from either source. */
+export function sameSourceForRows(
+  a: ComposerModelPickerSource | null,
+  b: ComposerModelPickerSource | null,
+): boolean {
+  if (a === null || b === null) return a === b;
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof ComposerModelPickerSource>;
+  return [...keys].every((key) => NOT_READ_BY_ROWS.has(key) || Object.is(a[key], b[key]));
+}
+
 export const ComposerModelPickerContext =
   createContext<ComposerModelPickerSource | null>(null);
 

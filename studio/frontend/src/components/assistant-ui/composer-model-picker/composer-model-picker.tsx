@@ -239,6 +239,7 @@ import {
   type Ref,
   type RefObject,
   memo,
+  startTransition,
   useCallback,
   useEffect,
   useId,
@@ -258,6 +259,7 @@ import {
 import { useAnimatedListHeight } from "./animated-height";
 import {
   type ComposerModelPickerSource,
+  sameSourceForRows,
   useComposerModelPickerSource,
 } from "./context";
 import { useCustomFolders } from "./custom-folders";
@@ -1883,6 +1885,15 @@ const MemoRow = memo(
     prev.deps.length === next.deps.length &&
     prev.deps.every((dep, i) => Object.is(dep, next.deps[i])),
 );
+/** More rows than fit on a screen. */
+const ROWS_AT_ONCE = 40;
+/** Keeps the place of a row's buttons. */
+const ACTIONS_SPACE = (
+  <span
+    aria-hidden={true}
+    className="w-[calc(55px*var(--ui-space-scale,1))] shrink-0 max-md:w-8"
+  />
+);
 const SEARCH_DEBOUNCE_MS = 250;
 type NavKey = "ArrowDown" | "ArrowUp" | "Enter";
 
@@ -2008,6 +2019,11 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     () => rawSource && pickerSource(rawSource, routeMediaPick, closeOnPick),
     [rawSource],
   );
+  // Opening and closing hand over a new source; the rows need redrawing only for the parts they read.
+  const rowSource = useRef(rawSource);
+  if (!sameSourceForRows(rowSource.current, rawSource)) {
+    rowSource.current = rawSource;
+  }
   const navigate = useNavigate();
   const pane = source?.selection;
   const reasoning = useComposerReasoning(
@@ -3608,6 +3624,23 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
         reasoning.supportsPreserve ||
         reasoning.supportsFast);
   const isExpanded = expanded || !chosenName || noThinking || smallScreen;
+  // Every row is listed at once, but only those near the top and the chosen one get their buttons
+  // at once: menus and tooltips are most of a row's cost. The rest follow in portions.
+  const listKey = `${viewed}:${query}`;
+  const [buttons, setButtons] = useState({ listKey, rows: ROWS_AT_ONCE });
+  const buttonRows = buttons.listKey === listKey ? buttons.rows : ROWS_AT_ONCE;
+  const chosenIndex = useMemo(
+    () => shownRows.findIndex((row) => row.id === chosen?.id),
+    [shownRows, chosen?.id],
+  );
+  const buttonsMissing = open && isExpanded && buttonRows < shownRows.length;
+  useEffect(() => {
+    if (buttonsMissing) {
+      startTransition(() =>
+        setButtons({ listKey, rows: buttonRows + ROWS_AT_ONCE }),
+      );
+    }
+  }, [buttonsMissing, listKey, buttonRows]);
   // Stored so the next pick does not load collapsed; only for Chat's own choice.
   useEffect(() => {
     if (!pane && noThinking && !expanded) {
@@ -4287,6 +4320,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     setSeenOpen(open);
     setConfigTarget(null);
     if (open) {
+      setButtons({ listKey, rows: ROWS_AT_ONCE });
       // Not in onOpenChange: the shortcut, tour and the Hub's Run open it from outside.
       const trigger = triggerRef.current;
       const rect = trigger?.getBoundingClientRect() ?? null;
@@ -5143,6 +5177,9 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     const actionClass =
       "opacity-0 transition-opacity group-hover/row:opacity-100 group-data-[active=true]/row:opacity-100 group-data-[current=true]/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100";
     const rowActive = highlight && index === active;
+    const withButtons =
+      index < buttonRows ||
+      (chosenIndex >= 0 && Math.abs(index - chosenIndex) < ROWS_AT_ONCE);
     const rowCurrent = isChosen || Boolean(row.loaded);
     const rowEl = (
       <MemoRow
@@ -5153,6 +5190,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
           isChosen,
           favorite,
           rowActive,
+          withButtons,
           offerOpen,
           partials,
           onDisk,
@@ -5163,9 +5201,12 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
           noGpu,
           quantsOpen,
           viewed,
-          source,
+          rowSource.current,
           chosen,
           activeVariant,
+          servedId,
+          canEject,
+          chosenExternal,
           localInfo,
           chatModels,
           row.npu ? npuCatalog : null,
@@ -5339,7 +5380,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                 className="size-4 shrink-0 text-muted-foreground"
               />
             ) : null}
-            <span
+            {withButtons || favorite ? (<span
               role="toolbar"
               aria-disabled={pleTable ? false : undefined}
               aria-label={t("composerModelPicker.row.actions", { name: row.label })}
@@ -5579,7 +5620,11 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                   </button>
                 </Hint>
               ) : null}
-            </span>
+            </span>) : (
+              <span className="-ml-[calc(3px*var(--ui-space-scale,1))] flex shrink-0">
+                {ACTIONS_SPACE}
+              </span>
+            )}
           </div>
         )}
       />
@@ -5614,10 +5659,11 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
             deps={[
               row,
               onDisk,
+              withButtons,
               chosen,
               activeVariant,
               quantBudget,
-              source,
+              rowSource.current,
               pinned,
               canEject,
               servedId,
@@ -5626,12 +5672,12 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
               inventory.refreshInventory,
               t,
             ]}
-            render={() => renderDeviceQuants(row, onDisk)}
+            render={() => renderDeviceQuants(row, onDisk, withButtons)}
           />
         ) : null}
         {quantsOpen || !manyQuants
           ? partials.length > 0
-            ? renderPartialQuants(row, partials)
+            ? renderPartialQuants(row, partials, withButtons)
             : null
           : null}
       </Fragment>
@@ -5894,21 +5940,31 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     );
   };
 
-  const renderPartialQuants = (row: Row, list: GgufVariantDetail[]) => (
+  const renderPartialQuants = (
+    row: Row,
+    list: GgufVariantDetail[],
+    withButtons: boolean,
+  ) => (
     <div className="flex shrink-0 flex-col">
       {list.map((variant) =>
         renderQuantRow(variant, {
           loaded: false,
           recommended: false,
           onPick: () => pickOfferQuant(row, variant),
-          actions: renderQuantActions(row, variant, false),
+          actions: withButtons
+            ? renderQuantActions(row, variant, false)
+            : ACTIONS_SPACE,
           onDevice: true,
         }),
       )}
     </div>
   );
 
-  const renderDeviceQuants = (row: Row, list: GgufVariantDetail[]) => {
+  const renderDeviceQuants = (
+    row: Row,
+    list: GgufVariantDetail[],
+    withButtons: boolean,
+  ) => {
     const loadedQuants = loadedQuantsOf(row);
     const { ordered, recommended } = pickerOrderedGgufVariants(
       list,
@@ -5932,7 +5988,10 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
               source.onPick(row.id, ggufMeta(row, variant, true));
               resetView();
             },
-            actions: renderQuantActions(row, variant, true),
+            actions:
+              withButtons || pinned.includes(`${row.id}::${variant.quant}`)
+                ? renderQuantActions(row, variant, true)
+                : ACTIONS_SPACE,
             onDevice: true,
             onUpdate: pressUpdateFor(row, variant),
           }),
