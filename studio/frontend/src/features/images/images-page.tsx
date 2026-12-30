@@ -185,6 +185,7 @@ import {
   MediaWall,
   PictureStrip,
   WallViewer,
+  WallDownload,
   RatioGlyph,
   RatioTiles,
   StopRing,
@@ -230,7 +231,7 @@ import {
   ComposerSlot,
   thumbClass,
 } from "@/features/create";
-import type { LibraryItem } from "@/features/library";
+import { LibraryFileTooLarge, type LibraryItem, libraryItemFile } from "@/features/library";
 import { MediaRailResizeHandle } from "@/components/media-rail-resize-handle";
 import { MEDIA_RAIL_ROOT_ATTR, useMediaRailWidth } from "@/hooks/use-media-rail-width";
 import { translate, useT } from "@/i18n";
@@ -557,7 +558,7 @@ import {
   withWebpExif,
 } from "./lib/image-metadata";
 import { useLibrarySettingsStore } from "@/features/library/settings-store";
-import { galleryIdOf, openLibraryImage } from "@/features/library/actions";
+import { downloadLibraryItems, galleryIdOf, openLibraryImage } from "@/features/library/actions";
 import { useLibraryStore } from "@/features/library/store";
 import { useVideoStartHandoffStore } from "@/stores/video-start-handoff";
 import {
@@ -1219,6 +1220,27 @@ async function imageRecord(id: string): Promise<GalleryImage> {
   if (!found) throw new Error("This image is no longer in the gallery");
   return found;
 }
+
+const stampedFile: typeof libraryItemFile = async (item, maxBytes = Infinity) => {
+  const id = galleryIdOf(item);
+  const image = id && !madeByHand(item.media ?? {}) ? await imageRecord(id).catch(() => null) : null;
+  const original = await libraryItemFile(item, maxBytes);
+  if (!image) return original;
+  const src = URL.createObjectURL(original);
+  let stamped: File;
+  try {
+    const blob = await encodeExport(src, new Uint8Array(await original.arrayBuffer()), image, "png", true);
+    stamped = new File([blob], original.name, { type: blob.type });
+  } catch {
+    return original;
+  } finally {
+    URL.revokeObjectURL(src);
+  }
+  if (stamped.size > maxBytes) throw new LibraryFileTooLarge(item.name);
+  return stamped;
+};
+
+const downloadStamped: typeof downloadLibraryItems = (items, examples) => downloadLibraryItems(items, examples, stampedFile);
 
 function ViewerRecipe({ id, onRestore }: { id: string; onRestore: (image: GalleryImage, exactCaption?: boolean) => void }) {
   const [image, setImage] = useState<GalleryImage | null>(null);
@@ -7630,7 +7652,7 @@ export function ImagesPage({
     </>
   );
 
-  return (
+  const content = (
     <div
       {...{ [MEDIA_RAIL_ROOT_ATTR]: "" }}
       style={railRootStyle}
@@ -9043,5 +9065,10 @@ export function ImagesPage({
       {active && consentDialog}
       {loadAnywayDialog}
     </div>
+  );
+  return (
+    <WallDownload.Provider value={imageInfoStamp ? downloadStamped : undefined}>
+      {content}
+    </WallDownload.Provider>
   );
 }

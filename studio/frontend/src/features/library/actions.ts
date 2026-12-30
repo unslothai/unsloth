@@ -59,10 +59,13 @@ function fitsInChat(item: LibraryItem): boolean {
   return item.sizeBytes === null || item.sizeBytes <= chatSizeLimit(item);
 }
 
+type ReadFile = typeof libraryItemFile;
+
 export async function downloadLibraryItem(
   item: LibraryItem | LibraryExample,
   epoch = getAuthSessionEpoch(),
   directory?: { token: string; fileName: string },
+  read?: ReadFile,
 ): Promise<boolean> {
   if (getAuthSessionEpoch() !== epoch) return false;
   try {
@@ -70,14 +73,14 @@ export async function downloadLibraryItem(
       await downloadUrl(item.src, `${item.id}.webp`);
       return true;
     }
-    if (isTauri && !item.textOnly && hasOwnFile(item.id)) {
+    if (!read && isTauri && !item.textOnly && hasOwnFile(item.id)) {
       const url = await libraryDownloadUrl(item);
       if (getAuthSessionEpoch() !== epoch) return false;
       if (directory) await downloadUrlInDirectory(directory.token, url, directory.fileName);
       else await downloadUrlStreaming(url, libraryFileName(item));
       return true;
     }
-    const file = await libraryItemFile(item);
+    const file = await (read ?? libraryItemFile)(item);
     if (getAuthSessionEpoch() !== epoch) return false;
     await downloadFile(file, file.name, file.type);
     return true;
@@ -92,17 +95,19 @@ export async function downloadLibraryItem(
 
 const MAX_ZIP_BYTES = 256 * 1024 * 1024;
 
+// `read` replaces the stored file, e.g. with a stamped copy.
 export async function downloadLibraryItems(
   items: LibraryItem[],
   examples: readonly LibraryExample[] = [],
+  read?: ReadFile,
 ): Promise<void> {
   const epoch = getAuthSessionEpoch();
   const direct = async (files: readonly (LibraryItem | LibraryExample)[]) => {
     for (const file of files) {
-      if (!(await downloadLibraryItem(file, epoch))) return;
+      if (!(await downloadLibraryItem(file, epoch, undefined, read))) return;
     }
   };
-  if (isTauri && items.length > 1 && items.every((item) => !item.textOnly && hasOwnFile(item.id))) {
+  if (!read && isTauri && items.length > 1 && items.every((item) => !item.textOnly && hasOwnFile(item.id))) {
     try {
       const token = await pickNativeDownloadDirectory();
       try {
@@ -121,7 +126,7 @@ export async function downloadLibraryItems(
     return direct(examples);
   }
   const selection = examples.length ? [...items, ...examples] : items;
-  if (selection.length <= 1 || isTauri) return direct(selection);
+  if (selection.length <= 1 || (isTauri && !read)) return direct(selection);
   const bytes = items.reduce((sum, item) => sum + (item.sizeBytes ?? Infinity), 0);
   const total = examples.reduce((sum, example) => sum + example.bytes, bytes);
   const bundle = total <= MAX_ZIP_BYTES ? selection : items;
@@ -138,7 +143,7 @@ export async function downloadLibraryItems(
     for (const item of bundle) {
       const file = "src" in item
         ? await libraryExampleFile(item, budget)
-        : await libraryItemFile(item, budget);
+        : await (read ?? libraryItemFile)(item, budget);
       if (getAuthSessionEpoch() !== epoch) return;
       budget -= file.size;
       files.push({ name: file.name, data: new Uint8Array(await file.arrayBuffer()) });

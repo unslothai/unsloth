@@ -534,6 +534,7 @@ function loadDownloads(
     downloadLibraryItems: (
       items: { id?: string; name: string; sizeBytes: number | null; textOnly?: boolean }[],
       examples?: LibraryExample[],
+      read?: (item: { name: string }) => Promise<File>,
     ) => Promise<void>;
   }>(new URL("../src/features/library/actions.ts", import.meta.url), {
     fflate,
@@ -690,6 +691,23 @@ test("single, native and over-budget examples keep direct downloads", async () =
     const download = loadDownloads(fflate, saved, { uniqueFileNames }, undefined, undefined, { native });
     await download(sizeBytes === 0 ? [] : [{ name: "note.txt", sizeBytes }], [cat]);
     assert.deepEqual(names(saved), sizeBytes === 0 ? ["cat.webp"] : ["note.txt", "cat.webp"]);
+  }
+});
+
+test("a page's own copies are what is saved, alone, zipped and in the desktop app", async () => {
+  const read = async ({ name }: { name: string }) => new File(["stamped"], name);
+  const two = [{ name: "a.png", sizeBytes: 1 }, { name: "b.png", sizeBytes: 1 }];
+  for (const native of [false, true]) {
+    const saved: Blob[] = [];
+    const stored: string[] = [];
+    const download = loadDownloads(fflate, saved, { uniqueFileNames }, undefined, (name) => stored.push(name), { native });
+    await download(two.slice(0, 1), [], read);
+    assert.equal(await saved[0].text(), "stamped");
+    await download(two, [cat], read);
+    assert.equal(saved.length, 2, "one archive");
+    const archive = fflate.unzipSync(new Uint8Array(await saved[1].arrayBuffer()));
+    assert.deepEqual(Object.values(archive).map((bytes) => new TextDecoder().decode(bytes)), ["stamped", "stamped", "ab"]);
+    assert.deepEqual(stored, []);
   }
 });
 
