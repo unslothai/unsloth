@@ -268,6 +268,15 @@ def test_a_metadata_price_is_the_value_its_element_declares(price):
     assert re.findall('"offer": "(.*?)"', out) == ["89 GBP"]
 
 
+def test_the_last_field_of_a_page_without_end_tags_is_kept():
+    from core.inference._html_to_md import business_details
+    out = business_details(
+        '<body itemscope itemtype="https://schema.org/LocalBusiness"><h2 itemprop="name">Cafe</h2>'
+        '<p itemprop="openingHours">Mo-Fr 09:00-17:00'
+    )
+    assert '"hours": "Mo-Fr 09:00-17:00"' in out
+
+
 def test_an_empty_offer_does_not_hide_the_next_one():
     offer = '<div itemprop="offers" itemscope itemtype="https://schema.org/Offer">'
     out = _read(

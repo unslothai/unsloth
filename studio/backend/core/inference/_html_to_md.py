@@ -3767,6 +3767,9 @@ def business_details(source_html: str) -> str:
     reader = _BusinessData()
     try:
         reader.feed(source_html[:512_000])
+        # End tags are optional at the end of a page, but a cut page may stop inside a value.
+        if len(source_html) <= 512_000:
+            reader._pop_to(0)
     except (AssertionError, ValueError):
         return ""
     lines = []
