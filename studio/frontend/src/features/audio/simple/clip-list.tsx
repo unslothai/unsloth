@@ -33,6 +33,7 @@ import { StopIcon } from "@/lib/media-control-icons";
 import { extended, toggled } from "@/lib/strip-selection";
 import { displayDay, useTimeFormat, useTimeZone } from "@/lib/time-format";
 import { cn } from "@/lib/utils";
+import type { AudioGalleryClip } from "../api";
 import { formatSeconds } from "../components/waveform-peaks";
 import type { RecordStep } from "../records/record-page";
 import {
@@ -164,20 +165,33 @@ export const dayOf = (ts: number) => {
   });
 };
 
-export function clipsFound(items: readonly LibraryItem[], query: string) {
-  const words = query.trim().toLowerCase();
-  if (!words) return items;
-  return items.filter((item) =>
-    [
-      recordTitle(item),
-      item.media?.prompt ?? "",
-      item.audio?.voiceName ?? "",
-      item.audio?.style ?? "",
-    ]
-      .join(" ")
-      .toLowerCase()
-      .includes(words),
+const plain = (text: string) => text.trim().replace(/\s+/g, " ").toLowerCase();
+
+/** The library lists only the start of a long script. */
+export function clipTexts(
+  items: readonly LibraryItem[],
+  clips: readonly Pick<AudioGalleryClip, "id" | "prompt">[],
+): string[] {
+  const scripts = new Map(clips.map(({ id, prompt }) => [`audio:${id}`, prompt]));
+  return items.map((item) =>
+    plain(
+      [
+        recordTitle(item),
+        (item.media?.promptCut && scripts.get(item.id)) || item.media?.prompt,
+        item.audio?.voiceName,
+        item.audio?.style,
+      ].join(" "),
+    ),
   );
+}
+
+export function clipsFound(
+  items: readonly LibraryItem[],
+  texts: readonly string[],
+  query: string,
+) {
+  const words = plain(query);
+  return words ? items.filter((_, i) => texts[i].includes(words)) : items;
 }
 
 export function ClipList({

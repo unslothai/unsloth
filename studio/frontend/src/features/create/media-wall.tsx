@@ -16,6 +16,7 @@ import {
   type ReactNode,
   memo,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -102,6 +103,7 @@ import {
   finishDeletes,
   moveOnWall,
 } from "./wall-actions";
+import { WallDownload } from "./wall-download";
 import {
   type WallMedia,
   clockText,
@@ -833,6 +835,7 @@ export function MediaWall({
   toolStart?: ToolStart;
   empty: ReactNode;
 }) {
+  const download = useContext(WallDownload);
   const all = useLibraryStore((s) => s.items);
   const status = useLibraryStore((s) => s.status);
   const refresh = useLibraryStore((s) => s.refresh);
@@ -1619,7 +1622,7 @@ export function MediaWall({
                   ),
                 );
             }}
-            onDownload={() => void downloadLibraryItems(pickedItems, pickedExamples)}
+            onDownload={() => void (download ?? downloadLibraryItems)(pickedItems, pickedExamples)}
             onArchive={
               pickedItems.length > 0
                 ? () =>
