@@ -4649,10 +4649,10 @@ const Composer: FC<{
   const cancelReplyRef = useRef<(() => void) | null>(null);
   const pendingFollowUpBehaviorRef = useRef<ComposerFollowUpBehavior>("queue");
   const waitToastRef = useRef<string | number | null>(null);
-  // This chat's settings have not arrived; a send now would use installation defaults.
-  const threadScopedSettingsPending = useChatRuntimeStore(
-    (s) => s.threadScopedSettingsPending,
-  );
+  // Until its messages arrive the chat looks empty, and a send would start a second root.
+  const threadHistoryLoading = useAuiState(({ thread }) => thread.isLoading);
+  const threadScopedSettingsPending =
+    useChatRuntimeStore((s) => s.threadScopedSettingsPending) || threadHistoryLoading;
 
   const handleIndexingChange = useCallback((active: boolean) => {
     indexingActiveRef.current = active;
@@ -5494,7 +5494,7 @@ const Composer: FC<{
               : waitingOn === "video"
                 ? translate("chatComposer.toast.waitingForVideo")
                 : waitingOn === "settings"
-                  ? translate("chatComposer.toast.waitingForSettings")
+                  ? translate(threadHistoryLoading ? "common.loading" : "chatComposer.toast.waitingForSettings")
                   : translate("chatComposer.toast.waitingForIndexing");
       waitToastRef.current = toast(title, {
         description: translate("chatComposer.toast.sendsWhenReady"),
@@ -5502,7 +5502,7 @@ const Composer: FC<{
         cancel: { label: translate("common.cancel"), onClick: cancelQueuedSend },
       });
     },
-    [awaitingTranscript, cancelQueuedSend],
+    [awaitingTranscript, cancelQueuedSend, threadHistoryLoading],
   );
 
   const steerParkedSend = useCallback(
