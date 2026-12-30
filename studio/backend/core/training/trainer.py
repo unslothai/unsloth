@@ -1587,8 +1587,7 @@ class UnslothTrainer:
                     trainer_ref.training_progress.total_steps,
                 )
 
-                # Transformers' count stays 0 unless asked for. DPO and KTO in newer TRL log their own running total, but
-                # not in the summary, so the last one is kept. None: this trainer counts no tokens.
+                # Transformers' count is 0 unless enabled; summary logs omit num_tokens, so the last value is kept.
                 counted = getattr(state, "num_input_tokens_seen", None) or logs.get("num_tokens")
                 if isinstance(counted, (int, float)) and 0 < counted < math.inf:
                     self._num_tokens = int(counted)
