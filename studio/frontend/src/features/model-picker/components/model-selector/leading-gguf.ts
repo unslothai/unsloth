@@ -47,7 +47,6 @@ export interface MediaGgufHost {
   vulkanCardGb?: number;
 }
 
-/** The card of a PC whose pictures are drawn through Vulkan alone; undefined anywhere else. */
 export function vulkanMediaCardGb(
   gpu: { imageGgufVulkan?: boolean },
   vulkanGpu: { largestCardMemoryGb?: number },
@@ -56,7 +55,7 @@ export function vulkanMediaCardGb(
   return gpu.imageGgufVulkan === true && !isMac ? (vulkanGpu.largestCardMemoryGb ?? 0) : undefined;
 }
 
-/** The file an image or video GGUF repository is offered with on this PC: the first one of its list, marked Recommended there. */
+/** The file an image or video GGUF repository is offered with on this PC: the first one of its list. */
 export function leadingMediaGguf<
   T extends GgufVariantSizes & { filename: string; quant: string; downloaded?: boolean },
 >(

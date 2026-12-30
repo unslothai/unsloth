@@ -853,7 +853,7 @@ export function GgufDownloadCard({
     selectedQuantState.adopted === true &&
     sortedVariants?.some((v) => v.downloaded && !v.partial) === true;
   const first = sortedVariants?.[0];
-  // A stopped download goes on; else the card starts on the file the Images and Video pages offer.
+  // A stopped download goes on.
   const mediaStart =
     mediaPage && sortedVariants && !(first?.partial && !first.downloaded)
       ? leadingMediaGguf(

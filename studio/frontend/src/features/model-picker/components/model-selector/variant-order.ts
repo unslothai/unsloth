@@ -79,7 +79,7 @@ export function recommendedQuantByGroup<T extends OrderableVariant>(
 
 /**
  * Downloaded first, then by fit; recommended leads its tier; fits largest first, else smallest.
- * `recommendedLeads`: a picture or video model streams what the card cannot hold, so its recommended file leads whenever it runs.
+ * `recommendedLeads`: picture and video models stream what the card cannot hold, so theirs leads whenever it runs.
  */
 export function orderGgufVariantsForPicker<T extends OrderableVariant>(
   groups: readonly GgufVariantPresentationGroup<T>[],

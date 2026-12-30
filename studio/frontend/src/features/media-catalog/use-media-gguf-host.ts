@@ -8,7 +8,6 @@ import { useCallback, useMemo } from "react";
 import { type MediaGgufHost, vulkanMediaCardGb } from "../model-picker/components/model-selector/leading-gguf";
 import { loadScopedGpu, withMediaLoadRam } from "../model-picker/components/model-selector/recommended-fit";
 
-/** This PC as leadingMediaGguf reads it, for one repository. */
 export function useMediaGgufHost(card?: number | null): (repoId: string) => MediaGgufHost {
   const gpu = useGpuInfo();
   const vulkanGpu = useInferenceGpuInfo();

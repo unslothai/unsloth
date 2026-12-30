@@ -125,7 +125,6 @@ test("of two files on the disk the recommended one starts", () => {
     assert.equal(lead("unsloth/Qwen-Image-2512-GGUF", host(card), ["Q2_K", "Q4_K_M"])?.quant, "Q4_K_M");
     assert.equal(lead("unsloth/LTX-2.5-GGUF", host(card), ltx)?.quant, ltx[1]);
   }
-  // A file on the disk still goes before a better one that has to be downloaded.
   assert.equal(lead("unsloth/Qwen-Image-2512-GGUF", host(12), ["Q3_K_M"])?.quant, "Q3_K_M");
 });
 
