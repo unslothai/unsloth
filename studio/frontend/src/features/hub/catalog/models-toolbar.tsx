@@ -73,47 +73,12 @@ const INVENTORY_SORT_OPTIONS: HubOption<InventorySort>[] = [
   { value: "format", label: "Format" },
 ];
 
-interface ToolbarControlsProps {
-  searchFilters: ModelSearchFilters;
-  onSearchFiltersChange: (value: ModelSearchFilters) => void;
-  uploaders: readonly HubUploader[];
-  /** False while the default applies (Unsloth's uploads, or every uploader for a search). */
-  uploadersChanged: boolean;
-  onUploadersChange: (value: HubUploader[]) => void;
-  onResetFilters: () => void;
-  inventorySort: InventorySort;
-  onInventorySortChange: (value: InventorySort) => void;
-  inventoryCapabilities: HubCapabilityFilter[];
-  onInventoryCapabilitiesChange: (value: HubCapabilityFilter[]) => void;
-  isolateFirstInventoryCapability: boolean;
-  onResetInventoryFilters: () => void;
-  tab: ModelsTab;
-  sortBy: HfSortKey;
-  onSortChange: (value: HfSortKey) => void;
-  resourceType: ResourceTypeFilter;
-  onResourceTypeChange: (value: ResourceTypeFilter) => void;
-  formatFilter: ModelFormatFilter;
-  onFormatFilterChange: (value: ModelFormatFilter) => void;
-  /** None picked means every capability. */
-  capabilityFilters: HubCapabilityFilter[];
-  onCapabilityFiltersChange: (value: HubCapabilityFilter[]) => void;
-  /** Until the first change from the defaults, a capability pick keeps just that one. */
-  isolateFirstCapability: boolean;
-  /** Empty means every modality. */
-  datasetModalities: DatasetModality[];
-  onDatasetModalitiesChange: (value: DatasetModality[]) => void;
-  /** Shared with the chat model selector: hide models over the device budget. */
-  fitOnDeviceOnly: boolean;
-  onFitOnDeviceOnlyChange: (value: boolean) => void;
-  onManageLocalFolders: () => void;
-  onFreeUpSpace: () => void;
-  /** Opens the curated "Fine-tune ready" channel (discover only). */
-  onOpenFineTune: () => void;
-  npuAvailable?: boolean;
-}
-
-const ToolbarControls = memo(function ToolbarControls({
+export const ModelsToolbar = memo(function ModelsToolbar({
   tab,
+  onTabChange,
+  query,
+  onQueryChange,
+  isLoading,
   sortBy,
   onSortChange,
   resourceType,
@@ -143,10 +108,89 @@ const ToolbarControls = memo(function ToolbarControls({
   onInventoryCapabilitiesChange,
   isolateFirstInventoryCapability,
   onResetInventoryFilters,
-}: ToolbarControlsProps) {
+}: {
+  searchFilters: ModelSearchFilters;
+  onSearchFiltersChange: (value: ModelSearchFilters) => void;
+  uploaders: readonly HubUploader[];
+  /** False while the default applies (Unsloth's uploads, or every uploader for a search). */
+  uploadersChanged: boolean;
+  onUploadersChange: (value: HubUploader[]) => void;
+  onResetFilters: () => void;
+  inventorySort: InventorySort;
+  onInventorySortChange: (value: InventorySort) => void;
+  inventoryCapabilities: HubCapabilityFilter[];
+  onInventoryCapabilitiesChange: (value: HubCapabilityFilter[]) => void;
+  isolateFirstInventoryCapability: boolean;
+  onResetInventoryFilters: () => void;
+  tab: ModelsTab;
+  onTabChange: (tab: ModelsTab) => void;
+  query: string;
+  onQueryChange: (value: string) => void;
+  isLoading: boolean;
+  sortBy: HfSortKey;
+  onSortChange: (value: HfSortKey) => void;
+  resourceType: ResourceTypeFilter;
+  onResourceTypeChange: (value: ResourceTypeFilter) => void;
+  formatFilter: ModelFormatFilter;
+  onFormatFilterChange: (value: ModelFormatFilter) => void;
+  /** None picked means every capability. */
+  capabilityFilters: HubCapabilityFilter[];
+  onCapabilityFiltersChange: (value: HubCapabilityFilter[]) => void;
+  /** Until the first change from the defaults, a capability pick keeps just that one. */
+  isolateFirstCapability: boolean;
+  /** Empty means every modality. */
+  datasetModalities: DatasetModality[];
+  onDatasetModalitiesChange: (value: DatasetModality[]) => void;
+  /** Shared with the chat model selector: hide models over the device budget. */
+  fitOnDeviceOnly: boolean;
+  onFitOnDeviceOnlyChange: (value: boolean) => void;
+  onManageLocalFolders: () => void;
+  onFreeUpSpace: () => void;
+  /** Opens the curated "Fine-tune ready" channel (discover only). */
+  onOpenFineTune: () => void;
+  npuAvailable?: boolean;
+}) {
+  const mobile = useIsMobile();
+  const viewPillId = useId();
+  const tabClass = mobile
+    ? "h-10 flex-1 rounded-full px-3 text-ui-13"
+    : "h-9 flex-1 rounded-full px-3 text-ui-12p5";
+  const recentSearches = useRecentSearches();
+  const [searchFocused, setSearchFocused] = useState(false);
   const isDiscover = tab === "discover";
+  const showRecentSearches =
+    isDiscover &&
+    searchFocused &&
+    query.trim() === "" &&
+    recentSearches.length > 0;
+
+  const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const searchWrapRef = useRef<HTMLDivElement | null>(null);
+  const [recentPanelTop, setRecentPanelTop] = useState<number | undefined>();
+  useLayoutEffect(() => {
+    if (!showRecentSearches) {
+      return;
+    }
+    const measure = () => {
+      const toolbar = toolbarRef.current;
+      const wrap = searchWrapRef.current;
+      if (!(toolbar && wrap)) {
+        return;
+      }
+      setRecentPanelTop(
+        toolbar.getBoundingClientRect().bottom -
+          wrap.getBoundingClientRect().top,
+      );
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(toolbarRef.current as HTMLDivElement);
+    return () => observer.disconnect();
+  }, [showRecentSearches]);
+
   const isDataset = resourceType === "datasets";
   const npuList = formatFilter === "npu" && !isDataset;
+  const hasTrailing = Boolean(query) || (isDiscover && isLoading);
   const formatOptions = useMemo<HubOption<FormatMenuValue>[]>(() => {
     const options: HubOption<FormatMenuValue>[] = FORMAT_FILTER_OPTIONS.filter(
       (option) =>
@@ -251,242 +295,6 @@ const ToolbarControls = memo(function ToolbarControls({
     "field-trigger hub-menu-trigger field-soft transition-colors pl-4 pr-3.5",
     "focus-visible:ring-0 focus-visible:ring-offset-0 focus-visible:border-border",
   );
-  return (
-    <div className="contents md:flex md:min-w-0 md:flex-wrap md:items-center md:gap-2 lg:flex-[0_0_auto] lg:flex-nowrap lg:justify-end">
-      <ModelSearchFiltersControl
-        value={searchFilters}
-        onChange={onSearchFiltersChange}
-        capabilities={capabilityFilters}
-        onCapabilitiesChange={onCapabilityFiltersChange}
-        isolateFirstCapability={isolateFirstCapability}
-        uploaders={uploaders}
-        uploadersChanged={uploadersChanged}
-        onUploadersChange={onUploadersChange}
-        onReset={onResetFilters}
-        showModelFilters={showCapabilities}
-        datasets={isDataset}
-        modelSections={showCapabilities}
-        datasetSections={isDiscover && isDataset}
-        modalities={datasetModalities}
-        onModalitiesChange={onDatasetModalitiesChange}
-        onDatasetsChange={(on) =>
-          onResourceTypeChange(on ? "datasets" : "models")
-        }
-        onDevice={onDeviceFilters}
-        className={cn(
-          triggerBase,
-          "relative inline-flex size-9 shrink-0 items-center justify-center rounded-full p-0 max-md:size-10",
-        )}
-      />
-      <div className="col-span-full flex min-w-0 items-center gap-2 md:contents">
-        {tab === "downloaded" && !isDataset && (
-          <Tooltip>
-            <TooltipTrigger asChild={true}>
-              <button
-                type="button"
-                onClick={onManageLocalFolders}
-                aria-label="Model folders"
-                className={cn(
-                  triggerBase,
-                  "field-filter relative inline-flex size-9 shrink-0 items-center justify-center rounded-full p-0 max-md:size-10",
-                )}
-              >
-                <HugeiconsIcon
-                  icon={FolderSearchIcon}
-                  strokeWidth={1.75}
-                  className="size-[calc(18px*var(--ui-space-scale,1))]"
-                />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom" sideOffset={6}>
-              Model folders
-            </TooltipContent>
-          </Tooltip>
-        )}
-
-        {tab === "downloaded" && !isDataset && (
-          <Tooltip>
-            <TooltipTrigger asChild={true}>
-              <button
-                type="button"
-                onClick={onFreeUpSpace}
-                data-testid="free-up-space-trigger"
-                aria-label="Free up space"
-                className={cn(
-                  triggerBase,
-                  "field-filter relative inline-flex size-9 shrink-0 items-center justify-center rounded-full p-0 max-md:size-10",
-                )}
-              >
-                <HugeiconsIcon
-                  icon={TrashIcon}
-                  strokeWidth={1.75}
-                  className="size-[calc(18px*var(--ui-space-scale,1))]"
-                />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom" sideOffset={6}>
-              Free up space: remove shared assets no installed model needs
-            </TooltipContent>
-          </Tooltip>
-        )}
-
-        {!isDataset && (
-          <HubOptionMenu<FormatMenuValue>
-            value={formatFilter}
-            options={formatOptions}
-            onValueChange={(value) => {
-              if (value === "finetune") {
-                onOpenFineTune();
-              } else {
-                onFormatFilterChange(value);
-              }
-            }}
-            ariaLabel="Format filter"
-            className={cn(
-              triggerBase,
-              "w-[calc(139px*var(--ui-space-scale,1))] max-md:h-10 max-md:min-w-0 max-md:flex-1 max-md:gap-1 max-md:px-3.5",
-            )}
-          />
-        )}
-
-        {tab === "downloaded" && (
-          <HubOptionMenu<InventorySort>
-            value={inventorySort}
-            options={INVENTORY_SORT_OPTIONS}
-            onValueChange={onInventorySortChange}
-            ariaLabel="Sort on-device models"
-            className={cn(
-              triggerBase,
-              "w-[calc(139px*var(--ui-space-scale,1))] max-md:h-10 max-md:min-w-0 max-md:flex-1 max-md:gap-1 max-md:px-3.5",
-            )}
-            triggerContent={
-              <span className="flex items-center gap-1">
-                <HugeiconsIcon
-                  icon={SortIcon}
-                  strokeWidth={1.75}
-                  className="size-3.5 shrink-0"
-                />
-                <span className="truncate">
-                  {INVENTORY_SORT_OPTIONS.find(
-                    (option) => option.value === inventorySort,
-                  )?.label ?? inventorySort}
-                </span>
-              </span>
-            }
-          />
-        )}
-
-        {tab === "discover" && !npuList && (
-          <HubOptionMenu
-            value={sortBy}
-            options={sortOptions}
-            onValueChange={onSortChange}
-            ariaLabel="Sort models"
-            className={cn(
-              triggerBase,
-              "w-[calc(144px*var(--ui-space-scale,1))] max-md:h-10 max-md:min-w-0 max-md:flex-1 max-md:gap-1 max-md:px-3.5",
-            )}
-            triggerContent={
-              <span className="flex items-center gap-1">
-                <HugeiconsIcon
-                  icon={SortIcon}
-                  strokeWidth={1.75}
-                  className="size-3.5 shrink-0"
-                />
-                <span className="truncate">
-                  {SORT_OPTIONS.find((option) => option.value === sortBy)
-                    ?.label ?? sortBy}
-                </span>
-              </span>
-            }
-            footer={
-              isDataset ? undefined : (
-                <Tooltip>
-                  <TooltipTrigger asChild={true}>
-                    <button
-                      type="button"
-                      role="checkbox"
-                      aria-checked={fitOnDeviceOnly}
-                      onClick={() => onFitOnDeviceOnlyChange(!fitOnDeviceOnly)}
-                      className="hub-menu-row relative flex w-full cursor-pointer select-none items-center gap-2.5 py-2 pr-3 pl-3 text-left text-sm"
-                    >
-                      <Checkbox
-                        checked={fitOnDeviceOnly}
-                        tabIndex={-1}
-                        aria-hidden={true}
-                        className="pointer-events-none size-3.5 rounded-full [&_svg]:!size-2.5"
-                      />
-                      Only show models that fit
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent side="bottom">
-                    Hides models larger than this device's memory budget.
-                    Downloaded models stay visible.
-                  </TooltipContent>
-                </Tooltip>
-              )
-            }
-          />
-        )}
-      </div>
-
-    </div>
-  );
-});
-
-export const ModelsToolbar = memo(function ModelsToolbar({
-  tab,
-  onTabChange,
-  query,
-  onQueryChange,
-  isLoading,
-  ...controls
-}: ToolbarControlsProps & {
-  onTabChange: (tab: ModelsTab) => void;
-  query: string;
-  onQueryChange: (value: string) => void;
-  isLoading: boolean;
-}) {
-  const mobile = useIsMobile();
-  const viewPillId = useId();
-  const tabClass = mobile
-    ? "h-10 flex-1 rounded-full px-3 text-ui-13"
-    : "h-9 flex-1 rounded-full px-3 text-ui-12p5";
-  const recentSearches = useRecentSearches();
-  const [searchFocused, setSearchFocused] = useState(false);
-  const isDiscover = tab === "discover";
-  const showRecentSearches =
-    isDiscover &&
-    searchFocused &&
-    query.trim() === "" &&
-    recentSearches.length > 0;
-
-  const toolbarRef = useRef<HTMLDivElement | null>(null);
-  const searchWrapRef = useRef<HTMLDivElement | null>(null);
-  const [recentPanelTop, setRecentPanelTop] = useState<number | undefined>();
-  useLayoutEffect(() => {
-    if (!showRecentSearches) {
-      return;
-    }
-    const measure = () => {
-      const toolbar = toolbarRef.current;
-      const wrap = searchWrapRef.current;
-      if (!(toolbar && wrap)) {
-        return;
-      }
-      setRecentPanelTop(
-        toolbar.getBoundingClientRect().bottom -
-          wrap.getBoundingClientRect().top,
-      );
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(toolbarRef.current as HTMLDivElement);
-    return () => observer.disconnect();
-  }, [showRecentSearches]);
-
-  const isDataset = controls.resourceType === "datasets";
-  const hasTrailing = Boolean(query) || (isDiscover && isLoading);
   return (
     <div
       ref={toolbarRef}
@@ -622,7 +430,185 @@ export const ModelsToolbar = memo(function ModelsToolbar({
         )}
       </div>
 
-      <ToolbarControls tab={tab} {...controls} />
+      <div className="contents md:flex md:min-w-0 md:flex-wrap md:items-center md:gap-2 lg:flex-[0_0_auto] lg:flex-nowrap lg:justify-end">
+        <ModelSearchFiltersControl
+          value={searchFilters}
+          onChange={onSearchFiltersChange}
+          capabilities={capabilityFilters}
+          onCapabilitiesChange={onCapabilityFiltersChange}
+          isolateFirstCapability={isolateFirstCapability}
+          uploaders={uploaders}
+          uploadersChanged={uploadersChanged}
+          onUploadersChange={onUploadersChange}
+          onReset={onResetFilters}
+          showModelFilters={showCapabilities}
+          datasets={isDataset}
+          modelSections={showCapabilities}
+          datasetSections={isDiscover && isDataset}
+          modalities={datasetModalities}
+          onModalitiesChange={onDatasetModalitiesChange}
+          onDatasetsChange={(on) =>
+            onResourceTypeChange(on ? "datasets" : "models")
+          }
+          onDevice={onDeviceFilters}
+          className={cn(
+            triggerBase,
+            "relative inline-flex size-9 shrink-0 items-center justify-center rounded-full p-0 max-md:size-10",
+          )}
+        />
+        <div className="col-span-full flex min-w-0 items-center gap-2 md:contents">
+          {tab === "downloaded" && !isDataset && (
+            <Tooltip>
+              <TooltipTrigger asChild={true}>
+                <button
+                  type="button"
+                  onClick={onManageLocalFolders}
+                  aria-label="Model folders"
+                  className={cn(
+                    triggerBase,
+                    "field-filter relative inline-flex size-9 shrink-0 items-center justify-center rounded-full p-0 max-md:size-10",
+                  )}
+                >
+                  <HugeiconsIcon
+                    icon={FolderSearchIcon}
+                    strokeWidth={1.75}
+                    className="size-[calc(18px*var(--ui-space-scale,1))]"
+                  />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom" sideOffset={6}>
+                Model folders
+              </TooltipContent>
+            </Tooltip>
+          )}
+
+          {tab === "downloaded" && !isDataset && (
+            <Tooltip>
+              <TooltipTrigger asChild={true}>
+                <button
+                  type="button"
+                  onClick={onFreeUpSpace}
+                  data-testid="free-up-space-trigger"
+                  aria-label="Free up space"
+                  className={cn(
+                    triggerBase,
+                    "field-filter relative inline-flex size-9 shrink-0 items-center justify-center rounded-full p-0 max-md:size-10",
+                  )}
+                >
+                  <HugeiconsIcon
+                    icon={TrashIcon}
+                    strokeWidth={1.75}
+                    className="size-[calc(18px*var(--ui-space-scale,1))]"
+                  />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom" sideOffset={6}>
+                Free up space: remove shared assets no installed model needs
+              </TooltipContent>
+            </Tooltip>
+          )}
+
+          {!isDataset && (
+            <HubOptionMenu<FormatMenuValue>
+              value={formatFilter}
+              options={formatOptions}
+              onValueChange={(value) => {
+                if (value === "finetune") {
+                  onOpenFineTune();
+                } else {
+                  onFormatFilterChange(value);
+                }
+              }}
+              ariaLabel="Format filter"
+              className={cn(
+                triggerBase,
+                "w-[calc(139px*var(--ui-space-scale,1))] max-md:h-10 max-md:min-w-0 max-md:flex-1 max-md:gap-1 max-md:px-3.5",
+              )}
+            />
+          )}
+
+          {tab === "downloaded" && (
+            <HubOptionMenu<InventorySort>
+              value={inventorySort}
+              options={INVENTORY_SORT_OPTIONS}
+              onValueChange={onInventorySortChange}
+              ariaLabel="Sort on-device models"
+              className={cn(
+                triggerBase,
+                "w-[calc(139px*var(--ui-space-scale,1))] max-md:h-10 max-md:min-w-0 max-md:flex-1 max-md:gap-1 max-md:px-3.5",
+              )}
+              triggerContent={
+                <span className="flex items-center gap-1">
+                  <HugeiconsIcon
+                    icon={SortIcon}
+                    strokeWidth={1.75}
+                    className="size-3.5 shrink-0"
+                  />
+                  <span className="truncate">
+                    {INVENTORY_SORT_OPTIONS.find(
+                      (option) => option.value === inventorySort,
+                    )?.label ?? inventorySort}
+                  </span>
+                </span>
+              }
+            />
+          )}
+
+          {tab === "discover" && !npuList && (
+            <HubOptionMenu
+              value={sortBy}
+              options={sortOptions}
+              onValueChange={onSortChange}
+              ariaLabel="Sort models"
+              className={cn(
+                triggerBase,
+                "w-[calc(144px*var(--ui-space-scale,1))] max-md:h-10 max-md:min-w-0 max-md:flex-1 max-md:gap-1 max-md:px-3.5",
+              )}
+              triggerContent={
+                <span className="flex items-center gap-1">
+                  <HugeiconsIcon
+                    icon={SortIcon}
+                    strokeWidth={1.75}
+                    className="size-3.5 shrink-0"
+                  />
+                  <span className="truncate">
+                    {SORT_OPTIONS.find((option) => option.value === sortBy)
+                      ?.label ?? sortBy}
+                  </span>
+                </span>
+              }
+              footer={
+                isDataset ? undefined : (
+                  <Tooltip>
+                    <TooltipTrigger asChild={true}>
+                      <button
+                        type="button"
+                        role="checkbox"
+                        aria-checked={fitOnDeviceOnly}
+                        onClick={() => onFitOnDeviceOnlyChange(!fitOnDeviceOnly)}
+                        className="hub-menu-row relative flex w-full cursor-pointer select-none items-center gap-2.5 py-2 pr-3 pl-3 text-left text-sm"
+                      >
+                        <Checkbox
+                          checked={fitOnDeviceOnly}
+                          tabIndex={-1}
+                          aria-hidden={true}
+                          className="pointer-events-none size-3.5 rounded-full [&_svg]:!size-2.5"
+                        />
+                        Only show models that fit
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent side="bottom">
+                      Hides models larger than this device's memory budget.
+                      Downloaded models stay visible.
+                    </TooltipContent>
+                  </Tooltip>
+                )
+              }
+            />
+          )}
+        </div>
+
+      </div>
     </div>
   );
 });

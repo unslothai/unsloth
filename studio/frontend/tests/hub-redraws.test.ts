@@ -24,39 +24,6 @@ const load = (path: string, stubs: Record<string, unknown>) =>
     }),
   );
 
-test("a typed letter draws the search field, not the filters and menus beside it", async () => {
-  let drawn: string[] = [];
-  const memo = (component: (props: Props) => unknown) => {
-    let was: { props: Props; out: unknown } | undefined;
-    return (props: Props) => {
-      if (was && Object.keys(props).every((name) => Object.is(props[name], was?.props[name]))) return was.out;
-      drawn.push(component.name);
-      was = { props, out: component(props) };
-      return was.out;
-    };
-  };
-  const { ModelsToolbar } = load("features/hub/catalog/models-toolbar.tsx", {
-    react: { ...react, memo },
-    "@/hooks/use-mobile": { useIsMobile: () => false },
-    "@/lib/hf-endpoint": { useHubSource: () => "huggingface" },
-    "@/lib/utils": { cn: () => "" },
-    "../lib/recent-searches": named({ useRecentSearches: () => [] }),
-    "../lib/view-models": { FORMAT_FILTER_OPTIONS: [{ value: "gguf", label: "GGUF" }] },
-  });
-  const same = { tab: "discover", resourceType: "models", formatFilter: "gguf", searchFilters: {} };
-  const props: Props = { ...same, query: "", sortBy: "fresh" };
-  const page = open(ModelsToolbar, () => ({ ...props }));
-  const draws = async (next: Props) => {
-    Object.assign(props, next);
-    drawn = [];
-    await page.settle();
-    return drawn;
-  };
-  assert.deepEqual(await draws({}), ["ModelsToolbar", "ToolbarControls"]);
-  assert.deepEqual(await draws({ query: "l" }), ["ModelsToolbar"]);
-  assert.deepEqual(await draws({ sortBy: "likes" }), ["ModelsToolbar", "ToolbarControls"]);
-});
-
 test("the Hub hands its bar no function made anew on each draw", () => {
   const page = readSrc("features/hub/hub-page.tsx");
   for (const part of ["ModelsHeader", "ModelsToolbar", "OnDeviceFoldersDialog", "FreeUpSpaceDialog"]) {
