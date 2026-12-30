@@ -5,7 +5,7 @@ import { FilmRoll01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
-import type { LibraryItem } from "@/features/library/api";
+import type { LibraryItem } from "@/features/library";
 import { useLibraryStore } from "@/features/library/store";
 import { joinWithPrevious } from "./join-clips";
 

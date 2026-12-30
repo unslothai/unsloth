@@ -244,6 +244,47 @@ def test_refusals_name_the_clip(tmp_path):
     assert (other.status_code, "no longer in your videos" in other.json()["detail"]) == (400, True)
 
 
+def test_archived_clips_can_be_joined_and_the_result_is_not_archived(tmp_path):
+    ids = [_clip(tmp_path, name, sound = False) for name in ("a", "b")]
+    run_as(ALICE, lambda: video_gallery.set_flags("a", archived = True))
+    joined = _join(ids).json()
+    assert joined["joined_from"] == ids and joined["archived"] is False
+    assert run_as(ALICE, video_gallery.get_record, "a")["archived"] is True
+
+
+def test_a_chain_cannot_reach_another_account(tmp_path):
+    _clip(tmp_path, "a", sound = False)
+    raw = _path("a")
+    record = _meta("mine", 64, 48, 33, 24, continued_from = "a")
+    run_as(BOB, video_gallery.save, raw.read_bytes(), record, "mine")
+    with _client(BOB) as client:
+        plan = client.post(URL, json = {"clip_ids": ["mine"], "with_previous": True, "check": True})
+    assert (plan.status_code, "at least two" in plan.json()["detail"]) == (400, True)
+
+
+def test_the_hidden_frame_does_not_reach_an_export_or_the_next_clip(tmp_path):
+    from core.inference.video_cosmos3 import decode_continuation_clip
+    from core.inference.video_minimax_h3 import decode_h3_reference_video
+    from core.inference.video_restyle import frames_from_video
+
+    ids = [
+        _clip(tmp_path, f"k{i}", **({"continued_from": f"k{i - 1}"} if i else {})) for i in range(3)
+    ]
+    path = _path(_join(ids).json()["id"])
+    blob = path.read_bytes()
+    assert len(frames_from_video(blob, limit = 400, fps = 24)) == 97
+    assert len(decode_h3_reference_video(blob)[0]) == 97
+    assert len(decode_continuation_clip(blob, keep = "last", fps = 24, count = 5)) == 5
+    assert video_gallery.frame_png(path, "last") == video_gallery.frame_png(_path("k2"), "last")
+    exported = run_as(ALICE, video_gallery.transcode_to_file, path.stem, "webm")
+    try:
+        with av.open(str(exported)) as clip:
+            times = [frame.time for frame in clip.decode(video = 0)]
+    finally:
+        exported.unlink()
+    assert times[-1] == pytest.approx(96 / 24, abs = 2e-3) and times == sorted(times)
+
+
 def test_a_chain_stops_at_a_deleted_clip(tmp_path):
     _clip(tmp_path, "b", sound = False, continued_from = "deleted")
     _clip(tmp_path, "c", sound = False, continued_from = "b")

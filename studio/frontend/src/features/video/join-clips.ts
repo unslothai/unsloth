@@ -4,7 +4,7 @@
 import { create } from "zustand";
 
 import { authFetch } from "@/features/auth";
-import type { LibraryItem } from "@/features/library/api";
+import type { LibraryItem } from "@/features/library";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import type { GalleryVideo } from "./api.ts";
 import { asClipIds } from "./join-clips-order.ts";

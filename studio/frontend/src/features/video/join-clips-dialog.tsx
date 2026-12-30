@@ -16,7 +16,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Progress } from "@/components/ui/progress";
-import type { LibraryItem } from "@/features/library/api";
+import type { LibraryItem } from "@/features/library";
 import { useLibraryThumbnail } from "@/features/library/hooks";
 import { useLibraryStore } from "@/features/library/store";
 import { useStripReorder } from "@/hooks/use-strip-reorder";

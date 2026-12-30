@@ -24,6 +24,7 @@ from core.inference.video_color import hdr_transfer, sdr_image, tagged_rgb_kwarg
 from core.inference.video_encode import add_x264_stream, x264_frame, x264_reformatter
 from core.inference.video_frames import pixel_aspect, square_pixels
 from utils.audio_resampler import AudioResampler, freed_encoders
+from utils.cpu_threads import _usable_cpus
 from utils.media_tracks import picture_track, readable
 
 MAX_CLIPS = 200
@@ -55,6 +56,11 @@ class Clip:
     sound: Optional[tuple[int, int]]
     # The next clip was continued from this one, so it starts with this clip's last frame.
     drop_last: bool = False
+
+
+def _threads() -> int:
+    """Half of the processor at most: a picture or clip may render meanwhile."""
+    return min(8, max(1, _usable_cpus() // 2))
 
 
 def _sound_of(container: Any) -> Any:
@@ -300,11 +306,13 @@ class _Encode:
         self.rate = clips[0].rate
         self.size = (clips[0].width // 2 * 2, clips[0].height // 2 * 2)
         self.stream = add_x264_stream(out, self.rate, *self.size, reference = True)
+        self.stream.codec_context.thread_count = _threads()
         self.reformatter = x264_reformatter(av, reference = True)
         self.count = 0
 
     def begin(self, clip: Clip, stream: Any, start: Fraction, first_frame: int) -> None:
         stream.codec_context.thread_type = "AUTO"
+        stream.codec_context.thread_count = _threads()
         self.clip, self.source, self.first = clip, stream, first_frame
         self.end = first_frame + _frames(clip, self.rate)
         self.held: Any = None
@@ -424,7 +432,7 @@ def join(
     held = False
     path: Optional[Path] = None
     try:
-        # One at a time: each encode uses every core.
+        # One at a time, see _threads.
         while facts["encodes"] and not (held := _encoding.acquire(timeout = 0.5)):
             if stopped():
                 raise JoinStopped
