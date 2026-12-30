@@ -45,7 +45,7 @@ def test_vlm_full_finetune_with_text_only_batches_matches_one_process(tmp_path):
     ranks = re.findall(
         r"RANK_OK rank=\d ga=\d syncs=(\d+) diff=([-+.e0-9]+) moved=([-+.e0-9]+)", out
     )
-    assert len(ranks) == 4, out[-4000:]
+    assert len(ranks) == 12, out[-4000:]
     for syncs, diff, moved in ranks:
         assert int(syncs) == 3, out[
             -2000:

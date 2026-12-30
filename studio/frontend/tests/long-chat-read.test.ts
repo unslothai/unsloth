@@ -14,7 +14,7 @@ type ApiModule = {
   confirmedChatMessageIds: (threadId: string) => Set<string>;
 };
 
-function harness(perPage: number, { old = false } = {}) {
+function harness(perPage: number, { old = false, namesNext = true } = {}) {
   const server = {
     messages: [] as Message[],
     revision: 1,
@@ -22,24 +22,31 @@ function harness(perPage: number, { old = false } = {}) {
     readAt: null as string | null,
     exists: true,
     knowsChanged: true,
+    noAfterRoute: 0,
     asked: [] as string[],
     sent: 0,
     beforeAnswer: undefined as ((request: string) => void) | undefined,
     slow: undefined as Promise<void> | undefined,
+    slowText: undefined as (() => Promise<void>) | undefined,
   };
   const digest = (message: Message) => JSON.stringify(message);
-  const answer = (body: { messages: Message[] } | null, dated = !old) => {
+  const answer = (body: { messages: Message[]; more?: boolean } | null, dated = !old, missing = 404) => {
     server.sent += body?.messages.length ?? 0;
     const text = JSON.stringify(body);
     const headers: Record<string, string> = {
       "X-Unsloth-Chat-Revision": String(server.revision),
       "X-Unsloth-Chat-Source": "db",
     };
+    if (body?.more && namesNext) headers["X-Unsloth-Chat-After"] = encodeURIComponent(body.messages.at(-1)!.id);
+    const { slowText } = server;
     return {
-      status: body ? 200 : 404,
+      status: body ? 200 : missing,
       ok: Boolean(body),
       headers: { get: (name: string) => (dated ? headers[name] ?? null : null) },
-      json: async () => JSON.parse(text),
+      json: async () => {
+        await slowText?.();
+        return JSON.parse(text);
+      },
     };
   };
   const page = (rows: Message[]) => ({
@@ -66,18 +73,20 @@ function harness(perPage: number, { old = false } = {}) {
       server.asked.push(echo ? "save with echo" : "save");
       return answer({ messages: echo ? server.messages : [] });
     }
-    const after = searchParams.get("after");
-    const request = init?.method === "POST" ? "changed" : after === null ? "read" : `after ${after}`;
+    const body = init?.method === "POST" ? JSON.parse(String(init.body)) : {};
+    const after = pathname.endsWith("/messages:after") ? String(body.after) : null;
+    const request = after !== null ? `after ${after}` : body.known ? "changed" : "read";
     server.asked.push(request);
     server.beforeAnswer?.(request);
     if (!server.exists) return answer(null);
     if (pathname.endsWith("/messages:changed")) {
       if (!server.knowsChanged) return answer(null);
-      const { known } = JSON.parse(String(init?.body)) as { known: Record<string, string> };
+      const { known } = body as { known: Record<string, string> };
       const ids = server.messages.map(({ id }) => id);
       return answer({ ...page(server.messages.filter((m) => known[m.id] !== digest(m))), ids } as never);
     }
-    if (old || !searchParams.has("pageBytes")) return answer({ messages: server.messages });
+    if (after !== null && server.noAfterRoute) return answer(null, !old, server.noAfterRoute);
+    if (old || !(body.pageBytes ?? searchParams.get("pageBytes"))) return answer({ messages: server.messages });
     const from = after === null ? 0 : server.messages.findIndex(({ id }) => id === after) + 1;
     return answer(page(server.messages.slice(from)));
   };
@@ -125,6 +134,15 @@ function harness(perPage: number, { old = false } = {}) {
 
 const chat = (n: number): Message[] => Array.from({ length: n }, (_, i) => ({ id: `m${i}`, text: `text ${i}` }));
 
+test("a disconnect after the history headers is retryable, not an empty chat", async () => {
+  const { server, read } = harness(2);
+  server.messages = chat(3);
+  server.slowText = async () => { throw new TypeError("connection lost"); };
+  await assert.rejects(read(), { unslothTransportFailure: true });
+  server.slowText = undefined;
+  assert.deepEqual(await read(), server.messages);
+});
+
 test("a chat that fits one page is read with one request, every time", async () => {
   const { server, read } = harness(5);
   server.messages = chat(5);
@@ -151,6 +169,42 @@ test("a long chat arrives in pages, and a later read brings only what changed", 
   server.messages = server.messages.map((message) => ({ ...message, text: `${message.text}!` }));
   assert.deepEqual(await read(), server.messages);
   assert.deepEqual([server.asked, server.sent], [["changed", "changed", "changed"], 5]);
+});
+
+test("the next page is asked for before the one before it has arrived", async () => {
+  const { server, read } = harness(2);
+  server.messages = chat(7).map((message) => ({ ...message, id: `${message.id} "é"` }));
+  const askedAtText: string[] = [];
+  server.slowText = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    askedAtText.push(server.asked.at(-1)!);
+  };
+  assert.deepEqual(await read(), server.messages);
+  const pages = ["m1", "m3", "m5"].map((id) => `after ${id} "é"`);
+  assert.deepEqual(server.asked, ["read", ...pages]);
+  assert.deepEqual(askedAtText, [...pages, pages[2]]);
+});
+
+test("a proxy that drops the header costs the head start, not a message", async () => {
+  const { server, read } = harness(2, { namesNext: false });
+  server.messages = chat(5);
+  assert.deepEqual(await read(), server.messages);
+  assert.deepEqual(server.asked, ["read", "after m1", "after m3"]);
+});
+
+test("a page that does not arrive fails the read, and nothing else", async () => {
+  const { server, read } = harness(2);
+  server.messages = chat(5);
+  let texts = 0;
+  server.slowText = async () => {
+    texts += 1;
+    if (texts === 1) throw new Error("the first page broke off");
+  };
+  server.beforeAnswer = (request) => { if (request !== "read") throw new Error("offline"); };
+  await assert.rejects(read());
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  server.beforeAnswer = undefined;
+  assert.deepEqual(await read(), server.messages);
 });
 
 test("a write while the pages arrive is caught up with", async () => {
@@ -239,6 +293,16 @@ test("a server without pages, or one that lost the second route, still gives the
   server.beforeAnswer = () => { server.revision += 1; };
   assert.deepEqual(await read(), server.messages);
   assert.equal(server.asked.at(-1), "read");
+});
+
+test("a server without the route for the later pages still gives the whole chat", async () => {
+  for (const status of [404, 405]) {
+    const { server, read } = harness(2);
+    server.messages = chat(5);
+    server.noAfterRoute = status;
+    assert.deepEqual(await read(), server.messages);
+    assert.deepEqual(server.asked, ["read", "after m1", "read"]);
+  }
 });
 
 test("a deleted chat reads as empty and leaves nothing behind", async () => {

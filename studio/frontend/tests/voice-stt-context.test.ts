@@ -194,7 +194,8 @@ test("loads, microphone/upload audio, sources and reference clips send the saved
       },
       "../api": { transcribeAudioInput: reference },
       "../audio-run-request": { sourceRefOf },
-      "../catalog": { sttEngineForRepoId, sttSidecarKeyFor },
+      "../catalog": { sttSidecarKeyFor },
+      "./use-audio-catalog": { sttEngineOf: sttEngineForRepoId },
     },
   );
 

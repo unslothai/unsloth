@@ -177,6 +177,7 @@ export const cs = {
     modelReady: "{model} je připraven k úpravám",
     failedModel: "{model} se nepodařilo připravit",
     moreModels: "Upravit se všemi modely a nastaveními",
+    getAnother: "Stáhnout další model",
     thisComputer: "Tento počítač",
     connected: "Připojeno",
     addReference: "Přidat referenční obrázek",
@@ -3187,6 +3188,7 @@ export const cs = {
         datasetsDescription: "Připravit Datasets a jeho závislosti pro náhledy a zpracování.",
         mediaLabel: "Obrazové a video modely",
         mediaDescription: "Připravit Diffusers a sdílené závislosti modelů.",
+        mediaAutomatic: "Zapnuto automaticky, protože v posledních 14 dnech byl načten model pro obrázky nebo video.",
         advanced: "Pokročilé",
         quantizationLabel: "Předběžné kontroly kvantizace obrazových modelů",
         quantizationDescription: "Zkontrolovat podporu před prvním načtením kvantizovaného obrazového modelu. Může krátkodobě zvýšit využití RAM.",
@@ -3270,7 +3272,7 @@ export const cs = {
         idleUnsaved: "Zatím neuloženo.",
         keepKv: "Zachovat kontext chatu i po uvolnění",
         keepKvDescription:
-          "Uložit mezipaměť KV před uvolněním při nečinnosti nebo před tím, než GPU převezme model obrázků či videa, aby obnovené chaty nemusely znovu číst historii. Až 10 GB na disku.",
+          "Uložit mezipaměť KV před uvolněním při nečinnosti nebo před tím, než GPU převezme model obrázků či videa, aby obnovené chaty nemusely znovu číst historii. Až 32 GB na disku.",
         keepKvKeywords:
           "kv cache mezipaměť kontext výměna obnovení obrázek video",
         apiOnly: "Uvolňovat jen modely načtené přes API",
@@ -3600,19 +3602,20 @@ export const cs = {
       fullInstall: {
         label: "Typ instalace",
         description:
-          "Pouze chat (GGUF). Úplná instalace přidává trénování, export, video, modely safetensors a další funkce generování obrázků.",
+          "Lehká instalace (GGUF). Úplná instalace přidává trénování, export, video, modely safetensors a další funkce generování obrázků.",
         descriptionMlx:
-          "Pouze chat (GGUF/MLX). Úplná instalace přidává trénování, export, video, modely safetensors a další funkce generování obrázků.",
+          "Lehká instalace (GGUF/MLX). Úplná instalace přidává trénování, export, video, modely safetensors a další funkce generování obrázků.",
         descriptionCpu:
-          "Pouze chat (GGUF). Nebyla nalezena podporovaná GPU, takže úplná instalace přidává trénování na CPU.",
+          "Lehká instalace (GGUF). Nebyla nalezena podporovaná GPU, takže úplná instalace přidává trénování na CPU.",
         action: "Upgradovat na úplnou instalaci",
         confirmTitle: "Upgradovat na úplnou instalaci?",
         confirmDescription:
-          "Tato instalace Pouze chat spouští modely GGUF. Úplná instalace přidává PyTorch pro GPU tohoto počítače, což umožňuje trénování, export, video, modely safetensors a další funkce generování obrázků. Stáhne několik gigabajtů (potřeba je alespoň 5 GB místa na disku) a restartuje server. Chaty, modely a nastavení zůstanou zachovány. Může to trvat několik minut.",
+          "Tato lehká instalace spouští modely GGUF. Úplná instalace přidává PyTorch pro GPU tohoto počítače, což umožňuje trénování, export, video, modely safetensors a další funkce generování obrázků. Stáhne několik gigabajtů (potřeba je alespoň 5 GB místa na disku) a restartuje server. Chaty, modely a nastavení zůstanou zachovány. Může to trvat několik minut.",
         confirmDescriptionMlx:
-          "Tato instalace Pouze chat spouští modely GGUF/MLX. Úplná instalace přidává PyTorch pro GPU tohoto počítače, což umožňuje trénování, export, video, modely safetensors a další funkce generování obrázků. Stáhne několik gigabajtů (potřeba je alespoň 5 GB místa na disku) a restartuje server. Chaty, modely a nastavení zůstanou zachovány. Může to trvat několik minut.",
+          "Tato lehká instalace spouští modely GGUF/MLX. Úplná instalace přidává PyTorch pro GPU tohoto počítače, což umožňuje trénování, export, video, modely safetensors a další funkce generování obrázků. Stáhne několik gigabajtů (potřeba je alespoň 5 GB místa na disku) a restartuje server. Chaty, modely a nastavení zůstanou zachovány. Může to trvat několik minut.",
         confirmDescriptionCpu:
-          "Tato instalace Pouze chat spouští modely GGUF. V tomto počítači nebyla nalezena podporovaná GPU, takže úplná instalace přidává PyTorch pro CPU, což umožňuje trénování na CPU. Trénování na CPU je mnohem pomalejší než na GPU. Je potřeba alespoň 5 GB místa na disku a server se restartuje. Chaty, modely a nastavení zůstanou zachovány. Může to trvat několik minut.",
+          "Tato lehká instalace spouští modely GGUF. V tomto počítači nebyla nalezena podporovaná GPU, takže úplná instalace přidává PyTorch pro CPU, což umožňuje trénování na CPU. Trénování na CPU je mnohem pomalejší než na GPU. Je potřeba alespoň 5 GB místa na disku a server se restartuje. Chaty, modely a nastavení zůstanou zachovány. Může to trvat několik minut.",
+        runCommand: "Ukončete Unsloth a pak na počítači, kde je nainstalovaný, spusťte:",
         confirmAction: "Upgradovat",
         keywords:
           "úplná instalace upgrade typ instalace pouze chat gguf přidat trénování trénovat doladění fine-tune pytorch torch export video generování obrázků safetensors full install training",
@@ -3625,8 +3628,6 @@ export const cs = {
         confirmTitle: "Opravit tuto instalaci?",
         confirmDescription:
           "Zastaví server a znovu spustí instalační program, který přeinstaluje PyTorch pro GPU tohoto počítače v nejnovější podporované verzi. Chaty a nastavení zůstanou zachovány. Může to trvat několik minut.",
-        confirmDescriptionChatOnly:
-          "Zastaví server a znovu spustí instalační program. Toto je instalace Pouze chat, takže ji instalační program zároveň upgraduje na úplnou instalaci s PyTorch, celkem několik gigabajtů. Chaty a nastavení zůstanou zachovány. Může to trvat několik minut.",
         confirmAction: "Opravit nyní",
         recommendedTorch:
           "Doporučena oprava: tato instalace má PyTorch {torch}, starší než spravovaný {managedTorch}, na kterém jsou podporovány GPU řady RTX 50.",
@@ -8312,7 +8313,7 @@ export const cs = {
     checking: "Kontrola...",
     installPrompt: "Chcete-li nainstalovat Unsloth, klikněte na Začít.",
     getStarted: "Začít",
-    chatOnly: "Pouze chat: menší instalace, bez trénování",
+    includeTraining: "Nainstalovat i trénování (asi 5 GB). Můžete ho přidat později.",
     installLocation: "Umístění instalace:",
     changeLocation: "Změnit",
     useDefaultLocation: "Použít výchozí",
@@ -8352,6 +8353,7 @@ export const cs = {
         "Stahuje se PyTorch a jeho knihovny pro GPU tohoto počítače. Může to trvat několik minut.",
       wontTakeLong: "Nebude to trvat dlouho.",
       upgradeFailed: "Přechod na úplnou instalaci se nezdařil",
+      keepCurrent: "Používat Unsloth dál bez toho",
       updateFailed: "Aktualizace se nezdařila",
     },
     closing: "Zavírání Unsloth Desktop...",
@@ -8611,6 +8613,7 @@ export const cs = {
       ram: "{size} GB RAM",
       chat: "Chat",
       train: "Trénování",
+      trainLater: "Trénování (lze přidat později)",
       image: "Obrázky",
       video: "Video",
     },
@@ -8764,6 +8767,8 @@ export const cs = {
       queueStoppedDescription: "Jeden krok porovnání selhal; zbývající prompty nebyly odeslány.",
       queueProgress: "Prompt {current} / {total}",
       queuePausedDescription: "Další prompt se nepodařilo odeslat. Obnovte frontu a zkuste to znovu.",
+      messageNotSent: "Zpráva nebyla odeslána",
+      documentFailedDescription: "Soubor {name} se nepodařilo zpracovat. Zprávu můžete odeslat i bez něj.",
       messageNotQueued: "Zpráva nebyla zařazena do fronty",
       messageNotQueuedDescription: "Chat nebo nastavení se změnily. Odešlete ji znovu.",
       queueStartFailed: "Frontu promptů se nepodařilo spustit",
@@ -9875,6 +9880,7 @@ export const cs = {
       noModels: "Žádné modely",
       ggufMlxOnly: "Toto zařízení spouští jen modely GGUF a MLX.",
       ggufOnly: "Toto zařízení spouští jen modely GGUF.",
+      needsFullInstall: "Tato instalace spouští modely GGUF. Modely Safetensors potřebují plnou instalaci.",
     },
     connections: {
       fallbackName: "Poskytovatel",
@@ -10022,6 +10028,9 @@ export const cs = {
       updating: "Aktualizace…",
     },
     deleteImpact: {
+      localCounting: "Zjišťuje se, které soubory patří k tomuto modelu…",
+      localFiles: "Soubory ke smazání: {count} ({size})",
+      localKept: "Nepatří k tomuto modelu, zůstane ve složce: {names}",
       namesPair: "{first} a {second}",
       namesMore: "{first}, {second} a další ({count})",
       blocked: "Jde o sdílené prostředky, které stále potřebuje {models}, takže je zatím nelze odstranit. Nejprve smažte tyto modely.",

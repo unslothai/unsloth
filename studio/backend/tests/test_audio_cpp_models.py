@@ -53,6 +53,8 @@ def _gguf_bytes(
             out += struct.pack("<Q", len(v)) + v
         elif vtype == 4:
             out += struct.pack("<I", value)
+        elif vtype == 9 and isinstance(value, bytes):
+            out += value
         elif vtype == 9:
             out += struct.pack("<IQ", 0, value) + b"\0" * value
     return bytes(out) + b"\0" * 64
@@ -117,6 +119,39 @@ KOKORO_SPEC = {
         ]
     },
 }
+
+
+@pytest.mark.parametrize(
+    "order", ["data names offsets", "offsets data names", "names offsets data"]
+)
+def test_embedded_config_order(order):
+    config = b'{"voices":["one"]}'
+    parts = {
+        "names": struct.pack("<IQQ", 8, 1, 11) + b"config.json",
+        "offsets": struct.pack("<IQQ", 10, 1, 0),
+        "data": struct.pack("<IQ", 0, len(config)) + config,
+    }
+    extra = [(f"audiocpp.embedded_files.{name}", 9, parts[name]) for name in order.split()]
+    header = acm.parse_header(
+        io.BytesIO(_gguf_bytes(family = "kokoro_tts", spec = KOKORO_SPEC, extra = extra))
+    )
+    assert header.embedded_files == ("config.json",)
+    assert header.config == {"voices": ["one"]}
+
+
+def test_pinned_audio_snapshot_does_not_borrow_other_revisions(hub, monkeypatch):
+    from hub.services.models import gguf_variants as gv
+    from utils import hf_cache_settings
+
+    monkeypatch.setitem(hf_cache_settings._EXPLICIT_CACHE_ENV, "HF_HUB_CACHE", str(hub))
+    monkeypatch.setenv("HF_HUB_CACHE", str(hub))
+    repo = "community/Voices-GGUF"
+    snap = _snapshot(hub, repo)
+    pinned = _snapshot(hub, repo, "b" * 40, main = False)
+    for directory, quant in [(snap, "q8_0"), (pinned, "q4_k_m")]:
+        _put(directory, f"voice-{quant}.gguf", _gguf_bytes(family = "kokoro_tts"))
+    answer = asyncio.run(gv.get_gguf_variants_answer(repo, offline = True, local_path = str(pinned)))
+    assert [v.filename for v in answer.response.variants if v.downloaded] == ["voice-q4_k_m.gguf"]
 
 
 def _kokoro(root):
@@ -277,6 +312,15 @@ def test_options_come_from_the_spec_minus_what_studio_drives(hub):
         "min": None,
         "max": None,
         "values": ["af_heart", "am_adam"],
+        "voices": [
+            {
+                "id": "af_heart",
+                "name": "Heart",
+                "gender": "female",
+                "language": "American English",
+            },
+            {"id": "am_adam", "name": "Adam", "gender": "male", "language": "American English"},
+        ],
     }
     assert by_name["speed"]["default"] == 1 and by_name["speed"]["max"] == 2
     assert by_name["mode"]["values"] == ["a", "b"]
@@ -747,7 +791,11 @@ _CLONE_TABLE = {
     "sopro_tts": ("tts", False, "unused"),
     "xtts_v2": ("tts", False, "unused"),
     "zonos3": ("tts", False, "unused"),
-    "vieneu_v3_turbo": ("tts", False, "unused"),
+    "zipvoice": ("tts", False, "required"),
+    "glm_tts": ("tts", False, "required"),
+    "audio8_tts": ("tts", True, "required"),
+    "moss_ttsd": ("tts", True, "optional"),
+    "moss_tts_v15": ("tts", True, "unused"),
     "breeze_tts": ("tts", True, "required"),
     "omnivoice": ("tts", True, "required"),
     "voxcpm1": ("tts", True, "required"),
@@ -768,6 +816,7 @@ _CONVERT_TABLE = {
     "chatterbox": ("clon", {"speech": "vc"}, "audio", 16000),
     "vevo2": ("tts", {"speech": "vc", "singing": "svc"}, "audio", 24000),
     "tone_color_vc": ("vc", {"speech": "vc"}, "audio", 22050),
+    "cosyvoice3": ("tts", {"speech": "vc"}, "audio", 24000),
 }
 
 
@@ -804,6 +853,8 @@ def test_every_task_family_binds_its_workflows():
             expected = (["speak"] if speaks else []) + ["clone"]
             if family.convert is not None:
                 expected.append("convert")
+            if family.also_transcribes:
+                expected.append("transcribe")
             assert list(bindings) == expected, family.family
             assert family.default_server_task == server_task, family.family
             assert family.clone.reference_text == reference_text, family.family
@@ -853,7 +904,7 @@ def test_edit_families_bind_the_edit_workflow():
             "clone",
         ], names
     vevo2, firered = acm.FAMILIES["vevo2"], acm.FAMILIES["firered_audio"]
-    assert list(firered.workflows) == ["clone", "edit"]
+    assert list(firered.workflows) == ["clone", "edit", "transcribe"]
     assert list(vevo2.workflows) == ["clone", "edit", "convert"]
     assert vevo2.default_server_task == "tts"
     assert (vevo2.workflows["edit"].server_task, vevo2.workflows["edit"].route) == (
@@ -1170,7 +1221,7 @@ def test_a_published_file_the_runtime_cannot_load_is_never_offered(hub):
     assert model.unsupported is None
     assert audio_cpp_failures.smaller_variants(model) == []
     # A saved or requested Q4 is refused, not swapped for another variant.
-    assert "not found" in acm.resolve(VIBEVOICE, "Q4", network = False).unsupported
+    assert "cannot be loaded" in acm.resolve(VIBEVOICE, "Q4", network = False).unsupported
 
 
 def test_an_unloadable_file_alone_offers_nothing_but_stays_deletable(hub, monkeypatch):
@@ -1338,6 +1389,34 @@ def _cancelled(
         expected.append(ExpectedFile(path = path, size = size, sha256 = sha))
     assert download_manifest.write_manifest("model", repo, key, expected, "http")
     download_manifest.write_cancel_marker("model", repo, key, "http")
+
+
+def test_a_chat_file_beside_audio_needs_its_projector(hub, monkeypatch):
+    from hub.services.models import gguf_variants as gv
+
+    repo = "community/Mixed-GGUF"
+    snap = _snapshot(hub, repo)
+    _put(snap, "audio-Q8_0.gguf", _gguf_bytes(family = "kokoro_tts"))
+    chat = _put(snap, "chat-Q8_0.gguf", _gguf_bytes(arch = "llama"))
+    projector = "mmproj-F16.gguf"
+    files = [*acm._cached_listing(repo, ""), RepoFile(projector, 7)]
+    monkeypatch.setenv("HF_HUB_OFFLINE", "0")
+    monkeypatch.setattr(acm, "_hub_listing", lambda *_: files)
+    monkeypatch.setattr(acm, "read_remote_header", lambda *a, **kw: None)
+    for ready in (False, True):
+        if ready:
+            _put(snap, projector, b"x" * 7)
+        acm.forget()
+        audio = asyncio.run(gv._audio_cpp_variants_answer(repo, None, False))
+        collapsed = audio.response.variants[0].model_copy(update = {"quant": "Q8_0"})
+        listing = gv.VariantsAnswer(
+            audio.response.model_copy(update = {"variants": [collapsed]}), None
+        )
+        combined = gv._beside_audio_rows(listing, audio).response
+        row = next(r for r in combined.variants if r.filename == chat.name)
+        assert row.downloaded == ready
+        assert (row.quant in combined.loadable_variants) == ready
+        assert row.download_size_bytes == chat.stat().st_size + 7
 
 
 def _rows(repo_id, offline = False):
@@ -1855,9 +1934,7 @@ def test_supertonic_gets_the_language_top_level_as_a_code():
 
 
 def test_ming_speaks_in_a_voice_of_its_own_or_as_described():
-    schema = acm.option_schema(acm.FAMILIES["ming3_tts"], None, None) or (
-        acm._voice_option(acm.FAMILIES["ming3_tts"].voices, "US_Emma"),
-    )
+    schema = acm.option_schema(acm.FAMILIES["ming3_tts"], None, None)
     b, srv = _backend_with(_speech_model("ming3_tts", options = schema), SPEECH_WAV)
     for given, voice in (({}, "US_Emma"), ({"voice": "UK_George"}, "UK_George")):
         b.generate_audio_response("Good evening.", audio_options = given)
@@ -3123,7 +3200,7 @@ def test_a_miss_without_a_token_is_not_served_to_a_caller_with_one(monkeypatch):
 
     def fake(ref, wanted, hf_token, network, tags):
         seen.append(hf_token)
-        return CANARY if hf_token else None
+        return (CANARY if hf_token else None), True
 
     monkeypatch.setattr(acm, "_resolve_uncached", fake)
     acm._resolve_cache.clear()
@@ -3485,9 +3562,8 @@ def test_voice_fold_and_alias_json_rows_hidden_for_tts_only():
     rows = ({"name": "voice_id", **voices}, {"name": "speaker", **voices}, {"name": "speaker_id"})
     spec = {**_spec_rows(*rows), "ui": {"builtin_voices": ["af_heart", "am_adam"]}}
     assert _names("kokoro_tts", spec) == ["voice", "speaker_id"]
-    # Magpie reads options.voice_id on v0.9.1, so its row stays the voice control.
     for family in ("magpie_tts", "neutts"):
-        assert _names(family, _spec_rows(*rows)) == ["voice_id", "speaker", "speaker_id"]
+        assert _names(family, _spec_rows(*rows)) == ["voice", "speaker_id"]
     spec = _spec_rows(
         {"name": "lang", "description": "Alias of language."},
         {"name": "conds", "description": "A JSON array of conditioning clips."},
@@ -3583,6 +3659,47 @@ def _sized_host(
 
     monkeypatch.setattr(hardware, "get_device", lambda: hardware.DeviceType[device])
     monkeypatch.setattr(audio_cpp_server, "runtime_runs_on_cpu", lambda: cpu_runtime)
+
+
+def test_mixed_repo_stt_capabilities_follow_the_transcription_file(hub):
+    from core.inference import stt_audiocpp_sidecar, stt_capabilities
+    from routes.inference import _stt_engine_for_model
+
+    repo = "someone/speech"
+    snap = _snapshot(hub, repo)
+    for family in ("kokoro_tts", "parakeet_tdt"):
+        _put(snap, f"{family}/model-q8_0.gguf", _gguf_bytes(family = family))
+    voice = acm.resolve(repo, network = False)
+    assert voice.family == "kokoro_tts"
+    assert stt_audiocpp_sidecar.resolve_audio_cpp_stt_model(repo).family == "parakeet_tdt"
+    for engine in ("audiocpp", None):
+        caps = stt_capabilities.capabilities_for(repo, engine)
+        assert caps["family"] == "parakeet_tdt"
+        assert caps["timestamps"] == "always"
+    assert _stt_engine_for_model(repo) == "audiocpp"
+    explicit = stt_capabilities.capabilities_for(f"{repo}:{voice.variant.key}", "audiocpp")
+    assert explicit["family"] is None
+
+
+def test_mixed_rows_use_their_own_memory_profile_and_codec(hub, monkeypatch):
+    from core.inference.audio_cpp_failures import estimate_resident_gb
+
+    _sized_host(monkeypatch)
+    repo = "someone/mixed"
+    snap = _snapshot(hub, repo)
+    for family in ("kokoro_tts", "parakeet_tdt", "miotts"):
+        _put(snap, f"{family}/model-q8_0.gguf", _gguf_bytes(family = family))
+    rows = {r.filename.split("/")[0]: r for r in _rows(repo, offline = True).values()}
+    assert rows["parakeet_tdt"].estimated_resident_gb is None
+    voice = rows["kokoro_tts"]
+    assert voice.estimated_resident_gb == estimate_resident_gb(voice.size_bytes, "kokoro_tts")
+    assert voice.downloaded and rows["parakeet_tdt"].downloaded
+    assert not rows["miotts"].downloaded
+    model = acm.resolve(repo, network = False)
+    assert set(audio_cpp_files.downloaded_tools(model)) == {"speak", "transcribe"}
+    _put(_snapshot(hub), MIOCODEC_Q8, _gguf_bytes(family = "miocodec"))
+    acm.forget()
+    assert "clone" in audio_cpp_files.downloaded_tools(model)
 
 
 def test_every_umbrella_row_carries_the_load_checks_estimate(hub, monkeypatch):

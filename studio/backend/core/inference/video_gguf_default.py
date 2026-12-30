@@ -45,8 +45,11 @@ _COMPANION_TOKENS = (
 )
 
 
-_H3_DEFAULT_FILE = "minimax_h3_fl2va_pruned-UD-Q3_K_XL.gguf"
-_H3_LARGER_FILE = "minimax_h3_fl2va_pruned-Q4_K.gguf"
+_H3_DEFAULT_FILES = {
+    "fl2va": ("minimax_h3_fl2va_pruned-UD-Q3_K_XL.gguf", "minimax_h3_fl2va_pruned-Q4_K.gguf"),
+    "ref2va": ("minimax_h3_ref2va_pruned-Q3_K.gguf", "minimax_h3_ref2va_pruned-Q4_K.gguf"),
+}
+_H3_REPO = "unsloth/MiniMax-H3-GGUF"
 H3_LARGER_DEFAULT_ENV = "UNSLOTH_VIDEO_H3_GGUF_Q4K"
 # Whole-PC RAM: 33 GiB of files with Q4_K, 3 for the render, 6 for the system.
 _H3_LARGER_RAM_GIB = 42.0
@@ -55,9 +58,10 @@ _H3_LARGER_SHARED_RAM_GIB = 59.0
 # Files mapped from disk: only the denoiser has to stay in RAM.
 _H3_LARGER_MAPPED_RAM_GIB = 28.0
 _H3_LARGER_CARD_GIB = 11.0
+_H3_SYSTEM_BYTES = 3 * 1024**3
 
 
-def _h3_larger_file_allowed() -> bool:
+def _h3_larger_file_allowed(larger: str) -> bool:
     if (os.environ.get(H3_LARGER_DEFAULT_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return False
     try:
@@ -67,7 +71,11 @@ def _h3_larger_file_allowed() -> bool:
             return True
         from .diffusion_device import resolve_diffusion_device_target
 
-        return resolve_diffusion_device_target().backend == "rocm"
+        backend = resolve_diffusion_device_target().backend
+        if backend == "cpu":
+            from .video import h3_gguf_takes_vulkan_card
+            return h3_gguf_takes_vulkan_card(_H3_REPO, larger)
+        return backend == "rocm"
     except Exception as exc:  # noqa: BLE001 -- unreadable hardware keeps the smaller file
         logger.debug("video.gguf_default: device not read (%s)", type(exc).__name__)
         return False
@@ -85,6 +93,10 @@ def _h3_larger_file_fits() -> bool:
         if _runs_on_apple_metal():
             # Read without PyTorch; an M5 Max peaked at 28.8 GiB, 1.8 above the smaller file.
             return ram >= _H3_LARGER_RAM_GIB
+        from .diffusion_device import resolve_diffusion_device_target
+
+        if resolve_diffusion_device_target().backend == "cpu":
+            return _h3_larger_file_fits_vulkan(ram)
         shares_ram = device_integrated_status()
         if shares_ram is not False:
             return shares_ram is True and ram >= _H3_LARGER_SHARED_RAM_GIB
@@ -110,6 +122,21 @@ def _h3_larger_file_fits() -> bool:
         return False
 
 
+def _h3_larger_file_fits_vulkan(ram: float) -> bool:
+    if ram < _H3_LARGER_MAPPED_RAM_GIB:
+        return False
+    from .video import _h3_vulkan_card
+
+    card = _h3_vulkan_card()
+    if card is None or not card.amd or not card.renders:
+        return False
+    if card.shares_ram:
+        return ram >= _H3_LARGER_SHARED_RAM_GIB
+    if card.total_bytes < _H3_LARGER_CARD_GIB * 1024**3:
+        return False
+    return ram >= _H3_LARGER_RAM_GIB or card.maps
+
+
 def _h3_file(names: Iterable[str], wanted: str) -> Optional[str]:
     return next(
         (n for n in names if n.replace("\\", "/").rsplit("/", 1)[-1].lower() == wanted.lower()),
@@ -117,21 +144,68 @@ def _h3_file(names: Iterable[str], wanted: str) -> Optional[str]:
     )
 
 
+def _h3_task_of(name: str) -> Optional[str]:
+    leaf = str(name).replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return next((task for task in _H3_DEFAULT_FILES if leaf.startswith(f"minimax_h3_{task}")), None)
+
+
+def _h3_pick(pool: list[str], task: str) -> Optional[str]:
+    from hub.utils.gguf import pick_best_gguf
+
+    smaller, larger = (_h3_file(pool, wanted) for wanted in _H3_DEFAULT_FILES[task])
+    if smaller and larger:
+        return larger if _h3_larger_file_allowed(larger) and _h3_larger_file_fits() else smaller
+    # Q2 is visibly worse, so it is taken only when nothing else is left.
+    better = [n for n in pool if "q2_k" not in n.lower()]
+    return smaller or larger or pick_best_gguf(better) or pick_best_gguf(pool)
+
+
+def _h3_refused(repo_id: str, name: str, system_bytes: int) -> bool:
+    from .video import h3_gguf_host_fit
+    fit = h3_gguf_host_fit(repo_id, name, local_files_only = True, system_bytes = system_bytes)
+    return bool(fit and fit.refusal)
+
+
+def h3_default_file(
+    names: Iterable[str],
+    h3_task: Optional[str] = None,
+    repo_id: Optional[str] = None,
+    on_disk: Iterable[str] = (),
+) -> Optional[str]:
+    task = (h3_task or "").strip().lower() or "fl2va"
+    names = _first_split_shard_only(n for n in names if _h3_task_of(n) == task)
+    if not names:
+        return None
+    if repo_id and Path(repo_id).expanduser().is_dir():
+        held = list(names)
+    else:
+        ready = {
+            n.replace("\\", "/").lower()
+            for n in (*on_disk, *(_cached_names(repo_id) if repo_id else ()))
+        }
+        held = [n for n in names if n.replace("\\", "/").lower() in ready]
+    for system_bytes in (_H3_SYSTEM_BYTES, 0):
+        left = list(held)
+        while left and (pick := _h3_pick(left, task)):
+            if not (repo_id and _h3_refused(repo_id, pick, system_bytes)):
+                return pick
+            left.remove(pick)
+    return _h3_pick(names, task)
+
+
 def default_for_this_pc(
     pick: Optional[str],
     names: Iterable[str],
     repo_id: Optional[str] = None,
 ) -> Optional[str]:
-    if not pick or not _h3_file((pick,), _H3_DEFAULT_FILE):
+    if not pick or not _h3_task_of(pick):
         return pick
-    larger = _h3_file(names, _H3_LARGER_FILE)
-    if not larger or not _h3_larger_file_allowed():
-        return pick
-    held = _cached_names(repo_id) if repo_id else []
-    holds_larger = _h3_file(held, _H3_LARGER_FILE) is not None
-    if holds_larger != (_h3_file(held, _H3_DEFAULT_FILE) is not None):
-        return larger if holds_larger else pick
-    return larger if _h3_larger_file_fits() else pick
+    names = list(names)
+    return (
+        h3_default_file(names, "fl2va", repo_id)
+        or h3_default_file(names, "ref2va", repo_id)
+        or pick
+    )
 
 
 def bare_gguf_repo(repo_id: Optional[str]) -> bool:
@@ -146,13 +220,7 @@ def _is_denoiser_name(path: str, h3_task: Optional[str]) -> bool:
         return False
     name = parts[-1].lower()
     if name.startswith("minimax_h3_"):
-        from .video_minimax_h3 import H3_TASK_REFERENCES
-        want = (
-            "minimax_h3_ref2va"
-            if (h3_task or "").strip().lower() == H3_TASK_REFERENCES
-            else "minimax_h3_fl2va"
-        )
-        return name.startswith(want)
+        return _h3_task_of(name) == ((h3_task or "").strip().lower() or "fl2va")
     if any(p.lower() in _COMPANION_DIRS for p in parts[:-1]):
         return False
     return not any(token in name for token in _COMPANION_TOKENS)
@@ -184,9 +252,10 @@ def pick_default_denoiser(
     )
     if not names:
         return None
+    if h3 := h3_default_file(names, h3_task, repo_id):
+        return h3
     scope = default_gguf_scope(names, repo_id)
-    pick = pick_best_gguf(list(scope)) or pick_best_gguf(names)
-    return default_for_this_pc(pick, names, repo_id)
+    return pick_best_gguf(list(scope)) or pick_best_gguf(names)
 
 
 def _local_names(root: Path) -> list[str]:

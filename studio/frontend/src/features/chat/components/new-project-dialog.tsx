@@ -6,10 +6,8 @@ import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import type { NativeDocumentFolderSelection } from "@/features/native-intents";
-import {
-  type ServerFolderSelection,
-  WorkingFolderPicker,
-} from "./working-folder-picker";
+import type { ServerFolderSelection } from "../hooks/use-desktop-folder-pick";
+import { WorkingFolderPicker } from "./working-folder-picker";
 import {
   Dialog,
   DialogContent,
@@ -37,7 +35,6 @@ import {
   getChatProject,
   notifyChatProjectsUpdated,
   setChatProjectWorkingFolder,
-  setChatProjectWorkingFolderPath,
 } from "../api/chat-api";
 import { createChatProject } from "../hooks/use-chat-projects";
 import { updateStoredChatProject } from "../utils/chat-history-storage";
@@ -174,6 +171,7 @@ export function NewProjectDialog({
         if (token) sentLeases.current.add(token);
         project = await createChatProject(trimmed, token ?? undefined, projectId.current, {
           memoryMode,
+          serverPath: serverFolder?.serverPath,
         });
         if (token && project.workingFolder) appliedLease.current = token;
         setCreatedProject(project);
@@ -184,7 +182,7 @@ export function NewProjectDialog({
         project = await setChatProjectWorkingFolder(project.id, token);
         appliedLease.current = token;
         setCreatedProject(project);
-      } else if (!token && project.workingFolder) {
+      } else if (!token && !serverFolder && project.workingFolder) {
         project = await setChatProjectWorkingFolder(project.id, null);
         appliedLease.current = null;
         setCreatedProject(project);
@@ -192,18 +190,6 @@ export function NewProjectDialog({
       // Create sets the mode on insert only, so a retried draft keeps the first one.
       if ((project.memoryMode ?? "default") !== memoryMode) {
         project = await updateStoredChatProject(project.id, { memoryMode });
-        setCreatedProject(project);
-      }
-      if (serverFolder) {
-        try {
-          project = await setChatProjectWorkingFolderPath(
-            project.id,
-            serverFolder.serverPath,
-          );
-        } catch (pathError) {
-          setNeedsReselect(true);
-          throw pathError;
-        }
         setCreatedProject(project);
       }
       // Folders first: their leases expire in minutes; uploads can be slow.

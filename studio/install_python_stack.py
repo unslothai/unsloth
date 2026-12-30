@@ -40,6 +40,10 @@ for _dir in (_BACKEND_DIR, _STUDIO_DIR):
 
 import install_manifest  # noqa: E402
 
+# Its import lets Windows and macOS check certificates; an unreadable store must not stop the install.
+with contextlib.suppress(Exception):
+    import prebuilt_core  # noqa: F401
+
 try:
     import nvidia_probe as _nvidia_probe  # noqa: E402
 except Exception:
@@ -1200,6 +1204,7 @@ def _torchcodec_blocker() -> "str | None":
 
 _TORCH_RUNTIME_PROBE: "tuple[bool, bool, str | None, str, str] | None" = None
 _TORCH_RUNTIME_XPU: str = ""
+_TORCH_RUNTIME_XPU_CARD: str = ""
 
 _TORCH_PROBE_MARKER = "UNSLOTH_TORCH_PROBE|"
 
@@ -1241,7 +1246,9 @@ def _torch_version_py_value(name: str) -> str:
     return match.group(1) if match else ""
 
 
-def _probe_torch_runtime() -> "tuple[bool, bool, str | None, str, str]":
+def _probe_torch_runtime(
+    *, ask_xpu_card: bool = False
+) -> "tuple[bool, bool, str | None, str, str]":
     """Classify the venv's torch with ONE `import torch` subprocess per install run.
 
     Returns ``(ran, importable, version, hip, cuda)``:
@@ -1267,9 +1274,10 @@ def _probe_torch_runtime() -> "tuple[bool, bool, str | None, str, str]":
 
     A policy refusal is retried in a new process; if it stays refused, the wheel is not broken, so no reinstall.
     """
-    global _TORCH_RUNTIME_PROBE, _TORCH_RUNTIME_XPU
+    global _TORCH_RUNTIME_PROBE, _TORCH_RUNTIME_XPU, _TORCH_RUNTIME_XPU_CARD
     if _TORCH_RUNTIME_PROBE is not None:
         return _TORCH_RUNTIME_PROBE
+    card = "str(torch.xpu.is_available()) if x else ''" if ask_xpu_card else "''"
     try:
         for attempt in range(_TORCH_PROBE_REFUSED_ATTEMPTS):
             if attempt:
@@ -1286,7 +1294,8 @@ def _probe_torch_runtime() -> "tuple[bool, bool, str | None, str, str]":
                         "h = getattr(_v, 'hip', '') or ''; "
                         "c = getattr(_v, 'cuda', '') or ''; "
                         "x = getattr(_v, 'xpu', '') or ''; "
-                        f"print('{_TORCH_PROBE_MARKER}' + '|'.join((v, h, c, x)))"
+                        f"d = {card}; "
+                        f"print('{_TORCH_PROBE_MARKER}' + '|'.join((v, h, c, x, d)))"
                     ),
                 ],
                 stdout = subprocess.PIPE,
@@ -1326,7 +1335,7 @@ def _probe_torch_runtime() -> "tuple[bool, bool, str | None, str, str]":
     if _marked:
         _fields = _marked[-1][len(_TORCH_PROBE_MARKER) :].split("|")
         version, hip, cuda = (_fields + ["", "", ""])[:3]
-        _TORCH_RUNTIME_XPU = (_fields + ["", "", "", ""])[3]
+        _TORCH_RUNTIME_XPU, _TORCH_RUNTIME_XPU_CARD = (_fields + [""] * 5)[3:5]
     _TORCH_RUNTIME_PROBE = (True, probe.returncode == 0, version, hip, cuda)
     return _TORCH_RUNTIME_PROBE
 
@@ -3723,6 +3732,10 @@ def _intel_xpu_auto_route_holds() -> bool:
         or os.environ.get("UNSLOTH_ROCM_GFX_ARCH")
     ):
         return False
+    return _intel_xpu_listed_alone()
+
+
+def _intel_xpu_listed_alone() -> bool:
     intel = False
     try:
         devices = sorted(Path(_PCI_DEVICES_ROOT).iterdir())
@@ -3747,9 +3760,168 @@ def _intel_xpu_auto_route_holds() -> bool:
     return intel
 
 
+def _record_torch_choice(tag: str, pinned: bool) -> None:
+    global _RECORDED_TORCH_TAG, _RECORDED_TORCH_TAG_PINNED
+    _RECORDED_TORCH_TAG, _RECORDED_TORCH_TAG_PINNED = tag, pinned
+
+
+def _unchosen_cpu_torch_on_intel_xpu(probe_only: bool) -> bool:
+    if (
+        _explicit_torch_index_family() is not None
+        or _TORCH_BACKEND
+        or _RECORDED_TORCH_TAG not in (None, "cpu")
+        or _deliberate_cpu_torch()
+        or platform.machine().lower() not in ("x86_64", "amd64")
+        or _is_wsl()
+    ):
+        return False
+    opted_out = os.environ.get("UNSLOTH_DISABLE_XPU_AUTO", "0") == "1"
+    if not (_intel_xpu_listed_alone() if opted_out else _intel_xpu_auto_route_holds()):
+        return False
+    if _has_usable_nvidia_gpu() or _has_rocm_gpu():
+        return False
+    _ran, _importable, _version, _hip, _cuda = _probe_torch_runtime()
+    if not (_ran and _importable and _version):
+        return False
+    label = _version.lower()
+    if _is_gpu_torch_label(label) or _hip or _cuda or _TORCH_RUNTIME_XPU:
+        if "+xpu" in label and not opted_out and not probe_only:
+            _record_torch_choice("xpu", False)
+        return False
+    if opted_out:
+        if not probe_only:
+            _record_torch_choice("cpu", True)
+        return False
+    if _xpu_move_was_tried():
+        return False
+    # Only a released build can be put back if the move fails.
+    return re.fullmatch(r"\d+\.\d+\.\d+\+cpu", label) is not None
+
+
+_XPU_TORCH_DISK_BYTES = 8 * 1024**3
+_XPU_MOVE_TRIED_KEY = "xpu_move_tried"
+_XPU_MOVE_DECLINED = False
+
+
+def _xpu_move_version() -> str:
+    return _installed_distribution_version(os.environ.get("STUDIO_PACKAGE_NAME", "unsloth")) or ""
+
+
+def _xpu_move_was_tried() -> bool:
+    return _XPU_MOVE_DECLINED or bool(_XPU_MOVE_TRIED) and _XPU_MOVE_TRIED == _xpu_move_version()
+
+
+def _keep_cpu_torch(why: str, *, tried: bool = False) -> None:
+    global _XPU_MOVE_DECLINED, _XPU_MOVE_TRIED
+    _XPU_MOVE_DECLINED = True
+    if tried:
+        _XPU_MOVE_TRIED = _xpu_move_version()
+        why += "; the next Unsloth version tries again, and Repair installation does it now"
+    _safe_print(f"   this Intel GPU keeps the CPU build of PyTorch: {why}")
+
+
+def _disk_short_for_xpu_torch() -> str:
+    folders = [sys.prefix]
+    if not USE_UV or _uv_env_flag("UV_NO_CACHE"):
+        folders.append(tempfile.gettempdir())
+    else:
+        cache = os.environ.get("UV_CACHE_DIR") or os.path.join(
+            os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "uv"
+        )
+        folders.append(cache)
+    for folder in folders:
+        path = Path(folder).absolute()
+        while not path.exists() and path != path.parent:
+            path = path.parent
+        try:
+            if shutil.disk_usage(path).free < _XPU_TORCH_DISK_BYTES:
+                return str(path)
+        except OSError:
+            continue
+    return ""
+
+
+def _torch_trio_versions() -> dict[str, str]:
+    importlib.invalidate_caches()
+    found = {n: _installed_distribution_version(n) for n in ("torch", "torchvision", "torchaudio")}
+    return {name: version for name, version in found.items() if version}
+
+
+def _move_cpu_torch_to_xpu() -> None:
+    pin = _pytorch_whl_leaf_url("xpu")
+    if pin is None:
+        return _keep_cpu_torch("this mirror has no XPU index")
+    if _uv_is_offline():
+        return _keep_cpu_torch("UV_OFFLINE is set, so the XPU build waits for an online update")
+    short = _disk_short_for_xpu_torch()
+    if short:
+        return _keep_cpu_torch(
+            f"the XPU build needs 8 GB of free disk space at {short}", tried = True
+        )
+    _safe_print(
+        f"   this Intel GPU can train and run models with XPU PyTorch, but the CPU build is "
+        f"installed -- replacing it from {_strip_index_url_credentials(pin)} (2.4 GB download, "
+        f"about 7 GB on disk; set UNSLOTH_DISABLE_XPU_AUTO=1 to keep the CPU build)"
+    )
+    before = _torch_trio_versions()
+    with _install_heartbeat("XPU PyTorch"):
+        installed = pip_install_try(
+            "XPU torch repair",
+            "--force-reinstall",
+            "--no-cache-dir",
+            *_XPU_TORCH_PKG_SPEC,
+            "--index-url",
+            pin,
+            constrain = False,
+        )
+    _invalidate_torch_runtime_probe()
+    ran, importable, version, _hip, _cuda = _probe_torch_runtime(ask_xpu_card = True)
+    works = bool(ran and importable and version)
+    if installed and works and "+xpu" in version.lower():
+        _record_torch_choice("xpu", False)
+        if _TORCH_RUNTIME_XPU_CARD == "False":
+            _safe_print(
+                "   XPU PyTorch is installed but finds no Intel GPU, so training stays off: Intel's "
+                "compute driver (Level Zero) is missing or too old. Install intel-compute-runtime "
+                "and oneapi-level-zero on Fedora, or libze-intel-gpu1 and libze1 on Ubuntu 24.04 "
+                "and newer, then restart Unsloth"
+            )
+        return
+    if not works or _torch_trio_versions() != before:
+        _restore_cpu_torch(before)
+    _keep_cpu_torch(
+        "the XPU build does not load here"
+        if installed
+        else "the XPU build could not be installed (UNSLOTH_VERBOSE=1 shows why)",
+        tried = True,
+    )
+
+
+def _restore_cpu_torch(versions: dict[str, str]) -> None:
+    left = _torch_trio_versions()
+    for name in versions:
+        # A copy cut off by a full disk has no metadata, so uv would leave its files and need their space.
+        if name not in left:
+            shutil.rmtree(Path(sysconfig.get_path("platlib")) / name, ignore_errors = True)
+    pip_install(
+        "CPU torch restore",
+        "--force-reinstall",
+        "--no-cache-dir",
+        *(f"{name}=={version.partition('+')[0]}" for name, version in versions.items()),
+        "--index-url",
+        _pytorch_whl_leaf_url("cpu") or "",
+        constrain = False,
+    )
+
+
 def _ensure_xpu_torch(probe_only: bool = False) -> "bool | None":
     """Windows is setup.ps1's. False: mirror lacks XPU index, abort. probe_only installs nothing."""
     if NO_TORCH or IS_MACOS or IS_WINDOWS:
+        return
+    if _unchosen_cpu_torch_on_intel_xpu(probe_only):
+        if probe_only:
+            return _pytorch_whl_leaf_url("xpu") is not None
+        _move_cpu_torch_to_xpu()
         return
     pin = _explicit_xpu_torch_index_url()
     _source = "an explicit XPU index is pinned"
@@ -3806,14 +3978,11 @@ def _ensure_xpu_torch(probe_only: bool = False) -> "bool | None":
         f"   {_why} but {_source} -- reinstalling XPU torch from "
         f"{_strip_index_url_credentials(pin)}"
     )
-    _torch_pkg, _vision_pkg, _audio_pkg = _XPU_TORCH_PKG_SPEC
     pip_install(
         "XPU torch repair",
         "--force-reinstall",
         "--no-cache-dir",
-        _torch_pkg,
-        _vision_pkg,
-        _audio_pkg,
+        *_XPU_TORCH_PKG_SPEC,
         "--index-url",
         pin,
         constrain = False,
@@ -3882,19 +4051,25 @@ def _ensure_venv_pip() -> bool:
 
 
 def _ensure_xpu_triton() -> None:
-    """Generic and torch XPU triton share package `triton`, so the wrong one can win."""
+    """PyPI's triton and the one torch's XPU / ROCm wheels bring share package `triton`, so the wrong one can win."""
     if NO_TORCH or IS_MACOS:
         return
     if IS_WINDOWS and _handover_torch_flavor_tag():
         return
+    family, gpu = "xpu", "Intel XPU"
     pin = _explicit_xpu_torch_index_url()
     if pin is None:
+        label = _installed_torch_version_label().lower()
+        rocm = re.search(r"\+(rocm\d+\.\d+)$", label)
         # A lapsed xpu pin's leftover +xpu wheel then counts as the pin.
-        if "+xpu" not in _installed_torch_version_label().lower():
-            return
-        pin = _pytorch_whl_leaf_url("xpu")
+        if "+xpu" in label:
+            pin = _pytorch_whl_leaf_url("xpu")
+        elif rocm:
+            family, gpu = "rocm", "AMD ROCm"
+            pin = _explicit_rocm_torch_index_url() or _pytorch_whl_leaf_url(rocm[1])
         if pin is None:
             return
+    harm = f"it shadows torch {family.upper()} triton, so torch.compile may not work on this GPU"
 
     try:
         probe = subprocess.run(
@@ -3924,21 +4099,22 @@ def _ensure_xpu_triton() -> None:
     out = probe.stdout.decode(errors = "replace")
     spec = next((ln[5:].strip() for ln in out.splitlines() if ln.startswith("SPEC=")), "")
     generic = next((ln[8:].strip() for ln in out.splitlines() if ln.startswith("GENERIC=")), "")
-    if not generic or "xpu" not in spec.lower():
+    # AMD's own index names its build plain `triton`: nothing to replace there.
+    if not generic or family not in re.split(r"[=<>!~]", spec.lower())[0]:
         return
 
-    _safe_print(f"   replacing triton {generic} with {spec} (Intel XPU)")
+    _safe_print(f"   replacing triton {generic} with {spec} ({gpu})")
     if not _ensure_venv_pip():
         _safe_print(
             _red(
                 f"   no pip in the venv to fetch {spec}; generic triton {generic} left in "
-                "place -- it shadows torch XPU triton, so torch.compile will not use the XPU"
+                f"place -- {harm}"
             )
         )
         return
 
-    # Order: pip download (uv lacks it), uninstall, install; a later uninstall deletes XPU files.
-    tmp = tempfile.mkdtemp(prefix = "unsloth_triton_xpu_")
+    # Order: pip download (uv lacks it), uninstall, install; a later uninstall deletes the new files.
+    tmp = tempfile.mkdtemp(prefix = "unsloth_triton_")
     try:
         _dl_cmd = [
             sys.executable,
@@ -3968,7 +4144,7 @@ def _ensure_xpu_triton() -> None:
             _safe_print(
                 _red(
                     f"   could not fetch {spec}; generic triton {generic} left in place -- "
-                    "it shadows torch XPU triton, so torch.compile will not use the XPU"
+                    f"{harm}"
                 )
             )
             return
@@ -3979,17 +4155,16 @@ def _ensure_xpu_triton() -> None:
             stderr = subprocess.DEVNULL,
         )
         if removed.returncode != 0:
-            # Installing over registered generic triton gets XPU files deleted later.
             _safe_print(
                 _red(
-                    f"   could not remove generic triton {generic}; leaving it in place -- it "
-                    "shadows torch XPU triton, so torch.compile will not use the XPU"
+                    f"   could not remove generic triton {generic}; leaving it in place -- "
+                    f"{harm}"
                 )
             )
             return
         # pip_install exits on failure: no completion manifest without triton.
         pip_install(
-            "triton (Intel XPU)",
+            f"triton ({gpu})",
             "--force-reinstall",
             "--no-deps",
             wheels[0],
@@ -5535,6 +5710,14 @@ _KEEPING_RECORDED_ROCM_TORCH = (
     "   keeping ROCm torch (UNSLOTH_FORCE_ROCM_TORCH=1 from an earlier run; =0 to switch back)"
 )
 _RECORDED_TORCH_TAG_PINNED = install_manifest.recorded_torch_flavor_was_pinned()
+_XPU_MOVE_TRIED = (install_manifest.read_manifest() or {}).get(_XPU_MOVE_TRIED_KEY)
+# The pass that this file finishes deleted the manifest before it replaced the installer.
+_RERUN_KEPT_CPU_ENV = "UNSLOTH_INSTALLER_KEPT_CPU_TORCH"
+_RERUN_XPU_TRIED_ENV = "UNSLOTH_INSTALLER_XPU_MOVE_TRIED"
+if install_manifest.read_manifest() is None:
+    _XPU_MOVE_TRIED = os.environ.get(_RERUN_XPU_TRIED_ENV) or None
+    if os.environ.get(_RERUN_KEPT_CPU_ENV) == "1":
+        _RECORDED_TORCH_TAG, _RECORDED_TORCH_TAG_PINNED = "cpu", True
 
 # Set by install.sh; empty (standalone `studio update`) re-detects.
 _TORCH_BACKEND: str = os.environ.get("UNSLOTH_TORCH_BACKEND", "").lower()
@@ -6156,9 +6339,20 @@ def _wheelhouse_torchcodec_version(torch_version: "str | None") -> "str | None":
     return _wheelhouse_best_version("torchcodec", spec.split("torchcodec", 1)[1])
 
 
+def _install_sqlite_vec_for_x64_python() -> None:
+    """An x64 Python on Windows ARM64 reports the machine, so the requirement skips a wheel that fits it."""
+    if not IS_WINDOWS or _installed_distribution_version("sqlite-vec") is not None:
+        return
+    text = (REQ_ROOT / "studio.txt").read_text(encoding = "utf-8")
+    pin = re.search(r"^sqlite-vec==[^\s;]+", text, re.MULTILINE)
+    if pin and not pip_install_try(f"Installing {pin[0]}", "--no-deps", pin[0], constrain = False):
+        _note("could not install sqlite-vec; searching documents stays off")
+
+
 def _install_wheelhouse_optionals() -> None:
     """--no-deps stops xformers pulling torch off its CUDA build."""
     if not _is_win_arm64_interpreter():
+        _install_sqlite_vec_for_x64_python()
         return
     for name, floor in WINDOWS_ARM64_WHEELHOUSE_OPTIONALS.items():
         version = _wheelhouse_best_version(name, floor)
@@ -6630,6 +6824,7 @@ def _windows_arm64_skip_packages(req: "Path | None" = None) -> set[str]:
     return keep_skipping
 
 
+# Lowercase, matched as prefixes of the requirement lines.
 # librosa is skipped without torch: its numba chain fails (#5046).
 NO_TORCH_SKIP_PACKAGES = {
     "torchaudio",
@@ -6637,7 +6832,25 @@ NO_TORCH_SKIP_PACKAGES = {
     "torchcodec",
     "openai-whisper",
     "librosa",
+    "descript-audio",
+    "snac",
+    "julius",
+    "pyloudnorm",
+    "argbind",
+    "randomname",
+    "einx",
+    "uroman",
+    "mecab",
+    "spandrel",
+    "tensorboard",
+    "soxr",
+    "msgpack",
+    "ftfy",
+    "openai",
 }
+# MLX imports these on a Mac. Data Recipes install tiktoken themselves.
+if not IS_MACOS:
+    NO_TORCH_SKIP_PACKAGES |= {"sentencepiece", "protobuf", "tiktoken"}
 
 # No PyPI wheel at any version, except claude-agent-sdk, whose wheels bundle a ~150 MB CLI Studio never runs.
 # Keep in sync with .github/scripts/clean-machine-assert.sh and .github/scripts/assert-nobuild.ps1.
@@ -9523,7 +9736,7 @@ def _effective_requirements(req: Path) -> "tuple[Path, list[Path]]":
         if arm64_skip:
             actual = _filter_requirements(actual, arm64_skip)
             temps.append(actual)
-    if NO_TORCH and NO_TORCH_SKIP_PACKAGES:
+    if NO_TORCH and NO_TORCH_SKIP_PACKAGES and req.name != "data-designer-deps.txt":
         actual = _filter_requirements(actual, NO_TORCH_SKIP_PACKAGES)
         temps.append(actual)
     if PLATFORM_LACKS_TORCHCODEC_WHEEL and not _wheelhouse_hosts("torchcodec"):
@@ -10715,6 +10928,10 @@ def _rerun_replaced_installer() -> int:
     env = dict(os.environ)
     env[_INSTALLER_RERUN_ENV] = "1"
     env[_LAST_PASS_ENV] = str(_LAST_PASS_MS)
+    if not IS_WINDOWS:
+        kept_cpu = _RECORDED_TORCH_TAG == "cpu" and _RECORDED_TORCH_TAG_PINNED
+        env[_RERUN_KEPT_CPU_ENV] = "1" if kept_cpu else ""
+        env[_RERUN_XPU_TRIED_ENV] = str(_XPU_MOVE_TRIED or "")
     return subprocess.run(
         [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]],
         env = env,
@@ -10755,7 +10972,7 @@ def install_python_stack() -> int:
     base_total = 14 if IS_WINDOWS else 15
     if IS_WINDOWS:
         base_total += 1
-    if IS_MACOS:
+    if IS_MACOS or (NO_TORCH and not IS_WINDOWS):
         base_total -= 1
     if not IS_MACOS and not NO_TORCH:
         base_total += 1
@@ -11080,10 +11297,9 @@ def install_python_stack() -> int:
         _progress("dependency overrides")
         _install_torchao_for_torch(_probe_installed_torch_version())
 
-    if not IS_WINDOWS and not IS_MACOS:
+    if not IS_WINDOWS and not IS_MACOS and not NO_TORCH:
         _triton_kernels_step()
-        if not NO_TORCH:
-            _ensure_user_c_compiler()
+        _ensure_user_c_compiler()
 
     if not IS_MACOS and not NO_TORCH:
         _progress("flash-attn")
@@ -11382,6 +11598,7 @@ def install_python_stack() -> int:
                 "pip_check_ok": _pip_check_ok,
                 "uv_version": _uv_version(),
                 "installer_python_tag": _installer_python_tag(),
+                **({_XPU_MOVE_TRIED_KEY: _XPU_MOVE_TRIED} if _XPU_MOVE_TRIED else {}),
             },
         )
         is None

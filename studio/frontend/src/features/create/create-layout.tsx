@@ -73,6 +73,7 @@ import { carryFavorites,
   type SingleKind,
   TILE_HEIGHT,
   type ToolMenu,
+  panelShown,
   useCreateView, useOnlyFavorites } from "./create-store";
 import type { ToolList } from "./create-tools";
 import { useLoadedExampleMarks } from "./example-marks";
@@ -101,7 +102,7 @@ const FAVORITES = [
 ] as const;
 
 export const COMPOSER_MODEL =
-  "!h-9 min-w-0 max-w-64 shrink rounded-full !pl-3 !pr-2 @max-[30rem]/composer:!pl-2 @max-[30rem]/composer:!pr-1 text-foreground/85 hover:bg-wash-8 hover:text-foreground aria-expanded:bg-wash-8 @max-[36rem]/composer:[&_[data-eject-hit]]:!hidden [&_.text-ui-16]:!text-ui-13 [&_.text-xs]:!hidden [&>span:last-child:not([data-empty])]:hidden";
+  "!h-9 min-w-0 max-w-80 shrink rounded-full !pl-3 !pr-2 @max-[30rem]/composer:!pl-2 @max-[30rem]/composer:!pr-1 text-foreground/85 hover:bg-wash-8 hover:text-foreground aria-expanded:bg-wash-8 @max-[36rem]/composer:[&_[data-eject-hit]]:!hidden [&_.text-ui-16]:!text-ui-13 [&_.text-xs]:!hidden @max-[30rem]/composer:[&_[data-quant]]:hidden [&>span:last-child:not([data-empty])]:hidden";
 export const COMPOSER_MODEL_CHOOSE =
   "!h-9 max-w-56 shrink-0 rounded-full !bg-foreground !pl-3.5 !pr-3 transition-opacity hover:opacity-90 [&_.text-ui-16]:!text-ui-13 [&_.text-ui-16]:!text-background [&_svg]:!text-background";
 
@@ -302,6 +303,7 @@ const TOOL_MENUS: { value: ToolMenu; label: string }[] = [
   { value: "hover", label: "Expand on hover" },
   { value: "open", label: "Always expanded" },
   { value: "closed", label: "Always collapsed" },
+  { value: "hidden", label: "Hidden" },
 ];
 
 export function ToolMenuChoice({
@@ -435,7 +437,7 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
 }
 
 function SettingsButton() {
-  const open = useCreateView((s) => s.panelOpen);
+  const open = useCreateView(panelShown);
   const setOpen = useCreateView((s) => s.setPanelOpen);
   const label = open ? "Hide settings" : "Show settings";
   return (
@@ -481,7 +483,7 @@ export function WallControls({
   settings?: boolean;
   menu?: (className: string) => ReactNode;
 }) {
-  const open = useCreateView((s) => s.panelOpen);
+  const open = useCreateView(panelShown);
   const mixed = useOnlyFavorites();
   return (
     <>
@@ -655,7 +657,7 @@ export function CreateHeader({
           </div>
           {!back && search && <WallSearch kind={kind} name={searchName} onUse={onHome} />}
         </div>
-        <div className="ml-auto flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 shrink-0 items-center gap-2 @max-[44rem]/header:gap-1 [&>*]:pointer-events-auto">
+        <div className="flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 shrink-0 grow items-center justify-end gap-2 @max-[44rem]/header:gap-1 [&>*]:pointer-events-auto">
           {subject}
           {children}
         </div>
@@ -703,18 +705,34 @@ export function CreateDock({
   const covered = useCreateView(
     (s) => s.viewing !== null && !s.viewing.startsWith("audio:"),
   );
+  const uiSpaceScale = useUiSpaceScale();
   useLayoutEffect(() => {
     const dock = ref.current;
     const stage = dock?.parentElement;
     if (!dock || !stage) return;
-    const paint = () =>
-      stage.style.setProperty("--create-dock-height", `${dock.offsetHeight}px`);
+    const paint = () => {
+      const box = dock.querySelector<HTMLElement>("[data-prompt-size] textarea");
+      const grown = box
+        ? box.offsetHeight - Number.parseFloat(getComputedStyle(box).minHeight)
+        : 0;
+      stage.style.setProperty(
+        "--create-dock-height",
+        `${dock.offsetHeight - Math.max(0, grown || 0)}px`,
+      );
+      stage.style.setProperty("--create-dock-top", `${dock.offsetHeight}px`);
+      const meets =
+        (stage.clientWidth - dock.offsetWidth) / 2 < STRIP_ROOM * uiSpaceScale;
+      stage.style.setProperty(
+        "--create-strip-bottom",
+        meets ? `${dock.offsetHeight + 8}px` : "0px",
+      );
+    };
     paint();
     const observer = new ResizeObserver(paint);
-    observer.observe(dock);
+    observer.observe(dock, { box: "border-box" });
+    observer.observe(stage);
     return () => observer.disconnect();
-  }, []);
-  const uiSpaceScale = useUiSpaceScale();
+  }, [uiSpaceScale]);
   useEffect(
     () =>
       ref.current
@@ -727,7 +745,7 @@ export function CreateDock({
       <div
         ref={ref}
         className={cn(
-          "create-dock pointer-events-none absolute bottom-0 z-20 flex flex-col items-center gap-2.5 pb-5 transition-[opacity,visibility] duration-150 max-sm:pb-2 motion-reduce:transition-none [&>*]:pointer-events-auto",
+          "create-dock pointer-events-none absolute bottom-0 z-20 flex flex-col items-center gap-2.5 pb-5 in-data-single:pb-3 transition-[opacity,visibility] duration-150 max-sm:pb-2 motion-reduce:transition-none [&>*]:pointer-events-auto",
           covered && "invisible opacity-0",
           className,
           none && "hidden",
@@ -821,6 +839,8 @@ export const CREATE_PANEL_BODY = `${EVEN_LABELS} min-w-0 overflow-x-hidden pl-(-
 
 const MAIN_MIN = 440;
 const OVER_REM = 56;
+const WIDE_REM = 80;
+const STRIP_ROOM = 100;
 
 export function CreatePanel({
   kind,
@@ -839,35 +859,32 @@ export function CreatePanel({
 }) {
   const t = useT();
   const mixed = useOnlyFavorites();
-  const open = useCreateView((s) => s.panelOpen) && !(empty || mixed);
+  const open = useCreateView(panelShown) && !(empty || mixed);
   const setOpen = useCreateView((s) => s.setPanelOpen);
+  const setRoom = useCreateView((s) => s.setPanelRoom);
   const rail = useMediaRailWidth(kind);
   const ref = useRef<HTMLElement>(null);
   const [cap, setCap] = useState(rail.max);
-  const [over, setOver] = useState(false);
-  const measured = useRef(false);
+  const over = useCreateView((s) => s.panelRoom === "over");
   useLayoutEffect(() => {
     const row = ref.current?.parentElement;
     if (!row) return;
     const update = () => {
+      if (row.clientWidth === 0) return;
       setCap(
         Math.max(MEDIA_RAIL_WIDTH_MIN, row.clientWidth / rail.scale - MAIN_MIN),
       );
       const rem = Number.parseFloat(
         getComputedStyle(document.documentElement).fontSize,
       );
-      const covers = row.clientWidth < OVER_REM * rem;
-      setOver(covers);
-      if (!measured.current && row.clientWidth > 0) {
-        measured.current = true;
-        if (covers) setOpen(false);
-      }
+      const wide = kind !== "audio" && row.clientWidth >= WIDE_REM * rem;
+      setRoom(row.clientWidth < OVER_REM * rem ? "over" : wide ? "wide" : "beside");
     };
     update();
     const observer = new ResizeObserver(update);
     observer.observe(row);
     return () => observer.disconnect();
-  }, [rail.scale, setOpen]);
+  }, [rail.scale, kind, setRoom]);
   const max = Math.min(rail.max, cap);
   const width = Math.min(rail.width, max);
   useLayoutEffect(() => {

@@ -177,6 +177,7 @@ export const ptBR = {
     modelReady: "{model} está pronto para editar",
     failedModel: "Não foi possível preparar {model}",
     moreModels: "Editar com todos os modelos e configurações",
+    getAnother: "Baixar outro modelo",
     thisComputer: "Este computador",
     connected: "Conectado",
     addReference: "Adicionar uma imagem de referência",
@@ -3018,6 +3019,7 @@ export const ptBR = {
         datasetsDescription: "Preparar o Datasets e suas dependências para prévias e processamento.",
         mediaLabel: "Modelos de imagem e vídeo",
         mediaDescription: "Preparar o Diffusers e as dependências compartilhadas dos modelos.",
+        mediaAutomatic: "Ativado automaticamente porque um modelo de imagem ou vídeo foi carregado nos últimos 14 dias.",
         advanced: "Avançado",
         quantizationLabel: "Verificações prévias de quantização de imagem",
         quantizationDescription: "Verificar a compatibilidade antes de carregar um modelo de imagem quantizado pela primeira vez. Pode aumentar brevemente o uso de RAM.",
@@ -3088,7 +3090,7 @@ export const ptBR = {
           "Busca um GGUF indicado em uma requisição da API que ainda não foi baixado. Com isso, qualquer pessoa com uma chave de API pode consumir disco e largura de banda.",
         keepKv: "Manter o contexto do chat entre descarregamentos",
         keepKvDescription:
-          "Salva o cache KV antes de um descarregamento por inatividade, ou antes que um modelo de imagem ou vídeo ocupe a GPU, para que chats retomados não releiam o histórico. Até 10 GB em disco.",
+          "Salva o cache KV antes de um descarregamento por inatividade, ou antes que um modelo de imagem ou vídeo ocupe a GPU, para que chats retomados não releiam o histórico. Até 32 GB em disco.",
         keepKvKeywords: "kv cache contexto troca retomar imagem video",
         apiOnly: "Descarregar apenas modelos carregados pela API",
         apiOnlyDescription:
@@ -3393,19 +3395,20 @@ export const ptBR = {
       fullInstall: {
         label: "Tipo de instalação",
         description:
-          "Somente chat (GGUF). A instalação completa adiciona treinamento, exportação, vídeo, modelos safetensors e mais recursos de geração de imagens.",
+          "Instalação leve (GGUF). A instalação completa adiciona treinamento, exportação, vídeo, modelos safetensors e mais recursos de geração de imagens.",
         descriptionMlx:
-          "Somente chat (GGUF/MLX). A instalação completa adiciona treinamento, exportação, vídeo, modelos safetensors e mais recursos de geração de imagens.",
+          "Instalação leve (GGUF/MLX). A instalação completa adiciona treinamento, exportação, vídeo, modelos safetensors e mais recursos de geração de imagens.",
         descriptionCpu:
-          "Somente chat (GGUF). Nenhuma GPU compatível foi encontrada, então a instalação completa adiciona treinamento na CPU.",
+          "Instalação leve (GGUF). Nenhuma GPU compatível foi encontrada, então a instalação completa adiciona treinamento na CPU.",
         action: "Atualizar para a instalação completa",
         confirmTitle: "Atualizar para a instalação completa?",
         confirmDescription:
-          "Esta instalação somente chat executa modelos GGUF. A instalação completa adiciona o PyTorch para a GPU desta máquina, o que habilita treinamento, exportação, vídeo, modelos safetensors e mais recursos de geração de imagens. Ela baixa vários gigabytes (pelo menos 5 GB de espaço em disco) e reinicia o servidor. As conversas, os modelos e as configurações são mantidos. Isso pode levar alguns minutos.",
+          "Esta instalação leve executa modelos GGUF. A instalação completa adiciona o PyTorch para a GPU desta máquina, o que habilita treinamento, exportação, vídeo, modelos safetensors e mais recursos de geração de imagens. Ela baixa vários gigabytes (pelo menos 5 GB de espaço em disco) e reinicia o servidor. As conversas, os modelos e as configurações são mantidos. Isso pode levar alguns minutos.",
         confirmDescriptionMlx:
-          "Esta instalação somente chat executa modelos GGUF/MLX. A instalação completa adiciona o PyTorch para a GPU desta máquina, o que habilita treinamento, exportação, vídeo, modelos safetensors e mais recursos de geração de imagens. Ela baixa vários gigabytes (pelo menos 5 GB de espaço em disco) e reinicia o servidor. As conversas, os modelos e as configurações são mantidos. Isso pode levar alguns minutos.",
+          "Esta instalação leve executa modelos GGUF/MLX. A instalação completa adiciona o PyTorch para a GPU desta máquina, o que habilita treinamento, exportação, vídeo, modelos safetensors e mais recursos de geração de imagens. Ela baixa vários gigabytes (pelo menos 5 GB de espaço em disco) e reinicia o servidor. As conversas, os modelos e as configurações são mantidos. Isso pode levar alguns minutos.",
         confirmDescriptionCpu:
-          "Esta instalação somente chat executa modelos GGUF. Nenhuma GPU compatível foi encontrada nesta máquina, então a instalação completa adiciona o PyTorch para a CPU, o que habilita o treinamento na CPU. Treinar na CPU é muito mais lento do que na GPU. Ela precisa de pelo menos 5 GB de espaço em disco e reinicia o servidor. As conversas, os modelos e as configurações são mantidos. Isso pode levar alguns minutos.",
+          "Esta instalação leve executa modelos GGUF. Nenhuma GPU compatível foi encontrada nesta máquina, então a instalação completa adiciona o PyTorch para a CPU, o que habilita o treinamento na CPU. Treinar na CPU é muito mais lento do que na GPU. Ela precisa de pelo menos 5 GB de espaço em disco e reinicia o servidor. As conversas, os modelos e as configurações são mantidos. Isso pode levar alguns minutos.",
+        runCommand: "Feche o Unsloth e execute isto no computador em que ele está instalado:",
         confirmAction: "Atualizar",
         keywords:
           "full install upgrade tipo de instalação instalação completa atualizar somente chat chat only gguf add training treinamento treinar train fine-tune pytorch torch exportação vídeo geração de imagens safetensors",
@@ -3418,8 +3421,6 @@ export const ptBR = {
         confirmTitle: "Reparar esta instalação?",
         confirmDescription:
           "Para o servidor e executa o instalador novamente, que reinstala o PyTorch para a GPU desta máquina. As conversas e as configurações são mantidas. Isso pode levar alguns minutos.",
-        confirmDescriptionChatOnly:
-          "Para o servidor e executa o instalador novamente. Esta é uma instalação somente chat, então o instalador também a atualiza para a instalação completa com o PyTorch, vários gigabytes no total. As conversas e as configurações são mantidas. Isso pode levar alguns minutos.",
         confirmAction: "Reparar agora",
         recommendedTorch:
           "Reparo recomendado: esta instalação tem o PyTorch {torch}, anterior ao {managedTorch} gerenciado no qual as GPUs da série RTX 50 são compatíveis.",
@@ -7928,7 +7929,7 @@ export const ptBR = {
     checking: "Verificando...",
     installPrompt: "Para instalar o Unsloth, clique em Começar.",
     getStarted: "Começar",
-    chatOnly: "Somente chat: instalação menor, sem treinamento",
+    includeTraining: "Instalar também o treinamento (cerca de 5 GB). Você pode adicioná-lo depois.",
     installLocation: "Local de instalação:",
     changeLocation: "Alterar",
     useDefaultLocation: "Usar padrão",
@@ -7968,6 +7969,7 @@ export const ptBR = {
         "Baixando o PyTorch e suas bibliotecas para a GPU desta máquina. Isso pode levar vários minutos.",
       wontTakeLong: "Isso não vai demorar.",
       upgradeFailed: "Não foi possível atualizar para a instalação completa",
+      keepCurrent: "Continuar usando o Unsloth sem isso",
       updateFailed: "Falha na atualização",
     },
     closing: "Fechando o Unsloth Desktop...",
@@ -8226,6 +8228,7 @@ export const ptBR = {
       ram: "{size} GB de RAM",
       chat: "Chat",
       train: "Treinamento",
+      trainLater: "Treinamento (adicionar depois)",
       image: "Imagens",
       video: "Vídeo",
     },
@@ -8380,6 +8383,8 @@ export const ptBR = {
         "Uma etapa da comparação falhou; as mensagens restantes não foram enviadas.",
       queueProgress: "Mensagem {current} / {total}",
       queuePausedDescription: "Não foi possível enviar a próxima mensagem. Retome a fila para tentar novamente.",
+      messageNotSent: "Mensagem não enviada",
+      documentFailedDescription: "Não foi possível processar {name}. Você ainda pode enviar a mensagem sem esse arquivo.",
       messageNotQueued: "A mensagem não foi colocada na fila",
       messageNotQueuedDescription: "O chat ou as configurações mudaram. Envie-a novamente.",
       queueStartFailed: "Não foi possível iniciar a fila de mensagens",
@@ -9498,6 +9503,7 @@ export const ptBR = {
       noModels: "Nenhum modelo",
       ggufMlxOnly: "Este dispositivo executa apenas modelos GGUF e MLX.",
       ggufOnly: "Este dispositivo executa apenas modelos GGUF.",
+      needsFullInstall: "Esta instalação executa modelos GGUF. Modelos Safetensors precisam da instalação completa.",
     },
     connections: {
       fallbackName: "Provedor",
@@ -9645,6 +9651,9 @@ export const ptBR = {
       updating: "Atualizando…",
     },
     deleteImpact: {
+      localCounting: "Verificando quais arquivos pertencem a este modelo…",
+      localFiles: "Arquivos que serão excluídos: {count} ({size})",
+      localKept: "Não faz parte deste modelo e fica na pasta: {names}",
       namesPair: "{first} e {second}",
       namesMore: "{first}, {second} e mais {count}",
       blocked: "Estes são recursos compartilhados de que {models} ainda precisa, então ainda não podem ser removidos. Exclua esses modelos primeiro.",

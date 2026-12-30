@@ -51,7 +51,7 @@ test("Video has Create and Train, Train being Images' trainer", () => {
 test("Images and Audio close Train on an install that cannot train", () => {
   for (const page of [IMAGES, AUDIO]) {
     assert.match(page, /const trainBlocked = useTrainBlocked\(\);/);
-    assert.match(page, /apart: \{\s*\.\.\.TRAIN_TOOL,\s*blocked: trainBlocked,\s*onOpen:/);
+    assert.match(page, /apart: \{\s*\.\.\.TRAIN_TOOL,\s*blocked: trainBlocked,\s*needsPyTorch(?:: trainNeedsPyTorch)?,\s*onOpen:/);
   }
 });
 

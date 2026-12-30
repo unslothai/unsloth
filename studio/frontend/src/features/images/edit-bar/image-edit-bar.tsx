@@ -19,7 +19,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { ArrowUpIcon } from "lucide-react";
-import { type KeyboardEvent, type MouseEvent, type ReactNode, useEffect, useEffectEvent, useRef, useState } from "react";
+import { type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject, useEffect, useEffectEvent, useImperativeHandle, useRef, useState } from "react";
 
 import { ClearCornerCards } from "@/components/clear-corner-cards";
 import { holdMessage, placeEdit } from "@/components/image-viewer";
@@ -82,7 +82,7 @@ import {
 import { type EditDownload, type EditModelOffer, useEditDownload } from "./edit-download";
 import { type EditJob, fetchEditModel, keepCopy, setEditHost, startEdit, stopEdit, useEditJob } from "./edit-job";
 import { type EditModel, type EditSource, editRequest, maxReferences, useEditModels } from "./edit-models";
-import { EditModelOfferCard } from "./edit-offer";
+import { EditModelOffers } from "./edit-offer";
 import { type EditMode, useEditSession } from "./edit-session";
 
 const REFERENCE_SIDE = 2048;
@@ -320,10 +320,11 @@ function ModelMenu({
         </DropdownMenuRadioGroup>
         {groups.length === 0 &&
           (known ? (
-            <EditModelOfferCard title={needs ?? t("imageEdit.noModels")} onGet={onGet} />
+            <EditModelOffers title={needs ?? t("imageEdit.noModels")} models={models} onGet={onGet} />
           ) : (
             <p className="px-3 py-2 text-sm text-muted-foreground">{t("common.loading")}</p>
           ))}
+        {groups.length > 0 && known && <EditModelOffers title={null} models={models} onGet={onGet} />}
         {onOpenEditor && groups.length === 0 && known && (
           <DropdownMenuItem onClick={onOpenEditor} className="justify-center text-ui-12! text-muted-foreground!">
             {t("imageEdit.moreModels")}
@@ -373,14 +374,18 @@ export default function ImageEditBar({
   itemKey,
   title,
   editor,
+  promptRef,
   onOpenEditor,
   className,
+  style,
 }: {
   itemKey: string;
   title: string;
   editor: ViewerEditor;
+  promptRef: RefObject<string | null>;
   onOpenEditor?: () => void;
   className?: string;
+  style?: CSSProperties;
 }) {
   const t = useT();
   const session = useEditSession();
@@ -388,6 +393,7 @@ export default function ImageEditBar({
   const job = useEditJob((state) => state.job);
   const { models, model, known, pick } = useEditModels(job !== null);
   const [text, setText] = useState("");
+  useImperativeHandle(promptRef, () => text, [text]);
   const [references, setReferences] = useState<{ id: number; url: string }[]>([]);
   const download = useEditDownload((state) => state.now);
   const [modelsOpen, setModelsOpen] = useState(false);
@@ -790,6 +796,7 @@ export default function ImageEditBar({
   return (
     <div
       data-edit-bar=""
+      style={style}
       className={cn("pointer-events-none absolute inset-x-0 z-20 mx-auto flex max-w-172 flex-col items-center gap-2.5 px-3", className)}
     >
       <ClearCornerCards of="[data-edit-bar]" />

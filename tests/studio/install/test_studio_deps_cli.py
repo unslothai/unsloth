@@ -363,6 +363,13 @@ def test_a_non_studio_dependency_keeps_its_own_install_line(deps):
     assert "also missing: pyjwt" in output
 
 
+def test_a_missing_torch_in_a_light_install_names_the_full_install(deps, monkeypatch):
+    monkeypatch.setattr(deps, "_recorded_without_torch", lambda: True)
+    output = _remediation(deps, "torch", [])
+    assert "needs PyTorch, which this install does not have" in output
+    assert "pip install" not in output and "without --no-torch" in output
+
+
 def test_studio_only_guard_preserves_non_studio_failures(deps):
     deps._missing_studio_packages = lambda: ["pyjwt"]
     with pytest.raises(ModuleNotFoundError):

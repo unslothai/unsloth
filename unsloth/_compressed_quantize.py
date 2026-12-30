@@ -94,6 +94,32 @@ def linears_beside_the_text_model(model):
     ]
 
 
+TASK_CLASSES = (
+    "ForSequenceClassification",
+    "ForTokenClassification",
+    "ForQuestionAnswering",
+    "ForMultipleChoice",
+)
+
+
+def task_head(model):
+    import torch
+
+    if not type(model).__name__.endswith(TASK_CLASSES) or not hasattr(model, "named_children"):
+        return []
+    text = getattr(model, getattr(model, "base_model_prefix", None) or "", None)
+    return [
+        name
+        for name, part in model.named_children()
+        if any(isinstance(x, torch.nn.Linear) for x in part.modules())
+        and (
+            name in ("score", "classifier", "classification_head", "qa_outputs")
+            if text is None
+            else part is not text
+        )
+    ]
+
+
 def _ignored_layers(config, model, scheme):
     """Also ignores layers whose rows don't divide into the scheme's groups, else llm-compressor refuses export."""
     import torch
@@ -106,6 +132,7 @@ def _ignored_layers(config, model, scheme):
     except Exception:
         size = None
     ignore += _shards().own_linears(model)
+    ignore += [rf"re:{name}(?:\..*)?$" for name in task_head(model)]
     kept = lambda name: name in ignore or any(
         re.match(x[3:], name) for x in ignore if x.startswith("re:")
     )
@@ -807,6 +834,11 @@ def main():
     ap.add_argument("--num-calibration-samples", type = int, default = 512)
     ap.add_argument("--max-seq-length", type = int, default = 2048)
     ap.add_argument("--is-vlm", action = "store_true")
+    ap.add_argument(
+        "--classifier",
+        choices = [f"AutoModel{name}" for name in TASK_CLASSES],
+        help = "the auto class of a classifier: as a text model it would lose its head",
+    )
     ap.add_argument("--trust-remote-code", action = "store_true")
     ap.add_argument("--trust-remote-code-tokenizer", action = "store_true")
     ap.add_argument("--lora", default = "", help = "safetensors with the merged LoRA's factors")
@@ -877,7 +909,10 @@ def _export(args):
         auto_model, auto_proc = _VLMModel, AutoProcessor
     else:
         auto_model, auto_proc = AutoModelForCausalLM, AutoTokenizer
-    if _register_own_model(args.model):
+    if args.classifier:
+        import transformers
+        auto_model = getattr(transformers, args.classifier)
+    elif _register_own_model(args.model):
         auto_model, auto_proc = AutoModelForCausalLM, AutoTokenizer
 
     empty = _empty_model(args, auto_model)

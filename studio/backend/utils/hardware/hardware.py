@@ -25,6 +25,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Collection, Dict, Optional
 
 from . import gpu_sensors
+from .torch_facts import torch_facts, unloaded_torch
 
 logger = get_logger(__name__)
 
@@ -91,6 +92,20 @@ def owning_detection_epoch(epoch: Optional[int]):
         yield
     finally:
         _OWNING_EPOCH.value = previous
+
+
+_VERDICT_FROM_TORCH_FILES = False
+# detect_hardware(), a forced pass, always asks torch itself.
+_TORCH_FILES_MAY_ANSWER = False
+_confirm_thread: Optional[threading.Thread] = None
+
+
+def _torch_answers() -> bool:
+    """Loaded or refused, not half imported by another thread."""
+    spec = getattr(sys.modules.get("torch"), "__spec__", None)
+    if getattr(spec, "_initializing", False):
+        return False
+    return "torch" in sys.modules or TORCH_IMPORT_ERROR is not None
 
 
 def _discard_detection_locked() -> None:
@@ -840,7 +855,7 @@ def _reported_torch_label(published: Optional[str] = None) -> Optional[str]:
 
 def _torch_version_label() -> Optional[str]:
     try:
-        import torch
+        torch = torch_facts()
         return str(torch.__version__)
     except Exception:
         return None
@@ -1018,10 +1033,12 @@ def classify_torch_build(*, block_inventory: bool = False) -> Optional[str]:
         return None
     if _expected_cpu_flavor_was_chosen():
         return None
-    if not _has_torch():
+    torch = unloaded_torch()
+    if torch is None and not _has_torch():
         return _classification_from_disk_label()
     try:
-        import torch
+        if torch is None:
+            import torch
 
         # Check XPU too, or a recovered Intel host stays torch_cuda_unavailable.
         for _available in (
@@ -1166,7 +1183,7 @@ def _torch_reports_a_hip_runtime() -> bool:
             _installed_torch_markers_on_disk()["hip"]
         )
     try:
-        import torch
+        torch = torch_facts()
         if "+rocm" in str(getattr(torch, "__version__", "")).lower():
             return True
         return getattr(getattr(torch, "version", None), "hip", None) is not None
@@ -1183,9 +1200,7 @@ def _torch_reports_another_vendors_runtime() -> bool:
         _markers = _installed_torch_markers_on_disk()
         return bool(_markers["cuda"]) or bool(_markers["xpu"])
     try:
-        import torch
-
-        _version = getattr(torch, "version", None)
+        _version = getattr(torch_facts(), "version", None)
         # A ROCm build can set cuda too, so read hip first.
         if getattr(_version, "hip", None) is not None:
             return False
@@ -1275,7 +1290,7 @@ def _torch_reports_an_xpu_runtime() -> bool:
             _installed_torch_markers_on_disk()["xpu"]
         )
     try:
-        import torch
+        torch = torch_facts()
         if "+xpu" in str(getattr(torch, "__version__", "")).lower():
             return True
         return getattr(getattr(torch, "version", None), "xpu", None) is not None
@@ -1524,8 +1539,7 @@ def _cuda_device0_name() -> str:
 def _print_cuda_device_list(is_rocm: bool) -> None:
     """Indices are CUDA ordinals, matching `nvidia-smi -L` when no mask is set."""
     try:
-        import torch
-
+        torch = torch_facts()
         count = torch.cuda.device_count()
         if count <= 1:
             return
@@ -1608,7 +1622,7 @@ def detect_hardware() -> DeviceType:
 def ensure_hardware_detected(epoch: Optional[int] = None) -> DeviceType:
     """Never raises; failure records CPU chat-only. A spawner passes its `epoch`, as shutdown may retire it."""
     global DEVICE, CHAT_ONLY, CHAT_ONLY_REASON, CHAT_ONLY_DETAIL, DETECTION_GENERATION
-    global _REDETECTION_REQUESTED
+    global _REDETECTION_REQUESTED, _TORCH_FILES_MAY_ANSWER
     with _DETECT_LOCK:
         if epoch is None:
             # A nested read inside an owning scope belongs to that pass's epoch.
@@ -1617,10 +1631,11 @@ def ensure_hardware_detected(epoch: Optional[int] = None) -> DeviceType:
             epoch = current_detection_epoch()
         elif DEVICE is None and current_detection_epoch() != epoch:
             return DEVICE
-        produced_here = DEVICE is None
+        produced_here = DEVICE is None or (_VERDICT_FROM_TORCH_FILES and _torch_answers())
         if produced_here:
             # DEVICE and CHAT_ONLY are assigned before probes that can still fall back.
             DETECTION_COMPLETE.clear()
+            _TORCH_FILES_MAY_ANSWER = True
             try:
                 _detect_hardware_locked()
             except BaseException as exc:  # noqa: BLE001 - degrade, never 500 the health check
@@ -1629,6 +1644,8 @@ def ensure_hardware_detected(epoch: Optional[int] = None) -> DeviceType:
                 CHAT_ONLY = True
                 CHAT_ONLY_REASON = "detection_failed"
                 CHAT_ONLY_DETAIL = None
+            finally:
+                _TORCH_FILES_MAY_ANSWER = False
             # Bump only on a real pass: the orchestrator rebuilds curated defaults when this moves.
             DETECTION_GENERATION += 1
         if produced_here and current_detection_epoch() != epoch:
@@ -1679,7 +1696,7 @@ def _detect_hardware_locked() -> DeviceType:
     """Call only with _DETECT_LOCK held."""
     global DEVICE, CHAT_ONLY, CHAT_ONLY_REASON, CHAT_ONLY_DETAIL, IS_ROCM
     global _MLX_BLOCKERS_MEASURED, CHAT_ONLY_MISMATCH_VENDORS, _CPU_TRAINING_REASON
-    global _gfx_candidates_cache, _gfx_detect_epoch
+    global _gfx_candidates_cache, _gfx_detect_epoch, _VERDICT_FROM_TORCH_FILES
     CHAT_ONLY = True
     # Bumping the epoch stops an older ROCm probe from publishing.
     _gfx_detect_epoch += 1
@@ -1697,10 +1714,13 @@ def _detect_hardware_locked() -> DeviceType:
     IS_ROCM = False
 
     # Probe torch once per pass: a failed probe is expensive and a second can disagree.
-    torch_ok = _has_torch()
+    torch = unloaded_torch() if _TORCH_FILES_MAY_ANSWER else None
+    _VERDICT_FROM_TORCH_FILES = torch is not None
+    torch_ok = _VERDICT_FROM_TORCH_FILES or _has_torch()
 
     if torch_ok:
-        import torch
+        if torch is None:
+            import torch
 
         # A bare ZE mask can leak from other Intel tools, so it is not enough to prefer XPU.
         ze_mask = _ze_affinity_mask()
@@ -1710,7 +1730,8 @@ def _detect_hardware_locked() -> DeviceType:
         # Run cuInit off the GIL first: torch's probe holds it for the whole driver init.
         try:
             from utils.cuda_driver_prime import prime_cuda_driver
-            prime_cuda_driver(torch)
+            if not _VERDICT_FROM_TORCH_FILES:
+                prime_cuda_driver(torch)
         except Exception:  # noqa: BLE001 - never fatal (also loaded standalone, without the package)
             pass
         try:
@@ -1779,7 +1800,6 @@ def _detect_hardware_locked() -> DeviceType:
             return DEVICE
 
     if torch_ok:
-        import torch
         try:
             xpu_ok = hasattr(torch, "xpu") and torch.xpu.is_available()
         except Exception as e:
@@ -1882,9 +1902,32 @@ def get_device() -> DeviceType:
     return ensure_hardware_detected()
 
 
+def torch_was_asked() -> bool:
+    return DETECTION_COMPLETE.is_set() and not _VERDICT_FROM_TORCH_FILES
+
+
+def confirm_torch() -> None:
+    ensure_hardware_detected()
+    if _VERDICT_FROM_TORCH_FILES:
+        _has_torch()
+        ensure_hardware_detected()
+
+
+def confirming_torch() -> bool:
+    """Read before the verdict: once a started confirm has finished, the verdict read next is torch's own."""
+    return _confirm_thread is not None and _confirm_thread.is_alive()
+
+
+def confirm_torch_in_background() -> None:
+    global _confirm_thread
+    if (DEVICE is None or _VERDICT_FROM_TORCH_FILES) and not confirming_torch():
+        _confirm_thread = threading.Thread(target = confirm_torch, name = "confirm-torch", daemon = True)
+        _confirm_thread.start()
+
+
 def _torch_reports_a_usable_accelerator() -> bool:
     try:
-        import torch
+        torch = torch_facts()
         for probe in (
             getattr(getattr(torch, "cuda", None), "is_available", None),
             getattr(getattr(torch, "xpu", None), "is_available", None),
@@ -1981,10 +2024,26 @@ _WHEEL_LABEL_OTHER_VENDOR_RE = re.compile(r"\+[a-z]*(?:cu\d|xpu)")
 def _intel_xpu_pin_hint(vendors: "set[str]") -> str:
     if vendors != {"intel"} or platform.system() != "Linux":
         return ""
+    blocker = _intel_xpu_auto_route_blocker()
+    if not blocker:
+        return ""
     return (
-        "On Linux the Unsloth installer installs the Intel XPU build only when asked: re-run "
-        "it with UNSLOTH_TORCH_INDEX_FAMILY=xpu set."
+        f"The Unsloth installer keeps the CPU build while {blocker} is set: unset it and use "
+        "Repair installation in Settings in the desktop app, or re-run the installer with "
+        "UNSLOTH_TORCH_INDEX_FAMILY=xpu set."
     )
+
+
+def _intel_xpu_auto_route_blocker() -> str:
+    if os.environ.get("UNSLOTH_DISABLE_XPU_AUTO", "0") == "1":
+        return "UNSLOTH_DISABLE_XPU_AUTO"
+    if os.environ.get("UNSLOTH_ROCM_GFX_ARCH"):
+        return "UNSLOTH_ROCM_GFX_ARCH"
+    # Level Zero reads an empty or "default" mask as unset.
+    if os.environ.get("ZE_AFFINITY_MASK", "default") not in ("", "default"):
+        return "ZE_AFFINITY_MASK"
+    names = ("ONEAPI_DEVICE_SELECTOR", "SYCL_DEVICE_FILTER", "SYCL_DEVICE_ALLOWLIST")
+    return next((name for name in names if name in os.environ), "")
 
 
 def _amd_permission_hint_for_mismatch(
@@ -2154,8 +2213,7 @@ def export_capability() -> dict:
         message = (
             f"Export on this Mac needs MLX, which requires {blocker}."
             if blocker
-            else "This install was set up without the training stack (--no-torch), so export is "
-            "disabled. Reinstall Unsloth Studio without --no-torch to enable export."
+            else _torch_required_for("Export")
         )
     elif is_apple_silicon():
         reason = "mlx_unavailable"
@@ -2173,7 +2231,7 @@ def export_capability() -> dict:
         # Before _has_torch(), which reads a broken wheel as absent and re-runs its slow import.
         reason = verdict[0]
         message = _gpu_present_but_unusable_message("export", verdict)
-    elif not _has_torch():
+    elif unloaded_torch() is None and not _has_torch():
         reason = "pytorch_not_installed"
         message = (
             "PyTorch is not installed. Model export requires PyTorch with a supported accelerator "
@@ -2212,10 +2270,10 @@ def _video_cpu_opt_in() -> bool:
         return False
 
 
-_VIDEO_NO_TORCH_INSTALL_MESSAGE = (
-    "This install was set up without PyTorch (--no-torch), so video generation is disabled. "
-    "Reinstall Unsloth Studio without --no-torch to enable it."
-)
+def _torch_required_for(feature: str) -> str:
+    # Lazy: this module is also loaded on its own, without the backend's packages.
+    from core.inference.torch_free import torch_required_for
+    return torch_required_for(feature)
 
 
 def video_capability() -> dict:
@@ -2278,7 +2336,7 @@ def _video_capability_verdict() -> dict:
         elif not _has_torch():
             reason = "pytorch_not_installed"
             message = (
-                _VIDEO_NO_TORCH_INSTALL_MESSAGE
+                _torch_required_for("Video generation")
                 if _installed_without_torch()
                 else "PyTorch is not installed. Video generation on Apple Silicon requires PyTorch "
                 "with Metal (MPS) support. Install PyTorch to enable video generation."
@@ -2304,7 +2362,7 @@ def _video_capability_verdict() -> dict:
     elif _gpu_present_but_unusable_message("video generation", verdict) is not None:
         reason = verdict[0]
         message = _gpu_present_but_unusable_message("video generation", verdict)
-    elif not _has_torch():
+    elif unloaded_torch() is None and not _has_torch():
         # Keep this reason without torch: "no_accelerator" would let the CPU opt-in admit the host.
         reason = "pytorch_not_installed"
         if verdict[0] == "no_torch" and trains_on_cpu("no_torch"):
@@ -2313,7 +2371,7 @@ def _video_capability_verdict() -> dict:
                 "was found on this host."
             )
         elif _installed_without_torch():
-            message = _VIDEO_NO_TORCH_INSTALL_MESSAGE
+            message = _torch_required_for("Video generation")
         else:
             message = (
                 "PyTorch is not installed. Video generation requires PyTorch with an NVIDIA, AMD or "
@@ -2361,11 +2419,17 @@ def _collect_garbage() -> None:
 
 
 def clear_gpu_cache():
+    from .lost_card import card_lost
+
+    if card_lost():
+        return
     _collect_garbage()
 
     device = get_device()
 
     if device == DeviceType.CUDA:
+        if "torch" not in sys.modules:
+            return
         import torch
 
         # Sync only if memory is reserved, as synchronize creates a permanent context. Unwrapped so faults propagate.
@@ -2880,14 +2944,22 @@ def get_gpu_memory_info() -> Dict[str, Any]:
 
     if device == DeviceType.CUDA:
         try:
-            import torch
+            if unloaded_torch() is None:
+                import torch
 
-            idx = torch.cuda.current_device()
-            props = torch.cuda.get_device_properties(idx)
+                idx = torch.cuda.current_device()
+                props = torch.cuda.get_device_properties(idx)
+                allocated = torch.cuda.memory_allocated(idx)
+                reserved = torch.cuda.memory_reserved(idx)
+            else:
+                from . import nvidia
 
+                idx = allocated = reserved = 0
+                _bus, integrated, total, name = nvidia.get_cuda_device_info()[0]
+                props = types.SimpleNamespace(
+                    name = name, total_memory = total, is_integrated = integrated
+                )
             total = props.total_memory
-            allocated = torch.cuda.memory_allocated(idx)
-            reserved = torch.cuda.memory_reserved(idx)
 
             # mem_get_info pins a context and, on Windows ROCm, misses other processes, so try telemetry first.
             driver_total_needed = _rocm_props_total_is_carve_out(props)
@@ -3052,8 +3124,7 @@ def get_package_versions() -> Dict[str, Optional[str]]:
             versions[name] = None
 
     try:
-        import torch
-
+        torch = torch_facts()
         versions["cuda"] = getattr(torch.version, "cuda", None)
         versions["rocm"] = getattr(torch.version, "hip", None)
         # Isolated: a broken Intel runtime must not blank the cuda/rocm versions.
@@ -3074,7 +3145,7 @@ def get_package_versions() -> Dict[str, Optional[str]]:
 def _torch_get_device_module():
     device = get_device()
     try:
-        import torch
+        torch = torch_facts()
     except Exception as e:  # noqa: BLE001 - no torch is an answer, not a fault
         logger.debug("torch is not importable: %s", e)
         return None, None
@@ -3116,7 +3187,13 @@ def rocm_windows_free_is_untrusted() -> bool:
 _WDDM_OTHERS_COVERED_BYTES = 1536 * 1024 * 1024
 
 
-def _without_other_programs(mod: Any, device: Any, free_bytes: int, total_bytes: int) -> int:
+def _without_other_programs(
+    mod: Any,
+    device: Any,
+    free_bytes: int,
+    total_bytes: int,
+    covered_bytes: int = _WDDM_OTHERS_COVERED_BYTES,
+) -> int:
     """WDDM CUDA only: free_bytes less what other processes hold beyond the covered part."""
     if IS_ROCM or getattr(mod, "__name__", "torch.cuda") != "torch.cuda":
         return free_bytes
@@ -3132,7 +3209,7 @@ def _without_other_programs(mod: Any, device: Any, free_bytes: int, total_bytes:
         return free_bytes
     if whole_card is None:
         return free_bytes
-    return min(free_bytes, whole_card + _WDDM_OTHERS_COVERED_BYTES)
+    return min(free_bytes, whole_card + covered_bytes)
 
 
 def other_programs_bytes(device: Any = None) -> int:
@@ -3157,8 +3234,13 @@ def linux_staying_bytes(loaded_servers: Callable[[], Collection[int]]) -> Option
     return staying_bytes(props, rocm = IS_ROCM, loaded_servers = loaded_servers())
 
 
-def trusted_mem_get_info(device: Any = None, *, module: Any = None) -> tuple[int, int]:
-    """Caps ROCm free over-report; blind to other processes on Windows ROCm."""
+def trusted_mem_get_info(
+    device: Any = None,
+    *,
+    module: Any = None,
+    covered_bytes: int = _WDDM_OTHERS_COVERED_BYTES,
+) -> tuple[int, int]:
+    """Caps ROCm free over-report; blind to other processes on Windows ROCm. ``covered_bytes=0``: no planner reserve."""
     import torch
 
     mod = module if module is not None else torch.cuda
@@ -3168,7 +3250,10 @@ def trusted_mem_get_info(device: Any = None, *, module: Any = None) -> tuple[int
     if kernel_free_mib is not None:
         free_bytes = min(free_bytes, kernel_free_mib * 1024 * 1024)
     if not rocm_windows_free_is_untrusted():
-        return _without_other_programs(mod, device, free_bytes, total_bytes), total_bytes
+        return (
+            _without_other_programs(mod, device, free_bytes, total_bytes, covered_bytes),
+            total_bytes,
+        )
     try:
         reserved = int(mod.memory_reserved() if device is None else mod.memory_reserved(device))
     except Exception as e:
@@ -3271,8 +3356,8 @@ def _torch_get_device_inventory(device_indices: list[int]) -> list[Dict[str, Any
     torch_mod = sys.modules.get("torch")
     if (
         backend == "cuda"
-        and mod is getattr(torch_mod, "cuda", None)
         and not IS_ROCM
+        and (torch_mod is None or mod is getattr(torch_mod, "cuda", None))
         and not getattr(getattr(torch_mod, "version", None), "hip", None)
     ):
         from utils.hardware import nvidia
@@ -3359,6 +3444,23 @@ def _torch_get_per_device_info(device_indices: list[int]) -> list[Dict[str, Any]
         return []
 
     device = get_device()
+    if device == DeviceType.CUDA and unloaded_torch() is not None:
+        from . import nvidia
+
+        cards = nvidia.get_cuda_device_info() or []
+        memory = nvidia.cuda_memory_by_ordinal(len(cards))
+        if all(cards[o] for o in memory) and len(memory) >= len(device_indices):
+            return [
+                {
+                    "index": phys_idx,
+                    "visible_ordinal": ordinal,
+                    "name": cards[ordinal][3],
+                    "total_gb": round(total / (1024**3), 2),
+                    "used_gb": round((total - free) / (1024**3), 2),
+                }
+                for ordinal, phys_idx in enumerate(device_indices)
+                for free, total in [memory[ordinal]]
+            ]
     _win_rocm = rocm_windows_free_is_untrusted()
     cuda_memory: dict[int, tuple[int, int]] = {}
     if device == DeviceType.CUDA and not IS_ROCM and hasattr(mod, "mem_get_info"):
@@ -7722,6 +7824,10 @@ def estimate_required_model_memory_gb(
     arch = extract_arch_config(config) if config is not None else None
 
     if arch is not None:
+        if arch.whisper_decoder_layers and training_method == "qlora":
+            # The trainer always loads Whisper in 16-bit.
+            training_method = vram_config.training_method = "lora"
+            load_in_4bit = vram_config.load_in_4bit = False
         # LoRA on fp8/ModelOpt keeps stored weights; Core drops 4-bit except on block fp8, which it converts to NF4.
         method = None
         if training_method == "lora" and _prequantized_bnb_4bit(
@@ -7879,8 +7985,7 @@ def _torch_ordinal_physical_ids(device_count: int) -> Optional[list[int]]:
 def rocm_ordinals_without_torch_kernels() -> set[int]:
     """Use torch's presented arch even under HSA_OVERRIDE_GFX_VERSION (#7624)."""
     try:
-        import torch
-
+        torch = torch_facts()
         if not (
             getattr(torch.version, "hip", None) is not None
             or "rocm" in getattr(torch, "__version__", "").lower()
@@ -9307,8 +9412,7 @@ def get_visible_gpu_count() -> int:
         return _visible_gpu_count
 
     try:
-        import torch
-        _visible_gpu_count = torch.cuda.device_count()
+        _visible_gpu_count = torch_facts().cuda.device_count()
     except Exception:
         _visible_gpu_count = get_physical_gpu_count()
 

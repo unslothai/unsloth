@@ -64,7 +64,9 @@ export interface CachedGgufRepo {
   task?: string | null;
   audio_type?: string | null;
   audio_workflows?: string[] | null;
+  audio_tools?: string[] | null;
   umbrella_folder?: boolean;
+  has_unfinished_variant?: boolean;
   tags?: string[];
   library_name?: string | null;
 }
@@ -89,6 +91,7 @@ export interface CachedModelRepo {
   task?: string | null;
   audio_type?: string | null;
   audio_workflows?: string[] | null;
+  audio_tools?: string[] | null;
   tags?: string[];
   library_name?: string | null;
   quant_method?: string | null;
@@ -129,6 +132,7 @@ export interface LocalModelInfo {
   task?: string | null;
   audio_type?: string | null;
   audio_workflows?: string[] | null;
+  audio_tools?: string[] | null;
   tags?: string[];
   library_name?: string | null;
   quant_method?: string | null;
@@ -208,6 +212,7 @@ export interface GgufVariantDetail {
   estimated_resident_gb?: number | null;
   /** Included in `size_bytes`; 0 when none or on an older backend. */
   lookup_table_bytes?: number;
+  task_default?: boolean;
   pending_drafter_filename?: string | null;
   pending_drafter_size_bytes?: number;
   download_remaining_bytes?: number | null;
@@ -220,6 +225,7 @@ export interface GgufVariantDetail {
   cleanable?: boolean;
   /** Variants sharing this key share one companion download footprint. */
   dependency_key?: string | null;
+  audio_tools?: string[] | null;
   engram_precision?: string | null;
   engram_ready?: string[];
 }
@@ -237,6 +243,7 @@ export interface GgufVariantsResponse {
   variants: GgufVariantDetail[];
   has_vision: boolean;
   default_variant: string | null;
+  audio_tool_variants?: Record<string, string> | null;
   dependencies_resolved?: boolean;
   variant_format?: string | null;
   /** Most precise first. */
@@ -534,15 +541,38 @@ export async function deleteUploadedDataset(id: string): Promise<void> {
   bumpInventoryVersion();
 }
 
-export async function deleteLocalModel(path: string, id?: string): Promise<void> {
+/** What `deleteLocalModel` with the same arguments removes, and what it leaves in the folder. */
+export interface LocalDeletePlan {
+  file_count: number;
+  size_bytes: number;
+  kept: string[];
+  kept_count: number;
+  refusal: string | null;
+}
+
+export async function fetchLocalDeletePlan(path: string, id?: string): Promise<LocalDeletePlan> {
+  const response = await authFetch("/api/hub/local/delete-plan", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ path, id }),
+  });
+  return parseJsonOrThrow<LocalDeletePlan>(response);
+}
+
+/** What stayed in the folder; an Ollama tag answers neither. */
+export type LocalDeleteResult = Partial<Pick<LocalDeletePlan, "kept" | "kept_count">>;
+
+/** `id`: an `inventory_id` deletes one format of a folder that holds two. */
+export async function deleteLocalModel(path: string, id?: string): Promise<LocalDeleteResult> {
   const response = await authFetch("/api/hub/local/delete", {
     method: "DELETE",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ path, id }),
   });
   try {
-    await throwIfNotOk(response);
+    const result = await parseJsonOrThrow<LocalDeleteResult>(response);
     bumpInventoryVersion();
+    return result ?? {};
   } finally {
     invalidateGgufVariantsCache(path);
   }
