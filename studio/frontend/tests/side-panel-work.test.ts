@@ -47,6 +47,7 @@ function studio() {
   const boxes = new Map<string, Props>();
   const inputs = new Map<string, Props>();
   const near = new Map<string, (near: boolean) => void>();
+  const failing = new Set<string>();
   let replying: string[] = [];
   const stamps: Record<string, string> = Object.fromEntries(paths.map((path) => [path, "same"]));
   const project = create<{ projectId: string | null; turns: number }>(() => ({ projectId: "p", turns: 0 }));
@@ -113,7 +114,11 @@ function studio() {
       "./chat-files-menu": {
         useFilesProjectId: () => "p",
         useFilesProjectTurns: () => project((state) => state.turns),
-        readProjectDiff: async (_: string, path: string) => (asked.push(`diff:${path}`), { diff: "", binary: false, truncated: false }),
+        readProjectDiff: async (_: string, path: string) => {
+          asked.push(`diff:${path}`);
+          if (failing.has(path)) throw new Error("busy");
+          return { diff: "", binary: false, truncated: false };
+        },
       },
       "./folder-chooser": {},
       "./edits": {},
@@ -136,7 +141,7 @@ function studio() {
       });
   };
   return {
-    asked, drawn, boxes, inputs, near, stamps, load, settle,
+    asked, drawn, boxes, inputs, near, failing, stamps, load, settle,
     show: (page: react.ReactNode) => settle(() => root.render(page)),
     reread: () => settle(() => project.setState((state) => ({ turns: state.turns + 1 }))),
     poll: () => settle(() => {
@@ -200,6 +205,16 @@ test("a diff far away is asked for again only if its file changed, one in view a
   delete page.stamps["f9.py"];
   await page.reread();
   assert.ok(diffs().includes("diff:f9.py"), "without a stamp it is asked for as before");
+  page.stamps["f5.py"] = "changed again";
+  page.failing.add("f5.py");
+  await page.reread();
+  page.failing.clear();
+  page.clear();
+  await page.reread();
+  assert.ok(diffs().includes("diff:f5.py"), "one that could not be read is asked for again");
+  page.clear();
+  await page.reread();
+  assert.ok(!diffs().includes("diff:f5.py"));
 });
 
 test("two views of one repository share each question, and the end of a reply elsewhere is seen", async () => {

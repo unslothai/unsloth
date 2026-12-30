@@ -540,7 +540,7 @@ def _status(repo: Repo) -> _Status:
                 if rest not in found.files:
                     found.new.add(rest)
                 found.files[rest] = "untracked"
-                found.before[rest] = ""
+                found.before.setdefault(rest, "")
         elif kind == "1":
             fields = rest.split(" ", 7)
             found.files[fields[7]] = project_files.change_status(fields[0].replace(".", " "))
@@ -599,10 +599,12 @@ def _stamps(repo: Repo, status: _Status) -> dict[str, str]:
             return "gone"
         return f"{now.st_mode} {now.st_size} {now.st_mtime_ns} {now.st_ctime_ns} {now.st_ino}"
 
-    # A new file is shown as renamed from a deleted one, and attributes change how files compare.
-    deleted = [
+    # Deleted and new files decide renames, and attributes change how files compare.
+    renames = [
         f"{path} {was}" for path, was in status.before.items() if status.files[path] == "deleted"
     ]
+    if renames:
+        renames += [on_disk(path) for path in status.new if status.files[path] != "untracked"]
     attributes = [
         on_disk(path)
         for path in {".gitattributes", *status.files}
@@ -612,7 +614,7 @@ def _stamps(repo: Repo, status: _Status) -> dict[str, str]:
     for path, was in list(status.before.items())[: project_files.CHANGES_MAX]:
         parts = [status.files[path], was, on_disk(path), *sorted(attributes)]
         if path in status.new:
-            parts += deleted
+            parts += renames
         found = hashlib.blake2b(_packed(parts), digest_size = 8).hexdigest()
         with suppress(UnicodeEncodeError):
             path.encode()

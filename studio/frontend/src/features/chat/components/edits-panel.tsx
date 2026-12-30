@@ -49,6 +49,7 @@ import {
   type RefObject,
   createContext,
   memo,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -221,7 +222,7 @@ type Asked = {
 const AskedContext = createContext<Asked>({ refresh: "", settled: false });
 
 /** The refresh a diff is read for: at once while near; far away only for a file that changed. */
-function useDiffRefresh(path: string, near: boolean): string {
+function useDiffRefresh(path: string, near: boolean) {
   const { refresh, settled, stamps } = useContext(AskedContext);
   const stamp = stamps?.[path];
   // The stamp is from before the diff is asked for, so a later change never passes for a known one.
@@ -234,7 +235,11 @@ function useDiffRefresh(path: string, near: boolean): string {
         : { refresh, checked: refresh, stamp },
     );
   }
-  return read.refresh;
+  const forget = useCallback(
+    () => setRead((last) => ({ ...last, stamp: undefined })),
+    [],
+  );
+  return { refresh: read.refresh, forget };
 }
 
 /** Draws nothing until first near. */
@@ -247,12 +252,12 @@ function WhenNear({
   path: string;
   watch: WatchNear;
   height: number;
-  children: (refresh: string) => ReactNode;
+  children: (asked: ReturnType<typeof useDiffRefresh>) => ReactNode;
 }) {
   const [near, setNear] = useState(false);
   const [seen, setSeen] = useState(false);
   if (near && !seen) setSeen(true);
-  const refresh = useDiffRefresh(path, near);
+  const asked = useDiffRefresh(path, near);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!ref.current) return;
@@ -260,7 +265,7 @@ function WhenNear({
   }, [watch]);
   return (
     <div ref={ref} style={seen ? undefined : { height }}>
-      {seen ? children(refresh) : null}
+      {seen ? children(asked) : null}
     </div>
   );
 }
@@ -303,12 +308,15 @@ const FileDiff = memo(function FileDiff({
   file,
   scope,
   refresh,
+  onFailed,
   on,
 }: {
   projectId: string | null;
   file: ChangedFile;
   scope: Scope;
   refresh: string;
+  /** Has the next refresh read it again, although the file is the same. */
+  onFailed: () => void;
   on: RefObject<RowActions>;
 }) {
   const t = useT();
@@ -329,11 +337,13 @@ const FileDiff = memo(function FileDiff({
           last && last !== "failed" && shallow(last, read) ? last : read,
         ),
       () => {
-        if (!controller.signal.aborted) setFetched("failed");
+        if (controller.signal.aborted) return;
+        setFetched("failed");
+        onFailed();
       },
     );
     return () => controller.abort();
-  }, [projectId, path, folder, refresh, again]);
+  }, [projectId, path, folder, refresh, again, onFailed]);
   const diff =
     known ?? (fetched && fetched !== "failed" ? fetched.diff : undefined);
 
@@ -600,12 +610,13 @@ const FileSection = memo(function FileSection({
             Math.min(file.added + file.removed + 6, MAX_INLINE_LINES) * ROW_PX
           }
         >
-          {(refresh) => (
+          {({ refresh, forget }) => (
             <FileDiff
               projectId={projectId}
               file={file}
               scope={scope}
               refresh={ofCommit(scope) ? "" : refresh}
+              onFailed={forget}
               on={on}
             />
           )}

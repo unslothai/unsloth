@@ -42,6 +42,7 @@ function openStudio(folders: Record<string, Folder>) {
       return [own.value, set];
     },
     useRef: (current: unknown) => slot(() => ({ current })).value,
+    useCallback: (run: unknown) => run,
     useMemo: (make: () => unknown, deps: unknown[]) => {
       const own = slot(make);
       if (own.deps && !same(own.deps, deps)) own.value = make();

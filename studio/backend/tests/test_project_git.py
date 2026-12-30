@@ -208,6 +208,29 @@ def test_a_stamp_changes_with_the_diff_of_its_file_and_only_then(repo):
     assert now["b.txt"] != before["b.txt"]
 
 
+def test_a_stamp_changes_when_only_another_file_or_a_commit_moves_the_diff(repo):
+    def seen(path):
+        (stamps,) = repo.sees("stamps")
+        return stamps[path], project_git.project_files.git_file_diff(repo.path, path)["diff"]
+
+    lines = [f"line {n}\n" for n in range(40)]
+    repo.save("Long", old_txt = "".join(lines), kept_txt = "kept")
+    (repo.root / "old.txt").unlink()
+    repo.stage(new_txt = "".join(lines[:30]))
+    before = seen("new.txt")
+    repo.stage(better_txt = "".join(lines))
+    now = seen("new.txt")
+    assert "rename from" in before[1] and "rename from" not in now[1]
+    assert now[0] != before[0]
+
+    repo.git("rm -q --cached kept.txt")
+    before = seen("kept.txt")
+    repo.git("commit -qm Untracked")
+    now = seen("kept.txt")
+    assert now[1] != before[1]
+    assert now[0] != before[0]
+
+
 def test_a_commit_of_everything_leaves_private_and_large_files(repo, monkeypatch):
     monkeypatch.setattr(project_git, "LARGE_FILE_BYTES", 100)
     secret = [".env", ".env.local", "deep/id_rsa", "server.pem"]
