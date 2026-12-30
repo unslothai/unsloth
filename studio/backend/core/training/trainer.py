@@ -4184,7 +4184,6 @@ class UnslothTrainer:
                         "PyAV. Install an FFmpeg full-shared build, or install both."
                     )
             if self._audio_type in ("snac", "bicodec"):
-                # Decided once, so the eval split reads like the train split.
                 self._name_speaker_zero = has_speaker_besides_zero(dataset, custom_format_mapping)
             if self._audio_type == "csm":
                 processed = self._preprocess_csm_dataset(dataset, custom_format_mapping)

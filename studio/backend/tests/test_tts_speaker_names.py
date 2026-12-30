@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Which speakers Orpheus and Spark-TTS training text names, from the dataset file to the rows."""
-
 import sys
 import types
 from unittest.mock import MagicMock
@@ -77,7 +75,6 @@ def texts(request, audio_trainer, monkeypatch, tmp_path):  # noqa: F811
 
     def write(name, speakers):
         table = {"text": ["hi"] * len(speakers), "audio": [{"path": str(clip)}] * len(speakers)}
-        # Not through pandas, which would turn NaN into null.
         table["source"] = pa.array(speakers, from_pandas = False)
         pq.write_table(pa.table(table), tmp_path / name)
         return [str(tmp_path / name)]
