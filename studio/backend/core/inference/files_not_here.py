@@ -65,7 +65,6 @@ def weights_missing(repos: Iterable[Optional[str]], components: Iterable[str]) -
 
 
 def _weights_here(repos: Iterable[Optional[str]], components: Iterable[str]) -> bool:
-    """Whether any cached copy of the model has the weights of every component."""
     from .diffusion import _transformer_folder_complete
     return any(
         all(_has_weights(copy / name, _transformer_folder_complete) for name in components)
@@ -88,7 +87,6 @@ def _copies(repos: Iterable[Optional[str]]) -> list[Path]:
 
 
 def refused(exc: BaseException) -> bool:
-    """The Hub answered that the file does not exist or may not be read."""
     return hub_reachability._status(exc) in (401, 403, 404)
 
 
@@ -97,7 +95,6 @@ def copy_is_whole(
     skip: Iterable[str],
     revision: Optional[str] = None,
 ) -> Optional[bool]:
-    """Whether a cached copy has every component but ``skip``. None: one has no index to judge by."""
     from .diffusion_families import local_pipeline_components_are_complete
 
     copies = [copy for copy in _copies(repos) if revision in (None, copy.name)]
@@ -118,8 +115,7 @@ def fetch_denoiser_or_stop(
     repos: Iterable[Optional[str]],
     components: Iterable[str],
 ) -> None:
-    """``fetch`` gives back its error. A load without that file takes the full weights and downloads them after the
-    unload, so while a model is loaded and they are not here: one more try, then the load stops."""
+    """Retry a non-refused failure once, then raise, while a loaded model lacks the full weights: a load unloads it first."""
     failed = fetch()
     if failed is None or refused(failed) or not loaded() or _weights_here(repos, components):
         return

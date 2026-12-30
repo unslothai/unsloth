@@ -13222,7 +13222,6 @@ class VideoBackend:
         scheme: Optional[str] = None,
         on_fallback: Optional[Callable[[Any, str], None]] = None,
     ) -> Optional[Exception]:
-        """The error of a source that none of its files could be fetched for, a failed download before a refusal."""
         failed: Optional[Exception] = None
         cancel = cancel_event if cancel_event is not None else self._cancel_event
         from core.inference.diffusion_prequant import (
@@ -14956,7 +14955,7 @@ class VideoBackend:
             def _fetch_or_try_again(name: str, event: threading.Event) -> str:
                 try:
                     return _fetch(name, event)
-                except Exception:  # noqa: BLE001 -- the pull after the unload was the second try
+                except Exception:  # noqa: BLE001
                     if event.is_set() or cancel.is_set() or self._state is None:
                         raise
                     return _fetch(name, event)

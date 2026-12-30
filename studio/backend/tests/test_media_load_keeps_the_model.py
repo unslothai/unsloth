@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A download that fails stops the load while the loaded model is still there: a load that goes on downloads after the unload."""
-
 from __future__ import annotations
 
 import json
@@ -123,7 +121,6 @@ def test_an_older_copy_does_not_stand_in_for_the_pinned_one(hub):
     hub.failures = {WEIGHTS: 9}
     with pytest.raises(httpx.HTTPStatusError):
         _pull(_video(), fetch_repo = MIRROR, revision = NEW)
-    # Without a pinned commit the load may open that copy.
     assert _pull(_video(), fetch_repo = MIRROR) is None
 
 
@@ -134,9 +131,7 @@ def test_an_older_copy_does_not_stand_in_for_the_pinned_one(hub):
         ([], 429, True),
         ([name for name in FILES if name != WEIGHTS], 503, True),
         (list(FILES), 503, False),
-        # A copy without an index cannot be judged.
         (["transformer/config.json"], 503, False),
-        # An answer: the load reads the base under its other name.
         ([], 404, False),
     ],
 )
