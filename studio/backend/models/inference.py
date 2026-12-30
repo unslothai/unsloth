@@ -8496,6 +8496,7 @@ class AudioSearchResponse(BaseModel):
 
     models: List[AudioCatalogModel] = Field(default_factory = list)
     pending: int = 0
+    complete: bool = True
 
 
 class AudioGalleryListResponse(BaseModel):

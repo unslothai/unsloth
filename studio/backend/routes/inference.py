@@ -11196,11 +11196,17 @@ async def _reap_exited_workers() -> None:
 
 
 async def _route_to_extra_slot(
-    requested: Optional[str], touch: bool = True
+    requested: Optional[str],
+    touch: bool = True,
+    workflow: Optional[str] = None,
 ) -> Optional[_ExtraSlot]:
     """Routes to the kept model serving the requested name, if any; the primary wins a tie."""
     await _reap_exited_workers()
-    return await model_slots.route(requested, _loaded_satisfies, touch)
+
+    def satisfies(name: str) -> bool:
+        return _loaded_satisfies(name) and not _loaded_file_does_other_work(name, workflow)
+
+    return await model_slots.route(requested, satisfies if workflow else _loaded_satisfies, touch)
 
 
 def _model_key(request: LoadRequest) -> str:
@@ -11715,10 +11721,13 @@ def _target_audio_workflows(target_id: str, speech_type: Optional[str]) -> list[
         voiceless = (
             model is not None and model.family in VOICES_BESIDE and "speak" not in model.workflows
         )
-        if voiceless and not hf_env_offline():
-            model = resolve(target_id) or model
     except Exception:  # noqa: BLE001 - unreadable from the cache: it runs nothing
         return []
+    if voiceless and not hf_env_offline():
+        try:
+            model = resolve(target_id) or model
+        except Exception:  # noqa: BLE001
+            pass
     return list(model.workflows) if model is not None else []
 
 
@@ -13792,24 +13801,36 @@ def _refuse_audio_cpp_asr(requested_model: Optional[str]) -> None:
         raise HTTPException(status_code = 400, detail = message)
 
 
-def _audio_cpp_switch_target(requested_model: Optional[str], for_audio: bool) -> Optional[tuple]:
+def _audio_cpp_switch_target(
+    requested_model: Optional[str], workflow: Optional[str]
+) -> Optional[tuple]:
     """HF cache only: the local index can't key umbrella ids, and llama-server must not get audio.cpp GGUFs."""
     from core.inference import audio_cpp_files
-    from core.inference.audio_cpp_models import parse_identifier, resolve, split_variant_ref
+    from core.inference.audio_cpp_models import (
+        is_chat_by_name,
+        parse_identifier,
+        resolve,
+        split_variant_ref,
+    )
     from core.inference.audio_cpp_server import model_runtime_problem
 
     if not isinstance(requested_model, str):
         return None
     base, named = split_variant_ref(requested_model)
-    if parse_identifier(base) is None:
+    ref = parse_identifier(base)
+    if ref is None:
         return None
     try:
         model = resolve(requested_model, network = False)
     except Exception:  # noqa: BLE001 - not resolvable from the cache: not a switch target
         return None
-    if model is not None and model.others and not named and not for_audio:
-        return None
-    _refuse_audio_cpp_asr(requested_model)
+    if model is not None and not (named or ref.variant_hint):
+        if is_chat_by_name(model, requested_model) and not workflow:
+            return None
+        if workflow:
+            model = audio_cpp_files.file_for(model, workflow)
+    if model is None or model.audio_type is None:
+        _refuse_audio_cpp_asr(requested_model)
     if model is None or model.audio_type is None or not audio_cpp_files.is_downloaded(model):
         return None
     # Refuse before the switch evicts the resident model.
@@ -13819,6 +13840,46 @@ def _audio_cpp_switch_target(requested_model: Optional[str], for_audio: bool) ->
         raise problem_http_exception(problem, model)
     # A short cache-only key such as F16 can name another model in the Hub's full listing.
     return (model.id, model.variant.key, model.id, False, model.exact_file)
+
+
+def _chat_variant(model) -> Optional[str]:
+    from core.inference.local_model_resolver import local_gguf_files
+    from hub.services.models.catalog_classification import _arch_to_task
+    from hub.utils.gguf_plan import is_companion_gguf_path
+    from utils.models.gguf_metadata import read_gguf_architecture
+    from utils.models.model_config import _pick_best_gguf
+
+    if model.folder:
+        return None
+    others = {f.path for f in model.others if not is_companion_gguf_path(f.path)}
+    chats = {}
+    for variant, name, path in local_gguf_files(model.repo_id) if others else ():
+        arch = read_gguf_architecture(path) if name in others else None
+        if arch and _arch_to_task(arch, (name,)) == "text-generation":
+            chats[name] = variant
+    return chats[_pick_best_gguf(list(chats)) or next(iter(chats))] if chats else None
+
+
+def _chat_file_ref(requested: str) -> str:
+    from core.inference.audio_cpp_models import (
+        looks_like_audio_cpp,
+        parse_identifier,
+        resolve,
+        split_variant_ref,
+    )
+
+    if not looks_like_audio_cpp(requested):
+        return requested
+    base, named = split_variant_ref(requested)
+    ref = parse_identifier(base)
+    if ref is None or named or ref.variant_hint:
+        return requested
+    try:
+        model = resolve(requested, network = False)
+        variant = _chat_variant(model) if model is not None else None
+    except Exception:  # noqa: BLE001
+        return requested
+    return f"{requested}:{variant}" if variant else requested
 
 
 def _audio_cpp_variant_base(active: str, requested: str) -> Optional[str]:
@@ -13832,6 +13893,43 @@ def _audio_cpp_variant_base(active: str, requested: str) -> Optional[str]:
         return None
     ref = parse_identifier(split_variant_ref(requested)[0])
     return ref.id if ref is not None else None
+
+
+_CHAT_WORK = "chat"
+
+
+def _loaded_file_does_other_work(requested: str, workflow: Optional[str]) -> bool:
+    from core.inference import audio_cpp_files
+    from core.inference.audio_cpp_models import (
+        looks_like_audio_cpp,
+        parse_identifier,
+        resolve,
+        split_variant_ref,
+    )
+
+    if not workflow or not isinstance(requested, str) or not looks_like_audio_cpp(requested):
+        return False
+    base, named = split_variant_ref(requested)
+    ref = parse_identifier(base)
+    if ref is None or named or ref.variant_hint:
+        return False
+    backend = _peek_inference_backend()
+    active = getattr(backend, "active_model_name", None)
+    if active:
+        runs = (getattr(backend, "models", {}).get(active) or {}).get("audio_workflows")
+        if not runs or workflow in runs or str(active).lower() != ref.id.lower():
+            return False
+    elif workflow == _CHAT_WORK:
+        return False
+    try:
+        model = resolve(requested, network = False)
+        if model is not None and workflow == _CHAT_WORK:
+            return _chat_variant(model) is not None
+    except Exception:  # noqa: BLE001
+        return False
+    if model is None:
+        return False
+    return workflow in audio_cpp_files.file_for(model, workflow).workflows
 
 
 def _audio_cpp_other_variant(requested: str, backend) -> bool:
@@ -14133,6 +14231,7 @@ async def _maybe_auto_switch_model(
     switch_kind = (
         "audio" if require_audio_workflow == "music" else "tts" if require_speech else "llm"
     )
+    asked_workflow = require_audio_workflow or ("speak" if require_speech else None)
     held = routed_slot.get()
     if (
         requested_model == _RELOAD_ONLY_MODEL
@@ -14144,7 +14243,8 @@ async def _maybe_auto_switch_model(
     else:
         # The public preview serves its pinned checkpoint only, never a model kept alongside.
         routed = await _route_to_extra_slot(
-            None if _auto_switch_opted_out(fastapi_request) else named_model
+            None if _auto_switch_opted_out(fastapi_request) else named_model,
+            workflow = asked_workflow or _CHAT_WORK,
         )
     # An unnamed audio request may have a healthy kept worker while the primary recovers.
     if (
@@ -14250,13 +14350,19 @@ async def _maybe_auto_switch_model(
     # The preview route opts out so callers cannot switch off the pinned checkpoint.
     if _auto_switch_opted_out(fastapi_request):
         return
+
+    def resident_matches(name: str) -> bool:
+        return _loaded_identity_satisfies(name) and not _loaded_file_does_other_work(
+            name, asked_workflow or _CHAT_WORK
+        )
+
     if (
         named_model
         and isinstance(_swap_scope, dict)
         and _swap_scope.get(LOADED_MODELS_ONLY_SCOPE_KEY)
     ):
         # A named model not routed to a kept slot: only the resident may answer, with access checks.
-        if not await asyncio.to_thread(_loaded_identity_satisfies, named_model):
+        if not await asyncio.to_thread(resident_matches, named_model):
             raise HTTPException(status_code = 404, detail = "Model not found")
         await _refuse_foreign_resident()
         if claim_resident:
@@ -14297,7 +14403,7 @@ async def _maybe_auto_switch_model(
     # Check resident state before the filesystem index; rebuilding it can take seconds.
     if (
         auto_switch_on
-        and await asyncio.to_thread(_loaded_identity_satisfies, requested_model)
+        and await asyncio.to_thread(resident_matches, requested_model)
         and not _alias_reload_due(fastapi_request)
         and not (
             not _managed_engine_reuse_ok(managed_engine_ok, fastapi_request)
@@ -14364,11 +14470,14 @@ async def _maybe_auto_switch_model(
             resolved = await asyncio.to_thread(
                 _audio_cpp_switch_target,
                 requested_model,
-                bool(require_speech or require_audio_workflow),
+                asked_workflow,
             )
+            file_ref = requested_model
+            if resolved is None and not asked_workflow:
+                file_ref = await asyncio.to_thread(_chat_file_ref, requested_model)
             if resolved is None:
                 resolved = resolve_trusted_cached_local_gguf(
-                    requested_model,
+                    file_ref,
                     include_companion_scope = True,
                 )
             if resolved is not None:
@@ -14376,7 +14485,7 @@ async def _maybe_auto_switch_model(
             else:
                 resolved = await asyncio.to_thread(
                     resolve_local_gguf_for_switch,
-                    requested_model,
+                    file_ref,
                     include_companion_scope = True,
                 )
         requested_base, _requested_variant = split_model_ref(requested_model)
@@ -14609,6 +14718,10 @@ async def _maybe_auto_switch_model(
                 active = getattr(target_backend, "active_model_name", None)
                 if not active or _audio_cpp_other_variant(requested_model, target_backend):
                     return False
+                if resolved is not None and _loaded_file_does_other_work(
+                    requested_model, asked_workflow
+                ):
+                    return False
                 # Not lowercased: case-differing roots are different weights.
                 loaded_keys = [active, getattr(target_backend, "_openai_advertised_id", None)]
                 if _matches_any(target_id, loaded_keys):
@@ -14756,9 +14869,12 @@ async def _maybe_auto_switch_model(
                 ),
             )
         speech_type = None
+        audio_target = target_id
+        if variant and resolved is not None and looks_like_audio_cpp(target_id):
+            audio_target = f"{target_id}:{variant}"
         if require_speech and resolved is not None:
             speech_type = await asyncio.to_thread(
-                _target_speech_audio_type, target_id, target_is_gguf, variant
+                _target_speech_audio_type, audio_target, target_is_gguf, variant
             )
             if speech_type is None:
                 raise HTTPException(
@@ -14821,7 +14937,7 @@ async def _maybe_auto_switch_model(
                 )
         if require_audio_workflow and resolved is not None:
             target_workflows = await asyncio.to_thread(
-                _target_audio_workflows, target_id, speech_type
+                _target_audio_workflows, audio_target, speech_type
             )
             if require_audio_workflow not in target_workflows:
                 from core.inference.audio_workflows import AUDIO_WORKFLOW_LABELS, pages_sentence
