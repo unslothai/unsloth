@@ -210,6 +210,7 @@ from .diffusion_memory import (
     apu_pool_offload_fits,
     apu_pool_replans,
     apu_pool_takes,
+    pool_after_unloading,
     mac_memory_at_best,
     replans_on_linux_apu_pool,
     shared_pool_memory,
@@ -14006,6 +14007,8 @@ class VideoBackend:
                     return None
                 # On Linux the reserve can be smaller now than at capacity; a model this load replaces makes room.
                 current = _plan(now)
+                # All the weights: a container's own limit need not count what the outgoing model held on the GPU.
+                at_load = dataclasses.replace(current, device_memory = pool_after_unloading(now))
                 outgoing_mib = self._outgoing_device_mib(target, before_eviction)
                 left = current.estimates["model_dense_mib"] - outgoing_mib
                 current = dataclasses.replace(
@@ -14032,7 +14035,9 @@ class VideoBackend:
             logger.debug("video.memory: size check before the download skipped: %r", exc)
             return None
         message = unified_memory_shortfall_message(plan, family = fam.name)
-        if message is not None and apu_pool_takes(plan, family = fam.name, logger = logger):
+        if message is not None and any(
+            apu_pool_takes(asked, family = fam.name, logger = logger) for asked in (plan, at_load)
+        ):
             return None
         return None if staged_could_fit else message
 

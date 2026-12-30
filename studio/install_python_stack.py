@@ -40,6 +40,10 @@ for _dir in (_BACKEND_DIR, _STUDIO_DIR):
 
 import install_manifest  # noqa: E402
 
+# Its import lets Windows and macOS check certificates; an unreadable store must not stop the install.
+with contextlib.suppress(Exception):
+    import prebuilt_core  # noqa: F401
+
 try:
     import nvidia_probe as _nvidia_probe  # noqa: E402
 except Exception:

@@ -413,8 +413,8 @@ def test_two_long_qwen4_chats_on_16gb_keep_256_mib_free(monkeypatch, linux):
     ):
         return L._qwen4_long_chats_argv(cmd or _q16(), {}, arch, free, lambda: sm)
 
-    assert raised() == _q16("1088")
-    assert raised(_q16("1088")) is None
+    assert raised() == _q16("1120")
+    assert raised(_q16("1120")) is None
     for cmd in (
         _q16("512"),
         _q16("1024"),
@@ -468,7 +468,7 @@ def test_long_qwen4_chats_spawn_keeps_a_typed_fit_target_and_probes_no_other_lau
         assert b._cache_fit_target_spawn_argv(out, {}, (0,), user) == out
         return out[out.index("--fit-target") + 1]
 
-    assert target(_q16()) == "1088"
+    assert target(_q16()) == "1120"
     assert probes == [0]
     assert target(_q16(), typed = 992) == "992"
     assert target(_q16(), user = ("--fit-target", "992")) == "992"
