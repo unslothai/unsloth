@@ -107,3 +107,32 @@ def test_the_folder_preview_reads_the_train_split_not_a_sidecar(tmp_path):
         dataset_path = tmp_path, train_split = "train", preview_size = 10
     )
     assert preview.column_names == ["instruction", "input", "output"]
+
+
+@pytest.mark.parametrize("splits", [None, ("train", "validation"), ("validation",)])
+def test_the_preview_of_a_saved_dataset_shows_the_rows_that_train(tmp_path, monkeypatch, splits):
+    pytest.importorskip("fastapi")
+    datasets = pytest.importorskip("datasets")
+    from hub.schemas.datasets import CheckFormatRequest
+    from hub.services.datasets.formatting import check_format_response
+    from utils.datasets.saved import load_saved_dataset
+    from utils.paths import datasets_root
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+
+    def rows(name):
+        return datasets.Dataset.from_list(
+            [
+                {"instruction": f"{name} {i}", "input": "", "output": f"answer {i}"}
+                for i in range(12)
+            ]
+        )
+
+    saved = datasets.DatasetDict({name: rows(name) for name in splits}) if splits else rows("train")
+    folder = datasets_root() / "saved"
+    saved.save_to_disk(str(folder))
+    shown = check_format_response(CheckFormatRequest(dataset_name = str(folder)))
+    assert shown.columns == ["instruction", "input", "output"] and shown.total_rows == 12
+    assert len(shown.preview_samples) == 10
+    assert f"{(splits or ('train',))[0]} 0" in json.dumps(shown.preview_samples[0])
+    assert len(load_saved_dataset(folder)) == shown.total_rows

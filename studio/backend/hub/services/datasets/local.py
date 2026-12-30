@@ -472,7 +472,15 @@ def _load_local_preview_slice(*, dataset_path: Path, train_split: str, preview_s
 
     single_file = True
     if dataset_path.is_dir():
+        from utils.datasets.saved import load_saved_dataset
         from utils.paths import dataset_files_in_dir
+
+        # save_to_disk folders hold JSON manifests, which would otherwise be shown as the rows. Training reads
+        # them the same way, so the preview is the split that trains.
+        saved = load_saved_dataset(dataset_path)
+        if saved is not None:
+            total_rows = len(saved)
+            return saved.select(range(min(preview_size, total_rows))), total_rows
 
         try:
             files = dataset_files_in_dir(dataset_path)
