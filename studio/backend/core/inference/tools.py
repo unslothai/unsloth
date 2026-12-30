@@ -11529,8 +11529,11 @@ def _approved_host_grants(
                 dropped.append(path)
             continue
         bucket = writes if writing else reads
-        if grant not in bucket and len(reads) + len(writes) < _MAX_APPROVED_GRANTS:
-            bucket.append(grant)
+        if grant not in bucket:
+            if len(reads) + len(writes) >= _MAX_APPROVED_GRANTS:
+                dropped.append(path)
+            else:
+                bucket.append(grant)
     return (
         tuple(path for path in reads if path not in writes),
         tuple(writes),
@@ -11547,11 +11550,57 @@ def _approved_grant_limitations(reads, writes, dropped) -> "tuple[str, ...]":
     )
 
 
+@dataclasses.dataclass(frozen = True)
+class ApprovedPaths:
+    reads: "tuple[str, ...]"
+    writes: "tuple[str, ...]"
+    dropped: "tuple[str, ...]"
+    folders: "frozenset[str]" = frozenset()
+
+    @classmethod
+    def capture(cls, name: str, text: str) -> "ApprovedPaths":
+        reads, writes, dropped = _approved_host_grants(name, text)
+        folders = frozenset(path for path in (*reads, *writes) if os.path.isdir(path))
+        return cls(reads, writes, dropped, folders)
+
+    def card(self) -> dict:
+        reads, writes = self.reads, self.writes
+        if sys.platform == "win32":
+            # MXC grants folders, so a file grant opens its parent (mxc_policy._approved_grants).
+            reads, writes = (
+                tuple(dict.fromkeys(p if os.path.isdir(p) else os.path.dirname(p) for p in paths))
+                for paths in (reads, writes)
+            )
+            reads = tuple(p for p in reads if p not in writes)
+        return {"read": list(reads), "write": list(writes)}
+
+    def grants(self) -> "tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]":
+        reads = tuple(path for path in self.reads if self._still_grantable(path, False))
+        writes = tuple(path for path in self.writes if self._still_grantable(path, True))
+        gone = (path for path in (*self.reads, *self.writes) if path not in (*reads, *writes))
+        return reads, writes, (*self.dropped, *gone)
+
+    def _still_grantable(self, path: str, writing: bool) -> bool:
+        try:
+            # MXC grants a file's parent, so a folder replaced by a file would widen the grant.
+            if os.path.realpath(path) != path or os.path.isdir(path) != (path in self.folders):
+                return False
+            return _vetted_host_grant(path, writing) in (path, os.path.dirname(path))
+        except Exception:  # noqa: BLE001
+            return False
+
+
+def _approved_reach(approved: "bool | ApprovedPaths", kind: str, text: str):
+    if isinstance(approved, ApprovedPaths):
+        return approved
+    return approved and _reaches_host_paths(kind, text)
+
+
 def approval_sandbox_paths(
     name: str,
     arguments,
     session_id = None,
-) -> "dict | None":
+) -> "ApprovedPaths | None":
     if name not in ("python", "terminal"):
         return None
     if isinstance(arguments, str):
@@ -11563,6 +11612,9 @@ def approval_sandbox_paths(
         return None
     text = str(arguments.get("code" if name == "python" else "command") or "")
     try:
+        if name == "terminal":
+            # Read the command as _bash_exec runs it.
+            text = _with_script_runner(text)
         if not _reaches_host_paths(name, text):
             return None
         capability = os_sandbox.cached_tool_capability(name)
@@ -11573,17 +11625,9 @@ def approval_sandbox_paths(
         chosen = _chosen_project(session_id, workdir) if workdir else None
         if chosen is not None and not chosen.get("sandboxWorkingFolder"):
             return None
-        reads, writes, _dropped = _approved_host_grants(name, text)
-        if sys.platform == "win32":
-            # MXC grants folders, so a file grant opens its parent (mxc_policy._approved_grants).
-            reads, writes = (
-                tuple(dict.fromkeys(p if os.path.isdir(p) else os.path.dirname(p) for p in paths))
-                for paths in (reads, writes)
-            )
-            reads = tuple(p for p in reads if p not in writes)
+        return ApprovedPaths.capture(name, text)
     except Exception:  # noqa: BLE001 - the card line is informational
         return None
-    return {"read": list(reads), "write": list(writes)}
 
 
 def approval_grants_host_access(name: str, arguments) -> bool:
@@ -11610,7 +11654,7 @@ def _api_host_access_refused() -> bool:
 def _prepare_tool_launch(
     plan,
     *,
-    host_access_approved: bool = False,
+    host_access_approved: "bool | ApprovedPaths" = False,
     user_folder: bool = False,
     host_paths: "tuple[str, str] | None" = None,
     forced_required: bool = False,
@@ -11638,11 +11682,18 @@ def _prepare_tool_launch(
     ):
         return _software_safeguards_launch(plan, "user_approved_host_access")
     granted = None
+    scoped = isinstance(host_access_approved, ApprovedPaths)
     if host_access_approved and grantable:
         # Approval never unjails the call; it grants only the paths the card named.
-        granted = _approved_host_grants(*host_paths) if host_paths else ((), (), ())
+        if scoped:
+            granted = host_access_approved.grants()
+        else:
+            granted = _approved_host_grants(*host_paths) if host_paths else ((), (), ())
         plan = dataclasses.replace(
-            plan, approved_read_paths = granted[0], approved_write_paths = granted[1]
+            plan,
+            approved_read_paths = granted[0],
+            approved_write_paths = granted[1],
+            host_fallback = not scoped,
         )
     if user_folder and plan.requested_mode == "auto":
         if not folder_sandboxed:
@@ -11660,6 +11711,10 @@ def _prepare_tool_launch(
             plan = dataclasses.replace(plan, approved_read_paths = reads)
     try:
         prepared = os_sandbox.prepare_tool_launch(plan)
+        record = prepared.execution_record
+        if granted is not None and scoped and not (record and record.os_isolation):
+            prepared.cleanup()
+            raise os_sandbox.lost_promised_sandbox(plan.execution_kind, "no OS isolation")
         if folder_sandboxed:
             _ignore_sandbox_caches(plan.workdir)
         if plan.preexec_fn is not None and prepared.preexec_fn is None:
@@ -11684,11 +11739,13 @@ def _prepare_tool_launch(
     except (os_sandbox.WorkdirUnsafeError, os_sandbox.SandboxBuildError):
         # Tool code can induce these failures; fallback would let it remove its own boundary.
         raise
-    except os_sandbox.SandboxUnavailableError:
+    except os_sandbox.SandboxUnavailableError as exc:
         if plan.requested_mode == "required" or (
             plan.requested_mode not in os_sandbox.TOOL_EXECUTION_MODES
         ):
             raise
+        if granted is not None and scoped:
+            raise os_sandbox.lost_promised_sandbox(plan.execution_kind, str(exc)) from exc
         logger.warning(
             "The sandbox backend is no longer available, running with software safeguards",
             exc_info = True,
@@ -16675,7 +16732,7 @@ def _run_code_tool_backgroundable(
     disable_sandbox: bool,
     output_callback,
     tool_execution_mode: str,
-    host_access_approved: bool,
+    host_access_approved: "bool | ApprovedPaths",
     python_analyses: "PythonCallAnalyses | None",
 ) -> str:
     from . import tool_tasks
@@ -16781,7 +16838,7 @@ def execute_tool(
     result_budget_tokens: int | None = None,
     *,
     tool_execution_mode: str = "auto",
-    host_access_approved: bool = False,
+    host_access_approved: "bool | ApprovedPaths" = False,
     mcp_image = None,
     mcp_approval: bytes | None = None,
     mcp_still_allowed = None,
@@ -27835,7 +27892,7 @@ def _python_exec(
     thread_id: str | None = None,
     *,
     tool_execution_mode: str = "auto",
-    host_access_approved: bool = False,
+    host_access_approved: "bool | ApprovedPaths" = False,
     task = None,
 ) -> str:
     """disable_sandbox skips safety analysis and rlimits, and uses the host env minus secrets."""
@@ -27975,7 +28032,7 @@ def _python_exec(
                     egress_gate = gate,
                     private_temp_dir = private_temp_dir,
                 ),
-                host_access_approved = host_access_approved and _reaches_host_paths("python", code),
+                host_access_approved = _approved_reach(host_access_approved, "python", code),
                 user_folder = chosen is not None,
                 host_paths = ("python", code),
                 folder_sandboxed = bool(chosen and chosen.get("sandboxWorkingFolder")),
@@ -28141,7 +28198,7 @@ def _bash_exec(
     thread_id: str | None = None,
     *,
     tool_execution_mode: str = "auto",
-    host_access_approved: bool = False,
+    host_access_approved: "bool | ApprovedPaths" = False,
     use_host_gh_config: bool = False,
     task = None,
 ) -> str:
@@ -28301,7 +28358,7 @@ def _bash_exec(
                 shell_argv = _owner_shell_argv(shell_argv, safe_env)
         requested_mode = _requested_execution_mode(tool_execution_mode, disable_sandbox)
         firewalled = not disable_sandbox and network_firewall.confines_code()
-        host_reach_approved = host_access_approved and _reaches_host_paths("terminal", command)
+        host_reach_approved = _approved_reach(host_access_approved, "terminal", command)
         # A project folder in Auto runs cmd with software safeguards unless the project keeps the sandbox.
         folder_sandboxed = bool(chosen and chosen.get("sandboxWorkingFolder"))
         host_folder = chosen_folder and not folder_sandboxed

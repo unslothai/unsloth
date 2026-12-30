@@ -4167,9 +4167,10 @@ const Composer: FC<{
   const cancelAudioUpload = audioUpload.cancelForSend;
   const openRecording = audioUpload.openRecording;
   const canOpenRecording = !(dictationEntryDisabled || audioUpload.busy);
+  const recordingOwner = inSideChat ? composerIdentity : nativeDrop.owner;
   useEffect(() => {
-    if (canOpenRecording) return setRecordingTranscriptTarget(openRecording);
-  }, [canOpenRecording, openRecording]);
+    if (canOpenRecording) return setRecordingTranscriptTarget(composerIdentity, recordingOwner, openRecording);
+  }, [canOpenRecording, openRecording, composerIdentity, recordingOwner]);
   // Read at Send time so a send materializing after a project switch is filed where made.
   const projectScope = useChatProjectScope();
   const sideOrigin = useContext(SideChatOriginContext);
@@ -5949,14 +5950,14 @@ const Composer: FC<{
       return;
     }
     if (currentDictationEntryMode() === "recording-file") {
-      if (micRecordsForModel()) {
+      if (micRecordsForModel(composerIdentity)) {
         pickAudioForModel((file) => aui.composer().addAttachment(file));
       } else {
         audioUpload.openDialog();
       }
       return;
     }
-    if (!micRecordsForModel() && !isStudioDictationAvailable()) {
+    if (!micRecordsForModel(composerIdentity) && !isStudioDictationAvailable()) {
       notifyStudioDictationUnavailable();
       return;
     }
@@ -5976,7 +5977,7 @@ const Composer: FC<{
   }, [aui, audioUpload, composerIdentity, dictationEntryDisabled, threadListItemRemoteId]);
   useEffect(
     () =>
-      setMicAudioClipTarget({
+      setMicAudioClipTarget(composerIdentity, {
         add: (file) => aui.composer().addAttachment(file),
         attached: () =>
           aui
