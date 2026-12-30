@@ -307,7 +307,6 @@ def test_an_exported_join_shows_every_picture_once(tmp_path, continued):
         _clip(tmp_path, f"k{i}", **({"continued_from": f"k{i - 1}"} if i and continued else {}))
         for i in range(4)
     ]
-    # Joined once more: the seams of a joined clip count as well.
     first = _join(ids[:3]).json()["id"]
     joined = _join([first, ids[3]]).json()
     count = 4 * 33 - 3 * continued
@@ -321,12 +320,10 @@ def test_an_exported_join_shows_every_picture_once(tmp_path, continued):
     with av.open(str(exports["webm"])) as clip:
         shown = [(f.time, f.to_ndarray(format = "gray")) for f in clip.decode(video = 0)]
     assert [t for t, _ in shown] == pytest.approx([i / 24 for i in range(count)], abs = 6e-4)
-    # At a seam the first picture of the later clip stays, not the last one of the earlier.
     with av.open(str(_path("k1"))) as clip:
         want = next(clip.decode(video = 0)).to_ndarray(format = "gray")
     at = 33 - continued
     assert np.abs(shown[at][1].astype(int) - want.astype(int)).mean() < 3
-    # A GIF has every second picture, each for 1/12 s.
     with Image.open(exports["gif"]) as gif:
         lengths = []
         for i in range(gif.n_frames):

@@ -442,7 +442,7 @@ def transcode(video_id: str, fmt: str) -> Optional[bytes]:
 
 
 def _joined_rate(path: Path, stream: Any) -> Optional[Fraction]:
-    """A joined clip's true frame rate; the file's average counts the hidden pictures of video_join._Copy too."""
+    """The recorded rate of a joined clip whose file average counts the hidden pictures of video_join._Copy."""
     meta = _read_meta(path.with_suffix(".json"))
     if not meta or not meta.get("frame_rate") or (stream.frames or 0) <= meta["num_frames"]:
         return None
@@ -450,14 +450,12 @@ def _joined_rate(path: Path, stream: Any) -> Optional[Fraction]:
 
 
 def _visible(rate: Optional[Fraction]) -> Callable[[Any], list[Any]]:
-    """Takes the pictures one by one, None at the end, and gives back those that are shown for their whole time."""
     held = slot = None
 
     def take(frame: Any) -> list[Any]:
         nonlocal held, slot
         if rate is None:
             return [] if frame is None else [frame]
-        # A hidden picture is one tick before the next one, so both fall on the same place.
         here = None if frame is None else round(frame.pts * frame.time_base * rate)
         ready = [held] if held is not None and here != slot else []
         held, slot = frame, here
