@@ -81,3 +81,38 @@ test("saving video quality while matching a source preserves only the same model
   store.setSavedSettings(null);
   assert.deepEqual(sent, [{ ...quality, width: 704, height: 1280 }, quality, landscape, null]);
 });
+
+test("a video quality save uses the size left by the requests queued before it", async () => {
+  const sent: (Settings.SavedModelSettings | null)[] = [];
+  const size = { width: 704, height: 1280 };
+  let row: object | null = { steps: 20, guidance: 5, ...size };
+  const rows = () => ({ image: [], video: row ? [{ model: "org/wan", ...row }] : [] }) as never;
+  store.setSavedSettings(null);
+  const { loadSavedModelSettings, saveModelSettings, clearModelSettings } = loadWithStubs<typeof Settings>(
+    new URL("../src/features/media-catalog/saved-model-settings.ts", import.meta.url),
+    {
+      react: {},
+      "@/features/auth": {
+        AUTH_SESSION_CLEARED_EVENT: SIGNED_OUT,
+        authFetch: async (_url: string, init?: RequestInit) => {
+          if (init) {
+            row = JSON.parse(String(init.body)).settings;
+            sent.push(row as Settings.SavedModelSettings | null);
+          }
+          return Response.json(rows());
+        },
+      },
+      "@/lib/toast": { toast: { error: assert.fail } },
+      "./saved-settings-store": store,
+    },
+  );
+  const quality = { steps: 21, guidance: 4 };
+  await Promise.all([
+    loadSavedModelSettings(),
+    saveModelSettings("video", "org/wan", null, quality),
+    clearModelSettings("video", "org/wan"),
+    saveModelSettings("video", "org/wan", null, quality),
+  ]);
+  store.setSavedSettings(null);
+  assert.deepEqual(sent, [{ ...quality, ...size }, null, quality]);
+});
