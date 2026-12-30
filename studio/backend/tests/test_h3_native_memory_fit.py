@@ -944,3 +944,12 @@ def test_a_references_file_that_does_not_fit_names_no_q2_k(flags, room):
         _fit(flags, mode, references = value, **room).refusal for value in (False, True)
     )
     assert "Q2_K" in text and references and "Q2_K" not in references
+
+
+@pytest.mark.parametrize("accelerator", ["cuda", "vulkan"])
+def test_a_refused_ud_q2_k_xl_does_not_suggest_itself(accelerator):
+    sizes = {"dit_bytes": 8_063_029_344, "te_bytes": 13_102_161_024, "vae_bytes": Q4["vae_bytes"]}
+    room = {"accelerator": accelerator, "gtt": 64 * GIB, "host": 24 * GIB}
+    assert "UD-Q2_K_XL" in _fit(AUTO, "auto", **room).refusal
+    refusal = _fit(AUTO, "auto", sizes = sizes, **room).refusal
+    assert "for this quant" in refusal and "Q2_K" not in refusal

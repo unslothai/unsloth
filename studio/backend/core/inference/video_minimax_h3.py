@@ -2525,8 +2525,9 @@ H3_NATIVE_METAL_MIN_RAM_BYTES = 10 << 30
 H3_NATIVE_SHARED_CARD_MIN_BYTES = 6 << 30
 H3_NATIVE_SHARED_CARD_LAYER_BYTES = H3_NATIVE_SHARED_CARD_MIN_BYTES - H3_NATIVE_DIT_COMPUTE_BYTES_H1
 H3_NATIVE_FIT_ENV = "UNSLOTH_H3_NATIVE_FIT_CHECK"
-# Published sizes of the smallest pair with a usable picture: UD-Q2_K_XL (text and frames only) and its Q2_K_M encoder.
-H3_NATIVE_Q2_PAIR_BYTES = (int(7.51 * 1024**3), int(12.2 * 1024**3))
+# Smallest pair with a usable picture: UD-Q2_K_XL (text and frames only) and its Q2_K_M encoder.
+# Exact file sizes: rounded ones let a refused UD-Q2_K_XL load suggest itself.
+H3_NATIVE_Q2_PAIR_BYTES = (8_063_029_344, 13_102_161_024)
 
 
 def _sysfs_int(path: Path) -> Optional[int]:
