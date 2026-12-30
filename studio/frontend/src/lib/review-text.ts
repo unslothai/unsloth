@@ -17,11 +17,11 @@ export function forReview(text: string): string {
 
 /** Text to approve: nothing in it can hide, reorder or overwrite the rest. */
 export function reviewText(text: string): string {
-  return forReview(text.replace(/\r\n/g, "\n")).replace(CONTROL_CHARS, spelled);
+  return forReview(text).replace(CONTROL_CHARS, spelled);
 }
 
 export function hasHiddenText(text: string): boolean {
-  const plain = text.replace(/\r\n/g, "\n").replace(ORDINARY_HIDDEN, "");
+  const plain = text.replace(ORDINARY_HIDDEN, "");
   return reviewText(plain) !== plain;
 }
 

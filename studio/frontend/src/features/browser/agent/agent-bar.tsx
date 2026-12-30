@@ -16,7 +16,7 @@ import { InternetGlyph } from "@/lib/internet-icon";
 import { isLookalikeHost, reviewText } from "@/lib/review-text";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useBrowserStore } from "../store";
-import { normalizeSitePattern } from "./permissions";
+import { normalizeSitePattern, scriptSiteRule } from "./permissions";
 import { type AgentStep, IDLE_AGENT, answerQuestion, stopBrowserAgent, useBrowserAgentStore } from "./agent-store";
 
 const NAMED_STEPS = new Set<AgentStep["kind"]>(["open", "find", "click", "type", "select", "press"]);
@@ -31,9 +31,10 @@ export function AgentBar({ activeTabId }: { activeTabId: string | null }) {
   const [readId, setReadId] = useState<number | null>(null);
   const script = question?.ask === "script";
   const site = (script && normalizeSitePattern(question.host)) || question?.host || "";
-  const siteRule = useBrowserAgentStore((state) => state.permissions.sites[site]);
+  const permissions = useBrowserAgentStore((state) => state.permissions);
+  const siteRule = script ? scriptSiteRule(`https://${site}`, permissions)?.rule : undefined;
   // A rule from Settings also covers subdomains; one saved here does not.
-  const scope = script && siteRule && !siteRule.hostOnly ? `${site}, *.${site}` : site;
+  const scope = siteRule && !siteRule.hostOnly ? `${site}, *.${site}` : site;
   const unread = Boolean(question && (script || question.text) && readId !== question.id);
   const doing =
     working && step && (step.detail || !NAMED_STEPS.has(step.kind))

@@ -42,5 +42,6 @@ test("Allow and Always allow wait until a script or a message was shown to its e
 
 test("the script scope follows the site rule it adds to", () => {
   assert.match(BAR, /siteRule && !siteRule\.hostOnly \? `\$\{site\}, \*\.\$\{site\}` : site/);
+  assert.match(BAR, /const siteRule = script \? scriptSiteRule\(/);
   assert.match(BAR, /siteRule\.browsing !== "allow"\s*\? "approvalCard\.always\.scriptOnly"/);
 });

@@ -867,7 +867,7 @@ export const it = {
       script: "“Consenti sempre” vale per aprire {host} ed eseguirvi qualsiasi script, in tutte le chat.",
       scriptOnly: "“Consenti sempre” vale per eseguire qualsiasi script su {host}, in tutte le chat.",
       history: "“Consenti sempre” vale per ogni consultazione della cronologia di navigazione in questa chat, finché Unsloth non viene ricaricato.",
-      browser: "“Consenti sempre” vale per questa stessa azione su {host} in questa chat, finché Unsloth non viene ricaricato.",
+      browser: "“Consenti sempre” vale per tutte le richieste simili su {host} in questa chat, finché Unsloth non viene ricaricato.",
     },
   },
   networkRequest: {

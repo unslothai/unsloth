@@ -870,7 +870,7 @@ export const fr = {
       script: "« Toujours autoriser » couvre l'ouverture de {host} et l'exécution de tout script sur ce site, dans toutes les discussions.",
       scriptOnly: "« Toujours autoriser » couvre l'exécution de tout script sur {host}, dans toutes les discussions.",
       history: "« Toujours autoriser » couvre chaque consultation de votre historique de navigation dans cette discussion, jusqu'au rechargement d'Unsloth.",
-      browser: "« Toujours autoriser » couvre cette même action sur {host} dans cette discussion, jusqu'au rechargement d'Unsloth.",
+      browser: "« Toujours autoriser » couvre toutes les demandes similaires sur {host} dans cette discussion, jusqu'au rechargement d'Unsloth.",
     },
   },
   networkRequest: {

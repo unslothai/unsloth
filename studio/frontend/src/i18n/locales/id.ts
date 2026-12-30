@@ -932,7 +932,7 @@ export const id = {
       script: "“Selalu izinkan” mencakup membuka {host} dan menjalankan skrip apa pun di sana, di semua obrolan.",
       scriptOnly: "“Selalu izinkan” mencakup menjalankan skrip apa pun di {host}, di semua obrolan.",
       history: "“Selalu izinkan” mencakup setiap kali riwayat penjelajahan Anda dilihat di obrolan ini, sampai Unsloth dimuat ulang.",
-      browser: "“Selalu izinkan” mencakup tindakan yang sama di {host} di obrolan ini, sampai Unsloth dimuat ulang.",
+      browser: "“Selalu izinkan” mencakup setiap permintaan serupa di {host} di obrolan ini, sampai Unsloth dimuat ulang.",
     },
   },
   networkRequest: {

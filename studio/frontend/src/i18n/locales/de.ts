@@ -870,7 +870,7 @@ export const de = {
       script: "„Immer erlauben“ gilt für das Öffnen von {host} und jedes Skript dort, in allen Chats.",
       scriptOnly: "„Immer erlauben“ gilt für jedes Skript auf {host}, in allen Chats.",
       history: "„Immer erlauben“ gilt für jeden Blick in deinen Browserverlauf in diesem Chat, bis Unsloth neu geladen wird.",
-      browser: "„Immer erlauben“ gilt für dieselbe Aktion auf {host} in diesem Chat, bis Unsloth neu geladen wird.",
+      browser: "„Immer erlauben“ gilt für alle ähnlichen Anfragen auf {host} in diesem Chat, bis Unsloth neu geladen wird.",
     },
   },
   networkRequest: {

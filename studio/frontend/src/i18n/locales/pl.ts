@@ -935,7 +935,7 @@ export const pl = {
       script: "„Zawsze zezwalaj” obejmuje otwieranie {host} i uruchamianie tam dowolnych skryptów, we wszystkich czatach.",
       scriptOnly: "„Zawsze zezwalaj” obejmuje uruchamianie dowolnych skryptów w {host}, we wszystkich czatach.",
       history: "„Zawsze zezwalaj” obejmuje każdy wgląd w historię przeglądania w tym czacie, do ponownego załadowania Unsloth.",
-      browser: "„Zawsze zezwalaj” obejmuje to samo działanie na {host} w tym czacie, do ponownego załadowania Unsloth.",
+      browser: "„Zawsze zezwalaj” obejmuje każdą podobną prośbę na {host} w tym czacie, do ponownego załadowania Unsloth.",
     },
   },
   networkRequest: {

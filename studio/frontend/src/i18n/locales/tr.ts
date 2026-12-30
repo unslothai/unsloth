@@ -932,7 +932,7 @@ export const tr = {
       script: "“Her zaman izin ver”, tüm sohbetlerde {host} adresini açmayı ve orada her betiği çalıştırmayı kapsar.",
       scriptOnly: "“Her zaman izin ver”, tüm sohbetlerde {host} adresinde her betiği çalıştırmayı kapsar.",
       history: "“Her zaman izin ver”, Unsloth yeniden yüklenene kadar bu sohbette tarama geçmişinize her bakışı kapsar.",
-      browser: "“Her zaman izin ver”, Unsloth yeniden yüklenene kadar bu sohbette {host} üzerindeki aynı eylemi kapsar.",
+      browser: "“Her zaman izin ver”, Unsloth yeniden yüklenene kadar bu sohbette {host} üzerindeki tüm benzer istekleri kapsar.",
     },
   },
   networkRequest: {

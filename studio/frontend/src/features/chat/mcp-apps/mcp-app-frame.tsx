@@ -19,7 +19,7 @@ import { isLookalikeHost, reviewInline } from "@/lib/review-text";
 import { cn } from "@/lib/utils";
 import { useT } from "@/i18n";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   type McpUiResource,
   callMcpUiTool,
@@ -122,6 +122,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
   latest.current = { props, theme };
   const pendingRef = useRef<PendingToolCall[]>([]);
   const answered = useRef(0);
+  const scopeId = useId();
   const portRef = useRef<MessagePort | null>(null);
   const initializedRef = useRef(false);
 
@@ -504,6 +505,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
                 size="sm"
                 variant="outline"
                 className="me-auto"
+                aria-describedby={scopeId}
                 onClick={() => answer(true, true)}
               >
                 {t("networkRequest.always")}
@@ -519,7 +521,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
             </div>
           </ApprovalActions>
           {asking.link ? null : (
-            <p className="text-ui-12 text-muted-foreground">
+            <p id={scopeId} className="text-ui-12 text-muted-foreground">
               <ApprovalSentence id="approvalCard.always.widget" values={{ tool: asking.name }} />
             </p>
           )}

@@ -936,7 +936,7 @@ export const nl = {
       script: "‘Altijd toestaan’ geldt voor het openen van {host} en elk script daar, in alle chats.",
       scriptOnly: "‘Altijd toestaan’ geldt voor elk script op {host}, in alle chats.",
       history: "‘Altijd toestaan’ geldt voor elke blik in je browsegeschiedenis in deze chat, tot Unsloth opnieuw laadt.",
-      browser: "‘Altijd toestaan’ geldt voor dezelfde actie op {host} in deze chat, tot Unsloth opnieuw laadt.",
+      browser: "‘Altijd toestaan’ geldt voor elk soortgelijk verzoek op {host} in deze chat, tot Unsloth opnieuw laadt.",
     },
   },
   networkRequest: {

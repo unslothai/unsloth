@@ -296,8 +296,11 @@ export function onScreen(card: HTMLElement | null): boolean {
   const { left, top, width } = card.getBoundingClientRect();
   const { left: buttonLeft, top: buttonTop, width: buttonWidth, height } = button.getBoundingClientRect();
   const end = buttonTop + height / 2;
-  for (const x of [0.1, 0.5, 0.9]) {
-    if (!button.contains(document.elementFromPoint(buttonLeft + buttonWidth * x, end))) return false;
+  // 0.2 and 0.8 stay inside the button's round ends.
+  for (const y of [0.2, 0.5, 0.8]) {
+    for (const x of [0.1, 0.5, 0.9]) {
+      if (!button.contains(document.elementFromPoint(buttonLeft + buttonWidth * x, buttonTop + height * y))) return false;
+    }
   }
   // Hit tests from the first line to the button also catch what covers the card, such as a toast.
   for (let y = Math.min(top + HIT_STEP_PX, end); ; y = Math.min(y + HIT_STEP_PX, end)) {
@@ -346,6 +349,7 @@ export function useArmedApproval(
 }
 
 const DOUBLE_PRESS_MS = 500;
+const MODIFIERS = ["ctrlKey", "metaKey", "altKey", "shiftKey"] as const;
 
 /** The key that denied must not go on to stop the reply while it is held or pressed twice. */
 export function swallowKey(event: KeyboardEvent): void {
@@ -353,6 +357,8 @@ export function swallowKey(event: KeyboardEvent): void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const onDown = (next: KeyboardEvent) => {
     if (next.code !== event.code) return;
+    // Without the shortcut's modifiers a new press is typing.
+    if (!next.repeat && MODIFIERS.some((key) => next[key] !== event[key])) return;
     clearTimeout(timer);
     next.preventDefault();
     next.stopImmediatePropagation();

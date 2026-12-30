@@ -70,10 +70,11 @@ test("the title names the host that is really fetched", () => {
 });
 
 test("nothing in a request can hide, reorder or overwrite the rest", () => {
-  assert.equal(reviewText("a\u202Eb\u200Bc\u001B[2Kd\re\tf\r\ng"), `a${BS}u202eb${BS}u200bc${BS}u001b[2Kd${BS}u000de\tf\ng`);
+  assert.equal(reviewText("a\u202Eb\u200Bc\u001B[2Kd\re\tf\r\ng"), `a${BS}u202eb${BS}u200bc${BS}u001b[2Kd${BS}u000de\tf${BS}u000d\ng`);
   assert.equal(hasHiddenText("ls\u202E"), true);
   assert.equal(hasHiddenText("ls\r"), true);
-  assert.equal(hasHiddenText("echo '👩‍💻 ❤️ می‌شود'\r\n\tok"), false);
+  assert.equal(hasHiddenText("printf 'a\r\nb'"), true);
+  assert.equal(hasHiddenText("echo '👩‍💻 ❤️ می‌شود'\n\tok"), false);
 });
 
 test("a long name in a sentence stays on one line and keeps both ends", () => {

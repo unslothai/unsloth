@@ -870,7 +870,7 @@ export const ptBR = {
       script: "“Permitir sempre” vale para abrir {host} e executar qualquer script lá, em todos os chats.",
       scriptOnly: "“Permitir sempre” vale para executar qualquer script em {host}, em todos os chats.",
       history: "“Permitir sempre” vale para todas as consultas ao seu histórico de navegação neste chat, até o Unsloth ser recarregado.",
-      browser: "“Permitir sempre” vale para esta mesma ação em {host} neste chat, até o Unsloth ser recarregado.",
+      browser: "“Permitir sempre” vale para todas as solicitações parecidas em {host} neste chat, até o Unsloth ser recarregado.",
     },
   },
   networkRequest: {
