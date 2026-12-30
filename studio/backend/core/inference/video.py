@@ -13750,7 +13750,6 @@ class VideoBackend:
                     )
             from .diffusion_families import pinned_copy_of
 
-            # The base the load names when it decides on hosted files.
             load_base = pinned_copy_of(pinned_path, repo_id) if kind == "pipeline" else None
             load_base = load_base or base
             # Only a pre-cast encoder that really resolves may drop the dense shards.
@@ -17406,7 +17405,6 @@ class VideoBackend:
 
                 shortfall = _load_refusal(vram_floor_mib)
                 if shortfall is not None:
-                    # Another program may have left the card while the files were read.
                     now_mib = _planned_free_less_user_reserve_mib(snapshot_device_memory(target))
                     if now_mib is not None:
                         now_mib += other_programs_mib(target.torch_device)

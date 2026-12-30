@@ -109,7 +109,6 @@ def _listed(names, downloaded = ()):
         (dict(ram = 62, shares_ram = True), Q4),
         (dict(ram = 46.5, shares_ram = True), Q3),
         (dict(ram = 31, shares_ram = True, from_disk = True), Q3),
-        # Only measured chips read files from the disk; another one must hold them all.
         (dict(ram = 62, shares_ram = True, chip = "gfx1103"), Q3),
         (dict(ram = 92, shares_ram = True, chip = "gfx1103"), Q4),
         (dict(ram = 62, shares_ram = None), Q3),
@@ -232,7 +231,6 @@ def test_an_unmeasured_shared_chip_loads_what_the_list_picks(name):
         return fit.refusal is not None
 
     assert refused(51.0) is (name == Q4)
-    # The system and other programs took 11 GiB of that PC.
     assert refused(gd._H3_LARGER_SHARED_UNMAPPED_RAM_GIB - 11) is False
 
 

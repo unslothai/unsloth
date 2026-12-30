@@ -5654,7 +5654,6 @@ def _native_resident_cache_act(
 def _memory_beside_other_programs(
     target: Any, memory: DeviceMemory, backend: Any
 ) -> Optional[DeviceMemory]:
-    """The free memory a load will meet, or None while a model of Studio's is loaded that it would release first."""
     try:
         from . import gpu_arbiter as arbiter
         from .host_pinning import device_integrated_status
@@ -5674,7 +5673,7 @@ def _memory_beside_other_programs(
             return None
         # Not ``memory``: it may count a model that has left since.
         return settled_snapshot_device_memory(target)
-    except Exception as exc:  # noqa: BLE001 -- unreadable: planned on the whole card, as before
+    except Exception as exc:  # noqa: BLE001
         logger.debug("diffusion.memory_beside_other_programs: not read: %s", exc)
         return None
 
@@ -11855,7 +11854,6 @@ class DiffusionBackend:
             return {"entries": [], "total_bytes": 0, "required_bytes": 0, "checkpoint_bytes": 0}
         else:
             base = _resolve_base_repo(repo_id, base_repo, fam, hf_token, gguf_filename)
-        # The base the load names when it decides on hosted files.
         load_base = pinned_copy_of(pinned_path, repo_id) if kind == "pipeline" else None
         load_base = load_base or base
         # Reported, not raised: the images page falls back to /images/load on a plan failure, starting the download.
@@ -19122,7 +19120,6 @@ class DiffusionBackend:
     def _only_int8_encoder_on_disk(
         fam: Any, base: Optional[str], te_quant: Any, target: Any, supplied: tuple[str, ...]
     ) -> bool:
-        """RAM freed during the download must not ask for the 16-bit encoder that the plan left out."""
         from .diffusion_te_prequant import (
             fp16_te_pick_scope,
             te_candidate_filenames,

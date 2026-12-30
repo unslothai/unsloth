@@ -176,7 +176,6 @@ export interface DiffusionLoadProgress {
 export interface DiffusionLoadRequest {
   model_path: string;
   display_repo_id?: string;
-  /** Download plans only: the cached snapshot this load names instead of model_path. */
   pinned_path?: string;
   gguf_filename?: string;
   // Pipelines: only unsloth org repos, official bases or local paths.

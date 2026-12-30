@@ -246,7 +246,6 @@ def hosted_auto_host_ram_shortfall(fam: Any) -> Optional[str]:
 
 
 def hosted_auto_ram_refusal(fam: Any) -> str:
-    """The hosted file is all that was downloaded, and the RAM it was planned with is gone."""
     from .diffusion_small_host import host_ram_mib, host_reserve_mib
 
     total, available = host_ram_mib()

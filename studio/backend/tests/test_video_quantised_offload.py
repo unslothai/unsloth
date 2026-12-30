@@ -659,7 +659,6 @@ def test_load_refuses_a_tier_whose_weights_cannot_fit(fake_runtime, monkeypatch)
 
 
 def test_load_reads_the_card_again_before_it_refuses(fake_runtime, monkeypatch):
-    """Another program held the card when the load was planned and has left since."""
     import core.inference.video as V
 
     spy = _spoof(monkeypatch, tier_gib = 24)

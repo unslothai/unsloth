@@ -128,7 +128,6 @@ def copy_bytes(copies: Iterable[Path]) -> int:
 
 
 def link_from_another_copy(path: Path) -> bool:
-    """Give a copy the same named file of another copy as a hard link; the name must identify the content."""
     dtype = path.parent.name.rpartition("-")[2]
     for copy in list_copies(path.parent.parent.parent):
         found = copy / path.name
@@ -138,9 +137,7 @@ def link_from_another_copy(path: Path) -> bool:
             if found.is_file() and not _is_link(found):
                 os.link(found, path)
                 return True
-        except (
-            OSError
-        ) as exc:  # deleted meanwhile, or no hard links here: the caller writes its own
+        except OSError as exc:
             logger.debug("mlx_diffusion.copy_link_failed: %s", exc)
     return path.exists()
 

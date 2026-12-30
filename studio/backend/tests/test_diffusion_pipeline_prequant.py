@@ -2364,7 +2364,6 @@ def test_an_explicit_int8_on_turing_still_fails_closed_when_it_declines(fake_run
         (None, True),
         ("models--Tongyi-MAI--Z-Image-Turbo", False),
         ("models--unsloth--Z-Image-Turbo", False),
-        # Not a copy of this model: the plan stays the one of the Hub id.
         ("models--someone--Other", True),
     ],
 )

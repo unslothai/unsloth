@@ -362,6 +362,6 @@ def test_ram_freed_during_the_download_keeps_the_only_file_on_disk(host, monkeyp
     )
     assert "only the hosted file is on disk" in reason(False, require_cached = True)
     assert reason(True, require_cached = True) is None
-    assert reason(False) is None  # a plan still asks for the better build
+    assert reason(False) is None
     monkeypatch.setattr(FH, "fp16_card_hosted_int8_cached", lambda *a, **k: None)
     assert reason(False, require_cached = True) is None

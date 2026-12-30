@@ -263,7 +263,7 @@ def test_ltx25_only_where_a_click_loads_int8(monkeypatch, system, pool, offered)
     "system, name, pool, offered",
     [
         ("Windows", "AMD Radeon(TM) 8060S Graphics", 107.9, True),
-        ("Windows", "AMD Radeon(TM) 8060S Graphics", 87.0, False),  # not run there
+        ("Windows", "AMD Radeon(TM) 8060S Graphics", 87.0, False),
         ("Windows", "AMD Radeon(TM) 890M Graphics", 107.9, False),
         ("Linux", "AMD Radeon(TM) 8060S Graphics", 20.0, True),
     ],

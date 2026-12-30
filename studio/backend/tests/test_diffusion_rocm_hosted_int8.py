@@ -295,9 +295,9 @@ def test_planner_keeps_the_dense_shards_when_the_plan_offloads(planner_host):
     [
         (13_033, 13_033, False, False, False, True),
         (13_032, 13_032, False, False, False, False),
-        (2_000, 15_900, False, False, False, True),  # Studio's chat model left after the first read
-        (13_032, 13_032, True, False, False, True),  # Studio's own model goes before the load
-        (13_032, 13_032, False, True, False, True),  # nothing to download
+        (2_000, 15_900, False, False, False, True),
+        (13_032, 13_032, True, False, False, True),
+        (13_032, 13_032, False, True, False, True),
         (13_032, 13_032, False, False, True, True),
     ],
 )

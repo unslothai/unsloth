@@ -112,7 +112,6 @@ test("a pinned cache snapshot loads by path, plans by its Hub id, and stages onl
     [["unsloth/fp8", true]],
   );
 
-  // The plan is asked by Hub id, so it needs the snapshot to know what a load from there reads.
   const { repoId, displayRepoId } = pinned;
   assert.equal(pinnedPipelinePath(repoId, { kind: "pipeline", displayRepoId }), repoId);
   assert.equal(pinnedPipelinePath(repoId, { kind: "gguf", displayRepoId }), undefined);
