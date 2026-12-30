@@ -808,6 +808,27 @@ def test_reply_finishes_extend_only_uncovered_session_time(stats_db):
     assert stats["longestChat"]["seconds"] == 35 + 15
 
 
+def test_a_continued_reply_counts_until_its_own_finish(stats_db):
+    start = datetime.now() - timedelta(hours = 1)
+    stamp = _ms(start)
+    with closing(studio_db.get_connection()) as conn:
+        first = {"startedAt": stamp + 10000, "finishedAt": stamp + 12000}
+        continued = {"startedAt": stamp + 10000, "finishedAt": stamp + 40000}
+        _seed_thread(
+            conn,
+            "chat",
+            "m",
+            [
+                (start, {"responseDetails": first}),
+                (start + timedelta(seconds = 20), {"responseDetails": continued}),
+            ],
+        )
+        conn.commit()
+    assert compute_profile_stats()["totals"]["chatSeconds"] == 40
+    studio_db.clear_chat_history()
+    assert compute_profile_stats()["totals"]["chatSeconds"] == 40
+
+
 def test_invalid_or_late_reply_finishes_keep_creation_gaps(stats_db):
     start = datetime.now() - timedelta(days = 1)
     stamp = _ms(start)

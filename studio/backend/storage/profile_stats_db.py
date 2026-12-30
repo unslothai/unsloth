@@ -404,7 +404,8 @@ def _reply_finish(metadata: Any, created_at: int) -> int:
     # Old or resumed replies can span an idle break. Never bridge one with a finish.
     if not 0 < finish - created_at <= SESSION_GAP_SECONDS * 1000:
         return 0
-    if "startedAt" in details and not created_at <= _as_int(details["startedAt"]) <= finish:
+    # A continued reply keeps its first start, which is before this message.
+    if _as_int(details.get("startedAt")) > finish:
         return 0
     return finish
 
