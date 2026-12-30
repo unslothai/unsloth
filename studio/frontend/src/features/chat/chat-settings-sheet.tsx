@@ -1766,7 +1766,9 @@ export function ChatSettingsPanel({
       data-chat-settings-layout={dockSlot ? "popover" : "docked"}
       inert={!open}
       className={cn(
-        "relative z-50 shrink-0 font-heading",
+        // Below the titlebar line (z-45).
+        dockSlot ? "z-50" : "z-[44]",
+        "relative shrink-0 font-heading",
         open ? "w-(--chat-settings-width)" : "w-0 overflow-hidden",
         dockSlot
           ? open && "unsloth-plus-menu pointer-events-auto max-w-full bg-popover text-popover-foreground !p-0"
