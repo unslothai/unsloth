@@ -13018,6 +13018,7 @@ def _loaded_satisfies(requested: str) -> bool:
                 getattr(llama_backend, "model_identifier", None),
                 getattr(llama_backend, "_openai_advertised_id", None),
                 getattr(llama_backend, "_native_display_label", None),
+                getattr(llama_backend, "_native_load_id", None),
                 _llama_public_model_id(llama_backend),
             )
             if candidate
@@ -21286,6 +21287,7 @@ def _names_the_resident_gguf(llama_backend, model_path: str) -> bool:
 
     published = [
         getattr(llama_backend, "_openai_advertised_id", None),
+        getattr(llama_backend, "_native_load_id", None),
         _llama_public_model_id(llama_backend),
     ]
     if _matches_any(model_path, published):
@@ -27487,10 +27489,14 @@ async def get_status(current_subject: str, model: Optional[str] = None):
         response.multi_model_mode = await asyncio.to_thread(get_multi_model_mode)
         active = response.active_model
         response.serving = [active] if active else []
-        served = [(response.model_identifier or active, response.gguf_variant)] if active else []
+        served = (
+            [(response.model_identifier or active, response.gguf_variant, response.native_load_id)]
+            if active
+            else []
+        )
         for other in (None, *model_slots.visible()):
             if other is not slot:
-                entries, checkpoints, quant = await asyncio.to_thread(
+                entries, checkpoints, quant, native = await asyncio.to_thread(
                     model_slots.in_slot, other, _slot_entries_and_checkpoints
                 )
                 response.loaded += [e["id"] for e in entries if e["id"] not in response.loaded]
@@ -27500,15 +27506,20 @@ async def get_status(current_subject: str, model: Optional[str] = None):
                         response.gpu_memory_squeezed = other_squeezed
                 for e in entries:
                     # By checkpoint: two local files can share a label.
-                    key = (checkpoints.get(e["id"]) or e["id"], quant.get(e["id"]))
+                    key = (
+                        checkpoints.get(e["id"]) or e["id"],
+                        quant.get(e["id"]),
+                        native.get(e["id"]),
+                    )
                     if key not in served:
                         response.serving.append(e["id"])
                         served.append(key)
-        names = [c for c, _ in served]
+        names = [c for c, _, _ in served]
         response.serving_checkpoints = [
-            f"{c}:{q}" if q and names.count(c) > 1 else c for c, q in served
+            c if names.count(c) == 1 else load_id or (f"{c}:{q}" if q else c)
+            for c, q, load_id in served
         ]
-        response.serving_quants = [q for _, q in served]
+        response.serving_quants = [q for _, q, _ in served]
         if active and response.model_identifier:
             response.model_identifier = response.serving_checkpoints[0]
     return response
@@ -27580,16 +27591,21 @@ def _slot_memory_squeezed() -> Optional[bool]:
     return getattr(get_llama_cpp_backend(), "gpu_memory_squeezed", None)
 
 
-def _slot_entries_and_checkpoints() -> "tuple[list[dict], dict[str, str], dict[str, str]]":
+def _slot_entries_and_checkpoints() -> (
+    "tuple[list[dict], dict[str, str], dict[str, str], dict[str, str]]"
+):
     from core.inference.audio_cpp_models import looks_like_audio_cpp
 
     checkpoints: dict[str, str] = {}
     quant: dict[str, str] = {}
+    native: dict[str, str] = {}
     llama = get_llama_cpp_backend()
     if getattr(llama, "is_loaded", False):
         public = _llama_public_model_id(llama)
         if public:
             checkpoints[public] = _llama_status_checkpoint_id(llama) or public
+            if getattr(llama, "_native_load_id", None):
+                native[public] = llama._native_load_id
             if getattr(llama, "hf_variant", None):
                 quant[public] = llama.hf_variant
     backend = _peek_inference_backend()
@@ -27600,7 +27616,7 @@ def _slot_entries_and_checkpoints() -> "tuple[list[dict], dict[str, str], dict[s
         variant = (backend.models.get(name) or {}).get("gguf_variant")
         if variant and looks_like_audio_cpp(name):
             quant[public] = variant
-    return _slot_model_objects(), checkpoints, quant
+    return _slot_model_objects(), checkpoints, quant, native
 
 
 def _status_is_embedding(llama_backend) -> bool:

@@ -215,12 +215,14 @@ test("going back to a dropped file's chat keeps that file for Reload", async (t)
   assert.equal(fileAccessByLoad.size, 2);
   for (const adoptOnly of [true, false]) {
     const open = async (opened: string, native_load_id: string | null) => {
-      const status = { native_load_id };
+      const status = { native_load_id, active_model: native_load_id ? "my-model.gguf" : opened };
       const back = await select(t, { adoptOnly, fileAccessByLoad, opened, status, fileToken: null });
       return [back.fileToken, back.expires];
     };
     assert.deepEqual(await open("my-model.gguf", "load-1"), ["first-file", 4_000_000_000_000]);
     assert.deepEqual(await open("my-model.gguf", "load-2"), ["second-file", null]);
+    assert.deepEqual(await open("load-2", "load-2"), ["second-file", null]);
+    assert.deepEqual(await open("load-1", "load-2"), [null, null]);
     assert.deepEqual(await open("my-model.gguf", "load-3"), [null, null]);
     assert.deepEqual(await open(MODEL, null), [null, null]);
   }

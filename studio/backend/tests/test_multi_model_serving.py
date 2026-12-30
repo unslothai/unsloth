@@ -2874,6 +2874,18 @@ def test_a_dropped_file_keeps_one_name_beside_another_model(backends, monkeypatc
     assert away.serving_checkpoints == [other.model_identifier, label]
     assert back.serving_checkpoints == [label, other.model_identifier]
 
+    other.model_identifier = f"/other/{label}"
+    other.hf_variant = dropped.hf_variant
+    other._native_grant_backed = True
+    other._native_display_label = label
+    other._native_load_id = "load-2"
+    twins = asyncio.run(inf.get_status("s"))
+    assert len(twins.serving) == len(twins.serving_checkpoints) == 2
+    for key, llama in zip(twins.serving_checkpoints, (primary, extra.llama)):
+        assert key == llama._native_load_id
+        assert asyncio.run(inf.get_status("s", model = key)).native_load_id == key
+        assert inf._names_the_resident_gguf(llama, key)
+
 
 def test_status_reads_embedding_detection_once_per_file():
     from routes import inference
