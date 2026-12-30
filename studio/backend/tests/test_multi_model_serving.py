@@ -846,6 +846,42 @@ def test_a_host_ram_spill_evicts_an_idle_kept_model_under_when_they_fit(backends
     assert [s.llama.model_identifier for s in model_slots.slots] == ["org/C-GGUF"]
 
 
+def test_a_short_windows_commit_frees_the_other_model_before_the_kv_cache_shrinks(
+    backends, monkeypatch
+):
+    _, extra = backends
+    extra.request = LoadRequest(model_path = "org/B-GGUF")
+    monkeypatch.setattr(multi_model_settings, "get_multi_model_mode", lambda: "fit")
+    _short_load_fakes(monkeypatch, [])
+    loaded, started = inf._run_tracked_load_model_impl, []
+    argv = ["llama-server", "-m", "m.gguf", "-c", "524288", "--flash-attn", "on", "--fit", "on"]
+
+    async def load(request, *args, **kwargs):
+        # f16 needs 41 GB of commit, q8_0 22 GB; the other model holds 40 of the 63 GB.
+        beside = extra.llama.is_active
+        backend = object.__new__(llama_cpp.LlamaCppBackend)
+        backend._other_servers_running = lambda: beside
+        backend._windows_commit_room_mib = lambda: (23 if beside else 63) * 1024
+        backend._windows_launch_commit_bytes = lambda cmd, *a, **k: (
+            (13 if "q8_0" in cmd else 32) << 30,
+            7 << 30,
+        )
+        cmd, limit = argv, 18 if beside else 58
+        refused = lambda cmd: None if (13 if "q8_0" in cmd else 32) <= limit else "short"
+        backend._kv_key_length = backend._kv_value_length = 128
+        if refused(cmd):
+            cmd, _ = backend._windows_commit_way_out(cmd, [(0, 8192)], {}, refused, avail_mib = 65536)
+            if cmd is None:
+                raise GpuMemoryShortError("short", host = True)
+        started.append(cmd)
+        return await loaded(request, *args, **kwargs)
+
+    monkeypatch.setattr(inf, "_run_tracked_load_model_impl", load)
+    request = LoadRequest(model_path = "org/C-GGUF", alongside = True)
+    assert asyncio.run(inf.load_model_gated(request, None, "s")).evicted == ["org/B-GGUF"]
+    assert started == [argv]
+
+
 def test_a_host_ram_spill_loads_beside_the_others_under_always(backends, monkeypatch):
     _, extra = backends
     monkeypatch.setattr(multi_model_settings, "get_multi_model_mode", lambda: "always")
