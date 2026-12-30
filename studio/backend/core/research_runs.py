@@ -2210,6 +2210,22 @@ class ResearchSupervisor:
         if self._cancel_event(run_id).is_set():
             raise RunCancelled()
 
+    async def _while_active(self, run_id: str, count: Callable, *args: Any, **kwargs: Any) -> Any:
+        """A blocking count in a thread; Stop ends the wait, not the count."""
+        cancel = self._cancel_event(run_id)
+        counting = asyncio.create_task(asyncio.to_thread(count, *args, **kwargs))
+        try:
+            while not counting.done():
+                await asyncio.wait({counting}, timeout = 0.2)
+                if cancel.is_set():
+                    raise RunCancelled()
+                if not counting.done():
+                    await self._check_active(run_id)
+            return counting.result()
+        finally:
+            if not counting.done():
+                counting.cancel()
+
     async def _auto_scrape_sources(
         self,
         run: dict,
@@ -2917,7 +2933,8 @@ class ResearchSupervisor:
                                     _synthesis_max_tokens, inference, model_timeout
                                 ),
                             )
-                        payload["max_tokens"] = await asyncio.to_thread(
+                        payload["max_tokens"] = await self._while_active(
+                            run["id"],
                             _resolve_max_tokens,
                             max_tokens,
                             inference,
@@ -4251,8 +4268,8 @@ class ResearchSupervisor:
                     candidate = [_without_document(note, doc_id) for note in notes]
                     candidate_cost = _prompt_cost(_bounded_synthesis_evidence(candidate))
                 more = _unlisted_citations(pages, found_catalog)
-                cost = await asyncio.to_thread(
-                    _document_cost, text + more, _run_inference_request(run)
+                cost = await self._while_active(
+                    run["id"], _document_cost, text + more, _run_inference_request(run)
                 )
                 if used + cost <= max(file_room - candidate_cost, attachment_floor):
                     notes, note_cost = candidate, candidate_cost
@@ -4457,21 +4474,9 @@ class ResearchSupervisor:
                 try:
                     if not serving_model_reads_pictures():
                         break
-                    cancel = self._cancel_event(run["id"])
-                    count = asyncio.create_task(
-                        asyncio.to_thread(_count_pictures, pictures, cancel)
+                    await self._while_active(
+                        run["id"], _count_pictures, pictures, self._cancel_event(run["id"])
                     )
-                    try:
-                        while not count.done():
-                            await asyncio.wait({count}, timeout = 0.2)
-                            if cancel.is_set():
-                                raise RunCancelled()
-                            if not count.done():
-                                await self._check_active(run["id"])
-                        count.result()
-                    finally:
-                        if not count.done():
-                            count.cancel()
                     # Re-read: the model can be loaded or changed between audit and report.
                     loaded = _prompt_char_budget(synthesis_max_tokens, _run_inference_request(run))
                     if loaded is not None:
@@ -4792,7 +4797,8 @@ class ResearchSupervisor:
                 },
                 synthesis_messages[1],
             ]
-            recovery_max_tokens = await asyncio.to_thread(
+            recovery_max_tokens = await self._while_active(
+                run["id"],
                 _resolve_max_tokens,
                 synthesis_max_tokens,
                 _run_inference_request(run),
@@ -4846,7 +4852,8 @@ class ResearchSupervisor:
                 synthesis_usage = recovery_usage
             else:
                 included_evidence = prior_evidence
-                requested_max_tokens = await asyncio.to_thread(
+                requested_max_tokens = await self._while_active(
+                    run["id"],
                     _resolve_max_tokens,
                     synthesis_max_tokens,
                     _run_inference_request(run),

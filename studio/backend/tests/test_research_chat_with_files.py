@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from bisect import bisect_left
 from types import SimpleNamespace
 
@@ -688,6 +689,35 @@ def test_a_call_counts_a_long_prompt_off_the_event_loop_and_a_short_one_not_at_a
 
     assert sent == [16_384, 16_384]
     assert [len(text) for text in counted] == [450_000]
+
+
+def test_stop_ends_the_wait_for_a_slow_token_count(research_home, monkeypatch):
+    from core import research_runs as worker
+
+    supervisors, counted, release = [], [], threading.Event()
+    init = worker.ResearchSupervisor.__init__
+    monkeypatch.setattr(
+        worker.ResearchSupervisor,
+        "__init__",
+        lambda self, app: (init(self, app), supervisors.append(self))[0],
+    )
+
+    def slow(text, _inference):
+        counted.append(text)
+        supervisors[0].cancel("run-1")
+        # Far above the 0.2 s poll; the timer frees the thread so that asyncio.run can end.
+        threading.Timer(2, release.set).start()
+        release.wait(30)
+        counted.append("done")
+        return 1
+
+    monkeypatch.setattr(worker, "_document_cost", slow)
+    for name in ("a.pdf", "b.pdf", "c.pdf"):
+        _add_file(name)
+    prompts, _, _ = _run(monkeypatch, 65_536, status = "cancelled")
+
+    assert len(counted) == 2
+    assert "synthesis_audit" not in prompts
 
 
 def test_tokens_are_counted_by_the_model_the_run_uses(monkeypatch):
