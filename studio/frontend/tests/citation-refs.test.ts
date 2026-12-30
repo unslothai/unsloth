@@ -300,8 +300,13 @@ test("an amount the passage gives to something else is not cited", () => {
   for (const text of [
     "The monthly cost of the Family plan is $25. The Basic plan costs $45 per month.",
     "The Basic plan includes 100 API calls monthly. The Basic plan costs $45 per month.",
+    "The setup cost of the Basic plan is $25. The subscription price for the Basic plan is $45 per month.",
   ])
     assert.equal(cited("The monthly cost of the Basic plan is $45.", text), " 【source:1】");
+  assert.equal(
+    cited("The monthly cost of the Basic plan is $45.", "The monthly cost of the Basic plan is $25. The monthly cost of the Family plan is $45."),
+    "",
+  );
 });
 
 test("a number in a name or heading need not be in the supporting sentence", () => {

@@ -209,8 +209,20 @@ const MIN_SHARE = 0.7;
 const QUANTITY = /^\p{N}/u;
 const REFERS_BACK = /(?<!\p{L})(?:its?|this|they|these|their|same|after|then)(?!\p{L})/iu;
 
+/** The words right before the amount: "Basic plan" in "The cost of the Basic plan is $45". */
+function phraseBeforeNumber(sentence: string): string[] {
+  const phrase: string[] = [];
+  const before = sentence.slice(0, sentence.search(HAS_NUMBER)).toLowerCase();
+  for (const word of before.split(/[^\p{L}\p{M}]+/u).reverse()) {
+    if (word && !COMMON.has(word)) phrase.push(...terms(word));
+    else if (phrase.length) break;
+  }
+  return phrase;
+}
+
 /** "Basic costs $25. Family costs $45." does not say that Basic costs $45. */
 function givesAnotherNumber(
+  claim: string,
   wanted: readonly string[],
   passage: IndexedPassage,
 ): boolean {
@@ -229,16 +241,19 @@ function givesAnotherNumber(
   const lead = wanted.slice(0, wanted.indexOf(number!));
   const subject = lead.find((term) => other?.found.has(term));
   if (!other || !subject) return false;
+  const phrase = phraseBeforeNumber(claim);
+  const named = phrase.length < lead.length ? phrase : [subject];
   return !sentences.some(({ sentence, found }) => {
     if (!found.has(number!)) return false;
-    if (found.has(subject) || REFERS_BACK.test(sentence)) return true;
+    if (named.every((term) => found.has(term)) || REFERS_BACK.test(sentence)) return true;
     // A heading or "Price: $45" shares no words, so it names no rival.
     const shared = lead.filter((term) => found.has(term));
     if (!shared.length || shared.some((term) => !other.found.has(term))) return true;
     const clause = sentence.split(/[,;:]\s/).find((part) => terms(part).includes(number!));
     const said = terms(clause ?? sentence);
-    const named = said.slice(0, Math.max(0, ...shared.map((term) => said.indexOf(term))));
-    return named.every((term) => wanted.includes(term));
+    return said
+      .slice(0, Math.max(0, ...shared.map((term) => said.indexOf(term))))
+      .every((term) => wanted.includes(term));
   });
 }
 
@@ -265,7 +280,7 @@ function passageMatcher(
       const share = held.reduce((sum, w) => sum + w, 0) / total;
       const wins =
         share === most ? !(best && best.number < passage.number) : share > most;
-      if (wins && !givesAnotherNumber(wanted, passage)) [best, most] = [passage, share];
+      if (wins && !givesAnotherNumber(sentence, wanted, passage)) [best, most] = [passage, share];
     }
     return best && !contradicts(sentence, wanted, best) ? best.number : null;
   };
