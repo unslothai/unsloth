@@ -123,7 +123,11 @@ export function chartOf(table: Element, locale: string): TableNumbers | null {
   const names = cells.headers.map(plain);
   const columns = names.map((_, at) => cells.rows.map((row) => plain(row[at])));
   const areMonths = (column: string[]) => column.every((text) => MONTH_AND_YEAR.test(asciiDigits(text)) && isWrittenDate(text));
-  const numbers = readWrittenColumns(columns.map((column) => (areMonths(column) ? [] : column)), decimalMarkOf(locale));
+  const ambiguous = (cell: Element) => find(cell, "br") || find(cell, "del") || find(cell, "s");
+  const numbers = readWrittenColumns(
+    columns.map((column, at) => areMonths(column) || cells.rows.some((row) => ambiguous(row[at])) ? [] : column),
+    decimalMarkOf(locale),
+  );
   const areIds = (at: number) =>
     NUMBER_HEADER.test(names[at]) ||
     CAMEL_CASE_ID.test(names[at]) ||

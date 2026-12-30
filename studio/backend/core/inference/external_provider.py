@@ -1134,21 +1134,30 @@ def _go_template_has_a_prompt(template: Any) -> bool:
         end = close + 2
         code = code.removeprefix("-").removesuffix("-").strip()
         words = [text, *_GO_STRING_RE.findall(code)]
-        if "none" in blocks and "tools" not in blocks and any(is_prose(part) for part in words):
+        if (
+            ("none" in blocks or "maybe" in blocks)
+            and "tools" not in blocks
+            and any(is_prose(part) for part in words)
+        ):
             return True
-        keyword, _, condition = code.removeprefix("else ").partition(" ")
-        if code.startswith("else") and blocks:
+        terms = code.split(maxsplit = 1)
+        if terms and terms[0] == "else" and blocks:
             before = blocks.pop()
-            if code == "else":
-                blocks.append({"none": "some", "some": "none"}.get(before, ""))
+            if len(terms) == 1:
+                blocks.append({"none": "some", "some": "none", "maybe": "maybe"}.get(before, ""))
                 continue
+            terms = terms[1].split(maxsplit = 1)
         elif code == "end" and blocks:
             blocks.pop()
-        if keyword in ("if", "with", "range", "block", "define"):
+        if len(terms) == 2 and terms[0] in ("if", "with", "range", "block", "define"):
+            keyword, condition = terms
             if _GO_NO_SYSTEM_RE.search(condition):
                 blocks.append("none")
             elif keyword != "range" and _GO_HAS_SYSTEM_RE.fullmatch(condition):
                 blocks.append("some")
+            elif re.search(_GO_SYSTEM, condition, re.IGNORECASE):
+                # For arbitrary Go expressions either branch may supply the default.
+                blocks.append("maybe")
             else:
                 tools = ".tools" in condition.lower() and "system" not in condition.lower()
                 blocks.append("tools" if tools else "")

@@ -98,7 +98,11 @@ test("a chart is a line over dates or an ordered range, otherwise bars", () => {
 });
 
 test("a table without a column of numbers in one unit has no chart", () => {
+  const grouped = chart(column("Price", "100 120", "200 150"));
+  assert.deepEqual(grouped?.panels[0].series[0].values, [100120, 200150]);
   for (const rows of [
+    column("Price", "~~100~~ 120", "~~200~~ 150"),
+    column("Price", "100<br>120", "200<br>150"),
     column("Size", "850 MB", "1.2 GB"),
     column("Speed", "71", "n/a"),
     column("Score", "2–1", "3–0"),
