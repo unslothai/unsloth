@@ -132,10 +132,12 @@ def _calls_inside_offloaded_lambdas(fn: ast.AST) -> set[int]:
     return inside
 
 
+# Async helpers that hand this argument to a worker thread, never to the loop.
 _ASYNC_HELPERS_THAT_OFFLOAD = {"model_slots.route": ("satisfies", 1)}
 
 
 def _calls_inside_offloaded_callbacks(fn: ast.AST) -> set[int]:
+    """Calls in a nested def that the handler only ever hands to a worker thread."""
     handed = set()
     for node in ast.walk(fn):
         if not isinstance(node, ast.Call):
