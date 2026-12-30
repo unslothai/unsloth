@@ -1393,6 +1393,7 @@ class ParallelPlanRequest(BaseModel):
     model_local_path: Optional[str] = None
     gguf_variant: Optional[str] = Field(None, max_length = 512)
     training_type: Literal["LoRA/QLoRA", "Full Finetuning", "Continued Pretraining"] = "LoRA/QLoRA"
+    rl_method: Optional[Literal["grpo", "dpo", "orpo", "kto"]] = None
     load_in_4bit: bool = TrainingStartRequest.model_fields["load_in_4bit"].default
     batch_size: int = Field(TrainingStartRequest.model_fields["batch_size"].default, ge = 1)
     max_seq_length: int = Field(TrainingStartRequest.model_fields["max_seq_length"].default, ge = 1)
@@ -1416,6 +1417,12 @@ class ParallelPlanRequest(BaseModel):
     is_embedding: bool = False
     is_decision: bool = False
     drafter: Optional[DrafterTrainingConfig] = None
+
+    @model_validator(mode = "before")
+    @classmethod
+    def _rl_training_type(cls, data: Any) -> Any:
+        """The Train page names GRPO / DPO / ORPO / KTO as the training type, as on /start."""
+        return TrainingStartRequest._grpo_training_type(data)
 
 
 class TrainingJobResponse(BaseModel):

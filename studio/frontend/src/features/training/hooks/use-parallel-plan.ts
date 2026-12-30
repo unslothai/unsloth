@@ -80,6 +80,7 @@ export function useParallelPlan(systemGpuCount: number): void {
       ? JSON.stringify([
           s.selectedModel,
           s.trainingMethod,
+          s.preference.method,
           s.batchSize,
           s.contextLength,
           s.loraRank,

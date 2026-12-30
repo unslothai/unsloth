@@ -3212,6 +3212,7 @@ def _parallel_plan_input(training_kwargs: dict, request) -> dict:
     keys = (
         "model_name",
         "training_type",
+        "rl_method",
         "load_in_4bit",
         "batch_size",
         "max_seq_length",
