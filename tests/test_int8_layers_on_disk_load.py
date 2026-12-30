@@ -30,3 +30,27 @@ def test_other_weights_are_initialized_as_before():
     expected = torch.empty(4, 4).normal_(0.0, 0.02)
     torch.manual_seed(0)
     assert torch.equal(initialization.normal_(torch.empty(4, 4), std = 0.02), expected)
+
+
+@pytest.mark.parametrize("name", ["normal_", "trunc_normal_", "xavier_normal_", "kaiming_normal_"])
+def test_only_integers_without_memory_are_skipped(name):
+    init = getattr(pytest.importorskip("transformers.initialization"), name)
+    on_disk = torch.empty(4, 4, dtype = torch.int8, device = "meta")
+    assert init(on_disk) is on_disk
+    with pytest.raises((RuntimeError, NotImplementedError)):
+        init(torch.empty(4, 4, dtype = torch.int8))
+
+
+@pytest.mark.parametrize("on_disk", [False, True])
+def test_an_int8_weight_missing_in_the_checkpoint_is_not_made_up(tmp_path, on_disk):
+    pytest.importorskip("transformers.initialization")
+    from safetensors.torch import load_file, save_file
+
+    path = layers._checkpoint(tmp_path, "int8")
+    file = str(tmp_path / "model.safetensors")
+    tensors = load_file(file)
+    del tensors["model.layers.1.self_attn.q_proj.weight"]
+    save_file(tensors, file, metadata = {"format": "pt"})
+    kwargs = {"device_map": layers.ONE_LAYER, "offload_folder": str(tmp_path / "offload")}
+    with pytest.raises((RuntimeError, NotImplementedError)):
+        layers._load(path, torch.bfloat16, **(kwargs if on_disk else {}))

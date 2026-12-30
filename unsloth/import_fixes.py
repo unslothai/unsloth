@@ -16262,13 +16262,13 @@ def fix_transformers_awq_gptqmodel_meta_import():
 
 
 def fix_transformers_init_of_integer_weights():
-    """Transformers 5 also initializes the weights of layers on disk, with no effect. Only the int8 ones of a
-    compressed-tensors checkpoint stop there, as torch cannot fill integers with random numbers."""
+    """Transformers 5 also initializes the weights of layers on disk (meta tensors), with no effect, but torch
+    refuses to on int8 ones. Integer weights with memory are missing in the checkpoint and must still fail."""
     try:
         from transformers.initialization import TORCH_INIT_FUNCTIONS
     except Exception:
         return
-    for name in ("normal_", "trunc_normal_"):
+    for name in ("normal_", "trunc_normal_", "xavier_normal_", "kaiming_normal_"):
         init = TORCH_INIT_FUNCTIONS.get(name)
         if init is None or getattr(init, "_unsloth_skips_integers", False):
             continue
@@ -16279,9 +16279,9 @@ def fix_transformers_init_of_integer_weights():
             _init = init,
             **kwargs,
         ):
-            if tensor.is_floating_point() or tensor.is_complex():
-                return _init(tensor, *args, **kwargs)
-            return tensor
+            if tensor.is_meta and not (tensor.is_floating_point() or tensor.is_complex()):
+                return tensor
+            return _init(tensor, *args, **kwargs)
 
         functools.update_wrapper(skip_integers, init)
         skip_integers._unsloth_skips_integers = True
