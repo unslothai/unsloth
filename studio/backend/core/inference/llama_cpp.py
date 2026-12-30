@@ -6747,6 +6747,65 @@ def _plan_again_whole_on_card(load: Callable):
     return wrapped
 
 
+class _SmallMmprojPlan(Exception):
+    """Plan again with a drafter beside the small projector; ``on=False`` starts ``today`` unchanged."""
+
+    def __init__(
+        self,
+        today: _one_card.Plan,
+        on: bool = True,
+    ):
+        super().__init__(today)
+        self.today = today
+        self.on = on
+
+    def settle(self, plan: _one_card.Plan, chat_tokens: Optional[int]) -> None:
+        # Settings the first look knows nothing of change the context too, so the finished plans are compared.
+        least = max(
+            _DFLASH_MMPROJ_SIBLING_MIN_CTX,
+            self.today.ctx * _DFLASH_MMPROJ_SIBLING_KEEP,
+            chat_tokens + _DFLASH_MMPROJ_SIBLING_CHAT_ROOM if chat_tokens else 0,
+        )
+        if self.on and not (
+            plan.drafter
+            and plan.ctx >= least
+            and plan.slots >= self.today.slots
+            and plan.gpu_projector >= self.today.gpu_projector
+        ):
+            raise _SmallMmprojPlan(self.today, on = False)
+
+
+_SMALL_MMPROJ_PLAN = threading.local()
+
+
+def _plan_again_with_small_mmproj(load: Callable):
+    @functools.wraps(load)
+    def wrapped(
+        self,
+        intent: GgufLoadIntent,
+        load_cancel_event: Optional[threading.Event] = None,
+    ):
+        with self._serial_load_lock:
+            _SMALL_MMPROJ_PLAN.plan = None
+            try:
+                while True:
+                    try:
+                        return load(self, intent, load_cancel_event = load_cancel_event)
+                    except _SmallMmprojPlan as again:
+                        if self._cancel_event.is_set() or (
+                            load_cancel_event is not None and load_cancel_event.is_set()
+                        ):
+                            logger.info(
+                                "Load cancelled while Auto compared a drafter with the context"
+                            )
+                            return False
+                        _SMALL_MMPROJ_PLAN.plan = again
+            finally:
+                _SMALL_MMPROJ_PLAN.plan = None
+
+    return wrapped
+
+
 def _plan_again_with_table_in_ram(load: Callable):
     @functools.wraps(load)
     def wrapped(
@@ -7426,6 +7485,7 @@ def _trial_backend(backend):
     # The searches below the comparison start from nothing, as in a load of its own.
     inner = (
         _INKLING_MASK_PLAN,
+        _SMALL_MMPROJ_PLAN,
         _WHOLE_CARD_PLAN,
         _SHARED_TABLE_PLAN,
         _UNUSED_HEAD_PLAN,
@@ -11312,6 +11372,9 @@ def _mmproj_small_sibling_enabled(env: Optional[Mapping[str, str]] = None) -> bo
 _DFLASH_MMPROJ_SIBLING_ENV = "UNSLOTH_DFLASH_MMPROJ_SIBLING"
 _DFLASH_MMPROJ_SIBLING_FREE_MIB = (22_250, 23_000)
 _DFLASH_MMPROJ_SIBLING_CHAT_ROOM = 32_768
+# Of the context without the drafter, and in tokens.
+_DFLASH_MMPROJ_SIBLING_KEEP = 0.6
+_DFLASH_MMPROJ_SIBLING_MIN_CTX = 160_000
 
 
 _IMAGE_DETAIL_ENV = "UNSLOTH_IMAGE_DETAIL"
@@ -29462,6 +29525,7 @@ class LlamaCppBackend:
                 and len(free) == 1
                 and kind == "cuda"
                 and _moe_switch(_DFLASH_MMPROJ_SIBLING_ENV) != "off"
+                and getattr(getattr(_SMALL_MMPROJ_PLAN, "plan", None), "on", True)
                 and _DFLASH_MMPROJ_SIBLING_FREE_MIB[0]
                 <= free[0][1]
                 <= _DFLASH_MMPROJ_SIBLING_FREE_MIB[1]
@@ -29479,6 +29543,7 @@ class LlamaCppBackend:
                 and _mmproj_q8_mode(_mmproj_drafter_floor_mode())
                 and _extra_args_device(asked.extra_args, {"--mmproj", "-mm"}) is None
                 and _resolved_mmproj_offload(asked.extra_args, os.environ) is not False
+                and not _device_selection_is_cpu(asked.extra_args, os.environ)
             ):
                 _card_total = next(
                     (
@@ -29544,7 +29609,12 @@ class LlamaCppBackend:
                                     else 0,
                                 },
                             )
-                            self._dflash_small_mmproj_picked = bool(resident)
+                            self._dflash_small_mmproj_hit = bool(resident)
+                            # The first pass plans without the drafter: both finished plans are compared.
+                            resident = bool(
+                                resident and getattr(_SMALL_MMPROJ_PLAN, "plan", None) is not None
+                            )
+                            self._dflash_small_mmproj_picked = resident
                         except Exception as exc:  # noqa: BLE001
                             logger.debug("Auto DFlash small-mmproj check failed: %s", exc)
             spill_free, host_mib = free_bytes, self._available_system_memory_mib() or 0
@@ -49641,6 +49711,7 @@ class LlamaCppBackend:
     @_retry_failed_auto_tensor_split
     @_plan_again_within_assumed_limit
     @_plan_again_as_auto
+    @_plan_again_with_small_mmproj
     @_plan_again_whole_on_card
     @_plan_again_with_inkling_mask
     @_plan_again_with_table_in_ram
@@ -49744,6 +49815,7 @@ class LlamaCppBackend:
                 n_parallel, _slots_from_default = _AS_AUTO_DEFAULT_SLOTS, True
         if _as_auto_trial and _as_auto_try.keep_kv_type:
             cache_type_kv = _as_auto_try.keep_kv_type
+        _small_mmproj_plan = getattr(_SMALL_MMPROJ_PLAN, "plan", None)
         _whole_card_plan = getattr(_WHOLE_CARD_PLAN, "plan", None)
         if _whole_card_plan is not None and _whole_card_plan.on:
             n_parallel, _slots_from_default = _whole_card_plan.today.slots, False
@@ -49992,6 +50064,7 @@ class LlamaCppBackend:
                 and _unused_head_plan is None
                 and _shared_table_plan is None
                 and _whole_card_plan is None
+                and _small_mmproj_plan is None
                 and not getattr(_CPU_REPLAN, "active", False)
                 and not getattr(_ASSUMED_LIMIT_PLAN, "active", False)
                 and not _within_commit
@@ -50195,7 +50268,7 @@ class LlamaCppBackend:
             self._metal_dflash_n_max = None
             self._dflash_spill_chain_plan = False
             self._dflash_spill_chain_picked = False
-            self._dflash_small_mmproj_picked = False
+            self._dflash_small_mmproj_picked = self._dflash_small_mmproj_hit = False
             self._dflash_ngram_chain_drops = ()
             _spec_canon = _canonicalize_spec_mode(speculative_type) or "auto"
             _spec_canon_requested = _spec_canon
@@ -64217,6 +64290,10 @@ class LlamaCppBackend:
                         and not _user_sized_fit(intent.extra_args)
                     ):
                         raise _WholeCardPlan(_this_plan)
+                    if _small_mmproj_plan is not None:
+                        _small_mmproj_plan.settle(_this_plan, intent.open_chat_tokens)
+                    elif getattr(self, "_dflash_small_mmproj_hit", False):
+                        raise _SmallMmprojPlan(_this_plan)
                     if (
                         _moe_resident_share_now is not None
                         and use_fit

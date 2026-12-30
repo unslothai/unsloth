@@ -45,8 +45,18 @@ AS_BEFORE = {
     "no_small_projector": {"hide": SMALL},
     "floor_off": {"env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "0"}},
     "projector_on_cpu": {"extra_args": ["--no-mmproj-offload"]},
+    "model_on_cpu": {"extra_args": ["--device", "none"]},
     "dflash_off": {"env": {"UNSLOTH_AUTO_DFLASH": "0"}},
 }
+# The finished plan with the drafter keeps less than 60% of the context or loses the drafter: today's launch starts.
+COMPARED = {
+    "f16_in_env": {"env": {"LLAMA_ARG_CACHE_TYPE_K": "f16", "LLAMA_ARG_CACHE_TYPE_V": "f16"}},
+    "kv_in_ram": {"extra_args": ["--no-kv-offload"]},
+    "q8_projector_only": {"free_mib": 22_500, "hide": SMALL[1:]},
+    "no_flash_attention": {"extra_args": ["-fa", "off"]},
+    "open_chat_at_the_edge": {"free_mib": 22_290, "open_chat_tokens": 161_000},
+}
+AS_BEFORE.update(COMPARED)
 
 
 @pytest.fixture(scope = "module")
@@ -88,7 +98,8 @@ def test_auto_takes_the_drafter_with_the_small_projector(plans, name):
 @pytest.mark.parametrize("name", [*AS_BEFORE, "windows"])
 def test_every_other_launch_stays_as_it_was(plans, name):
     (row, summary, argv), (old_row, old_summary, _) = plans[name]
-    assert row["dflash_fetched"] == old_row["dflash_fetched"]
+    if name not in COMPARED:
+        assert row["dflash_fetched"] == old_row["dflash_fetched"]
     assert summary == old_summary
     if name.startswith("typed"):
         assert int(H.flag(argv, "-c")) == AS_BEFORE[name].get("ctx", 150_016)
