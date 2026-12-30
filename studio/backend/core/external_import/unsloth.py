@@ -574,7 +574,8 @@ def _copy_chat_files(
             folder = Path(tools.reply_workdir(target))
             present = set(_sandbox_listing_names(str(folder)))
             if downloads & present:
-                target = f"{thread_id}@{stable_id('workspace', old, messages[0]['id'])}"
+                while Path(tools.reply_workdir(target)).exists():
+                    target = f"{thread_id}@{stable_id('workspace', target, messages[0]['id'])}"
                 carry = {name: folder for name in (used.get(old, set()) & present) - downloads}
         for record in records:
             record["sessionId"] = target

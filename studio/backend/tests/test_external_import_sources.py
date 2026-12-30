@@ -1571,15 +1571,16 @@ def test_unsloth_sync_separates_a_local_file_of_the_same_name(other, monkeypatch
     assert local.read_bytes() == b"local"
     with monkeypatch.context() as m:
         m.setenv("UNSLOTH_STUDIO_HOME", str(other))
-        (source.parent / "late.txt").write_bytes(b"late")
-        late["result"] = {"sessionId": "t2", "files": [{"name": "late.txt"}]}
+        source.write_bytes(b"late")
+        late["result"] = result
         studio_db.sync_chat_messages("t2", [message], prune_missing = False)
     summary = run_import(unsloth.SOURCE, home = other)
     first, second = studio_db.list_chat_messages(tid)[-1]["content"]
     assert first["result"] == saved
     assert not summary.missing_documents
+    assert (Path(tools.reply_workdir(saved["sessionId"])) / local.name).read_bytes() == b"remote"
     assert (
-        Path(tools.reply_workdir(second["result"]["sessionId"])) / "late.txt"
+        Path(tools.reply_workdir(second["result"]["sessionId"])) / local.name
     ).read_bytes() == b"late"
 
 
