@@ -213,6 +213,7 @@ from .diffusion_ideogram4 import (
     ideogram4_host_plan,
     vendor_nf4_host_refusal,
     ideogram4_repo_is_fp8,
+    ideogram4_stored_saving_mib,
     ideogram_cache_root_enabled,
     load_ideogram4_pipeline,
 )
@@ -1292,6 +1293,8 @@ def _listing_extra(listing_repo: str, rfilename: str) -> bool:
     )
 
 
+# Set in a plan's estimates when it counts the denoiser at its stored fp8 size, which the load must then keep.
+DENOISER_FP8_STORED = "denoiser_fp8_stored"
 _GB_TO_MIB = (1000.0**3) / (1024.0 * 1024.0)
 # Upstream releases Studio mirrors byte for byte: the family table gives their size.
 _MIRRORED_UPSTREAMS: frozenset[str] = frozenset(
@@ -14887,6 +14890,7 @@ class DiffusionBackend:
                                     text_encoder_ready = ideogram_te is not None,
                                     lora_active = _has_active_lora(loras),
                                     local_files_only = local_files_only,
+                                    planned_stored = bool(plan.estimates.get(DENOISER_FP8_STORED)),
                                 )
                                 if fam.name == IDEOGRAM4_FAMILY_NAME and not ideogram_fp8_storage:
                                     _host_total, _host_available = host_ram_mib()
@@ -19846,8 +19850,10 @@ class DiffusionBackend:
         text_encoder_ready: bool,
         lora_active: bool,
         local_files_only: bool = False,
+        planned_stored: bool = False,
     ) -> bool:
-        """`text_encoder_ready`: the pre-cast encoder is already in the host reading."""
+        """`text_encoder_ready`: the pre-cast encoder is already in the host reading. `planned_stored`: the memory plan
+        counted the denoiser at its stored size."""
         if not ideogram4_repo_is_fp8(str(source), hf_token, local_files_only = local_files_only):
             return False
         table = family_bf16_components_gb(fam, fam.base_repo)
@@ -19866,6 +19872,7 @@ class DiffusionBackend:
             host_available_mib = available,
             lora_active = lora_active,
             compute_width = width,
+            planned_stored = planned_stored,
         )
         logger.info("diffusion.ideogram4: fp8_storage=%s (%s)", storage, reason)
         if refuse:
@@ -20226,6 +20233,7 @@ class DiffusionBackend:
     ):
         """Cache scans must read fetch_base or companions fold to zero; base_local_dir adds to the scan."""
         single_file_fp8_stored_mib: Optional[int] = None
+        repo_fp8_saving_mib = 0
         single_file_resident_at: Any = (
             None  # (fp8_storage, offload) -> MiB, set for a single-file DiT
         )
@@ -20332,6 +20340,10 @@ class DiffusionBackend:
                     model_dense_mib = (
                         table_mib if model_dense_mib is None else max(model_dense_mib, table_mib)
                     )
+                    if fam.name == IDEOGRAM46_FAMILY_NAME and not lora:
+                        repo_fp8_saving_mib = ideogram4_stored_saving_mib(
+                            int(table[0] * (1000.0**3) / (1024.0 * 1024.0))
+                        )
             # Group offload tiers fail on a None companion size.
             companion = self._companion_cache_bytes(fetch_base or base, base_local_dir, load_dtype)
             companion_mib = int(companion // (1024 * 1024)) if companion else None
@@ -20599,6 +20611,10 @@ class DiffusionBackend:
         elif kind == "single_file" and single_file_path:
             self.__dict__.setdefault("_fp8_storage_picks", {})[str(single_file_path)] = False
             self.__dict__.setdefault("_fp8_widen_picks", {})[str(single_file_path)] = False
+        if repo_fp8_saving_mib > 0 and plan.offload_policy != OFFLOAD_NONE:
+            # Widened to bf16 the denoiser is twice its published size, so widen only if nothing has to leave the card.
+            plan = _plan(model_dense_mib - repo_fp8_saving_mib)
+            plan = replace(plan, estimates = {**plan.estimates, DENOISER_FP8_STORED: 1})
         return plan
 
     @staticmethod

@@ -248,3 +248,62 @@ def test_backend_plans_storage_from_the_host_reading(monkeypatch):
         backend._ideogram4_fp8_storage(
             fam, "x", torch.bfloat16, hf_token = None, text_encoder_ready = False, lora_active = False
         )
+
+
+def test_a_plan_that_counts_the_stored_size_is_kept_by_the_load():
+    storage, refuse, _ = _plan(177.0, 170.0, planned_stored = True)
+    assert storage is True and refuse is None
+    # LoRA adapters need the widened Linears.
+    assert _plan(177.0, 170.0, planned_stored = True, lora_active = True)[0] is False
+    storage, refuse, _ = _plan(31.0, 28.0, planned_stored = True)
+    assert storage is True and "Not enough system RAM" in refuse
+
+
+@pytest.mark.parametrize(
+    "card_gib, lora, setting, stored, keeps_denoiser",
+    [
+        (80, False, None, False, True),  # everything fits widened
+        (48, False, None, True, True),
+        (24, False, None, True, True),
+        (12, False, None, True, False),
+        (24, True, None, False, False),
+        (24, False, "0", False, False),
+    ],
+)
+def test_the_ideogram46_fp8_denoiser_is_widened_only_if_nothing_leaves_the_card(
+    monkeypatch, card_gib, lora, setting, stored, keeps_denoiser
+):
+    import types
+
+    from core.inference import diffusion as mod
+    from core.inference.diffusion_families import detect_family
+    from core.inference.diffusion_memory import (
+        OFFLOAD_NONE,
+        DeviceMemory,
+        plan_keeps_transformer_resident,
+    )
+
+    if setting:
+        monkeypatch.setenv(ide.FP8_STORAGE_ENV, setting)
+    total = card_gib * 1024
+    monkeypatch.setattr(
+        mod,
+        "settled_snapshot_device_memory",
+        lambda *a, **k: DeviceMemory("cuda", "cuda", "discrete_vram", total - 500, total),
+    )
+    repo = "ideogram-ai/Ideogram-4.6-dev-fp8"
+    plan = mod.DiffusionBackend()._plan_memory(
+        types.SimpleNamespace(device = "cuda", backend = "cuda", supports_model_cpu_offload = True),
+        None,
+        repo,
+        detect_family(repo),
+        None,
+        False,
+        kind = "pipeline",
+        repo_id = repo,
+        lora = lora,
+    )
+    assert bool(plan.estimates.get(mod.DENOISER_FP8_STORED)) is stored
+    assert (plan.offload_policy == OFFLOAD_NONE or plan_keeps_transformer_resident(plan)) is (
+        keeps_denoiser
+    )
