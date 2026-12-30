@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import sys
 from typing import Any
 
 # GP102 to GP108. The P100 (6.0) and every card from 7.0 on are quick in float16.
@@ -81,10 +82,12 @@ def wrap(stock: Any) -> Any:
         is_causal: bool = False,
         **kwargs: Any,
     ) -> Any:
-        kwargs["is_causal"] = is_causal
-        if not _in_half(query, key, value):
-            return stock(query, key, value, attn_mask, dropout_p, **kwargs)
         import torch
+
+        kwargs["is_causal"] = is_causal
+        # A compiled model sits on a newer card: torch.compile has no code for this one.
+        if torch.compiler.is_dynamo_compiling() or not _in_half(query, key, value):
+            return stock(query, key, value, attn_mask, dropout_p, **kwargs)
 
         with torch.autocast("cuda", enabled = False):
             return _in_float32(stock, query, key, value, attn_mask, dropout_p, kwargs)
@@ -95,8 +98,10 @@ def wrap(stock: Any) -> Any:
 
 def attend_in_float32_on_gtx10(ordinal: int | None = None, log: Any = None) -> bool:
     """Call before a load. On any other card torch keeps its own function, so nothing is asked per call."""
+    torch = sys.modules.get("torch")
+    if torch is None:  # a load on the native engine
+        return False
     try:
-        import torch
         import torch.nn.functional as F
 
         if getattr(F.scaled_dot_product_attention, _ATTR, False):

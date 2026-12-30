@@ -1112,7 +1112,6 @@ _KIND_LABELS = {
 
 
 def _too_old_for_the_vae(ordinal: int) -> bool:
-    """The fused VAE kernels follow the primary and never ask which card holds the VAE."""
     if _rocm_torch():
         return False
     from .._triton_guard import TRITON_MIN_CAPABILITY, triton_off_reason
@@ -2944,7 +2943,6 @@ def refine_plan_for_multigpu(
             encoders_limit_mib = (
                 None if enc_limit is None else int(enc_limit) - reserve.get(int(secondary), 0)
             ),
-            # None: text encoders only
             resident_limit_mib = None if _too_old_for_the_vae(secondary) else sec_limit,
             headroom_mib = headroom,
             overhead_mib = overhead,

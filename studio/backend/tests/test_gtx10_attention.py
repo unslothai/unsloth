@@ -178,6 +178,23 @@ def test_a_call_on_another_card_reaches_torch_untouched(monkeypatch):
     assert kw == {"is_causal": False}
 
 
+def test_a_compiled_model_on_a_newer_card_sees_only_torch(monkeypatch):
+    def asked(*qkv):
+        raise AssertionError("asked inside a compiled model")
+
+    monkeypatch.setattr(G, "_in_half", asked)
+    call = G.wrap(STOCK)
+    q, k, v = (t.float() for t in _qkv())
+    got = torch.compile(lambda a, b, c: call(a, b, c), backend = "eager", fullgraph = True)(q, k, v)
+    assert torch.equal(got, STOCK(q, k, v))
+
+
+def test_a_load_without_pytorch_does_not_import_it(monkeypatch):
+    import sys
+    monkeypatch.setitem(sys.modules, "torch", None)
+    assert G.attend_in_float32_on_gtx10(0) is False
+
+
 @pytest.mark.parametrize("name", ["diffusion", "video"])
 def test_a_load_asks_for_its_own_card(name):
     import importlib
@@ -185,4 +202,4 @@ def test_a_load_asks_for_its_own_card(name):
     source = inspect.getsource(importlib.import_module(f"core.inference.{name}"))
     asked = 'attend_in_float32_on_gtx10(kwargs.get("gpu_ordinal"), logger)'
     assert source.count(asked) == 1
-    assert source.index("ensure_triton_builds(logger") < source.index(asked)
+    assert source.index("ensure_triton_builds(\n") < source.index(asked)

@@ -572,6 +572,126 @@ out(polled = polled, first = asked[:1], off = guard.triton_off_reason())
     assert got["first"] == [1] and got["off"].startswith("Card 1 has compute capability 6.1")
 
 
+def test_every_load_passes_the_guard_without_pytorch():
+    got = _run(
+        """
+for name in [n for n in sys.modules if n == "torch" or n.startswith("torch.")]:
+    del sys.modules[name]
+class NoTorch:
+    def find_spec(self, name, path = None, target = None):
+        if name.partition(".")[0] == "torch":
+            raise ModuleNotFoundError("No module named 'torch'", name = "torch")
+sys.meta_path.insert(0, NoTorch())
+from core import _triton_guard as guard
+out(verdicts = [guard.ensure_triton_builds(None, None, "video") for _ in range(3)], after = guard.card_after_unload(guard.logger, None, "video"))
+"""
+    )
+    assert got == {"verdicts": [True, True, True], "after": None}
+
+
+@pytest.mark.parametrize(
+    "name, native",
+    [("minimax_h3_fl2va-Q4_K_M.gguf", True), ("wan2.2-ti2v-5b-Q4_K_M.gguf", False)],
+)
+def test_a_native_video_model_on_the_old_card_leaves_triton_on(name, native):
+    got = _run(
+        _STUB_TRITON
+        + _CARDS.format(cards = [(8, 6), (6, 1)], hip = None)
+        + _BACKENDS.format(backend = "video")
+        + f"""
+from core.inference.video_families import detect_video_family
+fam = detect_video_family("MiniMax-H3" if {native!r} else "Wan2.2-TI2V-5B")
+mine.validate_load_request = lambda *a, **k: fam
+ran = []
+own = mine._run_load
+mine._run_load = lambda **k: ran.append(own(**k))
+mine.begin_load(repo_id = "new/model", gguf_filename = {name!r}, family_override = fam.name, gpu_ordinal = 1)
+import time
+for _ in range(1200):
+    if ran:
+        break
+    time.sleep(0.05)
+out(engine = mine._loading.engine, error = mine._loading.error, off = guard.triton_off_reason())
+"""
+    )
+    assert got["engine"] == ("sd_cpp" if native else "diffusers") and "stop here" in got["error"]
+    assert (got["off"] is None) == native
+
+
+_BACKENDS = """
+from core.inference import diffusion, video
+images, videos = diffusion.DiffusionBackend(), video.VideoBackend()
+diffusion._diffusion_backend, video._backend = images, videos
+mine, other = (images, videos) if {backend!r} == "image" else (videos, images)
+def stop(*a, **k):
+    raise ValueError("stop here")
+diffusion.detect_family_for_pick = video._detect_load_family = stop
+def load(ordinal, **pick):
+    import threading
+    mine._loading = types.SimpleNamespace(error = None, repo_id = "new/model")
+    thread = threading.Thread(target = mine._run_load, kwargs = dict(repo_id = "new/model", gpu_ordinal = ordinal, _load_token = mine._load_token, **pick))
+    thread.start()
+    thread.join()
+    return mine._loading.error
+resident = lambda **k: types.SimpleNamespace(repo_id = "old/model", **k)
+guard.ensure_triton_builds(ordinal = 0)
+"""
+
+
+@pytest.mark.parametrize("backend", ["image", "video"])
+def test_a_failed_load_on_the_old_card_leaves_triton_to_the_model_still_loaded(backend):
+    got = _run(
+        _STUB_TRITON
+        + _CARDS.format(cards = [(8, 6), (6, 1)], hip = None)
+        + _BACKENDS.format(backend = backend)
+        + f"""
+mine._state = resident(engine = "diffusers")
+error = load(1)
+kept = [guard.triton_off_reason(), sys.modules["triton"] is stub]
+mine._state = None
+guard.card_after_unload(guard.logger, 0, {backend!r})
+newer = guard.triton_off_reason()
+guard.card_after_unload(guard.logger, 1, {backend!r})
+out(error = error, kept = kept, newer = newer, off = guard.triton_off_reason())
+"""
+    )
+    assert "stop here" in got["error"]
+    assert got["kept"] == [None, True] and got["newer"] is None
+    assert got["off"].startswith("Card 1 has compute capability 6.1")
+
+
+@pytest.mark.parametrize("backend", ["image", "video"])
+@pytest.mark.parametrize("what", ["loaded", "loading", "native", "native loading", "failed"])
+def test_a_load_on_the_old_card_leaves_triton_to_the_other_media_model(backend, what):
+    got = _run(
+        _STUB_TRITON
+        + _CARDS.format(cards = [(8, 6), (6, 1)], hip = None)
+        + _BACKENDS.format(backend = backend)
+        + f"""
+if {what!r} in ("loaded", "native"):
+    other._state = resident(engine = "sd_cpp" if {what!r} == "native" else "diffusers")
+else:
+    other._loading = resident(
+        error = "it failed" if {what!r} == "failed" else None, engine = "sd_cpp" if {what!r} == "native loading" else "diffusers"
+    )
+newer = load(0)
+error = load(1)
+off, kept = guard.triton_off_reason(), sys.modules["triton"] is stub
+from core.inference import diffusion_speed as speed
+speed.torch_compile_runtime_available = lambda: True
+compiled = speed._gguf_dequant_compilable(is_gguf = True, on_cuda = True, family_allows_compile = True, target = types.SimpleNamespace(ordinal = 1))
+other._state = other._loading = None
+load(1)
+out(newer = newer, error = error, off = off, kept = kept, compiled = compiled, later = guard.triton_off_reason())
+"""
+    )
+    assert "stop here" in got["newer"] and "stop here" in got["error"]
+    if what in ("loaded", "loading"):
+        assert got["off"] is None and got["kept"] and not got["compiled"] and got["later"]
+    else:
+        assert got["off"].startswith("Card 1")
+
+
 def test_beside_a_newer_card_only_the_old_one_unpacks_gguf_uncompiled():
     got = _run(
         _STUB_TRITON

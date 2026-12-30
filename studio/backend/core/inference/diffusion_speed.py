@@ -1910,7 +1910,6 @@ def is_compile_failure(exc: BaseException) -> bool:
     except Exception:  # noqa: BLE001
         pass
     try:
-        # Raised unwrapped for an NVIDIA card below capability 7.0 (GTX 10 and older) or without Triton.
         from torch._inductor import exc as inductor_exc
         for name in ("GPUTooOldForTriton", "TritonMissing"):
             kind = getattr(inductor_exc, name, None)
