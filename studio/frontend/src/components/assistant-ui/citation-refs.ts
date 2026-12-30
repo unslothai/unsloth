@@ -230,8 +230,6 @@ const MIN_TERMS = 3;
 const MIN_SHARE = 0.7;
 const QUANTITY = /^\p{N}/u;
 const REFERS_BACK = /(?<!\p{L})(?:its?|this|they|these|their|same)(?!\p{L})/iu;
-const NAMES_NOTHING =
-  /^(?:after|first|next|later|since|new|now|today|current(?:ly)?|normal(?:ly)?|regular(?:ly)?|standard|usual(?:ly)?)$/;
 
 const AMOUNT = /(\p{Sc})?\s?\p{N}[\p{N}.,]*\s?(%|\p{L}+)?/gu;
 
@@ -242,7 +240,7 @@ const units = (text: string): string[] =>
 /** Runs of words with no small word or comma between them: "On renewal | the | Basic plan costs". */
 function phrases(text: string): string[][] {
   const out: string[][] = [[]];
-  for (const [word] of text.toLowerCase().matchAll(/[\p{L}\p{M}]+|[,;:]/gu)) {
+  for (const [word] of text.matchAll(/[\p{L}\p{M}]+|[,;:]/gu)) {
     const found = COMMON.has(word) ? [] : terms(word);
     if (found.length) out.at(-1)!.push(...found);
     else out.push([]);
@@ -273,17 +271,20 @@ function givesAnotherNumber(
   );
   const lead = wanted.slice(0, wanted.indexOf(number!));
   if (!other || !lead.some((term) => other.found.has(term))) return false;
-  const before = (text: string) => phrases(text.slice(0, text.indexOf(number!)));
-  // "Basic" in "The cost of the Basic plan is $45" and "The Basic plan has a cost of $45".
-  const [owner] = before(claim.split(/\sha(?:s|d|ve)\s/)[0] + number!).at(-1) ?? [];
+  const before = (text: string) => {
+    const plain = text.normalize("NFKC").toLowerCase();
+    return phrases(plain.slice(0, plain.indexOf(number!)));
+  };
+  // "Basic plan" in "The cost of the Basic plan is $45" and "The Basic plan has a cost of $45".
+  const owner = before(claim.split(/\sha(?:s|d|ve)\s/)[0] + number!).at(-1) ?? [];
   return !sentences.some(({ sentence, found }) => {
     if (!found.has(number!)) return false;
-    if (found.has(owner!) || REFERS_BACK.test(sentence)) return true;
-    // In "Family plan costs" a name the claim lacks stands before the words it shares.
+    if (found.has(owner[0]!) || REFERS_BACK.test(sentence)) return true;
+    // "Family plan" stands where the claim has "Basic plan".
     return !before(sentence).some((phrase) =>
       phrase
-        .slice(0, Math.max(0, ...lead.map((term) => phrase.lastIndexOf(term))))
-        .some((term) => !wanted.includes(term) && !NAMES_NOTHING.test(term)),
+        .slice(0, Math.max(0, ...owner.map((term) => phrase.lastIndexOf(term))))
+        .some((term) => !wanted.includes(term)),
     );
   });
 }
