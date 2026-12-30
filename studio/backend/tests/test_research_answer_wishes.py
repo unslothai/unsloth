@@ -195,3 +195,51 @@ def test_the_mark_for_a_paste_is_kept_with_the_run_and_its_hand_over():
         researchSettings = settings,
     )
     assert chat_generation_runs._sanitize_request(request)["research_handoff"] == settings
+
+
+def test_shorter_complete_draft_wins_only_with_explicit_limit():
+    from core.research_runs import _ReportDraft, _word_ceiling
+
+    short = _ReportDraft("answer " * 90, True)
+    long = _ReportDraft("answer " * 200, True)
+    assert short.rank(None) < long.rank(None)
+    assert _word_ceiling("Explain what 100 words means") is None
+    for request in ("Email, 100 words max.", "Write at most 100 words"):
+        limit = _word_ceiling(request)
+        assert limit == 100
+        assert short.rank(limit) > long.rank(limit)
+        assert short._replace(whole = False).rank(limit) < long.rank(limit)
+
+
+def test_files_only_request_uses_the_submitted_text_and_utf16_paste_ranges():
+    import sqlite3
+    from storage.research_runs_db import _initial_config
+
+    original = "📄 Give me exactly 2 bullets."
+    pasted = "Write a report of at least 500 words."
+    text = original + "\n" + pasted
+    start = len((original + "\n").encode("utf-16-le")) // 2
+    metadata = {
+        "researchRequest": {"planResearch": "files", "text": text},
+        "submission": {"text": text, "pasted": [[start, start + len(pasted)]]},
+    }
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.execute(
+            "CREATE TABLE chat_messages (id, parent_id, thread_id, role, content_json, metadata_json)"
+        )
+        conn.execute(
+            "INSERT INTO chat_messages VALUES ('q', NULL, 't', 'user', ?, ?)",
+            (json.dumps([{"type": "text", "text": text}]), json.dumps(metadata)),
+        )
+        config = json.loads(_initial_config(conn, "t", "q", {"mcpSources": ["server"]}, False))
+        assert config["filesOnly"] and not config["mcpSources"] and not config["namedSites"]
+        assert config["requestText"] == original
+        conn.execute(
+            "UPDATE chat_messages SET content_json = ?",
+            (json.dumps([{"type": "text", "text": "A different request"}]),),
+        )
+        edited = json.loads(_initial_config(conn, "t", "q", {}, False))
+        assert "filesOnly" not in edited and "requestText" not in edited
+    finally:
+        conn.close()

@@ -4254,6 +4254,7 @@ const Composer: FC<{
   });
   const draftKey = composerDraftKey(draftThreadId, shareDraft);
   const formRef = useRef<HTMLFormElement | null>(null);
+  const planResearch = useRef<"files" | "web" | undefined>(undefined);
   const submittedChoice = useRef<{ threadId: string; draft: string } | null>(null);
   const draftScope = incognito && !temporaryId
     ? INCOGNITO_DRAFT_SCOPE
@@ -5669,6 +5670,9 @@ const Composer: FC<{
     const { localPick, activeThreadId, activeThreadEpoch } = chatStateAtSend;
     reservationToken = reservePreStreamRun(preStreamThreadIds, {
       failed: captureUnsent(),
+      researchRequest: planResearch.current
+        ? { text: aui.composer().getState().text.trim(), planResearch: planResearch.current }
+        : undefined,
       usesLocalModel: parseExternalModelId(chatStateAtSend.params.checkpoint) === null,
       picker: { localPick, activeThreadId, activeThreadEpoch },
       cancel: (reservedThreadIds) => {
@@ -6730,10 +6734,35 @@ const Composer: FC<{
     [researchWebsiteAccessOpen, effectiveDeepResearchEnabled],
   );
 
+  // A parked or queued submit can resume after the scope selection is gone.
+  // Only offer explicit research when the composer can send this request now.
+  const researchSendBlocked = disabled || pendingSend || indexingActive ||
+    threadScopedSettingsPending || hasMaterializingAttachments || hasPendingAttachments ||
+    preStreamRunActive || hasQuotes || !hasSendableContent;
+
   const composerContent = (
     <>
       {!isDictating && !overlay ? <CharacterSpeakerBar /> : null}
       {!isDictating ? attachments : null}
+      {effectiveDeepResearchEnabled && !isDictating && !threadIsRunning && !promptQueueActive &&
+        !isResearchActive && !overlay && composerText.trim() && (
+          <div className="mx-3 mt-2 flex flex-wrap gap-2">
+            {(["files", "web"] as const).map(scope => scope === "files" && !ragEnabled ? null :
+              <button type="button" key={scope} disabled={researchSendBlocked}
+                className="rounded-full border px-3 py-1 text-xs disabled:opacity-50"
+                onClick={() => {
+                  if (
+                    shouldBlockSend() || stagingQuotesRef.current || hasPendingQueueStart() ||
+                    hasPreStreamRunReservation(preStreamThreadIds) || aui.thread().getState().isRunning ||
+                    isPromptQueueSending(usePromptQueueUI.getState(), promptQueueThreadIds)
+                  ) return;
+                  planResearch.current = scope;
+                  try { formRef.current?.requestSubmit(); }
+                  finally { planResearch.current = undefined; }
+                }}>{scope === "files" ? "Research files only" : "Plan research with web access"}</button>
+            )}
+          </div>
+        )}
       {!isDictating ? <ComposerDraftPreview text={composerText} /> : null}
       <div
         className="unsloth-composer-line"

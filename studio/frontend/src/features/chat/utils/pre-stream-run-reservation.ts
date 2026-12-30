@@ -2,6 +2,8 @@ import type { LocalPick } from "./local-pick";
 
 const DEFAULT_THREAD_ID = "__default";
 
+type ResearchRequest = { text: string; planResearch: "files" | "web" };
+
 type SendPicker = {
   localPick: LocalPick | null;
   activeThreadId: string | null;
@@ -12,6 +14,7 @@ type PreStreamRunReservation = {
   threadIds: Set<string>;
   usesLocalModel: boolean;
   picker?: SendPicker;
+  researchRequest?: ResearchRequest;
   cancel?: (threadIds: string[]) => void;
   failed?: () => void;
   cancelled: boolean;
@@ -26,6 +29,7 @@ export interface LocalPreStreamRunReservation {
 export interface PreStreamRunReservationOptions {
   usesLocalModel: boolean;
   picker?: SendPicker;
+  researchRequest?: ResearchRequest;
   cancel?: (threadIds: string[]) => void;
   failed?: () => void;
 }
@@ -93,6 +97,17 @@ export function pickerOfPreStreamRun(
   return token ? reservations.get(token)?.picker : undefined;
 }
 
+// Attachment preparation can finish asynchronously. The same send reservation
+// owns the choice until the message is appended or the send is cancelled.
+export function takeResearchRequest(threadId: string, text: string): ResearchRequest | undefined {
+  const token = findPreStreamRunReservation([threadId]);
+  const reservation = token && reservations.get(token);
+  if (!reservation || reservation.cancelled) return;
+  const request = reservation.researchRequest;
+  reservation.researchRequest = undefined;
+  return request?.text === text ? request : undefined;
+}
+
 export function ownsLocalPick(
   pick: LocalPick,
   threadIds: readonly string[],
@@ -122,6 +137,7 @@ export function reservePreStreamRun(
     threadIds: new Set(ids),
     usesLocalModel: options.usesLocalModel,
     picker: options.picker,
+    researchRequest: options.researchRequest,
     cancel: options.cancel,
     failed: options.failed,
     cancelled: false,

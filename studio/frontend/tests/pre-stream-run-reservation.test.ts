@@ -17,6 +17,7 @@ import {
   releasePreStreamRunReservation,
   reservePreStreamRun,
   subscribePreStreamRunReservations,
+  takeResearchRequest,
 } from "../src/features/chat/utils/pre-stream-run-reservation.ts";
 
 test("parked send subscribers observe failed preflight release and cancellation", () => {
@@ -188,3 +189,25 @@ for (const usesLocalModel of [true, false]) {
       releasePreStreamRunReservation(token);
   });
 }
+
+test("a research selection follows only its own send through attachment preparation", async () => {
+  const request = { text: "Summarize", planResearch: "files" as const };
+  const options = { usesLocalModel: true, researchRequest: request };
+  const token = reservePreStreamRun(["draft"], options);
+  assert.ok(token);
+  await Promise.resolve();
+  assert.ok(adoptPreStreamRunReservation(token, ["saved"]));
+  assert.equal(takeResearchRequest("other", request.text), undefined);
+  assert.deepEqual(takeResearchRequest("saved", request.text), request);
+  assert.equal(takeResearchRequest("draft", request.text), undefined);
+  releasePreStreamRunReservation(token);
+  const next = reservePreStreamRun(["draft"], options);
+  assert.ok(next);
+  assert.equal(takeResearchRequest("draft", "edited"), undefined);
+  assert.equal(takeResearchRequest("draft", request.text), undefined);
+  releasePreStreamRunReservation(next);
+  const cancelled = reservePreStreamRun(["draft"], options);
+  assert.ok(cancelled);
+  cancelPreStreamRunReservations([cancelled]);
+  assert.equal(takeResearchRequest("draft", request.text), undefined);
+});

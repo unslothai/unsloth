@@ -338,6 +338,7 @@ import {
   attachmentsSample,
   pastedTextOf,
 } from "./utils/pasted-text";
+import { sentMessageTexts } from "./utils/message-recall";
 import { markTypedSites, watchPastes } from "./utils/typed-sites";
 import { annotationsOfFile } from "./utils/document-annotations";
 import { projectPlaceOf, withProjectPlace } from "./utils/project-files";
@@ -350,6 +351,7 @@ import {
   isPreStreamRunReservationCancelled,
   preStreamRunThreadIdsForRuntime,
   releasePreStreamRunReservation,
+  takeResearchRequest,
 } from "./utils/pre-stream-run-reservation";
 import {
   notifyPromptQueueRunFailed,
@@ -1389,6 +1391,7 @@ function toThreadMessage(m: MessageRecord): ThreadMessage {
           ...(typeof m.metadata?.usageSourceId === "string" ? { usageSourceId: m.metadata.usageSourceId } : {}),
           ...(m.metadata?.scheduledTask ? { scheduledTask: m.metadata.scheduledTask } : {}),
           ...(typeof m.metadata?.revision === "number" ? { revision: m.metadata.revision } : {}),
+          ...(m.metadata?.researchRequest ? { researchRequest: m.metadata.researchRequest } : {}),
           ...(m.metadata?.roleplay ? { roleplay: m.metadata.roleplay } : {}),
           ...(m.metadata?.typedSites ? { typedSites: m.metadata.typedSites } : {}),
         },
@@ -3315,6 +3318,10 @@ function useStudioRuntimeAdapters(
       append({ parentId, message }: ExportedMessageRepositoryItem) {
         markTypedSites(message);
         const localThreadId = aui.threadListItem().getState().id;
+        if (message.role === "user" && message.metadata?.custom) {
+          const request = takeResearchRequest(localThreadId, sentMessageTexts([message])[0] ?? "");
+          if (request) message.metadata.custom.researchRequest = request;
+        }
         const historyClearGeneration = chatHistoryClearBoundary.capture();
         const throwIfHistoryWasCleared = async (remoteId: string) => {
           if (chatHistoryClearBoundary.capture() === historyClearGeneration) {

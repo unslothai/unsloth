@@ -6302,6 +6302,15 @@ export function createOpenAIStreamAdapter(
         model: speakerModelMeta,
         modelName: displayModelName(speakerModelMeta?.model ?? externalSelection?.modelId ?? params.checkpoint),
       });
+      const lastRequest = rawMessages.at(-1);
+      const submitted = lastRequest?.metadata?.custom?.researchRequest as
+        { planResearch?: "files" | "web"; text?: string } | undefined;
+      if (deepResearchArmed && !continuation && lastRequest?.role === "user" &&
+          (submitted?.planResearch === "files" || submitted?.planResearch === "web") && submitted.text &&
+          submitted.text === userTexts([lastRequest]).at(-1)?.trim()) {
+        yield* startDeepResearch("");
+        return;
+      }
       const roleplayCustom = characterRun ? { roleplay: characterRun.replyMeta } : {};
       const isGgufForCompaction = isServedByLlamaCpp({
         loadedIsGguf: runtime.loadedIsGguf,

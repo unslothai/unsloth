@@ -292,6 +292,39 @@ def _initial_config(conn, thread_id, user_message_id, config, handoff_via_api_ke
                 elif isinstance(typed, list):
                     sites.update(site for site in named if site in typed)
         config = {**config, "namedSites": sorted(sites)}
+    row = conn.execute(
+        """SELECT content_json, metadata_json FROM chat_messages
+           WHERE thread_id=? AND id=? AND role='user'""", (thread_id, user_message_id)
+    ).fetchone()
+    text, metadata = "", {}
+    if row:
+        text = content_to_text(_loads(row[0], [])).strip()
+        metadata = _loads(row[1], {}) or {}
+    selection = metadata.get("researchRequest") if isinstance(metadata, dict) else None
+    if isinstance(selection, dict) and selection.get("text") == text:
+        if selection.get("planResearch") == "files":
+            config = {**config, "filesOnly": True, "namedSites": [], "mcpSources": []}
+    # A submission records the pasted ranges of this exact message in UTF-16 units.
+    submission = metadata.get("submission") if isinstance(metadata, dict) else None
+    if isinstance(submission, dict) and submission.get("text") == text:
+        raw = text.encode("utf-16-le", "surrogatepass")
+        ranges = submission.get("pasted")
+        if isinstance(ranges, list) and len(ranges) <= 1024:
+            start, pieces = 0, []
+            for item in ranges:
+                if not (
+                    isinstance(item, list) and len(item) == 2
+                    and all(type(v) is int for v in item)
+                    and start <= item[0] <= item[1] <= len(raw) // 2
+                ):
+                    break
+                pieces.append(raw[start*2:item[0]*2].decode("utf-16-le", "replace"))
+                start = item[1]
+            else:
+                pieces.append(raw[start*2:].decode("utf-16-le", "replace"))
+                request = "\n".join(pieces).strip()
+                # A standalone pasted request is itself the instruction.
+                config = {**config, "requestText": (request or text)[:32000]}
     return json.dumps(config, ensure_ascii = False)
 
 

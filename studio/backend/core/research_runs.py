@@ -62,6 +62,7 @@ from core.inference.web_access_policy import (
     hostname_allowed,
     website_policy_prompt,
 )
+from core.research.output_limits import requested_limits, violations, word_count
 from core.research.parsing import (
     _closing_fence,
     _MAX_PREVIEW_LABELS,
@@ -474,7 +475,17 @@ def _language_prompt(
     output: str,
     *,
     report: bool = False,
+    requests: list[str] | None = None,
 ) -> str:
+    request = run["config"].get("requestText")
+    if request:
+        if requests is not None:
+            requests.append(request)
+        prompt = _OWN_REQUEST_PROMPT.format(words = _shield_untrusted(request))
+        prompt += f"\nWrite {output} in the user's language unless instructed otherwise."
+        return prompt + (_WISHES_PROMPT if report else "")
+
+    # Older conversations have no recorded paste ranges.
     # A small model ignores "answer in English" when it plans a request in another language.
     english = names_english(str(run["config"].get("instructions") or ""))
     wishes = report and not run["config"].get("pastedText")
@@ -494,6 +505,8 @@ def _language_prompt(
     asked = [own_request(turn) for turn in turns]
     if not all(asked):
         return prompt
+    if requests is not None and (not words or asked == turns):
+        requests.extend(asked)
     if words or typed == question:
         return prompt + _WISHES_PROMPT if asked == turns else prompt
     said = "\n".join(asked)
@@ -1914,12 +1927,26 @@ def _report_under_notice(report: str, lead: str, notice: str) -> str:
     return f"> **{lead}** {notice}\n\n{report.lstrip()}"
 
 
+def _word_ceiling(request: str) -> int | None:
+    return next((rule.count for rule in requested_limits(request)
+                 if rule.maximum and rule.unit == "words"), None)
+
+
 class _ReportDraft(NamedTuple):
     """whole: the provider said the model stopped itself, possible even on an interrupted stream."""
 
     text: str
     whole: bool
     reason: str = ""
+    deviation: int | None = None
+
+    def rank(self, ceiling: int | None) -> tuple:
+        if self.deviation is not None:
+            return self.whole, self.deviation == 0, -self.deviation, len(self.text)
+        if not ceiling or not self.whole:
+            return self.whole, True, len(self.text)
+        words = word_count(self.text)
+        return self.whole, words <= ceiling, -words if words > ceiling else len(self.text)
 
 
 def _update_assistant(
@@ -3184,6 +3211,8 @@ class ResearchSupervisor:
         planner_system = _phase_system_prompt(
             _planner_system_prompt(max_steps, run["config"].get("websitePolicy")), run
         )
+        if run["config"].get("filesOnly"):
+            planner_system += "\nOnly search the selected files. No internet, URLs or external tools."
         # A pasted document arrives verbatim in the question and would overflow planning.
         planning_total = _prompt_char_budget(
             _SYNTHESIS_CONTEXT_RESERVE_TOKENS, _run_inference_request(run)
@@ -3302,11 +3331,19 @@ class ResearchSupervisor:
                     loaded_ctx,
                 )
                 max_auto_scrape = 0
+        files_only = bool(run["config"].get("filesOnly"))
+        if files_only:
+            max_auto_scrape = 0
+            if not run["config"].get("ragScope"):
+                raise ValueError("Select indexed files before starting files-only research.")
         website_policy = run["config"].get("websitePolicy")
         policy_prompt = website_policy_prompt(website_policy)
         selected_mcp = {
             (item["serverId"], item["tool"]) for item in run["config"].get("mcpSources") or ()
         }
+        if files_only:
+            selected_mcp.clear()
+            policy_prompt = "Only search the selected files. No web fetches or external tools."
         if selected_mcp:
             allowed_servers = (await asyncio.to_thread(mcp_thread_scope, run["threadId"]))[1]
             if allowed_servers is not None:
@@ -3620,6 +3657,10 @@ class ResearchSupervisor:
                 action = _next_unused_seed_action(run["plan"], used_queries)
                 if action is None:
                     break
+            if files_only and action["action"] != "search":
+                action = _next_unused_seed_action(run["plan"], used_queries)
+                if action is None or action["action"] != "search":
+                    break
             argument = action.get("query") or action.get("url") or ""
             if action["action"] == "search":
                 try:
@@ -3680,7 +3721,18 @@ class ResearchSupervisor:
             page_out: dict[str, Any] = {}
             refused: list[str] = []
             read_hosts: list[str] = []
-            if action["action"] == "fetch":
+            if files_only:
+                used_queries.add(argument)
+                result = ""
+                rag_result = await asyncio.to_thread(
+                    execute_tool,
+                    "search_knowledge_base",
+                    {"query": argument},
+                    cancel_event = self._cancel_event(run["id"]),
+                    timeout = tool_timeout,
+                    rag_scope = run["config"]["ragScope"],
+                )
+            elif action["action"] == "fetch":
                 fetched.add((argument, start))
                 page_part = {"start": start} if start else {}
                 result = await asyncio.to_thread(
@@ -3891,7 +3943,7 @@ class ResearchSupervisor:
                     if rag_result
                     else f"{heading}\n{web_part}"
                 )
-            decision_notes.append(f"{heading}\nResult:\n{result}")
+            decision_notes.append(f"{heading}\nResult:\n{rag_result if files_only else result}")
             clean_result = strip_result_for_model(result, "web_search")
             if step_failed:
                 step_error = _preferred_step_error(step_error, clean_result[:500])
@@ -4383,9 +4435,12 @@ class ResearchSupervisor:
                     break
             except (ValueError, json.JSONDecodeError):
                 continue
+        requests: list[str] = []
         language_prompt = await asyncio.to_thread(
-            _language_prompt, run, question, "the whole report", report = True
+            _language_prompt, run, question, "the whole report", report = True, requests = requests
         )
+        limits = requested_limits("\n".join(requests))
+        ceiling = next((rule.count for rule in limits if rule.unit == "words" and rule.maximum), None)
         report_scaffold = (
             report_system
             + language_prompt
@@ -4472,6 +4527,9 @@ class ResearchSupervisor:
         ]
         _add_made_files(synthesis_messages)
 
+        def _validated(draft: str) -> str:
+            return _validate_report(draft, sources, [*document_sources, *read_whole])
+
         def _delivered(draft: str) -> str:
             """What the reader would get: a model out of budget pads with citations validation drops."""
             read_ids = {source["documentId"] for source in read_whole}
@@ -4486,7 +4544,7 @@ class ResearchSupervisor:
             )
             return _with_partly_read_note(
                 _with_not_opened_note(
-                    _validate_report(draft, sources, [*document_sources, *read_whole]),
+                    _validated(draft),
                     [site for site in not_opened if site not in opened],
                 ),
                 sources,
@@ -4518,10 +4576,11 @@ class ResearchSupervisor:
                 ).rstrip(".")
             text = _delivered(report).strip()
             draft = _ReportDraft(
-                text, finish_reason in _NATURAL_FINISH_REASONS and bool(text), reason
+                text, finish_reason in _NATURAL_FINISH_REASONS and bool(text), reason,
+                violations(_validated(report), limits)[0] if limits else None,
             )
             kept = self._report_drafts.get(account_key(run["id"]))
-            if kept is None or (draft.whole, len(draft.text)) >= (kept.whole, len(kept.text)):
+            if kept is None or draft.rank(ceiling) >= kept.rank(ceiling):
                 self._report_drafts[account_key(run["id"])] = draft
 
         def _keep_partial(content: str, reasoning: str, finish_reason: str | None) -> None:
@@ -4592,7 +4651,11 @@ class ResearchSupervisor:
         _keep_draft(report, synthesis_finish_reason)
         await self._check_active(run["id"])
         truncation_notice = ""
-        if asked_back or _synthesis_needs_recovery(report, synthesis_finish_reason):
+        # Formatting shares the single recovery call with output truncation.
+        # Evaluate only validated visible content, before Studio adds notices.
+        difference, constraint = violations(_validated(report), limits)
+        correction = bool(difference and synthesis_finish_reason in _NATURAL_FINISH_REASONS and report)
+        if asked_back or correction or _synthesis_needs_recovery(report, synthesis_finish_reason):
             if synthesis_finish_reason == "length" and _completion_hit_context_wall(
                 synthesis_usage,
                 requested_max_tokens = synthesis_max_tokens,
@@ -4610,6 +4673,8 @@ class ResearchSupervisor:
                 if synthesis_finish_reason == "length"
                 else "did not return a safely identifiable final report"
             )
+            if correction:
+                recovery_reason = f"missed the user's constraint. Return {constraint}"
             recovery_messages = [
                 {
                     **synthesis_messages[0],
@@ -4666,6 +4731,10 @@ class ResearchSupervisor:
                 and not asked_back
             )
             take_recovery = recovered_whole or len(comparable_recovered) >= len(comparable_report)
+            if correction:
+                take_recovery = bool(
+                    recovered_whole and violations(_validated(recovered), limits)[0] < difference
+                )
             requested_max_tokens = recovery_max_tokens
             if take_recovery:
                 report = recovered
@@ -4693,7 +4762,10 @@ class ResearchSupervisor:
             )
         # Notice goes above, after the validators, which must only ever see what the model wrote.
         _keep_draft(report, synthesis_finish_reason, truncation_notice)
+        _, unmet = violations(_validated(report), limits)
         report = delivered
+        if unmet:
+            report = _report_under_notice(report, "Requested format.", f"Could not meet {unmet}.")
         if truncation_notice:
             report = _report_under_notice(report, "Incomplete report.", f"{truncation_notice}.")
         reasoning = await asyncio.to_thread(db.get_reasoning_text, run["id"])
