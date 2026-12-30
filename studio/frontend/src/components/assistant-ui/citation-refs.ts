@@ -351,6 +351,22 @@ function givesAnotherNumber(
   return !sentences.some(givesTo(claim, wanted));
 }
 
+/** "Family costs $45" or "Basic costs $45 per year" must not take the place of a rejected passage. */
+function canReplace(claim: string, wanted: readonly string[], passage: IndexedPassage): boolean {
+  const given = givesTo(claim, wanted);
+  const [unit] = units(claim);
+  return (
+    passage.terms.has(subject(claim)[0]!) &&
+    passage.sentences().some(
+      (indexed) =>
+        given(indexed) &&
+        indexed.amounts().units.includes(unit!) &&
+        !otherPeriod(claim, indexed.sentence) &&
+        NEGATION.test(claim) === NEGATION.test(indexed.sentence),
+    )
+  );
+}
+
 function passageMatcher(
   passages: readonly NumberedPassage[],
 ): (sentence: string) => number | null {
@@ -379,9 +395,7 @@ function passageMatcher(
       if (givesAnotherNumber(sentence, wanted, passage)) rejected = true;
       else [best, most] = [passage, share];
     }
-    // "Family costs $45" alone must not replace the rejected passage.
-    if (rejected && !(best?.terms.has(subject(sentence)[0]!) && best.sentences().some(givesTo(sentence, wanted))))
-      return null;
+    if (rejected && best && !canReplace(sentence, wanted, best)) return null;
     return best && !contradicts(sentence, wanted, best) ? best.number : null;
   };
 }
