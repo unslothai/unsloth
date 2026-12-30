@@ -6145,8 +6145,19 @@ def hf_gguf_load_in_flight(hf_repo: str) -> bool:
         return _LOADS_IN_FLIGHT.get(key, 0) > 0
 
 
-@functools.lru_cache(maxsize = 128)
-def _verified_local_blob(path, identity, digest):
+_VERIFIED_BLOBS: "collections.OrderedDict[tuple, None]" = collections.OrderedDict()
+
+
+def _verified_local_blob(
+    path,
+    identity,
+    digest,
+    cancelled = None,
+):
+    key = (str(path), identity, digest)
+    if key in _VERIFIED_BLOBS:
+        return True
+
     def fingerprint(info):
         return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
@@ -6155,14 +6166,26 @@ def _verified_local_blob(path, identity, digest):
             return False
         hasher = hashlib.sha256()
         for block in iter(lambda: stream.read(4 << 20), b""):
+            if cancelled is not None and cancelled():
+                raise GgufDownloadCancelled("The load was cancelled")
             hasher.update(block)
-        return hasher.hexdigest() == digest and fingerprint(os.fstat(stream.fileno())) == identity
+        if hasher.hexdigest() != digest or fingerprint(os.fstat(stream.fileno())) != identity:
+            return False
+    _VERIFIED_BLOBS[key] = None
+    while len(_VERIFIED_BLOBS) > 128:
+        _VERIFIED_BLOBS.popitem(last = False)
+    return True
 
 
-def _verify_cache_blob(target: Path, name: str, digest: str) -> None:
+def _verify_cache_blob(
+    target: Path,
+    name: str,
+    digest: str,
+    cancelled = None,
+) -> None:
     info = target.stat()
     identity = info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
-    if not _verified_local_blob(target, identity, digest):
+    if not _verified_local_blob(target, identity, digest, cancelled):
         raise RuntimeError(f"Cached model file {name} failed verification. Download it again.")
 
 
@@ -6173,6 +6196,7 @@ def _verify_launch_cache(
     variant,
     engram_path = None,
     skip_shard = None,
+    cancelled = None,
 ) -> None:
     """Check the files actually selected, including ordinary Hub loads and projector retries."""
     from core.inference.offload_layout import split_shard_paths
@@ -6212,10 +6236,15 @@ def _verify_launch_cache(
         if not digest and target.parent == (snapshot.parent.parent / "blobs").resolve():
             digest = target.name
         if digest and re.fullmatch(r"[a-fA-F0-9]{64}", digest):
-            _verify_cache_blob(target, name, digest.lower())
+            _verify_cache_blob(target, name, digest.lower(), cancelled)
 
 
-def _local_quant(intent: GgufLoadIntent) -> Optional[GgufLoadIntent]:
+def _local_quant(
+    intent: GgufLoadIntent,
+    *,
+    hashed: bool = True,
+    cancelled: Optional[Callable[[], bool]] = None,
+) -> Optional[GgufLoadIntent]:
     """Pin a complete Studio download; hf_repo stays so the load still finds its companions."""
     from hub.utils.download_manifest import read_manifest, verify_against_disk
     from utils.account_context import is_owner_context, via_api_key_context
@@ -6285,7 +6314,8 @@ def _local_quant(intent: GgufLoadIntent) -> Optional[GgufLoadIntent]:
             digest = item.sha256 or target.name
             if not re.fullmatch("[a-f0-9]{64}", digest):
                 return None
-            _verify_cache_blob(target, name, digest)
+            if hashed:
+                _verify_cache_blob(target, name, digest, cancelled)
         return replace(intent, verified_gguf = (repo, variant, path, sizes))
     except (OSError, ValueError):
         return None
@@ -6318,7 +6348,8 @@ def _with_gguf_load_marker(load: Callable):
                 raise RuntimeError(
                     f"'{hf_repo}' is currently being downloaded by the download manager"
                 )
-            local = _local_quant(intent) if hf_repo else None
+            stop = load_cancel_event.is_set if load_cancel_event is not None else None
+            local = _local_quant(intent, cancelled = stop) if hf_repo else None
             if local is not None:
                 logger.info("Loading verified local quant %s %s", hf_repo, intent.hf_variant)
                 intent = local
@@ -64539,6 +64570,7 @@ class LlamaCppBackend:
                     hf_variant,
                     engram_path,
                     _engram_skip_shard,
+                    _load_cancelled,
                 )
                 _image_detail_flags: list = []
                 if launch_mmproj_path and effective_is_vision:

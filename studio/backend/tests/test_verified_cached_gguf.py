@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import threading
 from collections import OrderedDict
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -192,3 +193,21 @@ def test_a_replaced_engram_shard_is_not_checked(cache, backend, monkeypatch):
                 force_reload = True,
             )
         )
+
+
+def test_only_the_load_reads_the_whole_file_and_it_can_be_cancelled(cache, backend, monkeypatch):
+    cache(MAIN)
+    _hub_lists(monkeypatch, MAIN)
+    monkeypatch.setattr(lc, "_VERIFIED_BLOBS", OrderedDict())
+    config = ModelConfig.from_identifier(
+        REPO, gguf_variant = VARIANT, owner_session = True, require_llama_server = False
+    )
+    assert config.gguf_verified and not lc._VERIFIED_BLOBS
+    cancel = threading.Event()
+    cancel.set()
+    intent = GgufLoadIntent(REPO, hf_repo = REPO, hf_variant = VARIANT, speculative_type = "off")
+    with pytest.raises(lc.GgufDownloadCancelled):
+        backend.load_model(intent, load_cancel_event = cancel)
+    assert not lc._VERIFIED_BLOBS
+    _load(backend, monkeypatch, speculative_type = "off")
+    assert len(lc._VERIFIED_BLOBS) == 1

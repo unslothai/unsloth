@@ -5053,7 +5053,9 @@ class ModelConfig:
                         hf_repo = identifier,
                         hf_variant = gguf_variant,
                         hf_token = hf_token,
-                    )
+                    ),
+                    # The load checks the contents; reading a whole model here would stall the picker.
+                    hashed = False,
                 )
                 local_file = local.verified_gguf[2] if local else None
                 if local_file and _remembered_companions_present(
@@ -5081,7 +5083,10 @@ class ModelConfig:
                         projector_ok = not config.is_vision and not config.gguf_mmproj_file
                         if config.is_vision and config.gguf_mmproj_file:
                             projector_ok = (
-                                _local_quant(_dataclass_replace(local, is_vision = True)) is not None
+                                _local_quant(
+                                    _dataclass_replace(local, is_vision = True), hashed = False
+                                )
+                                is not None
                             )
                         if projector_ok:
                             if require_llama_server:
