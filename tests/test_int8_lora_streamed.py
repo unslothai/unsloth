@@ -277,7 +277,7 @@ def test_offloaded_layers_get_the_int8_base(monkeypatch, switch, streamed):
 
 @pytest.mark.parametrize(
     "tokens, steps, streamed",
-    [(512, 9000, False), (1024, None, True), (1024, 30, False), (1024, 150, True)],
+    [(512, 9000, False), (1024, None, True), (1024, 200, False), (1024, 300, True)],
 )
 def test_streamed_layers_have_a_floor_of_their_own(monkeypatch, tokens, steps, streamed):
     resident, away = _linear(seed = 1), _linear(seed = 2)
