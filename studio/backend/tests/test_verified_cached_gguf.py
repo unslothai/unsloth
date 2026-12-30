@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import threading
 from collections import OrderedDict
@@ -16,6 +17,7 @@ import core.inference.llama_cpp as lc
 import utils.hf_cache_settings as hf_cache_settings
 from core.inference.engram_tables import EngramTable
 from core.inference.llama_cpp import GgufLoadIntent
+from core.inference.tensor_fallback import DamagedModelFile, load_with_tensor_fallback
 from hub.services.models import gguf_variants
 from hub.utils import snapshot_reuse
 from hub.utils.download_manifest import ExpectedFile, write_manifest
@@ -149,7 +151,7 @@ def test_a_damaged_file_is_named(cache, backend, monkeypatch, damaged, symlinks)
     assert cmd[cmd.index("-m") + 1] == str(snapshot / SHARDS[0])
     assert "--mmproj" in cmd and "--model-draft" in cmd
     _damage(snapshot / damaged)
-    with pytest.raises(lc.DamagedModelFile, match = damaged):
+    with pytest.raises(DamagedModelFile, match = damaged):
         _reload(backend, **settings)
 
 
@@ -162,7 +164,7 @@ def test_an_unchanged_file_is_read_once(cache, backend, monkeypatch, hashed):
     assert hashed == [MAIN]
     _damage(snapshot / MAIN)
     for _ in range(2):
-        with pytest.raises(lc.DamagedModelFile):
+        with pytest.raises(DamagedModelFile):
             _reload(backend)
     assert hashed == [MAIN, MAIN]
 
@@ -215,10 +217,22 @@ def test_a_damaged_file_is_not_taken_for_a_failed_tensor_split(monkeypatch):
     ):
         calls.append(1)
         self._auto_tensor_launch_key = ("binary", "model", "binary", "model")
-        raise lc.DamagedModelFile("damaged")
+        raise DamagedModelFile("damaged")
 
     backend = SimpleNamespace(_cancel_event = threading.Event())
-    with pytest.raises(lc.DamagedModelFile):
+    with pytest.raises(DamagedModelFile):
         lc._retry_failed_auto_tensor_split(load)(backend, GgufLoadIntent(REPO))
     assert calls == [1]
     assert not lc.LlamaCppBackend._auto_tensor_split_failed
+
+
+def test_a_damaged_file_is_not_retried_without_tensor_parallelism():
+    tries = []
+
+    async def load(tensor, _extra_args):
+        tries.append(tensor)
+        raise DamagedModelFile("damaged")
+
+    with pytest.raises(DamagedModelFile):
+        asyncio.run(load_with_tensor_fallback(load, requested_tensor = True, extra_args = None))
+    assert tries == [True]

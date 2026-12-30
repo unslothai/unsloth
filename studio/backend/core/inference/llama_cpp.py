@@ -172,6 +172,7 @@ from core.inference.auto_tensor_split import (
     nvidia_smi_rows,
 )
 from core.inference.tensor_fallback import (
+    DamagedModelFile,
     tensor_split_fallback_enabled,
     tensor_split_refused,
 )
@@ -1107,10 +1108,6 @@ def _serving_backends_snapshot() -> list:
 
 
 class GgufDownloadCancelled(RuntimeError):
-    __slots__ = ()
-
-
-class DamagedModelFile(RuntimeError):
     __slots__ = ()
 
 
