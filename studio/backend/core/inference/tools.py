@@ -12601,13 +12601,8 @@ def managed_workdir(session_id: str) -> str:
     return folder
 
 
-def split_import_session(session_id: str) -> tuple[str, str]:
-    match = re.fullmatch(r"(unsloth-thread-[0-9a-f]{12})@(workspace-[0-9a-f]{12})", session_id)
-    return match.groups() if match else (session_id, "")
-
-
 def reply_workdir(session_id: str) -> str:
-    from storage.studio_db import ProjectWorkspaceUnavailableError
+    from storage.studio_db import ProjectWorkspaceUnavailableError, split_import_session
 
     owner, workspace = split_import_session(session_id)
     if workspace:

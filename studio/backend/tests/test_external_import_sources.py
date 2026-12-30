@@ -1464,6 +1464,18 @@ def test_unsloth_import_keeps_chat_downloads(other, monkeypatch, reimport):
     assert (local / "March.csv").read_bytes() == b"Edited"
     assert not (local / "notes/March.txt").exists()
     assert (folder / "March.csv").read_bytes() == originals["March.csv"]
+    (folder / "March.csv").write_bytes(b"New version")
+    result["files"] = [{"name": "March.csv"}]
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        new = _msg("t2", 4, "t2-m3", "assistant", [call], metadata = {"responseDetails": details})
+        studio_db.sync_chat_messages("t2", [new], prune_missing = False)
+    run_import(unsloth.SOURCE, home = other)
+    reply = studio_db.list_chat_messages(tid)[-1]
+    session = reply["content"][0]["result"]["sessionId"]
+    assert reply["metadata"]["responseDetails"]["sessionId"] == session
+    assert (Path(tools.reply_workdir(session)) / "March.csv").read_bytes() == b"New version"
+    assert (local / "March.csv").read_bytes() == b"Edited"
 
 
 @pytest.mark.parametrize("case", ["compare", "move", "fork"])
@@ -1567,10 +1579,16 @@ def test_unsloth_project_downloads_only_from_the_selected_install(
         assert "sessionId" not in saved
         assert not list(Path(tools.managed_workdir(tid)).rglob("plan.csv"))
         return
-    assert tools.split_import_session(saved["sessionId"])[0] == tid
+    assert studio_db.split_import_session(saved["sessionId"])[0] == tid
     local = Path(tools.reply_workdir(saved["sessionId"])) / "plan.csv"
     if included and not linked:
         assert local.read_bytes() == b"one"
+        ids = iter(["local-1", "local-2", "local-3"])
+        studio_db.fork_chat_thread(
+            tid, studio_db.list_chat_messages(tid)[-1]["id"], "copy", 50, lambda: next(ids)
+        )
+        studio_db.delete_chat_threads([tid])
+        assert studio_db.sandbox_is_referenced_elsewhere(tid)
     else:
         assert not local.exists()
 
@@ -1628,6 +1646,17 @@ def test_unsloth_leaves_a_deleted_empty_project_deleted(other, monkeypatch):
     assert studio_db.get_chat_project(deleted) is None
     run_import(unsloth.SOURCE, home = other)
     assert studio_db.get_chat_project(deleted)
+
+
+def test_unsloth_keeps_syncing_a_chat_moved_out_of_a_deleted_project(other, monkeypatch):
+    run_import(unsloth.SOURCE, home = other)
+    chat = _thread(unsloth.SOURCE, "t1")
+    studio_db.update_chat_thread(chat["id"], {"projectId": None})
+    studio_db.delete_chat_project(chat["projectId"])
+    _add_source_reply(other, monkeypatch, "t1-m2", _text("new reply"))
+    run_import(unsloth.SOURCE, home = other, lift_tombstones = False, skip_unchanged = True)
+    assert studio_db.list_chat_messages(chat["id"])[-1]["content"] == _text("new reply")
+    assert not studio_db.get_chat_project(chat["projectId"])
 
 
 def test_unsloth_leaves_a_deleted_project_deleted_after_its_source_loses_its_chats(

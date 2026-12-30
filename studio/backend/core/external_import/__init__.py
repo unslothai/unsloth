@@ -85,7 +85,7 @@ class Transcript:
     # {message id: what an older reader stored}; a row still holding it is upgraded.
     superseded: dict[str, list[dict]] = field(default_factory = dict)
     on_new: Optional[Callable[[], None]] = None
-    on_messages: Optional[Callable[[list[dict], ImportSummary], None]] = None
+    on_messages: Optional[Callable[[list[dict], list[dict], ImportSummary], None]] = None
     forward_parents: dict[str, str] = field(default_factory = dict)
 
 
@@ -764,7 +764,7 @@ def _import_session(
     )
     if pending:
         if transcript.on_messages:
-            transcript.on_messages(pending, summary)
+            transcript.on_messages(pending, stored, summary)
         studio_db.sync_chat_messages(
             thread_id,
             pending,
@@ -848,7 +848,15 @@ def _import_project(
         and studio_db.get_external_import_mark(source.key, mark) is not None
     )
     if marked and not existing and not revive:
-        return
+        retained = [
+            path
+            for path in project.sessions
+            if studio_db.get_chat_thread(thread_id_for(source, source.session_id(path)))
+        ]
+        if not retained:
+            return
+        project = SourceProject(None, "", retained, studio_db = project.studio_db)
+        project_id = None
     if project_id and not existing and not standalone and _all_filed(source, project):
         project_id = None
     if project_id and not (existing and project.studio_db is not None):

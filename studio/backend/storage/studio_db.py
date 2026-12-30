@@ -295,6 +295,11 @@ def sandbox_is_referenced_elsewhere(
         conn.close()
 
 
+def split_import_session(session_id: str) -> tuple[str, str]:
+    match = re.fullmatch(r"(unsloth-thread-[0-9a-f]{12})@(workspace-[0-9a-f]{12})", session_id)
+    return match.groups() if match else (session_id, "")
+
+
 def _mentions_session(content_json: str, session_id: str) -> bool:
     try:
         content = json.loads(content_json)
@@ -304,7 +309,10 @@ def _mentions_session(content_json: str, session_id: str) -> bool:
     while stack:
         node = stack.pop()
         if isinstance(node, dict):
-            if node.get("sessionId") == session_id:
+            ref = node.get("sessionId")
+            if isinstance(ref, str) and (
+                ref == session_id or split_import_session(ref)[0] == session_id
+            ):
                 return True
             stack.extend(node.values())
         elif isinstance(node, list):

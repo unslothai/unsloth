@@ -407,6 +407,7 @@ def _copy_chat_files(
     sessions: dict[str, str],
     session_id: str,
     messages: list[dict],
+    stored: list[dict],
     summary: ImportSummary,
 ) -> None:
     from core.inference import tools
@@ -415,9 +416,16 @@ def _copy_chat_files(
     prefix = tools.project_session_id("")
     files: dict[str, set[str]] = {}
     thread_id = sessions[session_id]
+    version = (
+        messages[0]["id"]
+        if any(result.get("files") for message in stored for result in _tool_results(message))
+        else None
+    )
 
     def destination(old):
-        owner, workspace = tools.split_import_session(old)
+        if version:
+            return f"{thread_id}@{stable_id('workspace', old, version)}"
+        owner, workspace = studio_db.split_import_session(old)
         if owner in sessions:
             return sessions[owner] + (f"@{workspace}" if workspace else "")
         # Subdirectories keep the chat's downloads together for Library and backups.
@@ -427,7 +435,7 @@ def _copy_chat_files(
         old = record.get("sessionId")
         if not isinstance(old, str):
             return None
-        if tools.split_import_session(old)[0] in sessions:
+        if studio_db.split_import_session(old)[0] in sessions:
             record["sessionId"] = destination(old)
             record.pop("folder", None)
             return old
@@ -532,7 +540,7 @@ def _copy_downloads(
 
     try:
         home = db.parent.resolve()
-        owner, workspace = tools.split_import_session(session_id)
+        owner, workspace = studio_db.split_import_session(session_id)
         folder = home / contents.CHAT_FILES / tools._sandbox_name(owner) / workspace
         if project:
             # A copied install may include Projects. Never follow paths supplied by its database.
@@ -549,7 +557,7 @@ def _copy_downloads(
         if files - names:
             names.update(_sandbox_listing_names(str(folder)))
         include = contents.chat_file_filter(include_media = False)
-        owner, workspace = tools.split_import_session(thread_id)
+        owner, workspace = studio_db.split_import_session(thread_id)
         destination = restore._chat_folder(owner) / workspace
     except (OSError, RuntimeError):
         summary.missing_documents.extend(sorted(files))
