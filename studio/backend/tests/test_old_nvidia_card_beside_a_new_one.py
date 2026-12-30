@@ -237,3 +237,49 @@ def test_pictures_on_other_pcs_leave_out_no_card(media, torch, cards):
     dd.refuse_card_older_than_engine(0)
     if not torch:
         assert dd.auto_cuda_ordinal_for_load() is None
+
+
+@pytest.mark.parametrize(
+    ("args", "env", "size", "mask"),
+    [
+        ([], {}, 1024, "1"),
+        # Too big for the card: llama.cpp's own fit places the layers.
+        ([], {}, 1 << 40, "1"),
+        # A mask renumbers the cards, so a device the person named must keep its number.
+        (["--device", "CUDA1"], {}, 1 << 40, None),
+        ([], {"LLAMA_ARG_DEVICE": "CUDA1"}, 1 << 40, None),
+    ],
+)
+def test_a_chat_model_starts_on_the_new_card(pc, monkeypatch, tmp_path, args, env, size, mask):
+    import test_gpu_arch_gate_os_matrix_7624 as gate
+
+    binary = pc(GTX, RTX)
+    launch, capture = tmp_path / "launch", {}
+    (launch / "build" / "bin").mkdir(parents = True)
+    (launch / "build" / "bin" / "llama-server").write_text("")
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_installed_llama_cuda_sms",
+        staticmethod(lambda _b = None: frozenset(map(int, SMS))),
+    )
+    monkeypatch.setattr(LlamaCppBackend, "_find_llama_server_binary", staticmethod(lambda: binary))
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    gate._apply_os(monkeypatch, "linux")
+    torch = gate._fake_torch(
+        [gate._device(name = card[0], free_mib = 9000) for card in (GTX, RTX)], vendor = "nvidia"
+    )
+    launches = gate._run_auto_load(
+        monkeypatch,
+        launch,
+        torch,
+        None,
+        returncode = None,
+        env_extra = env,
+        model_bytes = size,
+        intent_kwargs = {"extra_args": args} if args else None,
+        capture = capture,
+    )
+    launches = [env for cmd, env in launches if "llama-server" in cmd[0] and "-m" in cmd]
+    assert launches, capture.get("error")
+    assert launches[0].get("CUDA_VISIBLE_DEVICES") == mask
