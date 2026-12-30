@@ -1028,9 +1028,11 @@ def run_diffusion_training_process(*, event_queue: Any, stop_queue: Any, config:
     try:
         cfg = _config_from_dict(config).normalized()
         trainer = get_trainer(cfg.resolved_family)
+        from utils.large_file_maps import install as _open_files_larger_than_ram
         from utils.torch_native_fallback import install as _keep_torch_bmm_working
 
         _keep_torch_bmm_working()
+        _open_files_larger_than_ram()
         from core._gtx10_attention import attend_in_float32_on_gtx10
         from core._triton_guard import ensure_triton_builds
 

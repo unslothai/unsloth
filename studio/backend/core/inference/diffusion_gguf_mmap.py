@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import errno
 import functools
 import inspect
 import os
@@ -122,6 +123,32 @@ def _threaded_load_gguf_checkpoint(gguf_checkpoint_path, return_tensors = True):
     return parsed_parameters
 
 
+def _open_mapped(reader_cls: Any, path: Any) -> tuple[Any, Any]:
+    """(reader, None), or (read-only reader, the file's bytes) when Linux refuses the map for its size."""
+    try:
+        # "c" = MAP_PRIVATE: writable views, the file is never written.
+        return reader_cls(path, "c"), None
+    except OSError as exc:
+        if exc.errno != errno.ENOMEM or sys.platform != "linux":
+            raise
+    import torch
+    from utils.large_file_maps import private_view
+
+    with open(path, "rb") as handle:
+        view = private_view(handle.fileno(), os.path.getsize(path))
+    return reader_cls(path, "r"), torch.frombuffer(view, dtype = torch.uint8)
+
+
+def _from_uncounted(whole: Any, tensor: Any) -> Any:
+    import numpy as np
+    import torch
+
+    data = tensor.data
+    start = int(tensor.data_offset)
+    dtype = torch.from_numpy(np.empty(0, dtype = data.dtype)).dtype
+    return whole[start : start + int(data.nbytes)].view(dtype).reshape(tuple(data.shape))
+
+
 def _mapped_load_gguf_checkpoint(gguf_checkpoint_path, return_tensors = True):
     stock = _STATE.get("stock")
     if not gguf_mmap_enabled() and stock is not None:
@@ -131,8 +158,7 @@ def _mapped_load_gguf_checkpoint(gguf_checkpoint_path, return_tensors = True):
     from diffusers.quantizers.gguf.utils import GGUFParameter
     from gguf import GGUFReader
 
-    # "c" = MAP_PRIVATE: writable views, the file is never written.
-    reader = GGUFReader(gguf_checkpoint_path, "c")
+    reader, uncounted = _open_mapped(GGUFReader, gguf_checkpoint_path)
     parsed_parameters = _empty_state_dict(reader)
     if not return_tensors and hasattr(parsed_parameters, "metadata"):
         return parsed_parameters
@@ -147,7 +173,11 @@ def _mapped_load_gguf_checkpoint(gguf_checkpoint_path, return_tensors = True):
         is_gguf_quant = quant_type not in unquantized and not is_bf16
         if is_gguf_quant:
             _check_quant_type(name, quant_type)
-        weights = torch.from_numpy(tensor.data)
+        weights = (
+            torch.from_numpy(tensor.data)
+            if uncounted is None
+            else _from_uncounted(uncounted, tensor)
+        )
         if is_bf16:
             weights = weights.view(torch.bfloat16)
         nbytes += int(tensor.data.nbytes)
