@@ -8662,7 +8662,7 @@ def _kept_outputs_step(trainer, inputs):
                 "sized_for": state.sized_for,
             },
         )
-        on = kept._setting() != "off" if packed else kept.LINEARS[0]
+        on = kept._setting() != "off" and (packed or kept.LINEARS[0])
         _dequant_cache.WINDOWS_MAY_KEEP[0] = on
         if on and not _KEPT_OUTPUTS_KIND["windows"] and _trains_packed_gguf(trainer.model):
             return _packed_step_keeps(kept, state, phase)
@@ -8671,27 +8671,26 @@ def _kept_outputs_step(trainer, inputs):
         return False
 
 
-# Micro-batches that only count a packed model's outputs. The second leaves out those that no replay read in the first.
-_KEPT_OUTPUTS_COUNTING = 2
+# What the trial learns from the steps that run with the switch on, and needs to choose what to keep.
+_KEPT_OUTPUTS_COUNTS = ("used", "layer", "unread", "recount")
 
 
 def _packed_step_keeps(kept, state, before):
     """Whether this step of a packed model may keep outputs. With the switch on a replay decodes a linear's weight
-    again for the backward instead of reusing it, so the steps without kept outputs run with it off, those the trial
-    times as well as all that follow a rejection. They count no outputs: steps of their own do, not timed."""
-    if kept._setting() == "off":
+    again for the backward instead of reusing it, so the steps the trial times without kept outputs run with it off,
+    and so do all that follow a rejection. Such steps count no outputs: the untimed ones before them do."""
+    if state.phase == "plain":
+        if before != "plain":
+            state._unsloth_counts = {
+                k: copy.copy(v) if k in ("layer", "unread") else v
+                for k, v in vars(state).items()
+                if k in _KEPT_OUTPUTS_COUNTS
+            }
+        state.sized_for = max(state.sized_for, state.tokens)
         return False
-    if before == "plain" and state.phase == "fill":
-        left = state.__dict__.get("_unsloth_counting", _KEPT_OUTPUTS_COUNTING)
-        state._unsloth_counting = left - 1 if left else _KEPT_OUTPUTS_COUNTING
-        if left:
-            if left == _KEPT_OUTPUTS_COUNTING and hasattr(state, "unread"):
-                state.unread = set()  # numbered by the layers that kept outputs so far: now there are more
-            state.phase, state.last = "plain", None
-            if hasattr(kept, "_waited_ms"):
-                state.waited = kept._waited_ms()
-            return True
-    return state.phase in ("fill", "kept", "on") or kept._setting() == "on"
+    if before == "plain":
+        vars(state).update(state.__dict__.pop("_unsloth_counts", {}))
+    return state.phase != "off" or kept._setting() == "on"
 
 
 def _trains_packed_gguf(model):

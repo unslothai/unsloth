@@ -259,7 +259,6 @@ def test_the_trial_decides_for_a_chain_of_packed_layers(monkeypatch, faster, off
     monkeypatch.setattr(KO, "LINEARS", [offloaded])
     if offloaded:
         from unsloth.models import _decode_promote
-
         swap = _Swap()
         monkeypatch.setattr(_decode_promote, "_live_swap", lambda model: swap)
     monkeypatch.setattr(_utils, "_KEPT_OUTPUTS_KIND", {"windows": False, "others": []})
@@ -316,10 +315,10 @@ def test_the_trial_decides_for_a_chain_of_packed_layers(monkeypatch, faster, off
         )
         ran, phase = step(), KO._STATE.phase
         if phase in ("warmup", "plain", "off"):
-            # As without the feature, but for the untimed steps that count the outputs.
-            assert ran == ((0, 3 * n) if dequant_cache.KEEPING[0] else (0, 2 * n))
-            assert not dequant_cache.KEEPING[0] or phase == "plain" and KO._STATE.last is None
-            counted += dequant_cache.KEEPING[0]
+            # As without the feature, but for the untimed first steps, which count the outputs.
+            assert dequant_cache.KEEPING[0] == (phase == "warmup")
+            assert ran == ((0, 3 * n) if phase == "warmup" else (0, 2 * n))
+            counted += phase == "warmup"
         now[0] += 1.0 if not ran[0] else 0.8 if faster else 1.2
     assert counted == 2 and len(KO._STATE.plain_s) == 3
     assert KO._STATE.phase == ("on" if faster else "off")
