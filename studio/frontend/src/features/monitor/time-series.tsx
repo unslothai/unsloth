@@ -135,7 +135,11 @@ export function TimeSeriesChart({
     <div
       role="img"
       aria-label={ariaLabel}
-      className={cn("relative select-none", className)}
+      className={cn(
+        "relative select-none",
+        axis.length > 0 && "[container-type:size]",
+        className,
+      )}
       onPointerMove={interactive ? onPointerMove : undefined}
       onPointerLeave={interactive ? () => setHover(null) : undefined}
     >

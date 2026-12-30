@@ -351,7 +351,7 @@ def test_a_file_nothing_can_be_read_from_is_replaced(studio_home):
     assert [p.name for p in studio_home.glob("monitor_history.db.damaged*")] == []
 
 
-def test_a_partly_damaged_file_keeps_the_readings_that_can_be_saved():
+def _damage_a_page() -> None:
     store.save([Reading(t = NOW + 10 * i, cpu = i % 100) for i in range(8000)], now = NOW + 80_000)
     path = store.history_path()
     data = bytearray(path.read_bytes())
@@ -359,9 +359,44 @@ def test_a_partly_damaged_file_keeps_the_readings_that_can_be_saved():
     data[page : page + 4096] = b"\xff" * 4096
     path.write_bytes(data)
     assert store._is_damaged(path)
-    kept = store.load(24 * 3600, 1000, now = NOW + 80_000)["samples"]
-    assert len(kept) > 500
-    assert not store._is_damaged(path)
+
+
+def _day() -> list:
+    return store.load(24 * 3600, 1000, now = NOW + 80_000)["samples"]
+
+
+def test_a_partly_damaged_file_keeps_the_readings_that_can_be_saved():
+    _damage_a_page()
+    assert len(_day()) > 500
+    assert not store._is_damaged(store.history_path())
+
+
+def _no_room(monkeypatch):
+    usage = store.db_repair.shutil.disk_usage
+    monkeypatch.setattr(
+        store.db_repair.shutil, "disk_usage", lambda path: usage(path)._replace(free = 0)
+    )
+
+
+def test_a_repair_that_could_not_run_loses_nothing(studio_home, monkeypatch):
+    _damage_a_page()
+    backup = studio_home / "monitor_history.db.damaged-20260101-000000"
+    backup.write_bytes(b"older")
+    with monkeypatch.context() as full_disk:
+        _no_room(full_disk)
+        with pytest.raises(sqlite3.DatabaseError):
+            _day()
+        assert backup.exists()
+        assert monitor_history.status()["oldest_at"] is not None
+    assert len(_day()) > 500
+
+
+def test_clear_works_when_the_repair_cannot(studio_home, monkeypatch):
+    _damage_a_page()
+    _no_room(monkeypatch)
+    monitor_history.clear_history()
+    assert monitor_history.status()["oldest_at"] is None
+    assert list(studio_home.glob("monitor_history.db*")) == []
 
 
 def test_a_busy_file_is_not_taken_for_a_damaged_one(monkeypatch):

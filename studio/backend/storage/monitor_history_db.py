@@ -102,10 +102,10 @@ def _connect() -> Iterator[sqlite3.Connection]:
 _repair_lock = threading.Lock()
 
 
-def _is_damaged(path: Path) -> bool:
+def _is_damaged(path: Path, check: str = "PRAGMA quick_check(1)") -> bool:
     try:
         with contextlib.closing(sqlite3.connect(path, timeout = 5.0)) as conn:
-            return conn.execute("PRAGMA quick_check(1)").fetchone()[0] != "ok"
+            return conn.execute(check).fetchone()[0] != "ok"
     except sqlite3.DatabaseError as exc:
         if db_repair.is_corruption_error(exc):
             return True
@@ -113,7 +113,6 @@ def _is_damaged(path: Path) -> bool:
 
 
 def _repair() -> None:
-    """Saves the rows it can, and starts afresh from a file nothing can be read from."""
     path = history_path()
     with _repair_lock:
         if not path.exists() or not _is_damaged(path):
@@ -121,8 +120,8 @@ def _repair() -> None:
         db_repair.request_check(path)
         db_repair.repair_if_damaged(path)
         db_repair.request_check(path)
-        if _is_damaged(path):
-            db_repair.remove_damaged_copies(path)
+        # A repair can also fail for want of disk space: only give up on a file that cannot be opened.
+        if _is_damaged(path, "SELECT 'ok' FROM (SELECT COUNT(*) FROM sqlite_master)"):
             os.replace(path, path.with_name(f"{path.name}.damaged-unreadable"))
             path.with_name(f"{path.name}-journal").unlink(missing_ok = True)
             logger.warning("monitor history was unreadable; starting a new file")
@@ -260,7 +259,7 @@ def load(
 
 
 @_repairs
-def usage() -> dict[str, Any]:
+def _usage() -> dict[str, Any]:
     path = history_path()
     if not path.exists():
         return {"size_bytes": 0, "oldest_at": None}
@@ -276,9 +275,18 @@ def usage() -> dict[str, Any]:
     }
 
 
+def usage() -> dict[str, Any]:
+    try:
+        return _usage()
+    except sqlite3.DatabaseError as exc:
+        if not db_repair.is_corruption_error(exc):
+            raise
+        file = history_path().stat()
+        return {"size_bytes": file.st_size, "oldest_at": int(file.st_mtime)}
+
+
 @_repairs
-def clear() -> None:
-    db_repair.remove_damaged_copies(history_path())
+def _clear() -> None:
     if not history_path().exists():
         return
     with _connect() as conn:
@@ -289,3 +297,15 @@ def clear() -> None:
         conn.execute("VACUUM")
     finally:
         conn.close()
+
+
+def clear() -> None:
+    path = history_path()
+    try:
+        _clear()
+    except sqlite3.DatabaseError as exc:
+        if not db_repair.is_corruption_error(exc):
+            raise
+        path.unlink(missing_ok = True)
+        path.with_name(f"{path.name}-journal").unlink(missing_ok = True)
+    db_repair.remove_damaged_copies(path)

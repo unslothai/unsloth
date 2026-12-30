@@ -3605,7 +3605,7 @@ def _host_memory(logger) -> tuple[int, int, float]:
 def _monitor_history_system() -> dict[str, Any]:
     total, available, _percent = _host_memory(logger)
     gpu = inference_gpu = None
-    # Only once the owner turned recording on: detection can import torch, so idle servers skip it.
+    # Can import torch, so only while recording is on.
     if not _hw_module.DETECTION_COMPLETE.is_set():
         start_background_detection()
     else:
