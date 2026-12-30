@@ -173,9 +173,10 @@ def test_ud_q4_k_m_gets_the_launch_of_ud_q4_k_xl(plans, held):
     for name in ("-c", "--fit-target", "--cache-type-k", "--parallel", "--moe-cache-mib"):
         assert _flag(row, name) == _flag(same, name)
     assert _drafts(row) == _drafts(same)
-    names = KEPT, "LLAMA_KV_LEND", L._KV_LEND_STEP_ENV, L._LM_POOL_ENV, L._LM_GROW_FLOOR_ENV
+    names = KEPT, "LLAMA_KV_LEND", L._KV_LEND_STEP_ENV, L._LM_POOL_ENV
     env, want = row[0]["env_added"], same[0]["env_added"]
     assert [env.get(name) for name in names] == [want[name] for name in names]
+    assert int(env[L._LM_GROW_FLOOR_ENV]) == int(want[L._LM_GROW_FLOOR_ENV]) + 192
 
 
 @pytest.mark.parametrize("model", [*NO_LEND, *KEEPS_CTX])

@@ -19500,7 +19500,7 @@ _WINDOWS_RADEON_ROOMS = {
         24: _WindowsRadeonRoom(),
     },
     "qwen4-35b-a3b-ud-q4_k_m": {
-        16: _WindowsRadeonRoom(grow_floor_mib = _WINDOWS_RADEON_GROW_FLOOR_MIB),
+        16: _WindowsRadeonRoom(grow_floor_mib = 352),
     },
     "qwen4-35b-a3b-ud-iq3_xxs": {
         8: _WindowsRadeonRoom(784, 400),
