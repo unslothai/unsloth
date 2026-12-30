@@ -893,13 +893,28 @@ def warm_media_imports_while_idle(stop: Callable[[], bool]) -> bool:
                     target = _warm_media_idle, args = (stop,), name = "media-idle-warm", daemon = True
                 )
                 thread.start()
-            thread.join()
+            # What it imports is locked: a request that needs the same module must not wait at the low priority.
+            while thread.is_alive():
+                thread.join(0.05)
+                if _media_page_opened or _media_load_started or _server_is_busy():
+                    _raise_idle_warm_priority()
             if _media_idle_warmed:
                 break
         return _media_idle_warmed
     except Exception as exc:  # noqa: BLE001 -- the load imports the same modules and reports
         logger.debug("idle media warm skipped: %r", exc)
         return False
+
+
+_undo_low_priority: list[Callable[[], None]] = []
+
+
+def _raise_idle_warm_priority() -> None:
+    while _undo_low_priority:
+        try:
+            _undo_low_priority.pop()()
+        except Exception as exc:  # noqa: BLE001 -- it only takes longer
+            logger.debug("idle media warm keeps its low priority: %r", exc)
 
 
 def _warm_media_idle(stop: Callable[[], bool]) -> None:
@@ -911,7 +926,7 @@ def _warm_media_idle(stop: Callable[[], bool]) -> None:
 
         if not _early_media_imports_fit() or not _a_local_model_would_load_through_diffusers():
             return
-        page_read_ahead._lowest_priority()
+        _undo_low_priority[:] = [page_read_ahead.low_priority_until_needed()]
         join_background_warm()
         install_lean_media_imports()
         # An import cannot be stopped half way, so a request is looked for between the big ones.
