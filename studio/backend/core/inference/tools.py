@@ -11461,8 +11461,12 @@ def _vetted_host_grant(path: str, writing: bool) -> "str | None":
         named = os.path.abspath(os.path.expanduser(path))
         target = os.path.realpath(named)
         if not os.path.lexists(target):
-            # Neither a glob nor a future output file names its entire parent.
-            return None
+            parent = os.path.dirname(target)
+            if not os.path.isdir(parent) or not (
+                writing or any(ch in os.path.basename(named) for ch in "*?[")
+            ):
+                return None
+            target = parent
         info = os.stat(target)
         home = os.path.realpath(os.path.expanduser("~"))
     except (OSError, ValueError):
@@ -11501,10 +11505,9 @@ def _vetted_host_grant(path: str, writing: bool) -> "str | None":
     # A credential file is granted only when the card named it, not through a link.
     if sensitive and not _references_sensitive_path(named):
         return None
-    if sys.platform == "win32":
-        # MXC maps individual paths to folders. Require explicit folder selection.
-        return None
-    # A file-only mount may prevent atomic replacement. Never widen it for convenience.
+    if writing and sys.platform.startswith("linux"):
+        # bwrap mounts a file grant, and a mount point cannot be unlinked or renamed over.
+        return _vetted_host_grant(os.path.dirname(target), True) or target
     return target
 
 
@@ -11548,23 +11551,51 @@ def _approved_grant_limitations(reads, writes, dropped) -> "tuple[str, ...]":
 
 @dataclasses.dataclass(frozen = True)
 class ApprovedPaths:
-    tool: str
-    text: str
-    paths: tuple
-    identities: tuple
+    """The host paths an approval card named; the approved call gets these and no others."""
+
+    reads: "tuple[str, ...]"
+    writes: "tuple[str, ...]"
+    dropped: "tuple[str, ...]"
 
     @classmethod
-    def capture(cls, name, text):
-        paths = _approved_host_grants(name, text)
-        identities = []
-        for path in (*paths[0], *paths[1]):
-            info = os.stat(path, follow_symlinks = False)
-            identities.append((info.st_dev, info.st_ino, info.st_mode, info.st_ctime_ns))
-        return cls(name, text, paths, tuple(identities))
+    def capture(cls, name: str, text: str) -> "ApprovedPaths":
+        return cls(*_approved_host_grants(name, text))
 
-    def card(self):
-        reads, writes, _ = self.paths
+    def card(self) -> dict:
+        reads, writes = self.reads, self.writes
+        if sys.platform == "win32":
+            # MXC grants folders, so a file grant opens its parent (mxc_policy._approved_grants).
+            reads, writes = (
+                tuple(dict.fromkeys(p if os.path.isdir(p) else os.path.dirname(p) for p in paths))
+                for paths in (reads, writes)
+            )
+            reads = tuple(p for p in reads if p not in writes)
         return {"read": list(reads), "write": list(writes)}
+
+    def grants(self) -> "tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]":
+        """(read, write, not granted) at launch: a path that became a link since the card is dropped."""
+        reads = tuple(path for path in self.reads if _still_grantable(path, False))
+        writes = tuple(path for path in self.writes if _still_grantable(path, True))
+        gone = (path for path in (*self.reads, *self.writes) if path not in (*reads, *writes))
+        return reads, writes, (*self.dropped, *gone)
+
+
+def _still_grantable(path: str, writing: bool) -> bool:
+    try:
+        # The parent also answers for a file that was granted alone.
+        return os.path.realpath(path) == path and _vetted_host_grant(path, writing) in (
+            path,
+            os.path.dirname(path),
+        )
+    except Exception:  # noqa: BLE001 - a path that cannot be vetted is not granted
+        return False
+
+
+def _approved_reach(approved: "bool | ApprovedPaths", kind: str, text: str):
+    # The card already classified a scoped call.
+    if isinstance(approved, ApprovedPaths):
+        return approved
+    return approved and _reaches_host_paths(kind, text)
 
 
 def approval_sandbox_paths(
@@ -11583,6 +11614,9 @@ def approval_sandbox_paths(
         return None
     text = str(arguments.get("code" if name == "python" else "command") or "")
     try:
+        if name == "terminal":
+            # Read the command as _bash_exec runs it.
+            text = _with_script_runner(text)
         if not _reaches_host_paths(name, text):
             return None
         capability = os_sandbox.cached_tool_capability(name)
@@ -11594,7 +11628,7 @@ def approval_sandbox_paths(
         if chosen is not None and not chosen.get("sandboxWorkingFolder"):
             return None
         return ApprovedPaths.capture(name, text)
-    except Exception:  # noqa: BLE001 - no card means no scoped grant
+    except Exception:  # noqa: BLE001 - the card line is informational
         return None
 
 
@@ -11617,6 +11651,12 @@ def _api_host_access_refused() -> bool:
     """API-key requests keep the OS sandbox even after approval (#14345, #14422)."""
     from auth.policy import api_full_access_refused
     return api_full_access_refused()
+
+
+_SCOPED_CALL_LOST_ITS_SANDBOX = (
+    "The OS sandbox stopped working after this call was approved, so it did not run. "
+    "Call the tool again to ask for approval without the sandbox."
+)
 
 
 def _prepare_tool_launch(
@@ -11642,29 +11682,22 @@ def _prepare_tool_launch(
         host_access_approved = False
         if not user_folder:
             plan = dataclasses.replace(plan, requested_mode = "required")
-    # A scoped approval must never silently become an unrestricted host launch.
-    if host_access_approved and grantable and user_folder and not folder_sandboxed:
-        raise os_sandbox.SandboxBuildError(
-            "Scoped file access needs an isolated work folder. Attach the file to the chat "
-            "or enable the sandbox for this project."
-        )
+    if (
+        host_access_approved
+        and plan.requested_mode == "auto"
+        and user_folder
+        and not folder_sandboxed
+    ):
+        return _software_safeguards_launch(plan, "user_approved_host_access")
     granted = None
+    # True: the card named no paths, so the user approved the call as written.
+    scoped = isinstance(host_access_approved, ApprovedPaths)
     if host_access_approved and grantable:
         # Approval never unjails the call; it grants only the paths the card named.
-        if not host_paths or not isinstance(host_access_approved, ApprovedPaths):
-            raise os_sandbox.SandboxBuildError(
-                "No isolated file scope was confirmed. Attach the input or choose a sandboxed folder."
-            )
-        try:
-            current = ApprovedPaths.capture(*host_paths)
-        except (OSError, ValueError):
-            current = None
-        if current != host_access_approved or current.paths[2]:
-            raise os_sandbox.SandboxBuildError(
-                "The approved paths changed or could not be isolated. Attach the inputs and "
-                "save outputs in the chat folder, or approve an explicitly selected folder."
-            )
-        granted = host_access_approved.paths
+        if scoped:
+            granted = host_access_approved.grants()
+        else:
+            granted = _approved_host_grants(*host_paths) if host_paths else ((), (), ())
         plan = dataclasses.replace(
             plan, approved_read_paths = granted[0], approved_write_paths = granted[1]
         )
@@ -11684,13 +11717,11 @@ def _prepare_tool_launch(
             plan = dataclasses.replace(plan, approved_read_paths = reads)
     try:
         prepared = os_sandbox.prepare_tool_launch(plan)
-        if granted is not None and (
-            prepared.execution_record is None or not prepared.execution_record.os_isolation
-        ):
+        record = prepared.execution_record
+        if granted is not None and scoped and not (record and record.os_isolation):
+            # The card said the call stays in the sandbox.
             prepared.cleanup()
-            raise os_sandbox.SandboxBuildError(
-                "Scoped file access needs OS isolation. Attach the file or choose an isolated folder."
-            )
+            raise os_sandbox.SandboxBuildError(_SCOPED_CALL_LOST_ITS_SANDBOX)
         if folder_sandboxed:
             _ignore_sandbox_caches(plan.workdir)
         if plan.preexec_fn is not None and prepared.preexec_fn is None:
@@ -11716,12 +11747,12 @@ def _prepare_tool_launch(
         # Tool code can induce these failures; fallback would let it remove its own boundary.
         raise
     except os_sandbox.SandboxUnavailableError:
-        if (
-            granted is not None
-            or plan.requested_mode == "required"
-            or (plan.requested_mode not in os_sandbox.TOOL_EXECUTION_MODES)
+        if plan.requested_mode == "required" or (
+            plan.requested_mode not in os_sandbox.TOOL_EXECUTION_MODES
         ):
             raise
+        if granted is not None and scoped:
+            raise os_sandbox.SandboxBuildError(_SCOPED_CALL_LOST_ITS_SANDBOX) from None
         logger.warning(
             "The sandbox backend is no longer available, running with software safeguards",
             exc_info = True,
@@ -14628,21 +14659,6 @@ def _build_terminal_shell_note() -> str:
 _SANDBOX_PATHS_NOTE = _build_sandbox_paths_note()
 _TERMINAL_SHELL_NOTE = _build_terminal_shell_note()
 
-_INPUT_OPERATION = {
-    "type": "string",
-    "enum": ["list", "read", "find"],
-    "description": (
-        "Optional read-only operation on chat attachment copies. Leave the command or code empty. "
-        "list shows names, read takes attachment_path, find searches for literal attachment_text."
-    ),
-}
-_INPUT_FIELDS = {
-    "attachment_operation": _INPUT_OPERATION,
-    "attachment_path": {"type": "string"},
-    "attachment_text": {"type": "string"},
-}
-
-
 PYTHON_TOOL = {
     "type": "function",
     "function": {
@@ -14652,11 +14668,10 @@ PYTHON_TOOL = {
         "parameters": {
             "type": "object",
             "properties": {
-                **_INPUT_FIELDS,
                 "code": {
                     "type": "string",
                     "description": "The Python code to run",
-                },
+                }
             },
             "required": ["code"],
         },
@@ -14673,11 +14688,10 @@ TERMINAL_TOOL = {
         "parameters": {
             "type": "object",
             "properties": {
-                **_INPUT_FIELDS,
                 "command": {
                     "type": "string",
                     "description": "The command to run",
-                },
+                }
             },
             "required": ["command"],
         },
@@ -17279,16 +17293,6 @@ def execute_tool(
             output_callback = output_callback,
         )
         return fit_output(result)
-    if name in ("python", "terminal") and "attachment_operation" in arguments:
-        if arguments.get("code") or arguments.get("command"):
-            return "Error: Choose either an attachment operation or code execution."
-        if not session_id or not file_history.DIR_FD_WALK:
-            return "Use document search for this attachment. Isolated file reads are unavailable."
-        with _session_in_flight(session_id):
-            directory = _get_workdir(session_id)
-            if _is_user_project_folder(session_id, directory):
-                return "Use document search for files attached in a project folder."
-            return fit_output(_attachment_operation(directory, arguments))
     if name in ("python", "terminal") and background_tasks and thread_id:
         return _run_code_tool_backgroundable(
             name,
@@ -26064,90 +26068,6 @@ def sandbox_attachment_path(sha256: str, name: str) -> str:
     return f"{_ATTACHMENTS_DIR}/{sha256[:_ATTACHMENT_PREFIX_LEN]}/{base}"
 
 
-def _attachment_operation(workdir, arguments):
-    """Walk only the chat's managed attachment directory. Never execute a command."""
-    from contextlib import ExitStack
-    from itertools import islice
-
-    operation = arguments["attachment_operation"]
-    wanted = arguments.get("attachment_path") if operation == "read" else None
-    query = arguments.get("attachment_text")
-    if operation not in ("list", "read", "find"):
-        return "Error: Unknown attachment operation."
-    if operation == "read" and not wanted:
-        return "Error: Choose an attachment_path from list."
-    if operation == "find" and (not isinstance(query, str) or not 0 < len(query) <= 256):
-        return "Error: Choose short literal text to find."
-    results = []
-    remaining = 1_000_000
-    partial = False
-    try:
-        with ExitStack() as stack:
-            root = file_history.open_dir_below(workdir, [_ATTACHMENTS_DIR], False)
-            stack.callback(os.close, root)
-            directories = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW
-            directories_seen = list(islice(os.scandir(root), 129))
-            partial = len(directories_seen) > 128
-            for key in directories_seen[:128]:
-                if not re.fullmatch(r"[a-f0-9]{12}", key.name) or not key.is_dir(
-                    follow_symlinks = False
-                ):
-                    continue
-                folder = os.open(key.name, directories, dir_fd = root)
-                stack.callback(os.close, folder)
-                entries = list(islice(os.scandir(folder), 129))
-                partial |= len(entries) > 128
-                for entry in entries[:128]:
-                    if len(results) >= 100 or remaining <= 0:
-                        partial = True
-                        break
-                    path = f"{_ATTACHMENTS_DIR}/{key.name}/{entry.name}"
-                    if wanted and wanted != path:
-                        continue
-                    if not entry.is_file(follow_symlinks = False):
-                        continue
-                    if operation == "list":
-                        results.append(path)
-                        continue
-                    fd = os.open(
-                        entry.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd = folder
-                    )
-                    with os.fdopen(fd, "rb") as stream:
-                        info = os.fstat(fd)
-                        if info.st_nlink != 1 or not stat.S_ISREG(info.st_mode):
-                            continue
-                        data = stream.read(min(remaining, 64_000))
-                        remaining -= len(data)
-                        partial |= len(data) < info.st_size
-                        if b"\0" in data:
-                            partial = True
-                            continue
-                        text = data.decode("utf-8", "replace")
-                        if operation == "read":
-                            results.append({"path": path, "text": text})
-                        else:
-                            for number, line in enumerate(text.splitlines(), 1):
-                                if query in line:
-                                    start = max(0, line.index(query) - 100)
-                                    results.append(
-                                        {
-                                            "path": path,
-                                            "line": number,
-                                            "text": line[start : start + 500],
-                                        }
-                                    )
-                                    if len(results) >= 100:
-                                        partial = True
-                                        break
-    except FileNotFoundError:
-        partial = True
-    except OSError:
-        return "Error: Could not isolate attachment copies. Use document search."
-    if operation == "read" and not results:
-        return "Error: No readable copy at this attachment_path. List the chat attachments first."
-    return json.dumps({"scope": "chat attachment copies", "partial": partial, "results": results})
-
-
 def materialize_sandbox_attachments(
     session_id: "str | None", attachments: "list[tuple[str, str]]"
 ) -> None:
@@ -28106,7 +28026,7 @@ def _python_exec(
                     egress_gate = gate,
                     private_temp_dir = private_temp_dir,
                 ),
-                host_access_approved = _reaches_host_paths("python", code) and host_access_approved,
+                host_access_approved = _approved_reach(host_access_approved, "python", code),
                 user_folder = chosen is not None,
                 host_paths = ("python", code),
                 folder_sandboxed = bool(chosen and chosen.get("sandboxWorkingFolder")),
@@ -28427,7 +28347,7 @@ def _bash_exec(
                 shell_argv = _owner_shell_argv(shell_argv, safe_env)
         requested_mode = _requested_execution_mode(tool_execution_mode, disable_sandbox)
         firewalled = not disable_sandbox and network_firewall.confines_code()
-        host_reach_approved = _reaches_host_paths("terminal", command) and host_access_approved
+        host_reach_approved = _approved_reach(host_access_approved, "terminal", command)
         # A project folder in Auto runs cmd with software safeguards unless the project keeps the sandbox.
         folder_sandboxed = bool(chosen and chosen.get("sandboxWorkingFolder"))
         host_folder = chosen_folder and not folder_sandboxed
