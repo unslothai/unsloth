@@ -54,7 +54,6 @@ def _only_math():
 
 
 def _kernel(run):
-    """Which attention kernel ran: "flash" or "math"."""
     with torch.profiler.profile(activities = [torch.profiler.ProfilerActivity.CPU]) as profile:
         out = run()
     names = {event.key for event in profile.key_averages()}
@@ -66,7 +65,6 @@ def _x():
 
 
 def _fresh_layer():
-    """What a new process does: no graph in memory, the folder of stored graphs stays."""
     forward = _SwitchDecoderLayer.forward
     _SwitchDecoderLayer.forward = getattr(forward, "_unsloth_block_original", forward)
     torch._dynamo.reset()

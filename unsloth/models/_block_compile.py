@@ -6354,18 +6354,15 @@ def _tag_efficient_backward_cache():
 
 
 def _attention_switches():
-    """torch's own switches for attention kernels. A graph has no guard on them, and torch's key for stored graphs
-    leaves them out, so a run with math attention was served the flash graph of the run before it."""
+    """Graph guards and torch's stored-graph key ignore attention switches: math runs were served flash graphs."""
     return _sdpa_state()[2:]
 
 
-# (flash, cuDNN, memory-efficient, math) all on, in torch's order: those keys stay as torch makes them.
 _ATTENTION_CACHE_TAG = "unsloth/attention-"
 _TAGGED_SWITCHES = [None]
 
 
 def _tag_attention_switches(switches):
-    """Puts switches that are not torch's defaults into the key of stored graphs."""
     _TAGGED_SWITCHES[0] = switches
     config = getattr(torch.compiler, "config", None)
     if config is None or not isinstance(getattr(config, "cache_key_tag", None), str):
@@ -7218,10 +7215,8 @@ def _wrap(
     limit_seen = [0]
     kv_unread = [False]  # the running call's K/V are thrown away: no copy out of the graph pool
     keep_order = [False]
-    compiled_for = [
-        None
-    ]  # the attention switches of the first call, which `compiled` and its graphs belong to
-    switched = {}  # other switches -> a region of their own
+    compiled_for = [None]
+    switched = {}
 
     def region_for(switches):
         """A graph does not notice other switches: they get their own region, or run eager before torch 2.13."""
