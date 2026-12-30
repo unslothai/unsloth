@@ -98,8 +98,21 @@ test("everyday KaTeX formulas paste once when Chromium drops the TeX", () => {
     assert.equal(htmlNodeToMarkdown(katex(row(...parts), "drawn")), shown);
   }
   assert.equal(htmlNodeToMarkdown(katex(mn("10.5"), "10.5", "10.5")), "10.5");
+  const spaced = row(mn("10"), el("mspace", { width: "1em" }), mn("20"));
+  assert.equal(htmlNodeToMarkdown(katex(spaced, "1020")), "10 20");
   const matrix = el("mtable", el("mtr", el("mtd", mn("1"))));
   assert.equal(htmlNodeToMarkdown(katex(matrix, "1")), "11");
+});
+
+test("KaTeX set braces, underscores and binomials keep their meaning without the TeX", () => {
+  const mo = (value: string) => el("mo", value);
+  const set = el("mrow", mo("{"), el("mn", "1"), mo(","), el("mn", "2"), mo("}"));
+  assert.equal(htmlNodeToMarkdown(katex(set, "{1,2}")), "$\\{1,2\\}$");
+  const square = el("msup", el("mi", "x"), el("mn", "2"));
+  const named = el("mrow", el("mtext", "my_var"), mo("\\"), square);
+  assert.equal(htmlNodeToMarkdown(katex(named, "drawn")), "$my\\_var\\backslash x^{2}$");
+  const choose = el("mfrac", { linethickness: "0px" }, el("mi", "n"), el("mi", "k"));
+  assert.equal(htmlNodeToMarkdown(katex(el("mrow", mo("("), choose, mo(")")), "drawn")), "$({n \\atop k})$");
 });
 
 test("partial KaTeX and unrelated spans still use normal rich paste", () => {

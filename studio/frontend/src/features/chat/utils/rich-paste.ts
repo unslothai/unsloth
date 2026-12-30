@@ -309,14 +309,20 @@ function resolve(node: PasteNode, parent: Ctx): Ctx {
 function simpleMath(node: PasteNode): string | null {
   const tag = node.nodeName.toUpperCase();
   const parts = elements(node);
-  if (/^M(?:N|I|O|TEXT|SPACE)$/.test(tag))
-    return parts.length ? null : text(node).replaceAll("\u2212", "-").replaceAll("\u2061", " ");
+  if (tag === "MSPACE") return " ";
+  if (/^M(?:N|I|O|TEXT)$/.test(tag)) {
+    if (parts.length) return null;
+    const literal = text(node).replaceAll("\u2212", "-").replaceAll("\u2061", " ");
+    return literal.replaceAll("\\", "\\backslash ").replace(/[%#&$_{}]/g, "\\$&");
+  }
   const inner = parts.map(simpleMath);
   if (inner.includes(null)) return null;
   const [left, right, power] = inner as string[];
   if (tag === "MROW" || tag === "MSTYLE") return inner.join("");
   if (tag === "MSQRT") return `\\sqrt{${inner.join("")}}`;
   if (!left || !right) return null;
+  // A binomial is a fraction without a bar.
+  if (tag === "MFRAC" && Number.parseFloat(attr(node, "linethickness")) === 0) return `{${left} \\atop ${right}}`;
   if (tag === "MFRAC") return `\\frac{${left}}{${right}}`;
   const base = left.length === 1 ? left : `{${left}}`;
   if (tag === "MSUP") return `${base}^{${right}}`;
@@ -342,8 +348,8 @@ function katex(node: PasteNode): string | null {
   const value = tex || simpleMath(expression)?.trim();
   if (!value) return null;
   // As when an answer is copied: simple formulas as shown, the rest as TeX.
-  if (!/[\^_\\{]/.test(value)) return value;
-  return `$${tex || value.replace(/[%#&$]/g, "\\$&")}$`;
+  const shown = tex || value.replace(/\\([%#&$])/g, "$1");
+  return /[\^_\\{]/.test(shown) ? `$${value}$` : shown;
 }
 
 function convert(node: PasteNode, parent: Ctx): string {
