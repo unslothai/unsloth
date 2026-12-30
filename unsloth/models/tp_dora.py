@@ -12,13 +12,10 @@ import sys
 import torch
 import torch.nn.functional as F
 
-_NORM = "_unsloth_tp_dora_norm"  # (local norm, summed norm): kernels/dora.py returns the same tensor on a cache hit
-
 
 def _tpn():
-    return sys.modules[
-        __package__ + ".tp_native"
-    ]  # its only caller; Dynamo does not trace a circular import
+    # Its only caller; Dynamo does not trace a circular import.
+    return sys.modules[__package__ + ".tp_native"]
 
 
 def magnitudes(proj):
@@ -65,11 +62,19 @@ def refusal(path, proj, base):
 _FLOATS = (torch.float16, torch.bfloat16, torch.float32)
 
 
+_PENDING = "_unsloth_tp_dora_pending"
+
+
+def _pending(layer):
+    return bool(layer.__dict__.get(_PENDING)) and bool(torch.isnan(layer.weight).all())
+
+
 def guard_init():
     """PEFT's DoRA init reads whole weight rows; on a sharded_loading slice the magnitude waits for shard()."""
+    from peft import PeftModel
     from peft.tuners.lora.dora import DoraLinearLayer
 
-    update = DoraLinearLayer.update_layer
+    update, save = DoraLinearLayer.update_layer, PeftModel.save_pretrained
     if getattr(update, "_unsloth_tp_load_guard", False):
         return
 
@@ -85,24 +90,40 @@ def guard_init():
                 "Unsloth: tensor parallelism supports DoRA on bitsandbytes 4-bit and on 16-bit weights. Load with "
                 "load_in_4bit = True, or use plain LoRA (use_dora = False)."
             )
-        # NaN: not computed yet. A loaded adapter replaces it, and nothing runs before apply_tensor_parallel.
+        # NaN: not computed yet. A loaded adapter replaces it.
         dtype = torch.float32 if B.dtype in _FLOATS else B.dtype
-        full = torch.full((B.shape[0],), float("nan"), device = weight.device, dtype = dtype)
-        self.weight = torch.nn.Parameter(full, requires_grad = True)
+        full = torch.full((B.shape[0],), float("nan"), device=weight.device, dtype=dtype)
+        self.weight = torch.nn.Parameter(full, requires_grad=True)
+        self.__dict__[_PENDING] = True
 
     update_layer.__dict__.update(getattr(update, "__dict__", {}))
     update_layer._unsloth_tp_load_guard = True
     DoraLinearLayer.update_layer = update_layer
+
+    @functools.wraps(save)
+    def save_pretrained(self, *args, **kwargs):
+        if any(_pending(module) for module in self.modules()):
+            raise RuntimeError(
+                "Unsloth: this DoRA adapter cannot be saved yet. The model was loaded in slices, and tensor parallel "
+                "computes the DoRA magnitudes when it takes the model over. Create the adapter with Unsloth's "
+                "get_peft_model, or save it after the trainer was created."
+            )
+        return save(self, *args, **kwargs)
+
+    PeftModel.save_pretrained = save_pretrained
 
 
 def shard(proj, style, parts, mesh, rank, tp):
     """Cuts the magnitudes of a projection whose weight and LoRA factors are already cut."""
     tpn = _tpn()
     if len(magnitudes(proj)):
+        # A first import inside a non-reentrant checkpoint saves tensors that the recompute does not.
+        from ..kernels import dora  # noqa: F401
+
         proj.__dict__["_unsloth_tp_dora_group"] = mesh.get_group()
     for adapter, layer in magnitudes(proj).items():
-        full = layer.weight
-        pending = bool(torch.isnan(full).all())
+        full, pending = layer.weight, _pending(layer)
+        layer.__dict__.pop(_PENDING, None)
         if style != tpn.COLWISE:
             tpn._set_dtensor(layer, "weight", full, mesh, "replicate")
         else:
@@ -116,11 +137,11 @@ def shard(proj, style, parts, mesh, rank, tp):
 def _raw(t):
     if not _tpn()._is_dtensor(t):
         return t
-    # Eager: the local tensor itself, not a new view, because the norm cache is keyed on it.
+    # Eager: the local tensor itself, as the norm cache is keyed on it.
     return t.to_local() if torch.compiler.is_compiling() else t._local_tensor
 
 
-def _local_norm(base, A, B, scaling, dtype):
+def _local_norm(base, A, B, scaling, dtype, rows=None):
     from ..kernels import dora
 
     weight = base._parameters["weight"]
@@ -145,12 +166,13 @@ def _local_norm(base, A, B, scaling, dtype):
             return dora._dora_weight_norm(W, A, B, base, scaling, dtype)
     else:
         W = _raw(weight)
+        W = W if rows is None else _tpn()._kv_rows(W, rows)
         if W.dtype in dora._HALF:
             W = W.to(dtype) if dtype in dora._HALF else W
             # No base layer: its weight is a DTensor, so the cache is keyed on the local tensor.
             return dora._dora_weight_norm(W, A, B, None, scaling, dtype)
     update = B.float() @ A.float()
-    return torch.linalg.vector_norm(W.float() + scaling * update, dim = 1).to(dtype)
+    return torch.linalg.vector_norm(W.float() + scaling * update, dim=1).to(dtype)
 
 
 def _norm(
@@ -158,32 +180,21 @@ def _norm(
     adapter,
     style,
     dtype,
-    group = None,
+    group=None,
 ):
-    """Norm of this rank's output rows of the whole weight. A collective for o / down unless it is cached."""
+    """Norm of this rank's output rows of the whole weight. A collective for o / down."""
     tpn = _tpn()
     base = tpn._weight(proj)[1]
     A, B = _raw(proj.lora_A[adapter].weight), _raw(proj.lora_B[adapter].weight)
     rows = proj.__dict__.get("_unsloth_tp_kv_rows")
     if rows is not None:
         B = tpn._kv_rows(B, rows)
-        weight = base._parameters["weight"]
-        if not tpn._is_params4bit(weight):
-            W = tpn._kv_rows(_raw(weight), rows)
-            from ..kernels.dora import _dora_weight_norm
-            return _dora_weight_norm(W, A, B, None, proj.scaling[adapter], dtype)
     if style != tpn.ROWWISE:
-        return _local_norm(base, A, B, proj.scaling[adapter], dtype)
+        return _local_norm(base, A, B, proj.scaling[adapter], dtype, rows)
     # Summed in float32 and rounded once, as on one GPU.
     local = _local_norm(base, A, B, proj.scaling[adapter], torch.float32)
-    compiling = torch.compiler.is_compiling()
-    kept = None if compiling else proj.__dict__.get(_NORM)
-    if kept is not None and kept[0] is local:
-        return kept[1].to(dtype)
-    whole = tpn._all_reduce(local.square(), group).sqrt()
-    if not compiling:
-        proj.__dict__[_NORM] = (local, whole)
-    return whole.to(dtype)
+    # Never cached: offload_layers = "auto" can move the weights of one rank alone, whose sum would find no partner.
+    return tpn._all_reduce(local.square(), group).sqrt().to(dtype)
 
 
 def add(proj, adapter, out, x, A, B, scaling, bias):

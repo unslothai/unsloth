@@ -79,9 +79,12 @@ def _case_qdora(rank, world, tmp, dtype, kv_heads):
         "layers": len(model.base_model.model.model.layers),
     }
     out["trained"] = len(calls)
+    from unsloth.kernels import dora
+
     with torch.no_grad():
         for _ in range(3):
             model(input_ids = ids, use_cache = False)
+            out.setdefault("norms", []).append(dora.STATS["norm"])
     out["evaluated"] = len(calls) - out["trained"]
     # Generation gathers the whole model again; the weights the norm has read must still know their layout.
     ask = dict(input_ids = ids[:1, :4], max_new_tokens = 4, do_sample = False, pad_token_id = 0)
@@ -116,7 +119,84 @@ def _case_compiled(rank, world, tmp, dtype):
     return {"eager": float(eager), "tp": tp, "ref": _train(again, ids, 3, tpn.tp_clip_grad_norm_)}
 
 
+def _case_one_rank_moves(rank, world, tmp):
+    from torch.distributed.device_mesh import init_device_mesh
+
+    def make(dtype):
+        model = build(LLAMA, QLORA_SIZES, use_dora = True).train()
+        for name, p in model.named_parameters():
+            if name.endswith("base_layer.weight"):
+                p.data = p.data.bfloat16().to(dtype)
+        model.enable_input_require_grads()
+        model.gradient_checkpointing_enable({"use_reentrant": False})
+        return model
+
+    ref, model = make(torch.float32), make(torch.bfloat16)
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))
+    tpn.apply_tensor_parallel(model, mesh["tp"])
+    held = []
+
+    def move(layer, args):
+        for module in layer.modules():
+            weight = module._parameters.get("weight")
+            if tpn._is_dtensor(weight) and not weight.requires_grad:
+                held.append(weight._local_tensor.data)
+                weight._local_tensor.data = held[-1].clone()
+
+    if rank == 1:  # as offload_layers = "auto" does on the rank with less free memory
+        for layer in model.base_model.model.model.layers:
+            layer.register_forward_pre_hook(move)
+    ids = _batch(ref)
+    return {
+        "ref": _train(ref, ids, 3, torch.nn.utils.clip_grad_norm_),
+        "tp": _train(model, ids, 3, tpn.tp_clip_grad_norm_),
+    }
+
+
+def _case_slices(rank, world, tmp, ckpt):
+    """A 4-bit model of which each rank reads its slices: a fresh and a saved adapter."""
+    from peft import LoraConfig, PeftModel, get_peft_model
+    from test_sharded_load_bnb4_gloo import _load
+    from torch.distributed.device_mesh import init_device_mesh
+
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))["tp"]
+
+    def fresh(model):
+        torch.manual_seed(1)
+        config = LoraConfig(
+            r = 4, target_modules = "all-linear", init_lora_weights = False, use_dora = True
+        )
+        return get_peft_model(model, config).eval()
+
+    def logits(model):
+        with torch.no_grad():
+            return model(input_ids = ids).logits
+
+    ref = fresh(_load(ckpt))
+    ids, saved = _batch(ref), os.path.join(tmp, f"adapter{rank}")
+    ref.save_pretrained(saved)
+    whole = {k: v.detach().clone() for k, v in ref.named_parameters() if "magnitude" in k}
+    with tpn.sharded_loading(mesh):
+        new, old = _load(ckpt), _load(ckpt)
+    new, old = fresh(new), PeftModel.from_pretrained(old, saved).eval()
+    try:
+        new.save_pretrained(os.path.join(tmp, f"early{rank}"))
+        refused = None
+    except RuntimeError as e:
+        refused = str(e)
+    for model in (ref, new, old):
+        tpn.apply_tensor_parallel(model, mesh)
+    state = tpn.tp_full_state_dict(new, adapters_only = True)
+    return {
+        "refused": refused,
+        "logits": [logits(model) for model in (ref, new, old)],
+        "magnitudes": [(v, state[k]) for k, v in whole.items()],
+    }
+
+
+kv.CASES["slices"] = _case_slices
 kv.CASES["qdora"] = _case_qdora
+kv.CASES["one_rank_moves"] = _case_one_rank_moves
 kv.CASES["compiled"] = _case_compiled
 
 
@@ -156,6 +236,22 @@ def test_dora_on_a_model_loaded_in_slices():
 
 
 @pytest.mark.skipif(not kv._bnb_cpu(), reason = "bitsandbytes not installed")
+@pytest.mark.parametrize("kv_heads", [None, 1])
+def test_dora_on_4bit_slices_is_complete_before_the_first_step(kv_heads, monkeypatch, tmp_path):
+    import test_sharded_load_bnb4_gloo as bnb4
+    if kv_heads is not None:
+        monkeypatch.setitem(bnb4.SIZES, "num_key_value_heads", kv_heads)
+    for res in _spawn("slices", ckpt = bnb4.make_checkpoint("llama", str(tmp_path))):
+        assert "cannot be saved yet" in res["refused"]
+        assert res["magnitudes"]
+        for whole, sliced in res["magnitudes"]:
+            torch.testing.assert_close(sliced, whole, rtol = 1e-5, atol = 1e-6)
+        ref, new, old = res["logits"]
+        torch.testing.assert_close(new, ref, rtol = 1e-4, atol = 1e-4)
+        torch.testing.assert_close(old, ref, rtol = 1e-4, atol = 1e-4)
+
+
+@pytest.mark.skipif(not kv._bnb_cpu(), reason = "bitsandbytes not installed")
 @pytest.mark.parametrize(
     "dtype,kv_heads", [(torch.float32, 2), (torch.bfloat16, 2), (torch.bfloat16, 1)]
 )
@@ -171,9 +267,21 @@ def test_dora_on_4bit_weights_matches_one_process(dtype, kv_heads):
             torch.testing.assert_close(grads[name], ref_grads[name], rtol = 1e-3, atol = 1e-5, msg = name)
         assert losses == pytest.approx(ref_losses, rel = 1e-4)
         assert norms == pytest.approx(ref_norms, rel = 1e-3)
-        if dtype is torch.bfloat16:
-            # One small sum per o / down projection after each optimizer step, none while the adapter stays.
-            assert res["evaluated"] <= 2 * res["layers"]
+        # One small sum per o / down projection in every pass, whatever a rank has cached.
+        assert res["trained"] == res["evaluated"] == 3 * 2 * res["layers"]
+        if dtype is torch.bfloat16 and kv_heads == 2:
+            # The rows' norms, the costly part, are read once per adapter change in every layer.
+            assert res["norms"][0] == res["norms"][1] == res["norms"][2]
+
+
+def test_a_rank_that_moves_its_weights_stays_in_step():
+    for res in _spawn("one_rank_moves"):
+        _, grads, losses, norms = res["tp"]
+        _, ref_grads, ref_losses, ref_norms = res["ref"]
+        assert losses == pytest.approx(ref_losses, rel = 1e-4)
+        assert norms == pytest.approx(ref_norms, rel = 1e-3)
+        for name in ref_grads:
+            torch.testing.assert_close(grads[name], ref_grads[name], rtol = 1e-3, atol = 1e-5, msg = name)
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
