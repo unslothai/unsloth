@@ -44,7 +44,7 @@ def _pick_split(names: list[str], splits: tuple[str, ...]) -> str:
     if splits != ("train",):
         from datasets.data_files import SPLIT_KEYWORDS
 
-        # datasets matches file names the same way, so "val" or "test_sft" count here too.
+        # Same file-name matching as datasets, so "val" and "test_sft" count.
         for split in splits:
             if split in names:
                 return split
