@@ -152,6 +152,7 @@ def test_only_a_compared_release_leaves_the_stored_path(family, name, base, take
     [
         ("Qwen-Image-Edit-2509-GGUF", False),
         ("Qwen-Image-Edit-2511-GGUF", True),
+        ("Qwen-Image-Edit-Rapid-AIO-GGUF", True),
         ("my-files", True),
     ],
 )

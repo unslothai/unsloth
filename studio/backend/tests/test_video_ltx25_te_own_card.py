@@ -78,6 +78,15 @@ def test_a_card_that_works_for_another_job_is_left_alone(host, util, automatic, 
     assert _spare() == card
 
 
+def test_several_busy_cards_are_waited_for_once(host, monkeypatch):
+    waits = []
+    monkeypatch.setattr(mg, "time", SimpleNamespace(sleep = waits.append))
+    util = {1: 90.0, 2: 80.0, 3: 0.0, 4: None}
+    monkeypatch.setattr(mg, "_smi_util_pct", util.get)
+    assert mg.working_for_others((1, 2, 3, 4)) == (1, 2)
+    assert waits.count(mg._UTIL_SETTLE_S) == 1
+
+
 @pytest.mark.parametrize(
     "chosen", ["layer_split", "companion_split", "cfg_replica", "one_card", None]
 )
