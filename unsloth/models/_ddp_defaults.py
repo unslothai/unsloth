@@ -433,8 +433,12 @@ def _tower_params(model):
     return names, params
 
 
+# Only pick the experts of a token (DeepSeek-V4.1, NemoChonk, Trinity), so they never get a gradient.
+_ROUTER_BIASES = (".e_score_correction_bias", ".e_score_correction_bias_vl", ".expert_bias")
+
+
 def _token_selector_params(model):
-    """Weights without a gradient: integer top-k indexers, and the unused K / V of layers that reuse an earlier one's."""
+    """Weights without a gradient: top-k indexers, router biases, unused K / V of layers that reuse an earlier one's."""
     skipped = tuple(
         f"{name}.{part}."
         for name, module in model.named_modules()
@@ -444,7 +448,8 @@ def _token_selector_params(model):
     named = [
         (name, p)
         for name, p in model.named_parameters()
-        if p.requires_grad and (".indexer." in name or name.startswith(skipped))
+        if p.requires_grad
+        and (".indexer." in name or name.endswith(_ROUTER_BIASES) or name.startswith(skipped))
     ]
     return [name for name, _ in named], [p for _, p in named]
 

@@ -1043,6 +1043,54 @@ def _case_slow_writer(rank, world_size, m):
     return {"ok": True}
 
 
+def _case_tied(rank, world_size, m):
+    """The gathered state dict of a model whose output layer is its input embedding, as save_pretrained writes it."""
+    import tempfile
+
+    import torch.distributed as dist
+    from torch.distributed.device_mesh import init_device_mesh
+    from transformers import Qwen3Config, Qwen3ForCausalLM
+
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from test_fsdp2_native_units import _load_native
+
+    native = _load_native()
+    torch.manual_seed(0)
+    config = Qwen3Config(
+        vocab_size = 64,
+        hidden_size = 32,
+        intermediate_size = 64,
+        num_hidden_layers = 2,
+        num_attention_heads = 4,
+        num_key_value_heads = 4,
+        head_dim = 8,
+        tie_word_embeddings = True,
+    )
+    model = Qwen3ForCausalLM(config)
+    folder = [tempfile.mkdtemp() if rank == 0 else None]
+    dist.broadcast_object_list(folder)
+    if rank == 0:
+        model.save_pretrained(folder[0] + "/one")
+    dist.barrier()
+    mesh = init_device_mesh("cpu", (world_size,), mesh_dim_names = ("fsdp",))["fsdp"]
+    native.shard_model(
+        model, native.FSDP2Config(device = "cpu", param_dtype = torch.float32, mesh = mesh)
+    )
+    state = native.native_full_state_dict(model)
+    if rank:
+        return {"keys": len(state)}
+    gathered = "lm_head.weight" in state  # save_pretrained takes shared names out of it
+    from safetensors.torch import load_file
+
+    model.save_pretrained(folder[0] + "/two", state_dict = state)
+    one, two = (load_file(f"{folder[0]}/{name}/model.safetensors") for name in ("one", "two"))
+    return {
+        "state": gathered,
+        "names": (sorted(one), sorted(two)),
+        "exact": all(torch.equal(one[k], two[k]) for k in one),
+    }
+
+
 def _worker(rank, world_size, port, case, queue):
     try:
         nccl = case.startswith("nccl")
@@ -1069,6 +1117,8 @@ def _worker(rank, world_size, port, case, queue):
         m = _load("fsdp2_save")
         if case == "slow_writer":
             result = _case_slow_writer(rank, world_size, m)
+        elif case == "tied":
+            result = _case_tied(rank, world_size, m)
         elif case == "gather":
             result = _case_gather(rank, world_size, m)
         elif case == "fp16_reduce":
@@ -1159,6 +1209,49 @@ def test_gather_gives_rank0_the_full_model_and_restores_shards():
     for r in (r0, r1):
         assert r["all_dtensor_after"], r
         assert r["step_max_diff"] < 1e-6, r
+
+
+def test_a_tied_output_layer_is_written_once_as_from_one_process():
+    results = _run("tied")
+    one, two = results[0]["names"]
+    assert results[0]["state"] and "lm_head.weight" not in one
+    assert two == one and results[0]["exact"]
+    assert results[1]["keys"] == 0
+
+
+@pytest.mark.parametrize("kind", ["tied", "config_untied", "undeclared", "plain_module"])
+def test_only_weights_tied_again_on_load_share_a_tensor(kind):
+    from transformers import Qwen3Config, Qwen3ForCausalLM
+
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from test_fsdp2_native_units import _load_native
+
+    native = _load_native()
+    model = Qwen3ForCausalLM(
+        Qwen3Config(
+            vocab_size = 64,
+            hidden_size = 32,
+            intermediate_size = 64,
+            num_hidden_layers = 2,
+            num_attention_heads = 4,
+            num_key_value_heads = 4,
+            head_dim = 8,
+            tie_word_embeddings = kind in ("tied", "plain_module"),
+        )
+    )
+    names = ["model.embed_tokens.weight", "lm_head.weight"]
+    if kind == "config_untied":
+        model.lm_head.weight = model.model.embed_tokens.weight
+    elif kind == "undeclared":
+        names = [f"model.layers.{i}.mlp.up_proj.weight" for i in range(2)]
+        model.model.layers[1].mlp.up_proj.weight = model.model.layers[0].mlp.up_proj.weight
+    elif kind == "plain_module":
+        model, names = torch.nn.ModuleDict({"m": model}), [f"m.{name}" for name in names]
+    state = {k: v.clone() for k, v in model.state_dict().items()}
+    native._share_tied_tensors(model, state)
+    first, second = (state[name] for name in names)
+    assert torch.equal(first, second)
+    assert (first.data_ptr() == second.data_ptr()) == (kind == "tied")
 
 
 def test_gather_rebuilds_params4bit_with_exact_bytes():

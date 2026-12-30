@@ -3524,9 +3524,9 @@ def test_handoff_and_report_tokens_stay_with_their_own_models(research_home):
 
     check()
     # A backup taken before the report must not replace the finished counts.
-    older = _usage_json(json.dumps(message["metadata"]))
+    older = _usage_json(json.dumps(message["metadata"]), message["createdAt"])
     saved = studio_db.get_chat_message("thread-1", "assistant-1")["metadata"]
-    finished = _usage_json(json.dumps(saved))
+    finished = _usage_json(json.dumps(saved), message["createdAt"])
     assert _better_usage(older, finished) == _better_usage(finished, older) == finished
     studio_db.delete_chat_threads(["thread-1"])
     check()
