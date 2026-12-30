@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  videoLoraRefusal,
   bakedVideoLoraLabels,
   bakedVideoLoraSpecs,
   heldVideoLoraSpecs,
@@ -207,7 +208,7 @@ test("the load panel shows the picker on pipeline loads, the baked set, and Relo
     page,
     /\{!hosted && loraCapable && \(\s*<VideoLoraField\s+catalog=\{loraCapable \? loraCatalog : EMPTY_LORA_CATALOG\}[\s\S]*?baked=\{bakedVideoLoraLabels\(status\)\}\s*mayStay=\{videoLoraMayStay\(loraSelection, status\)\}\s*reloadNeeded=\{loraReloadNeeded\}[\s\S]*?onReload=\{handleReapply\}/,
   );
-  assert.match(page, /listDiffusionLoras\(loraFamily \?\? undefined\)/);
+  assert.match(page, /listDiffusionLoras\(loraFamily \?\? undefined, loraTask\)/);
   const field = readSrc("features/video/video-lora-field.tsx");
   assert.match(field, /Reload to apply/);
   assert.match(field, /Baked into the loaded model: \{baked\.join\(", "\)\}/);
@@ -250,4 +251,14 @@ test("Deploy loads the family base on Video with the adapter at weight 1", () =>
     /onDeployVideo=\{\(args\) => \{\s*useVideoDeployStore\.getState\(\)\.requestDeploy\(args\);\s*void navigateSelf\(\{ to: "\/video" \}\);\s*\}\}/,
   );
   assert.match(images, /onDeploy=\{handleDeployAdapter\}/);
+});
+
+test("the reason a LoRA was refused reaches the page, and a plan without an answer does not stop the load", () => {
+  const loras = [{ id: "someone/style", weight: 0.8 }];
+  const why = "This LoRA was trained for a different model";
+  const answer = (message: string, status: number) => Object.assign(new Error(message), { status });
+  assert.equal(videoLoraRefusal(answer(why, 400), loras), why);
+  assert.equal(videoLoraRefusal(answer(why, 400), []), null);
+  assert.equal(videoLoraRefusal(answer("busy", 503), loras), null);
+  assert.equal(videoLoraRefusal(new TypeError("Failed to fetch"), loras), null);
 });

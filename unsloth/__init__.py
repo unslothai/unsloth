@@ -399,12 +399,14 @@ if _IS_MLX:
         # MLX can load hub checkpoints through transformers too; a no-op where its quantizers are absent.
         from .import_fixes import (
             fix_transformers_quantizer_unquantized_converters as _fix_unquantized_converters,
+            fix_transformers_4_global_scale_cast as _fix_global_scale_cast,
             fix_transformers_awq_gptqmodel_meta_import as _fix_awq_import,
         )
 
         _fix_unquantized_converters()
+        _fix_global_scale_cast()
         _fix_awq_import()
-        del _fix_unquantized_converters, _fix_awq_import
+        del _fix_unquantized_converters, _fix_global_scale_cast, _fix_awq_import
     except Exception:
         pass
     try:
@@ -586,6 +588,10 @@ if _IS_MLX:
             vllm_utils.attach_vllm_engine(model, engine)
             model.load_lora = _types.MethodType(vllm_utils.load_lora, model)
         return model, tokenizer
+
+    from ._no_network import loads_without_network
+
+    _mlx_from_pretrained = loads_without_network(_mlx_from_pretrained)
 
     class FastLanguageModel:
         @staticmethod
@@ -1603,6 +1609,10 @@ if _IS_MLX:
             if name == "DataCollatorForLanguageModeling":
                 # Plain causal padding is fine; MLM masking changes semantics.
                 return not bool(getattr(collator, "mlm", False))
+            if not klass.__module__.startswith("transformers.") and (
+                {"__call__", "torch_call", "numpy_call"} & set(vars(klass))
+            ):
+                return False
         return False
 
     _MLX_VISION_COLLATOR_FORWARDED_KWARGS = frozenset(
@@ -2290,7 +2300,7 @@ if _IS_MLX:
                 "optimizers",
                 "peft_config",
             ),
-            ("reward_funcs", "reward_processing_classes"),
+            ("reward_funcs", "reward_processing_classes", "teacher_model"),
             True,
         ),
         (

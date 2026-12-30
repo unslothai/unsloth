@@ -355,7 +355,7 @@ function StrataFullInstallNotice({
         <FullInstallDialog
           open={open}
           onOpenChange={setOpen}
-          onConfirm={() => void controller.repairInstall()}
+          onConfirm={() => void controller.upgradeToFull()}
         />
       )}
     </span>

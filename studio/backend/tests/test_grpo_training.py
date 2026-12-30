@@ -154,6 +154,440 @@ def _chat(text):
     return [{"role": "assistant", "content": text}]
 
 
+@pytest.mark.parametrize("answer", [r"\(q = 2, p = 7\)", "(q, p) = (2, 7)", "q=2 and p=7"])
+@pytest.mark.parametrize(
+    "reply, score",
+    [
+        ("q=2, p=7", 1),
+        (r"p = 7 \text{ and } q = 2", 1),
+        ("(p,q) = (7,2)", 1),
+        ("So the primes are $p = 7$ and $q = 2$.", 1),
+        ("So the primes are $p = 2$ and $q = 7$.", 0),
+        ("The answer is $p = 7$ and $q = 2$.", 1),
+        ("p = 2 and q = 7", 0),
+        ("(p,q) = (2,7)", 0),
+        ("q=3, p=7", 0),
+        ("q=2, r=7", 0),
+        ("p=7", 0),
+    ],
+)
+def test_numeric_match_compares_assignments_by_name(answer, reply, score):
+    completions = [_chat(f"<answer>{reply}</answer>")]
+    assert _score({"type": "numeric_match"}, completions, [answer]) == [score]
+
+
+@pytest.mark.parametrize(
+    "answer, reply, score",
+    [
+        ("q = 2, p = 7", "q = 2\np = 7", 1),
+        ("q = 2, p = 7", "So p = 7.\n\nThus q = 2.\nDone!", 1),
+        ("q = 2, p = 7", "p = 7\n\tq = 2", 1),
+        ("q = 2, p = 7", "- $p = 7$\n- $q = 2$", 1),
+        ("q = 2, p = 7", "q = 5\np = 7", 0),
+        ("q = 2, p = 7, r = 1", "p = 7, r = 1, -q = 2", 0),
+        ("-q = 2, p = 7, r = 1", "r = 1", 1),
+        ("q = 2, p = 7", "q = \\sqrt{4} = 2\np = 7", 1),
+        ("q = 2, p = 7", "q = 2, p = 7\nThe sum is 9.", 0),
+        ("q = 2, p = 7", "For n = 14, p = 7, q = 2", 1),
+        ("q = 2, p = 7", "(n, p, q) = (14, 7, 2)", 1),
+        ("q = 2, p = 7", "So the pair is (p, q) = (7, 2).", 1),
+        ("q = 2, p = 7", "P = 7; Q = 2", 1),
+        ("q = 2, p = 7", "(2, 7)", 1),
+        ("q = 2, p = 7", "q = 2 cm, p = 7 cm", 1),
+        ("q = 2, p = 7", "q is two\np = 7", 1),
+        ("x = 2, y = 3", "y = 3!, x = 2", 0),
+        ("x = 2, y = 3", "y = 3%, x = 2", 0),
+        ("x = 2, y = 3", "y = 3², x = 2", 0),
+        ("x = 2, y = 3", "y = 3 × 2, x = 2", 0),
+        ("x = 2, y = 3", "y = 3 or 4, x = 2", 0),
+        ("x = 2, y = 3", "y = 3 ± 1, x = 2", 0),
+        ("x = 2, y = 3", "y = 3 (mod 5), x = 2", 0),
+        ("x = 2, y = 3", "2 y = 3, x = 2", 0),
+        ("x = 2, y = 3", "2 × y = 3, x = 2", 0),
+        ("x = 2, y = 3", r"2 \cdot y = 3, x = 2", 0),
+        ("x = 2, y = 3", "(y, x) = (3, 2) / 2, z = 0", 0),
+        ("x = 2, y = 3", r"\frac{1}{2} y = 3, x = 2", 0),
+        ("x = 2, y = 3", "Done! y = 3, x = 2", 1),
+        ("x = 2, y = 3", "x = 0.\nFinally x = 2e0 and y = 3.", 1),
+        ("x = 2, y = 3", "x = 0.\nFinally x = \\sqrt{4} and y = 3.", 1),
+        ("x = 1.5, y = 3", "x = 1 1/2, y = 3", 1),
+        ("x = 1.5, y = 3", "y = 3, x = 1", 0),
+        ("x = 2, y = 3", "f(y, x) = (3, 2)", 0),
+        ("x = 2, y = 3", r"f\left(y, x\right) = (3, 2)", 0),
+        ("x = 2, y = 3", "So (y, x) = (3, 2)", 1),
+        ("x = 2, y = 3", r"\sin y = 3, x = 2", 0),
+        ("x = 2, y = 3", "x = 2, y = 3!", 1),
+        ("a = 1, A = 2", "A = 1, a = 2", 0),
+        (r"\alpha = 2, \varphi = 3", r"\phi = 3, \alpha = 2", 1),
+        (r"\alpha = 2, \beta = 3", r"\alpha = 9, \beta = 3", 0),
+        ("x_1 = 2, x_2 = 3", "x_{2} = 3, x_{1} = 2", 1),
+        ("x_1 = 2, x_2 = 3", "x_1 = 9, x_2 = 3", 0),
+        ("p + q = 9, r = 3", "q = 4, p = 5, r = 3", 1),
+        (r"\sin x = 1, y = 3", "x = 90, y = 3", 1),
+        ("Since a = 2, b = 3.", "b = 3", 1),
+        ("First x = 2, y = 3.\nThe total is 5.", "x = 2\nThe total is 5", 1),
+        ("x = 2, x = 3", "x = 3", 1),
+        ("x = 5", "x = 4, y = 5", 1),
+    ],
+)
+def test_named_answers_do_not_take_points_from_right_replies(answer, reply, score):
+    completions = [_chat(f"<answer>{reply}</answer>")]
+    assert _score({"type": "numeric_match"}, completions, [answer]) == [score]
+
+
+_NAMED = r"\( q = 2, p = 7 \)"
+
+
+@pytest.mark.parametrize(
+    "answer, reply, score",
+    [
+        (_NAMED, r"p = 7 \text{ and } q = 2", 1),
+        (_NAMED, r"p = 2 \text{ and } q = 7", 0),
+        (_NAMED, "q = 2, p = 7", 1),
+        (_NAMED, "(p, q) = (7, 2)", 1),
+        (_NAMED, "(p, q) = (2, 7)", 0),
+        (_NAMED, "(p = 7, q = 2)", 1),
+        (_NAMED, "$p=7$ and $q=2$", 1),
+        (_NAMED, "p = 7\nq = 2", 1),
+        (_NAMED, "\\[\np = 7\n\\]\n\\[\nq = 2\n\\]", 1),
+        (_NAMED, r"\begin{cases} p = 7 \\ q = 2 \end{cases}", 1),
+        (_NAMED, r"\begin{align} p &= 7 \\ q &= 2 \end{align}", 1),
+        (_NAMED, "**p = 7, q = 2**\n\nHope this helps!", 1),
+        (_NAMED, "First p = 1, q = 3.\nNo: p = 7 and q = 2", 1),
+        (_NAMED, "First p = 7, q = 2.\nThat fails, so p = 5 and q = 7", 0),
+        (_NAMED, "Take p = 7.\nThis is wrong.\nTake q = 2", 0),
+        (_NAMED, "We reject p = 7, q = 2; the answer is 9.", 0),
+        (_NAMED, "Not p = 7, q = 2.\nIt is 9.", 0),
+        (_NAMED, "p = 7x, q = 2", 0),
+        (_NAMED, "p = 7, r = 2", 0),
+        (_NAMED, "p = 7", 0),
+        (_NAMED, "7", 0),
+        (_NAMED, "(2, 7)", 1),
+        (_NAMED, "(7, 2)", 1),
+        (_NAMED, "(9, 7)", 0),
+        ("(x, y) = (3, 1)", "x = 3, y = 1", 1),
+        ("(x, y) = (3, 1)", "x = 1, y = 3", 0),
+        ("$(a,b,c)=(1,3,7)$", "(1, 3, 7)", 1),
+        (r"$x = \frac{1}{2}$ and $y = -1$", "(y, x) = (-1, 0.5)", 1),
+        ("(x = 1,000, y = 2)", "y = 2, x = 1000", 1),
+        ("x = 1000, y = 2", "y = 2, x = 1,000", 1),
+        ("a_1 = 1, a_2 = 5", "a_{2} = 5, a_{1} = 1", 1),
+        ("x = 2, y = 3", "a = 2, b = 3", 1),
+        ("x = 2, y = 3", "(3, 2)", 0),
+        ("a = 2, b = 3, c = 2", "(2, 3, 2) and (3, 2, 2)", 1),
+        ("x = 2, y = 3", "From x + y = 5 and x - y = -1 we get x = 2 and y = 3", 1),
+        (_NAMED, "(p,q) = (7,2)", 1),
+        (_NAMED, "(p,q) = (2,7)", 0),
+        (_NAMED, "So p = 7 and q = 2.\n\nHope this helps!", 1),
+        (_NAMED, "So the answer is $p = 7$, $q = 2$.", 1),
+        (_NAMED, "**p = 7, q = 2**", 1),
+        (_NAMED, "p=7", 0),
+        (_NAMED, "Two values, 2 and 7", 1),
+        (_NAMED, "p = 7.0, q = 2.0", 1),
+        (_NAMED, "p = 7 cm, q = 2 cm", 1),
+        (_NAMED, "q = 2, p = 14/2", 1),
+        ("(x, y) = (3, 1)", "(x,y)=(3,1)", 1),
+        ("(x, y) = (3, 1)", "x=1,y=3", 0),
+        ("x = 1, y = 2", r"x = 1 \quad y = 2", 1),
+        (r"$x = \frac{1}{2}$ and $y = -1$", "(y,x)=(-1,0.5)", 1),
+        (r"$x = \frac{1}{2}$ and $y = -1$", r"y = -1, x = \frac12", 1),
+        ("x = 1,000, y = 2", "y = 2, x = 1000", 1),
+        ("(x, y) = (1,000, 2)", "y = 2, x = 1000", 1),
+        ("x = 2 and x = 3", "x = 3", 1),
+        ("x = 2, y = 3", "a = 9, b = 3", 0),
+        ("x = 2, y = 3", "x = 2, y = 3, so x + y = 5", 0),
+        ("x = 2, y = 3", "y = x + 1 = 3 and x = 2", 0),
+        ("x = −2, y = 3", "y = 3, x = -2", 1),
+        ("(x=2, y=3)", "y = 3, x = 2", 1),
+        # An answer that cannot be read as a list, and references that are not one: the last number.
+        ("x = 2, y = 3", "Two and three, that is 2 and 3", 1),
+        ("x = 2 or x = 3", "3", 1),
+        ("x = 5", "5", 1),
+    ],
+)
+def test_numeric_match_compares_named_values_by_name(answer, reply, score):
+    for completion in (_chat(f"<answer>{reply}</answer>"), reply):
+        assert _score({"type": "numeric_match"}, [completion], [answer]) == [score]
+
+
+@pytest.mark.parametrize(
+    "reply, score",
+    [
+        (r"\boxed{p = 7, q = 2}", 1),
+        (r"So $p = \boxed{7}$ and $q = \boxed{2}$.", 1),
+        (r"So $p = \boxed{2}$ and $q = \boxed{7}$.", 0),
+        (r"So $p = \boxed{9}$ and $q = \boxed{2}$.", 0),
+        (r"\boxed{p = 7}, \boxed{q = 2}", 1),
+        ("$$p = \\boxed{7}$$\n$$q = \\boxed{2}$$\nCheck: 7 + 2 = 9", 1),
+        (r"So $(p, q) = \boxed{(7, 2)}$", 1),
+        (r"So $(p, q) = \boxed{(2, 7)}$", 0),
+        (r"p = 7 and q = 2, so \boxed{7}", 0),
+        (r"\boxed{7}", 0),
+    ],
+)
+def test_numeric_match_reads_names_around_the_box(reply, score):
+    assert _score({"type": "numeric_match"}, [_chat(reply)], [_NAMED]) == [score]
+    assert _score({"type": "numeric_match", "extract": "boxed"}, [reply], [_NAMED]) == [score]
+
+
+def test_numeric_match_reads_named_boxes():
+    replies = [
+        (r"\boxed{x = 2},\ \boxed{y = 3}", 1),
+        (r"So $x = \boxed{2}$ and $y = \boxed{3}$.", 1),
+        (r"So $x = \boxed{9}$ and $y = \boxed{3}$.", 0),
+        (r"\boxed{3}", 0),
+    ]
+    for reply, score in replies:
+        assert _score({"type": "numeric_match"}, [reply], ["x = 2, y = 3"]) == [score]
+
+
+def test_numeric_match_named_values_keep_the_tolerance_and_last_number_mode():
+    spec = {"type": "numeric_match", "tolerance": 0.5}
+    assert _score(spec, ["p = 7.4, q = 2.4", "p = 7.6, q = 2"], [_NAMED] * 2) == [1, 0]
+    spec = {"type": "numeric_match", "extract": "last_number"}
+    assert _score(spec, ["p = 1, q = 7"], [_NAMED]) == [1]
+
+
+@pytest.mark.parametrize("mode", ["auto", "boxed", "last_line"])
+def test_named_answers_in_several_boxes_or_lines_keep_their_credit(mode):
+    spec = {"type": "numeric_match", "extract": mode}
+    several = _chat("So $\\boxed{q = 2}$\nand $\\boxed{p = 7}$")
+    bare = _chat("So $\\boxed{2}$\nand $\\boxed{7}$")
+    assert _score(spec, [several, bare], ["q = 2, p = 7"] * 2) == [1, 1]
+    hashes = _chat("#### q = 2\n#### p = 7")
+    assert _score({**spec, "extract": "auto"}, [hashes], ["q = 2, p = 7"]) == [1]
+    braced = _chat(r"\boxed{x_{1} = 2}" "\n" r"\boxed{x_{2} = 7}")
+    assert _score(spec, [braced], ["x_1 = 2, x_2 = 7"]) == [1]
+    assert _score(spec, [_chat("So $\\boxed{p = 7}$")], ["q = 2, p = 7"]) == [0]
+
+
+def test_named_answers_in_unfinished_reasoning_get_no_credit():
+    boxes = r"Let me try x = \boxed{2} and y = \boxed{3}"
+    replies = [f"<think>{boxes}", [{"role": "assistant", "reasoning_content": boxes}]]
+    replies.append(f"<think>x = 9</think>{boxes}")
+    assert _score({"type": "numeric_match"}, replies, ["x = 2, y = 3"] * 3) == [0, 0, 1]
+    for mode in ("full", "last_line"):
+        spec = {"type": "numeric_match", "extract": mode}
+        replies = [
+            "<think>x = 9, y = 9</think>- x = 2e0, y = 3",
+            "<think>x = 2</think>- y = 7, x = 2",
+        ]
+        assert _score(spec, replies, ["x = 2, y = 3"] * 2) == [1, 0]
+
+
+def test_named_answers_stay_linear_on_endless_output():
+    units = ["a=1,", "a=1\n", "(a,", "x_{a", "\\a_", "- ", " ", "\n", "and "]
+    units.append("".join(f"x_{i} = {i}\n" for i in range(14_000)))
+    replies = [_chat("q=2 " + unit * (200_000 // len(unit)) + " p=7") for unit in units]
+    start = time.perf_counter()
+    _score({"type": "numeric_match"}, replies, ["q=2, p=7"] * len(units))
+    assert time.perf_counter() - start < 30
+
+
+def test_named_answers_keep_the_tolerance_last_number_and_single_values():
+    spec = {"type": "numeric_match", "tolerance": 0.01}
+    answer = [r"\(x = \frac{1}{2}\), \(y = -1\)"]
+    assert _score(spec, ["(y,x)=(-1,.501)"], answer) == [1]
+    assert _score(spec, ["(y,x)=(-1,.52)"], answer) == [0]
+    assert _score({**spec, "extract": "last_number"}, ["x=3,y=-1"], answer) == [1]
+    assert _score(spec, ["y = 5"], ["x = 5"]) == [1]
+
+
+@pytest.mark.parametrize(
+    "answer, reply, score",
+    [
+        ("(2, 3)", "(2, 3)", 1),
+        ("(2, 3)", "(2,3)", 1),
+        ("(2, 3)", "(9, 3)", 0),
+        ("(2, 3)", "3", 0),
+        ("(2, 3)", "(3, 2)", 0),
+        ("(2, 3)", "(2, 0, 3)", 0),
+        ("(2, 3)", "(2, x)", 0),
+        ("(2, 3)", "The answer is (2, 3).", 1),
+        ("(2, 3)", "(x, y) = (2, 3)", 1),
+        ("(2, 3)", "x = 2, y = 3", 1),
+        ("(2, 3)", r"$x = 2 \text{ and } y = 3$", 1),
+        ("(2, 3)", "x = 3, y = 2", 0),
+        ("(2, 3)", r"\boxed{\left(2, 3\right)}", 1),
+        ("(2, 3)", "First (9, 9).\nSo it is $(2, 3)$", 1),
+        (r"\((\N{MINUS SIGN}2, 3.5, 4)\)", "(-2, 3.5000001, 4)", 1),
+        (r"\left(\frac{1}{2}, 3\right)", "(1/2, 3)", 1),
+        (r"\left(\frac{1}{2}, 3\right)", "(1/4, 3)", 0),
+        (r"\left(\frac{1}{2}, 3\right)", r"\left( x = \frac{1}{2}, y = 3 \right)", 1),
+        (r"\left(\frac{1}{2}, 3\right)", r"x = \frac{1}{2}, \quad y = 3", 1),
+        ("(2, 3)", "\\[\n(2, 3)\n\\]", 1),
+        ("(2, 3)", "The answer is (2, 3).\n\nHope this helps!", 1),
+        ("(2, 3)", "(2,\n3)", 1),
+        ("(2, 3)", "\\left(\n2,\n3\n\\right)", 1),
+        ("(2, 3)", "We reject (2, 3); the answer is 9.", 0),
+        ("(2, 3)", "Not (2, 3).\nIt is 9.", 0),
+        ("(2, 3)", "Not (9, 3), so x = 2, y = 3", 1),
+        ("(2, 3)", "So x = 2 and y = 3.", 1),
+        ("(2, 3)", "So x = 9 and y = 3.", 0),
+        ("(1, 2, 3)", "x = 1, y = 2, and z = 3", 1),
+        ("(2, 3)", r"\bigl(2, 3\bigr)", 1),
+        ("(2, 3)", "[2, 3)", 0),
+        ("(-2, 3)", "(- 2, 3)", 1),
+        ("(- 2, 3)", "(2, 3)", 0),
+        (r"(\frac12, 3)", "(0.5, 3)", 1),
+        ("(1,000, 2,000)", "(1000, 2000)", 1),
+        ("(1000, 2000)", "(1,000, 2,000)", 1),
+        ("(100, 200)", "(100,200)", 1),
+        ("(0,100)", "(5, 100)", 0),
+        ("(1,234)", "1,234", 1),
+        ("(1,234.5)", "1234.5", 1),
+        (r"(1,\!234)", "1234", 1),
+        ("[2, 3)", "[2, 3)", 1),
+        (r"\{1, 2\}", r"\{1, 2\}", 1),
+        ("3", "(2, 3)", 1),
+        ("(2, x)", "2", 1),
+        ("(1, 2), (3, 4)", "4", 1),
+    ],
+)
+def test_numeric_match_grades_every_number_of_an_ordered_answer(answer, reply, score):
+    answer = answer.replace(r"\N{MINUS SIGN}", "\N{MINUS SIGN}")
+    assert _score({"type": "numeric_match"}, [_chat(f"<answer>{reply}</answer>")], [answer]) == [
+        score
+    ]
+
+
+@pytest.mark.parametrize(
+    "reply, tolerance, score",
+    [("(2.4, 3)", 0.5, 1), ("(2, 3.4)", 0.5, 1), ("(2.6, 3)", 0.5, 0), ("(2.1, 3)", 0, 0)],
+)
+def test_numeric_match_tolerance_holds_for_every_number(reply, tolerance, score):
+    spec = {"type": "numeric_match", "tolerance": tolerance}
+    assert _score(spec, [_chat(reply)], ["(2, 3)"]) == [score]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "(" * 200_000 + "1,",
+        "( 1," * 50_000,
+        "(1," + " " * 200_000,
+        "1, " * 70_000,
+        "1,2" + "\n " * 90_000,
+    ]
+    + ["1" * 200_000 + ",2", "(1," + "\\frac{" * 30_000 + "1", "1" + ",000" * 50_000 + ", 2"],
+)
+def test_numeric_match_of_an_ordered_answer_reads_endless_output_quickly(reply):
+    start = time.perf_counter()
+    assert _score({"type": "numeric_match"}, [_chat(reply)], ["(2, 3)"]) == [0]
+    assert time.perf_counter() - start < 5
+
+
+def test_last_number_mode_still_reads_one_number():
+    spec = {"type": "numeric_match", "extract": "last_number"}
+    assert _score(spec, [_chat("(9, 3)")], ["(2, 3)"]) == [1]
+
+
+@pytest.mark.parametrize(
+    "power, equal, wrong",
+    [
+        (r"\(3^{16}\)", "43046721", "16"),
+        (r"\(3^{16}\)", "43,046,721", "2^{16}"),
+        ("3^{16}", "The answer is $3^{16} = 43046721$.", "4^{16}"),
+        ("3^{16}", "So there are **3^16** ways.", "So there are **16** ways."),
+        ("110^2", "12100", "2"),
+        ("100^2", "10^4", "10^2"),
+        ("2^24", r"\boxed{4^{12}}", "24"),
+        ("6^{-4}", r"\frac{1}{1296}", "-4"),
+        ("-2^2", "-4", "(-2)^2"),
+        ("(-2)**2", "4", "2"),
+        ("3^40", str(3**40), "40"),
+        ("2^4950", "4^2475", "3^4950"),  # above the largest float
+        ("2^4950", "2^{4950}", "4950"),
+        ("2^-30", "4^-15", "0"),
+        ("2^-2000", "4^{-1000}", "0"),  # below the smallest float
+        ("0^5", "0", "5"),
+        ("3^{16}", r"\left(3\right)^{16}", "16"),
+        ("3^{16}", "3^(16)", r"\left(-2\right)^{16}"),
+        ("3^{16}", r"\approx3^{16}", r"\approx2^{16}"),
+        ("3^{16}", r"=\,3^{16}", r"\,2^{16}"),
+        ("3^{16}", r"\text{is }3^{16}", r"\text{is }2^{16}"),
+        ("3^{16}", r"with \sqrt{9} we get 43046721", r"with \sqrt{9} we get 16"),
+        ("2^{-3}", "2^(-3)", "2**(-4)"),
+        ("2^{-3}", "2**(-3)", "-3"),
+        ("2^4", "2**(4)", "2**{3}"),
+        ("-2^4", "-$2^4$", "$2^4$"),
+        ("10^2", "10^(2)", "2"),
+        ("-(2^4)", "-16", "16"),
+        ("-((2^4))", "-2^4", "16"),
+        ("2^4", r"\left(2^4\right)", r"\sin(2^4)"),
+        ("2^4", "that is (2^4)", r"\cos\left(2^4\right)"),
+        (r"-\left(-2^4\right)", "16", "-16"),
+        ("(10)^2", "(-10)^2", "2^1"),
+        ("10^(-3)", "10^{-3}", "-3"),
+    ],
+)
+@pytest.mark.parametrize("extract", ["auto", "last_number"])
+def test_numeric_match_grades_the_value_of_an_integer_power(power, equal, wrong, extract):
+    spec = {"type": "numeric_match", "extract": extract}
+    replies = [
+        _chat(f"<think>2^5</think><answer>{reply}</answer>") for reply in (power, equal, wrong)
+    ]
+    assert _score(spec, replies, [power] * 3) == [1, 1, 0]
+    if extract == "auto" and "So there" not in equal:
+        assert _score(spec, [power, "0.123"], [equal] * 2) == [1, 0]
+
+
+def test_numeric_match_powers_inside_expressions_units_and_limits_grade_as_before():
+    spec = {"type": "numeric_match"}
+    replies = ["5 + 3^2", "36 cm^2", "3^2, finally 7", "x^2", "2^{3^2}", "2^999999999"]
+    assert _score(spec, replies, ["2", "36", "7", "2", "2", "2^999999999"]) == [1] * 6
+    assert _score(spec, [r"3^2\pi"] * 2, ["28.2743339", "2"]) == [1, 0]
+    assert _score({"type": "exact_match"}, ["2^3"], ["8"]) == [0]
+    products = [
+        r"2^3 \times \pi",
+        r"2^3/\pi",
+        r"\frac{2^3}{\pi}",
+        r"(2^3)\,\pi",
+        "2^3 * pi",
+        "2^3π",
+    ]
+    assert _score(spec, products, ["8"] * 6) == [0] * 6
+    assert _score(spec, products, [r"2^{3}\pi"] * 6) == [1, 0, 0, 1, 1, 1]
+    unread = ["(2^3)!", "(2^3)^x", r"\left(2^3\right)^n", "((2^3))!"]
+    assert _score(spec, unread, ["8"] * 4) == [0] * 4
+    symbols = ["2^3/x", "2^3 + x", r"2^3 \cdot \sqrt{x}", r"\frac{2^3}{n}", "(2^3) - y, y > 0"]
+    assert _score(spec, symbols, ["8"] * 5) == [0] * 5
+    prose = ["2^3 - a small number", "**2^3** (a)", "2^3\n\n- I checked it"]
+    assert _score(spec, prose, ["8"] * 3) == [1] * 3
+    assert _score(spec, ["√(2^4)", "√2^4", "∛((-2)^4)"], ["16"] * 3) == [0] * 3
+    assert _score(spec, ["2^3 pints", r"2^3 \pm 0"], ["8", "0"]) == [1, 1]
+
+
+@pytest.mark.parametrize("extract", ["auto", "last_number"])
+@pytest.mark.parametrize("reference", ["3^{16}", "5"])
+def test_numeric_match_survives_a_reply_that_repeats_digits(reference, extract):
+    ones, nines = "1" * 5000, "9" * 4999
+    replies = [
+        f"{ones}^2",
+        f"2^{ones}",
+        f"({nines})^{{2}}",
+        f"{{{nines}}}^{{2}}",
+        f"-{ones}**{ones}",
+        "1," + "111," * 1500 + "111^2",
+        "9" * 4200 + "^{5}",
+        "2^" * 5000,
+        ones,
+    ]
+    spec = {"type": "numeric_match", "extract": extract}
+    # The good reply of the same batch keeps its point.
+    assert _score(spec, [*replies, reference], [reference] * (len(replies) + 1)) == [0] * len(
+        replies
+    ) + [1]
+    padded = "2^{" + "0" * 4400 + "4}"
+    assert _score(spec, [padded, "16"], ["2^4"] * 2) == [0, 1]
+
+
+def test_numeric_match_tolerance_applies_to_the_value_of_a_power():
+    spec = {"type": "numeric_match"}
+    assert _score(spec, ["8.1", "8"], ["2^3"] * 2) == [0, 1]
+    assert _score({**spec, "tolerance": 0.2}, ["8.1", "3"], ["2^3"] * 2) == [1, 0]
+
+
 def test_numeric_match_grades_the_value_of_a_root_or_pi():
     spec = {"type": "numeric_match"}
     gold = [r"\(\sqrt{2}\)", r"\(\frac{\pi}{2}\)", r"2\pi", r"\frac{3\sqrt{2}}{2}", r"\pi"]
@@ -183,6 +617,177 @@ def test_numeric_match_grades_the_value_of_a_root_or_pi():
     assert _score({**spec, "tolerance": 0}, ["1.414214"], [gold[0]]) == [0]
     assert _score(spec, ["√-1"], ["-1"]) == [0]
     assert _score({"type": "exact_match"}, ["2"], [r"\sqrt{4}"]) == [0]
+
+
+def test_numeric_match_grades_every_term_of_a_root_or_pi_answer():
+    replies = [r"\boxed{4 + 2\sqrt{2}}", "6.828427125", "4", r"3\sqrt{2} + 4", "The total is 4"]
+    for gold in (r"\(2\sqrt{2} + 4\)", r"2\left(\sqrt{2} + 2\right)", "4 + 2√2"):
+        for spec in (
+            {"type": "numeric_match"},
+            {"type": "numeric_match", "extract": "last_number"},
+        ):
+            assert _score(spec, [_chat(x) for x in replies], [gold] * 5) == [1, 1, 0, 0, 0]
+    assert _score({"type": "exact_match"}, [replies[0]], [r"2\sqrt{2} + 4"]) == [0]
+
+
+@pytest.mark.parametrize(
+    "answer, reply, score",
+    [
+        ("√2 − 1", "<answer>−1+sqrt(2)</answer>", 1),
+        (r"\frac{\pi-2}{8}", r"\frac{\pi}{8} - \frac{1}{4}", 1),
+        (r"\frac{1+\sqrt{5}}{2}", "(1+√5)/2", 1),
+        (r"\frac{1+\sqrt{5}}{2}", "2", 0),
+        (r"\frac{\pi}{2\sqrt{3}}", r"\dfrac{\pi \sqrt{3}}{6}", 1),
+        (r"\frac{289}{16} \pi", r"\frac{289\pi}{16}", 1),
+        (r"\sqrt{\frac{5}{2}}", r"\frac{\sqrt{10}}{2}", 1),
+        (r"\sqrt{2+\sqrt{3}}", r"\frac{\sqrt{6}+\sqrt{2}}{2}", 1),
+        (r"\frac{\pi^2}{6}", "1.6449340668", 1),
+        (r"\frac{\pi^2}{6}", "6", 0),
+        (r"4(\sqrt{13} + 1)^2", r"56 + 8\sqrt{13}", 1),
+        (r"120\pi^{-5}", r"\frac{120}{\pi^5}", 1),
+        (r"\sqrt[3]{54}", r"3\sqrt[3]{2}", 1),
+        (r"\sqrt[3]{-8}", "-2", 1),
+        ("9π^2 cm^2", "88.8264396", 1),
+        (r"\binom{16}{10}", "8008", 1),
+        (r"\binom{16}{10}", "10", 0),
+        (r"\binom{2016}{2}", "2031120", 1),
+        (r"\binom{149}{49}", r"\dbinom{149}{100}", 1),
+        (r"2^{5} \cdot \binom{4}{2} + 1", "193", 1),
+        ("2.5", "√4+1/2", 1),
+        ("1.5", "√4+1/2", 0),
+        ("0", "√4-2", 1),
+        ("1", r"\sqrt{-2}+1", 0),
+        ("0", r"\frac{1+\pi}{0}", 0),
+        ("0", "0π^999999", 0),
+        ("0", r"\sqrt[0]{2} - 1", 0),
+        (r"\binom{99999999}{4999999}", "4999999", 1),
+        (r"\binom{9000}{4500}", r"\binom{9000}{4500}", 1),
+        (r"\binom{n}{2}", "2", 1),
+        (r"3\sqrt{2}", "By the binomial theorem it is 4.2426406871", 1),
+        (r"3\sqrt{2}", "word " * 60 + "binomial 4.2426406871", 1),
+        (r"3\sqrt{2}", r"With \binom{4}{2} pairs it is 4.2426406871", 1),
+        ("1", "1/2(√5+1)", 1),
+        ("3.46", "2√3 (3.46)", 1),
+        ("7", r"Try $2+\sqrt{3}$. Final answer: 7", 1),
+        ("1", "(" * 200 + "√2 + 1", 1),
+        ("3", "2+3", 1),
+    ],
+)
+def test_numeric_match_reads_a_whole_root_or_pi_expression(answer, reply, score):
+    assert _score({"type": "numeric_match"}, [_chat(reply)], [answer]) == [score]
+
+
+@pytest.mark.parametrize(
+    "answer, equal, wrong",
+    [
+        (r"\( e^{-2} \)", r"\boxed{\frac{1}{e^2}}", "-2"),
+        (r"\frac{1}{e}", "0.367879441", "1"),
+        (r"\frac{11e}{24}", "1.245879171", "24"),
+        ("e", "2.718281828", "2.718"),
+        (r"\sqrt{e}", "e^{1/2}", "0.5"),
+        (r"\frac{1}{\sqrt{e^{\pi}}}", r"e^{-\pi/2}", "2"),
+        (r"\left(\frac{1}{e}\right)^{\frac{1}{e}}", r"e^{-\frac{1}{e}}", "1"),
+        ("e^100", "e^{100}", "100"),
+        ("e-1", "1.718281828", "-1"),
+        ("e^2", "7.389056", "2"),
+    ],
+)
+def test_numeric_match_reads_eulers_number(answer, equal, wrong):
+    spec = {"type": "numeric_match"}
+    assert _score(spec, [_chat(equal), _chat(wrong)], [answer] * 2) == [1, 0]
+    assert _score(spec, [answer], [equal]) == [1]
+
+
+def test_eulers_number_does_not_replace_scientific_notation_or_prose():
+    spec = {"type": "numeric_match"}
+    assert (
+        _score(spec, ["2e-3", "2e+3", "2e3", "The value is 2."], ["0.002", "2000", "2000", "2"])
+        == [1] * 4
+    )
+    assert (
+        _score(spec, ["e^99999", "e^{1/0}", "e^{-9999}", "e^-9999"], ["99999", "0", "0", "0"])
+        == [0] * 4
+    )
+    assert _score({"type": "exact_match"}, ["2.718281828"], ["e"]) == [0]
+
+
+@pytest.mark.parametrize("answer", ["5", r"\sqrt{5}", "100(e - 1)", r"\frac{1}{e}", "m^2"])
+@pytest.mark.parametrize(
+    "ending",
+    [
+        "",
+        "\nPortanto, e isso é tudo.",
+        " e isso conclui.",
+        " (i.e. done)",
+        "\nHence option e is wrong.",
+    ],
+)
+def test_the_word_e_after_an_answer_costs_no_reward(answer, ending):
+    assert _score({"type": "numeric_match"}, [f"The answer is {answer}.{ending}"], [answer]) == [1]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "e^{99999}",
+        "(-e)^{99999}",
+        r"\left(\frac{1}{e}\right)^{99999}",
+        "(e^e)^{e^e}",
+        "e^{-1/0}",
+        r"e^{10^{300} \cdot 10^{300}}",
+        "e^{" * 9 + "5" + "}" * 9,
+        "e^{" * 200 + "5" + "}" * 200,
+        "e^{" + "9" * 5000 + "}",
+        "e^{" * 20000,
+    ],
+)
+def test_huge_or_nested_exponents_of_e_give_no_reward(reply):
+    answers = ["0", "1", "5", "9", "300", "99999", "e^{-2}"]
+    assert _score({"type": "numeric_match"}, [reply] * len(answers), answers) == [0] * len(answers)
+
+
+@pytest.mark.parametrize(
+    "reply, answer",
+    [
+        ("As soluções são: 3 e -4", "-4"),
+        (r"\boxed{3 e -3}", "-3"),
+        ("Soluções: 1 e (-2)", "-2"),
+        ("Le soluzioni sono: -√2 e √2", "√2"),
+        ("Respostas: 3 e 4", "4"),
+        ("La risposta è 42\ne questo è tutto", "42"),
+        ("The answer is 12 (Appendix e)", "12"),
+        ("12: see Appendix e", "12"),
+    ],
+)
+def test_the_word_e_between_or_after_numbers_keeps_the_last_number(reply, answer):
+    assert _score({"type": "numeric_match"}, [reply], [answer]) == [1]
+
+
+@pytest.mark.parametrize(
+    "reply, answer, score",
+    [
+        ("There are 2 steps.\nThe answer is e.", "e", 1),
+        ("There are 2 steps.\n$$\\sqrt{e}$$", r"\sqrt{e}", 1),
+        ("The answer is e.\nPortanto, e isso é tudo.", "e", 1),
+        ("There are 2 steps.\nThe answer is e.", "2e", 0),
+        ("The answer is e^{-2}.\nPortanto, e isso é tudo.", "e^{-2}", 1),
+        # A choice letter when the reference is a plain number.
+        ("The value is 5.\nThe answer is e.", "5", 1),
+    ],
+)
+def test_a_last_line_that_is_only_e_counts_after_lines_with_numbers(reply, answer, score):
+    assert _score({"type": "numeric_match"}, [reply], [answer]) == [score]
+
+
+def test_small_powers_of_e_are_not_all_equal():
+    spec = {"type": "numeric_match"}
+    replies = [r"\frac{1}{e^{20}}", "2.061153622e-9", "0", "e^{-50}", "-20"]
+    assert _score(spec, replies, ["e^{-20}"] * 5) == [1, 1, 0, 0, 0]
+    assert _score(spec, ["e^{-50}", "e^{-20}"], ["0.000000002061153622"] * 2) == [0, 1]
+    # The word "e" does not make the tolerance relative.
+    endings = ["", " e pronto.", "\nPortanto, e isso é tudo."]
+    replies = [f"The answer is 0.00000050001{end}" for end in endings]
+    assert _score(spec, replies, ["0.0000005"] * 3) == [1] * 3
 
 
 def test_numeric_match_reads_scientific_notation_answers():
@@ -797,6 +1402,18 @@ def test_numeric_match_keeps_a_spaced_minus_before_a_currency_sign_positive():
     assert _score(spec, completions, answers) == [1.0, 1.0, 1.0, 1.0, 0.0, 0.0]
 
 
+def test_numeric_match_keeps_the_minus_before_an_escaped_dollar():
+    spec = {"type": "numeric_match"}
+    completions = [r"\boxed{-\$5}", r"so it fell by $-\$1,250.50$", r"-\$1/2", "\u2212\\$5"]
+    assert _score(spec, completions, ["-5", "-1250.5", "-0.5", "-5"]) == [1.0, 1.0, 1.0, 1.0]
+    assert _score(spec, ["-5", "5"], [r"-\$5", r"-\$5"]) == [1.0, 0.0]
+    assert _score(spec, ["Answer:\n- \\$5", r"$\$8-\$5$", r"\$5"], ["5", "5", "5"]) == [
+        1.0,
+        1.0,
+        1.0,
+    ]
+
+
 def test_numeric_match_reads_latex_digit_group_commas():
     answers = [
         r"$5! \times 5! = \boxed{14,\!400}$",
@@ -828,6 +1445,42 @@ def test_numeric_match_reads_latex_digit_group_commas():
     assert _score({"type": "numeric_match"}, [r"$(x{,}1/2)$"], ["0.5"]) == [1]
 
 
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+def test_numeric_match_reads_spaced_digit_groups(mode):
+    spec = {"type": "numeric_match", "extract": mode}
+    boxed = r"\boxed{12\,345}"
+    completions = [boxed, boxed, r"-1\,234\,567", "12\u202f345.67", "12\u00a0345", "12\u2009345"]
+    answers = ["12345", "345", "-1234567", "12345.67", "12345", "12345"]
+    assert _score(spec, completions, answers) == [1, 0, 1, 1, 1, 1]
+    fractions = [r"2\,100/200", "-2\u202f100/200", r"1\,000/4", r"1/2\,000"]
+    assert _score(spec, fractions, ["2.5", "-2.5", "250", "0.0005"]) == [1] * 4
+    mixed = [r"1,234\,100/200", r"\approx2\,100/200", r"2\,100,000/200,000"]
+    assert _score(spec, mixed, ["1234.5", "2.5", "2.5"]) == [1] * 3
+    shorthand = [r"\frac12\,345", r"\frac{1}2\,345", r"\frac1{2\,000}"]
+    assert _score(spec, shorthand, ["345", "345", "0.0005"]) == [1] * 3
+    grouped = [r"\boxed{1\,234}_5", r"(1\,234)_5"]
+    assert _score(spec, grouped, ["1234_5", "1234_6"]) == [1, 0]
+    assert _score(spec, [r"2\,100/2\,000", r"12\,345/67\,890"], ["1.05", "12345/67890"]) == [1, 1]
+    signed = [r"2\,100/+200\,000", r"2\,100/-200\,000", r"2\,100/+200"]
+    assert _score(spec, signed, ["0.0105", "-0.0105", "10.5"]) == [1] * 3
+    separate = [r"10^2\,345", r"1_2\,345", r"\sqrt2\,345", r"\sqrt[3]2\,345"]
+    separate += [r"\frac{1\,000}2\,345", r"\sqrt[ 3 ]2\,345", r"\sqrt[n]2\,345"]
+    separate += [r"x_1 = 10^−2\,345", r"\frac{\sqrt{2}}3\,345"]
+    assert _score(spec, separate, ["345"] * len(separate)) == [1] * len(separate)
+
+
+def test_numeric_match_keeps_separate_numbers_apart():
+    completions = ["12 345", r"1\,23\,456", "1\u200923\u2009456", "6 + 6 = 12\n345 + x"]
+    answers = ["345", "456", "456", "345"]
+    assert _score({"type": "numeric_match"}, completions, answers) == [1, 1, 1, 1]
+
+
+def test_numeric_match_handles_oversized_mixed_numbers():
+    mixed = "9" * 4301 + r"\,100/200"
+    replies = [mixed, mixed + "; final: 7"]
+    assert _score({"type": "numeric_match"}, replies, ["7", "7"]) == [0, 1]
+
+
 def test_numeric_match_requires_three_digits_after_a_latex_group_comma():
     completions = [
         r"(1{,}2)",
@@ -850,6 +1503,43 @@ def test_numeric_match_reads_latex_digit_group_commas_in_plain_fractions():
         r"1,\!000/4",
     ]
     assert _score({"type": "numeric_match"}, completions, answers) == [1, 1, 1, 1, 0]
+
+
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+def test_numeric_match_does_not_grade_a_base_n_answer_by_its_base(mode):
+    spec = {"type": "numeric_match", "extract": mode}
+    answers = ["4210_{5}", "204_5", "4343_6", "52_8", "40_9", "2516_8"]
+    boxed = [rf"\boxed{{{answer}}}" for answer in answers]
+    assert _score(spec, boxed, answers) == [1] * 6
+    wrong = ["4211_{5}", "304_5", "1_6", "8", "41_9", "1234_8"]
+    assert _score(spec, wrong, answers) == [0] * 6
+    assert _score(spec, ["2516_7", "2516_{ 7 }", "3_7 = 2516", "3_7 = 2516_8"], ["2516_8"] * 4) == [
+        0,
+        0,
+        1,
+        1,
+    ]
+    # The question names the base, so leaving the subscript out is still right.
+    assert (
+        _score(spec, ["4210", "204_{5}", "= 2516_{ 8 }$."], ["4210_{5}", "204_5", "2516_8"])
+        == [1] * 3
+    )
+    assert _score(spec, ["-101_2", "1,101_2", "10.1_2"], ["-101", "1101", "10.1"]) == [1] * 3
+    replies = ["(2516)_8", r"\left(2516\right)_{8}", "(1)_10", ".1_2", "0.1_2"]
+    refs = ["2516_8", "2516_8", "10_2", "0.1_2", ".1_2"]
+    assert _score(spec, replies, refs) == [1, 1, 0, 1, 1]
+
+
+@pytest.mark.parametrize("mode", ["auto", "last_number", "boxed"])
+def test_numeric_match_keeps_the_base_outside_a_box(mode):
+    spec = {"type": "numeric_match", "extract": mode}
+    replies = [r"\boxed{2516 _{8}}", r"\boxed{2516} _ 8", r"\boxed{2516}_{7}", r"\boxed{2516_7}"]
+    assert _score(spec, replies, ["2516_8"] * 3 + [r"\boxed{2516}_8"]) == [1, 1, 0, 0]
+
+
+def test_numeric_match_keeps_subscripts_that_are_not_a_base():
+    completions = ["x_1 = 7", r"\log_2 8 = 3", "a_{10}", "x1_2", "7 = x_2"]
+    assert _score({"type": "numeric_match"}, completions, ["7", "3", "10", "2", "2"]) == [1] * 5
 
 
 def test_auto_answer_ignores_reasoning():
@@ -988,6 +1678,52 @@ def _dataset(rows):
     return datasets.Dataset.from_list(rows)
 
 
+def test_grpo_uses_the_rule_answer_of_a_reward_spec_not_a_saved_completion():
+    g = _grpo_module()
+    prompt = [{"role": "user", "content": "Double 7"}]
+    row = {"prompt": prompt, "reward_spec": {"method": "rule", "ground_truth": 14}}
+    rows = _dataset([row])
+    held = _dataset(
+        [
+            {"prompt": "Double 0", "reward_spec": {"method": "rule", "ground_truth": 0}},
+            {"prompt": "Rate it", "reward_spec": {"method": "reward_model", "ground_truth": 1}},
+        ]
+    )
+    host = _prepare_harness()
+    result = host._prepare_grpo_dataset(rows, _grpo(), eval_dataset = held)
+    assert result is not None, host.progress
+    info, evaluation = result
+    assert info["dataset"][0] == {"prompt": prompt, "answer": "14"}
+    assert list(evaluation["answer"]) == ["0", ""]
+    assert any("reward_spec" in p.get("warning", "") for p in host.progress)
+
+    rows = rows.add_column("completion", ["#### 7"])
+    mapped, _, col = g.build_prompt_dataset(rows, rewards = GSM8K_REWARDS)
+    assert col == "reward_spec"
+    assert _score({"type": "numeric_match"}, ["14", "7"], [mapped[0]["answer"]] * 2) == [1, 0]
+    assert g.build_prompt_dataset(rows, answer_column = "completion")[0][0]["answer"] == "#### 7"
+    assert g.build_prompt_dataset(rows, rewards = [{"type": "xml_format"}])[2] is None
+    for name, label in (("answer", "1"), ("ground_truth", "2"), ("reward_model", {"answer": "3"})):
+        labeled = rows.add_column(name, [label])
+        assert g.build_prompt_dataset(labeled, rewards = GSM8K_REWARDS)[2] == name
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"method": "reward_model", "ground_truth": "14"},
+        {"method": "rule", "ground_truth": ["7", "14"]},
+        {"method": "rule", "ground_truth": '[{"input": "1", "output": "2"}]'},
+        {"method": "rule", "text": "14"},
+    ],
+)
+def test_grpo_does_not_grade_against_a_rollout_when_its_reward_spec_has_no_answer(spec):
+    g = _grpo_module()
+    rows = _dataset([{"prompt": "Double 7", "reward_spec": spec, "completion": "7"}])
+    with pytest.raises(g.GRPOConfigError, match = "none was found"):
+        g.build_prompt_dataset(rows, rewards = GSM8K_REWARDS)
+
+
 def test_grpo_uses_a_prompt_completion_pair_as_the_reference():
     g = _grpo_module()
     prompt = [{"role": "user", "content": "Double 7"}]
@@ -1036,6 +1772,22 @@ def test_openmath_expected_answer_is_the_reference():
         _dataset([{"messages": chat, "expected_answer": "0"}])
     )
     assert (answer, mapped[0]["answer"]) == ("messages", "14")
+
+
+def test_grpo_skips_null_text_in_chat_content_blocks():
+    def content(text):
+        return [{"type": "thinking", "text": None}, {"type": "text", "text": text}]
+
+    messages = [
+        {"role": "user", "content": content("Capital of France?")},
+        {"role": "assistant", "content": content("Paris")},
+    ]
+    rows = _dataset([{"messages": messages}])
+    spec = {"type": "exact_match"}
+    mapped, _, _ = _grpo_module().build_prompt_dataset(rows, rewards = [spec])
+    assert mapped[0]["prompt"] == [{"role": "user", "content": "Capital of France?"}]
+    assert mapped[0]["answer"] == "Paris"
+    assert _score(spec, ["Paris", "NoneParis"], [mapped[0]["answer"]] * 2) == [1, 0]
 
 
 def test_question_answer_columns_become_chat_prompts():
@@ -2215,6 +2967,56 @@ def test_grpo_rows_without_a_prompt_are_left_out():
     assert "empty in every row" in host.progress[-1]["error"]
 
 
+@pytest.mark.parametrize(
+    "empty",
+    [
+        {"question": None, "choices": None, "answer": None},
+        {"question": " ", "choices": ["Mars", "Earth"], "answer": "unknown"},
+    ],
+)
+def test_grpo_skipped_prompts_do_not_hide_the_choices(empty):
+    question = "Which planet is larger?"
+    rows = [
+        {"question": question, "choices": ["Earth", "Mars"], "answer": "A"},
+        {"question": question, "choices": ["Mars", "Earth"], "answer": "B"},
+    ]
+    info, held = _prepare_harness()._prepare_grpo_dataset(
+        _dataset([empty, *rows]),
+        _grpo(rewards = [{"type": "exact_match"}]),
+        eval_dataset = _dataset(rows),
+    )
+    for split in (info["dataset"], held):
+        assert [row["prompt"][-1]["content"] for row in split] == [
+            f"{question}\n\nA. Earth\nB. Mars",
+            f"{question}\n\nA. Mars\nB. Earth",
+        ]
+        assert list(split["answer"]) == ["A", "B"]
+
+
+def test_grpo_prompt_detection_ignores_unused_images(tmp_path):
+    datasets = pytest.importorskip("datasets")
+    rows = datasets.Dataset.from_dict(
+        {
+            "question": [None, "2+2?"],
+            "answer": [None, "A"],
+            "choices": [None, ["4", "5"]],
+            "image": [None, str(tmp_path / "missing.png")],
+        }
+    ).cast_column("image", datasets.Image())
+    mapped, _, _ = _grpo_module().build_prompt_dataset(rows)
+    assert mapped[0]["prompt"][-1]["content"] == "2+2?\n\nA. 4\nB. 5"
+
+
+def test_grpo_skipped_prompts_do_not_hide_the_final_assistant_answer():
+    chat = [{"role": "user", "content": "2+2?"}, {"role": "assistant", "content": "4"}]
+    rows = _dataset([{"messages": None}, {"messages": []}, {"messages": chat}])
+    host = _prepare_harness()
+    result = host._prepare_grpo_dataset(rows, _grpo(), eval_dataset = rows)
+    assert result is not None, host.progress
+    info, held = result
+    assert list(info["dataset"]) == list(held) == [{"prompt": chat[:1], "answer": "4"}]
+
+
 def test_prepare_grpo_dataset_keeps_qa_context():
     dataset = pytest.importorskip("datasets").Dataset.from_list
     train = dataset(
@@ -2673,6 +3475,55 @@ def test_grpo_uses_correct_only_when_no_other_answer_is_there():
             g.build_prompt_dataset(rows, rewards = rewards)
 
 
+def test_grpo_question_mentions_choices_without_their_labels():
+    question = "What is the units digit of the larger value?\n12\n13"
+    rows = _dataset(
+        [
+            {"question": question, "choices": ["3", "2"], "answer": "A"},
+            {"question": question, "choices": ["2", "3"], "answer": "B"},
+            {"question": question + "\n(A) 3\n(B) 2", "choices": ["3", "2"], "answer": "A"},
+        ]
+    )
+    build = _grpo_module().build_prompt_dataset
+    train, selector, answer = build(rows)
+    assert [p[-1]["content"] for p in train["prompt"]] == [
+        question + "\n\nA. 3\nB. 2",
+        question + "\n\nA. 2\nB. 3",
+        question + "\n(A) 3\n(B) 2",
+    ]
+    assert list(train["answer"]) == ["A", "B", "A"]
+    assert build(rows.select([1]), selector, answer)[0][0] == train[1]
+
+
+@pytest.mark.parametrize(
+    ("body", "answer", "suffix"),
+    [
+        ("0.5\n1.4", 0, "\n\n0. 5\n1. 4"),
+        ("0. 5\n1. 4", 0, ""),
+        ("a) 5\r\nb) 4", "A", ""),
+        ("[A] 5\n[B] 4", "A", ""),
+        ("A.5\nB.4", "A", ""),
+        ("**A.** 5\n**B.** 4", "A", ""),
+        ("`A` 5\n`B` 4", "A", ""),
+        ("__A__: 5\n__B__: 4", "A", ""),
+        ("**A** -5\n**B** -4", "A", "\n\nA. 5\nB. 4"),
+        ("A *5\nB *4", "A", "\n\nA. 5\nB. 4"),
+        ("A -5\nB -4", "A", "\n\nA. 5\nB. 4"),
+        ("A - 5\nB - 4", "A", ""),
+        ("Option A: 5\nOption B: 4", "A", ""),
+        ("A : 5\nB : 4", "A", ""),
+        ("A . 5\nB . 4", "A", ""),
+        ("A. 50\nB. 40", "A", "\n\nA. 5\nB. 4"),
+        ("A. 4\nB. 5", "A", "\n\nA. 5\nB. 4"),
+    ],
+)
+def test_grpo_matches_listed_choices_with_their_signs_and_labels(body, answer, suffix):
+    question = "Compare.\n" + body
+    rows = _dataset([{"question": question, "choices": ["5", "4"], "answer": answer}])
+    train, _, _ = _grpo_module().build_prompt_dataset(rows)
+    assert train[0]["prompt"][-1]["content"] == question + suffix
+
+
 def test_grpo_context_mentions_choices_without_their_labels():
     row = {"context": "Gold: Paris\nSilver: Rome", "question": "Who won gold?"}
     first = {**row, "choices": ["Paris", "Rome"], "answer": "A"}
@@ -3071,3 +3922,4 @@ def test_grpo_eval_batch_matches_a_training_generation_round(monkeypatch, tmp_pa
         eval_steps = 1,
     )
     assert recorded["config"]["per_device_eval_batch_size"] == 8
+    assert recorded["trainer"]["args"]._unsloth_eval_batch_is_chosen is False

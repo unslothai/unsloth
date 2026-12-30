@@ -13,9 +13,10 @@ import re
 import stat
 import threading
 import time
+from functools import lru_cache
 from itertools import islice
 from pathlib import Path
-from typing import List, NamedTuple, Optional
+from typing import Collection, Iterable, List, NamedTuple, Optional
 
 from loggers import get_logger
 from utils.scan_listing import (
@@ -114,9 +115,9 @@ _gguf_variant_state_summary = model_common._gguf_variant_state_summary
 _is_diffusers_pipeline_dir = model_common._is_diffusers_pipeline_dir
 
 
-def _prequant_stands_in(model_id: str) -> bool:
-    from core.inference.diffusion_prequant import cached_prequant_stands_in
-    return cached_prequant_stands_in(model_id)
+def _prequant_stands_in(model_id: str, snapshot: Optional[Path]) -> bool:
+    from core.inference.diffusion_prequant import cached_hosted_files_are_the_model
+    return cached_hosted_files_are_the_model(model_id, snapshot)
 
 
 def _account_access():
@@ -648,6 +649,9 @@ _HF_METADATA_ONLY_FILENAMES = frozenset(
         "feature_extractor_config.json",
         "generation_config.json",
         "merges.txt",
+        "model_index.json",
+        "modular_model_index.json",
+        "modules.json",
         "params.json",
         "preprocessor_config.json",
         "processor_config.json",
@@ -804,7 +808,7 @@ def _scan_hf_cache(
             # Other weights in the newest snapshot keep their row.
             if any(row.model_format not in ("gguf", "unknown") for row in rows):
                 break
-        # External tools cache tokenizers and configs only: neither installed nor interrupted downloads.
+        # Model pickers can cache configs and module lists before any download starts.
         if (
             len(rows) == 1
             and rows[0].partial
@@ -879,7 +883,7 @@ def _scan_hf_cache(
             (
                 hf_cache_scan.snapshot_pipeline_missing_denoiser(latest_snapshot)
                 # A cached FP8/INT8 denoiser serves only loads by repo id, which needs the active cache.
-                and not (active_cache and _prequant_stands_in(model_id))
+                and not (active_cache and _prequant_stands_in(model_id, latest_snapshot))
             )
             or hf_cache_scan.snapshot_is_encoder_companion(model_id, repo_dir, latest_snapshot)
         ):
@@ -1467,7 +1471,14 @@ def _collect_models_from_default_sources(
         known_hf_caches,
         omlx_dirs,
     ) = sources
-    local_models = _scan_source("models directory", _scan_models_dir, models_root)
+    # LM Studio and oMLX list the files of their own folder; splitting it here would list them twice.
+    root_identity = _inventory_physical_identity(str(models_root))
+    native = {_inventory_physical_identity(str(d)) for d in (*lm_dirs, *omlx_dirs)}
+    local_models = _scan_source(
+        "models directory",
+        _scan_models_dir if root_identity in native else _scan_plain_models_dir,
+        models_root,
+    )
     hf_sources = []
     seen_hf: set[str] = set()
     for label, cache_dir, active in (
@@ -1569,6 +1580,11 @@ def _collect_models_from_default_sources(
         local_models += _scan_source("Hermes", scan_hermes_dir, hermes_dir)
 
     hermes_identities = {_inventory_physical_identity(str(d)) for d in hermes_dirs}
+    listed_natively = frozenset(
+        _inventory_physical_identity(row.path)
+        for row in (local_models if custom_sources else ())
+        if row.model_format == "gguf" and row.source in ("models_dir", "lmstudio", "omlx")
+    )
 
     def scan_folder(folder_path: Path, hf_caches, recursive: bool) -> List[LocalModelInfo]:
         nested_roots = tuple(nested_scan_roots(folder_path)) if recursive else ()
@@ -1579,6 +1595,7 @@ def _collect_models_from_default_sources(
             active_hub_cache = hf_cache_dir,
             nested_roots = nested_roots,
             materialize_ollama_links = materialize_ollama_links,
+            listed_natively = listed_natively,
         )
         if _inventory_physical_identity(str(folder_path)) in hermes_identities:
             # Hermes downloads come from the Hermes scan; walking would list them twice.
@@ -1655,6 +1672,152 @@ def _scan_nested_roots(
     return found
 
 
+@lru_cache(maxsize = 1)
+def _encoder_names() -> tuple[str, ...]:
+    from core.inference import diffusion_families, video_sd_cpp
+
+    entries = [*diffusion_families._FLUX2_KLEIN_9B_SD_CPP_TEXT_ENCODERS, video_sd_cpp._LTX23_TE[1:]]
+    for family in diffusion_families._FAMILIES:
+        entries += family.sd_cpp_text_encoders
+    names = {_bare_gguf_name(entry[1]) for entry in entries if entry[1].lower().endswith(".gguf")}
+    return tuple(sorted(names - {"", "mmproj"}))
+
+
+def _bare_gguf_name(name: str) -> str:
+    leaf = name.replace("\\", "/").rsplit("/", 1)[-1]
+    return re.sub(r"[^a-z0-9]", "", (gguf.gguf_checkpoint_family(leaf) or leaf).lower())
+
+
+_COMPANION_NAME = re.compile(r"t5|clip|encoder|vae|mmproj", re.IGNORECASE)
+
+
+def _is_chat_model_beside_media(path: Path, task: Optional[str]) -> bool:
+    return (
+        task == "text-generation"
+        and not _COMPANION_NAME.search(path.name)
+        and not _bare_gguf_name(path.name).startswith(_encoder_names())
+    )
+
+
+def _holds_several_models(
+    files: list[Path],
+    root: Path,
+    media_only: bool = False,
+) -> bool:
+    if gguf.should_group_local_gguf_files([path.name for path in files]):
+        return False
+    from utils.models.model_config import detect_gguf_model
+
+    # Without the companions no loader picks (a big-endian copy, a drafter).
+    files = [f for f in files if detect_gguf_model(str(f), model_root = str(root)) is not None]
+    if not files or gguf.should_group_local_gguf_files([path.name for path in files]):
+        return False
+    from core.inference.video_moe_pair import moe_expert_pair
+
+    from hub.services.models import catalog_classification
+
+    media: set[str] = set()
+    chat = False
+    for path in files:
+        task = catalog_classification._gguf_path_task(path)
+        if task not in catalog_classification._LOADABLE_MEDIA_GGUF_TASKS:
+            chat = chat or _is_chat_model_beside_media(path, task)
+            continue
+        # The high and low noise files of Wan 2.2 are one model.
+        media.add((moe_expert_pair(path.name) or (path.name,))[0])
+        if not gguf.should_group_local_gguf_files(sorted(media)):
+            return True
+    return chat if media else not media_only
+
+
+def _with_loose_checkpoints(
+    rows: List[LocalModelInfo],
+    skipped_dirs: Collection[str],
+    known: Iterable[LocalModelInfo] = (),
+) -> List[LocalModelInfo]:
+    out, listed = list(rows), {row.path for row in (*rows, *known)}
+    for row in rows:
+        path = Path(row.path)
+        if (
+            row.partial
+            or row.source not in ("models_dir", "lmstudio")
+            or path.suffix.lower() in (".gguf", ".safetensors")
+            or os.path.normcase(os.path.realpath(path)) in skipped_dirs
+            or not _safe_is_dir(path)
+        ):
+            continue
+        if row.model_format != "gguf" and _is_single_checkpoint_dir(path):
+            continue
+        for file in loose_diffusion_checkpoint_rows(path, entry_limit = _MAX_CUSTOM_FOLDER_ENTRIES):
+            if (
+                file.size_bytes
+                and file.path not in listed
+                and len(out) < _MAX_MODELS_PER_CUSTOM_FOLDER
+            ):
+                listed.add(file.path)
+                out.append(file)
+    return out
+
+
+def _scan_plain_models_dir(folder: Path) -> List[LocalModelInfo]:
+    rows = _scan_models_dir(folder)
+    found = _with_loose_checkpoints(rows, ())
+    # The row of a folder shown by its files alone would be a second, unloadable one.
+    shown = {Path(row.path).parent for row in found[len(rows) :]}
+    return _split_folders_of_several_models(
+        [row for row in found if row.model_format != "unknown" or Path(row.path) not in shown],
+        folder,
+        # API clients load a folder of chat models by the folder's name.
+        media_only = True,
+    )
+
+
+def _split_folders_of_several_models(
+    rows: List[LocalModelInfo],
+    root: Path,
+    listed_natively: frozenset[str] = frozenset(),
+    media_only: bool = False,
+) -> List[LocalModelInfo]:
+    """A folder row shows one task, so a video model beside an image model would be on no page."""
+    listed = {row.path for row in rows}
+    total = len(rows)
+    out: List[LocalModelInfo] = []
+    for row in rows:
+        path = Path(row.path)
+        ggufs = (
+            model_common._main_gguf_files(path)
+            if row.model_format == "gguf"
+            and not row.partial
+            and row.source in ("models_dir", "lmstudio")
+            and _safe_is_dir(path)
+            else []
+        )
+        # Past the cap the files would be cut off; the folder row reaches them all.
+        room = _MAX_MODELS_PER_CUSTOM_FOLDER - total
+        if (
+            not 1 < len(ggufs) <= room
+            or not _holds_several_models(ggufs, root, media_only)
+            # Its native row stays, so file rows would list the models twice.
+            or _inventory_physical_identity(row.path) in listed_natively
+        ):
+            out.append(row)
+            continue
+        files = [
+            file
+            for file in _scan_models_dir(path, entry_limit = _MAX_CUSTOM_FOLDER_ENTRIES)
+            if file.model_format == "gguf" and file.path != row.path
+        ]
+        new = [file for file in files if file.path not in listed]
+        # The entry limit can cut the scan short; new also counts the folder's own subfolders.
+        if {str(file) for file in ggufs} - {file.path for file in files} or len(new) > room:
+            out.append(row)
+            continue
+        total += len(new)
+        listed.update(file.path for file in new)
+        out.extend(new)
+    return out
+
+
 def _scan_custom_folder(
     folder_path: Path,
     *,
@@ -1663,6 +1826,7 @@ def _scan_custom_folder(
     active_hub_cache: Optional[Path] = None,
     nested_roots: tuple[Path, ...] = (),
     materialize_ollama_links: bool = False,
+    listed_natively: frozenset[str] = frozenset(),
 ) -> List[LocalModelInfo]:
     from utils.models.model_config import detect_gguf_model
 
@@ -1698,48 +1862,52 @@ def _scan_custom_folder(
             not role_dirs or os.path.normcase(os.path.realpath(m.path)) not in role_dirs
         )
 
+    found = (
+        _scan_models_dir(
+            folder_path,
+            limit = _MAX_MODELS_PER_CUSTOM_FOLDER,
+            entry_limit = _MAX_CUSTOM_FOLDER_ENTRIES,
+        )
+        + _merge_artifact_mirror_roots(
+            [
+                (
+                    cache_dir,
+                    _scan_hf_cache(
+                        cache_dir,
+                        entry_limit = _MAX_CUSTOM_FOLDER_ENTRIES,
+                        active_cache = False,
+                        discovered = discovered,
+                        variant_states = variant_states,
+                        active_hub_cache = active_hub_cache,
+                    ),
+                )
+                for cache_dir, discovered in hf_caches
+            ]
+        )
+        + _scan_lmstudio_dir(folder_path, entry_limit = _MAX_CUSTOM_FOLDER_ENTRIES)
+    )
     generic = [
         m
-        for m in (
-            _scan_models_dir(
-                folder_path,
-                limit = _MAX_MODELS_PER_CUSTOM_FOLDER,
-                entry_limit = _MAX_CUSTOM_FOLDER_ENTRIES,
-            )
-            # Merge caches so an artifact mirror split across them is one GGUF row.
-            + _merge_artifact_mirror_roots(
-                [
-                    (
-                        cache_dir,
-                        _scan_hf_cache(
-                            cache_dir,
-                            entry_limit = _MAX_CUSTOM_FOLDER_ENTRIES,
-                            active_cache = False,
-                            discovered = discovered,
-                            variant_states = variant_states,
-                            active_hub_cache = active_hub_cache,
-                        ),
-                    )
-                    for cache_dir, discovered in hf_caches
-                ]
-            )
-            + _scan_lmstudio_dir(folder_path, entry_limit = _MAX_CUSTOM_FOLDER_ENTRIES)
-        )
+        for m in _with_loose_checkpoints(found, role_dirs)
         if _is_listed(m)
         if not any(p in (".studio_links", "ollama_links") for p in Path(m.path).parts)
     ]
     if nested_roots:
         generic += [
             m
-            for m in _scan_nested_roots(
-                nested_roots,
-                seen = {_scan_row_key(m) for m in generic},
-                active_hub_cache = active_hub_cache,
+            for m in _with_loose_checkpoints(
+                _scan_nested_roots(
+                    nested_roots,
+                    seen = {_scan_row_key(m) for m in generic},
+                    active_hub_cache = active_hub_cache,
+                ),
+                role_dirs,
+                known = generic,
             )
             if _is_listed(m)
         ]
     selectable = []
-    for model in generic:
+    for model in _split_folders_of_several_models(generic, folder_path, listed_natively):
         if model.model_format != "gguf" or model.partial:
             selectable.append(model)
             continue
@@ -2033,6 +2201,7 @@ async def list_local_models_response(
                         update = {
                             "task": task,
                             "audio_type": audio_type,
+                            "audio_tools": catalog_classification.local_audio_tools(model, task),
                             **({"audio_workflows": workflows} if workflows else {}),
                         }
                     )

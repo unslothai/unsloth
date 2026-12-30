@@ -20,6 +20,7 @@ from typing import Iterator, Optional
 from loggers import get_logger
 
 from utils import gpu_stop
+from utils.native_parts import is_installed
 from utils.process_lifetime import (
     adopt_pid,
     child_popen_kwargs,
@@ -43,6 +44,7 @@ from core.inference.stt_sidecar import (
     _claim_stt_repository,
     _close_connection_on_cancel,
     _decode_audio_bounded,
+    plain_wav,
     _fallback_revisions,
     _HF_COMMIT_SHA,
     _prepare_stt_cache_for_http,
@@ -177,9 +179,7 @@ def find_llama_server_binary() -> Optional[str]:
 def is_available() -> bool:
     if find_llama_server_binary() is None:
         return False
-    try:
-        import av  # noqa: F401
-    except Exception:
+    if not is_installed("av"):
         return False
     return True
 
@@ -525,6 +525,7 @@ class MtmdSttSidecar:
         self._starting_process: Optional[subprocess.Popen] = None
         # Resident server launched with GPU off for training; kept so later dictation is not stuck on CPU.
         self._gpu_disabled = False
+        self.yielded_gpu = False
         # Apart from _gpu_disabled, so training restarts while the preference survives.
         self._forced_cpu = False
         self._load_cancel_event: Optional[threading.Event] = None
@@ -604,6 +605,7 @@ class MtmdSttSidecar:
             self._binary_path_revision = None
             self._context_length = 0
             self._context_preference = 0
+            self.yielded_gpu = False
 
     def _drain_active_requests(self, deadline: float) -> None:
         """Must not hold _lock: transcribe updates _active_requests under it."""
@@ -774,7 +776,11 @@ class MtmdSttSidecar:
         _context_size: Optional[int] = None,
         _active_request: bool = False,
     ) -> None:
-        from core.inference.audio_device import stt_device_forces_cpu
+        from core.inference.audio_device import (
+            stt_auto_yields_gpu,
+            stt_device_asks_for_gpu,
+            stt_device_forces_cpu,
+        )
 
         if path_revision is None:
             from utils.llama_cpp_path_settings import custom_llama_cpp_path_revision
@@ -818,7 +824,9 @@ class MtmdSttSidecar:
                     )
                 # Never restart a busy server just to move it back to the GPU; the next idle load does it.
                 if self._context_length == context_size and (
-                    self._gpu_disabled == training or other_requests > 0
+                    self._gpu_disabled == training
+                    or (self.yielded_gpu and not (device and stt_device_asks_for_gpu(device)))
+                    or other_requests > 0
                 ):
                     self._context_preference = preference
                     # Recorded though nothing restarts: dropping it sends the next device-less load to the GPU.
@@ -851,9 +859,10 @@ class MtmdSttSidecar:
                     self._loading = False
                     self._load_cancel_event = None
                     self._load_owner_cancel_event = None
-            # Re-read last: training may have started while the old server was reaped.
-            training = _training_active() or forced_cpu
         try:
+            yields = not forced_cpu and stt_auto_yields_gpu(device, model_path, mmproj_path)
+            # Re-read last: training may have started while the old server was reaped.
+            training = _training_active() or forced_cpu or yields
             sock, port = self._reserve_free_port()
             cmd = [
                 binary,
@@ -966,6 +975,7 @@ class MtmdSttSidecar:
                 self._context_preference = preference
                 self._binary_path_revision = path_revision
                 self._gpu_disabled = training
+                self.yielded_gpu = yields
                 self._forced_cpu = forced_cpu
                 self._generation += 1
                 self._schedule_idle_unload_locked()
@@ -1022,7 +1032,7 @@ class MtmdSttSidecar:
         # No training guard: load() already pins the server to CPU while training runs.
         self._ensure_model_downloaded(model_id)
         if decoded_audio is None:
-            decoded_audio = _decode_audio_bounded(audio, cancel_event)
+            decoded_audio = plain_wav(audio) or _decode_audio_bounded(audio, cancel_event)
         if cancel_event is not None and cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
         # llama-server aborts (mtmd GGML_ASSERT) on a one-sample clip.
@@ -1173,7 +1183,7 @@ class MtmdSttSidecar:
             )
             if keeps_window or not is_model_downloaded(model_id):
                 return None
-            decoded = _decode_audio_bounded(audio, cancel_event)
+            decoded = plain_wav(audio) or _decode_audio_bounded(audio, cancel_event)
         except Exception:  # noqa: BLE001 - transcribe re-raises it after the load
             return None
         if len(decoded) < _TARGET_SAMPLE_RATE // 1000:

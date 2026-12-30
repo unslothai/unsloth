@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils";
 import { recordingSupported } from "../hooks/use-audio-source";
 import type { SimpleTool } from "./jobs";
 import { ICON } from "./look";
-import { pairOf } from "./tools";
+import { pairOf, tabOf } from "./tools";
 
 export function AddButton({
   label,
@@ -49,7 +49,15 @@ export function SideSwitch({
     label: (
       <span title={label} className="flex items-center gap-1.5 whitespace-nowrap text-ui-13">
         <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-4 shrink-0" />
-        <span className={over ? undefined : "@max-[37rem]/composer:sr-only"}>
+        <span
+          className={
+            over
+              ? undefined
+              : tabOf(tool) === "speak"
+                ? "@max-[33rem]/composer:sr-only"
+                : "@max-[37rem]/composer:sr-only"
+          }
+        >
           {label}
         </span>
       </span>
@@ -62,9 +70,12 @@ export function SideSwitch({
       options={[side(pair[0]), side(pair[1])]}
       onValueChange={onPick}
       className={
-        over
-          ? "@min-[30rem]/composer:hidden!"
-          : "h-9 w-auto shrink-0 @max-[30rem]/composer:hidden! [&_label>span:last-child]:px-2.5"
+        cn(
+          "w-max justify-self-start [&>label]:flex-none",
+          over
+            ? "@min-[30rem]/composer:hidden!"
+            : "h-9 shrink-0 @max-[30rem]/composer:hidden! [&_label>span:last-child]:px-2.5",
+        )
       }
     />
   );

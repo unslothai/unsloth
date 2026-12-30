@@ -8,6 +8,7 @@ import {
   type AudioCppTask,
   SEPARATION_GOAL_LABELS,
   audioCppDisplayName,
+  audioCppWorkflowsFor,
   isAudioCppFolderId,
 } from "../../../audio/audio-cpp-catalog.ts";
 import {
@@ -168,8 +169,8 @@ const AUDIO_GGUF_DESCRIPTIONS: Record<AudioCppTask, string> = {
 
 function audioGgufDescription(model: AudioCppModel): string {
   if (model.task === "sep") return SEPARATION_GOAL_LABELS[model.goal ?? "stems"];
-  const workflows = model.workflows;
-  if (!workflows || workflows.includes("speak")) {
+  const workflows = audioCppWorkflowsFor(model);
+  if (workflows.includes("speak")) {
     return AUDIO_GGUF_DESCRIPTIONS[model.task];
   }
   const clones = workflows.includes("clone");
@@ -424,7 +425,14 @@ export const IMAGE_CATALOG: CatalogGroup[] = [
     displayName: "FLUX.2 klein 4B",
     description: "Text-to-image",
     scope: "image",
-    artifacts: [gguf("unsloth/FLUX.2-klein-4B-GGUF")],
+    artifacts: [
+      bf16Mirror("black-forest-labs/FLUX.2-klein-4B", 14.9, {
+        totalParams: 3875544576,
+        prequantRepo: "unsloth/FLUX.2-klein-4B-FP8",
+        prequantSizeGb: { int8: 3.8 },
+      }),
+      gguf("unsloth/FLUX.2-klein-4B-GGUF"),
+    ],
   },
   {
     canonicalId: "unsloth/FLUX.2-klein-9B",
@@ -1096,7 +1104,7 @@ export function curatedDisplayNameFor(
 }
 
 const LABEL_PART_SEPARATOR = " - ";
-const GGUF_SUFFIX_RE = /-gguf$/i;
+const GGUF_SUFFIX_RE = /[- ]gguf$/i;
 const RESOLUTION_RE = /^\d{3,4}p$/i;
 
 export function curatedArtifactTakesDenseQuant(
@@ -1235,8 +1243,14 @@ export function curatedRowLabelFor(
             artifact.repoId.split("/").pop()?.toLowerCase() === leaf.toLowerCase(),
         ),
       );
+    const name =
+      hit.group.scope !== "audio"
+        ? `${hit.group.displayName.replace(/ distilled$/, "")} GGUF`
+        : GGUF_SUFFIX_RE.test(leaf)
+          ? leaf
+          : `${leaf}-GGUF`;
     return {
-      name: qualify(GGUF_SUFFIX_RE.test(leaf) ? leaf : `${leaf}-GGUF`),
+      name: qualify(name),
       tags: twin ? ["llama.cpp"] : [],
     };
   }
@@ -1290,6 +1304,25 @@ export function loadSpecFor(
   const hit = artifactForRepoId(repoId, catalog);
   if (!hit) return null;
   return { kind: hit.artifact.loadKind, filename: hit.artifact.filename };
+}
+
+/** The page of a built-in model whose Hub card could not be read. */
+export function catalogPageFor(repoId: string | null | undefined): "images" | "video" | undefined {
+  if (!repoId) return undefined;
+  if (artifactForRepoId(repoId, IMAGE_CATALOG)) return "images";
+  return artifactForRepoId(repoId, VIDEO_CATALOG) ? "video" : undefined;
+}
+
+/** How a listed row loads when picked; null for a GGUF repository whose file is not known yet. */
+export function listedLoadOptions(
+  repoId: string,
+  pick: { ggufFilename?: string | null; isGguf?: boolean },
+  catalog: CatalogGroup[],
+): { kind: LoadKind; filename?: string } | null {
+  if (pick.ggufFilename) return { kind: "gguf", filename: pick.ggufFilename };
+  const spec = loadSpecFor(repoId, catalog);
+  if (spec) return spec.kind === "gguf" ? null : spec;
+  return pick.isGguf ? null : { kind: "pipeline" };
 }
 
 const GGUF_QUANT_TOKENS = [
@@ -1444,6 +1477,7 @@ export function hostImageQuantPick<T extends GgufVariantSizes & { quant: string 
   repoId?: string | null,
   /** 0 when unread, undefined when no card draws through Vulkan. */
   vulkanCardGb?: number,
+  largestGb?: number,
 ): T | null {
   const ladder =
     (repoId ? HOST_IMAGE_QUANT_LADDER_BY_REPO[repoId.toLowerCase()] : undefined) ??
@@ -1456,6 +1490,7 @@ export function hostImageQuantPick<T extends GgufVariantSizes & { quant: string 
       variant &&
       variant.size_bytes > 0 &&
       ggufFitIsComfortable(fitOf(hostImageQuantNeedBytes(variant))) &&
+      (largestGb === undefined || variant.size_bytes / 1024 ** 3 <= largestGb) &&
       (vulkanCardGb === undefined || classifyMediaGgufFit(variant.size_bytes, vulkanCardGb, 0) === "fits")
     ) {
       return variant;

@@ -4,6 +4,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { SimpleJob, SimpleTool } from "../simple/jobs";
+import { useAudioMusicStore } from "./audio-music-store";
 
 export interface KeptModel {
   id: string;
@@ -36,7 +37,12 @@ export const useSimpleMode = create<{
   persist(
     (set) => ({
       job: null,
-      setJob: (job) => set({ job }),
+      setJob: (job) => {
+        const { mode, setMode } = useAudioMusicStore.getState();
+        if (job === "sounds") setMode("sfx");
+        else if (mode === "sfx") setMode("song");
+        set({ job });
+      },
       voice: "",
       setVoice: (voice) => set({ voice }),
       models: {},

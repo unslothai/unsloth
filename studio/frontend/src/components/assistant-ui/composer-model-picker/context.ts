@@ -39,16 +39,41 @@ export interface ComposerModelPickerSource {
   listsAudioChat?: boolean;
   hiddenIds?: ReadonlySet<string>;
   connections?: boolean;
-  /** Outside Chat: Eject needs `loaded`, reasoning needs `reasoningPane`. */
   selection?: {
     id: string;
     reasoningPane?: ComparePaneKey;
+    pairId?: string;
     ggufVariant: string | null;
     loaded?: boolean;
     loading?: boolean;
     placeholder?: string;
     config?: PerModelConfig | null;
   };
+}
+
+const NOT_FOR_ROWS = [
+  "open",
+  "configRequest",
+  "activeModelConfig",
+  "loadedContextLength",
+] as const;
+export type RowSource = Omit<
+  ComposerModelPickerSource,
+  (typeof NOT_FOR_ROWS)[number]
+>;
+
+export function sameSourceForRows(
+  a: ComposerModelPickerSource | null,
+  b: ComposerModelPickerSource | null,
+): boolean {
+  if (a === null || b === null) {
+    return a === b;
+  }
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof ComposerModelPickerSource>;
+  for (const key of NOT_FOR_ROWS) {
+    keys.delete(key);
+  }
+  return [...keys].every((key) => Object.is(a[key], b[key]));
 }
 
 export const ComposerModelPickerContext =

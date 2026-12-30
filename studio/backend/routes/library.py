@@ -3,6 +3,7 @@
 
 """Library API over uploads, attachments, media, models and sandbox files; sources in core.library."""
 
+import contextlib
 import gzip
 import hashlib
 import hmac
@@ -17,7 +18,7 @@ from urllib.parse import quote, urlencode
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, Response, StreamingResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import Field, field_validator
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
@@ -33,6 +34,7 @@ from loggers import get_logger
 from storage import library_db
 from storage.studio_db import ChatMessageProtectedError
 from utils.account_context import run_as
+from utils.lazy_model import BaseModel
 from utils.upload_limits import LIBRARY_UPLOAD_MAX_BYTES
 from utils.utils import log_and_http_error, safe_curated_detail
 
@@ -164,6 +166,10 @@ def _json_bytes(value) -> bytes:
     return text.encode("utf-8")
 
 
+def _held_tags(request: Request) -> set[str]:
+    return {tag.strip() for tag in request.headers.get("if-none-match", "").split(",")}
+
+
 @router.get("")
 def get_library(
     request: Request,
@@ -185,7 +191,7 @@ def get_library(
     etag = f'W/"{hashlib.sha256(listing).hexdigest()[:32]}"'
     # no-store: the page keeps the list and its tag in memory, never in the browser's disk cache.
     headers = {"Cache-Control": "no-store", "ETag": etag, "Vary": "Accept-Encoding"}
-    if etag in (tag.strip() for tag in request.headers.get("if-none-match", "").split(",")):
+    if etag in _held_tags(request):
         return Response(status_code = 304, headers = headers)
     body = listing[:-1] + b',"disk":' + _json_bytes(disk) + b"}"
     if "gzip" in request.headers.get("accept-encoding", ""):
@@ -221,22 +227,28 @@ def _still_there(item_id: str, fingerprint: Optional[str]) -> bool:
 
 @router.patch("/items")
 def patch_item(body: ItemPatch, current_subject: str = Depends(get_current_subject)) -> dict:
-    with library.overlay_write():
-        fingerprint = library.fingerprint(body.id)
-        if fingerprint is None and library.path_derived(body.id):
-            raise HTTPException(status_code = 404, detail = "Item not found")
-        try:
-            for item_id in library.overlay_ids(body.id):
-                library_db.update_entry(
-                    item_id,
-                    name = body.name.strip() if body.name else None,
-                    favorite = body.favorite,
-                    folder_id = body.folderId,
-                    move = "folderId" in body.model_fields_set,
-                    fingerprint = fingerprint if item_id == body.id else library.fingerprint(item_id),
-                )
-        except KeyError:
-            raise HTTPException(status_code = 404, detail = "Folder not found")
+    guard = library.starring(body.id) if body.favorite else contextlib.nullcontext()
+    try:
+        with guard, library.overlay_write():
+            fingerprint = library.fingerprint(body.id)
+            if fingerprint is None and library.path_derived(body.id):
+                raise HTTPException(status_code = 404, detail = "Item not found")
+            try:
+                for item_id in library.overlay_ids(body.id):
+                    library_db.update_entry(
+                        item_id,
+                        name = body.name.strip() if body.name else None,
+                        favorite = body.favorite,
+                        folder_id = body.folderId,
+                        move = "folderId" in body.model_fields_set,
+                        fingerprint = fingerprint
+                        if item_id == body.id
+                        else library.fingerprint(item_id),
+                    )
+            except KeyError:
+                raise HTTPException(status_code = 404, detail = "Folder not found")
+    except LookupError:
+        raise HTTPException(status_code = 404, detail = "Item not found")
     return {"ok": True}
 
 
@@ -371,27 +383,29 @@ async def reveal_item(body: ItemRef, current_subject: str = Depends(get_current_
 
 @router.get("/items/thumbnail")
 def get_item_thumbnail(
-    id: str = Query(max_length = 4096), current_subject: str = Depends(get_current_subject)
+    request: Request,
+    id: str = Query(max_length = 4096),
+    current_subject: str = Depends(get_current_subject),
 ):
     """An image or video item's card picture. The client adds the item's version to the URL, so it
-    can cache."""
+    can cache. The ETag still confirms that copy after the token changes (Vary: Authorization)."""
     id = _from_caller(id)
     try:
-        data = library.thumbnail(id)
+        etag, data = library.thumbnail(id, _held_tags(request))
     except LookupError:
         raise HTTPException(status_code = 404, detail = "Item not found")
     except (RuntimeError, OSError) as exc:
         logger.info("library.thumbnail_unavailable: %s", exc)
         raise HTTPException(status_code = 501, detail = "No thumbnail for this item")
-    return Response(
-        content = data,
-        media_type = "image/webp",
-        headers = {
-            "Cache-Control": "private, max-age=31536000, immutable",
-            "Vary": "Authorization",
-            **_NOSNIFF,
-        },
-    )
+    headers = {
+        "Cache-Control": "private, max-age=31536000, immutable",
+        "ETag": etag,
+        "Vary": "Authorization",
+        **_NOSNIFF,
+    }
+    if data is None:
+        return Response(status_code = 304, headers = headers)
+    return Response(content = data, media_type = "image/webp", headers = headers)
 
 
 @router.api_route("/items/download", methods = ["GET", "HEAD"])
@@ -544,14 +558,15 @@ async def get_item_peaks(
 
     id = _from_caller(id)
 
-    def _read() -> list[float]:
+    def _read() -> tuple[list[float], float]:
         if not (_stream_type(id) or "").startswith("audio/"):
             raise LookupError(id)
         with library.open_item(id) as item:
-            return audio_peaks.file_peaks(item.handle)
+            return audio_peaks.file_outline(item.handle)
 
     try:
-        return {"peaks": await audio_peaks.limited(_read)}
+        peaks, seconds = await audio_peaks.limited(_read)
+        return {"peaks": peaks, "seconds": seconds}
     except audio_inputs.AudioInputError as exc:
         raise HTTPException(status_code = exc.status, detail = exc.detail) from None
     except (LookupError, ValueError):

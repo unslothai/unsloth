@@ -71,6 +71,7 @@ trainer = trl.SFTTrainer(
         output_dir = str(out / name), use_cpu = True, bf16 = False, fp16 = False, optim = "adamw_torch", max_steps = 4,
         per_device_train_batch_size = 2, gradient_accumulation_steps = accumulate, max_length = 64,
         dataset_num_proc = 1, learning_rate = 1e-2 if fixture == "qwen3_moe" else 1e-3, report_to = "none", logging_steps = 1, disable_tqdm = True,
+        adam_epsilon = 1e-8 if fixture == "qwen3_moe" else 1e-4,  # 1e-8 blows rounding of near-zero gradients up to full steps
         save_strategy = "no" if resume != "-" else "steps", save_steps = 2, seed = 425,
         **(dict(router_aux_loss_coef = None if fixture == "gemma4" else 0.05) if hasattr(trl.SFTConfig, "router_aux_loss_coef") else {}),
     ),
@@ -378,8 +379,9 @@ def test_multimodal_families_match_one_process(work, family, mode, layout):
     )
     for r in ranks:
         assert r["loss"] == pytest.approx(one["loss"], abs = 1e-4)
-        assert r["norm"] == pytest.approx(one["norm"], rel = 1e-2)
-    _same_adapter(work, reference, f"{family}-{layout}-{mode}")
+        assert r["norm"] == pytest.approx(one["norm"], rel = 3e-3)
+    # Halving one lora_A gradient can move the norms by only 0.005%, but the adapter by 7e-5 (5e-6 without it).
+    _same_adapter(work, reference, f"{family}-{layout}-{mode}", 5e-5)
 
 
 @pytest.mark.parametrize(

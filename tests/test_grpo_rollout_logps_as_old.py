@@ -132,12 +132,21 @@ def test_engages_and_counts(monkeypatch):
 
 @pytest.mark.parametrize(
     "case",
-    ["no_rollout_logps", "nan_on_a_loss_token", "vespo", "old_zoo", "no_loss_type"],
+    [
+        "no_rollout_logps",
+        "nan_on_a_loss_token",
+        "vespo",
+        "vespo_trainer",
+        "old_zoo",
+        "no_loss_type",
+    ],
 )
 def test_falls_back_to_the_trainer_old_forward(monkeypatch, case):
     monkeypatch.setenv("UNSLOTH_GRPO_ROLLOUT_LOGPROBS_AS_OLD", "1")
     _Zoo(monkeypatch, case != "old_zoo")
     trainer = _trainer("vespo" if case == "vespo" else "dapo")
+    if case == "vespo_trainer":
+        trainer.loss_type = "vespo"
     if case == "no_loss_type":
         trainer = SimpleNamespace(args = SimpleNamespace())
     sampling, mask = _batch()

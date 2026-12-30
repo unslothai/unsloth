@@ -72,6 +72,7 @@ const { useStoryNews } = loadWithStubs<typeof import("../src/features/audio/stor
 );
 let went: string[] = [];
 
+let readStories: string[] = [];
 const looks = new Proxy({}, { get: (_all, name) => String(name) });
 const { StoryStage } = loadWithStubs<{ StoryStage: (props: any) => unknown }>(
   new URL("../src/features/audio/story/story-stage.tsx", import.meta.url),
@@ -89,7 +90,7 @@ const { StoryStage } = loadWithStubs<{ StoryStage: (props: any) => unknown }>(
     "@hugeicons/core-free-icons": looks,
     "@hugeicons/react": { HugeiconsIcon: "Icon" },
     "@/components/ui/popover": { Popover: "Popover", PopoverContent: "PopoverContent", PopoverTrigger: "PopoverTrigger" },
-    "@/features/library/audio-playback": { usePlayback: () => ({ playing: false, track: null }) },
+    "@/features/library/audio-playback": { usePlayback: () => ({ playing: false, track: null }), usePlaybackOf: () => "off" },
     "@/features/native-intents/use-native-file-drop": { useNativeFileDrop: () => ({ ref: () => undefined, dragging: false, dragHandlers: {} }) },
     "@/lib/toast": { toast },
     "@/lib/utils": { cn: () => "" },
@@ -104,7 +105,7 @@ const { StoryStage } = loadWithStubs<{ StoryStage: (props: any) => unknown }>(
         getState: () => ({ refresh: async () => undefined }),
       }),
     },
-    "@/features/create": { RunArrow: "RunArrow" },
+    "@/features/create": { RunArrow: "RunArrow", useCreateView: { getState: () => ({ dictating: false }) } },
     "../simple/box": { Getting: "Getting" },
     "../simple/look": { ...looks, colourAt: () => "", SmallButton: "SmallButton" },
     "./story-add": storyAdd,
@@ -117,7 +118,13 @@ const { StoryStage } = loadWithStubs<{ StoryStage: (props: any) => unknown }>(
     "../simple/use-edge-fade": { useEdgeFade: () => undefined },
     "./story-run": run,
     "./story-sheet": { SpeakerMenu: "SpeakerMenu", StorySheet: "StorySheet" },
-    "./story-text": storyText,
+    "./story-text": {
+      ...storyText,
+      readStory: (...args: Parameters<typeof storyText.readStory>) => {
+        readStories.push(args[0]);
+        return storyText.readStory(...args);
+      },
+    },
     "./story-voices": storyVoices,
     "./story-words": storyWords,
     "../simple/row-buttons": { AddButton: "AddButton" },
@@ -131,6 +138,7 @@ const voice = (name: string, ...tags: string[]): VoiceCard => ({ id: `made:${nam
 const ready = [voice("Heart", "Female"), voice("Bella", "Female"), voice("Adam", "Male"), voice("Leo", "Male")];
 
 async function page(text: string) {
+  readStories = [];
   Object.assign(globalThis, {
     document: { activeElement: null },
     ResizeObserver: class {
@@ -187,6 +195,31 @@ const until = async (phase: string) => {
   for (let i = 0; i < 400 && run.useStoryRun.getState().phase !== phase; i += 1) await new Promise((go) => setTimeout(go, 1));
   assert.equal(run.useStoryRun.getState().phase, phase);
 };
+
+function shortcut(view: ReturnType<typeof open>, modifier: "ctrlKey" | "metaKey") {
+  const button = view.find("RunArrow")[0].props;
+  assert.equal(button.disabled, false);
+  if (button.ref) button.ref.current = { click: button.onClick };
+  const editor = field(view).props;
+  let prevented = false;
+  const { value } = editor;
+  const currentTarget = { value, selectionStart: value.length, selectionEnd: value.length };
+  const event = { key: "Enter", [modifier]: true, currentTarget, preventDefault: () => { prevented = true; } };
+  document.execCommand = () => assert.fail("A shortcut must not insert a speaker");
+  editor.onKeyDown({ ...event, nativeEvent: { isComposing: true } });
+  assert.equal(prevented, false);
+  editor.onKeyDown({ ...event, nativeEvent: { isComposing: false } });
+  assert.equal(prevented, true);
+}
+
+test("modified Enter in the podcast script runs the Read action without adding a speaker", async () => {
+  const { shown, view } = await page("");
+  await write(view, SHOW);
+  shortcut(view, "ctrlKey");
+  await until("done");
+  assert.equal(shown.text, SHOW);
+  assert.equal(run.useStoryRun.getState().job?.kind, "talk");
+});
 
 test("a story that stopped is still there after something else was written", async () => {
   const { shown, voices, press, has, write, view } = await page(SHOW);
@@ -254,4 +287,71 @@ test("a story that stops while its page is closed says so, and opens from there"
   await until("trouble");
   assert.equal(toasts.length, 1);
   news.close();
+});
+
+const LONG = `${SHOW}\n`.repeat(400);
+const field = (view: ReturnType<typeof open>) => view.find("textarea")[0];
+const write = async (view: ReturnType<typeof open>, value: string, how = "insertText") => {
+  field(view).props.onChange({ target: { value }, nativeEvent: { inputType: how } });
+  await view.settle();
+};
+const pen = async (view: ReturnType<typeof open>, label: "Edit text" | "Done editing") => {
+  view.find("button", { "aria-label": label })[0].props.onClick();
+  await view.settle();
+};
+
+test("a long story is read again at a pause in the typing, not at every letter", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { shown, view } = await page(LONG);
+  await pen(view, "Edit text");
+  const letters = async (typed: string) => {
+    for (const letter of typed) await write(view, shown.text + letter);
+  };
+  readStories = [];
+  await letters("Zoe: Hi.");
+  assert.deepEqual(readStories, []);
+  assert.equal(field(view).props.value, `${LONG}Zoe: Hi.`);
+  assert.equal(shown.text, `${LONG}Zoe: Hi.`);
+  t.mock.timers.tick(299);
+  await view.settle();
+  assert.deepEqual(readStories, []);
+  t.mock.timers.tick(1);
+  await view.settle();
+  assert.deepEqual(new Set(readStories), new Set([`${LONG}Zoe: Hi.`]));
+  assert.ok(view.find("CastMember").some(({ props }) => props.one.name === "Zoe"));
+
+  readStories = [];
+  await letters("\nKim: Me too.");
+  assert.deepEqual(readStories, []);
+  await pen(view, "Done editing");
+  assert.deepEqual(new Set(readStories), new Set([shown.text]));
+  view.close();
+});
+
+test("a pasted long story and a short one are read at once", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { shown, view } = await page("");
+  await write(view, LONG, "insertFromPaste");
+  assert.equal(readStories.at(-1), LONG);
+  await pen(view, "Edit text");
+  await write(view, SHOW);
+  await write(view, `${SHOW}!`);
+  assert.equal(shown.text, `${SHOW}!`);
+  assert.equal(readStories.at(-1), `${SHOW}!`);
+  view.close();
+});
+
+for (const action of ["Read", "Cmd+Enter"]) test(`${action} takes the last letters of a long story along`, async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { shown, view } = await page(LONG);
+  await pen(view, "Edit text");
+  await write(view, `${LONG}Zoe: The very last line.`);
+  if (action === "Read") view.find("RunArrow")[0].props.onClick();
+  else shortcut(view, "metaKey");
+  await view.settle();
+  await view.settle();
+  assert.ok(run.useStoryRun.getState().job);
+  assert.equal(run.useStoryRun.getState().job?.text, shown.text);
+  assert.match(shown.text, /The very last line/);
+  view.close();
 });

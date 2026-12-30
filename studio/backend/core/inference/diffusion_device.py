@@ -732,6 +732,10 @@ def resolve_selected_cuda_ordinals(gpu_ids: Optional[list[int]]) -> list[int]:
         )
     except Exception as exc:  # noqa: BLE001 -- without the hardware layer the mask is unknowable
         raise ValueError(f"GPU selection is unavailable on this host: {exc}") from exc
+    if (cards := torchless_cuda_cards()) is not None:
+        from utils.hardware.hardware import resolve_torchless_cuda_gpu_ids
+        visible = [card["index"] for card in cards]
+        return [visible.index(i) for i in resolve_torchless_cuda_gpu_ids(wanted, visible)]
     allowed = resolve_requested_gpu_ids(wanted)
     visible = get_parent_visible_gpu_ids()
     ordinals = [visible.index(gpu_id) for gpu_id in allowed if gpu_id in visible]
@@ -741,6 +745,20 @@ def resolve_selected_cuda_ordinals(gpu_ids: Optional[list[int]]) -> list[int]:
             f"(visible: {visible}). Clear the GPU selection to use the default device."
         )
     return sorted(dict.fromkeys(ordinals))
+
+
+def torchless_cuda_cards() -> Optional[list[dict]]:
+    """The NVIDIA cards a native engine can be pinned to without PyTorch, in nvidia-smi order; None with PyTorch."""
+    from core.inference.torch_free import torch_absent
+
+    if not torch_absent():
+        return None
+    from utils.hardware.hardware import _nvidia_inference_devices, torchless_cuda_gpu_ids
+
+    allowed = torchless_cuda_gpu_ids() or []
+    if not allowed:
+        return []
+    return [d for d in _nvidia_inference_devices(launcher_orders_pci = True) if d["index"] in allowed]
 
 
 def physical_gpu_id_for_ordinal(ordinal: Optional[int]) -> Optional[int]:
@@ -776,18 +794,26 @@ def resolve_auto_cuda_ordinal(**rule: Any) -> Optional[int]:
 
         if hw.IS_ROCM:
             return rocm_card_with_torch_kernels()
-        visible = hw.get_parent_visible_gpu_ids()
+        # Without PyTorch an ordinal is a row of nvidia-smi, whatever order CUDA counts in.
+        torchless = torchless_cuda_cards()
+        if torchless is None:
+            visible = hw.get_parent_visible_gpu_ids()
+        else:
+            visible = [card["index"] for card in torchless]
         if len(visible) < 2:
             return None
         if hw._cuda_instance_ids_active():
             # MIG instance ordinals are not nvidia-smi rows; keep card 0 explicit.
             return 0
-        if not hw._cuda_order_matches_smi():
+        if torchless is None and not hw._cuda_order_matches_smi():
             # Rows are not ordinals: keep card 0 unless cards are provably identical.
             return None if hw._cuda_cards_identical() is True else 0
         if hw._integrated_cuda_rows(visible)[0]:
             return None
-        result = hw._smi_visible_utilization(hw._get_parent_visible_gpu_spec())
+        spec = hw._get_parent_visible_gpu_spec()
+        if torchless is not None:
+            spec = {**spec, "numeric_ids": visible}
+        result = hw._smi_visible_utilization(spec)
         devices = (result or {}).get("devices", [])
         from utils.hardware import nvidia
 
@@ -940,12 +966,17 @@ def smi_util_pct(ordinal: int) -> Optional[float]:
     return None
 
 
+def _torch_absent() -> bool:
+    from core.inference.torch_free import torch_absent
+    return torch_absent()
+
+
 def auto_cuda_ranking_possible_cached() -> Optional[bool]:
     """For the event loop: None means nvidia-smi may run, so ask a worker thread."""
     try:
         from utils.hardware import hardware as hw
 
-        if hw.DEVICE is None:
+        if hw.DEVICE is None or _torch_absent():
             return None
         # get_device() waits on _DETECT_LOCK during detection.
         if hw.IS_ROCM or hw.DEVICE != hw.DeviceType.CUDA:
@@ -983,6 +1014,9 @@ def auto_cuda_ranking_possible() -> bool:
 
         # Resolve first: a cold get_device() sets IS_ROCM.
         device = hw.get_device()
+        if _torch_absent():
+            from core.inference.video_sd_cpp import host_device
+            return host_device() == "cuda" and len(torchless_cuda_cards() or ()) >= 2
         if hw.IS_ROCM or device != hw.DeviceType.CUDA:
             return False
         return len(hw.get_parent_visible_gpu_ids()) >= 2
@@ -996,7 +1030,7 @@ def auto_cuda_ordinal_for_load(**rule: Any) -> Optional[int]:
         return planned
     if not auto_cuda_ranking_possible():
         return rocm_card_with_torch_kernels()
-    if resolve_diffusion_device_target().device != "cuda":
+    if resolve_diffusion_device_target().device != "cuda" and not _torch_absent():
         return None
     return resolve_auto_cuda_ordinal(**rule)
 

@@ -197,7 +197,7 @@ test("the Hub routes Run to its owning workflow without owning runtime actions",
   assert.match(hubPage, /to: "\/chat", search: \{ new: requestId \}/);
   assert.match(
     modelInspector,
-    /const mediaTask = taskForMediaPick\(model\.pipelineTag, model\.task\);\s*const mediaPage = studioPageForTask\(mediaTask \?\? undefined\);/,
+    /const mediaTask = taskForMediaPick\(model\.pipelineTag, model\.task\);[\s\S]{0,120}?const mediaPage =\s*runsAudio \|\| audioUnsupported\s*\? undefined\s*: mediaTask\s*\? studioPageForTask\(mediaTask\)\s*: model\.isGguf\s*\? undefined\s*: catalogPageFor\(model\.hubRepoId\);/,
   );
   assert.match(
     hubPage,
@@ -260,7 +260,7 @@ test("the Hub routes Run to its owning workflow without owning runtime actions",
   assert.match(modelInspector, /const runEligible = isHubModelRunEligible\(/);
   assert.match(
     modelInspector,
-    /\? \(selection: HubModelRunSelection\) =>\s*onRun\(selection, audioPage \? "audio" : mediaPage\)/,
+    /\? \(selection: HubModelRunSelection\) =>\s*onRun\(\s*selection,\s*audioPage && !hubSelectionRunsInChat\(model, selection\) \? "audio" : mediaPage,\s*\)/,
   );
   assert.match(
     ggufCard,

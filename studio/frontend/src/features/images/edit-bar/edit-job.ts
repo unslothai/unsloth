@@ -3,7 +3,7 @@
 
 import { create } from "zustand";
 
-import { type ViewerImage, openImageViewer } from "@/components/image-viewer";
+import { type ViewerImage, isInMessage, openImageViewer, placeEdit, retainPhoto } from "@/components/image-viewer";
 import { AUTH_SESSION_CLEARED_EVENT, authFetch, getAuthSessionEpoch } from "@/features/auth";
 import { translate } from "@/i18n";
 import { notifyGalleryChanged } from "@/lib/gallery-flags";
@@ -74,6 +74,7 @@ export function galleryViewerImage(image: GalleryImage): ViewerImage {
     load: () => fetchGalleryBlob(image.url),
     libraryId: `image:${image.id}`,
     galleryId: image.id,
+    unsent: isInMessage(`image:${image.id}`),
     before: originalOf(image),
     remove: { run: () => deleteGalleryImage(image.id) },
   };
@@ -249,6 +250,7 @@ export async function startEdit(ask: {
   again?: () => void;
 }): Promise<boolean> {
   if (useEditJob.getState().job) return false;
+  const release = retainPhoto(ask.key);
   const epoch = getAuthSessionEpoch();
   const stop = { asked: false };
   const stillOurs = () => {
@@ -309,6 +311,9 @@ export async function startEdit(ask: {
       return drawOnce();
     });
     stillOurs();
+    const name = await placeEdit(ask.key, { picture: () => fetchGalleryBlob(kept.url), cutout: kept.workflow === "cutout" });
+    stillOurs();
+    name?.(`image:${kept.id}`);
     deliver(ask.key, kept);
     return true;
   } catch (error) {
@@ -330,6 +335,7 @@ export async function startEdit(ask: {
     }
     return false;
   } finally {
+    release?.();
     if (key) forgetEdit(key);
     stopRequest = null;
     useEditJob.setState({ job: null });
@@ -353,11 +359,16 @@ export async function saveCopy(
   );
 }
 
-export async function keepCopy(key: string, copy: Parameters<typeof saveCopy>[0]): Promise<boolean> {
+export async function keepCopy(
+  key: string,
+  copy: Parameters<typeof saveCopy>[0],
+  name?: Awaited<ReturnType<typeof placeEdit>>,
+): Promise<boolean> {
   const epoch = getAuthSessionEpoch();
   try {
     const image = await saveCopy(copy);
     if (getAuthSessionEpoch() !== epoch) return false;
+    name?.(`image:${image.id}`);
     deliver(key, image);
     return true;
   } catch (error) {

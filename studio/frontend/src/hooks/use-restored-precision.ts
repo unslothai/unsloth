@@ -68,6 +68,8 @@ export function useRestoredPrecision<T, E>(
       textEncoderQuant: record.textEncoderQuant ?? now.textEncoderQuant,
     });
   };
-  const residentPrecision = restored && runsOther(restored) ? precisionBeforeRestore(now, restored) : now;
-  return { showPrecisionOf, precisionFor, residentPrecision, reseedPrecision };
+  const waiting = restored && runsOther(restored) ? restored : null;
+  const residentPrecision = waiting ? precisionBeforeRestore(now, waiting) : now;
+  const restoredModel = waiting?.recipe.model?.trim() || null;
+  return { showPrecisionOf, precisionFor, residentPrecision, reseedPrecision, restoredModel };
 }

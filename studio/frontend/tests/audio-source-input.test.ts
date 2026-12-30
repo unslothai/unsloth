@@ -22,26 +22,16 @@ const { AUDIO_INPUT_MAX_BYTES, selectionExpired } = await import(
 const card = readSrc("features/audio/simple/source-box.tsx");
 const hook = readSrc("features/audio/hooks/use-audio-source.ts");
 
-test("a picked file uploads with progress, draws at once, then is ready", () => {
+test("a picked file uploads with progress, then is ready", () => {
   let state = audioSourceReducer(INITIAL_AUDIO_SOURCE_STATE, {
     type: "upload-start",
     name: "voice.wav",
-    key: "local:1",
   });
   assert.deepEqual(state.status, {
     phase: "uploading",
     name: "voice.wav",
     progress: 0,
   });
-  state = audioSourceReducer(state, {
-    type: "preview",
-    key: "local:1",
-    peaks: [0.2, 1],
-    durationS: 4.7,
-    url: "blob:x",
-  });
-  assert.equal(state.status.phase, "uploading");
-  assert.equal(state.preview.durationS, 4.7);
   state = audioSourceReducer(state, { type: "upload-progress", progress: 0.4 });
   assert.deepEqual(state.status, {
     phase: "uploading",
@@ -51,69 +41,13 @@ test("a picked file uploads with progress, draws at once, then is ready", () => 
   state = audioSourceReducer(state, { type: "upload-progress", progress: 7 });
   assert.equal(state.status.phase === "uploading" && state.status.progress, 1);
   state = audioSourceReducer(state, { type: "upload-done", key: "input:abc" });
-  assert.equal(state.status.phase, "ready");
-  assert.equal(state.preview.key, "input:abc");
-  assert.deepEqual(state.preview.peaks, [0.2, 1]);
-});
-
-test("a local decode that finishes after a fast upload still draws the card", () => {
-  let state = audioSourceReducer(INITIAL_AUDIO_SOURCE_STATE, {
-    type: "upload-start",
-    name: "voice.wav",
-    key: "local:1",
-  });
-  state = audioSourceReducer(state, { type: "upload-done", key: "input:abc" });
-  state = audioSourceReducer(state, {
-    type: "preview",
-    key: "local:1",
-    peaks: [0.5, 1],
-    durationS: 4.7,
-    url: "blob:x",
-  });
-  assert.equal(state.preview.key, "input:abc");
-  assert.deepEqual(state.preview.peaks, [0.5, 1]);
-  assert.equal(state.preview.durationS, 4.7);
-  state = audioSourceReducer(state, { type: "load-start", key: "voice:v1" });
-  state = audioSourceReducer(state, {
-    type: "preview",
-    key: "local:1",
-    peaks: [0.1],
-    durationS: 1,
-    url: "blob:y",
-  });
-  assert.equal(state.preview.key, "voice:v1");
-  assert.equal(state.preview.peaks, null);
-});
-
-test("a slow decode of an earlier pick does not draw on the next one", () => {
-  let state = audioSourceReducer(INITIAL_AUDIO_SOURCE_STATE, {
-    type: "upload-start",
-    name: "first.wav",
-    key: "local:1",
-  });
-  state = audioSourceReducer(state, { type: "upload-done", key: "input:a" });
-  state = audioSourceReducer(state, {
-    type: "upload-start",
-    name: "second.wav",
-    key: "local:2",
-  });
-  state = audioSourceReducer(state, {
-    type: "preview",
-    key: "local:1",
-    peaks: [0.9],
-    durationS: 9,
-    url: "blob:first",
-  });
-  assert.equal(state.preview.key, "local:2");
-  assert.equal(state.preview.peaks, null);
-  assert.equal(state.preview.url, null);
+  assert.deepEqual(state, { status: { phase: "ready" }, key: "input:abc" });
 });
 
 test("a failed upload shows its reason; an expired one says so", () => {
   const uploading = audioSourceReducer(INITIAL_AUDIO_SOURCE_STATE, {
     type: "upload-start",
     name: "a.mp3",
-    key: "local:1",
   });
   assert.deepEqual(
     audioSourceReducer(uploading, {
@@ -133,21 +67,6 @@ test("a failed upload shows its reason; an expired one says so", () => {
   );
   assert.match(card, /status\.phase === "error"\s*\? status\.message/);
   assert.match(card, /That recording is no longer kept here\. Add it again\./);
-});
-
-test("a decode that lands after the card moved on draws nothing", () => {
-  const loading = audioSourceReducer(INITIAL_AUDIO_SOURCE_STATE, {
-    type: "load-start",
-    key: "clip:1",
-  });
-  const stale = audioSourceReducer(loading, {
-    type: "preview",
-    key: "clip:0",
-    peaks: [1],
-    durationS: 1,
-    url: "blob:old",
-  });
-  assert.equal(stale, loading);
 });
 
 test("recording starts and stops back to the empty card", () => {
@@ -241,11 +160,6 @@ test("the whole card is the drop target, with every way in", () => {
   assert.match(card, /<PickSound\s*clips=\{clips\}\s*voices=\{ask\.voice === true\}/);
   for (const way of ["ask.file", "Record", "A voice you have", "Add from library"])
     assert.ok(card.includes(way), way);
-  assert.ok(hook.includes("void draw(localKey, "));
-  assert.ok(
-    hook.indexOf("void draw(localKey, ") < hook.indexOf("await upload;"),
-  );
-  assert.match(hook, /decodePeaks\(file, /);
 });
 
 test("a superseded microphone request releases its stream", () => {
@@ -359,7 +273,7 @@ test("a new selection clears the old one's error or expiry so it loads", () => {
 test("an upload that replaces a selection clears it, so a failed upload cannot run the old one", () => {
   assert.match(
     hook,
-    /dispatch\(\{ type: "upload-start", name: fileName, key: localKey \}\);\s*(\/\/[^\n]*\n\s*)?onChangeRef\.current\(null\);/,
+    /dispatch\(\{ type: "upload-start", name: fileName \}\);\s*(\/\/[^\n]*\n\s*)?onChangeRef\.current\(null\);/,
   );
 });
 
@@ -367,7 +281,7 @@ test("a long history prompt or voice name truncates and keeps the duration visib
   // Grid items default to min-width: auto, so a minmax(0, 1fr) column is needed for long prompts.
   const names = card.slice(card.indexOf("function Names("));
   assert.match(names, /"grid min-w-0 flex-1"/);
-  assert.equal(names.match(/className="truncate /g)?.length, 2);
+  assert.equal(names.match(/"truncate /g)?.length, 2);
   assert.match(card, /line: `\$\{recordKind\(item, \[item\]\)\} · \$\{formatSeconds\(clip\.duration_s\)\}`/);
 });
 
