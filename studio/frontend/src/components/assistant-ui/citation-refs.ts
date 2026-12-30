@@ -229,7 +229,9 @@ function contradicts(
 const MIN_TERMS = 3;
 const MIN_SHARE = 0.7;
 const QUANTITY = /^\p{N}/u;
-const REFERS_BACK = /(?<!\p{L})(?:its?|this|they|these|their|same|after|then)(?!\p{L})/iu;
+const REFERS_BACK = /(?<!\p{L})(?:its?|this|they|these|their|same)(?!\p{L})/iu;
+const NAMES_NOTHING =
+  /^(?:after|first|next|later|since|new|now|today|current(?:ly)?|normal(?:ly)?|regular(?:ly)?|standard|usual(?:ly)?)$/;
 
 const AMOUNT = /(\p{Sc})?\s?\p{N}[\p{N}.,]*\s?(%|\p{L}+)?/gu;
 
@@ -284,7 +286,7 @@ function givesAnotherNumber(
     const said = clauses.find((part) => part.includes(number!)) ?? [...found];
     return said
       .slice(0, Math.max(0, ...shared.map((term) => said.indexOf(term))))
-      .every((term) => wanted.includes(term));
+      .every((term) => wanted.includes(term) || NAMES_NOTHING.test(term));
   });
 }
 
