@@ -2634,7 +2634,7 @@ def _python_path_fold_aliases(tree) -> "tuple[set, set]":
     return ctors, joins
 
 
-def _python_names_above(tree, ctors, joins) -> "dict[str, str]":
+def _python_path_bindings(tree, ctors, joins) -> "dict[str, str]":
     """Names set to something below a `.parent`, which may be outside the sandbox."""
     names: "dict[str, str]" = {}
     for node in _tree_nodes(tree):
@@ -2807,7 +2807,7 @@ def _python_path_operands(tree, aliases = None) -> "list[tuple[str, bool]]":
     archive_aliases = {**module_aliases, **function_aliases}
     archive_ctors = _python_archive_ctor_names(tree)
     path_objects = _python_path_object_names(tree, ctors)
-    above = _python_names_above(tree, ctors, joins)
+    above = _python_path_bindings(tree, ctors, joins)
     archive_objects = _python_archive_object_names(tree, archive_aliases, archive_ctors)
     fileinput_readers = _python_fileinput_readers(tree)
     operands: "list[tuple[str, bool]]" = []

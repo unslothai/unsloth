@@ -22,6 +22,7 @@ _MAX_TEXT_CHARS = 1 << 16
 
 _UNKNOWN, _MISSING, _OTHERS = object(), object(), object()
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+_LIST_OPS = (ast.Add, ast.Mult, ast.Sub, ast.BitOr, ast.BitAnd, ast.BitXor)
 _QUIET_BASES = frozenset({"", "object", "ABC", "Enum", "NamedTuple", "BaseModel"})
 _COPIES = frozenset("list tuple set frozenset deque sorted reversed iter tqdm".split())
 _CHANGES = frozenset("append insert pop remove clear reverse __setitem__".split())
@@ -155,6 +156,7 @@ class _Walk:
         self.made: "dict[ast.AST, _Func]" = {}
         self.objects: list = []
         self.active: list = []
+        self.begun: dict = {}
         self.ran: set = set()
         self.trying = False
         self.raised: list = []
@@ -465,7 +467,7 @@ class _Walk:
             more = [self._value(node.value)]
             self._on_each(held, lambda each: self._method(each, "update", more, {}))
         else:
-            self._bind(node.target, self._value(ast.BinOp(node.target, node.op, node.value)))
+            self._do_Assign(ast.Assign([node.target], ast.BinOp(node.target, node.op, node.value)))
 
     def _do_Delete(self, node) -> None:
         for target in node.targets:
@@ -710,9 +712,12 @@ class _Walk:
                 continue
             self.state[place] = held = dict(held)
             for name, value in held.items():
-                items = isinstance(value, _OneOf) and self._items(value)
-                if items and value != now[place].get(name):
-                    held[name] = self._list(items.values, False, False)
+                if value != now[place].get(name):
+                    held[name] = self._mixed(value)
+
+    def _mixed(self, value):
+        items = isinstance(value, _OneOf) and self._items(value)
+        return self._list(items.values, False, False) if items else value
 
     def _value(self, node):
         self._step()
@@ -902,9 +907,12 @@ class _Walk:
     def _on_BinOp(self, node):
         left, right = self._value(node.left), self._value(node.right)
         a, b = self._items(left), self._items(right)
-        if isinstance(node.op, ast.Add) and (a or b):
+        kinds = {getattr(value, "kind", "") for value in (left, right)}
+        if isinstance(node.op, _LIST_OPS) and (a or b) and "dict" not in kinds:
             a, b = a or _Items((), False, False), b or _Items((), False, False)
-            return self._list(a.values + b.values, a.ordered and b.ordered, a.whole and b.whole)
+            exact = isinstance(node.op, ast.Add)
+            joined = exact and a.ordered and b.ordered, exact and a.whole and b.whole
+            return self._list(a.values + b.values, *joined)
         return self._text(node)
 
     def _on_JoinedStr(self, node):
@@ -998,14 +1006,21 @@ class _Walk:
         return made
 
     def _call(self, func, args, named, opaque):
-        node = func.node
-        if self.active.count(node) > 1 or len(self.active) >= _MAX_CALLS:
-            self.partial = self.partial or node not in self.active
+        node, again = func.node, self.active.count(func.node)
+        if again > 2 or len(self.active) >= _MAX_CALLS:
+            self.partial = self.partial or again < 3
             return _UNKNOWN
-        self.ran.add(node)
-        self.active.append(node)
         args = args if func.bound is None else [func.bound, *args]
         held = self._parameters(func, args, named, opaque)
+        if not again:
+            self.begun[node] = dict(self.state), held
+        elif again == 2:
+            # Stands for every deeper call.
+            begin, first = self.begun[node]
+            self._widen(begin)
+            held = {k: self._mixed(self._one_of(first.get(k, v), v)) for k, v in held.items()}
+        self.ran.add(node)
+        self.active.append(node)
         frame, now = self.frame, self.now
         self.frame, self.now = self._new("frame", held, outer = func.frame), self._begun()
         self.now.handed = any(self._holds_a_path(value, 3) for value in held.values())
@@ -1065,6 +1080,9 @@ class _Walk:
             for callee in filter(self._is_callable, _options(args[0])):
                 if rows and rows.values:
                     self._perhaps(lambda: run(callee))
+            if rows and not found:
+                # `map(str, paths)`: a call from elsewhere may well leave them as they were.
+                found = [self._one_of(_UNKNOWN, *row) for row in rows.values]
             return self._list(found, *rows[1:]) if name != "filter" and rows else _UNKNOWN
         ways = [(value, args[index + 1 :], named) for index, value in enumerate(args)]
         ways += [(value, [], {}) for key, value in named.items() if key != "target"]
