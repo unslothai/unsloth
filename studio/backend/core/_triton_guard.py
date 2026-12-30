@@ -269,6 +269,33 @@ def _explain(exc: BaseException) -> tuple[str, str]:
     return f"{type(exc).__name__}: {str(exc)[:200]}", "Fix that"
 
 
+def _package_spec() -> str:
+    """What the installed torch asks for."""
+    if sys.platform == "win32":
+        from ._msvc_env import _triton_windows_spec  # noqa: PLC0415
+        return _triton_windows_spec()
+    try:
+        for line in importlib.metadata.requires("torch") or ():
+            spec = line.split(";")[0].strip()
+            if spec.startswith("triton"):
+                return spec
+    except Exception:  # noqa: BLE001 - only words for the log
+        logger.debug("torch's own requirement could not be read", exc_info = True)
+    return "triton"
+
+
+def _explain_import(exc: BaseException) -> tuple[str, str]:
+    if isinstance(exc, ModuleNotFoundError) and exc.name == "triton":
+        return (
+            "the triton package is not installed",
+            f'Install it (pip install "{_package_spec()}")',
+        )
+    return (
+        f"the triton package cannot be imported ({type(exc).__name__}: {str(exc)[:200]})",
+        f'Install it again (pip install --force-reinstall "{_package_spec()}")',
+    )
+
+
 def refusal_fix() -> str:
     if importlib.util.find_spec("unsloth_triton_helper") is None:
         return (
@@ -359,8 +386,12 @@ def _too_old_for_smart_app_control() -> str | None:
     )
 
 
-def _give_up(exc: BaseException, log: logging.Logger) -> None:
-    reason, fix = _explain(exc)
+def _give_up(
+    exc: BaseException,
+    log: logging.Logger,
+    explain = _explain,
+) -> None:
+    reason, fix = explain(exc)
     _switch_off(reason)
     log.warning(
         "Triton cannot build GPU kernels on this machine: %s. %s. %s, then restart Studio.",
@@ -412,14 +443,15 @@ def ensure_triton_builds(
             try:
                 import triton  # noqa: PLC0415
             except Exception as exc:  # noqa: BLE001
-                if not note_refusal(exc):
+                if _is_out_of_memory(exc):
                     raise
-                _give_up(exc, log)
+                # torch.compile on a GPU raises TritonMissing at the first call, not every caller catches that
+                _give_up(exc, log, _explain if note_refusal(exc) else _explain_import)
                 _CHECKED = True
                 return False
 
             usable = callable(getattr(triton, "jit", None))
-        except Exception as exc:  # noqa: BLE001 - no Triton: every path has handled that already
+        except Exception as exc:  # noqa: BLE001 - no torch, or a stand-in for Triton
             if _is_out_of_memory(exc):
                 raise
             usable = False

@@ -548,6 +548,50 @@ def test_real_torchao_with_mslk_imports_once_triton_is_off(tmp_path, why):
     assert got["failed"] == {}
 
 
+_NO_TRITON = """
+import importlib.machinery
+finder = importlib.machinery.PathFinder
+found = finder.find_spec
+finder.find_spec = staticmethod(
+    lambda name, *a, **k: None if name.split(".")[0] == "triton" else found(name, *a, **k))
+for name in [n for n in sys.modules if n.split(".")[0] == "triton"]:
+    del sys.modules[name]
+if {broken}:
+    def halfway(name, *a, **k):
+        if name == "triton":
+            raise ImportError("libtriton.so: undefined symbol")
+        return found(name, *a, **k)
+    finder.find_spec = staticmethod(halfway)
+from torch.utils import _triton as torch_asks
+torch_asks.has_triton_package.cache_clear()
+if not CARD:  # what torch does for a compile on a card
+    from torch._inductor import exc, scheduler
+    def create_backend(*a, **k):
+        raise exc.TritonMissing(sys._getframe())
+    scheduler.Scheduler.create_backend = create_backend
+"""
+
+
+@pytest.mark.parametrize("broken", [False, True], ids = ["not_installed", "broken"])
+@pytest.mark.parametrize("backend", ["image", "video"])
+def test_a_load_without_the_triton_package_never_compiles(backend, broken):
+    """torch.compile on a card raised TritonMissing at the first call, and the picture ended with HTTP 500."""
+    pytest.importorskip("torch.utils._triton")
+    got = _run(
+        _NO_TRITON.format(broken = broken)
+        + _LOAD_THEN_RENDER.format(backend = backend).replace(
+            "load.join()", "load.join()\ntorch.cuda.is_available = lambda: CARD"
+        ),
+        {"TORCHDYNAMO_DISABLE": ""},
+    )
+    assert got["result"] == [64.0, 96.0, 54.0]
+    assert got["have_triton"] is False and got["compile"] is False
+    told = [line for line in got.get("printed", []) if "cannot build GPU kernels" in line]
+    assert len(told) == 1, got
+    assert "pip install" in told[0] and "Pictures and videos still work" in told[0]
+    assert ("cannot be imported" if broken else "is not installed") in told[0]
+
+
 def test_a_healthy_machine_keeps_triton_and_runs_no_compiler():
     got = _run(
         _STUB_TRITON
