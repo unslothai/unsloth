@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import hashlib
 import json
 import os
 import stat
@@ -537,9 +538,11 @@ class TestCreatedFileRow:
         return json.loads(result.split(marker, 1)[1]) if marker in result else None
 
     def test_a_created_file_is_reported(self, workdir):
-        result = _edit(path = "site/index.html", old_string = "", new_string = "<h1>hi</h1>\n")
+        page = "<h1>hi</h1>\n"
+        result = _edit(path = "site/index.html", old_string = "", new_string = page)
         assert result.startswith("Created index.html")
-        assert self._files(result) == [{"name": "site/index.html", "size": 12}]
+        version = hashlib.sha256(page.encode()).hexdigest()
+        assert self._files(result) == [{"name": "site/index.html", "size": 12, "version": version}]
 
     def test_an_edit_reports_its_resolved_path_without_a_second_download_chip(self, workdir):
         _edit(path = "src/app.py", old_string = "", new_string = "x = 1\n")

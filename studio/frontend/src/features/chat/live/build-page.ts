@@ -149,13 +149,14 @@ export function libraryOf(specifier: string, available: readonly string[]): Libr
   if (ONLINE_ONLY.includes(name)) return { kind: "onlineOnly" };
   const rest = parts.slice(at + (scoped ? 2 : 1));
   if (/^[vr]?\d[\w.-]*$/.test(rest[0] ?? "")) rest.shift();
+  if (rest.at(-1) === "+esm") rest.pop();
   const path = rest.join("/");
   const file = fileName(path);
   if (name === "three" && file === "OrbitControls") return { kind: "shipped", id: ORBIT_CONTROLS };
   const sub = path.replace(/\.[cm]?js$/, "");
   const id = [`${name}/${sub}`, `${name}/${sub}.js`].find((entry) => available.includes(entry));
   if (id) return { kind: "shipped", id };
-  if (path === "" || ["+esm", "index", name].includes(file.toLowerCase())) return { kind: "shipped", id: name };
+  if (path === "" || ["index", name].includes(file.toLowerCase())) return { kind: "shipped", id: name };
   return { kind: "other", name: /^(?:examples|addons)\//.test(path) ? file : `${name}/${sub}` };
 }
 

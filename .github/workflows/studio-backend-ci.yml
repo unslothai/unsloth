@@ -33,6 +33,8 @@ on:
       - 'studio/frontend/src/features/browser/prefs-store.ts'
       - 'studio/frontend/src/features/chat/api/chat-api.ts'
       - 'studio/frontend/src/features/chat/api/padded-response.ts'
+      - 'studio/frontend/src/features/chat/live/build-page.ts'
+      - 'studio/frontend/src/features/chat/live/drawing-style.ts'
       - 'studio/frontend/src/features/chat/mcp-server-url.ts'
       - 'studio/frontend/src/features/chat/model-catalog-snapshot.ts'
       - 'studio/frontend/src/features/chat/presets/preset-load-config.ts'

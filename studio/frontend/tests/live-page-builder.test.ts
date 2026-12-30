@@ -82,6 +82,10 @@ test("a library is the package that its address names, not a part of the path", 
     "https://code.jquery.com/ui/1.13.2/jquery-ui.min.js": { kind: "other", name: "jquery-ui" },
     "https://esm.sh/stable/react-dom@18.2.0/client": { kind: "shipped", id: "react-dom/client" },
     "https://cdn.jsdelivr.net/gh/mrdoob/three.js/examples/js/controls/OrbitControls.js": { kind: "shipped", id: "three/addons/controls/OrbitControls.js" },
+    "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/controls/OrbitControls.js/+esm": { kind: "shipped", id: "three/addons/controls/OrbitControls.js" },
+    "https://cdn.jsdelivr.net/npm/react-dom@18/client/+esm": { kind: "shipped", id: "react-dom/client" },
+    "https://cdn.jsdelivr.net/npm/three@0.170.0/+esm": { kind: "shipped", id: "three" },
+    "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/controls/FlyControls.js/+esm": { kind: "other", name: "FlyControls" },
     "https://mirror.example.com/api/npm/npm-remote/react/18.2.0/umd/react.production.min.js": { kind: "shipped", id: "react" },
   })) {
     assert.deepEqual(libraryOf(address, known), library, address);
