@@ -2933,6 +2933,7 @@ def _native_condition_images(
     pad_to_output: bool,
     source_sized: bool = False,
     reference: bool = False,
+    device: Optional[str] = None,
 ) -> tuple[int, int, list[bytes]]:
     """Older builds need references flattened over white, else transparency becomes noise."""
     import io
@@ -2943,6 +2944,7 @@ def _native_condition_images(
     from core.inference.diffusion_conditioning import (
         check_output_size,
         decode_condition_images,
+        edit_start_side,
         fit_photo_to_output,
         match_source_size,
         reference_output_size,
@@ -2958,9 +2960,9 @@ def _native_condition_images(
             images[0] = images[0].resize((width, height), Image.LANCZOS)
     elif width is None or height is None:
         width, height = (
-            reference_output_size(fam, images[0].size)
+            reference_output_size(fam, images[0].size, device)
             if reference
-            else match_source_size(fam, images[0].size, 1024)
+            else match_source_size(fam, images[0].size, edit_start_side(fam.name, device))
         )
     check_output_size(fam, int(width), int(height))
     if is_flux3_family(fam) and (len(images) == 1 or width * height <= 1024 * 1024):
@@ -6535,6 +6537,7 @@ class SdCppDiffusionBackend:
                         height,
                         full_fidelity = self._native_reference_fidelity(state),
                         pad_to_output = state.mode == "server" and state.server is not None,
+                        device = state.device,
                         source_sized = edit_only
                         and not getattr(state.family, "edit_output_size", False),
                         reference = workflow == "reference",
@@ -7595,6 +7598,17 @@ class SdCppDiffusionBackend:
                                 "the model in RAM. Details: %s",
                                 str(exc)[:300],
                             )
+                            in_ram = replace(
+                                in_ram,
+                                offload_flags = _with_mmap_when_ram_short(
+                                    in_ram.offload_flags,
+                                    state.files,
+                                    getattr(engine, "binary", None),
+                                    state.device,
+                                    cancel,
+                                    getattr(state.family, "name", None),
+                                ),
+                            )
                             with self._lock:
                                 if self._state is state:
                                     self._state = in_ram
@@ -7937,7 +7951,7 @@ class SdCppDiffusionBackend:
                     workflows.append("edit")
             if self._native_redraw_ready(state, cached = True):
                 workflows += ["img2img", "upscale", "inpaint", "outpaint"]
-        conditioning = conditioning_capabilities(state.family, workflows)
+        conditioning = conditioning_capabilities(state.family, workflows, state.device)
         # No reference detail natively: sd.cpp sizes inputs to the output area.
         conditioning["reference_resolutions"] = []
         full_fidelity = self._native_reference_fidelity(state)
@@ -7957,6 +7971,8 @@ class SdCppDiffusionBackend:
                 "For transparent output on the native engine, raise Guidance above 1 (upstream uses 6)."
             )
         conditioning["notes"] = notes
+        from core.inference.diffusion import _generation_defaults_for
+
         lora_reason = diffusion_lora.lora_unavailable_reason(
             engine = "sd_cpp", family = state.family.name, model_kind = "gguf", transformer_quant = None
         )
@@ -7988,6 +8004,9 @@ class SdCppDiffusionBackend:
             "transformer_cache": None,
             **self._metal_vae_conv_status(state),
             "resolved": state.resolved,
+            "generation_defaults": _generation_defaults_for(
+                state.repo_id, state.gguf_filename, state.base_repo, family = state.family
+            ),
             "engine": "sd_cpp",
             "supports_lora": lora_reason is None,
             "lora_unavailable_reason": lora_reason,

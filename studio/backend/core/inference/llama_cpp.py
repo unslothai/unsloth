@@ -6859,6 +6859,11 @@ class _AsAutoTry(NamedTuple):
     keep_batch: int = 0
     keep_depth: int = 0
     keep_kv_type: str = ""
+    # Fewer chats than Auto starts, and the context that all of Auto's together have.
+    keep_slots: int = 0
+    floor_ctx: int = 0
+    # The share of the experts on the card that Auto's launch has.
+    floor_experts: float = 0.0
 
 
 class _AsAutoPlan(Exception):
@@ -6910,12 +6915,13 @@ class _AsAutoPlan(Exception):
             )
         )
 
-    def _keeps_beside(self, auto: _LaunchFacts) -> Optional[_AsAutoTry]:
+    def _keeps_beside(self, auto: _LaunchFacts, ctx: int) -> Optional[_AsAutoTry]:
         now, own = self.now, self.own
         if (
             now.keep_batch
             or now.keep_depth
             or now.keep_kv_type
+            or now.keep_slots
             or _env_switch_off(_AS_AUTO_KEEP_ENV)
         ):
             return None
@@ -6927,6 +6933,17 @@ class _AsAutoPlan(Exception):
             and (now.blank_ubatch or auto.ubatch == own.ubatch)
         ):
             kept["batch"] = "2048"
+        # One chat ended at the shortest context, for a larger expert cache, although two would share a longer one.
+        if (
+            now.auto_slots
+            and ctx <= 0
+            and own.ctx == _REASONING_SLOT_CTX_FLOOR * own.slots < auto.ctx
+            and own.slots < auto.slots
+            and not own.resident
+        ):
+            kept["slots"] = str(own.slots)
+            if auto.kv_types == ("q8_0", "q8_0") and own.kv_types == ("f16", "f16"):
+                kept["kv"] = "q8_0"
         return (
             now._replace(
                 keep_batch = int(kept.get("batch", 0)),
@@ -6934,6 +6951,9 @@ class _AsAutoPlan(Exception):
                 keep_kv_type = kept.get("kv", ""),
                 # RTX 3060, Qwen4 at 131,072: the 2048 that Studio picks for q8_0 takes 200 MiB more than Auto's 1536.
                 ubatch_cap = auto.ubatch if "kv" in kept else now.ubatch_cap,
+                keep_slots = int(kept.get("slots", 0)),
+                floor_ctx = auto.ctx if "slots" in kept else 0,
+                floor_experts = auto.experts if "slots" in kept else 0.0,
             )
             if kept
             else None
@@ -6988,11 +7008,18 @@ class _AsAutoPlan(Exception):
         same = ctx <= 0 or auto.ctx == ctx
         same_kv = not kv_type or auto.kv_types == (kv_type, kv_type)
         rest = self.tries[1:]
-        beside = self._keeps_beside(auto)
+        beside = self._keeps_beside(auto, ctx)
         if beside is not None:
             raise self.again(tries = (beside, *rest))
+        if self.now.keep_slots and _AS_AUTO_MORE_EXPERTS * auto.experts < self.now.floor_experts:
+            raise self.again(tries = rest)
         keeps = self.now.keep_batch or self.now.keep_depth or self.now.keep_kv_type
-        if keeps and not self.now.own_settings and auto.same_server(own):
+        if (
+            keeps
+            and not self.now.keep_slots
+            and not self.now.own_settings
+            and auto.same_server(own)
+        ):
             raise self.again(tries = rest)
         # A batch size alone names no micro-batch, although it can cap one.
         named_ubatch = (self.now.auto_batch and not self.now.blank_ubatch) or _named_batch_sizes(
@@ -23468,6 +23495,8 @@ _MOE_PIN_SIZED_CACHE_MIN_MIB = 1024
 
 # llama-server's commit on Windows beside the card and projector: 1.2-1.3 GB, plus 0.1-0.8 GB of host buffers.
 _WINDOWS_SERVER_COMMIT_MIB = 1920
+# A launch over by less may still load: the server reserve was measured at 1280 to 1920 MiB.
+_WINDOWS_COMMIT_CLEARLY_OVER_MIB = 640
 # Scheduler memory llama.cpp reserves unused unless it reads GGML_SCHED_FIT_CONTEXT: 0.7 GB, 3.8 GB with an expert cache.
 _SCHED_FIT_CONTEXT_ENV = "GGML_SCHED_FIT_CONTEXT"
 _WINDOWS_SCHED_COMMIT_MIB = 768
@@ -36059,8 +36088,12 @@ class LlamaCppBackend:
         *,
         avail_mib: Optional[int] = None,
         auto_unmapped: bool = False,
+        commit_gap_mib: int = 0,
+        card_mib: Optional[Mapping[int, int]] = None,
+        shared_gpu_ids: Iterable[int] = (),
+        integrated_gpu_ids: Iterable[int] = (),
     ) -> tuple[Optional[list[str]], str]:
-        """For a refused launch: its argv with a q8_0 KV cache where that fits (and a notice), else what would fit."""
+        """(argv with a q8_0 KV cache, notice) or (None, advice); commit_gap_mib: free card memory the rows lack."""
         room = self._windows_commit_room_mib()
         raw = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"}))
         if room is None or not str(raw or "").isdigit():
@@ -36076,17 +36109,19 @@ class LlamaCppBackend:
         if avail_mib is None:
             avail_mib = self._available_system_memory_mib()
 
-        def price(argv: list[str]) -> Optional[tuple[int, int]]:
-            # The free memory read here is already net of other programs.
-            hidden = getattr(self, "_amd_others_fit_mib", 0)
+        def price(argv: list[str], rows: Iterable[tuple] = gpus) -> Optional[tuple[int, int]]:
+            # Free memory here is already net of other programs and the commit gap.
+            hidden = getattr(self, "_amd_others_fit_mib", 0) + commit_gap_mib
             target = fit_target_margin_in(argv, env) if hidden else None
             if target is not None and target > hidden:
                 argv = [*argv, "--fit-target", str(int(target - hidden))]
             return self._windows_launch_commit_bytes(
                 argv,
-                gpus,
+                rows,
                 env,
                 auto_unmapped = auto_unmapped,
+                shared_gpu_ids = shared_gpu_ids,
+                integrated_gpu_ids = integrated_gpu_ids,
                 price_gpu = True,
                 price_displaced = True,
             )
@@ -36106,7 +36141,16 @@ class LlamaCppBackend:
                 and refusal(argv) is None
             )
 
-        small = None
+        def over_mib(argv: list[str]) -> int:
+            priced = price(argv)
+            return 0 if priced is None else need_mib(priced) - room
+
+        def starts(argv: list[str]) -> bool:
+            return refusal(argv) is None and over_mib(argv) <= _WINDOWS_COMMIT_CLEARLY_OVER_MIB
+
+        if starts(cmd):
+            return None, ""
+        launches = [cmd]
         typed = _extra_args_set_any_flag(cmd, _CACHE_TYPE_K_FLAGS | _CACHE_TYPE_V_FLAGS) or any(
             env.get(name) for name in ("LLAMA_ARG_CACHE_TYPE_K", "LLAMA_ARG_CACHE_TYPE_V")
         )
@@ -36122,22 +36166,37 @@ class LlamaCppBackend:
             and self._kv_step_head_dims_ok()
         ):
             q8 = _KV_STEP_TYPES[0]
-            small = [*cmd, "--cache-type-k", q8, "--cache-type-v", q8]
-            if fits(small):
-                return small, (
+            launches.append([*cmd, "--cache-type-k", q8, "--cache-type-v", q8])
+            if fits(launches[-1]):
+                logger.info(
+                    "KV cache set to q8_0: with f16 this launch needs %d MiB more than the %d MiB of RAM "
+                    "plus page file that Windows has left, with q8_0 it leaves %d MiB.",
+                    over_mib(cmd),
+                    room,
+                    -over_mib(launches[-1]),
+                )
+                return launches[-1], (
                     f" The {ctx:,}-token context does not fit with an f16 KV cache, so the KV cache was "
                     "set to q8_0; long-context generation is slower."
                 )
-        note, shorter = "", ctx // 2 // 256 * 256
+        note, shorter, near = "", ctx // 2 // 256 * 256, 0
         while shorter >= _FIT_MIN_CTX:
-            if fits([*(small or cmd), "-c", str(shorter)]):
-                note = f" A context of {shorter:,} tokens would fit."
+            again = [[*argv, "-c", str(shorter)] for argv in launches]
+            as_is = starts(again[0])
+            if fits(again[0] if as_is else again[-1]):
                 break
+            near = near or (shorter if as_is else 0)
             shorter = shorter // 2 // 256 * 256
-        priced = price(small or cmd)
-        need = need_mib(priced) if priced and in_ram(priced) else 0
+        shorter = shorter if shorter >= _FIT_MIN_CTX else near
+        if shorter:
+            note = f" A context of {shorter:,} tokens would fit."
+        whole = [(row[0], max(row[1], int((card_mib or {}).get(row[0]) or 0))) for row in gpus]
+        sizes = [need_mib(p) for p in (price(argv, whole) for argv in launches) if p and in_ram(p)]
+        need = min(sizes, default = room)
         if need > room:
             gb = math.ceil((need - room) / 1024) + 4
+            if 0 < max(sizes) - room - gb * 1024 <= _WINDOWS_COMMIT_CLEARLY_OVER_MIB:
+                gb += 1
             pagefile = _windows_pagefile_state()
             managed = pagefile is not None and pagefile.mode == "system"
             note += (
@@ -49171,6 +49230,8 @@ class LlamaCppBackend:
                 cache_type_kv = None
             if _as_auto_try.slots:
                 n_parallel, _slots_from_default = _as_auto_try.slots, False
+            elif _as_auto_try.keep_slots:
+                n_parallel, _slots_from_default = _as_auto_try.keep_slots, False
             elif _as_auto_try.auto_slots:
                 n_parallel, _slots_from_default = _AS_AUTO_DEFAULT_SLOTS, True
         if _as_auto_trial and _as_auto_try.keep_kv_type:
@@ -49179,6 +49240,10 @@ class LlamaCppBackend:
         if _whole_card_plan is not None and _whole_card_plan.on:
             n_parallel, _slots_from_default = _whole_card_plan.today.slots, False
         _kv_named = cache_type_kv
+        # Auto's trial plan leaves the user's KV type out, so read it from the intent.
+        _typed_kv = bool(_requested_kv_type(intent.cache_type_kv)) or _extra_args_set_any_flag(
+            intent.extra_args, _CACHE_TYPE_K_FLAGS | _CACHE_TYPE_V_FLAGS
+        )
         speculative_type = intent.speculative_type
         spec_draft_n_max = intent.spec_draft_n_max
         # Auto's trial plans without the user's draft count, but must not launch or compare another one.
@@ -55496,8 +55561,11 @@ class LlamaCppBackend:
                                                 self._spilled_moe_cache_ctx,
                                                 model_path,
                                                 # Per slot, so the cap never costs a serving slot.
-                                                floor = _REASONING_SLOT_CTX_FLOOR
-                                                * max(1, n_parallel),
+                                                # Fewer chats than Auto's keep the context that Auto's share.
+                                                floor = max(
+                                                    _REASONING_SLOT_CTX_FLOOR * max(1, n_parallel),
+                                                    _as_auto_try.floor_ctx if _as_auto_trial else 0,
+                                                ),
                                                 n_gpus = len(ranked),
                                                 subset = ranked,
                                                 min_share = _cache_share,
@@ -63253,9 +63321,22 @@ class LlamaCppBackend:
                     # Store the requested type, not a stepped or extras one: saving that back would pin Auto.
                     self._cache_type_kv = _kv_asked if _kv_asked in _valid_cache_types else None
                     self._effective_cache_type_kv = cache_type_kv
-                    self._cache_type_kv_auto_stepped = _kv_step_chosen is not None and not _kv_asked
-                    if _kv_step_for_slots:
-                        # The context fits with f16 and fewer slots: no notice about the context.
+                    # Fewer chats than Auto starts can take Auto's stepped type with Auto's context.
+                    _kv_kept_from_auto = bool(
+                        _as_auto_trial
+                        and _as_auto_try.keep_slots
+                        and _as_auto_try.keep_kv_type
+                        and not _extra_args_set_any_flag(
+                            _as_auto_try.extra_args, _CACHE_TYPE_K_FLAGS
+                        )
+                        and not _extra_args_set_any_flag(
+                            _as_auto_try.extra_args, _CACHE_TYPE_V_FLAGS
+                        )
+                    )
+                    self._cache_type_kv_auto_stepped = not _kv_asked and (
+                        _kv_step_chosen is not None or _kv_kept_from_auto
+                    )
+                    if _kv_step_for_slots or _typed_kv:
                         _kv_step_note = None
                     elif _kv_step_chosen is not None and explicit_ctx:
                         _kv_step_note = (
@@ -66563,7 +66644,15 @@ class LlamaCppBackend:
                     )
 
                 _win_commit_msg = _commit_refusal(cmd)
-                if _win_commit_msg and not _child_has_no_gpu:
+                _typed_ctx = parse_ctx_override(intent.extra_args) or intent.n_ctx or 0
+                # An auto-derived context already has its own reserve: only a refusal changes it.
+                _own_ctx = (
+                    _typed_ctx > 0
+                    and not intent.max_seq_length_auto_derived
+                    and _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) == str(_typed_ctx)
+                    and not (_as_auto_trial and _typed_kv)
+                )
+                if not _child_has_no_gpu and (_win_commit_msg or _own_ctx):
                     _q8_cmd, _advice = self._windows_commit_way_out(
                         cmd,
                         _reachable_gpus,
@@ -66571,17 +66660,22 @@ class LlamaCppBackend:
                         _commit_refusal,
                         avail_mib = _commit_avail_mib,
                         auto_unmapped = _launch_auto_unmapped,
+                        commit_gap_mib = _windows_commit_gap_mib,
+                        card_mib = _probed_total_by_idx,
+                        shared_gpu_ids = _shared_gpu_ids,
+                        integrated_gpu_ids = _vulkan_igpu_ids,
                     )
                     if _q8_cmd is not None:
                         cmd, _win_commit_msg = _q8_cmd, None
                         self._effective_cache_type_kv = _KV_STEP_TYPES[0]
                         self._cache_type_kv_auto_stepped = True
-                        self._last_load_warning = (
-                            f"{self._last_load_warning or ''}{_advice}".strip()
-                        )
+                        if not _typed_kv:
+                            self._last_load_warning = (
+                                f"{self._last_load_warning or ''}{_advice}".strip()
+                            )
                         self._record_memory_state(cmd, env)
                         _mem_policy_for_cmd = _snapshot_policy_for_cmd()
-                    else:
+                    elif _win_commit_msg:
                         _win_commit_msg += _advice
                 if _win_commit_msg:
                     logger.warning("Windows host commit pre-check: %s", _win_commit_msg)
