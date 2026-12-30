@@ -8,11 +8,13 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator
 
-from core.inference.tool_call_parser import _normalize_for_repeat
+from core.inference.tool_call_parser import _REPEAT_TRAIL_PUNCT, _normalize_for_repeat
 
+# Not "yes": after "No, I'll keep it." it is a different answer.
 _ACKNOWLEDGEMENTS = frozenset(
-    {"sure", "ok", "okay", "yes", "understood", "certainly", "absolutely", "alright"}
+    {"sure", "ok", "okay", "understood", "certainly", "absolutely", "alright"}
 )
+_CLOSING_MARKS = "\"'`)]}*_’”"
 
 
 def repeat_words(text: str) -> list[str]:
@@ -30,7 +32,16 @@ class RepeatGate:
     """Holds text only while it can still be the end of `shown`; anything new is let through."""
 
     def __init__(self, shown: str) -> None:
-        self._shown = _said(repeat_words(shown))
+        words = repeat_words(shown)
+        self._shown = _said(words)
+        # Sentence starts in the first half only. Mid-sentence, "use the red wire" also ends
+        # "don't use the red wire"; a short tail can be the answer: "Is it 4 or 5?" then "5".
+        before = shown.split()[len(words) - len(self._shown) :][: len(self._shown) // 2]
+        self._starts = [0] + [
+            i
+            for i, word in enumerate(before, 1)
+            if word.rstrip(_CLOSING_MARKS).endswith((".", "!", "?", "…"))
+        ]
         self._held: list[str] = []
         self._text = ""
         self._open = not self._shown
@@ -41,17 +52,17 @@ class RepeatGate:
         said = _said(words)
         if not said:
             return not whole
-        shown = self._shown
-        # A short tail can be the answer itself: "Is it 4 or 5?" then "5".
-        for start in range(len(shown) // 2 + 1):
-            rest = shown[start:]
+        # An opening mark can stream before its word: " (" then "final".
+        last = said[-1] if said[-1].strip(_REPEAT_TRAIL_PUNCT) else ""
+        for start in self._starts:
+            rest = self._shown[start:]
             if whole:
                 if said == rest:
                     return True
             elif (
                 len(said) <= len(rest)
                 and said[:-1] == rest[: len(said) - 1]
-                and rest[len(said) - 1].startswith(said[-1])
+                and rest[len(said) - 1].startswith(last)
             ):
                 return True
         # The last word may still be growing into an acknowledgement.

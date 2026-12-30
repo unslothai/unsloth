@@ -7,6 +7,7 @@ import json
 
 import pytest
 
+import core.inference.studio_tool_loop as loop_mod
 from core.inference.repeat_gate import RepeatGate
 from test_studio_tool_loop import (
     _DONE,
@@ -61,13 +62,26 @@ def test_each_stalled_step_is_still_nudged(executed):  # noqa: F811
     assert _visible_text(lines).endswith("All pages read.")
 
 
+def test_the_same_stall_on_each_new_page_is_nudged_every_time(executed, monkeypatch):  # noqa: F811
+    pages = iter(range(6))
+    monkeypatch.setattr(loop_mod, "execute_tool", lambda *a, **k: f"page {next(pages)}")
+    turns = [
+        turn for n in range(6) for turn in (_reply("I'll open the next page."), _call(f"c{n}"))
+    ]
+    transport = FakeTransport([*turns, _reply("All pages read.")])
+    lines = _run(transport, tools = [WEB], nudge_tool_calls = True, deduplicate_tool_calls = False)
+
+    assert next(pages, None) is None
+    assert _visible_text(lines).endswith("All pages read.")
+
+
 def test_the_same_answer_between_tool_calls_stops_being_nudged(executed):  # noqa: F811
     turns = [turn for n in range(20) for turn in (_reply(ANSWER), _call(f"c{n}"))]
     transport = FakeTransport(turns)
     _run(transport, tools = [WEB], nudge_tool_calls = True, deduplicate_tool_calls = False)
 
-    assert len(executed) == 3
-    assert len(transport.requests) == 7
+    assert len(executed) == 4
+    assert len(transport.requests) == 9
 
 
 def test_usage_on_the_finish_chunk_of_a_repeat_is_counted(executed):  # noqa: F811
@@ -93,6 +107,9 @@ def _gate(shown, *pieces):
         ("I'll check that. The total is 5.", "The total is 6."),
         ("Is it 4 or 5? Let me check whether it is 4 or 5.", "5."),
         ("I will not send it.", "I will send it."),
+        ("No, I'll keep the old name.", "Yes, I'll keep the old name."),
+        ("No, I'll keep the old name.", "Sure, I'll keep the old name."),
+        ("I'll answer: don't use the red wire.", "Use the red wire."),
         ("I'll look it up.", "The capital is Paris."),
         ("I'll send it.", "Okay."),
         ("I'll send it tomorrow morning.", "I'll send it"),
@@ -105,6 +122,22 @@ def test_an_answer_that_says_something_else_is_kept(shown, second):
     assert not gate.repeated
     said = "".join(json.loads(line[5:])["choices"][0]["delta"]["content"] for line in kept)
     assert said == second
+
+
+@pytest.mark.parametrize(
+    "shown, pieces",
+    [
+        ("I'll send it (the final one).", ["I'll send it", " (", "the final one", ")."]),
+        ("I'll run `ls` now.", ["I'll run", " `", "ls", "`", " now."]),
+        ("I'll look. The total is 5.", ["The", " total", " is", " 5", "."]),
+    ],
+)
+def test_a_repeat_is_hidden_however_it_is_split(shown, pieces):
+    gate, out = _gate(shown, *pieces)
+    gate.finish()
+
+    assert gate.repeated
+    assert not any(out)
 
 
 def test_new_words_are_not_held_back():

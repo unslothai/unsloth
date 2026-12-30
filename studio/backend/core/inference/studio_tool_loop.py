@@ -1696,7 +1696,9 @@ async def _stream_with_studio_tools(
     last_reprompt_text = ""
     # The reply a nudge followed, until a tool runs.
     nudged_reply = ""
-    nudged_counts: dict[str, int] = {}
+    # By reply and the tool result before it: the same words on a new page are a new step.
+    nudged_counts: dict[tuple[str, str], int] = {}
+    last_result = ""
     thought_nudged = False
     reply_before_tools = ""
     provider_turns = 0
@@ -2104,6 +2106,7 @@ async def _stream_with_studio_tools(
             # A turn that only thought leaves a blank reply (#23890).
             thought_only = not visible_answer.strip() and bool("".join(turn.thought).strip())
             intent_text = "".join(turn.thought) if thought_only else visible_answer
+            stall = (" ".join(repeat_words(visible_answer)), last_result)
             # Not nudged when truncated: the next round's stop would hide the length stop.
             if (
                 tools_available
@@ -2117,8 +2120,7 @@ async def _stream_with_studio_tools(
                     if thought_only
                     # Asked once and still no call: the reply was the answer (#28572).
                     else not nudged_reply
-                    and nudged_counts.get(" ".join(repeat_words(visible_answer)), 0)
-                    < MAX_ACT_REPROMPTS
+                    and nudged_counts.get(stall, 0) < MAX_ACT_REPROMPTS
                     and is_short_intent_without_action(visible_answer)
                 )
                 and not is_reprompt_repeat(intent_text, last_reprompt_text)
@@ -2128,8 +2130,7 @@ async def _stream_with_studio_tools(
                 last_reprompt_text = intent_text
                 if not thought_only:
                     nudged_reply = visible_answer
-                    said = " ".join(repeat_words(visible_answer))
-                    nudged_counts[said] = nudged_counts.get(said, 0) + 1
+                    nudged_counts[stall] = nudged_counts.get(stall, 0) + 1
                 prompt = reprompt_to_act_message(tool_hint)
                 stalled_hosted = turn.hosted_replay_text()
                 if stalled_hosted or visible_answer.strip():
@@ -2648,6 +2649,7 @@ async def _stream_with_studio_tools(
             turn_executed_real_tool = True
             executed_any = True
             last_reprompt_text = nudged_reply = ""
+            last_result = str(completion.result)
             yield _sse(completion.tool_end_event())
             tool_messages.append(completion.tool_message())
             _completion_images = (
