@@ -13,6 +13,7 @@ import { InfoHint } from "@/components/ui/info-hint";
 import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
+import { useScrollFades } from "@/hooks/use-scroll-fades";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { cn } from "@/lib/utils";
 import { StopIcon } from "@hugeicons/core-free-icons";
@@ -29,16 +30,19 @@ import { timeLeft } from "../lib/bench-math";
 import { BENCH_CARD, HAIRLINE } from "./bench-ui";
 import { useFitToViewport } from "./use-fit-to-viewport";
 
-/** The setup column: fields that scroll when the window is short, over a footer that never does,
- * so Run stays in view. */
+/** The setup column: fields and what the run will do, which scroll when the window is short, over a
+ * footer that never does, so Run stays in view. */
 export function SetupCard({
+  summary,
   footer,
   children,
 }: {
+  summary?: ReactNode;
   footer?: ReactNode;
   children: ReactNode;
 }): ReactElement {
   const [fitRef, fitHeight] = useFitToViewport(420);
+  const fade = useScrollFades();
   return (
     <section
       ref={fitRef}
@@ -51,12 +55,32 @@ export function SetupCard({
         "@min-[640px]/bench:sticky @min-[640px]/bench:top-6 @min-[640px]/bench:max-h-(--bench-fit)",
       )}
     >
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:thin]">
-        <div className="flex min-w-0 flex-col gap-5 p-5">{children}</div>
+      <div
+        ref={fade.attach}
+        onScroll={fade.onScroll}
+        className={cn(
+          "panel-scroll-fade min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:thin]",
+          fade.className,
+        )}
+      >
+        {/* One child, so the fades see either part change height. */}
+        <div>
+          <div className="flex min-w-0 flex-col gap-5 p-5">{children}</div>
+          {summary && (
+            <div
+              className={cn("flex flex-col gap-2 border-t px-5 pt-5 pb-3", HAIRLINE)}
+            >
+              {summary}
+            </div>
+          )}
+        </div>
       </div>
       {footer && (
         <div
-          className={cn("flex shrink-0 flex-col gap-4 border-t p-5", HAIRLINE)}
+          className={cn(
+            "flex shrink-0 flex-col gap-4 px-5 pb-5",
+            summary ? "pt-1" : cn("border-t pt-5", HAIRLINE),
+          )}
         >
           {footer}
         </div>
