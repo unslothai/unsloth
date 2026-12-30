@@ -1602,6 +1602,13 @@ def engine_choice_status(status: dict[str, Any]) -> dict[str, Any]:
         "native_engine_eligible": native_eligible,
         "lora_via_native": lora_via_native,
     }
+    from .torch_free import torch_absent
+
+    # The pages grey these for a load that runs on the native engine; without PyTorch that is every load.
+    runs_native = status.get("loaded") and status.get("engine") == ENGINE_SD_CPP
+    if native_eligible or runs_native or torch_absent():
+        from .native_unused_settings import IMAGE_SPEEDS, unused_settings
+        out["native_unused_settings"] = unused_settings(IMAGE_SPEEDS)
     if native_eligible:
         # Only when eligible: on an idle poll this would import torch for every open chat page.
         out["gguf_diffusers_allowed"] = not host_runs_gguf_native_only()
