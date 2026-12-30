@@ -2552,16 +2552,12 @@ def _probe_target(modules):
 
 
 def _holds_fsdp2_shard(module):
-    """fsdp2_load tags each parameter it cut; compressed-tensors modules also carry the tag themselves."""
     tags = [getattr(p, "_unsloth_fsdp2_preload", None) for p in module._parameters.values()]
     tags.append(module.__dict__.get("_unsloth_fsdp2_ct_chunk"))
     return any(tag is not None and tag["world"] > 1 for tag in tags)
 
 
 def _swap_sharded_linears(module, swapped):
-    """Whole random Linears where this rank holds only its rows. `swapped` is the undo list, valid after any error.
-
-    The probe asks whether the kernels keep documents apart, which does not depend on the weights."""
     conv = _probe_conv_weight(module)
     # Seeded, so every rank probes with the same weights.
     generator = torch.Generator(conv.device).manual_seed(0)
@@ -2655,10 +2651,7 @@ def _hybrid_exactness_probe(module) -> Optional[str]:
 
 
 def patch_hybrid_linear_attention_varlen(model) -> bool:
-    """Feed seq_idx / cu_seqlens to hybrid mixers; True when packing is active. Fail-closed, idempotent.
-
-    After FSDP2 sharded loading every rank must call this: one that cannot pack makes all of them pad."""
-    # Direct packed calls ask again before every forward: once installed, no scan and no vote.
+    # Direct packed calls ask again before every forward: once installed, no probe and no vote.
     if getattr(model, "_unsloth_varlen_forward_wrapped", False) or not any(
         _holds_fsdp2_shard(m) for m in model.modules()
     ):

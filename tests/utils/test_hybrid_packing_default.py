@@ -903,8 +903,6 @@ def test_checkpoint_replay_keeps_boundaries_across_a_no_grad_forward(
 
 
 class ProjectedGatedDeltaNet(FakeGatedDeltaNet):
-    """A gated-delta mixer with projections, as Qwen3.5's."""
-
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.in_proj = torch.nn.Linear(8, 8, bias = False)
@@ -943,7 +941,6 @@ def _as_fsdp2_sharded_loading_leaves_it(
 
 
 def test_model_from_fsdp2_sharded_loading_packs():
-    """Each rank holds only its rows of the projections, so the probe cannot run them."""
     model = _as_fsdp2_sharded_loading_leaves_it(FakeHybrid(ProjectedGatedDeltaNet()))
     held = [(m, m.weight, m.training) for m in model.modules() if isinstance(m, torch.nn.Linear)]
     draws = torch.random.get_rng_state()
@@ -990,7 +987,7 @@ def test_running_out_of_memory_mid_swap_puts_every_real_layer_back(monkeypatch, 
     peft = pytest.importorskip("peft")
     model = _sharded_model()
     mixer = model.linear_attn
-    mixer.gate = mixer.in_proj  # one layer under two names
+    mixer.gate = mixer.in_proj
     lora = peft.LoraConfig(r = 2, target_modules = ["in_proj", "out_proj"])
     peft.inject_adapter_in_model(lora, model)
     mixer.tied = torch.nn.Linear(8, 8, bias = False)
@@ -1014,8 +1011,6 @@ def test_lora_wrapped_and_shared_layers_pack_and_come_back():
 
 
 class PackedLinear(torch.nn.Module):
-    """As transformers' GgufLinear: no nn.Linear, and this rank's part of the weight cannot run."""
-
     def __init__(self, tagged):
         super().__init__()
         self.in_features = self.out_features = 8
@@ -1059,7 +1054,6 @@ def test_every_rank_probes_with_the_same_weights(monkeypatch):
 
 @pytest.fixture
 def ranks(monkeypatch):
-    """Two ranks: records this one's votes, `other_fails` is the other's."""
     from unsloth.models import _jit_checkpoint
 
     state = SimpleNamespace(votes = [], other_fails = False)
@@ -1084,10 +1078,9 @@ def test_a_rank_that_cannot_pack_makes_every_rank_pad(ranks):
 
 
 def test_every_path_votes_once(monkeypatch, ranks):
-    """A rank that votes less often than the others leaves them waiting."""
     model = _sharded_model()
     assert patch_hybrid_linear_attention_varlen(model) is True
-    assert patch_hybrid_linear_attention_varlen(model) is True  # installed on every rank: no vote
+    assert patch_hybrid_linear_attention_varlen(model) is True
     assert ranks.votes == [False]
 
     ranks.votes.clear()
