@@ -4808,8 +4808,10 @@ export function ModelConfigPage({
     if (budgetSettling) {
       return;
     }
+    // Read at the click, so edits made while Sampling saves wait for the next load.
+    const draft = commitDraft();
     const load = () => {
-      const { effectiveRuntimeConfig, effectiveMaxSeqLengthValue } = commitDraft();
+      const { effectiveRuntimeConfig, effectiveMaxSeqLengthValue } = draft;
       let loadSet = selectedSet ?? committedCustomName(effectiveRuntimeConfig);
       if (loadSet !== null && !saveSharedSet(loadSet, effectiveRuntimeConfig)) {
         toast.error(`${saveSetError(loadSet)} ${t("modelConfigPage.toasts.loadingAnyway")}`);

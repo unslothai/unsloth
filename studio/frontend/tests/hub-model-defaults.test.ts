@@ -227,6 +227,7 @@ test("Run settings has one Save: the page's Save and Load also save the Sampling
   assert.match(page, /registerSave=\{registerSamplingSave\}\s*onDirtyChange=\{setSamplingDirty\}/);
   assert.match(page, /const onSaveClick = \(\) => \{\s*void saveSampling\(\);\s*if \(!canSave\) return;/);
   // Load waits for the Sampling write, including one Save already started.
+  assert.match(page, /const draft = commitDraft\(\);\s*const load = \(\) => \{\s*const \{ effectiveRuntimeConfig, effectiveMaxSeqLengthValue \} = draft;/);
   assert.match(page, /if \(samplingWrite\.current\) return samplingWrite\.current;/);
   assert.match(page, /if \(samplingDirty \|\| samplingWrite\.current\) \{[^}]*setBudgetSettling\(true\);\s*void saveSampling\(\)\.finally\(\(\) => \{\s*setBudgetSettling\(false\);\s*load\(\);/);
   assert.match(page, /!\(canSave \|\| samplingDirty\)/);
