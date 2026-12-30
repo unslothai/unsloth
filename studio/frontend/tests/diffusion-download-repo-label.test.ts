@@ -134,7 +134,7 @@ test("both pages name the pick toast for the downloaded repo, not the picked id"
     ["features/video/video-page.tsx", "video"],
   ]) {
     const src = readSrc(page);
-    assert.match(src, new RegExp(`pickToast\\.show\\(downloadRepoIdFor\\(opts\\.displayRepoId \\?\\? repoId, currentMediaCatalog\\(\\)\\.${catalog}\\)\\)`), page);
+    assert.match(src, new RegExp(`pickToast\\.show\\(downloadRepoIdFor\\(askedModelName\\(repoId, opts, source\\), currentMediaCatalog\\(\\)\\.${catalog}\\)\\)`), page);
     assert.doesNotMatch(src, /pickToast\.show\(opts\.displayRepoId \?\? repoId\)/, page);
     const label = page.includes("images/") ? "stagedDownloadLabel" : "stagedDownloadRepoId";
     assert.ok(src.includes(`${label}(entries, opts.displayRepoId ?? repoId)`), page);
