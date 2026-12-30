@@ -1398,6 +1398,9 @@ function VideoGenerator({
   const [aspect, setAspect] = useState(() => matchAspect(...FALLBACK_RESOLUTION_PRESETS[0]!).key);
   // A family's first-render size must not replace a chosen/restored one.
   const resolutionChosen = useRef(false);
+  // The size chosen by hand on the last visit: the stored form does not say who set its size.
+  const [storedHandSize, storeHandSize] = usePersistedChoice("unsloth_video_hand_size", "");
+  const handSize = useRef<string | null>(storedHandSize);
   const durationChosen = useRef(false);
   const [sizePicked, setSizePicked] = useState(false);
   const resolutionIntentRef = useRef(resolutionIntent);
@@ -1795,12 +1798,11 @@ function VideoGenerator({
   const shownSize = (sourceSized && matchedResolution) || videoSize;
 
   const videoPresetParams = useMemo<VideoGenerationPresetParams>(() => {
-    // MiniMax-H3: the picture's shape goes with the picture, the chosen size stays for the next clip.
-    const resolution = (sourceSized && !keepsCanvas && matchedResolution) || videoSize;
+    // The picture's size goes with the picture: the next clip or visit starts from the form's own.
     return {
       negativePrompt,
-      width: resolution[0],
-      height: resolution[1],
+      width: videoSize[0],
+      height: videoSize[1],
       durationSeconds: durationIntentSeconds,
       steps,
       guidance,
@@ -1808,7 +1810,7 @@ function VideoGenerator({
       audioFlowShift,
       fps: pendingPresetFps ? pendingPresetFps.fps : status?.defaults != null && fpsOptions ? fps : null,
     };
-  }, [audioFlowShift, durationIntentSeconds, flowShift, fps, fpsOptions, guidance, pendingPresetFps, status?.defaults, keepsCanvas, matchedResolution, negativePrompt, sourceSized, videoSize, steps]);
+  }, [audioFlowShift, durationIntentSeconds, flowShift, fps, fpsOptions, guidance, pendingPresetFps, status?.defaults, negativePrompt, videoSize, steps]);
   const defaultSteps = status?.defaults?.steps;
   const defaultGuidance = status?.defaults?.guidance;
   const fixedNote = fixedRecipeNote(status?.defaults, steps, guidance);
@@ -1895,6 +1897,8 @@ function VideoGenerator({
       if (!statusKnown) setPendingPresetFps({ fps: rate });
       else if (rate != null) setPickedFps(rate);
       setResolutionIntent(size);
+      resolutionChosen.current = handSize.current === `${params.width}x${params.height}`;
+      handSize.current = null;
       const matched = videoSizeAspect(size[0], size[1], sizeLimits, ASPECT_RATIOS);
       setAspect(matched.key);
       setPortrait(matched.portrait);
@@ -1943,6 +1947,9 @@ function VideoGenerator({
     normalizeParams: normalizeVideoPresetParams,
     untouchedIsFresh: true,
   });
+  useEffect(() => {
+    if (videoPresets.hydrated) storeHandSize(resolutionChosen.current ? `${videoSize[0]}x${videoSize[1]}` : "");
+  }, [sizePicked, storeHandSize, videoPresets.hydrated, videoSize]);
   const claimVideoRecipe = videoPresets.claimRecipe;
   const videoFormClaimId = videoPresets.formClaimId;
   const formSettings = useRef<{ steps: number; guidance: number }>(VIDEO_DEFAULT_GEN);
@@ -2047,6 +2054,7 @@ function VideoGenerator({
     [],
   );
   const prevFamilyRef = useRef<string | null>(null);
+  const sizedFamily = useRef<string | null>(null);
   const prevFpsRef = useRef(fps);
   useEffect(() => {
     const familyChanged = loadedFamily !== prevFamilyRef.current;
@@ -2058,7 +2066,10 @@ function VideoGenerator({
       videoPresets.storedRecipe,
       pickRecipeSuperseded.current?.() ?? false,
     ) && !restoredClipLanded(status);
-    if (familyChanged && loadedFamily && applyFamilyDefault && !resolutionChosen.current) {
+    // Reapply and another precision load the same family again: its size stays as it is.
+    const newFamily = loadedFamily !== null && loadedFamily !== sizedFamily.current;
+    if (newFamily) sizedFamily.current = loadedFamily;
+    if (newFamily && applyFamilyDefault && !resolutionChosen.current) {
       const firstSize: [number, number] | null | undefined =
         residentWidth && residentHeight
           ? [residentWidth, residentHeight]
@@ -2314,7 +2325,8 @@ function VideoGenerator({
       });
       if (video.width && video.height) {
         const size = fitVideoSize(video.width, video.height, sizeLimits);
-        resolutionChosen.current = true;
+        // The clip's own size, like its steps and length, does not follow to another model.
+        resolutionChosen.current = false;
         setResolutionIntent([video.width, video.height]);
         const matched = videoSizeAspect(size[0], size[1], sizeLimits, ASPECT_RATIOS);
         setAspect(matched.key);

@@ -110,7 +110,7 @@ test("a keyframe selects Match source only where it does not keep the canvas", (
 });
 
 test("a picture's own shape is not kept as the size of the next clip without a picture", () => {
-  assert.match(page, /const resolution = \(sourceSized && !keepsCanvas && matchedResolution\) \|\| videoSize;/);
+  assert.match(page, /return \{\s*negativePrompt,\s*width: videoSize\[0\],\s*height: videoSize\[1\],/);
   // A preset picked beside a picture gives the pixel count, not a stretched picture.
   assert.match(page, /setMatchSource\(\(on\) => on && keepsCanvas\);/);
 });

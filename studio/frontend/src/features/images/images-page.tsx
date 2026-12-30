@@ -2702,8 +2702,11 @@ export function ImagesPage({
       const applied = pickRecipe(recommended, lorasRef.current, sortedLorasRef.current);
       setSteps(applied.steps);
       setGuidance(applied.guidance);
-      const nativeSize =
-        published?.width && published.height
+      // Only settings saved for this model replace a size chosen by hand.
+      const keepsSize = sizeChosen.current && !(saved?.width && saved.height);
+      const nativeSize = keepsSize
+        ? null
+        : published?.width && published.height
           ? { width: published.width, height: published.height }
           : defaultSizeFor(recipeKey);
       if (nativeSize) {
@@ -3345,7 +3348,9 @@ export function ImagesPage({
     const { base, size: restored, overLimit } = shown;
     setHires(shown.hires);
     setUpscaleModel(image.upscale_model ?? null);
-    chooseSize();
+    if (quantRevert.current) quantRevert.current.canvas = undefined;
+    // Its own size, like its steps, does not follow to another model.
+    setPageSize({ width: restored.width, height: restored.height, fromLoad: true });
     setWidth(restored.width);
     setHeight(restored.height);
     setBatchSize(image.batch_size ?? 1);
@@ -3445,7 +3450,7 @@ export function ImagesPage({
       toast.info(`This image was made with ${reloadModel}`, { description: recipeModelReloadNote(image, "image") });
     }
     return true;
-  }, [connectedImageModels, dropArriving, externalModelId, handleInitChange, restoreInputs, showSnapback, setSupported, setExternalModelId, loadedConditioning, changeSamplerChoice, chooseSize, samplerOptions.length, sdCaps, setEnhanceOverride, setPromptFor, setShiftValue, showFastCfg, setWorkflow, sizeLimits, status, supported, detailerReady, cfgIntervalSupported, showPrecisionOf]);
+  }, [connectedImageModels, dropArriving, externalModelId, handleInitChange, restoreInputs, showSnapback, setSupported, setExternalModelId, loadedConditioning, changeSamplerChoice, setPageSize, samplerOptions.length, sdCaps, setEnhanceOverride, setPromptFor, setShiftValue, showFastCfg, setWorkflow, sizeLimits, status, supported, detailerReady, cfgIntervalSupported, showPrecisionOf]);
 
   // Like dropping an image on ComfyUI: Unsloth's recipe first, else AUTOMATIC1111 / ComfyUI metadata.
   const importFileRef = useRef<HTMLInputElement>(null);

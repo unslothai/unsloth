@@ -262,7 +262,7 @@ test("the page applies the first-render size when the family loads, behind the m
   assert.ok(start >= 0);
   const effect = page.slice(start, page.indexOf("keptNumFrames(", start));
   const gate = effect.indexOf(
-    "if (familyChanged && loadedFamily && applyFamilyDefault && !resolutionChosen.current) {",
+    "if (newFamily && applyFamilyDefault && !resolutionChosen.current) {",
   );
   assert.ok(gate >= 0, "the clip-length gate, and never over a size the user chose");
   const apply = effect.slice(gate);
@@ -276,5 +276,6 @@ test("the page applies the first-render size when the family loads, behind the m
   const applySize = page.slice(page.indexOf("const applySize = ("), page.indexOf("const applySize = (") + 400);
   assert.match(applySize, /resolutionChosen\.current = true;/);
   const restore = page.slice(page.indexOf("const restoreSettings = useCallback("));
-  assert.match(restore.slice(0, restore.indexOf("setResolutionIntent(size)")), /resolutionChosen\.current = true;/);
+  const restored = restore.slice(0, restore.indexOf("setResolutionIntent([video.width, video.height])"));
+  assert.match(restored, /resolutionChosen\.current = false;/, "a clip's own size does not follow to another model");
 });

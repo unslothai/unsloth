@@ -6,9 +6,11 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   DEFAULT_RESOLUTION,
+  defaultSizeFor,
   resolutionFor,
   startSizeAfterPick,
 } from "../src/features/images/image-generation-defaults.ts";
+import { handler } from "./helpers/page-code.ts";
 
 const QWEN21 = "Qwen/Qwen-Image-2.1";
 
@@ -182,5 +184,48 @@ test("a size the user picks counts as chosen even when the form already shows it
     assert.notEqual(at, -1, start);
     assert.match(source.slice(at + start.length, at + start.length + 40), /^\s*chooseSize\(\);/, start);
   }
-  assert.match(source, /chooseSize\(\);\s*setWidth\(restored\.width\);/);
+  // A restored picture's size is its own, not a choice for every model.
+  assert.match(source, /setPageSize\(\{ width: restored\.width, height: restored\.height, fromLoad: true \}\);\s*setWidth\(restored\.width\);/);
+});
+
+test("a picked model's own size replaces an automatic size, and only its saved settings replace one chosen by hand", () => {
+  const pick = (chosen: boolean, saved: { steps: number; guidance: number; width?: number; height?: number } | null) => {
+    const sizes: number[] = [];
+    const sizeChosen = { current: chosen };
+    handler<(repo: string, family?: string) => void>("features/images/images-page.tsx", "applyImageModelDefaults", {
+      modelSelectionAction: "load",
+      quantRevert: { current: null },
+      restoredRecipe: { current: null },
+      pickRecipeSuperseded: { current: null },
+      pickDefaults: { current: null },
+      pickAwaitsSize: { current: false },
+      heldLoraRecipe: { current: null },
+      loadedStartSize: { current: null },
+      pageSize: { current: null },
+      formSize: { current: { width: 1360, height: 768 } },
+      formSettings: { current: { steps: 4, guidance: 1, width: 1360, height: 768 } },
+      sizeChosen,
+      pickKeepsRestored: () => false,
+      explicitFamily: () => null,
+      recommendedSettingsFor: () => null,
+      savedSettingsFor: () => saved,
+      defaultsFor: () => ({ steps: 1, guidance: 0 }),
+      defaultSizeFor,
+      defaultsKeyFor: (repo: string) => repo,
+      loraPresetRecipe: () => null,
+      pickRecipe: (recipe: unknown) => recipe,
+      sameSettings: () => true,
+      matchAspect: () => ({ key: "1:1", portrait: false }),
+      chooseSize: () => (sizeChosen.current = true),
+      setWidth: (width: number) => sizes.push(width),
+      setHeight: (height: number) => sizes.push(height),
+    })("stabilityai/sdxl-turbo", "auto");
+    return sizes;
+  };
+  assert.deepEqual(pick(false, null), [512, 512]);
+  assert.deepEqual(pick(true, null), []);
+  assert.deepEqual(pick(true, { steps: 2, guidance: 0 }), []);
+  assert.deepEqual(pick(true, { steps: 2, guidance: 0, width: 640, height: 448 }), [640, 448]);
+  const restored = { width: 768, height: 512, fromLoad: true };
+  assert.deepEqual(startSizeAfterPick(restored, restored, null, DEFAULT_RESOLUTION), { width: 1024, height: 1024, fromLoad: false });
 });
