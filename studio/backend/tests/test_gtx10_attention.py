@@ -174,8 +174,33 @@ def test_a_call_on_another_card_reaches_torch_untouched(monkeypatch):
     seen = []
     G.wrap(lambda *a, **kw: seen.append((a, kw)))(q, k, v, dropout_p = 0.0)
     ((a, kw),) = seen
-    assert a[0] is q and a[1] is k and a[2] is v and a[3:] == (None, 0.0)
-    assert kw == {"is_causal": False}
+    assert a[0] is q and a[1] is k and a[2] is v and len(a) == 3
+    assert kw == {"attn_mask": None, "dropout_p": 0.0, "is_causal": False}
+
+
+@pytest.mark.parametrize("half", [False, True])
+def test_chunked_vae_attention_still_sees_the_call(monkeypatch, half):
+    from core.inference import diffusion_vae_attn_chunked as chunked
+
+    monkeypatch.setattr(chunked, "fused_sdpa_available", lambda *qkv: False)
+    monkeypatch.setattr(G, "_in_half", lambda *qkv: half)
+    monkeypatch.setattr(F, "scaled_dot_product_attention", G.wrap(STOCK))
+    q, k, v = _qkv(heads = 1)
+    with chunked.chunked_attention_mode(budget = 1) as mode:
+        got = F.scaled_dot_product_attention(q, k, v, attn_mask = None, dropout_p = 0.0)
+    assert mode.chunked == 1
+    assert torch.allclose(got.float(), STOCK(q.float(), k.float(), v.float()), atol = 2e-3)
+
+
+def test_out_of_memory_in_a_slice_reaches_the_caller(monkeypatch):
+    monkeypatch.setattr(G, "_in_half", lambda *qkv: True)
+    monkeypatch.setattr(G, "SLICE_BYTES", 1)
+
+    def full(*args, **kwargs):
+        raise torch.OutOfMemoryError("CUDA out of memory")
+
+    with pytest.raises(torch.OutOfMemoryError):
+        G.wrap(full)(*_qkv())
 
 
 def test_a_compiled_model_on_a_newer_card_sees_only_torch(monkeypatch):

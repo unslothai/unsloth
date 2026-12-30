@@ -48,26 +48,26 @@ def _in_half(query: Any, key: Any, value: Any) -> bool:
     return _slow_half(query.device.index)
 
 
-def _in_float32(stock: Any, q: Any, k: Any, v: Any, mask: Any, dropout: float, kwargs: dict) -> Any:
+def _in_float32(stock: Any, q: Any, k: Any, v: Any, kwargs: dict) -> Any:
     import torch
 
+    mask = kwargs["attn_mask"]
     if mask is not None and mask.is_floating_point():
-        mask = mask.float()
+        mask = kwargs["attn_mask"] = mask.float()
     heads = q.shape[1] if q.dim() == k.dim() == v.dim() == 4 else 0
     at_once = 0
     if heads and q.shape[:2] == k.shape[:2] == v.shape[:2]:
         one = 4 * (q[:, 0].numel() + k[:, 0].numel() + 2 * v[:, 0].numel())
         at_once = max(1, SLICE_BYTES // max(1, one))
     if not at_once or at_once >= heads:
-        return stock(q.float(), k.float(), v.float(), mask, dropout, **kwargs).to(torch.float16)
+        return stock(q.float(), k.float(), v.float(), **kwargs).to(torch.float16)
     out = q.new_empty((*q.shape[:-1], v.shape[-1]), dtype = torch.float16)
     per_head = mask is not None and mask.dim() >= 3 and mask.shape[-3] > 1
     for start in range(0, heads, at_once):
         part = slice(start, start + at_once)
-        few = mask[..., part, :, :] if per_head else mask
-        out[:, part] = stock(
-            q[:, part].float(), k[:, part].float(), v[:, part].float(), few, dropout, **kwargs
-        )
+        if per_head:
+            kwargs["attn_mask"] = mask[..., part, :, :]
+        out[:, part] = stock(q[:, part].float(), k[:, part].float(), v[:, part].float(), **kwargs)
     return out
 
 
@@ -84,13 +84,14 @@ def wrap(stock: Any) -> Any:
     ) -> Any:
         import torch
 
-        kwargs["is_causal"] = is_causal
+        # By name, as callers do: Studio's chunked VAE attention leaves a call with a positional dropout alone.
+        kwargs.update(attn_mask = attn_mask, dropout_p = dropout_p, is_causal = is_causal)
         # A compiled model sits on a newer card: torch.compile has no code for this one.
         if torch.compiler.is_dynamo_compiling() or not _in_half(query, key, value):
-            return stock(query, key, value, attn_mask, dropout_p, **kwargs)
+            return stock(query, key, value, **kwargs)
 
         with torch.autocast("cuda", enabled = False):
-            return _in_float32(stock, query, key, value, attn_mask, dropout_p, kwargs)
+            return _in_float32(stock, query, key, value, kwargs)
 
     setattr(scaled_dot_product_attention, _ATTR, True)
     return scaled_dot_product_attention
