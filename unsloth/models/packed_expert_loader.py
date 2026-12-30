@@ -638,7 +638,7 @@ def _mark_cut(module, stack, packed, cut):
 
 
 def _drop_idle_decompress_hook(model):
-    """With nothing left to decompress, newer compressed-tensors' hook still breaks sharded stacks and offloaded layers."""
+    """With nothing left to decompress, newer compressed-tensors' hook still breaks expert parallel's sharded stacks."""
     hook = getattr(model, "ct_decompress_hook", None)
     if hook is None:
         return
@@ -666,6 +666,7 @@ def finalize_packed_experts(model) -> int:
     with torch.no_grad():
         for item in plan:
             _fill(item, shards)
+    _drop_idle_decompress_hook(model)
     # The merge converters were dropped above: a 16-bit export needs them back.
     model._unsloth_per_expert_checkpoint = True
     names = {
@@ -1052,9 +1053,7 @@ def install_packed_expert_loading() -> bool:
         finalize_packed_experts(model)
         drop_expert_join_rules(model, getattr(self, "_unsloth_expert_rules", None))
         self._unsloth_loading_model = None
-        result = after(self, model, **kwargs)
-        _drop_idle_decompress_hook(model)
-        return result
+        return after(self, model, **kwargs)
 
     _process_model_before_weight_loading._unsloth_packed_experts = True
     CompressedTensorsHfQuantizer._process_model_before_weight_loading = (
