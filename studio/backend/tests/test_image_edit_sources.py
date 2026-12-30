@@ -183,7 +183,7 @@ def test_unchanged_areas_follow_the_model_unless_the_request_says(asked, by_mode
     from routes.inference import _snapback_edit
 
     source, edited, url = _drifted_edit()
-    request = SimpleNamespace(snapback = asked, init_image = url)
+    request = SimpleNamespace(snapback = asked, init_image = url, init_has_marks = False)
     result = {"workflow": "edit", "restores_unchanged_areas": by_model}
     out, recorded = _snapback_edit(request, result, edited)
     assert (out.getpixel((480, 480)) == source.getpixel((480, 480))) is restored
@@ -194,7 +194,7 @@ def test_the_model_default_leaves_restyles_other_sizes_and_references_alone():
     from routes.inference import _snapback_edit
 
     _, edited, url = _drifted_edit()
-    request = SimpleNamespace(snapback = None, init_image = url)
+    request = SimpleNamespace(snapback = None, init_image = url, init_has_marks = False)
     edit = {"workflow": "edit", "restores_unchanged_areas": True}
     restyled = Image.new("RGB", (512, 512), (250, 240, 10))
     for result, image in (
@@ -203,6 +203,69 @@ def test_the_model_default_leaves_restyles_other_sizes_and_references_alone():
         ({**edit, "workflow": "reference"}, edited),
     ):
         assert _snapback_edit(request, result, image) == (image, {})
+
+
+def _png_url(image):
+    raw = io.BytesIO()
+    image.save(raw, "PNG")
+    return "data:image/png;base64," + base64.b64encode(raw.getvalue()).decode()
+
+
+@pytest.mark.parametrize("from_gallery", [True, False])
+@pytest.mark.parametrize("by_model", [True, False])
+@pytest.mark.parametrize("clear", [True, False])
+def test_marks_the_model_copied_are_taken_out_of_the_result(
+    tmp_path, monkeypatch, from_gallery, by_model, clear
+):
+    from core.inference import image_gallery
+    from routes.inference import _snapback_edit
+
+    source = Image.new("RGBA", (512, 512), (90, 140, 200, 255))
+    if clear:
+        source.paste((0, 0, 0, 0), (300, 300, 512, 512))
+    marked = Image.new("RGB", source.size, "white")
+    marked.paste(source, mask = source)
+    clean = marked.copy()
+    ImageDraw.Draw(marked).ellipse((60, 60, 240, 240), outline = (255, 32, 32), width = 8)
+    # The model drew the new thing, kept the ring, and drifted a little.
+    edited = Image.eval(marked, lambda v: max(0, v - 4))
+    ImageDraw.Draw(edited).ellipse((110, 110, 190, 190), fill = (250, 220, 40))
+    kept = tmp_path / "kept.png"
+    source.save(kept)
+    monkeypatch.setattr(image_gallery, "owned_image_path", lambda _id: kept)
+    request = SimpleNamespace(
+        snapback = None,
+        init_image = _png_url(marked),
+        init_has_marks = True,
+        source_image_id = "kept" if from_gallery else None,
+        source_image = None if from_gallery else _png_url(source),
+    )
+    out, _ = _snapback_edit(
+        request, {"workflow": "edit", "restores_unchanged_areas": by_model}, edited
+    )
+    ring = zip(out.getpixel((150, 64)), clean.getpixel((150, 64)))
+    assert all(abs(got - want) <= 3 for got, want in ring)
+    red, green, blue = out.getpixel((150, 150))
+    assert red > 200 and green > 180 and blue < 90
+    assert (out.getpixel((480, 480)) == clean.getpixel((480, 480))) is by_model
+
+
+def test_a_marked_edit_without_its_clean_picture_is_kept_as_drawn(monkeypatch):
+    from core.inference import image_gallery
+    from routes.inference import _snapback_edit
+
+    source, edited, url = _drifted_edit()
+    monkeypatch.setattr(image_gallery, "owned_image_path", lambda _id: None)
+    request = SimpleNamespace(
+        snapback = False,
+        init_image = url,
+        init_has_marks = True,
+        source_image_id = "gone",
+        source_image = None,
+    )
+    assert _snapback_edit(request, {"workflow": "edit"}, edited) == (edited, {})
+    smaller = source.resize((256, 256))
+    assert image_snapback.without_marks(edited, source, smaller) is edited
 
 
 def test_an_edit_too_faint_to_tell_from_drift_is_kept():

@@ -243,6 +243,7 @@ export interface DiffusionGenerateRequest {
   prompt: string;
   saved_prompt?: string;
   source_image?: string;
+  init_has_marks?: boolean;
   temporary_chat?: string;
   unfinished?: string;
   live_preview?: boolean;

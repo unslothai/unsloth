@@ -9,6 +9,8 @@ CHANGE_THRESHOLD = 15.0
 BLUR = 8.0
 FEATHER = 60
 MAX_ASPECT_DRIFT = 0.02
+MARK_DIFFERENCE = 8.0
+MARK_COPIED = 40.0
 
 
 def _same_shape(a: tuple[int, int], b: tuple[int, int]) -> bool:
@@ -76,6 +78,30 @@ def _to_rgb(lab: Any) -> Any:
     return (
         np.where(linear <= 0.0031308, linear * 12.92, 1.055 * linear ** (1 / 2.4) - 0.055) * 255.0
     )
+
+
+def without_marks(output: Any, marked: Any, clean: Any) -> Any:
+    """`output` with the clean pixels wherever it copied a note drawn on `marked`."""
+    import numpy as np
+    from PIL import Image, ImageFilter
+
+    if output.size != marked.size or output.size != clean.size:
+        return output
+    out, noted, own = (np.asarray(im.convert("RGB"), np.float32) for im in (output, marked, clean))
+    note = np.abs(noted - own)
+    left = np.abs(out - noted).mean(-1)
+    copied = (
+        (note.max(-1) > MARK_DIFFERENCE)
+        & (_blurred(left, 1.0) < MARK_COPIED)
+        & (left < note.mean(-1))
+    )
+    if not copied.any():
+        return output
+    # Wider than the mark itself: its softened edge is not an exact copy.
+    cover = Image.fromarray((copied * 255).astype(np.uint8)).filter(ImageFilter.MaxFilter(9))
+    result = output.convert("RGB")
+    result.paste(clean.convert("RGB"), mask = cover)
+    return result
 
 
 def apply(output: Any, reference: Any) -> Any:

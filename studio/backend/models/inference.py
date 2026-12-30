@@ -6164,6 +6164,11 @@ class DiffusionGenerateRequest(BaseModel):
         description = "The picture before notes were drawn on it or its canvas was enlarged, kept as the original "
         "when init_image is not it. Unused with source_image_id.",
     )
+    init_has_marks: bool = Field(
+        False,
+        description = "init_image is the picture in source_image_id or source_image with notes drawn on it. Marks "
+        "the model copies into its result are replaced with that picture's own pixels.",
+    )
     temporary_chat: Optional[str] = Field(
         None,
         max_length = 128,
