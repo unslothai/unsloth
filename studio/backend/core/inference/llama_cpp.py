@@ -36101,6 +36101,7 @@ class LlamaCppBackend:
         shared_gpu_ids: Iterable[int] = (),
         integrated_gpu_ids: Iterable[int] = (),
     ) -> tuple[Optional[list[str]], str]:
+        """(argv that fits, notice) or (None, advice); commit_gap_mib: free card memory the rows lack."""
         room = self._windows_commit_room_mib()
         raw = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"}))
         if room is None or not str(raw or "").isdigit():
@@ -36211,10 +36212,12 @@ class LlamaCppBackend:
             steps.append((mapped, mapped_env, _COMMIT_MAPPED_NOTE))
             if q8:
                 steps.append(([*mapped, *q8], mapped_env, _COMMIT_MAPPED_NOTE + q8_note))
+        # Beside another model the refusal stands: the load loop frees that model, which can keep the settings.
         if self._other_servers_running():
             steps = []
 
         def step_for(size: Sequence[str], refused: bool) -> Optional[tuple]:
+            """The first step that fits; one that drops the user's load mode is tried only where the load is refused."""
             for argv, argv_env, notice in steps:
                 if (refused or argv_env is env) and fits([*argv, *size], argv_env):
                     return argv, argv_env, notice
@@ -36260,6 +36263,7 @@ class LlamaCppBackend:
             for p, e in ((price(argv, e, whole), e) for argv, e in launches)
             if p and in_ram(p)
         ]
+        # A larger page file leaves nothing to map, unless the RAM is what refuses the launch.
         sizes = [n for n, unmapped in sizes if unmapped] or [n for n, _ in sizes]
         need = min(sizes, default = room)
         if need > room:
@@ -45859,6 +45863,7 @@ class LlamaCppBackend:
             return True
         if _WINDOWS_COMMIT_TEXT_RE.search(output):
             return True
+        # The plan already needed more than there is; an allocation of known size is judged by the commit seen.
         planned_over = bool(commit_note) and (
             commit_low_mib is None or not _failed_alloc_mib(output)
         )
@@ -66746,6 +66751,7 @@ class LlamaCppBackend:
                     self._last_load_warning = (
                         f"{self._last_load_warning or ''}{_as_auto.load_note}".strip()
                     )
+                # From the intent: a trial of Auto's launch leaves the user's context out of the plan.
                 _typed_ctx = parse_ctx_override(intent.extra_args) or intent.n_ctx or 0
                 # An auto-derived context already has its own reserve: only a refusal changes it.
                 _own_ctx = (
