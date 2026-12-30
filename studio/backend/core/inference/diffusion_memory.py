@@ -11683,6 +11683,8 @@ def _video_late_prefix(
 
 # "0": a streamed video denoiser too big to pin whole pins nothing, so every step reads it through its file mapping.
 VIDEO_LATE_DENOISER_PIN_ENV = "UNSLOTH_VIDEO_LATE_DENOISER_PIN"
+# Left free beside the usual reserve: the prompt encode and the clip took 2.5 GB after the pin (LTX-2.5, 16 GB of RAM).
+_VIDEO_SHARE_SPARE_MIB = 1024
 
 
 def _late_encoder_pin_cap(
@@ -11725,13 +11727,14 @@ def _late_image_encoder_pin_cap(
     pipe: Any,
     module: Any,
     device: Any = None,
+    spare_mib: int = 0,
 ) -> Callable[[], int]:
     """Trim the heap first so the dropped denoiser host copy counts as free."""
     late = _late_encoder_pin_cap(pipe, module, device)
 
     def cap() -> int:
         trim_host_heap_after_load(None)
-        return max(0, late() - (_first_render_reserve_mib(pipe) << 20))
+        return max(0, late() - ((_first_render_reserve_mib(pipe) + spare_mib) << 20))
 
     return cap
 
@@ -11784,7 +11787,9 @@ def _defer_late_denoiser_pin(
                 device,
                 logger,
                 fast = True,
-                byte_cap = _late_image_encoder_pin_cap(pipe, module, device),
+                byte_cap = _late_image_encoder_pin_cap(
+                    pipe, module, device, _VIDEO_SHARE_SPARE_MIB if from_last else 0
+                ),
                 skip_resident = True,
                 evicted_mib = (lambda: getattr(pipe, _ENCODE_SURPLUS_ATTR, 0))
                 if _pins_int8_later(module)
@@ -14764,7 +14769,9 @@ def _apply_streaming_offload(
                     onload,
                     logger,
                     fast = True,
-                    byte_cap = _late_image_encoder_pin_cap(pipe, module, onload),
+                    byte_cap = _late_image_encoder_pin_cap(
+                        pipe, module, onload, _VIDEO_SHARE_SPARE_MIB if late_video_dits else 0
+                    ),
                 )
             elif enc_defer and kwargs.get("use_stream") and kwargs.get("low_cpu_mem_usage"):
                 if pin:

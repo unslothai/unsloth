@@ -63,6 +63,21 @@ def test_a_denoiser_too_big_to_pin_whole_pins_its_last_blocks_before_the_encoder
     assert callable(kwargs["byte_cap"]) and kwargs["from_last"] is True
 
 
+def test_the_locked_share_leaves_2_gb_for_a_clip(plan, monkeypatch):
+    """LTX-2.5 Q4 on a PC with 16 GB of RAM: 9,830 MiB were free when the pin started, and the encode and the clip took
+    2,496 MiB more. A share up to the reserve left 1,804 MiB."""
+    free, clip = 9830, 2496
+    (dit, dit_kw), (te, te_kw) = plan(10)
+    assert (dit, te) == ("dit", "te")
+    monkeypatch.setattr(dm, "_pin_budget_mib", lambda *a, **k: free - 4096)
+    locked = dit_kw["byte_cap"]() / _MIB
+    assert free - locked - clip >= 2048 + 512
+    assert locked >= 4096  # still most of what the steps stream
+    # The encoder's prefix does not take what the denoiser left.
+    monkeypatch.setattr(dm, "_pin_budget_mib", lambda *a, **k: int(free - 4096 - locked))
+    assert te_kw["byte_cap"]() == 0
+
+
 @pytest.mark.parametrize("dtype", ["float8_e4m3fn", "bfloat16", "float16"])
 def test_fp8_and_16_bit_files_follow_the_same_rule(monkeypatch, dtype):
     """Plain tensors, priced by their real size: 1 or 2 bytes per weight."""
@@ -219,13 +234,15 @@ def test_the_free_ram_goes_to_the_blocks_later_clips_stream(monkeypatch):
     monkeypatch.setattr(dm, "_background_slab_pins", lambda: False)
     monkeypatch.setattr(dm, "_PARTIAL_PIN_MIN_MIB", 1)
     monkeypatch.setattr(dm, "trim_host_heap_after_load", lambda *a, **k: None)
-    monkeypatch.setattr(dm, "_pin_budget_mib", lambda: 10 - sum(held) // _MIB)
+    budget = 10 + dm._VIDEO_SHARE_SPARE_MIB
+    monkeypatch.setattr(dm, "_pin_budget_mib", lambda: budget - sum(held) // _MIB)
     dit, te = torch.nn.Module(), torch.nn.Module()
     groups = {id(dit): _groups(4), id(te): _groups(4)}
     monkeypatch.setattr(dm, "_offload_groups", lambda module: list(groups[id(module)]))
     pipe, cpu = types.SimpleNamespace(), torch.device("cpu")
     assert dm._defer_late_denoiser_pin(pipe, dit, cpu, None, from_last = True)
-    dm._defer_pinning(pipe, te, cpu, None, byte_cap = dm._late_image_encoder_pin_cap(pipe, te, cpu))
+    cap = dm._late_image_encoder_pin_cap(pipe, te, cpu, dm._VIDEO_SHARE_SPARE_MIB)
+    dm._defer_pinning(pipe, te, cpu, None, byte_cap = cap)
     denoiser, encoder = getattr(pipe, dm._PENDING_PINS_ATTR)
     encoder.start()
     assert encoder.join(30)
