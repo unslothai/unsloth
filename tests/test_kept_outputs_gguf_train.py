@@ -182,7 +182,7 @@ def fresh_state(monkeypatch):
     KO.reset_kept_outputs()
 
 
-def test_only_training_steps_of_offloaded_models_keep(fresh_state, monkeypatch, tmp_path):
+def test_only_training_steps_of_offloaded_or_packed_models_keep(fresh_state, monkeypatch, tmp_path):
     from transformers import LlamaConfig, LlamaForCausalLM, Trainer, TrainingArguments
 
     _utils.patch_gradient_accumulation_fix(Trainer)
@@ -196,8 +196,11 @@ def test_only_training_steps_of_offloaded_models_keep(fresh_state, monkeypatch, 
     )
     seen = []
 
-    def train(swap, fail = False):
+    def train(swap, fail = False, packed = False):
         model = LlamaForCausalLM(config)
+        if packed:
+            model.frozen = torch.nn.Parameter(torch.zeros(8), requires_grad = False)
+            model.frozen.packed_format = "gguf"
         if swap is not None:
             model._unsloth_block_swap = swap
 
@@ -231,6 +234,11 @@ def test_only_training_steps_of_offloaded_models_keep(fresh_state, monkeypatch, 
     assert train(swap) == {True} and KO._STATE.steps == 3
     assert train(swap, fail = True) == {True}
     assert train(None) == {False} and KO._STATE.steps == 0
+    monkeypatch.setattr(KO, "LINEARS", [False])  # no layer was ever offloaded
+    assert train(None, packed = True) == {True} and KO._STATE.steps == 3
+    monkeypatch.setenv("UNSLOTH_GC_KEEP_OUTPUTS", "0")
+    assert train(None, packed = True) == {False} and KO._STATE.steps == 0
+    monkeypatch.setenv("UNSLOTH_GC_KEEP_OUTPUTS", "1")
     monkeypatch.setattr(dequant_cache, "_KEPT", None)
     assert train(_Swap()) == {False}
 
