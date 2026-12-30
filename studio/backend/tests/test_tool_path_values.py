@@ -376,6 +376,24 @@ def test_map_stops_at_the_shortest_input(modes):
     assert _host_path_operands("python", code) == []
 
 
+def test_known_argument_does_not_override_a_later_mixed_argument():
+    code = (
+        f"def first(xs): return xs[0]\npaths = ['{_A}', '{_B}']\n"
+        "print(first(paths))\nopen(first(sorted(paths, reverse=True)), 'w')"
+    )
+    assert set(_host_path_operands("python", code)) == {(_A, False), (_B, False), ("/**", False)}
+
+
+def test_sorted_paths_do_not_use_string_order():
+    a, b = "/media/data/a/item", "/media/data/a-1/item"
+    code = (
+        f"from pathlib import Path\npaths = [Path('{a}'), Path('{b}')]\nopen(sorted(paths)[0], 'w')"
+    )
+    assert set(_host_path_operands("python", code)) == {(a, False), (b, False), ("/**", False)}
+    strings = f"paths = ['{a}', '{b}']\nopen(sorted(paths)[0], 'w')"
+    assert _host_path_operands("python", strings) == [(b, True)]
+
+
 def test_ambiguous_instance_paths_do_not_get_write_access():
     code = (
         "class Notes:\n    def __init__(self, path): self.path = path\n"

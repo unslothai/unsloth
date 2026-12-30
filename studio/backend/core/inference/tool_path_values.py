@@ -54,6 +54,15 @@ class _Maybe(str):
     __slots__ = ()
 
 
+class _PathText(str):
+    __slots__ = ()
+
+
+def _identity(value):
+    # Tuple and str equality alone erase ordering and uncertainty markers.
+    return type(value), tuple(map(_identity, value)) if isinstance(value, tuple) else value
+
+
 class _Scope:
     def __init__(self, node, outer):
         self.node = node
@@ -70,7 +79,7 @@ class _Scope:
         # name -> {what filled it: (position, values)}. Names filled together have lists that line up.
         self.held: dict = {}
         self.defaults: dict = {}
-        self.rows: dict = {}
+        self.rows: list = []
         self.readers: dict = {}
         self.steps: list = []
         # Outermost only: the stretches in which a later value reaches an earlier line.
@@ -117,7 +126,7 @@ def _is_maybe(value) -> bool:
 
 
 def _is_text(items) -> bool:
-    return bool(items) and all(isinstance(item, str) for item in items)
+    return bool(items) and all(type(item) is str for item in items)
 
 
 def _placed(value) -> tuple:
@@ -244,6 +253,7 @@ def _literal_call(node) -> bool:
 class _Values:
     def __init__(self, tree, ctors, joins, aliases):
         self._ctors, self._joins = ctors, joins
+        self._path_objects = ctors | {"joinpath"}
         self._aliases = aliases
         self._folds = frozenset(
             (*ctors, *joins, "join", "joinpath", "format", "glob", "rglob", "iglob")
@@ -449,7 +459,10 @@ class _Values:
         if len(values) > 3 * _MAX_VALUES:
             values = self._kept(values)
         held = scope.held.setdefault(name, {})
-        if held.get(source) != (at, values):
+        previous = held.get(source)
+        if previous != (at, values) or any(
+            _identity(a) != _identity(b) for a, b in zip(previous[1], values) if a is not b
+        ):
             held[source] = at, values
             self._waiting.update(scope.readers.get(name, {}))
 
@@ -759,6 +772,12 @@ class _Values:
             else:
                 stack.extend(ast.iter_child_nodes(part))
         self._folded_from[node] = tuple(pieces)
+        path_object = (
+            isinstance(node, ast.Call)
+            and _name_of(node.func) in self._path_objects
+            or isinstance(node, ast.BinOp)
+            and isinstance(node.op, ast.Div)
+        )
         out: list = []
         for row in _rows(self._combine_loops(pieces, scope).values()) or [()]:
             known = {id(part): text for part, text in zip(pieces, row) if text is not None}
@@ -767,6 +786,8 @@ class _Values:
             except Exception:  # noqa: BLE001 - folding is best effort
                 text = None
             whole = text and "\x00" not in text and "\x02" not in text
+            if whole and path_object:
+                text = _PathText(text)
             text = _maybe(text) if any(map(_is_maybe, row)) else text
             out.append(text if whole and len(text) <= _MAX_TEXT_CHARS else None)
         return out
@@ -872,9 +893,10 @@ class _Values:
             ]
             names.append(spec.kwarg.arg)
         sent = _rows([given.get(name, []) for name in names]) or [(None,) * len(names)]
-        rows = self._kept(dict.fromkeys([*callee.rows, *sent]))
-        callee.rows = {row: index for index, row in enumerate(rows)}
-        self._sent[id(node), callee] = [callee.rows.get(row) for row in sent]
+        unique = {_identity(row): row for row in itertools.chain(callee.rows, sent)}
+        rows = callee.rows = self._kept(unique.values())
+        indices = {_identity(row): index for index, row in enumerate(rows)}
+        self._sent[id(node), callee] = [indices.get(_identity(row)) for row in sent]
         if callee not in self._run:
             self._run[callee] = self._waiting[callee] = None
         for index, name in enumerate(names):
@@ -938,7 +960,7 @@ class _Values:
             columns[at] = ["w"]
         elif at:
             columns[at] = [str(mode) if isinstance(mode, str) else mode for mode in columns[at]]
-        for row in dict.fromkeys(_rows(columns)):
+        for row in {_identity(row): row for row in _rows(columns)}.values():
             if not any(map(_names_a_path, row)):
                 continue
             if not sure or _is_maybe(row):
