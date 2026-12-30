@@ -188,7 +188,9 @@ class _Walk:
                 )
                 (handed if sure else unsure).append(_with_values(node, row))
         if self.partial:
-            texts = [n.value for n in ast.walk(self.tree) if isinstance(n, ast.Constant)]
+            texts = [
+                self._on_Constant(n) for n in ast.walk(self.tree) if isinstance(n, ast.Constant)
+            ]
             texts = (
                 t for t in texts if isinstance(t, str) and "\n" not in t and self._rank(t) == 0
             )

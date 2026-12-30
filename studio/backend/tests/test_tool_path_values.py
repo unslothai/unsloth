@@ -425,8 +425,9 @@ def test_a_script_it_cannot_finish_asks_for_the_paths_it_names(monkeypatch, cut)
     else:
         monkeypatch.setattr(tool_path_values._Walk, "_on_BinOp", lambda *_args: 1 / 0)
     code = f"p = 'a' + 'b'\ndef read(p): open(p)\nread('{_FILE}' + '')"
-    assert _host_path_operands("python", code) == [(_FILE, False)]
-    assert _host_path_operands("python", code.replace(_FILE, "notes.txt")) == []
+    for script in (code, code.replace(f"'{_FILE}' + ''", f"b'{_FILE}' + b''")):
+        assert _host_path_operands("python", script) == [(_FILE, False)]
+        assert _host_path_operands("python", script.replace(_FILE, "notes.txt")) == []
 
 
 def test_python_run_from_the_terminal_asks_too():
