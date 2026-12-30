@@ -3882,6 +3882,8 @@ def _tp_lora_first(self, base, W, x, bias, rows):
         not _TP_LORA_FIRST
         or not getattr(utils, "LORA_FUSED_PASSES", True)
         or lora_A is None
+        or base._modules.get("weight_fake_quantizer")
+        is not None  # QAT: PEFT's order on one GPU too
         or getattr(self, "disable_adapters", True)
         or getattr(self, "merged", False)
         or x.dim() < 2
@@ -3903,6 +3905,7 @@ def _tp_lora_first(self, base, W, x, bias, rows):
     local, packed = _local_base(base), False
     if local is not None:
         packed = True
+        local.training = self.training  # GGUF picks its kernels by it
         add = getattr(local, "_unsloth_lora_add", None)
         add = None if add is None else add(x2)
     elif "_unsloth_tp_packed4" in base.__dict__:

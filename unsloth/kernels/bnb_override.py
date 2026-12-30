@@ -94,7 +94,9 @@ def _traced_weight(weight, quant_state, dtype):
     """Checkpoint only dequantize: F.linear would redo matmul; avoids AOTAutogradCache bypass."""
 
     def dequantize(weight):
-        return _U.fast_dequantize(weight, quant_state, dtype = dtype)
+        return _decode(
+            weight, quant_state, dtype
+        )  # cast in here, or backward keeps the 16-bit weight
 
     # Looked up at call time: Unsloth's gradient checkpointing replaces this object.
     return torch.utils.checkpoint.checkpoint(dequantize, weight, use_reentrant = False)
@@ -327,7 +329,8 @@ def _nf4_lora_add(self, x):
         weight = _float_packed_as_uint8(weight)
     compiling = torch.compiler.is_compiling()
     if (
-        not self.compute_type_is_set
+        _LINEAR == "0"  # tensor parallel calls this without the installed method
+        or not self.compute_type_is_set
         or weight.device != x.device
         or (compiling and not (_TRACE and _CACHEABLE))
         or not _eligible(self, x, weight, quant_state, True)
@@ -344,8 +347,7 @@ def _nf4_lora_add(self, x):
 
     def add(delta):
         if compiling:
-            W = _traced_weight(weight, quant_state, x.dtype)
-            return torch.addmm(delta, x, (W if W.dtype is x.dtype else W.to(x.dtype)).t())
+            return torch.addmm(delta, x, _traced_weight(weight, quant_state, x.dtype).t())
         if torch.is_grad_enabled() and (x.requires_grad or delta.requires_grad):
             return _apply(_NF4LinearAdd, delta, x, weight, quant_state)
         return delta.addmm_(x, _decode(weight, quant_state, x.dtype).t())
