@@ -49,6 +49,7 @@ import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
 import { usePlatformStore } from "@/config/env";
 import {
+  EnginesInViewContext,
   NumericValueInput,
   fetchTemplateReasoningSupport,
   isServedByLlamaCpp,
@@ -1759,6 +1760,7 @@ export function ChatSettingsPanel({
   }
 
   const aside = (
+    <EnginesInViewContext.Provider value={open}>
     <aside
       ref={asideRef}
       data-tour="chat-settings"
@@ -1846,6 +1848,7 @@ export function ChatSettingsPanel({
         {settingsContent}
       </div>
     </aside>
+    </EnginesInViewContext.Provider>
   );
   return dockSlot ? createPortal(aside, dockSlot) : aside;
 }
