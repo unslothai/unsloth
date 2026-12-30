@@ -20,7 +20,8 @@ import { sizeLimitsFrom } from "../image-size";
 import { type ConnectedImageModel, connectedConditioning, connectedModelId } from "../lib/connected-models";
 import { type EditDownload, useEditDownload } from "./edit-download";
 
-export type EditModel ={ id: string; also?: string; label: string; detail: string | null } & (
+/** `also`: its other name, the repository or the folder on disk. */
+export type EditModel = { id: string; also?: string; label: string; detail: string | null } & (
   | { kind: "loaded"; status: DiffusionStatus }
   | { kind: "downloaded"; source: ChatImageModel }
   | { kind: "connected"; source: ConnectedImageModel }
