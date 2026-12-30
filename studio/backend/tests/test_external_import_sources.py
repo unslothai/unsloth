@@ -1536,6 +1536,7 @@ def test_unsloth_import_keeps_plots_beyond_the_file_card_limit(other, monkeypatc
 @pytest.mark.parametrize("kind", ["image", "video"])
 def test_unsloth_import_keeps_generated_media(other, monkeypatch, kind):
     from core import library
+    from core.backup import contents
     from core.inference import tools
 
     name = library.chat_copy_name(kind, "0123abcd99")
@@ -1554,6 +1555,11 @@ def test_unsloth_import_keeps_generated_media(other, monkeypatch, kind):
     tid = thread_id_for(unsloth.SOURCE, "t1")
     session = studio_db.list_chat_messages(tid)[-1]["content"][0]["result"]["sessionId"]
     assert (Path(tools.reply_workdir(session)) / name).read_bytes() == b"media"
+    workspace = Path(tools.managed_workdir(tid)) / "workspace-0123456789ab"
+    workspace.mkdir()
+    (workspace / name).write_bytes(b"media")
+    assert len(list(contents._chat_files("", True))) == 2
+    assert not list(contents._chat_files("", False))
 
 
 @pytest.mark.parametrize("kind", ["relative", "route", "query", "angle", "reference"])
@@ -1611,7 +1617,8 @@ def test_unsloth_import_keeps_a_link_without_its_original_tool_call(other, monke
     assert studio_db.sandbox_is_referenced_elsewhere(tid)
 
 
-def test_unsloth_import_does_not_link_an_older_file_after_its_reply_is_deleted(other, monkeypatch):
+@pytest.mark.parametrize("case", ["deleted", "unlisted"])
+def test_unsloth_import_links_the_latest_version_of_a_file(other, monkeypatch, case):
     from core.inference import tools
 
     folder = other / "sandbox" / "t2"
@@ -1632,11 +1639,16 @@ def test_unsloth_import_does_not_link_an_older_file_after_its_reply_is_deleted(o
         result = {"sessionId": "t2", "files": [{"name": "report.csv"}]}
         call = {"type": "tool-call", "toolCallId": f"c{n}", "toolName": "python", "result": result}
         rows = reply(n, [call])
-    studio_db.sync_chat_messages(tid, rows[:-1], prune_missing = True)
+    if case == "deleted":
+        studio_db.sync_chat_messages(tid, rows[:-1], prune_missing = True)
+    else:
+        # The file cards of a reply are capped, so only its link may name a rewritten file.
+        (folder / "report.csv").write_bytes(b"third")
     session = reply(5, _text("[report](report.csv)"))[-1]["metadata"]["responseDetails"][
         "sessionId"
     ]
-    assert (Path(tools.reply_workdir(session)) / "report.csv").read_bytes() == b"second"
+    latest = (folder / "report.csv").read_bytes()
+    assert (Path(tools.reply_workdir(session)) / "report.csv").read_bytes() == latest
 
 
 @pytest.mark.parametrize("case", ["same", "cleared", "parent", "directory", "streaming"])

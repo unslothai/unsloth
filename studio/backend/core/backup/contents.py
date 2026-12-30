@@ -275,9 +275,11 @@ def chat_file_filter(include_media: bool) -> Callable[[Path, str], bool]:
         left_out += [library.chat_copy_name(kind, "?" * 8) for kind in ("image", "video")]
 
     def include(folder: Path, relative: str) -> bool:
+        # Imported chats keep each version of their files in a workspace of its own.
+        own = re.sub(r"^workspace-[0-9a-f]{12}/", "", relative)
         return (
             not is_generated_name(os.path.basename(relative))
-            and not any(fnmatchcase(relative, name) for name in left_out)
+            and not any(fnmatchcase(own, name) for name in left_out)
             and is_plain_name(relative)
             and not installed(folder, (folder / relative).parent)
         )

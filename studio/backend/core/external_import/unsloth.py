@@ -578,6 +578,7 @@ def _copy_chat_files(
     projects = {}
     prefix = tools.project_session_id("")
     files: dict[str, set[str]] = {}
+    written: dict[str, set[str]] = {}
     refs: dict[str, list[dict]] = {}
 
     previous = {}
@@ -585,14 +586,9 @@ def _copy_chat_files(
     local_refs = set()
     if stored:
         by_id = {message["id"]: message for message in stored}
-        new = {message["id"] for message in messages}
         for message in original:
             saved = by_id.get(message["id"])
             if not saved:
-                # A reply deleted here may have held the latest version, so copy its files again.
-                if message["id"] not in new:
-                    for _, result, names, _ in _file_refs(message, session_id):
-                        used.get(result["sessionId"], set()).difference_update(names)
                 continue
             local = {}
             for i, ref, _, _ in _file_refs(saved):
@@ -656,12 +652,12 @@ def _copy_chat_files(
                 continue
             old = remap(result, fallback)
             if old:
-                if index is None:
-                    names -= used.get(old, set())
-                elif settled and names:
-                    late_details = late_details or _add_response_details(message, old)
-                    if late_details:
-                        refs[old].append(late_details)
+                if index is not None:
+                    written.setdefault(old, set()).update(names)
+                    if settled and names:
+                        late_details = late_details or _add_response_details(message, old)
+                        if late_details:
+                            refs[old].append(late_details)
                 files.setdefault(old, set()).update(names)
             elif "sessionId" not in result:
                 summary.missing_documents.extend(sorted(names))
@@ -669,6 +665,13 @@ def _copy_chat_files(
         downloads = files.get(old, set())
         target = destination(old)
         carry = {}
+        if only_linked := (downloads - written.get(old, set())) & used.get(old, set()):
+            local = Path(tools.reply_workdir(target))
+            downloads -= {
+                name
+                for name in only_linked
+                if not _newer_in_source(db, old, projects.get(old), session_id, name, local / name)
+            }
         if downloads:
             folder = Path(tools.reply_workdir(target))
             if folder.exists() and any(_file_conflict(folder, name) for name in downloads):
@@ -748,6 +751,49 @@ def _download_source(home: Path, folder: Path, versions: dict, name: str):
         return io.BytesIO(data)
 
 
+def _download_folder(db: Path, session_id: str, project: Optional[dict]) -> tuple[Path, Path]:
+    from core.backup import contents
+    from core.inference import tools
+
+    home = db.parent.resolve()
+    owner, workspace = studio_db.split_import_session(session_id)
+    folder = home / contents.CHAT_FILES / tools._sandbox_name(owner) / workspace
+    if project:
+        # Never follow paths supplied by its database.
+        root = project["rootPath"]
+        leaf = PureWindowsPath(root).name if isinstance(root, str) else ""
+        if contents.is_plain_name(leaf):
+            managed = home / "Projects" / leaf / "sandbox"
+            if managed.is_dir():
+                folder = managed
+    if folder.resolve() != folder:
+        raise OSError("Linked chat directory")
+    return home, folder
+
+
+def _newer_in_source(
+    db: Path, session_id: str, project: Optional[dict], chat: str, name: str, local: Path
+) -> bool:
+    from core import library
+    try:
+        home, folder = _download_folder(db, session_id, project)
+        versions = _saved_versions(home, folder, project, chat, {name})
+        with (
+            library._open_regular(str(local)) as copy,
+            _download_source(home, folder, versions, name) as source,
+        ):
+            return _sha256(copy) != _sha256(source)
+    except (OSError, RuntimeError, LookupError):
+        return False
+
+
+def _sha256(handle) -> bytes:
+    digest = hashlib.sha256()
+    for chunk in iter(partial(handle.read, 1 << 20), b""):
+        digest.update(chunk)
+    return digest.digest()
+
+
 def _copy_downloads(
     db: Path,
     session_id: str,
@@ -759,24 +805,11 @@ def _copy_downloads(
     summary: ImportSummary,
 ) -> None:
     from core.backup import contents, restore
-    from core.inference import tools
     from core.inference.os_sandbox import TOOL_TEMP_DIRNAME
     from routes.inference import _sandbox_listing_names
 
     try:
-        home = db.parent.resolve()
-        owner, workspace = studio_db.split_import_session(session_id)
-        folder = home / contents.CHAT_FILES / tools._sandbox_name(owner) / workspace
-        if project:
-            # Never follow paths supplied by its database.
-            root = project["rootPath"]
-            leaf = PureWindowsPath(root).name if isinstance(root, str) else ""
-            if contents.is_plain_name(leaf):
-                managed = home / "Projects" / leaf / "sandbox"
-                if managed.is_dir():
-                    folder = managed
-        if folder.resolve() != folder:
-            raise OSError("Linked chat directory")
+        home, folder = _download_folder(db, session_id, project)
         versions = _saved_versions(home, folder, project, chat, files)
         names = {name for name, digest in versions.items() if isinstance(digest, str)}
         if files - names:
