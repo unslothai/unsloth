@@ -46,6 +46,8 @@ def _loads_for_chat(pick: MediaModelPick, workflows: frozenset[str] = DRAWS) -> 
         )
     except Exception:  # noqa: BLE001 -- whatever the loader refuses is not offered
         return False
+    if workflows == EDITS and getattr(family, "layer_count", 0):
+        return False  # it splits a picture into layers, it does not follow an instruction
     return not workflows.isdisjoint(_family_workflows(family))
 
 
