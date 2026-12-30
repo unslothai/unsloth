@@ -227,6 +227,7 @@ from .disk_utils import (
     logical_numel,
     model_16bit_bytes,
 )
+from .out_of_memory import out_of_memory_errors
 
 IS_COLAB_ENVIRONMENT = is_colab_environment()
 IS_KAGGLE_ENVIRONMENT = is_kaggle_environment()
@@ -1092,7 +1093,7 @@ def _merge_lora(
             if A is not None and W.device.type == "cpu" and A.device.type != "cpu":
                 try:
                     return _merge_dense(W.to(A.device), A, B, s, name).to(dtype), bias
-                except torch.cuda.OutOfMemoryError:
+                except out_of_memory_errors():
                     A, B = A.cpu(), B.cpu()
         W = _merge_dense(W, A, B, s, name).to(dtype)
         if stage is not None:
@@ -9523,7 +9524,7 @@ class _CastShardsOnWrite:
             try:
                 narrowed = v.to(dtype = dtype)
                 keep = not bool(torch.isnan(narrowed.sum()))
-            except torch.OutOfMemoryError:
+            except out_of_memory_errors():
                 narrowed, keep = None, False
             if keep:
                 return narrowed.to(device = "cpu")

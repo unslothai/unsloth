@@ -14,6 +14,17 @@ import weakref
 import torch
 
 try:
+    from ..out_of_memory import is_out_of_memory, out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def is_out_of_memory(error):
+        return isinstance(error, torch.cuda.OutOfMemoryError)
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
+try:
     from .._module_walk import modules_with, walk_modules, walk_parameters
 except ImportError:  # loaded by its path, without the package
 
@@ -844,7 +855,7 @@ def generate_with_fallback(
 
     try:
         return attempt(False)
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         graphed = graphs and graphable(model)
         if (
             # Eager: redone only to free kept int8 GGUF LoRA codes.
@@ -2027,10 +2038,8 @@ def decode_step(
             # The warmup may have built LoRA casts or RoPE rows the graph reads.
             state.fingerprint = _fingerprint(model, layers, rope_len)
         except Exception as error:
-            from ..utils.attention_dispatch import _is_out_of_memory
-
             reason = f"capture failed: {type(error).__name__}: {error}"
-            if _is_out_of_memory(error):
+            if is_out_of_memory(error):
                 _wait_for_memory(state, bool(padded))
                 state.eager_steps += 1
             elif padded:

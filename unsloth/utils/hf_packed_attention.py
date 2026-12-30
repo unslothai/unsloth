@@ -13,6 +13,7 @@ import weakref
 import torch
 
 from .flash_impl import active_flash_impl
+from ..out_of_memory import is_out_of_memory, out_of_memory_errors
 
 __all__ = ["enable_hf_packed_attention", "HF_PACKED_ATTENTION_STATS"]
 
@@ -325,7 +326,7 @@ def _efficient_varlen_matches(device, dtype, head_dim, n_heads, n_kv_heads, wind
                 bool((got.float() - want).abs().max() <= 0.02 * want.abs().max() + 1e-3)
                 for got, want in zip(gots, wants)
             )
-        except torch.OutOfMemoryError:
+        except out_of_memory_errors():
             return False  # Not cached: no verdict on the kernel.
         except RuntimeError as exc:
             if _ACCELERATOR_ERROR is not None and isinstance(exc, _ACCELERATOR_ERROR):
@@ -923,7 +924,7 @@ def _sdpa_packed_varlen(
     if efficient:
         try:
             out = _efficient_varlen(query, key, value, cu_seqlens, max_seqlen, scale, window)
-        except torch.OutOfMemoryError:
+        except out_of_memory_errors():
             raise
         except RuntimeError as exc:
             # A CUDA fault is not a refusal: let it surface.
@@ -964,7 +965,7 @@ def _sdpa_packed_varlen(
                     seq_info,
                     groups,
                 )
-        except torch.OutOfMemoryError:
+        except out_of_memory_errors():
             raise
         except RuntimeError as exc:
             if _ACCELERATOR_ERROR is not None and isinstance(exc, _ACCELERATOR_ERROR):
@@ -1158,8 +1159,7 @@ def _varlen_in_graph_probe(device_index, dtype, head_dim, n_heads, n_kv_heads, w
             out.float().sum().backward()
             return _flash_meta_matches(query, key, cu_seqlens, 9, window)
         except Exception as error:
-            from .attention_dispatch import _is_out_of_memory
-            return None if _is_out_of_memory(error) else False
+            return None if is_out_of_memory(error) else False
 
 
 def _flash_meta_matches(
