@@ -315,6 +315,11 @@ test("an amount the passage gives to something else is not cited", () => {
     assert.equal(cited(basic, rejected, text), "", text);
   assert.equal(cited(basic, rejected, "The Basic plan includes 10 seats. " + family, basic), " 【source:3】");
   assert.equal(cited("The Basic plan does not cost $45 per month.", "The Basic plan costs $25 per month. The Family plan does not cost $45 per month."), " 【source:1】");
+  for (const sign of ["<", ">", "~"])
+    assert.equal(
+      cited(`The response latency is ${sign}45 ms.`, "The response latency is 60 ms. The request latency is 45 ms.", "The response latency is 45 ms."),
+      " 【source:1】",
+    );
   const euros = (text: string) => text.replace(/\$(\d+)/g, "$1 €");
   assert.equal(cited(euros(basic), euros(rejected), euros(basic).replace("€", "£")), "");
   assert.equal(cited(euros(basic), euros(rejected), euros(paraphrase)), " 【source:2】");
