@@ -13220,6 +13220,7 @@ _GEMMA12_DRAFT_FLOOR_ENV = "UNSLOTH_GEMMA12_DRAFT_FLOOR"
 _PARK_WIDE_ENV = "UNSLOTH_PARK_WIDER_SHARE"
 # Also where the user chose MTP, its draft length or a micro-batch: the assistant starts with one row per slot there too.
 _GEMMA_CHOSEN_MTP_CTX_ENV = "UNSLOTH_GEMMA_CHOSEN_MTP_CTX"
+_GEMMA_CHOSEN_MTP_NGRAM_CTX_ENV = "UNSLOTH_GEMMA_CHOSEN_MTP_NGRAM_CTX"
 
 
 def _gemma_shared_mtp_n_ubatch(
@@ -60091,7 +60092,16 @@ class LlamaCppBackend:
                         and not getattr(self, "_reserves_micro_batch_outputs", True)
                         and (
                             (_spec_canon_requested == "auto" and spec_draft_n_max is None)
-                            or (_gemma_chosen_ok and _spec_canon_requested == "mtp")
+                            or (
+                                _gemma_chosen_ok
+                                and (
+                                    _spec_canon_requested == "mtp"
+                                    or (
+                                        _spec_canon_requested == "mtp+ngram"
+                                        and _moe_switch(_GEMMA_CHOSEN_MTP_NGRAM_CTX_ENV) != "off"
+                                    )
+                                )
+                            )
                         )
                         and (
                             _mtp_eff_n_max == 2
