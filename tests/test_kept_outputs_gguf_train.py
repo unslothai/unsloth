@@ -196,7 +196,11 @@ def test_only_training_steps_of_offloaded_or_packed_models_keep(fresh_state, mon
     )
     seen = []
 
-    def train(swap, fail = False, packed = False):
+    def train(
+        swap,
+        fail = False,
+        packed = False,
+    ):
         model = LlamaForCausalLM(config)
         if packed:
             model.frozen = torch.nn.Parameter(torch.zeros(8), requires_grad = False)

@@ -8672,7 +8672,6 @@ def _trains_packed_gguf(model):
     known = model.__dict__.get("_unsloth_trains_packed_gguf")
     if known is None:
         from .gguf_packed import UnslothGGUFLinear
-
         known = model.__dict__["_unsloth_trains_packed_gguf"] = any(
             isinstance(m, UnslothGGUFLinear)
             or any(getattr(p, "packed_format", None) == "gguf" for p in m._parameters.values())
