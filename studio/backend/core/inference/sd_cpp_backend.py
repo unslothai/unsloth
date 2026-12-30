@@ -6089,6 +6089,15 @@ class SdCppDiffusionBackend:
             )
             return _with_mirrors(repos)
 
+    def loaded_files(self) -> tuple[str, ...]:
+        """Files the engine opens again for each picture, for the delete guard."""
+        with self._lock:
+            state = self._state
+        if state is None:
+            return ()
+        held = (*vars(state.files).values(), *(path for path, _weight in state.load_lora_specs))
+        return tuple(str(path) for path in held if path)
+
     def _native_binary(self, state: _SdState) -> Optional[str]:
         binary = getattr(state.server, "binary", None) if state.server is not None else None
         return binary or getattr(getattr(self, "_engine", None), "binary", None)

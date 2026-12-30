@@ -10004,6 +10004,9 @@ export const vi = {
       updating: "Đang cập nhật…",
     },
     deleteImpact: {
+      localCounting: "Đang kiểm tra các tệp thuộc mô hình này…",
+      localFiles: "Tệp sẽ bị xóa: {count} ({size})",
+      localKept: "Không thuộc mô hình này, vẫn ở lại trong thư mục: {names}",
       namesPair: "{first} và {second}",
       namesMore: "{first}, {second} và {count} mục khác",
       blocked: "Đây là các tài nguyên dùng chung mà {models} vẫn cần, nên chưa thể xóa. Hãy xóa các mô hình đó trước.",

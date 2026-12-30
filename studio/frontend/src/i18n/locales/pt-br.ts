@@ -9648,6 +9648,9 @@ export const ptBR = {
       updating: "Atualizando…",
     },
     deleteImpact: {
+      localCounting: "Verificando quais arquivos pertencem a este modelo…",
+      localFiles: "Arquivos que serão excluídos: {count} ({size})",
+      localKept: "Não faz parte deste modelo e fica na pasta: {names}",
       namesPair: "{first} e {second}",
       namesMore: "{first}, {second} e mais {count}",
       blocked: "Estes são recursos compartilhados de que {models} ainda precisa, então ainda não podem ser removidos. Exclua esses modelos primeiro.",

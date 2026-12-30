@@ -9608,6 +9608,9 @@ export const zhTW = {
       updating: "正在更新…",
     },
     deleteImpact: {
+      localCounting: "正在檢查哪些檔案屬於此模型…",
+      localFiles: "將刪除的檔案：{count} 個（{size}）",
+      localKept: "不屬於此模型，會留在資料夾中：{names}",
       namesPair: "{first} 和 {second}",
       namesMore: "{first}、{second} 及其他 {count} 個",
       blocked: "這些是 {models} 仍需要的共用資源，因此暫時無法移除。請先刪除那些模型。",

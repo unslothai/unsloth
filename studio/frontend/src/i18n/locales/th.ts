@@ -9709,6 +9709,9 @@ export const th = {
       updating: "กำลังอัปเดต…",
     },
     deleteImpact: {
+      localCounting: "กำลังตรวจสอบว่าไฟล์ใดเป็นของโมเดลนี้…",
+      localFiles: "ไฟล์ที่จะถูกลบ: {count} ({size})",
+      localKept: "ไม่ใช่ส่วนของโมเดลนี้ จะยังอยู่ในโฟลเดอร์: {names}",
       namesPair: "{first} และ {second}",
       namesMore: "{first}, {second} และอีก {count} รายการ",
       blocked: "รายการเหล่านี้เป็นไฟล์ที่ใช้ร่วมกันซึ่ง {models} ยังต้องใช้ จึงยังลบไม่ได้ ให้ลบโมเดลเหล่านั้นก่อน",

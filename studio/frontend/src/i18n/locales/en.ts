@@ -10093,6 +10093,9 @@ export const en = {
       updating: "Updating…",
     },
     deleteImpact: {
+      localCounting: "Checking which files belong to this model…",
+      localFiles: "Files that will be deleted: {count} ({size})",
+      localKept: "Not part of this model, stays in the folder: {names}",
       namesPair: "{first} and {second}",
       namesMore: "{first}, {second} and {count} more",
       blocked: "These are shared assets that {models} still needs, so they cannot be removed yet. Delete those models first.",

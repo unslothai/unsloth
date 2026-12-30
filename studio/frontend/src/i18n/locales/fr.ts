@@ -9719,6 +9719,9 @@ export const fr = {
       updating: "Mise à jour…",
     },
     deleteImpact: {
+      localCounting: "Recherche des fichiers qui appartiennent à ce modèle…",
+      localFiles: "Fichiers qui seront supprimés : {count} ({size})",
+      localKept: "Ne fait pas partie de ce modèle, reste dans le dossier : {names}",
       namesPair: "{first} et {second}",
       namesMore: "{first}, {second} et {count} autres",
       blocked: "Ce sont des ressources partagées dont {models} a encore besoin : elles ne peuvent donc pas encore être supprimées. Supprimez d'abord ces modèles.",

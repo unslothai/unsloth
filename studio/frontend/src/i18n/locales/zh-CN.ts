@@ -9437,6 +9437,9 @@ export const zhCN = {
       updating: "正在更新…",
     },
     deleteImpact: {
+      localCounting: "正在检查哪些文件属于此模型…",
+      localFiles: "将删除的文件：{count} 个（{size}）",
+      localKept: "不属于此模型，会留在文件夹中：{names}",
       namesPair: "{first} 和 {second}",
       namesMore: "{first}、{second} 等另外 {count} 个",
       blocked: "这些是 {models} 仍需要的共享资源，暂时无法删除。请先删除那些模型。",

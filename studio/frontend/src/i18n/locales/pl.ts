@@ -10063,6 +10063,9 @@ export const pl = {
       updating: "Aktualizowanie…",
     },
     deleteImpact: {
+      localCounting: "Sprawdzanie, które pliki należą do tego modelu…",
+      localFiles: "Pliki do usunięcia: {count} ({size})",
+      localKept: "Nie należy do tego modelu, zostaje w folderze: {names}",
       namesPair: "{first} i {second}",
       namesMore: "{first}, {second} i {count} więcej",
       blocked: "To zasoby współdzielone, których nadal potrzebuje {models}, więc nie można ich jeszcze usunąć. Najpierw usuń te modele.",

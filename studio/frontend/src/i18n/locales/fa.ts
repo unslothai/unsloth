@@ -9973,6 +9973,9 @@ export const fa = {
       updating: "در حال به‌روزرسانی…",
     },
     deleteImpact: {
+      localCounting: "در حال بررسی فایل‌های متعلق به این مدل…",
+      localFiles: "فایل‌هایی که حذف می‌شوند: {count} ({size})",
+      localKept: "جزو این مدل نیست و در پوشه می‌ماند: {names}",
       namesPair: "{first} و {second}",
       namesMore: "{first}، {second} و {count} مورد دیگر",
       blocked: "این‌ها دارایی‌های مشترکی هستند که {models} هنوز به آن‌ها نیاز دارد، بنابراین فعلاً حذف نمی‌شوند. ابتدا آن مدل‌ها را حذف کنید.",

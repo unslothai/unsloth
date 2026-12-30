@@ -10052,6 +10052,9 @@ export const uk = {
       updating: "Оновлення…",
     },
     deleteImpact: {
+      localCounting: "Перевіряється, які файли належать до цієї моделі…",
+      localFiles: "Буде видалено файлів: {count} ({size})",
+      localKept: "Не належить до цієї моделі, залишиться в папці: {names}",
       namesPair: "{first} і {second}",
       namesMore: "{first}, {second} і ще {count}",
       blocked: "Це спільні ресурси, які досі потрібні {models}, тому їх поки не можна видалити. Спочатку видаліть ці моделі.",

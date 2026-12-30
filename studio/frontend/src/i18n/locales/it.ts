@@ -9694,6 +9694,9 @@ export const it = {
       updating: "Aggiornamento…",
     },
     deleteImpact: {
+      localCounting: "Verifica dei file che appartengono a questo modello…",
+      localFiles: "File che verranno eliminati: {count} ({size})",
+      localKept: "Non fa parte di questo modello, resta nella cartella: {names}",
       namesPair: "{first} e {second}",
       namesMore: "{first}, {second} e altri {count}",
       blocked: "Si tratta di risorse condivise ancora necessarie a {models}, quindi non possono ancora essere rimosse. Elimina prima quei modelli.",

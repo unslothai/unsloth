@@ -10011,6 +10011,9 @@ export const id = {
       updating: "Memperbarui…",
     },
     deleteImpact: {
+      localCounting: "Memeriksa file yang termasuk model ini…",
+      localFiles: "File yang akan dihapus: {count} ({size})",
+      localKept: "Bukan bagian dari model ini, tetap di folder: {names}",
       namesPair: "{first} dan {second}",
       namesMore: "{first}, {second}, dan {count} lainnya",
       blocked: "Ini adalah aset bersama yang masih diperlukan oleh {models}, sehingga belum dapat dihapus. Hapus model tersebut terlebih dahulu.",

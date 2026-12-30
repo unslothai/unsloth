@@ -10000,6 +10000,9 @@ export const tr = {
       updating: "Güncelleniyor…",
     },
     deleteImpact: {
+      localCounting: "Bu modele ait dosyalar kontrol ediliyor…",
+      localFiles: "Silinecek dosyalar: {count} ({size})",
+      localKept: "Bu modelin parçası değil, klasörde kalır: {names}",
       namesPair: "{first} ve {second}",
       namesMore: "{first}, {second} ve {count} tane daha",
       blocked: "Bunlar {models} için hâlâ gereken paylaşılan varlıklar, bu yüzden henüz kaldırılamaz. Önce o modelleri silin.",

@@ -9618,6 +9618,9 @@ export const hi = {
       updating: "अपडेट हो रहा है…",
     },
     deleteImpact: {
+      localCounting: "जाँच हो रही है कि कौन सी फ़ाइलें इस मॉडल की हैं…",
+      localFiles: "हटाई जाने वाली फ़ाइलें: {count} ({size})",
+      localKept: "इस मॉडल का हिस्सा नहीं, फ़ोल्डर में रहेगा: {names}",
       namesPair: "{first} और {second}",
       namesMore: "{first}, {second} और {count} अन्य",
       blocked: "ये साझा एसेट हैं जिनकी {models} को अब भी ज़रूरत है, इसलिए इन्हें अभी हटाया नहीं जा सकता। पहले उन मॉडल को हटाएँ।",

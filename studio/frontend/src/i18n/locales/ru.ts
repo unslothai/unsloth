@@ -9643,6 +9643,9 @@ export const ru = {
       updating: "Обновление…",
     },
     deleteImpact: {
+      localCounting: "Проверяется, какие файлы относятся к этой модели…",
+      localFiles: "Будет удалено файлов: {count} ({size})",
+      localKept: "Не относится к этой модели, останется в папке: {names}",
       namesPair: "{first} и {second}",
       namesMore: "{first}, {second} и ещё {count}",
       blocked: "Это общие ресурсы, которые всё ещё нужны {models}, поэтому их пока нельзя удалить. Сначала удалите эти модели.",

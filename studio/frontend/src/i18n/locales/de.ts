@@ -9710,6 +9710,9 @@ export const de = {
       updating: "Wird aktualisiert…",
     },
     deleteImpact: {
+      localCounting: "Es wird geprüft, welche Dateien zu diesem Modell gehören…",
+      localFiles: "Dateien, die gelöscht werden: {count} ({size})",
+      localKept: "Gehört nicht zu diesem Modell und bleibt im Ordner: {names}",
       namesPair: "{first} und {second}",
       namesMore: "{first}, {second} und {count} weitere",
       blocked: "Dies sind gemeinsam genutzte Dateien, die {models} noch benötigt, daher können sie noch nicht entfernt werden. Lösche zuerst diese Modelle.",

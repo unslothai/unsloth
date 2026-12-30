@@ -9595,6 +9595,9 @@ export const ar = {
       updating: "جارٍ التحديث…",
     },
     deleteImpact: {
+      localCounting: "جارٍ التحقق من الملفات التي تخص هذا النموذج…",
+      localFiles: "الملفات التي ستُحذف: {count} ({size})",
+      localKept: "ليست جزءًا من هذا النموذج وستبقى في المجلد: {names}",
       namesPair: "{first} و{second}",
       namesMore: "{first} و{second} و{count} أخرى",
       blocked: "هذه أصول مشتركة لا يزال {models} يحتاج إليها، لذا لا يمكن إزالتها بعد. احذف تلك النماذج أولًا.",
