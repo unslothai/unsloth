@@ -228,6 +228,7 @@ export const id = {
     noResult: "Model tidak menghasilkan gambar. Coba lagi.",
     loadFailed: "Tidak dapat memuat {model}. Buka sekali di halaman Gambar, lalu coba lagi.",
     cannotEdit: "{model} hanya dapat membuat gambar baru. Pilih model lain untuk mengedit gambar ini.",
+    pickGone: "{model} sedang tidak tersedia. Pilih model lain untuk pengeditan ini.",
     notExtended: "Gambar tidak dapat diperluas",
     notExtendedHint: "Model membiarkan tepi baru kosong. Tidak ada yang diubah.",
     notExtendedPaid: "Model membiarkan tepi baru kosong. Penyedia tetap menagih pesanan ini. Gambarnya muncul di galeri Anda dalam beberapa menit dengan tanda “{mark}”.",

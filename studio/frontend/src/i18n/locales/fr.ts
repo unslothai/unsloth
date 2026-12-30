@@ -228,6 +228,7 @@ export const fr = {
     noResult: "Le modèle n'a renvoyé aucune image. Réessayez.",
     loadFailed: "Impossible de charger {model}. Ouvrez-le une fois sur la page Images, puis réessayez.",
     cannotEdit: "{model} ne peut que créer de nouvelles images. Choisissez un autre modèle pour modifier celle-ci.",
+    pickGone: "{model} n'est pas disponible pour le moment. Choisissez un autre modèle pour cette modification.",
     notExtended: "Impossible d’étendre l’image",
     notExtendedHint: "Le modèle a laissé les nouveaux bords vides. Rien n’a été modifié.",
     notExtendedPaid: "Le modèle a laissé les nouveaux bords vides. Le fournisseur facture quand même cette commande. Son image apparaîtra dans votre galerie dans quelques minutes, avec la mention « {mark} ».",
