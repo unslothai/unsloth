@@ -826,6 +826,7 @@ export const ptBR = {
     ask: "{tool} quer se conectar a {host}.",
     upload: "{tool} enviou {size} para {host} e quer enviar mais.",
     page: "O modelo quer abrir {host}.",
+    pickSites: "Permitir para esta mensagem:",
     allow: "Permitir neste chat",
     always: "Permitir sempre",
     deny: "Negar",

@@ -826,6 +826,7 @@ export const de = {
     ask: "{tool} möchte sich mit {host} verbinden.",
     upload: "{tool} hat {size} an {host} gesendet und möchte mehr senden.",
     page: "Das Modell möchte {host} öffnen.",
+    pickSites: "Für diese Nachricht erlauben:",
     allow: "In diesem Chat erlauben",
     always: "Immer erlauben",
     deny: "Ablehnen",

@@ -888,6 +888,7 @@ export const cs = {
     ask: "{tool} se chce připojit k {host}.",
     upload: "{tool} odeslal {size} na {host} a chce odeslat další.",
     page: "Model chce otevřít {host}.",
+    pickSites: "Povolit pro tuto zprávu:",
     allow: "Povolit v tomto chatu",
     always: "Vždy povolit",
     deny: "Odmítnout",

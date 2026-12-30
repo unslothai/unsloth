@@ -827,6 +827,7 @@ export const ja = {
     ask: "{tool} が {host} に接続しようとしています。",
     upload: "{tool} は {host} に {size} を送信済みで、さらに送信しようとしています。",
     page: "モデルが {host} を開こうとしています。",
+    pickSites: "このメッセージで許可:",
     allow: "このチャットで許可",
     always: "常に許可",
     deny: "拒否",

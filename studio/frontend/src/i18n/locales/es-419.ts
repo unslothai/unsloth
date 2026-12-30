@@ -892,6 +892,7 @@ export const es419 = {
     ask: "{tool} quiere conectarse a {host}.",
     upload: "{tool} ha enviado {size} a {host} y quiere enviar más.",
     page: "El modelo quiere abrir {host}.",
+    pickSites: "Permitir para este mensaje:",
     allow: "Permitir en este chat",
     always: "Permitir siempre",
     deny: "Denegar",
