@@ -91,6 +91,7 @@ class Answer:
     steps: list[dict] = field(default_factory = list)
     reasoning_durations: list[int] = field(default_factory = list)
     replay: dict = field(default_factory = dict)
+    usage: Optional[dict] = None
 
 
 @dataclass
@@ -1770,6 +1771,7 @@ async def generate_answer(
         steps = steps.parts,
         reasoning_durations = steps.reasoning_durations,
         replay = steps.replay,
+        usage = data.get("usage"),
     )
 
 
@@ -1908,6 +1910,26 @@ def _answer_parts(
             reasoningDurations = answer.reasoning_durations,
         )
     metadata.update(answer.replay)
+    usage = answer.usage
+    if isinstance(usage, dict):
+        details = usage.get("prompt_tokens_details")
+        if not isinstance(details, dict):
+            details = {}
+        cached = details.get("cached_tokens")
+        written = usage.get("cache_creation_input_tokens")
+        counts = {
+            "promptTokens": usage.get("prompt_tokens"),
+            "completionTokens": usage.get("completion_tokens"),
+            "totalTokens": usage.get("total_tokens"),
+            "contextTokens": usage.get("context_tokens"),
+            "cachedTokens": cached if cached is not None else usage.get("cache_read_input_tokens"),
+            "cacheWriteTokens": written
+            if written is not None
+            else details.get("cache_write_tokens"),
+        }
+        reported = {k: v for k, v in counts.items() if type(v) is int and v >= 0}
+        if not reported.keys().isdisjoint(("promptTokens", "completionTokens", "totalTokens")):
+            metadata["contextUsage"] = {"modelId": model, **reported}
     parts.extend(answer.steps)
     if answer.content.strip() or not answer.steps:
         parts.append({"type": "text", "text": answer.content})

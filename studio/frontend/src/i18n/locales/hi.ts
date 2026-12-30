@@ -8359,6 +8359,8 @@ export const hi = {
       queueStoppedDescription: "तुलना का एक चरण विफल रहा; बाकी संदेश नहीं भेजे गए।",
       queueProgress: "संदेश {current} / {total}",
       queuePausedDescription: "अगला संदेश नहीं भेजा जा सका। फिर से कोशिश करने के लिए कतार फिर से शुरू करें।",
+      messageNotSent: "संदेश नहीं भेजा गया",
+      documentFailedDescription: "{name} को प्रोसेस नहीं किया जा सका। आप इसके बिना भी भेज सकते हैं।",
       messageNotQueued: "संदेश कतार में नहीं जोड़ा गया",
       messageNotQueuedDescription: "चैट या सेटिंग्स बदल गई हैं। इसे फिर से भेजें।",
       queueStartFailed: "संदेश कतार शुरू नहीं हो सकी",

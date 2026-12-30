@@ -4,9 +4,10 @@
 import { FlimSlateIcon, MagicWand01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
-import { type ReactNode, useEffect, useMemo, useRef } from "react";
+import { type ReactNode, useContext, useEffect, useMemo, useRef } from "react";
 
 import { ViewerPill } from "@/components/media-viewer";
+import { ViewerEditPrompt } from "@/components/media-viewer-place";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -39,6 +40,7 @@ function ToolsMenu({
   children,
 }: { item: LibraryItem; children?: ReactNode }) {
   const navigate = useNavigate();
+  const editPrompt = useContext(ViewerEditPrompt);
   const picture = wallMedia(item.id) === "image";
   return (
     <DropdownMenu>
@@ -67,6 +69,9 @@ function ToolsMenu({
                       navigate,
                       item,
                       id === "edit" ? undefined : id,
+                      id === "edit" || id === "transform" || id === "reference"
+                        ? (editPrompt?.current ?? undefined)
+                        : undefined,
                     )
                   }
                 >

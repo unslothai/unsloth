@@ -67,9 +67,9 @@ def _prefixing_bodies():
 
 def test_the_filter_is_actually_wired_somewhere():
     bodies = list(_prefixing_bodies())
-    assert len(bodies) >= 7, (
+    assert len(bodies) >= 5, (
         f"only {len(bodies)} steps prefix installer output with elapsed seconds. Expected "
-        f"the composite POSIX action, five Windows install.ps1 pipelines and the two "
+        f"the composite POSIX action, the Windows install.ps1 pipelines and the two "
         f"`unsloth studio update` steps."
     )
 

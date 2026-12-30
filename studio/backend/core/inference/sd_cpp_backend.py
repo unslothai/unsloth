@@ -4475,6 +4475,7 @@ def _vae_tile(
         width,
         height,
         whole = not (has_refs or sys.platform == "darwin"),
+        refs = has_refs,
     )
 
 
@@ -6441,6 +6442,10 @@ class SdCppDiffusionBackend:
                     )
                     # sd.cpp reports base and Hires schedules with separate denominators.
                     self._gen = _batch_gen((int(steps), int(hires_plan.refine_steps)), batch_size)
+                from core.inference.flux3_prompt_upsampler import make_room_for_render
+
+                drawn = hires_plan.target if hires_plan is not None else (width, height)
+                make_room_for_render(int(drawn[0]) * int(drawn[1]), cancel)
                 if seed is None:
                     seed = int.from_bytes(os.urandom(6), "big") & ((1 << 53) - 1)
                 else:

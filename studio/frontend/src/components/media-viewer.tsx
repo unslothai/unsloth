@@ -44,13 +44,13 @@ import { cn } from "@/lib/utils";
 import { type MediaInset, type MediaZoom, MediaZoomStage } from "./media-zoom";
 import { MediaRail, type MediaRailItem } from "./media-rail";
 import { MediaTitle } from "./media-title";
-import { MediaViewerPlaceContext } from "./media-viewer-place";
+import { MediaViewerPlaceContext, ViewerEditPrompt } from "./media-viewer-place";
 import { type MediaNoun, useProjectSubmenu } from "./project-submenu";
 import "@/features/create/create.css";
 
 export interface MediaViewerActions {
   primary?: { label: string; icon: IconSvgElement; onClick: () => void; disabled?: boolean };
-  onEdit?: () => void;
+  onEdit?: (prompt?: string) => void;
   onDownload?: () => void;
   viewOriginal?: { label: string; onClick: () => void };
   reveal?: { label: string; onClick: () => void };
@@ -248,7 +248,7 @@ export function MediaViewer({
   media,
   noun,
   actions,
-  tools,
+  tools: viewerTools,
   extra,
   moreItems,
   onKeyDown,
@@ -380,12 +380,15 @@ export function MediaViewer({
       className={lightbox ? "max-[359px]:hidden" : undefined}
     />
   );
+  const editPrompt = useRef<string | null>(null);
+  const tools = viewerTools && <ViewerEditPrompt value={editPrompt}>{viewerTools}</ViewerEditPrompt>;
+  const openEditor = () => actions.onEdit?.(editPrompt.current ?? undefined);
   const editButton = actions.onEdit && (
     <ViewerPill
       icon={Edit03Icon}
       label={t("library.viewer.edit")}
       floating={lightbox}
-      onClick={actions.onEdit}
+      onClick={openEditor}
     />
   );
   const controls = (
@@ -658,7 +661,8 @@ export function MediaViewer({
                   itemKey={editKey}
                   title={title}
                   editor={editing}
-                  onOpenEditor={actions.onEdit}
+                  promptRef={editPrompt}
+                  onOpenEditor={actions.onEdit && openEditor}
                   style={barStyle}
                   className={
                     rail ? "bottom-4 max-sm:bottom-24 sm:left-12 sm:max-lg:pl-14" : "bottom-4"

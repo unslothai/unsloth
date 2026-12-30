@@ -57,17 +57,6 @@ def _vllm_rope_scaling(
     return dict(scaling)
 
 
-def _embeddings_or_none(model, getter):
-    """transformers 5 defines the getter on every PreTrainedModel but the base may raise, so hasattr is not enough."""
-    fn = getattr(model, getter, None)
-    if fn is None:
-        return None
-    try:
-        return fn()
-    except Exception:
-        return None
-
-
 def _multimodal_auto_classes():
     """For processor selection only, never is_vlm: that would build an image processor for Whisper."""
     import transformers
@@ -187,6 +176,9 @@ def _keep_classifier_padding_side(model, tokenizer, tokenizer_name, **hub_kwargs
 
 
 def _set_padding_side(tokenizer, side):
+    # An audio feature extractor pads waveforms, not prompts.
+    if _is_bare_feature_extractor(tokenizer):
+        return
     if not getattr(getattr(tokenizer, "tokenizer", tokenizer), "_unsloth_keep_padding_side", False):
         tokenizer.padding_side = side
 
@@ -260,6 +252,7 @@ from ._utils import *
 from ._utils import _ignore_block_swap_params_for_ddp
 from .._gc_kwargs import _gc_keep_layers_env
 from ._utils import generation_checkpointing_mode
+from ._utils import _embeddings_or_none
 from ._utils import eval_generate_state, restore_eval_generate_state
 from ._utils import keep_processor_padding_side, set_processor_padding_side
 from ._generation_blas import with_generation_blas
@@ -7121,7 +7114,11 @@ class FastBaseModel:
             cache_dir = kwargs.get("cache_dir"),
             revision = _tokenizer_revision,
         )
-        patch_saving_functions(tokenizer, vision = True)
+        # A bare feature extractor or image processor writes its attributes to JSON, patched methods included.
+        from transformers.image_processing_utils import BaseImageProcessor
+
+        if not (_is_bare_feature_extractor(tokenizer) or isinstance(tokenizer, BaseImageProcessor)):
+            patch_saving_functions(tokenizer, vision = True)
 
         from transformers.trainer import Trainer
 
