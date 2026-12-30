@@ -117,6 +117,15 @@ _ASKED_BEFORE = [
     ),
     f"paths = ['{_FILE}']\ndef clear(): paths.clear()\ndef leave(): pass\nf = clear if flag else leave\nf()\nfor p in paths: open(p)",
     f"p = '{_FILE}'\np %= ()\nopen(p)",
+    f"p = '{_FILE}'\ndef local():\n    if flag: return 'a.txt'\np = local() or p\nopen(p)",
+    *(
+        f"after = {dict(zip('abcdefgh', [*'bcdefgh', _FILE]))}\n{loop}"
+        for loop in (
+            "paths = ['a']\nfor p in paths:\n    open(p)\n    if p in after: paths.append(after[p])",
+            "paths = ['a']\nwhile paths:\n    p = paths.pop()\n    open(p)\n    if p in after: paths.append(after[p])",
+            "def read(p):\n    open(p)\n    if p in after: read(after[p])\nread('a')",
+        )
+    ),
     f"paths = {[*map(str, range(150)), _FILE]}\nfor i in range(len(paths)): open(paths[i])",
     f"for p in {[*map(str, range(150)), _FILE]}: last = p\nopen(last)",
     f"found = {{}}\nfor p in ['{_FILE}', 'a.txt']: found[key(p)] = p\nfor p in found.values(): open(p)",

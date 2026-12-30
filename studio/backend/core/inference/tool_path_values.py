@@ -91,6 +91,14 @@ def _options(value) -> tuple:
     return value if isinstance(value, _OneOf) else (value,)
 
 
+def _not_none(value):
+    """A call that needs a path would fail on `None`."""
+    if not isinstance(value, _OneOf) or None not in value:
+        return value
+    kept = [v for v in value if v is not None]
+    return kept[0] if len(kept) == 1 else type(value)(kept)
+
+
 def _mro(cls) -> list:
     order = [cls]
     for base in cls.bases:
@@ -156,7 +164,7 @@ class _Walk:
         self.made: "dict[ast.AST, _Func]" = {}
         self.objects: list = []
         self.active: list = []
-        self.begun: dict = {}
+        self.begun, self.wide = {}, False
         self.ran: set = set()
         self.trying = False
         self.raised: list = []
@@ -358,6 +366,9 @@ class _Walk:
         return bool(items.values) if items.whole else None
 
     def _picked(self, value, at, default):
+        if self.wide and isinstance(at, _OneOf):
+            # Later turns may look up what this one finds.
+            at = _UNKNOWN
         if isinstance(value, _OneOf) or isinstance(at, _OneOf):
             pairs = self._rows((_options(value), _options(at)))
             return self._one_of(*(self._picked(v, i, default) for v, i in pairs))
@@ -520,8 +531,7 @@ class _Walk:
         return [*values, *[_UNKNOWN] * len(targets)][: len(targets)]
 
     def _do_Return(self, node) -> None:
-        if node.value is not None:
-            self.now.returns.append(self._value(node.value))
+        self.now.returns.append(self._value(node.value) if node.value else None)
         self.now.leaving = self.now.leaving or self.now.guarded and self.now.loop is not None
         self._leave(self.now.ends)
 
@@ -630,12 +640,16 @@ class _Walk:
             self._bind(node.target, item)
             self._block(node.body)
 
-        left = self._repeat(items, turn, None)
-        if self.state is not None:
-            look()
-            if changed:
-                items = _Items((*changed,), False, False)
-                left += self._repeat(items, turn, None)
+        left, seen, wide = self._repeat(items, turn, None), 0, self.wide
+        for again in range(3):
+            if self.state is not None:
+                look()
+            if len(changed) == seen:
+                break
+            seen, self.wide = len(changed), wide or again > 0
+            found = (self._one_of(*changed),) if again else (*changed,)
+            left += self._repeat(_Items(found, False, False), turn, None)
+        self.wide = wide
         self._finish(node, left)
 
     _do_AsyncFor = _do_For
@@ -698,10 +712,13 @@ class _Walk:
                 # Any turn may be the last. Lists only grow, so the final one holds them all.
                 ends.append({o: held for o, held in self.state.items() if o.kind != "list"})
         if test is not None and not stopped and self.state not in (None, last):
-            self._widen(begin)
-            test()
-            turn(_UNKNOWN)
-            self.state = self._joined([self.state, *self.now.loop[1]])
+            wide, self.wide = self.wide, True
+            for _again in range(2):
+                self._widen(begin)
+                test()
+                turn(_UNKNOWN)
+                self.state = self._joined([begin, self.state, *self.now.loop[1]])
+            self.wide = wide
         self.state, left = self._joined([self.state, *ends]), self.now.loop[0]
         self.now.loop, self.now.guarded, self.now.skipping, self.room = outer
         self.now.skipping = self.now.skipping or self.now.leaving
@@ -709,7 +726,7 @@ class _Walk:
         return left
 
     def _widen(self, begin) -> None:
-        """Stands for every later turn: a list that changed may give any value it ever held."""
+        """For any later turn: a list that changed may give any value it ever held."""
         now, self.state = self.state, self._joined([begin, self.state])
         for place, held in [*self.state.items()]:
             if place.kind == "list" or held == now[place]:
@@ -929,7 +946,7 @@ class _Walk:
         pieces, stack = {}, [*ast.iter_child_nodes(node)]
         while stack:
             part = stack.pop()
-            options = _options(self.got.get(id(part), _UNKNOWN))
+            options = _options(_not_none(self.got.get(id(part), _UNKNOWN)))
             if any(isinstance(v, str) for v in options):
                 pieces[id(part)] = options
             else:
@@ -1025,6 +1042,7 @@ class _Walk:
             held = {k: self._mixed(self._one_of(first.get(k, v), v)) for k, v in held.items()}
         self.ran.add(node)
         self.active.append(node)
+        wide, self.wide = self.wide, self.wide or again > 1
         frame, now = self.frame, self.now
         self.frame, self.now = self._new("frame", held, outer = func.frame), self._begun()
         self.now.handed = any(self._holds_a_path(value, 3) for value in held.values())
@@ -1033,6 +1051,8 @@ class _Walk:
                 return self._value(node.body)
             start = dict(self.state)
             self._block(node.body)
+            if self.now.returns and self.state is not None:
+                self.now.returns.append(None)
             self.state = self._joined([self.state, *self.now.ends]) or start
             if self.now.yields:
                 self.state = self._joined([start, self.state])
@@ -1040,7 +1060,7 @@ class _Walk:
             return self._one_of(*self.now.returns)
         finally:
             self.active.pop()
-            self.frame, self.now = frame, now
+            self.frame, self.now, self.wide = frame, now, wide
 
     def _holds_a_path(self, value, depth) -> bool:
         if isinstance(value, str):
@@ -1243,6 +1263,7 @@ class _Walk:
         yes_or_no = _name_of(node.func) in _YES_OR_NO
         if yes_or_no and (self.now.handed or self.now.loop) or _literal_call(node):
             return
+        parts = [_not_none(value) for value in parts]
         named = sum(isinstance(value, _Named) for value in parts) == 1
         ways = [1 if named and isinstance(v, _Named) else len(_options(v)) for v in parts]
         parts = [self._plain(value, 3) for value in parts]
