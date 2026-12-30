@@ -132,7 +132,23 @@ def _mlx_adapter():
         "_resize_mlx_vlm_images": lambda images, *a, **k: images,
     }
     exec(compile(ast.Module(nodes, []), "worker.py", "exec"), namespace)
-    return namespace["_adapt_for_mlx_vlm"]
+
+    def adapt(items, **options):
+        """With and without fit: the same rows, or the same error at the same row."""
+        results, error = [], None
+        for fit in (None, lambda read: read()):
+            rows = list(items) if type(items) is list else items
+            try:
+                results.append(namespace["_adapt_for_mlx_vlm"](rows, fit = fit, **options))
+            except Exception as raised:
+                error = raised
+                results.append((type(raised), str(raised)))
+        assert results[0] == results[1]
+        if error is not None:
+            raise error
+        return results[0]
+
+    return adapt
 
 
 def test_mlx_adapter_keeps_video_instead_of_dropping_it():
