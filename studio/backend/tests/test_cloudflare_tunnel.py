@@ -2236,11 +2236,17 @@ def test_a_stop_ends_the_wait_for_a_slow_name(monkeypatch, slow_name):
     )
     worker.start()
     assert waiting.wait(10)
+
+    def _slow_stop():
+        worker.join(10)
+        slow_name[0].running = False
+        return True
+
+    slow_name[0].stop = _slow_stop
     ct.stop_studio_tunnel()
-    worker.join(10)
     assert not worker.is_alive() and result == [None] and not slow_name[0].running
     status = ct.get_studio_tunnel_status()
-    assert (status["state"], status["waiting_for_address"]) == ("off", False)
+    assert (status["state"], status["error"], status["waiting_for_address"]) == ("off", None, False)
 
 
 @pytest.mark.parametrize("reason", ["deadline", "blocked", "exited"])
@@ -2260,6 +2266,21 @@ def test_the_wait_for_a_slow_name_ends_as_an_error(monkeypatch, slow_name, reaso
     assert status["waiting_for_address"] is False and len(slow_name) == 1
     if reason == "blocked":
         assert len(asked) == 2 * ct._ADDRESS_MAX_UNREACHABLE
+
+
+def test_a_stop_during_the_wait_is_the_only_one_that_closes_the_tunnel(monkeypatch, slow_name):
+    """Two closers of one process made the second report "cloudflared could not be stopped"."""
+    monkeypatch.setattr(ct, "_ADDRESS_POLL_DELAY", 60.0)
+    waiting, closers = _real_threading.Event(), []
+    worker = _real_threading.Thread(
+        target = lambda: ct.start_studio_tunnel(8080, address_wait = 600, on_address_wait = waiting.set)
+    )
+    worker.start()
+    assert waiting.wait(10)
+    slow_name[0].stop = lambda: closers.append(_real_threading.current_thread()) or True
+    ct.stop_studio_tunnel()
+    worker.join(10)
+    assert closers == [_real_threading.current_thread()]
 
 
 def test_without_a_wait_a_slow_name_still_fails_at_once(monkeypatch, slow_name):

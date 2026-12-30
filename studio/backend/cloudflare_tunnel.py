@@ -840,8 +840,8 @@ def _wait_for_address(
     generation: int,
     seconds: float,
     on_wait: Optional[Callable[[], None]],
-) -> bool:
-    """Keeps a registered tunnel until Cloudflare serves its name, a stop, or the deadline."""
+) -> Optional[bool]:
+    """Whether Cloudflare served the name in time; None if a stop took over, which closes the tunnel."""
     global _address_wait_generation
     from urllib.parse import urlsplit
 
@@ -862,11 +862,10 @@ def _wait_for_address(
     deadline = time.monotonic() + seconds
     unreachable = 0
     while time.monotonic() < deadline and unreachable < _ADDRESS_MAX_UNREACHABLE:
-        if _cancel_retry.wait(_ADDRESS_POLL_DELAY):
-            return False
+        _cancel_retry.wait(_ADDRESS_POLL_DELAY)
         with _active_lock:
-            if generation != _tunnel_generation or _active_tunnel is not tunnel:
-                return False
+            if generation != _tunnel_generation:
+                return None
         if not tunnel.is_running():
             return False
         answers = [_probe_edge(address, host) for address in _edge_addresses()]
@@ -966,14 +965,13 @@ def start_studio_tunnel(
                 tunnel.start()
                 url = tunnel.wait_for_ready(timeout)
                 registered = url is not None
-                if (
-                    url
-                    and not verify_public_url(url)
-                    and not _wait_for_address(
+                if url and not verify_public_url(url):
+                    served = _wait_for_address(
                         tunnel, url, generation, address_wait, on_address_wait
                     )
-                ):
-                    url = None
+                    if served is None:
+                        return None
+                    url = url if served else None
             except Exception:
                 url = None
             if url:
@@ -1195,6 +1193,7 @@ def stop_studio_tunnel(*, admission: Optional[Tuple[int, int]] = None) -> None:
                 _active_tunnel = None
                 _tunnel_state = "off"
                 _tunnel_owner = None
+                _tunnel_error = None
                 _tunnel_port = None
 
 
