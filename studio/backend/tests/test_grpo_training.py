@@ -3673,6 +3673,17 @@ def test_grpo_preview_warns_only_about_what_ten_rows_can_show():
     assert "'sentence'" in g.auto_columns_warning(_dataset(rows))
 
 
+def test_grpo_preview_check_writes_nothing_next_to_the_dataset(tmp_path):
+    datasets = pytest.importorskip("datasets")
+    rows = [
+        {"question": f"q{i}?", "sentence": f"fact number {i}", "label": i % 2} for i in range(4)
+    ]
+    _dataset(rows).save_to_disk(tmp_path)
+    before = sorted(tmp_path.iterdir())
+    assert _grpo_module().auto_columns_warning(datasets.load_from_disk(tmp_path))
+    assert sorted(tmp_path.iterdir()) == before
+
+
 def test_prepare_grpo_dataset_keeps_alpaca_instructions():
     dataset = pytest.importorskip("datasets").Dataset.from_list
     train = dataset(

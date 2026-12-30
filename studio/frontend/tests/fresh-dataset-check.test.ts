@@ -44,6 +44,7 @@ test("the preview shows the warning of the method that will train", () => {
     modelType: "text",
     trainingMethod: "lora",
     grpoPromptColumn: "",
+    grpoAnswerColumn: "",
     isRawFormat: false,
   };
   const shown = (patch: object) =>
@@ -55,6 +56,10 @@ test("the preview shows the warning of the method that will train", () => {
   assert.equal(shown({ trainingMethod: "grpo" }), "options");
   assert.equal(
     shown({ trainingMethod: "grpo", grpoPromptColumn: "question" }),
+    null,
+  );
+  assert.equal(
+    shown({ trainingMethod: "grpo", grpoAnswerColumn: "reply" }),
     null,
   );
   assert.equal(

@@ -175,6 +175,7 @@ export function DatasetPreviewDialog({
     modelType,
     trainingMethod,
     grpoPromptColumn,
+    grpoAnswerColumn,
   } = useTrainingConfigStore(
     useShallow((s) => ({
       manualMapping: s.datasetManualMapping,
@@ -187,6 +188,7 @@ export function DatasetPreviewDialog({
       modelType: s.modelType,
       trainingMethod: s.trainingMethod,
       grpoPromptColumn: s.grpo.promptColumn,
+      grpoAnswerColumn: s.grpo.answerColumn,
     })),
   );
   const { startError, startBlocked, stopRequested, startTrainingRun } =
@@ -203,6 +205,7 @@ export function DatasetPreviewDialog({
         modelType,
         trainingMethod,
         grpoPromptColumn,
+        grpoAnswerColumn,
         isRawFormat,
       })
     : null;

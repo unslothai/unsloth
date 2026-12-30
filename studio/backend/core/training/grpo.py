@@ -1811,6 +1811,7 @@ def build_prompt_dataset(
     answer_column: Optional[str] = None,
     system_prompt: Optional[str] = None,
     rewards: Iterable[dict] = (),
+    columns_only: bool = False,
 ):
     from utils.datasets.format_detection import option_columns
 
@@ -1892,6 +1893,12 @@ def build_prompt_dataset(
         and first_row is not None
         and _final_assistant(first_row.get(prompt_col)) is not None
     )
+    selected = (
+        choice or pair or prompt_col,
+        answer_col or (prompt_col if answer_from_messages else None),
+    )
+    if columns_only:
+        return None, *selected
 
     def _row(example):
         prompt = example[prompt_col]
@@ -1933,8 +1940,7 @@ def build_prompt_dataset(
     mapped = map_rows(
         dataset, lambda row: [_row(row)], features, EmptyPromptError, "Building GRPO prompts"
     )
-    selector = choice or pair or prompt_col
-    return mapped, selector, answer_col or (prompt_col if answer_from_messages else None)
+    return mapped, *selected
 
 
 def unseen_options(dataset, prompt_col, answer_col: Optional[str]) -> Optional[str]:
@@ -1976,7 +1982,8 @@ def auto_columns_warning(rows) -> Optional[str]:
     """`unseen_options` for the first rows of a dataset, which cannot show how its answers number the options."""
     from utils.datasets.format_detection import option_columns
     try:
-        _, prompt_col, answer_col = build_prompt_dataset(rows)
+        # Mapping the rows would write a cache file next to a local dataset.
+        _, prompt_col, answer_col = build_prompt_dataset(rows, columns_only = True)
         return (
             None
             if option_columns(rows.column_names)
