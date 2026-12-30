@@ -888,6 +888,7 @@ export const id = {
     ask: "{tool} ingin terhubung ke {host}.",
     upload: "{tool} telah mengirim {size} ke {host} dan ingin mengirim lagi.",
     page: "Model ingin membuka {host}.",
+    pickSites: "Izinkan untuk pesan ini:",
     allow: "Izinkan di obrolan ini",
     always: "Selalu izinkan",
     deny: "Tolak",

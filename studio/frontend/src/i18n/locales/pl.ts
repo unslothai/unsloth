@@ -891,6 +891,7 @@ export const pl = {
     ask: "{tool} chce połączyć się z {host}.",
     upload: "{tool} wysłał {size} do {host} i chce wysłać więcej.",
     page: "Model chce otworzyć {host}.",
+    pickSites: "Zezwól dla tej wiadomości:",
     allow: "Zezwól w tym czacie",
     always: "Zawsze zezwalaj",
     deny: "Odmów",

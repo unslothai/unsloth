@@ -1028,6 +1028,12 @@ def _h3_turbo_recipe(fam: Any, pipe: Any) -> Any:
     return h3_turbo_recipe(pipe)
 
 
+def _defaults_from_lora(fam: Any, pipe: Any) -> bool:
+    if fam.name == "minimax-h3":
+        return _h3_turbo_recipe(fam, pipe) is not None
+    return video_lora.recommended_params(pipe) is not None
+
+
 def _default_flow_shift(fam: Any, pipe: Any) -> Optional[float]:
     turbo = _h3_turbo_recipe(fam, pipe)
     if turbo is not None and turbo.flow_shift is not None:
@@ -10479,12 +10485,15 @@ class VideoBackend:
             from .video_minimax_h3 import is_h3_native
 
             if is_h3_native(fam, kind):
-                self._run_load_h3_native(
-                    fam = fam,
-                    token = token,
-                    cancel_event = cancel_event,
-                    **kwargs,
-                )
+                from .sd_cpp_backend import install_stops_when
+
+                with install_stops_when(cancel_event.is_set):
+                    self._run_load_h3_native(
+                        fam = fam,
+                        token = token,
+                        cancel_event = cancel_event,
+                        **kwargs,
+                    )
                 with self._lock:
                     if self._load_token == token:
                         self._loading = None
@@ -11502,17 +11511,17 @@ class VideoBackend:
         requests = self._h3_native_requests(repo_id, filename, qwen_filename)
         total = 0
         try:
-            api = (
-                hub_reachability.guarded(HfApi(token = hf_token or None))
+            listings = (
+                _OneCommitListings(hub_reachability.guarded(HfApi(token = hf_token or None)))
                 if not local_files_only
                 else None
             )
             for repo, wanted in requests:
-                if api is None:
+                if listings is None:
                     break
                 if Path(repo).expanduser().exists():
                     continue
-                info = api.model_info(h3_component_metadata_repo(repo), files_metadata = True)
+                info = listings.info(h3_component_metadata_repo(repo))
                 total += sum(
                     int(s.size or 0) for s in (info.siblings or []) if s.rfilename == wanted
                 )
@@ -14245,13 +14254,13 @@ class VideoBackend:
         required_total = 0
         checkpoint_bytes = 0
         try:
-            api = hub_reachability.guarded(HfApi(token = hf_token or None))
+            listings = _OneCommitListings(hub_reachability.guarded(HfApi(token = hf_token or None)))
             for repo, filename in wanted:
                 if Path(repo).expanduser().exists():
                     continue
                 # Sizes from our mirror: the repack may be gone, and one failing model_info fails the whole plan.
                 meta_repo = h3_component_metadata_repo(repo)
-                info = api.model_info(meta_repo, files_metadata = True)
+                info = listings.info(meta_repo)
                 match = next((s for s in (info.siblings or []) if s.rfilename == filename), None)
                 if match is None:
                     raise ValueError(
@@ -24414,6 +24423,7 @@ class VideoBackend:
             "defaults": {
                 "steps": default_steps,
                 "guidance": default_guidance,
+                "from_lora": _defaults_from_lora(fam, getattr(state, "pipe", None)),
                 "num_frames": fam.default_num_frames,
                 "fps": fam.default_fps,
                 "fps_range": list(fam.fps_range) if fam.fps_range else None,

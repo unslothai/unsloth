@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { keepUnchanged } from "../../../lib/keep-unchanged.ts";
+
 export interface RowPageResult<T> {
   rows: T[];
   nextCursor: string | null;
@@ -78,6 +80,10 @@ export class RowPager<Q, T extends { id: string }> {
     this.maxRequestLimit = options.maxRequestLimit ?? DEFAULT_MAX_REQUEST_LIMIT;
   }
 
+  getQuery(): Q {
+    return this.query;
+  }
+
   getState(): RowPagerState<T> {
     return this.state;
   }
@@ -153,15 +159,17 @@ export class RowPager<Q, T extends { id: string }> {
         this.cursor = result.cursor;
         this.stale = false;
         const prev = this.state;
+        // A chat that did not change keeps its object, so its row is not drawn again.
+        const rows = keepUnchanged(result.rows, prev.rows);
         const same =
           prev.loaded &&
           prev.error === null &&
           prev.hasMore === result.hasMore &&
           prev.total === result.total &&
-          JSON.stringify(prev.rows) === JSON.stringify(result.rows);
+          rows === prev.rows;
         this.patch(
           {
-            rows: same ? prev.rows : result.rows,
+            rows,
             hasMore: result.hasMore,
             total: result.total,
             loaded: true,

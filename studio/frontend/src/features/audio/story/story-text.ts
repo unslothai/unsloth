@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 
-import { type Block, blocksOf } from "./story-blocks.ts";
+import { type Block, blocksOf, relabel } from "./story-blocks.ts";
 import {
   DETERMINERS,
   HE,
@@ -755,6 +755,7 @@ export function readStory(source: string, choices: StoryChoices = {}, added: rea
 
   const lines = new Map<string, number>();
   let at = 0;
+  let recast = false;
   const built = chapters.map(
     (chapter, c): StoryChapter => ({
       title: chapter.title,
@@ -765,6 +766,18 @@ export function readStory(source: string, choices: StoryChoices = {}, added: rea
           if (speaker && LETTER.test(piece.text)) lines.set(speaker, (lines.get(speaker) ?? 0) + 1);
           return { id: `${id}:${i}`, text: piece.text, speaker, said: piece.said, key: piece.key ?? "" };
         });
+        if (block.name) {
+          const { label = "", name } = block;
+          const line = spans.find((span) => span.said);
+          const chosen = Boolean(line && chosenFor(line.key));
+          // Without a label, a line after a stage direction would be read as the corrected speaker before it.
+          if (line?.speaker && (chosen || (recast && !label))) {
+            const cue = relabel(label, name, people.get(line.speaker)?.name ?? "Narrator");
+            if (label) spans[0].text = cue + spans[0].text.slice(label.length);
+            else spans.unshift({ id: `${id}:cue`, text: cue, speaker: null, said: false, key: "" });
+          }
+          recast = chosen;
+        }
         at += 1;
         return { id, kind: block.kind, spans, ...(block.runsOn && { runsOn: true }) };
       }),

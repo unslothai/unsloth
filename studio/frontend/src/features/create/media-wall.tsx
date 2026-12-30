@@ -16,6 +16,7 @@ import {
   type ReactNode,
   memo,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -39,7 +40,7 @@ import { recordKind, recordTitle } from "@/features/audio/records/use-record";
 import { ClipArt, members } from "@/features/audio/simple/clip-list";
 import { useSeenSound } from "@/features/audio/simple/item-wave";
 import { Wave } from "@/features/audio/simple/wave";
-import { usePlayback } from "@/features/library/audio-playback";
+import { usePlaybackOf } from "@/features/library/audio-playback";
 import {
   downloadLibraryItems,
   editLibraryImage,
@@ -102,6 +103,7 @@ import {
   finishDeletes,
   moveOnWall,
 } from "./wall-actions";
+import { WallDownload } from "./wall-download";
 import {
   type WallMedia,
   clockText,
@@ -567,9 +569,8 @@ const WallTile = memo(function WallTile({
 function SoundTile({ item }: { item: LibraryItem }) {
   const items = useLibraryStore((s) => s.items);
   const all = useMemo(() => members(item, items), [item, items]);
-  const { track, playing, ended } = usePlayback();
+  const playback = usePlaybackOf(item.id);
   const [box, sound] = useSeenSound(item);
-  const loaded = track?.id === item.id && !ended;
   const length = item.audio?.durationS ?? item.media?.durationS ?? sound?.seconds ?? null;
   return (
     <span ref={box} className="absolute inset-0 block text-white">
@@ -578,8 +579,8 @@ function SoundTile({ item }: { item: LibraryItem }) {
       <Wave
         sound={sound}
         length={length}
-        loaded={loaded}
-        playing={loaded && playing}
+        loaded={playback !== "off"}
+        playing={playback === "playing"}
         height={64}
         name={recordTitle(item)}
         className="absolute! inset-x-4 top-[38%] -translate-y-1/2 [&>div:first-child]:opacity-55!"
@@ -834,6 +835,7 @@ export function MediaWall({
   toolStart?: ToolStart;
   empty: ReactNode;
 }) {
+  const download = useContext(WallDownload);
   const all = useLibraryStore((s) => s.items);
   const status = useLibraryStore((s) => s.status);
   const refresh = useLibraryStore((s) => s.refresh);
@@ -1620,7 +1622,7 @@ export function MediaWall({
                   ),
                 );
             }}
-            onDownload={() => void downloadLibraryItems(pickedItems, pickedExamples)}
+            onDownload={() => void (download ?? downloadLibraryItems)(pickedItems, pickedExamples)}
             onArchive={
               pickedItems.length > 0
                 ? () =>

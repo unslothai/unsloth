@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { CreateTool } from "@/features/create";
-import { AiSpeechIcon } from "@/lib/hugeicons-derived";
+import { AiSpeechIcon, UserVoiceIcon, VoiceIsolatorIcon } from "@/lib/hugeicons-derived";
 import type { IconSvgElement } from "@hugeicons/react";
 import {
   ArrowReloadHorizontalIcon,
@@ -16,7 +16,6 @@ import {
   PodcastIcon,
   QuillWrite01Icon,
   SplitIcon,
-  UserMultipleIcon,
   VolumeHighIcon,
 } from "@hugeicons/core-free-icons";
 import type { SimpleTool } from "./jobs";
@@ -40,7 +39,7 @@ export const SIMPLE_TOOLS: readonly (CreateTool & {
   {
     id: "voices",
     label: "Voices",
-    icon: UserMultipleIcon,
+    icon: UserVoiceIcon,
   },
   {
     id: "music",
@@ -66,7 +65,7 @@ export const SIMPLE_TOOLS: readonly (CreateTool & {
   {
     id: "separate",
     label: "Clean & split",
-    icon: CleanIcon,
+    icon: VoiceIsolatorIcon,
   },
   {
     id: "transcribe",
@@ -132,7 +131,7 @@ export const INTENTS: Partial<Record<AudioPillarId, readonly IntentOption[]>> = 
       mobileLabel: "Voices",
       name: "Voice library",
       description: "Hear ready-made voices or manage your saved voices.",
-      icon: UserMultipleIcon,
+      icon: UserVoiceIcon,
       keywords: "library speakers saved presets",
     },
     {

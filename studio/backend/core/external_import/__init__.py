@@ -844,7 +844,7 @@ def _import_project(
             {
                 "id": project_id,
                 "name": name,
-                "instructions": existing.get("instructions") or project.instructions,
+                "instructions": existing["instructions"] if existing else project.instructions,
                 "archived": bool(existing.get("archived")) if existing else project.archived,
                 "memoryMode": project.memory_mode,
                 "createdAt": existing.get("createdAt") or now_ms,
