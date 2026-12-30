@@ -5445,7 +5445,10 @@ def test_annotation_requests_share_the_typed_instruction_limits_and_quoting():
         ANNOTATION_NOTE + "\n" + _annotations(CORRECTION).replace('"Monday"', "null"),
         ANNOTATION_NOTE + "\n" + _annotations(CORRECTION).replace("]", ""),
         ANNOTATION_NOTE + "\n" + _annotations(CORRECTION)[:-10],
-        ANNOTATION_NOTE + "\n<attachment name=annotations.txt>\n" + _annotations(CORRECTION) + "\n</attachment>",
+        ANNOTATION_NOTE
+        + "\n<attachment name=annotations.txt>\n"
+        + _annotations(CORRECTION)
+        + "\n</attachment>",
         SANDBOX_NOTE + "\n" + _annotations(CORRECTION),
     ],
 )
