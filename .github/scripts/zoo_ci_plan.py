@@ -11,6 +11,7 @@ from __future__ import annotations
 import collections
 import contextlib
 import gzip
+import hashlib
 import json
 import math
 import re
@@ -80,7 +81,7 @@ class Git(shared.Git):
 
 
 def mentions(zoo, tree: dict) -> dict:
-    """{file of unsloth/: {file of the unsloth_zoo package that names it: (the names it can take from there, those it imports)}}"""
+    """{file of unsloth/: {file of the unsloth_zoo package that names it: (the names it can take from there, those it imports, a hash of its text)}}"""
     modules = {}
     for path in tree:
         if path.startswith("unsloth/") and path.endswith(".py"):
@@ -88,6 +89,7 @@ def mentions(zoo, tree: dict) -> dict:
     found = {}
     for path in sorted(Path(zoo, "unsloth_zoo").rglob("*.py")):
         text = path.read_text(encoding = "utf-8")
+        digest = hashlib.sha256(text.encode()).hexdigest()[:12]
         attributes = {a or b for a, b in re.findall(r"\.\s*(\w+)|[\"'](\w+)[\"']", text)}
         named, imported = collections.defaultdict(set), collections.defaultdict(set)
         whole = [(dotted, "") for dotted in NAMED.findall(text)]
@@ -104,13 +106,22 @@ def mentions(zoo, tree: dict) -> dict:
                 named[module] |= attributes
         for module in named.keys() & modules.keys():
             source = path.relative_to(zoo).as_posix()
-            found.setdefault(modules[module], {})[source] = (named[module], imported[module])
+            found.setdefault(modules[module], {})[source] = (
+                named[module],
+                imported[module],
+                digest,
+            )
     return found
 
 
 def _uses(by_zoo: dict) -> dict:
+    """With the hash: code that is changed may call another of the names it imported before."""
     return {
-        path: {f"{source} {name}" for source, (_, names) in by.items() for name in names or [""]}
+        path: {
+            f"{source}@{digest} {name}"
+            for source, (_, names, digest) in by.items()
+            for name in names or [""]
+        }
         for path, by in by_zoo.items()
     }
 
@@ -122,7 +133,7 @@ class Record(shared.Record):
 
     def named(self, name: str, path: str) -> set:
         """A value that unsloth_zoo itself reads from a module of unsloth shows in no recording; a load does."""
-        for source, (names, _) in self.by_zoo.get(path, {}).items():
+        for source, (names, *_) in self.by_zoo.get(path, {}).items():
             if name in names and not self.imports(path, name):
                 raise shared.Everything(f"{source} uses {name} of {path}")
         return super().named(name, path)
@@ -149,7 +160,7 @@ def affected(git: Git, base: str, head: str, data: dict) -> set:
     for path, _, _ in git.changed(base, head):
         new = _uses(by_zoo).get(path, set()) - set(data["uses"].get(path, ()))
         if new:
-            raise shared.Everything(f"{sorted(new)} use {path} only since the record")
+            raise shared.Everything(f"{sorted(new)} use {path} and are not in the record")
     tests = shared.select(git, base, head, record, "core")
     then = {path: blob for path, blob in data["blobs"].items() if path.startswith("tests/")}
     moved = {path for path in then.keys() | now.keys() if then.get(path) != now.get(path)}

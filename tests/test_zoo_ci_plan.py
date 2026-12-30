@@ -100,7 +100,12 @@ def run(tmp_path, monkeypatch):
             with gzip.open(parts / setup / f"{k}.json.gz", "wt") as f:
                 json.dump(pack, f)
             (parts / setup / f"{k}.versions.json").write_text(json.dumps(VERSIONS))
-    plan.merge(str(parts), str(zoo), str(records))
+
+    def record(zoo_files):
+        _commit(zoo, zoo_files)
+        plan.merge(str(parts), str(zoo), str(records))
+
+    record({})
 
     def edit(setup, change):
         path = records / f"{setup}.json.gz"
@@ -127,7 +132,7 @@ def run(tmp_path, monkeypatch):
             lambda setup: versions,
         )
 
-    planned.edit, planned.records = edit, records
+    planned.edit, planned.records, planned.record = edit, records, record
     return planned
 
 
@@ -188,6 +193,15 @@ def test_a_new_use_of_the_changed_module_in_the_package_runs_the_full_suite(run)
     use = "def f():\n    from unsloth.save import other\n"
     assert run({}, {"unsloth_zoo/more.py": use})["zoo_suite"] == "affected"
     assert run(_save("return x + 1"))["zoo_suite"] == "true"
+
+
+def test_a_changed_package_file_that_uses_the_changed_module_runs_the_full_suite(run):
+    use = "from unsloth.save import other, save\ndef f():\n    return other(1)\n"
+    run.record({"unsloth_zoo/more.py": use, "unsloth_zoo/far.py": "def g(): pass\n"})
+    calls = {"unsloth_zoo/far.py": "def g(): return 1\n"}
+    assert _named(run(_save("return x + 1"), calls)) == {SAVES}
+    calls = {"unsloth_zoo/more.py": use.replace("other(1)", "save(1)")}
+    assert run(_save("return x + 2"), calls)["zoo_suite"] == "true"
 
 
 def test_a_file_that_was_red_or_only_partly_recorded_runs(run):
