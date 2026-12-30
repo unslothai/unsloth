@@ -25,7 +25,8 @@ import { ProjectMcpSection } from "./project-mcp-section";
 import { ProjectMemorySection } from "./project-memory";
 import { ProjectSettingsRow, ProjectSettingsSection } from "./project-settings-card";
 import { ProjectSkillsSection } from "./project-skills-section";
-import { type WorkingFolderSelection, WorkingFolderPicker } from "./working-folder-picker";
+import type { WorkingFolderSelection } from "../hooks/use-desktop-folder-pick";
+import { WorkingFolderPicker } from "./working-folder-picker";
 
 const SAVE_AFTER_MS = 1000;
 const FOLLOW_FOLDER_MS = 1500;

@@ -136,6 +136,15 @@ def test_exact_filename_prioritizes_the_named_document_in_its_scope(rag_conn, bo
     assert [source["documentId"] for source in result[1]] == ["named"]
 
 
+def test_a_file_in_a_folder_is_found_by_its_bare_name(rag_conn, bow_embeddings):
+    _add_doc(rag_conn, "kb_K", "named", "Book/one/May.md", "The total was 178 dollars.")
+    _add_doc(rag_conn, "kb_K", "other", "Book/April.md", "invoice total total may may")
+    _, sources = tool.search_knowledge_base_with_sources(
+        query = "What was the invoice total in may.md?", scope_kb_id = "K", top_k = 1, mode = "lexical"
+    )
+    assert [source["documentId"] for source in sources] == ["named"]
+
+
 def test_a_filename_inside_a_longer_named_filename_gets_no_slot(rag_conn):
     _add_doc(rag_conn, "kb_K", "signed", "report.pdf (signed).pdf", "Signed total 42.")
     _add_doc(rag_conn, "kb_K", "draft", "report.pdf", "Draft total total 7.")

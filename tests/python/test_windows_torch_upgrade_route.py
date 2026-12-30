@@ -87,6 +87,7 @@ def test_only_a_user_index_closes_the_route(
         for name in (
             "Test-UvEnvFlag",
             "Test-MirrorConfigured",
+            "Get-TorchRequirementHere",
             "Test-RequiresDistAdmitsTorch",
             "Test-PypiUnslothAdmitsTorch",
         )

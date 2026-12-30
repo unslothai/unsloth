@@ -84,6 +84,14 @@ _pypi_fixture "torch<2.14.0,>=2.4.0"
 assert_eq "release still capped below 2.14" "no" "$(_cu130_torch213_route "$CU130")"
 _pypi_fixture "torch>=2.4.0"
 assert_eq "uncapped release"               "yes" "$(_cu130_torch213_route "$CU130")"
+# One range per platform, as in 2026.12.17: the line for this system decides.
+_two_ranges() {
+    printf '{"info": {"requires_dist": ["torch<%s,>=2.4.0; sys_platform != \\"win32\\" or platform_machine == \\"ARM64\\"", "torch<%s,>=2.4.0; sys_platform == \\"win32\\" and platform_machine != \\"ARM64\\""]}}' "$1" "$2" > "$VENV_DIR/pypi.json"
+}
+_two_ranges 2.17.0 2.15.0
+assert_eq "one range per platform"         "yes" "$(_cu130_torch213_route "$CU130")"
+_two_ranges 2.14.0 2.15.0
+assert_eq "the Windows range does not count here" "no" "$(_cu130_torch213_route "$CU130")"
 _pypi_fixture "torch<2.15.0,>=2.4.0 ; extra == \\\"x\\\""
 assert_eq "extra-only torch is no evidence" "no" "$(_cu130_torch213_route "$CU130")"
 export UNSLOTH_PYPI_JSON_URL="http://127.0.0.1:9/unreachable"

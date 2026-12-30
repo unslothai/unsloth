@@ -330,6 +330,39 @@ PROFILES = {
         "free_mib": 108777,
         "ram_mib": 32406,
         "avail_mib": 24576,
+        "wddm": {
+            "own": 98304,
+            "shared_total": 16203,
+            "Dedicated Usage": 1500,
+            "Shared Usage": 300,
+        },
+    },
+    "radeon_commit": {
+        "ctx": 524288,
+        "total_mib": 8176,
+        "free_mib": 8026,
+        "ram_mib": 65143,
+        "avail_mib": 20153,
+        "commit_mib": (24000, 68990),
+        "pagefile_growth": 0,
+        "wddm": {
+            "own": 8176,
+            "Dedicated Usage": 3100,
+            "Shared Usage": 0,
+            "Total Committed": 3100,
+        },
+    },
+    "xtx_filled": {
+        "total_mib": 24560,
+        "free_mib": 24410,
+        "ram_mib": 65143,
+        "avail_mib": 20153,
+        "wddm": {
+            "own": 24560,
+            "Dedicated Usage": 24253,
+            "Shared Usage": 0,
+            "Total Committed": 24253,
+        },
     },
     # CUDA reports carve-out + shared RAM, nvidia-smi the carve-out only; GPU bytes use Windows commit.
     "spark_win": {
@@ -604,6 +637,14 @@ PROFILES["r9700_hip_torch_igpu"] = _TORCH_IGPU
 PROFILES["pin_oi_lib_torch_igpu"] = {**PROFILES["pin_oi_lib"], **_TORCH_IGPU}
 PROFILES["vk_igpu_first"] = {"vk_igpu": (0, "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", 15824)}
 PROFILES["vk_igpu_last"] = {"vk_igpu": (1, "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", 21205)}
+for _free in (11905, 11962, 12050):
+    for _slots in (1, 2):
+        PROFILES[f"near_empty_f{_free}" + ("_np2" if _slots == 2 else "")] = {
+            "total_mib": 12288,
+            "free_mib": _free,
+            "n_parallel": _slots,
+            "width": 16,
+        }
 PROFILES["vk_nvidia"] = {"card": "NVIDIA GeForce RTX 5090", "free_mib": 31419, "total_mib": 32187}
 PROFILES["vk_nvidia_64k"] = {
     **PROFILES["vk_nvidia"],
@@ -906,7 +947,17 @@ def cells(full = None):
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 3, 32, "x4_cudastep_off")
     for used in (182, 256, 512):
         add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 3, 32, f"x4_used{used}")
-    add("cuda-linux", "qwen4_35b_a3b_q8kxl", 40, 3, 64, "x4_np4_used1792")
+    for model in ("qwen4_35b_a3b_q8kxl", "qwen4_35b_a3b_q8kxl_v35"):
+        add("cuda-linux", model, 40, 3, 64, "x4_np4_used1792")
+    for model in ("qwen4_35b_a3b_iq3xxs_v35", "qwen4_35b_a3b_q4kxl_v35"):
+        for group in ("cuda-linux", "cuda-win", "rocm-linux", "vulkan-linux"):
+            for vram in (8, 10, 12, 16, 24, 32):
+                add(group, model, vram, 4, 64)
+        for name in (model, model.removesuffix("_v35")):
+            for group in ("cuda-linux", "cuda-win"):
+                for free in (11905, 11962, 12050):
+                    for slots in ("", "_np2"):
+                        add(group, name, 12, 3, 64, f"near_empty_f{free}{slots}")
     for model in ("inkling2_mini_q4kxl", "qwen4_35b_a3b_iq3xxs"):
         for vram in (16, 24):
             add("vulkan-linux", model, vram, 4, 32, "igpu")
@@ -1062,6 +1113,9 @@ def cells(full = None):
         add("vulkan-win", model, 32, 4, 64, "vk_nvidia")
     add("vulkan-win", "qwen4_35b_a3b_q4kxl", 32, 4, 64, "vk_nvidia_64k")
     add("vulkan-win", "qwen4_35b_a3b_q4kxl", 112, 4, 32, "strix_win")
+    add("rocm-win", "qwen4_35b_a3b_q4kxl", 24, 4, 64, "xtx_filled")
+    for group in ("rocm-win", "vulkan-win"):
+        add(group, "qwen38_27b_q4kxl", 8, 4, 64, "radeon_commit")
     for model in (
         "nemochonk_95b_a7b_q4kxl",
         "qwen4_35b_a3b_q4kxl",
@@ -1608,10 +1662,21 @@ def run_group(group, group_cells, models_dir, workdir, jobs):
     studio = _import_studio(os.path.join(workdir, "home", "hf"))
     _log_to(workdir)
     _prime_headers(studio, models_dir, load_manifest()["files"] if group_cells else ())
-    if group.split("-")[1] == "win":
-        sys.platform = "win32"
+    _pretend_system(group)
     _warm(group_cells, models_dir, workdir, studio)
     return _run_cells(group_cells, models_dir, workdir, jobs, studio)
+
+
+def _pretend_system(group):
+    """Fake the group's PC on a Mac: a chip query there opens Metal, and macOS ends any fork that does."""
+    if sys.platform == "darwin":
+        import platform
+
+        platform.system = lambda: "Linux"
+        platform.machine = lambda: "x86_64"
+        sys.platform = "linux"
+    if group.split("-")[1] == "win":
+        sys.platform = "win32"
 
 
 def _import_studio(hf_home):
@@ -1915,8 +1980,7 @@ def _serve_run(run, base_home, models_dir, jobs, tokens, studio):
         _move_home(base_home, os.path.join(workdir, "home"))
         _set_tools(run["group"], workdir)
         _log_to(workdir)
-        if run["group"].split("-")[1] == "win":
-            sys.platform = "win32"
+        _pretend_system(run["group"])
         _warm(todo, models_dir, workdir, studio)
         queue, fill = os.pipe()
 
@@ -2088,6 +2152,11 @@ def _hide_sidecars(
     return os.path.join(os.path.dirname(dst), rel)
 
 
+def _torch_device():
+    from utils.hardware import get_device
+    return get_device().value
+
+
 def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadRequest, ModelConfig, B):
     import collections
     import inspect
@@ -2120,6 +2189,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     other_cache = PROFILES[cell["profile"]].get("other_cache_mib")
     if other_cache:
         L.LlamaCppBackend._other_sized_cache_mib = lambda self: other_cache
+    if PROFILES[cell["profile"]].get("other_server"):
+        L.LlamaCppBackend._other_servers_running = lambda self: True
 
     if torch is not None:
         if vendor == "cuda":
@@ -2166,6 +2237,28 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             fakes = dict(is_available = lambda: False, device_count = lambda: 0)
         for fn, v in fakes.items():
             setattr(torch.cuda, fn, v)
+        if PROFILES[cell["profile"]].get("torch_xpu"):
+            import types
+
+            import utils.hardware.hardware as xpu_hw
+
+            props = types.SimpleNamespace(
+                name = "Intel(R) Arc(TM) Graphics", total_memory = total * MIB, device_id = 0x7D55
+            )
+            torch.xpu = types.SimpleNamespace(
+                is_available = lambda: True,
+                device_count = lambda: 1,
+                current_device = lambda: 0,
+                get_device_properties = lambda *x, **k: props,
+                get_device_name = lambda *x, **k: props.name,
+                mem_get_info = lambda *x, **k: (free * MIB, total * MIB),
+                memory_allocated = lambda *x, **k: 0,
+                memory_reserved = lambda *x, **k: 0,
+                is_initialized = lambda: False,
+                is_bf16_supported = lambda *x, **k: True,
+                empty_cache = lambda: None,
+            )
+            xpu_hw.DEVICE = xpu_hw.DeviceType.XPU
 
     vm = collections.namedtuple(
         "svmem", "total available percent used free active inactive buffers cached shared slab"
@@ -2245,6 +2338,17 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             )
             rows = [dict(row, index = i) for i, row in enumerate(rows)]
         B._run_vulkan_probe = staticmethod(lambda *x, **k: [dict(r) for r in rows])
+        if PROFILES[cell["profile"]].get("first_start_fails"):
+
+            def _probe_through_memo(binary = None):
+                found = L._load_probe_memo_get("vulkan", binary)
+                if found is None:
+                    now_free = int(os.environ["FAKE_GPU"].split("|")[2])
+                    found = [dict(r, free_mib = now_free) for r in rows]
+                    L._load_probe_memo_put("vulkan", binary, found)
+                return found
+
+            B._run_vulkan_probe = staticmethod(_probe_through_memo)
     else:
         B._run_vulkan_probe = staticmethod(lambda *x, **k: [])
 
@@ -2302,7 +2406,18 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     from core.inference import offload_layout as OL
 
     OL.layout_from_gguf = _layout_memo(OL.layout_from_gguf)
-    L._linux_math_core_count = lambda *x, **k: phys
+    halves = PROFILES[cell["profile"]].get("halves")
+
+    def cores(
+        *_x,
+        halved = True,
+        **_k,
+    ):
+        return halves if halves and halved else phys
+
+    L._linux_math_core_count = cores
+    if hasattr(L, "_halved_p_cores"):
+        L._halved_p_cores.__defaults__ = (cores,)
     # The cells are x86 PCs without AMX, whatever machine plans them.
     L._cpu_repack_types = lambda env = None: L._REPACK_TYPES_X86
     CQ._cgroup_cpu_limit = lambda *x, **k: None
@@ -2320,6 +2435,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     nodraft_mode = os.environ.get("LAUNCH_PLAN_TEXTONLY_RETRY") == "nodraft"
     retry_mode = nodraft_mode or os.environ.get("LAUNCH_PLAN_TEXTONLY_RETRY") == "1"
     in_start = []
+    first_start = [True] if PROFILES[cell["profile"]].get("first_start_fails") else []
 
     class _PlanOnly(sp.Popen):
         def __init__(self, args, *pa, **kw):
@@ -2351,6 +2467,10 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                         **kw,
                     )
                     return
+                if first_start and first_start.pop():
+                    kw = {k: v for k, v in kw.items() if k != "cwd"}
+                    super().__init__([sys.executable, "-c", "raise SystemExit(1)"], *pa, **kw)
+                    return
                 if PROFILES[cell["profile"]].get("server_runs"):
                     kw = {k: v for k, v in kw.items() if k != "cwd"}
                     log = PROFILES[cell["profile"]].get("server_log", "")
@@ -2381,6 +2501,15 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             return True
 
         B._wait_for_health = _log_was_read
+    if first_start:
+
+        def _start_failed(self, *x, **k):
+            self._kill_process()
+            self._auto_tensor_launch_key = ("server", "model", None, None)
+            os.environ.update(PROFILES[cell["profile"]].get("after_failed_env", {}))
+            raise RuntimeError("the first start failed")
+
+        B._wait_for_health = _start_failed
     if retry_mode:
         _start = B._start_llama_process
 
@@ -2763,6 +2892,22 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     if prof.get("dflash_unasked"):
         B._dflash_fits_beside_ctx = lambda self, *x, **k: True
     backend = B()
+    waits = []
+    if "last_stop_s" in prof:
+        backend._last_kill_monotonic = time.monotonic() - prof["last_stop_s"]
+        _wait, _begin, _passes = B._wait_for_vram_settle, B._begin_load_warnings, []
+
+        def _waited(**kw):
+            waits.append(len(_passes))
+            return _wait(**kw)
+
+        def _next_pass(self):
+            _passes.append(1)
+            if len(_passes) == 2:
+                os.environ.update(prof.get("second_pass_env", {}))
+            return _begin(self)
+
+        B._wait_for_vram_settle, B._begin_load_warnings = staticmethod(_waited), _next_pass
     err = None
     try:
         backend.load_model(intent)
@@ -2784,9 +2929,11 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     return dict(
         id = cell["id"],
         started = started,
+        vram_waits = waits,
         cell = cell,
         argv = caught.get("argv"),
         env_added = caught.get("env_added"),
+        torch_device = _torch_device(),
         env_removed = caught.get("env_removed"),
         droppable_load_mode = list(backend._fit_load_mode_flags),
         retry_argv = caught.get("retry_argv"),

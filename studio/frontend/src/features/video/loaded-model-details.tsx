@@ -18,39 +18,39 @@ export function loadedModelFacts(status: VideoStatus): Array<[label: string, val
   return facts.filter((fact): fact is [string, string] => Boolean(fact[1]));
 }
 
+/** Takes only the room the search leaves: details that do not fit wrap out of sight, the button stays. */
 export function LoadedModelDetails({ status }: { status: VideoStatus }) {
   const facts = loadedModelFacts(status);
   if (facts.length === 0) return null;
   return (
     <div
       data-testid="video-model-details"
-      className="pointer-events-auto col-start-1 mt-[var(--studio-chat-header-padding-top,11px)] flex h-[var(--studio-chat-control-height,34px)] min-w-0 items-center gap-1.5 overflow-hidden pl-2 text-ui-11"
+      className="@container pointer-events-none! h-[var(--studio-chat-control-height,34px)] min-w-6 flex-1 overflow-hidden text-ui-11 leading-[var(--studio-chat-control-height,34px)]"
     >
-      <Tooltip>
-        <TooltipTrigger asChild={true}>
-          <button
-            type="button"
-            aria-label="About the loaded model"
-            className="inline-flex size-6 shrink-0 cursor-help items-center justify-center rounded-full text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <HugeiconsIcon icon={InformationCircleIcon} strokeWidth={1.75} className="size-3.5" />
-          </button>
-        </TooltipTrigger>
-        <TooltipContent side="bottom">
-          <span className="grid grid-cols-[auto_auto] gap-x-3 gap-y-0.5">
-            {facts.map(([label, value]) => (
-              <span key={label} className="contents">
-                <span className="opacity-70">{label}</span>
-                <span className="font-medium">{value}</span>
-              </span>
-            ))}
-          </span>
-        </TooltipContent>
-      </Tooltip>
-      <div className="flex h-full min-w-0 flex-1 flex-wrap content-start gap-x-3 overflow-hidden @max-[56rem]/header:hidden leading-[var(--studio-chat-control-height,34px)]">
-        <span aria-hidden={true} className="-mr-3 h-full w-0" />
+      <div className="flex flex-wrap justify-end gap-x-3 [&>button+span]:-ml-1.5 [&>*]:pointer-events-auto">
+        <Tooltip>
+          <TooltipTrigger asChild={true}>
+            <button
+              type="button"
+              aria-label="About the loaded model"
+              className="my-[calc((var(--studio-chat-control-height,34px)-1.5rem)/2)] inline-flex size-6 shrink-0 cursor-help items-center justify-center rounded-full text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <HugeiconsIcon icon={InformationCircleIcon} strokeWidth={1.75} className="size-3.5" />
+            </button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">
+            <span className="grid grid-cols-[auto_auto] gap-x-3 gap-y-0.5">
+              {facts.map(([label, value]) => (
+                <span key={label} className="contents">
+                  <span className="opacity-70">{label}</span>
+                  <span className="font-medium">{value}</span>
+                </span>
+              ))}
+            </span>
+          </TooltipContent>
+        </Tooltip>
         {facts.map(([label, value]) => (
-          <span key={label} className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
+          <span key={label} className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap @max-[56rem]/header:hidden">
             <span className="text-muted-foreground/70">{label}</span>
             <span className="font-medium text-foreground">{value}</span>
           </span>

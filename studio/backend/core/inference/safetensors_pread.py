@@ -14,6 +14,8 @@ import sys
 import threading
 from typing import Any, Iterable, Iterator, Optional
 
+from .diffusion_load_stop import raise_if_load_stopped
+
 PREAD_ENV = "UNSLOTH_SAFETENSORS_PREAD"
 MEMINFO = "/proc/meminfo"
 FADVISE_ENV = "UNSLOTH_SAFETENSORS_FADVISE"
@@ -296,6 +298,15 @@ def _with_pread(safe_open: Any) -> Any:
     return pread_safe_open
 
 
+def _file_order(handle: Any) -> Any:
+    return handle.offset_keys() if hasattr(handle, "offset_keys") else handle.keys()
+
+
+def _stoppable_tensor(handle: Any, name: str) -> Any:
+    raise_if_load_stopped()
+    return handle.get_tensor(name)
+
+
 def _with_pread_state_dict(load_state_dict: Any) -> Any:
     import inspect
 
@@ -338,11 +349,11 @@ def _with_pread_state_dict(load_state_dict: Any) -> Any:
                     str(checkpoint_file), framework = "pt", device = location, backend = "pread"
                 ) as handle:
                     get_all = getattr(handle, "get_tensors", None)
-                    if callable(get_all):
+                    if callable(get_all) and location == "mps":
                         return get_all()
-                    return {name: handle.get_tensor(name) for name in handle.keys()}
+                    return {name: _stoppable_tensor(handle, name) for name in _file_order(handle)}
             except Exception:  # diffusers' own read raises its own error on a bad shard
-                pass
+                raise_if_load_stopped()
         return load_state_dict(checkpoint_file, *args, **kwargs)
 
     return pread_load_state_dict
@@ -379,7 +390,7 @@ def _read_dropping_pages(safe_open: Any, filename: str, location: str) -> dict[s
     try:
         with safe_open(filename, framework = "pt", device = location, backend = "pread") as handle:
             for name in handle.keys():
-                out[name] = handle.get_tensor(name)
+                out[name] = _stoppable_tensor(handle, name)
                 span = spans.get(name)
                 if fd is not None and span is not None and span[1] > 0:
                     try:

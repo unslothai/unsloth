@@ -853,7 +853,8 @@ export function applyActiveModelStatusToStore(
     supportsReasoning &&
     hydratingExistingModel &&
     storedReasoningEnabled === null &&
-    pinnedThinking === null
+    pinnedThinking === null &&
+    !(options.adoptingExistingServerModel && threadScopedOverride("reasoningEnabled") !== undefined)
   ) {
     useChatRuntimeStore.setState({
       reasoningEnabled: reasoningDefaultOnLoad(checkpointId, true),

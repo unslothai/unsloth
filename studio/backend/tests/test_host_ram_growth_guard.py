@@ -37,6 +37,12 @@ class _Host:
     def _amd_apu_wants_unified_memory(self, gpu_indices = None):
         return False
 
+    def _windows_commit_room_mib(self):
+        return None
+
+    _COMMIT_CARD_TERMS = LlamaCppBackend._COMMIT_CARD_TERMS
+    _fit_vram_bytes = staticmethod(LlamaCppBackend._fit_vram_bytes)
+    _windows_commit_spare_mib = LlamaCppBackend._windows_commit_spare_mib
     _fits_without_paging = LlamaCppBackend._fits_without_paging
     _unified_pool_gpu_ids = LlamaCppBackend._unified_pool_gpu_ids
     _fit_derived_load_mode = LlamaCppBackend._fit_derived_load_mode

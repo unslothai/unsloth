@@ -101,7 +101,7 @@ _ZOO_VLLM_FREE_MODULES = [
 
 @pytest.mark.skipif(not _has_unsloth_zoo(), reason = "unsloth_zoo not installed")
 @pytest.mark.parametrize("modname", _ZOO_VLLM_FREE_MODULES)
-def test_unsloth_zoo_module_imports_under_spoof(modname: str):
+def test_unsloth_zoo_module_imports_under_spoof(own_unsloth_import, modname: str):
     sys.modules.pop(modname, None)
     try:
         importlib.import_module(modname)
@@ -112,7 +112,7 @@ def test_unsloth_zoo_module_imports_under_spoof(modname: str):
 
 
 @pytest.mark.skipif(not _has_unsloth(), reason = "unsloth not installed")
-def test_unsloth_is_mlx_false_under_spoof():
+def test_unsloth_is_mlx_false_under_spoof(own_unsloth_import):
     sys.modules.pop("unsloth", None)
     import unsloth
     assert unsloth._IS_MLX is False, (

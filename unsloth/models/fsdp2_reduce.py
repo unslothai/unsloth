@@ -10,6 +10,13 @@ import os
 import torch
 import torch.distributed as dist
 
+# Triton 3.3 and older resolve a kernel body's names at module level, not in the enclosing function.
+try:
+    import triton
+    import triton.language as tl
+except Exception:
+    triton = tl = None
+
 __all__ = [
     "install_half_transport_reduce",
     "half_transport_enabled",
@@ -111,10 +118,7 @@ def _sr_torch(
 def _get_sr_kernel():
     global _sr_kernel
     if _sr_kernel is None:
-        try:
-            import triton
-            import triton.language as tl
-        except Exception:
+        if triton is None:
             _sr_kernel = False
             return False
 
@@ -160,7 +164,7 @@ def _stochastic_round_(
     global _sr_kernel
     kernel = _get_sr_kernel() if src.is_cuda else False
     if kernel:
-        triton, fn = kernel
+        fn = kernel[1]
         mant, min_exp = _sr_grid(dst.dtype)
         seed = int(torch.randint(0, 2**31 - 1, (1,), generator = generator))
         n = src.shape[1]
