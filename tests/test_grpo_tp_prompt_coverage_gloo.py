@@ -91,7 +91,6 @@ def test_grpo_tensor_parallel_epoch_reaches_every_prompt(tmp_path, nproc, mode):
 
 
 def _block(
-    monkeypatch,
     read,
     copies = 1,
     dp = 1,
@@ -99,15 +98,12 @@ def _block(
     repeats = 2,
     split = False,
     sampler_cls = None,
-    train = 1,
+    train = True,
     **attributes,
 ):
     """The prompts in one repeated block after the loader of a layout with `copies` ranks per replica is prepared."""
-    import torch.distributed as dist
-
     from unsloth.models import tp_native
 
-    monkeypatch.setattr(dist, "get_world_size", lambda *a: copies * dp)
     sampler = (sampler_cls or type("AnySampler", (), {"__module__": "trl.any"}))()
     if sampler_cls is None:
         # As TRL sizes it: every rank reads its own rows.
@@ -120,29 +116,26 @@ def _block(
     return getattr(sampler, "batch_size", None)
 
 
-def test_repeated_rows_follow_what_the_replicas_read(monkeypatch):
+def test_repeated_rows_follow_what_the_replicas_read():
     # No trainer or sampler is known by name: the loader's batch and the block decide.
-    assert _block(monkeypatch, 2, copies = 1) == 1
-    assert _block(monkeypatch, 2, copies = 2) == 1
-    assert _block(monkeypatch, 2, copies = 2, dp = 2) == 2
-    assert _block(monkeypatch, 4, copies = 4) == 2
-    assert _block(monkeypatch, 1, copies = 2, dp = 2) == 1  # a group over two replicas
-    assert _block(monkeypatch, 4, copies = 2, dp = 2, split = True) == 2
-    assert _block(monkeypatch, 2, copies = 2, batch_size = 1) == 1  # sized for the layout already
-    assert _block(monkeypatch, 4, copies = 2, repeats = 1, batch_size = 1) == 1  # evaluation
+    assert _block(2, copies = 1) == 1
+    assert _block(2, copies = 2) == 1
+    assert _block(2, copies = 2, dp = 2) == 2
+    assert _block(4, copies = 4) == 2
+    assert _block(1, copies = 2, dp = 2) == 1  # a group over two replicas
+    assert _block(4, copies = 2, dp = 2, split = True) == 2
+    assert _block(2, copies = 2, batch_size = 1) == 1  # sized for the layout already
+    assert _block(4, copies = 2, repeats = 1, batch_size = 1) == 1  # evaluation
     # Half a group per batch: right while every rollout reads another part of the block.
-    assert _block(monkeypatch, 1, copies = 2) == 1
-    assert _block(monkeypatch, 1, copies = 4) == 2
+    assert _block(1, copies = 2) == 1
+    assert _block(1, copies = 4) == 2
     with pytest.raises(ValueError, match = "gradient_accumulation_steps = 1"):
-        _block(monkeypatch, 1, copies = 4, repeats = 4)
-    with pytest.raises(ValueError, match = "repeats blocks of 8 rows"):
-        _block(monkeypatch, 2, copies = 2, batch_size = 4)
+        _block(1, copies = 4, repeats = 4)
     new = type("NewSampler", (), {"__module__": "trl.trainer.utils"})
     with pytest.raises(NotImplementedError, match = "NewSampler is not tested"):
-        _block(monkeypatch, 2, copies = 2, sampler_cls = new)
+        _block(2, copies = 2, sampler_cls = new)
     assert (
         _block(
-            monkeypatch,
             2,
             copies = 2,
             sampler_cls = type("Own", (new,), {}),
@@ -153,12 +146,13 @@ def test_repeated_rows_follow_what_the_replicas_read(monkeypatch):
         == 1
     )
     # Not marked: evaluation, SFT, DPO and the user's own samplers stay as they are, whatever their shape.
-    assert _block(monkeypatch, 2, copies = 2, train = None) == 2
-    assert _block(monkeypatch, 2, copies = 2, train = None, batch_size = 7) == 7
-    assert _block(monkeypatch, 2, copies = 2, train = None, sampler_cls = new) is None
-    # auto_find_batch_size: the loader reads half of what TRL sized the block for.
-    assert _block(monkeypatch, 2, copies = 2, train = 2, batch_size = 4) == 1
-    assert _block(monkeypatch, 2, copies = 2, train = 2, batch_size = 4, repeats = 1) == 1
+    assert _block(2, copies = 2, train = False) == 2
+    assert _block(2, copies = 2, train = False, batch_size = 7) == 7
+    assert _block(2, copies = 2, train = False, sampler_cls = new) is None
+    # auto_find_batch_size: the loader reads half, or nine tenths, of what TRL sized the block for.
+    assert _block(2, copies = 2, batch_size = 4) == 1
+    assert _block(2, copies = 2, batch_size = 4, repeats = 1) == 1
+    assert _block(6, copies = 2, batch_size = 8) == 3
 
 
 def test_group_mean_trainers_need_whole_groups_on_each_rank():

@@ -9248,11 +9248,8 @@ def _tp_repeated_rows(data_loader, dp_size, split_batches):
     """A TRL sampler that repeats its rows (one rollout serves several steps) sized them by every rank, but tp and
     cp peers and pipeline stages read the same ones: one repeated block is one batch of each data replica again."""
     sampler = data_loader.sampler
-    shrunk = getattr(sampler, "_unsloth_tp_train", None)
-    if shrunk is None:
+    if not getattr(sampler, "_unsloth_tp_train", False):
         return  # SFT, DPO, the user's own sampler, evaluation
-    import torch.distributed as dist
-
     block, repeats = getattr(sampler, "batch_size", None), getattr(sampler, "repeat_count", None)
     if not isinstance(block, int) or not isinstance(repeats, int):
         raise NotImplementedError(
@@ -9266,7 +9263,7 @@ def _tp_repeated_rows(data_loader, dp_size, split_batches):
     rows, read = block * each, data_loader.batch_size * replicas
     if rows == read:
         return
-    if rows == read * (dist.get_world_size() // replicas) * shrunk and read % each == 0:
+    if rows > read and read % each == 0:  # auto_find_batch_size: read can be any part of rows
         sampler.batch_size = read // each
         return
     # A rollout is made from every repeats-th batch: right if those hold all rows of the block equally often.
@@ -9423,10 +9420,7 @@ def _tp_train_sampler(
         _tp_refuse_split_groups(trainer, dp_size)
         sampler = get_sampler(*args, **kwargs)
         if any(c.__module__.startswith("trl.") for c in type(sampler).__mro__):
-            # Read by _tp_repeated_rows. auto_find_batch_size halves the batch, not the block TRL sized before.
-            now = getattr(trainer, "_train_batch_size", None) or 0
-            asked = trainer.args.per_device_train_batch_size
-            sampler._unsloth_tp_train = asked // now if now and asked % now == 0 else 1
+            sampler._unsloth_tp_train = True  # read by _tp_repeated_rows
         return _tp_fix_train_sampler(sampler, trainer.args, dp_size, dp_rank)
 
     trainer.__dict__["_get_train_sampler"] = _get_train_sampler

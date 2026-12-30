@@ -9,7 +9,7 @@ import sys
 import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_trainer_batch_order_worker.py")
+WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_rollout_batch_order_worker.py")
 
 
 def _run(out, layout):
