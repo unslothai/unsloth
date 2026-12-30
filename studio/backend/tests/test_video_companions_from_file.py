@@ -170,3 +170,25 @@ def test_studios_own_load_leaves_the_connectors_in_their_file(tmp_path):
             folder, torch_dtype = torch.bfloat16
         )
     assert weights_in_file(module)
+
+
+@pytest.mark.parametrize(
+    "card_mib, other_mib, budget_mib", [(12005, 5120, 9657), (16007, 9216, 13659)]
+)
+@pytest.mark.parametrize("on_card_mib, want", [(6051, "cpu"), (0, "cuda:0")])
+def test_another_program_on_the_card_leaves_room_for_a_new_prompt(
+    monkeypatch, card_mib, other_mib, budget_mib, on_card_mib, want
+):
+    """LTX-2.5's sizes: 6,476 MiB to stream the encoder with room to spare, 2,508 MiB to stream it at all."""
+    from core.inference import video_ltx25_te_worker as worker
+
+    server_mib = 1041 + 247 + on_card_mib
+    free = max(0, card_mib - other_mib - server_mib - 420)
+    monkeypatch.setattr(dm, "cuda_mem_get_info", lambda _d: (free << 20, card_mib << 20))
+    monkeypatch.setattr(worker, "_weights_mib", lambda _m: 12424)
+    monkeypatch.setattr(worker, "_stream_parts", lambda _m: ([], [], []))
+    monkeypatch.setattr(worker, "_stream_need_mib", lambda _p: 6476)
+    monkeypatch.setattr(worker, "_stream_fit_need_mib", lambda _p: 2508)
+    monkeypatch.setattr(worker, "_hold_embedding_on_host", lambda *_a: None)
+    config = {"device": "cuda:0", "resident": False, "budget_mib": budget_mib}
+    assert worker._encode_plan(config, None, server_mib)[0] == want
