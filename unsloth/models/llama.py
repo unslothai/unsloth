@@ -28,7 +28,7 @@ from .fused_label_smoothing import output_head_not_fusable
 from ._utils import _tensor_parallel_for_inference, _tensor_parallel_for_training
 from ._utils import generation_checkpointing_mode
 from ._utils import eval_generate_state, restore_eval_generate_state
-from ._utils import set_processor_padding_side
+from ._utils import set_processor_padding_side, warn_unmatched_lora_targets
 from ._utils import trainer_source_namespace
 from ._generation_blas import with_generation_blas
 from ._decode_promote import (
@@ -38,6 +38,7 @@ from ._decode_promote import (
     layers_lifted,
 )
 from ._utils import __version__, importlib_version
+from ._utils import _embeddings_or_none
 from ._utils import move_to_device
 from ._utils import per_layer_device, refresh_moved_layer_devices
 from ._utils import embedding_applies_scale
@@ -83,6 +84,8 @@ from ._utils import (
 )
 from .loader_utils import (
     _resolved_revision,
+    _checkpoint_config_kwargs,
+    _checkpoint_tokenizer_dir,
     DEFAULT_DEVICE_MAP,
     set_deepspeed_fused_lora_leaf_modules,
     set_deepspeed_moe_leaf_modules,
@@ -214,6 +217,7 @@ from ..kernels.bnb_override import install_bnb_nf4_override as _install_bnb_nf4_
 from ..tokenizer_utils import *
 from ..context_parallel import get_cp_manager
 from .vision import FastBaseModel, _is_text_seq2seq_config
+from .vision import _generation_padding_side, _set_padding_side
 from .vision import (
     _pin_device_to_decoder,
     _resolve_offload_embedding,
@@ -4486,6 +4490,7 @@ class FastLlamaModel:
                     token = token,
                     attn_implementation = "sdpa",
                     revision = _resolved_revision(model_name, revision, token),
+                    **_checkpoint_config_kwargs(model_name, kwargs, token, revision),
                 )
                 _checkpoint_quant = getattr(_checkpoint_config, "quantization_config", None)
                 if _checkpoint_quant is not None:
@@ -4496,6 +4501,7 @@ class FastLlamaModel:
                 token = token,
                 attn_implementation = "sdpa",
                 revision = _resolved_revision(model_name, revision, token),
+                **_checkpoint_config_kwargs(model_name, kwargs, token, revision),
             )
         model_config.model_name = model_name
         _fp8_backfilled = backfill_fp8_modules_to_convert(
@@ -4935,6 +4941,9 @@ class FastLlamaModel:
         _undo_block_swap_keys = skip_swapped_checkpoint_keys(
             _block_swap_saved, model_config.num_hidden_layers
         )
+        _checkpoint_files, _undo_checkpoint_files = record_checkpoint_files(
+            _block_swap_saved, model_name
+        )
 
         _gguf_embedding_to_host = bool(offload_embedding) and not _is_distributed()
         raise_handler = RaiseUninitialized()
@@ -5124,9 +5133,13 @@ class FastLlamaModel:
                 model.fast_generate = make_fast_generate_wrapper(model.generate)
                 model.fast_generate_batches = None
             else:
-                from .loader_utils import refuse_fast_inference_use_async
+                from .loader_utils import (
+                    refuse_fast_inference_subfolder,
+                    refuse_fast_inference_use_async,
+                )
 
                 refuse_fast_inference_use_async(kwargs.get("use_async", False))
+                refuse_fast_inference_subfolder(kwargs)
                 from unsloth_zoo.vllm_utils import (
                     load_vllm,
                     get_vllm_state_dict,
@@ -5226,6 +5239,7 @@ class FastLlamaModel:
         finally:
             raise_handler.remove()
             _undo_block_swap_keys()
+            _undo_checkpoint_files()
             os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = old_hf_transfer
         note_all_cpu_bnb_load(
             model,
@@ -5240,7 +5254,8 @@ class FastLlamaModel:
             keep_fp8_scale_names_on_save(model)
 
         # Counteract saved tokenizers.
-        tokenizer_name = model_name if tokenizer_name is None else tokenizer_name
+        if tokenizer_name is None:
+            tokenizer_name = _checkpoint_tokenizer_dir(model_name, kwargs, token, revision)
         _tokenizer_cache_kwargs = {}
         if kwargs.get("cache_dir") is not None:
             _tokenizer_cache_kwargs["cache_dir"] = kwargs["cache_dir"]
@@ -5289,6 +5304,7 @@ class FastLlamaModel:
             local_files_only = kwargs.get("local_files_only", False),
             subfolder = kwargs.get("subfolder"),
             variant = kwargs.get("variant"),
+            files = _checkpoint_files,
         )
         if (
             _offload_layers_auto
@@ -5925,6 +5941,8 @@ class FastLlamaModel:
                 f"to `modules_to_save`, so they are trained as full weight matrices.\n"
                 f"This uses more VRAM than LoRA. Please list them in `modules_to_save` directly."
             )
+        if target_modules is not _DEFAULT_TARGET_MODULES:
+            warn_unmatched_lora_targets(model, target_modules)
         if isinstance(target_modules, str):
             # A str is one PEFT regex or "all-linear"; iterating it yields characters that suffix-match `layers.1`.
             final_modules = target_modules
@@ -6602,7 +6620,6 @@ class FastLlamaModel:
         restore_fp8_lora_for_inference(model, keep_if_short = True)
         # Training's NF4 dequant cache (kernels/dequant_cache.py) would hold memory generation may need.
         from ..kernels.dequant_cache import clear_dequant_cache
-        from .vision import _generation_padding_side
 
         clear_dequant_cache()
         invalidate_lora_casts()
@@ -6613,10 +6630,9 @@ class FastLlamaModel:
             if hasattr(m, "training"):
                 m.training = False
             if hasattr(m, "_saved_temp_tokenizer"):
-                m._saved_temp_tokenizer.padding_side = "left"
-                set_processor_padding_side(
-                    m._saved_temp_tokenizer, _generation_padding_side(getattr(m, "config", None))
-                )
+                side = _generation_padding_side(getattr(m, "config", None))
+                _set_padding_side(m._saved_temp_tokenizer, side)
+                set_processor_padding_side(m._saved_temp_tokenizer, side)
             m._flag_for_generation = True
 
         m = model
@@ -6628,12 +6644,8 @@ class FastLlamaModel:
         for module in switch_training_mode(model, False):
             module.gradient_checkpointing = False
 
-        if hasattr(model, "get_input_embeddings"):
-            embeddings = model.get_input_embeddings()
-            if hasattr(embeddings, "training"):
-                embeddings.training = False
-        if hasattr(model, "get_output_embeddings"):
-            embeddings = model.get_output_embeddings()
+        for _getter in ("get_input_embeddings", "get_output_embeddings"):
+            embeddings = _embeddings_or_none(model, _getter)
             if hasattr(embeddings, "training"):
                 embeddings.training = False
 
@@ -6669,7 +6681,7 @@ class FastLlamaModel:
             if hasattr(m, "training"):
                 m.training = True
             if hasattr(m, "_saved_temp_tokenizer"):
-                m._saved_temp_tokenizer.padding_side = "right"
+                _set_padding_side(m._saved_temp_tokenizer, "right")
                 set_processor_padding_side(m._saved_temp_tokenizer, None)
             if hasattr(m, "_flag_for_generation"):
                 try:
@@ -6689,12 +6701,8 @@ class FastLlamaModel:
         for module in checkpointing:
             set_module_gradient_checkpointing(module, use_gradient_checkpointing)
 
-        if hasattr(model, "get_input_embeddings"):
-            embeddings = model.get_input_embeddings()
-            if hasattr(embeddings, "training"):
-                embeddings.training = True
-        if hasattr(model, "get_output_embeddings"):
-            embeddings = model.get_output_embeddings()
+        for _getter in ("get_input_embeddings", "get_output_embeddings"):
+            embeddings = _embeddings_or_none(model, _getter)
             if hasattr(embeddings, "training"):
                 embeddings.training = True
 

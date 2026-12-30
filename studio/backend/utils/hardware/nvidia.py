@@ -695,6 +695,8 @@ if rc == 100:  # CUDA_ERROR_NO_DEVICE
 if rc != 0:
     sys.exit(3)
 count = ctypes.c_int(0)
+if lib.cuDriverGetVersion(ctypes.byref(count)) == 0:
+    print("DRIVER", count.value)
 if lib.cuDeviceGetCount(ctypes.byref(count)) != 0:
     sys.exit(4)
 total_mem = lib.cuDeviceTotalMem_v2
@@ -880,6 +882,11 @@ def wddm_free_bytes(uuid: Any, total_bytes: int) -> Optional[int]:
 
 _CUDA_DEVICE_INFO_RETRY_S = 60.0
 _CUDA_DEVICE_INFO_CACHE: dict[tuple, tuple[Optional[float], Any]] = {}
+_cuda_driver_major: Optional[int] = None
+
+
+def cuda_driver_major() -> Optional[int]:
+    return _cuda_driver_major
 
 
 def get_cuda_device_info() -> Optional[list[Optional[tuple[str, bool, int, str]]]]:
@@ -953,8 +960,12 @@ def _query_cuda_device_info() -> Optional[list[Optional[tuple[str, bool, int, st
         return []
     if child.returncode != 0:
         return None
+    global _cuda_driver_major
     devices: list[Optional[tuple[str, bool, int, str]]] = []
     for line in child.stdout.strip().splitlines():
+        if line.startswith("DRIVER "):
+            _cuda_driver_major = int(line.split()[1]) // 1000
+            continue
         if line.strip() == "ERR":
             devices.append(None)
             continue
