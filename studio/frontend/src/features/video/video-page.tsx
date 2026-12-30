@@ -4297,7 +4297,7 @@ function VideoGenerator({
   useEffect(() => {
     const removed = inputCount < inputsBefore.current;
     inputsBefore.current = inputCount;
-    if (pressed && removed) return dropPress();
+    if (pressed && (removed || pageMode !== "create")) return dropPress();
     if (!pressed || arriving.busy) return;
     if (pressed.model !== pressModel) return dropPress();
     if (runHeld || measuringPicture) return;

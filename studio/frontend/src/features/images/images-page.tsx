@@ -7831,7 +7831,7 @@ export function ImagesPage({
   useEffect(() => {
     const removed = inputCount < inputsBefore.current;
     inputsBefore.current = inputCount;
-    if (pressed && removed) return dropPress();
+    if (pressed && (removed || pageMode !== "create")) return dropPress();
     if (!pressed || pictureComing) return;
     const queues = pressed.toQueue && canQueue && (busy === "generating" ? compareRun === null : queueWaiting);
     if (busy !== null && !(queues && busy === "generating")) return;

@@ -313,6 +313,7 @@ function imagesPress(toQueue: boolean) {
     referenceImages: ["second"],
     inputCount: 1,
     inputsBefore: { current: 0 },
+    pageMode: "create",
     dropPress: () => (pressed = null),
     startGenerate: (form: unknown) => runs.push(["generate", form]),
     handleQueue: (form: unknown) => runs.push(["queue", form]),
@@ -391,6 +392,7 @@ function videoPage() {
     measuringPicture: false,
     inputCount: 0,
     inputsBefore: { current: 0 },
+    pageMode: "create",
     clipForm: { prompt: "a red kite" },
     admitting: { current: false },
     submittedAt: { current: 0 },
@@ -479,5 +481,16 @@ test("Video: restoring any clip, a restyled one too, drops the pictures still re
     });
     restore(clip);
     assert.deepEqual(calls, ["dropped", "restored"]);
+  }
+});
+
+test("leaving Create for another tool drops the press on both pages", () => {
+  const video = videoPage();
+  video.press();
+  for (const page of [video, imagesPress(false)]) {
+    assert.notEqual(page.held(), null);
+    page.draw({ pageMode: "train" });
+    page.draw({ pageMode: "create", arriving: { busy: false }, pictureComing: false });
+    assert.deepEqual([page.held(), page.runs], [null, []]);
   }
 });
