@@ -101,6 +101,18 @@ def _build_driver() -> None:
             raise RuntimeError("Triton compiles C code for every new kernel")
 
 
+def _load_triton_compiler() -> None:
+    """Loads Triton's circular imports before a load's threads can meet there (_DeadlockError or ImportError)."""
+    for _ in range(3):
+        try:
+            import triton.compiler.code_generator  # noqa: F401, PLC0415
+            return
+        except Exception as exc:  # noqa: BLE001
+            if _is_out_of_memory(exc):
+                raise
+            logger.debug("Triton's compiler modules did not load: %r", exc)
+
+
 def _missing_tool() -> tuple[str, str] | None:
     from ._linux_cc import (  # noqa: PLC0415
         compiler_is_pending,
@@ -319,6 +331,7 @@ def ensure_triton_builds(log: logging.Logger | None = None) -> bool:
         if not usable:
             _CHECKED = True
             return True
+        _load_triton_compiler()
         if sys.platform.startswith("linux"):
             from ._linux_cc import ensure_linux_c_compiler  # noqa: PLC0415
             ensure_linux_c_compiler(log, warn = False)

@@ -2676,6 +2676,28 @@ def _start(shift, share):
     return shift * share / (1 + (shift - 1) * share)
 
 
+def test_the_prompt_enhancer_makes_room_for_the_size_that_is_drawn(monkeypatch):
+    from core.inference import diffusion_hires, flux3_prompt_upsampler as pup
+
+    asked = []
+    monkeypatch.setattr(pup, "make_room_for_render", lambda pixels, _cancel: asked.append(pixels))
+    b, server = _redraw_backend("flux.3-klein")
+    b.generate(prompt = "x", steps = 4, seed = 1, init_image = _RED, upscale = 2.0)
+    sent = server.payloads[-1]
+    assert asked == [sent["width"] * sent["height"]]
+    # Hires fix draws the target, not the requested base.
+    plan = types.SimpleNamespace(target = (1536, 1536), refine_steps = 4)
+    monkeypatch.setattr(diffusion_hires, "plan_sd_cpp", lambda *_a, **_k: plan)
+
+    def _drawn(*_a, **_k):
+        raise RuntimeError("drawn")
+
+    monkeypatch.setattr(b, "_generate_server", _drawn)
+    with pytest.raises(RuntimeError, match = "drawn"):
+        b.generate(prompt = "x", steps = 4, seed = 1, width = 1024, height = 1024, hires = object())
+    assert asked[1:] == [1536 * 1536]
+
+
 @pytest.mark.parametrize("steps", [1, 4, 8, 16, 28, 50])
 def test_native_upscale_with_flux3_klein_starts_where_z_image_starts(steps):
     b, server = _redraw_backend("flux.3-klein")

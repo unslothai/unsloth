@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+/** What a model can call its ready-made voice, the name that Studio shows first. */
+export const VOICE_OPTION_NAMES = ["voice", "voice_id", "speaker"] as const;
+
 export type AudioOptionType = "bool" | "int" | "float" | "string" | "enum";
 export type AudioOptionValue = boolean | number | string;
 export type AudioOptionValues = Record<string, AudioOptionValue>;

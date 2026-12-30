@@ -68,9 +68,9 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
     versions: [
       {
         src: foxHat,
-        change: "Move closer and add a red knitted hat",
+        change: "Add a red knitted hat",
         prompt:
-          "Realistic wildlife portrait of a red fox in a green forest, head tilted to one side, wearing a chunky hand-knitted red wool hat with a pom-pom, its ears poking out through the knit, looking at the camera, soft morning light, telephoto lens, blurred background",
+          "Realistic wildlife photograph of a red fox sitting on a forest path, wearing a red cable-knit wool hat with its ears poking out, bushy tail curled around its feet, looking at the camera, soft green light through tall trees, telephoto lens, blurred background",
       },
       {
         src: foxWatercolor,

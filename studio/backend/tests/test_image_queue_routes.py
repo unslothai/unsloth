@@ -1022,3 +1022,92 @@ def test_a_job_that_no_worker_will_finish_does_not_hold_a_run(gated, monkeypatch
     queue._jobs.clear()
     sending.join(5)
     assert not stuck and two.replies == {"run": 200}
+
+
+def _names(backend, **model):
+    real = type(backend).status
+    named = {
+        "repo_id": "unsloth/Z-Image-Turbo-GGUF",
+        "gguf_filename": "z-image-turbo-Q4_K_S.gguf",
+        **model,
+    }
+    backend.status = lambda: {**real(backend), **named}
+
+
+def test_a_page_that_shows_another_model_gets_no_picture_of_it(gated):
+    client, gates, order, backend = gated
+    _names(backend)
+    shown = client.get("/api/inference/images/status").json()["model_ref"]
+    assert shown == "unsloth/Z-Image-Turbo-GGUF:z-image-turbo-Q4_K_S.gguf"
+    for prompt in ("direct", "queued", "after", "without"):
+        _gate(gates, prompt).set()
+    _names(backend, gguf_filename = "z-image-turbo-Q8_0.gguf")
+    ask = {"params": {"expect_model": shown}}
+    for path, prompt in ((GENERATE, "direct"), (QUEUE, "queued")):
+        refused = client.post(path, json = {"prompt": prompt}, **ask)
+        assert refused.status_code == 409 and "The image model changed" in refused.json()["detail"]
+    assert order == [] and _jobs(client) == []
+    # Without the parameter nothing changes, and the page may ask again once it shows the new model.
+    assert client.post(GENERATE, json = {"prompt": "without"}).status_code == 200
+    now = client.get("/api/inference/images/status").json()["model_ref"]
+    assert now != shown
+    _names(backend)
+    assert client.post(GENERATE, json = {"prompt": "after"}, **ask).status_code == 200
+    assert client.post(QUEUE, json = {"prompt": "queued"}, **ask).status_code == 200
+    _wait(client, lambda jobs: jobs and jobs[0]["status"] == "done")
+    assert order == ["without", "after", "queued"]
+
+
+def test_a_model_swapped_in_while_the_prompt_is_enhanced_is_refused(gated, monkeypatch):
+    client, gates, order, backend = gated
+    _names(backend)
+    shown = client.get("/api/inference/images/status").json()["model_ref"]
+    enhance = inference_routes._enhance_generate_prompts
+
+    async def swapped(*args, **kwargs):
+        _names(backend, repo_id = "unsloth/another-model")
+        return await enhance(*args, **kwargs)
+
+    seen = {}
+    monkeypatch.setattr(inference_routes, "_enhance_generate_prompts", swapped)
+
+    def generate(**kwargs):
+        seen.update(kwargs)
+        raise ValueError("seen")
+
+    monkeypatch.setattr(backend, "generate", generate)
+    client.post(GENERATE, json = {"prompt": "x"}, params = {"expect_model": shown})
+    # The engine compares this with what it holds under its own lock.
+    assert seen["expected_load"].repo_id == "unsloth/Z-Image-Turbo-GGUF"
+
+
+def test_every_cell_of_a_grid_is_held_to_the_model_that_was_checked(gated, monkeypatch):
+    client, gates, order, backend = gated
+    _names(backend)
+    shown = client.get("/api/inference/images/status").json()["model_ref"]
+    seen = []
+
+    def generate(**kwargs):
+        from core.inference.diffusion_families import _pinned_checkpoint
+        seen.append((kwargs["expected_load"].repo_id, _pinned_checkpoint.get()))
+        raise ValueError("seen")
+
+    monkeypatch.setattr(backend, "generate", generate)
+    run = inference_routes._generate_diffusion_image_run
+
+    async def swapped(*args, **kwargs):
+        _names(backend, repo_id = "unsloth/another-model")
+        return await run(*args, **kwargs)
+
+    monkeypatch.setattr(inference_routes, "_generate_diffusion_image_run", swapped)
+    grid = {"x": {"field": "seed", "values": [1, 2]}}
+    client.post(GENERATE, json = {"prompt": "x", "xy": grid}, params = {"expect_model": shown})
+    assert seen == [("unsloth/Z-Image-Turbo-GGUF", ("z-image-turbo-Q4_K_S.gguf",))]
+
+
+def test_with_nothing_loaded_the_page_reads_that_and_not_a_changed_model(client, monkeypatch):
+    monkeypatch.setattr(inference_routes, "_image_queue", None)
+    assert client.get("/api/inference/images/status").json()["model_ref"] is None
+    for path in (GENERATE, QUEUE):
+        refused = client.post(path, json = {"prompt": "x"}, params = {"expect_model": "a:b"})
+        assert refused.status_code == 409 and "changed" not in refused.json()["detail"]

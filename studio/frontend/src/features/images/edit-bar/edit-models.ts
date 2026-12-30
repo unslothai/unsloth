@@ -3,6 +3,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { translate } from "@/i18n";
 import { loadedMediaName, mediaModelName } from "@/lib/loaded-media-name";
 
 import {
@@ -195,14 +196,20 @@ export function editRequest(
         limits,
         family,
       );
-  const references = (ask.references ?? []).slice(0, maxReferences(model));
+  const references = ask.references ?? [];
+  const limit = maxReferences(model);
+  if (references.length > limit) {
+    throw new Error(limit === 0
+      ? translate("imageEdit.noReferences")
+      : translate("imageEdit.referenceLimit", { count: limit }));
+  }
   return {
     prompt: ask.prompt,
     saved_prompt: ask.title === ask.prompt ? undefined : ask.title,
     ...size,
     workflow: workflowOf(model) ?? "edit",
     init_image: ask.image,
-    reference_images: references.length > 0 ? references : undefined,
+    reference_images: references.length > 0 ? [...references] : undefined,
     seed: Math.floor(Math.random() * 2 ** 32),
     seed_is_random: true,
     ...sourceFields(ask.from),

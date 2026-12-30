@@ -57,17 +57,6 @@ def _vllm_rope_scaling(
     return dict(scaling)
 
 
-def _embeddings_or_none(model, getter):
-    """transformers 5 defines the getter on every PreTrainedModel but the base may raise, so hasattr is not enough."""
-    fn = getattr(model, getter, None)
-    if fn is None:
-        return None
-    try:
-        return fn()
-    except Exception:
-        return None
-
-
 def _multimodal_auto_classes():
     """For processor selection only, never is_vlm: that would build an image processor for Whisper."""
     import transformers
@@ -187,6 +176,9 @@ def _keep_classifier_padding_side(model, tokenizer, tokenizer_name, **hub_kwargs
 
 
 def _set_padding_side(tokenizer, side):
+    # An audio feature extractor pads waveforms, not prompts.
+    if _is_bare_feature_extractor(tokenizer):
+        return
     if not getattr(getattr(tokenizer, "tokenizer", tokenizer), "_unsloth_keep_padding_side", False):
         tokenizer.padding_side = side
 
@@ -260,6 +252,7 @@ from ._utils import *
 from ._utils import _ignore_block_swap_params_for_ddp
 from .._gc_kwargs import _gc_keep_layers_env
 from ._utils import generation_checkpointing_mode
+from ._utils import _embeddings_or_none
 from ._utils import eval_generate_state, restore_eval_generate_state
 from ._utils import keep_processor_padding_side, set_processor_padding_side
 from ._generation_blas import with_generation_blas
@@ -378,6 +371,7 @@ patch_saving_functions._unsloth_deferred_shim = True
 
 
 from ..models.loader_utils import is_distributed
+from ..out_of_memory import out_of_memory_errors
 from unsloth_zoo.gradient_checkpointing import (
     unpatch_unsloth_gradient_checkpointing,
     unpatch_unsloth_smart_gradient_checkpointing,
@@ -2625,6 +2619,48 @@ def _needs_bidirectional_multimodal_mask(model, kwargs):
     return _has_media_token_types(kwargs)
 
 
+def _continue_generated_cache(model, cache):
+    from transformers.cache_utils import (
+        DynamicCache,
+        DynamicLayer,
+        DynamicSlidingWindowLayer,
+        StaticLayer,
+    )
+
+    if not all(isinstance(src, StaticLayer) for src in cache.layers):
+        return cache
+    growing = DynamicCache(config = model.config)
+    if len(growing.layers) != len(cache.layers):
+        return cache
+    if any(
+        type(layer) not in (DynamicLayer, DynamicSlidingWindowLayer) for layer in growing.layers
+    ):
+        return cache
+    # transformers 4.57 full layers don't count all-zero (padding) rows; sliding layers do.
+    kinds = {type(layer): layer for layer in cache.layers}
+    seen = max(int(layer.get_seq_length()) for layer in kinds.values())
+    init_values = "value_states" in inspect.signature(DynamicLayer.lazy_initialization).parameters
+    for src, dst in zip(cache.layers, growing.layers):
+        if not src.is_initialized:
+            continue
+        keys, values = src.keys, src.values
+        end = min(seen, keys.shape[-2])
+        start = 0
+        if seen > end and type(src) in _generic_decode_graphs._SLOT_RING_LAYERS:
+            # Position p sits in slot p % window: put the oldest row first.
+            keys, values = keys.roll(-(seen % end), 2), values.roll(-(seen % end), 2)
+        if isinstance(dst, DynamicSlidingWindowLayer):
+            start = max(0, end - dst.sliding_window + 1)
+            dst.cumulative_length = seen
+        if init_values:
+            dst.lazy_initialization(src.keys, src.values)
+        else:
+            dst.lazy_initialization(src.keys)
+        dst.keys = keys[:, :, start:end]
+        dst.values = values[:, :, start:end]
+    return growing
+
+
 def _dynamic_cache_choice(kwargs):
     """Only a static cache drops the mask, so a growing cache the caller named is kept."""
     requested = kwargs.get("cache_implementation")
@@ -3066,6 +3102,9 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
     _caller_cache = kwargs.get("cache")
     if _caller_cache is None:
         _caller_cache = kwargs.get("past_key_values")
+    if getattr(_caller_cache, "_unsloth_auto_static", False):
+        name = "cache" if kwargs.get("cache") is not None else "past_key_values"
+        kwargs[name] = _caller_cache = _continue_generated_cache(self, _caller_cache)
     # Custom-code generate (LFM3) raises on cache fields it lists as unsupported. Inline: tests exec this source.
     unsupported_fields = getattr(self, "_generation_fields_unsupported", None)
     rejects_cache_fields = (
@@ -3089,7 +3128,7 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
                 prompt_pass,
             ):
                 return self._old_generate(*args, **kwargs)
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             if not _generic_decode_graphs.redoable(self, kwargs, graphed = False):
                 raise
         finally:
@@ -3172,6 +3211,14 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
         cache_implementation = None
         force_dynamic_cache = False
 
+    requested_cache = kwargs.get("cache_implementation") or getattr(
+        generation_config, "cache_implementation", None
+    )
+    auto_static = (
+        cache_implementation == "static"
+        and requested_cache in (None, "dynamic", "hybrid")
+        and Version(transformers_version) >= Version("4.57.0")
+    )
     compile_decode = (
         cache_implementation == "static"
         and not force_dynamic_cache
@@ -3224,6 +3271,11 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
             prompt_pass,
         ):
             out = self._old_generate(*args, **kwargs)
+            if auto_static and not torch.is_tensor(out):
+                from ._cache_kwarg import output_cache
+                cache = output_cache(out)
+                if type(cache).__name__ == "StaticCache":
+                    cache._unsloth_auto_static = True
             if isinstance(scope, _GraphDecodeSteps):
                 scope.keep = _generic_decode_graphs.keepable(self, kwargs, out)
             return out
@@ -3241,7 +3293,7 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
                     output = _run(_eager_scope(), "eager")
                 else:
                     output = _run(_GraphDecodeSteps(self, kwargs), "graph")
-            except torch.cuda.OutOfMemoryError:
+            except out_of_memory_errors():
                 if not _generic_decode_graphs.redoable(self, kwargs, graphed = plan == "graph"):
                     raise
                 out_of_memory = True
@@ -3453,6 +3505,23 @@ def _from_pretrained_left_padded(loader, name, **kwargs):
         if "padding_side" not in str(error):
             raise
         return loader.from_pretrained(name, **kwargs)
+
+
+def _apply_whisper_prefix(processor):
+    """Re-apply the language and task transformers 4.57 drops; English-only models (eos 50256) get neither."""
+    from transformers import WhisperTokenizer, WhisperTokenizerFast
+
+    tokenizer = getattr(processor, "tokenizer", None)
+    if not isinstance(tokenizer, (WhisperTokenizer, WhisperTokenizerFast)):
+        return processor
+    # CrisperWhisper's vocab has holes: 4.57 looks up wrong ids, so its loaded prefix is kept.
+    loaded = tokenizer("").input_ids[:1]
+    if loaded and loaded != [tokenizer.convert_tokens_to_ids("<|startoftranscript|>")]:
+        return processor
+    if tokenizer.eos_token_id == 50256:
+        tokenizer.language = tokenizer.task = None
+    tokenizer.set_prefix_tokens()
+    return processor
 
 
 def _missing_audio_backend(error):
@@ -5584,6 +5653,17 @@ class FastBaseModel:
             cache_dir = kwargs.get("cache_dir"),
             variant = kwargs.get("variant"),
         )
+        from .modelopt_fp8 import move_config_overrides_onto_config
+
+        if user_config is None and not auto_config_from_caller:
+            # flex_attention refuses dropout, so the attention choice below has to see it.
+            move_config_overrides_onto_config(
+                auto_config,
+                kwargs,
+                only = ("attention_dropout",)
+                if fast_inference
+                else ("attention_dropout", "text_config"),
+            )
         # Remote classes shadowing a native name can differ in attention flags.
         _builds_remote_class, _remote_class = resolve_remote_code_model_class(
             auto_model,
@@ -6347,6 +6427,8 @@ class FastBaseModel:
                 _cfg_val = kwargs.pop("max_position_embeddings", None)
                 if _cfg_val is not None:
                     setattr(model_config, "max_position_embeddings", _cfg_val)
+                if user_config is None and not auto_config_from_caller:
+                    move_config_overrides_onto_config(model_config, kwargs)
                 if "bailing_hybrid" in (model_types or ()):
                     from ..import_fixes import fix_transformers_bailing_hybrid_low_rank_query
                     fix_transformers_bailing_hybrid_low_rank_query()
@@ -6659,6 +6741,9 @@ class FastBaseModel:
 
                 load_vllm_kwargs.update(vllm_tensor_parallel_kwargs(allowed_args))
                 llm = load_vllm(**load_vllm_kwargs)
+                from ._vllm_stream import keep_vllm_on_its_stream
+
+                keep_vllm_on_its_stream(llm)
                 if os.environ.get("UNSLOTH_MEMORY_REPORT", "0") != "0":
                     from unsloth.utils.run_report import report_memory
                     report_memory("vLLM init", llm)
@@ -6806,7 +6891,12 @@ class FastBaseModel:
                         local_files_only = lfo,
                         revision = _tok_rev,
                     )
+                    if whisper_language or whisper_task:
+                        _apply_whisper_prefix(_tok)
                 except Exception as _e:
+                    # Without this a misspelled language returns a text tokenizer with no feature extractor.
+                    if str(_e).startswith(("Unsupported language:", "Unsupported task:")):
+                        raise
                     _tok = None
                     _err = _e
             else:
@@ -7121,7 +7211,11 @@ class FastBaseModel:
             cache_dir = kwargs.get("cache_dir"),
             revision = _tokenizer_revision,
         )
-        patch_saving_functions(tokenizer, vision = True)
+        # A bare feature extractor or image processor writes its attributes to JSON, patched methods included.
+        from transformers.image_processing_utils import BaseImageProcessor
+
+        if not (_is_bare_feature_extractor(tokenizer) or isinstance(tokenizer, BaseImageProcessor)):
+            patch_saving_functions(tokenizer, vision = True)
 
         from transformers.trainer import Trainer
 
@@ -7836,10 +7930,12 @@ class FastBaseModel:
             kwargs.get("alpha_pattern"),
             use_rslora,
         )
-        if _rank_pattern:
-            kwargs["rank_pattern"] = _rank_pattern
-        if _alpha_pattern:
-            kwargs["alpha_pattern"] = _alpha_pattern
+        if _rank_pattern is not None:
+            kwargs["rank_pattern"] = dict(_rank_pattern)
+        if _alpha_pattern is not None:
+            kwargs["alpha_pattern"] = dict(_alpha_pattern)
+        if isinstance(modules_to_save, list):
+            modules_to_save = list(modules_to_save)
 
         local_variables = {
             **locals(),
@@ -7943,7 +8039,7 @@ class FastBaseModel:
         ):
             try:
                 model = _get_peft_model(model, lora_config)
-            except torch.OutOfMemoryError as error:
+            except out_of_memory_errors() as error:
                 raise_if_expert_lora_shortfall(model, error)
                 raise
         restore_embedding_for_trained_tokens(model)
@@ -8100,9 +8196,9 @@ class FastBaseModel:
             float32_mixed_precision = float32_mixed_precision,
             patch_modules_to_save = True,
         )
-        from .llama import _match_promoted_copies
+        from .llama import _unfreeze_modules_to_save
 
-        _match_promoted_copies(model)
+        _unfreeze_modules_to_save(model)
         freeze_peft_variant_weights(model)
         if full_finetuning:
             # prepare_model_for_training re-enabled every parameter, a kept wrapper's siblings too.

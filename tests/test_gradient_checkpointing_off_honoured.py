@@ -136,6 +136,24 @@ def test_explicit_activation_checkpointing_is_kept():
     assert default.activation_checkpointing is False
 
 
+@pytest.mark.parametrize("name", ["gradient_checkpointing", "activation_checkpointing"])
+@pytest.mark.parametrize("value", [True, False])
+def test_a_later_assignment_reaches_both_names(name, value):
+    module = _load_module()
+    Config = _renamed_config_class()
+    module.track_explicit_gradient_checkpointing(Config)
+    args = Config(gradient_checkpointing = not value)
+    setattr(args, name, value)
+    assert args.gradient_checkpointing is value
+    assert args.activation_checkpointing is value
+
+    old = _config_class()
+    module.track_explicit_gradient_checkpointing(old)
+    args = old()
+    args.gradient_checkpointing = value
+    assert not hasattr(args, "activation_checkpointing")
+
+
 def test_assignment_after_construction_is_explicit():
     import dataclasses
 
@@ -232,6 +250,7 @@ _E2E = textwrap.dedent(
         "off_default": run(False, {}),
         "off_explicit_on": run(False, {"gradient_checkpointing": True}),
         "off_assigned_on": run(False, {"_assign_gc": True}),
+        "off_assigned_off": run(False, {"_assign_gc": False}),
         "unsloth_default": run("unsloth", {}),
         "on_default": run(True, {}),
     }
@@ -292,6 +311,12 @@ def test_config_true_assigned_after_construction_still_checkpoints(e2e_results):
     assigned = results["off_assigned_on"]
     assert assigned["args_gc"] is True
     assert assigned["ckpt"] > 0
+
+
+def test_config_false_assigned_after_construction_trains_without_checkpointing(e2e_results):
+    results, _ = e2e_results
+    assert results["off_assigned_off"]["args_gc"] is False
+    assert results["off_assigned_off"]["ckpt"] == 0
 
 
 @pytest.mark.parametrize("case", ["unsloth_default", "on_default"])
