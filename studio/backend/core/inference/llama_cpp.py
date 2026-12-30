@@ -69455,6 +69455,7 @@ class LlamaCppBackend:
                                         probe_integrated_cuda = False,
                                         extra_args = cmd,
                                         env = env,
+                                        integrated_gpu_ids = _vulkan_igpu_ids,
                                     ),
                                 ),
                             )
