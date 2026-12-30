@@ -253,8 +253,7 @@ function passageMatcher(
       const held = weights.filter((_, i) => passage.terms.has(wanted[i]!));
       const share = held.reduce((sum, w) => sum + w, 0) / total;
       if (share < most) continue;
-      // A price elsewhere in the paragraph may belong to another item. A
-      // multi-number summary can legitimately draw on more than one sentence.
+      // Lone price only: skip a passage whose highlighted sentence names another price, which may be another item's.
       let support = 0;
       if (numbers.length === 1) {
         const highlighted = bestSentence(new Set(wanted), passage.sentences());
