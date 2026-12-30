@@ -3446,7 +3446,11 @@ def _offline_quantize_to_fp8(
         cache_name += "-rev-" + readable + "-" + digest
     if text_config is not None:
         cache_name += "-text-only"
-    from ._utils import _nested_qwen3_5_key_mapping, _qwen3_5_split_experts
+    from ._utils import (
+        RaiseUninitialized,
+        _nested_qwen3_5_key_mapping,
+        _qwen3_5_split_experts,
+    )
 
     split_experts = _qwen3_5_split_experts(config, model_name, token = token, revision = revision)
     nested_names = _nested_qwen3_5_key_mapping(config, model_name, token = token, revision = revision)
@@ -3529,13 +3533,18 @@ def _offline_quantize_to_fp8(
             no_expert_packing(),
             split_experts,
         ):
-            model = auto_model.from_pretrained(
-                model_name,
-                config = config,
-                revision = revision,
-                token = token,
-                **load_kwargs,
-            )
+            # The copy is complete by itself, so weights missing here would never be noticed later.
+            check = RaiseUninitialized()
+            try:
+                model = auto_model.from_pretrained(
+                    model_name,
+                    config = config,
+                    revision = revision,
+                    token = token,
+                    **load_kwargs,
+                )
+            finally:
+                check.remove()
         _drop_text_only_key_mapping(model, nested_names)
         if held is not None and held.disk:
             raise RuntimeError(

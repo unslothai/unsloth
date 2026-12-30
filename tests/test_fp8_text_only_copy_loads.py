@@ -187,6 +187,19 @@ def test_the_fp8_copy_of_a_qwen3_5_moe_with_split_experts_holds_its_weights(
         assert (got.float() - want.float()).norm() <= 0.05 * want.float().norm(), name
 
 
+def test_a_checkpoint_with_missing_weights_is_not_converted(on_cpu, tmp_path):
+    from safetensors.torch import load_file, save_file
+
+    source = tmp_path / "source"
+    _source("gemma3", source)
+    tensors = load_file(source / "model.safetensors")
+    tensors = {name: tensor for name, tensor in tensors.items() if "q_proj" not in name}
+    save_file(tensors, source / "model.safetensors", {"format": "pt"})
+    with pytest.raises(Exception, match = "q_proj"):
+        loader_utils._offline_quantize_to_fp8(str(source), "row")
+    assert not [name for name in os.listdir(tmp_path) if "fp8" in name]
+
+
 @pytest.mark.parametrize("lora", [True, False], ids = ["lora", "no-lora"])
 @pytest.mark.parametrize("family", FAMILIES)
 def test_a_16bit_save_takes_the_16bit_source_not_the_rounded_copy(
