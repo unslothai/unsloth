@@ -275,16 +275,19 @@ def sandbox_is_referenced_elsewhere(
     conn = get_connection()
     try:
         # LIKE only narrows, on the JSON-escaped id; every hit is parsed and must be a sessionId value, since a short id is a substring of ordinary prose.
-        escaped = json.dumps(session_id)[1:-1]
+        pattern = f"%{_like_escape(json.dumps(session_id)[1:-1])}%"
         rows = conn.execute(
             """
-            SELECT content_json FROM chat_messages
-            WHERE (? IS NULL OR thread_id != ?) AND content_json LIKE ? ESCAPE '\\'
+            SELECT content_json, metadata_json FROM chat_messages
+            WHERE (? IS NULL OR thread_id != ?)
+              AND (content_json LIKE ? ESCAPE '\\' OR metadata_json LIKE ? ESCAPE '\\')
             """,
-            (exclude_thread_id, exclude_thread_id, f"%{_like_escape(escaped)}%"),
+            (exclude_thread_id, exclude_thread_id, pattern, pattern),
         )
         for row in rows:
-            if _mentions_session(row["content_json"], session_id):
+            if _mentions_session(row["content_json"], session_id) or _mentions_session(
+                row["metadata_json"], session_id
+            ):
                 return True
         return False
     except sqlite3.Error:
@@ -293,6 +296,11 @@ def sandbox_is_referenced_elsewhere(
         return True
     finally:
         conn.close()
+
+
+def split_import_session(session_id: str) -> tuple[str, str]:
+    match = re.fullmatch(r"(unsloth-thread-[0-9a-f]{12})@(workspace-[0-9a-f]{12})", session_id)
+    return match.groups() if match else (session_id, "")
 
 
 def _mentions_session(content_json: str, session_id: str) -> bool:
@@ -304,7 +312,10 @@ def _mentions_session(content_json: str, session_id: str) -> bool:
     while stack:
         node = stack.pop()
         if isinstance(node, dict):
-            if node.get("sessionId") == session_id:
+            ref = node.get("sessionId")
+            if isinstance(ref, str) and (
+                ref == session_id or split_import_session(ref)[0] == session_id
+            ):
                 return True
             stack.extend(node.values())
         elif isinstance(node, list):
@@ -3776,9 +3787,13 @@ def build_chat_history_export(
         conn.close()
 
 
-def _archive_chat_usage(conn: sqlite3.Connection, thread_ids: set[str]) -> None:
+def _archive_chat_usage(
+    conn: sqlite3.Connection,
+    thread_ids: set[str],
+    pruned: Optional[set[str]] = None,
+) -> None:
     from storage.profile_stats_db import archive_chat_usage
-    archive_chat_usage(conn, thread_ids)
+    archive_chat_usage(conn, thread_ids, pruned)
 
 
 def _reparent_surviving_forks(conn: sqlite3.Connection, deleted_ids: set[str]) -> None:
@@ -5961,6 +5976,18 @@ def sync_chat_messages(
             if pruned
             else {}
         )
+        # Before the upsert reparents survivors: old forks find their originals by ancestry.
+        if pruned and explicitly_deleted_ids:
+            _archive_chat_usage(conn, {thread_id}, pruned)
+        elif (
+            pruned
+            and conn.execute(
+                "SELECT 1 FROM chat_threads WHERE forked_from_thread_id = ? LIMIT 1",
+                (thread_id,),
+            ).fetchone()
+        ):
+            from storage.profile_stats_db import _fork_clones
+            _fork_clones(conn, {thread_id}, pruned)
         conn.executemany(
             """
             INSERT INTO chat_messages
@@ -5987,15 +6014,6 @@ def sync_chat_messages(
             )
         if prune_missing:
             missing_ids = sorted(pruned)
-            if (
-                pruned
-                and conn.execute(
-                    "SELECT 1 FROM chat_threads WHERE forked_from_thread_id = ? LIMIT 1",
-                    (thread_id,),
-                ).fetchone()
-            ):
-                from storage.profile_stats_db import _fork_clones
-                _fork_clones(conn, {thread_id}, pruned)
             if explicitly_deleted_ids:
                 shown_parents = _displayed_parent_ids(stored_rows)
                 conn.executemany(

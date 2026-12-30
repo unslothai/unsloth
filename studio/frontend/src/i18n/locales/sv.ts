@@ -2890,8 +2890,16 @@ export const sv = {
           "Lägre gränser använder mindre minne. Inspelningar som inte ryms behöver en högre gräns eller Auto. Gäller Qwen3-ASR i Röst och Transkribera.",
         sttContextTokens: "{count} token",
         sttDeviceAuto: "GPU när tillgänglig",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "CPU-RAM",
-        sttDeviceAutoDescription: "Använd GPU:n om det finns en, annars CPU:n.",
+        sttDeviceAutoDescription:
+          "Använd GPU:n om det finns plats bredvid chattmodellen, annars CPU:n.",
+        sttDeviceGpuDescription:
+          "Använd alltid GPU:n. Om chattmodellen redan fyller den blir chatten mycket långsammare.",
+        sttDeviceBesideChat:
+          "Körs på CPU:n tills vidare, eftersom chattmodellen använder GPU-minnet. Välj GPU för att ändra det.",
+        sttDeviceSlowOnCpu:
+          "Den här modellen är långsam på en CPU och kan ta flera gånger inspelningens längd. En mindre är mycket snabbare.",
         sttDeviceCpuDescription:
           "Behåll modellen i systemets RAM. Transkriberingen går långsammare, men inget GPU-minne används.",
         sttModelSearchPlaceholder: "Sök efter valfri modell på HF",
@@ -8093,6 +8101,11 @@ export const sv = {
     notOnModelScopeBody: "{model} är inte tillgänglig på ModelScope, så säkerhetskontrollerna kunde inte köras och den kan inte läsas in därifrån. Byt modellkälla till Hugging Face i Inställningar för att använda den.",
     checksFailedTitle: "Säkerhetskontrollerna kunde inte köras",
     checksFailedBody: "{model} kunde inte läsas från {source}, så säkerhetskontrollerna kunde inte slutföras och den kan inte läsas in. Kontrollera anslutningen och din token och försök igen. {note}",
+    ggufTitle: "Den här modellfilen flaggades",
+    ggufBlockedTitle: "Modellfilen blockerades",
+    ggufBody: "{model} innehåller något som en vanlig modellfil inte har. {note}",
+    ggufBlockedNote: "Den kan få modellen att ge dig kommandon som laddar ner eller startar skadliga program, så den kan inte läsas in. Om du vill använda modellen anger du en egen chattmall.",
+    loadAnyway: "Läs in ändå",
     enableAndContinue: "Aktivera och fortsätt",
   },
   tour: {

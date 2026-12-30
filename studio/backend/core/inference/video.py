@@ -376,6 +376,12 @@ from .diffusion_precision import (
     te_quant_unsupported_reason,
     torchao_quantize_importable,
 )
+from .diffusion_precision_offers import (
+    te_family_refusal,
+    te_loads_its_own_file,
+    text_encoder_options_on_card,
+    transformer_refusal,
+)
 from .family_name_match import model_identity
 from .video_families import (
     VIDEO_CANCELLED_MSG,
@@ -1313,14 +1319,16 @@ def _ltx23_prequant_pick(
     pinned: Optional[str],
     checkpoint_repo: Optional[str] = None,
 ) -> bool:
-    """Explicit fp8 on the official LTX-2.3 distilled single file uses the hosted DiT; same-named others do not."""
     if (
         getattr(fam, "name", None) != "ltx-2"
         or model_kind != "single_file"
         or not checkpoint_filename
     ):
         return False
-    if pinned != TQ_FP8:
+    if pinned != TQ_FP8 and not (
+        pinned in (None, TQ_AUTO)
+        and str(checkpoint_repo or "").strip().lower() == "unsloth/ltx-2.3-fp8"
+    ):
         return False
     from .video_ltx2 import ltx23_prequant_eligible
 
@@ -1397,10 +1405,10 @@ def _ltx23_prequant_serves(
         and not _memory_request_forces_offload(memory_mode, False)
         and bool(dense_transformer_supported(target))
         and (
-            _ltx23_prequant_scheme_supported(fam, target, pinned)
+            _ltx23_prequant_scheme_supported(fam, target, TQ_FP8)
             if probe
             # Training owns the GPU: cached verdict only, never the smoke probe.
-            else explicit_scheme_cached_ok(target, pinned, family = getattr(fam, "name", None))
+            else explicit_scheme_cached_ok(target, TQ_FP8, family = getattr(fam, "name", None))
         )
     )
 
@@ -2665,14 +2673,24 @@ def _assert_video_precision_for_target(
                     "transformer_quant", pinned, reason, off_label = "Off to run the DiT at bf16"
                 )
             )
+    refusal = te_family_refusal(
+        fam,
+        te_mode,
+        model_kind = model_kind,
+        base = checkpoint_repo if model_kind == "pipeline" else base_repo,
+    )
+    if refusal is not None:
+        raise RuntimeError(
+            precision_refusal_message(
+                "text_encoder_quant",
+                te_mode,
+                refusal.reason,
+                off_label = refusal.remedy,
+                auto_available = False,
+            )
+        )
     # Gate the mode attempted, not the raw int8 request; a hosted conditioner skips this path.
-    if (
-        model_kind in ("pipeline", "single_file")
-        and getattr(fam, "modular_workflow", None)
-        and h3_te_quant_scheme(te_mode) is not None
-    ):
-        return
-    if getattr(fam, "name", None) == "ltx-2.5":
+    if te_loads_its_own_file(fam, model_kind):
         return
     # MPS runs a hosted int8 ConvRot encoder without fp8, so explicit int8 must not be rewritten to fp8 below.
     from .diffusion_te_prequant import (
@@ -2682,6 +2700,12 @@ def _assert_video_precision_for_target(
         te_prequant_sources_for_base,
     )
 
+    def hosted_encoder() -> dict:
+        base = (checkpoint_repo if model_kind == "pipeline" else None) or resolve_video_base_repo(
+            fam, base_repo, checkpoint_repo
+        )
+        return te_prequant_sources_for_base(fam, base, te_quant_mode = te_mode, target = target)
+
     if (
         te_mode == "int8"
         and model_kind in ("pipeline", "single_file")
@@ -2689,6 +2713,11 @@ def _assert_video_precision_for_target(
         and int8_convrot_te_runs_on(target)
     ):
         missing = explicit_int8_unavailable_reason(fam, getattr(fam, "base_repo", None), target)
+        if not missing and not hosted_encoder():
+            missing = (
+                f"the published INT8 text encoder belongs to {fam.base_repo}, not to this copy of the "
+                "model"
+            )
         if missing:
             raise RuntimeError(
                 precision_refusal_message(
@@ -2712,16 +2741,7 @@ def _assert_video_precision_for_target(
         te_effective is not None
         and not te_quant_supported(target, te_effective)
         # Without bf16 only the hosted file runs as fp8: the load must take it for this request and base.
-        and not (
-            te_mode == "fp8"
-            and te_prequant_sources_for_base(
-                fam,
-                (checkpoint_repo if model_kind == "pipeline" else None)
-                or resolve_video_base_repo(fam, base_repo, checkpoint_repo),
-                te_quant_mode = te_mode,
-                target = target,
-            )
-        )
+        and not (te_mode == "fp8" and hosted_encoder())
     ):
         te_reason = te_quant_unsupported_reason(te_effective)
         if normalize_te_quant(te_mode) == "int8" and te_effective != "int8":
@@ -13775,18 +13795,8 @@ class VideoBackend:
                 and _video_native_hosted_reads_without_torchao(fam, transformer_quant)
                 else None
             )
-            dq_repo, dq_files = self._denoiser_prequant_hub_files(
-                fam,
-                transformer_quant,
-                base,
-                api,
-                h3_task,
-                readable = dq_readable,
-                gpu_ordinal = load_kwargs.get("gpu_ordinal"),
-            )
-            if dq_repo:
-                total += add(dq_repo, dq_files)
-            elif _ltx23_prequant_serves_on_card(
+            # Asked first: the base of an LTX-2.3 file is LTX-2.0, whose hosted FP8 file is another model's.
+            if _ltx23_prequant_serves_on_card(
                 fam,
                 kind,
                 gguf_filename,
@@ -13798,11 +13808,21 @@ class VideoBackend:
                 hash_source = False,
             ):
                 from .video_ltx2 import LTX23_PREQUANT_BASE
-                lq_repo, lq_files = self._denoiser_prequant_hub_files(
+                dq_repo, dq_files = self._denoiser_prequant_hub_files(
                     fam, TQ_FP8, LTX23_PREQUANT_BASE, api
                 )
-                if lq_repo:
-                    total += add(lq_repo, lq_files)
+            else:
+                dq_repo, dq_files = self._denoiser_prequant_hub_files(
+                    fam,
+                    transformer_quant,
+                    base,
+                    api,
+                    h3_task,
+                    readable = dq_readable,
+                    gpu_ordinal = load_kwargs.get("gpu_ordinal"),
+                )
+            if dq_repo:
+                total += add(dq_repo, dq_files)
             # Verified: a wrong match adds 27 GB and removes the dense encoder.
             h3_te_repo, h3_te_files = self._h3_te_quant_hub_files(
                 self._h3_te_quant_scheme_verified(fam, text_encoder_quant, base, hf_token), api
@@ -16320,7 +16340,7 @@ class VideoBackend:
             if fam.name == "ltx-2" and is_ltx23_checkpoint(checkpoint_path):
                 # Explicit fp8 takes the hosted DiT only when resident: offload hooks' Module.to() rejects torchao tensors.
                 ltx23_override = None
-                ltx23_scheme = normalize_transformer_quant(transformer_quant)
+                ltx23_scheme = TQ_FP8
                 seeded = None
                 if comfy_scan is not None:
                     from .video_ltx2 import load_ltx23_comfy_transformer
@@ -16374,7 +16394,10 @@ class VideoBackend:
                         else "the hosted fp8 DiT (unsloth/LTX-2.3-FP8) could not be loaded"
                         + (" from the local cache" if local_files_only else "")
                     )
-                    if not precision_fallback_allowed():
+                    if (
+                        normalize_transformer_quant(transformer_quant) == TQ_FP8
+                        and not precision_fallback_allowed()
+                    ):
                         clear_gpu_cache()
                         raise RuntimeError(
                             precision_refusal_message(
@@ -24328,6 +24351,7 @@ class VideoBackend:
                 "defaults": None,
                 "resolved": None,
                 "precision_options": None,
+                "text_encoder_options": None,
                 "precision_options_card": None,
             }
         from hub.utils.gguf import extract_quant_token
@@ -24348,6 +24372,8 @@ class VideoBackend:
                 # Per request: never part of a calibration key.
                 speed_optims = [*speed_optims, "ltx25_fused_guidance"]
         default_steps, default_guidance = _generation_defaults(state)
+        card = state.placed_ordinal if state.placed_ordinal is not None else state.gpu_ordinal
+        next_load_target = precision_target(state.device, state.dtype, card)
         return {
             "loaded": True,
             "repo_id": state.repo_id,
@@ -24390,15 +24416,26 @@ class VideoBackend:
                 state.base_repo,
                 state.device,
                 # The probe only judges a load that runs torchao on this card, not a native path.
-                target = precision_target(
-                    state.device,
-                    state.dtype,
-                    state.placed_ordinal if state.placed_ordinal is not None else state.gpu_ordinal,
-                ),
+                target = next_load_target,
                 model_kind = state.kind,
                 # These verdicts describe the NEXT load, which may offload, so the resident's own policy is not assumed.
                 offload = None,
                 modular = bool(getattr(fam, "modular_workflow", None)),
+                refusal = lambda scheme: transformer_refusal(
+                    fam,
+                    scheme,
+                    model_kind = state.kind,
+                    base = state.base_repo,
+                    task = getattr(state, "h3_task", None),
+                    target = next_load_target,
+                ),
+            ),
+            "text_encoder_options": text_encoder_options_on_card(
+                fam,
+                card,
+                model_kind = state.kind,
+                base = state.base_repo,
+                target = next_load_target,
             ),
             # The card those verdicts were judged on, so a pick for another card does not inherit its probe failures.
             "precision_options_card": physical_gpu_id_for_ordinal(

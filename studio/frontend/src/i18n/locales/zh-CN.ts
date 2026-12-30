@@ -2759,8 +2759,13 @@ export const zhCN = {
           "上限越小，内存占用越少。如果录音超出上限，请提高上限或选择“自动”。适用于“语音”和“转写”中的 Qwen3-ASR。",
         sttContextTokens: "{count} 个 token",
         sttDeviceAuto: "有 GPU 时使用 GPU",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "CPU 内存",
-        sttDeviceAutoDescription: "有 GPU 时使用 GPU，否则使用 CPU。",
+        sttDeviceAutoDescription: "聊天模型之外还有空间时使用 GPU，否则使用 CPU。",
+        sttDeviceGpuDescription: "始终使用 GPU。如果聊天模型已占满 GPU，聊天会明显变慢。",
+        sttDeviceBesideChat: "聊天模型正在使用 GPU 内存，因此目前在 CPU 上运行。选择 GPU 可更改。",
+        sttDeviceSlowOnCpu:
+          "此模型在 CPU 上较慢，所需时间可能是录音时长的数倍。较小的模型快得多。",
         sttDeviceCpuDescription:
           "将模型保留在系统内存中。转写速度较慢，但不占用显存。",
         sttModelSearchPlaceholder: "搜索模型",
@@ -7729,6 +7734,11 @@ export const zhCN = {
     notOnModelScopeBody: "{model} 在 ModelScope 上不可用,因此无法运行安全检查,也无法从该来源加载。请在设置中将模型来源切换为 Hugging Face 后使用。",
     checksFailedTitle: "无法运行安全检查",
     checksFailedBody: "无法从 {source} 读取 {model},因此安全检查未能完成,也无法加载。请检查网络连接和令牌后重试。{note}",
+    ggufTitle: "此模型文件被标记为可疑",
+    ggufBlockedTitle: "模型文件已被阻止",
+    ggufBody: "{model} 包含正常模型文件中不会有的内容。{note}",
+    ggufBlockedNote: "它可能让模型给出下载或启动有害程序的命令，因此无法加载。要使用此模型，请为它设置你自己的聊天模板。",
+    loadAnyway: "仍然加载",
     enableAndContinue: "启用并继续",
   },
   tour: {
