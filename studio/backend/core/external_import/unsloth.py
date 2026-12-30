@@ -460,10 +460,11 @@ def copy_documents(
                 summary.missing_documents.append("rag.db")
             return
     copies = {}
+    marks, updated = studio_db.get_external_import_states("unsloth:documents")[1], []
     for old_scope, scope, thread_id, project_id, is_new in scopes:
         # Keep a revision per destination scope, even when the first import had no uploads.
         # A missing local copy of a known ID was removed here and must stay removed.
-        mark = studio_db.get_external_import_mark("unsloth:documents", scope)
+        mark = marks.get(scope)
         known = json.loads(mark[1]) if mark and not is_new else {}
         if not is_new and not mark and old_scope not in documents:
             continue  # Cannot baseline a legacy scope without its source database.
@@ -515,7 +516,12 @@ def copy_documents(
                     copies[previous] = copies[old]
         revision = json.dumps(known)
         if not mark or mark[1] != revision:
-            studio_db.record_external_import_mark("unsloth:documents", scope, len(known), revision)
+            updated.append(
+                studio_db.ExternalImportMark("unsloth:documents", scope, len(known), revision)
+            )
+    with studio_db.connection() as conn:
+        for mark in updated:
+            studio_db._record_external_import_mark(conn, mark)
     for thread_id in threads.values():
         studio_db.remap_chat_thread_document_ids(thread_id, copies)
 
