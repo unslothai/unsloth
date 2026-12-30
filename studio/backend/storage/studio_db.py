@@ -3614,7 +3614,9 @@ def list_chat_sidebar_rows(
         conn.execute("BEGIN")
         held_values: list[object] = []
         for sql, values in held:
-            row_ids = json.dumps([row["row_id"] for row in conn.execute(sql, values)])
+            row_ids = json.dumps(
+                [row["row_id"] for row in conn.execute(sql, values) if row["row_id"]]
+            )
             held_values += [row_ids, row_ids]
         base_values = [now_ms, 1 if archived else 0, *held_values, ranks_json, *filter_values]
         page = conn.execute(page_sql, [*base_values, *page_values]).fetchall()

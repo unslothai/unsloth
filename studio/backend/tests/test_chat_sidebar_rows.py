@@ -668,3 +668,8 @@ def test_a_short_list_keeps_its_compares_whole(db):
     assert listed(project_id = "p") == [cd]
     assert listed(project_id = "q") == [ab]
     assert listed(project_id = "p", include_ids = ["old", "right"]) == [cd]
+
+
+def test_an_empty_id_lists_no_chat(db):
+    _insert_threads([{"id": "solo", "pair_id": "", "created_at": 1}])
+    assert studio_db.list_chat_sidebar_rows(now_ms = 10, include_ids = [""])["rows"] == []
