@@ -3,7 +3,6 @@
 
 import { type EditHistoryCommand, editHistoryCommand } from "../../../lib/desktop-edit-history.ts";
 import { rememberInlinePaste } from "./pasted-text.ts";
-import { noteOutsideText } from "./typed-sites.ts";
 
 type PasteCard = { attached: () => boolean; restore: () => void; remove: () => void };
 export type ShownPaste = { before: string; after: string; undone: boolean; card: PasteCard };
@@ -61,7 +60,6 @@ export function showPasteInBox(
   const after = `${before.trim() ? `${before}\n\n` : ""}${text.replace(/\r\n?/g, "\n")}`;
   write(after);
   rememberInlinePaste(text);
-  noteOutsideText(text);
   const paste = { before, after, undone: false, card };
   const known = watched.get(input);
   if (known) {

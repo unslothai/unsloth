@@ -406,6 +406,10 @@ export class LoadModelError extends Error {
   }
 }
 
+export const isChatNotArchived = (error: unknown): boolean =>
+  error instanceof LoadModelError &&
+  (error.detail as { code?: unknown } | null)?.code === "chat_not_archived";
+
 /** Only the two padded routes may pass `paddedLabel`: elsewhere truncation is valid. */
 async function parseJsonOrThrow<T>(
   response: Response,
@@ -714,16 +718,32 @@ export async function resolveToolConfirmation(
     (!fullAccess || parsed.full_access_granted === true);
 }
 
+export async function sitesToAsk(hosts: string[]): Promise<string[]> {
+  const response = await authFetch("/api/inference/network-sites", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ hosts }),
+  });
+  return (await parseJsonOrThrow<{ sites: string[] }>(response)).sites;
+}
+
 export async function resolveNetworkRequest(
   sessionId: string,
   requestId: string,
   decision: "allow" | "always" | "deny",
   clicked = false,
+  sourceMessageId?: string,
 ): Promise<boolean> {
   const response = await authFetch("/api/inference/network-decision", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ session_id: sessionId, request_id: requestId, decision, clicked }),
+    body: JSON.stringify({
+      session_id: sessionId,
+      request_id: requestId,
+      decision,
+      clicked,
+      source_message_id: sourceMessageId,
+    }),
   });
   if (response.status === 404) throw new ToolApprovalGoneError();
   return (await parseJsonOrThrow<{ resolved?: boolean }>(response)).resolved === true;
@@ -1446,7 +1466,7 @@ export async function getThreadForkCounts(
 /** Returns thread ids whose sandbox still holds files. */
 export async function deleteChatThreads(
   threadIds: string[],
-  args: { deleteFiles?: boolean } = {},
+  args: { deleteFiles?: boolean; archivedOnly?: boolean } = {},
 ): Promise<string[]> {
   if (threadIds.length === 0) return [];
   const response = await threadWriteFetch(
@@ -1454,7 +1474,11 @@ export async function deleteChatThreads(
     {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ids: threadIds, delete_files: !!args.deleteFiles }),
+      body: JSON.stringify({
+        ids: threadIds,
+        delete_files: !!args.deleteFiles,
+        archived_only: !!args.archivedOnly,
+      }),
     },
     threadIds,
   );

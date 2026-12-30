@@ -31,7 +31,11 @@ import {
 export interface StarterHost {
   hostClass: HostClass;
   budgetKnown: boolean;
-  budget: DeviceBudget & { hostPooledMemory?: boolean };
+  budget: DeviceBudget & {
+    hostPooledMemory?: boolean;
+    /** Keyed by lower-case repo id. */
+    mediaGgufMaxGb?: Readonly<Record<string, number>>;
+  };
   isMac: boolean;
 }
 
@@ -112,13 +116,16 @@ function ggufPick(
   if (fitOf(companions) === "oom") return null;
   // One memory pool holds the model and its companions together; with a card they load in turn.
   const pooled = host.isMac || Boolean(hostPooledMemory) || gpuGb <= 0;
+  const largestGb = host.budget.mediaGgufMaxGb?.[repoId.toLowerCase()] ?? Number.POSITIVE_INFINITY;
   const sized = (variants: readonly StarterVariant[]) =>
-    variants.map((v) => ({
-      quant: v.quant,
-      filename: v.filename,
-      size_bytes: v.sizeBytes,
-      download_size_bytes: pooled ? v.sizeBytes + companions : undefined,
-    }));
+    variants
+      .filter((v) => v.sizeBytes / 1024 ** 3 <= largestGb)
+      .map((v) => ({
+        quant: v.quant,
+        filename: v.filename,
+        size_bytes: v.sizeBytes,
+        download_size_bytes: pooled ? v.sizeBytes + companions : undefined,
+      }));
   const needOf = (v: { size_bytes: number }) => v.size_bytes + (pooled ? companions : 0);
   const local = sized(onDisk)
     .filter((v) => fitOf(needOf(v)) !== "oom")

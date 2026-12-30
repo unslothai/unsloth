@@ -132,6 +132,7 @@ from .float8_training import (
     restore_fp8_lora_for_inference,
 )
 from ..utils.packing import (
+    build_sdpa_packed_attention_mask,
     get_packed_info_from_kwargs,
     longest_known_row,
     mask_packed_boundary_labels,
@@ -229,6 +230,7 @@ from .vision import (
 )
 from .gguf_packed import gguf_packed_planner_inputs as _gguf_packed_planner_inputs
 from .loader_utils import is_distributed as _is_distributed
+from ..out_of_memory import out_of_memory_errors
 
 from transformers.models.llama.modeling_llama import (
     LlamaAttention,
@@ -1727,6 +1729,9 @@ def LlamaModel_fast_forward(
         getattr(self, "_unsloth_allow_packed_overlength", False)
         or ("packed_seq_lengths" in kwargs)
         or ("prefix_seg_info" in kwargs and kwargs["prefix_seg_info"] is not None)
+        or (getattr(self, "max_seq_length", None) or 0)
+        < seq_length
+        <= getattr(self, "_unsloth_rows_rounded_to", 0)
     )
     if (
         allow_overlength
@@ -1797,6 +1802,23 @@ def LlamaModel_fast_forward(
         normalizer = torch.tensor(math_sqrt(self.config.hidden_size), dtype = inputs_embeds.dtype)
         inputs_embeds = _scale_inputs_embeds(inputs_embeds, normalizer, embeds_from_caller)
 
+    softcap_dropout = (
+        IS_GEMMA2
+        and self.training
+        and any(
+            getattr(getattr(layer, "self_attn", None), "attention_dropout", None)
+            for layer in self.layers
+        )
+    )
+    # As in Gemma2Attention_fast_forward: flash-attn refuses softcapping with dropout.
+    flash_softcaps = (
+        IS_GEMMA2
+        and HAS_FLASH_ATTENTION_SOFTCAPPING
+        and not inputs_embeds.is_cpu
+        and not softcap_dropout
+    )
+    packed_dropout = softcap_dropout and kwargs.get("packed_seq_lengths") is not None
+
     # For DPO: zero the embeddings of padded positions.
     if (
         getattr(self, "_has_no_labels", False) is True
@@ -1827,10 +1849,9 @@ def LlamaModel_fast_forward(
 
         # Gemma2 builds its own masks below; a 4D sliding mask here would also window the global layers.
         if IS_GEMMA2:
-            # No padding: keep the flash path, which windows each layer itself.
+            # No padding: keep the flash path, which windows each layer itself, or the packed masks.
             if (
-                HAS_FLASH_ATTENTION_SOFTCAPPING
-                and not inputs_embeds.is_cpu
+                (flash_softcaps or packed_dropout)
                 and attention_mask.dim() == 2
                 and bool(attention_mask.all())
             ):
@@ -1903,7 +1924,8 @@ def LlamaModel_fast_forward(
             attention_mask is None
             and not fits_static_mask
             and past_key_values_length == 0
-            and not (HAS_FLASH_ATTENTION_SOFTCAPPING and not inputs_embeds.is_cpu)
+            and not flash_softcaps
+            and not packed_dropout
         ):
             attention_mask = torch.ones(
                 inputs_embeds.shape[:2], dtype = torch.long, device = inputs_embeds.device
@@ -1916,9 +1938,21 @@ def LlamaModel_fast_forward(
             and attention_mask.dim() == 2
             and bool(attention_mask.all())
         )
-        if HAS_FLASH_ATTENTION_SOFTCAPPING and attention_mask is None and not inputs_embeds.is_cpu:
+        if flash_softcaps and attention_mask is None:
             self.SWA_mask = True
             self.GA_mask = False
+        elif packed_dropout and attention_mask is None:
+            dynamic_SWA_mask, dynamic_GA_mask = (
+                build_sdpa_packed_attention_mask(
+                    get_packed_info_from_kwargs(kwargs, inputs_embeds.device),
+                    dtype = inputs_embeds.dtype,
+                    device = inputs_embeds.device,
+                    sliding_window = window,
+                    total_tokens = seq_length,
+                )
+                for window in (self.config.sliding_window, None)
+            )
+            use_static_mask = False
         elif attention_mask is not None and not unpadded_prefill:
             # Unsloth needs a 2D mask converted to float, not bool (pytorch/pytorch#103749).
 
@@ -1940,7 +1974,7 @@ def LlamaModel_fast_forward(
                 dynamic_GA_mask = attention_mask
             use_static_mask = False
 
-        elif not hasattr(self, "SWA_mask"):
+        elif getattr(self, "SWA_mask", True) is True:
             if HAS_FLEX_ATTENTION:
                 self.SWA_mask = create_flex_attention_sliding_window_mask(
                     self.max_seq_length, self.config.sliding_window
@@ -4183,7 +4217,7 @@ def _decline_fused_lora_for_fsdp(model, reason = None) -> int:
         from .gguf_packed import drop_gguf_int8_codes, mark_gguf_int8_fsdp
         mark_gguf_int8_fsdp(model)
         drop_gguf_int8_codes(model)
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         raise
     except Exception:
         pass
@@ -4961,13 +4995,15 @@ class FastLlamaModel:
                 set_task_config_attr(model_config, "num_labels", num_labels)
                 if max_position_embeddings is not None:
                     model_config.max_position_embeddings = max_position_embeddings
-                for _cfg_key in ("id2label", "label2id", "rope_scaling"):
+                for _cfg_key in ("id2label", "label2id", "problem_type", "rope_scaling"):
                     _cfg_val = kwargs.pop(_cfg_key, None)
                     if _cfg_val is not None:
-                        if _cfg_key in ("id2label", "label2id"):
+                        if _cfg_key != "rope_scaling":
                             set_task_config_attr(model_config, _cfg_key, _cfg_val)
                         else:
                             setattr(model_config, _cfg_key, _cfg_val)
+                if user_config is None:
+                    move_config_overrides_onto_config(model_config, kwargs)
                 try:
                     with sync_load_when_quantizing(kwargs.get("quantization_config"), model_config):
                         model = AutoModelForSequenceClassification.from_pretrained(
@@ -5209,6 +5245,9 @@ class FastLlamaModel:
                 load_vllm_kwargs.update(vllm_tensor_parallel_kwargs(allowed_args))
 
                 llm = load_vllm(**load_vllm_kwargs)
+                from ._vllm_stream import keep_vllm_on_its_stream
+
+                keep_vllm_on_its_stream(llm)
                 if os.environ.get("UNSLOTH_MEMORY_REPORT", "0") != "0":
                     from unsloth.utils.run_report import report_memory
                     report_memory("vLLM init", llm)
@@ -6198,7 +6237,7 @@ class FastLlamaModel:
         ):
             try:
                 model = _get_peft_model(model, lora_config)
-            except torch.OutOfMemoryError as error:
+            except out_of_memory_errors() as error:
                 raise_if_expert_lora_shortfall(model, error)
                 raise
         restore_embedding_for_trained_tokens(model)

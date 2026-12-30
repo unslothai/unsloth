@@ -7,15 +7,13 @@ import sys
 
 import pytest
 import torch
-from real_accelerator import has_real_cuda
+from real_accelerator import has_real_cuda, has_real_nvidia
 
 _OPT = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "unsloth", "optimizers"
 )
 # NVIDIA only: _fused_apply_ok refuses ROCm, where the kernel is not bit-identical to foreach.
-gpu = pytest.mark.skipif(
-    not has_real_cuda() or torch.version.hip is not None, reason = "needs an NVIDIA GPU"
-)
+gpu = pytest.mark.skipif(not has_real_nvidia(), reason = "needs an NVIDIA GPU")
 
 
 def _load():
@@ -109,7 +107,7 @@ def test_gates(monkeypatch):
     big = [torch.zeros(1024, 1024, device = "cuda")]
     small = [torch.zeros(64, 64, device = "cuda")]
     monkeypatch.setenv("UNSLOTH_MUON_FUSED_APPLY", "1")
-    assert M._fused_apply_ok(big[0].device, big) == (torch.version.hip is None)
+    assert M._fused_apply_ok(big[0].device, big) == (not M._is_rocm_torch(torch))
     assert not M._fused_apply_ok(big[0].device, big + small)
     monkeypatch.setenv("UNSLOTH_MUON_FUSED_APPLY", "0")
     assert not M._fused_apply_ok(big[0].device, big)

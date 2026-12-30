@@ -52,12 +52,20 @@ _bypass = threading.local()
 _checked: dict[tuple[str, str, str, str], tuple[float, str]] = {}
 _checking = threading.Lock()
 
+# A model list plans every row it shows, and the rows share repos. Only plans read these.
+_SHARED_SECONDS = 120.0
+_MAX_SHARED = 256
+_MAX_SHARED_CHARS = 2 << 20
+_MAX_SHARED_TOTAL_CHARS = 32 << 20
+_shared: dict[str, tuple[float, dict]] = {}
+_sharing = threading.Lock()
+
 _HASTY_WAIT_SECONDS = 5.0
 _gave_up: dict[str, tuple[float, bool]] = {}
 
 
 class _Session:
-    gave_up = hasty = keeps = False
+    gave_up = hasty = keeps = shares = False
 
     def __init__(self, key: str, token: Optional[str], record: Optional[dict]) -> None:
         self.key, self.token = key, token
@@ -259,6 +267,8 @@ def _replay_through(client: Any) -> bool:
         # Not HEAD while files are still fetched: a kept address has lost its signature.
         kept = session.replaying or (request.method != "HEAD" and session.keeps)
         answer = session.answers.get(key) if kept else None
+        if answer is None and session.shares and request.method != "HEAD":
+            answer = _shared_answer(session, key)
         if answer is not None:
             return response_type(
                 answer["status"],
@@ -270,12 +280,42 @@ def _replay_through(client: Any) -> bool:
             response = _ask_for_files(session, send, request, kwargs)
         else:
             response = send(request, **kwargs)
-        session.note(key, _pack(response))
+        answer = _pack(response)
+        session.note(key, answer)
+        if (
+            session.shares
+            and answer is not None
+            and request.method != "HEAD"
+            and len(answer["body"]) <= _MAX_SHARED_CHARS
+        ):
+            _share(key, answer)
         return response
 
     client.send = replayed
     client._studio_replay = True
     return True
+
+
+def _shared_answer(session: _Session, key: str) -> Optional[dict]:
+    with _sharing:
+        until, answer = _shared.get(key, (0.0, None))
+    if answer is None or time.monotonic() >= until:
+        return None
+    with session.lock:
+        session.answers[key] = answer
+    return answer
+
+
+def _share(key: str, answer: dict) -> None:
+    with _sharing:
+        now = time.monotonic()
+        for old in [k for k, (until, _answer) in _shared.items() if until <= now or k == key]:
+            del _shared[old]
+        room = _MAX_SHARED_TOTAL_CHARS - len(answer["body"])
+        held = sum(len(kept["body"]) for _until, kept in _shared.values())
+        while _shared and (len(_shared) >= _MAX_SHARED or held > room):
+            held -= len(_shared.pop(next(iter(_shared)))[1]["body"])
+        _shared[key] = (now + _SHARED_SECONDS, answer)
 
 
 def _ask_for_files(session: _ChatSession, send: Callable, request: Any, kwargs: dict) -> Any:
@@ -393,6 +433,9 @@ def _read(key: str) -> Optional[dict]:
 
 
 def _forget(key: str) -> None:
+    # What proved an old answer wrong may have changed these too.
+    with _sharing:
+        _shared.clear()
     with contextlib.suppress(OSError):
         (_records_dir() / f"{key}.json").unlink()
 
@@ -472,6 +515,8 @@ def replays_plan(
         @functools.wraps(route)
         async def wrapper(*args: Any, **kwargs: Any) -> Any:
             session = _open(f"{kind}-plan", kwargs.get("request"))
+            if session is not None:
+                session.shares = True
             token = _mine.set(session)
             ready = False
             try:

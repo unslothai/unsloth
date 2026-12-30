@@ -22,12 +22,21 @@ _MAX_DOMAINS_PER_LIST = 100
 _MAX_CACHEABLE_DOMAIN_LEN = 253
 # Most search engines stop honouring site: past a handful of OR terms.
 _SITE_FILTER_LIMIT = 8
+MAX_SELECTED_SITES = 8
 _SITE_SEPARATOR = re.compile(r"""[\s<>"`(){}\[\]]+""")
 
 
-def named_sites(text: str) -> set[str]:
-    if len(text) > 300 or len(text.splitlines()) != 1:
+def selected_sites(text: str, metadata: Any) -> set[str]:
+    submitted = metadata.get("submission") if isinstance(metadata, dict) else None
+    if not isinstance(submitted, dict) or submitted.get("text") != text.strip():
         return set()
+    sites = submitted.get("sites")
+    if not isinstance(sites, list) or not sites or len(sites) > MAX_SELECTED_SITES:
+        return set()
+    return named_sites(text).intersection(site for site in sites if isinstance(site, str))
+
+
+def named_sites(text: str) -> set[str]:
     sites = set()
     for token in _SITE_SEPARATOR.split(text):
         token = token.strip("“”‘’',;，、：！？").rstrip(".!?。")

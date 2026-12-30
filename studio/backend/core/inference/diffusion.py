@@ -184,6 +184,7 @@ from .diffusion_conditioning import (
     check_output_size,
     conditioning_capabilities,
     cpu_start_size,
+    edit_start_side,
     EDIT_EXTRA_IMAGE_AREA,
     decode_condition_images,
     edit_takes_extra_images,
@@ -634,7 +635,7 @@ from .diffusion_fp16_variant import (
     plan_fp16_twins,
     twin_of,
 )
-from .diffusion_file_recipe import apply_file_recipe
+from .diffusion_file_recipe import apply_file_recipe, gguf_is_released_model, named_base
 from .diffusion_flow_shift import (
     SAMPLE_SIGMAS_KEY,
     apply_comfy_schedule,
@@ -3066,7 +3067,26 @@ def _family_default_ids(
     if getattr(fam, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME:
         # Its 6 steps / guidance 1 are fixed by the checkpoint (PDD heads), whatever the folder is called.
         return (fam.name,)
+    if getattr(fam, "name", None) == "flux.2-klein" and named_base(filename):
+        return ("flux.2-klein-base",)
     return ()
+
+
+def _header_names_model(state: Any) -> bool:
+    """A picked file of ours: its header says which model it is, whatever a user calls the file."""
+    return getattr(state, "picked_kind", None) is not None
+
+
+def _state_generation_defaults(state: Any) -> Optional[dict[str, float]]:
+    base_repo = getattr(state, "base_repo", None)
+    by_header = _header_names_model(state)
+    return _generation_defaults_for(
+        base_repo if by_header else state.repo_id,
+        None if by_header else getattr(state, "gguf_filename", None),
+        base_repo,
+        pipe_sample_sigmas(getattr(state, "pipe", None)),
+        family = getattr(state, "family", None),
+    )
 
 
 def _generation_defaults_for(
@@ -3341,6 +3361,53 @@ def _has_active_lora(loras: Any) -> bool:
         except (TypeError, ValueError):  # an unreadable weight must not skip the bake
             return True
     return False
+
+
+def _gguf_keeps_its_weights_reason(
+    fam: Any,
+    *,
+    base_repo: Optional[str],
+    gguf_filename: Optional[str],
+    repo_id: Optional[str],
+    display_repo_id: Optional[str] = None,
+    checkpoint_base: Optional[str] = None,
+    prequant_path: Any = None,
+) -> Optional[str]:
+    """Why the base's transformer may not stand in for this GGUF; the plan and the load must agree."""
+    # 2509 / original Edit GGUFs resolve to the 2511 base, whose transformer/ is another model.
+    if transformer_variant_differs_from_base(
+        fam,
+        base_repo,
+        gguf_filename,
+        content_variant_hint(repo_id, gguf_filename),
+        repo_id,
+        display_repo_id,
+        checkpoint_base,
+    ):
+        return (
+            f"{base_repo} has a different transformer than this GGUF, so only the GGUF "
+            "itself can run it"
+        )
+    # A file the caller names is their own choice.
+    if prequant_path or gguf_is_released_model(
+        fam, base_repo, gguf_filename, repo_id, display_repo_id
+    ):
+        return None
+    return (
+        f"the name of this GGUF differs from {base_repo}, so it may be a fine-tune, "
+        f"and a build from {base_repo} would lose its changes"
+    )
+
+
+def _weights_pick(kwargs: dict[str, Any]) -> dict[str, Any]:
+    return dict(
+        base_repo = kwargs.get("base_repo"),
+        gguf_filename = kwargs.get("gguf_filename"),
+        repo_id = kwargs.get("repo_id"),
+        display_repo_id = kwargs.get("display_repo_id"),
+        checkpoint_base = kwargs.get("_checkpoint_base"),
+        prequant_path = kwargs.get("transformer_prequant_path"),
+    )
 
 
 def _planned_quant_scheme(
@@ -7567,6 +7634,8 @@ class DiffusionBackend:
         text_encoder_files: Optional[Sequence[str]] = None,
         gguf_filename: Optional[str] = None,
         has_lora: bool = False,
+        display_repo_id: Optional[str] = None,
+        transformer_prequant_path: Any = None,
     ) -> None:
         """Raises for a card torch cannot run on or an impossible explicit precision; call before taking the GPU."""
         refuse_card_without_torch_kernels(gpu_ordinal)
@@ -7603,7 +7672,7 @@ class DiffusionBackend:
                 )
         with diffusion_device_scope(gpu_ordinal):
             target = self._target_for_ordinal(fam, gpu_ordinal)
-            return self._assert_precision_for_target(
+            self._assert_precision_for_target(
                 fam,
                 target,
                 model_kind = model_kind,
@@ -7623,6 +7692,26 @@ class DiffusionBackend:
                     te_mode,
                 ),
             )
+
+        # Without a base only the load, which reads the model card, can tell.
+        if model_kind == "gguf" and pinned not in (None, TQ_AUTO) and (base_repo or "").strip():
+            reason = _gguf_keeps_its_weights_reason(
+                fam,
+                base_repo = base_repo,
+                gguf_filename = gguf_filename,
+                repo_id = repo_id,
+                display_repo_id = display_repo_id,
+                prequant_path = transformer_prequant_path,
+            )
+            if reason is not None:
+                raise RuntimeError(
+                    precision_refusal_message(
+                        "transformer_quant",
+                        pinned,
+                        reason,
+                        off_label = "Off to run the checkpoint as-is",
+                    )
+                )
 
     def _planned_supplied_text_encoders(
         self,
@@ -7948,15 +8037,7 @@ class DiffusionBackend:
         speed = kwargs.get("speed_mode")
         if speed is not None and str(speed).strip().lower() == SPEED_OFF:
             return False
-        if transformer_variant_differs_from_base(
-            fam,
-            kwargs.get("base_repo"),
-            kwargs.get("gguf_filename"),
-            content_variant_hint(kwargs.get("repo_id"), kwargs.get("gguf_filename")),
-            kwargs.get("repo_id"),
-            kwargs.get("display_repo_id"),
-            kwargs.get("_checkpoint_base"),
-        ):
+        if _gguf_keeps_its_weights_reason(fam, **_weights_pick(kwargs)) is not None:
             return False
         try:
             # A definite-offload policy skips the dense build, so widening would waste a multi-GB pull.
@@ -9004,6 +9085,8 @@ class DiffusionBackend:
             text_encoder_files = text_encoder_files,
             gguf_filename = gguf_filename,
             has_lora = _has_active_lora(loras),
+            display_repo_id = display_repo_id,
+            transformer_prequant_path = transformer_prequant_path,
         )
         own = (
             own_file_for(fam, repo_id, gguf_filename)
@@ -11255,6 +11338,8 @@ class DiffusionBackend:
                 return None
         elif kind != "gguf":
             return None
+        elif _gguf_keeps_its_weights_reason(fam, **_weights_pick(kwargs)) is not None:
+            return None
         try:
             if planned:
                 from .diffusion_rocm_hosted_int8 import rocm_native_read_scope
@@ -11950,6 +12035,8 @@ class DiffusionBackend:
                 hf_token,
                 {
                     **load_kwargs,
+                    "repo_id": repo_id,
+                    "gguf_filename": gguf_filename,
                     "base_repo": base,
                     "_pipeline_prequant_planned": pipeline_planned,
                 },
@@ -13864,26 +13951,21 @@ class DiffusionBackend:
                 dense_declined = False
                 # No dense fallback without a prefetched transformer/ (it would pull inline), so a failed prequant load raises.
                 dense_fallback_allowed = bool(_transformer_prefetched)
-                # 2509 / original Edit GGUFs resolve to the 2511 base, whose transformer/ is another model.
-                if (
-                    kind == "gguf"
-                    and normalize_transformer_quant(transformer_quant) is not None
-                    and transformer_variant_differs_from_base(
+                other_weights = None
+                if kind == "gguf" and normalize_transformer_quant(transformer_quant) is not None:
+                    other_weights = _gguf_keeps_its_weights_reason(
                         fam,
-                        base,
-                        gguf_filename,
-                        content_variant_hint(repo_id, gguf_filename),
-                        repo_id,
-                        display_repo_id,
-                        checkpoint_base,
+                        base_repo = base,
+                        gguf_filename = gguf_filename,
+                        repo_id = repo_id,
+                        display_repo_id = display_repo_id,
+                        checkpoint_base = checkpoint_base,
+                        prequant_path = transformer_prequant_path,
                     )
-                ):
+                if other_weights is not None:
                     dense_declined = True
                     if transformer_quant_decline is None:
-                        transformer_quant_decline = (
-                            f"{base} has a different transformer than this GGUF, so only the GGUF "
-                            "itself can run it"
-                        )
+                        transformer_quant_decline = other_weights
                     if transformer_quant_pinned is None:
                         loras = None
                         transformer_quant = "off"
@@ -19534,6 +19616,11 @@ class DiffusionBackend:
                 explicit_offload = bool(cpu_offload),
             )
             plan = replace(plan, device_memory = replace(capacity, free_mib = None))
+            if kind == "gguf":
+                from .mac_native_route import largest_gguf_gib
+                largest = largest_gguf_gib().get(repo_id.lower(), 0)
+                if largest < int(dict(declared_files).get(gguf_filename) or 0) / 1024**3:
+                    plan.estimates["largest_gguf_gib"] = largest
         except Exception:  # noqa: BLE001 -- failed sizing must not refuse a load
             return None
         message = unified_memory_shortfall_message(plan, family = fam.name)
@@ -22053,16 +22140,21 @@ class DiffusionBackend:
                         if not conditioned and workflow != "edit":
                             raise ValueError("width and height are required for this workflow.")
                         reference = workflow == "reference"
-                        # Without a size a reference run stays at about 1 MP; only an edit takes the family's larger size.
                         small = init_pil.width * init_pil.height <= REFERENCE_OUTPUT_SIDE**2
                         if fam.name == IDEOGRAM46_FAMILY_NAME and (small or not reference):
                             width, height = ideogram46_reference_snap_size(*init_pil.size)
                             ideogram46_source_size = True
                         elif reference:
-                            width, height = reference_output_size(fam, init_pil.size)
+                            width, height = reference_output_size(fam, init_pil.size, state.device)
                         else:
                             width, height = match_source_size(
-                                fam, init_pil.size, ref_resolution or 1024
+                                fam,
+                                init_pil.size,
+                                reference_resolution
+                                or min(
+                                    ref_resolution or REFERENCE_OUTPUT_SIDE,
+                                    edit_start_side(fam.name, state.device),
+                                ),
                             )
                     check_output_size(fam, int(width), int(height))
                 elif width is None or height is None:
@@ -23384,6 +23476,10 @@ class DiffusionBackend:
                         "active_loras": _active_lora_pairs(state.pipe),
                         "workflow": workflow,
                         "reference_resolution": ref_resolution,
+                        # Match Image 1 can use a different grid than the same explicit size.
+                        "edit_match_source": True
+                        if ideogram46_source_size and workflow == "edit"
+                        else None,
                         "localized_edit": localized_edit.mode
                         if localized_edit is not None
                         else None,
@@ -23869,6 +23965,13 @@ class DiffusionBackend:
                             }
                         except Exception:  # noqa: BLE001 - an exception that takes no attributes keeps none
                             pass
+                    if finished is not None and ready_rows:
+                        # Drawn before an earlier prompt that is not done: None marks that one's place.
+                        for index in range(len(images), max(ready_rows) + 1):
+                            image, row_seed = ready_rows.get(index, (None, jobs[index][1]))
+                            images.append(image)
+                            per_image_seeds.append(row_seed)
+                        finished.offer(images, lambda: {**_result_so_far(), "engine": "diffusers"})
                     # A cancelled or failed render may already have generalised a reused graph: mark it dirty here.
                     try:
                         if (
@@ -24516,13 +24619,7 @@ class DiffusionBackend:
         return report
 
     def _idle_race_defaults(self, state: Any) -> tuple[int, float]:
-        found = _generation_defaults_for(
-            state.repo_id,
-            getattr(state, "gguf_filename", None),
-            getattr(state, "base_repo", None),
-            pipe_sample_sigmas(getattr(state, "pipe", None)),
-            family = getattr(state, "family", None),
-        )
+        found = _state_generation_defaults(state)
         if isinstance(found, dict) and found.get("steps"):
             return int(found["steps"]), float(found["guidance"])
         steps, guidance = default_generation_params(
@@ -25335,13 +25432,8 @@ class DiffusionBackend:
             "zimage_cfg_split": zimage_cfg_split_status(state.pipe),
             "resolved": resolved,
             "load_notice": getattr(state, "load_notice", None),
-            "generation_defaults": _generation_defaults_for(
-                state.repo_id,
-                state.gguf_filename,
-                state.base_repo,
-                pipe_sample_sigmas(state.pipe),
-                family = state.family,
-            ),
+            "generation_defaults": _state_generation_defaults(state),
+            "generation_defaults_from_header": _header_names_model(state),
             "workflows": _state_workflows(state),
             "supports_negative_prompt": state.family.uses_negative_prompt,
             "supports_inpaint_only_masked": inpaint_class_accepts_padding_mask_crop(
@@ -25361,7 +25453,9 @@ class DiffusionBackend:
             else shift_control(_state_shift_node(state), getattr(state.pipe, "scheduler", None)),
             "textual_inversion": getattr(state.family, "textual_inversion", None),
             **_hires_status(state.family),
-            "conditioning": conditioning_capabilities(state.family, _state_workflows(state)),
+            "conditioning": conditioning_capabilities(
+                state.family, _state_workflows(state), state.device
+            ),
             "supports_lora": lora_reason is None,
             "lora_unavailable_reason": lora_reason,
             "tp_lora": _tp2_carries_loras_on(state.pipe),

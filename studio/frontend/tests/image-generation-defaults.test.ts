@@ -240,7 +240,38 @@ test("the Images page applies the loaded family recipe only to an untouched fall
   const ready = src.slice(src.indexOf('if (p.phase === "ready")'), src.indexOf('if (p.phase === "error")'));
   assert.match(ready, /loadedRecipeFor\(\s*pickDefaults\.current/);
   assert.match(ready, /!pickRecipeSuperseded\.current\?\.\(\)/);
-  assert.match(ready, /cur === DEFAULT_GEN\.steps \? loadedRecipe\.steps : cur/);
+  assert.match(ready, /cur === picked\.steps \? loadedRecipe\.steps : cur/);
+  assert.match(ready, /picked = pickDefaults\.current \?\? DEFAULT_GEN/);
+  assert.match(ready, /if \(heldLoraRecipe\.current\) heldLoraRecipe\.current\.model = loadedRecipe;\s*else \{\s*setSteps/);
+  assert.match(src, /pickDefaults\.current = saved \? null : recommended/);
+});
+
+test("a renamed file whose header names its model gets that model's steps", () => {
+  const pick = defaultsFor("/models/Qwen-Image-2.1-INT8-ConvRot.safetensors");
+  assert.equal(pick.steps, 25);
+  const turbo = { steps: 8, guidance: 1 };
+  assert.deepEqual(loadedRecipeFor(pick, "x", turbo, true), turbo);
+  assert.equal(loadedRecipeFor(pick, "x", turbo), null);
+  assert.equal(loadedRecipeFor(pick, "x", { ...pick }, true), null);
+  assert.equal(loadedRecipeFor(null, "x", turbo, true), null);
+});
+
+test("a Klein file with Base as a word of its name is not a 4-step model", () => {
+  for (const [id, steps] of [
+    ["/models/flux.2-klein-mix-base.safetensors", 20],
+    ["someone/klein/flux-2-klein-4b_Base-fp8.safetensors", 20],
+    ["/base/flux-2-klein-4b.safetensors", 4],
+    ["someone/flux-2-klein-database.safetensors", 4],
+    ["someone/base/flux-2-klein-4b-Q4_K.gguf", 4],
+  ] as const)
+    assert.equal(defaultsFor(id).steps, steps, id);
+  for (const [repo, file, steps] of [
+    ["/models/flux.2-klein-4b", "someMix_Flux2Klein_v4_Base_fp8.safetensors", 20],
+    ["someone/flux.2-klein-4b-mix", "v4_Base.safetensors", 20],
+    ["/models/flux.2-klein-4b", "myDatabase.safetensors", 4],
+    ["someone/x", "base\\flux-2-klein-4b.safetensors", 4],
+  ] as const)
+    assert.equal(defaultsFor(defaultsKeyFor(repo, null, file)).steps, steps, file);
 });
 
 test("the resident recipe prefers the backend-reported one", () => {

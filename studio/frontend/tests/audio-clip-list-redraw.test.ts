@@ -61,7 +61,7 @@ function list(found: LibraryItem[]) {
     react: { ...react, memo, Fragment: "Fragment" },
     "@/features/create/create-store": { useCreateView: store(() => ({ ...view, picked })) },
     "@/features/library/audio-items": { runSiblings: () => [] },
-    "@/features/library/audio-playback": named({ usePlayback: () => ({ track: null }) }),
+    "@/features/library/audio-playback": named({ usePlaybackOf: () => "off" }),
     "@/features/library/favorites-store": { useLibraryFavoritesStore: store(() => ({ ids: new Set() })) },
     "@/features/library/format": {
       formatActivityTime: (ts: number) =>
@@ -191,4 +191,30 @@ test("the page hands the list the same steps while someone types", () => {
   const page = readSrc("features/audio/audio-page.tsx");
   assert.match(page, /steps=\{rowSteps\}/);
   assert.match(page, /const rowSteps = useCallback\([\s\S]{0,200}?\[clipById, clipSteps\],\s*\);/);
+});
+
+test("clip search reads a whole script once it is loaded, and its preview until then", () => {
+  const { clipTexts, clipsFound } = load("features/audio/simple/clip-list.tsx", {
+    react: { ...react, memo: (component: unknown) => component },
+    "../records/use-record": { recordTitle: (item: LibraryItem) => item.name },
+  }) as unknown as typeof import("../src/features/audio/simple/clip-list.tsx");
+  const prompt = `${"orchard ".repeat(62)}bank.\n  We saw a kingfisher.`;
+  const [long, short] = items(2, () => 0);
+  const mine = [
+    { ...long, media: { prompt: prompt.slice(0, 500), promptCut: true }, audio: { voiceName: "Alex" } },
+    { ...short, media: { prompt: "A heron.", promptCut: false }, audio: { style: "Calm" } },
+  ] as LibraryItem[];
+  const search = (query: string, clips: { id: string; prompt: string }[]) =>
+    clipsFound(mine, clipTexts(mine, clips), query).map(({ id }) => id);
+  const loaded = [{ id: "0", prompt }];
+  assert.deepEqual(search("orchard", []), [long.id]);
+  assert.deepEqual(search("kingfisher", []), []);
+  assert.deepEqual(search(" KINGFISHER ", loaded), [long.id]);
+  assert.deepEqual(search("bank. We saw", loaded), [long.id]);
+  assert.deepEqual(search("bank.  We saw", loaded), [long.id]);
+  assert.deepEqual(search("alex", loaded), [long.id]);
+  assert.deepEqual(search("calm", loaded), [short.id]);
+  assert.deepEqual(search("clip 1", loaded), [short.id]);
+  assert.deepEqual(search("missing", loaded), []);
+  assert.equal(clipsFound(mine, [], "  "), mine);
 });

@@ -16,15 +16,44 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_fsdp2_native_units import REPO, _load_native  # noqa: E402
 
 transformers = pytest.importorskip("transformers")
-core_model_loading = pytest.importorskip("transformers.core_model_loading")
-if not hasattr(core_model_loading, "revert_weight_conversion"):
-    pytest.skip(
-        "transformers < 5 has no weight conversion: checkpoints keep the model layout",
-        allow_module_level = True,
+# transformers 5 saves fused experts one by one; transformers 4 saves LLaVA under older names.
+_V5 = int(transformers.__version__.split(".")[0]) >= 5
+_MODEL_NAME, _SAVED_NAME, _LAYER_1 = (
+    (
+        "model.layers.0.mlp.experts.gate_up_proj",
+        "model.layers.0.mlp.experts.0.gate_proj.weight",
+        "layers.1.mlp.experts",
     )
+    if _V5
+    else (
+        "model.language_model.layers.0.mlp.up_proj.weight",
+        "language_model.model.layers.0.mlp.up_proj.weight",
+        "language_model.layers.1.mlp",
+    )
+)
+
+
+def _llava(seed):
+    from transformers import (
+        CLIPVisionConfig,
+        LlamaConfig,
+        LlavaConfig,
+        LlavaForConditionalGeneration,
+    )
+
+    sizes = dict(hidden_size = 32, intermediate_size = 64, num_hidden_layers = 2, num_attention_heads = 4)
+    config = LlavaConfig(
+        text_config = LlamaConfig(vocab_size = 128, num_key_value_heads = 2, **sizes),
+        vision_config = CLIPVisionConfig(image_size = 28, patch_size = 14, **sizes),
+        image_token_index = 1,
+    )
+    torch.manual_seed(seed)
+    return LlavaForConditionalGeneration(config).float()
 
 
 def _model(seed):
+    if not _V5:
+        return _llava(seed)
     from transformers import Qwen3MoeConfig, Qwen3MoeForCausalLM
 
     config = Qwen3MoeConfig(
@@ -56,8 +85,8 @@ def test_checkpoint_state_by_name_maps_converted_experts(tmp_path):
     model = _model(0)
     model.save_pretrained(tmp_path, state_dict = model.state_dict())
     keys = _saved_keys(tmp_path)
-    assert "model.layers.0.mlp.experts.0.gate_proj.weight" in keys
-    assert "model.layers.0.mlp.experts.gate_up_proj" not in keys
+    assert _SAVED_NAME in keys
+    assert _MODEL_NAME not in keys
     fresh = _model(1)
     mapped, _, is_adapter = native.checkpoint_state_by_name(fresh, str(tmp_path))
     assert not is_adapter
@@ -70,7 +99,7 @@ def test_checkpoint_state_by_name_maps_converted_experts(tmp_path):
 def test_unconvertible_checkpoint_still_raises(tmp_path):
     native = _load_native()
     model = _model(0)
-    state = {k: v for k, v in model.state_dict().items() if "layers.1.mlp.experts" not in k}
+    state = {k: v for k, v in model.state_dict().items() if _LAYER_1 not in k}
     model.save_pretrained(tmp_path, state_dict = state)
     with pytest.raises(RuntimeError, match = "no saved tensor"):
         native.checkpoint_state_by_name(_model(1), str(tmp_path))
@@ -134,8 +163,7 @@ def _worker(rank, world, port, tmp, out):
                 {
                     "error": error,
                     "diff": diff,
-                    "converted": "model.layers.0.mlp.experts.0.gate_proj.weight"
-                    in _saved_keys(ckpt),
+                    "converted": _SAVED_NAME in _saved_keys(ckpt),
                 },
             )
         )

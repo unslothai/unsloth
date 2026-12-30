@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 import sys
+import types
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -42,6 +43,16 @@ def _load_divisor_helper():
 def _load_generate_wrapper():
     helpers = ("_park_optimizer_enabled", "_start_rollout_parking", "_end_rollout_parking")
     return load_rl_wrapper((*helpers, WRAPPER_NAME))[WRAPPER_NAME]
+
+
+@pytest.fixture(autouse = True)
+def put_back(monkeypatch):
+    calls = []
+    helpers = types.SimpleNamespace(
+        padding_sides = lambda model: "sides", put_back_padding_sides = calls.append
+    )
+    monkeypatch.setitem(sys.modules, "unsloth.models._utils", helpers)
+    return calls
 
 
 class _Model:
@@ -90,18 +101,20 @@ def _wrapped_trainer_cls(**kwargs):
     return cls(**kwargs)
 
 
-def test_eval_mode_survives_generation_so_the_divisor_is_one():
+def test_eval_mode_survives_generation_so_the_divisor_is_one(put_back):
     trainer = _wrapped_trainer_cls(training = False)
     trainer._generate_and_score_completions()
     assert trainer.model.training is False, "generation left the model in training mode"
     assert _load_divisor_helper()(trainer) == 1
+    assert put_back == ["sides"]
 
 
-def test_training_mode_survives_generation_so_the_window_is_kept():
+def test_training_mode_survives_generation_so_the_window_is_kept(put_back):
     trainer = _wrapped_trainer_cls(training = True)
     trainer._generate_and_score_completions()
     assert trainer.model.training is True
     assert _load_divisor_helper()(trainer) == 4
+    assert put_back == []
 
 
 def test_generation_really_does_flip_the_flag_midway():
@@ -112,12 +125,13 @@ def test_generation_really_does_flip_the_flag_midway():
     assert trainer.model.gradient_checkpointing is True
 
 
-def test_eval_mode_is_restored_even_when_generation_raises():
+def test_eval_mode_is_restored_even_when_generation_raises(put_back):
     trainer = _wrapped_trainer_cls(training = False, raises = True)
     with pytest.raises(RuntimeError):
         trainer._generate_and_score_completions()
     assert trainer.model.training is False
     assert _load_divisor_helper()(trainer) == 1
+    assert put_back == ["sides"]
 
 
 def test_wrapping_twice_does_not_stack():
