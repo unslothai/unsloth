@@ -20,12 +20,13 @@ from pathlib import Path
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field, field_validator
+from pydantic import Field, field_validator
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
 from hub.services.models import account_access
 from hub.utils.host_paths import host_paths_visible, redact_host_paths, redact_paths_in_text
 from storage.benchmark_runs_db import upsert_run
+from utils.lazy_model import BaseModel
 
 router = APIRouter()
 
