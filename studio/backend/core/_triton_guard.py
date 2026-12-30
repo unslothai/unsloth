@@ -504,7 +504,7 @@ def ensure_triton_builds(
                 return False
 
             usable = callable(getattr(triton, "jit", None))
-        except Exception as exc:  # noqa: BLE001 - no torch, or a stand-in for Triton
+        except Exception as exc:  # noqa: BLE001
             if _is_out_of_memory(exc):
                 raise
             usable = False

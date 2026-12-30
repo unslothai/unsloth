@@ -656,7 +656,7 @@ def test_the_command_names_the_package_and_index_of_the_installed_torch(
 @pytest.mark.parametrize("space", [False, True])
 @pytest.mark.parametrize("uv", ["on_path", "elsewhere", None])
 def test_the_command_runs_in_a_shell_with_studios_own_python(monkeypatch, tmp_path, uv, space):
-    """PowerShell needs & before a quoted program, and < in a version is a redirection."""
+    """In PowerShell, < in a version is a redirection."""
     from core import _triton_guard as guard
     from utils import mlx_repair
 
