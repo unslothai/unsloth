@@ -776,6 +776,12 @@ test("a growing example stops at the remaining ZIP budget", async () => {
   assert.equal((await api.libraryExampleFile(cat, 2)).size, 2);
 });
 
+test("an example stays a picture when the server does not know its type", async () => {
+  const api = loadApi({ epoch: 0 }, () => assert.fail("unexpected API request"));
+  const file = await api.libraryExampleFile({ ...cat, src: "data:application/octet-stream,ab" }, 2);
+  assert.equal(file.type, "image/webp");
+});
+
 test("an example over the combined limit leaves an existing uploads zip intact", async () => {
   const saved: File[] = [];
   const download = loadDownloads(fflate, saved, { uniqueFileNames });
