@@ -45,6 +45,8 @@ export interface CachedInventoryRow {
   bytes: number;
   /** All the files it uses here, some of them in other repositories. */
   totalBytes?: number;
+  /** The part of `totalBytes` in other repositories. */
+  elsewhereBytes?: number;
   cachePath?: string | null;
   loadCachePath?: string | null;
   lastModified?: number | null;

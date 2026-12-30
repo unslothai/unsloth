@@ -15,8 +15,8 @@ const row = (extra: object) =>
   buildCachedInventoryRow({ repo_id: "unsloth/Qwen-Image-2.1", size_bytes: 16e6, ...extra }, "safetensors");
 
 test("a model is as large as all its files here, while Delete takes its own repository", () => {
-  const elsewhere = row({ total_size_bytes: 17.3e9 });
-  assert.deepEqual([elsewhere.bytes, elsewhere.totalBytes], [16e6, 17.3e9]);
+  const elsewhere = row({ total_size_bytes: 17.3e9, elsewhere_size_bytes: 17.284e9 });
+  assert.deepEqual([elsewhere.bytes, elsewhere.totalBytes, elsewhere.elsewhereBytes], [16e6, 17.3e9, 17.284e9]);
   assert.equal(inventoryItemSize({ variant: "cached", row: elsewhere }), 17.3e9);
   for (const plain of [row({}), row({ total_size_bytes: null })]) {
     assert.equal(inventoryItemSize({ variant: "cached", row: plain }), 16e6);

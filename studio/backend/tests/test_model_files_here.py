@@ -59,7 +59,7 @@ def total(
 ) -> int:
     found = {name: repository(name, files) for name, files in repos.items()}
     here = ModelFilesHere([SimpleNamespace(repos = list(found.values()))])
-    return here.total_bytes(listed_as or repo, found[repo], gguf = gguf)
+    return sum(here.sizes(listed_as or repo, found[repo], gguf = gguf))
 
 
 @pytest.fixture(autouse = True)
@@ -130,6 +130,59 @@ def test_hidream_counts_its_llama_text_encoder():
     own = {**SETTINGS, "text_encoder/model.safetensors": 500}
     repos = {"unsloth/HiDream-I1-Dev": own, "unsloth/Meta-Llama-3.1-8B-Instruct": llama}
     assert total(repos, "unsloth/HiDream-I1-Dev") == 503 + 9001
+
+
+def test_hidream_with_a_hosted_encoder_does_not_count_the_dense_llama_that_is_here_for_chat():
+    fp8 = {"HiDream-I1-Full-text_encoder_4-INT8-ConvRot.safetensors": 5000}
+    llama = {"config.json": 1, "model-00001-of-00002.safetensors": 9000}
+    name = "unsloth/HiDream-I1-Full"
+    repos = {
+        name: SETTINGS,
+        "unsloth/HiDream-I1-Full-FP8": fp8,
+        "unsloth/Meta-Llama-3.1-8B-Instruct": llama,
+    }
+    assert total(repos, name) == 3 + 5000 + 1
+
+
+def versions(repo: str, *files: dict[str, int], main: int):
+    """One repository with several revisions, each with blobs of its own."""
+    found = repository(repo, {})
+    found.revisions = []
+    for i, listed in enumerate(files):
+        (revision,) = repository(repo, listed).revisions
+        for file in revision.files:
+            file.blob_path += f"@{i}"
+        revision.commit_hash, revision.last_modified = f"rev{i}", i
+        revision.refs = frozenset({"main"} if i == main else ())
+        found.revisions.append(revision)
+    return found
+
+
+@pytest.mark.parametrize("main", [0, 1, None])
+def test_older_versions_do_not_count(main):
+    old = {**ZIMAGE_PARTS, "transformer/diffusion_pytorch_model.safetensors": 12_000}
+    new = {**ZIMAGE_PARTS, "transformer/diffusion_pytorch_model-00001-of-00001.safetensors": 6000}
+    own = versions(ZIMAGE, *(dict(old), dict(new)), main = -1 if main is None else main)
+    here = ModelFilesHere([SimpleNamespace(repos = [own])])
+    listed = 2 * 8200 + 18_000
+    fields = cache_inventory._total_size_fields(
+        here, ZIMAGE, own, listed, task = "text-to-image", gguf = False
+    )
+    used = 12_000 if main == 0 else 6000
+    assert fields == {"total_size_bytes": 8202 + used, "elsewhere_size_bytes": 0}
+    # The same as the full model of a GGUF.
+    quant = repository(ZIMAGE_GGUF, {"z-image-turbo-Q4_K_M.gguf": 4000})
+    here = ModelFilesHere([SimpleNamespace(repos = [own, quant])])
+    assert here.sizes(ZIMAGE_GGUF, quant, gguf = True) == (4000, 8201)
+
+
+def test_files_that_came_with_different_versions_all_count():
+    hosted = versions(
+        QWEN_FP8, {QWEN_INT8: 7000}, {QWEN_ENCODER: 9000}, {QWEN_VAE: 300, QWEN_INT8: 7001}, main = 2
+    )
+    own = repository(QWEN, SETTINGS)
+    here = ModelFilesHere([SimpleNamespace(repos = [own, hosted])])
+    assert here.sizes(QWEN, own, gguf = False) == (3, 16_301)
 
 
 def test_an_audio_model_counts_the_codec_it_names(tmp_path):

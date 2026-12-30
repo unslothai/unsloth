@@ -56,6 +56,7 @@ export interface CachedGgufRepo {
   size_bytes: number;
   /** With the files it reads from other repositories; absent when there are none. */
   total_size_bytes?: number | null;
+  elsewhere_size_bytes?: number | null;
   cache_path?: string;
   /** Epoch seconds. */
   last_modified?: number | null;
@@ -85,6 +86,7 @@ export interface CachedModelRepo {
   size_bytes: number;
   /** With the files it reads from other repositories; absent when there are none. */
   total_size_bytes?: number | null;
+  elsewhere_size_bytes?: number | null;
   cache_path?: string;
   /** Epoch seconds. */
   last_modified?: number | null;

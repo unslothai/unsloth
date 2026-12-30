@@ -19,6 +19,7 @@ _Blobs = dict[str, int]  # blob -> bytes
 
 _DENOISER = re.compile(r"^(transformer(_\d)?|unet(_\d)?)/")
 _SCHEMES = ("int8", "fp8", "nvfp4")
+_SHARD = re.compile(r"-\d{5}-of-\d{5}$")
 
 
 def _is_weight(name: str) -> bool:
@@ -27,6 +28,36 @@ def _is_weight(name: str) -> bool:
 
 def _file(repo_id: Any, name: Any) -> _File:
     return assets._normalise(str(repo_id)), str(name).lower()
+
+
+def _current_files(repos: Iterable[Any]) -> dict[str, tuple[str, int]]:
+    """Name -> (blob, bytes), each from the newest revision that has it, without weights that a newer one split anew."""
+    from hub.services.models.cache_inventory import (
+        _blob_key,
+        _cached_repo_file_name,
+        cached_repo_files,
+    )
+
+    def newest_first(revision: Any) -> tuple[bool, float]:
+        main = "main" in (getattr(revision, "refs", None) or ())
+        return main, float(getattr(revision, "last_modified", None) or 0)
+
+    found: dict[str, tuple[str, int]] = {}
+    seen: set[str] = set()
+    for repo in repos:
+        for revision in sorted(repo.revisions, key = newest_first, reverse = True):
+            weights = set()
+            for file in cached_repo_files(revision):
+                name = _cached_repo_file_name(file).lower()
+                stem = _SHARD.sub("", name.rpartition(".")[0]) if _is_weight(name) else ""
+                if not name or name in found or stem in seen:
+                    continue
+                if stem:
+                    weights.add(stem)
+                key = _blob_key(file, f"{repo.repo_id}:{name}".lower())
+                found[name] = (key, int(file.size_on_disk or 0))
+            seen |= weights
+    return found
 
 
 def _families(repo_id: str, names: Iterable[str]) -> list[tuple[str, Any]]:
@@ -161,21 +192,9 @@ class ModelFilesHere:
         return assets._normalise(repo_id) in self._repos
 
     def files(self, repo_id: str) -> dict[str, tuple[str, int]]:
-        from hub.services.models.cache_inventory import (
-            _blob_key,
-            _cached_repo_file_name,
-            cached_repo_files,
-        )
-
         key = assets._normalise(repo_id)
         if key not in self._listed:
-            self._listed[key] = {
-                name.lower(): (_blob_key(file, f"{key}:{name}"), int(file.size_on_disk or 0))
-                for repo in self._repos.get(key, ())
-                for revision in repo.revisions
-                for file in cached_repo_files(revision)
-                if (name := _cached_repo_file_name(file))
-            }
+            self._listed[key] = _current_files(self._repos.get(key, ()))
         return self._listed[key]
 
     def _first(self, files: Iterable[_File]) -> _Blobs:
@@ -200,12 +219,12 @@ class ModelFilesHere:
                 found.update(self._beside_gguf(kind, fam, repo_id, name, stored))
             if not names:
                 found.update(self._of_pipeline(fam, repo_id, stored))
-            found.update(self._separate_parts(fam, repo_id, names))
+            found.update(self._separate_parts(fam, repo_id, names, found))
         own = {blob for blob, _size in self.files(stored).values()}
         return {blob: size for blob, size in found.items() if blob not in own}
 
-    def total_bytes(self, repo_id: str, repo_info: Any, *, gguf: bool) -> int:
-        """Bytes of a model in all repositories; 0 when it is no picture or video model with files elsewhere.
+    def sizes(self, repo_id: str, repo_info: Any, *, gguf: bool) -> tuple[int, int]:
+        """Bytes on disk of its own repository and of its files in others; 0, 0 when there is nothing to add.
 
         ``repo_info`` is the copy on disk, whose id can be that of the mirror."""
         from hub.services.models.cache_inventory import repo_unique_size_bytes
@@ -215,14 +234,24 @@ class ModelFilesHere:
             stored = str(repo_info.repo_id)
             names = [n for n in self.files(stored) if gguf and _is_main_gguf_filename(n)]
             if not _families(repo_id, names):
-                return 0
+                return 0, 0
             others = self.elsewhere(repo_id, names, stored_id = stored)
-            if not others and not gguf:
-                return 0
-            return repo_unique_size_bytes(repo_info) + sum(others.values())
+            if not others and not gguf and not self.older_bytes(repo_info):
+                return 0, 0
+            return repo_unique_size_bytes(repo_info), sum(others.values())
         except Exception as exc:  # noqa: BLE001 -- the size of its own repository is still right
             logger.debug("Could not size the other files of %s: %s", repo_id, exc)
+            return 0, 0
+
+    @staticmethod
+    def older_bytes(repo_info: Any) -> int:
+        """What only older versions of the repository use."""
+        from hub.services.models.cache_inventory import repo_unique_size_bytes
+
+        if len(repo_info.revisions) < 2:
             return 0
+        current = dict(_current_files([repo_info]).values())
+        return max(0, repo_unique_size_bytes(repo_info) - sum(current.values()))
 
     def audio_bytes(self, audio_type: Optional[str], snapshot: Any) -> int:
         """Bytes of the codecs an audio model loads beside its own files."""
@@ -312,12 +341,15 @@ class ModelFilesHere:
                 found.update(self._first(files))
         return found
 
-    def _separate_parts(self, fam: Any, repo_id: str, names: list[str]) -> _Blobs:
+    def _separate_parts(self, fam: Any, repo_id: str, names: list[str], found: _Blobs) -> _Blobs:
         from core.inference.diffusion_hidream import HIDREAM_FAMILY_NAME, HIDREAM_LLAMA_REPO
         from core.inference.video_ltx2 import LTX23_EXTRAS_REPO
 
         if str(fam.name) == HIDREAM_FAMILY_NAME:
-            return dict(self.files(HIDREAM_LLAMA_REPO).values())
+            hosted = self._first(_encoder_files(fam, fam.base_repo).get("text_encoder_4", ()))
+            llama = self.files(HIDREAM_LLAMA_REPO).items()
+            dense = not (hosted.keys() & found.keys())
+            return dict(blob for name, blob in llama if dense or not _is_weight(name))
         if str(fam.name) != "ltx-2" or "2.3" not in " ".join([repo_id, *names]):
             return {}
         extras = {
