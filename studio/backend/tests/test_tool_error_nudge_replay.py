@@ -261,7 +261,7 @@ def test_replayed_knowledge_search_omits_only_removed_sources(monkeypatch, tmp_p
     def replay(**changes):
         return restore_replayed_tool_results([{**message, **changes}])[0]["content"]
 
-    assert replay() == body  # Lookup failed.
+    assert replay() == body
     with sqlite3.connect(path) as conn:
         conn.execute("CREATE TABLE documents (id TEXT PRIMARY KEY)")
         conn.execute("INSERT INTO documents VALUES ('1'), ('2')")

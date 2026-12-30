@@ -1188,7 +1188,7 @@ _REPLAY_CHUNK = re.compile(r'^<chunk id="(\d{1,6})" source=.*?\n</chunk>(?:\n\n)
 
 
 def _without_removed_sources(text: str, sources: list) -> str:
-    """Only on replay. Keep the original text and numbering for documents still present."""
+    """Replay only. Surviving sources keep their citation numbers."""
     from contextlib import closing
     from storage import rag_db
 
@@ -1225,7 +1225,6 @@ def _without_removed_sources(text: str, sources: list) -> str:
     if not first:
         return "This source was removed."
 
-    # The citation example should name a surviving passage too.
     from core.rag.citation_numbers import CITE_REMINDER, cite_reminder
 
     reminder = cite_reminder(sources)
