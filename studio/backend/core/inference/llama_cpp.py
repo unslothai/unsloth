@@ -48654,7 +48654,7 @@ class LlamaCppBackend:
         margin = fit_target_margin_in(user_args or (), None)
         if margin is not None or not os.environ.get("LLAMA_ARG_FIT_TARGET"):
             return margin
-        # On ROCm, llama-server ignores the variable once the command names a target.
+        # llama-server ignores the variable once the command names a target. Other backends keep the old rule.
         if backend() == "rocm" and _single_device_fit_margin(cmd, None) is not None:
             return None
         return fit_target_margin_in((), os.environ)
