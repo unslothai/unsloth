@@ -89,10 +89,10 @@ def test_a_recent_load_of_any_account_imports_without_touching_the_card(idle, na
 def test_people_who_only_chat_pay_nothing(idle, days_ago):
     if days_ago is not None:
         idle.loaded(days_ago)
-    began = time.monotonic()
-    assert _run() is False
+    waited = []
+    assert _run(lambda: bool(waited.append(1))) is False
     assert idle.calls == [] and torch_warmup._media_page_warm_thread is None
-    assert time.monotonic() - began < 0.25
+    assert waited == []
 
 
 @pytest.mark.parametrize("chosen", [[], ["hardware"], ["media"]])
@@ -132,12 +132,12 @@ def test_without_pytorch_or_with_little_ram_nothing_happens(idle, monkeypatch):
 
 def test_it_waits_until_the_requests_are_done(idle, monkeypatch):
     idle.loaded(0)
-    until = time.monotonic() + 0.8
+    working = [1, 1, 1, 1]
     monkeypatch.setattr(
-        diffusion_gc_settle, "work_in_flight", lambda: int(time.monotonic() < until)
+        diffusion_gc_settle, "work_in_flight", lambda: working.pop() if working else 0
     )
-    assert _run() is True
-    assert time.monotonic() >= until + 0.25
+    monkeypatch.setattr(torch_warmup, "_IDLE_MEDIA_TRIES", 1)
+    assert _run() is True and working == []
 
 
 def test_a_request_between_two_imports_goes_first(idle, monkeypatch):
