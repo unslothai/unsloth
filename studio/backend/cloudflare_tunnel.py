@@ -433,10 +433,8 @@ def _verify_through_edge(host: str, deadline: float) -> bool:
 
 
 def _probe_hostname(url: str) -> Tuple[Optional[bool], str]:
-    """False if Cloudflare or a proxy answered without Studio's reply, None if nothing did."""
     import urllib.error
     import urllib.request
-
     try:
         req = urllib.request.Request(
             f"{url.rstrip('/')}{_PUBLIC_PROBE_PATH}", headers = {"User-Agent": "unsloth-studio"}

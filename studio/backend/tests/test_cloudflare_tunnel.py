@@ -2330,7 +2330,6 @@ def test_the_wait_goes_through_the_proxy_when_the_edge_is_not_reachable(
     _real_threading.Thread(target = server.serve_forever, daemon = True).start()
     proxy = f"http://127.0.0.1:{server.server_port}"
     monkeypatch.setattr(urllib.request, "getproxies", lambda: {"https": proxy})
-    # urlopen keeps the proxies of its first call.
     monkeypatch.setattr(urllib.request, "_opener", None)
     monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _host: False)
     monkeypatch.setattr(ct, "_probe_edge", lambda *_a: None)
