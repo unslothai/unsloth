@@ -202,6 +202,75 @@ def test_an_early_save_that_fails_is_saved_with_the_last_image(client, monkeypat
     assert sorted(run.saves) == [0, 1, 2]
 
 
+def _fail_first_save(monkeypatch):
+    save, failed = gallery_module.save, []
+
+    def _full_disk_once(image, meta):
+        if not failed:
+            failed.append(True)
+            raise OSError("no space left on device")
+        return save(image, meta)
+
+    monkeypatch.setattr(gallery_module, "save", _full_disk_once)
+    return failed
+
+
+@pytest.mark.parametrize("done", [1, 2])
+def test_a_stop_keeps_an_image_whose_first_save_failed(done, client, monkeypatch):  # noqa: F811
+    run = _Run(client, monkeypatch, count = 4)
+    failed = _fail_first_save(monkeypatch)
+    run.start()
+    run.finish_image()
+    deadline = time.monotonic() + 20
+    while not failed and time.monotonic() < deadline:
+        time.sleep(0.01)
+    if done == 2:
+        run.finish_image()
+        run.finished(2)
+    run.stopped = True
+    run.finish_image()
+    assert run.join().status_code == 409
+    assert sorted(image["seed"] for image in run.gallery().values()) == [7, 8][:done]
+
+
+def test_a_repeated_save_keeps_the_order_of_the_batch():
+    saved, failed = [], []
+
+    def save(_result, indices, _seconds):
+        for index in indices:
+            if index == 0 and not failed:
+                failed.append(True)
+                raise OSError("no space left on device")
+            saved.append(index)
+            yield {"id": str(index)}
+
+    finished = fi.FinishedImages(save, None)
+    finished.offer(["a"], lambda: {})
+    finished.offer(["a", "b"], lambda: {})
+    finished.wait()
+    assert saved == [0, 1] and sorted(finished.records) == [0, 1]
+
+
+def test_a_disk_that_stays_full_costs_two_tries_per_image_and_one_last_round():
+    tries, full = [], [True]
+
+    def save(_result, indices, _seconds):
+        for index in indices:
+            tries.append(index)
+            if full[0]:
+                raise OSError("no space left on device")
+            yield {"id": str(index)}
+
+    finished = fi.FinishedImages(save, None)
+    for count in range(1, 9):
+        finished.offer(["x"] * count, lambda: {})
+    finished.wait()
+    assert len(tries) == 1 + 2 * 7 + 8 and finished.records == {}
+    full[0], tries[:] = False, []
+    finished.wait()
+    assert tries == list(range(8)) and sorted(finished.records) == tries
+
+
 def test_an_image_deleted_during_the_run_stays_deleted(client, monkeypatch):  # noqa: F811
     run = _Run(client, monkeypatch, count = 3).start()
     run.finish_image()
@@ -354,6 +423,51 @@ def test_the_engine_offers_what_is_done_while_more_is_left(
     # Not left to the active engine, which is MLX when this runs as its fallback.
     assert engines == ["diffusers"] * len(offers)
     assert result["seeds"] == [1, 2, 3, 4]
+
+
+def test_a_stop_keeps_an_image_drawn_before_an_earlier_prompt(
+    fake_runtime,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    backend = _load_zimage_backend(tmp_path)
+
+    class _StopInTheSecondCall(_CountingPipe):
+        calls = 0
+
+        def __call__(self, **kwargs):
+            type(self).calls += 1
+            if self.calls == 2:
+                backend.cancel_generate()
+            return super().__call__(**kwargs)
+
+    object.__setattr__(backend._state, "pipe", _StopInTheSecondCall(max_images = 2))
+
+    def reordered(
+        _family,
+        jobs,
+        _batch_size,
+        *,
+        row_order = None,
+        **_kwargs,
+    ):
+        row_order.extend([0, 2, 1])
+        return [[jobs[0], jobs[2]], [jobs[1]]]
+
+    monkeypatch.setattr(diffusion_module, "_generation_chunks", reordered)
+    for name in ("_flux3_rows_alone", "_flux3_rows_pairs"):
+        monkeypatch.setattr(backend, name, lambda *_a: True)
+    offers = []
+
+    def save(result, indices, _seconds):
+        offers.extend((index, result["seeds"][index]) for index in indices)
+        return [{"id": str(index)} for index in indices]
+
+    finished = fi.FinishedImages(save, None)
+    with fi.collecting(finished), pytest.raises(RuntimeError, match = DIFFUSION_CANCELLED_MSG):
+        backend.generate(prompt = "p", seeds = [41, 42, 43])
+    finished.wait()
+    assert offers == [(0, 41), (2, 43)]
 
 
 def test_the_mlx_engine_offers_every_image_but_the_last(env):  # noqa: F811

@@ -9,6 +9,16 @@ import zlib
 
 import torch
 
+try:
+    from ..out_of_memory import is_out_of_memory, out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def is_out_of_memory(error):
+        return isinstance(error, torch.cuda.OutOfMemoryError)
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
 
 def _is_rocm_torch(torch_mod):
     # Inlined: gloo test workers load this file standalone. Some ROCm builds leave torch.version.hip unset.
@@ -422,7 +432,7 @@ def _probe_half_gram(key):
             kernel.newton_schulz_sym(box, DEFAULT_NS_COEFFICIENTS, 1)
             del box
             break
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             box = None
             kernel._drop_tuner_args()
             if attempt:
@@ -548,7 +558,7 @@ def _half_gram_ns(box, ns_coefficients, ns_steps):
         out = None
         try:
             out = kernel.newton_schulz_sym(box, ns_coefficients, ns_steps)
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             if not box:
                 raise
             kernel._drop_tuner_args()
@@ -561,7 +571,7 @@ def _half_gram_ns(box, ns_coefficients, ns_steps):
     shape = _half_gram_shape(box[0])
     try:
         out = _half_gram_kernel().newton_schulz_sym(box, ns_coefficients, ns_steps)
-    except torch.cuda.OutOfMemoryError as exc:
+    except out_of_memory_errors() as exc:
         if not box:
             raise
         _HALF_GRAM_OOM_SHAPES.add(shape)
@@ -727,7 +737,7 @@ def _gram_gpu_ns(box, ns_coefficients, ns_steps):
     shape = _half_gram_shape(box[0])
     try:
         out = kernel.gram_newton_schulz_sym(box, ns_coefficients, _gram_gpu_blocks(ns_steps))
-    except torch.cuda.OutOfMemoryError as exc:
+    except out_of_memory_errors() as exc:
         if not box:
             raise
         _gram_oom(shape, exc)
@@ -771,7 +781,7 @@ _FUSED_APPLY_MIN_NUMEL = 1 << 18
 
 
 def _fused_apply_failed(exc):
-    if isinstance(exc, torch.cuda.OutOfMemoryError) or "out of memory" in str(exc).lower():
+    if is_out_of_memory(exc):
         _FUSED_APPLY_WAIT[:] = [min(2 * _FUSED_APPLY_WAIT[1], 64) or 1] * 2
         return
     _FUSED_APPLY_BROKEN.append(repr(exc))
@@ -861,7 +871,7 @@ def _stack_cast_ok(chunk, O, device, sr_steps):
 def _stack_cast(O, dtype):
     try:
         return O.to(dtype, memory_format = torch.contiguous_format)
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         # Optional copy: on OOM no weight has changed yet, so add the uncast stack.
         return O
 
@@ -2239,7 +2249,7 @@ class UnslothMuon(torch.optim.Optimizer):
                 weights = len(journal)
                 journal.extend(_host_copies(p for p, *_ in c[0]))
             O = self._ns_chunk(c, ns, filled = filled, advanced = advanced)
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             parts = _oom_parts(c, *filled, advanced = advanced, retry = retry)
             if parts is None:
                 raise
@@ -2267,7 +2277,7 @@ class UnslothMuon(torch.optim.Optimizer):
                 for t, saved in reversed(journal):
                     try:
                         t.copy_(saved)
-                    except torch.cuda.OutOfMemoryError:
+                    except out_of_memory_errors():
                         # Restore the rest; the original error is re-raised below.
                         pass
             raise
@@ -2465,7 +2475,7 @@ class UnslothMuon(torch.optim.Optimizer):
                 # The momentum already advanced: a retry on smaller stacks only reads it again.
                 try:
                     update = ns(e, k)
-                except torch.cuda.OutOfMemoryError:
+                except out_of_memory_errors():
                     if k <= usual:
                         raise
                     update = None
@@ -3472,7 +3482,7 @@ class _GraphPlan:
                 seg["graph"] = graph
                 graph.replay()
                 done += 1
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             torch.cuda.set_stream(current)
             self.failed = True
             self.segments = self.buffer = None

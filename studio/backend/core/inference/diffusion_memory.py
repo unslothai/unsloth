@@ -1933,6 +1933,15 @@ def _loaded_chat_servers() -> set[int]:
     return pids
 
 
+def staying_programs_mib() -> int:
+    """What programs that no load unloads hold of this thread's card. Linux only; 0 when unknown."""
+    try:
+        from utils.hardware import linux_staying_bytes
+        return int(linux_staying_bytes(tuple) or 0) // (1024 * 1024)
+    except Exception:  # noqa: BLE001 - an optional reading
+        return 0
+
+
 def _only_other_programs_hold(memory: DeviceMemory) -> bool:
     if memory.free_mib is None or memory.total_mib is None:
         return False
@@ -3861,7 +3870,13 @@ def _unified_memory_shortfall_text(plan: Any, family: Optional[str]) -> Optional
         )
     # Text encoders and VAE load dense whatever the quant, so past this floor no quant fits.
     floor = int(companions or 0) + int(overhead or 0)
-    if companions and floor > int(budget):
+    largest = float(estimates.get("largest_gguf_gib") or 0)
+    if largest:
+        advice = (
+            f"A quant whose own GGUF file has at most {int(largest * 1.024**3 * 10) / 10:.1f} GB loads on this "
+            "device with the default options; if this model has none, use a smaller model."
+        )
+    elif companions and floor > int(budget):
         advice = (
             f"Its text encoders and VAE alone need about {floor / 1024:.0f} GB, so a lower quant of "
             "the main model will not fit either. Use a smaller model, or free memory by closing "
@@ -3990,12 +4005,12 @@ def _linux_ram_for_download_mib(plan: Any) -> Optional[int]:
 
 
 def replaceable_ram_mib(memory: Any) -> Optional[int]:
-    """At most the RAM a load frees by unloading every model: all the GPU's pool holds and all this app's
-    processes hold. None when unreadable."""
+    """At most the RAM a load frees by unloading every model: all the GPU's pool holds, less what other programs
+    keep there, and all this app's processes hold. None when unreadable."""
     try:
         import psutil
 
-        used = max(0, int(memory.total_mib) - int(memory.free_mib))
+        used = max(0, int(memory.total_mib) - int(memory.free_mib) - staying_programs_mib())
         # File pages already count as available, except mapped ones under a container's memory limit.
         # RssShmem has the weights the driver page-locked, VmLck a chat model kept in memory.
         kinds = ("RssAnon:", "RssShmem:", "VmLck:")

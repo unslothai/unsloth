@@ -77,3 +77,18 @@ test("the other rows of that PC stay as they were", () => {
   for (const id of ["Lightricks/LTX-2.5", "Lightricks/LTX-2.3", "Lightricks/LTX-2", "Wan-AI/Wan2.2-T2V-A14B-Diffusers"])
     assert.equal(curatedPickerFit(id, VIDEO_CATALOG, budget(100))?.status, "exceeds");
 });
+
+test("a row offered by its measured memory names the RAM it needs", () => {
+  const turbo = "Qwen/Qwen-Image-2.1-Turbo";
+  const fit = curatedPickerFit(turbo, IMAGE_CATALOG, {
+    gpuGb: 12,
+    systemRamGb: 10,
+    denseQuantSchemes: ["int8", "fp8"],
+    quantisedStreaming: true,
+    extraOffloadFitTiers: normalizeReportedOffloadFitTiers({
+      [turbo.toLowerCase()]: [{ gpu_gb: 11.5, system_ram_gb: 10, requires_quantised_streaming: true }],
+    }),
+  });
+  assert.equal(fit?.status, "offload");
+  assert.equal(fit && "ramGb" in fit ? fit.ramGb : undefined, 10);
+});
