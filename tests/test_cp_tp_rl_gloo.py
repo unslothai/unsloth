@@ -49,7 +49,7 @@ def _run(tmp, kind, per_device, arch, world, layout, **run):
         env["UNSLOTH_CPU_BF16"] = (
             "0"  # else 4-bit experts compute in bf16: rounding past the limits
         )
-        env["UNSLOTH_NF4_HYBRID_EXPERTS_ONLY"] = "1"  # not by the free memory of each process
+        env["UNSLOTH_NF4_HYBRID_EXPERTS_ONLY"] = "1"
     if layout:
         env["UNSLOTH_PARALLEL"] = layout
     command = [sys.executable]
@@ -168,7 +168,7 @@ def _check(reference, kind, arch, world, layout, cp, tp, dp, **run):
         if arch in _MOE and run.get("four"):
             kept = [(r["four_bit"], r["four_bit_experts"]) for r in (one, res)]
             assert kept[0] == kept[1] and any(kept[0]), kept
-        else:  # Adapter and base are both Linear4bit.
+        else:
             assert res["four_bit"] == one["four_bit"] == (14 * LAYERS if run.get("four") else 0)
         ran = "block" if compiled and arch != "deepseek_v41" else "eager"
         assert res["ran"] == dict(one["ran"], compile = ran)

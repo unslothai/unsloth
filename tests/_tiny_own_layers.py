@@ -34,7 +34,7 @@ def save(
 
         token_map, distinct = build_compressed_token_map(tokenizer)
         assert len(token_map) <= vocab_size, (len(token_map), vocab_size)
-        size = dict(moe_intermediate_size = 128) if wide else {}  # whole 4-bit blocks per expert row
+        size = dict(moe_intermediate_size = 128) if wide else {}
         deepseek.build(
             **size, lora = False, vocab_size = vocab_size, engram_compressed_vocab_size = distinct
         ).save_pretrained(path)

@@ -2110,7 +2110,7 @@ _CP_MOE_DEFAULTS = (
 )
 _CP_MOE_ROUTER_LOSS = ("qwen3_moe", "qwen3_5_moe", "qwen4_moe", "qwen4_exp")
 _CP_MOE_FAMILIES = (*_CP_MOE_ROUTER_LOSS, "gemma4", "nemochonk", "deepseek_v41")
-# Qwen4 DPO with compiled layers stopped in one CPU setup under cp (CheckpointError): 4-bit lists it uncompiled only.
+# Compiled Qwen4 DPO hit CheckpointError under cp on one CPU setup: 4-bit DPO runs it eager only.
 _CP_MOE_BLOCK_DPO = tuple(f for f in _CP_MOE_FAMILIES if not f.startswith("qwen4"))
 _CP_MOE_CELLS = tuple(
     Cell(
@@ -2245,7 +2245,6 @@ _CP_MOE_CELLS = tuple(
     for compiled, case in runs.items()
 )
 _PP_MOE_TRAINERS = "tests/test_moe_pp_trainers_gloo.py::test_pp2_moe_trainers_match_one_process"
-# DeepSeek-V4.1's stages run a forward of their own, which the trainers with their own loss cannot use (pp_driver).
 _PP_MOE_RL_FAMILIES = tuple(f for f in _CP_MOE_FAMILIES if f != "deepseek_v41")
 _PP_MOE_CELLS = tuple(
     Cell(
