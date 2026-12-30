@@ -761,7 +761,7 @@ def _mlp_output_unobserved(layer, mlp):
         return True
     try:
         from unsloth_zoo.gradient_checkpointing import forward_hooks_read_output
-    except ImportError:  # an older unsloth_zoo: any hook may read it
+    except ImportError:
         return False
     return not forward_hooks_read_output(layer)
 
