@@ -9,9 +9,12 @@ import ctypes
 import functools
 import hashlib
 import operator
+import os
 import struct
 import subprocess
 import sys
+import sysconfig
+import time
 import types
 
 __all__ = ["serve_without_compiler"]
@@ -27,6 +30,9 @@ KNOWN = {
     "6187bc02b7fee502": "triton-windows 3.8.0.post28 3.8.0.post29",
     "510db77e75a90815": "triton-windows 3.9.0.post30",
 }
+SWITCH = "UNSLOTH_TRITON_HELPER"  # "python": this file at once. "compiled": only Triton's own. Else as below.
+_REMEMBER_SECONDS = 30 * 24 * 3600
+_REFUSED = 4551  # An Application Control policy has blocked this file
 _CLUSTER, _SPREAD, _PDL, _COOPERATIVE, _SHARED_MODE = 4, 5, 6, 2, 18  # CUlaunchAttribute ids
 ARG_CONSTEXPR, ARG_KERNEL, ARG_TUPLE = 0, 1, 2
 _INTS = {
@@ -433,9 +439,68 @@ def _key(source):
     return hashlib.sha256(source.replace(b"\r\n", b"\n")).hexdigest()[:16]
 
 
+def _refused_by_windows(error):
+    """Smart App Control or another policy, in English or this Windows' language: never a missing compiler."""
+    texts = [
+        "Application Control policy has blocked this file",
+        "Windows Smart App Control blocked",
+    ]
+    if hasattr(ctypes, "FormatError"):
+        texts.append(ctypes.FormatError(_REFUSED).strip())
+    for _ in range(20):
+        if error is None:
+            break
+        text = " ".join(str(error).split())
+        if getattr(error, "winerror", None) == _REFUSED:
+            return True
+        if isinstance(error, (ImportError, OSError)) and any(t and t in text for t in texts):
+            return True
+        error = error.__cause__ or (None if error.__suppress_context__ else error.__context__)
+    return False
+
+
+def _note():
+    """The file in Triton's cache that says that Windows refused the compiled helper of this Triton and this Python."""
+    import triton
+    from triton import knobs
+
+    build = (
+        sysconfig.get_config_var("EXT_SUFFIX") or sys.version.split()[0]
+    )  # Python version and architecture
+    return os.path.join(
+        knobs.cache.dir, f"unsloth-cuda_utils-refused-{triton.__version__}{build}.txt"
+    )
+
+
+def _was_refused():
+    # Windows shows a notice at each try, so a new process asks again only after 30 days.
+    try:
+        return 0 <= time.time() - os.stat(_note()).st_mtime < _REMEMBER_SECONDS
+    except Exception:
+        return False
+
+
+def _remember(refused):
+    try:
+        note = _note()
+        if refused:
+            os.makedirs(os.path.dirname(note), exist_ok = True)
+            with open(note, "w", encoding = "utf-8") as f:
+                f.write(
+                    "Windows refused the cuda_utils that Triton compiled here. Unsloth uses its Python version for 30 "
+                    f"days, then asks again. To ask again now, delete this file. {SWITCH}=compiled never uses it.\n"
+                )
+        elif os.path.exists(note):
+            os.remove(note)
+    except Exception:
+        pass  # a folder that cannot be written: the next process asks Windows again
+
+
 def serve_without_compiler():
     """Triton still compiles its helper where it can; where that fails, or Windows refuses the result, it gets the one
     above. True when it may."""
+    if os.environ.get(SWITCH, "").strip().lower() == "compiled":
+        return False
     if sys.platform != "win32" and not sys.platform.startswith("linux"):
         return False
     try:
@@ -450,17 +515,20 @@ def serve_without_compiler():
 
     @functools.wraps(original)
     def compile_module(src, *args, **kwargs):
-        try:
+        place = 1 if entry == "_compile_so" else 0  # after src_path
+        name = kwargs.get("name", args[place] if len(args) > place else None)
+        ours = name == "cuda_utils" and kwargs.get("load_module", True) and _key(src) in KNOWN
+        if not ours:
             return original(src, *args, **kwargs)
-        except (OSError, RuntimeError, ImportError, subprocess.CalledProcessError):
-            place = 1 if entry == "_compile_so" else 0  # after src_path
-            name = kwargs.get("name", args[place] if len(args) > place else None)
-            if (
-                name != "cuda_utils"
-                or not kwargs.get("load_module", True)
-                or _key(src) not in KNOWN
-            ):
-                raise
+        if os.environ.get(SWITCH, "").strip().lower() == "python" or _was_refused():
+            return _module()
+        try:
+            module = original(src, *args, **kwargs)
+            _remember(False)
+            return module
+        except (OSError, RuntimeError, ImportError, subprocess.CalledProcessError) as error:
+            if _refused_by_windows(error):
+                _remember(True)
             if sys.platform == "win32":  # after the message that Windows blocks a file
                 print("Unsloth: Triton works without cuda_utils.", file = sys.stderr, flush = True)
             return _module()

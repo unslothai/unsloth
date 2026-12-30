@@ -12,6 +12,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import urllib.request
 import zipfile
 
@@ -391,13 +392,15 @@ def test_same_calls_without_any_compiled_library(tmp_path):
 NO_COMPILER = r"""
 import importlib.util, json, sys
 import triton.runtime.build as build
-def refused(*args, **kwargs): raise ImportError("DLL load failed while importing cuda_utils")
-if sys.platform == "win32": build._load_module_from_path = refused
+calls = []
+def refused(*args, **kwargs):
+    calls.append(args); raise ImportError("DLL load failed while importing cuda_utils" + (": An Application Control policy has blocked this file." if sys.argv[2] == "policy" else ""))
+if sys.platform == "win32" or sys.argv[2] == "policy": build._load_module_from_path = refused
 spec = importlib.util.spec_from_file_location("without_cc", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 if sys.argv[2] == "unknown": m.KNOWN.clear()
 if sys.argv[2] != "main": assert m.serve_without_compiler()
 import triton.backends.nvidia.driver as driver
-try: print("OUT", driver.CudaUtils().launch.__module__)
+try: print("OUT", driver.CudaUtils().launch.__module__, *[f"asked {bool(calls)}"] * (sys.argv[2] == "policy"))
 except (ImportError, RuntimeError) as error: print("OUT", type(error).__name__)
 """
 
@@ -410,20 +413,96 @@ def test_tritons_driver_takes_it(tools, tmp_path):
     (tmp_path / "bin").mkdir()
     env = {k: v for k, v in os.environ.items() if k not in ("CC", "CXX")}
     env.update(TRITON_CACHE_DIR = str(tmp_path / "cache"), LD_LIBRARY_PATH = str(tools[0]))
-    if not WINDOWS:
-        env["PATH"] = str(tmp_path / "bin")
+    path = env["PATH"]
     got = {}
-    for arm in ("main", "unknown", "served"):
+    for arm in ("main", "unknown", "served", "policy", "policy ", "policy  "):
+        if not WINDOWS:
+            env["PATH"] = path if "policy" in arm else str(tmp_path / "bin")
+        if arm == "policy  ":  # a month later
+            (note,) = (tmp_path / "cache").glob("unsloth-*")
+            os.utime(note, (time.time() - 31 * 24 * 3600,) * 2)
         p = subprocess.run(
-            [sys.executable, "-c", NO_COMPILER, FILE, arm], env = env, capture_output = True, text = True
+            [sys.executable, "-c", NO_COMPILER, FILE, arm.strip()],
+            env = env,
+            capture_output = True,
+            text = True,
         )
         assert "OUT " in p.stdout, (arm, p.stderr[-2000:])
         got[arm] = p.stdout.split("OUT ")[-1].strip()
     error = "ImportError" if WINDOWS else "RuntimeError"
-    assert got == {"main": error, "unknown": error, "served": "without_cc"}
+    assert got == {
+        "main": error,
+        "unknown": error,
+        "served": "without_cc",
+        "policy": "without_cc asked True",
+        "policy ": "without_cc asked False",  # the next process does not ask Windows again
+        "policy  ": "without_cc asked True",
+    }
 
 
-def test_used_only_where_triton_cannot_compile(monkeypatch):
+POLICY = "DLL load failed while importing cuda_utils: An Application Control policy has blocked this file."
+
+
+def test_only_a_refusal_by_windows_is_remembered(monkeypatch, tmp_path):
+    build = pytest.importorskip("triton.runtime.build")
+    import triton
+
+    entry = "_compile_so" if hasattr(build, "_compile_so") else "compile_module_from_src"
+    monkeypatch.setattr(helper, "KNOWN", {helper._key(b"known"): "triton"})
+    monkeypatch.setenv("TRITON_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.delenv(helper.SWITCH, raising = False)
+
+    def process(answer):
+        """(what a new process gets, whether it asked Triton's own helper first)"""
+        asked = []
+
+        def original(src, **kwargs):
+            asked.append(src)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        monkeypatch.setattr(build, entry, original)
+        helper.serve_without_compiler()
+        got = getattr(build, entry)(src = b"known", name = "cuda_utils", load_module = True)
+        return "python" if getattr(got, "launch", None) is helper.launch else got, bool(asked)
+
+    def notes():
+        return sorted((tmp_path / "cache").glob("*"))
+
+    windows = OSError("blocked")
+    windows.winerror = 4551
+    wrapped = ImportError("your install seems to be broken")
+    wrapped.__cause__ = windows
+    for error in (RuntimeError("Failed to find C compiler."), ImportError("cuda_utils"), OSError()):
+        assert process(error) == ("python", True) and not notes()
+    for error in (ImportError(POLICY), windows, wrapped):
+        assert process(error) == ("python", True) and len(notes()) == 1
+        assert process("compiled") == ("python", False)
+        os.utime(notes()[0], (time.time() - 31 * 24 * 3600,) * 2)
+        assert process("compiled") == ("compiled", True) and not notes()  # Windows allows it by now
+
+    process(ImportError(POLICY))
+    with monkeypatch.context() as m:
+        m.setattr(triton, "__version__", "99.0")
+        assert process("compiled") == ("compiled", True) and len(notes()) == 1
+    monkeypatch.setenv(helper.SWITCH, "compiled")
+    assert process("compiled") == ("compiled", True)
+    with pytest.raises(ImportError, match = "policy"):
+        process(ImportError(POLICY))
+    notes()[0].unlink()
+    monkeypatch.setenv(helper.SWITCH, "python")
+    assert process("compiled") == ("python", False)
+
+    monkeypatch.delenv(helper.SWITCH)
+    (tmp_path / "file").write_text("")
+    monkeypatch.setenv("TRITON_CACHE_DIR", str(tmp_path / "file"))  # no folder can be made there
+    for _ in range(2):
+        assert process(ImportError(POLICY)) == ("python", True)
+
+
+def test_used_only_where_triton_cannot_compile(monkeypatch, tmp_path):
+    monkeypatch.setenv("TRITON_CACHE_DIR", str(tmp_path))
     build = pytest.importorskip("triton.runtime.build")
     entry = "_compile_so" if hasattr(build, "_compile_so") else "compile_module_from_src"
     monkeypatch.setattr(helper, "KNOWN", {helper._key(b"known"): "triton"})
