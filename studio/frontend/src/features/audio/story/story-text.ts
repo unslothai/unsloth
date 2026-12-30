@@ -773,7 +773,9 @@ export function readStory(source: string, choices: StoryChoices = {}, added: rea
           if (line?.speaker && (changed || (!block.label && changedCue))) {
             const name = people.get(line.speaker)?.name ?? "Narrator";
             if (block.label) {
-              spans[0].text = spans[0].text.replace(block.name, () => name);
+              // "IRIS. " and "小明:" are only cues in capitals or before Chinese, so end the new one with ": ".
+              const cue = block.label.replace(block.name, () => name).replace(/(?<!：.*)[.:]?((?:\*\*|__)?)\s*$/, ":$1 ");
+              spans[0].text = cue + spans[0].text.slice(block.label.length);
             } else {
               // After a stage direction, an unlabelled line inherits the last written cue.
               spans.unshift({ id: `${id}:cue`, text: `${name}: `, speaker: null, said: false, key: "" });

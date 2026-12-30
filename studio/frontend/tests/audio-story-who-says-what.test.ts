@@ -96,6 +96,25 @@ test("the saved label follows a speaker correction without changing the words or
   }
 });
 
+test("a corrected cue is still read as a cue in every way a script can write one", () => {
+  for (const source of [
+    "IRIS. Hello.\nWALTER. Thanks.\nIRIS. Bye.\nWALTER. Later.",
+    "IRIS (quietly). Hello.\nWALTER. Thanks.\nIRIS. Bye.\nWALTER. Later.",
+    "IRIS\nHello.\n\nWALTER\nThanks.\n\nIRIS\nBye.\n\nWALTER\nLater.",
+    "**Iris:** Hello.\n**Walter:** Thanks.\n**Iris:** Bye.\n**Walter:** Later.",
+    "小明:你好。\n小红:很好。\n小明:走吧。\n小红:好的。",
+    "小明：你好。\n小红：很好。\n小明：走吧。\n小红：好的。",
+  ]) {
+    const { chapters } = readStory(source);
+    const { key } = chapters[0].paragraphs[0].spans.find(({ said }) => said)!;
+    for (const name of ["Walter", "Narrator"]) {
+      const choices = { [key]: name };
+      const [{ prompt }] = partsOf(readStory(source, choices));
+      assert.deepEqual(spoken(prompt), spoken(source, choices), prompt);
+    }
+  }
+});
+
 test("a stage direction does not carry a speaker correction into the next line", () => {
   const source = "Iris: Hello.\n(He sits.)\nAre you well?\nWalter: Fine.\nIris: Good.";
   const said = readStory(source).chapters[0].paragraphs.flatMap((p) => p.spans.filter((s) => s.said));
