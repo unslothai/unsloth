@@ -3137,6 +3137,24 @@ def _picked_text_encoder_quant() -> Optional[str]:
     return _SD_CPP_TEXT_ENCODER_QUANTS.get(raw)
 
 
+# FLUX.2 klein 9B: the 16-bit encoder (15.3 GiB) never stays in the GPU memory of these Macs, and the engine then reads
+# it from the disk again for every new prompt. klein 4B and Z-Image keep theirs: Q8_0 changes their pictures more.
+_SMALL_MAC_MIB = 34 * 1024
+
+
+def _small_mac_text_encoder_quant(encoders: tuple[tuple[str, str, str], ...]) -> Optional[str]:
+    if encoders is not _FLUX2_KLEIN_9B_SD_CPP_TEXT_ENCODERS:
+        return None
+    from .sd_cpp_args import apple_silicon_machine
+
+    if not apple_silicon_machine():
+        return None
+    from .diffusion_memory import _system_memory_mib
+
+    total, _free = _system_memory_mib()
+    return "Q8_0" if total is not None and total <= _SMALL_MAC_MIB else None
+
+
 def _with_text_encoder_quant(
     encoders: tuple[tuple[str, str, str], ...], tag: Optional[str]
 ) -> tuple[tuple[str, str, str], ...]:
@@ -3300,17 +3318,19 @@ def sd_cpp_text_encoders_for(
     gguf_filename: Optional[str] = None,
     inner_dim: Optional[int] = None,
 ) -> tuple[tuple[str, str, str], ...]:
-    if fam.name == "flux.2-klein":
-        tag = sd_cpp_text_encoder_quant()
-        if inner_dim == _FLUX2_KLEIN_9B_INNER_DIM:
-            return _with_text_encoder_quant(_FLUX2_KLEIN_9B_SD_CPP_TEXT_ENCODERS, tag)
-        if inner_dim == _FLUX2_KLEIN_4B_INNER_DIM:
-            return _with_text_encoder_quant(fam.sd_cpp_text_encoders, tag)
+    encoders = fam.sd_cpp_text_encoders
+    if fam.name == "flux.2-klein" and inner_dim != _FLUX2_KLEIN_4B_INNER_DIM:
         identity = f"{model_identity(repo_id)}/{gguf_filename or ''}".lower()
         # Match the size token alone: klein-BASE-9B is 9B too.
-        if _token_in_needle("9b", identity) or "klein9b" in identity:
-            return _with_text_encoder_quant(_FLUX2_KLEIN_9B_SD_CPP_TEXT_ENCODERS, tag)
-    return _with_text_encoder_quant(fam.sd_cpp_text_encoders, sd_cpp_text_encoder_quant())
+        if (
+            inner_dim == _FLUX2_KLEIN_9B_INNER_DIM
+            or _token_in_needle("9b", identity)
+            or "klein9b" in identity
+        ):
+            encoders = _FLUX2_KLEIN_9B_SD_CPP_TEXT_ENCODERS
+    return _with_text_encoder_quant(
+        encoders, sd_cpp_text_encoder_quant() or _small_mac_text_encoder_quant(encoders)
+    )
 
 
 _FLUX2_PROBE_TENSOR = "double_stream_modulation_img.lin.weight"
