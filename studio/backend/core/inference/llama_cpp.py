@@ -79969,6 +79969,15 @@ class LlamaCppBackend:
             span = _lead_think_span(text)
             return text[:span] + _streaming_stripper.strip(text[span:])
 
+        def _end_pass(usage, timings):
+            nonlocal _prior_tool_input, _prior_tool_cache
+            _prior_passes.append(timings or {})
+            spent = _context_usage_event(usage, timings)
+            if spent:
+                _prior_tool_input += spent["prompt_tokens"]
+                _prior_tool_cache += spent["cached_tokens"]
+            return spent
+
         def _build_metadata_event(
             usage,
             timings,
@@ -80011,7 +80020,7 @@ class LlamaCppBackend:
                 "finish_reason": finish_reason,
                 "stop_sequence": _stop_sequence,
             }
-            # Studio accounts for each completed tool pass. API usage and the
+            # Studio accounts for each earlier pass. API usage and the
             # context meter still describe the prompt of the final pass.
             if _prior_tool_input:
                 metadata["prior_tool_prompts"] = {
@@ -81306,8 +81315,7 @@ class LlamaCppBackend:
                                     promote_reasoning_only = False
                                 if chunk_data.get("type") == _CALLS_TAKEN_BACK:
                                     _accumulated_completion_tokens += chunk_data["spent"]
-                                    _it_b = _iter_timings or {}
-                                    _prior_passes.append(_it_b)
+                                    _end_pass(_iter_usage, _iter_timings)
                                     _iter_timings = _iter_usage = None
                                     if has_structured_tc or detect_state != _S_DRAINING:
                                         if content_buffer and not _buffer_in_display:
@@ -82045,8 +82053,7 @@ class LlamaCppBackend:
                                         "completion_tokens", 0
                                     )
                                     _cut_reply_tokens += _spent_c
-                                    _it_c = _iter_timings or {}
-                                    _prior_passes.append(_it_c)
+                                    _end_pass(_iter_usage, _iter_timings)
                                     _continuation_credits += 1
                                     yield {"type": "status", "text": ""}
                                     yield {
@@ -82161,8 +82168,7 @@ class LlamaCppBackend:
                                 if _cap_left_l is not None:
                                     _continuation_max_tokens = _cap_left_l
                                 _accumulated_completion_tokens += _fu_l.get("completion_tokens", 0)
-                                _it_l = _iter_timings or {}
-                                _prior_passes.append(_it_l)
+                                _end_pass(_iter_usage, _iter_timings)
                                 # Blank status first so the route resets its text cursor.
                                 _continuation_credits += 1
                                 yield {"type": "status", "text": ""}
@@ -82273,8 +82279,7 @@ class LlamaCppBackend:
                             )
                             _fu_r = _backfill_usage_from_timings(_iter_usage, _iter_timings) or {}
                             _accumulated_completion_tokens += _fu_r.get("completion_tokens", 0)
-                            _it_r = _iter_timings or {}
-                            _prior_passes.append(_it_r)
+                            _end_pass(_iter_usage, _iter_timings)
                             yield {"type": "status", "text": ""}
                             yield {"type": "status", "text": _NUDGE_TOOL_CALLS_STATUS}
                             continue
@@ -82603,8 +82608,7 @@ class LlamaCppBackend:
                             _continuation_max_tokens = left
                             _continuation_credits += 1
                             _accumulated_completion_tokens += spent
-                            timings = _iter_timings or {}
-                            _prior_passes.append(timings)
+                            _end_pass(_iter_usage, _iter_timings)
                             if opened:
                                 yield {"type": "status", "text": ""}
                             yield {"type": "status", "text": status}
@@ -82666,7 +82670,7 @@ class LlamaCppBackend:
                         yield {"type": "status", "text": ""}
                     _spent_on_sign = _backfill_usage_from_timings(_iter_usage, _iter_timings) or {}
                     _accumulated_completion_tokens += _spent_on_sign.get("completion_tokens", 0)
-                    _prior_passes.append(_iter_timings or {})
+                    _end_pass(_iter_usage, _iter_timings)
                     continue
 
                 _over_cap: list = []
@@ -82769,12 +82773,7 @@ class LlamaCppBackend:
                 ).get("completion_tokens", 0)
                 _reply_room.replied(_replied_tokens)
                 _accumulated_completion_tokens += _replied_tokens
-                _it = _iter_timings or {}
-                _prior_passes.append(_it)
-                _pending_context_usage = _context_usage_event(_iter_usage, _iter_timings)
-                if _pending_context_usage:
-                    _prior_tool_input += _pending_context_usage["prompt_tokens"]
-                    _prior_tool_cache += _pending_context_usage["cached_tokens"]
+                _pending_context_usage = _end_pass(_iter_usage, _iter_timings)
 
                 assistant_msg: dict = {"role": "assistant", "content": content_text}
                 if reasoning_accum.strip():
@@ -84171,6 +84170,10 @@ class LlamaCppBackend:
                     while _model_note_events:
                         yield _model_note_events.pop(0)
                     # This pass is already in the accumulators; count it once.
+                    asked = _context_usage_event(_iter_usage, _iter_timings)
+                    if asked:
+                        _prior_tool_input -= asked["prompt_tokens"]
+                        _prior_tool_cache -= asked["cached_tokens"]
                     _meta = _build_metadata_event(
                         {**(_iter_usage or {}), "completion_tokens": 0},
                         {
@@ -84925,8 +84928,7 @@ class LlamaCppBackend:
                                 or {}
                             )
                             _accumulated_completion_tokens += _fu_f.get("completion_tokens", 0)
-                            _it_f = _metadata_timings or {}
-                            _prior_passes.append(_it_f)
+                            _end_pass(_metadata_usage, _metadata_timings)
                             _stream_done = False
                             _metadata_finish_reason = None
                             _metadata_usage = None
@@ -85029,8 +85031,7 @@ class LlamaCppBackend:
                                     or {}
                                 )
                                 _accumulated_completion_tokens += _fu_r.get("completion_tokens", 0)
-                                _it_r = _metadata_timings or {}
-                                _prior_passes.append(_it_r)
+                                _end_pass(_metadata_usage, _metadata_timings)
                                 _stream_done = False
                                 _metadata_finish_reason = None
                                 _metadata_usage = None
@@ -85134,8 +85135,7 @@ class LlamaCppBackend:
                             _backfill_usage_from_timings(_metadata_usage, _metadata_timings) or {}
                         )
                         _accumulated_completion_tokens += _fu_t.get("completion_tokens", 0)
-                        _it_t = _metadata_timings or {}
-                        _prior_passes.append(_it_t)
+                        _end_pass(_metadata_usage, _metadata_timings)
                         _stream_done = False
                         _metadata_finish_reason = None
                         _metadata_usage = None
