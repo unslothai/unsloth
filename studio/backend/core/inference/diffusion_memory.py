@@ -1933,6 +1933,15 @@ def _loaded_chat_servers() -> set[int]:
     return pids
 
 
+def staying_programs_mib() -> int:
+    """What programs that no load unloads hold of this thread's card. Linux only; 0 when unknown."""
+    try:
+        from utils.hardware import linux_staying_bytes
+        return int(linux_staying_bytes(tuple) or 0) // (1024 * 1024)
+    except Exception:  # noqa: BLE001 - an optional reading
+        return 0
+
+
 def _only_other_programs_hold(memory: DeviceMemory) -> bool:
     if memory.free_mib is None or memory.total_mib is None:
         return False
@@ -3104,7 +3113,14 @@ def dense_denoiser_exceeds_host_ram(
         free = _allocatable_host_memory_mib() + int(reclaimable_host_mib)
     except Exception:  # noqa: BLE001 - unsized: nothing shows that the disk is read
         return False
-    if denoiser <= 0 or lockable is None or int8_mib > lockable:
+    if denoiser <= 0 or lockable is None:
+        return False
+    room = lockable
+    if torchao_stream_unpinned():
+        room = max(lockable, free)
+    elif torchao_stream_staged():
+        room = max(lockable, _pin_budget_after_unload_mib(reclaimable_host_mib, pageable = True) or 0)
+    if int8_mib > room:
         return False
     beside = companions if plan.offload_policy != OFFLOAD_GROUP and companions <= lockable else 0
     return denoiser + beside > free
@@ -3983,12 +3999,12 @@ def _linux_ram_for_download_mib(plan: Any) -> Optional[int]:
 
 
 def replaceable_ram_mib(memory: Any) -> Optional[int]:
-    """At most the RAM a load frees by unloading every model: all the GPU's pool holds and all this app's
-    processes hold. None when unreadable."""
+    """At most the RAM a load frees by unloading every model: all the GPU's pool holds, less what other programs
+    keep there, and all this app's processes hold. None when unreadable."""
     try:
         import psutil
 
-        used = max(0, int(memory.total_mib) - int(memory.free_mib))
+        used = max(0, int(memory.total_mib) - int(memory.free_mib) - staying_programs_mib())
         # File pages already count as available, except mapped ones under a container's memory limit.
         # RssShmem has the weights the driver page-locked, VmLck a chat model kept in memory.
         kinds = ("RssAnon:", "RssShmem:", "VmLck:")

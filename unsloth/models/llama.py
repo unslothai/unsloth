@@ -4961,13 +4961,15 @@ class FastLlamaModel:
                 set_task_config_attr(model_config, "num_labels", num_labels)
                 if max_position_embeddings is not None:
                     model_config.max_position_embeddings = max_position_embeddings
-                for _cfg_key in ("id2label", "label2id", "rope_scaling"):
+                for _cfg_key in ("id2label", "label2id", "problem_type", "rope_scaling"):
                     _cfg_val = kwargs.pop(_cfg_key, None)
                     if _cfg_val is not None:
-                        if _cfg_key in ("id2label", "label2id"):
+                        if _cfg_key != "rope_scaling":
                             set_task_config_attr(model_config, _cfg_key, _cfg_val)
                         else:
                             setattr(model_config, _cfg_key, _cfg_val)
+                if user_config is None:
+                    move_config_overrides_onto_config(model_config, kwargs)
                 try:
                     with sync_load_when_quantizing(kwargs.get("quantization_config"), model_config):
                         model = AutoModelForSequenceClassification.from_pretrained(
@@ -5921,7 +5923,7 @@ class FastLlamaModel:
         )
         model.config.update({"unsloth_version": __version__})
 
-        if type(modules_to_save) is tuple:
+        if isinstance(modules_to_save, (list, tuple)):
             modules_to_save = list(modules_to_save)
 
         train_lm_head = False
@@ -6122,10 +6124,11 @@ class FastLlamaModel:
             kwargs.get("alpha_pattern"),
             use_rslora,
         )
-        if _rank_pattern:
-            kwargs["rank_pattern"] = _rank_pattern
-        if _alpha_pattern:
-            kwargs["alpha_pattern"] = _alpha_pattern
+        # Copies: PEFT adds its own entries for fused experts to them.
+        if _rank_pattern is not None:
+            kwargs["rank_pattern"] = dict(_rank_pattern)
+        if _alpha_pattern is not None:
+            kwargs["alpha_pattern"] = dict(_alpha_pattern)
 
         arguments = dict(
             r = r,

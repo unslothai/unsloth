@@ -1013,12 +1013,13 @@ def test_every_typed_drafter_kind_must_be_in_autos_command():
 
 def test_values_that_llama_server_uses_anyway_repeat_auto():
     server = ["llama-server", "--flash-attn", "on", "--load-mode", "none"]
-    for args in ("--no-mmap", "-no-mmap", "-b 2048", "-ub 512", "--batch-size 2048 --no-mmap"):
+    for args in ("--no-mmap", "-no-mmap", "-b 2048", "-ub 512", "-b 2048 --no-mmap", "-ctk f16"):
         assert args_repeat(args.split(), server), args
         assert args_are_server_defaults(args.split(), 6, "none"), args
     for args in ("--mmap", "-dio", "-b 1024", "-ub 1024", "-fa off"):
         assert not args_repeat(args.split(), server), args
     assert not args_repeat(["-ub", "512"], [*server, "--ubatch-size", "1024"])
+    assert not args_repeat(["-ctk", "f16"], [*server, "--cache-type-k", "q8_0"])
     assert not args_repeat(["-b", "2048"], [*server, "--batch-size", "3072"])
     assert args_repeat(["-fa", "auto"], server, None, True)
     assert not args_repeat(["-fa", "auto"], server), "a card where llama-server may choose off"
@@ -1173,6 +1174,94 @@ def test_the_same_typed_value_again_keeps_the_running_server(beside, name):
     on, off = (rows[f"{KEEPS[1][0]}typed_{name}1"][0]["started"] for rows in beside)
     assert on["reused"] and off["reused"]
     assert (on["requested_n_ctx"], on["cache_type_kv"]) == (0, off["cache_type_kv"])
+
+
+def test_fewer_chats_than_auto_keep_the_context_of_all_of_them():
+    q8, f16 = ("q8_0", "q8_0"), ("f16", "f16")
+    own = OWN._replace(ctx = 32768, experts = 0.5, kv_types = f16)
+    auto = AUTO_FACTS._replace(ctx = 65536, slots = 2, experts = 0.42, kv_types = f16)
+    tries = (L._AsAutoTry(auto_slots = True, all_auto = True),)
+
+    def _next(
+        auto,
+        ctx = 0,
+        kv = None,
+        own = own,
+    ):
+        with pytest.raises(L._AsAutoPlan) as again:
+            L._AsAutoPlan(own, tries).settle(auto, ctx, kv)
+        return again.value
+
+    plan = _next(auto)
+    assert plan.now[-5:] == (0, "", 1, 65536, 0.42)
+    one = auto._replace(slots = 1, experts = 0.44)
+    assert _verdict(plan, one, 0) == "auto"
+    assert (
+        _verdict(plan, one._replace(experts = 0.38), 0) == "own"
+    ), "a smaller expert cache than Auto's"
+    eight = _next(auto._replace(kv_types = q8))
+    assert eight.now.keep_kv_type == "q8_0"
+    assert _verdict(eight, one._replace(kv_types = q8), 0) == "auto"
+    for _ in range(3):
+        if eight.now is None:
+            break
+        with pytest.raises(L._AsAutoPlan) as again:
+            eight.settle(one._replace(kv_types = q8), 0, "f16")
+        eight = again.value
+    assert eight.now is None and eight.own == own
+    for other in (
+        _next(auto._replace(ctx = 32768)),
+        _next(auto, own = own._replace(ctx = 40960)),
+        _next(auto, 32768),
+    ):
+        assert other.now is None
+
+
+ONE_CHAT = {
+    "cuda-win|qwen4_35b_a3b_iq3xxs_v35|v16|g4|r32|": (16380, 15000, 24000),
+    "cuda-linux|qwen4_35b_a3b_q4kxl_v35|v16|g4|r64|": (16380, 15000, 55000),
+    # Here Auto itself steps the K/V cache to 8 bits.
+    "cuda-win|qwen4_35b_a3b_q4kxl_v35|v16|g4|r32|": (16380, 15000, 24000),
+}
+
+
+def test_one_chat_on_a_16_gb_card_has_autos_context(tmp_path):
+    H.needs_fork()
+    profiles, cells = {}, []
+    for i, (cell, (total, free, ram)) in enumerate(ONE_CHAT.items()):
+        card = {
+            "cuda_card": ("NVIDIA GeForce RTX 4060 Ti", "8.9"),
+            "total_mib": total,
+            "free_mib": free,
+            "avail_mib": ram,
+        }
+        profiles[f"auto{i}"] = {**AUTO, **card, "server_runs": 1}
+        profiles[f"one{i}"] = {**AUTO, **card, "n_parallel": 1, "server_runs": 1}
+        cells += [f"{cell}auto{i}", f"{cell}one{i}"]
+    f16 = "cuda-linux|qwen4_35b_a3b_iq3xxs_v35|v12|g4|r64|"
+    profiles["f16"] = {**AUTO, "extra_args": ["-ctk", "f16", "-ctv", "f16"]}
+    on, off = H.plan_variants(
+        tmp_path,
+        [
+            ([*cells, f16 + "f16", f16 + "auto"], {}, RELEASE),
+            (cells[1::2], {BESIDE: "0"}, RELEASE),
+        ],
+        profiles,
+    )
+    assert on[f16 + "f16"][2] == on[f16 + "auto"][2]
+    for i, cell in enumerate(ONE_CHAT):
+        auto, one = (on[f"{cell}{n}{i}"][2] for n in ("auto", "one"))
+        assert (H.flag(auto, "--parallel"), H.flag(one, "--parallel")) == ("2", "1")
+        assert H.flag(one, "-c") == H.flag(auto, "-c") == "65536"
+        assert H.flag(one, "--spec-type") == H.flag(auto, "--spec-type")
+        assert H.flag(off[f"{cell}one{i}"][2], "-c") == "32768"
+        now, ran = (on[f"{cell}{n}{i}"][0]["started"] for n in ("auto", "one"))
+        assert ran["reused"]
+        for key in ("cache_type_kv", "effective_cache_type_kv", "cache_type_kv_auto_stepped"):
+            assert ran[key] == now[key], key
+        assert ran["cache_type_kv"] is None
+        assert ran["cache_type_kv_auto_stepped"] is (H.flag(one, "--cache-type-k") == "q8_0")
+    assert ran["cache_type_kv_auto_stepped"], "the last case is the one with 8 bits"
 
 
 def test_the_arguments_that_stay_beside_autos_plan():
