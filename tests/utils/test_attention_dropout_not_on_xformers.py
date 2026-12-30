@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""xformers draws one dropout mask in the forward and another one in the backward, so dropout goes to SDPA."""
-
 import itertools
 from types import SimpleNamespace
 
@@ -64,7 +62,6 @@ def _run(monkeypatch, kv_heads, config_kwargs, **case):
     torch.manual_seed(0)
     q = torch.randn(1, HEADS, TOKENS, TOKENS)
     k = torch.randn(1, kv_heads, TOKENS, TOKENS)
-    # One-hot values: the output is the attention matrix after dropout.
     v = torch.eye(TOKENS).expand(1, kv_heads, TOKENS, TOKENS).clone().requires_grad_()
     context = ad.AttentionContext(
         **{
@@ -97,7 +94,7 @@ def test_backward_uses_the_dropout_mask_of_the_forward(monkeypatch, case, kv_hea
     calls, weights, v = _run(monkeypatch, kv_heads, kwargs, **case)
     assert calls == []
     masks = (weights == 0).transpose(0, 1)
-    assert not torch.equal(masks[0], masks[1])  # each head drops other weights
+    assert not torch.equal(masks[0], masks[1])
     cotangent = torch.randn(TOKENS, HEADS, TOKENS)
     (weights * cotangent).sum().backward()
     want = torch.einsum("qht,qhd->htd", weights.detach(), cotangent)
@@ -130,7 +127,6 @@ def test_dropout_that_sdpa_cannot_do_stops(monkeypatch, extra, case):
     kwargs = dict(xformers_kwargs = {"p": 0.1, **extra}, sdpa_kwargs = {"dropout_p": 0.1})
     with pytest.raises(RuntimeError, match = "Attention dropout has wrong gradients on xFormers"):
         _run(monkeypatch, 4, kwargs, **case)
-    # Without dropout the same call keeps xformers.
     assert len(_run(monkeypatch, 4, dict(xformers_kwargs = {"p": 0.0, **extra}), **case)[0]) == 1
 
 

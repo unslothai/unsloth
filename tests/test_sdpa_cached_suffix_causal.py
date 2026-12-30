@@ -192,7 +192,6 @@ def test_layers_on_xformers_with_and_without_dropout(cpu_kernels, monkeypatch, a
 
     if rows == "window" and arch != "mistral":
         pytest.skip("only Mistral has a window")
-    # CPU tensors take the route of a card with xformers and no flash-attn.
     module = {"llama": llama_module, "mistral": mistral_module, "qwen3": qwen3_module}[arch]
     monkeypatch.setattr(module, "SDPA", ad.XFORMERS)
     monkeypatch.setattr(ad, "build_xformers_block_causal_mask", lambda *a, **k: None)

@@ -203,7 +203,7 @@ def enable_sentence_transformer_unpadding(model, auto = False):
         return False
     config = base.config
     head_dim = config.hidden_size // config.num_attention_heads
-    # xformers' attention dropout is wrong in the backward pass (attention_dispatch), so those rows stay padded.
+    # xformers' attention dropout is wrong in the backward pass (attention_dispatch), so the model stays padded.
     dropout = getattr(config, "attention_probs_dropout_prob", 0)
     if (
         config.is_decoder

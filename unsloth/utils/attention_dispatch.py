@@ -1916,7 +1916,6 @@ def _sdpa_replaces_xformers(config, context) -> bool:
 
 
 def _sdpa_builds_window_bias(context) -> bool:
-    """The caller's xformers bias is Mistral's own: one block per row, windowed by sliding_window."""
     bias = context.causal_mask
     return (
         context.sliding_window is not None
@@ -3039,7 +3038,6 @@ def _run_attention(
     ):
         backend = SDPA
 
-    # xformers' backward draws another dropout mask than its forward, and one mask for all heads and rows.
     if backend == XFORMERS and (config.xformers_kwargs or {}).get("p"):
         if not (_sdpa_replaces_xformers(config, context) or _sdpa_builds_window_bias(context)):
             raise RuntimeError(
