@@ -6,6 +6,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import platform
 import re
 import shutil
 import socket
@@ -511,6 +512,18 @@ def _cpu_backend_threads() -> int:
 _START_ATTEMPTS = 3
 # SIGILL as Popen and as a shell report it, and the Windows status, unsigned or signed.
 _ILLEGAL_INSTRUCTION = frozenset((-4, 132, 0xC000001D, 0xC000001D - (1 << 32)))
+
+
+def _missing_instructions_message() -> str:
+    if platform.machine().lower() in ("x86_64", "amd64", "x64"):
+        return (
+            "This computer's processor is too old for the audio runtime: it lacks instructions the "
+            "runtime uses (AVX2, in Intel processors since 2013). The model file is fine, and chat "
+            "models are not affected."
+        )
+    return "The audio runtime uses instructions this computer's processor lacks."
+
+
 # The same pattern as lemonade_server._PORT_TAKEN (a test keeps the two equal).
 _PORT_TAKEN = re.compile(
     r"address already in use|eaddrinuse|only one usage of each socket address|errno 98\b|errno 48\b"
@@ -841,12 +854,7 @@ class AudioCppServer:
                         failure,
                     )
                 if self.process.poll() in _ILLEGAL_INSTRUCTION:
-                    raise AudioCppUnavailableError(
-                        "This computer's processor is too old for the audio runtime: it lacks instructions the "
-                        "runtime uses (AVX2, in Intel processors since 2013). The model file is fine, and chat "
-                        "models are not affected." + last,
-                        failure,
-                    )
+                    raise AudioCppUnavailableError(_missing_instructions_message() + last, failure)
                 raise AudioCppUnavailableError(
                     "The audio runtime exited before becoming ready; the model file may be "
                     "incomplete or unsupported by this build." + last,

@@ -130,12 +130,21 @@ def test_any_other_early_exit_fails_at_once(fake, monkeypatch):
     assert len(_ports(fake)) == 1
 
 
-def test_a_processor_without_the_needed_instructions_is_named_not_the_model_file(fake, monkeypatch):
+@pytest.mark.parametrize("machine", ["x86_64", "AMD64", "arm64", "ARM64", "aarch64"])
+def test_a_processor_without_the_needed_instructions_is_named_not_the_model_file(
+    fake, monkeypatch, machine
+):
     """audiocpp_server ended with SIGILL on a Xeon E5-2670, and Studio blamed the model file."""
     monkeypatch.setenv("FAKE_OLD_PROCESSOR", "1")
-    with pytest.raises(srv.AudioCppUnavailableError, match = "processor is too old") as err:
+    monkeypatch.setattr(srv.platform, "machine", lambda: machine)
+    with pytest.raises(srv.AudioCppUnavailableError, match = "processor") as err:
         srv.AudioCppServer.start(MODEL, "/models/fake.gguf")
-    assert "incomplete" not in str(err.value)
+    message = str(err.value)
+    assert "incomplete" not in message
+    x86 = machine in ("x86_64", "AMD64")
+    assert [word in message for word in ("AVX2", "Intel", "too old")] == [x86] * 3
+    if not x86:
+        assert message == "The audio runtime uses instructions this computer's processor lacks."
     assert len(_ports(fake)) == 1
 
 
