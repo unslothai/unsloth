@@ -47,7 +47,7 @@ const isTold = (word: string) =>
   /^\p{Lo}/u.test(word) &&
   (NOT_LABELS.has(word) || (/^[وفו]/u.test(word) && NOT_LABELS.has(word.slice(1))));
 
-export function labelOf(line: string): { label: string; name: string; alone: boolean } | null {
+function labelOf(line: string): { label: string; name: string; alone: boolean } | null {
   const match = LABEL.exec(line) ?? CAPS.exec(line);
   const alone = match ? null : CAPS_ALONE.exec(line);
   const found = match ?? alone;
@@ -62,6 +62,12 @@ export function labelOf(line: string): { label: string; name: string; alone: boo
   if (NOT_LABELS.has(first) || (words.length === 1 && NOT_NAMES.has(first) && first !== "narrator" && first !== "a")) return null;
   if (alone && !/\p{Lu}{2}/u.test(name)) return null;
   return { label: found[0], name, alone: alone !== null };
+}
+
+/** `label` with the name `to` in it, written so that labelOf reads it: "Alice smith: ", "IRIS. " and "小明:" need capitals or Chinese. */
+export function relabel(label: string, from: string, to: string): string {
+  const name = labelOf(`${to}: `) ? to : to.replace(/(?<!\S)\p{Ll}/gu, (letter) => letter.toUpperCase());
+  return label ? label.replace(from, () => name).replace(/(?<!：.*)[.:]?((?:\*\*|__)?)\s*$/, ":$1 ") : `${name}: `;
 }
 
 const ALL_BOLD = /^\s*(\*\*|__)(?!.*\1\s*\S).*[^\s:：]\1\s*$/;

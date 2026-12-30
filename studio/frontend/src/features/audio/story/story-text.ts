@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 
-import { type Block, blocksOf, labelOf } from "./story-blocks.ts";
+import { type Block, blocksOf, relabel } from "./story-blocks.ts";
 import {
   DETERMINERS,
   HE,
@@ -755,7 +755,7 @@ export function readStory(source: string, choices: StoryChoices = {}, added: rea
 
   const lines = new Map<string, number>();
   let at = 0;
-  let changedCue = false;
+  let recast = false;
   const built = chapters.map(
     (chapter, c): StoryChapter => ({
       title: chapter.title,
@@ -766,24 +766,17 @@ export function readStory(source: string, choices: StoryChoices = {}, added: rea
           if (speaker && LETTER.test(piece.text)) lines.set(speaker, (lines.get(speaker) ?? 0) + 1);
           return { id: `${id}:${i}`, text: piece.text, speaker, said: piece.said, key: piece.key ?? "" };
         });
-        // A script label is silent, but the saved script and Copy text include it.
-        if (block.label !== undefined && block.name) {
+        if (block.name) {
+          const { label = "", name } = block;
           const line = spans.find((span) => span.said);
-          const changed = Boolean(line && chosenFor(line.key));
-          if (line?.speaker && (changed || (!block.label && changedCue))) {
-            const known = people.get(line.speaker)?.name ?? "Narrator";
-            // A cue needs capitals: "Alice smith: " would be read aloud.
-            const name = labelOf(`${known}: `) ? known : known.replace(/(?<!\S)\p{Ll}/gu, (letter) => letter.toUpperCase());
-            if (block.label) {
-              // "IRIS. " and "小明:" are only cues in capitals or before Chinese, so end the new one with ": ".
-              const cue = block.label.replace(block.name, () => name).replace(/(?<!：.*)[.:]?((?:\*\*|__)?)\s*$/, ":$1 ");
-              spans[0].text = cue + spans[0].text.slice(block.label.length);
-            } else {
-              // After a stage direction, an unlabelled line inherits the last written cue.
-              spans.unshift({ id: `${id}:cue`, text: `${name}: `, speaker: null, said: false, key: "" });
-            }
+          const chosen = Boolean(line && chosenFor(line.key));
+          // A line after a stage direction has no label and takes the one before it.
+          if (line?.speaker && (chosen || (recast && !label))) {
+            const cue = relabel(label, name, people.get(line.speaker)?.name ?? "Narrator");
+            if (label) spans[0].text = cue + spans[0].text.slice(label.length);
+            else spans.unshift({ id: `${id}:cue`, text: cue, speaker: null, said: false, key: "" });
           }
-          changedCue = changed;
+          recast = chosen;
         }
         at += 1;
         return { id, kind: block.kind, spans, ...(block.runsOn && { runsOn: true }) };
