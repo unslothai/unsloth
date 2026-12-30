@@ -5957,6 +5957,10 @@ def _assert_merge_has_adapter_layers(model):
                 )
 
 
+# Calls that differ in these write different files, so one never stands for the other.
+_EXPORT_OPTIONS = ("save_method", "quantization_method", "quantization_type", "outtype")
+
+
 def _ddp_export_once(method):
     """Plain DDP: rank 0 alone uploads and nobody waits; one process writes a local folder for all that ask for it."""
 
@@ -5973,7 +5977,10 @@ def _ddp_export_once(method):
                 # is_main_process = False returns without files, so that call must not stand for the others.
                 if target is not None and arguments.get("is_main_process", True):
                     from .models.ddp_export import export_once
-                    return export_once(target, method, lambda: fn(self, *args, **kwargs), self)
+                    options = [arguments.get(name) for name in _EXPORT_OPTIONS]
+                    return export_once(
+                        target, method, lambda: fn(self, *args, **kwargs), self, options
+                    )
             return fn(self, *args, **kwargs)
 
         return wrapper

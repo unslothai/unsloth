@@ -281,6 +281,70 @@ def _turns(rank, world, tmp):
     return out
 
 
+def _broken_counter(rank, world, tmp):
+    """Without a usable count of collectives no export is skipped, none gets another's result, nothing hangs."""
+    error = _import_checkout_unsloth()
+    if error is not None:
+        return {"skip": error}
+    import torch.distributed as dist
+    from unsloth.models import ddp_export
+
+    ddp_export._GRACE_SECONDS = 2.0
+    group, out = type(dist.distributed_c10d._get_default_group()), {}
+
+    def raises(self):
+        raise RuntimeError("no sequence number")
+
+    counters = {
+        "raises": raises,
+        "raises on one": raises if rank else (lambda self: 5),
+        "differs": lambda self: 5 + rank,
+        "missing": None,
+    }
+    for name, counter in counters.items():
+        if counter is None:
+            del group._get_sequence_number_for_group
+            assert not hasattr(dist.group.WORLD, "_get_sequence_number_for_group")
+        else:
+            group._get_sequence_number_for_group = counter
+        ddp_export._ALONE.clear()
+        folder = os.path.join(tmp, name)
+        written = folder + ".txt"
+
+        def export(
+            result,
+            seconds = 0.2,
+            options = None,
+        ):
+            def call():
+                time.sleep(seconds)
+                with open(written, "w") as f:
+                    f.write(result)
+                return result
+
+            return ddp_export.export_once(folder, "save", call, options = options)
+
+        def on_disk():
+            with open(written) as f:
+                return f.read()
+
+        got = out[name] = {}
+        # An old export of process 1, then process 0 alone asks for the same folder.
+        if rank == 1:
+            export("old")
+        dist.barrier()
+        if rank == 0:
+            got["alone"] = (export("new"), on_disk())
+        dist.barrier()
+        got["together"] = export("both", 1.0)
+        got["after"] = on_disk()
+        dist.barrier()
+        time.sleep(1.0 * rank)
+        got["late"] = (export("q4", options = "q4"), export("q8", options = "q8"))
+        dist.barrier()
+    return out
+
+
 def _worker(rank, world, port, tmp, what):
     os.environ.update(
         MASTER_ADDR = "127.0.0.1",
@@ -343,6 +407,15 @@ def test_each_process_gets_the_export_of_its_own_call():
     assert second["guarded, then every process"] == [("final", False, False)]
     assert first["one process late"] == [("first", True, False), ("second", True, False)]
     assert second["one process late"] == [("first", False, False), ("second", False, False)]
+
+
+def test_a_counter_that_fails_skips_no_export_and_hangs_nobody():
+    first, second = _run("_broken_counter")
+    for name in ("raises", "raises on one", "differs", "missing"):
+        assert first[name]["alone"] == ("new", "new"), (name, first)
+        for res in (first[name], second[name]):
+            assert (res["together"], res["after"]) == ("both", "both"), (name, res)
+            assert res["late"] == ("q4", "q8"), (name, res)
 
 
 def test_exports_under_ddp():

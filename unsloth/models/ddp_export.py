@@ -22,14 +22,14 @@ _READERS_SECONDS = 30.0
 _SAY_AFTER_SECONDS = 60.0
 
 
-def _identity(target, what):
+def _identity(target, what, options):
     """Two machines or containers writing the same path may have a disk each."""
     try:
         pids = os.readlink("/proc/self/ns/pid")
     except OSError:
         pids = ""
     folder = os.path.realpath(os.path.abspath(os.fspath(target)))
-    return [what, socket.gethostname(), pids, folder]
+    return [what, options, socket.gethostname(), pids, folder]
 
 
 def _collectives(dist):
@@ -40,11 +40,11 @@ def _collectives(dist):
         return None
 
 
-def _of_an_earlier_line(store, base, at):
-    return (
-        store.check([base + "/result"])
-        and json.loads(bytes(store.get(base + "/writer")))["at"] != at
-    )
+def _not_for_this_call(store, base, at):
+    """A finished export counts only when it surely was made at this line; one that still runs is joined."""
+    if not store.check([base + "/result"]):
+        return False
+    return at is None or json.loads(bytes(store.get(base + "/writer")))["at"] != at
 
 
 def _alive(pid):
@@ -139,8 +139,9 @@ def export_once(
     what,
     call,
     model = None,
+    options = None,
 ):
-    """Runs `call` on one process that asks for `target`; the others that ask for it return its result."""
+    """Runs `call` on one process that asks for `target`; the others that ask for the same return its result."""
     from . import tp_replica
 
     dist = tp_replica._dist()
@@ -149,7 +150,9 @@ def export_once(
     store = tp_replica._store()
     if store is None:
         return call()
-    name = hashlib.sha256(json.dumps(_identity(target, what)).encode()).hexdigest()[:24]
+    name = hashlib.sha256(
+        json.dumps(_identity(target, what, options), default = str).encode()
+    ).hexdigest()[:24]
     root, rank = f"unsloth_export/{name}", dist.get_rank()
     try:
         at, seen = _collectives(dist), store.add(f"{root}/seen/{rank}", 0)
@@ -157,7 +160,7 @@ def export_once(
         deadline = time.monotonic() + (_GRACE_SECONDS if rank and not _ALONE else 0)
         while True:
             latest = store.add(root + "/latest", 0)
-            while turn <= latest and _of_an_earlier_line(store, f"{root}/{turn}", at):
+            while turn <= latest and _not_for_this_call(store, f"{root}/{turn}", at):
                 turn += 1
             if turn <= latest or time.monotonic() >= deadline:
                 break
