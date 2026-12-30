@@ -877,10 +877,19 @@ def _cards_once_for_trials(read: Callable):
             for name, value in noted.items():
                 setattr(LlamaCppBackend, name, copy.copy(value))
             return list(rows)
+        within = getattr(_COMMIT_PLAN, "cards", None)
+        rows, noted, at = (within or {}).get(key) or ((), {}, None)
+        if at is not None and _commit_cut() and time.monotonic() - at <= _COMMIT_CUT_CARDS_FOR_S:
+            for name, value in noted.items():
+                setattr(LlamaCppBackend, name, copy.copy(value))
+            return list(rows)
         rows = read(binary, for_llama_server = for_llama_server)
-        if cards is not None:
+        if cards is not None or within is not None:
             noted = {name: copy.copy(getattr(LlamaCppBackend, name, None)) for name in notes}
-            cards[key] = list(rows), noted
+            if cards is not None:
+                cards[key] = list(rows), noted
+            if within is not None:
+                within[key] = list(rows), noted, time.monotonic()
         return rows
 
     return wrapped
@@ -7481,7 +7490,7 @@ def _trial_backend(backend):
     twin._lock = threading.Lock()
     twin._kill_process = lambda **_kwargs: None
     # The user's own plan has already waited for the last server's memory.
-    twin._last_kill_monotonic = 0.0
+    twin._last_kill_monotonic = twin._any_server_stopped = 0.0
     twin._llama_log_fh = twin._llama_log_path = None
     twin._cpu_fallback_runtime, twin._pending_cpu_fallback_cleanups = None, []
     # The searches below the comparison start from nothing, as in a load of its own.
@@ -7608,6 +7617,8 @@ class _CommitPlan(Exception):
 
 _COMMIT_CUT_STEP_MIB = 512
 _COMMIT_CUT_TRIES = 6
+# The plans of one search share a reading of the cards: nvidia-smi can take long.
+_COMMIT_CUT_CARDS_FOR_S = 3.0
 
 
 @dataclass(frozen = True)
@@ -7621,6 +7632,7 @@ class _CommitCut:
     fits: Optional[int] = None  # smallest cut whose launch fits
     tries: int = 1
     settled: bool = False
+    unread: bool = False  # the commit reading failed on the way: today's launch, without a refusal
 
     @staticmethod
     def after(
@@ -7661,9 +7673,10 @@ class _CommitCut:
             return ""
         return (
             " Windows backs the memory of this graphics card with RAM plus page file and has too little of "
-            "both left, so Unsloth uses less of the card: the model can be slower or get a shorter context. "
-            f"A page file that is {math.ceil(self.first_over / 1024) + 1} GB or more larger gives back more "
-            f"of it ({LlamaCppBackend._GPU_COMMIT_SETTINGS_PATH})."
+            "that left, so Unsloth uses less of the card: the model can be slower or get a shorter context. "
+            "To use more of the card, close other programs or make the page file at least "
+            f"{math.ceil(self.first_over / 1024) + 1} GB larger, under "
+            f"{LlamaCppBackend._GPU_COMMIT_SETTINGS_PATH}."
         )
 
 
@@ -7722,7 +7735,7 @@ def _plan_again_within_commit(load: Callable):
         with self._serial_load_lock:
             try:
                 _COMMIT_PLAN.active = _COMMIT_PLAN.no_pin = False
-                _COMMIT_PLAN.cut = None
+                _COMMIT_PLAN.cut, _COMMIT_PLAN.cards = None, {}
                 while True:
                     try:
                         return load(self, intent, load_cancel_event = load_cancel_event)
@@ -7737,7 +7750,7 @@ def _plan_again_within_commit(load: Callable):
                         _COMMIT_PLAN.cut = again.cut or _COMMIT_PLAN.cut
             finally:
                 _COMMIT_PLAN.active = _COMMIT_PLAN.no_pin = self._commit_pin_trial = False
-                _COMMIT_PLAN.cut = None
+                _COMMIT_PLAN.cut = _COMMIT_PLAN.cards = None
 
     return wrapped
 
@@ -37280,6 +37293,7 @@ class LlamaCppBackend:
         cut_card: bool = False,
         map_over: bool = False,
         beside_others: bool = True,
+        cancelled: Callable[[], bool] = lambda: False,
     ) -> tuple[Optional[list[str]], str]:
         """(argv that fits, notice) or (None, advice); commit_gap_mib: free card memory the rows lack.
 
@@ -37436,7 +37450,10 @@ class LlamaCppBackend:
         if cut_card:
             now, priced = _commit_cut(), price(cmd, env)
             if now is None and over > 0:
-                room = self._windows_commit_room_after_stop(room, room + over)
+                before = room
+                room = self._windows_commit_room_after_stop(room, room + over, cancelled)
+                if room > before and getattr(_COMMIT_PLAN, "cards", None):
+                    _COMMIT_PLAN.cards.clear()  # the card's memory came back with it
                 over = over_mib(cmd, env)
             again = _CommitCut.after(
                 now,
@@ -38612,12 +38629,22 @@ class LlamaCppBackend:
         growth = pagefile.growth_mib if pagefile is not None else 0
         return int(headroom) + int(growth) - self._other_sized_cache_mib()
 
-    def _windows_commit_room_after_stop(self, room_mib: int, need_mib: int) -> int:
+    # When any slot's server was last stopped: the one unloaded for this load was another backend's.
+    _any_server_stopped: float = 0.0
+
+    def _windows_commit_room_after_stop(
+        self,
+        room_mib: int,
+        need_mib: int,
+        cancelled: Callable[[], bool] = lambda: False,
+    ) -> int:
         """The room once Windows has taken back the memory of a llama-server that was stopped just now."""
-        stopped = getattr(self, "_last_kill_monotonic", 0.0) or 0.0
+        stopped = max(getattr(self, "_last_kill_monotonic", 0.0) or 0.0, self._any_server_stopped)
         deadline = stopped + _WINDOWS_AMD_RELEASE_WAIT_S if stopped else 0.0
         steady = 0
-        while room_mib < need_mib and steady < 4 and time.monotonic() < deadline:
+        while (
+            room_mib < need_mib and steady < 4 and time.monotonic() < deadline and not cancelled()
+        ):
             time.sleep(0.25)
             now = self._windows_commit_room_mib()
             if now is None:
@@ -39789,6 +39816,10 @@ class LlamaCppBackend:
             if whole
             else f"It needs at least {more_gb} GB more to run faster"
         )
+        cut = _commit_cut()
+        if cut and cut.notice():
+            # Its notice follows with the size that counts: more_gb is for the smaller card.
+            return f"This model runs slower because Windows has {has}."
         return f"This model runs slower because Windows has {has}. {gain}: {how}."
 
     @staticmethod
@@ -68711,6 +68742,16 @@ class LlamaCppBackend:
                     )
                     or not server_caps.get("supports_cache_ram")
                 )
+                _cut = _commit_cut()
+                if (
+                    _cut
+                    and _cut.mib
+                    and (
+                        not _commit_cut_allowed(intent.extra_args)
+                        or self._windows_commit_room_mib() is None
+                    )
+                ):
+                    raise _CommitPlan(cut = replace(_cut, mib = 0, settled = True, unread = True))
                 if not _child_has_no_gpu:
                     _late_cmd, _advice = self._windows_commit_way_out(
                         cmd,
@@ -68729,6 +68770,7 @@ class LlamaCppBackend:
                         # Weights that the user does not map need the same commit on the card and off it.
                         map_over = _auto_sized and _own_unmapped,
                         beside_others = not intent.refuse_partial_gpu_fit,
+                        cancelled = _load_cancelled,
                     )
                     if _late_cmd is not None:
                         if _effective_main_cache_types(_late_cmd, env) != (
@@ -68744,12 +68786,14 @@ class LlamaCppBackend:
                             _advice = _COMMIT_MAPPED_NOTE if _typed_kv else _advice
                         elif _typed_kv:
                             _advice = ""
+                        if _cut:
+                            _advice += _cut.notice()
                         self._last_load_warning = f"{_warned}{_advice}".strip() or None
                         self._record_memory_state(cmd, env)
                         _mem_policy_for_cmd = _snapshot_policy_for_cmd()
                     elif _win_commit_msg:
                         _win_commit_msg += _advice
-                    elif (_cut := _commit_cut()) and not _cut.mib and self._load_commit_note:
+                    elif _cut and not _cut.mib and not _cut.unread and self._load_commit_note:
                         _win_commit_msg = (
                             "The load was not started: Windows has too little RAM plus page file left, which "
                             f"also back the graphics card's memory. {self._load_commit_note}"
@@ -74694,6 +74738,7 @@ class LlamaCppBackend:
             self._gpu_backend_error = None
             # _wait_for_vram_settle in the next load_model reads this.
             self._last_kill_monotonic = time.monotonic()
+            LlamaCppBackend._any_server_stopped = self._last_kill_monotonic
             stdout_thread = getattr(self, "_stdout_thread", None)
             if stdout_thread is not None:
                 stdout_thread.join(timeout = 2)

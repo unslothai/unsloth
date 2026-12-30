@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -113,6 +114,94 @@ def test_memory_of_a_server_that_was_just_stopped_is_waited_for(monkeypatch):
     began = clock[0]
     assert backend._windows_commit_room_after_stop(4000, 12000) == 4000
     assert clock[0] - began <= 1.0
+    began = clock[0]
+    backend._windows_commit_room_after_stop(4000, 12000, lambda: clock[0] - began >= 0.5)
+    assert clock[0] - began == 0.5
+
+
+def test_the_server_of_another_backend_is_waited_for_too(monkeypatch):
+    backend = LlamaCppBackend.__new__(LlamaCppBackend)
+    slept = []
+    monkeypatch.setattr(lc.time, "sleep", slept.append)
+    monkeypatch.setattr(LlamaCppBackend, "_windows_commit_room_mib", lambda self: 12000)
+    monkeypatch.setattr(LlamaCppBackend, "_any_server_stopped", 0.0)
+    assert backend._windows_commit_room_after_stop(4000, 12000) == 4000 and not slept
+    monkeypatch.setattr(LlamaCppBackend, "_any_server_stopped", lc.time.monotonic())
+    assert backend._windows_commit_room_after_stop(4000, 12000) == 12000
+
+
+def _search(load, cancel = None):
+    backend = LlamaCppBackend.__new__(LlamaCppBackend)
+    backend._serial_load_lock, backend._cancel_event = threading.RLock(), threading.Event()
+    return lc._plan_again_within_commit(load)(backend, None, load_cancel_event = cancel)
+
+
+@pytest.mark.parametrize("by", ["load", "unload"])
+def test_a_cancel_stops_the_search_after_the_plan_it_is_in(by):
+    cancel, plans = threading.Event(), []
+
+    def load(
+        self,
+        intent,
+        load_cancel_event = None,
+    ):
+        plans.append(lc._commit_cut())
+        if len(plans) == 2:
+            (cancel if by == "load" else self._cancel_event).set()
+        raise lc._CommitPlan(cut = _CommitCut(512 * len(plans), 4000, (4000, 0)))
+
+    assert _search(load, cancel) is False
+    assert len(plans) == 2 and lc._commit_cut() is None
+
+
+@pytest.mark.parametrize("other", [False, True])
+@pytest.mark.parametrize("may_free", [False, True])
+def test_another_model_is_only_asked_for_where_the_load_loop_may_free_it(other, may_free):
+    backend = LlamaCppBackend.__new__(LlamaCppBackend)
+    backend._windows_commit_room_mib = lambda: 8000
+    backend._windows_launch_commit_bytes = lambda *a, **k: (0, 12 << 30)
+    backend._other_servers_running = lambda: other
+    argv = ["llama-server", "-c", "32768"]
+    asks = other and may_free
+    with pytest.raises(lc.GpuMemoryShortError if asks else lc._CommitPlan) as raised:
+        backend._windows_commit_way_out(
+            argv,
+            [(0, 16000, 16368)],
+            {},
+            lambda *a: None,
+            avail_mib = 65536,
+            cut_card = True,
+            beside_others = not may_free,
+        )
+    assert not asks or raised.value.host
+
+
+def test_the_plans_of_a_search_read_the_card_once(monkeypatch):
+    clock, reads = [100.0], []
+    monkeypatch.setattr(lc.time, "monotonic", lambda: clock[0])
+
+    @lc._cards_once_for_trials
+    def read(binary = None, *, for_llama_server = False):
+        reads.append(clock[0])
+        return [(0, 16000, 16368)]
+
+    def load(
+        self,
+        intent,
+        load_cancel_event = None,
+    ):
+        assert read("server") == [(0, 16000, 16368)]
+        mib = getattr(lc._commit_cut(), "mib", 0)
+        clock[0] += 0.5 if mib < 1536 else 5.0
+        if mib < 2048:
+            raise lc._CommitPlan(cut = _CommitCut(mib + 512, 4000, (4000, 0)))
+        return True
+
+    assert _search(load) is True
+    # Five plans; the last came after the reading had aged.
+    assert reads == [100.0, 106.5]
+    read("server")
+    assert len(reads) == 3
 
 
 def _plans(
@@ -150,6 +239,15 @@ def test_only_an_automatic_launch_that_needs_too_much_changes(tmp_path):
         cells[name], profiles[name] = SHORT["qwen4-rocm"][0], {**profiles["qwen4-rocm"], **typed}
     cells["none"] = "rocm-win|muse_glimmer_q4kxl|v24|g4|r64|"
     profiles["none"] = {**_RX_7900_XTX, "commit_mib": (6000, 68990)}
+    # The commit reading fails during the search: today's launch, not the size tried last.
+    for name in ("qwen4-rocm", "dense-rocm"):
+        cells[name + "+unread"] = cells[name]
+        profiles[name + "+unread"] = {**profiles[name], "commit_unread_in_cut": True}
+    # An expert lock that goes has a notice with a size of its own.
+    cells["two notices"] = "cuda-win|gemma4_26b_a4b_q4kxl|v16|g4|r64|"
+    profiles["two notices"] = {**_RTX_5060_TI, "commit_mib": (16000, 68990)}
+    cells["none+unread"] = cells["none"]
+    profiles["none+unread"] = {**profiles["none"], "commit_unread_in_cut": True}
     cut, today = (_plans(tmp_path, cells, profiles, env) for env in (None, OFF))
     for name in [*SHORT, *KEPT]:
         new, old = cut[name], today[name]
@@ -161,7 +259,13 @@ def test_only_an_automatic_launch_that_needs_too_much_changes(tmp_path):
         # The smaller card leaves at most 512 MiB, and saved chats get no more than that.
         assert int(H.flag(new["argv"], "--cache-ram")) <= 512, name
         assert "RAM plus page file" not in (old.get("warning") or ""), name
-    for name in [n + "+room" for n in SHORT] + [*TYPED, "picked"]:
+    both = cut["two notices"]["warning"]
+    assert "runs slower because" in both and both.count("GB larger") == 1 and "GB more" not in both
+    for name in (
+        [n + "+room" for n in SHORT]
+        + [*TYPED, "picked"]
+        + [n for n in cells if n.endswith("+unread")]
+    ):
         assert cut[name].get("argv"), (name, cut[name].get("error"))
         same = [H.normalize(row[name]["argv"], str(tmp_path / "models")) for row in (cut, today)]
         # Saved chats have a rule of their own, which only makes their limit smaller.
