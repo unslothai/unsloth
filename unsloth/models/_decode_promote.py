@@ -9,6 +9,17 @@ import time
 
 import torch
 
+try:
+    from ..out_of_memory import is_out_of_memory, out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def is_out_of_memory(error):
+        return isinstance(error, torch.cuda.OutOfMemoryError)
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
 __all__ = [
     "generate_with_decode_promote",
     "demote_for_training",
@@ -426,7 +437,7 @@ def before_cache_growth(model, layers, swapper, kv_len, past_key_values):
         try:
             G.grow_layer_cache(layer.self_attn, past_key_values, index)
             continue
-        except torch.OutOfMemoryError:
+        except out_of_memory_errors():
             if not _demotable(swapper):
                 raise
         # Outside the handler: its traceback keeps the failed buffers alive.
@@ -713,7 +724,7 @@ def generate_with_decode_promote(generate, for_training = None):
         except RuntimeError as error:
             # The model runs its experts past their module, so the retry needs whole layers.
             whole_layers = getattr(error, "_unsloth_needs_whole_layers", False)
-            if not whole_layers and not isinstance(error, torch.OutOfMemoryError):
+            if not whole_layers and not is_out_of_memory(error):
                 raise
             if not _demotable(swapper):
                 raise

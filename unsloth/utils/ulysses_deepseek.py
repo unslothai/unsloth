@@ -13,6 +13,7 @@ import torch.nn.functional as F
 
 from ..device_type import DEVICE_TYPE_TORCH
 from .ulysses import _AllToAll
+from ..out_of_memory import out_of_memory_errors
 
 __all__ = [
     "DEEPSEEK_ULYSSES_ATTENTION_CLASSES",
@@ -547,7 +548,7 @@ def _sparse_mla_kernel(q, k, v, topk, scaling):
     # Unforced, a flex failure would run the zoo's torch fold, which needs far more memory than the chunked path.
     try:
         return sparse_gqa_attn(q, k, v, idx, scaling, backend = "flex").contiguous()
-    except torch.OutOfMemoryError:
+    except out_of_memory_errors():
         raise
     except Exception as error:
         if q.is_cuda and torch.cuda.is_current_stream_capturing():

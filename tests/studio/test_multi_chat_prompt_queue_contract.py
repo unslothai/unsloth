@@ -121,7 +121,7 @@ def test_each_chat_queue_stays_sequential_and_targets_its_background_runtime():
     assert "for (const id of [threadId, item.target.getBesideThreadId?.()])" in indexing_probe
     assert "const documents = await listThreadDocuments(id)" in indexing_probe
     assert "catch {\n    // A failed status probe" in indexing_probe
-    assert "return true;" in indexing_probe
+    assert "waiting = true;" in indexing_probe
 
 
 def test_saved_queues_survive_navigation_but_abandoned_temporary_queues_stop():
@@ -1099,7 +1099,7 @@ def test_the_history_adapters_publish_stands_down_with_the_autosaves():
     append = _between(
         RUNTIME_PROVIDER,
         "      append({ parentId, message }: ExportedMessageRepositoryItem) {",
-        "\n  const dictation = useMemo(() => new StudioDictationAdapter(), []);",
+        "return trackHistoryAppend(",
     )
 
     # Match the call, not its argument list: it may carry options such as draftMaterialized.

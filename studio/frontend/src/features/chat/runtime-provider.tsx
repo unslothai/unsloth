@@ -3423,20 +3423,23 @@ function useStudioRuntimeAdapters(
             await throwIfHistoryWasCleared(remoteId);
             return;
           }
-          await saveStoredChatMessage(
-            {
-              id: message.id,
-              threadId: remoteId,
-              parentId: parentId ?? null,
-              role: message.role,
-              content,
-              ...(attachments.length > 0 && { attachments }),
-              ...(incomingMetadata && { metadata: incomingMetadata }),
-              createdAt,
-            },
-            thread,
-          );
+          const record: MessageRecord = {
+            id: message.id,
+            threadId: remoteId,
+            parentId: parentId ?? null,
+            role: message.role,
+            content,
+            ...(attachments.length > 0 && { attachments }),
+            ...(incomingMetadata && { metadata: incomingMetadata }),
+            createdAt,
+          };
+          const stored = await saveStoredChatMessage(record, thread);
           await throwIfHistoryWasCleared(remoteId);
+          // Pictures go up once: the autosave that follows leaves this message out. A record handed back was not stored.
+          if (message.role === "user" && stored !== record)
+            noteMessagesStored(remoteId, [
+              { parentId: parentId ?? null, message },
+            ]);
         })();
         return trackHistoryAppend(message.id, write);
       },
@@ -3454,7 +3457,10 @@ function useStudioRuntimeAdapters(
     ],
   );
 
-  const dictation = useMemo(() => new StudioDictationAdapter(), []);
+  const dictation = useMemo(
+    () => new StudioDictationAdapter({ unlinkHistory: detached }),
+    [detached],
+  );
   const temporaryEnds = useTemporaryEnds(aui);
   const speech = useMemo(
     () =>
@@ -4770,6 +4776,13 @@ function ThreadBackendAutosave({
         return;
       }
       await ensureStoredChatThread(remoteId);
+      // A message on its way up is left out below, once it has arrived.
+      if (!replyOnly)
+        await Promise.allSettled(
+          exported.messages.map(({ message }) =>
+            pendingHistoryAppendByMessageId.get(message.id),
+          ),
+        );
       const partial = replyOnly && !fullSaveDueRef.current.has(threadId);
       if (!partial) fullSaveDueRef.current.add(threadId);
       await syncExportedRepositoryToBackend(remoteId, exported, {

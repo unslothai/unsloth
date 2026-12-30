@@ -4391,6 +4391,27 @@ function getParamsByModelAfterEdit(
   return recorded ?? outgoing;
 }
 
+function loadedMinP(state: ChatRuntimeStore): number {
+  const thinking = state.supportsReasoning
+    ? resolveQwenThinkingParams(
+        state.params.checkpoint,
+        state.reasoningAlwaysOn || state.reasoningEnabled,
+        state.activeGgufVariant,
+      )
+    : null;
+  return thinking?.minP ?? state.loadedSampling?.minP ?? DEFAULT_INFERENCE_PARAMS.minP;
+}
+
+function forgetBeforeHydration(modelId: string, keys: Iterable<string>): void {
+  const pending = modelSamplingForgetsBeforeHydration.get(modelId) ?? new Set<string>();
+  const edits = modelParamEditsBeforeHydration.get(modelId);
+  for (const key of keys) {
+    pending.add(key);
+    if (edits) delete edits[key as keyof PersistedInferenceParams];
+  }
+  modelSamplingForgetsBeforeHydration.set(modelId, pending);
+}
+
 function keepEditedSamplingFromForget(
   state: ChatRuntimeStore,
   modelId: string,
@@ -7255,10 +7276,12 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
   setRememberedParamsForModel: (modelId, patch) =>
     set((state) => {
       if (!modelId || !hasKeys(patch)) return state;
-      // A connected-model save is private: fence only published notifications.
+      const live = state.params.checkpoint === modelId;
+      const autoMinP = patch.minPMode === "server-default" && patch.minP === undefined;
+      const livePatch = autoMinP ? { ...patch, minP: live ? loadedMinP(state) : undefined } : patch;
       observeEditClock();
-      notePickedForModel(modelId, patch);
-      for (const key of Object.keys(patch)) {
+      notePickedForModel(modelId, livePatch);
+      for (const key of Object.keys(livePatch)) {
         const barrier = { revision: editClock, nonce: 1 };
         acceptEdit(`model:${modelId}:${key}`, barrier);
         acceptEdit(`hold:${modelId}:${key}`, barrier);
@@ -7267,13 +7290,16 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         receivedTokenLimit = null;
       }
       const merged = { ...state.paramsByModel[modelId], ...patch };
+      if (autoMinP) {
+        delete merged.minP;
+        if (!state.settingsHydrated) forgetBeforeHydration(modelId, ["minP"]);
+      }
       const next = { ...state.paramsByModel, [modelId]: merged };
-      // Only the moved keys: the server merges per key, so a full snapshot clobbers other tabs.
-      // Not gated on hydration, unlike a defaults write: this is a typed edit for one model that
-      // can only set the keys it names, and gating it dropped an edit made while the initial
-      // /api/chat/settings request was out.
-      saveSettingsPatch({ inferenceParamsByModel: { [modelId]: patch } });
-      // Hold pre-hydration edits, or the in-flight response drops them.
+      // The live recommendation belongs to the loaded quant, not the model.
+      saveSettingsPatch({
+        inferenceParamsByModel: { [modelId]: patch },
+        ...(autoMinP && { forgetInferenceParamsByModel: { [modelId]: ["minP"] } }),
+      });
       if (!state.settingsHydrated) {
         modelParamEditsBeforeHydration.set(modelId, {
           ...modelParamEditsBeforeHydration.get(modelId),
@@ -7281,10 +7307,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         });
       }
       keepEditedSamplingFromForget(state, modelId, patch);
-      const live = state.params.checkpoint === modelId;
       const liveParams = live
         ? restoreThreadScopedParams(
-            capParamsToLoadedContext(state, { ...state.params, ...patch }),
+            capParamsToLoadedContext(state, { ...state.params, ...livePatch }),
           )
         : null;
       const liveChanged =
@@ -8766,15 +8791,7 @@ function adoptParamsFromAnotherWindow(
   if (modelId && state.rememberParamsPerModel && presetKeys) {
     const keys = new Set(presetKeys);
     if (!stalePreset && presetKeys.length) modelsShowingPresetPick.add(modelId);
-    if (!state.settingsHydrated) {
-      const pending = modelSamplingForgetsBeforeHydration.get(modelId) ?? new Set<string>();
-      const edits = modelParamEditsBeforeHydration.get(modelId);
-      for (const key of keys) {
-        pending.add(key);
-        if (edits) delete edits[key as keyof PersistedInferenceParams];
-      }
-      modelSamplingForgetsBeforeHydration.set(modelId, pending);
-    }
+    if (!state.settingsHydrated) forgetBeforeHydration(modelId, keys);
     patch.paramsByModel = withoutRememberedModelKeys(state.paramsByModel, modelId, keys);
   } else if (modelId && hasKeys(remembered)) {
     keepEditedSamplingFromForget(state, modelId, remembered);
