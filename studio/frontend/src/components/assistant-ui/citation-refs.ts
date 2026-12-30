@@ -389,15 +389,15 @@ function givesAnotherNumber(
   return !sentences.some(givesTo(claim, wanted));
 }
 
-/** A passage takes the place of a rejected one only for a sentence with the words of the claim in the same
+/** A passage takes the place of a rejected one only for a price, and a sentence with the words of the claim in the same
  *  order: "Family", "per year", "additional" or a second amount could each change what the amount is for. */
 function canReplace(claim: string, wanted: readonly string[], passage: IndexedPassage): boolean {
   const amount = plainNumber(wanted.find((term) => HAS_NUMBER.test(term))!);
   const [unit] = units(claim);
+  if (!SIGN.test(unit!)) return false;
   const said = (text: string) =>
     (text.normalize("NFKC").toLowerCase().match(/\p{L}+\p{Sc}?/gu) ?? [])
       .filter((word) => !HARMLESS.has(word))
-      .map(singular)
       .join(" ");
   const ours = said(claim);
   return passage.sentences().some(({ sentence, amounts }) => {
