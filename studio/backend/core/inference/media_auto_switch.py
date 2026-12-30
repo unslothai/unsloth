@@ -79,15 +79,24 @@ def resident_answers_media_request(
     if not isinstance(requested_model, str) or not requested_model.strip():
         return False
     name = requested_model.strip()
-    if _resident_answers_exactly(resident, name):
+    if _resident_answers_exactly(resident, _full_model_name(owner, name)):
         return True
     task = IMAGE_TASK if owner == DIFFUSION else VIDEO_TASK
     pick = _resolve_pick(owner, name, task)
     return pick is not None and satisfied_by(resident, name, pick)
 
 
+def _full_model_name(owner: str, name: str) -> str:
+    if owner == DIFFUSION:
+        from core.inference.diffusion_families import fp8_repo_model
+        return fp8_repo_model(name) or name
+    from core.inference.video_families import fp8_repo_model
+    return (fp8_repo_model(name) or (name,))[0]
+
+
 def _resolve_pick(owner: str, name: str, task: str) -> Optional[MediaModelPick]:
     """Also answers for a name whose files are downloaded from its mirror, as a page's own load does."""
+    name = _full_model_name(owner, name)
     pick = resolve_local_media_model(name, task = task)
     if pick is not None:
         return _prequant_base_as_repo(pick) if owner == DIFFUSION else pick
@@ -126,10 +135,11 @@ def _single_file_row(name: str) -> Optional[MediaModelPick]:
         (LTX23_PREQUANT_BASE, ltx23),
         (LTX25_SINGLE_FILE_REPO, LTX25_SINGLE_DIT),
     ):
-        if same_identity(name, repo) and any(
-            _cached_pick(source, filename) for source in (repo, mirror_repo(repo)) if source
-        ):
-            return MediaModelPick(repo, repo, filename, "single_file")
+        sources = [source for source in (repo, mirror_repo(repo)) if source]
+        # The mirror keeps its own name: that of the FP8 repo asks for the FP8 denoiser.
+        asked = next((source for source in sources if same_identity(name, source)), None)
+        if asked and any(_cached_pick(source, filename) for source in sources):
+            return MediaModelPick(asked, asked, filename, "single_file")
     return None
 
 

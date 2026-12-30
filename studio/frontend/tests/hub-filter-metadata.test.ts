@@ -79,7 +79,7 @@ function searchHarness(request: typeof fetch) {
         ) => create(undefined, signal),
       },
       "../lib/model-capabilities": { detectBaseModel: () => undefined },
-      "../lib/model-identifiers": { isGgufLike: () => false },
+      "../lib/model-identifiers": { isGgufLike: () => false, hubRepoIsGguf: () => false },
       "../lib/fresh-ranking": {},
       "../lib/provider-logos": {},
       "../lib/provider-search": {},

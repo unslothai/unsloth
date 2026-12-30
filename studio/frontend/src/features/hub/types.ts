@@ -84,6 +84,8 @@ export interface SelectedModelView {
   /** A cached GGUF has task, not pipelineTag. */
   task?: string | null;
   audioType?: string | null;
+  mediaFamily?: string | null;
+  problem?: string | null;
   audioTools?: readonly string[] | null;
   audioUnsupported?: string | null;
   audioAbout?: string | null;
@@ -98,6 +100,7 @@ export interface SelectedModelView {
   totalParams?: number;
   estimatedSizeBytes?: number;
   cachedBytes?: number;
+  cachedTotalBytes?: number;
   updatedAt?: string;
   createdAt?: string;
   localUpdatedAt?: number | null;

@@ -5090,9 +5090,9 @@ for _single_bos_trainer in ("grpo_trainer", "rloo_trainer", "distillation_traine
 
 def _unsloth_own_rollouts(self):
     rollout = getattr(self, "rollout_func", None)
-    return getattr(self, "use_vllm", False) or (
-        rollout is not None and not getattr(rollout, "_unsloth_tp_shared", False)
-    )
+    if rollout is not None:
+        return not getattr(rollout, "_unsloth_tp_shared", False)
+    return getattr(self, "use_vllm", False) and not getattr(self, "_unsloth_tp_shared_vllm", False)
 
 
 def _unsloth_rollout_copies(self):

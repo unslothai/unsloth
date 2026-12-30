@@ -6,6 +6,8 @@ from __future__ import annotations
 import contextlib
 import os
 import re
+import sys
+from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from loggers import get_logger
@@ -67,15 +69,36 @@ _IDEOGRAM4_KOHYA_PATHS = {
 }
 
 
+def _stays_as_it_is(path: str) -> bool:
+    """A Hub blob never changes under its name; Windows cannot delete a mapped file."""
+    from .page_read_ahead import on_network_drive
+
+    if sys.platform == "win32":
+        return False
+    blob = Path(path).resolve()
+    repo = blob.parent.parent
+    if blob.parent.name != "blobs" or not repo.name.startswith("models--"):
+        return False
+    # The user's own link to a blob is not enough: a save through it rewrites the blob.
+    snapshot = any(
+        p.name == "snapshots" and p.parent.name == repo.name
+        for p in Path(os.path.abspath(path)).parents
+    )
+    # A file deleted on the server ends the process at the next read of its mapping (SIGBUS).
+    return snapshot and not on_network_drive(str(blob))
+
+
 def read_lora_file(path: str) -> dict:
-    """Not mapped: an adapter in RAM must not follow the file that the next checkpoint overwrites."""
+    """Mapped only from the Hub cache: an adapter in RAM must not follow a file that the next checkpoint overwrites."""
     from safetensors.torch import load_file
 
     from .safetensors_pread import shared_memory_backend
 
     backend = shared_memory_backend()
     state = load_file(str(path), **backend)
-    return state if backend else {k: v.clone() for k, v in state.items()}
+    if backend or _stays_as_it_is(path):
+        return state
+    return {k: v.clone() for k, v in state.items()}
 
 
 # "0": a rewritten file ignores its diffusers lora_adapter_metadata.
@@ -1708,7 +1731,9 @@ def _load_flux3(pipe: Any, path: str, name: str) -> None:
 
 def load_adapter(pipe: Any, path: str, name: str, family: Optional[str]) -> None:
     from . import diffusion_lora_dora as dora
+    from .damaged_files import damaged_file_reason
     from .diffusion_lora import LoraSelectionError
+
     try:
         patched = dora.install()
         _load_adapter(pipe, path, name, family)
@@ -1718,6 +1743,9 @@ def load_adapter(pipe: Any, path: str, name: str, family: Optional[str]) -> None
     except LoraSelectionError:
         raise
     except Exception as exc:
+        damaged = damaged_file_reason(path)
+        if damaged:
+            raise LoraSelectionError(damaged) from exc
         # these families read LoKr and LoRA names themselves and say what is wrong
         why = None if family in NORMALIZED_FAMILIES else _unusable_kind(path, exc)
         if why is None:

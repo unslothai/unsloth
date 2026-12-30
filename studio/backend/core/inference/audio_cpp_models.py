@@ -1864,6 +1864,18 @@ def _cached_listing(repo_id: str, folder: str) -> list[RepoFile]:
 
 def _hub_listing(repo_id: str, folder: str, hf_token: Optional[str]) -> list[RepoFile]:
     from huggingface_hub import HfApi
+    from utils.models.model_config import scoped_repo_files
+
+    prefix = f"{folder.strip('/')}/" if folder else ""
+    known = [
+        f for f in scoped_repo_files(repo_id, hf_token) or () if f.rfilename.startswith(prefix)
+    ]
+    if known and all(isinstance(f.size, int) for f in known):
+        files = (
+            RepoFile(f.rfilename, f.size, str(getattr(f.lfs, "sha256", "") or "").lower())
+            for f in known
+        )
+        return sorted(files, key = lambda f: f.path)
 
     api = HfApi(token = hf_token)
     entries = api.list_repo_tree(

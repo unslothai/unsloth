@@ -155,6 +155,26 @@ def test_training_lm_head_decodes_it_first(pair, how, capsys):
     assert trained, "lm_head gets a gradient"
 
 
+def test_a_packed_head_offloaded_first_trains_and_is_saved(pair, tmp_path):
+    # get_peft_model of FastLanguageModel moves the head to disk before PEFT copies it.
+    peft = pytest.importorskip("peft")
+    from peft.utils import get_peft_model_state_dict
+    from unsloth.models._utils import offload_output_embeddings
+
+    dense, packed = pair
+    offload_output_embeddings(packed, str(tmp_path))
+    config = peft.LoraConfig(
+        r = 4, lora_alpha = 8, target_modules = ["q_proj"], modules_to_save = ["lm_head"]
+    )
+    model = peft.get_peft_model(packed, config)
+    ids = torch.randint(0, _VOCAB, (1, 7), generator = torch.Generator().manual_seed(2))
+    model(input_ids = ids, labels = ids).loss.backward()
+    trained = {n: p for n, p in model.named_parameters() if "lm_head" in n and p.requires_grad}
+    assert len(trained) == 1 and next(iter(trained.values())).grad.abs().sum() > 0
+    saved = get_peft_model_state_dict(model)
+    assert torch.equal(saved["base_model.model.lm_head.weight"], dense.lm_head.weight)
+
+
 def test_dense_base_export_writes_the_head(pair, tmp_path):
     from safetensors.torch import load_file
 

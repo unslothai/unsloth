@@ -12,6 +12,7 @@ import type { DictationAdapter } from "@assistant-ui/react";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { useExternalProvidersStore } from "../stores/external-providers-store";
 import { maxAudioFilesFor } from "@/lib/audio-utils";
+import { composerTargets } from "../utils/composer-targets";
 import { micClipRoom, micSendsAudioToModel } from "../utils/mic-target";
 import {
   currentDictationEntryMode,
@@ -52,17 +53,11 @@ type AudioClipTarget = {
   add: (file: File) => Promise<unknown> | unknown;
   attached: () => readonly { name: string; type: string; size: number }[];
 };
-let audioClipTarget: AudioClipTarget | null = null;
+const audioClipTargets = composerTargets<AudioClipTarget>();
+export const setMicAudioClipTarget = audioClipTargets.set;
 
-export function setMicAudioClipTarget(target: AudioClipTarget): () => void {
-  audioClipTarget = target;
-  return () => {
-    if (audioClipTarget === target) audioClipTarget = null;
-  };
-}
-
-export function micRecordsForModel(chatId?: string | null): boolean {
-  if (chatId === null || !audioClipTarget) return false;
+export function micRecordsForModel(threadId: string): boolean {
+  if (!audioClipTargets.get(threadId)) return false;
   const { micTarget } = useVoiceSettingsStore.getState();
   const { params, models, modelLoading } = useChatRuntimeStore.getState();
   const activeModel = modelLoading
@@ -93,6 +88,7 @@ export class StudioDictationAdapter implements DictationAdapter {
   private readonly historyChatId: string | null | undefined;
   private readonly language: string | undefined;
   private readonly detectLanguage: boolean;
+  private readonly getThreadId: (() => string) | undefined;
 
   constructor(
     options: {
@@ -100,12 +96,14 @@ export class StudioDictationAdapter implements DictationAdapter {
       unlinkHistory?: boolean;
       language?: string;
       detectLanguage?: boolean;
+      getThreadId?: () => string;
     } = {},
   ) {
     this.chatId = options.chatId;
     this.historyChatId = options.unlinkHistory ? null : options.chatId;
     this.language = options.language;
     this.detectLanguage = options.detectLanguage === true;
+    this.getThreadId = options.getThreadId;
   }
 
   static isSupported(
@@ -145,8 +143,9 @@ export class StudioDictationAdapter implements DictationAdapter {
   }
 
   private createSession(): StudioDictationSession {
-    const clipTarget = audioClipTarget;
-    if (clipTarget && micRecordsForModel(this.chatId)) {
+    const threadId = this.getThreadId?.() ?? "";
+    const clipTarget = audioClipTargets.get(threadId);
+    if (clipTarget && micRecordsForModel(threadId)) {
       if (!PcmRecorder.isSupported()) {
         throw new Error("Voice recording is not supported in this browser.");
       }

@@ -442,6 +442,12 @@ async def _resolve_load_target(model_id: str):
             raise HTTPException(status_code = 404, detail = "Model not found")
         # An NPU "lemonade:..." id is not a quant pin.
         return LoadRequest(model_path = public_id), public_id
+    if resolved[1] and not pinned:
+        from core.inference.llama_keepwarm import get_last_unloaded_model, loaded_identity
+        current = get_last_unloaded_model() or loaded_identity()
+        resolved = await asyncio.to_thread(
+            _inference()._resolve_unnamed_quant, public_id, resolved, current
+        )
     model_path, variant, loader_id = resolved[:3]
     request = LoadRequest(model_path = model_path, gguf_variant = variant)
     request._override_alias_id = request._advertised_id = loader_id or split_model_ref(public_id)[0]

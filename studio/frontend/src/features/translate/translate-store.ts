@@ -147,7 +147,7 @@ type TranslateState = {
   syncHistory: () => Promise<void>;
   syncModel: () => Promise<void>;
   removeHistory: (id: string) => void;
-  clearHistory: () => void;
+  clearHistory: (ids: string[]) => void;
 };
 
 function readJson(key: string): unknown {
@@ -999,10 +999,14 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
       () => removeTranslateHistory(id),
     ),
 
-  clearHistory: () => {
+  clearHistory: (ids) => {
     // Unsent entries in this browser go too, or the next sync re-adds them.
     if (historyAllowed()) removeStorage(LEGACY_HISTORY_KEY);
-    mutateHistory(() => [], clearTranslateHistory);
+    const listed = new Set(ids);
+    mutateHistory(
+      (history) => history.filter(({ id }) => !listed.has(id)),
+      () => clearTranslateHistory(ids),
+    );
   },
 }));
 

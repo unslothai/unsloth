@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import contextlib
+import re
 import threading
 import time
 
@@ -259,12 +260,37 @@ def test_cast_writes_hand_the_turn_to_the_reader(monkeypatch):
     assert seen == [sentinel]
 
 
-def test_image_backend_passes_a_render_turn():
+@pytest.mark.parametrize("module", ["diffusion", "video"])
+def test_both_backends_pass_a_render_turn(module):
+    import importlib
     import inspect
 
-    from core.inference import diffusion
-
-    src = inspect.getsource(diffusion)
-    call = src[src.index("pending_cast_write = defer_writes(") :][:600]
+    src = inspect.getsource(importlib.import_module(f"core.inference.{module}"))
+    call = src[re.search(r"cast_writes? = defer_writes\(", src).start() :][:800]
     assert "device_turn = render_turn(" in call
     assert "self._generate_lock" in call
+    assert "self._teardown_waiters > 0" in call
+
+
+def test_a_second_clip_never_meets_the_write_the_first_one_released(monkeypatch):
+    from core.inference import video as V
+
+    backend = V.VideoBackend()
+    queue, log = _MetalQueue(), []
+    turn = CC.render_turn(
+        backend._generate_lock,
+        wait = backend._gc_settle_busy,
+        give_up = lambda: backend._teardown_waiters > 0,
+    )
+    reader = _reader(monkeypatch, {"w": _MpsTensor(queue, log)}, device_turn = turn)
+    backend._generate_job_active = True
+    with _Render(backend._generate_lock, queue):
+        thread, out = _read_in_thread(reader, "w")
+        time.sleep(0.1)
+    with _Render(backend._generate_lock, queue) as second:
+        time.sleep(0.1)
+    assert not log, "the write read a tensor while a clip still had the job slot"
+    backend._generate_job_active = False
+    thread.join(5.0)
+    assert out and not isinstance(out[0], Exception), out
+    assert queue.overlaps == 0 and log[0] >= second.ended_at

@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { h3ModeOf, H3_MODE_NAMES, otherH3Mode } from "./loaded-checkpoint.ts";
+
 interface RecipeBuild {
+  conditioning?: string | null;
   model?: string | null;
   model_kind?: string | null;
   gguf_filename?: string | null;
 }
 
 interface ResidentBuild {
+  h3_task?: string | null;
   loaded?: boolean;
   repo_id?: string | null;
   display_repo_id?: string | null;
@@ -36,6 +40,7 @@ function residentRunsRecipe(
   const kind = norm(recipe.model_kind);
   const residentKind = norm(status.model_kind);
   if (kind && residentKind && kind !== residentKind) return false;
+  if (otherH3Mode(recipe, status.h3_task)) return false;
   const file = recipe.gguf_filename?.trim();
   if (!file) return true;
   if (status.gguf_filename?.trim()) return basename(status.gguf_filename) === basename(file);
@@ -66,7 +71,9 @@ export function pickRunsRecipe(
   id: string,
   filename?: string | null,
   loadId?: string | null,
+  h3Task?: string | null,
 ): boolean {
+  if (otherH3Mode(recipe, h3Task)) return false;
   const model = norm(recipe.model);
   const made = norm(recipe.gguf_filename);
   if (made && norm(id) === `${model}/${made}`) return true;
@@ -99,7 +106,11 @@ export function restoredModelLanded(
   return restored.step !== "passed" && recipeModelToReload(restored.recipe, status, variantOf) === null;
 }
 
-export function recipeModelReloadNote(recipe: RecipeBuild, what: "image" | "clip"): string {
+export function recipeModelReloadNote(recipe: RecipeBuild, what: "image" | "clip", asksH3Mode = false): string {
+  const mode = asksH3Mode ? h3ModeOf(recipe) : null;
+  if (mode) {
+    return `Pick MiniMax H3 in the model picker and choose “${H3_MODE_NAMES[mode]}” to reproduce this ${what}; the restored precision applies to that load.`;
+  }
   const file = recipe.model_kind === "gguf" && recipe.gguf_filename ? `${recipe.gguf_filename} is not loaded. ` : "";
   return `${file}Load it from the model picker to reproduce this ${what}; the restored precision applies to that load.`;
 }
@@ -184,7 +195,8 @@ export function precisionForLoad<T, E>(
   id: string,
   filename?: string | null,
   loadId?: string | null,
+  h3Task?: string | null,
 ): PrecisionChoice<T, E> {
-  if (!restored || pickRunsRecipe(restored.recipe, id, filename, loadId)) return now;
+  if (!restored || pickRunsRecipe(restored.recipe, id, filename, loadId, h3Task)) return now;
   return precisionBeforeRestore(now, restored);
 }

@@ -1763,7 +1763,11 @@ class FastDecisionModel:
             )
         from peft import LoraConfig, get_peft_model
         from transformers import set_seed
+        from ._utils import _save_new_tokens, _train_embedding_in_float32
 
+        modules_to_save = _save_new_tokens(
+            model.encoder, modules_to_save, kwargs.get("trainable_token_indices")
+        )
         if random_state is not None:
             set_seed(random_state)
         model.encoder = get_peft_model(
@@ -1784,6 +1788,7 @@ class FastDecisionModel:
                 **kwargs,
             ),
         )
+        _train_embedding_in_float32(model.encoder)
         _lean_lora(model.encoder)
         _gradient_checkpointing(model, use_gradient_checkpointing)
         return model

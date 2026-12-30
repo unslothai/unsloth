@@ -33,6 +33,8 @@ import {
   type MonitorSample,
   modelNow,
   niceCeiling,
+  popupNames,
+  popupRate,
   samplesInWindow,
 } from "@/features/monitor/live-history";
 import { TimeSeriesChart } from "@/features/monitor/time-series";
@@ -242,8 +244,14 @@ function ModelSection() {
     return null;
   }
   const { phase } = now;
-  const rate =
-    phase.kind === "generating" ? phase.rate : phase.kind === "ready" ? now.lastRate : null;
+  const measured = api?.activity != null;
+  const rate = popupRate(now, samples.at(-1), measured);
+  const aggregate = measured && now.others.length > 0;
+  const names = measured ? popupNames(now, samples.at(-1)) : [now.name];
+  const name = aggregate
+    ? t("floatingPanels.loadedModels.countMany", { count: now.others.length + 1 })
+    : names[0];
+  const more = aggregate ? 0 : now.others.length + names.length - 1;
   const status =
     phase.kind === "prefill"
       ? phase.percent === null
@@ -254,7 +262,7 @@ function ModelSection() {
           ? t("floatingPanels.monitor.loadingModel")
           : `${t("floatingPanels.monitor.loadingModel")} ${Math.round(phase.progress)}%`
         : phase.kind === "ready"
-          ? rate === null
+          ? measured || rate === null
             ? t("floatingPanels.monitor.ready")
             : t("floatingPanels.monitor.lastReply")
           : phase.kind === "generating"
@@ -266,12 +274,12 @@ function ModelSection() {
         <div className="min-w-0">
           <div
             className="flex min-w-0 items-center gap-1.5 text-ui-12 font-semibold leading-4 text-foreground"
-            title={[now.name, ...now.others].join("\n")}
+            title={[...names, ...now.others].join("\n")}
           >
-            <span className="truncate">{now.name}</span>
-            {now.others.length > 0 && (
+            <span className="truncate">{name}</span>
+            {more > 0 && (
               <span className="shrink-0 rounded-full bg-muted px-1.5 text-ui-10 font-normal tabular-nums text-muted-foreground">
-                +{now.others.length}
+                +{more}
               </span>
             )}
           </div>

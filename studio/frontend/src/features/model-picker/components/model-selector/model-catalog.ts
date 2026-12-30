@@ -21,6 +21,7 @@ import {
 import {
   type HostClass,
   curatedArtifactIsOfferable,
+  curatedArtifactNeedsPyTorch,
   densePerfSuffix,
   h3PerfSuffix,
   hostIsAccelerated,
@@ -425,7 +426,14 @@ export const IMAGE_CATALOG: CatalogGroup[] = [
     displayName: "FLUX.2 klein 4B",
     description: "Text-to-image",
     scope: "image",
-    artifacts: [gguf("unsloth/FLUX.2-klein-4B-GGUF")],
+    artifacts: [
+      bf16Mirror("black-forest-labs/FLUX.2-klein-4B", 14.9, {
+        totalParams: 3875544576,
+        prequantRepo: "unsloth/FLUX.2-klein-4B-FP8",
+        prequantSizeGb: { int8: 3.8 },
+      }),
+      gguf("unsloth/FLUX.2-klein-4B-GGUF"),
+    ],
   },
   {
     canonicalId: "unsloth/FLUX.2-klein-9B",
@@ -1097,7 +1105,7 @@ export function curatedDisplayNameFor(
 }
 
 const LABEL_PART_SEPARATOR = " - ";
-const GGUF_SUFFIX_RE = /-gguf$/i;
+const GGUF_SUFFIX_RE = /[- ]gguf$/i;
 const RESOLUTION_RE = /^\d{3,4}p$/i;
 
 export function curatedArtifactTakesDenseQuant(
@@ -1146,12 +1154,14 @@ function curatedPerfSuffix(
   ) {
     return slowRowSuffix(hit.artifact, host, hit.group.artifacts.length > 1, slowRows);
   }
-  if (artifactUsesDenseQuant(hit.group, hit.artifact, host)) {
+  // Listed without PyTorch as it will run with it; which format this card takes is not known yet.
+  const runsOn = host === "torch-free" ? "dense-quant" : host;
+  if (artifactUsesDenseQuant(hit.group, hit.artifact, runsOn)) {
     return densePerfSuffix(denseQuantSchemes);
   }
   return (
-    h3PerfSuffix(hit.artifact.repoId, host, denseQuantSchemes) ??
-    videoDensePerfSuffix(hit.artifact.repoId, host, denseQuantSchemes)
+    h3PerfSuffix(hit.artifact.repoId, runsOn, denseQuantSchemes) ??
+    videoDensePerfSuffix(hit.artifact.repoId, runsOn, denseQuantSchemes)
   );
 }
 
@@ -1236,8 +1246,14 @@ export function curatedRowLabelFor(
             artifact.repoId.split("/").pop()?.toLowerCase() === leaf.toLowerCase(),
         ),
       );
+    const name =
+      hit.group.scope !== "audio"
+        ? `${hit.group.displayName.replace(/ distilled$/, "")} GGUF`
+        : GGUF_SUFFIX_RE.test(leaf)
+          ? leaf
+          : `${leaf}-GGUF`;
     return {
-      name: qualify(GGUF_SUFFIX_RE.test(leaf) ? leaf : `${leaf}-GGUF`),
+      name: qualify(name),
       tags: twin ? ["llama.cpp"] : [],
     };
   }
@@ -1262,11 +1278,15 @@ export function catalogToModelOptions(
   host: HostClass = "unknown",
   denseQuantSchemes: readonly string[] = [],
   slowRows?: SlowMediaRows,
+  withPyTorchRows = false,
 ): ModelOption[] {
   const options: ModelOption[] = [];
   for (const group of catalog) {
     for (const artifact of group.artifacts) {
-      if (!curatedArtifactIsOfferable(artifact.repoId, host, group)) continue;
+      if (
+        !curatedArtifactIsOfferable(artifact.repoId, host, group) &&
+        !(withPyTorchRows && curatedArtifactNeedsPyTorch(artifact.repoId, host, group))
+      ) continue;
       const name =
         curatedDisplayNameFor(artifact.repoId, catalog, host, denseQuantSchemes, slowRows) ??
         group.displayName;
@@ -1291,6 +1311,25 @@ export function loadSpecFor(
   const hit = artifactForRepoId(repoId, catalog);
   if (!hit) return null;
   return { kind: hit.artifact.loadKind, filename: hit.artifact.filename };
+}
+
+/** The page of a built-in model whose Hub card could not be read. */
+export function catalogPageFor(repoId: string | null | undefined): "images" | "video" | undefined {
+  if (!repoId) return undefined;
+  if (artifactForRepoId(repoId, IMAGE_CATALOG)) return "images";
+  return artifactForRepoId(repoId, VIDEO_CATALOG) ? "video" : undefined;
+}
+
+/** How a listed row loads when picked; null for a GGUF repository whose file is not known yet. */
+export function listedLoadOptions(
+  repoId: string,
+  pick: { ggufFilename?: string | null; isGguf?: boolean },
+  catalog: CatalogGroup[],
+): { kind: LoadKind; filename?: string } | null {
+  if (pick.ggufFilename) return { kind: "gguf", filename: pick.ggufFilename };
+  const spec = loadSpecFor(repoId, catalog);
+  if (spec) return spec.kind === "gguf" ? null : spec;
+  return pick.isGguf ? null : { kind: "pipeline" };
 }
 
 const GGUF_QUANT_TOKENS = [

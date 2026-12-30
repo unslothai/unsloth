@@ -29,6 +29,11 @@ try:
 except ImportError:
     from _torchao_installed import needs_torchao
 
+try:
+    from ._whole_model_files import write_whole
+except ImportError:
+    from _whole_model_files import write_whole
+
 from core.inference.diffusion import (
     DiffusionBackend,
     DiffusionModelReplacedError,
@@ -62,6 +67,26 @@ from core.inference.diffusion_families import (
     supported_family_names,
     upstream_is_gated,
 )
+
+
+@pytest.fixture(autouse = True)
+def _placeholder_ggufs_are_released(monkeypatch):
+    """ "m.gguf" and the like stand for the released model here; every other name is judged for real."""
+    from core.inference import diffusion as dmod
+
+    real = dmod.gguf_is_released_model
+
+    def judged(fam, base, gguf_filename, *identifiers):
+        hub_names = [
+            i for i in identifiers if i and not str(i).startswith(("/", "\\")) and ":" not in i
+        ]
+        if not hub_names and re.fullmatch(
+            r"(?:m|x|model|weights)(?:-q\w+)?\.gguf", (gguf_filename or "m.gguf").lower()
+        ):
+            return True
+        return real(fam, base, gguf_filename, *identifiers)
+
+    monkeypatch.setattr(dmod, "gguf_is_released_model", judged)
 
 
 @pytest.fixture(autouse = True)
@@ -542,7 +567,7 @@ def test_te_prequant_equivalence_group_accepts_a_mirrored_base():
 
 
 def test_resolve_local_gguf_child(tmp_path):
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     assert resolve_local_gguf_child(tmp_path, "model.gguf") == (tmp_path / "model.gguf").resolve()
     with pytest.raises(ValueError):
         resolve_local_gguf_child(tmp_path, "/etc/passwd")
@@ -840,7 +865,7 @@ def _load_into(backend, tmp_path, **overrides):
 
 def _loaded_backend(tmp_path, **overrides):
     filename = overrides.get("gguf_filename", _LOAD_DEFAULTS["gguf_filename"])
-    (tmp_path / filename).write_bytes(b"weights")
+    write_whole(tmp_path / filename)
     backend = DiffusionBackend()
     _load_into(backend, tmp_path, **overrides)
     return backend
@@ -869,7 +894,7 @@ def test_generate_refuses_a_replacement_that_committed_while_it_waited(fake_runt
     old_dir, new_dir = tmp_path / "old", tmp_path / "new"
     for d in (old_dir, new_dir):
         d.mkdir()
-        (d / "model.gguf").write_bytes(b"weights")
+        write_whole(d / "model.gguf")
     load_kwargs = dict(gguf_filename = "model.gguf", base_repo = "base/repo", family_override = "z-image")
 
     backend = DiffusionBackend()
@@ -936,7 +961,7 @@ def test_the_same_path_reloaded_under_a_different_base_is_a_replacement(fake_run
 
 
 def test_load_generate_unload_gguf(fake_runtime, tmp_path):
-    (tmp_path / "model.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "model.gguf")
     backend = DiffusionBackend()
 
     status = _load_into(
@@ -978,7 +1003,7 @@ def test_load_generate_unload_gguf(fake_runtime, tmp_path):
 
 def test_gguf_status_reports_selected_quant_instead_of_only_compute_dtype(fake_runtime, tmp_path):
     filename = "z-image-turbo-Q8_0.gguf"
-    (tmp_path / filename).write_bytes(b"weights")
+    write_whole(tmp_path / filename)
     backend = DiffusionBackend()
 
     status = _load_into(backend, tmp_path, gguf_filename = filename)
@@ -1077,7 +1102,7 @@ def test_dense_speed_auto_defers_compile_to_third_generation(fake_runtime, tmp_p
     )
     monkeypatch.setattr(dmod.compile_cache, "begin", lambda **k: None)
 
-    (tmp_path / "model.safetensors").write_bytes(b"weights")
+    write_whole(tmp_path / "model.safetensors")
     backend = DiffusionBackend()
     status = _load_into(
         backend, tmp_path, gguf_filename = "model.safetensors", family_override = "qwen-image"
@@ -1121,7 +1146,7 @@ def test_warmup_render_marks_only_the_render_that_compiled(fake_runtime, tmp_pat
         lambda pipe, target, **k: {"compiled": k.get("speed_mode") in ("default", "max")},
     )
     monkeypatch.setattr(dmod.compile_cache, "begin", lambda **k: None)
-    (tmp_path / "model.safetensors").write_bytes(b"weights")
+    write_whole(tmp_path / "model.safetensors")
     load = dict(gguf_filename = "model.safetensors", family_override = "qwen-image")
     backend = DiffusionBackend()
 
@@ -1174,7 +1199,7 @@ def test_a_model_speed_compiled_takes_a_lora_without_a_reload(
             lambda self, *a, _name = name, **k: calls.append(_name),
             raising = False,
         )
-    (tmp_path / "model.safetensors").write_bytes(b"weights")
+    write_whole(tmp_path / "model.safetensors")
     backend = DiffusionBackend()
     _load_into(
         backend,
@@ -1219,7 +1244,7 @@ def test_a_refused_lora_leaves_the_compiled_model_as_it_is(fake_runtime, tmp_pat
         lambda pipe, target, **k: {"compiled": k.get("speed_mode") == "default"},
     )
     monkeypatch.setattr(dmod, "_lora_load_block_reason", lambda pipe: "too little RAM")
-    (tmp_path / "model.safetensors").write_bytes(b"weights")
+    write_whole(tmp_path / "model.safetensors")
     backend = DiffusionBackend()
     _load_into(
         backend,
@@ -1288,7 +1313,7 @@ def test_a_gguf_on_diffusers_applies_loras_unfused(fake_runtime, tmp_path, monke
 def test_a_load_that_cannot_carry_adapters_reports_why(fake_runtime, tmp_path, monkeypatch):
     from core.inference import diffusion as dmod
 
-    (tmp_path / "model.safetensors").write_bytes(b"weights")
+    write_whole(tmp_path / "model.safetensors")
     backend = DiffusionBackend()
     _load_into(backend, tmp_path, gguf_filename = "model.safetensors", family_override = "qwen-image")
     monkeypatch.setattr(dmod, "_small_host_int8", lambda pipe: True)
@@ -1317,7 +1342,7 @@ def test_deferred_speed_stays_off_when_only_an_explicit_tier_may_compile(
     )
     monkeypatch.setattr(dmod.compile_cache, "begin", lambda **k: None)
 
-    (tmp_path / "model.safetensors").write_bytes(b"weights")
+    write_whole(tmp_path / "model.safetensors")
     backend = DiffusionBackend()
     status = _load_into(
         backend, tmp_path, gguf_filename = "model.safetensors", family_override = "qwen-image"
@@ -1428,7 +1453,7 @@ def test_deferred_speed_refreshes_the_cuda_graph_entry(fake_runtime, tmp_path, m
     )
     monkeypatch.setattr(dmod.compile_cache, "begin", lambda **k: None)
 
-    (tmp_path / "model.safetensors").write_bytes(b"weights")
+    write_whole(tmp_path / "model.safetensors")
     backend = DiffusionBackend()
     _load_into(backend, tmp_path, gguf_filename = "model.safetensors", family_override = "qwen-image")
     assert backend.status()["resolved"]["cuda_graph"]["value"] == "off"
@@ -1489,7 +1514,7 @@ def test_deferred_speed_preserves_explicit_attention(fake_runtime, tmp_path, mon
     monkeypatch.setattr(dmod, "select_attention_backend", fake_select)
     monkeypatch.setattr(dmod.compile_cache, "begin", lambda **k: None)
 
-    (tmp_path / "model.safetensors").write_bytes(b"weights")
+    write_whole(tmp_path / "model.safetensors")
     backend = DiffusionBackend()
     _load_into(
         backend,
@@ -1529,7 +1554,7 @@ def _tiny_png_b64() -> str:
 
 def test_generate_img2img_uses_from_pipe(fake_runtime, tmp_path):
     """Drops width/height: the img2img pipe derives the size from the input image."""
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend = _loaded_backend(tmp_path)
     assert backend.status()["workflows"] == ["txt2img", "img2img", "upscale", "inpaint", "outpaint"]
 
@@ -1728,7 +1753,7 @@ def test_generate_img2img_unsupported_family_raises(fake_runtime, tmp_path, monk
         "core.inference.diffusion.detect_family_for_pick",
         lambda repo_id, gguf_filename = None, override = None: plain,
     )
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend = DiffusionBackend()
     _load_into(backend, tmp_path, family_override = None)
     assert backend.status()["workflows"] == ["txt2img"]
@@ -1737,7 +1762,7 @@ def test_generate_img2img_unsupported_family_raises(fake_runtime, tmp_path, monk
 
 
 def test_generate_rejects_conditioning_without_init_image(fake_runtime, tmp_path):
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend = DiffusionBackend()
     _load_into(backend, tmp_path)
     with pytest.raises(ValueError, match = "mask_image requires"):
@@ -1749,7 +1774,7 @@ def test_generate_rejects_conditioning_without_init_image(fake_runtime, tmp_path
 
 
 def test_generate_rejects_reference_on_unsupported_family(fake_runtime, tmp_path):
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend = _loaded_backend(tmp_path)
     with pytest.raises(ValueError, match = "Reference images are not supported"):
         backend.generate(
@@ -1761,7 +1786,7 @@ def test_generate_rejects_reference_on_unsupported_family(fake_runtime, tmp_path
 
 
 def test_generate_upscale_enlarges_and_low_strength(fake_runtime, tmp_path):
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend = _loaded_backend(tmp_path)
     assert "upscale" in backend.status()["workflows"]
 
@@ -1813,14 +1838,14 @@ def _png_b64(side: int) -> str:
 
 
 def test_decode_image_rejects_oversized(fake_runtime, tmp_path):
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend = _loaded_backend(tmp_path)
     with pytest.raises(ValueError, match = "too large"):
         backend.generate(prompt = "x", steps = 4, init_image = _png_b64(4112))
 
 
 def test_upscale_output_is_capped(fake_runtime, tmp_path):
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend = _loaded_backend(tmp_path)
     backend.generate(prompt = "x", steps = 4, seed = 1, init_image = _png_b64(1024), upscale = 4.0)
     assert _FakeImg2ImgPipe.last_kwargs["image"].size == (2048, 2048)
@@ -1842,14 +1867,14 @@ def _mask_b64(side: int) -> str:
 
 
 def test_img2img_snaps_non_multiple_of_16(fake_runtime, tmp_path):
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend = _loaded_backend(tmp_path)
     backend.generate(prompt = "x", steps = 4, seed = 1, init_image = _png_b64(186), strength = 0.5)
     assert _FakeImg2ImgPipe.last_kwargs["image"].size == (192, 192)
 
 
 def test_inpaint_snaps_image_and_mask_together(fake_runtime, tmp_path):
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend = _loaded_backend(tmp_path)
     backend.generate(
         prompt = "x",
@@ -1890,7 +1915,7 @@ def _p3_png_b64(side: int) -> str:
 def test_init_image_icc_profile_matches_preview(fake_runtime, tmp_path, monkeypatch, workflow):
     pytest.importorskip("PIL.ImageCms")
     monkeypatch.delenv("UNSLOTH_CONDITION_ICC", raising = False)
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend = _loaded_backend(tmp_path)
     extra = {"inpaint": {"mask_image": _mask_b64(64)}, "upscale": {"upscale": 2.0}}.get(
         workflow, {}
@@ -1913,7 +1938,7 @@ def test_generate_reference_uses_loaded_pipe_at_slider_size(fake_runtime, tmp_pa
     diffusers.Flux2KleinPipeline = _FakePipeline
     diffusers.Flux2KleinInpaintPipeline = _FakeInpaintPipeline
     diffusers.Flux2Transformer2DModel = _FakeTransformer
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend = _loaded_backend(tmp_path, family_override = "flux.2-klein")
     assert backend.status()["workflows"] == ["txt2img", "reference", "inpaint"]
 
@@ -1980,7 +2005,7 @@ def _tiny_mask_b64() -> str:
 
 
 def test_generate_inpaint_uses_from_pipe(fake_runtime, tmp_path):
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend = _loaded_backend(tmp_path)
     loaded_pipe = backend._state.pipe
     out = backend.generate(
@@ -2037,7 +2062,7 @@ def test_image_conditioned_passes_image_size_not_slider(fake_runtime, tmp_path):
     import diffusers
 
     diffusers.ZImageImg2ImgPipeline = _SizePipeline
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend = _loaded_backend(tmp_path)
     buf = io.BytesIO()
     Image.new("RGB", (96, 64), (10, 20, 30)).save(buf, format = "PNG")
@@ -2069,7 +2094,7 @@ def test_register_shape_uses_actual_forward_dims(fake_runtime, tmp_path, monkeyp
         lambda ctx, shape, *, static: registered.append(tuple(shape)),
     )
     monkeypatch.setattr(diff.compile_cache, "save_async", lambda ctx, *, logger = None: True)
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend = _loaded_backend(tmp_path)
     backend.generate(prompt = "x", steps = 4, width = 1024, height = 512, seed = 1)
     assert registered[-1] == (1024, 512, 1)
@@ -2086,7 +2111,7 @@ def test_register_shape_uses_actual_forward_dims(fake_runtime, tmp_path, monkeyp
 
 
 def test_edit_family_uses_own_pipeline_and_requires_image(fake_runtime, tmp_path):
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend = DiffusionBackend()
     _load_into(
         backend, tmp_path, base_repo = "Qwen/Qwen-Image-Edit-2511", family_override = "qwen-image-edit"
@@ -2124,7 +2149,7 @@ def test_qwen_edit_gguf_builds_on_its_variant_config(
     fake_runtime, tmp_path, gguf_filename, expected
 ):
     """2509 / original Edit override the 2511 companion's zero_cond_t; 2511 and unnamed files do not."""
-    (tmp_path / gguf_filename).write_bytes(b"x")
+    write_whole(tmp_path / gguf_filename)
     backend = DiffusionBackend()
     _load_into(
         backend,
@@ -2138,7 +2163,7 @@ def test_qwen_edit_gguf_builds_on_its_variant_config(
 
 
 def test_non_qwen_edit_gguf_gets_no_config_override(fake_runtime, tmp_path):
-    (tmp_path / "qwen-image-2512-Q4_K_M.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "qwen-image-2512-Q4_K_M.gguf")
     backend = DiffusionBackend()
     _load_into(
         backend, tmp_path, gguf_filename = "qwen-image-2512-Q4_K_M.gguf", family_override = "qwen-image"
@@ -2147,7 +2172,7 @@ def test_non_qwen_edit_gguf_gets_no_config_override(fake_runtime, tmp_path):
 
 
 def test_qwen_edit_display_repo_id_names_the_variant(fake_runtime, tmp_path):
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     _load_into(
         DiffusionBackend(),
         tmp_path,
@@ -2186,7 +2211,7 @@ def test_qwen_edit_variant_gguf_never_runs_the_2511_dense_transformer(
 ):
     backend = DiffusionBackend()
     attempted = _qwen_edit_dense_route(backend, monkeypatch)
-    (tmp_path / gguf_filename).write_bytes(b"x")
+    write_whole(tmp_path / gguf_filename)
     _load_into(
         backend,
         tmp_path,
@@ -2202,7 +2227,7 @@ def test_qwen_edit_variant_gguf_never_runs_the_2511_dense_transformer(
 def test_qwen_edit_variant_gguf_refuses_a_pinned_quant(fake_runtime, tmp_path, monkeypatch):
     backend = DiffusionBackend()
     attempted = _qwen_edit_dense_route(backend, monkeypatch)
-    (tmp_path / "qwen-image-edit-2509-Q6_K.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "qwen-image-edit-2509-Q6_K.gguf")
     with pytest.raises(RuntimeError, match = "different transformer"):
         _load_into(
             backend,
@@ -2218,7 +2243,7 @@ def test_qwen_edit_variant_gguf_refuses_a_pinned_quant(fake_runtime, tmp_path, m
 def test_qwen_edit_variant_gguf_puts_a_lora_on_the_stored_file(fake_runtime, tmp_path, monkeypatch):
     backend = DiffusionBackend()
     attempted = _qwen_edit_dense_route(backend, monkeypatch)
-    (tmp_path / "qwen-image-edit-2509-Q6_K.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "qwen-image-edit-2509-Q6_K.gguf")
     status = _load_into(
         backend,
         tmp_path,
@@ -2245,7 +2270,7 @@ def test_load_pipeline_kind_uses_from_pretrained(fake_runtime):
 
 
 def test_load_single_file_safetensors_no_gguf_config(fake_runtime, tmp_path):
-    (tmp_path / "model.safetensors").write_bytes(b"weights")
+    write_whole(tmp_path / "model.safetensors")
     backend = DiffusionBackend()
     status = _load_into(
         backend, tmp_path, gguf_filename = "model.safetensors", family_override = "qwen-image"
@@ -2271,7 +2296,7 @@ def test_load_sdxl_pipeline_from_pretrained(fake_runtime):
 
 
 def test_load_sdxl_single_file_uses_pipeline_from_single_file(fake_runtime, tmp_path):
-    (tmp_path / "sdxl.safetensors").write_bytes(b"weights")
+    write_whole(tmp_path / "sdxl.safetensors")
     backend = DiffusionBackend()
     status = _load_into(
         backend, tmp_path, gguf_filename = "sdxl.safetensors", base_repo = None, family_override = "sdxl"
@@ -2363,7 +2388,7 @@ def test_validate_accepts_config_only_local_base_for_whole_pipeline_single_file(
     fake_runtime, tmp_path
 ):
     backend = DiffusionBackend()
-    (tmp_path / "model.safetensors").write_bytes(b"checkpoint")
+    write_whole(tmp_path / "model.safetensors")
     base = tmp_path / "sdxl-config"
     (base / "unet").mkdir(parents = True)
     (base / "unet" / "config.json").write_text("{}")
@@ -2411,7 +2436,7 @@ def test_resolve_local_single_file(tmp_path):
 
     d = tmp_path / "solo"
     d.mkdir()
-    (d / "model.safetensors").write_bytes(b"w")
+    write_whole(d / "model.safetensors")
     assert resolve_local_single_file(str(d)) == "model.safetensors"
 
     (d / "model_index.json").write_text("{}")
@@ -2419,8 +2444,8 @@ def test_resolve_local_single_file(tmp_path):
 
     d2 = tmp_path / "shards"
     d2.mkdir()
-    (d2 / "a.safetensors").write_bytes(b"w")
-    (d2 / "b.safetensors").write_bytes(b"w")
+    write_whole(d2 / "a.safetensors")
+    write_whole(d2 / "b.safetensors")
     assert resolve_local_single_file(str(d2)) is None
     assert resolve_local_single_file(str(tmp_path / "empty-nonexistent")) is None
     assert resolve_local_single_file("unsloth/Qwen-Image-2512-GGUF") is None
@@ -2428,11 +2453,11 @@ def test_resolve_local_single_file(tmp_path):
     adapter = tmp_path / "flux-style-lora"
     adapter.mkdir()
     (adapter / "adapter_config.json").write_text("{}")
-    (adapter / "adapter_model.safetensors").write_bytes(b"w")
+    write_whole(adapter / "adapter_model.safetensors")
     assert resolve_local_single_file(str(adapter)) is None
     adapter2 = tmp_path / "z-image-lora"
     adapter2.mkdir()
-    (adapter2 / "adapter_model.safetensors").write_bytes(b"w")
+    write_whole(adapter2 / "adapter_model.safetensors")
     assert resolve_local_single_file(str(adapter2)) is None
 
 
@@ -2486,7 +2511,7 @@ def test_failed_load_rolls_back_eager_patches(fake_runtime, tmp_path, monkeypatc
     from core.inference import diffusion as diff_mod
     from core.inference import diffusion_eager_patches as ep
 
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     ep.uninstall_patches()
 
     def _boom(*_a, **_k):
@@ -2507,14 +2532,14 @@ def test_failed_load_rolls_back_eager_patches(fake_runtime, tmp_path, monkeypatc
 
 
 def test_cpu_offload_ignored_off_cuda(fake_runtime, tmp_path):
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend = DiffusionBackend()
     status = _load_into(backend, tmp_path, cpu_offload = True)
     assert status["cpu_offload"] is False
 
 
 def test_low_vram_ignored_off_cuda(fake_runtime, tmp_path):
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend = DiffusionBackend()
     status = _load_into(backend, tmp_path, memory_mode = "low_vram")
     assert status["cpu_offload"] is False
@@ -2527,7 +2552,7 @@ def test_generate_without_load_raises(fake_runtime):
 
 
 def test_failed_load_restores_backend_flags(fake_runtime, tmp_path, monkeypatch):
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend = DiffusionBackend()
 
     restored: list = []
@@ -2742,10 +2767,10 @@ def _load_ideogram(backend, tmp_path):
 
 def test_ideogram_rejects_single_file_and_gguf_kinds(fake_runtime, tmp_path):
     backend = DiffusionBackend()
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     with pytest.raises(ValueError, match = "full diffusers pipeline"):
         _load_into(backend, tmp_path, base_repo = None, family_override = "ideogram-4")
-    (tmp_path / "model.safetensors").write_bytes(b"x")
+    write_whole(tmp_path / "model.safetensors")
     with pytest.raises(ValueError, match = "full diffusers pipeline"):
         _load_into(
             backend,
@@ -2793,7 +2818,7 @@ def test_generate_lumina2_passes_cfg_trunc_ratio(fake_runtime, tmp_path):
 
 def test_generate_other_family_never_passes_cfg_trunc_ratio(fake_runtime, tmp_path):
     backend = DiffusionBackend()
-    (tmp_path / "model.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "model.gguf")
     _load_into(backend, tmp_path)
     backend.generate(prompt = "a sloth", steps = 9, guidance = 0.0)
     call = backend._state.pipe.last_kwargs
@@ -3066,7 +3091,7 @@ def test_unload_cancels_pipeline_construction(
     from core.inference import diffusion as diff_mod
     from core.inference import diffusion_eager_patches as ep
 
-    (tmp_path / "model.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "model.gguf")
     ep.uninstall_patches()
     backend = DiffusionBackend()
     entered, release = threading.Event(), threading.Event()
@@ -3414,7 +3439,7 @@ def test_eager_encoder_cancellation_stops_pipeline_build(
     live = weakref.WeakSet()
     _write_pipeline(tmp_path)
     filename = "model.gguf" if kind == "gguf" else "model.safetensors"
-    (tmp_path / filename).write_bytes(b"weights")
+    write_whole(tmp_path / filename)
     sys.modules["diffusers"].HiDreamImagePipeline = _FakePipeline
     sys.modules["diffusers"].HiDreamImageTransformer2DModel = _FakeTransformer
 
@@ -3565,7 +3590,7 @@ def test_begin_load_remembers_an_eject_during_preflight(fake_runtime, tmp_path, 
     backend = DiffusionBackend()
     entered, release, dispatched = threading.Event(), threading.Event(), threading.Event()
     errors = []
-    (tmp_path / "model.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "model.gguf")
     monkeypatch.setattr(backend, "_run_load", lambda **kwargs: dispatched.set())
 
     def load():
@@ -3621,7 +3646,7 @@ def test_begin_load_remembers_an_eject_during_preflight(fake_runtime, tmp_path, 
 @pytest.mark.parametrize("load_method", ["begin_load", "load_pipeline"])
 def test_replacement_load_waits_for_every_unload(fake_runtime, tmp_path, monkeypatch, load_method):
     backend = DiffusionBackend()
-    (tmp_path / "model.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "model.gguf")
     parked = [threading.Event(), threading.Event()]
     release = [threading.Event(), threading.Event()]
     real_lock = backend._lock
@@ -3708,7 +3733,7 @@ def test_replacement_load_waits_for_every_unload(fake_runtime, tmp_path, monkeyp
 def test_prefetch_aborts_when_cancelled(tmp_path):
     backend = DiffusionBackend()
     backend._cancel_event.set()
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     with pytest.raises(RuntimeError, match = "Cancelled"):
         backend._prefetch_files(
             str(tmp_path),
@@ -3745,7 +3770,7 @@ def test_each_load_owns_its_cancel_event(fake_runtime, monkeypatch, tmp_path):
     assert second is not first, "each load needs its own event, not a clear() of the shared one"
     assert not second.is_set()
     assert first.is_set(), "the superseded worker's event must stay set"
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     with pytest.raises(RuntimeError, match = "Cancelled"):
         backend._prefetch_files(
             str(tmp_path),
@@ -3775,7 +3800,7 @@ def test_prefetch_downloads_gguf_and_base(monkeypatch, tmp_path):
     assert ("base/repo", "vae/x.safetensors") in calls
     assert ("base/repo", "text_encoder/y.safetensors") in calls
     calls.clear()
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend._prefetch_files(str(tmp_path), "model.gguf", "base/repo", ["vae/x.safetensors"], None)
     assert all(repo != str(tmp_path) for repo, _ in calls)
     assert ("base/repo", "vae/x.safetensors") in calls
@@ -3820,7 +3845,7 @@ def test_single_file_load_reads_config_and_companions_from_the_mirror(
     diffusers.FluxPipeline = _FakePipeline
     diffusers.FluxTransformer2DModel = _FakeTransformer
     _no_cache(monkeypatch)
-    (tmp_path / "model.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "model.gguf")
 
     status = DiffusionBackend().load_pipeline(
         str(tmp_path),
@@ -4035,7 +4060,7 @@ def test_load_promotes_fp16_to_fp32_for_zimage_only(fake_runtime, monkeypatch, t
     torch = sys.modules["torch"]
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True, raising = False)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda: (7, 5), raising = False)
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
 
     monkeypatch.setattr(guard, "_recipe_supported", lambda fam, recipe: True)
     kept = DiffusionBackend().load_pipeline(
@@ -4241,7 +4266,7 @@ def test_validate_load_request(tmp_path):
         backend.validate_load_request(
             str(tmp_path), gguf_filename = "missing.gguf", family_override = "z-image"
         )
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     assert (
         backend.validate_load_request(
             str(tmp_path), gguf_filename = "m.gguf", family_override = "z-image"
@@ -4293,7 +4318,7 @@ def test_replacement_load_waits_for_inflight_generation(fake_runtime, tmp_path):
     gt.start()
     assert started.wait(5)
 
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     load_done = threading.Event()
 
     def _load():
@@ -4315,7 +4340,7 @@ def test_replacement_load_waits_for_inflight_generation(fake_runtime, tmp_path):
 
 
 def test_load_reports_memory_plan_fields_on_cpu(fake_runtime, tmp_path):
-    (tmp_path / "m.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "m.gguf")
     backend = DiffusionBackend()
     status = _load_m(backend, tmp_path)
     assert status["offload_policy"] == "none"
@@ -4364,7 +4389,7 @@ def _fake_zimage_hub(monkeypatch):
 
 
 def _cuda_backend(tmp_path, monkeypatch):
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     backend = DiffusionBackend()
     _force_cuda_target(backend, monkeypatch)
     return backend
@@ -4430,7 +4455,7 @@ def test_load_explicit_cpu_offload_engages_model_offload_on_cuda(
 def test_load_speed_mode_gguf_auto_defaults_and_explicit(
     fake_runtime, tmp_path, allow_precision_fallback
 ):
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     backend = DiffusionBackend()
     status = _load_m(backend, tmp_path)
     assert status["speed_mode"] == "default"
@@ -4505,7 +4530,7 @@ def test_dense_build_cancellation_boundaries(fake_runtime, tmp_path, monkeypatch
     backend = DiffusionBackend()
     _stub_dense_quant(monkeypatch, scheme = "int8")
     monkeypatch.setattr(backend, "_dense_transformer_resident_bytes", lambda *a, **k: 0)
-    (tmp_path / "model.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "model.gguf")
     entered, release = threading.Event(), threading.Event()
     calls, outcome = [], {}
     live = weakref.WeakSet()
@@ -4609,7 +4634,7 @@ def test_default_load_autos_dense_gate_and_falls_back(fake_runtime, tmp_path, mo
         return False
 
     monkeypatch.setattr(dmod, "dense_transformer_supported", _supported)
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     backend = DiffusionBackend()
     status = _load_m(backend, tmp_path)
     assert consulted["n"] >= 1
@@ -4625,7 +4650,7 @@ def test_explicit_off_load_skips_dense_quant_path(fake_runtime, tmp_path, monkey
         "dense_transformer_supported",
         lambda *a, **k: pytest.fail("dense path must not run with an explicit off"),
     )
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     backend = DiffusionBackend()
     status = _load_m(backend, tmp_path, transformer_quant = "none")
     assert status["transformer_quant"] is None
@@ -4640,7 +4665,7 @@ def test_speed_off_load_suppresses_auto_dtype_quant(fake_runtime, tmp_path, monk
         "dense_transformer_supported",
         lambda *a, **k: pytest.fail("dense path must not run under an explicit Speed=off"),
     )
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     backend = DiffusionBackend()
     status = _load_m(backend, tmp_path, speed_mode = "off")
     assert status["transformer_quant"] is None
@@ -4652,7 +4677,7 @@ def test_transformer_quant_dense_path_engaged(fake_runtime, tmp_path, monkeypatc
     backend = DiffusionBackend()
     _force_cuda_target(backend, monkeypatch)
     calls = _stub_dense_quant(monkeypatch, scheme = "fp8")
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     status = _load_m(backend, tmp_path, transformer_quant = "fp8")
     assert status["transformer_quant"] == "fp8"
     # A quantized transformer runs far slower eager, so an unset speed_mode becomes default.
@@ -4695,7 +4720,7 @@ def test_transformer_quant_prequant_path_engaged(fake_runtime, tmp_path, monkeyp
         "quantize_transformer",
         lambda *a, **k: pytest.fail("quantize_transformer must not run on the prequant path"),
     )
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     status = backend.load_pipeline(
         str(tmp_path),
         gguf_filename = "m.gguf",
@@ -4719,7 +4744,7 @@ def test_transformer_quant_prequant_load_fails_falls_back_to_dense(
     calls = _stub_dense_quant(monkeypatch, scheme = "fp8")
     monkeypatch.setattr(dmod, "resolve_prequant_source", lambda fam, scheme, **kw: object())
     monkeypatch.setattr(dmod, "load_prequantized_transformer", lambda *a, **k: None)
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     status = _load_m(backend, tmp_path, transformer_quant = "fp8")
     assert status["transformer_quant"] == "fp8"
     assert calls["from_pretrained"] == 1 and calls["quantize"] == 1
@@ -4737,7 +4762,7 @@ def test_prequant_failure_never_pulls_unprefetched_dense_shards(
     calls = _stub_dense_quant(monkeypatch, scheme = "fp8")
     monkeypatch.setattr(dmod, "resolve_prequant_source", lambda fam, scheme, **kw: object())
     monkeypatch.setattr(dmod, "load_prequantized_transformer", lambda *a, **k: None)
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     status = _load_m(backend, tmp_path, transformer_quant = "fp8", _transformer_prefetched = False)
     assert calls["from_pretrained"] == 0
     assert calls["quantize"] == 0
@@ -5164,7 +5189,7 @@ def test_declined_explicit_precision_reports_the_ask_and_the_outcome(
 ):
     backend = DiffusionBackend()
     _stub_declining_dense_quant(backend, monkeypatch)
-    (tmp_path / "z-image-turbo-Q4_K_M.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "z-image-turbo-Q4_K_M.gguf")
     status = _load_into(
         backend,
         tmp_path,
@@ -5187,7 +5212,7 @@ def test_auto_precision_still_falls_back_silently(fake_runtime, tmp_path, monkey
     backend = DiffusionBackend()
     _force_cuda_target(backend, monkeypatch)
     monkeypatch.setattr(dmod, "dense_transformer_supported", lambda target: False)
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     status = _load_m(backend, tmp_path)
     assert status["loaded"] is True
     assert status["transformer_quant"] is None
@@ -5203,7 +5228,7 @@ def test_explicit_transformer_quant_refuses_instead_of_loading_the_gguf(
 ):
     backend = DiffusionBackend()
     _stub_declining_dense_quant(backend, monkeypatch)
-    (tmp_path / "z-image-turbo-Q4_K_M.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "z-image-turbo-Q4_K_M.gguf")
     with pytest.raises(RuntimeError) as excinfo:
         _load_into(
             backend,
@@ -5221,7 +5246,7 @@ def test_explicit_transformer_quant_refuses_instead_of_loading_the_gguf(
 
 
 def test_explicit_off_is_honored_not_reported_as_a_fallback(fake_runtime, tmp_path, monkeypatch):
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     status = DiffusionBackend().load_pipeline(
         str(tmp_path),
         gguf_filename = "m.gguf",
@@ -5236,7 +5261,7 @@ def test_explicit_off_is_honored_not_reported_as_a_fallback(fake_runtime, tmp_pa
 def test_begin_load_refuses_an_explicit_precision_this_host_cannot_run(
     fake_runtime, tmp_path, monkeypatch
 ):
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     backend = DiffusionBackend()
     with pytest.raises(RuntimeError) as excinfo:
         backend.begin_load(
@@ -5283,7 +5308,7 @@ def test_a_refusal_caused_by_a_broken_torchao_says_so_instead_of_blaming_the_gpu
 def test_begin_load_refuses_an_explicit_text_encoder_quant_this_host_cannot_run(
     fake_runtime, tmp_path, monkeypatch
 ):
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     with pytest.raises(RuntimeError, match = "text_encoder_quant='fp8' could not be used"):
         DiffusionBackend().begin_load(
             str(tmp_path),
@@ -5297,7 +5322,7 @@ def test_begin_load_refuses_an_explicit_text_encoder_quant_this_host_cannot_run(
 def test_explicit_text_encoder_quant_refuses_when_nothing_engaged(
     fake_runtime, tmp_path, monkeypatch
 ):
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     with pytest.raises(RuntimeError) as excinfo:
         DiffusionBackend().load_pipeline(
             str(tmp_path),
@@ -5312,7 +5337,7 @@ def test_explicit_text_encoder_quant_refuses_a_partial_cast(fake_runtime, tmp_pa
     from core.inference import diffusion as dmod
     from core.inference.diffusion_precision import TEQuantOutcome
 
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     monkeypatch.setattr(
         dmod,
         "quantize_text_encoders",
@@ -5347,7 +5372,7 @@ def test_text_encoder_int8_downgrade_is_reported_not_refused(fake_runtime, tmp_p
             "fp8", "int8 has no measured keep-bf16 schedule for family 'z-image'", "fell_back"
         ),
     )
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     status = DiffusionBackend().load_pipeline(
         str(tmp_path),
         gguf_filename = "m.gguf",
@@ -5364,7 +5389,7 @@ def test_text_encoder_int8_downgrade_is_reported_not_refused(fake_runtime, tmp_p
 
 
 def test_begin_load_never_refuses_auto(fake_runtime, tmp_path, monkeypatch):
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     backend = DiffusionBackend()
 
     release = threading.Event()
@@ -5408,7 +5433,7 @@ def test_transformer_quant_falls_back_to_gguf_on_failure(
 
     monkeypatch.setattr(_FakeTransformer, "from_pretrained", _from_pretrained, raising = False)
     monkeypatch.setattr(dmod, "quantize_transformer", lambda pipe, target, **kw: None)
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     status = _load_m(backend, tmp_path, transformer_quant = "fp8")
     assert status["loaded"] is True
     assert status["transformer_quant"] is None
@@ -5429,7 +5454,7 @@ def test_transformer_quant_skipped_when_plan_offloads(
         pytest.fail("dense transformer must not load when the plan offloads")
 
     monkeypatch.setattr(_FakeTransformer, "from_pretrained", _fp_fail, raising = False)
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     status = _load_m(backend, tmp_path, transformer_quant = "fp8", memory_mode = "low_vram")
     assert status["transformer_quant"] is None
     assert status["offload_policy"] == "model"
@@ -5472,7 +5497,7 @@ def test_dense_quant_skipped_when_dense_transformer_does_not_fit(
         pytest.fail("dense transformer must not load when it won't fit resident")
 
     monkeypatch.setattr(_FakeTransformer, "from_pretrained", _fp_fail, raising = False)
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     status = _load_m(backend, tmp_path, transformer_quant = "fp8")
     assert status["transformer_quant"] is None
     assert status["offload_policy"] == "none"
@@ -5510,8 +5535,7 @@ def quantise_on_card(fake_runtime, tmp_path, monkeypatch):
         )
 
     monkeypatch.setattr(DiffusionBackend, "_plan_memory", plan)
-    with open(tmp_path / "m.gguf", "wb") as f:
-        extend_sparse(f, 3_700 << 20)
+    write_whole(tmp_path / "m.gguf", size = 3_700 << 20)
 
     def load(
         free_gib,
@@ -5649,7 +5673,7 @@ def test_dense_quant_prequant_proceeds_but_forbids_dense_fallback(
         return None, None
 
     monkeypatch.setattr(DiffusionBackend, "_load_dense_quant_pipeline", fake_dense_load)
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     _load_m(backend, tmp_path, transformer_quant = "fp8")
     assert dense_refit_ran == [True]
     assert attempted == [False]
@@ -5717,7 +5741,7 @@ def test_dense_quant_replan_sizes_an_unreachable_prequant_as_dense(
         raise RuntimeError("test: stop after reaching the fast path")
 
     monkeypatch.setattr(DiffusionBackend, "_load_dense_quant_pipeline", fake_dense_load)
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     _load_m(backend, tmp_path, transformer_quant = "fp8", _prequant_unreachable = unreachable)
     assert sized == [expected_mib]
     assert attempted == [expected_fallback]
@@ -5760,7 +5784,7 @@ def test_dense_quant_unreachable_prequant_does_not_skip_the_dense_decline(
         return None, None
 
     monkeypatch.setattr(DiffusionBackend, "_load_dense_quant_pipeline", fake_dense_load)
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     status = _load_m(backend, tmp_path, transformer_quant = "fp8", _prequant_unreachable = ("fp8",))
     assert attempted == []
     assert status["transformer_quant"] is None
@@ -5822,7 +5846,7 @@ def test_dense_quant_replan_retries_once_on_transient_free_undercount(
         raise RuntimeError("test: stop after reaching the fast path")
 
     monkeypatch.setattr(DiffusionBackend, "_load_dense_quant_pipeline", fake_dense_load)
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     _load_m(backend, tmp_path, transformer_quant = "int8")
     assert replan_calls == [True, True]
     assert attempted == [False]
@@ -5873,7 +5897,7 @@ def test_dense_quant_replan_no_retry_when_capacity_truly_short(
         )
 
     monkeypatch.setattr(DiffusionBackend, "_plan_memory", spy_plan)
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     _load_m(backend, tmp_path, transformer_quant = "int8")
     assert replan_calls == [True]
 
@@ -5918,7 +5942,7 @@ def _decline_dense_quant(backend, monkeypatch, tmp_path):
         )
 
     monkeypatch.setattr(DiffusionBackend, "_plan_memory", spy_plan)
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
 
 
 def test_declined_dense_with_baked_loras_fails_instead_of_silent_drop(
@@ -6259,7 +6283,7 @@ def test_dense_quant_unusable_prequant_path_runs_dense_refit(
     monkeypatch.setattr(
         DiffusionBackend, "_load_dense_quant_pipeline", lambda self, *a, **k: (None, None)
     )
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     backend.load_pipeline(
         str(tmp_path),
         gguf_filename = "m.gguf",
@@ -6289,7 +6313,7 @@ def test_transformer_quant_unsupported_scheme_skips_dense_download(
         pytest.fail("dense transformer must not download when the scheme is unsupported")
 
     monkeypatch.setattr(_FakeTransformer, "from_pretrained", _fp_fail, raising = False)
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     status = _load_m(backend, tmp_path, transformer_quant = "fp8")
     assert status["loaded"] is True
     assert status["transformer_quant"] is None
@@ -6491,6 +6515,130 @@ def test_auto_quant_takes_a_hosted_prequant_that_is_already_cached(
     _load_m(backend, tmp_path)
 
     assert len(_dense_calls(calls, backend)) == 1
+
+
+@pytest.mark.parametrize(
+    "repo, filename, base, replaced",
+    [
+        ("leejet/Z-Image-Turbo-GGUF", "z_image_turbo-Q4_K.gguf", "Tongyi-MAI/Z-Image-Turbo", True),
+        (
+            "RunDiffusion/Juggernaut-Z-Image",
+            "Juggernaut_Z_V1-q4_k_m.gguf",
+            "Tongyi-MAI/Z-Image",
+            False,
+        ),
+        (
+            "wikeeyang/Z-Image-Turbo-Art",
+            "Z-Image-Turbo-Art-Q4_K.gguf",
+            "Tongyi-MAI/Z-Image-Turbo",
+            False,
+        ),
+        (None, "my-finetune.gguf", "Tongyi-MAI/Z-Image-Turbo", False),
+    ],
+)
+@pytest.mark.parametrize("dense_on_disk", [False, True])
+def test_auto_never_swaps_a_fine_tuned_gguf_for_the_released_weights(
+    dense_on_disk, repo, filename, base, replaced, fake_runtime, tmp_path, monkeypatch
+):
+    _stub_hosted_prequant(monkeypatch, cached = True)
+    calls = _spy_dense_quant(monkeypatch)
+    write_whole(tmp_path / filename)
+    backend = _cuda_backend(tmp_path, monkeypatch)
+
+    status = backend.load_pipeline(
+        str(tmp_path),
+        gguf_filename = filename,
+        family_override = "z-image",
+        base_repo = base,
+        display_repo_id = repo,
+        _transformer_prefetched = dense_on_disk,
+    )
+
+    assert len(_dense_calls(calls, backend)) == int(replaced)
+    if not replaced:
+        assert status["transformer_quant"] is None
+        assert _FakeTransformer.last["path"].endswith(filename)
+        assert "may be a fine-tune" in status["resolved"]["transformer_quant"]["reason"]
+
+
+def test_an_explicit_precision_is_refused_for_a_fine_tuned_gguf(
+    fake_runtime, tmp_path, monkeypatch
+):
+    _stub_hosted_prequant(monkeypatch, cached = True)
+    calls = _spy_dense_quant(monkeypatch)
+    backend = _cuda_backend(tmp_path, monkeypatch)
+
+    with pytest.raises(RuntimeError, match = "may be a fine-tune"):
+        _load_m(backend, tmp_path, transformer_quant = "fp8", display_repo_id = "someone/Z-Image-Style")
+    assert _dense_calls(calls, backend) == []
+
+
+_TURBO = "Tongyi-MAI/Z-Image-Turbo"
+
+
+@pytest.mark.parametrize("quant", [None, "fp8"])
+@pytest.mark.parametrize(
+    "pick, hosted",
+    [
+        (dict(repo_id = "leejet/Z-Image-Turbo-GGUF", gguf_filename = "z_image_turbo-Q4_K.gguf"), True),
+        (dict(repo_id = "a/Z-Image-Turbo-Art", gguf_filename = "z_image_turbo-Q4_K.gguf"), False),
+        (
+            dict(
+                repo_id = "/files",
+                display_repo_id = "a/Z-Image-Turbo-Art",
+                gguf_filename = "z_image_turbo-Q4_K.gguf",
+            ),
+            False,
+        ),
+        (
+            dict(
+                repo_id = "a/Z-Image-Turbo-Art",
+                gguf_filename = "z_image_turbo-Q4_K.gguf",
+                transformer_prequant_path = "/files/own",
+            ),
+            True,
+        ),
+    ],
+)
+def test_the_plan_counts_the_prebuilt_file_only_when_the_load_reads_it(
+    pick, hosted, quant, fake_runtime, tmp_path, monkeypatch
+):
+    _stub_hosted_prequant(monkeypatch, cached = True)
+    backend = _cuda_backend(tmp_path, monkeypatch)
+    entry = ("unsloth/Z-Image-Turbo-FP8", "z.safetensors", 7)
+    monkeypatch.setattr(backend, "_prequant_source_hub_entry", lambda *a, **k: entry)
+    fam = detect_family("z-image")
+    kwargs = {**pick, "base_repo": _TURBO, "transformer_quant": quant}
+    got = backend._dit_prequant_plan_source(fam, "gguf", None, kwargs)
+    assert got == (entry if hosted else None)
+
+
+def test_a_fixed_precision_for_a_fine_tune_is_refused_before_the_load(
+    fake_runtime, tmp_path, monkeypatch
+):
+    backend = _cuda_backend(tmp_path, monkeypatch)
+    monkeypatch.setattr(backend, "_assert_precision_for_target", lambda *a, **k: None)
+
+    def check(
+        repo,
+        quant = "fp8",
+        **kwargs,
+    ):
+        backend.assert_precision_available(
+            detect_family("z-image"),
+            model_kind = "gguf",
+            transformer_quant = quant,
+            repo_id = repo,
+            base_repo = _TURBO,
+            gguf_filename = "z_image_turbo-Q4_K.gguf",
+            **kwargs,
+        )
+
+    check("leejet/Z-Image-Turbo-GGUF")
+    check("a/Z-Image-Turbo-Art", quant = None)
+    check("a/Z-Image-Turbo-Art", transformer_prequant_path = "/files/own")
+    with pytest.raises(RuntimeError, match = "may be a fine-tune"):
+        check("a/Z-Image-Turbo-Art")
 
 
 @pytest.mark.parametrize("loras", [[("adapter", 0.0)], [("a", 0.0), ("b", 0.0)]])
@@ -6829,7 +6977,7 @@ def test_the_plan_and_the_load_agree_on_a_cached_prequant(fake_runtime, tmp_path
     backend = DiffusionBackend()
     _force_cuda_target(backend, monkeypatch)
     fam = detect_family("unsloth/Z-Image-Turbo-GGUF")
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
 
     assert backend._dense_quant_prefetch_needed(fam, {"base_repo": "Tongyi-MAI/Z-Image-Turbo"}) is (
         False
@@ -6960,7 +7108,7 @@ def test_dense_transformer_cached_survives_an_unreadable_cache(fake_runtime, mon
 
 def test_status_names_the_gguf_quant_that_actually_ran(fake_runtime, tmp_path):
     backend = DiffusionBackend()
-    (tmp_path / "z-image-turbo-Q8_0.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "z-image-turbo-Q8_0.gguf")
     _load_into(backend, tmp_path, gguf_filename = "z-image-turbo-Q8_0.gguf", base_repo = None)
     status = backend.status()
     assert status["model_kind"] == "gguf"
@@ -6975,7 +7123,7 @@ def test_status_reports_the_dense_build_when_it_replaced_the_gguf(
     backend = DiffusionBackend()
     _force_cuda_target(backend, monkeypatch)
     _stub_dense_quant(monkeypatch, scheme = "fp8")
-    (tmp_path / "z-image-turbo-Q8_0.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "z-image-turbo-Q8_0.gguf")
     status = _load_into(
         backend,
         tmp_path,
@@ -7033,7 +7181,7 @@ def test_status_reports_the_load_time_baked_loras(fake_runtime, tmp_path):
 
     assert DiffusionBackend().status()["baked_loras"] == []
     backend = DiffusionBackend()
-    (tmp_path / "z-image-turbo-Q8_0.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "z-image-turbo-Q8_0.gguf")
     _load_into(backend, tmp_path, gguf_filename = "z-image-turbo-Q8_0.gguf", base_repo = None)
     assert backend.status()["baked_loras"] == []
     pipe = backend._state.pipe
@@ -7596,7 +7744,7 @@ def test_dense_fit_check_runs_for_a_base_the_live_cache_root_does_not_hold(
     monkeypatch.setattr(
         DiffusionBackend, "_load_dense_quant_pipeline", lambda self, *a, **k: (None, None)
     )
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     _load_m(
         backend, tmp_path, transformer_quant = "fp8", _base_local_dir = str(shards) if staged else None
     )
@@ -9889,7 +10037,7 @@ def test_a_model_switch_during_the_pass_after_a_load_goes_through(
     pass_after_load, tmp_path, load_method
 ):
     p, errors = pass_after_load, []
-    (tmp_path / "next.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "next.gguf")
 
     def switch():
         try:
@@ -10847,7 +10995,7 @@ def test_the_offload_retry_runs_when_the_auto_winner_had_no_candidate_at_all(
         raise RuntimeError("test: stop after reaching the fast path")
 
     monkeypatch.setattr(DiffusionBackend, "_load_dense_quant_pipeline", fake_dense_load)
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     _load_into(
         backend,
         tmp_path,
@@ -10913,7 +11061,7 @@ def test_the_resident_retry_runs_when_the_dense_shards_were_never_staged(
         raise RuntimeError("test: stop after reaching the fast path")
 
     monkeypatch.setattr(DiffusionBackend, "_load_dense_quant_pipeline", fake_dense_load)
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     _load_into(
         backend,
         tmp_path,
@@ -10979,7 +11127,7 @@ def test_the_resident_retry_declines_a_rung_that_does_not_plan_resident(
         "_load_dense_quant_pipeline",
         lambda self, *a, **k: attempted.append(True),
     )
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     _load_into(
         backend,
         tmp_path,
@@ -11472,7 +11620,7 @@ def _oversized_gguf(
     *,
     resident_mib = 24 * 1024,
 ):
-    (tmp_path / "model.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "model.gguf")
     monkeypatch.setattr(
         "core.inference.diffusion.settled_snapshot_device_memory", _unified_snapshot(total_gib)
     )
@@ -11511,7 +11659,7 @@ def test_unified_memory_image_refusal_is_overridable(fake_runtime, monkeypatch, 
 def test_discrete_vram_image_load_is_unaffected_by_the_refusal(fake_runtime, monkeypatch, tmp_path):
     from core.inference.diffusion_memory import DeviceMemory
 
-    (tmp_path / "model.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "model.gguf")
     monkeypatch.setattr(
         "core.inference.diffusion.settled_snapshot_device_memory",
         lambda target: DeviceMemory("cuda", "cuda", "discrete_vram", 13_107, 16_384),
@@ -11606,7 +11754,7 @@ def test_a_cached_lower_rung_survives_the_unstaged_decline(fake_runtime, tmp_pat
         )
         backend = DiffusionBackend()
         _force_cuda_target(backend, monkeypatch)
-        (tmp_path / "m.gguf").write_bytes(b"x")
+        write_whole(tmp_path / "m.gguf")
         status = _load_m(backend, tmp_path, _transformer_prefetched = False)
         return str(status.get("resolved", {}).get("transformer_quant", {}).get("reason") or "")
 
@@ -12339,7 +12487,7 @@ def test_dense_quant_candidate_replan_prices_the_streamed_encoder_tier(
             RuntimeError("test: stop after reaching the fast path")
         ),
     )
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     with pytest.raises(RuntimeError, match = "transformer_quant='int8'"):
         _load_m(backend, tmp_path, transformer_quant = "int8")
     assert seen and all(value == 7_629 for value in seen)
@@ -12396,7 +12544,7 @@ def test_cancel_generate_stops_every_workflow(
 ):
     from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
 
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend = _loaded_backend(tmp_path)
 
     record = {
@@ -12442,7 +12590,7 @@ def test_cancel_generate_stops_every_workflow(
 
 
 def test_cancel_generate_lands_at_the_next_step_boundary(fake_runtime, tmp_path, monkeypatch):
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend = _loaded_backend(tmp_path)
 
     seen: list[int] = []
@@ -12476,7 +12624,7 @@ def test_cancel_generate_stops_a_denoise_the_device_has_not_caught_up_with(
 ):
     from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
 
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend = _loaded_backend(tmp_path)
 
     class _UnfinishedStep:
@@ -12527,7 +12675,7 @@ def test_cancel_generate_during_the_post_denoise_save_still_cancels(
 ):
     from core.inference import diffusion_compile_cache as compile_cache
 
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend = _loaded_backend(tmp_path)
 
     def _save(ctx, logger = None):
@@ -12543,7 +12691,7 @@ def test_a_completed_generation_stops_advertising_itself_as_cancellable(
     fake_runtime, tmp_path, monkeypatch
 ):
     # Final check and deregistration share cancel_generate's lock, so Stop cannot answer true then lose.
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend = _loaded_backend(tmp_path)
 
     from core.inference import diffusion as diffusion_module
@@ -12768,7 +12916,7 @@ def test_an_offload_memory_request_is_not_reported_as_unstaged_shards(
         _stub_hosted_prequant(monkeypatch, cached = True)
         backend = DiffusionBackend()
         _force_cuda_target(backend, monkeypatch)
-        (tmp_path / "m.gguf").write_bytes(b"x")
+        write_whole(tmp_path / "m.gguf")
         status = _load_m(backend, tmp_path, _transformer_prefetched = False, **request)
         reason = str(status.get("resolved", {}).get("transformer_quant", {}).get("reason") or "")
         assert marker not in reason, request
@@ -12782,7 +12930,7 @@ def test_an_unsupported_host_is_not_told_its_shards_are_unstaged(
     _stub_hosted_prequant(monkeypatch, cached = True)
     _stub_dense_candidate(monkeypatch, prequant = False)
     monkeypatch.setattr(dmod, "dense_transformer_supported", lambda target: False)
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
 
     backend = DiffusionBackend()
     _force_cuda_target(backend, monkeypatch)
@@ -13608,7 +13756,12 @@ def test_a_prequant_repo_missing_its_artifact_marks_the_plan_incomplete(monkeypa
         SimpleNamespace(name = "flux.2-klein"),
         "gguf",
         None,
-        {"transformer_quant": "fp8"},
+        {
+            "transformer_quant": "fp8",
+            "repo_id": "unsloth/FLUX.2-klein-4B-GGUF",
+            "gguf_filename": "flux-2-klein-4b-Q4_K_M.gguf",
+            "base_repo": "black-forest-labs/FLUX.2-klein-4B",
+        },
         failures,
     )
 
@@ -13750,7 +13903,7 @@ def test_a_gguf_nvfp4_load_whose_checkpoint_the_hub_refuses_installs_no_flashinf
     installs, listed = _nvfp4_install_probe(
         monkeypatch, refusal = _hub_refusal(RepositoryNotFoundError)
     )
-    (tmp_path / "model.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "model.gguf")
     with pytest.raises(_StopAfterInstallGate):
         DiffusionBackend().load_pipeline(
             str(tmp_path),
@@ -15220,8 +15373,8 @@ def _gguf_offload_swap_setup(
 
     from core.inference import diffusion as dmod
 
-    (tmp_path / _Q4).write_bytes(b"x")
-    (tmp_path / "m-Q8_0.gguf").write_bytes(b"x")
+    write_whole(tmp_path / _Q4)
+    write_whole(tmp_path / "m-Q8_0.gguf")
     backend = DiffusionBackend()
     _force_cuda_target(backend, monkeypatch)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_GGUF_OFFLOAD_PREQUANT", raising = False)

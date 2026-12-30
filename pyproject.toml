@@ -194,9 +194,8 @@ studio = [
     "av>=12.3.0",
     # No win_arm64 wheel or sdist; RAG treats a missing sqlite_vec as unavailable.
     "sqlite-vec==0.1.9 ; sys_platform != 'win32' or platform_machine != 'ARM64'",
-    # Mirrors studio.txt: pymupdf publishes a win_arm64 wheel only for 1.28.2.
-    "pymupdf==1.27.2.3 ; sys_platform != 'win32' or platform_machine != 'ARM64'",
-    "pymupdf==1.28.2 ; sys_platform == 'win32' and platform_machine == 'ARM64'",
+    # Mirrors studio.txt.
+    "pymupdf==1.28.2",
     "pymupdf4llm==0.3.4",
     "fonttools>=4.22",
     "python-docx==1.2.0",
@@ -224,7 +223,7 @@ triton = [
 ]
 
 huggingfacenotorch = [
-    "unsloth_zoo>=2026.12.14",
+    "unsloth_zoo>=2026.12.15",
     "wheel>=0.42.0",
     "packaging",
     "numpy",
@@ -269,7 +268,7 @@ audio-torch280 = [
 ]
 huggingface = [
     "unsloth[huggingfacenotorch]",
-    "unsloth_zoo>=2026.12.14",
+    "unsloth_zoo>=2026.12.15",
     "torchvision",
     "unsloth[triton]",
 ]
@@ -1059,7 +1058,7 @@ colab-ampere-torch220 = [
     "flash-attn>=2.6.3 ; ('linux' in sys_platform)",
 ]
 colab-new = [
-    "unsloth_zoo>=2026.12.14",
+    "unsloth_zoo>=2026.12.15",
     "packaging",
     "transformers>=4.52.4,!=4.53.0,!=4.54.0,!=4.55.0,!=4.55.1,!=4.57.0,!=4.57.4,!=4.57.5,!=5.0.0,!=5.1.0,<=5.27.1",
     "datasets>=3.4.1,!=4.0.*,!=4.1.0,!=4.4.*,!=4.5.0,<=5.2.0",
