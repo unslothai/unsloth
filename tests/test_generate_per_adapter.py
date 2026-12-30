@@ -330,22 +330,29 @@ def test_split_only_where_it_is_faster(model, monkeypatch):
     class Linear8bitLt(torch.nn.Linear):
         pass
 
-    card, ids = torch.nn.Linear(1, 1), batch(3)["input_ids"]
-    on_card = types.SimpleNamespace(device = torch.device("cuda"), shape = (3, 9))
-    card.parameters = lambda recurse: iter([on_card])
+    ids = batch(3)["input_ids"]
+    on_card = types.SimpleNamespace(device = torch.device("cuda"), shape = (3, 9), nbytes = 1e9)
+
+    def layer(nbytes, cls = torch.nn.Linear):
+        weight = types.SimpleNamespace(device = torch.device("cuda"), nbytes = nbytes)
+        module = cls(1, 1)
+        module.parameters = lambda recurse: iter([weight])
+        return module
 
     def most(
-        layer,
+        layers,
         ids,
         tokens = 32,
     ):
-        return most_adapters(model, [layer], ids, (), dict(max_new_tokens = tokens))
+        return most_adapters(model, layers, ids, (), dict(max_new_tokens = tokens))
 
-    assert most(card, on_card) == 8
-    assert most(card, on_card, tokens = 8) == 4
-    assert most(card, on_card, tokens = 7) == 1
+    card = [layer(1e9), layer(1.5e9)]
+    assert [most(card, on_card, n) for n in (4, 7, 8, 16, 32, 99)] == [1, 1, 2, 4, 8, 8]
+    # A large model is read once per adapter and step.
+    large = [layer(2e9), layer(1.5e9)]
+    assert [most(large, on_card, n) for n in (8, 15, 16, 32, 99)] == [1, 1, 2, 4, 4]
     assert most(card, ids) == 1
-    assert most(torch.nn.Linear(1, 1), on_card) == 1  # a layer kept in host memory
-    assert most(Linear8bitLt(1, 1), on_card) == 0
+    assert most([torch.nn.Linear(1, 1)], on_card) == 1  # a layer kept in host memory
+    assert most([layer(1e9, Linear8bitLt)], on_card) == 0
     monkeypatch.setattr(torch.version, "hip", "7.1")
     assert most(card, on_card) == 1  # not timed on a Radeon yet

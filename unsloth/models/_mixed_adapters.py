@@ -14,7 +14,8 @@ import torch
 __all__ = ["patch_peft_mixed_batches"]
 
 # A mixed decode step costs PEFT's per-row routing in every LoRA layer, a split one a fast step per adapter.
-MAX_SPLIT, MIN_NEW_TOKENS = 8, 8
+# Every split step reads the whole model, so a large one wins with fewer adapters: (adapters, new tokens for each).
+SMALL_MODEL, LARGE_MODEL, LARGE_BYTES = (8, 4), (4, 8), 3e9
 STATS = {"split": 0, "mixed": 0}
 _ROW_INPUTS = ("input_ids", "inputs", "attention_mask", "token_type_ids")
 _OTHER_INPUTS = ("generation_config", "tokenizer", "logits_to_keep", "num_logits_to_keep")
@@ -97,19 +98,20 @@ def _most_adapters(model, layers, ids, args, kwargs):
     from ._decode_promote import _live_swap
     from ._lora_fold_generate import requested_new_tokens
 
-    tokens = requested_new_tokens(model, args, kwargs)
-    weights = [next(base.parameters(recurse = False), None) for base in layers]
     if any(type(base).__name__ == "Linear8bitLt" for base in layers):
         return 0  # an LLM.int8 step costs more than the routing
+    weights = [next(base.parameters(recurse = False), None) for base in layers]
+    weights = [weight for weight in weights if weight is not None]
     if (
         ids.device.type != "cuda"
         or torch.version.hip is not None  # not timed on a Radeon yet
         or _live_swap(model) is not None  # each call would bring the layers in again
-        or any(weight is not None and weight.device.type != "cuda" for weight in weights)
-        or tokens < MIN_NEW_TOKENS
+        or any(weight.device.type != "cuda" for weight in weights)
     ):
         return 1
-    return min(MAX_SPLIT, tokens // 2)  # the start of a call costs about two mixed steps
+    large = sum(weight.nbytes for weight in weights) > LARGE_BYTES
+    most, tokens_each = LARGE_MODEL if large else SMALL_MODEL
+    return max(1, min(most, requested_new_tokens(model, args, kwargs) // tokens_each))
 
 
 def _rows_per_adapter(model, args, kwargs):
