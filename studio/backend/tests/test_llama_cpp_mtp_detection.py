@@ -2672,16 +2672,17 @@ def test_a_sub3b_embedded_head_runs_only_where_the_plan_kept_it(monkeypatch, kee
         gpus = True,
         binary = "/fake/llama-server",
         mtp_draft_path = None,
-        small_mtp_keeps = keeps,
+        small_mtp_n_max = 1 if keeps else None,
         auto_ngram_match = 64 if keeps else None,
     )
     parsed = _flags_dict(flags)
     assert parsed.get("--spec-type") == ("ngram-mod,draft-mtp" if keeps else "ngram-mod")
-    assert parsed.get("--spec-draft-n-max") == ("2" if keeps else None)
+    assert parsed.get("--spec-draft-n-max") == ("1" if keeps else None)
     assert backend.speculative_type == ("draft-mtp" if keeps else "ngram-mod")
     assert "--model-draft" not in parsed
 
 
+SMALL = "unsloth/Qwen3.5-2B-MTP-GGUF"
 _ARC, _GEFORCE = "Intel(R) Arc(tm) A770 Graphics", "NVIDIA GeForce RTX 3060"
 
 
@@ -2712,33 +2713,45 @@ def test_small_models_draft_with_their_head_on_rocm(monkeypatch, card, names, pa
     monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda binary = None: card)
     monkeypatch.setattr(backend, "_integrated_cuda_unified_memory", lambda: False)
     _vulkan_devices(monkeypatch, names)
-    assert backend._small_mtp_pays("/fake/llama-server") is pays
-    assert not backend._small_mtp_pays("/fake/llama-server", gpus = False)  # the processor
+    assert backend._small_mtp_pays(SMALL, "/fake/llama-server") is pays
+    assert not backend._small_mtp_pays(SMALL, "/fake/llama-server", gpus = False)  # the processor
     # A llama.cpp whose head reads whole prompts, or cannot copy beside the n-gram drafter.
     for name in tuple(reads):
         reads.remove(name)
-        assert not backend._small_mtp_pays("/fake/llama-server")
+        assert not backend._small_mtp_pays(SMALL, "/fake/llama-server")
         reads.add(name)
     if card == "unified":  # an NVIDIA chip with shared memory stays as it is
         monkeypatch.setattr(backend, "_integrated_cuda_unified_memory", lambda: True)
-        assert not backend._small_mtp_pays("/fake/llama-server")
+        assert not backend._small_mtp_pays(SMALL, "/fake/llama-server")
         monkeypatch.setattr(backend, "_integrated_cuda_unified_memory", lambda: False)
     monkeypatch.setenv("UNSLOTH_SMALL_MODEL_MTP", "0")
-    assert not backend._small_mtp_pays("/fake/llama-server")
+    assert not backend._small_mtp_pays(SMALL, "/fake/llama-server")
 
 
 @pytest.mark.parametrize(
-    "name, rows, extend",
+    "name, card, nvidia_soc, run",
     [
-        ("unsloth/Qwen3.5-0.8B-MTP-GGUF", "128", "16"),
-        ("unsloth/Qwen3.5-2B-MTP-GGUF", "192", "0"),
-        ("/exports/Qwen3.5-2B-Q8_0.gguf", "192", "0"),
-        (None, "128", "16"),
+        ("unsloth/Qwen3.5-0.8B-MTP-GGUF", "unified", False, (2, "128", "16")),
+        (SMALL, "unified", False, (2, "192", "0")),
+        ("/exports/Qwen3.5-2B-Q8_0.gguf", "unified", False, (2, "192", "0")),
+        (None, "unified", False, (2, "128", "16")),
+        (SMALL, "unified", True, None),
+        (SMALL, "rocm", False, (1, "128", "16")),
+        ("unsloth/Qwen3.5-0.8B-MTP-GGUF", "rocm", False, None),
+        (None, "rocm", False, None),
+        (SMALL, "cuda", False, None),
     ],
 )
-def test_the_small_head_copies_as_measured(name, rows, extend):
-    env = mod._small_mtp_head_env(name)
-    assert (env["LLAMA_SPEC_LONG_ROWS"], env["LLAMA_SPEC_EXTEND"]) == (rows, extend)
+def test_the_small_head_drafts_as_measured(monkeypatch, name, card, nvidia_soc, run):
+    backend = LlamaCppBackend()
+    monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda binary = None: card)
+    monkeypatch.setattr(backend, "_integrated_cuda_unified_memory", lambda: nvidia_soc)
+    setup = backend._small_mtp_setup(name)
+    if run is None:
+        assert setup is None
+        return
+    drafts, env = setup
+    assert (drafts, env["LLAMA_SPEC_LONG_ROWS"], env["LLAMA_SPEC_EXTEND"]) == run
     assert env["LLAMA_MTP_PROMPT_TAIL"] == "512"
 
 

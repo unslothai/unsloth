@@ -3982,7 +3982,7 @@ async def get_kv_cache_estimate(
                             or _trained_drafter_sidecar(path)[1],
                             small_pays = not tensor_parallel
                             and not _small_mtp_stands_down(None)
-                            and be._small_mtp_pays(gpus = _estimate_sees_a_gpu())
+                            and be._small_mtp_pays(repo_id, gpus = _estimate_sees_a_gpu())
                             and be._small_mtp_fits(
                                 path,
                                 mmproj if projector else None,

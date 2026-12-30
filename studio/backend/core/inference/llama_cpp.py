@@ -7945,8 +7945,9 @@ def _resolve_engram_swap(
 
 # Below this, Auto drops an MTP head that is inside the model file, except where it was measured faster.
 _MTP_MIN_SIZE_B = 3.0
-# Beside the n-gram drafter the head of Qwen3.5 0.8B and 2B writes 1.30 to 1.37x as fast on a Radeon 8060S with ROCm,
-# prompts at 0.97 to 0.99x. On a T4 prompts were at 0.93 to 0.98x, on Vulkan at 0.93x, on the processor writing at 0.68x.
+# Beside the n-gram drafter the head of Qwen3.5 0.8B and 2B writes 1.30 to 1.37x as fast on a Radeon 8060S with ROCm, that
+# of the 2B 1.28x on a Radeon Pro W6800, prompts at 0.97 to 0.99x. There four chats of the 0.8B wrote at 0.85x. On a T4
+# prompts were at 0.93 to 0.98x, on Vulkan at 0.93x, on the processor writing at 0.68x.
 _SMALL_MTP_ENV = "UNSLOTH_SMALL_MODEL_MTP"
 # On a T4 cut down to 6 GB 296 MiB stayed free, 42 MiB above the point where the head would just fit the plan.
 _SMALL_MTP_FREE_MIB = 256
@@ -11984,16 +11985,9 @@ _SMALL_MTP_HEAD_ENV = {
     _SPEC_LONG_ROWS_ENV: str(_SPEC_LONG_ROWS),
     _SPEC_EXTEND_ENV: str(_SPEC_EXTEND_TOKENS),
 }
-# On ROCm four chats that copied text with the 2B lost 13% with the rows above and gained 23% with these.
+# On a Radeon 8060S four chats that copied text with the 2B lost 13% with the rows above and gained 23% with these.
 _SMALL_MTP_LARGER_SIZE_B = 1.5
-_SMALL_MTP_LARGER_ENV = {_SPEC_LONG_ROWS_ENV: "192", _SPEC_EXTEND_ENV: "0"}
-
-
-def _small_mtp_head_env(model_identifier: Optional[str]) -> dict[str, str]:
-    size = _extract_model_size_b(model_identifier) if model_identifier else None
-    if size is None or size < _SMALL_MTP_LARGER_SIZE_B:
-        return _SMALL_MTP_HEAD_ENV
-    return {**_SMALL_MTP_HEAD_ENV, **_SMALL_MTP_LARGER_ENV}
+_SMALL_MTP_LARGER_APU_ENV = {_SPEC_LONG_ROWS_ENV: "192", _SPEC_EXTEND_ENV: "0"}
 
 
 def _qwen35_mtp_head_on() -> bool:
@@ -29414,8 +29408,25 @@ class LlamaCppBackend:
             family == "unified" and self._amd_apu_wants_unified_memory()
         )
 
+    def _small_mtp_setup(
+        self,
+        model_identifier: Optional[str],
+        binary: Optional[str] = None,
+    ) -> Optional[tuple[int, dict[str, str]]]:
+        """Drafts per round and environment of a small model's head on this card; None where it was slower."""
+        size = _extract_model_size_b(model_identifier) if model_identifier else None
+        larger = size is not None and size >= _SMALL_MTP_LARGER_SIZE_B
+        backend = self._mtp_draft_gpu_backend(binary)
+        if (
+            backend == "unified" and not self._integrated_cuda_unified_memory()
+        ) or self._listed_strix_halo(binary):
+            return 2, {**_SMALL_MTP_HEAD_ENV, **(_SMALL_MTP_LARGER_APU_ENV if larger else {})}
+        # With two drafts four chats of the 2B wrote at 0.86x on a W6800, with one at 1.00x.
+        return (1, _SMALL_MTP_HEAD_ENV) if backend == "rocm" and larger else None
+
     def _small_mtp_pays(
         self,
+        model_identifier: Optional[str],
         binary: Optional[str] = None,
         *,
         gpus: bool = True,
@@ -29432,10 +29443,7 @@ class LlamaCppBackend:
             and _lib_reads_env(lib_dir, _LLAMA_COMMON_LIB_GLOBS, _SPEC_LONG_ROWS_ENV)
         ):
             return False
-        backend = self._mtp_draft_gpu_backend(binary)
-        return backend == "rocm" or (
-            backend == "unified" and not self._integrated_cuda_unified_memory()
-        )
+        return self._small_mtp_setup(model_identifier, binary) is not None
 
     def _small_mtp_fits(
         self,
@@ -51948,6 +51956,7 @@ class LlamaCppBackend:
                 _vulkan_available_ordinals: list[int] = []
                 _spec_dropped_no_vram = False
                 _small_mtp_keeps = False
+                _small_mtp_run: Optional[tuple[int, dict[str, str]]] = None
                 _draft_beside = False
                 _unused_head_bytes = 0
                 _dsv41_expert_first = False
@@ -52926,7 +52935,9 @@ class LlamaCppBackend:
                         and gpu_memory_mode != "manual"
                         and not tensor_parallel
                         and not _small_mtp_stands_down(extra_args)
-                        and self._small_mtp_pays(binary, gpus = bool(_detected_gpus))
+                        and self._small_mtp_pays(
+                            model_identifier, binary, gpus = bool(_detected_gpus)
+                        )
                         and (_launch_caps(binary) or {}).get("mtp_token")
                     ):
                         _small_mtp_n_max = _extra_args_spec_draft_n_max(extra_args)
@@ -52948,6 +52959,8 @@ class LlamaCppBackend:
                             spec_draft_cache_type,
                         )
                         _mtp_sub_3b_for_fit = not _small_mtp_keeps
+                        if _small_mtp_keeps:
+                            _small_mtp_run = self._small_mtp_setup(model_identifier, binary)
                     # Inherited spec env reaches the child only when extras own --spec-type.
                     _spec_env: Mapping[str, str] = _child_spec_env(extra_args)
                     # Extras can run MTP even when Unsloth suppresses its own emission.
@@ -53108,6 +53121,8 @@ class LlamaCppBackend:
                                 or _metal_capable_host()
                                 or self._listed_strix_halo(binary)
                             )
+                            else _small_mtp_run[0]
+                            if _small_mtp_run
                             else _mtp_default_draft_n_max(
                                 bool(_detected_gpus),
                                 (model_identifier, hf_repo, self._gguf_path),
@@ -64933,7 +64948,7 @@ class LlamaCppBackend:
                         _SPEC_LONG_ROWS_NGRAM_MATCH if _joined_head or _small_mtp_keeps else None
                     ),
                     drafter_no_vram = _spec_dropped_no_vram and not _draft_beside,
-                    small_mtp_keeps = _small_mtp_keeps,
+                    small_mtp_n_max = _small_mtp_run[0] if _small_mtp_run else None,
                     drafter_moe_spill = _spec_dropped_moe_spill,
                     embedded_mtp_partial_offload = bool(
                         _spec_canon == "auto"
@@ -66872,11 +66887,9 @@ class LlamaCppBackend:
                         "This llama.cpp build had a possible HIP graphs crash earlier this "
                         "session; set GGML_CUDA_DISABLE_GRAPHS=1."
                     )
-                if _joined_head or _small_mtp_keeps:
+                if _joined_head or _small_mtp_run:
                     for _name, _value in _shared_mtp_head_env(
-                        _joining_head_copying
-                        if _joined_head
-                        else _small_mtp_head_env(model_identifier)
+                        _joining_head_copying if _joined_head else _small_mtp_run[1]
                     ).items():
                         env.setdefault(_name, _value)
                 _hybrid_keep_checkpoints = self._apply_hybrid_keep(
@@ -72132,7 +72145,7 @@ class LlamaCppBackend:
         dflash_draft_path: Optional[str] = None,
         dflash_fit_sized: bool = True,
         drafter_no_vram: bool = False,
-        small_mtp_keeps: bool = False,
+        small_mtp_n_max: Optional[int] = None,
         drafter_moe_spill: bool = False,
         embedded_mtp_partial_offload: bool = False,
         embedded_mtp_spill_keeps: bool = False,
@@ -72184,7 +72197,7 @@ class LlamaCppBackend:
             and _mtp_size_b < _MTP_MIN_SIZE_B
             and not bool(mtp_draft_path)
             and not mtp_trained
-            and not small_mtp_keeps
+            and small_mtp_n_max is None
         )
         # Drafterless MTP would abort llama-server, so fall back.
         _mtp_drafter_missing = (
@@ -72309,6 +72322,8 @@ class LlamaCppBackend:
                 return spill_draft_n_max
             if mtp_trained and trained_steps and self._spec_drafter_kind == "mtp":
                 return trained_steps
+            if small_mtp_n_max is not None:
+                return small_mtp_n_max
             if self._spec_drafter_kind == "dflash" and (
                 gpus or _metal_capable_host() or self._listed_strix_halo(binary)
             ):

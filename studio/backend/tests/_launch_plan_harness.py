@@ -617,6 +617,7 @@ PROFILES["gfx1151_torch_pk_off"] = {
     **PROFILES["gfx1151_torch_pk"],
     "env": {"UNSLOTH_HIP_PROMPT_KERNELS": "0"},
 }
+PROFILES["gfx1151_release"] = {k: v for k, v in PROFILES["gfx1151_torch"].items() if k != "hc_lib"}
 PROFILES["gfx1151_torch_span"] = {**PROFILES["gfx1151_torch"], "ckpt_span_lib": True}
 PROFILES["gfx1151_torch_span_off"] = {
     **PROFILES["gfx1151_torch_span"],
@@ -1228,6 +1229,7 @@ def cells(full = None):
             add(group, "qwen35_2b_mtp_q4kxl", vram, 4, 32)
     add("vulkan-linux", "qwen35_2b_mtp_q4kxl", 32, 4, 32, "vk_nvidia")
     add("cpu-linux", "qwen35_2b_mtp_q4kxl", 0, 0, 32)
+    add("rocm-linux", "qwen35_2b_mtp_q4kxl", 100, 4, 128, "gfx1151_release")
     for group, model, vram, profile in two_card_cells():
         add(group, model, vram, 4, 64, profile)
     pat = os.environ.get("LAUNCH_PLAN_FILTER")

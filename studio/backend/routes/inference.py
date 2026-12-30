@@ -18336,7 +18336,9 @@ def _gguf_memory_breakdown(
             return False
 
         typed_depth = _extra_args_spec_draft_n_max(extras)
-        if not probe._small_mtp_pays(gpus = _estimate_sees_a_gpu()):
+        if not probe._small_mtp_pays(
+            getattr(config, "identifier", None), gpus = _estimate_sees_a_gpu()
+        ):
             return False
         mmproj = None if disable_vision else getattr(config, "gguf_mmproj_file", None)
         return probe._small_mtp_fits(
