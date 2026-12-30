@@ -29417,9 +29417,8 @@ class LlamaCppBackend:
         size = _extract_model_size_b(model_identifier) if model_identifier else None
         larger = size is not None and size >= _SMALL_MTP_LARGER_SIZE_B
         backend = self._mtp_draft_gpu_backend(binary)
-        if (
-            backend == "unified" and not self._integrated_cuda_unified_memory()
-        ) or self._listed_strix_halo(binary):
+        archs = self._rocm_arch_by_physical_id() if backend == "unified" else {}
+        if archs and {archs.get(i) for i in self._rocm_usable_gpu_ids(binary)} == {"gfx1151"}:
             return 2, {**_SMALL_MTP_HEAD_ENV, **(_SMALL_MTP_LARGER_APU_ENV if larger else {})}
         # With two drafts four chats of the 2B wrote at 0.86x on a W6800, with one at 1.00x.
         return (1, _SMALL_MTP_HEAD_ENV) if backend == "rocm" and larger else None

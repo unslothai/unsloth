@@ -2711,7 +2711,8 @@ def test_small_models_draft_with_their_head_on_rocm(monkeypatch, card, names, pa
     has = lambda _dir, globs, name: (globs[0].split(".")[0], name) in reads
     monkeypatch.setattr(mod, "_lib_reads_env", has)
     monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda binary = None: card)
-    monkeypatch.setattr(backend, "_integrated_cuda_unified_memory", lambda: False)
+    monkeypatch.setattr(backend, "_rocm_arch_by_physical_id", lambda: {0: "gfx1151"})
+    monkeypatch.setattr(backend, "_rocm_usable_gpu_ids", lambda binary = None: {0})
     _vulkan_devices(monkeypatch, names)
     assert backend._small_mtp_pays(SMALL, "/fake/llama-server") is pays
     assert not backend._small_mtp_pays(SMALL, "/fake/llama-server", gpus = False)  # the processor
@@ -2720,32 +2721,30 @@ def test_small_models_draft_with_their_head_on_rocm(monkeypatch, card, names, pa
         reads.remove(name)
         assert not backend._small_mtp_pays(SMALL, "/fake/llama-server")
         reads.add(name)
-    if card == "unified":  # an NVIDIA chip with shared memory stays as it is
-        monkeypatch.setattr(backend, "_integrated_cuda_unified_memory", lambda: True)
-        assert not backend._small_mtp_pays(SMALL, "/fake/llama-server")
-        monkeypatch.setattr(backend, "_integrated_cuda_unified_memory", lambda: False)
     monkeypatch.setenv("UNSLOTH_SMALL_MODEL_MTP", "0")
     assert not backend._small_mtp_pays(SMALL, "/fake/llama-server")
 
 
 @pytest.mark.parametrize(
-    "name, card, nvidia_soc, run",
+    "name, card, chip, run",
     [
-        ("unsloth/Qwen3.5-0.8B-MTP-GGUF", "unified", False, (2, "128", "16")),
-        (SMALL, "unified", False, (2, "192", "0")),
-        ("/exports/Qwen3.5-2B-Q8_0.gguf", "unified", False, (2, "192", "0")),
-        (None, "unified", False, (2, "128", "16")),
-        (SMALL, "unified", True, None),
-        (SMALL, "rocm", False, (1, "128", "16")),
-        ("unsloth/Qwen3.5-0.8B-MTP-GGUF", "rocm", False, None),
-        (None, "rocm", False, None),
-        (SMALL, "cuda", False, None),
+        ("unsloth/Qwen3.5-0.8B-MTP-GGUF", "unified", "gfx1151", (2, "128", "16")),
+        (SMALL, "unified", "gfx1151", (2, "192", "0")),
+        ("/exports/Qwen3.5-2B-Q8_0.gguf", "unified", "gfx1151", (2, "192", "0")),
+        (None, "unified", "gfx1151", (2, "128", "16")),
+        (SMALL, "unified", "gfx1150", None),  # other chips that share the RAM were not measured
+        (SMALL, "unified", None, None),  # an NVIDIA chip with shared memory
+        (SMALL, "rocm", "gfx1030", (1, "128", "16")),
+        ("unsloth/Qwen3.5-0.8B-MTP-GGUF", "rocm", "gfx1030", None),
+        (None, "rocm", "gfx1030", None),
+        (SMALL, "cuda", None, None),
     ],
 )
-def test_the_small_head_drafts_as_measured(monkeypatch, name, card, nvidia_soc, run):
+def test_the_small_head_drafts_as_measured(monkeypatch, name, card, chip, run):
     backend = LlamaCppBackend()
     monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda binary = None: card)
-    monkeypatch.setattr(backend, "_integrated_cuda_unified_memory", lambda: nvidia_soc)
+    monkeypatch.setattr(backend, "_rocm_arch_by_physical_id", lambda: {0: chip} if chip else {})
+    monkeypatch.setattr(backend, "_rocm_usable_gpu_ids", lambda binary = None: {0} if chip else set())
     setup = backend._small_mtp_setup(name)
     if run is None:
         assert setup is None
