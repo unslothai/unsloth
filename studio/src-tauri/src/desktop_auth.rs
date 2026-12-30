@@ -453,6 +453,9 @@ async fn desktop_auth_inner(
             diagnostics::record_attached_external_backend(diagnostics, backend.port);
         }
         if let Some(tokens) = tokens {
+            if let Ok(mut refused) = REFUSED_SECRET.lock() {
+                *refused = None;
+            }
             return Ok(tokens);
         }
     }
@@ -461,6 +464,72 @@ async fn desktop_auth_inner(
         "Desktop auth failed. Update or repair the managed Unsloth install, then restart Unsloth."
             .to_string(),
     )
+}
+
+#[derive(Deserialize)]
+struct PathKeyResponse {
+    key: String,
+}
+
+// Asking again with a secret the server refused would use up the sign-in attempts it allows.
+static REFUSED_SECRET: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// The key the live server checks file and folder grants with. One this process started was given
+/// `own_key`; any other is asked each time, so a restarted server is never signed for with its old key.
+pub(crate) async fn path_lease_key(
+    state: &BackendState,
+    own_key: &[u8],
+    window_port: Option<u16>,
+) -> Result<Vec<u8>, String> {
+    let started_here = |state: &BackendState| {
+        crate::process::owned_backend_snapshot(state)
+            .map(|snapshot| snapshot.is_some_and(|snapshot| !snapshot.is_adopted))
+    };
+    if started_here(state)? {
+        return Ok(own_key.to_vec());
+    }
+    let _auth_guard = DESKTOP_AUTH_LOCK.lock().await;
+    if signed_out_marker_path()?.exists() {
+        return Err("Sign in to use local files.".to_string());
+    }
+    let backend = current_backend_port(state, window_port).await?;
+    if started_here(state)? {
+        return Ok(own_key.to_vec());
+    }
+    let secret = read_secret_if_exists(&desktop_secret_path()?)?
+        .ok_or_else(|| "Sign in to use local files.".to_string())?;
+    request_path_key(backend.port, &secret).await
+}
+
+async fn request_path_key(port: u16, secret: &str) -> Result<Vec<u8>, String> {
+    let failed =
+        |reason: String| format!("The running Unsloth server did not allow local files: {reason}");
+    if REFUSED_SECRET
+        .lock()
+        .is_ok_and(|refused| refused.as_deref() == Some(secret))
+    {
+        return Err(failed("sign in again".to_string()));
+    }
+    let response = desktop_auth_client()
+        .map_err(|e| failed(e.to_string()))?
+        .post(auth_url(port, "desktop-path-key"))
+        .json(&DesktopAuthRequest {
+            secret: secret.to_string(),
+        })
+        .send()
+        .await
+        .map_err(|e| failed(e.to_string()))?;
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        if let Ok(mut refused) = REFUSED_SECRET.lock() {
+            *refused = Some(secret.to_string());
+        }
+    }
+    if !response.status().is_success() {
+        return Err(failed(response.status().to_string()));
+    }
+    let body: PathKeyResponse = response.json().await.map_err(|e| failed(e.to_string()))?;
+    crate::native_backend_lease::decode_secret(&body.key)
+        .ok_or_else(|| failed("invalid key".to_string()))
 }
 
 #[cfg(test)]
@@ -658,6 +727,94 @@ mod tests {
                     "{error}"
                 );
                 assert_eq!(foreign_logins.load(Ordering::SeqCst), 0);
+            });
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_started_elsewhere_is_asked_for_its_key_each_time() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        const NAME: &str =
+            "desktop_auth::tests::a_server_started_elsewhere_is_asked_for_its_key_each_time";
+        with_install_home(NAME, |home| {
+            tokio::runtime::Runtime::new().unwrap().block_on(async {
+                let own_key = [7u8; 32];
+                let state = crate::process::new_backend_state();
+                let (listener, port) = loop {
+                    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let port = listener.local_addr().unwrap().port();
+                    if crate::desktop_port::is_allowed(port) {
+                        break (listener, port);
+                    }
+                };
+                std::env::set_var(crate::desktop_port::PORT_ENV, port.to_string());
+                state.lock().unwrap().port = Some(port);
+                let asked = std::sync::Arc::new(AtomicUsize::new(0));
+                let counted = asked.clone();
+                tokio::spawn(async move {
+                    loop {
+                        let (mut stream, _) = listener.accept().await.unwrap();
+                        let mut buffer = [0; 2048];
+                        let n = stream.read(&mut buffer).await.unwrap();
+                        let request = String::from_utf8_lossy(&buffer[..n]).to_string();
+                        let (status, body) = if request.starts_with("GET /api/health ") {
+                            ("200 OK", format!(
+                                r#"{{"status":"healthy","service":"Unsloth UI Backend","desktop_protocol_version":1,"desktop_manageability_version":2,"supports_desktop_auth":true,"supports_desktop_backend_ownership":true,"studio_root_id":"{ROOT_ID}"}}"#
+                            ))
+                        } else if request.starts_with("POST /api/auth/desktop-path-key ") {
+                            let count = counted.fetch_add(1, Ordering::SeqCst) as u8;
+                            if request.contains("stale-secret") {
+                                ("401 Unauthorized", String::new())
+                            } else {
+                                let key = crate::native_backend_lease::encode_secret_env(&[count; 32]);
+                                ("200 OK", format!(r#"{{"key":"{key}"}}"#))
+                            }
+                        } else {
+                            ("401 Unauthorized", String::new())
+                        };
+                        let response = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        stream.write_all(response.as_bytes()).await.unwrap();
+                    }
+                });
+                let ask = || path_lease_key(&state, &own_key, Some(port));
+
+                assert!(ask().await.is_err(), "no desktop secret on disk yet");
+                let secret = auth_secret_path(home, ".desktop_secret");
+                std::fs::create_dir_all(secret.parent().unwrap()).unwrap();
+                std::fs::write(&secret, "good-secret").unwrap();
+                let marker = auth_secret_path(home, ".desktop_signed_out");
+                std::fs::write(&marker, "1").unwrap();
+                assert!(ask().await.is_err(), "signed out");
+                assert_eq!(asked.load(Ordering::SeqCst), 0);
+                std::fs::remove_file(&marker).unwrap();
+
+                assert_eq!(ask().await.unwrap(), [0u8; 32]);
+                assert_eq!(ask().await.unwrap(), [1u8; 32]);
+
+                // An adopted survivor was given the key of the app that started it.
+                let owner =
+                    crate::desktop_backend_owner::test_owner_state(ROOT_ID, "owner-token", port);
+                state.lock().unwrap().owned = Some(
+                    crate::process::OwnedBackendHandle::adopted(owner, port, 2, 3),
+                );
+                assert_eq!(ask().await.unwrap(), [2u8; 32]);
+                state.lock().unwrap().owned = None;
+
+                // The readiness poll must not spend the sign-in attempts on a refused secret.
+                std::fs::write(&secret, "stale-secret").unwrap();
+                assert!(ask().await.is_err());
+                assert!(ask().await.is_err());
+                assert_eq!(asked.load(Ordering::SeqCst), 4);
+
+                std::fs::write(&secret, "good-secret").unwrap();
+                std::fs::write(install_id_path(home), OTHER_ID).unwrap();
+                assert!(ask().await.is_err(), "another install's server");
+                assert_eq!(asked.load(Ordering::SeqCst), 4);
             });
         });
     }

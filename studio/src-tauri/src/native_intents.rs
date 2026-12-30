@@ -1,3 +1,4 @@
+use crate::desktop_auth::path_lease_key;
 use crate::native_backend_lease::{
     encode_secret_env, now_ms, random_token, sign_path_lease, NativePathKind,
     NativePathLeaseRequest, NativePathLeaseResponse, NativePathOperation, NativePathSourceKind,
@@ -10,6 +11,7 @@ use crate::native_path_policy::{
     is_binary_vobsub, is_compiled_fortran_mod, is_mpeg_transport_stream, is_text_attachment_name,
     office_template_mime_type, reveal_target, ClassifiedPath, NativeArtifactKind,
 };
+use crate::process::BackendState;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs;
@@ -127,6 +129,10 @@ impl NativeIntakeState {
         encode_secret_env(&self.lease_secret)
     }
 
+    pub(crate) fn lease_secret(&self) -> &[u8] {
+        &self.lease_secret
+    }
+
     fn register_model_path(
         &self,
         path: impl AsRef<Path>,
@@ -203,12 +209,13 @@ impl NativeIntakeState {
 
     fn sign_document_folder_path(
         &self,
+        key: &[u8],
         path: impl AsRef<Path>,
     ) -> Result<NativeDocumentFolderSelection, String> {
         let classified = classify_native_document_folder(path.as_ref())?;
         let token = random_token("path_");
         let lease = sign_path_lease(
-            &self.lease_secret,
+            key,
             NativePathLeaseRequest {
                 operation: NativePathOperation::LinkDocuments,
                 canonical_path: portable_path_string(&classified.canonical_path),
@@ -293,13 +300,14 @@ impl NativeIntakeState {
 
     fn sign_grant(
         &self,
+        key: &[u8],
         token: &str,
         operation: NativePathOperation,
     ) -> Result<NativePathLeaseResponse, String> {
         let entry = self.entry_for_operation(token, operation)?;
         validate_entry_path(&entry, operation)?;
         sign_path_lease(
-            &self.lease_secret,
+            key,
             NativePathLeaseRequest {
                 operation,
                 canonical_path: entry.canonical_path.to_string_lossy().to_string(),
@@ -497,6 +505,8 @@ pub async fn pick_native_document_folder(
     webview: tauri::Webview,
     app: AppHandle,
     state: tauri::State<'_, NativeIntakeState>,
+    backend_state: tauri::State<'_, BackendState>,
+    port: Option<u16>,
 ) -> Result<Option<NativeDocumentFolderSelection>, String> {
     ensure_main_window(&webview)?;
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -512,22 +522,28 @@ pub async fn pick_native_document_folder(
     let path = folder_path
         .into_path()
         .map_err(|_| "Only local filesystem folders are supported.".to_string())?;
-    state.sign_document_folder_path(path).map(Some)
+    let key = path_lease_key(&backend_state, state.lease_secret(), port).await?;
+    state.sign_document_folder_path(&key, path).map(Some)
 }
 
 #[tauri::command]
-pub fn consume_native_path_token(
+pub async fn consume_native_path_token(
     webview: tauri::Webview,
     state: tauri::State<'_, NativeIntakeState>,
+    backend_state: tauri::State<'_, BackendState>,
     token: String,
     operation: NativePathOperation,
+    port: Option<u16>,
 ) -> Result<NativePathLeaseResponse, String> {
     ensure_main_window(&webview)?;
     match operation {
         NativePathOperation::Reveal | NativePathOperation::Open => {
             Err("Reveal/Open do not use backend path grants.".to_string())
         }
-        _ => state.sign_grant(&token, operation),
+        _ => {
+            let key = path_lease_key(&backend_state, state.lease_secret(), port).await?;
+            state.sign_grant(&key, &token, operation)
+        }
     }
 }
 
@@ -1320,10 +1336,18 @@ mod tests {
             .register_model_path(&path, NativePathSourceKind::Dialog)
             .unwrap();
         let validate = state
-            .sign_grant(&intent.path.token, NativePathOperation::ValidateModel)
+            .sign_grant(
+                state.lease_secret(),
+                &intent.path.token,
+                NativePathOperation::ValidateModel,
+            )
             .unwrap();
         let load = state
-            .sign_grant(&intent.path.token, NativePathOperation::LoadModel)
+            .sign_grant(
+                state.lease_secret(),
+                &intent.path.token,
+                NativePathOperation::LoadModel,
+            )
             .unwrap();
         assert_ne!(validate.native_path_lease, load.native_path_lease);
         assert!(validate.display_label.ends_with(".gguf"));
@@ -1339,7 +1363,11 @@ mod tests {
             .register_model_path(&path, NativePathSourceKind::Dialog)
             .unwrap();
         let err = state
-            .sign_grant(&intent.path.token, NativePathOperation::DatasetImport)
+            .sign_grant(
+                state.lease_secret(),
+                &intent.path.token,
+                NativePathOperation::DatasetImport,
+            )
             .unwrap_err();
         assert!(err.contains("does not allow"));
         let _ = fs::remove_file(path);
@@ -1355,7 +1383,11 @@ mod tests {
             .register_dataset_path(&path, NativePathSourceKind::Drop)
             .unwrap();
         let grant = state
-            .sign_grant(&intent.path.token, NativePathOperation::DatasetImport)
+            .sign_grant(
+                state.lease_secret(),
+                &intent.path.token,
+                NativePathOperation::DatasetImport,
+            )
             .unwrap();
         assert!(grant.display_label.ends_with(".jsonl"));
         let _ = fs::remove_file(path);
@@ -1371,7 +1403,11 @@ mod tests {
             .unwrap();
         fs::write(&path, b"changed").unwrap();
         let err = state
-            .sign_grant(&intent.path.token, NativePathOperation::ValidateModel)
+            .sign_grant(
+                state.lease_secret(),
+                &intent.path.token,
+                NativePathOperation::ValidateModel,
+            )
             .unwrap_err();
         assert!(err.contains("changed"), "unexpected error: {err}");
         let _ = fs::remove_file(path);
@@ -1435,7 +1471,9 @@ mod tests {
         let path = temp_path("document-folder");
         fs::create_dir(&path).unwrap();
 
-        let lease = state.sign_document_folder_path(&path).unwrap();
+        let lease = state
+            .sign_document_folder_path(state.lease_secret(), &path)
+            .unwrap();
         assert!(lease.token.contains('.'));
         let payload = lease.token.split('.').next().unwrap();
         let payload: serde_json::Value =

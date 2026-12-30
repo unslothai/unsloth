@@ -2724,6 +2724,8 @@ async def health_check(
         "supports_desktop_backend_ownership": True,
         "studio_root_id": _studio_root_id(),
         "native_path_leases_supported": native_path_leases_supported(),
+        # A Desktop app that did not start this server can ask for the key.
+        "desktop_path_key_supported": True,
         "project_folder_paths_supported": True,
         # Unauthenticated: an endpoint URL is no host fingerprint.
         **_reportable_hf_endpoints(request),
