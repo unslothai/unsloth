@@ -826,6 +826,7 @@ export const ar = {
     ask: "يريد {tool} الاتصال بـ {host}.",
     upload: "أرسل {tool} {size} إلى {host} ويريد إرسال المزيد.",
     page: "يريد النموذج فتح {host}.",
+    pickSites: "السماح لهذه الرسالة:",
     allow: "السماح في هذه المحادثة",
     always: "السماح دائمًا",
     deny: "رفض",
