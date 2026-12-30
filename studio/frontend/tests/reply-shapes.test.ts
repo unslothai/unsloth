@@ -136,7 +136,10 @@ test("a chart is a line over dates or an ordered range, otherwise bars", () => {
   assert.deepEqual(over("2026-01-01", "2026-03-01", "2026-02-01"), ["line", [0, 2, 1]]);
   assert.deepEqual(over("May 2026", "December 2025", "June 2026"), ["line", [1, 0, 2]]);
   assert.deepEqual(over("2000 BCE", "500 BCE", "3000 BCE"), ["line", [1, 2, 0]]);
+  assert.deepEqual(over("AD 99", "AD 100", "AD 12"), ["line", [1, 2, 0]]);
   assert.equal(over("01/03/2026", "03/01/2026", "02/02/2026")[0], "bars");
+  assert.deepEqual(over("12/31/99", "01/01/00", "01/02/00"), ["bars", [0, 1, 2]]);
+  assert.deepEqual(over("12/31/1999", "01/01/2000", "01/02/2000"), ["line", [0, 1, 2]]);
   assert.deepEqual(over("8 GB", "16 GB", "32 GB")[0], "line");
   assert.deepEqual(over("3000 BCE", "2000 BCE", "500 BCE"), ["line", [0, 1, 2]]);
   for (const labels of [["Qwen", "Llama"], ["8 GB", "32 GB", "16 GB"], ["2021", "2022", "Total"]]) {

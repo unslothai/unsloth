@@ -51,7 +51,7 @@ const NUMBERS = numbersWith("?");
 const TWO_DIGITS = numbersWith("");
 
 const DAY_ENDING = "(?:st|nd|rd|th|er|e|º|\\.º)?";
-const ENGLISH_ERAS = ["(?<bce>\\d{1,4})\\s+BCE", "(?<year>\\d{1,4})\\s+CE", "AD\\s+(?<year>\\d{1,4})"];
+const ENGLISH_ERAS = ["(?<bce>\\d{1,4})\\s+BCE", "(?<ce>\\d{1,4})\\s+CE", "AD\\s+(?<ce>\\d{1,4})"];
 
 const UNITS = ["year", "month", "day", "hour", "minute", "second"];
 const captured = (unit: string, re: string) => `(?<${unit}>${re})`;
@@ -308,8 +308,9 @@ const YEAR_ALONE = regExpFor(captured("year", "\\d{4}"));
 
 function timeIn(pattern: RegExp, text: string): number | null {
   const groups = pattern.exec(text)?.groups;
-  if (!groups || groups.other) return null;
+  if (!groups || groups.other || groups.year?.length === 2) return null;
   if (groups.bce) return -Number(groups.bce);
+  if (groups.ce) return Number(groups.ce);
   return UNITS.reduce((time, unit) => {
     const value = groups[unit] ?? "0";
     return time * 100 + (/^\d+$/.test(value) ? Number(value) : (monthNumbers.get(withoutDot(value).toLowerCase()) ?? 0));
