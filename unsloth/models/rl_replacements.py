@@ -9941,7 +9941,7 @@ _RESUMABLE_REPEAT_SAMPLER_IMPORT = (
     "    forward_repeat_sampler_set_epoch as _unsloth_forward_repeat_sampler_set_epoch,\n"
     ")"
 )
-for _sampler_trainer in ("grpo_trainer", "rloo_trainer"):
+for _sampler_trainer in ("grpo_trainer", "rloo_trainer", "distillation_trainer"):
     RL_FUNCTIONS[_sampler_trainer].append(rl_trainer_resumable_repeat_sampler)
     RL_PRE_ITEMS[_sampler_trainer].append(_RESUMABLE_REPEAT_SAMPLER_IMPORT)
 

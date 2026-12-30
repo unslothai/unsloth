@@ -1880,6 +1880,8 @@ for _kind in ("GRPO", "RLOO"):
     _module = sys.modules.get(f"trl.trainer.{_kind.lower()}_trainer")
     _install_cpu_repeat_sampler_resume(getattr(_module, f"{_kind}Trainer", None))
     _install_cpu_single_bos_prompts(getattr(_module, f"{_kind}Trainer", None))
+_module = sys.modules.get("trl.trainer.distillation_trainer")
+_install_cpu_repeat_sampler_resume(getattr(_module, "DistillationTrainer", None))
 del _kind, _module
 
 
