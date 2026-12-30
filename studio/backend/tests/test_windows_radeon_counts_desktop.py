@@ -170,13 +170,24 @@ def test_ud_q4_k_m_gets_the_launch_of_ud_q4_k_xl(plans, held):
     # #23388: it kept 1,024 MiB of freed memory, and lost context beside other programs.
     row, same = plans[_cid(QWEN, held, 32, "q4_k_m")], plans[_cid(QWEN, held, 32)]
     assert "UD-Q4_K_M" in _flag(row, "-m")
-    for name in ("-c", "--fit-target", "--cache-type-k", "--parallel", "--moe-cache-mib"):
-        assert _flag(row, name) == _flag(same, name)
+    names = "-c", "--fit-target", "--cache-type-k", "--parallel", "--moe-cache-mib", "--ubatch-size"
+    assert [_flag(row, name) for name in names] == [_flag(same, name) for name in names]
     assert _drafts(row) == _drafts(same)
     names = KEPT, "LLAMA_KV_LEND", L._KV_LEND_STEP_ENV, L._LM_POOL_ENV
     env, want = row[0]["env_added"], same[0]["env_added"]
     assert [env.get(name) for name in names] == [want[name] for name in names]
     assert int(env[L._LM_GROW_FLOOR_ENV]) == int(want[L._LM_GROW_FLOOR_ENV]) + 192
+
+
+@pytest.mark.parametrize("typed", [("--fit-target", "512"), ("--fit", "off")])
+def test_a_reserve_of_your_own_keeps_ud_q4_k_m_as_it_was(tmp_path, typed):
+    held = {"own": TOTAL, "Dedicated Usage": 1536, "Shared Usage": 0, "Total Committed": 1536}
+    profiles = {"typed": {**Q4_K_M, "wddm": held, "extra_args": [*typed]}}
+    cid, release = f"rocm-win|{QWEN}|v16|g4|r32|typed", {"LAUNCH_PLAN_RELEASE": "1"}
+    off = {"UNSLOTH_KV_LEND": "off"}
+    now, before = H.plan_variants(tmp_path, [([cid], {}, release), ([cid], off, release)], profiles)
+    assert "LLAMA_KV_LEND" not in now[cid][0]["env_added"]
+    assert _flag(now[cid], "-c") == _flag(before[cid], "-c")
 
 
 def test_ud_q4_k_m_lends_only_with_the_room_for_it(tmp_path):

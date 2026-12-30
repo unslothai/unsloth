@@ -48844,7 +48844,9 @@ class LlamaCppBackend:
             at = next(i for i, r in enumerate(rows) if r.env == _LM_POOL_ENV)
             rows = (*rows[:at], _QWEN4_SPILL_PIN, *rows[at:])
         if sys.platform == "win32" and _arch in _QWEN4_ARCHS:
-            if not _pin_radeon_room({**_env, "LLAMA_KV_LEND": str(_KV_LEND_CELLS)}):
+            lends = {**_env, "LLAMA_KV_LEND": str(_KV_LEND_CELLS)}
+            raised = margin is None and fit_is_effectively_on(cmd, _env)
+            if not raised or not _pin_radeon_room(lends):
                 rows = tuple(r for r in rows if r.when is not _kv_lend_windows_q4_k_m_launch)
         reserve = (
             _moe_switch(_MEASURED_RESERVE_SWITCH) != "off"
@@ -51689,6 +51691,13 @@ class LlamaCppBackend:
                             )
                             or (
                                 self._architecture in _QWEN4_ARCHS
+                                and not (
+                                    _model_file_name(model_path).startswith(_QWEN4_Q4_K_M)
+                                    and (
+                                        fit_target_margin_in(extra_args or (), None) is not None
+                                        or not fit_is_effectively_on(extra_args or (), os.environ)
+                                    )
+                                )
                                 and _qwen4_rocm_lends_in_steps(
                                     model_path,
                                     binary,
