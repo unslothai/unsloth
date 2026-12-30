@@ -670,7 +670,6 @@ import {
   loraUnavailableNote,
   nativeLoadAdvanced,
   nativeReloadTarget,
-  offersCompiledLoraReload,
   offersNativeLoraReload,
   reapplyChangesEngine,
   reapplyTarget,
@@ -1055,6 +1054,7 @@ function RunStopRing({ progress }: { progress: RunProgress<DiffusionGenerateProg
 }
 
 const SETTLE_POLL_MS = 1000;
+const STATUS_RETRY_MS = 1000;
 const SETTLE_MAX_MS = 6 * 60 * 60 * 1000;
 const SETTLE_MAX_FAILS = 5;
 
@@ -3562,6 +3562,8 @@ export function ImagesPage({
     setPortrait((p) => !p);
   };
 
+  const pageActive = useRef(active);
+  pageActive.current = active;
   // Only the newest status ticket may write: an older read can answer after an eject.
   const statusTicket = useRef(0);
   const setStatusIfNewest = useCallback(
@@ -3574,14 +3576,17 @@ export function ImagesPage({
     [],
   );
 
-  const refreshStatus = useCallback(async () => {
+  const refreshStatus = useCallback(async function read(): Promise<void> {
     // A read during teardown can still see the resident and supersede the unload response.
     if (pendingUnload.current) await pendingUnload.current;
     const ticket = ++statusTicket.current;
     try {
       setStatusIfNewest(ticket, ownDiffusionStatus(await getDiffusionStatus()));
     } catch {
-      // Status is best-effort: no error toast for a failed poll.
+      // No error toast. Asked again until answered: Studio may be restarting, and then no model is loaded.
+      setTimeout(() => {
+        if (isMounted.current && pageActive.current && ticket === statusTicket.current) void read();
+      }, STATUS_RETRY_MS);
     }
   }, [setStatusIfNewest]);
 
@@ -8758,16 +8763,6 @@ export function ImagesPage({
                   <Button size="sm" variant="secondary" className="shrink-0 text-xs" disabled={busy !== null} onClick={handleNativeReload}>
                     Reload with native engine
                   </Button>
-                </div>
-              )}
-              {!external && !loraCapable && offersCompiledLoraReload(status) && (
-                <div className="flex items-center justify-between gap-2 rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground">
-                  <span>Speed compiled this model after a few images, so LoRAs are off. Reload it to add LoRAs.</span>
-                  {(canReapply || residentReloadTarget(status) !== null) && (
-                    <Button size="sm" variant="secondary" className="shrink-0 text-xs" disabled={busy !== null} onClick={handleReapply}>
-                      Reload model
-                    </Button>
-                  )}
                 </div>
               )}
               {loraOffNote && (

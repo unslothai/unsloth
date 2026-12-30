@@ -4313,6 +4313,7 @@ def backfill_fp8_modules_to_convert(
             cache_dir,
             variant = variant,
             index_only = True,  # runs before the guarded weight download: never fetch the weights here
+            config = config,
         )
     except Exception:
         return None
@@ -4337,6 +4338,7 @@ def _load_fp8_weight_map(
     cache_dir = None,
     variant = None,
     index_only = False,
+    config = None,
 ):
     """`index_only` never downloads a remote single file just to list its keys."""
 
@@ -4389,6 +4391,20 @@ def _load_fp8_weight_map(
             index_path = None
     else:
         index_path = None
+    if index_path is not None:
+        from ._weight_file import checkpoint_file_taken
+
+        folder = os.path.dirname(index_path)
+        file = checkpoint_file_taken(folder, config, variant)
+        if file not in (None, index_file):
+            index_path = os.path.join(folder, file)
+        if index_path.endswith(".safetensors"):
+            from safetensors import safe_open
+            try:
+                with safe_open(index_path, framework = "pt") as f:
+                    return dict.fromkeys(f.keys(), file)
+            except Exception:
+                return None
     if index_path is not None:
         import json
 
@@ -5574,7 +5590,13 @@ def _restore_dropped_fp8_scales(
         if not any(p.dtype in _FP8_DTYPES for p in model.parameters()):
             return (0, 0)
         weight_map = _load_fp8_weight_map(
-            model_name, local_files_only, token, revision, subfolder, cache_dir
+            model_name,
+            local_files_only,
+            token,
+            revision,
+            subfolder,
+            cache_dir,
+            config = getattr(model, "config", None),
         )
         if not weight_map:
             return (0, 0)
@@ -6355,6 +6377,7 @@ def _dequantize_leftover_fp8_params(
             subfolder,
             cache_dir,
             variant = variant,
+            config = getattr(model, "config", None),
         )
         if not weight_map:
             return (0, 0)
@@ -6684,6 +6707,15 @@ def refuse_fast_inference_use_async(use_async):
         "this engine, or load with fast_inference = False and point AsyncGRPOTrainer at a "
         "separate vLLM server."
     )
+
+
+def refuse_fast_inference_subfolder(kwargs):
+    subfolder = _checkpoint_subfolder(kwargs)
+    if subfolder:
+        raise NotImplementedError(
+            f"Unsloth: vLLM reads the weights at the top of a repository, not those in `{subfolder}`. "
+            "Load that folder itself as the model_name, or set fast_inference = False."
+        )
 
 
 def warn_if_bitsandbytes_quantized_nothing(
@@ -7993,6 +8025,103 @@ def _offline_aware_load(fn):
     return _wrapper
 
 
+def _checkpoint_subfolder(kwargs):
+    """The subfolder of a full checkpoint, or None for a GGUF file or a path outside of the repo."""
+    value = kwargs.get("subfolder")
+    if not value or kwargs.get("gguf_file"):
+        return None
+    parts = str(value).replace("\\", "/").split("/")
+    if not parts[0] or ".." in parts or os.path.splitdrive(value)[0]:
+        return None
+    return "/".join(part for part in parts if part not in ("", ".")) or None
+
+
+def _checkpoint_config_kwargs(model_name, kwargs, token, revision):
+    """Where AutoConfig reads the config beside the chosen weights; the root when there is none."""
+    subfolder = _checkpoint_subfolder(kwargs)
+    if not subfolder:
+        return {}
+    from transformers.utils import cached_file
+
+    offline = kwargs.get("local_files_only", False)
+    cache_dir = kwargs.get("cache_dir")
+    path = cached_file(
+        model_name,
+        "config.json",
+        subfolder = subfolder,
+        token = token,
+        revision = _resolved_revision(model_name, revision, token, offline, cache_dir),
+        local_files_only = offline,
+        cache_dir = cache_dir,
+        _raise_exceptions_for_missing_entries = False,
+        _raise_exceptions_for_connection_errors = False,
+    )
+    return dict(subfolder = subfolder, cache_dir = cache_dir) if path else {}
+
+
+def _checkpoint_tokenizer_dir(
+    model_name,
+    kwargs,
+    token,
+    revision,
+    require_processor = False,
+):
+    """The folder of the chosen weights when it holds a whole tokenizer, else model_name."""
+    subfolder = _checkpoint_subfolder(kwargs)
+    if not subfolder:
+        return model_name
+
+    def roots():
+        if os.path.isdir(model_name):
+            yield model_name
+            return
+        from huggingface_hub import snapshot_download
+        from ._utils import _ROOT_AUX_PREFETCH_PATTERNS
+
+        cache_dir = kwargs.get("cache_dir")
+        offline = _get_effective_local_files_only(kwargs)
+        resolved = _resolved_revision(model_name, revision, token, offline, cache_dir)
+        # The weights were usually fetched with their whole folder, so the cache is asked first.
+        for local_files_only in (True,) if offline else (True, False):
+            try:
+                root = snapshot_download(
+                    model_name,
+                    token = token,
+                    revision = _pinned_commit(resolved) or revision,
+                    cache_dir = cache_dir,
+                    local_files_only = local_files_only,
+                    allow_patterns = [
+                        *_PROCESSOR_FILES,
+                        *(f"{subfolder}/{name}" for name in _ROOT_AUX_PREFETCH_PATTERNS),
+                    ],
+                )
+            except Exception as error:
+                if not local_files_only:
+                    print(
+                        f"Unsloth: could not look for a tokenizer in `{subfolder}` of {model_name}, "
+                        f"so the one above it is used: {error}"
+                    )
+            else:
+                yield root
+
+    folder = None
+    for root in roots():
+        folder = os.path.join(root, *subfolder.split("/"))
+        has_tokenizer = os.path.isfile(
+            os.path.join(folder, "tokenizer_config.json")
+        ) and _has_local_tokenizer_files(folder)
+        if has_tokenizer and (not require_processor or _has_local_processor_files(folder)):
+            return folder
+    if folder is not None and has_tokenizer:
+        if not _has_local_processor_files(root):
+            return folder
+        print(
+            f"Unsloth: `{subfolder}` has a tokenizer but no processor, so the processor and the chat "
+            f"template of {model_name} above it are used."
+        )
+    return model_name
+
+
 def _has_tokenizer_files(has):
     """BPE vocab.json needs merges.txt; special_tokens_map.json is not required."""
     return (
@@ -8264,6 +8393,8 @@ def _resolve_checkpoint_tokenizer_name(
     explicit = kwargs.pop("tokenizer_name", None)
     if explicit is not None:
         return explicit
+    if not is_peft and _checkpoint_subfolder(kwargs):
+        return None  # from_pretrained looks beside the weights first
     if hub_adapter is not None and not os.path.isdir(old_model_name):
         name = _hub_adapter_tokenizer_name(old_model_name, require_processor, **hub_adapter)
     else:

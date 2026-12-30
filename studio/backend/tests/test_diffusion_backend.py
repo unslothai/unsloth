@@ -1136,46 +1136,102 @@ def test_warmup_render_marks_only_the_render_that_compiled(fake_runtime, tmp_pat
     assert renders(3, speed_mode = "off") == [False, False, False]
 
 
-def test_speed_auto_compile_reports_that_a_reload_brings_lora_back(
-    fake_runtime, tmp_path, monkeypatch
+@pytest.mark.parametrize("speed_mode", [None, "default", "max"])
+def test_a_model_speed_compiled_takes_a_lora_without_a_reload(
+    speed_mode, fake_runtime, tmp_path, monkeypatch
 ):
-    # Issue #14114: compile turns LoRA off, so status must say a reload restores it.
+    # Issue #14114: from the third image on every LoRA was refused until a reload.
     from core.inference import diffusion as dmod
-    from models.inference import DiffusionStatusResponse
+    from core.inference.diffusion_bg_compile import eager_forced
 
     monkeypatch.setattr(dmod, "compile_eligible", lambda *a, **k: True)
     monkeypatch.setattr(
         dmod,
         "apply_speed_optims",
-        lambda pipe, target, **k: {"compiled": k.get("speed_mode") in ("default", "max")},
+        lambda pipe, target, **k: {
+            "compiled": k.get("speed_mode") in ("default", "max"),
+            "tf32": True,
+        },
     )
     monkeypatch.setattr(dmod.compile_cache, "begin", lambda **k: None)
-    (tmp_path / "model.safetensors").write_bytes(b"weights")
-    load = dict(gguf_filename = "model.safetensors", family_override = "qwen-image")
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_resolve_lora_set",
+        lambda self, specs, **kw: tuple((n, f"/loras/{n}.safetensors", w) for n, w in specs),
+    )
+    calls: list = []
+    render = _FakePipe.__call__
 
+    def call(self, **kw):
+        calls.append("eager" if eager_forced() else "free")
+        return render(self, **kw)
+
+    monkeypatch.setattr(_FakePipe, "__call__", call)
+    for name in ("load_lora_weights", "set_adapters", "unload_lora_weights"):
+        monkeypatch.setattr(
+            _FakePipe,
+            name,
+            lambda self, *a, _name = name, **k: calls.append(_name),
+            raising = False,
+        )
+    (tmp_path / "model.safetensors").write_bytes(b"weights")
     backend = DiffusionBackend()
-    status = _load_into(backend, tmp_path, **load)
-    assert (status["supports_lora"], status["lora_after_reload"]) == (True, False)
-    assert status["lora_unavailable_reason"] is None
+    _load_into(
+        backend,
+        tmp_path,
+        gguf_filename = "model.safetensors",
+        family_override = "qwen-image",
+        speed_mode = speed_mode,
+    )
     for p in ("one", "two", "three"):
         backend.generate(prompt = p)
+    before = backend.status()
+    assert "compiled" in before["speed_optims"]
+    assert before["supports_lora"] is True and before["lora_unavailable_reason"] is None
+
+    calls.clear()
+    backend.generate(prompt = "four", loras = [("style", 0.7)])
+    assert calls == ["load_lora_weights", "set_adapters", "eager"]
     status = backend.status()
-    assert "compiled" in status["speed_optims"]
-    assert (status["supports_lora"], status["lora_after_reload"]) == (False, True)
-    assert DiffusionStatusResponse(**status).lora_after_reload is True
+    assert "compiled" not in status["speed_optims"] and "tf32" in status["speed_optims"]
+    assert "LoRA" in status["resolved"]["speed_mode"]["reason"]
+    assert not eager_forced()
 
-    backend.unload()
-    status = _load_into(backend, tmp_path, **load)
-    assert (status["supports_lora"], status["lora_after_reload"]) == (True, False)
+    calls.clear()
+    backend.generate(prompt = "five", loras = [("other", 1.0)])
+    assert calls == ["unload_lora_weights", "load_lora_weights", "set_adapters", "eager"]
 
-    # Explicit compiled tiers compile at load, so a reload hint would not help.
+    calls.clear()
+    backend.generate(prompt = "six")
+    assert calls == ["unload_lora_weights", "free"]
+    after = backend.status()
+    assert set(after["speed_optims"]) == set(before["speed_optims"])
+    assert after["resolved"]["speed_mode"] == before["resolved"]["speed_mode"]
     backend.unload()
-    status = _load_into(backend, tmp_path, speed_mode = "default", **load)
-    assert "compiled" in status["speed_optims"]
-    assert (status["supports_lora"], status["lora_after_reload"]) == (False, False)
-    assert "Speed" in DiffusionStatusResponse(**status).lora_unavailable_reason
+
+
+def test_a_refused_lora_leaves_the_compiled_model_as_it_is(fake_runtime, tmp_path, monkeypatch):
+    from core.inference import diffusion as dmod
+
+    monkeypatch.setattr(
+        dmod,
+        "apply_speed_optims",
+        lambda pipe, target, **k: {"compiled": k.get("speed_mode") == "default"},
+    )
+    monkeypatch.setattr(dmod, "_lora_load_block_reason", lambda pipe: "too little RAM")
+    (tmp_path / "model.safetensors").write_bytes(b"weights")
+    backend = DiffusionBackend()
+    _load_into(
+        backend,
+        tmp_path,
+        gguf_filename = "model.safetensors",
+        family_override = "qwen-image",
+        speed_mode = "default",
+    )
+    with pytest.raises(ValueError, match = "too little RAM"):
+        backend.generate(prompt = "a", loras = [("style", 0.7)])
+    assert "compiled" in backend.status()["speed_optims"]
     backend.unload()
-    assert backend.status()["lora_after_reload"] is False
 
 
 @pytest.mark.parametrize("precision", [None, "off"])
@@ -1196,7 +1252,7 @@ def test_speed_max_leaves_a_gguf_open_for_the_lora_it_was_loaded_with(
     assert status["resolved"]["speed_mode"]["value"] == "default"
     assert "LoRA" in status["resolved"]["speed_mode"]["reason"]
     status = _load_m(backend, tmp_path, **load)
-    assert status["supports_lora"] is False and "compiled" in status["speed_optims"]
+    assert status["supports_lora"] is True and "compiled" in status["speed_optims"]
 
 
 def test_a_gguf_on_diffusers_applies_loras_unfused(fake_runtime, tmp_path, monkeypatch):

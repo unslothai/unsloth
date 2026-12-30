@@ -254,6 +254,7 @@ from ._utils import (
     _is_seq2seq_lm_config,
     _own_pad_token_id,
     _set_generate_param,
+    warn_unmatched_lora_targets,
 )
 from ._utils import *
 from ._utils import _ignore_block_swap_params_for_ddp
@@ -316,6 +317,7 @@ from .loader_utils import (
     explain_weight_conversion_error,
     _kwargs_with_resolved_revision,
     _resolved_revision,
+    _checkpoint_tokenizer_dir,
     vlm_gradient_checkpointing_reentrant,
     set_deepspeed_moe_leaf_modules,
     fsdp2_requested,
@@ -6298,6 +6300,7 @@ class FastBaseModel:
                     cache_dir = kwargs.get("cache_dir"),
                     variant = kwargs.get("variant"),
                     index_only = True,
+                    config = model_config,
                 )
 
             _keep_fp8_experts = fp8_experts_stay_fp8_below_sm89(
@@ -6507,9 +6510,13 @@ class FastBaseModel:
                     # A tied input embedding stays; untied per-layer tables still move.
                     offload_spare_embeddings(model, require_frozen = False)
             else:
-                from .loader_utils import refuse_fast_inference_use_async
+                from .loader_utils import (
+                    refuse_fast_inference_subfolder,
+                    refuse_fast_inference_use_async,
+                )
 
                 refuse_fast_inference_use_async(kwargs.get("use_async", False))
+                refuse_fast_inference_subfolder(kwargs)
                 from unsloth_zoo.vllm_utils import (
                     load_vllm,
                     get_vllm_state_dict,
@@ -6730,7 +6737,16 @@ class FastBaseModel:
                 cast_mixed_linear_inputs(model, torch_dtype)
         collect_garbage(after = clean_gpu_cache)
 
-        tokenizer_name = model_name if tokenizer_name is None else tokenizer_name
+        # Not for a checkpoint folder in the Hub cache, whose files are shared.
+        _tokenizer_files_are_local = os.path.isdir(tokenizer_name or model_name)
+        if tokenizer_name is None:
+            tokenizer_name = _checkpoint_tokenizer_dir(
+                model_name,
+                kwargs,
+                token,
+                _revision,
+                auto_processor is AutoProcessor or try_repo_processor,
+            )
         # The loader normally resolves this; the fallback below covers a direct call.
         _tokenizer_revision = _tokenizer_revision_arg
         if _tokenizer_revision is None and tokenizer_name == _revision_repo:
@@ -6748,7 +6764,7 @@ class FastBaseModel:
             )
 
         # Fix the _Unsloth_Patched_ prefix in local config files from old saves (#4085).
-        if os.path.isdir(tokenizer_name):
+        if _tokenizer_files_are_local:
             import json as _json
             for _cfg_name in (
                 "processor_config.json",
@@ -7481,6 +7497,8 @@ class FastBaseModel:
                 _audio_kwargs["language_tags"] = list(_language_tag_default) + [
                     re.escape(_core_prefix)
                 ]
+        if not _targets_remapped:
+            warn_unmatched_lora_targets(model, target_modules)
         # The caller's leaf list: get_peft_regex adds MLP names to attention-only leaves, which would train experts.
         _moe_detect_target = target_modules if type(target_modules) in (list, tuple) else None
         if _targets_remapped:
@@ -7566,15 +7584,39 @@ class FastBaseModel:
             and _is_speech_forward(model)
             and model.get_output_embeddings() is not None
         )
-        if target_modules is None or (target_modules == "all-linear" and not _peft_expands):
-            target_modules = get_peft_regex(
-                model,
-                finetune_vision_layers = finetune_vision_layers,
-                finetune_language_layers = finetune_language_layers,
-                finetune_attention_modules = finetune_attention_modules,
-                finetune_mlp_modules = finetune_mlp_modules,
-                **_audio_kwargs,
+        # Stacked experts are Parameters, not Linears: a request for the MLP alone then matches no layer.
+        _missing_mlp = None
+
+        def _only_stacked_experts(error):
+            from ._utils import _MOE_BROAD_MLP_TARGETS
+            return (
+                str(error).startswith("Unsloth: No layers to finetune")
+                and finetune_language_layers
+                and finetune_mlp_modules
+                and target_parameters is None
+                and is_moe_model(model)
+                and (
+                    not finetune_attention_modules
+                    or (not _auto_targets and set(target_modules) <= _MOE_BROAD_MLP_TARGETS)
+                )
             )
+
+        if target_modules is None or (target_modules == "all-linear" and not _peft_expands):
+            try:
+                target_modules = get_peft_regex(
+                    model,
+                    finetune_vision_layers = finetune_vision_layers,
+                    finetune_language_layers = finetune_language_layers,
+                    finetune_attention_modules = finetune_attention_modules,
+                    finetune_mlp_modules = finetune_mlp_modules,
+                    **_audio_kwargs,
+                )
+            except RuntimeError as error:
+                if not _only_stacked_experts(error):
+                    raise
+                _missing_mlp = str(error)
+                _expert_leaves = ["gate_proj", "up_proj", "down_proj", "w1", "w2", "w3"]
+                target_modules = native_expert_only_regex(model, _expert_leaves) or []
             _target_modules_auto_regex = True
         else:
             assert type(target_modules) in (list, tuple, str)
@@ -7611,14 +7653,18 @@ class FastBaseModel:
                         target_modules = list(target_modules),
                         **_audio_kwargs,
                     )
-                except RuntimeError:
+                except RuntimeError as error:
                     # Mixtral's [w1, w2, w3]: block_sparse_moe has no MLP tag, so Zoo matches nothing.
                     expert_regex = None
                     if finetune_language_layers and finetune_mlp_modules:
                         expert_regex = native_expert_only_regex(model, target_modules)
-                    if expert_regex is None:
+                    if expert_regex is not None:
+                        target_modules = expert_regex
+                    elif _only_stacked_experts(error):
+                        _missing_mlp = str(error)
+                        target_modules = []
+                    else:
                         raise
-                    target_modules = expert_regex
                 _target_modules_auto_regex = True
                 _target_modules_from_explicit_list = True
             else:
@@ -7765,6 +7811,8 @@ class FastBaseModel:
         target_parameters = _target_parameters_in_layers(
             model, target_parameters, layers_to_transform, layers_pattern
         )
+        if _missing_mlp and not target_parameters and not target_modules:
+            raise RuntimeError(_missing_mlp)
         if _expanded:
             # The names pin the layers; PEFT < 0.20 would re-filter them by the expert index.
             layers_to_transform = layers_pattern = None

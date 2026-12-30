@@ -2207,10 +2207,23 @@ class TestWindowsVirtualMemory:
     def test_a_load_out_of_commit_names_the_page_file(self, output, rc, low):
         summary = self.summary(output, rc, low)
         assert summary.startswith("Windows ran out of virtual memory while loading the model.")
-        assert "page file to automatic or make it larger" in summary
+        assert "page file to automatic or make it" in summary
         assert "close other programs, or choose a smaller model" in summary
         assert "GGUF" not in summary
         assert len(summary) < 260
+
+    @pytest.mark.parametrize(
+        ("output", "low", "size"),
+        [
+            (_GPU, 16, "make it at least 20 GB larger"),
+            (_GPU, 9_000, "make it at least 11 GB larger"),
+            (_GPU, None, None),
+            (_BAD_ALLOC, 16, "make it larger"),
+        ],
+    )
+    def test_the_advice_names_what_was_missing(self, output, low, size):
+        summary = self.summary(output, 1 if low is not None else 0xC0000017, low)
+        assert (size or "make it larger") in summary
 
     @pytest.mark.parametrize("low", [None, 25_000])
     def test_a_full_card_with_free_commit_keeps_its_message(self, low):
