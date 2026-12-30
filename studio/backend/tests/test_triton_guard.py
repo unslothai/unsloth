@@ -429,6 +429,70 @@ out(planned = planned, verdicts = verdicts, off = sys.modules["triton"] is None,
         assert "Triton 3.6.0.post26" in got["warnings"][0] and "PyTorch 2.12" in got["warnings"][0]
 
 
+_CIRCLE = {
+    "compiler/__init__.py": "",
+    "compiler/code_generator.py": "import time\ndef flatten(): pass\ntime.sleep(1)\nfrom ..experimental.gluon import language\n",
+    "experimental/__init__.py": "",
+    "experimental/gluon/__init__.py": "from triton.compiler.code_generator import flatten\n",
+    "experimental/gluon/language.py": "",
+}
+
+
+@pytest.mark.parametrize("guarded", [False, True])
+def test_two_threads_that_build_their_first_kernels_do_not_deadlock(tmp_path, guarded):
+    for name, text in _CIRCLE.items():
+        path = tmp_path / "triton" / name
+        path.parent.mkdir(parents = True, exist_ok = True)
+        path.write_text(text)
+    got = _run(
+        _STUB_TRITON
+        + f"""
+import importlib, threading
+stub.__path__ = [{str(tmp_path / "triton")!r}]
+def build():
+    return healthy
+verdict = guard.ensure_triton_builds() if {guarded} else True
+errors = []
+def first_build(name):
+    try:
+        importlib.import_module(name)
+    except Exception as exc:
+        errors.append(type(exc).__name__)
+threads = [threading.Thread(target = first_build, args = (n,)) for n in (
+    "triton.compiler.code_generator", "triton.experimental.gluon.language")]
+threads[0].start()
+while "triton.compiler.code_generator" not in sys.modules:
+    pass
+threads[1].start()
+[t.join() for t in threads]
+out(verdict = verdict, errors = errors, builds = len(builds))
+"""
+    )
+    assert got["verdict"] is True
+    if guarded:
+        assert got["errors"] == [] and got["builds"] == 1
+    else:
+        assert "_DeadlockError" in got["errors"]  # else this test shows nothing
+
+
+def test_after_the_check_a_first_build_imports_nothing_more_of_triton():
+    pytest.importorskip("triton")
+    got = _run(
+        _REAL_TRITON
+        + """
+from core import _triton_guard as guard
+guard._build_driver = lambda: None
+verdict = guard.ensure_triton_builds()
+before = set(sys.modules)
+import importlib
+for name in ("triton.compiler.code_generator", "triton.language.semantic", "triton.experimental.gluon"):
+    importlib.import_module(name)
+out(verdict = verdict, late = sorted(n for n in set(sys.modules) - before if n.startswith("triton")))
+"""
+    )
+    assert got["verdict"] is True and got["late"] == []
+
+
 def test_without_a_card_nothing_is_checked_or_remembered():
     got = _run(
         _STUB_TRITON

@@ -25,7 +25,9 @@ if importlib.util.find_spec("trl") is None or importlib.util.find_spec("unsloth"
 
 # Spoof CUDA before any unsloth import.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "_shared"))
 import _zoo_aggressive_cuda_spoof as _spoof  # noqa: E402
+from hub_once import from_hub  # noqa: E402
 
 _spoof.apply()
 
@@ -98,8 +100,8 @@ def _load_plain(model_max_seq_length = _MODEL_MAX_SEQ_LENGTH):
 
     try:
         # No dtype kwarg: `dtype=` fails on 4.52.4, `torch_dtype=` is deprecated from 4.57.6.
-        tok = AutoTokenizer.from_pretrained(_MODEL)
-        model = AutoModelForCausalLM.from_pretrained(_MODEL).to(torch.float32)
+        tok = from_hub(AutoTokenizer, _MODEL)
+        model = from_hub(AutoModelForCausalLM, _MODEL).to(torch.float32)
     except OSError as e:
         pytest.skip(f"could not fetch {_MODEL} (network/hub): {str(e)[:150]}")
     got = next(model.parameters()).dtype

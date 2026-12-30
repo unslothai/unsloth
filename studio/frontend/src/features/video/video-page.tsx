@@ -480,6 +480,7 @@ import {
   queuedVideoLabel,
   queuedVideoNext,
 } from "./video-queue";
+import { videoReapplyTarget } from "./video-reapply";
 
 function useVideoModels(
   host: HostClass,
@@ -1090,6 +1091,7 @@ type VideoLoadOptions = {
   filename?: string;
   h3Task?: H3Task;
   displayRepoId?: string;
+  baseRepo?: string;
   // Baked into the denoiser at load; only a pipeline load sends them.
   loras?: LoraSpecInput[];
 };
@@ -1423,8 +1425,6 @@ function VideoGenerator({
     setTransformerQuant((v) => nvfp4SelectionFallback(v, nvfp4DiffusionKnown, nvfp4Diffusion));
     setTextEncoderQuant((v) => nvfp4SelectionFallback(v, nvfp4DiffusionKnown, nvfp4Diffusion));
   }, [nvfp4Diffusion, nvfp4DiffusionKnown, transformerQuant, textEncoderQuant]);
-  const lastLoad = useRef<({ repoId: string } & VideoLoadOptions) | null>(null);
-  const [canReapply, setCanReapply] = useState(false);
   const [loraSelection, setLoraSelection] = useState<LoraSpecInput[]>([]);
   const [loraCatalog, setLoraCatalog] = useState<DiffusionLoraInfo[]>([]);
 
@@ -1513,7 +1513,6 @@ function VideoGenerator({
   // Staging sets no `busy`, so a second pick can overwrite quantRevert mid-plan.
   const stagedQuantRevert = useRef<PickRevert | null>(null);
   const pickSeq = useRef(0);
-  const lastLoadRevert = useRef<{ prev: typeof lastLoad.current; canReapply: boolean } | null>(null);
   const oversizedLoadOnce = useRef(false);
   const lastLoadAttempt = useRef<{ overrideSent: boolean; retry: () => void } | null>(null);
   const retryLoadRef = useRef<((repoId: string, opts: VideoLoadOptions, pinned?: VideoLoadAdvanced) => Promise<boolean>) | null>(null);
@@ -1552,9 +1551,6 @@ function VideoGenerator({
     pollTimer.current = null;
     dismissLoadToast();
     lastLoadSig.current = null;
-    // Keeping this would let Reapply reload the freed model.
-    lastLoad.current = null;
-    setCanReapply(false);
     if (quantRevert.current) {
       revertPick(quantRevert.current);
       quantRevert.current = null;
@@ -1965,6 +1961,11 @@ function VideoGenerator({
     if (has) restoredSizeRef.current = false;
   }, [autoMatchSource, canvasSource, keepsCanvas, matchedResolution]);
 
+  const restoredClipLanded = useCallback(
+    (loaded: VideoStatus | null) =>
+      restoredClip.current !== null && restoredModelLanded(restoredClip.current, loaded, ggufQuantLabel),
+    [],
+  );
   const prevFamilyRef = useRef<string | null>(null);
   const prevFpsRef = useRef(fps);
   useEffect(() => {
@@ -1976,7 +1977,7 @@ function VideoGenerator({
       familySeeded.current,
       videoPresets.storedRecipe,
       pickRecipeSuperseded.current?.() ?? false,
-    );
+    ) && !restoredClipLanded(status);
     if (familyChanged && loadedFamily && applyFamilyDefault && !resolutionChosen.current) {
       const firstSize: [number, number] | null | undefined =
         residentWidth && residentHeight
@@ -2008,8 +2009,9 @@ function VideoGenerator({
     residentHeight,
     residentWidth,
     resolutionPresets,
+    restoredClipLanded,
     showResolution,
-    status?.defaults,
+    status,
     videoPresets.storedRecipe,
   ]);
 
@@ -2032,11 +2034,12 @@ function VideoGenerator({
     if (!modelChanged && loadedModelKey && formerDefaults.current) formerDefaults.current.model = loadedModelId;
     if (modelChanged && loadedModelKey && defaultSteps != null && defaultGuidance != null) {
       setPendingModelDefaults(null);
+      const landed = restoredClipLanded(status);
       const applyDefaults = shouldApplyModelDefaults(
         modelSeeded.current,
         videoPresets.storedRecipe,
         pickRecipeSuperseded.current?.() ?? false,
-      );
+      ) && !landed;
       const former = formerDefaults.current;
       const reloaded = pickRecipeSuperseded.current == null && former?.model === loadedModelId;
       const startsAt = { steps: residentSteps ?? defaultSteps, guidance: residentGuidance ?? defaultGuidance };
@@ -2050,7 +2053,7 @@ function VideoGenerator({
       pickRecipeSuperseded.current = null;
       modelSeeded.current = true;
       const restored = restoredClip.current;
-      if (restored && !applyDefaults && restoredModelLanded(restored, status, ggufQuantLabel)) {
+      if (restored && landed) {
         restoredClip.current = null;
         const { fps: clipFps } = restored.recipe;
         if (clipFps && fpsOptions?.includes(clipFps)) setPickedFps(clipFps);
@@ -2080,6 +2083,7 @@ function VideoGenerator({
     residentSteps,
     loadedModelId,
     loadedModelKey,
+    restoredClipLanded,
     setPickedFps,
     status,
     videoPresets.storedRecipe,
@@ -2418,14 +2422,6 @@ function VideoGenerator({
     };
   }, [active, loadSavedSeed, onInitialReady, refreshStatus]);
 
-  useEffect(() => {
-    const repoId = status?.loaded ? status.repo_id : null;
-    if (!repoId || lastLoad.current || status?.model_kind !== "pipeline") return;
-    const h3Task = status.h3_task === "fl2va" || status.h3_task === "ref2va" ? status.h3_task : undefined;
-    lastLoad.current = { repoId, kind: "pipeline", displayRepoId: status.display_repo_id ?? undefined, h3Task };
-    setCanReapply(true);
-  }, [status?.display_repo_id, status?.h3_task, status?.loaded, status?.model_kind, status?.repo_id]);
-
   useEffect(
     () =>
       subscribeModelEjected("video", () => {
@@ -2488,7 +2484,6 @@ function VideoGenerator({
         setBusy(null);
         quantRevert.current?.commitRecipeClaim?.();
         quantRevert.current = null;
-        lastLoadRevert.current = null;
         return;
       }
       if (p.phase === "error") {
@@ -2499,11 +2494,6 @@ function VideoGenerator({
         if (quantRevert.current) {
           revertPick(quantRevert.current);
           quantRevert.current = null;
-        }
-        if (lastLoadRevert.current) {
-          lastLoad.current = lastLoadRevert.current.prev;
-          setCanReapply(lastLoadRevert.current.canReapply);
-          lastLoadRevert.current = null;
         }
         void refreshStatus().finally(() => setFailedLoadReseed((n) => n + 1));
         return;
@@ -2516,11 +2506,6 @@ function VideoGenerator({
         if (quantRevert.current) {
           revertPick(quantRevert.current);
           quantRevert.current = null;
-        }
-        if (lastLoadRevert.current) {
-          lastLoad.current = lastLoadRevert.current.prev;
-          setCanReapply(lastLoadRevert.current.canReapply);
-          lastLoadRevert.current = null;
         }
         void refreshStatus();
         return;
@@ -2968,12 +2953,7 @@ function VideoGenerator({
       dismissLoadToast();
       lastLoadSig.current = null;
       loadToast.open(IDLE_PROGRESS, pickToast.take(pickToastId));
-      const prevLastLoad = lastLoad.current;
-      const prevCanReapply = canReapply;
       const advanced = pinned ?? currentLoadAdvanced(repoId, opts);
-      lastLoad.current = { repoId, ...opts };
-      setCanReapply(true);
-      lastLoadRevert.current = { prev: prevLastLoad, canReapply: prevCanReapply };
       const overrideSent = advanced.allow_oversized_load === true || readAllowOversizedLoad();
       const retryPick = pickSeq.current;
       const retryOversized = retryWhileCurrent(
@@ -2992,6 +2972,7 @@ function VideoGenerator({
           display_repo_id: opts.displayRepoId,
           model_kind: opts.kind,
           gguf_filename: opts.filename,
+          base_repo: opts.baseRepo,
           hf_token: hfApiToken(getHfToken()),
           memory_mode: advanced.memory_mode,
           speed_mode: advanced.speed_mode,
@@ -3012,9 +2993,6 @@ function VideoGenerator({
         resyncEvicted(pendingEvicted.current, "video");
       } catch (err) {
         pendingEvicted.current = [];
-        lastLoad.current = prevLastLoad;
-        setCanReapply(prevCanReapply);
-        lastLoadRevert.current = null;
         dismissLoadToast();
         if (!offerLoadAnywayFor(err)) reportLoadFailure(err, "Failed to start load");
         setBusy(null);
@@ -3045,7 +3023,6 @@ function VideoGenerator({
       refreshStatus,
       dismissLoadToast,
       loadToast,
-      canReapply,
       currentLoadAdvanced,
       pickToast,
       offerLoadAnywayFor,
@@ -3148,6 +3125,7 @@ function VideoGenerator({
         const plan = await getVideoDownloadPlan({
           model_path: opts.displayRepoId ?? repoId,
           gguf_filename: opts.filename,
+          base_repo: opts.baseRepo,
           model_kind: opts.kind,
           // Without a token, gated base lookup fails, dropping the companion entry.
           hf_token: hfApiToken(getHfToken()),
@@ -3438,8 +3416,9 @@ function VideoGenerator({
     pickToast.dismissAll();
   }, [abandonPick, pickGuard, pickToast]);
 
+  const canReapply = videoReapplyTarget(status) !== null;
   const handleReapply = useCallback(() => {
-    const l = lastLoad.current;
+    const l = videoReapplyTarget(status);
     if (l) {
       if (!quantRevert.current) pickRecipeSuperseded.current = null;
       void loadOrStage(l.repoId, {
@@ -3447,6 +3426,7 @@ function VideoGenerator({
         filename: l.filename,
         h3Task: l.h3Task,
         displayRepoId: l.displayRepoId,
+        baseRepo: l.baseRepo,
         // A LoRA at strength 0 is named only to a model that holds it.
         loras:
           videoLoraKind(l.kind)
@@ -4430,13 +4410,14 @@ function VideoGenerator({
       }
     },
     tools: [
-      { id: "create", label: "Create", icon: FlimSlateIcon },
-      { id: "animate", label: "Animate", icon: ImageIcon },
-      { id: "continue", label: "Continue", icon: ArrowRight02Icon },
+      { id: "create", label: "Create", icon: FlimSlateIcon, hint: "Generate videos from prompts" },
+      { id: "animate", label: "Animate", icon: ImageIcon, hint: "Turn a picture into a video" },
+      { id: "continue", label: "Continue", icon: ArrowRight02Icon, hint: "Make the next part of a clip" },
       {
         id: "restyle",
         label: "Restyle",
         icon: MagicWand01Icon,
+        hint: "Redraw a clip in another style",
         needsPyTorch: nativeOnly,
         blocked: nativeOnly
           ? "Restyling a video needs the full install."
@@ -5069,7 +5050,7 @@ function VideoGenerator({
                       </>
                     ) : needsModel ? null : (
                       <>
-                        {!hosted && reloadPending && status?.loaded && canReapply && (
+                        {!hosted && reloadPending && canReapply && (
                           <Tooltip>
                             <TooltipTrigger asChild={true}>
                               <Button
@@ -5718,7 +5699,7 @@ function VideoGenerator({
                       </PanelGroup>
                       <PanelGroup title="While making videos">{runControls}</PanelGroup>
                       <LoadedBuildSummary status={status} />
-                      {status?.loaded && canReapply && (
+                      {canReapply && (
                       <Button type="button" variant="secondary" size="sm" className="w-full" disabled={busy !== null || clipHere} onClick={handleReapply}>
                         <HugeiconsIcon icon={Refresh01Icon} className="size-4" />
                         Reapply
