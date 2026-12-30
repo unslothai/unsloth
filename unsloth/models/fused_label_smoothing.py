@@ -60,6 +60,9 @@ def _accepts_num_items(smoother):
         return False
 
 
+_TRAINER_PASSES_COUNT = bool(_LabelSmoother) and _accepts_num_items(_LabelSmoother)
+
+
 def _router_logits_requested(trainer, model, inputs):
     # With router logits the model adds the MoE aux loss to its own loss; LabelSmoother never sees it.
     if getattr(trainer, "aux_loss_enabled", False) or inputs.get("output_router_logits", False):
@@ -224,6 +227,8 @@ def _shift_missed(trainer, model):
 
 
 class _StepLabelSmoother:
+    """LabelSmoother averages one micro-batch before Transformers 5.15; this averages over the step."""
+
     def __init__(self, original, num_items_in_batch, count):
         self.original = original
         self.num_items_in_batch = num_items_in_batch
@@ -242,6 +247,7 @@ class _StepLabelSmoother:
             labels = labels[..., 1:]
         active = (labels != self.ignore_index).sum().to(loss.device)
         divisor = self.num_items_in_batch
+        # Before 5.14 the count of an evaluation batch includes the first column, which nothing predicts.
         if self.count is not None and not torch.is_grad_enabled():
             divisor = self.count([{"labels": labels, "shift_labels": labels}], loss.device)
         if isinstance(divisor, torch.Tensor):
@@ -254,7 +260,7 @@ def _over_the_step(trainer, smoother, num_items_in_batch):
         num_items_in_batch is None
         or not isinstance(smoother, _LabelSmoother)
         # Trainer passes the count by version, whatever a subclass accepts.
-        or _accepts_num_items(_LabelSmoother)
+        or _TRAINER_PASSES_COUNT
         or not getattr(trainer, "model_accepts_loss_kwargs", False)
         or os.environ.get("UNSLOTH_LABEL_SMOOTHING_STEP_COUNT", "1") == "0"
     ):
