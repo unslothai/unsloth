@@ -41,6 +41,10 @@ _SNIPPET_CHARS = 160
 
 _FLAGS = re.IGNORECASE | re.ASCII
 _JINJA_JOIN = re.compile(r"(?:'\s*[~+]\s*')|(?:\"\s*[~+]\s*\")")
+_JINJA_OPEN = re.compile(r"\{%[-+]?\s*raw\s*[-+]?%\}|\{[{%#]")
+_JINJA_ENDRAW = re.compile(r"\{%[-+]?\s*endraw\s*[-+]?%\}")
+_JINJA_TOKEN = re.compile(r"['\"{}]|%\}")
+_JINJA_STRING_ENDS = {q: re.compile(rf"[^{q}\\]*(?:\\.[^{q}\\]*)*{q}", re.DOTALL) for q in "'\""}
 
 # Commands, not words: normal templates mention powershell. A pattern runs only if one of its words is there.
 _RUNS = (
@@ -207,13 +211,45 @@ def _snippet(text: str, match: re.Match) -> list[dict]:
     return rows
 
 
+def _expression_end(text: str, at: int, close: str) -> int:
+    """Where the expression opened just before `at` ends, or -1. Strings and dicts can hold its closing mark."""
+    depth = 0
+    while token := _JINJA_TOKEN.search(text, at):
+        mark, at = token[0], token.end()
+        if mark in _JINJA_STRING_ENDS:
+            if not (string := _JINJA_STRING_ENDS[mark].match(text, at)):
+                return -1
+            at = string.end()
+        elif mark == "{":
+            depth += 1
+        elif not depth and text.startswith(close, token.start()):
+            return token.start() + 2
+        elif mark == "}" and depth:
+            depth -= 1
+    return -1
+
+
 def _without_comments(text: str) -> str:
     """Blanks Jinja comments, which are never rendered. Same length, so line numbers stay right."""
-    parts, at = [], 0
-    while (start := text.find("{#", at)) >= 0 and (end := text.find("#}", start + 2)) >= 0:
-        parts += (text[at:start], re.sub(r"[^\n]", " ", text[start : end + 2]))
-        at = end + 2
-    return "".join((*parts, text[at:]))
+    if "{#" not in text:
+        return text
+    parts, kept, at = [], 0, 0
+    while opened := _JINJA_OPEN.search(text, at):
+        start, mark = opened.start(), opened[0]
+        if mark == "{#":
+            if (end := text.find("#}", start + 2)) < 0:
+                break
+            at = end + 2
+            parts += (text[kept:start], re.sub(r"[^\n]", " ", text[start:at]))
+            kept = at
+        elif mark in ("{{", "{%"):
+            if (at := _expression_end(text, start + 2, "}}" if mark == "{{" else "%}")) < 0:
+                break
+        elif ended := _JINJA_ENDRAW.search(text, opened.end()):
+            at = ended.end()
+        else:
+            break
+    return "".join((*parts, text[kept:]))
 
 
 @functools.lru_cache(maxsize = 128)
@@ -255,6 +291,13 @@ def _tensor_type_sizes() -> dict:
     return gguf_constants().GGML_QUANT_SIZES
 
 
+def _hash_next(digest, f: BinaryIO, length: int) -> None:
+    digest.update(length.to_bytes(8, "little"))
+    while length > 0 and (chunk := f.read(min(length, 1 << 20))):
+        digest.update(chunk)
+        length -= len(chunk)
+
+
 def _read_contents(f: BinaryIO, size: int) -> _Contents:
     sizes = _tensor_type_sizes()
     templates, too_large, alignment = [], [], 32
@@ -267,8 +310,7 @@ def _read_contents(f: BinaryIO, size: int) -> _Contents:
             (length,) = _unpack(f, "<Q")
             if length > _MAX_TEMPLATE_BYTES:
                 too_large.append(key)
-                digest.update(f.read(_MAX_TEMPLATE_BYTES) + str(length).encode())
-                f.seek(length - _MAX_TEMPLATE_BYTES, 1)
+                _hash_next(digest, f, length)
                 continue
             raw = f.read(length)
             if len(raw) < length:
@@ -288,9 +330,9 @@ def _read_contents(f: BinaryIO, size: int) -> _Contents:
         tail_bytes = max(0, size - end)
         if tail_bytes:
             f.seek(end - f.tell(), 1)
-            tail = f.read(_TAIL_PEEK)
-            kind = _tail_kind(tail)
-            digest.update(tail + str(tail_bytes).encode())
+            if kind := _tail_kind(f.read(_TAIL_PEEK)):
+                f.seek(size - tail_bytes)
+                _hash_next(digest, f, tail_bytes)
     return _Contents(tuple(templates), tuple(too_large), tail_bytes, kind, digest.hexdigest())
 
 
