@@ -2349,6 +2349,12 @@ def processor_notice(
             return None
         remedy = "Update the graphics card's driver, then load the model again."
         if installed == "cuda" and cuda_build_lacks_card(installed, card):
+            if _engine_held_by_another_model(what):
+                return (
+                    f"The CUDA build of the engine {_cuda_build_gap(card)}, and the build that fits cannot be "
+                    f"installed while another model uses the engine, so {what} cannot be made. Unload the other "
+                    "model, then load this one again."
+                )
             return (
                 f"The CUDA build of the engine {_cuda_build_gap(card)}, and the build that fits could not be "
                 f"downloaded, so {what} cannot be made. Connect this PC to the internet, then restart Studio "
@@ -2919,6 +2925,11 @@ def _tree_in_use(backend: Any) -> bool:
     if pool is not None and pool.holds_server():
         return True
     return getattr(backend, "_active_generate_cancel", None) is not None
+
+
+def _engine_held_by_another_model(what: str) -> bool:
+    held = _external_tree_holder_alive() or bool(_tree_readers)
+    return held or (what == "clips" and _tree_in_use(_sd_cpp_backend))
 
 
 def _managed_tree_in_use() -> bool:

@@ -223,6 +223,23 @@ def test_a_damaged_kept_archive_is_downloaded_again(changing):
     assert _installed() == "cuda" and changing.downloads == ["cuda", "vulkan", "cuda"]
 
 
+def test_a_damaged_archive_another_program_holds_is_downloaded_again(changing, monkeypatch):
+    _activate(0)
+    kept = changing.root / sdmod.KEPT_ARCHIVES / "sd-cuda.zip"
+    kept.write_bytes(b"cut off")
+    _activate(1)
+    unlink = type(kept).unlink
+
+    def locked(path, *args, **kwargs):
+        if path == kept:
+            raise PermissionError(13, "in use")
+        unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(kept), "unlink", locked)
+    _activate(0)
+    assert _installed() == "cuda" and changing.downloads == ["cuda", "vulkan", "cuda"]
+
+
 def test_other_pcs_keep_no_archive(changing, cards, monkeypatch):
     _activate(0)
     kept = changing.root / sdmod.KEPT_ARCHIVES
@@ -360,3 +377,35 @@ def test_a_newer_card_without_a_network_gets_no_such_word(cards, load, monkeypat
     _activate(None)
     _no_network(monkeypatch)
     assert load(0).processor_notice is None
+
+
+def test_an_engine_in_use_by_another_model_is_named_as_the_reason(cards, load, monkeypatch):
+    cards(RTX, GTX)
+    _activate(0)
+
+    class Clip:
+        def is_alive(self):
+            return True
+
+    clip = Clip()
+    monkeypatch.setattr(bk, "_managed_tree_in_use", bk._external_tree_holder_alive)
+    bk.register_tree_holder(clip)
+    try:
+        notice = load(1).processor_notice
+    finally:
+        bk.unregister_tree_holder(clip)
+    assert _installed() == "cuda"
+    assert "Unload the other model" in notice and "internet" not in notice
+    assert load(1).processor_notice is None and _installed() == "vulkan"
+
+
+def test_a_clip_beside_a_loaded_picture_model_names_it(cards, monkeypatch):
+    cards(RTX, GTX)
+    _activate(0)
+    notice = lambda what: bk.processor_notice(
+        "cuda", find_sd_cpp_binary(), bk.selected_card_identity(1), what = what
+    )
+    loaded = types.SimpleNamespace(_state = types.SimpleNamespace(server = object()))
+    monkeypatch.setattr(bk, "_sd_cpp_backend", loaded)
+    assert "Unload the other model" in notice("clips")
+    assert "internet" in notice("pictures")

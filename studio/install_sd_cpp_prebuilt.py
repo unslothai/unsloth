@@ -1174,6 +1174,14 @@ def _safe_extractall(zf: zipfile.ZipFile, target: Path) -> None:
 KEPT_ARCHIVES = "kept-archives"
 
 
+def _unlink_if_possible(*paths: Path) -> None:
+    for path in paths:
+        try:
+            path.unlink(missing_ok = True)
+        except OSError:
+            pass
+
+
 def _link_or_copy(source: Path, dest: Path) -> None:
     dest.unlink(missing_ok = True)
     try:
@@ -1191,8 +1199,7 @@ def _take_kept_archive(kept: Optional[Path], dest: Path, digest: Optional[str]) 
         _verify_sha256(dest, digest)
     except (OSError, RuntimeError) as exc:
         print(f"sd-cli: the kept {dest.name} cannot be used ({exc})", flush = True)
-        source.unlink(missing_ok = True)
-        dest.unlink(missing_ok = True)
+        _unlink_if_possible(source, dest)
         return False
     print(f"sd-cli: using the kept {dest.name}", flush = True)
     return True
@@ -1208,7 +1215,7 @@ def _keep_archive(kept: Optional[Path], archive: Path, digest: Optional[str]) ->
         os.replace(part, kept / archive.name)
     except OSError as exc:  # a full disk only costs the next change a download
         print(f"sd-cli: could not keep {archive.name} ({exc})", flush = True)
-        part.unlink(missing_ok = True)
+        _unlink_if_possible(part)
 
 
 def _drop_kept_archives(kept: Path, release: Optional[dict]) -> None:
