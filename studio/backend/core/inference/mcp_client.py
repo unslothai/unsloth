@@ -27,7 +27,7 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
-from contextlib import aclosing, contextmanager
+from contextlib import aclosing, asynccontextmanager, contextmanager, nullcontext
 from functools import cache, partial, wraps
 from typing import Any, Optional, get_type_hints
 from urllib.parse import parse_qs, quote, unquote, unquote_plus, urljoin, urlsplit, urlunsplit
@@ -1156,16 +1156,28 @@ def _send_issued_secret(auth) -> None:
     adapter.set_client_info = _set
 
 
-def _callback_origin_client(callback_host, web):
-    """Home Assistant identifies a public client by its actual redirect origin."""
-    if web is not None:
-        return {"client_id": urljoin(str(web.redirect_uri), "/")}
-    from fastmcp.client.auth.oauth import find_available_port
+@asynccontextmanager
+async def _address_client(auth, refusal):
+    """Home Assistant identifies an app by its callback origin (IndieAuth)."""
+    from fastmcp.client.auth.oauth import ClientNotFoundError
 
-    if callback_host not in OAUTH_CALLBACK_HOSTS:
-        raise ValueError("A local callback host is required for Home Assistant")
-    port = find_available_port(host = callback_host)
-    return {"client_id": f"http://{callback_host}:{port}/", "callback_port": port}
+    context = auth.context
+    authorize = auth._perform_authorization
+
+    @wraps(authorize)
+    async def _perform_authorization():
+        try:
+            return await authorize()
+        except ClientNotFoundError:
+            raise refusal
+
+    context.client_metadata_url = urljoin(str(context.client_metadata.redirect_uris[0]), "/")
+    auth._perform_authorization = _perform_authorization
+    try:
+        yield
+    finally:
+        context.client_metadata_url = None
+        auth._perform_authorization = authorize
 
 
 def oauth_refresh_lock(url: str) -> threading.Lock:
@@ -1175,12 +1187,14 @@ def oauth_refresh_lock(url: str) -> threading.Lock:
 
 def _serialize_token_refresh(auth, lock: threading.Lock) -> None:
     """Parallel refreshes each rotate the token and the last saved can be revoked (#18164)."""
+    from mcp.client.auth.exceptions import OAuthRegistrationError
 
     flow = auth.async_auth_flow
 
     @wraps(flow)
     async def async_auth_flow(request):
         refused = None
+        registration_error = None
         while True:
             held = False
             if refused is not None or not auth._initialized or not auth.context.is_token_valid():
@@ -1193,7 +1207,12 @@ def _serialize_token_refresh(auth, lock: threading.Lock) -> None:
                     tokens = auth.context.current_tokens
                     if refused is not None and tokens and tokens.access_token == refused:
                         auth.context.token_expiry_time = time.time() - 1
-                async with aclosing(flow(request)) as gen:
+                client = (
+                    _address_client(auth, registration_error)
+                    if registration_error
+                    else nullcontext()
+                )
+                async with client, aclosing(flow(request)) as gen:
                     response = None
                     while True:
                         try:
@@ -1212,6 +1231,18 @@ def _serialize_token_refresh(auth, lock: threading.Lock) -> None:
                         ):
                             refused = auth.context.current_tokens.access_token
                             break
+            except OAuthRegistrationError as exc:
+                metadata = auth.context.oauth_metadata
+                if (
+                    registration_error is not None
+                    or auth.context.client_info is not None
+                    or metadata is None
+                    or metadata.registration_endpoint
+                    or not metadata.client_id_metadata_document_supported
+                    or not registration_refused(exc)
+                ):
+                    raise
+                registration_error = exc
             finally:
                 if held:
                     lock.release()
@@ -1474,20 +1505,33 @@ def _reuse_registered_redirect_port(auth, host: str) -> None:
     if authorize is None or host not in OAUTH_CALLBACK_HOSTS:
         return
 
+    async def authorize_on_fresh_port(saved):
+        context = auth.context
+        client, uris = context.client_info, context.client_metadata.redirect_uris
+        if not saved or client.client_id != urljoin(str(saved[0]), "/"):
+            return await authorize()
+        # Home Assistant refuses a callback outside the client ID's address, but only after the login.
+        context.client_info = client.model_copy(
+            update = {"client_id": urljoin(str(uris[0]), "/"), "redirect_uris": uris}
+        )
+        request = await authorize()
+        await context.storage.set_client_info(context.client_info)
+        return request
+
     @wraps(authorize)
     async def _perform_authorization():
         # Some servers match the entire registered URI, including the loopback port.
         saved = getattr(auth.context.client_info, "redirect_uris", None)
         port = saved[0].port if saved else None
         if not port or str(saved[0]) != f"http://{host}:{port}/callback":
-            return await authorize()
+            return await authorize_on_fresh_port(saved)
         # FastMCP awaits the authorization server before starting its own listener.
         with _oauth_refresh_locks_guard:
             claimed = port not in _oauth_callback_ports
             if claimed:
                 _oauth_callback_ports.add(port)
         if not claimed:
-            return await authorize()
+            return await authorize_on_fresh_port(saved)
         metadata = auth.context.client_metadata
         fresh_port, fresh_uris = auth.redirect_port, metadata.redirect_uris
         try:
@@ -1496,7 +1540,7 @@ def _reuse_registered_redirect_port(auth, host: str) -> None:
                     asyncio.Protocol, host, port, start_serving = False
                 )
             except OSError:
-                return await authorize()
+                return await authorize_on_fresh_port(saved)
             probe.close()
             metadata.redirect_uris = [saved[0]]
             auth.redirect_port = port
@@ -1533,23 +1577,10 @@ def _oauth(
             from key_value.aio.wrappers.prefix_keys import PrefixKeysWrapper
             store = PrefixKeysWrapper(store, prefix = oauth_session)
     # A pre-registered client skips Dynamic Client Registration (Google's MCP servers lack /register).
-    host = oauth_callback_host or DEFAULT_OAUTH_CALLBACK_HOST
-    client = {"client_id": oauth_client_id}
-    if oauth_client_id == "{callback-origin}":
-        if oauth_client_secret:
-            raise ValueError("Home Assistant uses a public client without a secret.")
-        # Only an interactive login chooses an origin. A background web client
-        # must let FastMCP load the registration saved with this OAuth session.
-        # Passing a fresh loopback port here overwrites the registered client
-        # and invalidates the association needed for refresh after expiry.
-        if oauth_web is None and (oauth_flow == OAUTH_FLOW_WEB or via_api_key_context()):
-            client = {}
-        else:
-            client = _callback_origin_client(host, oauth_web)
     auth = OAuth(
         mcp_url = url,
         token_storage = store,
-        **client,
+        client_id = oauth_client_id,
         client_secret = oauth_client_secret,
         callback_host = oauth_callback_host or DEFAULT_OAUTH_CALLBACK_HOST,
         scopes = oauth_scopes or None,

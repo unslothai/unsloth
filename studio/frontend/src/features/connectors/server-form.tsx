@@ -417,8 +417,6 @@ export function ServerForm({ server, startName = "", kindSwitch, footerStart, on
         {!local && useOauth && (
           <>
             <FieldRow stacked id="server-client-id" label="Client ID">
-              <button type="button" className="text-xs underline" disabled={busy || !!clientId.trim()}
-                onClick={() => setClientId("{callback-origin}")}>Use the callback origin for Home Assistant</button>
               <Input id="server-client-id" value={clientId} disabled={busy} spellCheck={false} onChange={(event) => setClientId(event.target.value)} className="h-10 font-mono text-sm" />
             </FieldRow>
             <FieldRow

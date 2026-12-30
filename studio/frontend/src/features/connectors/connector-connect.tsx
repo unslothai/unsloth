@@ -291,13 +291,6 @@ export function ConnectorConnect({ entry, editing, draft, another, kindSwitch, f
   const clientFields = (
     <>
       <FieldRow stacked id="connector-client-id" label="Client ID">
-        {custom && (
-          <button type="button" className="text-xs underline"
-            disabled={busy || waiting || !!values.clientId.trim() || !!values.clientSecret}
-            onClick={() => set({clientId: "{callback-origin}"})}>
-            Use the callback origin for Home Assistant
-          </button>
-        )}
         <Input
           id="connector-client-id"
           value={values.clientId}
