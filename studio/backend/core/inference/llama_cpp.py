@@ -20113,7 +20113,6 @@ _PROMPT_CHAIN_MAPPED_ENV = "LLAMA_MOE_PROMPT_CHAIN_MAPPED"
 
 
 def _mapped_experts_locked_for_card(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """The model file stays mapped, and llama.cpp page-locks its experts for the lookups on the card."""
     return (
         _moe_cache_on_mapped(cmd, env)
         # With less RAM than the experts take, Studio gives the cache a size of its own: not timed.
@@ -20125,7 +20124,6 @@ def _mapped_experts_locked_for_card(cmd: Sequence[str], env: Mapping[str, str]) 
 
 
 def _qwen4_q4_k_xl_mapped_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """12 GB cards in PCs with about 32 GB of RAM: UD-Q4_K_XL with MTP, lent chat memory and one chat."""
     model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
     try:
         room = tuple(int(env.get(name) or 0) for name in _PROMPT_ROOM_ENVS)
@@ -22609,8 +22607,6 @@ _PIN_OPT_INS = (
         )
         for free_mib, sms in _QWEN4_12GB_LEND_CARDS
     ),
-    # PCs with about 32 GB of RAM, where the model file stays mapped.
-    # 2026-12-30, 8K / 32K / 60K prompts and writing: RTX 5070 1.36x / 1.41x / 1.45x / 1.01x, RTX 3060 1.25x / 1.25x / 1.23x / 1.02x.
     *(
         _PinOptIn(
             name,
