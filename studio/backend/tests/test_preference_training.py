@@ -465,7 +465,6 @@ _FOUR, _FIVE = ({"role": "assistant", "content": text} for text in ("4", "5"))
 
 
 def _orca_rows(count = 1):
-    """HuggingFaceH4/orca_dpo_pairs: the question alone in `prompt`, the system turn only in both responses."""
     return [
         {
             "prompt": f"{i}+2?",
@@ -499,7 +498,6 @@ def test_system_turn_that_only_the_responses_hold_is_trained_on(method):
         }
         assert prompts(**held) == [[_SYSTEM, _QUESTION]] * count
     assert prompts(rejected = [_FIVE]) == [[_SYSTEM, _QUESTION]] * count
-    # A pair has one prompt, so responses that disagree decide nothing.
     assert prompts(rejected = [other[0], _FIVE]) == [[_QUESTION]] * count
     assert prompts(rejected = other) == [[_QUESTION]] * count
     assert prompts(rejected = other[1:]) == [[_QUESTION]] * count

@@ -541,7 +541,6 @@ def _completion_after_prompt(value: Any, prompts: list[list[dict]]) -> list[dict
 
 
 def _responses_system(values: tuple, prompts: list[list[dict]]) -> Optional[str]:
-    """The system text over the responses that repeat one of `prompts` or open on the reply, if they agree on it."""
     found = set()
     for messages in filter(None, map(_messages, values)):
         turns = _after_system(messages)
@@ -657,8 +656,7 @@ def build_preference_dataset(
     system_prompt = (settings.get("system_prompt") or "").strip() or None
     desc = f"Building {method_label(method)} pairs"
 
-    # `datasets` keys its cache on this function's code, not on what it calls: change it too whenever
-    # the rows change, or an updated Studio trains on the old ones.
+    # `datasets` keys its cache on this function's code, not its callees: edit it when the rows change.
     def _rows(example):
         system = _row_system_prompt(example, system_prompt, cols.values())
         if method == "kto" and "completion" in cols:
