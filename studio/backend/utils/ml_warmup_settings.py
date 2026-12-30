@@ -50,6 +50,15 @@ def get_ml_warmup_features() -> frozenset[str]:
         return frozenset()
 
 
+def ml_warmup_was_chosen() -> bool:
+    """Whether somebody saved this setting, "all off" included; unreadable counts as chosen."""
+    try:
+        from storage.studio_db import get_app_setting
+        return get_app_setting(ML_WARMUP_FEATURES_SETTING_KEY, None) is not None
+    except Exception:
+        return True
+
+
 def set_ml_warmup_features(features: Iterable[str]) -> frozenset[str]:
     selected = _validate_features(features)
     from storage.studio_db import upsert_app_settings

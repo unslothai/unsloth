@@ -800,6 +800,8 @@ _media_page_warm_lock = threading.Lock()
 _media_page_warm_thread: Optional[threading.Thread] = None
 _media_load_started = False
 _media_page_opened = False
+# Imported while idle: an opened page still has its Radeon checks to do.
+_media_idle_warmed = False
 # A smaller download ends before the import would.
 _IMPORTS_MIN_DOWNLOAD_BYTES = 256 << 20
 
@@ -813,7 +815,8 @@ def warm_media_imports_on_page_open(
         _media_page_opened = True
     elif not _media_page_opened or to_download < _IMPORTS_MIN_DOWNLOAD_BYTES:
         return False
-    if _diffusers_prewarmed or _media_import_claimed or _media_load_started:
+    prewarmed = _diffusers_prewarmed and not _media_idle_warmed
+    if prewarmed or _media_import_claimed or _media_load_started:
         return False
     if os.environ.get(MEDIA_PAGE_WARM_ENV_VAR, "").strip().lower() in ("0", "false", "no", "off"):
         return False
@@ -836,6 +839,93 @@ def warm_media_imports_on_page_open(
         )
         _media_page_warm_thread.start()
     return True
+
+
+IDLE_MEDIA_WARM_ENV_VAR = "UNSLOTH_STUDIO_IDLE_MEDIA_WARM"
+_IDLE_MEDIA_DAYS = 14
+_IDLE_MEDIA_QUIET_S = 3.0
+_IDLE_MEDIA_TRIES = 4
+
+
+def _idle_media_wanted() -> bool:
+    """Only for an install that loads images or video, and only while nobody chose the setting."""
+    raw = os.environ.get(IDLE_MEDIA_WARM_ENV_VAR, "").strip().lower()
+    if raw in ("0", "false", "no", "off") or os.environ.get(DISABLE_ENV_VAR) == "1":
+        return False
+    if os.environ.get(DIFFUSERS_PREWARM_DISABLE_ENV_VAR) == "1":
+        return False
+    from core.inference import page_read_ahead  # noqa: PLC0415
+    from utils.ml_warmup_settings import ml_warmup_was_chosen  # noqa: PLC0415
+
+    return (
+        page_read_ahead.enabled()
+        and page_read_ahead.loaded_within(_IDLE_MEDIA_DAYS)
+        and not ml_warmup_was_chosen()
+        and _media_stack_installed()
+    )
+
+
+def _server_is_busy() -> bool:
+    from core.inference import page_read_ahead  # noqa: PLC0415
+    from core.inference.diffusion_gc_settle import work_in_flight  # noqa: PLC0415
+    return work_in_flight() > 0 or bool(page_read_ahead._busy())
+
+
+def warm_media_imports_while_idle(stop: Callable[[], bool]) -> bool:
+    """Waits on the caller's thread until the server was quiet for a while; the import has its own thread."""
+    global _media_page_warm_thread
+    try:
+        if not _idle_media_wanted():
+            return False
+        # A request between two imports ends the thread; what is left waits for the next quiet moment.
+        for _ in range(_IDLE_MEDIA_TRIES):
+            quiet_since = time.monotonic()
+            while time.monotonic() - quiet_since < _IDLE_MEDIA_QUIET_S:
+                time.sleep(0.25)
+                if stop() or _media_page_opened or _media_load_started or _diffusers_prewarmed:
+                    return _media_idle_warmed
+                if _server_is_busy():
+                    quiet_since = time.monotonic()
+            with _media_page_warm_lock:
+                if _media_page_opened or _media_load_started:
+                    return False
+                _media_page_warm_thread = thread = threading.Thread(
+                    target = _warm_media_idle, args = (stop,), name = "media-idle-warm", daemon = True
+                )
+                thread.start()
+            thread.join()
+            if _media_idle_warmed:
+                break
+        return _media_idle_warmed
+    except Exception as exc:  # noqa: BLE001 -- the load imports the same modules and reports
+        logger.debug("idle media warm skipped: %r", exc)
+        return False
+
+
+def _warm_media_idle(stop: Callable[[], bool]) -> None:
+    """Never touches the card: no kernel checks, no Radeon libraries."""
+    global _media_idle_warmed
+    try:
+        from core.inference import page_read_ahead  # noqa: PLC0415
+        from utils.lean_media_imports import install_lean_media_imports  # noqa: PLC0415
+
+        if not _early_media_imports_fit() or not _a_local_model_would_load_through_diffusers():
+            return
+        page_read_ahead._lowest_priority()
+        join_background_warm()
+        install_lean_media_imports()
+        # An import cannot be stopped half way, so a request is looked for between the big ones.
+        for step in (
+            lambda: importlib.import_module("torch"),
+            lambda: gate_torch_stack_import("idle media", logger),
+        ):
+            if stop() or _media_load_started or _server_is_busy() or not step():
+                return
+        if stop() or _media_load_started or _server_is_busy():
+            return
+        _media_idle_warmed = prewarm_diffusers_if_image_models_exist(warm_quantization = False)
+    except Exception as exc:  # noqa: BLE001 -- the load imports the same modules and reports
+        logger.debug("idle media warm skipped: %r", exc)
 
 
 _media_files_thread: Optional[threading.Thread] = None
