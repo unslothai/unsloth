@@ -22081,7 +22081,7 @@ _PIN_OPT_INS = (
             "LLAMA_MOE_PROMPT_CHAIN_LAYER",
         ),
         when = _qwen4_12gb_wide_prompt_groups,
-        host = _x86_64_linux,
+        host = lambda: _x86_64_linux() and not _is_wsl(),
         free_mib = _KV_LEND_FREE_MIB,
         sets = _QWEN4_12GB_GROUP_SETS,
         markers = (b"LLAMA_MOE_PROMPT_LEND_FLOOR_MIB",),

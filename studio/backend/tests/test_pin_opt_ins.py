@@ -4566,6 +4566,9 @@ def test_a_12_gb_rtx_30_reads_prompts_in_groups_of_6144_tokens(tmp_path, linux, 
     for off in ("0", "off"):
         monkeypatch.setenv("UNSLOTH_MOE_PROMPT_JOIN", off)
         assert _wide_groups(tmp_path) == {}
+    monkeypatch.delenv("UNSLOTH_MOE_PROMPT_JOIN")
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
+    assert _wide_groups(tmp_path) == {}
 
 
 @pytest.mark.parametrize(
