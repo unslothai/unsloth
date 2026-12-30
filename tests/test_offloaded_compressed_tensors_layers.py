@@ -6,7 +6,6 @@
 import json
 import os
 import sys
-from importlib.metadata import version
 
 import pytest
 import torch
@@ -213,8 +212,8 @@ def test_an_nvfp4_layer_left_in_16_bit_can_lose_its_offloading(tmp_path):
 
 
 @pytest.mark.skipif(
-    not _converts_offloading("int4") or version("compressed-tensors").startswith("0.19"),
-    reason = "LoRA cannot train on accelerate's own offloading, nor on that of compressed-tensors 0.19",
+    not _converts_offloading("int4"),
+    reason = "LoRA cannot train on accelerate's own offloading",
 )
 def test_lora_trains_on_a_layer_on_disk_as_on_one_in_memory(tmp_path):
     peft = pytest.importorskip("peft")

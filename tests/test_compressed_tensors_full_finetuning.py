@@ -31,6 +31,7 @@ def _load_functions(*names):
 
 
 _NS = _load_functions(
+    "_freeze_layers_on_disk",
     "_prepare_compressed_tensors_model",
     "_prepare_compressed_tensors_full_finetuning",
     "_compressed_tensors_format",

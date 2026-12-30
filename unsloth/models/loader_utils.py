@@ -6386,6 +6386,20 @@ def _unpack_offloaded_compressed_tensors(model):
     return tuple(hooks)
 
 
+def _freeze_layers_on_disk(model):
+    """compressed-tensors 0.19 reads a trainable layer from disk as a computed tensor when its dtype changes, and
+    PEFT cannot freeze that. LoRA trains no layer that is on disk."""
+    try:
+        from compressed_tensors.offload.cache import DiskCache
+    except ImportError:
+        return
+    for module in model.modules():
+        if isinstance(module._parameters, DiskCache):
+            for tensor in module._parameters.offloaded_values.values():
+                if tensor is not None and tensor.requires_grad:
+                    tensor.requires_grad_(False)
+
+
 def _prepare_compressed_tensors_model(model, full_finetuning = False):
     _read_packed_layers_in_their_own_dtype(model)
     offloaded = _unpack_offloaded_compressed_tensors(model)
@@ -6401,7 +6415,9 @@ def _prepare_compressed_tensors_model(model, full_finetuning = False):
             _leave_compressed_tensors_out(module)
         return
     if not _route_compressed_tensors_fp8_to_unsloth(model):
-        if _decompress_compressed_tensors_model(model):
+        decompressed = _decompress_compressed_tensors_model(model)
+        _freeze_layers_on_disk(model)
+        if decompressed:
             _note_fp8_decompressed_for_lora(model)
 
 
