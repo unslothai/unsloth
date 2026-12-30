@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import functools
 import hashlib
 import json
 import os
 import sqlite3
 import subprocess
+import tempfile
 from contextlib import closing
 from pathlib import Path
 
@@ -354,9 +356,10 @@ FACTORIES = merge(CORE_FACTORIES, *(domain.FACTORIES for domain in DOMAINS))
 SKIPPED = merge(*(domain.SKIPPED for domain in DOMAINS))
 
 
-def initialize_workspaces(accounts: dict) -> None:
-    for account in accounts.values():
-        path = run_as(account, workspace_root) / "studio.db"
+@functools.cache
+def _empty_studio_db() -> bytes:
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "studio.db"
         seed_studio_db(path, populated = False)
         with closing(sqlite3.connect(path)) as conn:
             conn.executescript("""
@@ -366,6 +369,16 @@ def initialize_workspaces(accounts: dict) -> None:
                     use_oauth INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
                 );
             """)
+        assert not path.with_name("studio.db-wal").exists()
+        return path.read_bytes()
+
+
+def initialize_workspaces(accounts: dict) -> None:
+    for account in accounts.values():
+        path = run_as(account, workspace_root) / "studio.db"
+        path.parent.mkdir(parents = True, exist_ok = True)
+        assert not path.exists()
+        path.write_bytes(_empty_studio_db())
 
 
 def seed_resource(

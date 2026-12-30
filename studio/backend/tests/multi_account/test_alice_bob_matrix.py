@@ -7,6 +7,7 @@ from contextlib import closing
 import pytest
 from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
+from starlette.datastructures import State
 
 from auth import policy
 from storage import studio_db
@@ -43,6 +44,21 @@ def _accounts_may_run_git(monkeypatch):
 def _own_image_queue(monkeypatch):
     """The seeded jobs never run, and a later test in this process would find them."""
     monkeypatch.setattr("routes.inference._image_queue", None)
+
+
+_APPS = {}
+
+
+def _app_for(router):
+    if id(router) not in _APPS:
+        app = FastAPI()
+        app.include_router(router, prefix = "/matrix")
+        # Holding the router stops its id from being reused by a new object.
+        _APPS[id(router)] = (router, app)
+    app = _APPS[id(router)][1]
+    app.state = State()
+    assert not app.dependency_overrides and not app.user_middleware
+    return app
 
 
 def matrix_parameters():
@@ -87,7 +103,7 @@ def test_object_route_account_matrix(case, actor, request):
     auth_db = request.getfixturevalue("isolated_auth")
     factory = FACTORIES[case.key]
     initialize_workspaces(accounts)
-    app = FastAPI()
+    app = _app_for(case.router)
     params = seed_resource(factory, accounts["alice"], actor, app = app)
     before = snapshot_resource(accounts["alice"])
     username = {"owner": "unsloth", "right": "alice", "wrong": "bob", "deactivated": "alice"}.get(
@@ -100,7 +116,6 @@ def test_object_route_account_matrix(case, actor, request):
             conn.commit()
         policy.invalidate_account_cache()
 
-    app.include_router(case.router, prefix = "/matrix")
     with TestClient(app, raise_server_exceptions = False) as client:
         response = client.request(
             case.method,
@@ -132,9 +147,8 @@ def test_object_route_account_matrix(case, actor, request):
 def test_owner_can_still_use_own_resource(case, accounts):
     initialize_workspaces(accounts)
     factory = FACTORIES[case.key]
-    app = FastAPI()
+    app = _app_for(case.router)
     params = seed_resource(factory, accounts["unsloth"], app = app)
-    app.include_router(case.router, prefix = "/matrix")
     with TestClient(app, raise_server_exceptions = False) as client:
         response = client.request(
             case.method,

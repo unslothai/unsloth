@@ -41450,9 +41450,22 @@ async def produce_openai_chat_completions(
                     return True
 
                 async def _reclaim_approval_cache(lease):
-                    """Erases only on demand, since cells are dropped not spilled; Stop is honored only before the send."""
                     try:
-                        while not lease.reclaim_would_admit():
+                        while True:
+                            if lease.reclaim_would_admit():
+                                with _gguf_decode_lock:
+                                    target = _gguf_decode["slot"]
+                                    erased = _gguf_decode["erased"]
+                                if target is None or _reclaim_stop.is_set():
+                                    return
+                                # A server that saves idle chats clears them itself; an erase would lose the prefix.
+                                if (
+                                    erased
+                                    or _openai_llama_admission_can_yield(llama_backend)
+                                    or await asyncio.to_thread(_erase_and_record, target)
+                                ):
+                                    lease.release_parked_cache()
+                                    return
                             try:
                                 await asyncio.wait_for(
                                     _reclaim_stop.wait(), _APPROVAL_CACHE_RECLAIM_POLL_S
@@ -41460,14 +41473,6 @@ async def produce_openai_chat_completions(
                             except asyncio.TimeoutError:
                                 continue
                             return
-                        with _gguf_decode_lock:
-                            target = _gguf_decode["slot"]
-                            erased = _gguf_decode["erased"]
-                        if target is None or _reclaim_stop.is_set():
-                            return
-                        if not erased and not await asyncio.to_thread(_erase_and_record, target):
-                            return
-                        lease.release_parked_cache()
                     except asyncio.CancelledError:
                         raise
                     except Exception:

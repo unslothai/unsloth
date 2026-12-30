@@ -4011,6 +4011,8 @@ export const ja = {
         title: "GPU デバイス",
         memory: "GPUメモリ",
         sharedWithSystemRam: "システムRAMと共有",
+        noGgufKernels:
+          "GGUFモデルはこのカードを使用しません。インストール済みのllama.cppエンジンにこのカード用のコードがありません。",
         estimatedAvailable: "推定空き容量: {value}",
         alsoSystemRam: "システムRAMからさらに最大 {value} を借用可能",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend} ビルド",

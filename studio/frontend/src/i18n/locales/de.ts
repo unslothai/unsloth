@@ -4093,6 +4093,8 @@ export const de = {
         title: "GPU-Geräte",
         memory: "GPU-Speicher",
         sharedWithSystemRam: "Mit dem System-RAM geteilt",
+        noGgufKernels:
+          "GGUF-Modelle nutzen diese Karte nicht: Die installierte llama.cpp-Engine hat keinen Code dafür.",
         estimatedAvailable: "Geschätzt verfügbar: {value}",
         alsoSystemRam: "Kann zusätzlich bis zu {value} System-RAM nutzen",
         llamaCppBuild: "Unsloth optimized llama.cpp-Build für {backend}",

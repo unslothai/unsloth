@@ -4097,6 +4097,8 @@ export const he = {
         title: "התקני GPU",
         memory: "זיכרון GPU",
         sharedWithSystemRam: "משותף עם RAM המערכת",
+        noGgufKernels:
+          "מודלי GGUF אינם משתמשים בכרטיס הזה: במנוע llama.cpp המותקן אין קוד עבורו.",
         estimatedAvailable: "זמין משוער: {value}",
         alsoSystemRam: "יכול לשאול גם עד {value} מ-RAM המערכת",
         llamaCppBuild: "Unsloth optimized llama.cpp, גרסת {backend}",

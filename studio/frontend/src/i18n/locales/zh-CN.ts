@@ -3998,6 +3998,8 @@ export const zhCN = {
         title: "GPU 设备",
         memory: "GPU 内存",
         sharedWithSystemRam: "与系统 RAM 共享",
+        noGgufKernels:
+          "GGUF 模型不使用此显卡：已安装的 llama.cpp 引擎没有适用于它的代码。",
         estimatedAvailable: "预计可用：{value}",
         alsoSystemRam: "还可借用最多 {value} 系统 RAM",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend} 版本",

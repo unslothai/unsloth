@@ -4073,6 +4073,8 @@ export const en = {
         title: "GPU devices",
         memory: "GPU memory",
         sharedWithSystemRam: "Shared with system RAM",
+        noGgufKernels:
+          "GGUF models do not use this card: the installed llama.cpp engine has no code for it.",
         estimatedAvailable: "Estimated available: {value}",
         alsoSystemRam: "Can also borrow up to {value} of system RAM",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend} build",

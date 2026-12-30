@@ -3841,6 +3841,8 @@ export const it = {
         title: "Dispositivi GPU",
         memory: "Memoria GPU",
         sharedWithSystemRam: "Condivisa con la RAM di sistema",
+        noGgufKernels:
+          "I modelli GGUF non usano questa scheda: il motore llama.cpp installato non ha codice per essa.",
         estimatedAvailable: "Disponibilità stimata: {value}",
         alsoSystemRam: "Può usare anche fino a {value} di RAM di sistema",
         llamaCppBuild: "Unsloth optimized llama.cpp, build {backend}",

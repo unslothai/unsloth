@@ -4257,6 +4257,8 @@ export const vi = {
         title: "Thiết bị GPU",
         memory: "Bộ nhớ GPU",
         sharedWithSystemRam: "Dùng chung với RAM hệ thống",
+        noGgufKernels:
+          "Các mô hình GGUF không dùng card này: engine llama.cpp đã cài không có mã cho card này.",
         estimatedAvailable: "Ước tính còn trống: {value}",
         alsoSystemRam: "Có thể mượn thêm tối đa {value} RAM hệ thống",
         llamaCppBuild: "Unsloth optimized llama.cpp bản {backend}",

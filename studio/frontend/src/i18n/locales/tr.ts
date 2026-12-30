@@ -4247,6 +4247,8 @@ export const tr = {
         title: "GPU aygıtları",
         memory: "GPU belleği",
         sharedWithSystemRam: "Sistem RAM'iyle paylaşılıyor",
+        noGgufKernels:
+          "GGUF modelleri bu kartı kullanmaz: yüklü llama.cpp motorunda bu kart için kod yok.",
         estimatedAvailable: "Tahmini kullanılabilir: {value}",
         alsoSystemRam: "Sistem RAM'inden {value} kadar daha ödünç alabilir",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend} derlemesi",

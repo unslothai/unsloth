@@ -4024,6 +4024,8 @@ export const ko = {
         title: "GPU 장치",
         memory: "GPU 메모리",
         sharedWithSystemRam: "시스템 RAM과 공유",
+        noGgufKernels:
+          "GGUF 모델은 이 카드를 사용하지 않습니다. 설치된 llama.cpp 엔진에 이 카드용 코드가 없습니다.",
         estimatedAvailable: "예상 사용 가능: {value}",
         alsoSystemRam: "시스템 RAM에서 최대 {value}까지 추가로 사용 가능",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend} 빌드",

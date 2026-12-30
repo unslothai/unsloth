@@ -4100,6 +4100,8 @@ export const zhTW = {
         title: "GPU 裝置",
         memory: "GPU 記憶體",
         sharedWithSystemRam: "與系統 RAM 共用",
+        noGgufKernels:
+          "GGUF 模型不使用此顯示卡：已安裝的 llama.cpp 引擎沒有適用於它的程式碼。",
         estimatedAvailable: "估計可用：{value}",
         alsoSystemRam: "還可借用最多 {value} 系統 RAM",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend} 版本",

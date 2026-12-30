@@ -4050,6 +4050,8 @@ export const ar = {
         title: "أجهزة GPU",
         memory: "ذاكرة GPU",
         sharedWithSystemRam: "مشتركة مع ذاكرة النظام",
+        noGgufKernels:
+          "لا تستخدم نماذج GGUF هذه البطاقة: محرك llama.cpp المثبّت لا يحتوي على شيفرة لها.",
         estimatedAvailable: "المتاح تقديريًا: {value}",
         alsoSystemRam: "يمكنه أيضًا استعارة ما يصل إلى {value} من ذاكرة النظام",
         llamaCppBuild: "إصدار Unsloth optimized llama.cpp لـ {backend}",

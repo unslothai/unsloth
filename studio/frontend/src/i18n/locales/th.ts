@@ -4133,6 +4133,8 @@ export const th = {
         title: "อุปกรณ์ GPU",
         memory: "หน่วยความจำ GPU",
         sharedWithSystemRam: "ใช้ร่วมกับ RAM ของระบบ",
+        noGgufKernels:
+          "โมเดล GGUF ไม่ใช้การ์ดนี้ เพราะเอนจิน llama.cpp ที่ติดตั้งไว้ไม่มีโค้ดสำหรับการ์ดนี้",
         estimatedAvailable: "พร้อมใช้งานโดยประมาณ: {value}",
         alsoSystemRam: "ยืม RAM ของระบบเพิ่มได้สูงสุด {value}",
         llamaCppBuild: "Unsloth optimized llama.cpp รุ่น {backend}",

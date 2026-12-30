@@ -2984,6 +2984,14 @@ def _flag_rocm_gpus_without_llama_kernels(devices: list) -> None:
             dev["no_llama_kernels"] = True
 
 
+def _flag_nvidia_gpus_without_llama_kernels(devices: list) -> None:
+    from core.inference.llama_cpp import LlamaCppBackend
+    kept = LlamaCppBackend._cuda_sm_survivors()
+    for dev in devices if kept else ():
+        if dev.get("index_kind") == "physical" and dev.get("index") not in kept:
+            dev["no_llama_kernels"] = True
+
+
 _SYSTEM_GPU_MIN_AGE_SECONDS = 1.0
 _SYSTEM_GPU_PROBE_SPACING = 4.0
 
@@ -3130,6 +3138,8 @@ def _get_cached_system_gpu_info(
         llama_uses_vulkan, gpu_ids_supported = _gguf_pin_support(logger, refresh = not within_window)
         if not llama_uses_vulkan and visibility_backend == "rocm":
             _flag_rocm_gpus_without_llama_kernels(enriched_devices)
+        elif not llama_uses_vulkan and visibility_backend == "cuda" and len(enriched_devices) > 1:
+            _flag_nvidia_gpus_without_llama_kernels(enriched_devices)
         gpu_info = {
             **visibility_info,
             "power_sampled_at_ms": power_sampled_at_ms,
@@ -3171,6 +3181,8 @@ def _get_cached_system_gpu_info(
                     "gguf_gpu_ids_supported": cross_vendor_info.get("gguf_gpu_ids_supported")
                     is True,
                 }
+                if inference_gpu_info.get("backend") == "cuda":
+                    _flag_nvidia_gpus_without_llama_kernels(inference_gpu_info["devices"])
             else:
                 inference_gpu_info = get_apple_metal_inference_gpu_info() or gpu_info
             if vulkan_info is None:

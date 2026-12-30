@@ -26,9 +26,12 @@ from typing import Any, Callable, Optional, Sequence
 
 from core.inference.inference_gate import holds_inference, pauses_background_embedding
 from core.inference.diffusion_auto_policy import build_resolved_record, format_generation_for_log
+from core.inference.native_unused_settings import IMAGE_SPEEDS, unused_record
 from core.inference.diffusion_compat import flux2_inner_dim_for_pick
 from core.inference.diffusion_device import (
     auto_cuda_ordinal_for_load,
+    cuda_ordinals_older_than_engine,
+    refuse_card_older_than_engine,
     resolve_diffusion_device_target,
     resolve_selected_cuda_ordinal,
     resolve_selected_cuda_ordinals,
@@ -2314,7 +2317,7 @@ def processor_notice(
         elif (preferred := _accelerator_class_of(preferred_accelerator(klass, card))) == "cpu":
             why = "does not run on this PC"
             if cuda_build_lacks_card(klass):
-                why = "has no code for this graphics card and its Vulkan build cannot be used here"
+                why = f"{_cuda_build_gap()} and its Vulkan build cannot be used here"
                 remedy = "Update the graphics card's driver, then restart Studio and load the model again."
             elif not _library_update_lifts_failure(klass):
                 remedy = "Studio tries the card again after the next update of the engine."
@@ -2418,12 +2421,13 @@ def clear_accelerator_runtime_failures() -> None:
     _persist_refused_builds({})
 
 
-# Decisive: the build has no code for this card.
+_INVALID_KERNEL_IMAGE = "device kernel image is invalid"
 _ACCELERATOR_DECISIVE_FAILURE_MARKERS: tuple[str, ...] = (
     "hipblassetstream",
     "cublas_status_invalid_value",
     "hiperrornobinaryforgpu",
     "no kernel image is available",
+    _INVALID_KERNEL_IMAGE,
     "invalid device function",
     "errorincompatibledriver",
     "vk_error_incompatible_driver",
@@ -2638,17 +2642,22 @@ def _integrated_radeon_prefers_vulkan(accelerator: Optional[str], card: Optional
         return False
 
 
-def cuda_build_lacks_card(accelerator: Optional[str]) -> bool:
-    """A GTX 10 or older: our CUDA build starts there and then has no code to run."""
-    if _accelerator_class_of(accelerator) != "cuda":
-        return False
+def _cuda_build_gap() -> Optional[str]:
     try:
-        lacks_host = _installer_module().pinned_cuda_lacks_host
+        installer = _installer_module()
+        lacks_host = installer.pinned_cuda_lacks_host
         # The higher floor first: a newer card never pays for reading the CUDA line from disk.
-        return lacks_host("13") and lacks_host(_install_kwargs("cuda").get("cuda_major"))
+        if lacks_host("13") and lacks_host(_install_kwargs("cuda").get("cuda_major")):
+            return "has no code for this graphics card"
+        if installer.pinned_cuda_needs_newer_driver():
+            return "needs NVIDIA driver 550 or newer"
     except Exception as exc:  # noqa: BLE001 -- an unread card keeps the CUDA build
         logger.debug("could not compare the CUDA build with the card: %s", exc)
-        return False
+    return None
+
+
+def cuda_build_lacks_card(accelerator: Optional[str]) -> bool:
+    return _accelerator_class_of(accelerator) == "cuda" and _cuda_build_gap() is not None
 
 
 _old_nvidia_card_logged = False
@@ -2662,8 +2671,8 @@ def _build_for_old_nvidia_card() -> str:
     if not _old_nvidia_card_logged:
         _old_nvidia_card_logged = True
         logger.info(
-            "sd_cpp.cuda_skipped: the CUDA stable-diffusion.cpp build has no code for this graphics card; "
-            "using the %s build",
+            "sd_cpp.cuda_skipped: the CUDA stable-diffusion.cpp build %s; using the %s build",
+            _cuda_build_gap(),
             build,
         )
     return build
@@ -2675,7 +2684,7 @@ def engine_build_info(wanted: Optional[str], binary: Optional[str]) -> Optional[
         return None
     return {
         "name": _GRAPHICS_BUILD_NAMES["vulkan"],
-        "reason": "The CUDA build of the engine has no code for this graphics card, so the Vulkan build is used.",
+        "reason": f"The CUDA build of the engine {_cuda_build_gap()}, so the Vulkan build is used.",
     }
 
 
@@ -3287,7 +3296,13 @@ def note_accelerator_failure_from_output(
             else "the message does not establish the build as the cause, counting it",
             fallback_accelerator_for(accelerator),
         )
-        note_accelerator_runtime_failure(accelerator, proven = decisive, card = card)
+        fingerprint = None
+        if _INVALID_KERNEL_IMAGE in output.lower():
+            # The driver is too old for the build: its update lifts the record.
+            fingerprint = {**_accelerator_fingerprint(), "libraries": _library_fingerprint()}
+        note_accelerator_runtime_failure(
+            accelerator, proven = decisive, fingerprint = fingerprint, card = card
+        )
     except Exception as exc:  # noqa: BLE001
         logger.debug("could not record the sd.cpp accelerator failure: %s", exc)
 
@@ -5279,7 +5294,7 @@ class SdCppDiffusionBackend:
         cpu_offload: bool = False,
         memory_mode: Optional[str] = None,
         speed_mode: Optional[str] = None,
-        # Diffusers-only knobs, accepted and ignored.
+        # Diffusers-only knobs: the load record names the ones that were asked for as unused.
         text_encoder_quant: Optional[str] = None,
         transformer_quant: Optional[str] = None,
         transformer_quant_fast_accum: Optional[bool] = None,
@@ -5294,8 +5309,8 @@ class SdCppDiffusionBackend:
         gpu_ordinal: Optional[int] = None,
         # Accepted for parity; native never raises the unified-memory refusal.
         allow_oversized_load: bool = False,
-        # Ignored: sd.cpp has no Studio INT8 attention kernel.
         int8_attention: Optional[str] = None,
+        lora_fuse: Optional[str] = None,
         on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None,
     ) -> dict[str, Any]:
         hf_token = hf_token.strip() if hf_token and hf_token.strip() else None
@@ -5313,6 +5328,13 @@ class SdCppDiffusionBackend:
                 if resolve_diffusion_device_target().device == "cuda"
                 else None
             )
+            if (
+                _accelerator_class_of(
+                    self._resolved_accelerator(selected_card_identity(gpu_ordinal))
+                )
+                == "cuda"
+            ):
+                refuse_card_older_than_engine(gpu_ordinal)
         if not gguf_filename:
             raise ValueError(
                 "gguf_filename is required: the native engine loads single-file GGUF checkpoints only."
@@ -5403,6 +5425,13 @@ class SdCppDiffusionBackend:
                 _cancel_event = cancel_event,
                 loras = normalize_load_lora_specs(loras),
                 on_load_ready = on_load_ready,
+                requested = {
+                    "text_encoder_quant": text_encoder_quant,
+                    "attention_backend": attention_backend,
+                    "int8_attention": int8_attention,
+                    "transformer_cache": transformer_cache,
+                    "lora_fuse": lora_fuse,
+                },
                 **({"_gpu_ordinals": gpu_ordinals} if gpu_ordinals else {}),
             ),
             daemon = True,
@@ -5434,6 +5463,7 @@ class SdCppDiffusionBackend:
         _cancel_event: Optional[threading.Event] = None,
         loras: Optional[tuple[tuple[str, float], ...]] = None,
         on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None,
+        requested: Optional[dict[str, Any]] = None,
     ) -> None:
         cancel_event = _cancel_event if _cancel_event is not None else self._cancel_event
         # Outside so the backstop can unpublish it; a leaked one blocks every later install.
@@ -5609,7 +5639,13 @@ class SdCppDiffusionBackend:
                     and _igpu_reserved_holds_model(files, binary, read)
                 ):
                     return placed, _IGPU_RESIDENT_FLAGS
-                engine_may_choose = unmeasured and klass == "cuda" and not gpu_explicit
+                engine_may_choose = (
+                    unmeasured
+                    and klass == "cuda"
+                    and not gpu_explicit
+                    # It would also take a GTX 900 / 10, which it has no code for.
+                    and not cuda_ordinals_older_than_engine()
+                )
                 if engine_may_choose:
                     selected_ordinal = _roomier_nvidia_card(files, binary, gpu_ordinal)
                 if unmeasured and _offload_would_exhaust_host_ram(
@@ -5983,7 +6019,12 @@ class SdCppDiffusionBackend:
                     hf_token = hf_token,
                     load_lora_specs = normalize_load_lora_specs(loras),
                     resolved = build_resolved_record(
-                        {"family_override": _family_override_resolved(family_override, fam)}
+                        {
+                            "family_override": _family_override_resolved(family_override, fam),
+                            **unused_record(
+                                {"speed_mode": speed_mode, **(requested or {})}, IMAGE_SPEEDS
+                            ),
+                        }
                     ),
                     gguf_filename = gguf_filename,
                     flux2_inner_dim = inner_dim,

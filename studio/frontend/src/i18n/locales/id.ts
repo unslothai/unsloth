@@ -4256,6 +4256,8 @@ export const id = {
         title: "Perangkat GPU",
         memory: "Memori GPU",
         sharedWithSystemRam: "Dibagi dengan RAM sistem",
+        noGgufKernels:
+          "Model GGUF tidak memakai kartu ini: mesin llama.cpp yang terpasang tidak memiliki kode untuknya.",
         estimatedAvailable: "Perkiraan tersedia: {value}",
         alsoSystemRam: "Juga dapat meminjam hingga {value} RAM sistem",
         llamaCppBuild: "Build {backend} Unsloth optimized llama.cpp",

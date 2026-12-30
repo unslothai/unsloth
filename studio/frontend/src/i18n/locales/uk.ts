@@ -4277,6 +4277,8 @@ export const uk = {
         title: "Пристрої GPU",
         memory: "Пам’ять GPU",
         sharedWithSystemRam: "Спільна із системною RAM",
+        noGgufKernels:
+          "Моделі GGUF не використовують цю відеокарту: у встановленому рушії llama.cpp немає коду для неї.",
         estimatedAvailable: "Орієнтовно доступно: {value}",
         alsoSystemRam: "Може додатково позичити до {value} системної RAM",
         llamaCppBuild: "Unsloth optimized llama.cpp, збірка {backend}",

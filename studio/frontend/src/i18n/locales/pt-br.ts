@@ -4072,6 +4072,8 @@ export const ptBR = {
         title: "Dispositivos de GPU",
         memory: "Memória da GPU",
         sharedWithSystemRam: "Compartilhada com a RAM do sistema",
+        noGgufKernels:
+          "Os modelos GGUF não usam esta placa: o mecanismo llama.cpp instalado não tem código para ela.",
         estimatedAvailable: "Disponibilidade estimada: {value}",
         alsoSystemRam: "Também pode usar até {value} da RAM do sistema",
         llamaCppBuild: "Unsloth optimized llama.cpp, build {backend}",

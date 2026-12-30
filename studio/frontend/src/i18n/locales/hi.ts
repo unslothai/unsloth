@@ -4060,6 +4060,8 @@ export const hi = {
         title: "GPU डिवाइस",
         memory: "GPU मेमोरी",
         sharedWithSystemRam: "सिस्टम RAM के साथ साझा",
+        noGgufKernels:
+          "GGUF मॉडल इस कार्ड का उपयोग नहीं करते: इंस्टॉल किए गए llama.cpp इंजन में इसके लिए कोड नहीं है।",
         estimatedAvailable: "अनुमानित उपलब्ध: {value}",
         alsoSystemRam: "सिस्टम RAM से {value} तक और भी उधार ले सकता है",
         llamaCppBuild: "Unsloth optimized llama.cpp का {backend} बिल्ड",

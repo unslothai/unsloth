@@ -4066,6 +4066,8 @@ export const ru = {
         title: "Устройства GPU",
         memory: "Память GPU",
         sharedWithSystemRam: "Общая с оперативной памятью системы",
+        noGgufKernels:
+          "Модели GGUF не используют эту видеокарту: в установленном движке llama.cpp нет кода для неё.",
         estimatedAvailable: "Примерно доступно: {value}",
         alsoSystemRam: "Может дополнительно занять до {value} системной RAM",
         llamaCppBuild: "Unsloth optimized llama.cpp, сборка {backend}",
