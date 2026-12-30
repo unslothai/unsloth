@@ -305,7 +305,6 @@ def loose_diffusion_checkpoints(
     entry_limit: Optional[int] = None,
     unsupported: bool = False,
 ) -> list[Path]:
-    """``unsupported``: also list the picture and video models no Unsloth family covers."""
     try:
         for marker in (
             "config.json",

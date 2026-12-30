@@ -5669,7 +5669,6 @@ export function ImagesPage({
   const handedPick = useHandedMediaPick("images");
   useEffect(() => {
     if (!(active && imagePresets.hydrated && handedPick)) return;
-    // Run always loads; the pick is taken on the next render, in load mode.
     if (busy === null && modelSelectionAction === "download") {
       setModelSelectionAction("load");
       return;

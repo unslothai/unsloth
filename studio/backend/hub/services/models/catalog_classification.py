@@ -754,7 +754,6 @@ def local_media_facts(model, task: Optional[str]) -> tuple[Optional[str], Option
     folder, name = (path.parent, path.name) if path.is_file() else (path, None)
     if name is None:
         if model.model_format == "gguf":
-            # The files of one row are quants of one model.
             name = next((relative_name(file, folder) for file in _iter_gguf_paths(folder)), None)
         else:
             single = resolve_local_single_file(str(folder))

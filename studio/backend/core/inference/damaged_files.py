@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Finds model files cut off or unreadable. Reads headers only, no torch."""
-
 from __future__ import annotations
 
 import json
@@ -46,7 +44,6 @@ def _safetensors_bytes(path: str) -> int:
             raise _Unreadable
         raw = f.read(n)
     if len(raw) < n:
-        # A JSON start means a real header cut short, not another kind of file.
         if raw[:1] == b"{":
             return 8 + n
         raise _Unreadable
@@ -105,7 +102,6 @@ def _damage(path: str, size: int) -> Optional[str]:
             f"stopped or a web page saved under this name. {_AGAIN}"
         )
     if size < needed:
-        # Equal after rounding would read as whole.
         have, want = _size(size), _size(needed)
         parts = f"only {have} of {want} are here" if have != want else "its end is missing"
         return f"'{name}' is not complete: {parts}. {_AGAIN}"

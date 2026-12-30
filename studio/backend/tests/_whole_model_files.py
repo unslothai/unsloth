@@ -54,7 +54,6 @@ def write_whole(
     alignment: int = 32,
     size: int = 0,
 ) -> Path:
-    """A GGUF or safetensors file (by suffix) with these tensors, at least ``size`` bytes long."""
     path = Path(path)
     if path.suffix == ".gguf":
         header, data = gguf_header(shapes or {}, arch, alignment)

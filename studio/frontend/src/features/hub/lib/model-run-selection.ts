@@ -175,7 +175,6 @@ export function hubAudioTask(
   });
 }
 
-/** The same question as for a row of the Audio page's own model menu. */
 function ownFileRunsOnAudioPage(
   model: SelectedModelView,
   task: string | null,
@@ -278,7 +277,6 @@ export function hubAudioRunRefused(
   return !hubModelRunsOnAudioPage(model, task);
 }
 
-/** Without this, a sound file no page takes would be offered as a chat model. */
 export function ownFileProblem(model: SelectedModelView): string | null {
   if (!isOwnFileModel(model)) return null;
   if (model.problem) return model.problem;

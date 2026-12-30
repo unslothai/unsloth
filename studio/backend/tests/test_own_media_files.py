@@ -124,7 +124,6 @@ def test_a_renamed_flux3_file_is_known_by_its_tensors(listed, extra, family):
     ]
     shapes = {key: [4, 32] for key in keys}
     _safetensors(files / "my-mix.safetensors", shapes)
-    # Its architecture is only "flux", which was read as FLUX.1.
     write_whole(files / "my-mix-Q8_0.gguf", shapes, "flux")
     found = rows()
     for name in ("my-mix.safetensors", "my-mix-Q8_0.gguf"):
@@ -149,7 +148,6 @@ def test_a_damaged_own_file_says_so_in_the_list(listed):
 def test_a_model_of_no_known_family_is_listed_with_the_reason(listed):
     files, rows = listed
     _safetensors(files / "strange.safetensors", _shapes(_WAN_I2V))
-    # A family in the name does not make it loadable.
     _safetensors(files / "flux1-dev-mix.safetensors", _shapes(_WAN_I2V))
     write_whole(files / "strange-Q8_0.gguf", {"x.weight": [4, 32]}, "sd3")
     found = rows()
@@ -261,7 +259,6 @@ def test_a_damaged_lora_is_named_in_plain_words(tmp_path, monkeypatch):
 
 
 def test_a_download_that_still_runs_is_not_called_damaged(tmp_path, monkeypatch):
-    # Studio writes blobs/<hash>.incomplete, and gives a file its name when it is whole.
     cache, empty = tmp_path / "hub", tmp_path / "empty"
     empty.mkdir()
     repo = cache / "models--me--Z-Image-Turbo"
