@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import json
 import hashlib
@@ -17,6 +18,7 @@ import sys
 import threading
 import time
 from collections import deque
+from contextlib import aclosing
 from pathlib import Path
 
 import httpx
@@ -25,6 +27,7 @@ from utils.debug_log_sources import MANAGED_ENGINE_LOG_FAMILIES
 from utils.hardware.hardware import resolve_requested_gpu_ids
 from utils.rocm_blas_env import strip_torch_blas_env
 
+from . import usage_cap
 from .engine_install import (
     ENGINE_NAMES,
     built_for_this_gpu,
@@ -939,6 +942,11 @@ def fold_reasoning_into_answer(part: dict) -> None:
         part["content"] = reasoning + (part.get("content") or "")
 
 
+def _local_client(timeout: float) -> httpx.Client:
+    from .llama_cpp import _local_ssl_context
+    return httpx.Client(trust_env = False, timeout = timeout, verify = _local_ssl_context())
+
+
 class ManagedEngine:
     def __init__(self, engine: str):
         self.engine = engine
@@ -1246,7 +1254,7 @@ class ManagedEngine:
         from core.inference.llama_cpp import LlamaCppBackend
 
         try:
-            with httpx.Client(trust_env = False, timeout = 2) as client:
+            with _local_client(2) as client:
                 while (
                     time.monotonic() - self._last_output < STARTUP_STALL_S
                     and time.monotonic() - started < STARTUP_LIMIT_S
@@ -1310,7 +1318,7 @@ class ManagedEngine:
 
         def get(path):
             try:
-                with httpx.Client(trust_env = False, timeout = 2) as client:
+                with _local_client(2) as client:
                     reply = client.get(self.base_url + path, headers = self.headers)
                 return reply.json() if reply.status_code == 200 else None
             except (httpx.HTTPError, ValueError):
@@ -1752,7 +1760,7 @@ class ManagedEngine:
             return limit
 
     def _tokenize(self, body):
-        with httpx.Client(trust_env = False, timeout = 30) as client:
+        with _local_client(30) as client:
             if self.server is not None:
 
                 def post(path, payload):
@@ -1812,13 +1820,11 @@ class ManagedEngine:
     def prompt_progress(self) -> bool:
         return self.server is not None and self.server.prompt_progress
 
-    def generate(
+    def _chat_payload(
         self,
         *,
         messages,
         system_prompt = "",
-        cancel_event = None,
-        stats_holder = None,
         perf_callback = None,
         **params,
     ):
@@ -1923,20 +1929,70 @@ class ManagedEngine:
                 params.get("preserve_thinking"),
             )
         )
-        continuing = bool(params.get("continue_final_message"))
-        if continuing:
+        if params.get("continue_final_message"):
             self.continue_final_message(payload)
+        return payload
+
+    def _cancelled(self, cancel_event):
+        return lambda: (
+            self._cancel.is_set() or (cancel_event is not None and cancel_event.is_set())
+        )
+
+    def generate(
+        self,
+        *,
+        messages,
+        system_prompt = "",
+        cancel_event = None,
+        stats_holder = None,
+        perf_callback = None,
+        **params,
+    ):
         from .engine_transport import stream_chat_events
+
+        payload = self._chat_payload(
+            messages = messages, system_prompt = system_prompt, perf_callback = perf_callback, **params
+        )
+        read = self._delta_reader(payload, params, stats_holder, perf_callback)
+        for event in stream_chat_events(
+            self.base_url, self.headers, payload, self._cancelled(cancel_event)
+        ):
+            yield from read(event)
+
+    async def stream(
+        self,
+        *,
+        cancel_event = None,
+        stats_holder = None,
+        perf_callback = None,
+        **params,
+    ):
+        from .engine_transport import chat_events
+
+        payload = await asyncio.to_thread(self._chat_payload, perf_callback = perf_callback, **params)
+        read = self._delta_reader(payload, params, stats_holder, perf_callback)
+        async with (
+            usage_cap.ModelCall(usage_cap.LOCAL, payload) as metered,
+            aclosing(
+                chat_events(self.base_url, self.headers, payload, self._cancelled(cancel_event))
+            ) as events,
+        ):
+            async for event in events:
+                metered.read(event)
+                for delta in read(event):
+                    yield delta
+
+    def _delta_reader(self, payload, params, stats_holder, perf_callback):
         from .external_provider import StudioTimingClock
         from .llama_cpp import _report_live_llama_timings
 
-        def cancelled():
-            return self._cancel.is_set() or (cancel_event is not None and cancel_event.is_set())
-
+        continuing = bool(params.get("continue_final_message"))
         thinking = False
         clock = StudioTimingClock()
         engine_timed = False
-        for event in stream_chat_events(self.base_url, self.headers, payload, cancelled):
+
+        def read(event):
+            nonlocal thinking, engine_timed
             if isinstance(event.get("prompt_progress"), dict):
                 _report_live_llama_timings(perf_callback, event)
             if stats_holder is not None:
@@ -1976,3 +2032,5 @@ class ManagedEngine:
                 if content:
                     yield "</think>" + content.lstrip("\n") if thinking else content
                     thinking = False
+
+        return read

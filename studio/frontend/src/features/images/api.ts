@@ -109,6 +109,7 @@ export interface DiffusionStatus {
   textual_inversion?: string | null;
   resolved?: Record<string, DiffusionResolvedControl> | null;
   load_notice?: string | null;
+  processor_notice?: string | null;
   generation_defaults?: { steps?: number; guidance?: number } | null;
   supports_prompt_upsampler?: boolean;
   prompt_upsampler_default?: boolean;

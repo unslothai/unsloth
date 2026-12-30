@@ -210,6 +210,7 @@ from .diffusion_memory import (
     apu_pool_offload_fits,
     apu_pool_replans,
     apu_pool_takes,
+    pool_after_unloading,
     mac_memory_at_best,
     replans_on_linux_apu_pool,
     shared_pool_memory,
@@ -3543,6 +3544,7 @@ class _VideoLoadState:
     resolved: Optional[dict] = None
     bg_compile: Any = None
     load_notice: Optional[str] = field(default_factory = take_damaged_file_notice)
+    processor_notice: Optional[str] = None
 
 
 @dataclass(frozen = True)
@@ -5300,10 +5302,14 @@ def _h3_read_card_memory_bytes(
     ordinal: Optional[int], *, no_context: bool
 ) -> tuple[Optional[int], Optional[int]]:
     try:
-        from utils.hardware import device_free_vram_gb, get_visible_gpu_utilization, gpu_query
+        from utils.hardware import device_free_vram_gb, gpu_query
+
+        from .video_minimax_h3 import h3_visible_cards
 
         with gpu_query.fresh_reads():
-            devices = get_visible_gpu_utilization(no_context = no_context).get("devices", [])
+            devices = h3_visible_cards(no_context = no_context)
+        if ordinal is None and len(devices) > 1 and torch_absent():
+            return None, None  # The engine picks the card itself.
         want = 0 if ordinal is None else int(ordinal)
         for entry in devices:
             if entry.get("visible_ordinal") != want:
@@ -5404,10 +5410,12 @@ def _h3_unpinned_multi_card_readings(
     if user_budget_reserve_share() <= 0:
         return None
     try:
-        from utils.hardware import device_free_vram_gb, get_visible_gpu_utilization, gpu_query
+        from utils.hardware import device_free_vram_gb, gpu_query
+
+        from .video_minimax_h3 import h3_visible_cards
 
         with gpu_query.fresh_reads():
-            devices = get_visible_gpu_utilization(no_context = True).get("devices", [])
+            devices = h3_visible_cards()
         out: list[tuple[Optional[int], int]] = []
         for entry in devices:
             total = entry.get("vram_total_gb")
@@ -5436,10 +5444,12 @@ def _h3_card_reserve_bytes(
     if user_budget_reserve_share() <= 0:
         return 0
     try:
-        from utils.hardware import get_visible_gpu_utilization, gpu_query
+        from utils.hardware import gpu_query
+
+        from .video_minimax_h3 import h3_visible_cards
 
         with gpu_query.fresh_reads():
-            devices = get_visible_gpu_utilization(no_context = True).get("devices", [])
+            devices = h3_visible_cards()
         if not devices:
             from utils.hardware import hardware
             if (
@@ -5485,9 +5495,11 @@ def _h3_visible_card_count(device: Optional[str]) -> Optional[int]:
     if device != "cuda":
         return None
     try:
-        from utils.hardware import get_visible_gpu_utilization, gpu_query
+        from utils.hardware import gpu_query
+
+        from .video_minimax_h3 import h3_visible_cards
         with gpu_query.fresh_reads():
-            return len(get_visible_gpu_utilization(no_context = True).get("devices", []))
+            return len(h3_visible_cards())
     except Exception:  # noqa: BLE001 -- unknown count reads as not single
         return None
 
@@ -11255,6 +11267,7 @@ class VideoBackend:
             windows_rocm_build_skipped,
             note_accelerator_runtime_failure,
             preferred_accelerator,
+            processor_notice,
             refused_build_reason,
             selected_card_identity,
             sd_cpp_accelerator_device_verdict,
@@ -11425,7 +11438,11 @@ class VideoBackend:
                             fallback_verdict
                         )
                         accelerator = fallback
+        card_notice: Optional[str] = None
         if (vulkan_card or target.backend not in ("cpu", "mps")) and not listed_accelerator:
+            card_notice = processor_notice(
+                requested_accelerator, binary, selected_card, what = "clips"
+            )
             # No upstream Linux CUDA archive: fall back to CPU. Test what the binary offers, not truthiness,
             # since later loads find the CPU binary already installed.
             if not (
@@ -11450,6 +11467,8 @@ class VideoBackend:
         refused = refused_build_reason(_installed_accelerator_of(binary))
         if refused and not _server_binary_runnable(binary):
             raise RuntimeError(f"MiniMax-H3 cannot run: {refused}.")
+        if target.backend == "cpu" and native_device == "cpu":
+            card_notice = card_notice or video_sd_cpp.failed_card_notice(binary, selected_card)
         # The class too: two builds can both enumerate a GPU, so the boolean re-vet cannot tell them apart.
         if decided_accelerator is _UNREAD_ACCELERATOR:
             decided_accelerator = _installed_accelerator_of(binary)
@@ -11941,6 +11960,7 @@ class VideoBackend:
                         memory_mode = requested_mode,
                         attention_backend = "sage" if h3_sage else "auto" if timed_attn else "flash",
                         speed_mode = SPEED_MAX if h3_sage else SPEED_OFF,
+                        processor_notice = card_notice,
                         resolved = build_resolved_record(
                             {
                                 "family_override": _family_override_resolved(family_override, fam),
@@ -14006,6 +14026,8 @@ class VideoBackend:
                     return None
                 # On Linux the reserve can be smaller now than at capacity; a model this load replaces makes room.
                 current = _plan(now)
+                # All the weights: a container's own limit need not count what the outgoing model held on the GPU.
+                at_load = dataclasses.replace(current, device_memory = pool_after_unloading(now))
                 outgoing_mib = self._outgoing_device_mib(target, before_eviction)
                 left = current.estimates["model_dense_mib"] - outgoing_mib
                 current = dataclasses.replace(
@@ -14032,7 +14054,9 @@ class VideoBackend:
             logger.debug("video.memory: size check before the download skipped: %r", exc)
             return None
         message = unified_memory_shortfall_message(plan, family = fam.name)
-        if message is not None and apu_pool_takes(plan, family = fam.name, logger = logger):
+        if message is not None and any(
+            apu_pool_takes(asked, family = fam.name, logger = logger) for asked in (plan, at_load)
+        ):
             return None
         return None if staged_could_fit else message
 
@@ -24129,8 +24153,7 @@ class VideoBackend:
 
         state = self._state
         supported, modular = _video_family_capabilities(
-            detect_device = state is not None
-            or (hw.DEVICE is not None and hw.DETECTION_COMPLETE.is_set())
+            detect_device = state is not None or (hw.DEVICE is not None and hw.torch_was_asked())
         )
         if state is None:
             return {
@@ -24316,6 +24339,7 @@ class VideoBackend:
             "request_prefetch": request_prefetch_status(getattr(state, "pipe", None)),
             "resolved": resolved,
             "load_notice": getattr(state, "load_notice", None),
+            "processor_notice": getattr(state, "processor_notice", None),
         }
 
 

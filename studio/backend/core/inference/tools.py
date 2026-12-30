@@ -11292,6 +11292,10 @@ def _apply_confinement(confinement, popen_kwargs: dict, argv: list) -> list:
         popen_kwargs["preexec_fn"] = partial(
             _run_preexecs, popen_kwargs.get("preexec_fn"), confinement.preexec
         )
+    if confinement.mechanism == "sandbox-exec":
+        from .sandbox_macos import xcode_tools_first
+        env = popen_kwargs["env"]
+        popen_kwargs["env"] = {**env, "PATH": xcode_tools_first(env["PATH"])}
     return confinement.wrap(argv)
 
 

@@ -26,7 +26,7 @@ import { useSettingsDialogStore } from "@/features/settings";
 import { useCreateView } from "./create-store";
 import { SavePromptMenuItem } from "./save-prompt";
 import {
-  addWallItemToProject,
+  addWallItemsToProject,
   archiveFromWall,
   deleteFromWall,
 } from "./wall-actions";
@@ -106,7 +106,7 @@ export function WallTileMenu({
       }
       onDelete={() => void deleteFromWall(leaving())}
       onDownload={() => void downloadLibraryItems(members())}
-      onAddToProject={(projectId) => addWallItemToProject(item.id, projectId)}
+      onAddToProject={(projectId) => addWallItemsToProject(members(), projectId)}
       leadingItems={
         media === "image" ? (
           <>

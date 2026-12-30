@@ -13,10 +13,10 @@ export const previewBlur = (progress: number | null, most: number) => ({
   filter: `blur(${Math.round((1 - (progress ?? 0)) * most)}px)`,
 });
 
-export function runText({ label, steps, left, progress }: Omit<WallPending, "id" | "ratio">): string {
-  if (steps) return [`Step ${steps[0]} of ${steps[1]}`, left].filter(Boolean).join(" · ");
+export function runText({ label, run, steps, left, progress }: Omit<WallPending, "id" | "ratio">): string {
+  if (steps) return [run, `Step ${steps[0]} of ${steps[1]}`, left].filter(Boolean).join(" · ");
   const part = progress !== null && progress < 1 && !label.includes("%") ? `${Math.round(progress * 100)}%` : null;
-  return [label.replace(" \u2022 ", " · "), part].filter(Boolean).join(" · ");
+  return [run, label.replace(" \u2022 ", " · "), part].filter(Boolean).join(" · ");
 }
 
 export function RunViewer({

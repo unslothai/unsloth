@@ -9481,6 +9481,37 @@ def test_exact_tool_replay_keeps_an_edited_turn(monkeypatch):
     assert sent[: len(live)] != live
 
 
+def test_exact_tool_replay_does_not_restore_a_removed_file(monkeypatch):
+    from core.inference import tools
+
+    monkeypatch.setattr(llama_cpp, "_LIVE_TOOL_TURNS", llama_cpp.collections.OrderedDict())
+    thread = "removed-document"
+    prompt = [{"role": "user", "content": "Read the plan"}]
+    exchange = tools.build_synthetic_search_exchange(
+        tool_name = "search_knowledge_base",
+        call_prefix = "rag_auto_",
+        status_label = "Searching",
+        query = "plan",
+        text = '<chunk id="1" source="plan.txt">\nOld plan\n</chunk>',
+        sources = [{"citationId": 1, "documentId": "plan"}],
+    )
+    call, result = exchange["messages"]
+    turn = llama_cpp._open_live_tool_turn(
+        thread, [llama_cpp._message_digest(prompt[0])], prompt, None
+    )
+    turn["sent"] = [*prompt, call, result]
+    followup = [
+        *prompt,
+        call,
+        {**result, "content": "Passage 1 was removed."},
+        {"role": "assistant", "content": "Done."},
+        {"role": "user", "content": "What now?"},
+    ]
+    backend, payloads = _backend_and_payloads(monkeypatch, [[_sse({"content": "OK"}), _done()]])
+    _run_tool_loop(backend, followup, tools = [], thread_id = thread)
+    assert payloads[-1]["messages"][2]["content"] == "Passage 1 was removed."
+
+
 def test_exact_tool_replay_kill_switch(monkeypatch):
     backend, payloads, streams, kwargs, live, replayed_turn = _exact_replay_turn(
         monkeypatch, "exact-replay-off"
