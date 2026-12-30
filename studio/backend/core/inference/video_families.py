@@ -1186,7 +1186,7 @@ def video_family_capabilities(
 def unloaded_video_status() -> dict:
     from utils.hardware import hardware as hw
     supported, modular = video_family_capabilities(
-        detect_device = hw.DEVICE is not None and hw.DETECTION_COMPLETE.is_set()
+        detect_device = hw.DEVICE is not None and hw.torch_was_asked()
     )
     return {"supported_families": list(supported), "modular_families": list(modular)}
 

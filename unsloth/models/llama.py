@@ -28,7 +28,7 @@ from .fused_label_smoothing import output_head_not_fusable
 from ._utils import _tensor_parallel_for_inference, _tensor_parallel_for_training
 from ._utils import generation_checkpointing_mode
 from ._utils import eval_generate_state, restore_eval_generate_state
-from ._utils import set_processor_padding_side
+from ._utils import set_processor_padding_side, warn_unmatched_lora_targets
 from ._utils import trainer_source_namespace
 from ._generation_blas import with_generation_blas
 from ._decode_promote import (
@@ -83,6 +83,8 @@ from ._utils import (
 )
 from .loader_utils import (
     _resolved_revision,
+    _checkpoint_config_kwargs,
+    _checkpoint_tokenizer_dir,
     DEFAULT_DEVICE_MAP,
     set_deepspeed_fused_lora_leaf_modules,
     set_deepspeed_moe_leaf_modules,
@@ -4486,6 +4488,7 @@ class FastLlamaModel:
                     token = token,
                     attn_implementation = "sdpa",
                     revision = _resolved_revision(model_name, revision, token),
+                    **_checkpoint_config_kwargs(model_name, kwargs, token, revision),
                 )
                 _checkpoint_quant = getattr(_checkpoint_config, "quantization_config", None)
                 if _checkpoint_quant is not None:
@@ -4496,6 +4499,7 @@ class FastLlamaModel:
                 token = token,
                 attn_implementation = "sdpa",
                 revision = _resolved_revision(model_name, revision, token),
+                **_checkpoint_config_kwargs(model_name, kwargs, token, revision),
             )
         model_config.model_name = model_name
         _fp8_backfilled = backfill_fp8_modules_to_convert(
@@ -4935,6 +4939,9 @@ class FastLlamaModel:
         _undo_block_swap_keys = skip_swapped_checkpoint_keys(
             _block_swap_saved, model_config.num_hidden_layers
         )
+        _checkpoint_files, _undo_checkpoint_files = record_checkpoint_files(
+            _block_swap_saved, model_name
+        )
 
         _gguf_embedding_to_host = bool(offload_embedding) and not _is_distributed()
         raise_handler = RaiseUninitialized()
@@ -5124,9 +5131,13 @@ class FastLlamaModel:
                 model.fast_generate = make_fast_generate_wrapper(model.generate)
                 model.fast_generate_batches = None
             else:
-                from .loader_utils import refuse_fast_inference_use_async
+                from .loader_utils import (
+                    refuse_fast_inference_subfolder,
+                    refuse_fast_inference_use_async,
+                )
 
                 refuse_fast_inference_use_async(kwargs.get("use_async", False))
+                refuse_fast_inference_subfolder(kwargs)
                 from unsloth_zoo.vllm_utils import (
                     load_vllm,
                     get_vllm_state_dict,
@@ -5226,6 +5237,7 @@ class FastLlamaModel:
         finally:
             raise_handler.remove()
             _undo_block_swap_keys()
+            _undo_checkpoint_files()
             os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = old_hf_transfer
         note_all_cpu_bnb_load(
             model,
@@ -5240,7 +5252,8 @@ class FastLlamaModel:
             keep_fp8_scale_names_on_save(model)
 
         # Counteract saved tokenizers.
-        tokenizer_name = model_name if tokenizer_name is None else tokenizer_name
+        if tokenizer_name is None:
+            tokenizer_name = _checkpoint_tokenizer_dir(model_name, kwargs, token, revision)
         _tokenizer_cache_kwargs = {}
         if kwargs.get("cache_dir") is not None:
             _tokenizer_cache_kwargs["cache_dir"] = kwargs["cache_dir"]
@@ -5289,6 +5302,7 @@ class FastLlamaModel:
             local_files_only = kwargs.get("local_files_only", False),
             subfolder = kwargs.get("subfolder"),
             variant = kwargs.get("variant"),
+            files = _checkpoint_files,
         )
         if (
             _offload_layers_auto
@@ -5925,6 +5939,8 @@ class FastLlamaModel:
                 f"to `modules_to_save`, so they are trained as full weight matrices.\n"
                 f"This uses more VRAM than LoRA. Please list them in `modules_to_save` directly."
             )
+        if target_modules is not _DEFAULT_TARGET_MODULES:
+            warn_unmatched_lora_targets(model, target_modules)
         if isinstance(target_modules, str):
             # A str is one PEFT regex or "all-linear"; iterating it yields characters that suffix-match `layers.1`.
             final_modules = target_modules

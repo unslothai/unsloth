@@ -995,6 +995,16 @@ def arm_graphs_after_placement(
                     "block's upload instead)"
                 )
             return applied
+        from .diffusion_multigpu import paged_replica_planned  # noqa: PLC0415 - import cycle
+
+        if paged_replica_planned(pipe):
+            # the router takes the slot a whole-module graph replays from
+            cuda_graph.uninstall_all(getattr(pipe, "_unsloth_cuda_graphs", ()) or ())
+            pipe._unsloth_cuda_graphs = ()
+            pipe._unsloth_cuda_graph_after_placement = False
+            pipe._unsloth_cuda_graph_reason = "a second card runs the other guidance branch"
+            applied["cuda_graph"] = False
+            return applied
         from .diffusion_memory import planned_graphs_off  # noqa: PLC0415 - import cycle
 
         if planned_graphs_off(pipe):
