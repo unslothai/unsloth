@@ -22,7 +22,17 @@ from unsloth import FastLanguageModel
 import torch, transformers as t, tokenizers, trl
 from datasets import Dataset
 
-work, kind, ratio = sys.argv[1], sys.argv[3], json.loads(sys.argv[4])
+import dataclasses
+work, kind, ratio, how = sys.argv[1], sys.argv[3], json.loads(sys.argv[4]), sys.argv[5]
+
+def config(cls, **kw):
+    if how == "parser":
+        flags = []
+        for key, value in kw.items():
+            flags += [f"--{key}", str(value)]
+        return t.HfArgumentParser(cls).parse_args_into_dataclasses(flags)[0]
+    args = cls(**kw)
+    return dataclasses.replace(args, learning_rate = 1e-3) if how == "copy" else args
 fixture = os.path.join(work, "fixture")
 torch.manual_seed(0)
 t.Qwen3ForCausalLM(t.Qwen3Config(
@@ -44,11 +54,11 @@ out = {}
 try:
     if kind == "sft":
         rows = Dataset.from_list([{"text": f"w{13+i} w31 w122 w{37+i} w57 w{88+i} w98 </s>"} for i in range(8)])
-        args = trl.SFTConfig(max_length = 64, **common)
+        args = config(trl.SFTConfig, max_length = 64, **common)
     else:
         rows = Dataset.from_list([{"prompt": f"w{13+i} w31", "chosen": f" w{40+i} w57 </s>", "rejected": f" w{90+i} w8 </s>"}
                                   for i in range(8)])
-        args = trl.DPOConfig(max_length = 64, **common)
+        args = config(trl.DPOConfig, max_length = 64, **common)
 except Exception as e:
     out["args_error"] = f"{type(e).__name__}: {e}"
 else:
@@ -73,7 +83,12 @@ print("PROBE_DONE")
 """
 
 
-def _run(tmp_path_factory, kind, ratio):
+def _run(
+    tmp_path_factory,
+    kind,
+    ratio,
+    how = "direct",
+):
     pytest.importorskip("trl")
     work = tmp_path_factory.mktemp(f"loraplus_{kind}")
     env = dict(
@@ -88,7 +103,7 @@ def _run(tmp_path_factory, kind, ratio):
         UNSLOTH_DISABLE_AUTO_UPDATES = "1",
     )
     proc = subprocess.run(
-        [sys.executable, "-c", _PROBE, str(work), str(_ROOT), kind, json.dumps(ratio)],
+        [sys.executable, "-c", _PROBE, str(work), str(_ROOT), kind, json.dumps(ratio), how],
         env = env,
         capture_output = True,
         text = True,
@@ -100,9 +115,13 @@ def _run(tmp_path_factory, kind, ratio):
     return json.loads((work / "results.json").read_text())
 
 
-@pytest.mark.parametrize("kind", ["sft", "dpo"])
-def test_trl_config_loraplus_scales_lora_b_lr(tmp_path_factory, kind):
-    out = _run(tmp_path_factory, kind, 16.0)
+@pytest.mark.parametrize(
+    "kind, how",
+    [("sft", "direct"), ("dpo", "direct"), ("sft", "copy"), ("dpo", "copy"), ("sft", "parser")],
+)
+def test_trl_config_loraplus_scales_lora_b_lr(tmp_path_factory, kind, how):
+    """`how`: the config itself, dataclasses.replace() of it, or HfArgumentParser flags."""
+    out = _run(tmp_path_factory, kind, 16.0, how)
     assert "args_error" not in out, out
     lrs = out["lr"]
     lora_b = {n: lr for n, lr in lrs.items() if ".lora_B." in n}
@@ -116,7 +135,120 @@ def test_trl_config_loraplus_rejects_non_positive_ratio(tmp_path_factory):
     assert out.get("args_error", "").startswith("ValueError"), out
 
 
-def _gpu_route_lrs(tmp_path, kind):
+def _made(cls, how, **kw):
+    import dataclasses
+
+    from transformers import HfArgumentParser
+
+    if how == "parser":
+        kw = {**kw, "bf16": False}
+        flags = [text for key, value in kw.items() for text in (f"--{key}", str(value))]
+        return HfArgumentParser(cls).parse_args_into_dataclasses(flags)[0]
+    args = cls(**kw)
+    if how == "copy":
+        return dataclasses.replace(args, learning_rate = kw["learning_rate"])
+    if how == "dict":
+        exported = {k: v for k, v in args.to_dict().items() if k in kw}
+        return cls(**{**kw, **exported})
+    return args
+
+
+@pytest.mark.parametrize("how", ["copy", "dict", "parser"])
+def test_unsloth_training_arguments_keep_both_rates(tmp_path, how):
+    pytest.importorskip("trl")
+    from unsloth import UnslothTrainingArguments
+
+    rates = dict(loraplus_lr_ratio = 16.0, embedding_learning_rate = 1e-6)
+    args = _made(
+        UnslothTrainingArguments,
+        how,
+        output_dir = str(tmp_path),
+        report_to = "none",
+        learning_rate = 2e-5,
+        **rates,
+    )
+    assert {k: getattr(args, k) for k in rates} == rates
+    assert args.learning_rate == 2e-5
+    assert {k: args.to_dict()[k] for k in rates} == rates
+
+
+def test_a_script_field_of_the_same_name_still_parses(tmp_path):
+    pytest.importorskip("trl")
+    import dataclasses
+
+    import trl
+    from transformers import HfArgumentParser
+    from unsloth import UnslothTrainingArguments
+
+    @dataclasses.dataclass
+    class Script:
+        loraplus_lr_ratio: float = 4.0
+        q_galore_config: str = "mine"
+
+    flags = [f"--output_dir={tmp_path}", "--report_to=none", "--bf16=False"]
+    flags += ["--loraplus_lr_ratio=8", "--embedding_learning_rate=1e-6"]
+    configs = (trl.SFTConfig, UnslothTrainingArguments)
+    for order in [(Script, c) for c in configs] + [(c, Script) for c in configs]:
+        parsed = HfArgumentParser(order).parse_args_into_dataclasses(flags)
+        script, args = parsed if order[0] is Script else parsed[::-1]
+        assert type(args) in order and script == Script(8.0)
+        assert args.loraplus_lr_ratio is None and args.embedding_learning_rate == 1e-6
+
+
+def test_positions_of_a_config_subclass_do_not_move():
+    pytest.importorskip("trl")
+    import dataclasses
+    import inspect
+
+    import trl
+    from unsloth import UnslothTrainingArguments
+
+    if sys.version_info < (3, 10):
+        pytest.skip("dataclasses have no keyword-only fields")
+    for cls in (trl.SFTConfig, trl.DPOConfig, UnslothTrainingArguments):
+        sub = dataclasses.make_dataclass("Sub", [("extra", int, 3)], bases = (cls,))
+        kinds = {k: p.kind for k, p in inspect.signature(sub).parameters.items()}
+        assert kinds["extra"] is inspect.Parameter.POSITIONAL_OR_KEYWORD
+        assert kinds["loraplus_lr_ratio"] is inspect.Parameter.KEYWORD_ONLY
+        assert kinds["embedding_learning_rate"] is inspect.Parameter.KEYWORD_ONLY
+
+
+@pytest.mark.parametrize("how", ["copy", "dict", "parser"])
+def test_q_galore_config_is_kept(tmp_path, how):
+    pytest.importorskip("trl")
+    import dataclasses
+
+    from transformers import HfArgumentParser
+    from unsloth import UnslothTrainingArguments
+    from unsloth.trainer import QGaloreConfig
+
+    kw = dict(output_dir = str(tmp_path), report_to = "none", bf16 = False)
+    want = QGaloreConfig(rank = 64)
+    args = UnslothTrainingArguments(**kw, q_galore_config = want)
+    exported = json.loads(args.to_json_string())["q_galore_config"]
+    if how == "copy":
+        args = dataclasses.replace(args, learning_rate = 1e-3)
+    elif how == "dict":
+        args = UnslothTrainingArguments(**kw, q_galore_config = exported)
+    else:
+        flags = [f"--{k}={v}" for k, v in kw.items()]
+        flags.append(f"--q_galore_config={json.dumps(exported)}")
+        args = HfArgumentParser(UnslothTrainingArguments).parse_args_into_dataclasses(flags)[0]
+    assert args.q_galore_config == want
+    assert "q_galore_config" not in UnslothTrainingArguments(**kw).to_dict()
+
+
+def test_a_ratio_given_to_the_trainer_is_checked(tmp_path):
+    pytest.importorskip("trl")
+    import unsloth  # noqa: F401
+    import trl
+
+    args = trl.SFTConfig(output_dir = str(tmp_path), report_to = "none")
+    with pytest.raises(ValueError, match = "loraplus_lr_ratio must be a positive number"):
+        trl.SFTTrainer(model = None, args = args, loraplus_lr_ratio = 0.0)
+
+
+def _gpu_route_lrs(tmp_path, kind, how):
     # Tests run with CUDA mocked (conftest.py).
     import peft
     import torch
@@ -127,7 +259,9 @@ def _gpu_route_lrs(tmp_path, kind):
 
     config_cls = {"dpo": trl.DPOConfig, "grpo": trl.GRPOConfig}[kind]
     trainer_cls = {"dpo": trl.DPOTrainer, "grpo": trl.GRPOTrainer}[kind]
-    args = config_cls(
+    args = _made(
+        config_cls,
+        how,
         output_dir = str(tmp_path),
         report_to = "none",
         learning_rate = 1e-3,
@@ -163,10 +297,13 @@ def _gpu_route_lrs(tmp_path, kind):
     return {names[id(p)]: group["lr"] for group in optimizer.param_groups for p in group["params"]}
 
 
-@pytest.mark.parametrize("kind", ["dpo", "grpo"])
-def test_gpu_route_trl_config_routes_loraplus_and_embedding_lr(tmp_path, kind):
+@pytest.mark.parametrize(
+    "kind, how",
+    [("dpo", "direct"), ("grpo", "direct"), ("dpo", "copy"), ("dpo", "parser"), ("grpo", "parser")],
+)
+def test_gpu_route_trl_config_routes_loraplus_and_embedding_lr(tmp_path, kind, how):
     pytest.importorskip("trl")
-    lrs = _gpu_route_lrs(tmp_path, kind)
+    lrs = _gpu_route_lrs(tmp_path, kind, how)
     lora_b = {n: lr for n, lr in lrs.items() if ".lora_B." in n}
     lora_a = {n: lr for n, lr in lrs.items() if ".lora_A." in n}
     # Input-embedding LoRA factors take embedding_learning_rate, not LoRA+.
@@ -208,3 +345,16 @@ def test_gpu_route_plain_trainer_reaches_q_galore(tmp_path, monkeypatch):
     assert not isinstance(trainer, UnslothTrainer)
     assert trainer.create_optimizer() is sentinel
     assert seen["config"] is config and seen["embedding_lr"] == 1e-5
+
+
+def test_a_ratio_set_past_the_config_is_checked(tmp_path):
+    pytest.importorskip("trl")
+    import unsloth  # noqa: F401
+    import trl
+
+    trainer = object.__new__(trl.DPOTrainer)
+    trainer.args = trl.DPOConfig(output_dir = str(tmp_path), report_to = "none")
+    trainer.args.loraplus_lr_ratio = 0.0
+    trainer.model = trainer.optimizer = None
+    with pytest.raises(ValueError, match = "loraplus_lr_ratio must be a positive number"):
+        trainer.create_optimizer()

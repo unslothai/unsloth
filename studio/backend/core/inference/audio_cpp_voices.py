@@ -129,7 +129,9 @@ def voices_for(
     languages = languages if isinstance(languages, dict) else {}
     aliases = (config or {}).get("voice_aliases")
     aliases = aliases if isinstance(aliases, dict) else {}
-    voices = [_describe(family, i, languages.get(i), str(aliases.get(i) or "")) for i in ids]
+    voices = [
+        _describe(family, i, str(languages.get(i) or ""), str(aliases.get(i) or "")) for i in ids
+    ]
     defaults = [chosen.default, *(entry.default for entry in listed)]
     return voices, next((d for d in defaults if d in ids), _first(family, ids))
 
@@ -152,7 +154,8 @@ def _from_file(
         return Listed(ids, starts.get("en") if isinstance(starts, dict) else None)
     if family == "kitten_tts" and isinstance(aliases, dict) and aliases:
         return Listed(tuple(aliases))
-    speakers = (config.get("talker_config") or {}).get("spk_id") if family == "qwen3_tts" else None
+    talker = config.get("talker_config") if family == "qwen3_tts" else None
+    speakers = talker.get("spk_id") if isinstance(talker, dict) else None
     if isinstance(speakers, dict) and speakers:
         return Listed(tuple(speakers))
     ids = tuple(m[1] for f in embedded_files if (m := _EMBEDDED_RE.search(f)))
@@ -179,7 +182,7 @@ def _describe(
     if m := _PERSON_RE.fullmatch(voice):
         name, style, language = _title(m[1]), m[3], _CODES.get(m[2])
         if style in _ACCENTS:
-            style, language = None, f"{style} {language}"
+            style, language = None, f"{style} {language}" if language else None
         name = f"{name} · {_STYLES.get(style, style)}" if style else name
         return Voice(voice, name, "female" if m[4] == "F" else "male", language)
     if code:
@@ -198,7 +201,8 @@ def _describe(
         gender = "female" if m[1] == "f" else "male"
     named = voice
     if len(words) > 1 and first in _CODES:
-        named = words[1] if len(words) == 2 and gender is None else "_".join([language, *words[1:]])
+        kept = [language or first, *words[1:]]
+        named = words[1] if len(words) == 2 and gender is None else "_".join(kept)
     title = _title(re.sub(r"(?<=[a-z])(?=[A-Z])", " ", named))
     return Voice(
         voice, title or voice, gender or _gender(named), language or _FAMILY_LANGUAGES.get(family)

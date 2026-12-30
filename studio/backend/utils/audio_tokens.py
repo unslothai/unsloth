@@ -96,6 +96,41 @@ def declares_audio_token(tok_config: dict) -> bool:
     return isinstance(token, str) and bool(token)
 
 
+def _reset_english_only_whisper_prefix(processor):
+    """English-only Whisper (eos 50256) must get no language or task token, or transcripts shift."""
+    tokenizer = getattr(processor, "tokenizer", None)
+    if getattr(tokenizer, "eos_token_id", None) != 50256:
+        return False
+    tokenizer.language = tokenizer.task = None
+    tokenizer.set_prefix_tokens()
+    return True
+
+
+def _whisper_vocab_size(folder: Path) -> Optional[int]:
+    try:
+        config = json.loads((folder / "config.json").read_text(encoding = "utf-8-sig"))
+        return config.get("vocab_size") if config.get("model_type") == "whisper" else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def whisper_tokenizer_folder(checkpoint) -> Optional[Path]:
+    """Older full checkpoints have no tokenizer: then their run's folder, or None without one there."""
+    folder = Path(checkpoint).expanduser()
+    vocab_size = _whisper_vocab_size(folder)
+    names = ("tokenizer_config.json", "tokenizer.json", "vocab.json")
+    if vocab_size is None or any((folder / name).exists() for name in names):
+        return folder
+    run = folder.parent
+    if (
+        folder.name.startswith("checkpoint-")
+        and (run / "tokenizer_config.json").is_file()
+        and _whisper_vocab_size(run) == vocab_size
+    ):
+        return run
+    return None
+
+
 def names_whisper_without_tokens(tok_config: dict) -> bool:
     return (
         not tok_config.get("added_tokens_decoder")
