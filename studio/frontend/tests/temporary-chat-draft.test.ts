@@ -39,7 +39,13 @@ Object.assign(globalThis, {
         return row && { ...row, files };
       },
       put: async (row: Row) => {
-        if (refuseWrite?.(row)) throw new DOMException("Storage full", "QuotaExceededError");
+        // Dexie reports a full disk as an aborted transaction around the browser's error.
+        if (refuseWrite?.(row)) {
+          throw Object.assign(new Error("Transaction aborted"), {
+            name: "AbortError",
+            inner: new DOMException("Storage full", "QuotaExceededError"),
+          });
+        }
         written.push(...row.files.map(({ name }) => name));
         rows.set(row.key, row);
       },

@@ -159,7 +159,7 @@ async function persistFiles(key: string, files: readonly File[], expected?: { re
   };
   const write = () => put(false).catch((error) => {
     // Copying a large video into an ArrayBuffer cannot fix a full disk.
-    if (!queued && error?.name === "QuotaExceededError") throw error;
+    if (!queued && [error?.name, error?.inner?.name].includes("QuotaExceededError")) throw error;
     return put(true);
   });
   try {
