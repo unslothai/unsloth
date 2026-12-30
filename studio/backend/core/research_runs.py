@@ -118,7 +118,7 @@ from state import network_requests
 from state.tool_policy import get_tool_policy, tools_off_message
 from storage import characters_db, credential_secrets, providers_db
 from storage import research_runs_db as db
-from storage.api_usage_db import note_app_usage
+from storage.api_usage_db import cache_writes, hour_cache_writes, note_app_usage
 from storage.studio_db import (
     get_chat_message,
     get_chat_project,
@@ -1139,10 +1139,10 @@ def _custom_responses_rejects_sampling(inference: dict[str, Any]) -> bool:
     return _OPENAI_RESPONSES_FIXED_SAMPLING_MODEL.match(model) is not None
 
 
-def _normalize_completion_usage(raw: Any) -> dict[str, int] | None:
+def _normalize_completion_usage(raw: Any) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
-    usage: dict[str, int] = {}
+    usage: dict[str, Any] = {}
     for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
         value = raw.get(key)
         if isinstance(value, (int, float)):
@@ -1153,6 +1153,12 @@ def _normalize_completion_usage(raw: Any) -> dict[str, int] | None:
         cached = raw.get("cache_read_input_tokens")
     if usage and isinstance(cached, (int, float)) and cached:
         usage["cached_tokens"] = int(cached)
+    if usage and (written := cache_writes(raw)):
+        usage["cache_creation_input_tokens"] = written
+        if hour := hour_cache_writes(raw):
+            usage["cache_creation"] = {"ephemeral_1h_input_tokens": hour}
+    if usage and raw.get("speed") == "fast":
+        usage["speed"] = "fast"
     return usage or None
 
 
@@ -2064,6 +2070,9 @@ def _report_usage(run: dict, usage: dict[str, Any] | None) -> dict[str, Any] | N
         "completionTokens": usage.get("completion_tokens"),
         "totalTokens": usage.get("total_tokens"),
         "cachedTokens": usage.get("cached_tokens"),
+        "cacheWriteTokens": cache_writes(usage),
+        "cacheWriteHourTokens": hour_cache_writes(usage),
+        "speed": usage.get("speed"),
         "providerId": provider_id,
         "providerName": (saved or {}).get("display_name"),
         "providerType": inference.get("providerType"),

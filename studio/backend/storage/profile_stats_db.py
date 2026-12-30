@@ -391,7 +391,14 @@ _USAGE_FIELDS = {
         "cacheWriteHourTokens",
         "contextTokens",
     ),
-    "researchUsage": ("promptTokens", "completionTokens", "totalTokens", "cachedTokens"),
+    "researchUsage": (
+        "promptTokens",
+        "completionTokens",
+        "totalTokens",
+        "cachedTokens",
+        "cacheWriteTokens",
+        "cacheWriteHourTokens",
+    ),
     "serverTimings": ("prompt_n", "cache_n", "predicted_n"),
     "timing": (
         "tokenCount",
@@ -507,7 +514,7 @@ def _usage_json(raw: Optional[str], created_at: int) -> Optional[str]:
         details.update(provider, **({"modelId": picked} if picked else {}))
     if "researchUsage" in usage:
         report = metadata["researchUsage"]
-        for key in ("modelId", "providerId", "providerName", "providerType"):
+        for key in ("modelId", "providerId", "providerName", "providerType", "speed"):
             usage["researchUsage"][key] = _clean_str(report.get(key))
     return json.dumps(usage, separators = (",", ":"))
 
@@ -539,7 +546,19 @@ def _usage_parts(
     report_model = _clean_str(report.get("modelId"))
     report_counts = _token_counts(report, {}, {})
     if _row_model_id(model) == _row_model_id(report_model):
-        return [(report_model, tuple(map(sum, zip(counts, report_counts))), metadata)]
+        both = {
+            key: _as_int(reply[0].get(key)) + _as_int(report.get(key))
+            for key in ("cacheWriteTokens", "cacheWriteHourTokens")
+        }
+        context = max(_as_int(reply[0].get("contextTokens")) or counts[0], report_counts[0])
+        billed = {**reply[0], **both, "contextTokens": context, "speed": report.get("speed")}
+        return [
+            (
+                report_model,
+                tuple(map(sum, zip(counts, report_counts))),
+                {**metadata, "contextUsage": billed},
+            )
+        ]
     details = {"contextUsage": report, "responseDetails": {**report, "modelId": ""}}
     return [(model, counts, metadata), (report_model, report_counts, details)]
 

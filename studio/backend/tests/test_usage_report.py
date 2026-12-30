@@ -300,6 +300,30 @@ def test_a_research_report_is_filed_under_the_provider_that_wrote_it(named):
     assert {p["id"]: p["label"] for p in after["providers"]}["p1"] == label
 
 
+@pytest.mark.parametrize("asked_with", ["claude-opus-5", "m"], ids = ["same model", "another model"])
+def test_a_research_reports_cache_writes_are_priced(asked_with):
+    from core import research_runs as worker
+
+    providers_db.create_provider("p1", "anthropic", "Claude", "https://api.anthropic.com/v1")
+    million = 1_000_000
+    raw = {
+        "prompt_tokens": million,
+        "completion_tokens": 0,
+        "total_tokens": million,
+        "cache_creation_input_tokens": million,
+        "cache_creation": {"ephemeral_1h_input_tokens": 400_000},
+    }
+    request = {"providerId": "p1", "providerType": "anthropic", "externalModel": "claude-opus-5"}
+    run = {"config": {"inferenceRequest": request}}
+    report = worker._report_usage(run, worker._normalize_completion_usage(raw))
+    details = _claude() if asked_with != "m" else None
+    chat = _reply(NOW, _spent(0, 0, modelId = asked_with), details, researchUsage = report)
+    before = _report()
+    assert before["totals"]["cost"]["total"] == 0.6 * 6.25 + 0.4 * 10
+    _delete_chat(chat)
+    assert _report() == before
+
+
 def test_a_reply_gains_its_tokens_after_it_was_first_saved():
     chat = _reply(NOW, None)
     assert _report()["totals"]["requests"] == 0
