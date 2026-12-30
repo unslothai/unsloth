@@ -3288,6 +3288,7 @@ const VISIBLE_MODEL_RUNTIME_KEYS = [
   "loadedDisableVision",
   "disableVision",
   "loadedVisionDisabledByUser",
+  "loadedVisionNeedsGpu",
   "gpuMemoryMode",
   "loadedGpuMemoryMode",
   "loadedCpuFallback",
@@ -6333,6 +6334,7 @@ export function createOpenAIStreamAdapter(
         modelLoaded: imageModelLoaded,
         loadError: runtime.lastModelLoadError,
         visionDisabledByUser: runtime.loadedVisionDisabledByUser,
+        visionNeedsGpu: runtime.loadedVisionNeedsGpu,
         mmprojFallbackReason: runtime.mmprojFallbackReason,
       });
       const dropEarlierImages =

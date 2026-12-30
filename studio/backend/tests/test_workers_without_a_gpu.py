@@ -20,20 +20,33 @@ _CORE = Path(__file__).resolve().parent.parent / "core"
 
 def _host(monkeypatch, reason, established):
     monkeypatch.delenv("UNSLOTH_FORCE_CPU", raising = False)
-    # The official Docker image exports this when it starts without a GPU.
+    # As the official Docker image does without a GPU.
     monkeypatch.setenv("UNSLOTH_ALLOW_CPU", "1")
+    _nvidia_driver(monkeypatch, answers = True)
     monkeypatch.setattr(hw, "detect_hardware", lambda: hw.DeviceType.CPU)
     monkeypatch.setattr(hw, "DEVICE", hw.DeviceType.CPU)
     monkeypatch.setattr(hw, "CHAT_ONLY_REASON", reason)
     monkeypatch.setattr(hw, "_CPU_TRAINING_REASON", established)
 
 
+def _nvidia_driver(monkeypatch, *, answers):
+    unanswered = [] if answers else ["nvidia"]
+    monkeypatch.setattr(
+        hw,
+        "get_physical_gpu_inventory",
+        lambda **_: {"devices": [], "unknown": not answers, "unanswered": unanswered},
+    )
+
+
 def _backend_choice():
     return os.environ.get("UNSLOTH_FORCE_CPU"), os.environ.get("UNSLOTH_ALLOW_CPU")
 
 
-def _chat_worker_choice(monkeypatch, model = "org/m"):
-    """The two variables as they are when the chat worker makes its backend."""
+def _chat_worker_choice(
+    monkeypatch,
+    model = "org/m",
+    studio_device = "cpu",
+):
     pytest.importorskip("transformers")
     from core.inference import native_audio, worker
 
@@ -65,7 +78,7 @@ def _chat_worker_choice(monkeypatch, model = "org/m"):
         cmd_queue = queue.Queue(),
         resp_queue = responses,
         cancel_event = threading.Event(),
-        config = {"model_name": model},
+        config = {"model_name": model, "device_backend": studio_device},
     )
     assert seen, [responses.get_nowait() for _ in range(responses.qsize())]
     return seen[0]
@@ -88,6 +101,68 @@ def test_the_chat_worker_takes_the_cpu_backend_where_studio_trains_on_it(monkeyp
 def test_the_chat_worker_changes_nothing_on_other_hosts(monkeypatch, reason, established):
     _host(monkeypatch, reason, established)
     assert _chat_worker_choice(monkeypatch) == (None, "1")
+
+
+@pytest.mark.parametrize("studio_device", ["cuda", "xpu"])
+def test_chat_does_not_move_to_the_cpu_when_only_the_worker_misses_the_card(
+    monkeypatch, studio_device
+):
+    _host(monkeypatch, "no_gpu", "no_gpu")
+    assert _chat_worker_choice(monkeypatch, studio_device = studio_device) == (None, "1")
+
+
+@pytest.mark.parametrize(
+    "card_ruled_out, mask, chosen",
+    [
+        (False, None, (None, "1")),
+        (True, None, ("1", None)),
+        (False, "", ("1", None)),
+    ],
+)
+def test_a_silent_nvidia_driver_keeps_its_own_error_in_chat(
+    monkeypatch, card_ruled_out, mask, chosen
+):
+    from utils.hardware import nvidia
+
+    _host(monkeypatch, "no_gpu", "no_gpu")
+    _nvidia_driver(monkeypatch, answers = False)
+    monkeypatch.setattr(nvidia, "linux_has_no_nvidia_pci_device", lambda: card_ruled_out)
+    if mask is None:
+        monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
+    else:
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", mask)
+    assert _chat_worker_choice(monkeypatch) == chosen
+
+
+@pytest.mark.parametrize(
+    "vendors, wsl, ruled_out",
+    [
+        (["0x8086", "0x1af4"], False, True),
+        (["0x8086", "0x10de"], False, False),
+        (["0x1414"], True, False),
+        ([], False, False),
+        (None, False, False),
+    ],
+)
+def test_only_a_pci_bus_that_answers_rules_a_card_out(monkeypatch, vendors, wsl, ruled_out):
+    import io
+
+    from utils.hardware import nvidia
+
+    def listdir(_root):
+        if vendors is None:
+            raise FileNotFoundError
+        return [str(index) for index in range(len(vendors))]
+
+    monkeypatch.setattr(nvidia.os, "listdir", listdir)
+    monkeypatch.setattr(nvidia.os.path, "exists", lambda _path: wsl)
+    monkeypatch.setattr(
+        nvidia,
+        "open",
+        lambda path, **_: io.StringIO(vendors[int(Path(path).parent.name)] + "\n"),
+        raising = False,
+    )
+    assert nvidia.linux_has_no_nvidia_pci_device() is ruled_out
 
 
 def test_a_native_audio_worker_keeps_its_environment(monkeypatch):
@@ -165,15 +240,15 @@ def test_chat_loads_the_text_part_of_a_vision_model_on_the_cpu_backend(monkeypat
         is_lora = True,
         is_vision = True,
         is_audio = False,
-        audio_type = None,
-        has_audio_input = False,
+        audio_type = "audio_vlm",
+        has_audio_input = True,
     )
     assert backend.load_model(config, load_in_4bit = False)
     entry = backend.models["org/adapter"]
     assert (text.loaded, vision.loaded) == (
         (["/adapter"], []) if cpu_backend else ([], ["/adapter"])
     )
-    assert entry["is_vision"] is not cpu_backend
+    assert entry["is_vision"] is entry["has_audio_input"] is not cpu_backend
     assert bool(entry.get("vision_needs_gpu")) is cpu_backend
     assert ("processor" in entry) is not cpu_backend
 
@@ -201,11 +276,14 @@ def test_export_loads_the_text_part_of_a_vision_model_on_the_cpu_backend(
 
 def test_a_picture_for_a_text_only_load_names_the_missing_gpu():
     from core.inference.orchestrator import _mirrored_model_entry
-    from routes.inference import _no_images_detail
+    from routes.inference import _no_images_detail, _unsloth_serving_fields
 
     entry = _mirrored_model_entry({"is_vision": False, "vision_needs_gpu": True}, "org/m")
     assert "only on a GPU" in _no_images_detail(entry)
+    assert _unsloth_serving_fields(entry)["vision_needs_gpu"] is True
+    # The next model's entry, and a GGUF load whose entry has no such field.
     for other in ({}, _mirrored_model_entry({"is_vision": False}, "org/m")):
+        assert _unsloth_serving_fields(other)["vision_needs_gpu"] is False
         assert _no_images_detail(other) == (
             "Image provided but current model is text-only. Load a vision model."
         )

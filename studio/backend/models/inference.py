@@ -2350,6 +2350,10 @@ class _InferenceRuntimeFields(BaseModel):
             "repo labels it; None when it runs with the table its quant ships with."
         ),
     )
+    vision_needs_gpu: bool = Field(
+        False,
+        description = "Whether only the text part of a vision model is loaded because there is no GPU.",
+    )
     vision_disabled_by_user: bool = Field(
         False,
         description = (

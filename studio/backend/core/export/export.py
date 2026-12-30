@@ -1649,9 +1649,11 @@ class ExportBackend:
                         model_id, hf_token = probe_token, local_files_only = local_files_only
                     )
                 )
-                if self.diffusion_lm_profile or _IS_CPU_BACKEND:
-                    # DiffusionGemma ships a vision tower, but it loads as text diffusion; the CPU backend trains
-                    # and loads the text part only.
+                if _IS_CPU_BACKEND and self.is_vision:
+                    # Trained there on the text part only.
+                    self.is_vision, self._audio_type = False, None
+                if self.diffusion_lm_profile:
+                    # DiffusionGemma ships a vision tower, but it loads as text diffusion.
                     self.is_vision = False
 
             # Again right before the load: the folder may have been edited during the probes.

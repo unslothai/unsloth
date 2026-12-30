@@ -10586,6 +10586,7 @@ def _unsloth_serving_fields(model_info: dict) -> dict:
         "spec_fallback_reason": model_info.get("spec_fallback_reason"),
         "disable_vision": bool(model_info.get("disable_vision")),
         "vision_disabled_by_user": bool(model_info.get("vision_disabled_by_user")),
+        "vision_needs_gpu": bool(model_info.get("vision_needs_gpu")),
         **{
             f"{prefix}{name}": model_info.get(name, default)
             for name, default in (("reasoning_budget", -1), ("reasoning_budget_message", ""))
@@ -54617,10 +54618,10 @@ async def _anthropic_in_process_messages(
     image_location = not entry.get("is_vision") and _anthropic_top_level_image_location(payload)
     if image_location:
         # Same error as llama-server, so a client can drop the image and continue.
-        raise HTTPException(
-            status_code = 400,
-            detail = f"{image_location}: Image provided but current model does not support vision.",
-        )
+        detail = f"{image_location}: Image provided but current model does not support vision."
+        if entry.get("vision_needs_gpu"):
+            detail = f"{detail} {_no_images_detail(entry)}"
+        raise HTTPException(status_code = 400, detail = detail)
     fields = _anthropic_chat_fields(
         payload, reads_images = bool(entry.get("is_vision")), server_tools = server_tools
     )

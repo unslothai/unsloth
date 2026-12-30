@@ -1554,10 +1554,16 @@ class InferenceBackend:
                 mapped = not use_exact_model_name,
                 lora_base_precision = lora_base_precision,
             )
-            text_only = config.is_vision and getattr(unsloth, "_IS_CPU_BACKEND", False)
+            text_only = (
+                config.is_vision
+                and not diffusion_lm_profile
+                and getattr(unsloth, "_IS_CPU_BACKEND", False)
+            )
             if text_only:
                 # The CPU backend loads the text part only, as it does for training.
-                self.models[model_name].update(is_vision = False, vision_needs_gpu = True)
+                self.models[model_name].update(
+                    is_vision = False, has_audio_input = False, vision_needs_gpu = True
+                )
             if diffusion_lm_profile:
                 # Text-diffusion LMs need their own sampler; DiffusionGemma's vision tower is not used here.
                 from unsloth import FastModel

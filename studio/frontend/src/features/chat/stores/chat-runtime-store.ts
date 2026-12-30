@@ -3842,6 +3842,7 @@ type ChatRuntimeStore = {
   loadedDisableVision: boolean | null;
   disableVision: boolean;
   loadedVisionDisabledByUser: boolean | null;
+  loadedVisionNeedsGpu: boolean;
   gpuMemoryMode: "auto" | "manual";
   loadedGpuMemoryMode: "auto" | "manual" | null;
   loadedCpuFallback: boolean;
@@ -5964,6 +5965,7 @@ function unloadedModelState() {
     loadedDisableVision: null,
     disableVision: false,
     loadedVisionDisabledByUser: null,
+    loadedVisionNeedsGpu: false,
     gpuMemoryMode: readPersistedGpuMemoryMode(),
     loadedGpuMemoryMode: null,
     loadedCpuFallback: false,
@@ -6938,6 +6940,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
               activeModelIsLocal: false,
               specFallbackReason: null,
               mmprojFallbackReason: null,
+              loadedVisionNeedsGpu: false,
               loadedPlacement: null,
               specDrafterKind: null,
             }
