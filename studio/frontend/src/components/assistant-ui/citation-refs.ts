@@ -168,13 +168,18 @@ function terms(text: string): string[] {
   return out;
 }
 
-type IndexedSentence = { sentence: string; found: ReadonlySet<string> };
+type IndexedSentence = {
+  sentence: string;
+  found: ReadonlySet<string>;
+  amounts: () => Amounts;
+};
 
 const indexSentences = (passage: string): IndexedSentence[] =>
-  splitSentences(passage).map((sentence) => ({
-    sentence,
-    found: new Set(terms(sentence)),
-  }));
+  splitSentences(passage).map((sentence) => {
+    const found = new Set(terms(sentence));
+    let amounts: Amounts | undefined;
+    return { sentence, found, amounts: () => (amounts ??= indexAmounts(sentence, found)) };
+  });
 
 export const supportingSentence = (
   claim: string,
@@ -228,6 +233,189 @@ function contradicts(
 
 const MIN_TERMS = 3;
 const MIN_SHARE = 0.7;
+const QUANTITY = /^\p{N}/u;
+const REFERS_BACK = /(?<!\p{L})(?:its?|s?he|his|hers?|this|they|these|their|same|former|latter)(?!\p{L})/iu;
+/** "Each plan" and "renewal" name no rival of "Basic plan". */
+const NO_NAME = new Set(
+  terms("each every all any both either above said aforementioned renewal renewing later subsequent following additional extra ongoing continued billing"),
+);
+// REFERS_BACK and COMMON are English; elsewhere "elle" would read as a name.
+const ENGLISH = /\b(?:the|and|are|has|have|with|from|costs?|(?:month|year|day|hour)(?:s|ly)?)\b/i;
+/** "$25" supports "less than $45" and "used to cost $45". */
+const BOUND =
+  /\b(?:than|under|below|over|above|beyond|up to|at (?:least|most)|within|exceed(?:s|ed|ing)?|used to|or (?:so|up|\p{L}+er)|more|less|min(?:imum)?|max(?:imum)?|start(?:s|ing)?|as \p{L}+ as|from \p{Sc}?\p{N}+|capped|close to|can|could|might|about|around|circa|approx(?:imately)?|roughly|nearly|almost)\b/iu;
+const INEXACT = /\p{Sm}|\?|[-–(]\s*\p{Sc}?\s*\p{N}|\p{Sc}\s?[\p{N}.,]+\s?[kmb]n?\b/iu;
+const COST = /\b(?:cost|price)s?\b/i;
+/** Any other word can change an amount: "$45 more", "if", "will", "Cost Plus". */
+const HARMLESS = new Set("A An The a an the is are of at cost costs price prices".split(" "));
+const AMOUNT = /(\p{Sc})?\s?\p{N}[\p{N}.,]*\s?(%|\p{Sc}(?!\s?\p{N})|\p{L}+)?/gu;
+
+const SIGN = /\p{Sc}/u;
+
+/** $540 per year does not contradict $45 per month. */
+const PERIODS = [/\b(?:year|annual)/i, /\bmonth/i, /\bweek/i, /\bda(?:y|ily)/i, /\bhour/i, /\bminute/i, /\bper.second/i, /\bquarter/i];
+function otherPeriod(claim: string, sentence: string): boolean {
+  const [ours, theirs] = [claim, sentence].map((text) => PERIODS.filter((period) => period.test(text)));
+  return ours!.length > 0 && theirs!.length > 0 && !ours!.some((period) => theirs!.includes(period));
+}
+
+const singular = (term: string): string => term.replace(/s$/, "");
+
+const WRITTEN_UNITS: [RegExp, string][] = [
+  [/^(?:usd|dollars?)$/i, "$"],
+  [/^(?:eur|euros?)$/i, "€"],
+  [/^gbp$/i, "£"],
+  [/^percent$/i, "%"],
+];
+
+/** "$", "%" or "hour" for each amount: 100 API calls say nothing about a price. */
+const units = (text: string): string[] =>
+  [...text.matchAll(AMOUNT)].map(
+    ([, sign, unit = ""]) =>
+      sign ?? WRITTEN_UNITS.find(([name]) => name.test(unit))?.[1] ?? terms(unit)[0] ?? unit,
+  );
+
+/** 45.50 is 45.5, 1,200 is 1200, and 100Mbps is 100. */
+function plainNumber(term: string): number | string {
+  const digits = term.replace(/(?<=\p{N})\p{L}+$/u, "");
+  const value = Number(digits.replace(/,(?=\d{3}(?!\d))/g, "").replace(",", "."));
+  return Number.isNaN(value) ? term : value;
+}
+
+/** Runs of words with no small word or comma between them: "On renewal | the | Basic plan costs". */
+function phrases(text: string): string[][] {
+  const out: string[][] = [[]];
+  for (const [word] of text.matchAll(/[\p{L}\p{M}]+|[,;:]/gu)) {
+    const found = COMMON.has(word) ? [] : terms(word);
+    if (found.length) out.at(-1)!.push(...found);
+    else out.push([]);
+  }
+  return out.filter((phrase) => phrase.length);
+}
+
+/** The words as written, with "#" for the amount. */
+const wording = (text: string): string =>
+  text
+    .normalize("NFKC")
+    .replace(/\p{N}+(?:[.,]\p{N}+)*/gu, "#")
+    .split(/\s+/)
+    .map((word) => word.replace(/[.,;:!…]+$/, "").replace(/['’]s$/, ""))
+    .filter((word) => word && !HARMLESS.has(word))
+    .join(" ");
+
+type Amounts = {
+  wording: () => string;
+  units: readonly string[];
+  subject: readonly string[];
+  /** The words before the amount, or undefined when the sentence does not give it. */
+  before: (amount: number | string) => string[][] | undefined;
+};
+
+function indexAmounts(sentence: string, found: ReadonlySet<string>): Amounts {
+  const plain = sentence.normalize("NFKC").toLowerCase();
+  const written = new Map<number | string, string>();
+  for (const term of found)
+    if (HAS_NUMBER.test(term) && !written.has(plainNumber(term))) written.set(plainNumber(term), term);
+  const seen = new Map<string, string[][]>();
+  let words: string | undefined;
+  return {
+    wording: () => (words ??= wording(sentence)),
+    units: units(sentence),
+    subject: subject(sentence),
+    before: (amount) => {
+      const term = written.get(amount);
+      if (term === undefined) return undefined;
+      const before = seen.get(term) ?? phrases(plain.slice(0, plain.indexOf(term)));
+      seen.set(term, before);
+      return before;
+    },
+  };
+}
+
+/** "Basic plan" in "The cost of the Basic plan is $45" and in "The Basic plan has a cost of $45". */
+function subject(text: string): string[] {
+  let found: string[] = [];
+  let earlier: string[] = [];
+  for (const [word] of text.toLowerCase().matchAll(/[\p{L}\p{M}]+|[,;:\p{N}]/gu)) {
+    const amount = HAS_NUMBER.test(word);
+    const said = amount || COMMON.has(word) ? [] : terms(word);
+    if (said.length) found.push(...said);
+    else if (word === "of" || (word === "for" && !earlier.length)) [earlier, found] = [found, []];
+    else if (found.length || (amount && earlier.length)) break;
+  }
+  return found.length ? found : earlier;
+}
+
+/** Whether a sentence gives the amount of the claim, and not to something else. */
+function givesTo(claim: string, wanted: readonly string[]): (sentence: IndexedSentence) => boolean {
+  const amount = plainNumber(wanted.find((term) => HAS_NUMBER.test(term))!);
+  const name = subject(claim);
+  const owner = name.map(singular);
+  const known = new Set([...NO_NAME, ...wanted.map(singular)]);
+  return ({ sentence, found, amounts }) => {
+    const before = amounts().before(amount);
+    if (!before) return false;
+    if (found.has(name[0]!) || REFERS_BACK.test(sentence)) return true;
+    if (owner.includes(singular(amounts().subject[0] ?? ""))) return true;
+    // "Family plan" stands where the claim has "Basic plan".
+    return !before.some((phrase) =>
+      phrase
+        .slice(0, Math.max(0, phrase.findIndex((term) => owner.includes(singular(term)))))
+        .some((term) => !known.has(singular(term))),
+    );
+  };
+}
+
+/** "Basic costs $25. Family costs $45." does not say that Basic costs $45. */
+function givesAnotherNumber(
+  claim: string,
+  wanted: readonly string[],
+  passage: IndexedPassage,
+): boolean {
+  const numbers = wanted.filter((term) => HAS_NUMBER.test(term));
+  const [number] = numbers;
+  if (numbers.length !== 1 || !QUANTITY.test(number!) || !passage.terms.has(number!))
+    return false;
+  if (!ENGLISH.test(claim) || [BOUND, INEXACT, NEGATION].some((other) => other.test(claim))) return false;
+  const [unit, another] = units(claim);
+  if (another !== undefined) return false;
+  // A year places a claim in time, as a heading does.
+  if (/^(?:19|20)\d\d$/.test(number!) && !SIGN.test(unit!)) return false;
+  const words = wanted.filter((term) => term !== number);
+  const sentences = passage.sentences();
+  const amount = plainNumber(number!);
+  const other = sentences.find(
+    ({ sentence, found, amounts }) =>
+      words.filter((term) => found.has(term)).length * 2 >= words.length &&
+      amounts().units.includes(unit!) &&
+      !amounts().before(amount) &&
+      ENGLISH.test(sentence) &&
+      !otherPeriod(claim, sentence),
+  );
+  const lead = wanted.slice(0, wanted.indexOf(number!));
+  if (!other || !lead.some((term) => other.found.has(term))) return false;
+  return !sentences.some(givesTo(claim, wanted));
+}
+
+/** A passage takes the place of a rejected one only for a price, and a sentence with the words of the claim in the same
+ *  order: "Family", "per year", "additional" or a second amount could each change what the amount is for. */
+function canReplace(claim: string, wanted: readonly string[], passage: IndexedPassage): boolean {
+  const amount = plainNumber(wanted.find((term) => HAS_NUMBER.test(term))!);
+  const [unit] = units(claim);
+  if (!SIGN.test(unit!) || !COST.test(claim)) return false;
+  const ours = wording(claim);
+  return passage.sentences().some(({ sentence, amounts }) => {
+    if (sentence.length > 2 * claim.length) return false;
+    const given = amounts();
+    return (
+      given.units.length === 1 &&
+      given.units[0] === unit &&
+      given.before(amount) !== undefined &&
+      COST.test(sentence) &&
+      given.wording() === ours
+    );
+  });
+}
 
 function passageMatcher(
   passages: readonly NumberedPassage[],
@@ -245,15 +433,18 @@ function passageMatcher(
     if (wanted.length < MIN_TERMS) return null;
     const weights = wanted.map(weight);
     const total = weights.reduce((sum, w) => sum + w, 0);
-    let best: IndexedPassage | undefined;
-    let most = MIN_SHARE;
-    for (const passage of indexed) {
-      const held = weights.filter((_, i) => passage.terms.has(wanted[i]!));
-      const share = held.reduce((sum, w) => sum + w, 0) / total;
-      const wins =
-        share === most ? !(best && best.number < passage.number) : share > most;
-      if (wins) [best, most] = [passage, share];
-    }
+    const share = (passage: IndexedPassage) =>
+      weights.reduce((sum, w, i) => (passage.terms.has(wanted[i]!) ? sum + w : sum), 0) / total;
+    const close = indexed
+      .map((passage) => ({ passage, share: share(passage) }))
+      .filter((candidate) => candidate.share >= MIN_SHARE)
+      .sort((a, b) => b.share - a.share || a.passage.number - b.passage.number)
+      .map(({ passage }) => passage);
+    const [closest] = close;
+    const best =
+      closest && givesAnotherNumber(sentence, wanted, closest)
+        ? close.find((passage) => canReplace(sentence, wanted, passage))
+        : closest;
     return best && !contradicts(sentence, wanted, best) ? best.number : null;
   };
 }
