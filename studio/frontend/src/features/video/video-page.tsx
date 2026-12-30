@@ -2103,7 +2103,8 @@ function VideoGenerator({
         if (restored.recipe.audio_flow_shift == null) setAudioFlowShift(defaultAudioFlowShift);
       } else if (restored?.step === "passed") restoredClip.current = null;
       if (!applyDefaults) return;
-      if (sameModel && former) {
+      const gaveUpOtherMode = restored?.step === "passed" && otherH3Mode(restored.recipe, status?.h3_task);
+      if (sameModel && former && !gaveUpOtherMode) {
         setSteps((cur) => reloadedValue(cur, former.steps, startsAt.steps));
         setGuidance((cur) => reloadedValue(cur, former.guidance, startsAt.guidance));
         setFlowShift((cur) => reloadedValue(cur, former.flowShift, defaultFlowShift));

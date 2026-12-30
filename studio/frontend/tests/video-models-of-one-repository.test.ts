@@ -210,6 +210,19 @@ test("a restored clip's settings stay only with the mode that made it", () => {
   }
 });
 
+test("choosing the loaded mode again gives up the shifts of a clip of the other mode, not edited ones", () => {
+  for (const [restored, shifts] of [[true, [12, 3]], [false, [18, 9]]] as const) {
+    const page = openPage();
+    page.land(h3("fl2va", { resident_load_id: "first" }));
+    Object.assign(page.state, { flowShift: 18, audioFlowShift: 9 });
+    if (restored) page.restore({ model: H3, model_kind: "pipeline", conditioning: "ref2va", steps: 33, flow_shift: 18, audio_flow_shift: 9 });
+    page.pick(H3);
+    page.choose(H3, "fl2va");
+    page.land(h3("fl2va", { resident_load_id: "second" }));
+    assert.deepEqual([page.state.steps, page.state.flowShift, page.state.audioFlowShift], [20, ...shifts]);
+  }
+});
+
 test("one key per model of a repository, whatever its precision", () => {
   const key = (gguf_filename: string | null, h3_task?: string) =>
     loadedCheckpointKey({ loaded: true, repo_id: "org/video", gguf_filename, h3_task });
