@@ -442,13 +442,14 @@ def test_a_dropped_page_lock_says_how_much_page_file_brings_it_back(tmp_path):
     def plan(
         rooms,
         size = "v08",
+        model = "qwen4_35b_a3b_q4kxl",
         **card,
     ):
         profiles = {
             f"c{mib}": {**TI3060, "avail_mib": avail, "commit_mib": (mib, mib + 12_000), **card}
             for mib, avail in rooms
         }
-        cells = [f"cuda-win|qwen4_35b_a3b_q4kxl|{size}|g4|r32|{name}" for name in profiles]
+        cells = [f"cuda-win|{model}|{size}|g4|r32|{name}" for name in profiles]
         (rows,) = H.plan_variants(tmp_path, [(cells, {}, RELEASE)], profiles)
         return [
             ("GGML_CUDA_REGISTER_HOST" not in rows[c][0]["env_added"], rows[c][0]["warning"])
@@ -460,7 +461,7 @@ def test_a_dropped_page_lock_says_how_much_page_file_brings_it_back(tmp_path):
     # The expert cache itself does not fit: the next plan spends new room on context first.
     ((locked, warning),) = plan([(14_000, 25_600)], "v12", total_mib = 12_288, free_mib = 11_300)
     assert not locked
-    assert re.search(r"With at least \d+ GB more it runs faster", warning)
+    assert re.search(r"needs at least \d+ GB more to run faster", warning)
     for avail in (25_600, 28_000):
         more = []
         for mib, (locked, warning) in zip(rooms, plan([(mib, avail) for mib in rooms])):
@@ -470,6 +471,22 @@ def test_a_dropped_page_lock_says_how_much_page_file_brings_it_back(tmp_path):
         assert (
             plan([(mib + 1024 * gb, avail) for mib, gb in zip(rooms, more)]) == [(True, None)] * 3
         )
+        # Not more than it takes: the prompt cache shrinks before the lock goes.
+        less = plan([(mib + 1024 * (gb - 2), avail) for mib, gb in zip(rooms, more)])
+        assert [locked for locked, _ in less] == [False] * 3
+    # Closing programs frees RAM too, and then more of the experts are locked.
+    managed = {"pagefile_growth": 1, "avail_mib": 20_000}
+    iq3 = "qwen4_35b_a3b_iq3xxs"
+    ((locked, warning),) = plan([(14_000, 20_000)], model = iq3, **managed)
+    assert not locked
+    gb = 1024 * int(re.search(r"With about (\d+) GB more", warning).group(1))
+    managed["avail_mib"] += gb
+    assert plan([(14_000 + gb, 20_000 + gb)], model = iq3, **managed) == [(True, None)]
+    # RAM is the limit: with any page file the lock stays off, so the page file is not blamed.
+    card = {"total_mib": 24_576, "free_mib": 23_200}
+    limited = plan([(32_000, 25_600), (200_000, 25_600)], "v24", **card)
+    assert [locked for locked, _ in limited] == [False] * 2
+    assert not any("page file" in (warning or "") for _, warning in limited)
 
 
 @pytest.mark.parametrize("mode", ["system", "custom", "none", None])
@@ -480,7 +497,9 @@ def test_the_notice_of_a_dropped_page_lock_names_the_way_out(monkeypatch, mode):
     text = backend._expert_lock_dropped_notice(6, True)
     assert "only 20.0 GB of RAM plus page file free" in text
     assert "With about 6 GB more it runs at full speed" in text
-    assert "With at least 6 GB more it runs faster" in backend._expert_lock_dropped_notice(6, False)
+    least = backend._expert_lock_dropped_notice(6, False)
+    assert "It needs at least 6 GB more to run faster" in least
+    assert "6 GB larger" not in least
     assert ("let Windows manage the page file size" in text) == (mode != "system")
     assert ("close other programs" in text) == (mode == "system")
     assert backend._expert_lock_dropped_notice(None, True) is None

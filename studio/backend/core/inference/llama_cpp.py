@@ -23474,6 +23474,11 @@ _WINDOWS_SCHED_COMMIT_MIB = 768
 _WINDOWS_SCHED_CACHE_COMMIT_MIB = 3840
 
 
+def _windows_manages_pagefile() -> bool:
+    pagefile = _windows_pagefile_state()
+    return pagefile is not None and pagefile.mode == "system"
+
+
 def _windows_commit_plan_on(env: Optional[Mapping[str, str]] = None) -> bool:
     """NVIDIA only (Radeon was not measured), and not while the page file's growth is unknown."""
     if (
@@ -38106,23 +38111,23 @@ class LlamaCppBackend:
         room = self._windows_commit_room_mib()
         if room is None or not more_gb:
             return None
-        pagefile = _windows_pagefile_state()
-        if pagefile is not None and pagefile.mode == "system":
+        if _windows_manages_pagefile():
             how = "close other programs, or free space on the drive that holds the page file"
         else:
+            larger = f"{more_gb} GB larger" if whole else "larger"
             how = (
-                f"let Windows manage the page file size, or make it {more_gb} GB larger, under "
+                f"let Windows manage the page file size, or make it {larger}, under "
                 f"{self._GPU_COMMIT_SETTINGS_PATH}"
             )
-        # Without the expert cache the next plan spends the new room on context first.
+        # Without the expert cache the next plan may spend the new room on context first.
         gain = (
-            f"about {more_gb} GB more it runs at full speed"
+            f"With about {more_gb} GB more it runs at full speed"
             if whole
-            else f"at least {more_gb} GB more it runs faster"
+            else f"It needs at least {more_gb} GB more to run faster"
         )
         return (
             f"This model runs slower because Windows has only {max(0, room) / 1024:.1f} GB of RAM plus "
-            f"page file free. With {gain}: {how}."
+            f"page file free. {gain}: {how}."
         )
 
     @staticmethod
@@ -50977,6 +50982,8 @@ class LlamaCppBackend:
                 _rocm_pin_spare_bytes = 0
                 _moe_cache_copy_cuda = False
                 _moe_copied_bytes = 0
+                _commit_cut_cram_mib = 0
+                _ram_keeps_lock: Optional[Callable[[int], bool]] = None
                 _moe_cache_fixed_mib: Optional[int] = None
                 _moe_cache_fixed_host_bytes = 0
                 # Host peak with the routed experts as anonymous memory (llama.cpp's copy).
@@ -62128,6 +62135,7 @@ class LlamaCppBackend:
                             )
                             if _commit_cap < _wanted:
                                 _planned_cache_ram = _commit_cap
+                                _commit_cut_cram_mib = _wanted - _commit_cap
                                 logger.info(
                                     "Prompt cache: --cache-ram %d -> %d MiB; the Windows commit limit "
                                     "(RAM plus page file) holds no more beside this load (%s=0 keeps %d).",
@@ -65338,25 +65346,29 @@ class LlamaCppBackend:
                                 env = {**env, _MOE_CACHE_DEVICE_ENV: "0"},
                             )
                         )
+
+                        def _ram_keeps_lock(more_cram_mib: int) -> bool:
+                            if _copy_peak is None or _copy_budget is None:
+                                return False
+                            return self._rocm_expert_copy_fits(
+                                _copy_peak
+                                + more_cram_mib * 1024 * 1024
+                                - _copy_surplus
+                                - _moe_copied_bytes
+                                + _cuda_expert_pin_bytes(
+                                    _moe_copied_bytes,
+                                    self._host_memory_capacity_mib(),
+                                    _copy_budget,
+                                ),
+                                _moe_copied_bytes,
+                                _copy_budget,
+                            )
+
                         if (
                             _cuda_lookup_off
                             and _cuda_pins_mapped_experts()
                             and _copy_budget is not None
-                            and (
-                                _copy_peak is None
-                                or not self._rocm_expert_copy_fits(
-                                    _copy_peak
-                                    - _copy_surplus
-                                    - _moe_copied_bytes
-                                    + _cuda_expert_pin_bytes(
-                                        _moe_copied_bytes,
-                                        self._host_memory_capacity_mib(),
-                                        _copy_budget,
-                                    ),
-                                    _moe_copied_bytes,
-                                    _copy_budget,
-                                )
-                            )
+                            and not _ram_keeps_lock(0)
                         ):
                             # Pinned uploads are faster, so the pin goes only where RAM is too short.
                             env.setdefault(_CUDA_REGISTER_HOST_ENV, "0")
@@ -65444,11 +65456,15 @@ class LlamaCppBackend:
                         _moe_expert_bytes
                         or (self._gguf_tensor_scan(model_path) or (None, {}, 0))[2]
                     )
-                    _pin_mib = _cuda_expert_pin_bytes(
-                        _pin_experts,
-                        self._host_memory_capacity_mib(),
-                        self._host_ram_budget_mib() or 0,
-                    ) // (1024 * 1024)
+
+                    def _pin_mib_with(more_ram_mib: int) -> int:
+                        return _cuda_expert_pin_bytes(
+                            _pin_experts,
+                            self._host_memory_capacity_mib(),
+                            (self._host_ram_budget_mib() or 0) + more_ram_mib,
+                        ) // (1024 * 1024)
+
+                    _pin_mib = _pin_mib_with(0)
                     _pin_cram_bytes = _prompt_cache_host_bytes(
                         None,
                         cmd,
@@ -65461,13 +65477,13 @@ class LlamaCppBackend:
                         else _pin_cram_bytes // (1024 * 1024)
                     )
 
-                    def _cram_beside_lock(pin_mib: int) -> int:
+                    def _cram_beside_lock(pin_mib: int, ram_is_free: bool = False) -> int:
                         room = _mapped_commit_spare - _LLAMA_SERVER_HOST_MIB - pin_mib
                         if room >= _MOE_PIN_SIZED_CACHE_MIN_MIB:
                             return room
                         short = (
                             _HOST_RAM_HEADROOM_MIB // 2
-                            if self._commit_refused_pin
+                            if self._commit_refused_pin or ram_is_free
                             else _HOST_RAM_HEADROOM_MIB + _ckpt_host_bytes // (1024 * 1024)
                         )
                         return _commit_cache_ram_mib(room) if room >= -short else -1
@@ -65505,22 +65521,45 @@ class LlamaCppBackend:
                             _pin_mib,
                             _pin_cram,
                         )
-                        _short_of_cache = (
-                            _mapped_commit_spare - _LLAMA_SERVER_HOST_MIB
-                            < -_HOST_RAM_HEADROOM_MIB - _ckpt_host_bytes // (1024 * 1024)
+                        _cache_short_mib = (
+                            _LLAMA_SERVER_HOST_MIB
+                            - _HOST_RAM_HEADROOM_MIB
+                            - _ckpt_host_bytes // (1024 * 1024)
+                            - _mapped_commit_spare
                         )
-                        if _pin_mib >= _MOE_PIN_SIZED_CACHE_MIN_MIB:
+                        _short_of_cache = _cache_short_mib > 0
+                        if _pin_mib >= _MOE_PIN_SIZED_CACHE_MIN_MIB and (
+                            # With more commit the prompt cache grows first, and the lock must still fit in RAM.
+                            _ram_keeps_lock is None or _ram_keeps_lock(_commit_cut_cram_mib)
+                        ):
+                            # A prompt cache that Studio sized shrinks before the lock goes.
+                            _least_cram = (
+                                0
+                                if self._sized_cache_ram_flags[:1] == ["--cache-ram"]
+                                else _pin_cram
+                            )
+                            # Closing programs also frees RAM: llama.cpp locks more, and Studio reserves more.
+                            _frees_ram = _windows_manages_pagefile()
+                            _more_gb = (
+                                math.ceil(_cache_short_mib / 1024)
+                                if _short_of_cache
+                                else next(
+                                    (
+                                        gb
+                                        for gb in range(1, 65)
+                                        if _least_cram
+                                        <= _cram_beside_lock(
+                                            _pin_mib_with(1024 * gb if _frees_ram else 0)
+                                            - 1024 * gb,
+                                            _frees_ram,
+                                        )
+                                    ),
+                                    None,
+                                )
+                            )
                             self._record_load_warning(
                                 self._expert_lock_dropped_notice(
-                                    next(
-                                        (
-                                            gb
-                                            for gb in range(1, 65)
-                                            if _pin_cram <= _cram_beside_lock(_pin_mib - 1024 * gb)
-                                        ),
-                                        None,
-                                    ),
-                                    whole = not _short_of_cache,
+                                    _more_gb, whole = not _short_of_cache
                                 )
                             )
                         if _short_of_cache:
