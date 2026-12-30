@@ -561,7 +561,11 @@ def test_tensor_parallel_alone_keeps_what_tp_native_supports():
     "query, axis, instead",
     [
         (dict(pp = 2, cp = 2, dp = 2, fsdp2 = True), "cp x pp", "SFT, DPO or GRPO with UNSLOTH_FSDP2=0"),
-        (dict(pp = 2, cp = 2, cp_backend = "ring"), "cp x pp", "SFT, DPO or GRPO with UNSLOTH_FSDP2=0"),
+        (
+            dict(pp = 2, cp = 2, cp_backend = "ring"),
+            "cp x pp",
+            "a cp size that divides the attention heads",
+        ),
         (dict(tp = 2, cp = 2, cp_backend = "ring"), "cp x tp", "cp_backend=ulysses"),
         (dict(tp = 2, cp = 2, cp_backend = "ulysses", hybrid = True), "cp x tp", "drop tp"),
         (dict(cp = 2, cp_backend = "ring", packing = True), "cp backend", "cp_backend=ulysses"),

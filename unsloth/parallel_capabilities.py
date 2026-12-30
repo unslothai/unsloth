@@ -146,8 +146,8 @@ RULES = (
         ),
         "each cp rank's shard of the rows runs through its own pipeline with Ulysses in every stage; these paths are "
         "not composed with it yet",
-        "SFT, DPO or GRPO with UNSLOTH_FSDP2=0 and cp_backend=ulysses, or drop cp or pp (cp composes with tp and with "
-        "DDP / FSDP2)",
+        "SFT, DPO or GRPO with UNSLOTH_FSDP2=0, cp_backend=ulysses and a cp size that divides the attention heads (else "
+        "auto picks ring), or drop cp or pp (cp composes with tp and with DDP / FSDP2)",
     ),
     Rule(
         "cp x tp",
