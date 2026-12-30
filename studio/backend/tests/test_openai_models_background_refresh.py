@@ -91,8 +91,11 @@ def test_an_expired_list_is_answered_while_one_scan_rebuilds_it(scan):
         _age(inf._CATALOG_CACHE, inf._CATALOG_TTL_S + 1)
         scan.open.clear()
         try:
+            refreshes = set()
             for _ in range(5):
                 assert await asyncio.wait_for(_listed(), 5) == ["first"]
+                refreshes.add(inf._CATALOG_CACHE["refresh"])
+            assert len(refreshes) == 1
         finally:
             scan.open.set()
         await inf._CATALOG_CACHE["refresh"]
@@ -124,7 +127,9 @@ def test_a_list_does_not_wait_for_the_refreshs_servability_scan(scan, monkeypatc
             assert await asyncio.to_thread(scanning.wait, 10)
             # As if its five seconds were over.
             inf._SERVABLE_SCAN_CACHE["entry"] = None
+            scan.calls.clear()
             assert await asyncio.wait_for(_listed(), 5) == ["first"]
+            assert scan.calls == [], "the refresh evicted the listed catalog's media or speech scan"
         finally:
             finish.set()
         await inf._CATALOG_CACHE["refresh"]
@@ -164,6 +169,62 @@ def test_a_change_during_the_refresh_is_in_the_next_list(scan):
         assert await _listed() == ["second"]
         scan.name = "third"
         assert await _listed() == ["second"], "one change caused more than one scan"
+
+    asyncio.run(_run())
+
+
+def test_a_slow_refresh_does_not_replace_a_newer_list(scan, monkeypatch):
+    scanning, finish = threading.Event(), threading.Event()
+    servable = inf._servable_scan_entry
+
+    def _entry(catalog, at):
+        if catalog[0].id == "second":
+            scanning.set()
+            assert finish.wait(10)
+        return servable(catalog, at)
+
+    monkeypatch.setattr(inf, "_servable_scan_entry", _entry)
+
+    async def _run():
+        cache = inf._CATALOG_CACHE
+        assert await _listed() == ["first"]
+        scan.name = "second"
+        _age(cache, inf._CATALOG_TTL_S + 1)
+        try:
+            assert await _listed() == ["first"]
+            assert await asyncio.to_thread(scanning.wait, 10)
+            scan.name = "third"
+            scan.generation += 1
+            assert await _listed() == ["third"]
+            newest, entry = cache["listed"], inf._SERVABLE_SCAN_CACHE["entry"]
+        finally:
+            finish.set()
+        await cache["refresh"]
+        assert cache["listed"] is newest and inf._SERVABLE_SCAN_CACHE["entry"] is entry
+
+    asyncio.run(_run())
+
+
+def test_a_refresh_keeps_its_scan_memo_after_the_request_ends(scan, monkeypatch):
+    from utils.scan_memo import scan_memo, scan_memo_active
+
+    memo = []
+    monkeypatch.setattr(
+        inf, "_classified_catalog", lambda rows: memo.append(scan_memo_active()) or rows
+    )
+
+    async def _run():
+        assert await _listed() == ["first"]
+        _age(inf._CATALOG_CACHE, inf._CATALOG_TTL_S + 1)
+        memo.clear()
+        scan.open.clear()
+        with scan_memo():
+            assert await _listed() == ["first"]
+            while scan.calls.count("catalog") < 2:
+                await asyncio.sleep(0.01)
+        scan.open.set()
+        await inf._CATALOG_CACHE["refresh"]
+        assert memo == [True]
 
     asyncio.run(_run())
 
@@ -302,7 +363,7 @@ def test_a_failed_refresh_keeps_the_image_models(media_scan):
 
 def test_quant_pins_keep_their_capabilities_during_a_refresh(scan, monkeypatch):
     def _servable(info):
-        info._scan_chat_capabilities = {"Q4": {"tools": True}, "Q8": {"tools": True}}
+        info._scan_chat_capabilities = {"Q4": {"tools": True}, "Q8": {"tools": False}}
         return True, ("Q4", "Q8")
 
     from core.inference import local_model_resolver as resolver
@@ -319,7 +380,7 @@ def test_quant_pins_keep_their_capabilities_during_a_refresh(scan, monkeypatch):
         return {row["id"]: row.get("capabilities") for row in rows if ":" in row["id"]}
 
     async def _run():
-        expected = {"first:Q4": {"tools": True}, "first:Q8": {"tools": True}}
+        expected = {"first:Q4": {"tools": True}, "first:Q8": {"tools": False}}
         assert await _pins() == expected
         _age(inf._CATALOG_CACHE, inf._CATALOG_TTL_S + 1)
         # Hold a refresh between its catalog scan and its servability scan.
@@ -407,6 +468,31 @@ def test_an_alias_describes_the_same_catalog_as_its_model(scan, pinned_alias, mo
     asyncio.run(_run())
 
 
+@pytest.mark.parametrize("route", ["/v1/models", "/models"])
+def test_both_list_routes_answer_from_an_expired_list(scan, pinned_alias, route):
+    from routes import llama_compat
+
+    async def _ids():
+        if route == "/models":
+            answer = await llama_compat.manage_list_models(current_subject = "test")
+        else:
+            answer = await inf.openai_list_models(current_subject = "test")
+        return [row["id"] for row in answer["data"] if not row.get("alias_for")]
+
+    async def _run():
+        assert await _ids() == ["first"]
+        scan.name = "second"
+        _age(inf._CATALOG_CACHE, inf._CATALOG_TTL_S + 1)
+        scan.open.clear()
+        try:
+            assert await asyncio.wait_for(_ids(), 5) == ["first"]
+        finally:
+            scan.open.set()
+        await inf._CATALOG_CACHE["refresh"]
+
+    asyncio.run(_run())
+
+
 def test_a_listed_alias_never_waits_for_the_resolver_index(scan, pinned_alias, monkeypatch):
     async def _ids(**kwargs):
         return [row["id"] for row in await inf._openai_catalog_with_aliases(**kwargs)]
@@ -426,7 +512,7 @@ def test_a_listed_alias_never_waits_for_the_resolver_index(scan, pinned_alias, m
     asyncio.run(_run())
 
 
-def test_many_accounts_polling_in_turn_rebuild_nothing(scan, monkeypatch):
+def test_many_accounts_polling_in_turn_keep_their_catalogs(scan, monkeypatch):
     accounts = [AccountContext(f"{i:032x}", f"user{i}") for i in range(1, 25)]
     monkeypatch.setattr(account_access, "filter_model_rows", lambda rows: rows)
     monkeypatch.setattr(account_access, "resident_hidden", lambda *a, **k: False)

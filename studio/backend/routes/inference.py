@@ -67,7 +67,7 @@ from utils.account_context import (
 )
 from utils.security.consent import MANAGED_REMOTE_CODE_REFUSAL, managed_remote_code_refused
 from loggers import get_logger
-from utils.scan_memo import in_scan_memo
+from utils.scan_memo import in_scan_memo, scan_memo
 from loggers.media_progress import (
     log_media_generation_progress,
     log_media_load_progress,
@@ -46186,13 +46186,20 @@ async def _refresh_listed_catalog(cache: dict) -> None:
         _downloaded_custom_stt_ids(listed.at)
         return _servable_scan_entry(listed.models, listed.at)
 
-    models = await _cached_local_catalog()
-    listed = _as_listed(cache, models)
-    try:
-        # Published with the list: until then the one entry and its lock serve the old catalog's readers.
-        _SERVABLE_SCAN_CACHE["entry"] = await asyncio.to_thread(_scan_dependents, listed)
-    except Exception as exc:  # noqa: BLE001 - the next listing retries it and reports it
-        logger.debug("model list refresh incomplete: %s", exc)
+    entry = None
+    with scan_memo(fresh = True):
+        models = await _cached_local_catalog()
+        listed = _as_listed(cache, models)
+        try:
+            entry = await asyncio.to_thread(_scan_dependents, listed)
+        except Exception as exc:  # noqa: BLE001 - the next listing retries it and reports it
+            logger.debug("model list refresh incomplete: %s", exc)
+    if cache["listed"].at > listed.at:
+        # A request that had to wait has listed a newer scan meanwhile.
+        return
+    # Published with the list: until then the one entry and its lock serve the old catalog's readers.
+    if entry is not None:
+        _SERVABLE_SCAN_CACHE["entry"] = entry
     cache["listed"] = listed
 
 
