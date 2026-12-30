@@ -20604,7 +20604,7 @@ def _whole_with_pictures(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
-# Untimed on Windows. On an RTX 3090 with DFlash, 32K prompts were 5% slower with these and LLAMA_DFLASH2_P_CUM.
+# Untimed on Windows.
 # The switch below turns all of these off.
 _QWEN4_STEP_KERNELS_SWITCH = "UNSLOTH_CUDA_QWEN4_STEP_KERNELS"
 _RS_PENDING_FIRST_ENV = "LLAMA_RS_PENDING_FIRST"
@@ -20649,6 +20649,11 @@ def _qwen4_step_kernels_with_room(cmd: Sequence[str], env: Mapping[str, str]) ->
 
 def _qwen4_step_kernels_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _qwen4_prompts_24gb_desktop(cmd, env) and _qwen4_step_kernels(cmd, env)
+
+
+def _qwen4_step_kernels_24gb_lending(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    # RTX 3090: +9% writing, prompts level. Its 8-bit K/V launch, which does not lend, is not timed.
+    return not _is_wsl() and _qwen4_lending_prompts_24gb(cmd, env) and _qwen4_step_kernels(cmd, env)
 
 
 _QWEN4_24GB_DESKTOP_LAUNCH = (
@@ -20767,6 +20772,7 @@ _QWEN4_STEP_CARDS = (
         _qwen4_step_kernels_with_room,
     ),
     (frozenset({86}), _KV_LEND_FREE_MIB, _qwen4_step_kernels_12gb_lending),
+    (frozenset({86}), _KV_LEND_FREE_MIB_24, _qwen4_step_kernels_24gb_lending),
 )
 
 
@@ -22602,9 +22608,13 @@ _PIN_OPT_INS = (
                     name,
                     _GGML_CUDA_LIB_GLOBS,
                     (),
-                    _qwen4_block_selection(name, _qwen4_block_selection_24gb),
-                    frozenset({89}),
+                    _qwen4_block_selection(name, when),
+                    frozenset({sm}),
                     _KV_LEND_FREE_MIB_24,
+                )
+                for sm, when in (
+                    (89, _qwen4_block_selection_24gb),
+                    (86, _qwen4_step_kernels_24gb_lending),
                 )
                 for name in _QWEN4_BLOCK_SELECTION
             ),
