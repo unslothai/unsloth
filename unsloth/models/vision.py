@@ -3519,7 +3519,11 @@ def _keep_whisper_added_ids(processor, name, **hub_kwargs):
     import json
     from transformers.utils import cached_file
 
-    path = cached_file(name, "tokenizer_config.json", **hub_kwargs)
+    path = cached_file(
+        name, "tokenizer_config.json", _raise_exceptions_for_missing_entries = False, **hub_kwargs
+    )
+    if path is None:
+        return
     with open(path, encoding = "utf-8") as file:
         listed = json.load(file).get("added_tokens_decoder") or {}
     ids = {token["content"]: int(i) for i, token in listed.items()}
@@ -3532,9 +3536,11 @@ def _keep_whisper_added_ids(processor, name, **hub_kwargs):
     # The file also gives five added tokens the id of a word: that word moves into a gap, so both can be read back.
     used, taken = set(words.values()) | set(ids.values()), set(moved.values())
     gaps = [i for i in range(max(used)) if i not in used]
-    for word, i in sorted(words.items(), key = lambda item: item[1]):
-        if i in taken and word not in moved:
-            words[word] = gaps.pop(0)
+    clashes = [word for word in words if words[word] in taken and word not in moved]
+    if len(clashes) > len(gaps):
+        return
+    for word in sorted(clashes, key = words.get):
+        words[word] = gaps.pop(0)
     # Without gaps, a token that is added later (padding) gets a free id too.
     words.update({f"[unused{i}]": i for i in gaps})
     state = json.loads(backend.to_str())
@@ -6997,15 +7003,16 @@ class FastBaseModel:
                     except Exception:
                         _tok = None
 
-            if _whisper and _tok is not None:
-                _keep_whisper_added_ids(
-                    _tok,
-                    tokenizer_name,
-                    token = token,
-                    cache_dir = kwargs.get("cache_dir"),
-                    local_files_only = lfo,
-                    revision = _tok_rev,
-                )
+            if _tok is not None:
+                if _whisper:
+                    _keep_whisper_added_ids(
+                        _tok,
+                        tokenizer_name,
+                        token = token,
+                        cache_dir = kwargs.get("cache_dir"),
+                        local_files_only = lfo,
+                        revision = _tok_rev,
+                    )
                 if whisper_language or whisper_task:
                     _apply_whisper_prefix(_tok)
 

@@ -75,6 +75,8 @@ def _select(
     auto_model = transformers.AutoModelForCausalLM,
     model_type = None,
     whisper_language = None,
+    whisper_task = None,
+    apply_whisper_prefix = lambda processor: processor,
 ):
     calls = []
     fake_processor = _stub(auto_processor_result, calls, "AutoProcessor")
@@ -87,9 +89,9 @@ def _select(
         "auto_config": config,
         "text_only": text_only,
         "whisper_language": whisper_language,
-        "_apply_whisper_prefix": lambda processor: processor,
+        "_apply_whisper_prefix": apply_whisper_prefix,
         "_keep_whisper_added_ids": lambda *args, **kwargs: None,
-        "whisper_task": None,
+        "whisper_task": whisper_task,
         "AutoModelForVision2Seq": getattr(
             transformers, "AutoModelForVision2Seq", transformers.AutoModelForImageTextToText
         ),
@@ -190,3 +192,31 @@ def test_partial_whisper_prefix_only_forwards_the_given_option(auto_model):
     assert name == "AutoProcessor"
     assert kwargs["language"] == "English"
     assert "task" not in kwargs
+
+
+def test_prefix_is_applied_to_whisper_tokenizers_of_other_model_types():
+    """Lite-Whisper has its own model_type and the tokenizer of openai/whisper-large-v3."""
+    applied = []
+    tok, _, _ = _select(
+        _Processor,
+        has_vision_config = False,
+        model_type = "lite-whisper",
+        whisper_language = "English",
+        whisper_task = "transcribe",
+        apply_whisper_prefix = applied.append,
+    )
+    assert applied == [tok]
+
+
+def test_unsupported_language_reaches_the_user():
+    def refuse(processor):
+        raise ValueError("Unsupported language: klingon")
+
+    with pytest.raises(ValueError, match = "Unsupported language: klingon"):
+        _select(
+            _Processor,
+            has_vision_config = False,
+            model_type = "whisper",
+            whisper_language = "klingon",
+            apply_whisper_prefix = refuse,
+        )

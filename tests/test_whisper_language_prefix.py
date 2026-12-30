@@ -166,3 +166,18 @@ def test_added_tokens_keep_their_ids_when_the_vocab_has_gaps(tmp_path, given):
     same = tokenizer._tokenizer
     _keep_whisper_added_ids(SimpleNamespace(tokenizer = tokenizer), folder)
     assert tokenizer._tokenizer is same
+
+
+def test_a_folder_without_tokenizer_config_still_loads(tmp_path):
+    from types import SimpleNamespace
+
+    transformers = pytest.importorskip("transformers")
+    from unsloth.models.vision import _keep_whisper_added_ids
+
+    tokenizer = transformers.WhisperTokenizerFast.from_pretrained(
+        whisper_tokenizer_files(tmp_path, False)
+    )
+    (tmp_path / "tokenizer_config.json").unlink()
+    same = tokenizer._tokenizer
+    _keep_whisper_added_ids(SimpleNamespace(tokenizer = tokenizer), str(tmp_path))
+    assert tokenizer._tokenizer is same
