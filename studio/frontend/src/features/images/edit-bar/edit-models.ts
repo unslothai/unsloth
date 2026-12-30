@@ -3,6 +3,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { loadSavedModelSettings, savedSettingsFor } from "@/features/media-catalog/saved-model-settings";
 import { translate } from "@/i18n";
 import { loadedMediaName, mediaModelName } from "@/lib/loaded-media-name";
 
@@ -16,6 +17,7 @@ import {
 } from "../api";
 import { useImageConnections } from "../connected-models-api";
 import { matchSizeOmitted, resolveEditSize, seedMatchResolution } from "../edit-conditioning";
+import { DEFAULT_GEN, maxStepsFor } from "../image-generation-defaults";
 import { sizeLimitsFrom } from "../image-size";
 import { type ConnectedImageModel, connectedConditioning, connectedModelId } from "../lib/connected-models";
 import { type EditDownload, useEditDownload } from "./edit-download";
@@ -113,6 +115,7 @@ function readPick(): EditPick | null {
 }
 
 export function useEditModels(busy: boolean) {
+  useEffect(() => void loadSavedModelSettings(), []);
   const [status, setStatus] = useState<DiffusionStatus | null>(null);
   const [downloaded, setDownloaded] = useState<ChatImageModel[]>([]);
   const [known, setKnown] = useState(false);
@@ -178,6 +181,20 @@ export const sourceFields = ({ galleryId, original, temporaryChat }: EditSource 
   temporary_chat: temporaryChat,
 });
 
+function savedEditQuality(status: DiffusionStatus) {
+  const repo = status.display_repo_id ?? status.repo_id;
+  const saved = repo && savedSettingsFor("image", repo, status.gguf_filename);
+  if (!saved) return {};
+  // Keep the edit canvas tied to the source, even if the preset includes a size.
+  const limit = maxStepsFor(status.family);
+  return {
+    steps: limit === null ? saved.steps : Math.min(saved.steps, limit),
+    guidance: status.supports_guidance === false
+      ? (status.generation_defaults?.guidance ?? DEFAULT_GEN.guidance)
+      : saved.guidance,
+  };
+}
+
 export function editRequest(
   model: ReadyEditModel,
   ask: { prompt: string; title: string; image: string; width: number; height: number; references?: readonly string[]; from?: EditSource },
@@ -217,6 +234,7 @@ export function editRequest(
     ...sourceFields(ask.from),
     live_preview: true,
     ...(remote || (model.kind === "loaded" && model.status.supports_prompt_upsampler) ? { enhance_prompt: false } : {}),
+    ...(model.kind === "loaded" ? savedEditQuality(model.status) : {}),
     ...(remote ? { steps: remote.defaults.steps, guidance: remote.defaults.guidance } : {}),
     ...(model.kind === "connected" ? { provider_id: model.source.provider_id, model: model.source.id } : {}),
   };
