@@ -488,6 +488,21 @@ def test_a_load_refused_for_little_free_ram_is_tried_again_once_there_is_more(pc
     assert pc_32gb.load(RX5700, gguf_filename = DEFAULT).status()["device"] == "vulkan"
 
 
+def test_more_free_ram_counts_although_the_free_swap_shrank(pc_32gb):
+    def budgets(ram, swap):
+        pc_32gb.monkeypatch.setattr(
+            video_minimax_h3, "h3_native_host_budgets", lambda: (ram << 30, swap << 30)
+        )
+
+    budgets(8, 8)
+    assert pc_32gb.load(HALO, gguf_filename = DEFAULT).status()["device"] == "cpu"
+    budgets(10, 5)
+    assert pc_32gb.takes() is False
+    budgets(14, 4)
+    assert pc_32gb.takes() is True
+    assert pc_32gb.load(HALO, gguf_filename = DEFAULT).status()["device"] == "vulkan"
+
+
 @pytest.mark.parametrize("engine", [None, "cpu"])
 @pytest.mark.parametrize(
     "name,shares_ram,known,takes",

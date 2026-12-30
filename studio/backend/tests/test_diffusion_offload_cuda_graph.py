@@ -338,6 +338,33 @@ def test_a_failed_stable_re_pin_leaves_no_range_mapped(monkeypatch):
     cg.uninstall_all(handles)
 
 
+def test_a_driver_that_refuses_virtual_memory_is_asked_once_and_renders_the_same(monkeypatch):
+    """NVIDIA vGPU guests may answer NOT_SUPPORTED (issue 1446)."""
+    _cuda()
+    real, asked = sa._driver(), []
+
+    class _Refusing:
+        def __getattr__(self, name):
+            if name != "cuMemCreate":
+                return getattr(real, name)
+            return lambda *args: asked.append(name) or 801
+
+    want = _eager_reference(6, [0, 1, 2])
+    torch.manual_seed(0)
+    net = _streamed(_Net(), 6)
+    pipe = _pipe(net)
+    handles, _ = cg.arm_after_placement(pipe)
+    monkeypatch.setattr(sa, "_driver", _Refusing)
+    got = []
+    for seed in (0, 1, 2):
+        got += _run(net, [seed])
+        _repin_cycle(net, pipe)
+    assert len(asked) == 2  # map() retries once
+    for a, b in zip(got, want):
+        assert torch.equal(a, b)
+    cg.uninstall_all(handles)
+
+
 def test_a_re_pin_failing_midway_rolls_back_the_tensors_it_placed(monkeypatch):
     buf = torch.zeros(64)
     calls = [0]

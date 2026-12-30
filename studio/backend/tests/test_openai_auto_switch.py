@@ -14281,8 +14281,8 @@ def test_the_settings_memo_is_cleared_around_every_test():
 
     fixture = next(
         getattr(module, "_drop_the_settings_memo_between_tests")
-        for module in list(sys.modules.values())
-        if module is not None and hasattr(module, "_drop_the_settings_memo_between_tests")
+        for name, module in list(sys.modules.items())
+        if name.endswith("conftest") and hasattr(module, "_drop_the_settings_memo_between_tests")
     )
 
     key = (settings.OWNER.account_id, settings.OPENAI_AUTO_DOWNLOAD_SETTING_KEY)
@@ -14358,8 +14358,9 @@ def test_the_idle_reload_stash_is_cleared_around_every_test(tmp_path):
 
     fixture = next(
         getattr(module, "_drop_the_idle_reload_stash_between_tests")
-        for module in list(sys.modules.values())
-        if module is not None and hasattr(module, "_drop_the_idle_reload_stash_between_tests")
+        for name, module in list(sys.modules.items())
+        if name.endswith("conftest")
+        and hasattr(module, "_drop_the_idle_reload_stash_between_tests")
     )
 
     def _saved(name):

@@ -65,7 +65,7 @@ function setup() {
       estimateSizeFromDtypes: () => undefined,
     },
     "../lib/model-capabilities": { detectBaseModel: () => undefined },
-    "../lib/model-identifiers": { isGgufLike: () => false },
+    "../lib/model-identifiers": { isGgufLike: () => false, hubRepoIsGguf: () => false },
     "../lib/fresh-ranking": { rankFresh: (models: unknown[]) => models },
     "../lib/provider-logos": { resolveOwnerProviderLogo: () => null },
     "../lib/provider-search": {

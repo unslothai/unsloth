@@ -11,6 +11,7 @@ import {
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
 import {
+  type CSSProperties,
   type DragEvent,
   type MouseEvent,
   type ReactNode,
@@ -178,6 +179,9 @@ export function PendingTile({
   onOpen,
 }: { tile: WallPending; onOpen?: () => void }) {
   const { progress, run, steps, left, preview, label } = tile;
+  const count =
+    steps?.[0] ??
+    (progress !== null && progress < 1 ? Math.round(progress * 100) : null);
   return (
     <div
       data-testid="wall-pending"
@@ -194,26 +198,38 @@ export function PendingTile({
       )}
       <div
         data-testid="run-status"
-        className="absolute bottom-2 left-2 flex h-7 max-w-[calc(100%-1rem)] items-center rounded-full bg-card px-3 text-ui-12 font-medium tabular-nums text-foreground shadow-sm"
+        data-over={preview ? "" : undefined}
+        className="create-count absolute inset-0 flex flex-col items-end justify-end px-4 py-3 text-right *:max-w-full"
       >
         <span className="sr-only">{runText(tile)}</span>
-        <span aria-hidden={true} className="min-w-0 truncate">
-          {steps ? (
-            <>
-              {run && (
-                <span className="@max-[20rem]/tile:hidden">
-                  <span className="inline-block max-w-56 truncate align-bottom">{run}</span>
-                  {" · "}
-                </span>
-              )}
-              <span className="@max-[12rem]/tile:hidden">{`Step ${steps[0]} of ${steps[1]}`}</span>
-              <span className="@min-[12rem]/tile:hidden">{steps.join("/")}</span>
-              {left && ` · ${left}`}
-            </>
+        {run && (
+          <span aria-hidden={true} className="truncate text-ui-12 font-medium">
+            {run}
+          </span>
+        )}
+        <span
+          aria-hidden={true}
+          className={cn(
+            "shimmer shimmer-spread-70 truncate motion-reduce:animate-none",
+            count !== null ? "font-heading" : "text-ui-14 font-medium",
+          )}
+        >
+          {count !== null ? (
+            <span
+              data-count=""
+              style={{ "--count": count } as CSSProperties}
+            >
+              <small>{steps ? `/${steps[1]}` : "%"}</small>
+            </span>
           ) : (
-            runText(tile)
+            label.split(" \u2022 ")[0]
           )}
         </span>
+        {left && (
+          <span aria-hidden={true} className="truncate text-ui-13 font-medium tabular-nums">
+            {left}
+          </span>
+        )}
       </div>
       {onOpen && (
         <button
