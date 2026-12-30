@@ -20929,6 +20929,8 @@ def _render_page(
         text = site_links.strip(text)
         if not fits(text):
             return _truncate_page_text(text + footer + details, max_chars, start)
+    # What a later read starts from.
+    whole = site_links.strip(text) + footer + details
     if footer:
         room = max(0, _dense_char_limit(text + footer, max_chars) - len(text))
         if room < len(footer):
@@ -20940,7 +20942,8 @@ def _render_page(
         for line in records:
             addition = f"\n\n{heading}\n{line}" if heading else f"\n{line}"
             if not fits(text + addition):
-                break
+                left = whole.rfind(heading or line)
+                return text + _PAGE_READ_ON_NOTICE.format(len(whole), left)
             text += addition
             heading = ""
     return text

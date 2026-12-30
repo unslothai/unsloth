@@ -3723,6 +3723,15 @@ class _Microdata(HTMLParser):
 _PLAIN_PRICE_KEYS = frozenset(
     {"@type", "@id", "price", "priceCurrency", "priceType", "valueAddedTaxIncluded", "validThrough"}
 )
+_PRICE_CONDITIONS = frozenset(
+    {
+        "eligibleCustomerType",
+        "eligibleDuration",
+        "eligibleQuantity",
+        "eligibleTransactionVolume",
+        "validForMemberTier",
+    }
+)
 
 
 def _items(value):
@@ -3745,7 +3754,7 @@ def _offers(product, name):
         if not isinstance(variant, dict):
             continue
         for offer in _items(variant.get("offers", variant)):
-            if not isinstance(offer, dict):
+            if not isinstance(offer, dict) or offer.keys() & _PRICE_CONDITIONS:
                 continue
             context = {"product": _field(variant.get("name")) or name}
             for key in ("sku", "size", "color", "availability", "priceValidUntil"):

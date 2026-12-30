@@ -419,6 +419,24 @@ def test_metadata_that_is_not_part_of_the_page_is_not_read():
     assert re.findall('"product": "(.*?)"', out) == ["Boots"]
 
 
+@pytest.mark.parametrize("size", range(900, 2600, 100))
+def test_metadata_that_does_not_fit_beside_the_text_is_read_next(size, monkeypatch):
+    monkeypatch.setattr(tools, "_loaded_context_tokens", lambda: None)
+    links = "".join(f'<li><a href="/boots/{i}">Boots {i}</a></li>' for i in range(5))
+    main = f"<main><p>{PROSE}</p><ul>{links}</ul></main><footer><p>Open 9am to 5pm</p></footer>"
+    page = main + _json_ld([_product(f"Pan {i}", i, sku = "s" * 100) for i in range(1, 6)])
+    page, start, found = ("html", "https://shop.example/", page), 0, []
+    while True:
+        out = tools._render_page(page, size, start)
+        found += re.findall('"offer": "(.*?)"', out)
+        notice = tools._PAGE_READ_ON_RE.search(out)
+        if notice is None:
+            break
+        assert int(notice[2]) > start
+        start = int(notice[2])
+    assert found == [f"{i} GBP" for i in range(1, 6)]
+
+
 def test_a_page_of_only_metadata_is_quoted_whole(monkeypatch):
     monkeypatch.setattr(tools, "_loaded_context_tokens", lambda: None)
     offers = [
@@ -450,7 +468,8 @@ def test_a_price_specification_is_a_price_unless_it_has_conditions():
             {**spec, "price": "15.00", "validForMemberTier": {"name": "Gold"}},
         ]
     }
-    out = _read(_json_ld({"@type": "Product", "name": "Coffee", "offers": offer}))
+    bulk = {"price": "9.00", "priceCurrency": "GBP", "eligibleQuantity": {"minValue": 10}}
+    out = _read(_json_ld({"@type": "Product", "name": "Coffee", "offers": [offer, bulk]}))
     assert re.findall('"role": "(.*?)", "offer": "(.*?)"', out) == [
         ("price", "18.00 GBP"),
         ("previousPrice", "25.00 GBP"),
