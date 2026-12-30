@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { pasteLongTextAsFile, pastedTextOf } from "../src/features/chat/utils/pasted-text.ts";
 import {
   htmlNodeToMarkdown,
   type PasteNode,
@@ -37,6 +38,50 @@ function clipboard(html: string, plain: string, types: string[] = ["text/html", 
     getData: (type: string) => (type === "text/html" ? html : type === "text/plain" ? plain : ""),
   };
 }
+
+function katex(expression: PasteNode, visible: string, tex?: string) {
+  const annotation = tex ? [el("annotation", { encoding: "application/x-tex" }, tex)] : [];
+  const math = el("math", el("semantics", el("mrow", expression), ...annotation));
+  return el(
+    "span", { class: "katex" },
+    el("span", { class: "katex-mathml" }, math),
+    el("span", { class: "katex-html", "aria-hidden": "true" }, visible),
+  );
+}
+
+for (const annotated of [true, false]) {
+  test(`KaTeX ${annotated ? "with TeX" : "with only MathML"} pastes once inline and in a long file`, () => {
+    const cost = katex(el("mn", "10"), "10", annotated ? "10" : undefined);
+    const area = katex(el("msup", el("mi", "x"), el("mn", "2")), "x2", annotated ? "x^2" : undefined);
+    const title = el("h2", "Area and cost");
+    const line = el("p", "Pay ", cost, " dollars each. Find the area ", area, ".");
+    const expected = `## Area and cost\n\nPay 10 dollars each. Find the area ${annotated ? "$x^2$" : "$x^{2}$"}.`;
+    const data = clipboard("<h2>Area and cost</h2>", "Pay 10 dollars each.");
+    assert.equal(richPasteMarkdown(data, () => el("body", title, line)), expected);
+
+    const intro = "Example. ".repeat(500).trim();
+    const plain = intro + "\nPay 10 dollars each.";
+    const clipboardData = { ...clipboard("<h2>Area and cost</h2>", plain), files: [], items: [] } as unknown as DataTransfer;
+    const event = { clipboardData, defaultPrevented: false, preventDefault() {} };
+    const convert = () => richPasteMarkdown(clipboardData, () => el("body", el("p", intro), title, line));
+    const files: File[] = [];
+    pasteLongTextAsFile(event, (file) => void files.push(file), undefined, undefined, convert);
+    pasteLongTextAsFile(event, (file) => void files.push(file));
+    assert.deepEqual(files.map((file) => pastedTextOf(file)), [intro + "\n\n" + expected, plain]);
+  });
+}
+
+test("a KaTeX fraction keeps its operands separate and TeX is cleaned like other text", () => {
+  const fraction = el("mfrac", el("mn", "1"), el("mn", "2"));
+  assert.equal(htmlNodeToMarkdown(katex(fraction, "12")), "$\\frac{1}{2}$");
+  assert.equal(htmlNodeToMarkdown(katex(fraction, "12", "\u0001\\tfrac12")), "$\\tfrac12$");
+});
+
+test("partial KaTeX and unrelated spans still use normal rich paste", () => {
+  const visible = el("span", { class: "katex-html", "aria-hidden": "true" }, el("strong", "10"));
+  assert.equal(htmlNodeToMarkdown(el("span", { class: "katex" }, visible)), "**10**");
+  assert.equal(htmlNodeToMarkdown(el("span", { class: "label" }, "Pay ", visible)), "Pay **10**");
+});
 
 test("links keep their target, and bare URLs stay bare", () => {
   const body = el("body", el("p", "See ", el("a", { href: "https://unsloth.ai/docs" }, "the docs"), " or ", el("a", { href: "https://x.com/a b" }, "https://x.com/a b"), "."));

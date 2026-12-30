@@ -304,6 +304,42 @@ function resolve(node: PasteNode, parent: Ctx): Ctx {
   return space === parent.space ? parent : { ...parent, space };
 }
 
+// Chromium can omit the TeX annotation. Only reconstruct simple MathML shapes
+// whose grouping we can preserve, so a power or fraction never becomes "12".
+function simpleMath(node: PasteNode): string | null {
+  const tag = node.nodeName.toUpperCase();
+  const parts = elements(node);
+  if (tag === "MN" || tag === "MI") return parts.length ? null : text(node).trim();
+  if (tag === "MROW" && parts.length === 1) return simpleMath(parts[0]);
+  if ((tag !== "MSUP" && tag !== "MFRAC") || parts.length !== 2) return null;
+  const left = simpleMath(parts[0]);
+  const right = simpleMath(parts[1]);
+  if (!left || !right) return null;
+  if (tag === "MFRAC") return `\\frac{${left}}{${right}}`;
+  const base = left.length === 1 ? left : `{${left}}`;
+  return `${base}^{${right}}`;
+}
+
+// A complete KaTeX span has parallel MathML and visual renderings.
+function katex(node: PasteNode): string | null {
+  if (!attr(node, "class").split(/\s+/).includes("katex")) return null;
+  const [accessible, visual, extra] = elements(node);
+  if (!accessible || !visual || extra) return null;
+  if (attr(accessible, "class") !== "katex-mathml" || attr(visual, "class") !== "katex-html") return null;
+  const [math] = elements(accessible);
+  if (math?.nodeName.toUpperCase() !== "MATH") return null;
+  const [semantics] = elements(math);
+  if (semantics?.nodeName.toUpperCase() !== "SEMANTICS") return null;
+  const [expression, annotation] = elements(semantics);
+  if (!expression) return null;
+  const tex = annotation?.nodeName.toUpperCase() === "ANNOTATION" && attr(annotation, "encoding") === "application/x-tex"
+    ? text(annotation).trim()
+    : "";
+  const value = tex || simpleMath(expression);
+  if (!value) return null;
+  return /^\d+$/.test(value) ? value : `$${value}$`;
+}
+
 function convert(node: PasteNode, parent: Ctx): string {
   if (node.nodeType === 3) {
     const value = text(node);
@@ -382,7 +418,7 @@ function convert(node: PasteNode, parent: Ctx): string {
     case "TABLE":
       return `\n\n${table(node, ctx)}\n\n`;
     case "SPAN": {
-      let inner = children(node, {
+      let inner = katex(node) ?? children(node, {
         ...ctx,
         bold: ctx.bold || /font-weight:\s*(?:bold|[6-9]00)/.test(style),
         italic: ctx.italic || /font-style:\s*italic/.test(style),
