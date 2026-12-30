@@ -38,7 +38,8 @@ test("pages are asked for only together with live replies, and with what they ma
 });
 
 test("a restored backup can't vouch for its pages, and gives no reply a mark it never had", () => {
-  const metadata = [{ liveReplies: "pages" }, { custom: { liveReplies: "pages" } }, { custom: {} }];
+  const livePageProgress = { abc: { data: { score: "42" } } };
+  const metadata = [{ liveReplies: "pages", livePageProgress }, { custom: { liveReplies: "pages" } }, { custom: {} }];
   const [chat] = studioBackupToConversations(
     {
       version: 1,
@@ -48,4 +49,6 @@ test("a restored backup can't vouch for its pages, and gives no reply a mark it 
     "Untitled",
   );
   assert.deepEqual(chat.messages.map((message) => liveMarkOf(message.metadata)), ["drawings", "drawings", null]);
+  assert.notEqual(chat.messages[0].id, "m0");
+  assert.deepEqual(chat.messages[0].metadata?.livePageProgress, livePageProgress);
 });

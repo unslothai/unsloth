@@ -405,10 +405,15 @@ def test_unsloth_import_detaches_source_run_links(other, monkeypatch):
 )
 def test_unsloth_import_cannot_vouch_for_live_pages(other, monkeypatch, metadata, copied):
     _add_source_reply(other, monkeypatch, "t1-m2", _text("page"), metadata = metadata)
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        studio_db.save_live_page("t1", "t1-m3", "k", {"data": {"score": "42"}})
     run_import(unsloth.SOURCE, home = other)
     rows = studio_db.list_chat_messages(_thread(unsloth.SOURCE, "t1")["id"])
     assert rows[-1]["metadata"] == copied
     assert all("metadata" not in row for row in rows[:-1])
+    (page,) = studio_db.list_live_pages(rows[-1]["threadId"])
+    assert (page["messageId"], page["data"]) == (rows[-1]["id"], {"score": "42"})
 
 
 def _add_source_pair_archive_and_fork(other, monkeypatch):

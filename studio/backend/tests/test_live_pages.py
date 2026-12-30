@@ -78,6 +78,52 @@ def test_deleting_a_message_deletes_its_live_pages():
         assert conn.execute("SELECT COUNT(*) FROM live_pages").fetchone()[0] == 0
 
 
+def test_backup_restores_progress_under_the_new_message_only_once(client):
+    changes = {"data": {"score": "42 日本"}, "height": 350}
+    studio_db.save_live_page("one", "m1", PAGE_KEY, changes)
+    exported = client.get("/api/chat/export").json()["messages"]
+    original = next(m for m in exported if m["id"] == "m1")
+    assert "livePageProgress" not in (
+        next(m for m in exported if m["id"] == "m2")["metadata"] or {}
+    )
+    restored = dict(original, id = "copy", threadId = "two")
+    path = "/api/chat/threads/two/messages"
+    body = {"messages": [restored]}
+    assert client.put(path, json = body).status_code == 200
+    assert studio_db.list_live_pages("two") == [
+        {"messageId": "copy", "pageKey": PAGE_KEY, "startMark": False, **changes}
+    ]
+    assert "livePageProgress" not in (
+        studio_db.get_chat_message("two", "copy").get("metadata") or {}
+    )
+    studio_db.save_live_page("two", "copy", PAGE_KEY, {"data": {"score": "50"}})
+    assert client.put(path, json = body).status_code == 200
+    assert studio_db.list_live_pages("two")[0]["data"] == {"score": "50"}
+
+
+def test_bad_backup_progress_does_not_drop_the_message_or_set_a_start_mark():
+    bad = {
+        "a": {"data": {"n": 1}},
+        "b": {"data": {"n": "日" * 6825}},
+        "c": {"height": -1},
+        "not a key": {"data": {"n": "1"}},
+        "d": {"data": {"n": "2"}, "startMark": True},
+    }
+    message = _message("copy", "one")
+    message["metadata"] = {"livePageProgress": bad, "keep": 1}
+    studio_db.sync_chat_messages("one", [message])
+    assert studio_db.get_chat_message("one", "copy")["metadata"] == {"keep": 1}
+    assert studio_db.list_live_pages("one") == [
+        {
+            "messageId": "copy",
+            "pageKey": "d",
+            "data": {"n": "2"},
+            "height": None,
+            "startMark": False,
+        }
+    ]
+
+
 @pytest.mark.parametrize(
     "thread_id, data, status", [("two", "7", 404), ("one", "日" * 6_825, 413), ("one", "7", 200)]
 )
