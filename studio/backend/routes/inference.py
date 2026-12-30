@@ -45742,9 +45742,7 @@ def _catalog_is_fresh(cache: dict, now: float, current_gen: tuple[int, int]) -> 
     if cached_gen is not None and cached_gen != current_gen:
         return False
     retry_after = cache.get("retry_after")
-    checked_at = (
-        retry_after[1] if isinstance(retry_after, tuple) and retry_after[0] == at else at
-    )
+    checked_at = retry_after[1] if isinstance(retry_after, tuple) and retry_after[0] == at else at
     return (now - checked_at) <= _CATALOG_TTL_S
 
 
@@ -45939,7 +45937,6 @@ _CUSTOM_STT_CACHE_LOCK = threading.Lock()
 def _compute_downloaded_custom_stt_ids() -> tuple[str, ...]:
     from core.inference import stt_sidecar
     from hub.services.models.cache_inventory import _scan_cached_models
-
     return tuple(
         sorted(
             row["repo_id"]
@@ -46110,7 +46107,6 @@ def _schedule_catalog_refresh(cache: dict, prev_at: float, prev_models: list) ->
                 gen_before = _catalog_generation()
                 try:
                     from routes.models import collect_local_models
-
                     fresh_models = _classified_catalog(
                         collect_local_models(
                             Path("./models").resolve(), materialize_ollama_links = False
@@ -46203,9 +46199,7 @@ def _schedule_catalog_refresh(cache: dict, prev_at: float, prev_models: list) ->
                     _catalog_refreshing.pop(cache_key, None)
 
     try:
-        account_thread(
-            target = _refresh, name = "local-model-catalog-refresh", daemon = True
-        ).start()
+        account_thread(target = _refresh, name = "local-model-catalog-refresh", daemon = True).start()
     except Exception:
         with _catalog_refresh_lock:
             if _catalog_refreshing.get(cache_key) is token:
@@ -46245,7 +46239,6 @@ async def _cached_local_catalog() -> list:
         gen_before = current_gen
         try:
             from routes.models import collect_local_models
-
             scanned = await asyncio.to_thread(
                 lambda: _classified_catalog(
                     collect_local_models(Path("./models").resolve(), materialize_ollama_links = False)
@@ -46275,7 +46268,6 @@ _SERVABLE_SCAN_CACHE_LOCK = threading.Lock()
 def _servability_generation() -> tuple[int, int, int]:
     """Nothing is caught, since a missing counter would pin the cache key."""
     from utils.hardware import hardware as hw
-
     return (*_catalog_generation(), int(hw.DETECTION_GENERATION))
 
 

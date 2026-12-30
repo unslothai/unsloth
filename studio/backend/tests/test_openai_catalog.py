@@ -1095,12 +1095,16 @@ def test_background_catalog_refresh_preserves_account_isolation(monkeypatch):
     monkeypatch.setattr(inf, "_ADVERTISED_CACHE", {"at": None, "paths": {}})
     monkeypatch.setattr(inf, "_managed_catalogs", {})
     monkeypatch.setattr(inf, "_classified_catalog", lambda rows: rows)
-    monkeypatch.setattr(account_access, "managed_account", lambda: not current_account_id() == OWNER.account_id)
+    monkeypatch.setattr(
+        account_access, "managed_account", lambda: not current_account_id() == OWNER.account_id
+    )
     monkeypatch.setattr(
         models_mod,
         "collect_local_models",
         lambda *_a, **_kw: [
-            _make_catalog_info("same/name", f"{versions[current_account_id()]}-{current_account_id()}")
+            _make_catalog_info(
+                "same/name", f"{versions[current_account_id()]}-{current_account_id()}"
+            )
         ],
     )
     try:
@@ -1191,7 +1195,9 @@ def test_background_refresh_prewarms_dependent_caches_without_caching_residency(
     monkeypatch.setattr(mmi, "available_media_model_ids", _media_ids)
     monkeypatch.setattr(mmi, "resolve_local_media_model", lambda *_a, **_kw: None)
     monkeypatch.setattr(cache_inventory, "_scan_cached_models", _stt_scan)
-    monkeypatch.setattr(stt_sidecar, "get_stt_sidecar", lambda: type("S", (), {"loaded_model": None})())
+    monkeypatch.setattr(
+        stt_sidecar, "get_stt_sidecar", lambda: type("S", (), {"loaded_model": None})()
+    )
     monkeypatch.setattr(stt_sidecar, "is_model_downloaded", lambda _id: False)
     monkeypatch.setattr(stt_sidecar, "is_available", lambda _id = None: False)
     monkeypatch.setattr(stt_ggml_sidecar, "is_available", lambda: False)
@@ -1298,7 +1304,9 @@ def test_prewarm_stt_error_skips_caching_empty_and_servable_uses_scan_time(monke
     monkeypatch.setattr(inf, "_classified_catalog", lambda rows: rows)
     monkeypatch.setattr(hw, "ensure_hardware_detected", lambda: None)
     monkeypatch.setattr(resolver, "local_servable_model", lambda _info: (True, ("Q4_K_M",)))
-    monkeypatch.setattr(mmi, "available_media_model_ids", lambda _task: (clock.update(t = clock["t"] + 4.0) or []))
+    monkeypatch.setattr(
+        mmi, "available_media_model_ids", lambda _task: (clock.update(t = clock["t"] + 4.0) or [])
+    )
     monkeypatch.setattr(mmi, "resolve_local_media_model", lambda *_a, **_kw: None)
     monkeypatch.setattr(stt_sidecar, "is_model_downloaded", lambda _id: True)
 
