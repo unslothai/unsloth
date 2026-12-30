@@ -169,7 +169,7 @@ export const de = {
     sizeUnknown: "Der Download konnte nicht geprüft werden. Prüfe deine Verbindung und öffne dies erneut.",
     downloaded: "Bereits heruntergeladen",
     fits: "Passt auf diesen Computer",
-    fitsWithMemory: "Läuft hier, nutzt auch den Arbeitsspeicher",
+    fitsWithMemory: "Passt, aber etwas langsamer",
     download: "Herunterladen",
     load: "Laden",
     downloading: "{model} wird heruntergeladen",
@@ -1405,6 +1405,8 @@ export const de = {
       translate: "Übersetzen",
       characters: "Charaktere",
       monitor: "Monitor",
+      usage: "Nutzung",
+      usageDetails: "Nutzungsdetails anzeigen",
       assistants: "Assistenten",
       imagesDescription: "Bilder erzeugen",
       videoDescription: "Videos erzeugen",
@@ -2330,6 +2332,10 @@ export const de = {
         searchChats: {
           label: "Chats durchsuchen",
           description: "Die Chat-Suche öffnen",
+        },
+        openAudioTools: {
+          label: "Audio-Tools",
+          description: "Liste aller Audio-Tools öffnen",
         },
         openMcpServers: {
           label: "MCP-Server",
@@ -3426,15 +3432,19 @@ export const de = {
         descriptionCpu:
           "Schlanke Installation (GGUF). Es wurde keine unterstützte GPU gefunden, daher ergänzt die vollständige Installation Training auf der CPU.",
         action: "Auf vollständige Installation upgraden",
-        confirmTitle: "Auf die vollständige Installation upgraden?",
+        confirmTitle: "PyTorch muss installiert werden",
         confirmDescription:
-          "Diese schlanke Installation führt GGUF-Modelle aus. Die vollständige Installation ergänzt PyTorch für die GPU dieses Rechners und ermöglicht damit Training, Export, Video, Safetensors-Modelle und weitere Funktionen zur Bildgenerierung. Sie lädt mehrere Gigabyte herunter (mindestens 5 GB Speicherplatz) und startet den Server neu. Chats, Modelle und Einstellungen bleiben erhalten. Dies kann einige Minuten dauern.",
-        confirmDescriptionMlx:
-          "Diese schlanke Installation führt GGUF/MLX-Modelle aus. Die vollständige Installation ergänzt PyTorch für die GPU dieses Rechners und ermöglicht damit Training, Export, Video, Safetensors-Modelle und weitere Funktionen zur Bildgenerierung. Sie lädt mehrere Gigabyte herunter (mindestens 5 GB Speicherplatz) und startet den Server neu. Chats, Modelle und Einstellungen bleiben erhalten. Dies kann einige Minuten dauern.",
+          "Training, Export, Video und schnelle Bilderzeugung brauchen PyTorch, das 5 GB Speicherplatz belegt.",
         confirmDescriptionCpu:
-          "Diese schlanke Installation führt GGUF-Modelle aus. Auf diesem Rechner wurde keine unterstützte GPU gefunden, daher ergänzt die vollständige Installation PyTorch für die CPU und ermöglicht damit Training auf der CPU. CPU-Training ist deutlich langsamer als GPU-Training. Sie benötigt mindestens 5 GB Speicherplatz und startet den Server neu. Chats, Modelle und Einstellungen bleiben erhalten. Dies kann einige Minuten dauern.",
+          "Training auf der CPU dieses Computers braucht PyTorch, das 5 GB Speicherplatz belegt. Es ist viel langsamer als auf einer Grafikkarte.",
         runCommand: "Beenden Sie Unsloth und führen Sie dann auf dem Computer, auf dem es installiert ist, diesen Befehl aus:",
-        confirmAction: "Upgraden",
+        modelTitle: "Dieses Modell braucht PyTorch",
+        modelDescription:
+          "PyTorch belegt 5 GB Speicherplatz. Die GGUF-Version läuft ohne PyTorch.",
+        modelDescriptionNoGguf:
+          "PyTorch belegt 5 GB Speicherplatz. Von diesem Modell gibt es keine GGUF-Version.",
+        useGguf: "GGUF verwenden",
+        installPyTorch: "PyTorch installieren",
         keywords:
           "full install upgrade installationstyp vollständige installation nur chat chat only gguf add training training trainieren train fine-tune pytorch torch export video bildgenerierung safetensors",
       },
@@ -3894,6 +3904,15 @@ export const de = {
       monitorWindowOff: "Aus",
       monitorRefresh: "Aktualisierungsrate",
       monitorRefreshDescription: "Langsamere Raten verbrauchen bei einer Remote-Verbindung weniger CPU und Netzwerk.",
+      monitorHistoryShort: "Verlauf aufzeichnen",
+      monitorHistory: "Verlauf im Hintergrund aufzeichnen",
+      monitorHistoryDescription: "Erfasst alle {seconds} Sekunden einen Messwert, solange Unsloth läuft, auch ohne geöffneten Monitor, und behält ihn {days} Tage. Braucht etwas CPU und kann manche Laptop-GPUs wach halten.",
+      monitorHistorySaved: "Gespeicherter Verlauf",
+      monitorHistorySavedDescription: "{size} seit {date}",
+      monitorHistoryClear: "Löschen",
+      monitorHistoryClearTitle: "Gespeicherten Verlauf löschen?",
+      monitorHistoryClearDescription: "Alle aufgezeichneten Messwerte werden gelöscht. Das lässt sich nicht rückgängig machen.",
+      monitorHistoryError: "Monitorverlauf konnte nicht aktualisiert werden",
       monitorWindowUnit: "Min.",
       showFloatingWindow: "Schwebendes Fenster anzeigen",
       showFloatingWindowDescription: "Zeigt CPU-, RAM- und GPU-Auslastung dauerhaft über Unsloth an.",
@@ -7425,6 +7444,7 @@ export const de = {
     selectItem: "{name} auswählen",
     selection: {
       startChat: "Chat starten",
+      joinClips: "Clips verbinden",
       move: "Verschieben",
       selectAll: "Alle auswählen",
       countOfTotal: "{count} von {total} ausgewählt",
@@ -7436,6 +7456,7 @@ export const de = {
       chatWithModel: "Mit diesem Modell chatten",
       editImage: "Bild bearbeiten",
       makeVideo: "Video erstellen",
+      joinBefore: "Mit dem Clip davor verbinden",
       addToFavorites: "Zu Favoriten hinzufügen",
       regenerateTitle: "Titel neu generieren",
       removeFromFavorites: "Aus Favoriten entfernen",
@@ -9689,7 +9710,7 @@ export const de = {
     },
     announcement: {
       title: "Die neue Seitenleiste",
-      createTitle: "Bilder, Audio und Video, neu gedacht",
+      createTitle: "Das ist Unsloth Creative Studio",
       learnMore: "Mehr erfahren",
       description: "Im Web surfen, Dateien öffnen und jeden Schritt verfolgen, direkt neben dem Chat.",
       editsTitle: "Prüfen, committen und pushen",
@@ -10361,6 +10382,8 @@ export const de = {
       memoryOffHint: "Das Einschalten gilt für alle deine Chats.",
       apps: "Apps und MCP-Server",
       appsHint: "Lege fest, was Chats in diesem Projekt nutzen dürfen.",
+      appsOwn: "Eigene Apps für dieses Projekt verwenden",
+      appsOwnHint: "Neue Chats hier starten mit den unten gewählten Apps. Andere Chats sind nicht betroffen.",
       appsNone: "Noch keine Apps oder MCP-Server aktiviert.",
       useMemory: "Gedächtnis verwenden",
       useMemoryHint: "Chats merken sich hier nützliche Details fürs nächste Mal.",

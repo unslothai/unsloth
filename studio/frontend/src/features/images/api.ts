@@ -112,6 +112,7 @@ export interface DiffusionStatus {
   resolved?: Record<string, DiffusionResolvedControl> | null;
   load_notice?: string | null;
   processor_notice?: string | null;
+  engine_build?: { name: string; reason: string } | null;
   generation_defaults?: { steps?: number; guidance?: number } | null;
   /** The file says which model it is, so its name does not decide the recipe. */
   generation_defaults_from_header?: boolean;
@@ -180,6 +181,7 @@ export interface DiffusionLoadProgress {
 export interface DiffusionLoadRequest {
   model_path: string;
   display_repo_id?: string;
+  pinned_path?: string;
   gguf_filename?: string;
   // Pipelines: only unsloth org repos, official bases or local paths.
   model_kind?: "gguf" | "single_file" | "pipeline";

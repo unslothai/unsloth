@@ -53,6 +53,7 @@ from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_m
 from utils.account_context import account_thread, current_account_id
 from utils.hardware import clear_gpu_cache, lost_card
 
+from .damaged_files import damaged_load_message
 from .diffusion_content import (
     assert_local_pick_is_dit,
     content_variant_hint,
@@ -67,7 +68,14 @@ from .diffusion_pickle_guard import install_diffusers_pickle_guard, torch_pickle
 from .diffusion_rocm_discrete import rocm_discrete_streams_int8
 from .diffusion_step_noise import edit_row_seeds, seeded_scheduler_step
 from .image_color import condition_srgb
-from . import diffusion_memory, finished_images, hub_reachability, hub_replay, numpy_huge_pages
+from . import (
+    diffusion_memory,
+    finished_images,
+    hub_reachability,
+    hub_replay,
+    numpy_huge_pages,
+    pin_pace,
+)
 from .diffusion_families import (
     SMALL_DIT_BF16_WHEN_RESIDENT,
     small_dit_rule_excludes,
@@ -98,6 +106,7 @@ from .diffusion_families import (
     generation_params_with_grid,
     detect_family_for_pick,
     excluded_model_reason,
+    pinned_copy_of,
     prefer_ungated_mirror,
     mirror_hosts_artifacts,
     prequant_only_repo_ids,
@@ -347,6 +356,8 @@ from .diffusion_memory import (
     finish_encoder_pins_at_load,
     trim_host_heap_after_load,
     finish_background_pins,
+    paused_pin_mib,
+    resume_background_pins,
     start_background_pins,
     stop_background_pins,
     refine_balanced_plan_for_components,
@@ -625,6 +636,7 @@ from .diffusion_fp16_hosted_int8 import (
     fp16_card_hosted_int8_reason,
     fp16_card_hosted_int8_transformer,
     hosted_auto_host_ram_shortfall,
+    hosted_auto_ram_refusal,
     small_host_hosted_int8_reason,
     small_host_route_first,
 )
@@ -5721,6 +5733,33 @@ def _native_resident_cache_act(
         return None
 
 
+def _memory_beside_other_programs(
+    target: Any, memory: DeviceMemory, backend: Any, on_disk: Callable[[], bool]
+) -> Optional[DeviceMemory]:
+    try:
+        from . import gpu_arbiter as arbiter
+        from .host_pinning import device_integrated_status
+
+        if memory.free_mib is None or memory.memory_kind != "discrete_vram":
+            return None
+        if device_integrated_status(getattr(target, "ordinal", None)) is not False:
+            return None
+        if (
+            getattr(backend, "_state", None) is not None
+            or set(arbiter.residents()) - {arbiter.DIFFUSION}
+            or arbiter._chat_occupied()
+            or arbiter._media_occupied(arbiter.VIDEO)
+            # Not _media_occupied: the load that asks counts as loading.
+            or arbiter._media_status(arbiter.DIFFUSION) is not None
+            or on_disk()
+        ):
+            return None
+        return settled_snapshot_device_memory(target)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("diffusion.memory_beside_other_programs: not read: %s", exc)
+        return None
+
+
 def _rocm_hosted_int8_route_reason(
     fam: Any,
     target: Any,
@@ -10235,6 +10274,14 @@ class DiffusionBackend:
                             exc, had_token = _hf_token_in_play(kwargs.get("hf_token"))
                         )
                         or dynamo_partial_init_message(exc)
+                        or damaged_load_message(
+                            exc,
+                            local_pick_file(kwargs.get("repo_id"), kwargs.get("gguf_filename"))
+                            or kwargs.get("repo_id"),
+                            *(kwargs.get("text_encoder_files") or ()),
+                            kwargs.get("vae_file"),
+                            kwargs.get("base_repo"),
+                        )
                         or str(exc)
                     )
                 except Exception:  # noqa: BLE001
@@ -10735,7 +10782,17 @@ class DiffusionBackend:
                 supplied.add("vae")
             supplied.discard("text_encoder")
             ordered = tuple(sorted(supplied))
-            return decide_fp16_te_int8(fam, base, ordered), ordered
+            int8 = decide_fp16_te_int8(fam, base, ordered)
+            if (
+                not int8
+                and kwargs.get("local_files_only")
+                and self._only_int8_encoder_on_disk(fam, base, te_quant_planned, target, ordered)
+            ):
+                logger.info(
+                    "diffusion.te_prequant: only the int8 ConvRot text encoder is on disk, so this load keeps it"
+                )
+                int8 = True
+            return int8, ordered
         except Exception as exc:  # noqa: BLE001 -- the resolver decides on its own (int8 when unsure)
             logger.warning(
                 "diffusion.te_prequant: float16 encoder pick not settled at planning: %s", exc
@@ -11276,6 +11333,40 @@ class DiffusionBackend:
             )
             if planned is None or not plan_keeps_transformer_resident(planned):
                 return None
+
+            def on_disk() -> bool:
+                with rocm_native_read_scope(target, TQ_INT8):
+                    return denoiser_prequant_cached(
+                        fam,
+                        TQ_INT8,
+                        base_repo = base,
+                        path_override = transformer_prequant_path,
+                        cache_dir = hub_cache_dir(),
+                    )
+
+            free_now = _memory_beside_other_programs(target, memory, self, on_disk)
+            if free_now is not None:
+                live = self._seeded_pipeline_plan(
+                    TQ_INT8,
+                    target,
+                    base or repo_id or "",
+                    fam,
+                    memory_mode,
+                    cpu_offload,
+                    repo_id = repo_id or "",
+                    base_local_dir = None,
+                    fetch_base = fetch_base,
+                    device_memory_override = free_now,
+                    text_encoder_quant = text_encoder_quant,
+                )
+                if live is not None and not plan_keeps_transformer_resident(live):
+                    logger.info(
+                        "diffusion.denoiser_prequant: the hosted int8 file is not downloaded: other programs use the "
+                        "card (%s of %s MiB free) and the load would decline it",
+                        free_now.free_mib,
+                        free_now.total_mib,
+                    )
+                    return None
             logger.info(
                 "diffusion.denoiser_prequant: %s on this ROCm GPU reads the hosted int8 "
                 "ConvRot checkpoint as native W8A8 Linears instead of quantising the dense denoiser shards "
@@ -11852,6 +11943,7 @@ class DiffusionBackend:
         allow_device_probe: bool = True,
         memory_verdict: bool = True,
         discover_text_encoders: bool = True,
+        pinned_path: Optional[str] = None,
         **load_kwargs: Any,
     ) -> dict[str, Any]:
         """Repos and files the load needs; allow_device_probe=False also changes which files the plan counts."""
@@ -11887,6 +11979,8 @@ class DiffusionBackend:
             return {"entries": [], "total_bytes": 0, "required_bytes": 0, "checkpoint_bytes": 0}
         else:
             base = _resolve_base_repo(repo_id, base_repo, fam, hf_token, gguf_filename)
+        load_base = pinned_copy_of(pinned_path, repo_id) if kind == "pipeline" else None
+        load_base = load_base or base
         # Reported, not raised: the images page falls back to /images/load on a plan failure, starting the download.
         incompatible = (
             flux2_pick_mismatch(fam, repo_id, gguf_filename, base, hf_token)
@@ -11979,7 +12073,7 @@ class DiffusionBackend:
         te_fp16_pick, te_fp16_supplied = (
             self._te_fp16_pick(
                 fam,
-                base,
+                load_base,
                 kind,
                 {**load_kwargs, "repo_id": repo_id, "hf_token": hf_token},
                 te_quant_planned,
@@ -12003,7 +12097,7 @@ class DiffusionBackend:
                         te_quant_planned,
                         hf_token,
                         load_kwargs.get("gpu_ordinal"),
-                        base_repo = base,
+                        base_repo = load_base,
                         reused_out = reused_encoders,
                     ).items()
                     if c not in replaced
@@ -12057,7 +12151,7 @@ class DiffusionBackend:
                     **load_kwargs,
                     "repo_id": repo_id,
                     "gguf_filename": gguf_filename,
-                    "base_repo": base,
+                    "base_repo": load_base,
                     "_pipeline_prequant_planned": pipeline_planned,
                 },
                 plan_failures,
@@ -13514,6 +13608,7 @@ class DiffusionBackend:
                         cancel_event = _h3_cancel_event,
                         resolved_loras = _h3_baked_loras,
                         staged_base_root = _h3_staged_root,
+                        transformer_cache = transformer_cache,
                         pre_staged = _h3_pre_staged,
                     )
 
@@ -13688,6 +13783,9 @@ class DiffusionBackend:
                     if transformer_quant_auto
                     else normalize_transformer_quant(transformer_quant_requested)
                 )
+                dense_dit_on_disk = lambda: self._released_transformer_on_disk(  # noqa: E731
+                    _base_local_dir or fetch_base, base, repo_id
+                )
                 # Turing AUTO int8: same build as an int8 request; offloading modes were not measured, keep fp16.
                 turing_auto_int8 = (
                     turing_auto_int8_reason(target, getattr(fam, "name", None), base = base)
@@ -13707,6 +13805,7 @@ class DiffusionBackend:
                         cache_dir = hub_cache_dir(),
                         require_cached = True,
                         has_lora = _has_active_lora(loras),
+                        dense_on_disk = dense_dit_on_disk,
                     )
                     if turing_auto_int8 is None
                     and transformer_quant == TQ_AUTO
@@ -13728,6 +13827,14 @@ class DiffusionBackend:
                 )
                 if hosted_auto_ram_note is not None:
                     logger.info("diffusion.fp16_hosted_int8: %s", hosted_auto_ram_note)
+                    if (
+                        local_files_only
+                        and fp16_card_hosted_int8_cached(
+                            fam, TQ_INT8, target, base = base, cache_dir = hub_cache_dir()
+                        )
+                        and not dense_dit_on_disk()
+                    ):
+                        raise RuntimeError(hosted_auto_ram_refusal(fam))
                 turing_auto_int8 = turing_auto_int8 or small_host_hosted
                 if turing_auto_int8 is not None:
                     logger.info(
@@ -17874,6 +17981,7 @@ class DiffusionBackend:
         cancel_event: Optional[threading.Event] = None,
         resolved_loras: Optional[tuple] = None,
         staged_base_root: Optional[Path] = None,
+        transformer_cache: Optional[str] = None,
         pre_staged: bool = False,
     ) -> dict[str, Any]:
         from .diffusion_minimax_h3_image import (
@@ -17977,6 +18085,19 @@ class DiffusionBackend:
                     }
                 ),
             }
+            if normalize_transformer_cache(transformer_cache) in (TC_FBCACHE, TC_STATIC):
+                resolved.update(
+                    build_resolved_record(
+                        {
+                            "transformer_cache": (
+                                transformer_cache,
+                                "off",
+                                "MiniMax-H3-Image does not support step caching",
+                                RESOLVED_UNSUPPORTED,
+                            )
+                        }
+                    )
+                )
             int8_annotate_resolved(resolved, int8_policy, pipe)
             annotate_attention_resolved(resolved, pipe)
             state = _LoadState(
@@ -19133,18 +19254,45 @@ class DiffusionBackend:
         return any(self._released_transformer_cached(repo) for repo in dict.fromkeys(repos) if repo)
 
     @staticmethod
-    def _released_transformer_cached(base: Optional[str]) -> bool:
+    def _only_int8_encoder_on_disk(
+        fam: Any, base: Optional[str], te_quant: Any, target: Any, supplied: tuple[str, ...]
+    ) -> bool:
+        from .diffusion_te_prequant import (
+            fp16_te_pick_scope,
+            te_candidate_filenames,
+            te_prequant_sources_for_base,
+        )
+
+        with fp16_te_pick_scope(True, supplied):
+            source = te_prequant_sources_for_base(
+                fam, base, te_quant_mode = te_quant, target = target
+            ).get("text_encoder")
+        if source is None or source.kind != "repo":
+            return False
+        if not any(
+            DiffusionBackend._hub_file_is_cached(source.location, name)
+            for name in te_candidate_filenames(source)
+        ):
+            return False
+        return not any(
+            DiffusionBackend._released_transformer_cached(repo, "text_encoder")
+            for repo in dict.fromkeys((base, prefer_ungated_mirror(base or "")))
+            if repo
+        )
+
+    @staticmethod
+    def _released_transformer_cached(base: Optional[str], component: str = "transformer") -> bool:
         """Complete transformer/ in the snapshot the loader reads; cache roots in _assert_base_repo_accessible order."""
         if not base:
             return False
         try:
             local = Path(base).expanduser()
             if local.is_dir():
-                return _transformer_folder_complete(local / "transformer")
+                return _transformer_folder_complete(local / component)
             for repo_dir in DiffusionBackend._hub_cache_repo_dirs(base):
                 snapshot = DiffusionBackend._live_snapshot_dir(repo_dir)
                 if snapshot is not None and (snapshot / "model_index.json").is_file():
-                    return _transformer_folder_complete(snapshot / "transformer")
+                    return _transformer_folder_complete(snapshot / component)
             return False
         except Exception:  # noqa: BLE001 -- unreadable cache: treat the shards as missing
             return False
@@ -20566,9 +20714,11 @@ class DiffusionBackend:
 
             if streams:
                 # the ControlNet's pin limit reads free RAM, so the denoiser's pins must finish first
-                finish_background_pins(state.pipe, cancel)
+                finish_background_pins(state.pipe, cancel, limit = pin_pace.wait_limit_s())
             # A split's resident fit also priced the base pipeline alone.
-            if streams and _offload_controlnet_module(cn_model, state.device, logger):
+            if streams and _offload_controlnet_module(
+                cn_model, state.device, logger, paused_pin_mib(state.pipe)
+            ):
                 pass
             elif calibrated or is_split(state.pipe):
                 del cn_model
@@ -24185,6 +24335,8 @@ class DiffusionBackend:
                                         te_bg_left()
                     except Exception as exc:  # noqa: BLE001 - the groups keep streaming
                         logger.warning("diffusion.memory: re-residency failed: %s", exc)
+                if state is not None:
+                    resume_background_pins(state.pipe)
                 if state is not None and not kick_bg:
                     start_host_copy_build(
                         state.pipe,
@@ -25872,7 +26024,12 @@ def _hf_base_model(repo_id: str, hf_token: Optional[str]) -> Optional[str]:
     return base if isinstance(base, str) and base.strip() else None
 
 
-def _offload_controlnet_module(cn_model: Any, device: str, logger: Any) -> bool:
+def _offload_controlnet_module(
+    cn_model: Any,
+    device: str,
+    logger: Any,
+    owed_mib: int = 0,
+) -> bool:
     """Group-offloads one ControlNet; on False the caller must place it resident, or refuse on a calibrated tier."""
     try:
         import inspect
@@ -25915,7 +26072,7 @@ def _offload_controlnet_module(cn_model: Any, device: str, logger: Any) -> bool:
         if use_stream and "low_cpu_mem_usage" in params:
             # page-locked only within the free host RAM, as the denoiser beside it
             pin = _streamed_pin_plan(
-                _module_pin_mib(cn_model),
+                _module_pin_mib(cn_model) + owed_mib,
                 0,
                 device = onload,
                 commit_credit_mib = _mapped_commit_mib((cn_model,)),

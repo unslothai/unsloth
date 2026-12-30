@@ -559,6 +559,7 @@ function video() {
     modelSeeded: { current: true },
     familySeeded: { current: true },
     resolutionChosen: { current: true },
+    durationChosen: { current: false },
     resolutionIntentRef: { current: [832, 480] },
     prevFamilyRef: { current: null },
     prevFpsRef: { current: 24 },
@@ -698,6 +699,22 @@ test("Video: any other model, and a second pick, still get their own defaults", 
   pick("Wan-AI/wan", clip.model);
   land(clip.model, WAN);
   assert.deepEqual(values(), { steps: 50, guidance: 5, frames: 81, fps: 16 });
+});
+
+test("Video: a length the user chose outlives a change of the model family, an untouched one does not", () => {
+  for (const chosen of [true, false]) {
+    const { form, land, values } = video();
+    land("ltx", LTX);
+    assert.equal(values().frames, 121);
+    Object.assign(form, { durationIntentSeconds: 2, numFrames: 49, durationChosen: { current: chosen } });
+    form.familySeeded = { current: false };
+    land("wan", WAN);
+    assert.equal(values().frames, chosen ? 33 : 81);
+    form.familySeeded = { current: false };
+    land("ltx", LTX);
+    assert.equal(values().frames, chosen ? 49 : 121);
+  }
+  assert.match(readSrc("features/video/video-page.tsx"), /durationChosen\.current = true;\s*setDurationIntentSeconds\(frames \/ fps\);/);
 });
 
 test("Video: a restored clip's precision is sent for its own model and no other", () => {

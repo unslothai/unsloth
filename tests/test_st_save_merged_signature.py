@@ -142,6 +142,8 @@ def _extract(i):
         "print": lambda *a, **k: None,
         "_normalize_save_method": _normalize_save_method,
         "_copy_sentence_encoder_for_merge": lambda model, dtype: _Merged(),
+        "_encoder_folder_without_lora": lambda model, folder: str(folder),
+        "_remove_lora_files": lambda folder: None,
         "copy": __import__("copy"),
         "torch": torch,
         "FastSentenceTransformer": type(

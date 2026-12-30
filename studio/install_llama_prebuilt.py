@@ -6927,6 +6927,29 @@ def _uncovered_rocm_gpu_takes_vulkan(host: HostInfo) -> bool:
     )
 
 
+def _nvcc_available() -> bool:
+    return bool(
+        shutil.which("nvcc")
+        or os.access("/usr/local/cuda/bin/nvcc", os.X_OK)
+        or glob.glob("/usr/local/cuda-*/bin/nvcc")
+    )
+
+
+_NVIDIA_PCI_VENDOR = 0x10DE
+
+
+def _old_nvidia_driver_takes_vulkan(host: HostInfo) -> bool:
+    """With nvcc the source build still gives CUDA."""
+    return (
+        host.is_linux
+        and host.is_x86_64
+        and driver_below_cuda_prebuilt_floor(host)
+        and not _vulkan_visible_device_mask_set()
+        and not _nvcc_available()
+        and any(getattr(d, "vendor", None) == _NVIDIA_PCI_VENDOR for d in _vulkan_gpu_devices())
+    )
+
+
 def _linux_published_attempts(host: HostInfo, bundle: PublishedReleaseBundle) -> list[AssetChoice]:
     attempts: list[AssetChoice] = []
     if host.has_usable_nvidia:
@@ -6940,6 +6963,12 @@ def _linux_published_attempts(host: HostInfo, bundle: PublishedReleaseBundle) ->
         )
         if selection is not None:
             attempts.extend(selection.attempts)
+        elif _old_nvidia_driver_takes_vulkan(host):
+            # As on Windows (#13129): the source build would end on the CPU without a CUDA toolkit.
+            vulkan_choice = published_asset_choice_for_kind(bundle, "linux-vulkan", host = host)
+            if vulkan_choice is not None:
+                log(f"{cuda_driver_floor_message(host)} Installing the Vulkan bundle for now.")
+                attempts.append(vulkan_choice)
     elif host.has_rocm:
         # No CPU asset for ROCm-only hosts: an uncovered GPU must trigger the HIP source build.
         published_rocm = published_rocm_choice_for_host(bundle, host, "linux-rocm")
@@ -10633,6 +10662,14 @@ def select_backend_install(
         raise BackendUnavailable(
             "no CUDA prebuilt runs on a Jetson before CUDA 13; source-building instead"
         )
+    if (
+        route.backend == "cuda"
+        and route.host.is_linux
+        and driver_below_cuda_prebuilt_floor(route.host)
+        and (route.published_repo or DEFAULT_PUBLISHED_REPO) == DEFAULT_PUBLISHED_REPO
+    ):
+        # Else each release's Vulkan plan is resolved, then dropped without naming the driver.
+        raise BackendUnavailable(cuda_driver_floor_message(route.host))
     try:
         requested_tag, release_plans = resolve_simple_install_release_plans(
             llama_tag, route.host, route.published_repo, route.published_release_tag
@@ -11025,6 +11062,15 @@ def install_prebuilt(
             if preserve_backend
             else "prebuilt install path failed; falling back to source build"
         )
+        if (
+            no_cuda is None
+            and backend in (None, "auto", "cuda")
+            and host is not None
+            # With a working Vulkan the driver is not what failed.
+            and (backend == "cuda" or not _old_nvidia_driver_takes_vulkan(host))
+            and (old_driver := _old_driver_hint(host))
+        ):
+            log(NO_CUDA_PREBUILT_NOTICE + old_driver)
         log_lines(f"prebuilt fallback reason: {exc}".splitlines())
         # Diagnostics must never change the verdict.
         try:
@@ -11321,7 +11367,7 @@ def resolve_backends_payload(
                 if backend == "cuda":
                     entry["hint"] = _no_cuda_prebuilt_reason(
                         host, requested_tag, args.published_repo, pinned_to, str(exc)
-                    )
+                    ) or _old_driver_hint(host)
             except Exception as exc:  # noqa: BLE001 - one backend must not sink the list
                 entry.update(available = False, reason = "error", detail = str(exc))
             else:
@@ -11469,6 +11515,46 @@ def _published_arm64_cuda_lines(
 
 # setup.sh reads the sentence after this marker into its summary.
 NO_CUDA_PREBUILT_NOTICE = "no CUDA prebuilt for the NVIDIA card: "
+
+
+_NVIDIA_VULKAN_LIBRARY_DIRS = ("/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib")
+
+
+def _packages_nvidia_vulkan_lacks() -> list[str]:
+    """NVIDIA's Vulkan driver finds no card without these; servers and containers often lack them."""
+    if not any(
+        os.path.exists(f"{folder}/libGLX_nvidia.so.0") for folder in _NVIDIA_VULKAN_LIBRARY_DIRS
+    ):
+        return []
+    import ctypes
+
+    missing = []
+    for library, package in (
+        ("libvulkan.so.1", "libvulkan1"),
+        ("libEGL.so.1", "libegl1"),
+        ("libXext.so.6", "libxext6"),
+    ):
+        try:
+            ctypes.CDLL(library)
+        except OSError:
+            missing.append(package)
+    return missing
+
+
+def _old_driver_hint(host: HostInfo) -> str | None:
+    if not host.has_usable_nvidia or not driver_below_cuda_prebuilt_floor(host):
+        return None
+    version = ".".join(map(str, host.driver_cuda_version[:2]))
+    packages = _packages_nvidia_vulkan_lacks() if host.is_linux and host.is_x86_64 else []
+    vulkan = (
+        f", or install {' '.join(packages)} (names on Ubuntu / Debian) to use the card through Vulkan"
+        if packages
+        else ""
+    )
+    return (
+        f"the NVIDIA driver on this computer supports CUDA {version}, and the CUDA build needs "
+        f"12.4: update the driver to version 550 or newer{vulkan}, then run 'unsloth studio update'"
+    )
 
 
 def _no_cuda_prebuilt_reason(

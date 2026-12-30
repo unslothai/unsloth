@@ -6218,16 +6218,14 @@ def hf_gguf_load_in_flight(hf_repo: str) -> bool:
         return _LOADS_IN_FLIGHT.get(key, 0) > 0
 
 
-def _cached_file_checksum(path: Path, snapshot: Path, variant: Optional[str]) -> Optional[str]:
-    """The Hub checksum of a cached file: its blob name if linked into blobs, else the download record."""
+def _cached_file_checksum(
+    path: Path, snapshot: Path, variant: Optional[str], read_manifest: Callable
+) -> Optional[str]:
+    """Prefer the recorded checksum; a link may point to another valid blob."""
     from core.inference.diffusion_prequant_cache import _repo_blob_name
-    from hub.utils.download_manifest import read_manifest
+    from hub.utils.snapshot_reuse import digest_kind
     from utils.models.model_config import _gguf_variant_key
 
-    blobs = snapshot.parent.parent / "blobs"
-    blob = _repo_blob_name(str(path), str(blobs))
-    if os.path.lexists(blobs / blob):
-        return blob
     repo = hf_cache_repo_id(str(snapshot))
     name = Path(os.path.abspath(path)).relative_to(snapshot).as_posix()
     for label in filter(None, dict.fromkeys((variant, _gguf_variant_key(name)))):
@@ -6238,9 +6236,11 @@ def _cached_file_checksum(path: Path, snapshot: Path, variant: Optional[str]) ->
             continue
         copies = {**record.older_copies, record.commit_hash: record.expected_files}
         for item in copies.get(snapshot.name, ()):
-            if item.path == name:
+            if item.path == name and digest_kind(item.sha256) == "sha256":
                 return item.sha256
-    return None
+    blobs = snapshot.parent.parent / "blobs"
+    blob = _repo_blob_name(str(path), str(blobs))
+    return blob if os.path.lexists(blobs / blob) else None
 
 
 def _snapshot_variant(path: str) -> Optional[str]:
@@ -6260,26 +6260,30 @@ def _check_cached_files(
     from concurrent.futures import ThreadPoolExecutor
 
     from core.inference.offload_layout import split_shard_paths
+    from hub.utils.download_manifest import read_manifest
     from hub.utils.snapshot_reuse import (
         _load_digest_cache,
         _remember_digests,
         cached_file_digest,
         digest_kind,
     )
+    from utils.scan_memo import scan_memo
 
     files = (file for path in filter(None, paths) for file in split_shard_paths(path) or [path])
     known = _load_digest_cache()
+    read_record = functools.cache(read_manifest)
     expected, found = {}, {}
-    for path in map(Path, dict.fromkeys(files)):
-        if unused_shard and path.name == os.path.basename(unused_shard):
-            continue
-        snapshot = _snapshot_dir_of(str(path))
-        checksum = snapshot and _cached_file_checksum(path, snapshot, variant)
-        if digest_kind(checksum) == "sha256":
-            expected[path] = checksum
-            found[path], _ = cached_file_digest(
-                path, "sha256", compute = False, persisted = lambda: known
-            )
+    with scan_memo():
+        for path in map(Path, dict.fromkeys(files)):
+            if unused_shard and path.name == os.path.basename(unused_shard):
+                continue
+            snapshot = _snapshot_dir_of(str(path))
+            checksum = snapshot and _cached_file_checksum(path, snapshot, variant, read_record)
+            if digest_kind(checksum) == "sha256":
+                expected[path] = checksum
+                found[path], _ = cached_file_digest(
+                    path, "sha256", compute = False, persisted = lambda: known
+                )
     unread = [path for path, digest in found.items() if digest is None and path.is_file()]
     if unread:
         logger.info("Checking %s against the checksums", ", ".join(path.name for path in unread))
@@ -6293,8 +6297,16 @@ def _check_cached_files(
         with ThreadPoolExecutor(max_workers = 4, thread_name_prefix = "gguf-check") as pool:
             found.update(zip(unread, pool.map(read, unread)))
         _remember_digests(learned)
+    if cancelled():
+        return
     for path, digest in found.items():
-        if digest is not None and digest != expected[path]:
+        if digest is None:
+            raise DamagedModelFile(
+                f"Could not verify the checksum of {path.name}. Check that the file is readable and retry."
+                if path.is_file()
+                else f"The model file {path.name} is missing. Download the model again."
+            )
+        if digest != expected[path]:
             raise DamagedModelFile(
                 f"The model file {path.name} is damaged: it does not match its checksum. "
                 "Delete the model and download it again."
@@ -14397,6 +14409,8 @@ _SPARK_WIN_RESIDENT_UBATCH = {
 _SPARK_WIN_UBATCH_COMMIT_LEFT_MIB = 4096 + 2560
 # Free VRAM the raised launch must still leave, on top of the occupancy cap.
 _RESIDENT_MOE_UBATCH_MIN_FREE_MIB = 256
+# Tightest measured launch had 598 MiB free by the estimate.
+_QWEN4_TYPED_CTX_1024_MIN_FREE_MIB = 590
 _RESIDENT_MOE_UBATCH_PINNED_TODAY_SHARE = 0.9
 # From this context on, 2048 with the one-bit mask needs less VRAM than 512 with the fp16 mask.
 _HIP_BIT_MASK_UBATCH_MIN_CTX = 184320
@@ -22854,6 +22868,19 @@ _PIN_OPT_INS = (
         None,
         backends = frozenset({"cuda", "rocm"}),
         when = _projector_on_cpu,
+    ),
+    # At the build's 384 MiB, Muse Glimmer on an RTX 3060 missed by 15-20 MiB and took 100 s, not 6. Others keep 384:
+    # the build's sum leaves out the 32-bit copy of BF16 weights (RTX 20) and the cuBLAS workspace.
+    _PinOptIn(
+        "LLAMA_MMPROJ_VISIT_FREE_MIB",
+        "UNSLOTH_MMPROJ_VISIT_FREE_MIB",
+        _MTMD_LIB_GLOBS,
+        _MUSE_GLIMMER_ARCHS,
+        requires = ("LLAMA_MMPROJ_VISIT",),
+        when = _projector_on_cpu,
+        host = lambda: _x86_64_linux() and not _is_wsl(),
+        value = "320",
+        cuda_sms = frozenset({86}),
     ),
     _PinOptIn(
         "LLAMA_ROWS_AHEAD",
@@ -59891,6 +59918,20 @@ class LlamaCppBackend:
                                 ),
                             )
                         )
+                        # Measured on an RTX 4090.
+                        _res_typed_24gb = bool(
+                            explicit_ctx
+                            and _res_grows
+                            and not _res_fits
+                            and _res_arch == "qwen4exp"
+                            and len(_res_on) == 1
+                            and not _oom_headroom_mib
+                            and _vram_frac >= _CTX_FIT_VRAM_FRACTION
+                            and _x86_64_linux()
+                            and not _is_wsl()
+                            and self._single_cuda_gpu_sm(_res_on[0][0]) == 89
+                            and 23000 <= (total_by_idx.get(_res_on[0][0]) or 0) <= 25000
+                        )
                         if (
                             _res_grows
                             and not _res_fits
@@ -59899,7 +59940,10 @@ class LlamaCppBackend:
                             and _res_arch == "qwen4exp"
                             and _res_n == 1
                             and _mtp_will_engage
-                            and (_canonicalize_spec_mode(speculative_type) or "auto") != "auto"
+                            and (
+                                (_canonicalize_spec_mode(speculative_type) or "auto") != "auto"
+                                or _res_typed_24gb
+                            )
                             and not _res_by_opt_in
                             and not _res_wide_bytes
                             and not intent.refuse_partial_gpu_fit
@@ -59937,7 +59981,14 @@ class LlamaCppBackend:
                                 _lo_i = -(
                                     -int(effective_ctx * _QWEN4_DRAFTER_UBATCH_MIN_CTX_SHARE) // 256
                                 )
-                                if _res_fit_at(effective_ctx)[0]:
+                                _res_now = _res_fit_at(effective_ctx)
+                                _res_1024_fits = (
+                                    _res_typed_24gb
+                                    and _res_try == 1024
+                                    and _res_on[0][1] - _res_now[1]
+                                    >= _QWEN4_TYPED_CTX_1024_MIN_FREE_MIB
+                                )
+                                if _res_now[0] or _res_1024_fits:
                                     _res_ctx = effective_ctx
                                 elif not _res_shrinks or not _res_fit_at(_lo_i * 256)[0]:
                                     continue
@@ -59972,6 +60023,7 @@ class LlamaCppBackend:
                                     _res_cost_mib,
                                     _res_budget_mib,
                                 ) = _res_fit_at(effective_ctx)
+                                _res_fits = _res_fits or _res_1024_fits
                                 if _pre_raise[0] is None and _res_try <= _DEFAULT_LLAMA_N_BATCH:
                                     n_batch = None
                                 break
@@ -60272,7 +60324,16 @@ class LlamaCppBackend:
                         and launch_mmproj_path
                         and _effective_ubatch == _MMPROJ_NON_CAUSAL_IMAGE_TOKENS["gemma4v"]
                         and _scratch_cache_type_kv in ("q8_0", "f16")
-                        and n_parallel in (1, 2, 4)
+                        and (
+                            n_parallel in (1, 2, 4)
+                            # Forced parking may hold one waiting chat less with the longer context.
+                            or (
+                                n_parallel == 3
+                                and not _preempt.preempt_switch_forced()
+                                and sys.platform == "linux"  # measured there only
+                                and self._mtp_draft_gpu_backend(binary) == "cuda"
+                            )
+                        )
                     )
                     # Text-only plans would pay for the context with prompt cache.
                     _gemma_chosen_ok = bool(
@@ -60449,7 +60510,8 @@ class LlamaCppBackend:
                         and not intent.cpu_fallback
                         and not intent.gguf_lora_path
                         and not (_moe_cache_candidate or _caller_owns_budget)
-                        and not (extra_args or explicit_ctx or _oom_ctx_cap or _user_named_batch)
+                        and not args_that_plan(extra_args)
+                        and not (explicit_ctx or _oom_ctx_cap or _user_named_batch)
                         and not any(k.startswith("LLAMA_ARG_") for k in os.environ)
                         and "LLAMA_SHARE_COMPUTE_BUFFERS" not in os.environ
                         and launch_mmproj_path

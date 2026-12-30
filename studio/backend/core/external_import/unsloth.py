@@ -19,6 +19,7 @@ from functools import partial
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Optional
 from urllib.parse import parse_qs, unquote
+from uuid import uuid4
 
 from pydantic import ValidationError
 
@@ -159,6 +160,74 @@ def _restorable_settings(settings: object) -> Optional[dict]:
             continue
         restored[key] = validated.model_dump(exclude_unset = True)[key]
     return restored or None
+
+
+def copy_sections(home: Path, summary: ImportSummary) -> None:
+    """Merge a single layout across Recents and all selected projects."""
+    from routes.sidebar_sections import Layout
+    from storage.sidebar_sections import get_sidebar_layout, save_sidebar_layout
+
+    try:
+        with read_only_db(_db(home)) as conn:
+            if "app_settings" not in table_names(conn):
+                return
+            saved = Layout.model_validate(get_sidebar_layout(conn))
+    except (OSError, ValueError, TypeError, RecursionError):
+        logger.warning("external_import_sections_unreadable", exc_info = True)
+        return
+
+    ids = {}
+    ranks = {}
+
+    def assignments(filings, mapping):
+        result = {}
+        for old, new in mapping.items():
+            section = filings.get(old)
+            if section not in saved.sections or section in ("pinned", "projects"):
+                continue
+            if section not in ids:
+                ids[section] = stable_id("unsloth-section", section)
+            result[new] = ids[section]
+            ranks.setdefault(section, {})[old] = new
+        return result
+
+    by_chat = assignments(saved.sectionByChatId, summary.new_chat_rows)
+    by_project = assignments(saved.sectionByProjectId, summary.new_project_rows)
+    if not ids:
+        return
+    current = get_sidebar_layout()
+    kept = {key: stable_id("unsloth-section", key) for key in saved.sections}
+    kept = {old: new for old, new in kept.items() if new in current.get("sections", {})}
+    order = {"pinned": "pinned", "projects": "projects", **kept, **ids}
+
+    def ranked(section, rows):
+        placed = set(current.get("rowOrder", {}).get(ids[section], ()))
+        for row in rows:
+            earlier = (
+                thread_id_for(SOURCE, row),
+                stable_id("unsloth-pair", row),
+                project_id_for(SOURCE, row),
+            )
+            if new := ranks[section].get(row) or next((x for x in earlier if x in placed), None):
+                yield new
+
+    layout = Layout(
+        sections = {new: saved.sections[old] for old, new in ids.items()},
+        sectionByChatId = by_chat,
+        sectionByProjectId = by_project,
+        sectionOrder = [order[key] for key in saved.sectionOrder if key in order],
+        rowOrder = {
+            ids[key]: list(ranked(key, values))
+            for key, values in saved.rowOrder.items()
+            if key in ids
+        },
+    )
+    save_sidebar_layout(
+        str(uuid4()),
+        Layout().model_dump(exclude_none = True),
+        layout.model_dump(exclude_none = True),
+        importing = True,
+    )
 
 
 def _thread_fields(thread: dict, tools_off: bool) -> dict:
@@ -918,6 +987,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     _copy_originals(db, messages)
     return Transcript(
         session_id = session_id,
+        sidebar_id = thread["pairId"] or session_id,
         thread_id = thread_id,
         title = title_from(thread["title"] or "", "Unsloth chat"),
         created_at_ms = int(thread["createdAt"]),
@@ -943,4 +1013,5 @@ SOURCE = Source(
     session_key = lambda path: path.name,
     prefix_projects = False,
     copy_documents = copy_documents,
+    copy_sections = copy_sections,
 )
