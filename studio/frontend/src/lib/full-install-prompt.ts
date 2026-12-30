@@ -3,20 +3,27 @@
 
 import { create } from "zustand";
 
+/** A picked model that only PyTorch runs. `useGguf` picks its GGUF version, if it has one. */
+export interface PyTorchModelPick {
+  useGguf?: () => void;
+}
+
 interface FullInstallPrompt {
   offerable: boolean;
   open: boolean;
   openAfter: string | undefined;
+  model: PyTorchModelPick | undefined;
 }
 
 export const useFullInstallPrompt = create<FullInstallPrompt>()(() => ({
   offerable: false,
   open: false,
   openAfter: undefined,
+  model: undefined,
 }));
 
-export function openFullInstall(openAfter?: string): void {
-  useFullInstallPrompt.setState({ open: true, openAfter });
+export function openFullInstall(openAfter?: string, model?: PyTorchModelPick): void {
+  useFullInstallPrompt.setState({ open: true, openAfter, model });
 }
 
 export function closeFullInstall(): void {
@@ -34,6 +41,6 @@ export function upgradeAction(
   openAfter?: string,
 ): { label: string; onClick: () => void } | undefined {
   return useFullInstallPrompt.getState().offerable
-    ? { label: "Upgrade", onClick: () => openFullInstall(openAfter) }
+    ? { label: "Install PyTorch", onClick: () => openFullInstall(openAfter) }
     : undefined;
 }
