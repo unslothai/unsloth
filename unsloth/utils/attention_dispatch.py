@@ -1699,6 +1699,19 @@ def _warn_varlen_int32_overflow_once(backend: str, n_seqs: int, total_q: int, el
     )
 
 
+_XFORMERS_DROPOUT_NOTED = [False]
+
+
+def _note_xformers_dropout_once():
+    # _compiling() first: a traced read of the flag would recompile every layer once it flips.
+    if _compiling() or _XFORMERS_DROPOUT_NOTED[0]:
+        return
+    _XFORMERS_DROPOUT_NOTED[0] = True
+    print(
+        "Unsloth: Attention dropout runs on PyTorch attention, not xFormers, whose gradients with dropout are wrong."
+    )
+
+
 @dataclass
 class AttentionConfig:
     """Built on every forward pass: it can be invalid across passes (e.g. switching training / inference)."""
@@ -1888,7 +1901,11 @@ def _sdpa_replaces_half_kernel(config, context) -> bool:
     return True
 
 
-def _sdpa_replaces_xformers(config, context) -> bool:
+def _sdpa_replaces_xformers(
+    config,
+    context,
+    window_bias = False,
+) -> bool:
     """SDPA computes this xformers call: same scale and dropout, no softcap, no caller-built bias."""
     xformers_kwargs, sdpa_kwargs = config.xformers_kwargs or {}, config.sdpa_kwargs or {}
     return (
@@ -1899,7 +1916,18 @@ def _sdpa_replaces_xformers(config, context) -> bool:
             context.causal_mask is None
             or context.seq_info is not None
             or type(context.causal_mask).__name__ == "LowerTriangularMask"
+            or (window_bias and _sdpa_builds_window_bias(context))
         )
+    )
+
+
+def _sdpa_builds_window_bias(context) -> bool:
+    bias = context.causal_mask
+    return (
+        context.sliding_window is not None
+        and type(bias).__name__ == "BlockDiagonalCausalLocalAttentionMask"
+        and bias._window_size == context.sliding_window
+        and len(bias.q_seqinfo.seqstart_py) - 1 == context.bsz
     )
 
 
@@ -3014,6 +3042,16 @@ def _run_attention(
         and (Q.shape[-1] % 4 != 0 or Q.dtype != torch.float32 or xformers_fp32_unsupported)
         and _sdpa_replaces_xformers(config, context)
     ):
+        backend = SDPA
+
+    if backend == XFORMERS and (config.xformers_kwargs or {}).get("p"):
+        if not _sdpa_replaces_xformers(config, context, window_bias = True):
+            raise RuntimeError(
+                "Unsloth: Attention dropout has wrong gradients on xFormers, and PyTorch attention cannot "
+                "run this call: it has a custom xFormers causal_mask, attention softcapping or its own "
+                "scale. Set attention_dropout to 0, or pass packed_seq_lengths instead of a causal_mask."
+            )
+        _note_xformers_dropout_once()
         backend = SDPA
 
     int32_groups = None
