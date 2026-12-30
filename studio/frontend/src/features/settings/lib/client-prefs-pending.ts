@@ -20,7 +20,16 @@ export type PendingSection = (typeof PENDING_SECTIONS)[number];
 // true means all fields.
 export type PendingFields = true | string[];
 export type Pending = Record<PendingSection, PendingFields | false>;
-type StoredPending = Pending & { promptMigration?: boolean; resetAt?: number };
+type StoredPending = Pending & { promptMigration?: boolean; resetAt?: number; resetRestoreId?: string };
+
+export const RESET_PREFS = {
+  scale: true,
+  chat: true,
+  timeFormat: true,
+  spellcheck: true,
+  material: true,
+  globalSystemPrompt: true,
+} as const;
 
 const pendingKey = () => accountDatabaseName("unsloth_client_prefs_pending");
 
@@ -41,6 +50,7 @@ export function readPending(): StoredPending {
   ) as Pending;
   if (saved?.promptMigration === true && pending.globalSystemPrompt) pending.promptMigration = true;
   if (typeof saved?.resetAt === "number") pending.resetAt = saved.resetAt;
+  if (typeof saved?.resetRestoreId === "string") pending.resetRestoreId = saved.resetRestoreId;
   return pending;
 }
 

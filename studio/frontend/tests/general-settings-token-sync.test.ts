@@ -217,6 +217,7 @@ function generalTab(initialToken: string) {
       LIBRARY_SETTINGS_STORAGE_KEY: "library-settings",
       LIBRARY_VIEW_STORAGE_KEY: "library-view",
     },
+    "../api/device-sync": { loadClientPreferences: async () => ({}) },
     "../lib/client-prefs-pending": {
       readPending: () => ({ scale: false, browser: false }),
       writePending: () => undefined,

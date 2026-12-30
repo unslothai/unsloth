@@ -56,6 +56,7 @@ import {
   type PendingFields,
   PENDING_SECTIONS,
   readPending,
+  RESET_PREFS,
   writePending,
 } from "../lib/client-prefs-pending";
 
@@ -423,6 +424,9 @@ export function startClientPreferencesSync(): () => void {
         const first = localStorage.getItem(restoreKey) !== remote.restoreId;
         const reset = shared.resetAt !== undefined && shared.resetAt !== initialPending.resetAt;
         for (const section of PENDING_SECTIONS) {
+          if (initialPending.resetRestoreId === remote.restoreId &&
+              initialPending[section] === true && shared[section] === true && section in RESET_PREFS)
+            continue;
           touched[section] = duringLoad[section] ?? false;
           if (!first || !initialPending[section] || (reset && shared[section] === true)) continue;
           if (section === "globalSystemPrompt" && shared.promptMigration !== initialPending.promptMigration)
