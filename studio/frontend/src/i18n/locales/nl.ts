@@ -3206,6 +3206,7 @@ export const nl = {
         datasetsDescription: "Datasets en de bijbehorende afhankelijkheden voorbereiden voor voorvertoningen en verwerking.",
         mediaLabel: "Afbeeldings- en videomodellen",
         mediaDescription: "Diffusers en gedeelde modelafhankelijkheden voorbereiden.",
+        mediaAutomatic: "Automatisch ingeschakeld omdat er in de afgelopen 14 dagen een afbeeldings- of videomodel is geladen.",
         advanced: "Geavanceerd",
         quantizationLabel: "Voorafgaande controles voor afbeeldingskwantisatie",
         quantizationDescription: "De ondersteuning controleren voordat een gekwantiseerd afbeeldingsmodel voor het eerst wordt geladen. Kan het RAM-gebruik kort verhogen.",
@@ -10081,6 +10082,9 @@ export const nl = {
       updating: "Bijwerken…",
     },
     deleteImpact: {
+      localCounting: "Controleren welke bestanden bij dit model horen…",
+      localFiles: "Bestanden die worden verwijderd: {count} ({size})",
+      localKept: "Hoort niet bij dit model en blijft in de map: {names}",
       namesPair: "{first} en {second}",
       namesMore: "{first}, {second} en {count} meer",
       blocked: "Dit zijn gedeelde onderdelen die {models} nog nodig heeft, dus ze kunnen nog niet worden verwijderd. Verwijder eerst die modellen.",

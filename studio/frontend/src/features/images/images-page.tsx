@@ -397,7 +397,7 @@ import { evictedSlotsFrom, evictedToastOptions, resyncEvicted, type EvictedSlot 
 import { failureMessage, isMultiModelRefusal, MULTI_MODEL_REFUSAL_TITLE, refusalHeadersOf } from "@/lib/multi-model-refusal";
 import { isLoadInFlightPhase, watchSavingPhase } from "@/lib/swap-save-phase";
 import { modelMemorySettingsAction } from "@/features/settings/lib/model-memory-action";
-import { MAX_UPLOAD_IMAGE_SIDE, blobToDataUrl, fitImageDataUrl } from "@/lib/image-fit";
+import { MAX_UPLOAD_IMAGE_SIDE, blobToDataUrl, fitImageDataUrl, uploadDataUrl } from "@/lib/image-fit";
 import { subscribeModelEjected } from "@/lib/model-lifecycle-events";
 import {
   DEFAULT_GEN,
@@ -442,9 +442,11 @@ import {
   type ReferenceRaise,
   resolveEditSize,
   restoreInputsNote,
+  processorEditNote,
   seedMatchResolution,
   seedReferenceResolution,
   sizeAfterReference,
+  smallEditStart,
   withLocalizedHint,
   withTransparencyPrompt,
 } from "./edit-conditioning";
@@ -1412,12 +1414,12 @@ async function buildOutpaint(
     const sw = Math.max(1, Math.round(nw * scale));
     const sh = Math.max(1, Math.round(nh * scale));
     return {
-      image: scaleToCanvas(ic, sw, sh).toDataURL("image/png"),
+      image: uploadDataUrl(scaleToCanvas(ic, sw, sh)),
       mask: scaleToCanvas(mc, sw, sh).toDataURL("image/png"),
     };
   }
 
-  return { image: ic.toDataURL("image/png"), mask: mc.toDataURL("image/png") };
+  return { image: uploadDataUrl(ic), mask: mc.toDataURL("image/png") };
 }
 
 function RecipeRow({
@@ -1762,6 +1764,15 @@ type PickRevert = {
   releaseRecipeClaim?: () => void;
   appliedSteps?: number;
   appliedGuidance?: number;
+  canvas?: {
+    width: number;
+    height: number;
+    aspect: string;
+    portrait: boolean;
+    page: PageSize | null;
+    chosen: boolean;
+    applied: { width: number; height: number };
+  };
 };
 
 type LoadAdvanced = Pick<
@@ -1896,14 +1907,18 @@ export function ImagesPage({
   const pickDefaults = useRef<{ steps: number; guidance: number } | null>(null);
   const pickAwaitsSize = useRef(false);
   const pageSize = useRef<PageSize | null>({ ...DEFAULT_RESOLUTION, fromLoad: false });
-  const formSize = useRef({ width, height });
-  useEffect(() => {
-    formSize.current = { width, height };
+  const quantRevert = useRef<PickRevert | null>(null);
+  const formSize = useRef({ width, height, aspect, portrait });
+  useLayoutEffect(() => {
+    formSize.current = { width, height, aspect, portrait };
     if (!sameSize(pageSize.current, formSize.current)) pageSize.current = null;
-  }, [width, height]);
+    const pick = quantRevert.current;
+    if (pick?.canvas && !sameSize(pick.canvas.applied, formSize.current)) pick.canvas = undefined;
+  }, [width, height, aspect, portrait]);
   // Picking the shown size changes no state, so the effect above misses it.
   const sizeChosen = useRef(false);
   const chooseSize = useCallback(() => {
+    if (quantRevert.current) quantRevert.current.canvas = undefined;
     pageSize.current = null;
     sizeChosen.current = true;
   }, []);
@@ -1924,6 +1939,14 @@ export function ImagesPage({
     if (!pickRecipeSuperseded.current?.()) {
       setSteps((cur) => (cur === r.appliedSteps ? r.steps : cur));
       setGuidance((cur) => (cur === r.appliedGuidance ? r.guidance : cur));
+      if (r.canvas) {
+        pageSize.current = r.canvas.page;
+        sizeChosen.current = r.canvas.chosen;
+        setWidth(r.canvas.width);
+        setHeight(r.canvas.height);
+        setAspect(r.canvas.aspect);
+        setPortrait(r.canvas.portrait);
+      }
     }
     pickRecipeSuperseded.current = null;
     dismissModelSettings("image");
@@ -2328,7 +2351,6 @@ export function ImagesPage({
   // What the load POST unloaded to make room, shown on the "Model loaded" toast it ends with.
   const pendingEvicted = useRef<EvictedSlot[]>([]);
   const lastLoadSig = useRef<string | null>(null);
-  const quantRevert = useRef<PickRevert | null>(null);
   // Keeps Generate off, since busy is not set while a pick plans or downloads.
   const [pickInFlight, setPickInFlight] = useState(false);
   // Staging does not set `busy`, so a second pick can overwrite quantRevert meanwhile.
@@ -2506,7 +2528,14 @@ export function ImagesPage({
     setCount(params.runs);
     return params;
   }, [setPageSize]);
+  // Until the load starts, the form's recipe is only on trial: a closed page comes back with the one before it.
+  const planningPick = pickInFlight && busy !== "loading";
+  const deferRecipeSave = useCallback(
+    () => planningPick && !pickRecipeSuperseded.current?.(),
+    [planningPick],
+  );
   const imagePresets = useMediaGenerationPresets({
+    deferRecipeSave,
     kind: "image",
     defaultParams: imageDefaultRecipe,
     currentParams: imagePresetParams,
@@ -2557,7 +2586,8 @@ export function ImagesPage({
         heldLoraRecipe.current = null;
         return;
       }
-      pickDefaults.current = recommended;
+      // Saved settings are the user's own: no loaded file corrects them.
+      pickDefaults.current = saved ? null : recommended;
       pickAwaitsSize.current = true;
       // A form still at the loaded model's start size is not a user choice.
       if (!sizeChosen.current && loadedStartSize.current && sameSize(formSize.current, loadedStartSize.current)) {
@@ -2573,8 +2603,15 @@ export function ImagesPage({
           ? { width: published.width, height: published.height }
           : defaultSizeFor(recipeKey);
       if (nativeSize) {
+        // Re-picks share one rollback to the size before the first pick.
+        const beforeSize = revert?.canvas ?? {
+          ...formSize.current,
+          page: pageSize.current,
+          chosen: sizeChosen.current,
+        };
         if (saved?.width && saved.height) chooseSize();
         else setPageSize({ ...nativeSize, fromLoad: false });
+        if (revert) revert.canvas = { ...beforeSize, applied: nativeSize };
         setWidth(nativeSize.width);
         setHeight(nativeSize.height);
         const matched = matchAspect(nativeSize.width, nativeSize.height);
@@ -2735,14 +2772,11 @@ export function ImagesPage({
     : !external && status?.loaded === true && status.supports_guidance === false;
   const maxSteps = remote
     ? maxStepsFor(remote.family)
-    : !external && status?.loaded === true
+    : !external && !pickInFlight && status?.loaded === true
       ? maxStepsFor(status.family)
       : null;
-  useEffect(() => {
-    if (maxSteps === null || steps <= maxSteps) return;
-    if (restoredRecipe.current) restoredRecipe.current.cutTo = maxSteps;
-    setSteps(maxSteps);
-  }, [maxSteps, steps]);
+  // Never written back to the form: during a pick it already holds the next model's steps.
+  const effectiveSteps = maxSteps === null ? steps : Math.min(steps, maxSteps);
   const effectiveGuidance = guidanceFixed
     ? ((remote ? remote.defaults : status?.generation_defaults)?.guidance ?? DEFAULT_GEN.guidance)
     : guidance;
@@ -3580,8 +3614,7 @@ export function ImagesPage({
     const restored = restoredRecipe.current;
     if (!restored || !restoredModelLanded(restored, loaded, ggufQuantLabel)) return;
     restoredRecipe.current = null;
-    const { recipe, shown, cutTo } = restored;
-    setSteps((cur) => (cur === cutTo ? recipe.steps : cur));
+    const { recipe, shown } = restored;
     // Its LoRAs are this family's, so the family change must not drop them.
     prevLoraFamilyRef.current = loaded.family ?? null;
     setShiftState((cur) => ({ ...cur, key: samplerKeyOf(loaded) }));
@@ -3750,12 +3783,19 @@ export function ImagesPage({
             duration: 15000,
           });
         }
+        if (loaded.processor_notice) {
+          toast.warning("Graphics card not used", {
+            description: loaded.processor_notice,
+            duration: 15000,
+          });
+        }
         const started = lastLoad.current;
         const finished = finishedLoadTarget(started, loaded);
         lastLoad.current = finished ? retiredSnapshotAsLoaded(finished, loaded) : finished;
         if (lastLoad.current) rememberFinishedLoad(lastLoad.current, loaded, finished !== started);
         setBusy(null);
         // Without the family recipe, a fallback pick can run SDXL at 9 steps, CFG 0.
+        const picked = pickDefaults.current ?? DEFAULT_GEN;
         const loadedRecipe = loadedRecipeFor(
           pickDefaults.current,
           residentDefaultsKey(
@@ -3765,12 +3805,16 @@ export function ImagesPage({
             loaded.gguf_filename,
           ),
           loaded.generation_defaults,
+          loaded.generation_defaults_from_header,
         );
         pickDefaults.current = null;
         if (restoredRecipe.current?.step === "passed") restoredRecipe.current = null;
         if (loadedRecipe && !pickRecipeSuperseded.current?.()) {
-          setSteps((cur) => (cur === DEFAULT_GEN.steps ? loadedRecipe.steps : cur));
-          setGuidance((cur) => (cur === DEFAULT_GEN.guidance ? loadedRecipe.guidance : cur));
+          if (heldLoraRecipe.current) heldLoraRecipe.current.model = loadedRecipe;
+          else {
+            setSteps((cur) => (cur === picked.steps ? loadedRecipe.steps : cur));
+            setGuidance((cur) => (cur === picked.guidance ? loadedRecipe.guidance : cur));
+          }
         }
         const awaitsSize = pickAwaitsSize.current;
         pickAwaitsSize.current = false;
@@ -5599,7 +5643,7 @@ export function ImagesPage({
       }
       setMatchResolution(
         seedMatchResolution(
-          tier,
+          smallEditStart(status) ?? tier,
           status.conditioning?.edit_output_resolution,
           sizeLimitsFrom(status.conditioning ?? null).maxSide,
         ),
@@ -5687,6 +5731,17 @@ export function ImagesPage({
       ),
     [editSizing, sourceDims, matchResolution, width, height, sizeLimits, loadedFamily],
   );
+  const processorNote =
+    !external && busy === null && (workflow === "edit" || workflow === "reference") && sourceDims
+      ? processorEditNote(status, workflow === "reference" ? { width, height } : unifiedEdit ? editSize : sourceDims)
+      : null;
+  const processorNotesSaid = useRef(new Set<string>());
+  useEffect(() => {
+    const note = `${buildKey}|${processorNote?.description}`;
+    if (!active || !processorNote || processorNotesSaid.current.has(note)) return;
+    processorNotesSaid.current.add(note);
+    toast.info(processorNote.title, { id: "images-edit-on-processor", description: processorNote.description, duration: 12_000 });
+  }, [active, buildKey, processorNote]);
   const officialPresets = useMemo(
     () => familyPresetsWithin(loadedFamily, sizeLimits),
     [loadedFamily, sizeLimits],
@@ -5865,7 +5920,7 @@ export function ImagesPage({
     </>
   );
 
-  const tierNow = { width, height, steps, guidance: effectiveGuidance };
+  const tierNow = { width, height, steps: effectiveSteps, guidance: effectiveGuidance };
   const recommended = shownSettings?.recommended;
   const tiers = qualityTiers(
     recommended
@@ -5874,7 +5929,7 @@ export function ImagesPage({
     maxSteps ?? STEPS_REQUEST_MAX,
   );
   const settingsChanged =
-    steps !== imageDefaultRecipe.steps ||
+    effectiveSteps !== imageDefaultRecipe.steps ||
     effectiveGuidance !== imageDefaultRecipe.guidance ||
     sizeChanged({ width, height }, imageDefaultRecipe, ownStartSize && !remote);
   const applyModelSettings = (recipe: Recipe) => {
@@ -6097,7 +6152,7 @@ export function ImagesPage({
 
     const draft =
       drafting && !compare && !vary
-        ? draftSettings({ width: w, height: h, steps, guidance: effectiveGuidance }, sizeLimits)
+        ? draftSettings({ width: w, height: h, steps: effectiveSteps, guidance: effectiveGuidance }, sizeLimits)
         : null;
 
     const requestFor = (i: number): DiffusionGenerateRequest => {
@@ -6107,8 +6162,8 @@ export function ImagesPage({
         negative_prompt: negativeEngaged ? negativePrompt.trim() || undefined : undefined,
         width: omitSize ? undefined : (draft?.width ?? w),
         height: omitSize ? undefined : (draft?.height ?? h),
-        steps: draft?.steps ?? steps,
-        draft: draft ? { width: w, height: h, steps } : undefined,
+        steps: draft?.steps ?? effectiveSteps,
+        draft: draft ? { width: w, height: h, steps: effectiveSteps } : undefined,
         guidance: effectiveGuidance,
         seed: runBaseSeed,
         seed_is_random: seedPicked || compare ? undefined : true,
@@ -6386,7 +6441,7 @@ export function ImagesPage({
       setGenStep(null);
       setStopping(false);
     }
-  }, [setGenStep, computerProblem, external, cloud, hosted, connectionChoices, initSourceId, snapback, loraReload, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgShown, fastCfgOn, fastCfgEnd, width, height, steps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, inpaintStrength, maskBlur, inpaintOnlyMasked, inpaintPadding, onlyMaskedSupported, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions, loadedFamily, drafting]);
+  }, [setGenStep, computerProblem, external, cloud, hosted, connectionChoices, initSourceId, snapback, loraReload, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgShown, fastCfgOn, fastCfgEnd, width, height, effectiveSteps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, inpaintStrength, maskBlur, inpaintOnlyMasked, inpaintPadding, onlyMaskedSupported, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions, loadedFamily, drafting]);
 
   // Latch before the POST, so a multi-run stops even if it loses the race.
   const handleCancelGenerate = useCallback(async () => {
@@ -6519,7 +6574,7 @@ export function ImagesPage({
         ? image.model_kind === "connection" && image.model === external.modelId
         : image.model_kind !== "connection" && recipeModelToReload(image, status, ggufQuantLabel) === null,
     );
-    const full = { ...size, steps: maxSteps !== null ? Math.min(steps, maxSteps) : steps, guidance: 0 };
+    const full = { ...size, steps: effectiveSteps, guidance: 0 };
     const run = drafting ? draftSettings(full, sizeLimits) : full;
     return estimateSeconds(
       {
@@ -6533,7 +6588,7 @@ export function ImagesPage({
       history,
       cloud,
     );
-  }, [cloud, batchSize, controlnetEngaged, count, detailerOn, drafting, editSize, external, height, hires, hiresCapability, images, maxSteps, sizeLimits, sourceDims, status, steps, unifiedEdit, width, workflow]);
+  }, [cloud, batchSize, controlnetEngaged, count, detailerOn, drafting, editSize, external, height, hires, hiresCapability, images, effectiveSteps, sizeLimits, sourceDims, status, unifiedEdit, width, workflow]);
   const compareSdControls = sdCaps;
   const compareContext = useMemo<CompareContext>(
     () => ({
@@ -8676,7 +8731,7 @@ export function ImagesPage({
                   kind="image"
                   model={shownModel}
                   settings={shownSettings}
-                  current={{ steps, guidance, width, height }}
+                  current={{ steps: effectiveSteps, guidance, width, height }}
                   changed={settingsChanged}
                   newSize={sizeChanged({ width, height }, imageDefaultRecipe, true)}
                   onApply={applyModelSettings}
@@ -8700,7 +8755,7 @@ export function ImagesPage({
                           ? `The loaded model is distilled to ${maxSteps} steps, one output head per step: it runs 1 to ${maxSteps}, and the reference workflows use ${maxSteps}.`
                           : "Number of denoising steps. Start with the selected model's default; more steps take longer and may not improve quality."
                       }
-                      value={maxSteps !== null ? Math.min(steps, maxSteps) : steps}
+                      value={effectiveSteps}
                       min={1}
                       max={maxSteps ?? stepsSliderMax(startSteps, steps)}
                       step={1}
@@ -9018,7 +9073,7 @@ export function ImagesPage({
                     modelName={status?.repo_id ?? null}
                     width={width}
                     height={height}
-                    steps={steps}
+                    steps={effectiveSteps}
                     guidance={effectiveGuidance}
                     onRun={runCompare}
                   />

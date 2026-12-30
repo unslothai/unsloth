@@ -3420,7 +3420,7 @@ def get_thread_net_changes(
     current_subject: str = Depends(get_current_subject),
 ):
     from core.inference import file_history
-    from core.project_files import net_file_diff
+    from core.project_files import kept_net_file_diff
 
     if get_chat_thread(thread_id) is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
@@ -3429,7 +3429,7 @@ def get_thread_net_changes(
     def changes(edits: list, turn_id: Optional[str] = None) -> list[dict]:
         listed, size = [], 0
         for contents in file_history.store().net_changes(thread_id, edits, turn_id):
-            change = net_file_diff(*contents)
+            change = kept_net_file_diff(*contents)
             if change is None:
                 continue
             length = len(change.get("diff") or "")

@@ -2973,6 +2973,7 @@ export const zhCN = {
         datasetsDescription: "准备 Datasets 及其依赖项，以供预览和处理使用。",
         mediaLabel: "图像和视频模型",
         mediaDescription: "准备 Diffusers 及模型共享的依赖项。",
+        mediaAutomatic: "过去 14 天内加载过图像或视频模型，因此已自动开启。",
         advanced: "高级",
         quantizationLabel: "图像量化预检查",
         quantizationDescription: "在首次加载量化图像模型前检查支持情况。可能短暂增加 RAM 占用。",
@@ -9439,6 +9440,9 @@ export const zhCN = {
       updating: "正在更新…",
     },
     deleteImpact: {
+      localCounting: "正在检查哪些文件属于此模型…",
+      localFiles: "将删除的文件：{count} 个（{size}）",
+      localKept: "不属于此模型，会留在文件夹中：{names}",
       namesPair: "{first} 和 {second}",
       namesMore: "{first}、{second} 等另外 {count} 个",
       blocked: "这些是 {models} 仍需要的共享资源，暂时无法删除。请先删除那些模型。",

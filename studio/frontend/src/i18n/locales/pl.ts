@@ -3202,6 +3202,7 @@ export const pl = {
         datasetsDescription: "Przygotuj Datasets i jego zależności do podglądu i przetwarzania.",
         mediaLabel: "Modele obrazu i wideo",
         mediaDescription: "Przygotuj Diffusers i współdzielone zależności modeli.",
+        mediaAutomatic: "Włączone automatycznie, ponieważ w ciągu ostatnich 14 dni wczytano model obrazów lub wideo.",
         advanced: "Zaawansowane",
         quantizationLabel: "Wstępne kontrole kwantyzacji obrazów",
         quantizationDescription: "Sprawdź obsługę przed pierwszym wczytaniem skwantyzowanego modelu obrazu. Może to na krótko zwiększyć zużycie RAM.",
@@ -10065,6 +10066,9 @@ export const pl = {
       updating: "Aktualizowanie…",
     },
     deleteImpact: {
+      localCounting: "Sprawdzanie, które pliki należą do tego modelu…",
+      localFiles: "Pliki do usunięcia: {count} ({size})",
+      localKept: "Nie należy do tego modelu, zostaje w folderze: {names}",
       namesPair: "{first} i {second}",
       namesMore: "{first}, {second} i {count} więcej",
       blocked: "To zasoby współdzielone, których nadal potrzebuje {models}, więc nie można ich jeszcze usunąć. Najpierw usuń te modele.",

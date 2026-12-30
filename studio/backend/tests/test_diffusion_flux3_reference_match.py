@@ -20,7 +20,7 @@ Image = pytest.importorskip("PIL.Image")
 from core.inference import diffusion  # noqa: E402
 from core.inference import diffusion_flux3 as f3  # noqa: E402
 from core.inference import sd_cpp_backend as bk  # noqa: E402
-from core.inference.diffusion_conditioning import match_source_size  # noqa: E402
+from core.inference.diffusion_conditioning import fitted_photo_size, match_source_size  # noqa: E402
 from core.inference.diffusion_families import detect_family  # noqa: E402
 
 from .test_diffusion_backend import fake_runtime  # noqa: E402, F401
@@ -36,6 +36,7 @@ OFF_GRID = [
     (1080, 1350),
     (2560, 1080),
     (2480, 3508),
+    (3648, 1000),
 ]
 ON_GRID = [(6000, 4000), (1920, 1080), (1024, 1024), (3000, 3000)]
 
@@ -64,6 +65,27 @@ def test_the_page_edit_size_and_the_reference_share_one_grid(source):
     assert _edit(_Face(), Image.new("RGB", source), size) == [size]
 
 
+def test_a_screenshot_of_two_monitors_is_read_on_the_grid_of_the_picture():
+    source = (3840, 1080)
+    size = match_source_size(KLEIN, source, 768)
+    assert size == (1456, 400)  # 16.99 px off by area, though each side is only rounded
+    assert _edit(_Face(), Image.new("RGB", source), size) == [size]
+    for other in ((1456, 432), (1376, 400), (1024, 1024)):
+        assert not f3.reference_matches(source, *other)
+
+
+def test_the_native_qwen_edit_puts_no_white_border_on_a_wide_photo():
+    family, source = detect_family("Qwen/Qwen-Image-Edit-2511"), (3600, 600)
+    size = match_source_size(family, source, 1024)
+    for output, border in ((size, False), ((1024, 1024), True)):
+        *_, (blob,) = bk._native_condition_images(
+            family, _png(source), None, None, *output, full_fidelity = False, pad_to_output = True
+        )
+        sent = Image.open(io.BytesIO(blob))
+        assert (sent.getpixel((0, 0)) == (255, 255, 255)) is border
+        assert border or sent.size == size
+
+
 @pytest.mark.parametrize("source", [(4032, 3024), (3024, 4032)])
 def test_the_real_edit_request_hands_the_blocks_equal_grids(fake_runtime, tmp_path, source):  # noqa: F811
     backend = _flux2(fake_runtime, tmp_path)
@@ -84,7 +106,7 @@ def test_the_real_edit_request_hands_the_blocks_equal_grids(fake_runtime, tmp_pa
     assert (
         _sent(face)[0].size
         == (call["width"], call["height"])
-        == match_source_size(KLEIN, source, 1024)
+        == match_source_size(KLEIN, source, 512)
     )
 
 
@@ -214,10 +236,11 @@ def _engine_size(photo, output, args):
 def test_in_the_native_engine_the_photo_covers_the_output_at_every_shape(resolution):
     state, apart = SimpleNamespace(family = KLEIN), 0
     for a, b in itertools.product(range(1, 25), repeat = 2):
-        if max(a, b) > 3 * min(a, b):
+        if max(a, b) > 8 * min(a, b):
             continue
         photo = (a * 3000 // max(a, b), b * 3000 // max(a, b))
         size = match_source_size(KLEIN, photo, resolution)
+        assert fitted_photo_size(photo, *size) == size
         assert f3.reference_matches(photo, *size)
         header = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + struct.pack(">II", *size)
         args = bk._request_ref_image_args(state, [header], *size)

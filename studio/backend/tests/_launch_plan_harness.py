@@ -2284,6 +2284,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         # (available, limit) MiB of Windows commit.
         HM.windows_commit_mib = lambda *x, **k: tuple(commit)
         L._windows_host_commit_headroom_mib = lambda *x, **k: commit[0]
+    if "commit_over_mib" in PROFILES[cell["profile"]]:
+        L._WINDOWS_COMMIT_CLEARLY_OVER_MIB = PROFILES[cell["profile"]]["commit_over_mib"]
     NV._nvidia_smi_executable = lambda: "nvidia-smi"
     if vendor == "cuda":
         integrated = bool(PROFILES[cell["profile"]].get("integrated"))
@@ -2921,6 +2923,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             reused = backend.adopt_load_intent_if_matched(intent),
             requested_n_ctx = backend.requested_n_ctx,
             cache_type_kv = backend.cache_type_kv,
+            effective_cache_type_kv = backend.effective_cache_type_kv,
+            cache_type_kv_auto_stepped = backend.cache_type_kv_auto_stepped,
             context_length = backend.context_length,
             max_context_length = backend.max_context_length,
             warning = backend.last_load_warning,

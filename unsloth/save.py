@@ -227,6 +227,7 @@ from .disk_utils import (
     logical_numel,
     model_16bit_bytes,
 )
+from .out_of_memory import out_of_memory_errors
 
 IS_COLAB_ENVIRONMENT = is_colab_environment()
 IS_KAGGLE_ENVIRONMENT = is_kaggle_environment()
@@ -1092,7 +1093,7 @@ def _merge_lora(
             if A is not None and W.device.type == "cpu" and A.device.type != "cpu":
                 try:
                     return _merge_dense(W.to(A.device), A, B, s, name).to(dtype), bias
-                except torch.cuda.OutOfMemoryError:
+                except out_of_memory_errors():
                     A, B = A.cpu(), B.cpu()
         W = _merge_dense(W, A, B, s, name).to(dtype)
         if stage is not None:
@@ -1656,6 +1657,30 @@ def _has_expert_lora(model):
     except Exception:
         return False
     return False
+
+
+def _trains_only_projector_parts(model):
+    """LoRA on vision / audio layers alone: a GGUF export keeps all of it in the mmproj file."""
+    if not isinstance(model, PeftModel) or any(
+        getattr(config, "bias", "none") == "all" for config in model.peft_config.values()
+    ):
+        return False
+    trained = [
+        name
+        for name, module in model.named_modules()
+        if any(
+            isinstance(part, (torch.nn.ModuleDict, torch.nn.ParameterDict)) and len(part) > 0
+            for part in (
+                getattr(module, x, None)
+                for x in ("lora_A", "lora_embedding_A", "modules_to_save", "trainable_tokens_delta")
+            )
+        )
+    ]
+    return bool(trained) and all(
+        re.search(r"vision|visual|image|audio|multi_modal_projector|mm_projector", name)
+        and not re.search(r"language_model|text_model", name)
+        for name in trained
+    )
 
 
 def _gpt_oss_mxfp4_method(
@@ -2992,6 +3017,7 @@ def _convert_into_gguf_directory(
     gguf_directory,
     conversion_staging,
     intermediate_is_transient = False,
+    needs_projector = False,
 ):
     """A transient intermediate is deleted after quantizing, so it must not replace a file already at its name."""
     print("Unsloth: Preparing converter script...")
@@ -3019,6 +3045,16 @@ def _convert_into_gguf_directory(
             is_gpt_oss = is_gpt_oss,
             max_shard_size = "50GB",
             print_output = print_output,
+        )
+    if needs_projector and not is_vlm_update:
+        for file in initial_files:
+            Path(file).unlink(missing_ok = True)
+        raise RuntimeError(
+            "This LoRA trained only the vision / audio layers. A GGUF export keeps those in the projector (mmproj) "
+            "file, which llama.cpp could not convert (see the message above). The text GGUF alone would be the "
+            "base model without your LoRA, so no GGUF was saved.\n"
+            "Use `model.save_pretrained_merged(...)` for the merged 16bit model, or `model.save_pretrained(...)` "
+            "for the LoRA adapter."
         )
     for file in initial_files:
         if not os.path.exists(file):
@@ -3327,6 +3363,7 @@ def save_to_gguf(
     preexisting_weights = None,
     gemma_linear_rope = None,
     already_made = None,
+    needs_projector: bool = False,
 ):
     """`merge_is_disposable`: this export wrote `model_directory`, so its weights may be reclaimed if disk is short."""
     if os.environ.get("UNSLOTH_ENABLE_LOGGING", "0") == "1":
@@ -3452,6 +3489,7 @@ def save_to_gguf(
             # Deleted after quantizing, so it must never take a prior export's name.
             intermediate_is_transient = not is_gpt_oss
             and first_conversion not in quantization_method,
+            needs_projector = needs_projector,
         )
     except BaseException:
         if conversion_staging is not None:
@@ -5248,9 +5286,14 @@ def _staged_checkpoint_copy_bytes(
         if not _gguf_reuses_loaded_checkpoint(model, state_dict):
             return 0
         source = os.path.abspath(_gguf_reused_checkpoint_dir(model, state_dict))
+        from unsloth._loaded_weights import loaded_weights
+
+        unused = (loaded_weights(model, source) or ((), None, ()))[2]
         linked = []
         for root, _dirs, files in os.walk(source):
             for name in files:
+                if root == source and name in unused:
+                    continue
                 path = os.path.join(root, name)
                 size = os.path.getsize(path)
                 if _gguf_stage_links(name, size):
@@ -5282,36 +5325,37 @@ def _stage_reused_checkpoint(
     source,
     gguf_directory,
     name = "model",
+    model = None,
 ):
     """Links weights and very large files, copies the rest: later steps rewrite those, and links would alter the source."""
     import tempfile
+    from unsloth._loaded_weights import link_or_copy, loaded_weights, write_plain_index
 
     # A relative source would make every symlink below resolve against the staging folder.
     source = os.path.abspath(source)
     os.makedirs(gguf_directory, exist_ok = True)
     root = tempfile.mkdtemp(prefix = ".unsloth_gguf_source_", dir = gguf_directory)
     staging_real = os.path.realpath(root)
+    # The converter follows an index, which can be of another save than the file that was loaded.
+    files, index, others = (loaded_weights(model, source) if model is not None else None) or (
+        {},
+        None,
+        (),
+    )
 
     def _stage(src_dir, dst_dir):
         for name in os.listdir(src_dir):
+            if src_dir == source and (name in others or name == index):
+                continue
             src = os.path.join(src_dir, name)
-            dst = os.path.join(dst_dir, name)
+            dst = os.path.join(dst_dir, files.get(name, name) if src_dir == source else name)
             if os.path.isdir(src):
                 if (staging_real + os.sep).startswith(os.path.realpath(src) + os.sep):
                     continue  # the GGUF output folder sits inside the checkpoint
                 os.mkdir(dst)
                 _stage(src, dst)
             elif _gguf_stage_links(name, os.path.getsize(src)):
-                # Linux os.link hard-links a symlink itself, and a Hub snapshot's relative one breaks once moved.
-                target = os.path.realpath(src)
-                for link in (os.link, os.symlink):
-                    try:
-                        link(target, dst)
-                        break
-                    except OSError:
-                        continue
-                else:
-                    shutil.copy2(src, dst)
+                link_or_copy(src, dst)
             else:
                 shutil.copy2(src, dst)
 
@@ -5319,6 +5363,8 @@ def _stage_reused_checkpoint(
         staging = os.path.join(root, gguf_folder_name(name))
         os.mkdir(staging)
         _stage(source, staging)
+        if index is not None:
+            write_plain_index(source, index, files, staging)
     except BaseException:
         shutil.rmtree(root, ignore_errors = True)
         raise
@@ -5914,14 +5960,34 @@ def _assert_merge_has_adapter_layers(model):
     from peft.tuners.tuners_utils import BaseTuner, BaseTunerLayer
 
     # Prompt learning has no tuner layers, so only a BaseTuner base can lose them.
-    if isinstance(getattr(model, "base_model", None), BaseTuner) and not any(
-        isinstance(m, BaseTunerLayer) for m in model.modules()
-    ):
+    if not isinstance(getattr(model, "base_model", None), BaseTuner):
+        return
+    if not any(isinstance(m, BaseTunerLayer) for m in model.modules()):
         raise RuntimeError(
             "Unsloth: This PeftModel has no adapter layers left, because `merge_and_unload()` "
             "or `unload()` removed them, so a merge would write the base model. Save the model "
             "that call returned: `model = model.merge_and_unload()`."
         )
+    # The merge writes only `.weight` / `.bias` of a modules_to_save copy: trained expert stacks would be lost.
+    for name, module in model.named_modules():
+        copies = getattr(module, "modules_to_save", None)
+        if not isinstance(copies, torch.nn.ModuleDict):
+            continue
+        kept = dict(module.original_module.named_parameters())
+        for adapter in getattr(module, "active_adapters", None) or []:
+            if adapter not in copies:
+                continue
+            for key, param in copies[adapter].named_parameters():
+                old = kept.get(key)
+                if key.rpartition(".")[2] in ("weight", "bias") or (
+                    old is not None and torch.equal(param.detach(), old.to(param))
+                ):
+                    continue
+                raise NotImplementedError(
+                    f"Unsloth: `{name}` was trained through `modules_to_save`, and a merged export cannot write "
+                    f"its `{key}` yet. Save the adapter with `model.save_pretrained(...)`, or the merged model with "
+                    "`model.merge_and_unload().save_pretrained(...)`."
+                )
 
 
 def _fsdp2_export_on_rank0(
@@ -6309,6 +6375,7 @@ def unsloth_save_pretrained_gguf(
                         original_path,
                         gguf_directory,
                         os.path.basename(os.path.abspath(save_directory)),
+                        model = self,
                     )
                     save_directory = staged_directory
                     _sync_staged_rope_config(self, staged_directory)
@@ -6448,6 +6515,7 @@ def unsloth_save_pretrained_gguf(
                 # From the live rotary: a reused checkpoint's staged config.json is the base's, unscaled.
                 gemma_linear_rope = _gemma_live_linear_rope(self),
                 already_made = already_made,
+                needs_projector = is_vlm and _trains_only_projector_parts(self),
             )
     except Exception as e:
         if _gguf_child_was_oom_killed(e):
@@ -8695,14 +8763,91 @@ def _modelscope_base_model_name(model_name, load_in_4bit = True):
         return name
 
 
+def _links_to_the_loaded_weights(model, folder, save_directory, cleanup):
+    """The checkpoint with only the loaded weights, under their usual names, in a folder that `cleanup` removes."""
+    import tempfile
+
+    from unsloth._loaded_weights import link_or_copy, loaded_weights, write_plain_index
+
+    folder = os.path.abspath(folder)
+    files, index, others = loaded_weights(model, folder)
+    beside = _temporary_merge_parent(save_directory)
+    while not os.path.isdir(beside) and beside != os.path.dirname(beside):
+        beside = os.path.dirname(beside)
+
+    def make(parent):
+        temporary = tempfile.mkdtemp(prefix = ".unsloth_loaded_weights_", dir = parent)
+        cleanup.callback(shutil.rmtree, temporary, True)
+        return temporary
+
+    # Windows without the right to make symbolic links can hard-link, but only on the checkpoint's own drive.
+    for parent in (None, beside, os.path.dirname(folder)):
+        try:
+            temporary = make(parent)
+            link_or_copy(
+                os.path.join(folder, next(iter(files))),
+                os.path.join(temporary, "probe"),
+                copy = False,
+            )
+            os.remove(os.path.join(temporary, "probe"))
+            break
+        except OSError:
+            continue
+    else:
+        need = sum(os.path.getsize(os.path.join(folder, n)) for n in files)
+        free = free_bytes(beside)
+        if free is not None and need > free * _MERGE_FREE_SPACE_RESERVE:
+            raise RuntimeError(
+                f"Unsloth: `{folder}` holds more than one save of the model, and no links to the loaded one can be "
+                f"made here. Copying it needs {need / 1e9:.1f} GB in `{beside}`, which has {free / 1e9:.1f} GB free. "
+                "Nothing was written. Save to a disk with more room, or to the drive of the checkpoint."
+            )
+        temporary = make(beside)
+    target = os.path.join(temporary, os.path.basename(folder))
+    os.mkdir(target)
+    for name in os.listdir(folder):
+        path = os.path.join(folder, name)
+        if name in files:
+            link_or_copy(path, os.path.join(target, files[name]))
+        elif name in others or name == index or not os.path.isfile(path):
+            continue
+        elif not _gguf_stage_links(name, os.path.getsize(path)):
+            shutil.copy2(path, os.path.join(target, name))
+    if index is not None:
+        write_plain_index(folder, index, files, target)
+    if getattr(model.config, "transformers_weights", None):
+        path = os.path.join(target, "config.json")
+        with open(path, "r", encoding = "utf-8") as file:
+            config = json.load(file)
+        config.pop("transformers_weights", None)
+        with open(path, "w", encoding = "utf-8") as file:
+            json.dump(config, file, indent = 2)
+    return target
+
+
 def _subfolder_merge_base(
     model,
     token = None,
     in_place = False,
+    save_directory = None,
+    cleanup = None,
 ):
+    """The local folder to merge into, for a load by subfolder, variant or file name; `cleanup` (ExitStack) only for a merge."""
+    from unsloth._loaded_weights import (
+        loaded_weights,
+        names_other_weights,
+        older_zoo_mixes_saves,
+    )
+
     subfolder = getattr(model, "_unsloth_hub_subfolder", None)
-    if not subfolder:
+    picked = names_other_weights(model)
+    if in_place or getattr(model, "vllm_engine", None) is not None:
+        picked = None
+    elif not picked and older_zoo_mixes_saves(model):
+        picked = "model.safetensors"
+    if not subfolder and not picked:
         return None
+    subfolder = subfolder or "."
     from unsloth.models.gguf_packed import is_gguf_dense_load, is_gguf_packed_model
 
     if not in_place and (
@@ -8721,9 +8866,24 @@ def _subfolder_merge_base(
 
     source, root = name, getattr(model, "_unsloth_modelscope_snapshot", None) or name
     if not in_place and _merge_base_model_name(name, load_in_4bit = False) != name:
+        picked = None  # the 16-bit original of a prequantized repo has its own files
+        if path == "":
+            return None
         source = root = _merge_base_resolver(False)(name, load_in_4bit = False)
     from unsloth_zoo.saving_utils import _local_snapshot_is_complete
 
+    variant = picked if picked == getattr(model, "_unsloth_hub_variant", None) else None
+
+    def picks(folder):
+        return loaded_weights(model, folder) if picked and os.path.isdir(folder) else None
+
+    def is_complete(folder):
+        found = picks(folder)
+        if found is not None:
+            return all(n.endswith(".safetensors") for n in found[0])
+        return not variant and _local_snapshot_is_complete(folder)
+
+    weights = f".{variant}*.safetensors" if variant else ".safetensors"
     folder, download_error = os.path.join(root, path), None
     if not os.path.isdir(root):
         from huggingface_hub import snapshot_download
@@ -8746,15 +8906,13 @@ def _subfolder_merge_base(
             root = snapshot(local_files_only = True)
         except Exception:
             root = None
-        if not in_place and (
-            root is None or not _local_snapshot_is_complete(os.path.join(root, path))
-        ):
+        if not in_place and (root is None or not is_complete(os.path.join(root, path))):
             try:
                 root = snapshot(
                     token = token,
                     allow_patterns = [
                         f"{path}/*{end}" if path else f"*{end}"
-                        for end in (".json", ".safetensors", ".model", ".txt")
+                        for end in (".json", weights, ".model", ".txt")
                     ],
                 )
             except Exception as error:
@@ -8762,15 +8920,32 @@ def _subfolder_merge_base(
         folder = os.path.join(root, path) if root else None
     if folder and not Path(os.path.realpath(folder)).is_relative_to(os.path.realpath(root)):
         raise outside
-    if folder is None or not _local_snapshot_is_complete(folder):
+    if folder is None or not is_complete(folder):
         if in_place:
             return None
+        what = f"with `{picked}`" if picked else f"from `{subfolder}`"
+        where = f"`{subfolder}` in {source}" if path else source
         raise RuntimeError(
-            f"Unsloth: the model was loaded from `{subfolder}` in {name}, but `{subfolder}` in {source} does not "
+            f"Unsloth: the model was loaded {what} in {name}, but {where} does not "
             "have all its safetensors files, so the LoRA cannot be merged into it (.bin files are not read). "
             "Nothing was written. Save the LoRA adapter with `model.save_pretrained(...)`."
             + (f" The download failed: {download_error}" if download_error else "")
         ) from download_error
+
+    mixed = picks(folder) is not None
+    if picked and not mixed and path == "":
+        return None
+    if mixed and cleanup is not None:
+        if (
+            save_directory is not None
+            and os.path.isdir(save_directory)
+            and os.path.samefile(save_directory, folder)
+        ):
+            raise RuntimeError(
+                f"Unsloth: `{save_directory}` holds more than one save of the model, and a merge into the same "
+                "folder would mix them. Nothing was written. Save to another folder."
+            )
+        folder = _links_to_the_loaded_weights(model, folder, save_directory, cleanup)
 
     def resolver(*args, **kwargs):
         return folder
@@ -9349,7 +9524,7 @@ class _CastShardsOnWrite:
             try:
                 narrowed = v.to(dtype = dtype)
                 keep = not bool(torch.isnan(narrowed.sum()))
-            except torch.OutOfMemoryError:
+            except out_of_memory_errors():
                 narrowed, keep = None, False
             if keep:
                 return narrowed.to(device = "cpu")
@@ -9912,7 +10087,9 @@ def unsloth_generic_save(
             )
             _converted_base = None if in_place else nemochonk_merge_base(model, token)
             if _gguf_resolver is None and _converted_base is None:
-                _converted_base = _subfolder_merge_base(model, token, in_place)
+                _converted_base = _subfolder_merge_base(
+                    model, token, in_place, None if push_to_hub else save_directory, _merge_stack
+                )
             if _gguf_resolver is None and _converted_base is None:
                 _prewarm_base_model_hub_cache(
                     model,
