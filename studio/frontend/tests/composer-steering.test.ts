@@ -13,7 +13,8 @@ import {
 } from "../src/features/chat/utils/prompt-queue-model-boundary.ts";
 import type { Attachment, PendingAttachment } from "@assistant-ui/react";
 import * as draftAttachments from "../src/features/chat/draft-attachment-adapter.ts";
-import { isPastedTextFile } from "../src/features/chat/utils/pasted-text.ts";
+import { createPastedTextFile, isPastedTextFile, pastedTextOf } from "../src/features/chat/utils/pasted-text.ts";
+import * as typedSites from "../src/features/chat/utils/typed-sites.ts";
 import * as queuedAttachments from "../src/features/chat/utils/queued-text-attachments.ts";
 import { isMcpToolOnly } from "../src/features/chat/api/mcp-image.ts";
 import {
@@ -1748,7 +1749,9 @@ test("Send now on a restored prompt recaptures, and still sends if that fails", 
   assert.deepEqual(w.appended, ["B", "A"]);
 });
 
-async function composerWith(type: Attachment["type"], file: File, read: () => Promise<object[]>) {
+async function composerWith(
+  type: Attachment["type"], file: File, read: () => Promise<object[]>, text = "What is this?", sites: string[] = [],
+) {
   const w = world();
   const target = makeTarget("chat");
   const pending = {
@@ -1766,7 +1769,7 @@ async function composerWith(type: Attachment["type"], file: File, read: () => Pr
       } as never,
       () => () => true,
     );
-  const draft = { text: "What is this?", attachments: [] as Attachment[] };
+  const draft = { text, attachments: [] as Attachment[] };
   for await (const added of adapterOf(read).add({ file })) draft.attachments = [added];
   for await (const _added of adapterOf(async () => []).add({ file })) continue;
   const notes: string[] = [];
@@ -1775,7 +1778,10 @@ async function composerWith(type: Attachment["type"], file: File, read: () => Pr
   const deps = {
     ...queuedAttachments,
     ...draftAttachments,
+    ...typedSites,
+    siteChoice: { current: { key: "chat", text, sites } },
     isPastedTextFile,
+    pastedTextOf,
     aui: {
       composer: () => ({
         getState: () => ({ ...draft }),
@@ -1832,6 +1838,31 @@ for (const [type, file] of [
     w.handlePromptQueueRunState(run, { chat: true });
     w.handlePromptQueueRunState(run, {});
     assert.deepEqual([w.appended, w.runs.size], [["What is this?"], 0]);
+  });
+}
+
+test("a site selected with pasted text attached is approved when the queued message runs, one in the paste is not", async () => {
+  const typed = "Compare this with iana.org";
+  const paste = createPastedTextFile("Times are on https://example.com/times\n");
+  const { w, submit } = await composerWith("document", paste, async () => [], typed, ["iana.org", "example.com"]);
+  assert.equal(submit(true, "queue"), true);
+  await settle();
+  const [item] = w.run().items as unknown as queuedAttachments.QueuedPrompt[];
+  const message = queuedAttachments.queuedPromptMessage(item);
+  assert.match(item.prompt, /example\.com/);
+  assert.equal(typedSites.userTypedHost("iana.org", [message]), true);
+  assert.equal(typedSites.userTypedHost("example.com", [message]), false);
+  assert.deepEqual(item.submission?.pasted, [[typed.length, item.prompt.length]]);
+  const edited = { ...item, prompt: `${item.prompt} more` };
+  assert.equal(typedSites.userTypedHost("iana.org", [queuedAttachments.queuedPromptMessage(edited)]), false);
+});
+
+for (const incognito of [false, true]) {
+  test(`sites are ${incognito ? "not offered in a temporary chat" : "offered in a saved chat"}`, () => {
+    const offered = createCallback<() => string[]>(composerCallbackJs("sites"), {
+      ...typedSites, incognito, composerText: "Read iana.org",
+    });
+    assert.deepEqual(offered(), incognito ? [] : ["iana.org"]);
   });
 }
 

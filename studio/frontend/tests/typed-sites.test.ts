@@ -118,6 +118,22 @@ test("a typed address needs a selection, and a lookalike cannot grant it", async
   }
 });
 
+test("a link written straight after other words can be selected", async () => {
+  const page = await openPage();
+  for (const [text, sites] of [
+    ["请阅读https://iana.org/", ["iana.org"]],
+    ["Source:HTTPS://www.iana.org/domains", ["iana.org"]],
+    ["请阅读https://iana.org.evil.test/", ["iana.org.evil.test"]],
+    ["请阅读https://alice:secret@iana.org/", []],
+    ["https://iana.org/?next=https://example.com/", ["iana.org"]],
+  ] as const) {
+    assert.deepEqual(page.suggestedSites(text), sites, text);
+  }
+  const text = "请阅读https://iana.org/";
+  assert.equal(page.userTypedHost("iana.org", [page.send(text)]), false);
+  assert.equal(page.userTypedHost("iana.org", [page.send(text, ["iana.org"])]), true);
+});
+
 test("an address inside a pasted text asks", async () => {
   for (const pasted of [
     MAIL,

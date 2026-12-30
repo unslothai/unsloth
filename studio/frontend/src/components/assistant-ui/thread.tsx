@@ -663,7 +663,7 @@ import { projectFilesOf, useProjectFilesLoading } from "@/features/chat/api/proj
 import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
 import { useMessageRecall } from "@/components/assistant-ui/use-message-recall";
 import { draftPasteOf, noteComposerCopy, rememberInlinePaste } from "@/features/chat/utils/pasted-text";
-import { stageSubmission, submission, suggestedSites } from "@/features/chat/utils/typed-sites";
+import { stageSubmission, submission, suggestedSites, withPastedFiles } from "@/features/chat/utils/typed-sites";
 import { useDraftFiles } from "@/features/chat/hooks/use-draft-files";
 import { keepDraftFiles } from "@/features/chat/utils/draft-files";
 import { isToolOnlyFile, temporaryChatRefusal } from "@/features/chat/open-document-accept";
@@ -4266,7 +4266,8 @@ const Composer: FC<{
   const originKey = shownDraftKey ?? draftScope;
   const siteChoice = useRef({ key: originKey, text: composerText, sites: [] as string[] });
   const [, refreshChoice] = useState(0);
-  const sites = useMemo(() => suggestedSites(composerText), [composerText]);
+  // Approving a site ahead is checked against the saved message, which a temporary chat never has.
+  const sites = useMemo(() => (incognito ? [] : suggestedSites(composerText)), [composerText, incognito]);
   if (siteChoice.current.key !== originKey || siteChoice.current.text !== composerText) {
     siteChoice.current = {key: originKey, text: composerText, sites: []};
   }
@@ -5343,6 +5344,8 @@ const Composer: FC<{
 
       const attachmentIds = attachments.map((attachment) => attachment.id);
       const textAtQueue = composer.getState().text.trim();
+      const choice = siteChoice.current;
+      const typed = submission(choice.key, choice.text, choice.text.trim() === textAtQueue ? choice.sites : []);
       const queueTexts = (
         texts: string[],
         capturedAt?: {
@@ -5353,10 +5356,11 @@ const Composer: FC<{
       ) => {
         const queuedPrompt = [textAtQueue, ...texts]
           .filter((part) => part.trim().length > 0)
-          .join("\n\n");
+          .join("\n\n")
+          .trim();
         if (queuedPrompt.length === 0) return;
         startHydratedPromptQueue(
-          [queuedPrompt],
+          [{ prompt: queuedPrompt, submission: withPastedFiles(typed, queuedPrompt) }],
           waitForCurrentRun,
           () => {
             const state = composer.getState();

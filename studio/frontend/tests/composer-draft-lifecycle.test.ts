@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import * as typedSites from "../src/features/chat/utils/typed-sites.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import ts from "./helpers/typescript.mjs";
@@ -123,6 +124,7 @@ async function harness(
   const deps = {
     ...drafts,
     ...guards,
+    ...typedSites,
     isTextReplacement: () => false,
     isDeliberateWrite: () => false,
     isCompositionWrite: () => false,
@@ -161,6 +163,7 @@ async function harness(
         },
       ];
     },
+    useMemo: (make: () => unknown) => make(),
     useCallback(fn: unknown) {
       cursor++;
       return fn;

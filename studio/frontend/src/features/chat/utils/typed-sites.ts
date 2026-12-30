@@ -28,7 +28,8 @@ export function suggestedSites(text: string): string[] {
   const sites = new Set<string>();
   for (const token of text.split(/[\s<>"(){}‘’“”\[\]`]+/u)) {
     if (sites.size === 8) break;
-    const value = token.replace(/^[*_~]+|[.,!?。！？*_~]+$/gu, "");
+    const link = Math.max(0, token.search(/https?:\/\//i));
+    const value = token.slice(link).replace(/^[*_~]+|[.,!?。！？*_~]+$/gu, "");
     if (!value.includes(".") && !value.includes("。")) continue;
     try {
       const url = new URL(
@@ -199,6 +200,12 @@ export function submission(
     pasted,
     sites: sites.filter((site) => suggestedSites(text).includes(site)),
   };
+}
+
+export function withPastedFiles(typed: Submission, prompt: string): Submission {
+  const start = typed.text.length;
+  const pasted: Range[] = start < prompt.length ? [...typed.pasted, [start, prompt.length]] : typed.pasted;
+  return { ...typed, text: prompt, pasted };
 }
 
 function takeSubmission(thread: string) {

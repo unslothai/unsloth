@@ -206,12 +206,14 @@ async function loadStoredFiles(keys: readonly string[]) {
 function parseStoredQueue(key: string, loaded: ReadonlyMap<string, QueuedPrompt>): QueuedPrompt[] {
   try {
     return readStoredQueue(key).map(({ prompt, attachments, files, storedFiles, submission }) => {
+      const sent = submission && { submission };
       if (storedFiles) {
         const found = loaded.get(storedFiles.id);
-        return found ? { ...found, prompt, submission } : { prompt, submission, lostFiles: storedFiles.names };
+        return found ? { ...found, prompt, ...sent } : { prompt, ...sent, lostFiles: storedFiles.names };
       }
       return {
-        prompt, submission,
+        prompt,
+        ...sent,
         ...(attachments && { attachments }),
         ...(files && { attachmentFiles: files.map(restoreFile) }),
       };
