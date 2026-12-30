@@ -227,7 +227,11 @@ import { ChatAudioUploadMount } from "./components/chat-audio-upload-mount";
 import { useChatProjects } from "./hooks/use-chat-projects";
 import { useChatAudioUpload } from "./hooks/use-chat-audio-upload";
 import { currentDictationEntryMode } from "./utils/dictation-entry";
-import { confirmRemoteCodeIfNeeded } from "@/features/security";
+import {
+  confirmGgufReview,
+  confirmRemoteCodeIfNeeded,
+  ggufNotLoadedMessage,
+} from "@/features/security";
 import {
   DEFAULT_MAX_SEQ_LENGTH,
   DEFAULT_PER_MODEL_CONFIG,
@@ -305,6 +309,7 @@ import {
   resolveSpeculativeSettingsForLoad,
   saveSpeculativeType,
   codeToolsOn,
+  openChatTokens,
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
 import {
@@ -1874,6 +1879,9 @@ export function SharedComposer({
           model_path: sel.id,
           hf_token: currentStore.hfToken || null,
           max_seq_length: compareMaxSeqLength,
+          open_chat_tokens: targetIsGguf
+            ? openChatTokens(useChatRuntimeStore.getState(), [model1ThreadId, model2ThreadId])
+            : undefined,
           ...paneEngineFields,
           is_lora: sel.isLora,
           gguf_variant: sel.ggufVariant ?? null,
@@ -2003,6 +2011,9 @@ export function SharedComposer({
               translate("chatCompare.needsCodeApproval", { model: compareModelDisplayName(sel.id) }),
             );
           }
+        }
+        if (validation.gguf_review && !(await confirmGgufReview(validation.gguf_review))) {
+          throw new Error(ggufNotLoadedMessage(validation.gguf_review.model_name));
         }
         throwIfCompareCancelled(compareSignal);
         applyCompareStopDecision();

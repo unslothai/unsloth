@@ -79,11 +79,13 @@ from utils.datasets.audio_decode import ensure_audio_decoding
 from utils.datasets.audio_rows import (
     ArrowRows,
     audio_transcription_messages,
+    has_speaker_besides_zero,
     image_slot_count,
     prepare_audio_vlm_image_column,
     require_audio_columns,
     resolve_audio_columns,
     resolve_audio_vlm_image_column,
+    text_with_speaker,
 )
 from utils.datasets.tokenizer_fingerprint import install_tokenizer_fingerprint
 from utils.datasets.cache_safe import load_dataset_cache_safe as load_dataset
@@ -839,6 +841,7 @@ class UnslothTrainer:
         self.is_audio_vlm = False
         self._model_accepts_audio_input = False
         self._audio_type = None
+        self._name_speaker_zero = False
         self.diffusion_lm_profile = None
         self.gguf_file = None
         self.gguf_lora_outtype = None
@@ -3105,11 +3108,7 @@ class UnslothTrainer:
                     deduped.extend(all_codes[i : i + 7])
             all_codes = deduped
 
-            text_prompt = (
-                f"{example[speaker_col]}: {text}"
-                if has_source and example.get(speaker_col)
-                else text
-            )
+            text_prompt = text_with_speaker(text, example.get(speaker_col), self._name_speaker_zero)
             text_ids = tokenizer.encode(text_prompt, add_special_tokens = True)
             text_ids.append(END_OF_TEXT)
 
@@ -3250,10 +3249,8 @@ class UnslothTrainer:
                 [f"<|bicodec_semantic_{i}|>" for i in semantic_token_ids.squeeze().cpu().numpy()]
             )
 
-            text_content = (
-                f"{example[speaker_col]}: {text}"
-                if has_source and example.get(speaker_col)
-                else text
+            text_content = text_with_speaker(
+                text, example.get(speaker_col), self._name_speaker_zero
             )
 
             formatted = "".join(
@@ -4186,6 +4183,8 @@ class UnslothTrainer:
                         "FFmpeg libraries, and the soundfile fallback needs soundfile and "
                         "PyAV. Install an FFmpeg full-shared build, or install both."
                     )
+            if self._audio_type in ("snac", "bicodec"):
+                self._name_speaker_zero = has_speaker_besides_zero(dataset, custom_format_mapping)
             if self._audio_type == "csm":
                 processed = self._preprocess_csm_dataset(dataset, custom_format_mapping)
                 return (

@@ -791,6 +791,62 @@ def test_every_layer_of_a_chain_takes_the_short_way(stand_in, biased):
     assert U.SHIM_ROWS_STATS == {"mma": 0, "gemv": 0, "one": 96} and len(stand_in) == 96
 
 
+@pytest.fixture
+def matmul(stand_in, monkeypatch):
+    import bitsandbytes
+
+    if getattr(bitsandbytes, "__unsloth_shim__", False):
+        from bitsandbytes.autograd import _functions as F
+    else:
+        from unsloth.bnb_shim.bitsandbytes.autograd import _functions as F
+    monkeypatch.setattr(F, "_KERNELS", [U])
+    monkeypatch.setattr(F, "_is_rocm_torch", lambda torch: False)
+    return F
+
+
+_BEFORE = (torch.float32, torch.bfloat16, torch.float16)
+
+
+@pytest.mark.parametrize("bias_dtype", [None, torch.float16, torch.float32])
+def test_a_chain_takes_the_one_launch_whatever_dtype_its_weights_had(matmul, stand_in, bias_dtype):
+    layers = []
+    for n in range(12):
+        w, state = _nested_layer(128, 128)
+        state.dtype = _BEFORE[n % 3]
+        layers.append((w, state, None if bias_dtype is None else _on_card(128, dtype = bias_dtype)))
+    for rows in (1, 8, 40) * 2:
+        x = _on_card(rows, 1, 128)
+        for w, state, bias in layers:
+            x = matmul.matmul_4bit(x, w, state, bias = bias)
+            assert x.dtype is torch.float16 and x.shape == (rows, 1, 128)
+    assert U.SHIM_ROWS_STATS["one"] == len(stand_in) == 72
+
+
+@pytest.mark.parametrize("dtype", _BEFORE)
+@pytest.mark.parametrize("rows", [1, 8])
+def test_the_older_kernels_take_only_a_weight_of_the_same_dtype(matmul, monkeypatch, dtype, rows):
+    took = []
+    for name in ("fast_gemv", "_shim_rows_linear"):
+        monkeypatch.setattr(U, name, lambda X, *args, name = name: took.append(name) or X)
+    monkeypatch.setattr(U, "_TRITON_GEMV_EAGER", True)
+    x, (w, state) = _on_card(rows, 1, 128), _nested_layer(128, 128)
+    state.dtype = dtype
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: (9, 0))
+    same = dtype is x.dtype
+    assert (matmul._decode_rows(x, w, state, None) is not None) == same
+    assert took == (["fast_gemv" if rows == 1 else "_shim_rows_linear"] if same else [])
+
+
+def test_an_autocast_to_another_dtype_unpacks_the_weight(matmul, stand_in, monkeypatch):
+    w, state = _nested_layer(128, 128)
+    state.dtype = torch.float32
+    monkeypatch.setattr(torch, "is_autocast_enabled", lambda device_type: True)
+    for dtype in (torch.bfloat16, torch.float16):
+        monkeypatch.setattr(torch, "get_autocast_dtype", lambda device_type: dtype)
+        out = matmul._decode_rows(_on_card(8, 1, 128), w, state, None)
+        assert (out is not None) == (dtype is torch.float16) == bool(stand_in)
+
+
 def test_the_short_way_stops_when_anything_it_kept_has_changed(stand_in, monkeypatch):
     x, bias = _on_card(8, 1, 128), _on_card(128)
 

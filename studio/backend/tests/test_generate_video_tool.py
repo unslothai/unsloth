@@ -223,6 +223,20 @@ def test_timeout_leaves_the_job_running(tmp_path, backend, keepwarm, monkeypatch
     assert keepwarm == [("begin", gpu_arbiter.VIDEO), ("end", gpu_arbiter.VIDEO, True)]
 
 
+@pytest.mark.parametrize("text", [tool.STILL_RENDERING_MSG, tool.STILL_RENDERING_TEMPORARY_MSG])
+def test_clips_that_still_render_do_not_count_as_failures(text):
+    from core.inference.tool_loop_controller import ToolLoopController
+
+    schema = {"type": "function", "function": {"name": "generate_video", "parameters": {}}}
+    controller = ToolLoopController(tools = [schema])
+    for n in range(2):
+        controller.begin_batch()
+        arguments = json.dumps({"prompt": f"clip {n}"})
+        call = {"id": f"c{n}", "function": {"name": "generate_video", "arguments": arguments}}
+        controller.record_result(controller.prepare_call(call), text)
+    assert not controller.force_final_answer
+
+
 def test_the_cancel_event_stops_the_job(tmp_path, backend, keepwarm):
     backend.gate.clear()
     stop = threading.Event()

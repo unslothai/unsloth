@@ -2420,6 +2420,22 @@ html[data-chat-font] .aui-root {
 			pointer-events: none;
 		}
 	}
+	/* The Library holds thousands of cards: inheriting the lock would restyle them all, so a cover blocks them. */
+	:where(.modal-lock-apart) {
+		pointer-events: auto;
+	}
+	.modal-lock-cover {
+		position: fixed;
+		inset: 0;
+		z-index: 39;
+		pointer-events: none;
+		/* Else a press that moves a little selects the whole rest of the page in Firefox. */
+		user-select: none;
+	}
+	[data-modal-lock-region] .modal-lock-cover,
+	.modal-lock-cover[data-modal-lock-region] {
+		pointer-events: auto;
+	}
 	/* Side pane sets pointer-events: auto, so this own-layer cover blocks wheel and touch under modals. */
 	[data-modal-lock-region] .chat-artifact-pop-surface .side-pane-lock-cover::after,
 	[data-modal-lock-region].chat-artifact-pop-surface .side-pane-lock-cover::after {

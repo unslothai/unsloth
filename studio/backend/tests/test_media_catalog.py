@@ -251,11 +251,12 @@ def test_a_builder_failure_answers_503_without_its_text(client, monkeypatch):
 
 @pytest.mark.parametrize("torch_installed", [True, False])
 def test_every_listed_model_passes_the_check_of_its_load(selectable, monkeypatch, torch_installed):
-    from core.inference import diffusion, torch_free, video
+    from core.inference import diffusion, diffusion_engine_router, torch_free, video
     from core.inference.diffusion import DiffusionBackend
     from core.inference.video import VideoBackend
 
     # On a PC with an NVIDIA card and every library in place, no row may be refused.
+    monkeypatch.setattr(diffusion_engine_router, "native_binary_installed", lambda **_k: True)
     monkeypatch.setenv("UNSLOTH_H3_IMAGE_ALLOW_ANY_DEVICE", "1")
     monkeypatch.setattr(diffusion_families, "family_pipeline_available", lambda _fam: True)
     monkeypatch.setattr(diffusion, "assert_pipeline_class_available", lambda *_a, **_k: None)

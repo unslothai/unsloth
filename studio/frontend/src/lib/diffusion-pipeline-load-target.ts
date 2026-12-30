@@ -63,6 +63,13 @@ export function stagedDownloadRepoId(
   return largest?.repoId ?? fallback;
 }
 
+export function pinnedPipelinePath(
+  repoId: string,
+  opts: { kind?: string | null; displayRepoId?: string },
+): string | undefined {
+  return opts.kind === "pipeline" && opts.displayRepoId && opts.displayRepoId !== repoId ? repoId : undefined;
+}
+
 /** A pinned snapshot is already on disk, so only companions and a hosted denoiser download. */
 export function diffusionStagingEntries(
   entries: readonly {

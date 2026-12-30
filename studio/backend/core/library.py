@@ -579,9 +579,12 @@ def _media_details(record: dict) -> dict:
         **prompt_key(line),
         "draft": bool(record.get("draft")),
         "orderAt": record.get("order_at"),
-        "edited": source is not None,
+        "edited": source is not None or record.get("workflow") == "outpaint",
+        "hasOriginal": source is not None,
         "workflow": record.get("workflow"),
         "sourceId": (source or {}).get("id"),
+        "continuedFrom": record.get("continued_from"),
+        "joined": bool(record.get("joined_from")),
     }
 
 

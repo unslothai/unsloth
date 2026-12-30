@@ -52,8 +52,11 @@ export interface LibraryMedia {
   draft?: boolean;
   orderAt?: number | null;
   edited?: boolean;
+  hasOriginal?: boolean;
   workflow?: string | null;
   sourceId?: string | null;
+  continuedFrom?: string | null;
+  joined?: boolean;
 }
 
 export interface LibraryAudio {

@@ -98,13 +98,13 @@ import { createNavigationNonce } from "@/lib/navigation-nonce";
 import { copyToClipboardFrom } from "@/lib/copy-to-clipboard";
 import { isTauri } from "@/lib/api-base";
 import { useTauriRepairController } from "@/hooks/tauri-repair-context";
-import { useFullInstallOffered, useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
+import { useFullInstallBringsVideo, useFullInstallOffered, useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
 import { closeFullInstall, openFullInstall, useFullInstallPrompt } from "@/lib/full-install-prompt";
 import { SidebarUpdateButton } from "@/components/sidebar-update-button";
 import {
-  SidebarLimit,
-  useSidebarLimitShown,
-} from "@/features/token-limit/sidebar-limit";
+  SidebarUsage,
+  useSidebarUsageShown,
+} from "@/features/token-limit/sidebar-usage";
 import { useTauriUpdateController } from "@/hooks/tauri-update-context";
 import { useWebUpdateOffer } from "@/hooks/use-web-update-check";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
@@ -1404,7 +1404,7 @@ export function AppSidebar() {
     if (isMobile) setOpenMobile(false);
   };
   const updateVersion = webUpdate?.latestVersion ?? desktopUpdate?.info?.version;
-  const limitShown = useSidebarLimitShown();
+  const usageShown = useSidebarUsageShown();
   const updateButton = desktopUpdate?.updating
     ? { label: t("desktopUpdate.installing"), updating: true, onClick: () => undefined }
     : updateVersion
@@ -1441,16 +1441,19 @@ export function AppSidebar() {
   // chatOnly is a platform guess until /api/health answers; gate rows on a measured verdict.
   const capabilitiesUnknown = usePlatformStore((s) => s.capabilitiesUnknown());
   const fullInstallOffered = useFullInstallOffered();
-  const { open: fullInstallOpen, openAfter: openAfterFullInstall } = useFullInstallPrompt();
+  const { open: fullInstallOpen, openAfter: openAfterFullInstall, model: pyTorchModel } = useFullInstallPrompt();
+  // A Mac whose training is blocked still gets PyTorch for a picked image or video model.
+  const videoInstall = useFullInstallBringsVideo();
+  const askedInstall = fullInstall ?? (pyTorchModel ? videoInstall : null);
   useEffect(() => {
     useFullInstallPrompt.setState({ offerable: fullInstallOffered });
   }, [fullInstallOffered]);
   // Asked for before the hardware was looked at: find out first, then ask or drop it.
   useEffect(() => {
-    if (!fullInstallOpen || fullInstall) return;
+    if (!fullInstallOpen || askedInstall) return;
     if (capabilitiesUnknown) void fetchDeviceType({ detectHardware: true }).catch(() => undefined);
     else closeFullInstall();
-  }, [fullInstallOpen, fullInstall, capabilitiesUnknown]);
+  }, [fullInstallOpen, askedInstall, capabilitiesUnknown]);
   const chatOnlyMeasured = chatOnly && !capabilitiesUnknown;
   const trainBlocked = trainUnavailable && !capabilitiesUnknown;
   const trainDisabledHint: string | undefined = !trainBlocked
@@ -7203,7 +7206,7 @@ export function AppSidebar() {
             }}
           />
           <SidebarMenuItem>
-            <SidebarLimit />
+            <SidebarUsage />
             <NonModalDropdownMenu
               side="top"
               align="center"
@@ -7219,7 +7222,7 @@ export function AppSidebar() {
                     updateButton
                       ? "pr-[calc(85px*var(--ui-space-scale,1))]"
                       : "pr-[calc(45px*var(--ui-space-scale,1))]",
-                    limitShown &&
+                    usageShown &&
                       (updateButton
                         ? "pr-[calc(119px*var(--ui-space-scale,1))]"
                         : "pr-[calc(79px*var(--ui-space-scale,1))]"),
@@ -7383,7 +7386,7 @@ export function AppSidebar() {
                 {...updateButton}
                 className={cn(
                   "absolute right-[calc(8px+42px*var(--ui-space-scale,1))] top-1/2 -translate-y-1/2 group-data-[collapsible=icon]:hidden",
-                  limitShown && "right-[calc(8px+72px*var(--ui-space-scale,1))]",
+                  usageShown && "right-[calc(8px+72px*var(--ui-space-scale,1))]",
                 )}
               />
             )}
@@ -7406,13 +7409,14 @@ export function AppSidebar() {
     </Sidebar>
     </TooltipProvider>
     <ChatSearchDialog />
-    {fullInstall && (
+    {askedInstall && (
       <FullInstallDialog
         open={fullInstallOpen}
+        model={pyTorchModel}
         onOpenChange={(open) => {
           if (!open) closeFullInstall();
         }}
-        onConfirm={() => void fullInstall.upgradeToFull(openAfterFullInstall)}
+        onConfirm={() => void askedInstall.upgradeToFull(openAfterFullInstall)}
       />
     )}
     {!isTauri && (
