@@ -176,6 +176,7 @@ def _read_processes(psutil: Any) -> tuple[Optional[list[_Process]], Optional[flo
 
 def read_counters(*, with_processes: bool = False) -> _Sample:
     import psutil
+
     processes, started_at = _read_processes(psutil) if with_processes else (None, None)
     package = cpu_telemetry()
     return _Sample(
