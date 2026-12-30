@@ -858,7 +858,7 @@ test("a direct save retires a failed migration before the next refresh or backgr
   }
 });
 
-for (const update of ["save", "storage", "refresh", "migration", "partial", "late save"] as const) {
+for (const update of ["save", "storage", "refresh", "migration", "partial", "late save", "revert"] as const) {
   test(`a delayed prompt response cannot undo ${update}`, async () => {
     freshBrowser();
     account = { ...empty, globalSystemPrompt: updated };
@@ -882,15 +882,19 @@ for (const update of ["save", "storage", "refresh", "migration", "partial", "lat
       await gate;
       return Response.json({ ...empty, globalSystemPrompt: local ? null : original });
     };
-    const late = update === "late save";
+    const late = update === "late save" || update === "revert";
+    if (update === "revert") useGlobalSystemPromptStore.setState(updated);
     const saving = late ? saveGlobalPrompt(original, { ...original, systemPrompt: "" }) : null;
     const stop = late ? () => {} : startClientPreferencesSync();
     try {
       if (update === "save") await saveGlobalPrompt(updated, original);
-      else if (update === "storage" || late) {
+      else if (update === "storage" || update === "late save") {
         store.set(GLOBAL_SYSTEM_PROMPT_KEY, JSON.stringify({ state: updated, version: 0 }));
         fireWindowEvent("storage", { key: GLOBAL_SYSTEM_PROMPT_KEY });
-      } else await refreshGlobalPrompt();
+      } else {
+        if (late) await elapse(1);
+        await refreshGlobalPrompt();
+      }
       release();
       await saving;
       await settle();
