@@ -535,9 +535,7 @@ def moe_with_adapters(kind, **lora):
 
 @pytest.mark.parametrize("kind", EXPERTS)
 def test_a_moe_with_lora_on_its_experts_answers_for_every_adapter(split, monkeypatch, kind):
-    monkeypatch.setattr(
-        _mixed_adapters, "_most_adapters", lambda *args: 1
-    )  # a mixed batch is faster
+    monkeypatch.setattr(_mixed_adapters, "_most_adapters", lambda *args: 1)
     model, names = moe_with_adapters(kind)
     if not _mixed_adapters._routed_lora(model):
         pytest.skip("our LoRA does not reach these experts on this transformers")

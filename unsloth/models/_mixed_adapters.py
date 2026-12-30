@@ -138,7 +138,6 @@ def _routed_lora(model):
     from peft.tuners.lora import LoraLayer
     return any(
         isinstance(module, LoraLayer)
-        # Fused experts are wrapped parameters; others are layers in a list of experts.
         and (type(module).__name__ == "ParamWrapper" or "experts" in name.split("."))
         for name, module in model.named_modules()
     )
@@ -344,7 +343,7 @@ def _generate_per_adapter(generate):
                 try:
                     return generate(self, *args, **kwargs)
                 except ValueError as error:
-                    # Some shared experts and routers see tokens instead of rows too: only a forward finds out.
+                    # Some shared experts and routers see tokens, not rows: only a forward finds out.
                     if not any(text in str(error) for text in _PEFT_REFUSALS):
                         raise
                     # Older transformers keep a static cache, and fail on one that only some layers began.
