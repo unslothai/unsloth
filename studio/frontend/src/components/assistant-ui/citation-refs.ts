@@ -229,7 +229,7 @@ function contradicts(
 const MIN_TERMS = 3;
 const MIN_SHARE = 0.7;
 const QUANTITY = /^\p{N}/u;
-const REFERS_BACK = /(?<!\p{L})(?:its?|this|they|these|their|same)(?!\p{L})/iu;
+const REFERS_BACK = /(?<!\p{L})(?:its?|this|they|these|their|same|after|then)(?!\p{L})/iu;
 
 /** "Basic costs $25. Family costs $45." does not say that Basic costs $45. */
 function givesAnotherNumber(
@@ -257,8 +257,9 @@ function givesAnotherNumber(
     // A heading or "Price: $45" shares no words, so it names no rival.
     const shared = lead.filter((term) => found.has(term));
     if (!shared.length || shared.some((term) => !other.found.has(term))) return true;
-    const said = [...found];
-    const named = said.slice(0, Math.max(...shared.map((term) => said.indexOf(term))));
+    const clause = sentence.split(/[,;:]\s/).find((part) => terms(part).includes(number!));
+    const said = terms(clause ?? sentence);
+    const named = said.slice(0, Math.max(0, ...shared.map((term) => said.indexOf(term))));
     return named.every((term) => wanted.includes(term));
   });
 }
