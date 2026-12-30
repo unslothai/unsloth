@@ -512,8 +512,7 @@ function LibraryView({
     const folder = destination
       ? (folderById.get(destination)?.name ?? t("library.toast.folderFallback"))
       : null;
-    // All lists files alongside their folders. Moving a selected ancestor
-    // already moves the file, so a second update would pull it out.
+    // Contents move with their folder; updating them too would pull them out of it.
     const movingFolders = new Set<string>();
     for (const target of targets) {
       if (target.kind === "folder") movingFolders.add(target.folder.id);

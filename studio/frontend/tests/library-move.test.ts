@@ -14,6 +14,8 @@ test("moving folders with their contents keeps the files under their original pa
     { id: "invoices", parentId: null },
     { id: "travel", parentId: null },
     { id: "train", parentId: "travel" },
+    { id: "notes", parentId: null },
+    { id: "paid", parentId: "invoices" },
   ];
   const updates: string[] = [];
   const move = vm.runInNewContext(
@@ -29,11 +31,11 @@ test("moving folders with their contents keeps the files under their original pa
   const file = (id: string, folderId: string | null) => ({ kind: "item", item: { id, folderId } });
   const ticket = file("ticket", "train");
   await move([
-    ticket, file("bill", "invoices"), file("loose", null),
-    ...folders.slice(0, 2).map((folder) => ({ kind: "folder", folder })),
+    ticket, file("bill", "paid"), file("loose", null), file("memo", "notes"),
+    ...folders.slice(0, 3).map((folder) => ({ kind: "folder", folder })),
     file("hotel", "travel"),
   ], "archive");
-  assert.deepEqual(updates, ["loose:archive", "invoices:archive", "travel:archive"]);
+  assert.deepEqual(updates, ["loose:archive", "memo:archive", "invoices:archive", "travel:archive"]);
 
   updates.length = 0;
   await move([ticket], null);
