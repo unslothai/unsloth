@@ -1087,8 +1087,8 @@ def test_every_path_votes_once(monkeypatch, ranks):
     """A rank that votes less often than the others leaves them waiting."""
     model = _sharded_model()
     assert patch_hybrid_linear_attention_varlen(model) is True
-    assert patch_hybrid_linear_attention_varlen(model) is True  # already installed
-    assert ranks.votes == [False, False]
+    assert patch_hybrid_linear_attention_varlen(model) is True  # installed on every rank: no vote
+    assert ranks.votes == [False]
 
     ranks.votes.clear()
     assert patch_hybrid_linear_attention_varlen(_sharded_model(scan = scan_leaky)) is False

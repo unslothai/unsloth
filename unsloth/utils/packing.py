@@ -2658,7 +2658,10 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
     """Feed seq_idx / cu_seqlens to hybrid mixers; True when packing is active. Fail-closed, idempotent.
 
     After FSDP2 sharded loading every rank must call this: one that cannot pack makes all of them pad."""
-    if not any(_holds_fsdp2_shard(m) for m in model.modules()):
+    # Direct packed calls ask again before every forward: once installed, no scan and no vote.
+    if getattr(model, "_unsloth_varlen_forward_wrapped", False) or not any(
+        _holds_fsdp2_shard(m) for m in model.modules()
+    ):
         return _patch_hybrid_varlen(model, lambda reason: reason)
     from ..models._jit_checkpoint import _any_rank, _world
 
