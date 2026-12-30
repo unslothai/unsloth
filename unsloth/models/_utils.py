@@ -3914,6 +3914,30 @@ def _trusted_remote_code_commit(
     return resolved or ""
 
 
+# Transformers 5.4.0 to 5.5.4 saved Qwen3.5 / 3.6 with its parts under language_model. Other versions, and Unsloth's
+# loader on those too, find no vision tower there and start it at random. Every further save added one more level.
+_NESTED_QWEN3_5_KEY_MAPPING = {
+    r"^model\.(?:language_model\.)+visual\.": "model.visual.",
+    r"^model\.language_model\.(?:language_model\.)+": "model.language_model.",
+}
+
+
+def _nested_qwen3_5_key_mapping(config, model_name, **where):
+    """Renames for a checkpoint with these names, else None: a key_mapping rules out the sharded 4-bit loader."""
+    if getattr(config, "model_type", None) not in ("qwen3_5", "qwen3_5_moe"):
+        return None
+    # Unsloth before December 2026 kept the names in a merge and wrote its own version: a local folder is always read.
+    version = str(getattr(config, "transformers_version", None) or "")
+    if not os.path.isdir(str(model_name)) and not version.startswith(("5.4.", "5.5.")):
+        return None
+    names = _checkpoint_weight_names(model_name, **where)
+    if not any(
+        re.match(pattern, name) for name in names or () for pattern in _NESTED_QWEN3_5_KEY_MAPPING
+    ):
+        return None
+    return dict(_NESTED_QWEN3_5_KEY_MAPPING)
+
+
 def _merge_key_mapping(kwargs, mapping):
     user_mapping = kwargs.get("key_mapping", None)
     kwargs["key_mapping"] = {**mapping, **user_mapping} if user_mapping else mapping
