@@ -157,6 +157,43 @@ def test_account_counts_only_the_delivered_report(
     check_usage()
 
 
+@pytest.mark.parametrize(
+    ("synthesis_text", "recovery_text", "recovery_finish", "counted"),
+    [
+        (FIRST_DRAFT, SHORTER_DRAFT, "length", [10]),
+        (FIRST_DRAFT, SHORTER_DRAFT, "stop", [1003]),
+        ("", "", "stop", [1003, 10]),
+    ],
+    ids = ["first draft kept", "recovery kept", "neither usable"],
+)
+def test_a_report_call_that_was_not_delivered_is_still_counted(
+    research_home, monkeypatch, synthesis_text, recovery_text, recovery_finish, counted
+):
+    from storage import api_usage_db
+
+    receipts = []
+    monkeypatch.setattr(api_usage_db, "enqueue_api_usage", receipts.append)
+    first = {"prompt_tokens": 998, "completion_tokens": 5, "cached_tokens": 600}
+    try:
+        _run_synthesis(
+            monkeypatch,
+            synthesis = (synthesis_text, "", "length", first),
+            recovery = (
+                recovery_text,
+                "",
+                recovery_finish,
+                {"prompt_tokens": 8, "completion_tokens": 2},
+            ),
+        )
+    except ValueError:
+        assert not synthesis_text
+    assert sorted(r.total_tokens for r in receipts) == sorted(counted)
+    assert {(r.model, r.origin) for r in receipts} == {("local-model", "app")}
+    assert [r.cached_tokens for r in receipts if r.total_tokens == 1003] == [600] * (
+        1003 in counted
+    )
+
+
 def test_an_empty_recovery_does_not_discard_the_report_it_was_rescuing(research_home, monkeypatch):
     finished = _run_synthesis(
         monkeypatch,

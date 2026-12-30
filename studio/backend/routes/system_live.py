@@ -171,9 +171,9 @@ def _read_processes(psutil: Any) -> tuple[Optional[list[_Process]], Optional[flo
     return rows, started_at
 
 
-def _take_sample() -> _Sample:
+def read_counters(*, with_processes: bool = False) -> _Sample:
     import psutil
-    processes, started_at = _read_processes(psutil)
+    processes, started_at = _read_processes(psutil) if with_processes else (None, None)
     return _Sample(
         at = time.monotonic(),
         cores = _read_cores(psutil),
@@ -183,6 +183,10 @@ def _take_sample() -> _Sample:
         cpu_temperature_c = _cached_cpu_temperature(),
         started_at = started_at,
     )
+
+
+def _take_sample() -> _Sample:
+    return read_counters(with_processes = True)
 
 
 def _rate(now: Optional[int], before: Optional[int], seconds: float) -> Optional[float]:
