@@ -8634,7 +8634,7 @@ def _kept_outputs_step(trainer, inputs):
 
         swap = _live_swap(getattr(trainer, "model", None))
         swap = swap if getattr(swap, "blocks", None) else None
-        packed = swap is None and _trains_packed_gguf(trainer.model)
+        packed = swap is None and _trains_packed_gguf(trainer.model) and _decodes_packed(trainer)
         if packed:
             # With every layer on the card the copies of a packed model's outputs have the link for themselves.
             swap = trainer.model
@@ -8667,7 +8667,7 @@ def _kept_outputs_step(trainer, inputs):
         if on and not _KEPT_OUTPUTS_KIND["windows"] and _trains_packed_gguf(trainer.model):
             on = _packed_step_keeps(kept, state, phase)
         if phase == "plain" and state.phase == "fill" and not any(state.layer.values()):
-            # Nothing to keep, as with an int8 base: over, before the trial frees the page-locked RAM others use.
+            # Nothing to keep: over, before the trial frees the page-locked RAM that others use.
             state.phase, on = "off", False
         return on
     except Exception:
@@ -8712,6 +8712,29 @@ def _trains_packed_gguf(model):
             for m in model.modules()
         )
     return known
+
+
+def _decodes_packed(trainer):
+    """Whether training decodes enough packed weights for kept outputs to save time. Linears that run in int8 decode
+    none, and the one or two left out of int8 for accuracy are too few."""
+    seen, answer = trainer.__dict__.get("_unsloth_decodes_packed", (0, False))
+    if seen < 2:  # the first step may still switch the base to int8 or back
+        from .gguf_packed import UnslothGGUFLinear
+
+        decoded = whole = 0
+        for name, m in trainer.model.named_modules():
+            if isinstance(m, UnslothGGUFLinear):
+                if re.search(r"\.\d+\.", f"{name}."):  # not the head, which no checkpoint replays
+                    n = m.out_features * m.in_features
+                    whole += n
+                    decoded += n * (m.__dict__.get("_unsloth_gguf_int8_ok") is not True)
+                continue
+            for p in m._parameters.values():
+                if getattr(p, "packed_format", None) == "gguf":
+                    whole, decoded = whole + p.numel(), decoded + p.numel()
+        answer = decoded > 0.05 * whole
+        trainer.__dict__["_unsloth_decodes_packed"] = (seen + 1, answer)
+    return answer
 
 
 def _unsloth_model_parallel_marker(model, flag):

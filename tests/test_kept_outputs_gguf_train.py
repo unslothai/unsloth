@@ -341,7 +341,6 @@ def test_other_calls_keep_their_path(monkeypatch):
 
 @pytest.mark.parametrize("offloaded", [False, True])
 def test_a_trial_with_nothing_to_keep_leaves_the_page_locked_ram(monkeypatch, offloaded):
-    # As with an int8 base, whose linears decode no weight.
     from unsloth.models import _decode_promote
 
     freed, now, begin = [], [0.0], KO.step_begin
@@ -356,7 +355,9 @@ def test_a_trial_with_nothing_to_keep_leaves_the_page_locked_ram(monkeypatch, of
     monkeypatch.setattr(_utils, "_KEPT_OUTPUTS_SWAP", [lambda: None])
     KO.reset_kept_outputs()
     model = torch.nn.Linear(2, 2)
-    model.__dict__["_unsloth_trains_packed_gguf"] = not offloaded
+    if not offloaded:
+        model.frozen = torch.nn.Parameter(torch.zeros(8), requires_grad = False)
+        model.frozen.packed_format = "gguf"
     trainer, phases, keeps = types.SimpleNamespace(model = model, args = None), [], []
     for i in range(12):
         keeps.append(_utils._kept_outputs_step(trainer, {"input_ids": torch.zeros(1, 8)}))
@@ -367,4 +368,49 @@ def test_a_trial_with_nothing_to_keep_leaves_the_page_locked_ram(monkeypatch, of
         now[0] += 1.0
     assert "plain" in phases and phases[-1] == "off" and "fill" not in phases and not freed
     assert offloaded or keeps == [True] * 3 + [False] * 9
+    KO.reset_kept_outputs()
+
+
+def test_no_trial_for_a_packed_model_that_runs_in_int8(monkeypatch):
+    from unsloth.kernels import gguf_reference as ref
+
+    monkeypatch.setattr(KO, "LINEARS", [False])
+    monkeypatch.setattr(KO, "measured_platform", lambda: True)
+    monkeypatch.setenv("UNSLOTH_GC_KEEP_OUTPUTS", "auto")
+    monkeypatch.setattr(_utils, "_KEPT_OUTPUTS_KIND", {"windows": False, "others": []})
+    monkeypatch.setattr(_utils, "_KEPT_OUTPUTS_SWAP", [lambda: None])
+    t = ref.GGML_TYPE_IDS["Q8_0"]
+    elems, size = ref.GGML_BLOCK[t]
+
+    def linear(int8):
+        m = gp.UnslothGGUFLinear.from_packed(
+            torch.zeros(64, 64 // elems * size, dtype = torch.uint8),
+            t,
+            64,
+            64,
+            compute_dtype = torch.float32,
+        )
+        m.__dict__["_unsloth_gguf_int8_ok"] = int8
+        return m
+
+    def steps(model, settles = None):
+        KO.reset_kept_outputs()
+        trainer = types.SimpleNamespace(model = model, args = None)
+        for i in range(4):
+            _utils._kept_outputs_step(trainer, {"input_ids": torch.zeros(1, 8)})
+            if i == 0 and settles is not None:  # after the trial's hook, as the trainer does
+                for m in model.layers:
+                    m.__dict__["_unsloth_gguf_int8_ok"] = settles
+        return KO._STATE.steps
+
+    def model(int8):
+        m = torch.nn.Module()
+        # One linear stays out of int8 for accuracy, and the head is never replayed.
+        m.layers = torch.nn.ModuleList([linear(int8) for _ in range(30)] + [linear(False)])
+        m.lm_head = linear(False)
+        return m
+
+    assert steps(model(True)) == 0
+    assert steps(model(False)) == 4
+    assert steps(model(False), settles = True) == 0
     KO.reset_kept_outputs()
