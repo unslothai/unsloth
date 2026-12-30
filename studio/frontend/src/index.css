@@ -5195,7 +5195,7 @@ html[data-chat-font] .aui-root {
 		display: table-row;
 	}
 
-	.aui-timeline > li + li {
+	.aui-timeline > li:not(:first-child) {
 		border-top: calc(0.85rem * var(--ui-space-scale, 1)) solid transparent;
 	}
 
@@ -5258,7 +5258,7 @@ html[data-chat-font] .aui-root {
 	}
 
 	@media (forced-colors: active) {
-		.aui-timeline > li + li {
+		.aui-timeline > li:not(:first-child) {
 			border-top-color: Canvas;
 		}
 		.aui-timeline .aui-timeline-date::before,
