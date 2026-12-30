@@ -10753,8 +10753,10 @@ def _fake_flash_backward(fake_mode, func, grad_out, query, key, value, *args, **
     if key.device.type != "cuda" or not _flash_backward_dv_follows_key(key.device):
         return NotImplemented
     import torch
+
+    # Kernel order (batch, tokens, heads, dim), as unsloth_zoo's rule for a repeated key head plans it.
     with fake_mode:
-        return torch.empty_like(query), torch.empty_like(key), torch.empty_like(key)
+        return tuple(torch.empty_like(t.transpose(1, 2)).transpose(1, 2) for t in (query, key, key))
 
 
 def fix_rocm_flash_backward_layout():

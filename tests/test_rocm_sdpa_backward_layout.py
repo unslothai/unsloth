@@ -93,6 +93,19 @@ def test_the_issue_strides(monkeypatch, registry):
     assert _planned_strides(layouts)[0][2] == (95232, 23808, 256, 1)
 
 
+def test_a_repeated_key_head_keeps_the_kernels_order(monkeypatch, registry):
+    """One key / value head repeated for every query head (Gemma 4 E2B): plain empty_like gives heads before tokens."""
+    _install(monkeypatch)
+    monkeypatch.setattr(fixes, "_flash_backward_dv_follows_key", lambda device: True)
+    FakeTensorMode.cache_clear()
+    with FakeTensorMode() as mode:
+        q = FakeTensor(mode, torch.empty(2, 8, 3, 4, device = "meta"), torch.device("cuda:0"))
+        k = FakeTensor(mode, torch.empty(2, 1, 3, 4, device = "meta"), torch.device("cuda:0"))
+        k = k.expand(2, 8, 3, 4)
+        _, dk, dv = OP(q, q, k, k, q, q, None, None, 3, 3, 0.0, True, q, q)
+    assert dk.stride() == dv.stride() == (96, 4, 32, 1)
+
+
 @pytest.mark.parametrize(
     "version, rocm, installed",
     [
