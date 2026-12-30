@@ -8121,8 +8121,36 @@ def _pagefile_drive_reserve_mib(disk_total_mib: int) -> int:
     return max(10 * 1024, min(20 * 1024, disk_total_mib // 10))
 
 
-# Windows makes a managed page file larger while about 1 GB of commit is still free (measured on Windows Server 2025).
+# Since Windows 11 24H2 a managed page file grows when about 256 MiB of commit are left (measured on Server 2025), kept with a margin.
 _WINDOWS_PAGEFILE_GROWS_AHEAD_MIB = 1024
+_WINDOWS_11_24H2_BUILD = 26100
+
+
+def _windows_build() -> int:
+    version = getattr(sys, "getwindowsversion", None)
+    return int(version().build) if version is not None else _WINDOWS_11_24H2_BUILD
+
+
+def _windows_commit_limit_mib() -> int:
+    from utils import host_memory
+    try:
+        reading = host_memory.windows_commit_mib()
+    except Exception:  # noqa: BLE001
+        return 0
+    return int(reading[1]) if reading else 0
+
+
+def _pagefile_grows_ahead_mib(growth_mib: int = 0) -> int:
+    """Commit still free when Windows makes a managed page file larger, once it has grown by growth_mib.
+
+    Before Windows 11 24H2 a tenth of the commit limit (measured on Server 2022):
+    https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/introduction-to-the-page-file"""
+    if _windows_build() >= _WINDOWS_11_24H2_BUILD:
+        return _WINDOWS_PAGEFILE_GROWS_AHEAD_MIB
+    limit = _windows_commit_limit_mib()
+    return max(_WINDOWS_PAGEFILE_GROWS_AHEAD_MIB, (limit + growth_mib) // 10 if limit else 0)
+
+
 # Saved chats may make the page file larger by one chat of the whole context, at most by this.
 _SAVED_CHATS_PAGEFILE_MIB = 2048
 
@@ -38570,6 +38598,13 @@ class LlamaCppBackend:
         if not held and not own_cache_ram:
             return cmd, []
         allowed = room - held
+        free = room - pagefile.growth_mib
+        # An older Windows makes the page file larger well before the memory is used up.
+        early = held > 0 and _windows_build() < _WINDOWS_11_24H2_BUILD
+        if early:
+            grown = pagefile.growth_mib - held
+            allowed = free - _pagefile_grows_ahead_mib()
+            allowed = max(allowed, free + grown - _pagefile_grows_ahead_mib(grown))
         sidecars = (
             _extra_args_mtp_draft_path(cmd, env = env),
             _last_flag_value(cmd, frozenset({"--mmproj", "-mm"})),
@@ -38689,7 +38724,7 @@ class LlamaCppBackend:
             # Without the reserve of the drive that chat would fit.
             short = one_chat - left if held and left + held >= one_chat <= chats else 0
             if pagefile.growth_mib:
-                spare = room - pagefile.growth_mib - _WINDOWS_PAGEFILE_GROWS_AHEAD_MIB
+                spare = free - _pagefile_grows_ahead_mib()
                 left = max(spare - fixed - lock, min(left, one_chat))
             if short > 0 and not notices and fixed + lock <= allowed:
                 drive = pagefile.short_drive or "C:"
@@ -38717,7 +38752,7 @@ class LlamaCppBackend:
                     chats,
                 )
         if held and fixed + lock > allowed:
-            grows = fixed + lock - (room - pagefile.growth_mib)
+            grows = fixed + lock - free + (_pagefile_grows_ahead_mib() if early else 0)
             notices.append(
                 f"Windows will make its page file about {math.ceil(grows / 1024)} GB larger for this "
                 "model, and its drive has little free space left."

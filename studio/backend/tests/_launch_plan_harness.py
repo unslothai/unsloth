@@ -2386,6 +2386,9 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._windows_pagefile_state = lambda: L._WindowsPagefile(
             "system" if growth else "none", growth, False, held, "C:", below
         )
+    build = PROFILES[cell["profile"]].get("windows_build")
+    if build is not None:
+        L._windows_build = lambda: build
     wddm = PROFILES[cell["profile"]].get("wddm")
     if wddm:
         import utils.hardware.hardware as hw

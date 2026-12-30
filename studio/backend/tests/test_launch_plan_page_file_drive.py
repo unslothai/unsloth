@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import sys
 from pathlib import Path
@@ -414,3 +415,38 @@ def test_an_unreadable_commit_limit_leaves_the_launch(monkeypatch):
     monkeypatch.setattr(L, "_windows_host_commit_headroom_mib", lambda: None)
     cmd = ["llama-server", "--cache-ram", "8192"]
     assert backend._spare_page_file_drive(cmd, [], {}, own_cache_ram = True) == (cmd, [])
+
+
+def test_when_windows_makes_the_page_file_larger(monkeypatch):
+    """Measured: 1,932 / 2,049 / 2,148 MiB left of 19,322 / 20,355 / 21,398 on Server 2022, about 260 on Server 2025."""
+    from core.inference import llama_cpp as L
+
+    monkeypatch.setattr(L, "_windows_commit_limit_mib", lambda: 19322)
+    for build, now, later in ((19045, 1932, 2139), (22631, 1932, 2139), (26100, 1024, 1024)):
+        monkeypatch.setattr(L, "_windows_build", lambda build = build: build)
+        assert L._pagefile_grows_ahead_mib() == now
+        assert L._pagefile_grows_ahead_mib(2076) == later
+    monkeypatch.setattr(L, "_windows_build", lambda: 19045)
+    monkeypatch.setattr(L, "_windows_commit_limit_mib", lambda: 0)
+    assert L._pagefile_grows_ahead_mib(9000) == 1024
+
+
+@pytest.mark.parametrize("card_mib", [9000, 14300])
+@pytest.mark.parametrize("free_gb", [15, 22, 26, 200])
+def test_an_older_windows_leaves_the_same_free_space(monkeypatch, card_mib, free_gb):
+    from core.inference import llama_cpp as L
+
+    total = RAM + PAGE_FILE
+    monkeypatch.setattr(L, "_windows_commit_limit_mib", lambda: total)
+    page_file = _page_file(free_gb)
+    new, _notices = _step(monkeypatch, page_file, card_mib = card_mib)
+    monkeypatch.setattr(L, "_windows_build", lambda: 19045)
+    old, notices = _step(monkeypatch, page_file, card_mib = card_mib)
+    assert old <= new
+    # Windows keeps a tenth of the limit free, so the page file grows by what is missing to that.
+    used = OTHERS + card_mib + L._WINDOWS_SERVER_COMMIT_MIB + old
+    grown = max(0, math.ceil((used - 0.9 * total) / 0.9)) if used > 0.9 * total else 0
+    keeps = grown <= page_file.growth_mib - page_file.held_back_mib + 1
+    assert keeps or old == 0 and any(LINE in note for note in notices)
+    # With room on the drive one chat stays.
+    assert free_gb < 200 or old >= 2048
