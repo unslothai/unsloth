@@ -1751,8 +1751,7 @@ def _hf_static_varlen(layer, hidden_states, kwargs):
     if _CUDAGRAPH_MODE != "on" and is_rocm_torch(torch):
         return kwargs
     module = sys.modules.get(_PACKED_MODULE)
-    static = getattr(module, "block_varlen_static", None)
-    if static is None or getattr(module, "BLOCK_VARLEN_KWARG", None) != _HF_VARLEN_KWARG:
+    if getattr(module, "BLOCK_VARLEN_KWARG", None) != _HF_VARLEN_KWARG:
         return kwargs
     try:
         varlen = module.block_varlen_kwargs(layer, hidden_states, kwargs)
@@ -1760,12 +1759,12 @@ def _hf_static_varlen(layer, hidden_states, kwargs):
         return kwargs
     if varlen is None:
         return kwargs
-    if not static(varlen) or any(
+    if not isinstance(varlen, tuple) or any(
         getattr(layer, name, None) is not None for name in ("linear_attn", "mamba", "mixer")
     ):
         # What _run would add: joined here once instead of looked up again per call.
         return {**kwargs, _HF_VARLEN_KWARG: varlen}
-    # Only flash attention reads these per-layout kwargs; this layer's sdpa / flex reads the static varlen inputs.
+    # Only flash attention reads these; kept on some rows only, they make dynamo compile every layer kind again.
     out = {k: v for k, v in kwargs.items() if k not in _HF_FLASH_KWARGS}
     out[_HF_VARLEN_KWARG] = varlen
     return out
@@ -6854,6 +6853,13 @@ def _rocm_math_stays_eager(layer, hidden_states):
     return refused(hidden_states.device.index, batch * heads * length * length)
 
 
+_SOFTCAP_DROPOUT_CAUSE = "Gemma 2 attention dropout runs uncompiled"
+
+
+def _softcap_dropout_stays_eager(layer):
+    return bool(getattr(getattr(layer, "self_attn", None), "attention_dropout", None))
+
+
 def _without_deprecated_names(fn):
     """transformers' deprecate_kwarg decorators share one code object: one layer's graph break makes Dynamo skip all"""
     renamed = {}
@@ -6912,6 +6918,7 @@ def _wrap(
     original, renamed = _without_deprecated_names(original)
     # Host-read packed lengths / PrefixGrouper segments stay stock.
     unsloth_forward = getattr(original, "__module__", "").startswith("unsloth.models.")
+    softcaps = unsloth_forward and cls.__name__ == "Gemma2DecoderLayer"
     try:
         takes_kwargs = any(
             p.kind is inspect.Parameter.VAR_KEYWORD
@@ -7410,6 +7417,15 @@ def _wrap(
             and _rocm_math_stays_eager(self, hidden_states)
         ):
             _count_layer(self, "skipped", _ROCM_MATH_CAUSE)
+            return original(self, hidden_states, *args, **kwargs)
+        if (
+            softcaps
+            and self.training
+            and mode != _OFF
+            and not tracing
+            and _softcap_dropout_stays_eager(self)
+        ):
+            _count_layer(self, "skipped", _SOFTCAP_DROPOUT_CAUSE)
             return original(self, hidden_states, *args, **kwargs)
         # Training only: eval logits stay bit-equal to transformers.
         stock = (
