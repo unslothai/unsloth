@@ -15,6 +15,7 @@ import pytest
 
 from hub.routes import inventory
 from hub.services.models import local_model_actions, local_model_files
+from hub.utils import host_paths
 from utils import account_context
 from utils.paths import storage_roots
 
@@ -103,6 +104,7 @@ def test_own_files_and_folders_are_named_three_at_most(outputs):
     assert _ask(run) == ([("my-data", 2), ("notes.txt", None), ("samples/mine.docx", None)], 4)
     export = _write(Path(storage_roots.exports_root()) / "run/ck", SAVED + own[:1])
     assert _ask(export) == ([("notes.txt", None)], 1)
+    assert _ask(host_paths.cache_reference(str(export))) == _ask(export)
 
 
 @pytest.mark.parametrize("name", ["unsloth_notes.txt", "unsloth_data.csv", "my imatrix notes.md"])
