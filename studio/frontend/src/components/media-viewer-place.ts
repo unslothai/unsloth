@@ -10,6 +10,7 @@ export const ViewerEditPrompt = createContext<RefObject<string | null> | null>(
 export interface MediaViewerPlace {
   side: number;
   rail: number;
+  arrow: number;
   bar: { left: number; width: number; bottom: number };
 }
 

@@ -527,7 +527,7 @@ export function MediaViewer({
                     icon={ArrowRight02Icon}
                     onClick={gallery.onNext}
                     className={place ? undefined : "right-3"}
-                    style={place ? { right: place.rail + (rail ? 80 : 0) } : undefined}
+                    style={place ? { right: rail ? place.arrow : place.rail } : undefined}
                   />
                 ) : null}
               </>

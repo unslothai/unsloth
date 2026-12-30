@@ -211,9 +211,13 @@ test("the page keeps room for one line of prompt, whatever is written; thumbnail
 test("an opened picture, its prompt and its thumbnails go by the window, not by the page beside the settings", () => {
   const at = viewerPlace(1920);
   assert.deepEqual(at?.bar, { left: 550, width: 820, bottom: 16 });
-  assert.deepEqual([at?.side, at?.rail], [166, 18]);
+  assert.deepEqual([at?.side, at?.rail, at?.arrow], [166, 18, 98]);
   const small = viewerPlace(800)!;
   assert.equal(small.bar.left + small.bar.width / 2, 400);
   assert.ok(small.bar.left + small.bar.width <= 800 - small.rail - 80, "the prompt ends before the thumbnails");
   assert.equal(viewerPlace(390), null);
+  assert.equal(viewerPlace(600, 0.8), null, "a phone's thumbnails are a strip below at any interface size");
+  assert.ok(viewerPlace(640, 0.8));
+  const large = viewerPlace(1920, 4 / 3)!;
+  assert.ok(large.arrow >= large.rail + 80 * (4 / 3) - 1, "the next arrow clears larger thumbnails");
 });

@@ -455,17 +455,16 @@ export function SingleStage({
     remove: () => subject && onRemove(subject),
     escape: () => false,
   });
+  const setShown = useCreateView((s) => s.setSingleShown);
   useEffect(() => {
     if (!active) return;
     const page = stage.current?.closest("[data-media-rail-root]");
     page?.setAttribute("data-single", "");
-    return () => page?.removeAttribute("data-single");
-  }, [active]);
-  const setShown = useCreateView((s) => s.setSingleShown);
-  useEffect(() => {
-    if (!active) return;
     setShown(kind, true);
-    return () => setShown(kind, false);
+    return () => {
+      page?.removeAttribute("data-single");
+      setShown(kind, false);
+    };
   }, [active, kind, setShown]);
   return (
     <div

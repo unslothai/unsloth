@@ -1578,7 +1578,7 @@ export function MediaWall({
       </div>
       )}
       {watchedTile && active && (
-        <ViewerPlace open={true}>
+        <ViewerPlace>
           <RunViewer
             tile={watchedTile}
             noun={one}
@@ -1588,7 +1588,7 @@ export function MediaWall({
         </ViewerPlace>
       )}
       {offered && onExample && active && (
-        <ViewerPlace open={viewing !== null}>
+        <ViewerPlace>
           <ExampleViewer examples={offered} onUse={onExample} />
         </ViewerPlace>
       )}
