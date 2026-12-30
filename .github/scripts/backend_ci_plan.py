@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+"""Picks the backend test files a pull request can affect, from the record of a full run; all run without one or where a change cannot be followed."""
+
 from __future__ import annotations
 
 import ast
@@ -169,6 +171,7 @@ PACKAGES = frozenset(
     if p.stem != "tests" and (p.suffix == ".py" or (p / "__init__.py").is_file())
 )
 MAIN = "studio/backend/main.py"
+# How a changed name can be used elsewhere: from its module, as an attribute of any object, not at all.
 NAME, ATTRIBUTE, LIBRARY = "name", "attribute", "library"
 # Data that tests compare with or pick by name: a version merged after the record does not change what they run.
 EXPECTED = (
@@ -377,6 +380,8 @@ def loaded_by_conftest(path: str, record) -> bool:
 
 
 class Selection:
+    """The test files a change can affect, from what each ran, loaded and read; what acts at load takes all that load it."""
+
     def __init__(self, git, base: str, head: str, record):
         self.git, self.base, self.head, self.record = git, base, head, record
         self.old, self.tree = (
@@ -422,9 +427,11 @@ class Selection:
         for path, before, after in code:
             self.file(path, before, after)
         self.follow_names()
+        # Whatever a change reaches, a test that neither loads nor names a changed module does not see it.
         self.tests &= set().union(*(self.near(path) for path, *_ in code))
         self.tests |= others
         for loaders in self.loading:
+            # A module that no longer loads fails for each test that loads it, so a few of them show it.
             if not self.tests & loaders:
                 now = loaders & record.words.keys()
                 self.tests |= set(sorted(now, key = lambda t: (record.seconds[t], t))[:3])
@@ -440,7 +447,7 @@ class Selection:
             raise shared.Everything(path)
         ours = layout.source(path) or layout.test(path)
         if not ours and not lock.triggers(path, self.patterns):
-            return
+            return  # no test can read it (ci_lock_untriggered_paths.py)
         self.tests |= record.reads.get(path, set())
         if before is None or after is None:
             self.tests |= self.listing(path)
@@ -461,7 +468,7 @@ class Selection:
         record, stem = self.record, shared._module(path)
         if own_name(stem):
             naming = self.texts(stem)
-        else:
+        else:  # main, video: only where the word stands for a file or a module
             name = re.compile(
                 rf"""\b{stem}\.py\b|\bimport\s[^\n]*\b{stem}\b|\bfrom\s+(?:[\w.]*\.)?{stem}\s+import|["'](?:[\w.]*\.)?{stem}["'.]"""
             )
@@ -560,7 +567,7 @@ class Selection:
         for blob in (self.record.blobs.get(user), self.git.tree(self.base)[user]):
             try:
                 nodes = self.definition(blob, key[2:])
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - the commit of the record was not fetched
                 return False
             found.append([_uses(node, name) for node in nodes])
         return bool(found[0]) and found[0] == found[1]
@@ -575,6 +582,7 @@ class Selection:
             self.tests |= self.record.ran[method]
 
     def served(self, path: str) -> set:
+        """The tests that send requests to a module's routes; a bad request is answered before any function runs."""
         if path in self.serving:
             return self.serving[path]
         dotted = path.removeprefix("studio/backend/").removesuffix(".py").removesuffix("/__init__")
@@ -662,6 +670,7 @@ class Selection:
             self.names.append((path, shared._module(path), NAME))
 
     def at_load(self, blob: str) -> str:
+        """The code of a module without what is in its functions."""
         tree = ast.parse(self.git.text(blob))
         for n in ast.walk(tree):
             if isinstance(n, shared.FUNCTION):
@@ -669,6 +678,7 @@ class Selection:
         return ast.dump(tree)
 
     def seen_from_outside(self, path: str, before: str, after: str) -> None:
+        """Parameters and docstrings, which a test or a decorator can read without running the function."""
         old, new = ({}, {})
         for blob, found in ((before, old), (after, new)):
             todo = [("", ast.parse(self.git.text(blob)))]
@@ -697,6 +707,7 @@ class Selection:
                     self.tests |= self.named(last, path) | self.served(path)
 
     def body(self, path: str, name: str, fields) -> None:
+        """A class whose own statements changed; fields: its base or decorator reads them (pydantic)."""
         self.of_class(path, name)
         self.names.append((path, name.rpartition(".")[2], NAME))
         if fields:
@@ -754,6 +765,7 @@ class Selection:
         return self.statements[blob].get(name, [])
 
     def effects(self, path: str, node) -> bool:
+        """Follows what a statement changes by name; False when that is not known, so every test that loads it runs."""
         if isinstance(node, (ast.For, ast.If, ast.With)):
             head = [node.iter] if isinstance(node, ast.For) else []
             head += [node.test] if isinstance(node, ast.If) else []
@@ -791,7 +803,7 @@ class Selection:
                 if not self.state(*callee, set()):
                     return False
             elif result or call is not value and _reads(call):
-                continue
+                continue  # its result has a name, which is followed
             elif isinstance(call.func, ast.Attribute) and self.change(path, call.func.value):
                 continue
             elif not _reads(call):
@@ -842,6 +854,7 @@ class Selection:
         return "f:" + name in units or "c:" + name in units
 
     def state(self, path: str, name: str, seen: set) -> bool:
+        """Follows the module variables a function called at load changes, itself or in what it calls; False if another module's."""
         if (path, name) in seen or path not in self.tree:
             return True
         seen.add((path, name))
@@ -963,6 +976,7 @@ class Selection:
         )
 
     def newly_loading(self, path: str, targets: list[str], tests: set, seen: set) -> set:
+        """The tests for which an added import loads a module that they did not load; all of them for an import cycle."""
         found = set()
         for target in targets:
             if target in seen:
@@ -1057,6 +1071,7 @@ class Selection:
         return name not in self.bound[user]
 
     def follow_newer(self) -> None:
+        """A function merged after the record may call what changes here, and the record does not show it."""
         git, record = self.git, self.record
         newer = {}
         for path, blob in git.tree(self.base).items():
@@ -1095,6 +1110,7 @@ class Selection:
         todo, done = [(path, name) for path, name in self.touched], set()
         while todo:
             path, name = todo.pop()
+            # A dunder method is used by its class's name; other methods by their own.
             parts = [part for part in name.partition(".<locals>")[0].split(".") if part[:2] != "__"]
             part = parts[-1] if parts else ""
             if not part or (path, part) in done:
@@ -1189,6 +1205,7 @@ def affected_files(
 
 
 def record_jobs(seconds: dict) -> list[dict]:
+    """Every test file in a process of its own; the hub tests load their own conftest."""
     files = {*test_files()} - run_elsewhere()
     cost = {path: seconds.get(path, UNKNOWN_SECONDS) + RECORD_FILE_SECONDS for path in files}
     count = math.ceil(sum(cost.values()) / 60 / WORKERS / RECORD_JOB_MINUTES)

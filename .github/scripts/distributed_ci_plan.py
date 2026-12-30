@@ -89,7 +89,8 @@ def units(
     layout = None,
     harmless = None,
 ) -> dict:
-    """{key: (hash, names used, names bound)}; prefixes f function, c class body, i import, s statement; with harmless, a class attribute, b rest of a class."""
+    """{key: (hash, names used, names bound)}; prefix f: function, c: class body, i: import, s: other statement.
+    With harmless, a: an attribute of a class body; b: the rest of it, without its methods' names."""
     out, place = {}, []
     ready = {
         *dir(builtins),
@@ -1228,7 +1229,9 @@ def merge(
         for path, r in p["files"].items():
             name = "-" if path == "-" else prefix + path
             errors = p["errors"]
-            if git.layout.own_errors:
+            if (
+                git.layout.own_errors
+            ):  # a sandboxed child process may not start it, nor know its test
                 errors = [e for e in r["errors"] if path != "-" or not e.startswith("start: ")]
             if errors or r["failed"] or r["done"] != r["tests"]:
                 bad.add(name)
