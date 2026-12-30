@@ -34,6 +34,8 @@ export function recommendedQuantByGroup<T extends OrderableVariant>(
     cardGb,
     hostQuantLadder = false,
     vulkanCardGb,
+    largestGb,
+    ladderFitOf = fitOf,
     repoId = null,
     tablesStream = false,
   }: {
@@ -44,6 +46,8 @@ export function recommendedQuantByGroup<T extends OrderableVariant>(
     /** CPU-only or Mac image GGUFs start from the accuracy-first ladder. */
     hostQuantLadder?: boolean;
     vulkanCardGb?: number;
+    largestGb?: number;
+    ladderFitOf?: (sizeBytes: number) => GgufFitClass;
     repoId?: string | null;
     tablesStream?: boolean;
   },
@@ -52,8 +56,9 @@ export function recommendedQuantByGroup<T extends OrderableVariant>(
   const recommended = new Map<string, string>();
   for (const group of groups) {
     const usable = group.variants.filter((variant) => !isUnusableH3Quant(variant.filename));
+    if (largestGb !== undefined && usable.every((v) => classifyVariantFitOnCard(fitOf, v, cardGb) === "oom")) continue;
     const ladderPick =
-      hostQuantLadder && anyBudget ? hostImageQuantPick(usable, fitOf, repoId, vulkanCardGb) : null;
+      hostQuantLadder && anyBudget ? hostImageQuantPick(usable, ladderFitOf, repoId, vulkanCardGb, largestGb) : null;
     const preferred = ladderPick ?? usable.find((variant) => variant === preferredByGroup.get(group.key)) ?? null;
     const pick =
       !anyBudget && !budgetKnown
@@ -117,6 +122,8 @@ export function pickerOrderedGgufVariants<T extends OrderableVariant>(
     cardGb: number;
     hostQuantLadder?: boolean;
     vulkanCardGb?: number;
+    largestGb?: number;
+    ladderFitOf?: (sizeBytes: number) => GgufFitClass;
     repoId?: string | null;
     tablesStream?: boolean;
   },
