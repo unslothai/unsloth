@@ -336,9 +336,36 @@ def test_app_results_stay_beside_the_passages():
 def test_same_words_and_chunk_number_in_different_documents_keep_both_identities():
     from core.research_runs import _best_passages
 
-    hits = [{"chunkId": "1", "documentId": name, "filename": name, "snippet": "Same terms"}
-            for name in ("lease", "annex")]
+    hits = [
+        {"chunkId": "1", "documentId": name, "filename": name, "snippet": "Same terms"}
+        for name in ("lease", "annex")
+    ]
     fitted = _best_passages([hits, hits], 500)
     assert fitted.complete == {("lease", "1"), ("annex", "1")}
     assert fitted.count("Same terms") == 2
     assert not _best_passages([hits], 45).complete
+
+
+def test_overlapping_passages_of_a_page_are_sent_once_and_both_count_as_read():
+    from core.research_runs import _best_passages
+
+    page = "".join(f"w{n:03} " for n in range(200))
+    hits = [
+        {
+            "chunkId": str(start),
+            "documentId": "d",
+            "filename": "a.pdf",
+            "page": 1,
+            "sourcePage": 0,
+            "start": start,
+            "end": start + 500,
+            "snippet": page[start : start + 500],
+        }
+        for start in (0, 400)
+    ]
+    fitted = _best_passages([hits], 5_000)
+    assert all(fitted.count(word) == 1 for word in page[:900].split())
+    assert fitted.complete == {("d", "0"), ("d", "400")}
+
+    moved = [hits[0], {**hits[1], "snippet": "z" * 500}]
+    assert "z" * 500 in _best_passages([moved], 5_000)

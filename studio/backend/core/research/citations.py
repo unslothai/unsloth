@@ -397,15 +397,6 @@ def _validate_report_document_sources(report: str, sources: list[dict]) -> str:
 def _validate_report(report: str, sources: list[dict], document_sources: list[dict]) -> str:
     # Mask once: removing a URL-only line can turn an indented citation into code.
     placeholders: dict[str, str] = {}
-    masked = _mask_code(report, placeholders)
-
-    def passage(match):
-        position = int(match[1]) - 1
-        if not 0 <= position < len(document_sources):
-            return ""
-        return _document_source_citation(document_sources[position])
-
-    masked = re.sub(r"【source:(\d{1,6})】", passage, masked, flags = re.IGNORECASE)
-    validated = _validate_masked_sources(masked, sources, placeholders)
+    validated = _validate_masked_sources(_mask_code(report, placeholders), sources, placeholders)
     validated = _validate_masked_document_sources(validated, document_sources, placeholders)
     return _restore_placeholders(validated, placeholders)

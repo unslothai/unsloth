@@ -666,9 +666,6 @@ def _sources_in_order(rows) -> list[dict]:
                 "filename": r["filename"] or "unknown",
                 "page": r["page_number"],
                 "text": trimmed,
-                "sourcePage": r["source_page_index"],
-                "start": r["page_char_start"],
-                "end": r["page_char_end"],
                 "score": None,
             }
         )

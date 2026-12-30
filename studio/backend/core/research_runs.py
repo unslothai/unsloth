@@ -760,21 +760,11 @@ def _thread_documents(
     inventory = {}
     for doc_id, passages in groupby(whole[1], lambda source: source["documentId"]):
         sources = list(passages)
-        revision = hashlib.sha256(
-            json.dumps([(s["chunkId"], s["text"]) for s in sources], ensure_ascii = False).encode()
-        ).hexdigest()
         inventory[doc_id] = sources[0]["filename"], len(sources)
         pages = []
         for _, chunks in groupby(sources, _document_source_citation):
             page = list(chunks)
-            pages.append(
-                {
-                    **page[0],
-                    "revision": revision,
-                    "passages": tuple((s["chunkId"], s.get("start"), s.get("end")) for s in page),
-                    "text": "\n".join(chunk["text"] for chunk in page),
-                }
-            )
+            pages.append({**page[0], "text": "\n".join(chunk["text"] for chunk in page)})
         documents[doc_id] = pages
     return documents, inventory
 
@@ -1529,11 +1519,11 @@ def _newest_evidence(text: str, limit: int) -> str:
 
 
 class _Evidence(str):
-    """IDs of complete passages in this exact fit, independent of repeated prose."""
+    """Which passages (by _passage_id) and notes (by position) this text holds."""
 
     full_notes: frozenset[int] = frozenset()
-    complete: frozenset[tuple[str, str]]
-    included: frozenset[tuple[str, str]]
+    complete: frozenset[tuple[str, str]] = frozenset()
+    included: frozenset[tuple[str, str]] = frozenset()
 
 
 def _passage_id(hit: dict) -> tuple[str, str]:
@@ -1547,7 +1537,6 @@ def _best_passages(searches: list[list[dict]], limit: int) -> _Evidence:
     ranges = {}
 
     def uncovered(source):
-        # Use verified page offsets only. A shorter fit gets a new coverage map.
         snippet = source.get("snippet") or ""
         start, end = source.get("start"), source.get("end")
         page = source.get("sourcePage")
@@ -1581,13 +1570,12 @@ def _best_passages(searches: list[list[dict]], limit: int) -> _Evidence:
         found = {_passage_id(hit): hit for hit in filter(None, hits)}
         fresh = [key for key in found if key not in seen]
         seen.update(found)
-        # Recompute after each selection so two queries on one page share coverage.
         for index, key in enumerate(fresh):
             room = max(0, limit - len(text) - 2 * (len(fresh) - index))
             if not room:
                 break
             source, interval = uncovered(found[key])
-            if interval and not source["snippet"]:
+            if interval and not source["snippet"].strip():
                 complete.add(key)
                 continue
             passage = _passages_text([source])
@@ -1652,7 +1640,6 @@ def _bounded_synthesis_evidence(
         bounded.append(f"{note[0]}\n" + separator.join(cut))
     if not searches:
         result = _Evidence(separator.join(bounded)[:max_chars])
-        result.complete = result.included = frozenset()
         result.full_notes = frozenset(
             i for i, (text, size) in enumerate(zip(texts, limits)) if len(text) <= size
         )
@@ -1888,10 +1875,7 @@ def _passages_text(sources: list[dict]) -> str:
 
 def _unlisted_citations(sources: list[dict], catalog: str) -> str:
     citations = dict.fromkeys(map(_document_source_citation, sources))
-    # Priced as _document_catalog_block writes them, with room for a four-digit number.
-    return "\n".join(
-        f"【source:0000】 {citation}" for citation in citations if citation not in catalog
-    )
+    return "\n".join(citation for citation in citations if citation not in catalog)
 
 
 def _fit_document(
@@ -4305,8 +4289,6 @@ class ResearchSupervisor:
         made_text = made_block = ""
 
         def _render(evidence: str, *, pictured: bool = False) -> str:
-            # Render every attempt from fields. An identical passage can also
-            # occur in the question, tool notes, or an earlier attachment.
             state = "{}" if pictured else state_json
             audit = (
                 f"<untrusted_synthesis_audit_json>\n{_shield_untrusted(audit_json)}\n"
@@ -4375,11 +4357,12 @@ class ResearchSupervisor:
                 messages[1]["content"] = _render(evidence)
                 return True
             if documents_are_only_evidence and len(read_whole) > 1:
-                # The runtime rejected a complete fit. Rebuild from ordered pages.
                 nonlocal documents_block, documents_charge, cut_file
-                removed = read_whole[len(read_whole) // 2 :]
-                del read_whole[len(read_whole) // 2 :]
-                cut_file = tuple(dict.fromkeys((*cut_file, *(s["filename"] for s in removed))))
+                half = len(read_whole) // 2
+                last, dropped = read_whole[half - 1 : half + 1]
+                del read_whole[half:]
+                split = last["documentId"] == dropped["documentId"]
+                cut_file = (last["filename"],) if split else ()
                 documents_block = _shield_untrusted(
                     "\n\n### The user's documents\nKnowledge base:\n" + _passages_text(read_whole)
                 )
@@ -4408,20 +4391,15 @@ class ResearchSupervisor:
             ] + read_whole
 
         def _document_catalog_block(evidence: str) -> str:
-            records = _present(evidence)
-            searched, room = len(records) - len(read_whole), len(found_catalog)
-            listed: dict[str, str] = {}
-            for index, record in enumerate(records, 1):
-                citation = _document_source_citation(record)
-                if citation in listed:
-                    continue
-                line = f"【source:{index}】 {citation}"
-                if index <= searched:
-                    room -= len(line) + 1
+            whole = set(map(_document_source_citation, read_whole))
+            room, listed = len(found_catalog), []
+            for citation in dict.fromkeys(map(_document_source_citation, _present(evidence))):
+                if citation not in whole:
+                    room -= len(citation) + 1
                     if room < 0:
                         continue
-                listed[citation] = line
-            entries = _shield_untrusted("\n".join(listed.values()))
+                listed.append(citation)
+            entries = _shield_untrusted("\n".join(listed))
             return (
                 f"<document_source_catalog>\n{entries or '(no document sources gathered)'}\n"
                 f"</document_source_catalog>\n\n"
@@ -4662,9 +4640,6 @@ class ResearchSupervisor:
         included_evidence = evidence_text
         synthesis_messages = _messages(report_system, evidence_text)
 
-        def _validated(draft: str) -> str:
-            return _validate_report(draft, sources, _present(included_evidence))
-
         def _delivered(draft: str) -> str:
             """What the reader would get: a model out of budget pads with citations validation drops."""
             read_ids = {source["documentId"] for source in read_whole}
@@ -4679,7 +4654,7 @@ class ResearchSupervisor:
             )
             return _with_partly_read_note(
                 _with_not_opened_note(
-                    _validated(draft),
+                    _validate_report(draft, sources, _present(included_evidence)),
                     [site for site in not_opened if site not in opened],
                 ),
                 sources,
@@ -4908,10 +4883,16 @@ class ResearchSupervisor:
         if not renewed:
             await self._check_active(run["id"])
             raise LeaseLost()
-        listed = {_passage_id(source) for source in document_sources}
-        for source in read_whole:
-            if _passage_id(source) not in listed:
-                listed.add(_passage_id(source))
+        listed = {(source.get("documentId"), source.get("page")) for source in document_sources}
+        # A long file has hundreds of pages: list the cited ones, or its first if none is.
+        shown = [page for page in read_whole if _document_source_citation(page) in report]
+        named = {source.get("documentId") for source in [*document_sources, *shown]}
+        for _, pages in groupby(read_whole, lambda page: page["documentId"]):
+            first = next(pages)
+            if first["documentId"] not in named:
+                shown.append(first)
+        for source in shown:
+            if (source["documentId"], source["page"]) not in listed:
                 written = await asyncio.to_thread(
                     db.upsert_document_source, run["id"], 0, source, self.worker_id
                 )

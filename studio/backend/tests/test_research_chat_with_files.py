@@ -437,7 +437,42 @@ def test_a_file_no_search_found_is_still_read_and_listed(research_home, monkeypa
         assert "no document sources gathered" not in catalog
     assert run["report"] == cited
     listed = [(source["filename"], source["page"]) for source in run["documentSources"]]
-    assert listed == [("lease.pdf", page) for page in range(1, 5)]
+    assert listed == [("lease.pdf", 3)]
+
+
+@pytest.mark.parametrize("cites, listed", [("[Document: lease.pdf, p. 3]", [1, 3]), ("", [1])])
+def test_a_page_the_report_cites_is_listed_beside_the_one_a_search_found(
+    research_home, monkeypatch, cites, listed
+):
+    _add_file()
+    report = f"## Findings\n\nThe tenant owes 370 pounds {cites}.".replace(" .", ".")
+    _, run, _ = _run(monkeypatch, 65_536, found = _found(count = 1), report = report)
+
+    assert sorted(source["page"] for source in run["documentSources"]) == listed
+
+
+@pytest.mark.parametrize(
+    "files, note",
+    [
+        ({"lease.pdf": CLAUSES}, "Read only in part, because of length: `lease.pdf`"),
+        (
+            {"a.pdf": CLAUSES[:4], "b.pdf": CLAUSES[8:]},
+            "Only searched, not read in full, because of length: `b.pdf`",
+        ),
+    ],
+)
+def test_refused_files_are_halved_and_named_once(research_home, monkeypatch, files, note):
+    for name, clauses in files.items():
+        _add_file(name, clauses)
+
+    def refuse(phase, messages):
+        if CLAUSES[8] in messages[-1]["content"]:
+            raise RuntimeError("context exceeded")
+
+    prompts, run, _ = _run(monkeypatch, 65_536, found = [], web = "No results found.", refuse = refuse)
+
+    assert _missing(prompts, "synthesis", CLAUSES[:4]) == []
+    assert run["report"] == f"{REPORT}\n\n*{note}*"
 
 
 @pytest.mark.parametrize("context_length", [None, 16_384, 65_536])
@@ -566,17 +601,6 @@ def test_a_resumed_run_reads_the_file_whole(research_home, monkeypatch):
     for messages in prompts["synthesis"]:
         assert all(messages[-1]["content"].count(clause) == 1 for clause in CLAUSES)
     assert run["report"] == REPORT
-
-
-def test_the_source_numbers_of_a_file_read_whole_are_counted():
-    from core import research_runs as worker
-
-    pages = [{"documentId": "d", "filename": "lease.pdf", "page": n} for n in range(1, 40)]
-    sent = "\n".join(
-        f"【source:{n}】 {worker._document_source_citation(page)}"
-        for n, page in enumerate(pages, 1)
-    )
-    assert worker._prompt_cost(worker._unlisted_citations(pages, "")) >= worker._prompt_cost(sent)
 
 
 def _tokenizer(monkeypatch, chars_per_token = 6):
