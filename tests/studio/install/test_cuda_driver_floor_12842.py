@@ -393,3 +393,19 @@ def test_settings_name_the_driver_that_brings_cuda_back(system):
     assert "supports CUDA 12.2" in hint and "550 or newer" in hint
     assert m._old_driver_hint(host(system, (12, 4))) is None
     assert m._old_driver_hint(host(system, None)) is None
+
+
+def test_setup_names_the_driver_when_only_the_source_build_is_left(tmp_path, monkeypatch, capfd):
+    """setup.sh prints the sentence after this marker when its build ends on the processor."""
+    monkeypatch.setattr(m, "detect_host", lambda *a, **k: host("Linux", (12, 2)))
+
+    def no_bundle(*a, **k):
+        raise m.PrebuiltFallback("no prebuilt")
+
+    monkeypatch.setattr(m, "resolve_simple_install_release_plans", no_bundle)
+    with pytest.raises(SystemExit) as stop:
+        m.install_prebuilt(tmp_path / "llama.cpp", "latest", "unslothai/llama.cpp", "")
+    assert stop.value.code == m.EXIT_FALLBACK
+    out = "".join(capfd.readouterr())
+    assert out.count(m.NO_CUDA_PREBUILT_NOTICE) == 1
+    assert "supports CUDA 12.2" in out and "550 or newer" in out

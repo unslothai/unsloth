@@ -11054,6 +11054,13 @@ def install_prebuilt(
             if preserve_backend
             else "prebuilt install path failed; falling back to source build"
         )
+        if (
+            no_cuda is None
+            and backend in (None, "auto", "cuda")
+            and host is not None
+            and (old_driver := _old_driver_hint(host))
+        ):
+            log(NO_CUDA_PREBUILT_NOTICE + old_driver)
         log_lines(f"prebuilt fallback reason: {exc}".splitlines())
         # Diagnostics must never change the verdict.
         try:
@@ -11348,9 +11355,9 @@ def resolve_backends_payload(
                 reason = "unavailable" if isinstance(exc, BackendUnavailable) else "no_prebuilt"
                 entry.update(available = False, reason = reason, detail = str(exc))
                 if backend == "cuda":
-                    entry["hint"] = _old_driver_hint(host) or _no_cuda_prebuilt_reason(
+                    entry["hint"] = _no_cuda_prebuilt_reason(
                         host, requested_tag, args.published_repo, pinned_to, str(exc)
-                    )
+                    ) or _old_driver_hint(host)
             except Exception as exc:  # noqa: BLE001 - one backend must not sink the list
                 entry.update(available = False, reason = "error", detail = str(exc))
             else:
@@ -11501,13 +11508,13 @@ NO_CUDA_PREBUILT_NOTICE = "no CUDA prebuilt for the NVIDIA card: "
 
 
 def _old_driver_hint(host: HostInfo) -> str | None:
-    """For the engine list in Settings."""
+    """For the engine list in Settings and the summary of setup.sh."""
     if not host.has_usable_nvidia or not driver_below_cuda_prebuilt_floor(host):
         return None
     version = ".".join(map(str, host.driver_cuda_version[:2]))
     return (
         f"the NVIDIA driver on this computer supports CUDA {version}, and the CUDA build needs "
-        "12.4: update the driver to version 550 or newer, then update the engine"
+        "12.4: update the driver to version 550 or newer, then run 'unsloth studio update'"
     )
 
 
