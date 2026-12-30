@@ -226,7 +226,7 @@ def _restore_single(checkpoint):
 
 
 @pytest.mark.parametrize("build", _BUILDERS, ids = lambda build: build.__name__.strip("_"))
-def test_resumed_run_ends_with_the_weights_of_an_uninterrupted_one(build, tmp_path):
+def test_resumed_run_ends_with_the_weights_of_an_uninterrupted_one(build, tmp_path, capsys):
     straight = _model(build)
     start = _tensors(straight)
     _trainer(straight, tmp_path / "a").train()
@@ -243,7 +243,9 @@ def test_resumed_run_ends_with_the_weights_of_an_uninterrupted_one(build, tmp_pa
         if layout != "single":
             _in_layout(checkpoint, layout)
         resumed = _model(build)
+        capsys.readouterr()
         _trainer(resumed, tmp_path / layout).train(resume_from_checkpoint = str(checkpoint))
+        assert "WARNING" not in capsys.readouterr().out, layout
         assert _different(want, _tensors(resumed)) == [], layout
 
 
@@ -264,28 +266,28 @@ def _with_unknown_names(checkpoint):
     save_file({f"old.name.{k}": v for k, v in load_file(file).items()}, file, {"format": "pt"})
 
 
-def test_unknown_names_stop_the_run_instead_of_training_the_base_weights(tmp_path):
+def test_unknown_names_are_reported(tmp_path, capsys):
     _trainer(_model(_gemma3n_text), tmp_path / "a").train()
     checkpoint = tmp_path / "a" / "checkpoint-2"
     _with_unknown_names(checkpoint)
+    capsys.readouterr()
 
     trainer = _trainer(_model(_gemma3n_text), tmp_path / "b")
-    with pytest.raises(RuntimeError, match = "no weights for .* trained tensors"):
-        trainer.train(resume_from_checkpoint = str(checkpoint))
-    assert trainer.state.global_step == 0
+    trainer.train(resume_from_checkpoint = str(checkpoint))
+    out = capsys.readouterr().out
+    assert "no weights for " in out and "training may go on from the base model" in out
     trainer.state.best_model_checkpoint = str(checkpoint)
-    with pytest.raises(RuntimeError, match = "best checkpoint cannot be put back"):
-        trainer._load_best_model()
+    trainer._load_best_model()
+    assert "do not get the weights of the best checkpoint" in capsys.readouterr().out
 
     # A model that was loaded from the folder has these weights already, so the advice in the message works.
     loaded = _model(_gemma3n_text)
     loaded.config._name_or_path = str(checkpoint)
-    trainer = _trainer(loaded, tmp_path / "c")
-    trainer.train(resume_from_checkpoint = str(checkpoint))
-    assert trainer.state.global_step == 4
+    _trainer(loaded, tmp_path / "c").train(resume_from_checkpoint = str(checkpoint))
+    assert "WARNING" not in capsys.readouterr().out
 
 
-def test_saved_tensor_without_a_place_stops_the_run(tmp_path):
+def test_saved_tensor_without_a_place_is_reported(tmp_path, capsys):
     """For example a part that was trained before and is frozen now: it would keep the base weights."""
     from safetensors.torch import load_file, save_file
 
@@ -298,11 +300,11 @@ def test_saved_tensor_without_a_place_stops_the_run(tmp_path):
     save_file(state, file, {"format": "pt"})
     model = _model(_gemma3n_text)
     model.model.layers[0].self_attn.q_proj.weight.requires_grad_(False)
-    with pytest.raises(RuntimeError, match = "1 tensors that have no place in the model"):
-        _trainer(model, tmp_path / "b").train(resume_from_checkpoint = str(checkpoint))
+    _trainer(model, tmp_path / "b").train(resume_from_checkpoint = str(checkpoint))
+    assert "1 tensors that have no place in the model" in capsys.readouterr().out
 
 
-def test_frozen_and_tied_tensors_that_were_not_saved_do_not_stop_a_run(tmp_path):
+def test_frozen_and_tied_tensors_that_were_not_saved_are_not_reported(tmp_path, capsys):
     model = _model(_gemma3n_text)
     assert model.lm_head.weight is model.get_input_embeddings().weight
     model.model.layers[0].self_attn.q_proj.weight.requires_grad_(False)
@@ -320,6 +322,7 @@ def test_frozen_and_tied_tensors_that_were_not_saved_do_not_stop_a_run(tmp_path)
     trainer = _trainer(model, tmp_path / "run")
     trainer.state.best_model_checkpoint = str(tmp_path / "best")
     trainer._load_best_model()
+    assert "WARNING" not in capsys.readouterr().out
 
 
 def test_compiled_model_resumes_from_the_saved_weights(tmp_path):

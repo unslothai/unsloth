@@ -7502,9 +7502,14 @@ def patch_trainer_resume_converted_weights():
             return None
         return model
 
-    def _refuse_base_weights(original, model, checkpoint_dir, files, restored, used, failure):
+    def _warn_about_base_weights(
+        trainer, original, model, checkpoint_dir, files, restored, used, failure
+    ):
         # transformers only logs names it cannot match, then trains on with the base model's weights.
-        lost, left = _checkpoint_mismatch(model, files, restored, used)
+        try:
+            lost, left = _checkpoint_mismatch(model, files, restored, used)
+        except Exception:
+            return  # Only a report: it must not end a run.
         if not lost and not left:
             return
         resumes = original is load_from_checkpoint
@@ -7518,16 +7523,18 @@ def patch_trainer_resume_converted_weights():
             )
         if left:
             found.append(f"{len(left)} tensors that have no place in the model ({left[0]}, ...)")
-        raise RuntimeError(
-            f"Unsloth: {checkpoint_dir} has {' and '.join(found)}{failure}. "
+        message = (
+            f"Unsloth: WARNING: {checkpoint_dir} has {' and '.join(found)}{failure}. "
             + (
-                "Resuming would go on from the base model's weights. "
+                "These keep the weights the model was loaded with, so training may go on from the base model. "
                 if resumes
-                else "The best checkpoint cannot be put back into this model. "
+                else "These do not get the weights of the best checkpoint. "
             )
             + f"Load the folder itself: from_pretrained({str(checkpoint_dir)!r}, full_finetuning = True)"
             + (", then resume with that model." if resumes else ".")
         )
+        if trainer.is_world_process_zero():
+            print(message, flush = True)
 
     def _run(trainer, original, checkpoint_dir, model, call):
         # PEFT's default upcast replaces BF16 LoRA params on resume, stranding a caller's optimizer.
@@ -7590,7 +7597,9 @@ def patch_trainer_resume_converted_weights():
                     f"Unsloth: could not restore converted weights from {checkpoint_dir}{failure}"
                 )
         if files:
-            _refuse_base_weights(original, target, checkpoint_dir, files, restored, used, failure)
+            _warn_about_base_weights(
+                trainer, original, target, checkpoint_dir, files, restored, used, failure
+            )
         if not restored:
             return call()
         import types as _types
