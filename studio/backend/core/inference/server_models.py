@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Which models a connected server holds in memory, and its own calls to load and unload them."""
-
 import asyncio
 from typing import Any, Optional
 from urllib.parse import quote
@@ -11,11 +9,9 @@ import httpx
 
 from core.inference import external_provider
 
-# Hosted providers have nothing to unload; only these can point at one of the four servers.
 SERVER_MODEL_PROVIDERS = frozenset({"ollama", "llama_cpp", "custom"})
 _STATE_TIMEOUT_S = 5.0
 _UNLOAD_TIMEOUT_S = 60.0
-# Ollama and LM Studio answer a load once the weights are in memory.
 _LOAD_TIMEOUT_S = 600.0
 _MAX_MODELS = 500
 # Ollama and older llama-server builds answer an unload while the model is still stopping.
@@ -55,11 +51,9 @@ def _llama_swap(body: Any) -> Optional[dict]:
 
 
 def _llama_router(body: Any) -> Optional[dict]:
-    # A server with one model lists it without a status, and has no load or unload call.
     rows = [r for r in _rows(body, "data") or [] if isinstance(r.get("status"), dict)]
     if not rows:
         return None
-    # A sleeping model still has its process. Unfinished downloads cannot be loaded.
     states = {
         "loaded": "loaded",
         "sleeping": "loaded",
@@ -91,7 +85,6 @@ def _ollama(running: Any, installed: Any) -> Optional[dict]:
     rows = _rows(running, "models")
     if rows is None:
         return None
-    # An embedding model has no generate call to load it with.
     models = {
         _text(row.get("name")): "unloaded"
         for row in _rows(installed, "models") or []
@@ -127,13 +120,11 @@ class ServerModels:
         return response
 
     async def _read(self, path: str) -> Any:
-        """The JSON answer, or None from a server without this endpoint."""
         try:
             return (await self._send("GET", path, _STATE_TIMEOUT_S)).json()
         except (httpx.HTTPStatusError, httpx.RemoteProtocolError, ValueError):
             return None
         except httpx.ReadTimeout as exc:
-            # Some servers never answer a path they do not know.
             self._timed_out = exc
             return None
 

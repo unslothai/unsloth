@@ -17,7 +17,6 @@ test("only the owner's enabled local connections are asked for their models", ()
     assert.equal(mayManageServerModels({ providerType }, owner), true);
   }
   assert.equal(mayManageServerModels({ providerType: "openai" }, owner), false);
-  // A preset saved as a custom connection is asked by its saved type.
   assert.equal(
     mayManageServerModels(
       { providerType: "lmstudio", backendProviderType: "custom" },

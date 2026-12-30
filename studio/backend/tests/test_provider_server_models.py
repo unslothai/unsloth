@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Loaded models of a connected llama-swap, llama-server router, Ollama or LM Studio."""
-
 import json
 import threading
 import time
@@ -25,8 +23,6 @@ KINDS = ["llama_swap", "llama_server", "ollama", "lm_studio"]
 
 
 class FakeServer:
-    """Answers like one of the four servers; `behave` can replace an answer."""
-
     def __init__(self, kind):
         self.kind, self.loaded, self.calls = kind, {"org/a:Q4"}, []
         self.behave = lambda method, path: None
@@ -184,7 +180,6 @@ def test_a_model_is_listed_unloaded_and_loaded(api, fake):
         assert fake.loaded == {"org/b:Q8"}
     else:
         assert loaded.status_code == 404
-    # Every request carried the saved key, and no answer did.
     assert {auth for *_, auth in fake.calls} == {f"Bearer {KEY}"}
     assert KEY not in listed.text + loaded.text
 
@@ -212,7 +207,6 @@ def test_an_unload_waits_for_the_model_to_leave(api, fake, monkeypatch):
     fake.behave = slow
     gone = states(api.post(f"{URL}/unload", json = {"model": "org/a:Q4"}))
     assert gone["org/a:Q4"] == "unloaded"
-    # One that takes longer is reported as on its way, so the page asks again.
     fake.loaded = {"org/a:Q4"}
     fake.behave = lambda method, path: (200, {}, {}) if method == "POST" else None
     assert states(api.post(f"{URL}/unload", json = {"model": "org/a:Q4"}))["org/a:Q4"] == "unloading"
@@ -266,7 +260,6 @@ def test_a_silent_or_missing_server_is_an_error_in_time(api, fake, monkeypatch):
     )
     fake.behave = lambda method, path: time.sleep(1.5)
     assert api.get(URL).status_code == 502
-    # One silent path does not hide a server that is recognised by another.
     fake.behave = lambda method, path: time.sleep(1.5) if path == "/running" else None
     assert api.get(URL).json()["server"] == "llama_server"
     save(fake, url = "http://127.0.0.1:9/v1")

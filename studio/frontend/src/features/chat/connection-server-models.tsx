@@ -16,7 +16,6 @@ import { type ServerModels, serverModelGroups } from "./server-models";
 
 const MOVING_POLL_MS = 3000;
 
-/** Models a llama-swap, llama-server router, Ollama or LM Studio connection has in memory. */
 export function ConnectionServerModels({
   providerId,
   providerName,
@@ -24,7 +23,6 @@ export function ConnectionServerModels({
 }: {
   providerId: string;
   providerName: string;
-  /** A finished connection check also refreshes the list. */
   checkedAt: number | undefined;
 }) {
   const [data, setData] = useState<ServerModels | null>(null);

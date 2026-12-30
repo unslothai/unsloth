@@ -100,7 +100,6 @@ export function ConnectionRow({
   onCheck: () => void;
   onDelete: () => void;
   onEnabledChange: (enabled: boolean) => void;
-  /** A line of its own below the row. */
   footer?: ReactNode;
 }) {
   const readOnly = provider.sharedByOwner === true;

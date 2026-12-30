@@ -2223,7 +2223,6 @@ async def _server_models(
     action: str | None = None,
     model: str = "",
 ) -> dict:
-    """The models of a connected server, after loading or unloading one of them if asked."""
     require_ui_session(via_api_key)
     if account_access.managed_account():
         raise HTTPException(
@@ -2263,7 +2262,6 @@ async def _server_models(
             status_code = 404, detail = "The server does not list this model."
         ) from None
     except httpx.HTTPError as exc:
-        # The server's own text can repeat the request, so only its status is shown and logged.
         detail = _known_provider_error(exc, base_url)
         if detail is None and isinstance(exc, httpx.HTTPStatusError):
             detail = f"The server answered HTTP {exc.response.status_code}."
@@ -2279,7 +2277,6 @@ async def _server_models(
 async def list_server_models(
     provider_id: str, via_api_key: bool = Depends(authenticated_via_api_key)
 ):
-    """Which models a llama-swap, llama-server router, Ollama or LM Studio connection has loaded."""
     return await _server_models(provider_id, via_api_key)
 
 
