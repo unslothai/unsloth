@@ -19,15 +19,6 @@ export async function confirmGgufReview(
   return true;
 }
 
-export function ggufReviewOf(detail: unknown): GgufReviewResponse | null {
-  const review = detail as Partial<GgufReviewResponse> | null | undefined;
-  return (review?.error_kind === "gguf_review_required" ||
-    review?.error_kind === "gguf_blocked") &&
-    Array.isArray(review.findings)
-    ? (review as GgufReviewResponse)
-    : null;
-}
-
 export function ggufNotLoadedMessage(modelName: string): string {
   return `${modelName} was not loaded because its model file was flagged. Load it again to see why.`;
 }
