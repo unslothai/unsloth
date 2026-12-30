@@ -59,7 +59,7 @@ function fitsInChat(item: LibraryItem): boolean {
   return item.sizeBytes === null || item.sizeBytes <= chatSizeLimit(item);
 }
 
-// Reads a changed copy, e.g. a stamped picture. Undefined keeps the normal download.
+// Reads a changed copy, e.g. a stamped picture; undefined keeps the normal download.
 type ReaderFor = (item: LibraryItem) => typeof libraryItemFile | undefined;
 
 export async function downloadLibraryItem(

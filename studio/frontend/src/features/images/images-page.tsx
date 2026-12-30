@@ -1222,13 +1222,13 @@ async function imageRecord(id: string): Promise<GalleryImage> {
 }
 
 const stampedFile: typeof libraryItemFile = async (item, maxBytes = Infinity) => {
-  const image = await imageRecord(galleryIdOf(item)!).catch(() => null);
   const original = await libraryItemFile(item, maxBytes);
-  if (!image) return original;
   const src = URL.createObjectURL(original);
   let stamped: File;
   try {
-    const blob = await encodeExport(src, new Uint8Array(await original.arrayBuffer()), image, "png", true);
+    const bytes = new Uint8Array(await original.arrayBuffer());
+    const image: GalleryImage = JSON.parse(pngRecipe(bytes).recipe!);
+    const blob = await encodeExport(src, bytes, image, "png", true);
     stamped = new File([blob], original.name, { type: blob.type });
   } catch {
     return original;
