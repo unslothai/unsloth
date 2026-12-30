@@ -1818,7 +1818,8 @@ class Int8StreamedBaseState(Int8LoRABaseState):
         return W
 
     def _use_fp8(self, X):
-        return self.ready and super()._use_fp8(X)
+        # Any row count, as the layers that stay on the card: the automatic base has its own token floor.
+        return self.ready and X.dtype in (torch.bfloat16, torch.float16)
 
     def resident_bytes(self, module = None):
         return {"fp8": 0, "int8": 0, "master_device": 0, "master_host": 0}

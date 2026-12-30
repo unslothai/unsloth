@@ -3619,7 +3619,8 @@ def _enable_fp8_lora(
             why = kernels.eligible_base(base)
         if why is None and not base_nf4 and id(base) in streams:
             swapper, index, card = streams[id(base)]
-            why = f"weight for {card}" if card.type != "cuda" else kernels._device_refusal(card)
+            if not allow_cpu:
+                why = f"weight for {card}" if card.type != "cuda" else kernels._device_refusal(card)
             if why is None and uses.get(id(base.weight), 0) > 1:
                 why = "weight shared with another module"
             if why is not None:
