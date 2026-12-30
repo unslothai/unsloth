@@ -226,6 +226,20 @@ function phrases(text: string): string[][] {
   return out.filter((phrase) => phrase.length);
 }
 
+/** "Basic plan" in "The cost of the Basic plan is $45" and in "The Basic plan has a cost of $45". */
+function subject(text: string): string[] {
+  let found: string[] = [];
+  let earlier = found;
+  for (const [word] of text.toLowerCase().matchAll(/[\p{L}\p{M}]+|[,;:\p{N}]/gu)) {
+    const amount = HAS_NUMBER.test(word);
+    const said = amount || COMMON.has(word) ? [] : terms(word);
+    if (said.length) found.push(...said);
+    else if (word === "of" || word === "for") [earlier, found] = [found, []];
+    else if (found.length || (amount && earlier.length)) break;
+  }
+  return found.length ? found : earlier;
+}
+
 /** "Basic costs $25. Family costs $45." does not say that Basic costs $45. */
 function givesAnotherNumber(
   claim: string,
@@ -249,17 +263,13 @@ function givesAnotherNumber(
   );
   const lead = wanted.slice(0, wanted.indexOf(number!));
   if (!other || !lead.some((term) => other.found.has(term))) return false;
-  const before = (text: string) => {
-    const plain = text.normalize("NFKC").toLowerCase();
-    return phrases(plain.slice(0, plain.indexOf(number!)));
-  };
-  // "Basic plan" in "The cost of the Basic plan is", "The Basic plan has a cost of" and "The Basic plan's cost is".
-  const owner = before(claim.split(/\sha(?:s|d|ve)\s|['’]s\s/)[0] + number!).at(-1) ?? [];
+  const owner = subject(claim);
   return !sentences.some(({ sentence, found }) => {
     if (!found.has(number!)) return false;
     if (found.has(owner[0]!) || REFERS_BACK.test(sentence)) return true;
     // "Family plan" stands where the claim has "Basic plan".
-    return !before(sentence).some((phrase) =>
+    const plain = sentence.normalize("NFKC").toLowerCase();
+    return !phrases(plain.slice(0, plain.indexOf(number!))).some((phrase) =>
       phrase
         .slice(0, Math.max(0, ...owner.map((term) => phrase.lastIndexOf(term))))
         .some((term) => !wanted.includes(term)),
