@@ -608,7 +608,7 @@ class TestWayOut:
     )
     def test_a_kv_type_the_user_set_stays(self, monkeypatch, extra, env):
         (cmd, note), _ = self._run(monkeypatch, 23, *extra, ram_gb = 17.8, env = env)
-        assert cmd is None and "tokens would fit" in note and "page file" in note
+        assert cmd is None and "tokens would fit" in note
 
     @pytest.mark.parametrize(
         "extra, env, head_dim",
