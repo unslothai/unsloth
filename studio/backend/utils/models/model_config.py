@@ -1920,9 +1920,15 @@ def _read_local_model_config(root: Path, missing_is_absent: bool) -> Optional[di
     return config if isinstance(config, dict) else {}
 
 
+# Their checkpoints saved by Transformers 5 list no audio token, or no audio_config beside it.
+_AUDIO_INPUT_PROCESSORS = ("GraniteSpeechProcessor", "VoxtralProcessor")
+
+
 def _classify_audio_tokenizer(tok_config: dict, read_model_config) -> Tuple[Optional[str], bool]:
     """config.json decides when a declared audio_token may lack an encoder (Gemma 4 26B/31B) or WhisperProcessor serves another model."""
     result = _check_token_patterns(tok_config)
+    if not result and tok_config.get("processor_class") in _AUDIO_INPUT_PROCESSORS:
+        result = "audio_vlm"
     names_whisper = _names_whisper_without_tokens(tok_config)
     if result or not (names_whisper or _declares_audio_token(tok_config)):
         return result, True
@@ -1951,11 +1957,15 @@ def is_voxtral_model(
     local_files_only: bool = False,
     revision: Optional[str] = None,
 ) -> bool:
-    try:
-        config = _read_raw_config_json(model_name, hf_token, local_files_only, revision)
-    except Exception:
-        return False
-    return _is_voxtral_config(config)
+    # The cached copy first: detection has just read it, and asking the Hub again costs a request.
+    for cached_only in (True,) if local_files_only else (True, False):
+        try:
+            config = _read_raw_config_json(model_name, hf_token, cached_only, revision)
+        except Exception:
+            continue
+        if config:
+            return _is_voxtral_config(config)
+    return False
 
 
 def _detect_audio_from_tokenizer(
@@ -1969,6 +1979,7 @@ def _detect_audio_from_tokenizer(
     read_any = False  # parsed at least one tokenizer_config -> a None is definitive
     # A declared audio_token whose encoder config could not be read keeps every negative unknown.
     unresolved = False
+    cached_config = None
 
     # 1) Selected local directory or local HF cache first (works for gated/offline models)
     try:
@@ -2047,8 +2058,10 @@ def _detect_audio_from_tokenizer(
                     root_read.add(tok_path)
                 except Exception as e:
                     logger.debug(f"Could not read {tok_file} for {model_name}: {e}")
-            if not root_read and _is_voxtral_config(_read_local_model_config(root, local_model)):
-                return "audio_vlm", True
+            if not root_read:
+                cached_config = _read_local_model_config(root, local_model) or cached_config
+                if _is_voxtral_config(cached_config):
+                    return "audio_vlm", True
             # Negatives are cached for the process, so only answer negatively after reading every path.
             if root_read and not is_local_path(model_name):
                 if not current:
@@ -2134,8 +2147,12 @@ def _detect_audio_from_tokenizer(
             continue
         read_any = True
 
-    if not (read_any or transient or unresolved) and _is_voxtral_config(_fetch_model_config()):
-        return "audio_vlm", True
+    if not (read_any or transient or unresolved):
+        model_config = cached_config or _fetch_model_config()
+        if model_config is None:
+            return None, False
+        if _is_voxtral_config(model_config):
+            return "audio_vlm", True
     return None, (read_any or not transient) and not unresolved
 
 

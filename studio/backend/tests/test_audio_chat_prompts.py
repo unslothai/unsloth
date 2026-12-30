@@ -230,3 +230,108 @@ def test_voxtral_names_what_is_missing(monkeypatch, package, version, words):
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: object() if package else None)
     problem = audio_chat.voxtral_problem()
     assert problem is None if words is None else words in problem
+
+
+def test_a_transient_config_error_leaves_the_audio_type_open(monkeypatch, tmp_path):
+    from test_audio_token_detection import _Resp, _cached_snapshot, _detect_against_cache
+
+    repo_dir, _ = _cached_snapshot(tmp_path, "acme/tts-model", {"README.md": ""})
+    missing = [_Resp(404)] * 3
+    config = {"model_type": "voxtral"}
+    for last, expected in (
+        (_Resp(503), (None, False)),
+        (_Resp(404), (None, True)),
+        (_Resp(200, config), ("audio_vlm", True)),
+    ):
+        answer, reads, _ = _detect_against_cache(monkeypatch, repo_dir, responses = [*missing, last])
+        assert answer == expected and len(reads) == 4
+
+
+def test_a_cached_config_answers_without_the_hub(monkeypatch):
+    from utils.models import model_config
+
+    reads = []
+
+    def read(name, token, local_files_only, revision):
+        reads.append(local_files_only)
+        if cached is None and local_files_only:
+            raise FileNotFoundError(name)
+        return cached or {"model_type": "voxtral"}
+
+    monkeypatch.setattr(model_config, "_read_raw_config_json", read)
+    cached = {"model_type": "gemma3n"}
+    assert not model_config.is_voxtral_model("org/model") and reads == [True]
+    cached = None
+    assert model_config.is_voxtral_model("org/model") and reads == [True, True, False]
+
+
+@pytest.mark.parametrize(
+    "saved",
+    [
+        {"processor_class": "GraniteSpeechProcessor", "audio_token": "<|audio|>"},
+        {"processor_class": "VoxtralProcessor"},
+    ],
+)
+def test_a_checkpoint_saved_by_transformers_5_still_hears(tmp_path, saved):
+    from utils.models.model_config import detect_audio_type_checked
+
+    (tmp_path / "config.json").write_text(json.dumps({"encoder_config": {}}))
+    (tmp_path / "processor_config.json").write_text(json.dumps(saved))
+    assert detect_audio_type_checked(str(tmp_path)) == ("audio_vlm", True)
+
+
+def test_several_clips_in_one_granite_prompt_become_one():
+    turns = [{"role": "user", "content": [{"type": "audio"}] * 2 + [{"type": "text", "text": "x"}]}]
+    processor = _Granite(GRANITE_4)
+    batch = audio_chat.audio_prompt_inputs(processor, [turns], [[[0.0] * 3, [0.0] * 4]])
+    text = processor.tokenizer.decode(batch["input_ids"][0])
+    assert text == "USER: " + "<|audio|>" * 7 + "x\n ASSISTANT:"
+    assert batch["input_features"].shape[0] == 1
+
+
+@pytest.fixture
+def chat_backend(monkeypatch):
+    inference = pytest.importorskip("core.inference.inference")
+    return inference, inference.InferenceBackend()
+
+
+def test_chat_names_what_voxtral_misses_before_it_loads(monkeypatch, chat_backend):
+    inference, backend = chat_backend
+    monkeypatch.setattr(inference, "is_voxtral_model", lambda *a: True)
+    monkeypatch.setattr(audio_chat, "voxtral_problem", lambda: "install mistral-common")
+    monkeypatch.setattr(inference, "get_device_map", lambda *a: pytest.fail("the load went on"))
+    config = types.SimpleNamespace(
+        identifier = "org/vox", path = "org/vox", audio_type = "audio_vlm", is_lora = False
+    )
+    with pytest.raises(Exception, match = "install mistral-common"):
+        backend.load_model(config)
+    assert not backend.models and not backend.loading_models
+
+
+def test_voxtral_chat_drops_the_tool_turns_of_another_model(monkeypatch, chat_backend):
+    pytest.importorskip("soundfile")
+    inference, backend = chat_backend
+    processor = VoxtralProcessor()
+    backend.models = {"vox": {"model": types.SimpleNamespace(device = "cpu"), "processor": processor}}
+    backend.active_model_name = "vox"
+    seen = []
+
+    def inputs(processor, conversations, clips):
+        seen.extend(audio_chat._voxtral_turns(conversations[0], clips[0]))
+        raise StopAsyncIteration
+
+    monkeypatch.setattr(audio_chat, "audio_prompt_inputs", inputs)
+    messages = [
+        {"role": "user", "content": "Weather?"},
+        {"role": "assistant", "content": None, "tool_calls": [{"id": "1", "type": "function"}]},
+        {"role": "tool", "tool_call_id": "1", "content": "sunny"},
+        {"role": "assistant", "content": "Sunny."},
+        {"role": "user", "content": "And here?"},
+    ]
+    with pytest.raises(StopAsyncIteration):
+        list(
+            backend.generate_audio_input_response(
+                messages, "", [0.0] * 160, 0, 1, 0, 0, 4, 1.0, tools = []
+            )
+        )
+    assert [turn["role"] for turn in seen] == ["user", "assistant", "user"]

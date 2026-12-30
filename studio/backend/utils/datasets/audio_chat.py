@@ -10,6 +10,8 @@ import importlib.util
 import inspect
 import io
 
+import numpy as np
+
 _SAMPLE_RATE = 16000
 
 
@@ -35,7 +37,9 @@ def voxtral_problem() -> str | None:
             "then restart Unsloth Studio."
         )
     if int(transformers.__version__.split(".")[0]) < 5:
-        return f"Training Voxtral needs Transformers 5 or newer, and {transformers.__version__} is installed."
+        return (
+            f"Voxtral needs Transformers 5 or newer, and {transformers.__version__} is installed."
+        )
     return None
 
 
@@ -115,18 +119,20 @@ def audio_prompt_inputs(processor, conversations, clips, **template_kwargs):
         # Transformers 5.5 parses the template argument even when it is None; 4.57 has no such argument.
         takes_template = "chat_template" in inspect.signature(render).parameters
         return render(turns, **({"chat_template": ""} if takes_template else {}))
+    # Transformers 5.5 refuses several clips in one Granite Speech prompt: they become one clip.
+    token = processor.audio_token
     texts = [
         processor.apply_chat_template(
-            _plain_turns(messages, processor.audio_token),
+            _plain_turns(messages, token),
             tokenize = False,
             add_generation_prompt = True,
             **template_kwargs,
-        )
-        for messages in conversations
+        ).replace(token * len(row), token)
+        for messages, row in zip(conversations, clips)
     ]
     return processor(
         text = texts,
-        audio = [clip for row in clips for clip in row],
+        audio = [row[0] if len(row) == 1 else np.concatenate(row) for row in clips],
         return_tensors = "pt",
         padding = True,
     )
