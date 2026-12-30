@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import unsloth  # noqa: E402,F401
 import _nemochonk_reference as reference  # noqa: E402
+from real_accelerator import has_real_cuda  # noqa: E402
 
 from unsloth.models.nemochonk import register_nemochonk  # noqa: E402
 from unsloth.models.nemochonk.convert import convert_checkpoint, is_released_dir  # noqa: E402
@@ -37,10 +38,16 @@ def checkpoint(tmp_path_factory):
     return released, converted, ids, reference.run(released, ids[0].tolist())
 
 
-def load(path, dtype = torch.float64):
+def load(
+    path,
+    dtype = torch.float64,
+    **kwargs,
+):
     from transformers import AutoModelForCausalLM
 
-    model, info = AutoModelForCausalLM.from_pretrained(path, dtype = dtype, output_loading_info = True)
+    model, info = AutoModelForCausalLM.from_pretrained(
+        path, dtype = dtype, output_loading_info = True, **kwargs
+    )
     assert not info["missing_keys"] and not info["unexpected_keys"]
     return model.eval()
 
@@ -93,6 +100,34 @@ def test_mixed_padding_in_one_batch(checkpoint):
     assert (out[1, :31] - alone).abs().max() < 1e-12
     want = torch.cat([alone, expected, alone])
     assert (rows - want).abs().max() < 1e-12
+
+
+@pytest.mark.skipif(not has_real_cuda() or torch.cuda.device_count() < 2, reason = "needs two GPUs")
+@pytest.mark.parametrize("lengths", [[31, 30, 29], [31] + [2] * 20], ids = ["padded", "compact"])
+def test_packed_rows_train_with_the_layers_split_over_two_gpus(checkpoint, lengths):
+    """The last hidden state is on another GPU than the embeddings, whose index picks the real tokens."""
+    positions = torch.cat([torch.arange(n) for n in lengths])[None]
+    ids = (positions * 7 + 5) % 100 + 4
+    with open(os.path.join(checkpoint[1], "config.json")) as f:
+        layers = json.load(f)["num_hidden_layers"]
+    places = {"model.embed_tokens": 0, "model.streams_read": 1, "model.norm": 1, "lm_head": 1}
+    places |= {f"model.layers.{i}": int(i >= layers // 2) for i in range(layers)}
+
+    def run(split):
+        # Loaded in place: moving a loaded model would drop the scales of the packed experts.
+        model = load(checkpoint[1], torch.float32, device_map = places if split else {"": 0}).train()
+        assert {p.device.index for p in model.parameters()} == ({0, 1} if split else {0})
+        out = model(
+            ids.cuda(), position_ids = positions.cuda(), use_cache = False, output_hidden_states = True
+        )
+        out.logits.square().mean().backward()
+        grads = [p.grad.cpu() for p in model.parameters() if p.grad is not None]
+        return [out.logits.detach().cpu(), *(h.detach().cpu() for h in out.hidden_states), *grads]
+
+    one, two = run(False), run(True)
+    assert len(one) == len(two)
+    for a, b in zip(one, two):
+        assert (a - b).norm() <= 1e-4 * a.norm() + 1e-6
 
 
 def test_packed_rows_report_the_tokens_their_layers_get(checkpoint):

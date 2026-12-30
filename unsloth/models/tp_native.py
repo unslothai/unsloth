@@ -2465,14 +2465,13 @@ def _refuse_adapter(path, proj):
         raise ValueError(
             f"Unsloth: tensor parallelism v1 supports one LoRA adapter per layer ({path} has {names})."
         )
-    magnitude = getattr(proj, "lora_magnitude_vector", None)
-    if magnitude is not None and len(magnitude):
-        raise ValueError(
-            f"Unsloth: tensor parallelism v1 does not support DoRA ({path}). Use plain LoRA (use_dora = False), or "
-            "train DoRA with DDP or FSDP2."
-        )
-    variants = proj.__dict__.get("lora_variant")
-    if variants:
+    from . import tp_dora
+
+    problem = tp_dora.refusal(path, proj, _weight(proj)[1])
+    if problem is not None:
+        raise ValueError(problem)
+    variants = proj.__dict__.get("lora_variant") or {}
+    if any(not tp_dora.is_dora(proj, name) for name in variants):
         raise ValueError(f"Unsloth: tensor parallelism v1 does not support LoRA variants ({path}).")
     for name in names:
         dropout = proj.lora_dropout[name] if "lora_dropout" in proj._modules else None
@@ -3907,9 +3906,11 @@ def _tp_projection_compute(self, x):
     mode = self.__dict__.get("_unsloth_tp_lora_mode", _MISSING)
     if mode is _MISSING:  # a projection not sharded by apply_tensor_parallel (tests)
         mode = _one_gpu_lora_mode(self)
-    if torch.is_autocast_enabled():  # the generated forward's own (CUDA) query
+    autocast = torch.is_autocast_enabled()  # the generated forward's own (CUDA) query
+    if autocast:
         mode = None
     out_dtype = out.dtype
+    magnitudes = self._modules.get("lora_magnitude_vector")
     active = _active_adapter(self) or ()
     for adapter in active:
         if adapter not in lora_A:
@@ -3919,6 +3920,15 @@ def _tp_projection_compute(self, x):
         if rows is not None:
             B = _kv_rows(B, rows)
         scaling = self.scaling[adapter]
+        if magnitudes is not None and adapter in magnitudes:
+            from . import tp_dora
+
+            x_lora = x if autocast else x.to(A.dtype)
+            out = tp_dora.add(self, adapter, out, x_lora, A, B, scaling, bias)
+            if autocast and _is_params4bit(W):
+                # PEFT's 4-bit layers keep DoRA's promoted dtype under autocast.
+                out_dtype = out.dtype
+            continue
         if mode is not None:
             step = mode
             if (
@@ -4742,6 +4752,8 @@ def _vocab_head_refusal(model, head, embed, tp, chain):
             _refuse_adapter("lm_head", head)
         except ValueError as e:
             return str(e)
+        if len(getattr(head, "lora_magnitude_vector", None) or ()):
+            return "DoRA (use_dora = True) on lm_head"
         if getattr(head, "merged", False):
             return "merged LoRA weights on lm_head"
     elif "base_layer" in head._modules:
@@ -6350,6 +6362,9 @@ def _shard_projection(region, proj, mesh, rank, tp):
             else:
                 _set_dtensor(A, "weight", A.weight, mesh, "shard", in_parts, 1, rank, tp)
                 _set_dtensor(B, "weight", B.weight, mesh, "replicate")
+    from . import tp_dora
+
+    tp_dora.shard(module, proj.style, parts, mesh, rank, tp)
     module.__dict__["_unsloth_tp_prior_forward"] = module.__dict__.get("forward", _MISSING)
     module._unsloth_tp_style = proj.style
     module._unsloth_tp_local = (
@@ -8789,6 +8804,9 @@ def sharded_loading(tp_mesh = None, plan = None):
 def _sharded_from_pretrained(state):
     from transformers import PreTrainedModel
 
+    from . import tp_dora
+
+    tp_dora.guard_init()
     descriptor = PreTrainedModel.__dict__["from_pretrained"]
     original = descriptor.__func__
     state = dict(state, models = [], active = False)
@@ -9317,7 +9335,11 @@ def _tp_refuse_split_groups(trainer, dp_size):
         )
 
 
-def _tp_grpo_eval_batch(trainer, dp_size):
+def _tp_grpo_eval_batch(
+    trainer,
+    dp_size,
+    raise_default = False,
+):
     """TRL checks eval batches against world size, but tp peers share rows: each rank must hold whole groups."""
     args = trainer.args
     if (
@@ -9325,8 +9347,7 @@ def _tp_grpo_eval_batch(trainer, dp_size):
         or not any(
             c.__name__.endswith(("GRPOTrainer", "RLOOTrainer")) for c in type(trainer).__mro__
         )
-        or getattr(trainer, "use_vllm", False)
-        or _tp_own_rollouts(trainer)
+        or _tp_own_rollouts(trainer)  # also vLLM's, until _tp_share_vllm ran
         or _env_data_layout() is not None
     ):
         return
@@ -9357,6 +9378,21 @@ def _tp_grpo_eval_batch(trainer, dp_size):
     if requested and whole <= requested:
         setattr(args, field, whole)
         return
+    strategy = getattr(args, "eval_strategy", "no")
+    strategy = getattr(strategy, "value", strategy)
+    if raise_default and field == "per_device_eval_batch_size":
+        from .rl_config_compat import _init_default
+        size = getattr(args, field)
+        if size == _init_default(
+            type(args), field
+        ):  # too small for a group: raised, as on one card
+            if strategy != "no" and getattr(args, "process_index", 0) == 0:
+                print(
+                    f"Unsloth: Evaluation compares all {generations} answers of a prompt, so `{field}` changes "
+                    f"from {size} to {whole}."
+                )
+            setattr(args, field, whole)
+            return
 
     def message():
         size = getattr(args, field)
@@ -9367,11 +9403,7 @@ def _tp_grpo_eval_batch(trainer, dp_size):
             f"{' * dp under split_batches' if split else ''}) to keep whole prompt groups on each rank."
         )
 
-    strategy = getattr(args, "eval_strategy", "no")
-    if (
-        getattr(trainer, "eval_dataset", None) is not None
-        and getattr(strategy, "value", strategy) != "no"
-    ):
+    if getattr(trainer, "eval_dataset", None) is not None and strategy != "no":
         raise ValueError(message())
     get_sampler = trainer._get_eval_sampler
 
@@ -9386,6 +9418,36 @@ def _tp_grpo_eval_batch(trainer, dp_size):
         return sampler
 
     trainer.__dict__["_get_eval_sampler"] = _get_eval_sampler
+
+
+def _tp_before_loaders(trainer, dp_size, share_vllm):
+    """TRL makes its engine after Trainer.__init__, so vLLM is looked at when train() or evaluate() asks for rows."""
+
+    def before():
+        share_vllm()
+        if trainer.__dict__.get("_unsloth_tp_shared_vllm") and not trainer.__dict__.get(
+            "_unsloth_tp_vllm_eval_checked"
+        ):
+            _tp_grpo_eval_batch(trainer, dp_size, raise_default = True)
+            trainer.__dict__["_unsloth_tp_vllm_eval_checked"] = (
+                True  # only once it passed: train() may be retried
+            )
+
+    for name in ("get_eval_dataloader", "get_test_dataloader"):
+        get_loader = getattr(trainer, name, None)
+        if get_loader is None:
+            continue
+
+        def loader(
+            *args,
+            _get_loader = get_loader,
+            **kwargs,
+        ):
+            before()
+            return _get_loader(*args, **kwargs)
+
+        trainer.__dict__[name] = functools.wraps(get_loader)(loader)
+    return before
 
 
 def _tp_train_sampler(
@@ -9467,7 +9529,7 @@ def tp_trainer_setup(
     cp_data = _env_data_layout()
     data_size, data_rank = cp_data or (dp_size, dp_rank)
     trainer.accelerator.__dict__[_TP_DATA] = (data_size, data_rank)
-    share_vllm = None  # TRL makes its engine after Trainer.__init__: shared when training starts
+    share_vllm = None  # TRL makes its engine after Trainer.__init__: shared when train() or evaluate() asks for rows
     if not pipeline and cp_data is None:
         copies = _tp_rollout_copies(data_size, data_rank)
         share_vllm = functools.partial(_tp_share_vllm, trainer, tp_mesh, copies)
@@ -9495,6 +9557,8 @@ def tp_trainer_setup(
                 return result
 
             trainer.__dict__["_track_num_input_tokens"] = track_tokens
+    if share_vllm is not None:
+        share_vllm = _tp_before_loaders(trainer, data_size, share_vllm)
     _tp_train_sampler(trainer, data_size, data_rank, share_vllm)
     _tp_grpo_eval_batch(trainer, data_size)
     trainer.__dict__["_unsloth_tensor_parallel"] = (

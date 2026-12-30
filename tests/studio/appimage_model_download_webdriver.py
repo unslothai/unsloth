@@ -731,7 +731,8 @@ def main() -> None:
         clicked = _execute(
             base,
             session_id,
-            "const root=document.querySelector('.unsloth-model-selector-menu'); const rows=[...root.querySelectorAll('button')].filter((b)=>/FLUX\\.2[\\s-]klein[\\s-]4B/i.test(b.innerText||'')).sort((a,b)=>(a.innerText||'').length-(b.innerText||'').length); const row=rows[0]; if(row)row.click(); return row?.innerText||false;",
+            # A release may have one row for the model, without "GGUF".
+            "const root=document.querySelector('.unsloth-model-selector-menu'); const rows=[...root.querySelectorAll('button')].filter((b)=>/FLUX\\.2[\\s-]klein[\\s-]4B/i.test(b.innerText||'')).sort((a,b)=>(a.innerText||'').length-(b.innerText||'').length); const row=rows.find((b)=>/GGUF/i.test(b.innerText||''))||rows[0]; if(row)row.click(); return row?.innerText||false;",
         )
         assert clicked, "Could not click the seeded FLUX model row"
 

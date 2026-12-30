@@ -482,7 +482,7 @@ def loose_diffusion_checkpoint_rows(
     from hub.utils.comfy_models import loose_diffusion_checkpoints
 
     rows: List[LocalModelInfo] = []
-    for path in loose_diffusion_checkpoints(folder, entry_limit = entry_limit):
+    for path in loose_diffusion_checkpoints(folder, entry_limit = entry_limit, unsupported = True):
         if limit is not None and len(rows) >= limit:
             break
         try:
@@ -2273,12 +2273,19 @@ async def list_local_models_response(
             for model in response.models:
                 task, audio_type = catalog_classification._local_model_classification(model)
                 workflows = catalog_classification.local_audio_workflows(model, audio_type)
+                try:
+                    family, problem = catalog_classification.local_media_facts(model, task)
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("Could not read a local media model: %s", scrub_paths(e))
+                    family = problem = None
                 models.append(
                     model.model_copy(
                         update = {
                             "task": task,
                             "audio_type": audio_type,
                             "audio_tools": catalog_classification.local_audio_tools(model, task),
+                            "media_family": family,
+                            "problem": problem,
                             **({"audio_workflows": workflows} if workflows else {}),
                         }
                     )

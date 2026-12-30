@@ -140,6 +140,8 @@ export interface LocalModelInfo {
   audio_type?: string | null;
   audio_workflows?: string[] | null;
   audio_tools?: string[] | null;
+  media_family?: string | null;
+  problem?: string | null;
   tags?: string[];
   library_name?: string | null;
   quant_method?: string | null;

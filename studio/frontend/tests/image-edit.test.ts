@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readdirSync } from "node:fs";
 import test from "node:test";
 import * as zustand from "zustand";
 import * as conditioning from "../src/features/images/edit-conditioning.ts";
@@ -341,6 +342,15 @@ test("the loaded model edits, unless another one was picked while it was loaded"
 const offerStubs = Object.fromEntries(
   ["@hugeicons/core-free-icons", "@hugeicons/react", "react", "@/components/ui/button", "@/components/ui/dropdown-menu", "@/components/ui/info-hint", "@/features/hub/download-manager", "@/features/hub/stores/hf-token-store", "@/features/media-catalog/use-media-catalog", "@/features/media-catalog/use-starter-cards", "@/features/model-picker/components/model-selector/model-catalog", "@/hooks/use-host-class", "@/i18n", "@/lib/loaded-media-name", "@/lib/diffusion-pipeline-load-target", "../api", "../examples/fox-watercolor.webp", "../examples/fox.webp", "../lib/model-note", "./edit-offer.css", "react/jsx-runtime"].map((name) => [name, {}]),
 );
+
+test("an offered model says in one short line whether it fits, in every language", () => {
+  const offer = readSrc("features/images/edit-bar/edit-offer.tsx");
+  assert.match(offer, /className=\{refused \? "text-balance" : "min-w-0 truncate"\}/);
+  const locales = readdirSync(new URL("../src/i18n/locales/", import.meta.url));
+  const lines = locales.flatMap((file) => /fitsWithMemory: "(.*)"/.exec(readSrc(`i18n/locales/${file}`))?.[1] ?? []);
+  assert.ok(lines.length > 20 && lines.includes("Fits but a little slower"));
+  for (const line of lines) assert.ok(line.length <= 36, line);
+});
 
 test("other models are offered beside the listed ones, but not while one is arriving", () => {
   const { editOffers } = loadWithStubs<{

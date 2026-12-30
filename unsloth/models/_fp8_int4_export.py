@@ -116,6 +116,22 @@ def warn_if_fp8_int4_is_not_savable():
         )
 
 
+def _is_old_int8(config):
+    """torchao 0.16 and 0.17 still default to version 1, whose tensors transformers 5 cannot write to safetensors."""
+    import torchao.quantization
+    import transformers
+    from packaging.version import Version
+
+    return (
+        type(config).__name__ in ("Int8WeightOnlyConfig", "Int8DynamicActivationInt8WeightConfig")
+        and getattr(config, "version", None) == 1
+        and getattr(config, "group_size", None) is None
+        and type(getattr(config, "layout", None)).__name__ in ("NoneType", "PlainLayout")
+        and hasattr(torchao.quantization, "Int8Tensor")
+        and Version(transformers.__version__) >= Version("5.0.0")
+    )
+
+
 def savable_torchao_config(config):
     if _preshuffled_is_savable():
         return config
@@ -138,6 +154,8 @@ def _savable(config):
             if all(savable[name] is c for name, c in configs.items()):
                 return config
             return type(config)(**{field: savable})
+    if _is_old_int8(config):
+        return dataclasses.replace(config, version = 2)
     packing = getattr(config, "int4_packing_format", None)
     if packing != "preshuffled":
         return config

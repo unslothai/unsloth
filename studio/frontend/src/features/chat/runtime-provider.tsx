@@ -4989,7 +4989,9 @@ export function useInDetachedChat(): boolean {
 }
 
 export function useChatShortcutsActive(): boolean {
-  return useContext(ChatActiveContext) && !useContext(DetachedChatContext);
+  const active = useChatActive();
+  const detached = useInDetachedChat();
+  return active && !detached;
 }
 
 export function ChatRuntimeProvider({

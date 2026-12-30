@@ -586,10 +586,12 @@ export const DiscoverModelRow = memo(function DiscoverModelRow({
                 icon={FavouriteIcon}
                 value={formatCompact(row.result.likes)}
               />
-              <StatChip
-                icon={Download01Icon}
-                value={formatCompact(row.result.downloads)}
-              />
+              {row.result.downloads > 0 && (
+                <StatChip
+                  icon={Download01Icon}
+                  value={formatCompact(row.result.downloads)}
+                />
+              )}
             </div>
           </div>
           <div className="flex h-[calc(16px*var(--ui-space-scale,1))] min-w-0 items-center justify-between gap-2 text-ui-11p5 leading-ui-16 text-muted-foreground/85">
@@ -671,9 +673,11 @@ export const InventoryRow = memo(function InventoryRow({
 
   const subLabel = row.owner;
   const trailing =
-    row.kind === "local" && row.updatedAt
-      ? formatLocalUpdated(row.updatedAt)
-      : null;
+    row.kind === "local" && !isDataset && row.bytes
+      ? formatBytes(row.bytes)
+      : row.kind === "local" && row.updatedAt
+        ? formatLocalUpdated(row.updatedAt)
+        : null;
   const cacheDeletableRepoId =
     row.kind === "cache"
       ? row.repoId
@@ -712,7 +716,9 @@ export const InventoryRow = memo(function InventoryRow({
       ? "GGUF"
       : row.modelFormat === "adapter"
         ? "Adapter"
-        : row.modelFormat === "safetensors" || row.modelFormat === "checkpoint"
+        : row.modelFormat === "safetensors" ||
+            row.modelFormat === "checkpoint" ||
+            (row.kind === "local" && row.path?.toLowerCase().endsWith(".safetensors"))
           ? "Safetensors"
           : null;
   const paramLabel = useMemo(() => paramLabelFromId(title), [title]);

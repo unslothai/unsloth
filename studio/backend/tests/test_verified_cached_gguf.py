@@ -20,7 +20,7 @@ from core.inference.engram_tables import EngramTable
 from core.inference.llama_cpp import GgufLoadIntent
 from core.inference.tensor_fallback import DamagedModelFile, load_with_tensor_fallback
 from hub.services.models import gguf_variants
-from hub.utils import snapshot_reuse
+from hub.utils import download_manifest, snapshot_reuse
 from hub.utils.download_manifest import ExpectedFile, read_manifest, write_manifest
 
 from .test_llama_cpp_placement import _backend, _launch, _write_gguf
@@ -308,3 +308,69 @@ def test_a_damaged_file_is_not_retried_without_tensor_parallelism():
     with pytest.raises(DamagedModelFile):
         asyncio.run(load_with_tensor_fallback(load, requested_tensor = True, extra_args = None))
     assert tries == [True]
+
+
+def test_a_snapshot_link_to_another_valid_blob_is_rejected(cache):
+    link = cache(MAIN) / MAIN
+    data = link.read_bytes()[:-1] + b"X"
+    other = link.resolve().parent / hashlib.sha256(data).hexdigest()
+    other.write_bytes(data)
+    link.unlink()
+    link.symlink_to(other)
+    with pytest.raises(DamagedModelFile, match = MAIN):
+        lc._check_cached_files([str(link)], None, VARIANT, lambda: False)
+
+
+def test_a_failed_checksum_read_stops_the_load(cache, backend, monkeypatch):
+    path = cache(MAIN, symlinks = False) / MAIN
+    _damage(path)
+
+    def unreadable(*args):
+        raise OSError("transient read error")
+
+    monkeypatch.setattr(snapshot_reuse, "file_digest", unreadable)
+    with pytest.raises(DamagedModelFile, match = MAIN):
+        _launch(backend, str(path), REPO, speculative_type = "off")
+    assert not snapshot_reuse._load_digest_cache()
+
+
+@pytest.mark.parametrize("symlinks", [True, False])
+def test_without_a_recorded_digest_only_a_blob_has_a_checksum(cache, symlinks):
+    snapshot = cache(MAIN, symlinks = symlinks)
+    path = snapshot / MAIN
+    assert write_manifest(
+        "model",
+        REPO,
+        VARIANT,
+        [ExpectedFile(MAIN, path.stat().st_size)],
+        hub_cache = snapshot.parents[2],
+        commit_hash = COMMIT,
+        metadata_derived = True,
+    )
+    _damage(path)
+    if symlinks:
+        with pytest.raises(DamagedModelFile, match = MAIN):
+            lc._check_cached_files([str(path)], None, VARIANT, lambda: False)
+    else:
+        lc._check_cached_files([str(path)], None, VARIANT, lambda: False)
+
+
+def test_the_shards_of_a_model_share_one_read_of_the_record(cache, monkeypatch):
+    names = [f"Tiny-{VARIANT}-{i:05d}-of-00004.gguf" for i in range(1, 5)]
+    first = cache(*names) / names[0]
+    reads = []
+    monkeypatch.setattr(
+        download_manifest,
+        "read_manifest",
+        lambda *a, **kw: reads.append(a) or read_manifest(*a, **kw),
+    )
+    lc._check_cached_files([str(first)], None, VARIANT, lambda: False)
+    assert len(reads) == 1
+
+
+def test_a_missing_shard_is_named_as_missing(cache):
+    names = [f"Tiny-{VARIANT}-{i:05d}-of-00002.gguf" for i in (1, 2)]
+    snapshot = cache(*names)
+    (snapshot / names[1]).unlink()
+    with pytest.raises(DamagedModelFile, match = f"{names[1]} is missing"):
+        lc._check_cached_files([str(snapshot / names[0])], None, VARIANT, lambda: False)
