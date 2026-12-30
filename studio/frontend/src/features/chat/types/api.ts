@@ -3,6 +3,7 @@
 
 import type { TransformersUpgradeInfo } from "@/features/transformers-upgrade";
 import type { ManagedEngineOffer } from "@/features/model-picker";
+import type { GgufReviewResponse } from "@/features/security";
 import type { InferenceEngineId } from "@/lib/managed-engine";
 import type { CustomReasoningConfig } from "../custom-reasoning";
 import type { CpuFallbackReason } from "../lib/gpu-placement";
@@ -112,6 +113,8 @@ export interface LoadModelRequest {
   load_mode?: string | null;
   spec_draft_cache_type?: string | null;
   ctx_checkpoints?: number | null;
+  /** Tokens the open chat holds, so an automatic context stays large enough for it. */
+  open_chat_tokens?: number | null;
   /** MiB; null = 8192, 0 off, -1 unlimited */
   cache_ram?: number | null;
   /** Managed flags get a 4xx; null inherits, [] none. */
@@ -145,6 +148,7 @@ export interface ValidateModelResponse {
   requires_trust_remote_code?: boolean;
   custom_code_fallback?: boolean | null;
   requires_security_review?: boolean;
+  gguf_review?: GgufReviewResponse | null;
   context_length?: number | null;
   /** Max gpu-layers is this + 1 (output layer). */
   layer_count?: number | null;
@@ -168,6 +172,7 @@ export interface GgufVariantDetail {
   download_size_bytes?: number;
   estimated_resident_gb?: number | null;
   lookup_table_bytes?: number;
+  task_default?: boolean;
   pending_drafter_filename?: string | null;
   pending_drafter_size_bytes?: number;
   downloaded?: boolean;
@@ -233,6 +238,7 @@ export interface LoadModelResponse {
   evicted?: string[];
   is_npu?: boolean;
   status: string;
+  native_load_id?: string | null;
   model: string;
   display_name: string;
   is_vision: boolean;
@@ -307,6 +313,7 @@ export interface LoadModelResponse {
   disable_vision?: boolean;
   engram_precision?: string | null;
   vision_disabled_by_user?: boolean;
+  vision_needs_gpu?: boolean;
   gpu_memory_mode?: "auto" | "manual";
   gpu_layers?: number;
   offloaded_layers?: number | null;
@@ -354,6 +361,8 @@ export interface UnloadModelRequest {
 }
 
 export interface InferenceStatusResponse {
+  model_ref?: string | null;
+  yours?: boolean;
   load_in_4bit?: boolean | null;
   engine_parallelism?: "tensor" | "pipeline" | "data";
   engine_precision?: "auto" | "bf16" | "fp16" | "int4" | "int8" | "fp8";
@@ -369,6 +378,7 @@ export interface InferenceStatusResponse {
   npu_prefill_chunk_len?: number | null;
   npu_img_pre_resize?: number | null;
   active_model: string | null;
+  native_load_id?: string | null;
   model_identifier?: string | null;
   is_vision: boolean;
   is_gguf?: boolean;
@@ -379,6 +389,7 @@ export interface InferenceStatusResponse {
   audio_gguf_file?: string | null;
   memory_warning?: string | null;
   gpu_memory_squeezed?: boolean | null;
+  gpu_memory_squeeze_cause?: "other" | "own" | "left_over" | null;
   is_audio?: boolean;
   audio_type?: string | null;
   audio_family?: string | null;
@@ -467,6 +478,7 @@ export interface InferenceStatusResponse {
   disable_vision?: boolean;
   engram_precision?: string | null;
   vision_disabled_by_user?: boolean;
+  vision_needs_gpu?: boolean;
   gpu_memory_mode?: "auto" | "manual";
   gpu_layers?: number;
   offloaded_layers?: number | null;
@@ -494,6 +506,7 @@ export interface InferenceStatusResponse {
   requested_reasoning_budget?: number;
   // biome-ignore lint/style/useNamingConvention: API schema
   requested_reasoning_budget_message?: string;
+  reasoning_budget_without_reload?: boolean;
   parallel_slots?: number | null;
   requested_n_batch?: number | null;
   requested_n_ubatch?: number | null;
@@ -524,6 +537,8 @@ export interface ApiMonitorEntry {
   endpoint: string;
   method: string;
   model: string;
+  server_model?: string | null;
+  generates_text?: boolean;
   prompt?: string;
   reply?: string;
   via_api_key: boolean;
@@ -577,7 +592,24 @@ export interface ApiMonitorModel {
   queue?: ApiMonitorQueue | null;
 }
 
+export interface MonitorActivity {
+  sampled_at: number;
+  since: number | null;
+  window_seconds: number;
+  truncated: boolean;
+  models: Array<{
+    model: string;
+    completed: number;
+    output_tokens: number;
+    missing: number;
+    live: number;
+    settled: number;
+    unmeasured: boolean;
+  }>;
+}
+
 export interface ApiMonitorResponse {
+  activity?: MonitorActivity;
   status: "idle" | "ready" | "generating";
   server_time?: number;
   active_model?: string | null;
@@ -702,6 +734,7 @@ export interface OpenAIChatCompletionsRequest {
   mcp_enabled?: boolean;
   mcp_image?: string;
   image_generator?: string;
+  image_generator_build?: "full" | "diffusers" | "sd_cpp";
   confirm_paid_images?: boolean;
   create_image_server?: string;
   temporary_chat?: boolean;

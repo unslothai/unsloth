@@ -714,7 +714,10 @@ def dpo_trainer_fix_data_collator(call_args, extra_args):
         and "processing_class" in call_args
     ):
         fix_collator = (
-            "if isinstance(data_collator, TransformersDataCollatorForLanguageModeling) and hasattr(train_dataset, 'column_names'):\n"
+            "from unsloth.models._own_collator import is_own_collator\n"
+            "if (isinstance(data_collator, TransformersDataCollatorForLanguageModeling)\n"
+            "        and not is_own_collator(data_collator, TransformersDataCollatorForLanguageModeling)\n"
+            "        and hasattr(train_dataset, 'column_names')):\n"
             "    column_names = set(_unsloth_dataset_column_names(train_dataset))\n"
             "    is_dpo_dataset = ({'chosen', 'rejected'}.issubset(column_names) or\n"
             "                      {'prompt_input_ids', 'chosen_input_ids', 'rejected_input_ids'}.issubset(column_names))\n"
@@ -4414,6 +4417,8 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
         # A plain transformers / PEFT model (not loaded through FastLanguageModel) has no for_training.
         if hasattr(self.model, 'for_training'):
             _use_gc = self.model._unsloth_gradient_checkpointing if hasattr(self.model, '_unsloth_gradient_checkpointing') else getattr(self.args, 'gradient_checkpointing', True)
+            # Set up without checkpointing: it is still True here only when the config asked for it by name.
+            if _use_gc is False: _use_gc = getattr(self.args, 'gradient_checkpointing', False)
             self.model.for_training(use_gradient_checkpointing=_use_gc)
             # Score held-out completions in the same mode as the loss, without disabling checkpointing.
             if mode == "eval":
@@ -5085,9 +5090,9 @@ for _single_bos_trainer in ("grpo_trainer", "rloo_trainer", "distillation_traine
 
 def _unsloth_own_rollouts(self):
     rollout = getattr(self, "rollout_func", None)
-    return getattr(self, "use_vllm", False) or (
-        rollout is not None and not getattr(rollout, "_unsloth_tp_shared", False)
-    )
+    if rollout is not None:
+        return not getattr(rollout, "_unsloth_tp_shared", False)
+    return getattr(self, "use_vllm", False) and not getattr(self, "_unsloth_tp_shared_vllm", False)
 
 
 def _unsloth_rollout_copies(self):
@@ -7672,13 +7677,15 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                             # Unverified shape: defer until the packed reference exists, so a declined packed path wastes no PG forward.
                             _pg_forward_fn = _pg_run_forward
                 except Exception as _pg_err:
+                    from unsloth.out_of_memory import is_out_of_memory
+
                     _pg_result = None
                     _pg_use = False
                     _pg_skip_pk = False
                     _pg_forward_fn = None
                     # Compile failures recur every step, so disable PG persistently; an OOM is transient and skips one batch.
-                    if isinstance(_pg_err, torch.cuda.OutOfMemoryError) or isinstance(
-                        getattr(_pg_err, "inner_exception", None), torch.cuda.OutOfMemoryError
+                    if is_out_of_memory(_pg_err) or is_out_of_memory(
+                        getattr(_pg_err, "inner_exception", None)
                     ):
                         torch.cuda.empty_cache()
                     else:
@@ -8060,17 +8067,15 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                                         flush = True,
                                     )
                 except Exception as _pk_err:
+                    from unsloth.out_of_memory import is_out_of_memory
+
                     _pk_hidden = None
                     _pk_sel = None
                     _pk_result = None
                     _pk_use = False
-                    if isinstance(_pk_err, torch.cuda.OutOfMemoryError):
+                    if is_out_of_memory(_pk_err):
                         torch.cuda.empty_cache()
-                    if (
-                        isinstance(_pk_err, torch.cuda.OutOfMemoryError)
-                        and _pk_in_packed
-                        and _pk_T is not None
-                    ):
+                    if is_out_of_memory(_pk_err) and _pk_in_packed and _pk_T is not None:
                         # An OOM here means this flattened length does not fit, not that packing is wrong: still pack smaller batches.
                         _pk_unsafe = getattr(
                             unwrapped_model, "_unsloth_seq_packing_nograd_unsafe_T", None
@@ -8146,9 +8151,11 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                                 unwrapped_model._unsloth_prefix_grouper_nograd_unsafe = _pg_u
                             _pg_use = False
                     except Exception as _pg_err3:
+                        from unsloth.out_of_memory import is_out_of_memory
+
                         _pg_result = None
                         _pg_use = False
-                        if isinstance(_pg_err3, torch.cuda.OutOfMemoryError):
+                        if is_out_of_memory(_pg_err3):
                             torch.cuda.empty_cache()
                         os.environ["UNSLOTH_RETURN_HIDDEN_STATES"] = (
                             "0" if _unsloth_head_hooked else "1"
@@ -10583,10 +10590,12 @@ def grpo_trainer_compute_loss(function_name, function):
             _unsloth_grpo_defer_metric(
                 self, self._metrics[mode]["completion_length"], completion_length
             )
-            _unsloth_grpo_defer_metric(self, self._metrics[mode]["kl"], mean_kl)
+            if self.beta != 0.0:
+                _unsloth_grpo_defer_metric(self, self._metrics[mode]["kl"], mean_kl)
         else:
             _unsloth_grpo_defer_metric(self, self._metrics["completion_length"], completion_length)
-            _unsloth_grpo_defer_metric(self, self._metrics["kl"], mean_kl)
+            if self.beta != 0.0:
+                _unsloth_grpo_defer_metric(self, self._metrics["kl"], mean_kl)
         # Reuses the loss's entropy mean (set only if it scored entropies); no extra vocab pass.
         _entropy_mean = self.__dict__.pop("_unsloth_grpo_entropy_mean", None)
         if _entropy_mean is not None:

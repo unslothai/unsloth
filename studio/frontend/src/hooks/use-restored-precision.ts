@@ -39,12 +39,12 @@ export function useRestoredPrecision<T, E>(
     latest.current.show(next.set);
   }, []);
   const precisionFor = useCallback(
-    (id: string, filename?: string | null, loadId?: string | null) =>
-      precisionForLoad(latest.current.now, latest.current.restored, id, filename, loadId),
+    (id: string, filename?: string | null, loadId?: string | null, h3Task?: string | null) =>
+      precisionForLoad(latest.current.now, latest.current.restored, id, filename, loadId, h3Task),
     [],
   );
   // Revert only once another model is resident: a load can still be cancelled.
-  const resident = status?.loaded ? JSON.stringify([status.repo_id, status.gguf_filename, status.model_kind]) : "";
+  const resident = status?.loaded ? JSON.stringify([status.repo_id, status.gguf_filename, status.model_kind, status.h3_task]) : "";
   useEffect(() => {
     const { now, show, restored } = latest.current;
     if (!resident || !restored || !runsOther(restored)) return;
@@ -68,6 +68,8 @@ export function useRestoredPrecision<T, E>(
       textEncoderQuant: record.textEncoderQuant ?? now.textEncoderQuant,
     });
   };
-  const residentPrecision = restored && runsOther(restored) ? precisionBeforeRestore(now, restored) : now;
-  return { showPrecisionOf, precisionFor, residentPrecision, reseedPrecision };
+  const waiting = restored && runsOther(restored) ? restored : null;
+  const residentPrecision = waiting ? precisionBeforeRestore(now, waiting) : now;
+  const restoredModel = waiting?.recipe.model?.trim() || null;
+  return { showPrecisionOf, precisionFor, residentPrecision, reseedPrecision, restoredModel };
 }

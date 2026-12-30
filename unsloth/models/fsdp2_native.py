@@ -3718,6 +3718,42 @@ def native_full_state_dict(
         )
         if is_writer or not cpu_offload:
             state.update(full_frozen_table_state(model))
+    return _share_tied_tensors(model, state)
+
+
+def _names_tied_on_load(model):
+    """Names from_pretrained ties again. Any other shared weight must stay a copy, or saving it raises or loses it."""
+    try:
+        from transformers.modeling_utils import PreTrainedModel, _get_tied_weight_keys
+    except ImportError:
+        return set()
+    if not isinstance(model, PreTrainedModel):
+        return set()
+    tied = getattr(model, "all_tied_weights_keys", None)
+    if tied is not None:
+        return set(tied)
+    if not getattr(model.config.get_text_config(decoder = True), "tie_word_embeddings", True):
+        return set()
+    patterns = _get_tied_weight_keys(model)
+    return {
+        name
+        for name, _ in model.named_parameters(remove_duplicate = False)
+        if any(re.search(pattern, name) for pattern in patterns)
+    }
+
+
+def _share_tied_tensors(model, state):
+    """One gathered tensor per tied weight again: save_pretrained writes a shared tensor once, a copy twice."""
+    tied = _names_tied_on_load(model)
+    groups = {}
+    for name, param in model.named_parameters(remove_duplicate = False) if tied else ():
+        if name in state:
+            groups.setdefault(id(param), []).append(name)
+    for names in groups.values():
+        kept = next((name for name in names if name not in tied), names[0])
+        for name in names:
+            if name in tied:
+                state[name] = state[kept]
     return state
 
 
@@ -4669,6 +4705,15 @@ def _split_mixed_param_groups(optimizer):
     splits = _mixed_param_groups(optimizer)
     if splits:
         optimizer.param_groups[:] = split_param_groups(groups)
+    layouts = optimizer.__dict__.get("_legacy_layouts")
+    if layouts:
+        layouts[:] = [
+            [
+                (g["use_muon"], g["params"])
+                for g in split_param_groups([{"use_muon": m, "params": ps} for m, ps in layout])
+            ]
+            for layout in layouts
+        ]
     return splits
 
 
@@ -5527,17 +5572,42 @@ def native_load_optimizer(
     trainer = None,
 ):
     """Collective: every rank reads the full optimizer state (or a sharded directory) and keeps its own shards."""
-    from torch.distributed.checkpoint.state_dict import StateDictOptions, set_optimizer_state_dict
+    from .portable_resume import saved_muon_groups
 
+    root, inner = _native_root(model), _inner_optimizer(optimizer)
     state = path_or_state
     if isinstance(state, (str, os.PathLike)):
         # A sharded directory, or the complete copy a save that stopped mid-swap left beside it.
         resolved = _resolve_dcp_dir(state) if not os.path.isfile(state) else None
         _agree_on_optimizer_format(model, state, resolved is not None)
         if resolved is not None:
-            return native_load_optimizer_sharded(model, optimizer, resolved)
+            with saved_muon_groups(root, inner, _dcp_muon_routes(inner, resolved)):
+                return native_load_optimizer_sharded(model, optimizer, resolved)
     if not isinstance(state, dict):
         state = _load_full_optimizer_state(state)
+    with saved_muon_groups(root, inner, state):
+        return _native_load_full_optimizer(model, optimizer, state, trainer)
+
+
+def _dcp_muon_routes(inner, directory):
+    if not hasattr(inner, "routed_as_saved"):
+        return {}
+    routes = {}
+    for key in _read_dcp_metadata(directory):
+        name, _, kind = key.removeprefix("state.").rpartition(".")
+        if key.startswith("state.") and kind in ("momentum_buffer", "momentum_q", "exp_avg"):
+            routes[name] = kind != "exp_avg"
+    return {"param_groups": [{"params": [n], "use_muon": m} for n, m in routes.items()]}
+
+
+def _native_load_full_optimizer(
+    model,
+    optimizer,
+    state,
+    trainer = None,
+):
+    from torch.distributed.checkpoint.state_dict import StateDictOptions, set_optimizer_state_dict
+
     from .fsdp2_bnb_optim import rename_optimizer_state_for
     from .portable_resume import (
         _adamw_4bit,

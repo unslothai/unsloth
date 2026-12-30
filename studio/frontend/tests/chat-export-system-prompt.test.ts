@@ -167,7 +167,7 @@ function loadExporters(
       slice(ADAPTER, "async function resolveProjectInstructions(", "// Answered once per thread"),
       slice(ADAPTER, "export async function resolveProjectId(", "async function resolveSandboxSessionId("),
       slice(DIALOG, "function contentBlocksToText(", "/** A sidebar row as one markdown document."),
-      slice(DIALOG, "async function buildThreadContent(", "function csvHeader("),
+      slice(DIALOG, "async function buildThreadContent(", "export async function exportBulkConversationsMerged("),
       slice(DIALOG, "// One JSONL line per conversation", "/** Download the fine-tuning JSONL"),
       "globalThis.__exporters = { rememberSideChatProject, resolveChatInstructions, buildFineTuneJsonl, exportConversationRawJsonl, exportConversationMessagesJsonl, exportConversationShareGPT, exportConversationCsv, exportConversationMarkdown, buildConversationMarkdownForThread, buildThreadContent, saveConversationAsProjectSource };",
     ].join("\n"),

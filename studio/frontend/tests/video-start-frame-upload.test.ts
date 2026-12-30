@@ -69,32 +69,38 @@ test("the request carries each frame only where it is supported", () => {
   );
 });
 
-test("a frame the newly loaded model cannot take is dropped, each on its own", () => {
+test("a start frame the newly loaded model cannot take is held and an end frame goes with a word", () => {
   assert.match(
     page,
-    /if \(modelKnown && !supportsFirstFrame\) setFirstFrame\(null\);/,
+    /if \(!modelKnown \|\| supportsFirstFrame \|\| !firstFrame\) return;\s*setHeldStart\(\(held\) => held \?\? \{ dataUrl: firstFrame \}\);\s*setFirstFrame\(null\);/,
   );
   assert.match(
     page,
-    /if \(modelKnown && !supportsLastFrame\) setLastFrame\(null\);/,
+    /if \(!modelKnown \|\| supportsLastFrame \|\| !lastFrame\) return;\s*setLastFrame\(null\);\s*toast\.info\(/,
   );
 });
 
+test("a held picture blocks every way to generate, and a restored cloud clip drops it", () => {
+  assert.match(
+    page,
+    /if \(heldStart && modelKnown && !supportsFirstFrame\) \{\s*toast\.error\([\s\S]{0,220}?return;\s*\}\s*if \(hosted && lastFrame/,
+  );
+  assert.equal(page.match(/setHeldStart\(null\);\s*setFirstFrame\(null\);\s*setLastFrame\(null\);/g)?.length, 3);
+});
+
+test("the Default preset gives the length back to the model", () => {
+  assert.match(page, /if \(params === videoDefaultRecipe\) durationChosen\.current = false;/);
+});
+
 test("the 1:4 to 4:1 warning shows only where a keyframe would pick the canvas", () => {
-  // Preset and keep-canvas families never refuse an aspect.
-  assert.match(
-    page,
-    /const canvasRefusesAspect = !hosted && !status\?\.defaults\?\.canvas_from_presets;/,
-  );
-  assert.match(
-    page,
-    /\{canvasKeyframe && !matchedResolution && canvasRefusesAspect && !keepsCanvas && \(/,
-  );
+  assert.match(page, /const shapeRefused = !hosted && pictureShapeRefused\(keyframeAspect, status\?\.defaults\);/);
+  assert.match(page, /\{canvasKeyframe && shapeRefused && sourceSized && \(/);
+  assert.doesNotMatch(page, /too far from square for MiniMax-H3/);
 });
 
 test("a keyframe selects Match source only where it does not keep the canvas", () => {
   assert.match(page, /const autoMatchSource = keyframeSelectsMatchSource\(status\?\.defaults\);/);
-  assert.match(page, /setMatchSource\(has && autoMatchSource && !\(keepsCanvas && restoredSizeRef\.current\)\);/);
+  assert.match(page, /setMatchSource\(has && autoMatchSource && !keepsRestored\);/);
   assert.match(page, /restoredSizeRef\.current = Boolean\(conditioned && video\.width && video\.height\);/);
   // A cloud model never renders at the page's size.
   assert.match(page, /const startStretch =\s*!hosted && keepsCanvas && /);
@@ -104,7 +110,7 @@ test("a keyframe selects Match source only where it does not keep the canvas", (
 });
 
 test("a picture's own shape is not kept as the size of the next clip without a picture", () => {
-  assert.match(page, /const resolution = sourceSized && !keepsCanvas \? matchedResolution : videoSize;/);
+  assert.match(page, /return \{\s*negativePrompt,\s*width: videoSize\[0\],\s*height: videoSize\[1\],/);
   // A preset picked beside a picture gives the pixel count, not a stretched picture.
   assert.match(page, /setMatchSource\(\(on\) => on && keepsCanvas\);/);
 });

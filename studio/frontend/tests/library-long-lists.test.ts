@@ -6,6 +6,7 @@ import test from "node:test";
 import * as zustand from "zustand";
 
 import { keepUnchanged } from "../src/lib/keep-unchanged.ts";
+import { settleEach, takeTurns } from "../src/lib/settle-each.ts";
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
 import { loadWithStubs, stubJsxRuntime } from "./helpers/module-stubs.ts";
 
@@ -14,6 +15,14 @@ const library = (path: string) => new URL(`../src/features/library/${path}`, imp
 
 type Item = { id: string; name: string; favorite: boolean; audio: { model: string } };
 const item = (id: string, name = id): Item => ({ id, name, favorite: false, audio: { model: "m" } });
+
+test("objects that are the same already are not turned into text to compare them", () => {
+  let written = 0;
+  const same = { id: "a", toJSON: () => ++written };
+  const rows = [same];
+  assert.equal(keepUnchanged([same], rows), rows);
+  assert.equal(written, 0);
+});
 
 test("a refresh keeps the object of every file that did not change", async () => {
   const answers = [
@@ -32,6 +41,7 @@ test("a refresh keeps the object of every file that did not change", async () =>
     "@/i18n": {},
     "@/lib/gallery-flags": {},
     "@/lib/keep-unchanged": { keepUnchanged },
+    "@/lib/settle-each": { settleEach, takeTurns },
     "@/lib/object-url-cache": {},
     "./api": {
       errorMessage: String,
@@ -151,6 +161,24 @@ test("cards near the window are built at once, the others in order, a few in eac
 
   buildLater({ ...card(), getBoundingClientRect: at(300) }, 500, () => built.push(500));
   assert.deepEqual(built.splice(1), [500], "a card on screen is there before the paint");
+
+  const measured: string[] = [];
+  const inPart = (partTop: number, name: string) => ({
+    parentElement: {
+      parentElement: scroller,
+      checkVisibility: () => true,
+      getBoundingClientRect: at(partTop),
+    },
+    checkVisibility: () => false,
+    getBoundingClientRect: () => {
+      measured.push(name);
+      return at(300)();
+    },
+  });
+  buildLater(inPart(5000, "far"), 501, () => built.push(501), null)();
+  buildLater(inPart(100, "near"), 502, () => built.push(502));
+  assert.deepEqual(measured, ["near"], "a row in a far part the browser skips is not laid out to find its place");
+  assert.deepEqual(built.splice(1), [502]);
 
   const over = list();
   const above = Array.from({ length: 30 }, (_, index) => {

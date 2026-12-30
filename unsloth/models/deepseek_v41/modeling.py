@@ -8,6 +8,7 @@ import functools
 import json
 import math
 import os
+import re
 import sys
 from copy import deepcopy
 from functools import lru_cache
@@ -54,6 +55,7 @@ except Exception:
 from .._cache_kwarg import output_cache, pop_cache_kwarg
 from .._host_inputs import _inputs_to_model_card
 from .configuration import DeepseekV41Config, DeepseekV41TextConfig
+from ...out_of_memory import out_of_memory_errors
 
 __all__ = [
     "DeepseekV41PreTrainedModel",
@@ -497,7 +499,7 @@ def _token_mixing(hc, x):
             _MIXING_ROUNDS["kernel"] = mixing_rounds
         with torch.cuda.device(x.device):
             return _mixing_in_one_kernel(hc, x, _MIXING_ROUNDS["kernel"])
-    except torch.OutOfMemoryError:
+    except out_of_memory_errors():
         raise
     except Exception:
         _MIXING_ROUNDS["failed"] = True
@@ -1727,6 +1729,9 @@ def _attach_release_quantization_config(cls, path, kwargs, hub):
     kwargs["config"] = config
 
 
+_ENGRAM_ROWS = re.compile(r"(^|\.)engram_tables\.\d+\.weight$")
+
+
 def _released_layout(names):
     return bool(names) and ("embed.weight" in names or any(n.startswith("layers.") for n in names))
 
@@ -2097,23 +2102,34 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
                     elif getattr(c, "unsloth_experts_format", None) is not None:
                         del c.unsloth_experts_format
         caller_wants_info = bool(kwargs.get("output_loading_info", False))
-        if released:
-            kwargs["output_loading_info"] = True
-        model = super().from_pretrained(pretrained_model_name_or_path, *args, **kwargs)
-        if released:
-            model, info = model
-            # Never a silent random-weights load.
-            missing = sorted(info.get("missing_keys") or [])
-            if missing:
+        kwargs["output_loading_info"] = True
+        model, info = super().from_pretrained(pretrained_model_name_or_path, *args, **kwargs)
+        # Never a silent random-weights load.
+        missing = sorted(info.get("missing_keys") or [])
+        tables = [k for k in missing if _ENGRAM_ROWS.search(k)]
+        if tables and not released:
+            folder = str(pretrained_model_name_or_path)
+            single = os.path.join(folder, "model.safetensors")
+            try:
+                from unsloth_zoo.frozen_table_store import missing_tables_error
+            except ImportError:  # an older one, without the lines that repair the folder
                 raise RuntimeError(
-                    f"Unsloth: {len(missing)} weights of {type(model).__name__} were not found in the DeepSeek-V4.1 "
-                    f"checkpoint at {pretrained_model_name_or_path} (e.g. {missing[:3]}); "
-                    f"{len(info.get('unexpected_keys') or [])} checkpoint tensors did not map onto the model. "
-                    "Load it with AutoModelForCausalLM / DeepseekV41ForCausalLM.from_pretrained(path) and the "
-                    "checkpoint's own config, or pass that config (DeepseekV41Config.from_pretrained(path))."
-                )
-            if caller_wants_info:
-                model = (model, info)
+                    f"Unsloth: could not find frozen tables {', '.join(tables)} in {folder}. Loading stops here, or "
+                    "they would start with random rows. These tables are not trained: copy these tensors into the "
+                    "folder's safetensors files from the checkpoint this model was trained from, then load again. A "
+                    "later unsloth_zoo has unsloth_zoo.frozen_table_store.copy_missing_tables() for this."
+                ) from None
+            raise missing_tables_error(tables, folder, [single] if os.path.isfile(single) else ())
+        if released and missing:
+            raise RuntimeError(
+                f"Unsloth: {len(missing)} weights of {type(model).__name__} were not found in the DeepSeek-V4.1 "
+                f"checkpoint at {pretrained_model_name_or_path} (e.g. {missing[:3]}); "
+                f"{len(info.get('unexpected_keys') or [])} checkpoint tensors did not map onto the model. "
+                "Load it with AutoModelForCausalLM / DeepseekV41ForCausalLM.from_pretrained(path) and the "
+                "checkpoint's own config, or pass that config (DeepseekV41Config.from_pretrained(path))."
+            )
+        if caller_wants_info:
+            model = (model, info)
         target = model[0] if isinstance(model, tuple) else model
         for module in target.modules():
             # duck-typed: unsloth_zoo's compiler re-creates these classes
@@ -2482,7 +2498,7 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
                 try:
                     with uncompiled():
                         h = through_the_layers(inputs_embeds, engram_rows)
-                except torch.OutOfMemoryError:
+                except out_of_memory_errors():
                     # Compiled, a large prompt needs less memory (16 x 1,024 tokens: 19.7 instead of 23.9 GB).
                     if not compile_prompts_from_now_on(self, bsz, seqlen):
                         raise

@@ -296,13 +296,27 @@ class FileHistory:
     def _get_blob(self, digest: str) -> bytes:
         with open(self._blob_path(digest), "rb") as fh:
             payload = fh.read()
+        return self.unpack(digest, payload)
+
+    @staticmethod
+    def unpack(
+        digest: str,
+        payload: bytes,
+        limit: Optional[int] = None,
+    ) -> bytes:
         codec, body = payload[:1], payload[1:]
         try:
             if codec == _ZLIB:
-                data = zlib.decompress(body)
+                data = (
+                    zlib.decompressobj().decompress(body, limit + 1)
+                    if limit
+                    else zlib.decompress(body)
+                )
             elif codec == _ZSTD:
                 if _zstd is None:
                     raise OSError("this file was stored with zstd, which is not installed")
+                if limit and not 0 <= _zstandard.frame_content_size(body) <= limit:
+                    raise OSError("Invalid history frame size")
                 data = _zstd.decompress(body)
             else:
                 data = body
@@ -311,7 +325,7 @@ class FileHistory:
         except Exception as exc:  # zlib.error, zstd.ZstdError: one file's error, not the rewind's
             raise OSError("stored copy is damaged") from exc
         # A torn write after a crash is reported, never restored.
-        if hashlib.sha256(data).hexdigest() != digest:
+        if (limit and len(data) > limit) or hashlib.sha256(data).hexdigest() != digest:
             raise OSError("stored copy is damaged")
         return data
 
@@ -733,26 +747,68 @@ class FileHistory:
                 wrote.setdefault(rel, set()).add(digest)
         return wrote
 
+    _VERSIONS = (
+        "FROM file_versions fv JOIN checkpoints c ON c.id=fv.checkpoint_id"
+        " WHERE c.workdir=? AND fv.rel_path=?"
+    )
+    _REWRITES = (
+        "FROM rewrites r JOIN checkpoints c ON c.id=r.checkpoint_id"
+        " WHERE c.workdir=? AND r.rel_path=?"
+    )
+
+    @classmethod
+    def last_write(
+        cls,
+        db,
+        workdir,
+        rel,
+        chat_id,
+        *,
+        tables = None,
+    ):
+        queries = [
+            f"SELECT c.id, fv.after_blob {cls._VERSIONS} AND c.chat_id=? AND fv.after_kind<>'absent'"
+        ]
+        if tables is None or "rewrites" in tables:
+            queries.append(f"SELECT c.id, r.blob {cls._REWRITES} AND c.chat_id=?")
+        if tables is None or "trimmed_writes" in tables:
+            queries.append(
+                "SELECT checkpoint_id, blob FROM trimmed_writes"
+                " WHERE workdir=? AND rel_path=? AND chat_id=?"
+            )
+        return db.execute(
+            " UNION ALL ".join(queries) + " ORDER BY 1 DESC LIMIT 1",
+            (workdir, rel, chat_id) * len(queries),
+        ).fetchone()
+
+    @classmethod
+    def later_write(
+        cls,
+        db,
+        workdir,
+        rel,
+        checkpoint,
+        *,
+        tables = None,
+    ):
+        queries = [f"SELECT 1 {cls._VERSIONS} AND c.id>?"]
+        if tables is None or "rewrites" in tables:
+            queries.append(f"SELECT 1 {cls._REWRITES} AND c.id>?")
+        if tables is None or "trimmed_writes" in tables:
+            queries.append(
+                "SELECT 1 FROM trimmed_writes WHERE workdir=? AND rel_path=? AND checkpoint_id>?"
+            )
+        return db.execute(
+            " UNION ALL ".join(queries) + " LIMIT 1",
+            (workdir, rel, checkpoint) * len(queries),
+        ).fetchone()
+
     def version_of(self, chat_id, workdir, rel, path) -> "tuple[Optional[bytes], bool]":
         """What this chat last wrote there; without a copy of it, whether *path* is a later version."""
         workdir = os.path.realpath(workdir)
-        versions = (
-            "FROM file_versions fv JOIN checkpoints c ON c.id=fv.checkpoint_id"
-            " WHERE c.workdir=? AND fv.rel_path=?"
-        )
-        rewrites = (
-            "FROM rewrites r JOIN checkpoints c ON c.id=r.checkpoint_id"
-            " WHERE c.workdir=? AND r.rel_path=?"
-        )
         with self._lock:
             # Ambiguous ones count: beside another chat's server every call is, and it still wrote them.
-            wrote = self._db.execute(
-                f"SELECT c.id, fv.after_blob {versions} AND c.chat_id=? AND fv.after_kind<>'absent'"
-                f" UNION ALL SELECT c.id, r.blob {rewrites} AND c.chat_id=?"
-                " UNION ALL SELECT checkpoint_id, blob FROM trimmed_writes"
-                " WHERE workdir=? AND rel_path=? AND chat_id=? ORDER BY 1 DESC LIMIT 1",
-                (workdir, rel, chat_id) * 3,
-            ).fetchone()
+            wrote = self.last_write(self._db, workdir, rel, chat_id)
             if wrote is None:
                 return None, False
             checkpoint, blob = wrote
@@ -761,12 +817,7 @@ class FileHistory:
                 with contextlib.suppress(OSError):
                     return self._get_blob(blob), False
                 return None, now is None or now.blob != blob
-            changed = self._db.execute(
-                f"SELECT 1 {versions} AND c.id>? UNION ALL SELECT 1 {rewrites} AND c.id>?"
-                " UNION ALL SELECT 1 FROM trimmed_writes"
-                " WHERE workdir=? AND rel_path=? AND checkpoint_id>? LIMIT 1",
-                (workdir, rel, checkpoint) * 3,
-            ).fetchone()
+            changed = self.later_write(self._db, workdir, rel, checkpoint)
         # A write outside Unsloth is recorded only when the next call starts.
         with contextlib.suppress(OSError):
             live = os.stat(path)

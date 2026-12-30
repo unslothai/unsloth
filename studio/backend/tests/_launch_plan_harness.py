@@ -7,9 +7,9 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import functools
 import gzip
 import hashlib
-import io
 import json
 import os
 import pickle
@@ -337,6 +337,36 @@ PROFILES = {
             "Shared Usage": 300,
         },
     },
+    "radeon_commit": {
+        "ctx": 524288,
+        "total_mib": 8176,
+        "free_mib": 8026,
+        "ram_mib": 65143,
+        "avail_mib": 20153,
+        "commit_mib": (24000, 68990),
+        "pagefile_growth": 0,
+        "wddm": {
+            "own": 8176,
+            "Dedicated Usage": 3100,
+            "Shared Usage": 0,
+            "Total Committed": 3100,
+        },
+    },
+    "commit_none": {
+        "load_mode": "none",
+        "total_mib": 8176,
+        "free_mib": 8026,
+        "ram_mib": 65143,
+        "avail_mib": 49007,
+        "commit_mib": (20000, 65143),
+        "pagefile_growth": 0,
+        "wddm": {
+            "own": 8176,
+            "Dedicated Usage": 3100,
+            "Shared Usage": 0,
+            "Total Committed": 3100,
+        },
+    },
     "xtx_filled": {
         "total_mib": 24560,
         "free_mib": 24410,
@@ -587,6 +617,23 @@ PROFILES["gfx1151_torch_pk_off"] = {
     **PROFILES["gfx1151_torch_pk"],
     "env": {"UNSLOTH_HIP_PROMPT_KERNELS": "0"},
 }
+PROFILES["gfx1151_release"] = {k: v for k, v in PROFILES["gfx1151_torch"].items() if k != "hc_lib"}
+# Built-in graphics that nobody measured, with ROCm PyTorch and as --list-devices alone names them.
+_SHARED_RAM = {"ram_mib": 64000, "avail_mib": 56000, "total_mib": 16384, "free_mib": 16000}
+PROFILES["radeon890m_torch"] = {
+    **_SHARED_RAM,
+    "card": "AMD Radeon(TM) 890M Graphics",
+    "rocm_torch": "gfx1150",
+    "apu_pool_mib": (16000, 16384),
+}
+PROFILES["radeon890m_hip"] = {**_SHARED_RAM, "card": "AMD Radeon(TM) 890M Graphics"}
+PROFILES["radeon780m_torch"] = {
+    **_SHARED_RAM,
+    "card": "AMD Radeon 780M Graphics",
+    "rocm_torch": "gfx1103",  # older ROCm takes it for a card
+}
+PROFILES["radeon780m_hip"] = {**_SHARED_RAM, "card": "AMD Radeon 780M Graphics"}
+PROFILES["radeon780m_hip_bare_name"] = {**_SHARED_RAM, "card": "AMD Radeon(TM) Graphics"}
 PROFILES["gfx1151_torch_span"] = {**PROFILES["gfx1151_torch"], "ckpt_span_lib": True}
 PROFILES["gfx1151_torch_span_off"] = {
     **PROFILES["gfx1151_torch_span"],
@@ -712,6 +759,14 @@ for _vram, _first, _second in TWO_CARDS:
         "total_mib": _total,
         **({"second_gpu": _IDLE_CARDS[_second]} if _second else {}),
     }
+PROFILES["rtx3080ti_few_cores"] = {**PROFILES["rtx3080ti"], "cpus": 8, "phys": 4}
+PROFILES["rtx3070_few_cores"] = {
+    "cuda_card": ("NVIDIA GeForce RTX 3070", "8.6"),
+    "free_mib": 7700,
+    "total_mib": 8192,
+    "cpus": 8,
+    "phys": 4,
+}
 
 HELP_EXTRA = {
     "kv_resident": (
@@ -1042,6 +1097,8 @@ def cells(full = None):
         for vram in (8, 12, 16):
             add(group, "muse_glimmer_q4kxl", vram, 4, 64, "fit_draft")
     add("cuda-linux", "muse_glimmer_q4kxl", 12, 4, 64, "fit_draft_off")
+    add("cuda-linux", "muse_glimmer_q4kxl", 12, 4, 64, "rtx3080ti_few_cores")
+    add("cuda-linux", "muse_glimmer_q4kxl", 8, 4, 64, "rtx3070_few_cores")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 24, 4, 64, "mtp_q8proj")
     for vram in (12, 16, 24, 32, 48):
         for profile in ("px_lib", "px_lib_off", "px_lib_user", "px_lib_txt"):
@@ -1099,6 +1156,10 @@ def cells(full = None):
     add("vulkan-win", "qwen4_35b_a3b_q4kxl", 32, 4, 64, "vk_nvidia_64k")
     add("vulkan-win", "qwen4_35b_a3b_q4kxl", 112, 4, 32, "strix_win")
     add("rocm-win", "qwen4_35b_a3b_q4kxl", 24, 4, 64, "xtx_filled")
+    for group in ("rocm-win", "vulkan-win"):
+        add(group, "qwen38_27b_q4kxl", 8, 4, 64, "radeon_commit")
+        add(group, "qwen4_35b_a3b_q4kxl", 8, 4, 64, "commit_none")
+    add("rocm-win", "nemochonk_95b_a7b_q4kxl", 8, 4, 64, "commit_none")
     for model in (
         "nemochonk_95b_a7b_q4kxl",
         "qwen4_35b_a3b_q4kxl",
@@ -1189,6 +1250,15 @@ def cells(full = None):
     for group in ("cuda-linux", "cuda-win"):
         for vram in (16, 24):
             add(group, "qwen36_35b_a3b_mtp_q4kxl", vram, 4, 32)
+    for group in ("cuda-linux", "cuda-win", "rocm-linux", "vulkan-linux"):
+        for vram in (6, 8, 12):
+            add(group, "qwen35_2b_mtp_q4kxl", vram, 4, 32)
+    add("vulkan-linux", "qwen35_2b_mtp_q4kxl", 32, 4, 32, "vk_nvidia")
+    add("cpu-linux", "qwen35_2b_mtp_q4kxl", 0, 0, 32)
+    add("rocm-linux", "qwen35_2b_mtp_q4kxl", 100, 4, 128, "gfx1151_release")
+    for profile in ("radeon890m_torch", "radeon890m_hip", "radeon780m_torch", "radeon780m_hip"):
+        add("rocm-linux", "qwen35_2b_mtp_q4kxl", 16, 4, 64, profile)
+    add("rocm-linux", "qwen35_2b_mtp_q4kxl", 16, 4, 64, "radeon780m_hip_bare_name")
     for group, model, vram, profile in two_card_cells():
         add(group, model, vram, 4, 64, profile)
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
@@ -1202,22 +1272,46 @@ def load_manifest():
         return json.load(f)
 
 
-def materialize(dest):
+def _root(rel):
+    return rel.split("/")[0]
+
+
+def roots_of(cells):
+    models = load_manifest()["models"]
+    return {_root(models[cell["model"]]["weights"][0]) for cell in cells}
+
+
+def materialize(dest, cells = None):
     manifest = load_manifest()
     sys.path.insert(0, TESTS)
     from _sparse_file import extend_sparse  # noqa: E402
 
-    with gzip.open(os.path.join(FIXTURES, "headers.tar.gz")) as gz:
-        data = gz.read()
-    with tarfile.open(fileobj = io.BytesIO(data)) as tar:
-        for member in tar.getmembers():
-            rel = member.name
-            path = os.path.join(dest, rel)
-            os.makedirs(os.path.dirname(path), exist_ok = True)
-            with open(path, "wb") as f:
-                f.write(tar.extractfile(member).read())
-                extend_sparse(f, manifest["files"][rel]["size"])
+    roots = {_root(rel) for rel in manifest["files"]}
+    if cells is not None:
+        roots = {r for r in roots_of(cells) if not os.path.exists(os.path.join(dest, r))}
+        if not roots:
+            return manifest
+    tar = _headers()
+    for member in tar.getmembers():
+        rel = member.name
+        if _root(rel) not in roots:
+            continue
+        path = os.path.join(dest, rel)
+        os.makedirs(os.path.dirname(path), exist_ok = True)
+        with open(path, "wb") as f:
+            f.write(tar.extractfile(member).read())
+            extend_sparse(f, manifest["files"][rel]["size"])
     return manifest
+
+
+@functools.cache
+def _headers():
+    """Unnamed temp file: 195 MB is too much to hold in memory."""
+    data = tempfile.TemporaryFile()
+    with gzip.open(os.path.join(FIXTURES, "headers.tar.gz")) as gz:
+        shutil.copyfileobj(gz, data, 1 << 20)
+    data.seek(0)
+    return tarfile.open(fileobj = data)
 
 
 def _parse_header(path):
@@ -1644,7 +1738,7 @@ def run_group(group, group_cells, models_dir, workdir, jobs):
     _set_tools(group, workdir)
     studio = _import_studio(os.path.join(workdir, "home", "hf"))
     _log_to(workdir)
-    _prime_headers(studio, models_dir, load_manifest()["files"] if group_cells else ())
+    _prime_headers(studio, models_dir, _files_of(group_cells))
     _pretend_system(group)
     _warm(group_cells, models_dir, workdir, studio)
     return _run_cells(group_cells, models_dir, workdir, jobs, studio)
@@ -1713,13 +1807,23 @@ def _import_studio(hf_home):
     )
 
 
+def _files_of(cells):
+    roots = roots_of(cells)
+    return [rel for rel in load_manifest()["files"] if _root(rel) in roots]
+
+
 def _prime_headers(studio, models_dir, files):
     L, B = studio[3], studio[-1]
     # Parse fixture headers here: the audio.cpp probe memoises per file and forks inherit it.
     from core.inference import audio_cpp_models
 
     from utils.models import gguf_metadata
+    from utils.native_parts import gguf_constants
 
+    gguf_constants()
+    studio[7](model_path = "model")
+    # Fixtures are never rewritten, so freshly unpacked ones can be remembered.
+    gguf_metadata._WALK_MEMO_SETTLE_NS = -(1 << 62)
     for rel in files:
         audio_cpp_models.read_local_header(os.path.join(models_dir, rel))
         gguf_metadata.read_gguf_general_metadata(os.path.join(models_dir, rel))
@@ -1729,6 +1833,7 @@ def _prime_headers(studio, models_dir, files):
         if rel.endswith(".gguf"):
             try:
                 probe._read_gguf_metadata(os.path.join(models_dir, rel))
+                probe._effective_chat_template(None)
             except Exception:  # noqa: BLE001
                 pass
     L._GGUF_METADATA_LOGGED.clear()
@@ -1806,21 +1911,28 @@ def _fork_cell(cell, models_dir, out, studio):
 
 
 def _hand_over_patterns(out):
+    from utils.binary_scan import _plans
+
     new = [key[1:] for key in getattr(re, "_cache", ()) if key not in _KNOWN_PATTERNS]
-    if new:
+    plans = [key for key in _plans if key not in _KNOWN_PATTERNS]
+    if new or plans:
         with open(out + ".re", "wb") as f:
-            pickle.dump(new, f)
+            pickle.dump((new, plans), f)
 
 
 def _take_patterns(out):
     try:
         with open(out + ".re", "rb") as f:
-            new = pickle.load(f)
+            new, plans = pickle.load(f)
     except OSError:
         return
+    from utils import binary_scan
+
     for pattern, flags in new:
         re.compile(pattern, flags)
-    _KNOWN_PATTERNS.update(getattr(re, "_cache", ()))
+    for kind, pattern, flags in plans:
+        binary_scan._plan(kind, re.compile(pattern, flags))
+    _KNOWN_PATTERNS.update(getattr(re, "_cache", ()), binary_scan._plans)
 
 
 _KNOWN_PATTERNS = set()
@@ -1931,8 +2043,13 @@ def _move_home(old, new):
 
 def _lane(run, lane, models_dir, tokens, queue, studio):
     _move_home(os.path.join(run["workdir"], "home"), os.path.join(run["workdir"], f"home{lane}"))
+    from storage import studio_db
+    from utils import binary_scan
+
+    studio_db.get_connection().close()
     re._MAXCACHE = 1 << 14  # so no inherited pattern is evicted
     _KNOWN_PATTERNS.update(getattr(re, "_cache", ()))
+    _KNOWN_PATTERNS.update(binary_scan._plans)
     while True:
         token = os.read(tokens[0], 1)
         try:
@@ -2004,15 +2121,7 @@ def serve(spec):
             for name in at_import & {*run["env"], *first["env"]}
         )
     ]
-    manifest = load_manifest()
-    roots = {
-        manifest["models"][cell["model"]]["weights"][0].split("/")[0]
-        for run in runs
-        for cell in run["cells"]
-    }
-    _prime_headers(
-        studio, models_dir, [rel for rel in manifest["files"] if rel.split("/")[0] in roots]
-    )
+    _prime_headers(studio, models_dir, _files_of([cell for run in runs for cell in run["cells"]]))
     tokens = os.pipe()
     os.write(tokens[1], b"." * jobs)
     _reap(
@@ -2025,14 +2134,29 @@ def serve(spec):
     return [run["name"] for run in spec["runs"] if run not in runs]
 
 
+def _library_load_key(args, pa, kw):
+    if pa or not isinstance(args, (list, tuple)) or str(args[0]) != sys.executable:
+        return None
+    if not any("ctypes.CDLL(sys.argv[1], os.RTLD_NOW)" in str(a) for a in args):
+        return None
+    library = str(args[-1])
+    if not library.startswith(_TOOL_ROOT + os.sep) or kw.get("env") is None:
+        return None
+    st = os.stat(library)
+    file = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    loader = sorted((k, v) for k, v in kw["env"].items() if k.startswith(("LD_", "GLIBC_")))
+    rest = sorted((k, v) for k, v in kw.items() if k != "env")
+    return repr(([str(a) for a in args], file, loader, rest))
+
+
 def _fake_tool_run(real_run, args, pa, kw):
     """Fake-tool output depends only on argv, kwargs and FAKE_* variables, so memoising is safe."""
     import subprocess as sp
 
     env = kw.get("env")
     env = os.environ if env is None else env
-    key = None
-    if isinstance(args, (list, tuple)) and args and not pa:
+    key = _library_load_key(args, pa, kw)
+    if key is None and isinstance(args, (list, tuple)) and args and not pa:
         exe = str(args[0])
         if os.sep not in exe:
             # Manual PATH lookup: shutil.which follows the spoofed sys.platform.
@@ -2120,19 +2244,31 @@ def _hide_sidecars(
     def _hidden(name):
         return any(fnmatch.fnmatchcase(name, pat) for pat in hide)
 
+    stem = re.sub(r"(-00001-of-\d+)?\.gguf$", "", rel.rsplit("/", 1)[1])
+
+    def _renamed(name):
+        own = prof.get("rename")
+        return own + name[len(stem) :] if own and name.startswith(stem) else name
+
     for here, dirs, files in os.walk(src):
         dirs[:] = [d for d in dirs if not _hidden(d)]
         target = os.path.join(dst, os.path.relpath(here, src))
         os.makedirs(target, exist_ok = True)
         for name in files:
-            if not _hidden(name) and not os.path.exists(os.path.join(target, name)):
-                os.link(os.path.join(here, name), os.path.join(target, name))
+            as_name = _renamed(name)
+            if not _hidden(name) and not os.path.exists(os.path.join(target, as_name)):
+                os.link(os.path.join(here, name), os.path.join(target, as_name))
     q8 = os.path.join(dst, "mmproj-Q8_0.gguf")
     if prof.get("q8_mmproj") and not os.path.exists(q8):
         from _sparse_file import extend_sparse
         with open(q8, "wb") as f:
             extend_sparse(f, 640 * MIB)
-    return os.path.join(os.path.dirname(dst), rel)
+    return os.path.join(os.path.dirname(dst), os.path.dirname(rel), _renamed(os.path.basename(rel)))
+
+
+def _torch_device():
+    from utils.hardware import get_device
+    return get_device().value
 
 
 def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadRequest, ModelConfig, B):
@@ -2167,6 +2303,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     other_cache = PROFILES[cell["profile"]].get("other_cache_mib")
     if other_cache:
         L.LlamaCppBackend._other_sized_cache_mib = lambda self: other_cache
+    if PROFILES[cell["profile"]].get("other_server"):
+        L.LlamaCppBackend._other_servers_running = lambda self: True
 
     if torch is not None:
         if vendor == "cuda":
@@ -2213,6 +2351,28 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             fakes = dict(is_available = lambda: False, device_count = lambda: 0)
         for fn, v in fakes.items():
             setattr(torch.cuda, fn, v)
+        if PROFILES[cell["profile"]].get("torch_xpu"):
+            import types
+
+            import utils.hardware.hardware as xpu_hw
+
+            props = types.SimpleNamespace(
+                name = "Intel(R) Arc(TM) Graphics", total_memory = total * MIB, device_id = 0x7D55
+            )
+            torch.xpu = types.SimpleNamespace(
+                is_available = lambda: True,
+                device_count = lambda: 1,
+                current_device = lambda: 0,
+                get_device_properties = lambda *x, **k: props,
+                get_device_name = lambda *x, **k: props.name,
+                mem_get_info = lambda *x, **k: (free * MIB, total * MIB),
+                memory_allocated = lambda *x, **k: 0,
+                memory_reserved = lambda *x, **k: 0,
+                is_initialized = lambda: False,
+                is_bf16_supported = lambda *x, **k: True,
+                empty_cache = lambda: None,
+            )
+            xpu_hw.DEVICE = xpu_hw.DeviceType.XPU
 
     vm = collections.namedtuple(
         "svmem", "total available percent used free active inactive buffers cached shared slab"
@@ -2238,6 +2398,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         # (available, limit) MiB of Windows commit.
         HM.windows_commit_mib = lambda *x, **k: tuple(commit)
         L._windows_host_commit_headroom_mib = lambda *x, **k: commit[0]
+    if "commit_over_mib" in PROFILES[cell["profile"]]:
+        L._WINDOWS_COMMIT_CLEARLY_OVER_MIB = PROFILES[cell["profile"]]["commit_over_mib"]
     NV._nvidia_smi_executable = lambda: "nvidia-smi"
     if vendor == "cuda":
         integrated = bool(PROFILES[cell["profile"]].get("integrated"))
@@ -2308,9 +2470,21 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
 
     growth = PROFILES[cell["profile"]].get("pagefile_growth")
     if growth is not None:
+        held = PROFILES[cell["profile"]].get("pagefile_held", 0)
+        below = PROFILES[cell["profile"]].get("pagefile_below", 0)
         L._windows_pagefile_state = lambda: L._WindowsPagefile(
-            "system" if growth else "none", growth
+            "system" if growth else "none",
+            growth,
+            False,
+            held,
+            "C:",
+            below,
+            PROFILES[cell["profile"]].get("pagefile_lock_held", 0),
+            PROFILES[cell["profile"]].get("pagefile_lock_below", 0),
         )
+    build = PROFILES[cell["profile"]].get("windows_build")
+    if build is not None:
+        L._windows_build = lambda: build
     wddm = PROFILES[cell["profile"]].get("wddm")
     if wddm:
         import utils.hardware.hardware as hw
@@ -2592,6 +2766,9 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._linux_x86_cpu_vendor = lambda *a, **k: "AuthenticAMD"
         L._x86_64_linux_or_windows = lambda: True
         L._cpu_has_avx512_vnni = lambda: True
+    if prof.get("keep_resident"):
+        import utils.model_memory_settings as _memory
+        _memory.get_keep_resident = lambda: True
     if prof.get("hybrid_keep_lib") and hasattr(L, "_HYBRID_KEEP_ENV"):
         _hk_reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: name == L._HYBRID_KEEP_ENV or _hk_reads(
@@ -2806,6 +2983,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         req_kw["speculative_type"] = prof["spec"]
     if "depth" in prof:
         req_kw["spec_draft_n_max"] = prof["depth"]
+    if "open_chat_tokens" in prof:
+        req_kw["open_chat_tokens"] = prof["open_chat_tokens"]
     request = LoadRequest(**req_kw)
     cfg_kw = dict(model_id = model_path, hf_token = None, owner_session = True, require_llama_server = True)
     csig = inspect.signature(ModelConfig.from_identifier).parameters
@@ -2875,6 +3054,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             reused = backend.adopt_load_intent_if_matched(intent),
             requested_n_ctx = backend.requested_n_ctx,
             cache_type_kv = backend.cache_type_kv,
+            effective_cache_type_kv = backend.effective_cache_type_kv,
+            cache_type_kv_auto_stepped = backend.cache_type_kv_auto_stepped,
             context_length = backend.context_length,
             max_context_length = backend.max_context_length,
             warning = backend.last_load_warning,
@@ -2887,6 +3068,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         cell = cell,
         argv = caught.get("argv"),
         env_added = caught.get("env_added"),
+        torch_device = _torch_device(),
         env_removed = caught.get("env_removed"),
         droppable_load_mode = list(backend._fit_load_mode_flags),
         retry_argv = caught.get("retry_argv"),
@@ -3125,12 +3307,11 @@ def plan_variants(
 ):
     workdir = str(workdir)
     models_dir = os.path.join(workdir, "models")
-    if not os.path.exists(models_dir):
-        materialize(models_dir)
     runs = [
         ([cell_from_id(c) if isinstance(c, str) else c for c in cids], env, dict(*harness_env))
         for cids, env, *harness_env in variants
     ]
+    materialize(models_dir, [cell for run_cells, *_ in runs for cell in run_cells])
     own = re.compile(re.escape(workdir) + r"/(?!models/)[^/]+(/home)?[0-9]*")
     out = []
     for results in run_plans(runs, models_dir, workdir, usable_cpus(), profiles):

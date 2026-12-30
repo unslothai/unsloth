@@ -293,6 +293,20 @@ def test_engine_prediction_runs_off_the_event_loop(client, monkeypatch, post):
     assert on_loop and not any(on_loop)
 
 
+def test_download_plan_names_the_engine_its_files_are_for(client, monkeypatch):
+    import core.inference.diffusion_engine_router as engine_router
+
+    body = dict(model_path = "unsloth/Z-Image-Turbo-GGUF", gguf_filename = "z-image-turbo-Q4_K_S.gguf")
+    assert _post_download_plan(client, **body).json()["engine"] == "diffusers"
+    monkeypatch.setattr(engine_router, "predict_engine", lambda fam, **kw: "mlx")
+    import core.inference.mlx_diffusion_backend as mlx_backend
+
+    monkeypatch.setattr(
+        mlx_backend, "get_mlx_diffusion_backend", diffusion_module.get_diffusion_backend
+    )
+    assert _post_download_plan(client, **body).json()["engine"] == "mlx"
+
+
 def test_load_generate_status_unload_roundtrip(client):
     loaded = _post_load(
         client,
@@ -885,6 +899,25 @@ def test_generate_native_job_failure_names_an_oom_from_its_log_tail(client, monk
     assert "ran out of memory" in detail
     for leak in ("cudaMalloc", "2304", "generate_image"):
         assert leak not in detail
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "ErrorOutOfDeviceMemory",
+        "VK_ERROR_OUT_OF_DEVICE_MEMORY",
+        "ErrorOutOfHostMemory",
+        "VK_ERROR_OUT_OF_HOST_MEMORY",
+    ],
+)
+def test_vulkan_memory_failure_gets_the_size_advice(code):
+    tail = (
+        "sd-server generation failed: generation_failed: generate_image returned no results\n"
+        f"Last output:\nggml_vulkan: vk::Device::allocateMemory: {code}"
+    )
+    detail = inference_routes._generate_failure_detail(RuntimeError(tail))
+    assert "ran out of memory" in detail and "smaller size" in detail
+    assert code not in detail
 
 
 def test_generate_native_render_short_of_device_memory_names_the_shortfall(client, monkeypatch):

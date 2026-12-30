@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 import ast
+import functools
 from pathlib import Path
 import importlib.util
 import itertools
@@ -43,10 +44,13 @@ def _restore_stubbed_planner():
         sys.modules["unsloth_zoo.device_map_planner"] = saved
 
 
+@functools.lru_cache(maxsize = None)
 def _segments(source, select):
-    for node in ast.parse(source).body:
-        if select(node):
-            yield cached_source_segment(source, node)
+    return tuple(
+        compile(cached_source_segment(source, node), LOADER_UTILS, "exec", dont_inherit = True)
+        for node in ast.parse(source).body
+        if select(node)
+    )
 
 
 def _is_resolver_node(node):

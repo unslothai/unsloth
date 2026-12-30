@@ -149,7 +149,7 @@ def test_hf_packed_graphs_kill_switch(monkeypatch):
     assert bc._hf_static_varlen(_Layer(), hidden, plain) is plain
 
 
-def test_hf_static_varlen_joins_only_static_rows(monkeypatch):
+def test_hf_varlen_inputs_replace_the_flash_kwargs(monkeypatch):
     _, varlen = _static_varlen()
     calls = []
     stub = types.SimpleNamespace(
@@ -175,16 +175,19 @@ def test_hf_static_varlen_joins_only_static_rows(monkeypatch):
     # Flash-only kwargs leave a static sdpa / flex row: they would otherwise refuse its graphs.
     assert not set(flash) & set(out)
     assert bc._packed_graphable(out) if bc._PACKED_MODULE in sys.modules else True
-    # Hybrid layers and non-static rows keep every kwarg; the prepared inputs join once.
+    stub.result = exact = (torch.zeros(3, dtype = torch.int32), varlen[1])
+    out = bc._hf_static_varlen(_Layer(), hidden, {**kwargs, **flash})
+    assert not set(flash) & set(out) and out[bc._HF_VARLEN_KWARG] is exact
+    assert not bc._packed_graphable(out)
+    stub.result = varlen
     hybrid = _Layer()
     hybrid.linear_attn = torch.nn.Identity()
     out = bc._hf_static_varlen(hybrid, hidden, {**kwargs, **flash})
     assert set(flash) <= set(out) and out[bc._HF_VARLEN_KWARG] is varlen
-    for other in ("leave", (torch.zeros(3, dtype = torch.int32), varlen[1])):
-        stub.result = other
-        out = bc._hf_static_varlen(_Layer(), hidden, {**kwargs, **flash})
-        assert set(flash) <= set(out) and out[bc._HF_VARLEN_KWARG] is other
-        assert not bc._packed_graphable(out)
+    stub.result = "leave"
+    out = bc._hf_static_varlen(_Layer(), hidden, {**kwargs, **flash})
+    assert set(flash) <= set(out) and out[bc._HF_VARLEN_KWARG] == "leave"
+    assert not bc._packed_graphable(out)
     stub.result = None
     assert bc._hf_static_varlen(_Layer(), hidden, kwargs) is kwargs
 
@@ -697,11 +700,13 @@ def _flex_row(
     layer,
     lengths,
     mask_mod = None,
+    **collated,
 ):
     total = sum(lengths)
     mask = _block_mask(mask_mod or _doc_mask_mod(lengths), total)
     h = torch.randn(1, total, 8, requires_grad = True)
-    out = layer(h, attention_mask = mask, packed_seq_lengths = torch.tensor(lengths, dtype = torch.int32))
+    lengths = torch.tensor(lengths, dtype = torch.int32)
+    out = layer(h, attention_mask = mask, packed_seq_lengths = lengths, **collated)
     out.sum().backward()
     return mask
 
@@ -714,6 +719,26 @@ def test_one_document_row_reuses_the_graphs_of_a_padded_row(monkeypatch):
     # One document: transformers builds its mask from other functions.
     _flex_row(layer, [100], mask_mod = lambda b, h, q, kv: kv <= q)
     _flex_row(layer, [50, 30])
+    assert len(graphs) == first and not masks
+
+
+def _trl_flash_kwargs(lengths):
+    cu = torch.tensor([0, *torch.tensor(lengths).cumsum(0).tolist()], dtype = torch.int32)
+    longest = max(lengths)
+    return dict(cu_seq_lens_q = cu, cu_seq_lens_k = cu, max_length_q = longest, max_length_k = longest)
+
+
+@pytest.mark.parametrize("first_static", [True, False])
+def test_collator_flash_kwargs_do_not_compile_a_row_again(monkeypatch, first_static):
+    layer, graphs, masks = _flex_blocks(monkeypatch)
+    static = [first_static]
+    monkeypatch.setattr(hpa, "block_varlen_static", lambda varlen: static[0])
+    _flex_row(layer, [60, 40, 28], **_trl_flash_kwargs([60, 40, 28]))
+    first = len(graphs)
+    assert first
+    static[0] = False
+    for lengths in ([50, 30], [70, 20, 6], [100]):
+        _flex_row(layer, lengths, **_trl_flash_kwargs(lengths))
     assert len(graphs) == first and not masks
 
 

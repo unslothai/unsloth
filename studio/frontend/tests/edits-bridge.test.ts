@@ -65,6 +65,7 @@ async function bridge(messages: Message[], answer: () => Promise<unknown>, rende
   let turns = 0;
   let state = { files: [], latest: [], threadId: "" } as Record<string, unknown>;
   const asked: { reply: Reply; paths: string[] }[] = [];
+  let unanswered = 0;
   const thread = { messages, isRunning: false };
   const pick = (read: (state: object) => unknown) => read({ thread, threadListItem: { remoteId: "t" } });
   const { EditsBridge } = loadWithStubs<{ EditsBridge: () => null }>(
@@ -84,7 +85,8 @@ async function bridge(messages: Message[], answer: () => Promise<unknown>, rende
       "../api/chat-api": {
         getNetChanges: (_thread: string, files: { path: string }[], reply: Reply) => {
           asked.push({ reply, paths: files.map(({ path }) => path) });
-          return answer();
+          unanswered++;
+          return answer().finally(() => unanswered--);
         },
       },
       "../hooks/use-chat-projects": { useChatProjects: () => ({ projects: [] }) },
@@ -114,7 +116,9 @@ async function bridge(messages: Message[], answer: () => Promise<unknown>, rende
     start();
     EditsBridge();
   }
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  // A waiting comparison starts in the same turn as the answer before it, so a fixed wait is not needed.
+  do await new Promise((resolve) => setTimeout(resolve, 1));
+  while (unanswered > 0);
   const shown = (list: unknown) =>
     (list as chatEdits.EditedFile[]).map((file) => [file.path, file.net?.status ?? "listed", file.edits.length]);
   return { asked, files: shown(state.files), latest: shown(state.latest) };

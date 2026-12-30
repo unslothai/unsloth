@@ -9,6 +9,7 @@ import importlib.util
 import json
 import math
 import os
+import random
 import sys
 import time
 from pathlib import Path
@@ -482,6 +483,112 @@ def test_last_number_mode_still_reads_one_number():
     assert _score(spec, [_chat("(9, 3)")], ["(2, 3)"]) == [1]
 
 
+@pytest.mark.parametrize(
+    "power, equal, wrong",
+    [
+        (r"\(3^{16}\)", "43046721", "16"),
+        (r"\(3^{16}\)", "43,046,721", "2^{16}"),
+        ("3^{16}", "The answer is $3^{16} = 43046721$.", "4^{16}"),
+        ("3^{16}", "So there are **3^16** ways.", "So there are **16** ways."),
+        ("110^2", "12100", "2"),
+        ("100^2", "10^4", "10^2"),
+        ("2^24", r"\boxed{4^{12}}", "24"),
+        ("6^{-4}", r"\frac{1}{1296}", "-4"),
+        ("-2^2", "-4", "(-2)^2"),
+        ("(-2)**2", "4", "2"),
+        ("3^40", str(3**40), "40"),
+        ("2^4950", "4^2475", "3^4950"),  # above the largest float
+        ("2^4950", "2^{4950}", "4950"),
+        ("2^-30", "4^-15", "0"),
+        ("2^-2000", "4^{-1000}", "0"),  # below the smallest float
+        ("0^5", "0", "5"),
+        ("3^{16}", r"\left(3\right)^{16}", "16"),
+        ("3^{16}", "3^(16)", r"\left(-2\right)^{16}"),
+        ("3^{16}", r"\approx3^{16}", r"\approx2^{16}"),
+        ("3^{16}", r"=\,3^{16}", r"\,2^{16}"),
+        ("3^{16}", r"\text{is }3^{16}", r"\text{is }2^{16}"),
+        ("3^{16}", r"with \sqrt{9} we get 43046721", r"with \sqrt{9} we get 16"),
+        ("2^{-3}", "2^(-3)", "2**(-4)"),
+        ("2^{-3}", "2**(-3)", "-3"),
+        ("2^4", "2**(4)", "2**{3}"),
+        ("-2^4", "-$2^4$", "$2^4$"),
+        ("10^2", "10^(2)", "2"),
+        ("-(2^4)", "-16", "16"),
+        ("-((2^4))", "-2^4", "16"),
+        ("2^4", r"\left(2^4\right)", r"\sin(2^4)"),
+        ("2^4", "that is (2^4)", r"\cos\left(2^4\right)"),
+        (r"-\left(-2^4\right)", "16", "-16"),
+        ("(10)^2", "(-10)^2", "2^1"),
+        ("10^(-3)", "10^{-3}", "-3"),
+    ],
+)
+@pytest.mark.parametrize("extract", ["auto", "last_number"])
+def test_numeric_match_grades_the_value_of_an_integer_power(power, equal, wrong, extract):
+    spec = {"type": "numeric_match", "extract": extract}
+    replies = [
+        _chat(f"<think>2^5</think><answer>{reply}</answer>") for reply in (power, equal, wrong)
+    ]
+    assert _score(spec, replies, [power] * 3) == [1, 1, 0]
+    if extract == "auto" and "So there" not in equal:
+        assert _score(spec, [power, "0.123"], [equal] * 2) == [1, 0]
+
+
+def test_numeric_match_powers_inside_expressions_units_and_limits_grade_as_before():
+    spec = {"type": "numeric_match"}
+    replies = ["5 + 3^2", "36 cm^2", "3^2, finally 7", "x^2", "2^{3^2}", "2^999999999"]
+    assert _score(spec, replies, ["2", "36", "7", "2", "2", "2^999999999"]) == [1] * 6
+    assert _score(spec, [r"3^2\pi"] * 2, ["28.2743339", "2"]) == [1, 0]
+    assert _score({"type": "exact_match"}, ["2^3"], ["8"]) == [0]
+    products = [
+        r"2^3 \times \pi",
+        r"2^3/\pi",
+        r"\frac{2^3}{\pi}",
+        r"(2^3)\,\pi",
+        "2^3 * pi",
+        "2^3π",
+    ]
+    assert _score(spec, products, ["8"] * 6) == [0] * 6
+    assert _score(spec, products, [r"2^{3}\pi"] * 6) == [1, 0, 0, 1, 1, 1]
+    unread = ["(2^3)!", "(2^3)^x", r"\left(2^3\right)^n", "((2^3))!"]
+    assert _score(spec, unread, ["8"] * 4) == [0] * 4
+    symbols = ["2^3/x", "2^3 + x", r"2^3 \cdot \sqrt{x}", r"\frac{2^3}{n}", "(2^3) - y, y > 0"]
+    assert _score(spec, symbols, ["8"] * 5) == [0] * 5
+    prose = ["2^3 - a small number", "**2^3** (a)", "2^3\n\n- I checked it"]
+    assert _score(spec, prose, ["8"] * 3) == [1] * 3
+    assert _score(spec, ["√(2^4)", "√2^4", "∛((-2)^4)"], ["16"] * 3) == [0] * 3
+    assert _score(spec, ["2^3 pints", r"2^3 \pm 0"], ["8", "0"]) == [1, 1]
+
+
+@pytest.mark.parametrize("extract", ["auto", "last_number"])
+@pytest.mark.parametrize("reference", ["3^{16}", "5"])
+def test_numeric_match_survives_a_reply_that_repeats_digits(reference, extract):
+    ones, nines = "1" * 5000, "9" * 4999
+    replies = [
+        f"{ones}^2",
+        f"2^{ones}",
+        f"({nines})^{{2}}",
+        f"{{{nines}}}^{{2}}",
+        f"-{ones}**{ones}",
+        "1," + "111," * 1500 + "111^2",
+        "9" * 4200 + "^{5}",
+        "2^" * 5000,
+        ones,
+    ]
+    spec = {"type": "numeric_match", "extract": extract}
+    # The good reply of the same batch keeps its point.
+    assert _score(spec, [*replies, reference], [reference] * (len(replies) + 1)) == [0] * len(
+        replies
+    ) + [1]
+    padded = "2^{" + "0" * 4400 + "4}"
+    assert _score(spec, [padded, "16"], ["2^4"] * 2) == [0, 1]
+
+
+def test_numeric_match_tolerance_applies_to_the_value_of_a_power():
+    spec = {"type": "numeric_match"}
+    assert _score(spec, ["8.1", "8"], ["2^3"] * 2) == [0, 1]
+    assert _score({**spec, "tolerance": 0.2}, ["8.1", "3"], ["2^3"] * 2) == [1, 0]
+
+
 def test_numeric_match_grades_the_value_of_a_root_or_pi():
     spec = {"type": "numeric_match"}
     gold = [r"\(\sqrt{2}\)", r"\(\frac{\pi}{2}\)", r"2\pi", r"\frac{3\sqrt{2}}{2}", r"\pi"]
@@ -511,6 +618,221 @@ def test_numeric_match_grades_the_value_of_a_root_or_pi():
     assert _score({**spec, "tolerance": 0}, ["1.414214"], [gold[0]]) == [0]
     assert _score(spec, ["√-1"], ["-1"]) == [0]
     assert _score({"type": "exact_match"}, ["2"], [r"\sqrt{4}"]) == [0]
+
+
+def test_numeric_match_grades_every_term_of_a_root_or_pi_answer():
+    replies = [r"\boxed{4 + 2\sqrt{2}}", "6.828427125", "4", r"3\sqrt{2} + 4", "The total is 4"]
+    for gold in (r"\(2\sqrt{2} + 4\)", r"2\left(\sqrt{2} + 2\right)", "4 + 2√2"):
+        for spec in (
+            {"type": "numeric_match"},
+            {"type": "numeric_match", "extract": "last_number"},
+        ):
+            assert _score(spec, [_chat(x) for x in replies], [gold] * 5) == [1, 1, 0, 0, 0]
+    assert _score({"type": "exact_match"}, [replies[0]], [r"2\sqrt{2} + 4"]) == [0]
+
+
+@pytest.mark.parametrize(
+    "answer, reply, score",
+    [
+        ("√2 − 1", "<answer>−1+sqrt(2)</answer>", 1),
+        (r"\frac{\pi-2}{8}", r"\frac{\pi}{8} - \frac{1}{4}", 1),
+        (r"\frac{1+\sqrt{5}}{2}", "(1+√5)/2", 1),
+        (r"\frac{1+\sqrt{5}}{2}", "2", 0),
+        (r"\frac{\pi}{2\sqrt{3}}", r"\dfrac{\pi \sqrt{3}}{6}", 1),
+        (r"\frac{289}{16} \pi", r"\frac{289\pi}{16}", 1),
+        (r"\sqrt{\frac{5}{2}}", r"\frac{\sqrt{10}}{2}", 1),
+        (r"\sqrt{2+\sqrt{3}}", r"\frac{\sqrt{6}+\sqrt{2}}{2}", 1),
+        (r"\frac{\pi^2}{6}", "1.6449340668", 1),
+        (r"\frac{\pi^2}{6}", "6", 0),
+        (r"4(\sqrt{13} + 1)^2", r"56 + 8\sqrt{13}", 1),
+        (r"120\pi^{-5}", r"\frac{120}{\pi^5}", 1),
+        (r"\sqrt[3]{54}", r"3\sqrt[3]{2}", 1),
+        (r"\sqrt[3]{-8}", "-2", 1),
+        ("9π^2 cm^2", "88.8264396", 1),
+        (r"\binom{16}{10}", "8008", 1),
+        (r"\binom{16}{10}", "10", 0),
+        (r"\binom{2016}{2}", "2031120", 1),
+        (r"\binom{149}{49}", r"\dbinom{149}{100}", 1),
+        (r"2^{5} \cdot \binom{4}{2} + 1", "193", 1),
+        ("2.5", "√4+1/2", 1),
+        ("1.5", "√4+1/2", 0),
+        ("0", "√4-2", 1),
+        ("1", r"\sqrt{-2}+1", 0),
+        ("0", r"\frac{1+\pi}{0}", 0),
+        ("0", "0π^999999", 0),
+        ("0", r"\sqrt[0]{2} - 1", 0),
+        (r"\binom{99999999}{4999999}", "4999999", 1),
+        (r"\binom{9000}{4500}", r"\binom{9000}{4500}", 1),
+        (r"\binom{n}{2}", "2", 1),
+        (r"3\sqrt{2}", "By the binomial theorem it is 4.2426406871", 1),
+        (r"3\sqrt{2}", "word " * 60 + "binomial 4.2426406871", 1),
+        (r"3\sqrt{2}", r"With \binom{4}{2} pairs it is 4.2426406871", 1),
+        ("1", "1/2(√5+1)", 1),
+        ("3.46", "2√3 (3.46)", 1),
+        ("7", r"Try $2+\sqrt{3}$. Final answer: 7", 1),
+        ("1", "(" * 200 + "√2 + 1", 1),
+        ("3", "2+3", 1),
+    ],
+)
+def test_numeric_match_reads_a_whole_root_or_pi_expression(answer, reply, score):
+    assert _score({"type": "numeric_match"}, [_chat(reply)], [answer]) == [score]
+
+
+@pytest.mark.parametrize(
+    "answer, equal, wrong",
+    [
+        (r"\( e^{-2} \)", r"\boxed{\frac{1}{e^2}}", "-2"),
+        (r"\frac{1}{e}", "0.367879441", "1"),
+        (r"\frac{11e}{24}", "1.245879171", "24"),
+        ("e", "2.718281828", "2.718"),
+        (r"\sqrt{e}", "e^{1/2}", "0.5"),
+        (r"\frac{1}{\sqrt{e^{\pi}}}", r"e^{-\pi/2}", "2"),
+        (r"\left(\frac{1}{e}\right)^{\frac{1}{e}}", r"e^{-\frac{1}{e}}", "1"),
+        ("e^100", "e^{100}", "100"),
+        ("e-1", "1.718281828", "-1"),
+        ("e^2", "7.389056", "2"),
+    ],
+)
+def test_numeric_match_reads_eulers_number(answer, equal, wrong):
+    spec = {"type": "numeric_match"}
+    assert _score(spec, [_chat(equal), _chat(wrong)], [answer] * 2) == [1, 0]
+    assert _score(spec, [answer], [equal]) == [1]
+
+
+@pytest.mark.parametrize(
+    "answer, equal, wrong",
+    [
+        (r"\(\ln 2\)", "0.69314718", "2"),
+        (r"\frac{\pi}{8} \ln 2", r"\boxed{\dfrac{\pi \ln 2}{8}}", "2"),
+        (r"2\ln\frac{3}{2}", r"ln(2.25)", "2"),
+        (r"\frac{12}{\text{ln } 2}", r"\frac{12}{\ln 2}", "2"),
+        (r"\ln\sqrt{2}", r"\frac{\ln 2}{2}", "2"),
+        (r"\ln{1}", "0", "1"),
+        (r"\ln(e^{-2})", "-2", "2"),
+        (r"e^{\ln 3}", "3", "1"),
+    ],
+)
+def test_numeric_match_reads_natural_logarithms(answer, equal, wrong):
+    spec = {"type": "numeric_match"}
+    assert _score(spec, [_chat(equal), _chat(wrong)], [answer] * 2) == [1, 0]
+    assert _score(spec, [answer], [equal]) == [1]
+
+
+def test_numeric_match_ln_domain_and_scope():
+    spec = {"type": "numeric_match"}
+    assert _score(spec, [r"\ln(0)", "ln(-1)", r"\ln 2\pi"], ["0", "-1", "2.17758609"]) == [0, 0, 0]
+    assert _score(spec, [r"\ln 2", "kiln 2"], [r"\log 2", "2"]) == [1, 1]
+    assert _score(spec, ["ln(" * 10 + "2" + ")" * 10], ["2"]) == [0]
+    assert _score(spec, ["Try log 2.\nAnswer: 0.69314718"], [r"\ln 2"]) == [1]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    ["**ln 2**", "**Answer: ln 2**", "The integral equals ln 2.", "ln 2 square units"]
+    + ["`ln(2)`", "Ln 2", "ln|2|", "the natural logarithm of 2"],
+)
+def test_numeric_match_ln_in_words_keeps_its_points(reply):
+    spec = {"type": "numeric_match"}
+    assert _score(spec, [_chat(reply)], [r"\ln 2"]) == [1]
+    assert _score(spec, [_chat(r"\ln 2")], [reply]) == [1]
+
+
+def test_numeric_match_reads_bold_answers_by_value():
+    spec = {"type": "numeric_match"}
+    replies = ["**2 pi**", r"**\ln 5**", r"**\frac{\ln 4}{2}**"]
+    assert _score(spec, replies, [r"2\pi", r"\ln 2", r"\ln 2"]) == [1, 0, 1]
+
+
+def test_eulers_number_does_not_replace_scientific_notation_or_prose():
+    spec = {"type": "numeric_match"}
+    assert (
+        _score(spec, ["2e-3", "2e+3", "2e3", "The value is 2."], ["0.002", "2000", "2000", "2"])
+        == [1] * 4
+    )
+    assert (
+        _score(spec, ["e^99999", "e^{1/0}", "e^{-9999}", "e^-9999"], ["99999", "0", "0", "0"])
+        == [0] * 4
+    )
+    assert _score({"type": "exact_match"}, ["2.718281828"], ["e"]) == [0]
+
+
+@pytest.mark.parametrize("answer", ["5", r"\sqrt{5}", "100(e - 1)", r"\frac{1}{e}", "m^2"])
+@pytest.mark.parametrize(
+    "ending",
+    [
+        "",
+        "\nPortanto, e isso é tudo.",
+        " e isso conclui.",
+        " (i.e. done)",
+        "\nHence option e is wrong.",
+    ],
+)
+def test_the_word_e_after_an_answer_costs_no_reward(answer, ending):
+    assert _score({"type": "numeric_match"}, [f"The answer is {answer}.{ending}"], [answer]) == [1]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "e^{99999}",
+        "(-e)^{99999}",
+        r"\left(\frac{1}{e}\right)^{99999}",
+        "(e^e)^{e^e}",
+        "e^{-1/0}",
+        r"e^{10^{300} \cdot 10^{300}}",
+        "e^{" * 9 + "5" + "}" * 9,
+        "e^{" * 200 + "5" + "}" * 200,
+        "e^{" + "9" * 5000 + "}",
+        "e^{" * 20000,
+    ],
+)
+def test_huge_or_nested_exponents_of_e_give_no_reward(reply):
+    answers = ["0", "1", "5", "9", "300", "99999", "e^{-2}"]
+    assert _score({"type": "numeric_match"}, [reply] * len(answers), answers) == [0] * len(answers)
+
+
+@pytest.mark.parametrize(
+    "reply, answer",
+    [
+        ("As soluções são: 3 e -4", "-4"),
+        (r"\boxed{3 e -3}", "-3"),
+        ("Soluções: 1 e (-2)", "-2"),
+        ("Le soluzioni sono: -√2 e √2", "√2"),
+        ("Respostas: 3 e 4", "4"),
+        ("La risposta è 42\ne questo è tutto", "42"),
+        ("The answer is 12 (Appendix e)", "12"),
+        ("12: see Appendix e", "12"),
+    ],
+)
+def test_the_word_e_between_or_after_numbers_keeps_the_last_number(reply, answer):
+    assert _score({"type": "numeric_match"}, [reply], [answer]) == [1]
+
+
+@pytest.mark.parametrize(
+    "reply, answer, score",
+    [
+        ("There are 2 steps.\nThe answer is e.", "e", 1),
+        ("There are 2 steps.\n$$\\sqrt{e}$$", r"\sqrt{e}", 1),
+        ("The answer is e.\nPortanto, e isso é tudo.", "e", 1),
+        ("There are 2 steps.\nThe answer is e.", "2e", 0),
+        ("The answer is e^{-2}.\nPortanto, e isso é tudo.", "e^{-2}", 1),
+        # A choice letter when the reference is a plain number.
+        ("The value is 5.\nThe answer is e.", "5", 1),
+    ],
+)
+def test_a_last_line_that_is_only_e_counts_after_lines_with_numbers(reply, answer, score):
+    assert _score({"type": "numeric_match"}, [reply], [answer]) == [score]
+
+
+def test_small_powers_of_e_are_not_all_equal():
+    spec = {"type": "numeric_match"}
+    replies = [r"\frac{1}{e^{20}}", "2.061153622e-9", "0", "e^{-50}", "-20"]
+    assert _score(spec, replies, ["e^{-20}"] * 5) == [1, 1, 0, 0, 0]
+    assert _score(spec, ["e^{-50}", "e^{-20}"], ["0.000000002061153622"] * 2) == [0, 1]
+    # The word "e" does not make the tolerance relative.
+    endings = ["", " e pronto.", "\nPortanto, e isso é tudo."]
+    replies = [f"The answer is 0.00000050001{end}" for end in endings]
+    assert _score(spec, replies, ["0.0000005"] * 3) == [1] * 3
 
 
 def test_numeric_match_reads_scientific_notation_answers():
@@ -1399,6 +1721,52 @@ def test_validate_rewards(rewards, message):
 def _dataset(rows):
     datasets = pytest.importorskip("datasets")
     return datasets.Dataset.from_list(rows)
+
+
+def test_grpo_uses_the_rule_answer_of_a_reward_spec_not_a_saved_completion():
+    g = _grpo_module()
+    prompt = [{"role": "user", "content": "Double 7"}]
+    row = {"prompt": prompt, "reward_spec": {"method": "rule", "ground_truth": 14}}
+    rows = _dataset([row])
+    held = _dataset(
+        [
+            {"prompt": "Double 0", "reward_spec": {"method": "rule", "ground_truth": 0}},
+            {"prompt": "Rate it", "reward_spec": {"method": "reward_model", "ground_truth": 1}},
+        ]
+    )
+    host = _prepare_harness()
+    result = host._prepare_grpo_dataset(rows, _grpo(), eval_dataset = held)
+    assert result is not None, host.progress
+    info, evaluation = result
+    assert info["dataset"][0] == {"prompt": prompt, "answer": "14"}
+    assert list(evaluation["answer"]) == ["0", ""]
+    assert any("reward_spec" in p.get("warning", "") for p in host.progress)
+
+    rows = rows.add_column("completion", ["#### 7"])
+    mapped, _, col = g.build_prompt_dataset(rows, rewards = GSM8K_REWARDS)
+    assert col == "reward_spec"
+    assert _score({"type": "numeric_match"}, ["14", "7"], [mapped[0]["answer"]] * 2) == [1, 0]
+    assert g.build_prompt_dataset(rows, answer_column = "completion")[0][0]["answer"] == "#### 7"
+    assert g.build_prompt_dataset(rows, rewards = [{"type": "xml_format"}])[2] is None
+    for name, label in (("answer", "1"), ("ground_truth", "2"), ("reward_model", {"answer": "3"})):
+        labeled = rows.add_column(name, [label])
+        assert g.build_prompt_dataset(labeled, rewards = GSM8K_REWARDS)[2] == name
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"method": "reward_model", "ground_truth": "14"},
+        {"method": "rule", "ground_truth": ["7", "14"]},
+        {"method": "rule", "ground_truth": '[{"input": "1", "output": "2"}]'},
+        {"method": "rule", "text": "14"},
+    ],
+)
+def test_grpo_does_not_grade_against_a_rollout_when_its_reward_spec_has_no_answer(spec):
+    g = _grpo_module()
+    rows = _dataset([{"prompt": "Double 7", "reward_spec": spec, "completion": "7"}])
+    with pytest.raises(g.GRPOConfigError, match = "none was found"):
+        g.build_prompt_dataset(rows, rewards = GSM8K_REWARDS)
 
 
 def test_grpo_uses_a_prompt_completion_pair_as_the_reference():
@@ -2602,7 +2970,9 @@ def _prepare_harness():
         "build_prompt_dataset": grpo.build_prompt_dataset,
         "GRPOConfigError": grpo.GRPOConfigError,
         "check_answers": getattr(grpo, "check_answers", None),
+        "unseen_options": getattr(grpo, "unseen_options", None),
         "GRPO_EVAL_MAX_PROMPTS": grpo.GRPO_EVAL_MAX_PROMPTS,
+        "hold_out_problems": getattr(grpo, "hold_out_problems", None),
     }
     module = ast.Module(
         body = [
@@ -3237,6 +3607,151 @@ def test_prepare_grpo_dataset_lists_the_options_of_a_class_label_after_the_passa
         g.build_prompt_dataset(rows.remove_columns("choices"), selector, answer_col)
 
 
+_COPA = {"premise": "It melted.", "question": "cause", "choice1": "Cold.", "choice2": "Heat."}
+_SIQA = {"context": "Read.", "question": "Why?", "answerA": "x", "answerB": "y", "answerC": "z"}
+_WINO = {"sentence": "The _ is small.", "option1": "yard", "option2": "shed"}
+
+
+@pytest.mark.parametrize(
+    "row, answers, prompt",
+    [
+        ({**_COPA, "idx": 3}, {"label": [0, 1]}, "It melted.\n\ncause\n\n0. Cold.\n1. Heat."),
+        (_SIQA, {"label": [0, 1, 2]}, "Read.\n\nWhy?\n\n0. x\n1. y\n2. z"),
+        (_SIQA, {"label": [1, 2, 3]}, "Read.\n\nWhy?\n\n1. x\n2. y\n3. z"),
+        (_WINO, {"answer": ["1", "2"]}, "The _ is small.\n\n1. yard\n2. shed"),
+        (
+            {"goal": "Boil it", "sol1": "in a pot", "sol2": "in a hat"},
+            {"label": [0, 1]},
+            "Boil it\n\n0. in a pot\n1. in a hat",
+        ),
+        (
+            {"startphrase": "She", "sent1": "x", "ending0": "a b", "ending1": "c d"},
+            {"label": [0, 1]},
+            "She\n\n0. a b\n1. c d",
+        ),
+        (
+            {"question": "Which?", "A": "x", "B": "y", "C": "z", "D": None},
+            {"answer": ["A", "C"]},
+            "Which?\n\nA. x\nB. y\nC. z",
+        ),
+    ],
+    ids = ["copa", "siqa", "siqa from 1", "winogrande", "piqa", "swag", "letters"],
+)
+def test_grpo_prompts_list_the_options_of_numbered_columns(row, answers, prompt):
+    ((name, values),) = answers.items()
+    rows = _dataset([{**row, name: value} for value in values])
+    host = _prepare_harness()
+    info, held = host._prepare_grpo_dataset(rows, _grpo(), eval_dataset = rows.select([1]))
+    assert [p[-1]["content"] for p in info["dataset"]["prompt"]] == [prompt] * len(values)
+    assert info["dataset"]["answer"] == [str(value) for value in values]
+    assert held[0] == info["dataset"][1]
+    assert not any("warning" in update for update in host.progress)
+
+
+def test_grpo_eval_rows_need_every_option_column():
+    g = _grpo_module()
+    rows = _dataset([{**_SIQA, "label": i} for i in range(3)])
+    _, columns, answer = g.build_prompt_dataset(rows)
+    with pytest.raises(g.GRPOConfigError, match = "answerB"):
+        g.build_prompt_dataset(rows.remove_columns("answerB"), columns, answer)
+
+
+@pytest.mark.parametrize(
+    "rows, hidden",
+    [
+        ([{**_COPA, "label": 1}] * 2, "'choice1', 'choice2'"),
+        ([{**_COPA, "label": i} for i in (0, 1, 2)], "'choice1', 'choice2'"),
+        (
+            [
+                {"question": f"q{i}?", "sentence": f"fact number {i}", "label": i % 2}
+                for i in range(4)
+            ],
+            "'sentence'",
+        ),
+    ],
+    ids = ["numbering unknown", "label without an option", "other text column"],
+)
+def test_grpo_says_when_the_prompt_hides_what_the_answer_names(rows, hidden):
+    host = _prepare_harness()
+    info, _ = host._prepare_grpo_dataset(_dataset(rows), _grpo())
+    assert info["dataset"][0]["prompt"][-1]["content"] == rows[0]["question"]
+    (warning,) = [update["warning"] for update in host.progress if "warning" in update]
+    assert f"does not see {hidden}." in warning
+    host = _prepare_harness()
+    info, _ = host._prepare_grpo_dataset(_dataset(rows), _grpo(prompt_column = "question"))
+    assert info["dataset"][0]["prompt"][-1]["content"] == rows[0]["question"]
+    assert not any("warning" in update for update in host.progress)
+
+
+def test_grpo_does_not_show_reference_solutions_or_warn_about_plain_answers():
+    g = _grpo_module()
+    rows = _dataset(
+        [
+            {
+                "problem": f"{i} + 1?",
+                "solution1": f"It is {i + 1}",
+                "solution2": f"So {i + 1}",
+                "answer": i + 1,
+            }
+            for i in range(30)
+        ]
+    )
+    mapped, selector, answer = g.build_prompt_dataset(rows)
+    assert (selector, answer) == ("problem", "answer")
+    assert mapped[3]["prompt"][-1]["content"] == "3 + 1?"
+    assert g.unseen_options(rows, selector, answer) is None
+    reviews = _dataset([{"prompt": f"p {i}", "label": i % 2, "source": "web"} for i in range(4)])
+    assert g.unseen_options(reviews, "prompt", "label") is None
+    with pytest.raises(g.GRPOConfigError, match = "Could not find a prompt column"):
+        g.build_prompt_dataset(_dataset([{**_WINO, "answer": "1"}]))
+
+
+@pytest.mark.parametrize("cast", [int, str])
+@pytest.mark.parametrize("first", [0, 1])
+@pytest.mark.parametrize("parsed", [1.0, 0.7])
+@pytest.mark.parametrize("end", ["\\boxed{%d}", "it is %d."])
+def test_grpo_never_shows_worked_solutions_of_small_numeric_answers(cast, first, parsed, end):
+    g = _grpo_module()
+    rows = []
+    for i in range(20):
+        answer = first + i % 2
+        last = end % answer if i < 20 * parsed else "the value above."
+        rows.append(
+            {
+                "problem": f"Remainder of {i}?",
+                "solution1": f"Halve it, so {last}",
+                "solution2": f"Look at the last digit, so {last}",
+                "answer": cast(answer),
+            }
+        )
+    rows = _dataset(rows)
+    mapped, selector, answer_col = g.build_prompt_dataset(rows)
+    assert (selector, answer_col) == ("problem", "answer")
+    assert [p[-1]["content"] for p in mapped["prompt"]] == rows["problem"][:]
+    assert g.unseen_options(rows, selector, answer_col) is None
+
+
+def test_grpo_preview_warns_only_about_what_ten_rows_can_show():
+    g = _grpo_module()
+    assert g.auto_columns_warning(_dataset([{**_COPA, "label": 1}])) is None
+    assert g.auto_columns_warning(_dataset([{"text": "x"}])) is None
+    rows = [
+        {"question": f"q{i}?", "sentence": f"fact number {i}", "label": i % 2} for i in range(4)
+    ]
+    assert "'sentence'" in g.auto_columns_warning(_dataset(rows))
+
+
+def test_grpo_preview_check_writes_nothing_next_to_the_dataset(tmp_path):
+    datasets = pytest.importorskip("datasets")
+    rows = [
+        {"question": f"q{i}?", "sentence": f"fact number {i}", "label": i % 2} for i in range(4)
+    ]
+    _dataset(rows).save_to_disk(tmp_path)
+    before = sorted(tmp_path.iterdir())
+    assert _grpo_module().auto_columns_warning(datasets.load_from_disk(tmp_path))
+    assert sorted(tmp_path.iterdir()) == before
+
+
 def test_prepare_grpo_dataset_keeps_alpaca_instructions():
     dataset = pytest.importorskip("datasets").Dataset.from_list
     train = dataset(
@@ -3538,6 +4053,106 @@ def test_prepare_grpo_dataset_holds_out_train_prompts_when_asked():
     assert len(info["dataset"]) + len(eval_mapped) == 400
     held_out = {row["prompt"][-1]["content"] for row in eval_mapped}
     assert not held_out & {row["prompt"][-1]["content"] for row in info["dataset"]}
+
+
+def _split_grpo(rows, eval_dataset = None):
+    host = _prepare_harness()
+    info, evaluation = host._prepare_grpo_dataset(
+        _dataset(rows), _grpo(), eval_dataset = eval_dataset, split_for_eval = eval_dataset is None
+    )
+    warnings = [p["warning"] for p in host.progress if "warning" in p]
+    return list(info["dataset"]), None if evaluation is None else list(evaluation), warnings
+
+
+def _problems(rows):
+    return {json.dumps([row["prompt"], row.get("tools")]) for row in rows}
+
+
+def test_a_problem_with_several_solutions_is_either_trained_on_or_evaluated():
+    # Every fourth problem has two or three rows, each with another answer.
+    rows = [
+        {"question": f"q{i}", "answer": f"#### {k}"}
+        for i in range(1000)
+        for k in range(1 if i % 4 else 2 + i % 3)
+    ]
+    random.Random(0).shuffle(rows)
+    train, evaluation, warnings = _split_grpo(rows)
+    assert len(evaluation) == _grpo_module().GRPO_EVAL_MAX_PROMPTS
+    assert not _problems(train) & _problems(evaluation)
+    from core.training.eval_dataset import split_dataset_for_evaluation
+
+    before, _ = split_dataset_for_evaluation(_dataset(rows))
+    evaluated = {row["prompt"][-1]["content"] for row in evaluation}
+    # Only the evaluated problems' other rows are gone, and the rest keeps its order.
+    kept = [
+        (row["question"], row["answer"][5:]) for row in before if row["question"] not in evaluated
+    ]
+    assert [(row["prompt"][-1]["content"], row["answer"].split()[-1]) for row in train] == kept
+    assert 0 < len(before) - len(train) <= len(rows) // 20
+    assert [
+        w
+        for w in warnings
+        if w.startswith(f"Left {len(before) - len(train)} of {len(rows):,} rows out")
+    ]
+
+
+def test_a_split_without_repeats_is_the_same_as_before():
+    from core.training.eval_dataset import split_dataset_for_evaluation
+
+    train, evaluation, warnings = _split_grpo(_qa_rows(3000))
+    before, held = split_dataset_for_evaluation(_dataset(_qa_rows(3000)))
+    questions = lambda rows: [row["prompt"][-1]["content"] for row in rows]
+    assert questions(train) == before["question"][:]
+    assert questions(evaluation) == held["question"][:64]
+    assert not warnings
+
+
+def test_problems_with_too_many_rows_stay_in_training():
+    # A twentieth of 2,000 rows is held out; giving up the 1,500 copies of q0 for that would cost the training.
+    rows = _qa_rows(500) + [{"question": "q0", "answer": str(i)} for i in range(1500)]
+    train, evaluation, _ = _split_grpo(rows)
+    assert not _problems(train) & _problems(evaluation) and len(evaluation) > 10
+    assert sum(row["prompt"][-1]["content"] == "q0" for row in train) > 1300
+
+    # One problem only: nothing can be held out, so no row is lost and the run says why it has no evaluation.
+    rows = [{"question": "same", "answer": str(i)} for i in range(48)]
+    train, evaluation, warnings = _split_grpo(rows)
+    assert len(train) == 48 and evaluation is None
+    assert [w for w in warnings if "no evaluation" in w and "separate evaluation file" in w]
+
+
+@pytest.mark.parametrize("problems", [1, 2, 4, 7, 16])
+def test_a_small_dataset_keeps_half_of_its_training_rows(problems):
+    # 16 of 32 rows are held out, so the 16 others could all repeat them.
+    train, evaluation, _ = _split_grpo(
+        [{"question": f"q{i % problems}", "answer": str(i)} for i in range(32)]
+    )
+    assert len(train) >= 8
+    assert not _problems(train) & _problems(evaluation or [])
+
+
+def test_an_evaluation_file_of_the_user_is_not_changed():
+    rows = [{"question": f"q{i % 50}", "answer": "4"} for i in range(200)]
+    train, evaluation, warnings = _split_grpo(rows, eval_dataset = _dataset(rows[:20]))
+    assert len(train) == 200 and len(evaluation) == 20 and not warnings
+
+
+def test_problems_are_compared_as_whole_chats():
+    def chat(*texts, system = None):
+        turns = [{"role": "system", "content": system}] if system else []
+        return turns + [
+            {"role": ("user", "assistant")[i % 2], "content": text} for i, text in enumerate(texts)
+        ]
+
+    # The same last turn after different chats, or under another system prompt, is another problem.
+    different = [chat(f"topic {i}", "ok", "and why?") for i in range(300)]
+    different += [chat("and why?", system = f"schema {i}") for i in range(300)]
+    train, evaluation, warnings = _split_grpo([{"prompt": p, "answer": "4"} for p in different])
+    assert len(train) == 570 and len(evaluation) == 30 and not warnings
+    train, evaluation, warnings = _split_grpo(
+        [{"prompt": p, "answer": str(k)} for p in different for k in range(2)]
+    )
+    assert not _problems(train) & _problems(evaluation) and len(evaluation) > 50 and warnings
 
 
 def test_prepare_grpo_dataset_without_evaluation_returns_no_eval():

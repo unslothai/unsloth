@@ -374,9 +374,11 @@ def local_cosmos3_pipeline_family(path: Optional[str]) -> Optional[str]:
     import json
     from pathlib import Path
 
+    from utils.scan_listing import scan_text
+
     def _read(name: str) -> Optional[dict]:
         try:
-            data = json.loads((Path(str(path)).expanduser() / name).read_text(encoding = "utf-8"))
+            data = json.loads(scan_text(Path(str(path)).expanduser() / name))
         except (OSError, ValueError, TypeError):
             return None
         return data if isinstance(data, dict) else None
@@ -652,7 +654,7 @@ _FAMILIES: tuple[VideoFamily, ...] = (
             "wan-ti2v",
             "wan2.2-ti2v",
             "wan-ti2v-5b",
-            "fastwan2.2-ti2v-5b-fullattn",
+            "fastwan2.2-ti2v-5b",
         ),
         has_audio = False,
         default_steps = 20,
@@ -958,14 +960,18 @@ _UNSUPPORTED_VIDEO_CHECKPOINTS: tuple[tuple[str, str], ...] = (
         _H3_IMAGE_NOT_VIDEO,
     ),
     (
-        # Only the dense-attention DMD students run, and only as Diffusers repos (video_dmd).
+        # Only the dense-attention DMD students run (video_dmd). Every FastWan2.2-TI2V-5B is one: its maker published no
+        # sparse-attention release of that size. It also loads from a GGUF file.
         r"(?:^|[/\\])(?=[^/\\]*(?<![a-z0-9])fastwan(?![a-z]))"
+        r"(?!(?![^/\\]*(?<![a-z0-9])(?:vsa|qad|lora)(?![a-z0-9]))[^/\\]*(?<![a-z0-9])"
+        r"fastwan-?2-2-ti2v-5b(?:(?![a-z0-9])[^/\\]*gguf|[/\\]*$))"
         r"(?!(?![^/\\]*(?:gguf|safetensors))[^/\\]*(?<![a-z0-9])"
         r"fastwan-?2-(?:2-ti2v-5b-fullattn|1-t2v-1-3b)(?![a-z0-9]))[^/\\]*[/\\]*$",
         "This is a FastVideo FastWan checkpoint Unsloth cannot run faithfully: the sparse-attention releases need "
-        "FastVideo's own attention kernels, and the dense-attention DMD students load only as their Diffusers "
-        "repos. Load FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers or FastVideo/FastWan2.1-T2V-1.3B-Diffusers "
-        "(3-step students) or Wan-AI/Wan2.1-T2V-1.3B-Diffusers instead.",
+        "FastVideo's own attention kernels, and of the dense-attention DMD students only the Diffusers repos and the "
+        "FastWan2.2-TI2V-5B GGUF files load. Load FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers, "
+        "Green-Sky/FastWan2.2-TI2V-5B-FullAttn-GGUF or FastVideo/FastWan2.1-T2V-1.3B-Diffusers (3-step students) or "
+        "Wan-AI/Wan2.1-T2V-1.3B-Diffusers instead.",
     ),
     (
         r"(?:^|[/\\])(?=[^/\\]*(?<![a-z0-9])anyflow(?![a-z]))[^/\\]*[/\\]*$",
@@ -996,9 +1002,29 @@ _UNSUPPORTED_VIDEO_CHECKPOINTS: tuple[tuple[str, str], ...] = (
         "pipeline does not provide, so Unsloth cannot run it. Load a plain Wan2.1 text-to-video "
         "checkpoint instead.",
     ),
+    (
+        r"(?:^|[/\\])unsloth[/\\]+hunyuanvideo-1[-.]5-(?:480|720)p-fp8[/\\]*$",
+        "This repo holds only a shrunk copy of the HunyuanVideo-1.5 transformer in a format Unsloth does not read. "
+        "Load hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-480p_t2v or "
+        "hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-720p_t2v instead.",
+    ),
     # Cosmos3 non-generators are listed here, not on the family rows, so detection names no family for them.
     *_COSMOS3_UNSUPPORTED,
 )
+
+
+_VIDEO_FP8_REPOS: dict[str, tuple[str, Optional[str]]] = {
+    "unsloth/minimax-h3-fp8": ("MiniMaxAI/MiniMax-H3", None),
+    "unsloth/ltx-2.3-fp8": ("unsloth/LTX-2.3-FP8", "ltx-2.3-22b-distilled.safetensors"),
+}
+
+
+def fp8_repo_model(repo_id: Optional[str]) -> Optional[tuple[str, Optional[str]]]:
+    key = (repo_id or "").strip()
+    found = _VIDEO_FP8_REPOS.get(key.lower())
+    if found is None or os.path.exists(os.path.expanduser(key)):
+        return None
+    return found
 
 
 def unsupported_video_checkpoint_reason(
@@ -1560,9 +1586,8 @@ def validate_video_keyframe_conditioning(
         raise ValueError(f"{fam.name} animates from a first frame only; it takes no last frame.")
     if h3_task == H3_TASK_REFERENCES:
         raise ValueError(
-            "The MiniMax-H3 checkpoint is the Ref2VA partition, which conditions on references "
-            "rather than keyframes. Load a minimax_h3_fl2va checkpoint to generate from a first "
-            "or last frame."
+            "This MiniMax-H3 is loaded for references, so it cannot start or end on a picture. "
+            "Load MiniMax-H3 for first and last frames (fl2va), or send the picture as a reference."
         )
 
 
@@ -1637,18 +1662,17 @@ def validate_video_reference_conditioning(
     if not has_references:
         if h3_task == H3_TASK_REFERENCES:
             raise ValueError(
-                "The MiniMax-H3 checkpoint is the Ref2VA partition, which generates from "
-                "references. Add at least one reference image or video, or load a "
-                "minimax_h3_fl2va checkpoint for text-to-video."
+                "This MiniMax-H3 is loaded for references. Add at least one reference picture or "
+                "video, or load MiniMax-H3 for first and last frames (fl2va) to make a clip from "
+                "text."
             )
         return
     if not fam.supports_references:
         raise ValueError(f"{fam.name} takes no reference images, videos or audio.")
     if h3_task != H3_TASK_REFERENCES:
         raise ValueError(
-            "The MiniMax-H3 checkpoint is the FL2VA partition, which conditions on keyframes "
-            "rather than references. Load a minimax_h3_ref2va checkpoint to generate from "
-            "references."
+            "This MiniMax-H3 is loaded for first and last frames, so it takes no references. "
+            "Load MiniMax-H3 for references (ref2va)."
         )
     policy = (reference_image_size or H3_REF_SIZE_MATCH).strip().lower()
     if policy not in (H3_REF_SIZE_MATCH, H3_REF_SIZE_MAX):
@@ -1666,7 +1690,7 @@ def validate_video_reference_conditioning(
 # (steps, guidance) per variant, matched by substring, most specific first.
 _VIDEO_GENERATION_DEFAULTS: tuple[tuple[str, int, float], ...] = (
     # FastWan DMD students: 3 trained timesteps, no CFG; must precede every Wan key.
-    ("fastwan2.2-ti2v-5b-fullattn", 3, 1.0),
+    ("fastwan2.2-ti2v-5b", 3, 1.0),
     ("fastwan2.1-t2v-1.3b", 3, 1.0),
     ("cosmos3-nano", 35, 6.0),
     ("cosmos3-edge", 20, 6.0),

@@ -7,6 +7,8 @@ import { AUTH_SESSION_CLEARED_EVENT } from "@/features/auth";
 export interface VideoStart {
   dataUrl: string;
   prompt?: string;
+  /** The saved clip whose last frame this is. */
+  clipId?: string;
 }
 
 interface VideoStartHandoffState {

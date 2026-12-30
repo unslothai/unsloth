@@ -173,7 +173,9 @@ def test_a_file_the_route_keeps_on_the_processor_still_downloads(
     """A Radeon PC that ran out of RAM with one file loads that file on the processor."""
     name = H3[1].replace("Q4_K_M", quant)
     monkeypatch.setattr(
-        video, "_h3_vulkan_ram_short", {H3[1].replace("Q4_K_M", "Q3_K_XL"): 1 << 62}
+        video,
+        "_h3_vulkan_ram_short",
+        {H3[1].replace("Q4_K_M", "Q3_K_XL"): video._H3VulkanShort(0, 0, 1 << 62)},
     )
     monkeypatch.setitem(PICKS, "video", (f"{H3[0]}:{quant}", name))
     pc.machine("linux-vulkan")
