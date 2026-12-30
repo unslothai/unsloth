@@ -37,7 +37,6 @@ def check_dataset_format(
     is_vlm: bool = False,
     more_rows: bool = False,
 ) -> dict:
-    """`more_rows`: these are only the first rows of the dataset."""
     sample = _first_row(dataset)
     columns = _column_names(dataset, sample)
     multimodal_info = detect_multimodal_dataset(dataset)

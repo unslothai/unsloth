@@ -1198,7 +1198,6 @@ def _image_column(row, columns):
 
 
 def only_empty_image_lists(rows) -> bool:
-    """TRL's `messages` and `images` columns with text chats alone: each list of images is empty."""
     cells = [row.get("images") for row in rows]
     return any(isinstance(cell, list) for cell in cells) and all(
         (cell is None or isinstance(cell, list) and not cell)
@@ -1208,7 +1207,6 @@ def only_empty_image_lists(rows) -> bool:
 
 
 def rows_with_images(dataset, start):
-    """The rows from `start` on whose `images` cell is not empty, found without decoding an image."""
     import pyarrow as pa
     import pyarrow.compute as pc
 
@@ -1234,7 +1232,6 @@ def rows_with_images(dataset, start):
 
 
 def _picture_row_after_text_chats(dataset):
-    """The first row with pictures of a dataset that starts with text chats, else None."""
     first = []
     for row in islice(dataset, 32):
         if "images" not in row:
