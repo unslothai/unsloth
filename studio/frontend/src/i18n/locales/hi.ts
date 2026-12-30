@@ -2786,9 +2786,16 @@ export const hi = {
           "छट सम कम ममर इसमल करत ह। सम म न समन वल रकरग क लए सम बढए य “सचलत” चन। “आवज” और “टसकइब” म Qwen3-ASR पर लग हत ह।",
         sttContextTokens: "{count} टकन",
         sttDeviceAuto: "उपलब्ध होने पर GPU",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "CPU RAM",
         sttDeviceAutoDescription:
-          "GPU उपलब्ध हो तो उसका उपयोग करें, अन्यथा CPU का।",
+          "चैट मॉडल के साथ जगह हो तो GPU का उपयोग करें, अन्यथा CPU का।",
+        sttDeviceGpuDescription:
+          "हमेशा GPU का उपयोग करें। अगर चैट मॉडल उसे पहले से भर चुका है, तो चैट बहुत धीमी हो जाती है।",
+        sttDeviceBesideChat:
+          "फ़िलहाल CPU पर चल रहा है, क्योंकि चैट मॉडल GPU मेमोरी का उपयोग कर रहा है। इसे बदलने के लिए GPU चुनें।",
+        sttDeviceSlowOnCpu:
+          "यह मॉडल CPU पर धीमा है और रिकॉर्डिंग की लंबाई से कई गुना समय ले सकता है। छोटा मॉडल काफ़ी तेज़ है।",
         sttDeviceCpuDescription:
           "मॉडल को सिस्टम RAM में रखें। ट्रांसक्रिप्शन धीमा होगा, पर GPU मेमोरी नहीं लगेगी।",
         sttModelSearchPlaceholder: "मॉडल खोजें",

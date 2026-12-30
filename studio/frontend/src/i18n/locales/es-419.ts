@@ -2967,9 +2967,16 @@ export const es419 = {
           "Los límites más pequeños usan menos memoria. Las grabaciones que no caben necesitan un límite mayor o Automático. Se aplica a Qwen3-ASR en Voz y Transcribir.",
         sttContextTokens: "{count} tokens",
         sttDeviceAuto: "GPU cuando esté disponible",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "RAM de la CPU",
         sttDeviceAutoDescription:
-          "Usar la GPU cuando haya una y, si no, la CPU.",
+          "Usar la GPU cuando haya espacio junto al modelo de chat y, si no, la CPU.",
+        sttDeviceGpuDescription:
+          "Usar siempre la GPU. Si el modelo de chat ya la llena, el chat será mucho más lento.",
+        sttDeviceBesideChat:
+          "Por ahora se ejecuta en la CPU, porque el modelo de chat ocupa la memoria de la GPU. Elige GPU para cambiarlo.",
+        sttDeviceSlowOnCpu:
+          "Este modelo es lento en una CPU y puede tardar varias veces lo que dura la grabación. Uno más pequeño es mucho más rápido.",
         sttDeviceCpuDescription:
           "Mantener el modelo en la RAM del sistema. La transcripción es más lenta, pero no se usa memoria de GPU.",
         sttModelSearchPlaceholder: "Buscar cualquier modelo en HF",

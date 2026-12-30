@@ -2956,9 +2956,16 @@ export const cs = {
           "Menší limity používají méně paměti. Nahrávky, které se nevejdou, potřebují vyšší limit nebo Automaticky. Platí pro Qwen3-ASR v sekcích Hlas a Přepis.",
         sttContextTokens: "tokeny: {count}",
         sttDeviceAuto: "GPU, pokud je k dispozici",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "RAM procesoru",
         sttDeviceAutoDescription:
-          "Použít GPU, pokud je k dispozici, jinak CPU.",
+          "Použít GPU, pokud je vedle chatovacího modelu místo, jinak CPU.",
+        sttDeviceGpuDescription:
+          "Vždy použít GPU. Pokud ho chatovací model už zaplňuje, chat se výrazně zpomalí.",
+        sttDeviceBesideChat:
+          "Zatím běží na CPU, protože chatovací model využívá paměť GPU. Chcete-li to změnit, zvolte GPU.",
+        sttDeviceSlowOnCpu:
+          "Tento model je na CPU pomalý a může trvat několikanásobek délky nahrávky. Menší model je mnohem rychlejší.",
         sttDeviceCpuDescription:
           "Ponechat model v systémové RAM. Přepis je pomalejší, ale nevyužívá se paměť GPU.",
         sttModelSearchPlaceholder: "Hledat libovolný model na HF",

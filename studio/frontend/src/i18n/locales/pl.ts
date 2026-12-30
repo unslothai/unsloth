@@ -2968,9 +2968,16 @@ export const pl = {
           "Mniejsze limity zużywają mniej pamięci. Nagrania, które się nie mieszczą, wymagają wyższego limitu lub trybu Automatycznie. Dotyczy Qwen3-ASR w sekcjach Głos i Transkrypcja.",
         sttContextTokens: "tokeny: {count}",
         sttDeviceAuto: "GPU, gdy jest dostępny",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "RAM procesora CPU",
         sttDeviceAutoDescription:
-          "Używaj GPU, jeśli jest dostępny, a w przeciwnym razie CPU.",
+          "Używaj GPU, jeśli obok modelu czatu jest miejsce, a w przeciwnym razie CPU.",
+        sttDeviceGpuDescription:
+          "Zawsze używaj GPU. Jeśli model czatu już je wypełnia, czat będzie znacznie wolniejszy.",
+        sttDeviceBesideChat:
+          "Na razie działa na CPU, ponieważ model czatu zajmuje pamięć GPU. Wybierz GPU, aby to zmienić.",
+        sttDeviceSlowOnCpu:
+          "Ten model działa wolno na CPU i może potrzebować kilka razy więcej czasu, niż trwa nagranie. Mniejszy jest znacznie szybszy.",
         sttDeviceCpuDescription:
           "Przechowuj model w systemowej pamięci RAM. Transkrypcja jest wolniejsza, ale nie używa pamięci GPU.",
         sttModelSearchPlaceholder: "Szukaj dowolnego modelu w HF",

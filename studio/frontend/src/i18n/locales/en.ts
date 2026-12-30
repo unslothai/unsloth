@@ -2792,9 +2792,16 @@ export const en = {
           "Smaller limits use less memory. Recordings that do not fit need a higher limit or Auto. Applies to Qwen3-ASR in Voice and Transcribe.",
         sttContextTokens: "{count} tokens",
         sttDeviceAuto: "GPU when available",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "CPU RAM",
         sttDeviceAutoDescription:
-          "Use the GPU when there is one, and the CPU otherwise.",
+          "Use the GPU when it has room beside the chat model, and the CPU otherwise.",
+        sttDeviceGpuDescription:
+          "Always use the GPU. If the chat model already fills it, chat becomes much slower.",
+        sttDeviceBesideChat:
+          "Runs on the CPU for now, because the chat model uses the GPU memory. Choose GPU to change that.",
+        sttDeviceSlowOnCpu:
+          "This model is slow on a CPU and can take several times the length of the recording. A smaller one is much faster.",
         sttDeviceCpuDescription:
           "Keep the model in system RAM. Transcription is slower, but no GPU memory is used.",
         sttModelSearchPlaceholder: "Search any model on HF",

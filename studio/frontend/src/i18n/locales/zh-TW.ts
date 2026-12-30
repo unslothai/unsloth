@@ -2837,8 +2837,13 @@ export const zhTW = {
           "較小的上限使用較少記憶體。無法容納的錄音需要較高的上限或自動。適用於「語音」與「轉錄」中的 Qwen3-ASR。",
         sttContextTokens: "{count} 個 token",
         sttDeviceAuto: "有 GPU 時使用 GPU",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "CPU RAM",
-        sttDeviceAutoDescription: "有 GPU 時使用 GPU，否則使用 CPU。",
+        sttDeviceAutoDescription: "聊天模型之外還有空間時使用 GPU，否則使用 CPU。",
+        sttDeviceGpuDescription: "一律使用 GPU。如果聊天模型已占滿 GPU，聊天會明顯變慢。",
+        sttDeviceBesideChat: "聊天模型正在使用 GPU 記憶體，因此目前在 CPU 上執行。選擇 GPU 可變更。",
+        sttDeviceSlowOnCpu:
+          "此模型在 CPU 上較慢，所需時間可能是錄音長度的數倍。較小的模型快得多。",
         sttDeviceCpuDescription:
           "將模型保留在系統 RAM 中。轉錄速度較慢，但不會使用 GPU 記憶體。",
         sttModelSearchPlaceholder: "搜尋 HF 上的任何模型",
