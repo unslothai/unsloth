@@ -17,7 +17,6 @@ export function readsOwnColumns(trainingMethod: string): boolean {
   return trainingMethod === "preference" || trainingMethod === "grpo";
 }
 
-/** `grpo_warning` is about the columns that GRPO picks on Auto. */
 export function datasetCheckWarning(
   data: { warning?: string | null; grpo_warning?: string | null },
   state: {

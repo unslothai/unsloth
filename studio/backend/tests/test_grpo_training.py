@@ -3595,7 +3595,6 @@ def test_grpo_prompts_list_the_options_of_numbered_columns(row, answers, prompt)
     ((name, values),) = answers.items()
     rows = _dataset([{**row, name: value} for value in values])
     host = _prepare_harness()
-    # One eval row cannot show whether the numbers start at 0 or 1, so it uses train's.
     info, held = host._prepare_grpo_dataset(rows, _grpo(), eval_dataset = rows.select([1]))
     assert [p[-1]["content"] for p in info["dataset"]["prompt"]] == [prompt] * len(values)
     assert info["dataset"]["answer"] == [str(value) for value in values]
@@ -3614,7 +3613,6 @@ def test_grpo_eval_rows_need_every_option_column():
 @pytest.mark.parametrize(
     "rows, hidden",
     [
-        # Every label is 1, so the first option is either 0 or 1.
         ([{**_COPA, "label": 1}] * 2, "'choice1', 'choice2'"),
         ([{**_COPA, "label": i} for i in (0, 1, 2)], "'choice1', 'choice2'"),
         (
@@ -3633,7 +3631,6 @@ def test_grpo_says_when_the_prompt_hides_what_the_answer_names(rows, hidden):
     assert info["dataset"][0]["prompt"][-1]["content"] == rows[0]["question"]
     (warning,) = [update["warning"] for update in host.progress if "warning" in update]
     assert f"does not see {hidden}." in warning
-    # Columns that the user chose are used as they are.
     host = _prepare_harness()
     info, _ = host._prepare_grpo_dataset(_dataset(rows), _grpo(prompt_column = "question"))
     assert info["dataset"][0]["prompt"][-1]["content"] == rows[0]["question"]

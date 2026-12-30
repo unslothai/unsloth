@@ -235,7 +235,6 @@ _OPTION_ANSWERS = ("label", "answer", "target", "correct", "correct_answer", "an
 
 
 def option_columns(columns) -> tuple[str, ...]:
-    """The columns that hold one answer option each (choice1 and choice2, answerA to answerC, A to D), else ()."""
     groups = {}
     for column in columns:
         if match := _OPTION_COLUMN.fullmatch(column):
@@ -257,7 +256,6 @@ def option_columns(columns) -> tuple[str, ...]:
 
 
 def _answer_names_option(row, options) -> bool:
-    """An answer such as 0, "2" or "B" in a row means nothing without the options."""
     for column, value in row.items():
         if column.lower() in _OPTION_ANSWERS and column not in options:
             name = str(value).strip().upper()
@@ -662,7 +660,6 @@ def detect_custom_format_heuristic(dataset):
     ):
         return mapping
 
-    # One option alone is neither the question nor the answer, so the user assigns the roles.
     return None
 
 

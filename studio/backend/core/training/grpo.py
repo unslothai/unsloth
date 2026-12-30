@@ -1645,7 +1645,6 @@ def _final_assistant(value: Any) -> Optional[str]:
 _ALPACA_PROMPT = ("instruction", "input")
 _CONTEXT_QA = ("context", "question")
 _READING_PAIRS = (("passage", "question"), ("article", "question"))
-# Read as the prompt, or in front of the question, only next to answer options in their own columns.
 _OPTION_CONTEXTS = ("premise", "goal", "sentence", "startphrase", "context", "passage", "article")
 _OPTION_PAIRS = tuple((name, "question") for name in _OPTION_CONTEXTS[:4])
 _PROMPT_PAIRS = (_ALPACA_PROMPT, _CONTEXT_QA, *_READING_PAIRS, *_OPTION_PAIRS)
@@ -1653,8 +1652,6 @@ _CHOICE_COLUMNS = ("choices", "options")
 
 
 class _ChoicePrompt(tuple):
-    """The prompt columns, then one column with a list of options or `width` columns with one option each."""
-
     labels = "text"
     width = 1
 
@@ -1663,7 +1660,6 @@ def _options_cell(row, columns: tuple[str, ...]):
     if len(columns) == 1:
         return row[columns[0]]
     options = [row[name] for name in columns]
-    # A question with fewer options leaves its last columns empty.
     while options and not _content_text(options[-1]).strip():
         options.pop()
     return options
@@ -1867,7 +1863,7 @@ def build_prompt_dataset(
                     break
         if options and not choice and answer_col not in options:
             kind = _choice_labels(dataset, options, answer_col, prompt_columns)
-            # An answer that repeats solution1 is a reference, which the prompt must not show.
+            # An answer that repeats an answer or solution column is a reference, which the prompt must not show.
             if kind and not (kind == "text" and _re.match("(?i)ans|sol", options[0])):
                 context = [c for c in _OPTION_CONTEXTS[:4] if c in columns and c != answer_col]
                 if pair is None and prompt_col == "question" and len(context) == 1:
@@ -1876,7 +1872,7 @@ def build_prompt_dataset(
                 choice = _ChoicePrompt((*(pair or (prompt_col,)), *options))
                 choice.labels, choice.width = kind, len(options)
     if source and not prompt_column and not choice:
-        # A goal or a sentence is only a prompt together with its options.
+        # Without options a goal or a sentence is no prompt; this raises unless another column is.
         resolve_columns(columns, None, answer_column, rewards, first_row)
     if answer_col == "correct" and not answer_column:
         # Often a grade (true, 1) of another column, so only strings count.
@@ -1944,7 +1940,6 @@ def build_prompt_dataset(
 
 
 def unseen_options(dataset, prompt_col, answer_col: Optional[str]) -> Optional[str]:
-    """Warns when Auto took answers that only name an option, such as 0 or "B", and the prompt shows no options."""
     from utils.datasets.format_detection import option_columns
 
     if isinstance(prompt_col, _ChoicePrompt) or answer_col is None or not len(dataset):
@@ -1990,7 +1985,7 @@ def auto_columns_warning(rows) -> Optional[str]:
             else unseen_options(rows, prompt_col, answer_col)
         )
     except GRPOConfigError:
-        return None  # The run stops with this error.
+        return None
 
 
 def check_answers(
