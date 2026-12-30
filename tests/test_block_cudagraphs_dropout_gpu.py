@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""Dropout in replayed CUDA graphs: compares gradients. The loss alone looks right when only backward uses another mask."""
+"""Compares gradients too: a backward with its own dropout mask still gives the right loss."""
 
 import pytest
 import torch
@@ -140,7 +140,7 @@ def _padded_mask(side):
         mask[1, :, :, -20:] = False
     else:
         mask[1, :, :, :20] = False
-    # Padding rows attend to themselves, as the models do: a row with no key is NaN.
+    # Padding rows attend to themselves, as the models do: a fully masked row is NaN.
     return mask | torch.eye(LENGTH, dtype = torch.bool, device = "cuda")
 
 
@@ -188,7 +188,7 @@ def _run(
 
 
 def _differences(a, b):
-    """Relative norm per step, not a max: a max could hide a NaN."""
+    """Per-step relative norm: a max could hide a NaN."""
     return [float((x - y).norm() / y.norm()) for x, y in zip(a, b)]
 
 
@@ -218,7 +218,7 @@ def test_dropout_of_a_layer_routed_to_xformers_has_the_gradients_of_eager_code(g
 
 @pytest.mark.parametrize("attention, hidden", [(0.0, 0.1), (0.1, 0.1)])
 def test_a_recompute_draws_the_hidden_dropout_of_its_forward(attention, hidden, monkeypatch):
-    # Compiled plain dropout has its own random numbers, so the reference is the same graph without checkpointing.
+    # Compiled plain dropout has its own RNG, so the reference is the same graph without checkpointing.
     want, losses, _ = _run(GpuDropoutDecoderLayer, attention, hidden, None, None, monkeypatch)
     got, again, replays = _run(
         GpuDropoutDecoderLayer, attention, hidden, None, "reentrant", monkeypatch
