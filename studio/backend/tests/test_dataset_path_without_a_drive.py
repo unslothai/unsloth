@@ -169,7 +169,7 @@ def _outside_spellings(path: Path) -> list[str]:
     return [str(path), *_without_drive(path)]
 
 
-def test_check_format_shows_no_rows_from_outside(elsewhere):
+def test_check_format_refuses_a_path_outside(elsewhere):
     from routes import datasets as datasets_route
     for spelling in _outside_spellings(elsewhere):
         with pytest.raises(HTTPException) as exc:
@@ -323,3 +323,23 @@ def test_a_decision_checkpoint_folder_stays_in_the_model(tmp_path):
     assert model_config.decision_layout(str(model), subfolder = "small") == "laya"
     for name in _names_outside(other):
         assert model_config.decision_layout(str(model), subfolder = name) is None
+
+
+def test_a_module_folder_named_elsewhere_is_not_part_of_the_model(tmp_path):
+    from utils.utils import checkpoint_directory_is_complete
+
+    (tmp_path / "config.json").write_text("{}", encoding = "utf-8")
+    (tmp_path / "model.safetensors").write_bytes(b"0" * 64)
+
+    def complete_with(module: str) -> bool:
+        modules = [
+            {"path": "", "type": "sentence_transformers.models.Transformer"},
+            {"path": module, "type": "sentence_transformers.models.Pooling"},
+        ]
+        (tmp_path / "modules.json").write_text(json.dumps(modules), encoding = "utf-8")
+        return checkpoint_directory_is_complete(tmp_path)
+
+    assert not complete_with("1_Pooling")
+    assert complete_with("/missing/1_Pooling")
+    for name in ("Z:/missing/1_Pooling", "Z:1_Pooling", "sub/Z:/1_Pooling"):
+        assert complete_with(name) is (os.name == "nt")
