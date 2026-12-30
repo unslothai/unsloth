@@ -9373,6 +9373,7 @@ function FineTunedRows({
                               from disk. This cannot be undone.
                             </>
                           ),
+                          trainedPath: adapter.id,
                           successMessage: `Deleted ${adapter.name}`,
                           disabled: deleteDisabled,
                           onConfirm: async () => {

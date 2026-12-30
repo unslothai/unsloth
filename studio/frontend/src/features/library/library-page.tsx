@@ -19,6 +19,7 @@ import {
 } from "@/features/native-intents";
 import { getAuthSessionEpoch } from "@/features/auth";
 import { rangeBetween } from "@/features/chat";
+import { ForeignFilesNote } from "@/features/hub";
 import { isMacPlatform, useSettingsDialogStore } from "@/features/settings";
 import { type TranslationKey, useT } from "@/i18n";
 import { createHaystackCache, haystackHasTerms, searchTerms } from "@/lib/search-match";
@@ -1286,7 +1287,14 @@ function LibraryView({
       <ConfirmDestructiveDialog
         open={pendingDelete !== null}
         title={deleteText?.title ?? ""}
-        description={deleteText?.description ?? ""}
+        description={
+          <>
+            {deleteText?.description}
+            {pendingDelete?.length === 1 && pendingDelete[0]?.kind === "item" && (
+              <ForeignFilesNote path={pendingDelete[0].item.model?.path} />
+            )}
+          </>
+        }
         confirmLabel={t("common.delete")}
         onConfirm={() => pendingDelete && void confirmDelete(pendingDelete)}
         onOpenChange={(open) => !open && setPendingDelete(null)}

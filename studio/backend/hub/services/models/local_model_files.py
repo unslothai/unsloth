@@ -90,6 +90,19 @@ _CARD_LINK = re.compile(
 )
 _SHARD = re.compile(r"[-_.]\d{3,}(?:-of-\d+)?(?=\.\w+$)")
 _HF_RECORDS = (".cache", "huggingface")
+# What Studio and its trainers write besides the names above. One missing here costs a needless line in a question.
+_STUDIO_FILES = re.compile(
+    r"\.?unsloth_.+|(?:drafter|ranks|q4nx_source|reap_report)\.json|\w+_config\.json|.+\.gguf|model\.q4nx|.*imatrix.*"
+    r"|(?:mtp_head|joint_head|ema_adapter|optimizer_state)\.safetensors|adapter_(?:config|model)\.tmp"
+    r"|step-\d+-\d+\.png|(?:modeling|configuration|tokenization|processing|image_processing)_\w+\.py",
+    re.IGNORECASE,
+)
+_STUDIO_FOLDERS = re.compile(
+    r"\.tmp-checkpoint-.+|completed-checkpoints-.+|lora_adapter_before_merge.*|drafter_tmp|eagle3|dspark|ema|encoder"
+    r"|gguf|(?:.+-)?q4nx|runs|samples|\d{8}-\d{6}-[0-9a-f]{6}"
+)
+# Every file inside is a trainer's.
+_STUDIO_STATE = re.compile(r"optimizer_dcp|\.?studio[-_]early[-_]stopping.*|\.cache")
 _JSON_LIMIT = 64 << 20
 
 
@@ -679,6 +692,27 @@ def plan_delete(
     if whole:
         folder.take_model_folder()
     return folder.plan()
+
+
+def foreign_files(root: Path) -> dict[str, Optional[int]]:
+    """What Unsloth did not write into its training output or export: a file (None), or a folder and its file count."""
+    entries = _walk(root)[0]
+    models = {e.parts[:-1] for e in entries if e.name.endswith("config.json")}
+    files = (_MODEL_FILES, _LIBRARY_WEIGHTS, _TRAINER_STATE, _TRAINER_REPORTS, _INDEX, _PAPERS)
+    found: dict[str, Optional[int]] = {}
+    for entry in entries:
+        for depth, name in enumerate(entry.parts[:-1], 1):
+            folder = "/".join(entry.parts[:depth])
+            if _STATE_FOLDERS.fullmatch(name) or _STUDIO_STATE.fullmatch(name):
+                break
+            known = _MODEL_FOLDERS.fullmatch(name) or _STUDIO_FOLDERS.fullmatch(name)
+            if not known and entry.parts[:depth] not in models:
+                found[folder] = (found.get(folder) or 0) + 1
+                break
+        else:
+            if not any(kind.fullmatch(entry.name) for kind in (*files, _STUDIO_FILES, _LITTER)):
+                found["/".join(entry.parts)] = None
+    return found
 
 
 def _unlink(path: Path) -> None:

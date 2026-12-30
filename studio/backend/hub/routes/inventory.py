@@ -481,9 +481,12 @@ async def reveal_local_model(
 async def local_delete_plan(
     path: str = Body(...),
     id: Optional[str] = Body(None),
+    trained: bool = Body(False, description = "A training output or export, which goes as a whole"),
     current_subject: str = Depends(get_current_subject),
 ):
     """What /local/delete with the same body would remove, and what it would leave."""
+    if trained is True:  # Called without FastAPI, the default is a Body object.
+        return await local_model_actions.trained_delete_plan_response(path)
     return await local_model_actions.local_delete_plan_response(
         resolve_host_path_reference(path) or path, resolve_host_path_reference(id) or id
     )

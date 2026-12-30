@@ -21,6 +21,8 @@ from hub.utils.host_paths import scrub_paths
 logger = get_logger(__name__)
 
 LOCAL_SOURCES = model_common.LOCAL_DELETE_SOURCES
+# A question must not wait for a slow drive.
+_FOREIGN_SECONDS = 0.5
 
 
 def _identity(raw: str | os.PathLike) -> str:
@@ -261,6 +263,27 @@ async def local_delete_plan_response(
         kept_count = len(plan.kept),
         refusal = plan.refusal,
     )
+
+
+def _foreign_in_trained(path: str) -> dict:
+    from utils.paths.storage_roots import exports_root, outputs_root
+
+    folder = Path(os.path.realpath(path))
+    roots = {Path(os.path.realpath(root)) for root in (outputs_root(), exports_root())}
+    # Of a link only the link goes.
+    if os.path.islink(path) or roots.isdisjoint(folder.parents):
+        return {}
+    return local_model_files.foreign_files(folder)
+
+
+async def trained_delete_plan_response(path: str) -> LocalDeletePlanResponse:
+    """The roots are those of the account that asks. Any failure leaves the question as it is."""
+    try:
+        reading = asyncio.to_thread(_foreign_in_trained, path)
+        found = await asyncio.wait_for(reading, _FOREIGN_SECONDS)
+    except (OSError, RuntimeError, ValueError, asyncio.TimeoutError):
+        found = {}
+    return LocalDeletePlanResponse(foreign = list(found.items())[:3], foreign_count = len(found))
 
 
 async def delete_local_model_response(path: str, row_id: str | None = None) -> dict:
