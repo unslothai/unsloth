@@ -17485,6 +17485,27 @@ _GRAMMAR_ARCHS = frozenset({"gemma4", "qwen4exp"})
 _MUSE_GLIMMER_ARCHS = frozenset({"muse-glimmer"})
 
 
+# The amdgpu driver stops the card when Linux moves, packs or swaps a page that is registered with it. By default that is
+# ordinary memory: what hipHostMalloc returns, and a checkpoint or saved chat while it is copied (GPU_PINNED_MIN_XFER_SIZE,
+# in MiB). At these values the driver owns it. HSA_USE_SVM=0 alone did not help.
+_HIP_HOST_MEMORY_ENV = "HSA_USERPTR_FOR_PAGED_MEM"
+_HIP_FIXED_MEMORY = (("HSA_SVM_FOR_PAGED_MEM", "0"), ("GPU_PINNED_MIN_XFER_SIZE", "4096"))
+_HSA_RUNTIME_LIB_GLOBS = ("libhsa-runtime64.so*",)
+
+
+def _hip_model_on_the_card(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Measured with the whole model on the card: an expert cache reads its experts from host memory."""
+    return (
+        _argv_fully_gpu_resident(cmd, env)
+        and env.get("GGML_CUDA_ENABLE_UNIFIED_MEMORY", "0") == "0"
+    )
+
+
+def _linux_kfd() -> bool:
+    """The amdgpu driver of Linux; WSL2 has another one."""
+    return sys.platform.startswith("linux") and os.path.exists("/dev/kfd")
+
+
 @dataclass(frozen = True)
 class _PinOptIn:
     env: str
@@ -21197,6 +21218,19 @@ _PIN_OPT_INS = (
         frozenset({"qwen4exp"}) | _GEMMA4_ARCHS | _INKLING2_ARCHS,
         when = _cpu_experts_no_cache,
         host = _linux_amd_x86,
+    ),
+    _PinOptIn(
+        _HIP_HOST_MEMORY_ENV,
+        "UNSLOTH_HIP_FIXED_HOST_MEMORY",
+        _HSA_RUNTIME_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _hip_model_on_the_card,
+        host = _linux_kfd,
+        value = "0",
+        sets = _HIP_FIXED_MEMORY,
+        gpu_only = True,
+        hip_archs = frozenset({"gfx1201"}),
     ),
     # On x86 this covers NVFP4 only; MXFP4 is covered only on ARM NEON, which was never timed.
     _PinOptIn(
