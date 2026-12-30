@@ -12186,8 +12186,10 @@ def _tool_images_to_user_turn(messages: list) -> list:
         if message.role == "tool" and _messages_have_image((message,)):
             images = [p for p in message.content if isinstance(p, ImageContentPart)]
             moved.append((message, index, images))
-            text = [p.text for p in message.content if isinstance(p, TextContentPart)]
-            message = message.model_copy(update = {"content": "\n".join(text) or "[image returned]"})
+            rest = [p for p in message.content if not isinstance(p, ImageContentPart)]
+            if all(isinstance(p, TextContentPart) for p in rest):
+                rest = "\n".join(p.text for p in rest) or "[image returned]"
+            message = message.model_copy(update = {"content": rest})
         out.append(message)
     if moved:
         flush(None)
@@ -38553,7 +38555,7 @@ async def _npu_chat_completions(payload, request: Request, current_subject: str)
             ChatMessage.model_validate(message)
             for message in _openai_messages_for_passthrough(payload, vision = True)
         ]
-    if _messages_have_image(payload.messages):
+    if any(m.role == "tool" and _messages_have_image((m,)) for m in payload.messages):
         update["messages"] = _tool_images_to_user_turn(update.get("messages", payload.messages))
     if getattr(upstream, "text_content_only", False):
         update["messages"] = [
