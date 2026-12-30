@@ -145,7 +145,9 @@ def _damage(path):
 def hashed(monkeypatch):
     read, names = snapshot_reuse.file_digest, []
     monkeypatch.setattr(
-        snapshot_reuse, "file_digest", lambda path, *a: names.append(path.name) or read(path, *a)
+        snapshot_reuse,
+        "file_digest",
+        lambda path, *a, **k: names.append(path.name) or read(path, *a, **k),
     )
     return names
 
@@ -258,9 +260,9 @@ def test_a_check_can_be_cancelled(cache, backend, monkeypatch, stop):
     request = threading.Event()
     read = snapshot_reuse.file_digest
 
-    def cancelled_midway(*args):
+    def cancelled_midway(*args, **kwargs):
         (request if stop == "request" else backend._cancel_event).set()
-        return read(*args)
+        return read(*args, **kwargs)
 
     monkeypatch.setattr(snapshot_reuse, "file_digest", cancelled_midway)
     # The server may be up before the read notices the cancel.
@@ -338,7 +340,7 @@ def test_a_failed_checksum_read_stops_the_load(cache, backend, monkeypatch):
     path = cache(MAIN, symlinks = False) / MAIN
     _damage(path)
 
-    def unreadable(*args):
+    def unreadable(*_args, **_kwargs):
         raise OSError("transient read error")
 
     monkeypatch.setattr(snapshot_reuse, "file_digest", unreadable)
@@ -403,14 +405,14 @@ def slow_read(cache, backend, monkeypatch):
         path,
         kind,
         cancel = None,
-        *args,
+        **kwargs,
     ):
         events.append("read begins")
         while not state.read.wait(0.01):
             if cancel():
                 events.append("read cancelled")
                 raise snapshot_reuse.HashCancelled(path)
-        found = real(path, kind, cancel, *args)
+        found = real(path, kind, cancel, **kwargs)
         events.append("read ends")
         return found
 
@@ -509,3 +511,48 @@ def test_a_load_that_waits_for_its_turn_leaves_the_running_check_alone(
     gate.set()
     waiting.join(20)
     assert isinstance(result.get("error"), DamagedModelFile)
+
+
+@pytest.mark.parametrize("reports", [True, False])
+def test_the_check_tells_how_much_is_read(cache, monkeypatch, reports):
+    """``progress`` of a digest is optional: without it the blocks are counted."""
+    snapshot = cache(*SHARDS)
+    shards = [snapshot / name for name in SHARDS]
+    total = sum(path.stat().st_size for path in shards)
+    read = snapshot_reuse.cached_file_digest
+
+    def told(
+        path,
+        kind,
+        *,
+        progress = None,
+        **kwargs,
+    ):
+        found = read(path, kind, **kwargs)
+        if progress:
+            progress(path.stat().st_size, path.stat().st_size)
+        return found
+
+    def silent(
+        path,
+        kind,
+        *,
+        compute = True,
+        learned = None,
+        persisted = None,
+        cancel = None,
+    ):
+        return read(
+            path, kind, compute = compute, learned = learned, persisted = persisted, cancel = cancel
+        )
+
+    monkeypatch.setattr(snapshot_reuse, "cached_file_digest", told if reports else silent)
+    check = lc._FileCheck(lambda: False)
+    check.add([str(shards[0])], None, VARIANT)
+    check.wait()
+    assert check.progress() == {
+        "phase": "check",
+        "bytes_loaded": total,
+        "bytes_total": total,
+        "fraction": 1.0,
+    }

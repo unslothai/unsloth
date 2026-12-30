@@ -6273,7 +6273,8 @@ class _FileCheck:
         self._found: dict[Path, Optional[str]] = {}
         self._queue: collections.deque[Path] = collections.deque()
         self._readers = 0
-        self.bytes_total = self.bytes_read = 0
+        self._sizes: dict[Path, int] = {}
+        self._done: dict[Path, int] = {}
         self.awaited = False
 
     def add(
@@ -6312,7 +6313,7 @@ class _FileCheck:
         logger.info("Checking %s against the checksums", ", ".join(path.name for path in unread))
         with self._changed:
             self._queue.extend(unread)
-            self.bytes_total += sum(path.stat().st_size for path in unread)
+            self._sizes.update((path, path.stat().st_size) for path in unread)
             start = min(len(self._queue), _FILE_CHECK_READERS - self._readers)
             self._readers += start
         for _ in range(start):
@@ -6323,10 +6324,7 @@ class _FileCheck:
 
     def _read(self) -> None:
         from hub.utils.snapshot_reuse import _HASH_CHUNK, _remember_digests, cached_file_digest
-        def block_read() -> bool:
-            with self._changed:
-                self.bytes_read = min(self.bytes_read + _HASH_CHUNK, self.bytes_total)
-            return self._stopped()
+        reports = "progress" in inspect.signature(cached_file_digest).parameters
 
         while True:
             with self._changed:
@@ -6336,8 +6334,27 @@ class _FileCheck:
                     return
                 path = self._queue.popleft()
             digest, learned = None, {}
+
+            def stopped(path: Path = path) -> bool:
+                if not reports:  # asked after every block
+                    self._done[path] = min(self._done.get(path, 0) + _HASH_CHUNK, self._sizes[path])
+                return self._stopped()
+
+            def progress(
+                done: int,
+                _total: int,
+                path: Path = path,
+            ) -> None:
+                self._done[path] = done
+
             try:
-                digest, _ = cached_file_digest(path, "sha256", learned = learned, cancel = block_read)
+                digest, _ = cached_file_digest(
+                    path,
+                    "sha256",
+                    learned = learned,
+                    cancel = stopped,
+                    **({"progress": progress} if reports else {}),
+                )
                 _remember_digests(learned)
             except Exception as exc:  # noqa: BLE001 - an unread file is refused below
                 logger.warning("Could not read %s for its checksum: %s", path.name, exc)
@@ -6361,6 +6378,15 @@ class _FileCheck:
                     f"The model file {path.name} is damaged: it does not match its checksum. "
                     "Delete the model and download it again."
                 )
+
+    def progress(self) -> dict:
+        done, total = sum(list(self._done.values())), sum(list(self._sizes.values()))
+        return {
+            "phase": "check",
+            "bytes_loaded": done,
+            "bytes_total": total,
+            "fraction": round(done / total, 4) if total else 0.0,
+        }
 
     @property
     def damaged(self) -> bool:
@@ -26986,13 +27012,7 @@ class LlamaCppBackend:
 
         check = getattr(self, "_file_check", None)
         if check is not None and check.awaited and not self._healthy:
-            done, total = check.bytes_read, check.bytes_total
-            return {
-                "phase": "check",
-                "bytes_loaded": done,
-                "bytes_total": total,
-                "fraction": round(done / total, 4) if total else 0.0,
-            }
+            return check.progress()
 
         stage = getattr(self, "_load_stage", None)
         if stage is None or stage[0] != pid:
