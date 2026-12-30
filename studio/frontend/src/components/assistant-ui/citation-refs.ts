@@ -380,7 +380,7 @@ function givesAnotherNumber(
 function canReplace(claim: string, wanted: readonly string[], passage: IndexedPassage): boolean {
   const amount = plainNumber(wanted.find((term) => HAS_NUMBER.test(term))!);
   const [unit] = units(claim);
-  if (!SIGN.test(unit!)) return false;
+  if (!SIGN.test(unit!) || !COST.test(claim)) return false;
   const ours = wording(claim);
   return passage.sentences().some(({ sentence, amounts }) => {
     if (sentence.length > 2 * claim.length) return false;
@@ -389,7 +389,7 @@ function canReplace(claim: string, wanted: readonly string[], passage: IndexedPa
       given.units.length === 1 &&
       given.units[0] === unit &&
       given.before(amount) !== undefined &&
-      COST.test(sentence) === COST.test(claim) &&
+      COST.test(sentence) &&
       given.wording() === ours
     );
   });
