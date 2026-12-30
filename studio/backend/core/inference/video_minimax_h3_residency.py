@@ -1148,14 +1148,25 @@ def cool_mapped_blocks(transformer: Any) -> int:
     if cool is None:
         return 0
     _top, blocks = h3_offload_groups(transformer)
-    with open("/proc/self/pagemap", "rb", buffering = 0) as pagemap:
-        return sum(
-            cool(leaf)
-            for group in blocks
-            for host in (getattr(group, "cpu_param_dict", None) or {}).values()
-            for leaf in _host_leaves(host)
-            if _unchanged_pages(pagemap, leaf)
-        )
+    leaves = [
+        leaf
+        for group in blocks
+        for host in (getattr(group, "cpu_param_dict", None) or {}).values()
+        for leaf in _host_leaves(host)
+    ]
+    try:
+        pagemap = open("/proc/self/pagemap", "rb", buffering = 0)
+    except OSError:
+        # tools.py makes pagemap unreadable; smaps then says which mappings were written.
+        from .rocm_shared_mapping import _dirty_ranges, _overlaps
+
+        dirty = _dirty_ranges()
+        if dirty is None:
+            return 0
+        spans = [(int(t.data_ptr()), t.numel() * t.element_size()) for t in leaves]
+        return sum(cool(t) for t, (at, n) in zip(leaves, spans) if not _overlaps(dirty, at, at + n))
+    with pagemap:
+        return sum(cool(leaf) for leaf in leaves if _unchanged_pages(pagemap, leaf))
 
 
 def _block_pin_spare_bytes(blocks: list, streamed: list) -> int:

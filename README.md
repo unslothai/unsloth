@@ -367,7 +367,7 @@ In PowerShell, quote text values, e.g. `$env:UNSLOTH_STUDIO_HOME='C:\path'`.
 
 | Variable | Effect |
 | --- | --- |
-| `UNSLOTH_NO_TORCH=1` | Skip PyTorch. Chat only mode: GGUF models, plus MLX models on Apple Silicon. |
+| `UNSLOTH_NO_TORCH=1` | Skip PyTorch (light install, the default of the desktop app on Windows and Linux): GGUF models, images, speech and documents, plus MLX models on Apple Silicon. Training needs the full install. |
 | `UNSLOTH_LLAMA_CPP_BACKEND=vulkan` | Pick the `llama.cpp` build for GGUF chat: `vulkan`, `cpu`, `cuda`, `rocm` or `auto`. PyTorch is chosen separately. |
 | `UNSLOTH_RDNA4_VULKAN=1` | Use the Vulkan `llama.cpp` build on Linux AMD RDNA 4 GPUs (Radeon AI PRO R9700, RX 9000), which otherwise get the ROCm build. `=0` keeps ROCm on hosts with several of these GPUs too. |
 | `UNSLOTH_PYTHON=3.12` | Pin the Python version. |

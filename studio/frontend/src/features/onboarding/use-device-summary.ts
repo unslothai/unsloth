@@ -25,6 +25,7 @@ export type DeviceSummary =
       appleSilicon: boolean;
       ramGb: number | null;
       train: boolean;
+      trainLater: boolean;
       image: boolean;
       video: boolean;
     };
@@ -52,6 +53,9 @@ export function useDeviceSummary(): DeviceSummary {
   const appleSilicon = usePlatformStore((s) => s.appleSilicon);
   const chatOnly = usePlatformStore((s) => s.isChatOnly());
   const trainUnavailable = usePlatformStore((s) => s.isTrainUnavailable());
+  const trainLater = usePlatformStore(
+    (s) => s.chatOnlyReason === "no_torch" && s.chatOnlyHint === null,
+  );
   const [ramGb, setRamGb] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
 
@@ -91,7 +95,8 @@ export function useDeviceSummary(): DeviceSummary {
     appleSilicon,
     ramGb,
     train: !trainUnavailable,
-    image: !chatOnly,
+    trainLater: trainUnavailable && trainLater,
+    image: !chatOnly || trainLater,
     video: videoAvailable(chatOnly, hardware.videoSupported),
   };
 }

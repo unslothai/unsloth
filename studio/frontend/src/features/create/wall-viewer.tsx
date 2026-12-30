@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import {
-  FlimSlateIcon,
-  MagicWand01Icon,
-} from "@hugeicons/core-free-icons";
+import { FlimSlateIcon, MagicWand01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
-import { type ReactNode, useEffect, useMemo, useRef } from "react";
+import { type ReactNode, useContext, useEffect, useMemo, useRef } from "react";
 
 import { ViewerPill } from "@/components/media-viewer";
+import { ViewerEditPrompt } from "@/components/media-viewer-place";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -33,6 +31,7 @@ import { useCreateView } from "./create-store";
 import { isExampleKey } from "./example-viewer";
 import { SavePromptMenuItem } from "./save-prompt";
 import { useWallStacks } from "./use-wall-stacks";
+import { ViewerPlace } from "./viewer-place";
 import { archiveFromWall, deleteFromWall } from "./wall-actions";
 import { type WallMedia, beside, leaving, wallMedia } from "./wall-items";
 
@@ -41,6 +40,7 @@ function ToolsMenu({
   children,
 }: { item: LibraryItem; children?: ReactNode }) {
   const navigate = useNavigate();
+  const editPrompt = useContext(ViewerEditPrompt);
   const picture = wallMedia(item.id) === "image";
   return (
     <DropdownMenu>
@@ -69,6 +69,9 @@ function ToolsMenu({
                       navigate,
                       item,
                       id === "edit" ? undefined : id,
+                      id === "edit" || id === "transform" || id === "reference"
+                        ? (editPrompt?.current ?? undefined)
+                        : undefined,
                     )
                   }
                 >
@@ -173,34 +176,36 @@ export function WallViewer({
   const media = item && wallMedia(item.id);
   const own = media === kind;
   return (
-    <LibraryItemViewer
-      onArchive={(shown) =>
-        void archiveFromWall(
-          leave(shown),
-          useSettingsDialogStore.getState().openArchivedMedia,
-        )
-      }
-      item={item}
-      pictures={pictures}
-      onClose={() => setViewing(null)}
-      onOpenItem={setViewing}
-      onDelete={(shown) => void deleteFromWall(leave(shown))}
-      tools={
-        item &&
-        (media === "image" || (own && tools)) && (
-          <ToolsMenu item={item}>{own && tools?.(item)}</ToolsMenu>
-        )
-      }
-      moreItems={
-        item && (
-          <>
-            {own && more?.(item)}
-            <SavePromptMenuItem item={item} />
-          </>
-        )
-      }
-      atHome={own}
-      extra={item && own && extra?.(item)}
-    />
+    <ViewerPlace open={viewing !== null}>
+      <LibraryItemViewer
+        onArchive={(shown) =>
+          void archiveFromWall(
+            leave(shown),
+            useSettingsDialogStore.getState().openArchivedMedia,
+          )
+        }
+        item={item}
+        pictures={pictures}
+        onClose={() => setViewing(null)}
+        onOpenItem={setViewing}
+        onDelete={(shown) => void deleteFromWall(leave(shown))}
+        tools={
+          item &&
+          (media === "image" || (own && tools)) && (
+            <ToolsMenu item={item}>{own && tools?.(item)}</ToolsMenu>
+          )
+        }
+        moreItems={
+          item && (
+            <>
+              {own && more?.(item)}
+              <SavePromptMenuItem item={item} />
+            </>
+          )
+        }
+        atHome={own}
+        extra={item && own && extra?.(item)}
+      />
+    </ViewerPlace>
   );
 }

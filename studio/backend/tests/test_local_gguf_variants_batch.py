@@ -4,6 +4,8 @@
 """The model picker's first open: one request for every on-disk listing, and no repeated slow reads."""
 
 import asyncio
+import builtins
+import io
 import json
 import os
 import struct
@@ -16,7 +18,11 @@ from fastapi.testclient import TestClient
 import core.inference.diffusion_prequant as pq
 import hub.routes.inventory as inventory_route
 from auth.authentication import authenticated_via_api_key, get_current_subject
+from core.inference import audio_cpp_models
+from hub.services.models import cache_inventory, local_inventory
 from hub.utils import download_manifest, gguf_lookup_tables as glt
+from utils import hf_cache_settings
+from utils.models import gguf_training
 from utils.scan_memo import scan_memo
 
 
@@ -104,6 +110,98 @@ def test_stalled_listings_do_not_hold_back_the_finished_ones(client, tmp_path, m
     ).json()["results"]
     assert results[0]["variants"][0]["quant"] == "Q4_K_M"
     assert results[1:] == [None] * 25
+
+
+def _text(value):
+    return struct.pack("<Q", len(value)) + value.encode()
+
+
+def _chat_gguf(path):
+    count = 100_000
+    path.parent.mkdir(parents = True, exist_ok = True)
+    path.write_bytes(
+        b"GGUF"
+        + struct.pack("<IQQ", 3, 1, 2)
+        + _text("general.architecture")
+        + struct.pack("<I", 8)
+        + _text("qwen3")
+        + _text("tokenizer.ggml.tokens")
+        + struct.pack("<IIQ", 9, 8, count)
+        + _text("chat-token") * count
+        + _text("token_embd.weight")
+        + struct.pack("<I2QIQ", 2, 64, 32, 1, 0)
+    )
+
+
+def _cached(hub, repo_id, filename, write):
+    repo, revision = hub / f"models--{repo_id.replace('/', '--')}", "0123456789" * 4
+    write(repo / "snapshots" / revision / filename)
+    (repo / "refs").mkdir()
+    (repo / "refs" / "main").write_text(revision)
+
+
+@pytest.fixture
+def bytes_read(monkeypatch):
+    sizes = []
+
+    class Counted(io.FileIO):
+        def readinto(self, buffer):
+            size = super().readinto(buffer)
+            sizes.append(size or 0)
+            return size
+
+        def readall(self):
+            data = super().readall()
+            sizes.append(len(data))
+            return data
+
+    real = builtins.open
+
+    def counting(
+        file,
+        mode = "r",
+        *args,
+        **kwargs,
+    ):
+        if mode == "rb" and str(file).endswith("Chat-Q4_K_M.gguf"):
+            return io.BufferedReader(Counted(file))
+        return real(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", counting)
+    return sizes
+
+
+@pytest.mark.parametrize("cached", [True, False], ids = ["hub cache", "own folder"])
+def test_opening_the_picker_reads_no_tokenizer(client, tmp_path, monkeypatch, bytes_read, cached):
+    hub = tmp_path / "hub"
+    hub.mkdir()
+    monkeypatch.setitem(hf_cache_settings._EXPLICIT_CACHE_ENV, "HF_HUB_CACHE", str(hub))
+    monkeypatch.setenv("HF_HUB_CACHE", str(hub))
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_CACHE", str(hub))
+    monkeypatch.setattr(local_inventory, "studio_root", lambda: tmp_path)
+    monkeypatch.setattr(gguf_training.sys, "platform", "linux")
+    if cached:
+        _cached(hub, "org/Chat-GGUF", "Chat-Q4_K_M.gguf", _chat_gguf)
+    else:
+        _chat_gguf(tmp_path / "models" / "Chat-GGUF" / "Chat-Q4_K_M.gguf")
+    voice = "Kokoro-82M-GGUF/kokoro-82m-q8_0.gguf"
+    _cached(hub, "audio-cpp/audio.cpp-gguf", voice, lambda path: _gguf(path, "audiocpp"))
+    audio_cpp_models.forget()
+    cache_inventory.invalidate_hf_cache_scans()
+    listed = client.get("/api/hub/cached-gguf").json()["cached"]
+    assert ("org/Chat-GGUF" in [row["repo_id"] for row in listed]) is cached
+    rows = client.get("/api/hub/local", params = {"models_dir": str(tmp_path / "models")}).json()
+    ours = [m for m in rows["models"] if m["path"].startswith(str(tmp_path))]
+    (row,) = [m for m in ours if m["task"] == "text-generation"]
+    assert row["capabilities"]["can_train"] is True
+    (listing,) = client.post(
+        "/api/hub/gguf-variants/local",
+        json = {"targets": [{"repo_id": row["model_id"] or row["id"], "local_path": row["path"]}]},
+    ).json()["results"]
+    assert [v["quant"] for v in listing["variants"]] == ["Q4_K_M"]
+    assert 0 < sum(bytes_read) < 1_000_000
+    cache_inventory.invalidate_hf_cache_scans()
+    audio_cpp_models.forget()
 
 
 def test_batch_size_is_bounded(client):

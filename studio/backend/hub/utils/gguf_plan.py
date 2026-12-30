@@ -467,6 +467,11 @@ def _projectors_for(main: str, projectors: Sequence, model_folders: set[str]) ->
     return [s for s in projectors if serves(getattr(s, "rfilename"))]
 
 
+def _without_quant(path: str) -> str:
+    stem = path.lower().removesuffix(".gguf")
+    return stem.replace((extract_quant_token(path) or "").lower(), "").rstrip("-_.")
+
+
 def build_gguf_variant_plans(
     siblings: Sequence,
     repo_id: Optional[str] = None,
@@ -532,6 +537,9 @@ def build_gguf_variant_plans(
         mmproj = _projectors_for(
             min((file.path for file in kept_main), default = ""), all_mmproj, model_folders
         )
+        if not mmproj and not any("/" in file.path for file in kept_main):
+            kinds = {_without_quant(getattr(s, "rfilename")) for s in all_mmproj}
+            mmproj = all_mmproj if len(kinds) == 1 else []
         companion = (
             preferred_mmproj
             if preferred_mmproj in mmproj or not mmproj

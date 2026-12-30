@@ -173,8 +173,25 @@ test("the page opens on 6 steps at guidance 1, and the step count is capped at 6
   assert.equal(maxStepsFor(null), null);
   const page = readSrc("features/images/images-page.tsx");
   assert.match(page, /max=\{maxSteps \?\? stepsSliderMax\(/);
-  assert.match(page, /if \(maxSteps === null \|\| steps <= maxSteps\) return;[^}]*setSteps\(maxSteps\);\s*\}, \[maxSteps, steps\]\)/);
+  assert.match(page, /const effectiveSteps = maxSteps === null \? steps : Math\.min\(steps, maxSteps\);/);
+  assert.match(page, /steps: draft\?\.steps \?\? effectiveSteps,/);
   assert.doesNotMatch(page, /disabled=\{maxSteps !== null\}/);
+});
+
+test("the cap of a loaded H3 Image never reaches the steps of the model picked next", () => {
+  const page = readSrc("features/images/images-page.tsx");
+  // Writing the cap into the form left 6 steps on a model that needs 20 to 52.
+  assert.doesNotMatch(page, /setSteps\(maxSteps\)/);
+  const [, expression] = page.match(/const maxSteps = (remote[\s\S]*?);\n/) ?? [];
+  assert.ok(expression);
+  const cap = (remote: object | null, pickInFlight: boolean, family: string | null) =>
+    new Function("remote", "external", "pickInFlight", "status", "maxStepsFor", `return ${expression}`)(
+      remote, remote, pickInFlight, family && { loaded: true, family }, maxStepsFor,
+    );
+  assert.equal(cap(null, false, "minimax-h3-image"), 6);
+  assert.equal(cap(null, true, "minimax-h3-image"), null, "a pick in flight: the form is the next model's");
+  assert.equal(cap(null, false, "flux.2-klein"), null);
+  assert.equal(cap({ family: "minimax-h3-image" }, true, "flux.2-klein"), 6, "a connected model keeps its own cap");
 });
 
 test("its size presets are the 4 MP and 16 MP tables, all inside the backend's limits", () => {

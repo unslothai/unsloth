@@ -6,6 +6,7 @@ import type { CSSProperties } from "react";
 import type {
   DiffusionConditioning,
   DiffusionGenerateRequest,
+  DiffusionStatus,
   LocalizedEditMode,
 } from "./api";
 import {
@@ -71,6 +72,38 @@ export function seedMatchResolution(
 ): number {
   if (editOutputResolution == null || editOutputResolution <= 0) return tier;
   return Math.max(tier, Math.min(editOutputResolution, maxSide));
+}
+
+type EditingStatus = Pick<DiffusionStatus, "loaded" | "device" | "family" | "default_size" | "conditioning">;
+
+export function smallEditStart(status: EditingStatus | null | undefined): number | null {
+  const small = status?.default_size?.width;
+  return small && status.conditioning?.edit_output_resolution === small ? small : null;
+}
+
+// Measured: 4 times the pixels took about 5.6 times as long, 16 times the pixels about 43 times.
+const TIME_BY_PIXELS = 1.3;
+
+export function processorEditNote(
+  status: EditingStatus | null | undefined,
+  size: { width: number; height: number },
+): { title: string; description: string } | null {
+  if (!status?.loaded || status.device !== "cpu") return null;
+  const start = status.default_size?.width;
+  const larger = start ? (size.width * size.height) / (start * start) : null;
+  if (larger !== null && larger <= 1.2) {
+    return {
+      title: `Edits start small, at about ${start} px`,
+      description:
+        "This model runs on the processor here, and an edit at 1024 px takes five to six times as long. You can choose a larger size at any time.",
+    };
+  }
+  const why = !matchSizeChoosable(status.family)
+    ? "This model always edits at a large size."
+    : larger !== null
+      ? `At ${size.width}x${size.height} an edit takes roughly ${Math.max(2, Math.round(larger ** TIME_BY_PIXELS))} times as long as at ${start} px, and needs more memory.`
+      : "A smaller picture is much quicker.";
+  return { title: "This edit takes long", description: `This model runs on the processor here. ${why}` };
 }
 
 export function raiseToEditResolution(

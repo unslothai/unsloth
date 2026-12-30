@@ -2,6 +2,8 @@
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
 import copy
+import copyreg
+import json
 import logging
 import math
 import os
@@ -9,7 +11,7 @@ import psutil
 import warnings
 from dataclasses import dataclass, field
 from types import SimpleNamespace
-from typing import Optional, List
+from typing import Optional, List, Union
 from functools import partial, wraps
 
 import importlib
@@ -19,6 +21,8 @@ import trl
 from trl import SFTTrainer
 
 from ._optimizer_groups import (
+    _KW_ONLY,
+    _check_loraplus_ratio,
     _EMBEDDING_SPLIT_MARKER,
     _MODULE_IDENTITY_SPLIT,
     _TOKEN_ROWS_SPLIT,
@@ -83,6 +87,7 @@ from unsloth_zoo.training_utils import (
 from unsloth_zoo.vision_utils import (
     UnslothVisionDataCollator as _UnslothVisionDataCollatorBase,
 )
+from unsloth.models._config_reuse import config_for_trainer
 from unsloth.models.vision import check_dataset_for_missing_videos
 from unsloth_zoo.hf_utils import get_transformers_model_type
 from unsloth_zoo.utils import Version
@@ -112,7 +117,9 @@ class UnslothVisionDataCollator(_UnslothVisionDataCollatorBase):
         "_deferring_check",
         "_mm_rope_index",
         "_own_max_seq_length",
+        "_own_completion_only_loss",
         "_config_max_length",
+        "_followed",
     )
 
     def __init__(
@@ -124,6 +131,8 @@ class UnslothVisionDataCollator(_UnslothVisionDataCollatorBase):
         super().__init__(*args, **kwargs)
         given = args[2] if len(args) > 2 else kwargs.get("max_seq_length")
         self._own_max_seq_length = given is not None
+        # Twelfth positional argument of the base.
+        self._own_completion_only_loss = "completion_only_loss" in kwargs or len(args) >= 12
         self._config_max_length = None
         self._checked_video_paths = set()
         self._padding_free = bool(padding_free)
@@ -139,6 +148,8 @@ class UnslothVisionDataCollator(_UnslothVisionDataCollatorBase):
         return getattr(self, "_padding_free", False)
 
     def __call__(self, examples):
+        if getattr(self, "_followed", None) is not None:
+            self._follow()
         if getattr(self, "_padding_free", False):
             from unsloth.utils.mm_packing import pack_multimodal_documents
 
@@ -159,8 +170,27 @@ class UnslothVisionDataCollator(_UnslothVisionDataCollatorBase):
             )
         return self._collate_unpacked(examples)
 
+    if not hasattr(_UnslothVisionDataCollatorBase, "_follow"):
+
+        def _follow(self):
+            collator, seen = self._followed
+            settings = _collator_settings(collator)
+            for name, value in settings.items():
+                if name not in seen or not _same_setting(value, seen[name]):
+                    setattr(self, name, value)
+            self._followed = (collator, settings)
+
     def _collate(self, examples):
-        batch = super()._collate(examples)
+        view = self
+        if (
+            not getattr(self, "_own_completion_only_loss", True)
+            and self.completion_only_loss is False
+            and not ("prompt" in examples[0] and "completion" in examples[0])
+        ):
+            # The base may split a chat into prompt / completion itself: SFTConfig's setting is not about those.
+            view = copy.copy(self)
+            view.completion_only_loss = True
+        batch = super(UnslothVisionDataCollator, view)._collate(examples)
         limit = getattr(self, "_config_max_length", None)
         return batch if limit is None else self._shorten_rows(batch, limit)
 
@@ -262,12 +292,50 @@ def _has_other_token_inputs(batch, shape):
     )
 
 
-def _collator_within(collator, limit):
+try:
+    from unsloth_zoo.vision_utils import _own_collator
+except ImportError:
+    # unsloth_zoo up to 2026.12.14
+    def _collator_settings(collator):
+        return {
+            name: getattr(collator, name)
+            for name in copyreg._slotnames(type(collator))
+            if name != "train_on_responses_only" and name[0] != "_" and hasattr(collator, name)
+        }
+
+    def _same_setting(value, seen):
+        # Pickle does not keep the identity of numbers, so spawn workers compare them by value.
+        return value is seen or (
+            type(value) is type(seen) and type(value) in (int, float) and value == seen
+        )
+
+    def _own_collator(collator):
+        # Not copy.copy: a subclass may drop attributes in __copy__ or __getstate__.
+        own = object.__new__(type(collator))
+        for name in copyreg._slotnames(type(collator)):
+            if hasattr(collator, name):
+                setattr(own, name, getattr(collator, name))
+        if hasattr(collator, "__dict__"):
+            own.__dict__ = collator.__dict__
+        if hasattr(type(own), "_followed") and getattr(own, "_followed", None) is None:
+            own._followed = (collator, _collator_settings(collator))
+        return own
+
+
+def _collator_within(
+    collator,
+    limit,
+    completion_only_loss = None,
+):
     """Subclasses are left alone: they may cut or count rows themselves."""
+    if type(collator) is not UnslothVisionDataCollator:
+        return collator
+    if completion_only_loss is False and not getattr(collator, "_own_completion_only_loss", True):
+        collator = _own_collator(collator)
+        collator.completion_only_loss = False
     if (
         type(limit) is not int
         or limit <= 0
-        or type(collator) is not UnslothVisionDataCollator
         or getattr(collator, "_own_max_seq_length", True)
         or not collator.max_seq_length
         or collator.max_seq_length <= limit
@@ -279,7 +347,7 @@ def _collator_within(collator, limit):
         f"{collator.max_seq_length}. A row whose image or video would be cut keeps its length. To use another "
         "length, pass UnslothVisionDataCollator(model, processor, max_seq_length = ...)."
     )
-    collator = copy.copy(collator)
+    collator = _own_collator(collator)
     collator._config_max_length = limit
     return collator
 
@@ -314,15 +382,18 @@ def _collator_packing_conflict(
     return None
 
 
-def _unpacked_for_evaluation(trainer, collator):
+def _unpacked_for_evaluation(trainer):
     """Evaluation counts examples by input_ids.shape[0], so eval / test loaders get an unpacked collator copy."""
-    unpacked = copy.copy(collator)
-    unpacked._padding_free = False
 
     def unpack(original):
         @wraps(original)
         def get_dataloader(*args, **kwargs):
-            packed, trainer.data_collator = trainer.data_collator, unpacked
+            packed = trainer.data_collator
+            if not (isinstance(packed, UnslothVisionDataCollator) and packed.padding_free):
+                return original(*args, **kwargs)
+            # Copied per loader: train_on_responses_only(trainer) swaps the collator after __init__.
+            trainer.data_collator = unpacked = copy.copy(packed)
+            unpacked._padding_free = False
             try:
                 return original(*args, **kwargs)
             finally:
@@ -893,9 +964,10 @@ def _route_vision_assistant_only_loss(
                 "instruction_part = ..., response_part = ...) as data_collator."
             )
             return user_collator
-        data_collator = user_collator
-        if data_collator is None:
+        if user_collator is None:
             data_collator = UnslothVisionDataCollator(model, processing_class)
+        else:
+            data_collator = _own_collator(user_collator)
         data_collator.train_on_responses_only = masker
         print(
             "Unsloth: assistant_only_loss = True -> using Unsloth's train_on_responses_only "
@@ -1349,7 +1421,13 @@ _LORAPLUS_WITH_Q_GALORE = (
 )
 
 
+@dataclass(init = False, repr = False, eq = False, **_KW_ONLY)
 class UnslothTrainingArguments(TrainingArguments):
+    # The SFTConfig captured at import can predate the patched TRL config.
+    loraplus_lr_ratio: Optional[float] = None
+    embedding_learning_rate: Optional[float] = None
+    q_galore_config: Optional[Union[dict, str]] = None
+
     _unsloth_accepts_adamw_flash = True
     _unsloth_accepts_muon = True
 
@@ -1370,6 +1448,11 @@ class UnslothTrainingArguments(TrainingArguments):
             raise ValueError(_LORAPLUS_WITH_Q_GALORE)
         if kwargs.get("max_steps", -1) is None:
             kwargs["max_steps"] = -1
+        # From to_dict() or a HfArgumentParser flag.
+        if isinstance(q_galore_config, str):
+            q_galore_config = json.loads(q_galore_config)
+        if isinstance(q_galore_config, dict):
+            q_galore_config = QGaloreConfig(**q_galore_config)
         self.q_galore_config = q_galore_config
         self.embedding_learning_rate = embedding_learning_rate
         self.loraplus_lr_ratio = loraplus_lr_ratio
@@ -1442,6 +1525,14 @@ class UnslothTrainingArguments(TrainingArguments):
                 'Set `eval_strategy = "steps"` to evaluate every `eval_steps` steps.',
                 stacklevel = 2,
             )
+
+    def to_dict(self):
+        # Loggers write this as JSON; left out when unset, as other trainers' configs report an unknown key.
+        values = super().to_dict()
+        config = values.pop("q_galore_config", None)
+        if config is not None:
+            values["q_galore_config"] = dataclasses.asdict(config)
+        return values
 
 
 def _embedding_weight_ids(model):
@@ -1691,6 +1782,7 @@ class UnslothTrainer(SFTTrainer):
             if model is not None and _super_create_optimizer_takes_model():
                 return super().create_optimizer(model)
             return super().create_optimizer()
+        _check_loraplus_ratio(loraplus_lr_ratio)
         # Pipeline parallel: this stage's parameters only; models/pp_env.py checked the whole model at init.
         pipeline_stage = self.__dict__.get("_unsloth_pipeline_parallel") is not None
         if (
@@ -2076,6 +2168,12 @@ def _backwards_compatible_trainer(trainer_class, config_class):
             additional_config_kwargs.update(migrated)
             trainer_kwargs.update(unroutable)
 
+            # Moved fields may be set on an existing config without running its constructor.
+            ratio = additional_config_kwargs.get("loraplus_lr_ratio")
+            if ratio is not None and not ratio > 0:
+                raise ValueError(
+                    f"Unsloth: loraplus_lr_ratio must be a positive number, got {ratio!r}."
+                )
             config_dict.update(additional_config_kwargs)
 
             # Reinitialising TrainingArguments would re-trigger the mutually-exclusive param checks.
@@ -2089,7 +2187,9 @@ def _backwards_compatible_trainer(trainer_class, config_class):
                 config = config_class(**{**dict_args, **additional_config_kwargs})
             else:
                 # Every trl config subclasses TrainingArguments: set moved values on the caller's config.
-                config = training_args
+                config = config_for_trainer(
+                    training_args, trainer_kwargs.get("model", args[0] if args else None)
+                )
                 for key, value in additional_config_kwargs.items():
                     if key in config_fields or key in moved_params or key in migrated:
                         setattr(config, key, value)
@@ -2146,13 +2246,15 @@ def _patch_sft_trainer_auto_packing(trl_module):
 
     @wraps(original_init)
     def new_init(self, *args, **kwargs):
-        config_arg = None
-        if len(args) >= 2:
-            config_arg = args[1]
-        else:
-            config_arg = kwargs.get("args")
         # Set by a restart after default packing was skipped or refused: build this trainer unpacked.
         default_packing_off = self.__dict__.pop("_unsloth_default_packing_off", False)
+        config_arg = args[1] if len(args) >= 2 else kwargs.get("args")
+        if not default_packing_off:
+            config_arg = config_for_trainer(config_arg, args[0] if args else kwargs.get("model"))
+            if len(args) >= 2:
+                args = (args[0], config_arg, *args[2:])
+            elif config_arg is not None:
+                kwargs["args"] = config_arg
         if config_arg is not None:
             _restore_default_packing_batch(config_arg)
         # A config reused for another trainer decides again, unless the user changed packing since.
@@ -2728,7 +2830,7 @@ def _patch_sft_trainer_auto_packing(trl_module):
                     f"Unsloth: UnslothVisionDataCollator(padding_free=True) ignored ({reason})."
                 )
             else:
-                _unpacked_for_evaluation(self, collator)
+                _unpacked_for_evaluation(self)
 
         if (
             packed_rows == "text_prepended"

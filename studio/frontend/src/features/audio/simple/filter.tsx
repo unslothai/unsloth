@@ -31,6 +31,7 @@ import { useLibraryStore } from "@/features/library/store";
 import { useSettingsDialogStore } from "@/features/settings";
 import { StarPointedIcon } from "@/lib/hugeicons-derived";
 import { NO_SELECTION } from "@/lib/strip-selection";
+import { spokenIn } from "../records/voice-gender";
 import { members } from "./clip-list";
 import {
   type Example,
@@ -57,8 +58,12 @@ const NOTHING: SimpleFilter = {
 };
 
 export const useSimpleFilter = create<
-  SimpleFilter & { voiceNames: readonly string[]; anyClips: boolean }
->(() => ({ ...NOTHING, voiceNames: ["All"], anyClips: false }));
+  SimpleFilter & {
+    voiceNames: readonly string[];
+    languages: readonly string[];
+    anyClips: boolean;
+  }
+>(() => ({ ...NOTHING, voiceNames: ["All"], languages: [], anyClips: false }));
 
 export const resetSimpleFilter = () => {
   useSimpleFilter.setState(NOTHING);
@@ -71,7 +76,8 @@ export function SimpleFilterMenu({
   tool,
   className,
 }: { tool: PageTool; className: string }) {
-  const { every, archived, voices, spoken, voiceNames, anyClips } = useSimpleFilter();
+  const { every, archived, voices, spoken, voiceNames, languages, anyClips } =
+    useSimpleFilter();
   const resorted = useCreateView((state) => !isNewestFirst(state.sorts.audio));
   const starred = useCreateView((state) => state.starred);
   const setStarred = useCreateView((state) => state.setStarred);
@@ -88,7 +94,7 @@ export function SimpleFilterMenu({
       <StripMenu
         active={true}
         noun="voices"
-        narrowed={voices !== "All" || spoken !== ""}
+        narrowed={voices !== "All" || spokenIn(languages, spoken) !== ""}
         shelf=""
         filter={voices}
         filters={voiceNames.map((name) => ({

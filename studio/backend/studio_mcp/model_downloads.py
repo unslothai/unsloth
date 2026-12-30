@@ -168,7 +168,7 @@ async def _plan_parts(
     else:
         route = loading.MEDIA_ROUTES[kind]["plan"]
         if variant or "gguf" in model.lower():
-            entry = await loading._gguf_filename(caller, model, variant)
+            entry = await loading._gguf_filename(caller, model, variant, knobs.get("h3_task"))
             if entry:
                 body["gguf_filename"] = entry["filename"]
                 body["model_kind"] = "gguf"

@@ -3,7 +3,7 @@
 
 """Pydantic schemas for Model Management API"""
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 from typing import Optional, List, Dict, Any, Literal
 
 from hub.schemas.inventory import (
@@ -11,6 +11,7 @@ from hub.schemas.inventory import (
     GgufVariantDetail as HubGgufVariantDetail,
     GgufVariantsResponse as HubGgufVariantsResponse,
 )
+from utils.lazy_model import BaseModel
 
 ModelType = Literal["text", "vision", "audio", "embeddings", "decision"]
 
@@ -256,6 +257,9 @@ class LocalModelInfo(BaseModel):
 
     is_strata_ple: bool = False
     id: str = Field(..., description = "Identifier to use for loading/training")
+    inventory_id: Optional[str] = Field(
+        None, description = "Names one format of a folder that holds two, e.g. for a delete"
+    )
     display_name: str = Field(..., description = "Display label")
     path: str = Field(..., description = "Local path where model data was discovered")
     source: LocalModelSource = Field(

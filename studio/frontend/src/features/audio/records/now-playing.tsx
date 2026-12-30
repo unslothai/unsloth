@@ -28,7 +28,7 @@ import { useLibraryStore } from "@/features/library/store";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { formatSeconds } from "../components/waveform-peaks";
 import { useClock, useGoneAfterEnd } from "./clock";
-import { useRecord } from "./use-record";
+import { recordTitle } from "./use-record";
 import { ClipArt } from "../simple/clip-list";
 import { PlayMark, SmallButton, Voice, scaled } from "../simple/look";
 import { useTrackSound } from "../simple/player";
@@ -171,7 +171,7 @@ export default function NowPlaying() {
   if (!track || gone || path === "/audio") return null;
   const item = items.find(({ id }) => id === track.item?.id) ?? track.item;
   return item ? (
-    <PlayingItem track={track} item={item} items={items} path={path} />
+    <PlayingItem track={track} item={item} path={path} />
   ) : (
     <PlayingTrack track={track} path={path} />
   );
@@ -180,23 +180,19 @@ export default function NowPlaying() {
 function PlayingItem({
   track,
   item,
-  items,
   path,
 }: {
   track: Track;
   item: LibraryItem;
-  items: readonly LibraryItem[];
   path: string;
 }) {
-  const record = useRecord(item, items);
   const navigate = useNavigate();
   return (
     <Bar
       track={track}
       path={path}
-      title={record.title}
+      title={recordTitle(item)}
       item={item}
-      length={record.length}
       onOpen={() => {
         if (!item.id.startsWith("audio:"))
           return void navigate({ to: "/library", search: { item: item.id } });
@@ -209,7 +205,7 @@ function PlayingItem({
 }
 
 function PlayingTrack({ track, path }: { track: Track; path: string }) {
-  return <Bar track={track} path={path} title={track.name} length={null} />;
+  return <Bar track={track} path={path} title={track.name} />;
 }
 
 function Bar({
@@ -217,21 +213,19 @@ function Bar({
   path,
   title,
   item,
-  length: known,
   onOpen,
 }: {
   track: Track;
   path: string;
   title: string;
   item?: LibraryItem;
-  length: number | null;
   onOpen?: () => void;
 }) {
   const { playing, ended, duration } = usePlayback();
   const clock = useClock(playing);
   const sound = useTrackSound(track, item ?? null);
   const spot = useSpot(path);
-  const length = known ?? sound?.seconds ?? track.seconds ?? duration;
+  const length = sound?.seconds ?? track.seconds ?? duration;
   const now = ended ? (length ?? clock) : clock;
   const jump = (seconds: number) => {
     if (ended) return void playTrack(track, seconds);

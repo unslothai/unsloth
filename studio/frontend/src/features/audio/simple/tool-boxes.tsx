@@ -833,6 +833,17 @@ export function StartChips({
   onPodcast: () => void;
 }) {
   const picked = useRef<(() => void) | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  useEffect(() => {
+    const button = trigger.current;
+    if (!menuOpen || !button) return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width === 0) setMenuOpen(false);
+    });
+    observer.observe(button);
+    return () => observer.disconnect();
+  }, [menuOpen]);
   if (hint)
     return (
       <button
@@ -883,9 +894,10 @@ export function StartChips({
           <span>{label}</span>
         </button>
       ))}
-      <DropdownMenu>
+      <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
         <DropdownMenuTrigger asChild={true}>
           <button
+            ref={trigger}
             type="button"
             aria-label="Story or podcast"
             title="Story or podcast"
@@ -896,6 +908,7 @@ export function StartChips({
         </DropdownMenuTrigger>
         <DropdownMenuContent
           align="start"
+          hideWhenDetached={true}
           className="create-menu w-44"
           // A page opened before the menu is gone loses the focus, and Escape with it.
           onCloseAutoFocus={() => {
@@ -927,7 +940,7 @@ export function MannerChip({ says, onClear }: { says: string; onClear: () => voi
       className={BARE.narrow}
       content={
         <div className="grid max-w-72 justify-items-start gap-3 p-1">
-          <p className="text-pretty text-ui-14 leading-snug [overflow-wrap:anywhere]">“{says}”</p>
+          <p className="min-w-0 max-w-full text-pretty text-ui-14 leading-snug [overflow-wrap:anywhere]">“{says}”</p>
           <button type="button" onClick={onClear} className={cn(SOFT, "h-8 text-ui-13")}>
             Remove
           </button>

@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type * as Replace from "../src/features/audio/replace-text.ts";
+import { readLastPrompt, saveLastPrompt } from "../src/lib/last-prompt.ts";
+import { audioPage } from "./helpers/audio-page.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const undo: (() => void)[] = [];
@@ -38,4 +40,22 @@ test("text that is replaced comes back with Undo", () => {
   assert.deepEqual(music.now, ["[Verse]\nTheirs", "Slow cumbia"]);
   undo.pop()?.();
   assert.deepEqual(music.now, ["[Verse]\nMine", ""]);
+});
+
+test("using a Speech example lets Undo restore the stored script", async () => {
+  const page = await audioPage();
+  const useExample = () => page.act(() => page.find("SimplePage")[0].props.onUse("Try this."));
+  const script = () => [page.find("SpeechBox")[0].props.text, readLastPrompt("audio")];
+  await useExample();
+  await useExample();
+  assert.equal(page.world.actions.length, 0);
+  const draft = "First line.\nSecond line.";
+  await page.type(draft);
+  saveLastPrompt("audio", "Draft from another tab");
+  await useExample();
+  assert.deepEqual(script(), ["Try this.", "Try this."]);
+  const action = page.world.actions.at(-1);
+  assert.equal(action?.label, "Undo");
+  await page.act(() => action?.onClick());
+  assert.deepEqual(script(), [draft, draft]);
 });
