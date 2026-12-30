@@ -1658,28 +1658,72 @@ def free_apu_dedicated_mib(ordinal: Optional[int] = None) -> int:
 
 
 def small_windows_radeon_pc() -> bool:
-    if sys.platform != "win32" or "torch" not in sys.modules:
+    if sys.platform != "win32":
         return False
     from core.inference.host_pinning import rocm_is_integrated
 
     total, _free = _system_memory_mib()
-    if total is None or total > _SMALL_WINDOWS_PC_MIB or not rocm_is_integrated():
+    if total is None or total > _SMALL_WINDOWS_PC_MIB:
         return False
-    return total + apu_dedicated_mib() <= _SMALL_WINDOWS_PC_MIB
+    if "torch" in sys.modules and rocm_is_integrated():
+        own = apu_dedicated_mib()
+    else:
+        own = vulkan_radeon_chip_dedicated_mib()
+    return own is not None and total + own <= _SMALL_WINDOWS_PC_MIB
+
+
+def vulkan_radeon_chip_dedicated_mib() -> Optional[int]:
+    """Windows without a PyTorch for the GPU: the memory set aside for a Radeon in the processor that is the PC's
+    only GPU, which the picture engine then drives through Vulkan. Else None."""
+    from core.inference.torch_free import torch_absent
+    try:
+        # A PyTorch that is still to be imported may drive the GPU itself.
+        if "torch" not in sys.modules and not torch_absent():
+            return None
+        from core.inference.diffusion_device import resolve_diffusion_device_target
+        from core.inference.diffusion_engine_router import image_install_accelerator
+        from core.inference.llama_cpp import _hip_listed_row_is_integrated
+        from utils.hardware.hardware import (
+            _AMD_PCI_VENDOR_ID,
+            _INTEL_PCI_VENDOR_ID,
+            _windows_amd_adapter_records_by_luid,
+        )
+
+        radeons, intel = (
+            _windows_amd_adapter_records_by_luid(vendor, distinguish_failure = True)
+            for vendor in (_AMD_PCI_VENDOR_ID, _INTEL_PCI_VENDOR_ID)
+        )
+        if radeons is None or intel is None or len(radeons) != 1 or intel:
+            return None
+        (chip,) = radeons.values()
+        if _hip_listed_row_is_integrated(chip["name"], chip.get("gfx")) is not True:
+            return None
+        if resolve_diffusion_device_target().backend != "cpu":
+            return None
+        if image_install_accelerator("cpu") != "vulkan":
+            return None
+        return int(chip.get("dedicated_memory_bytes") or 0) >> 20
+    except Exception:  # noqa: BLE001 -- an unread PC keeps the plan of a larger one
+        return None
 
 
 def shared_gpu_room_mib(
     resident_mib: int,
     encoder_mib: int,
     ordinal: Optional[int] = None,
+    free: Optional[int] = None,
 ) -> Optional[int]:
-    free = _cuda_memory_reading("rocm", ordinal = ordinal)[0]
+    """``free`` is Vulkan's reading, for a GPU that PyTorch does not drive."""
+    vulkan = free is not None
+    if not vulkan:
+        free = _cuda_memory_reading("rocm", ordinal = ordinal)[0]
     ram = _available_system_memory_mib()
     if free is None or ram is None:
         return None
     ram += apu_dedicated_mib() - SHARED_GPU_KEEP_FREE_MIB
     if sys.platform == "win32":
-        free = min(free, (windows_apu_share_mib(ordinal, whole = True) or (free, 0))[0])
+        if not vulkan:
+            free = min(free, (windows_apu_share_mib(ordinal, whole = True) or (free, 0))[0])
         ram -= encoder_mib
     return max(0, min(int(free), int(ram)) - resident_mib)
 
@@ -4956,8 +5000,10 @@ def refine_memory_plan_for_components(
     plan: MemoryPlan,
     *,
     headroom_mib: int = 0,
+    sizes_mib: Optional[dict[str, int]] = None,
 ) -> MemoryPlan:
-    """headroom_mib: what the component's own phase holds beside it; 0 is the bare size check."""
+    """headroom_mib: what the component's own phase holds beside it; 0 is the bare size check.
+    sizes_mib: each named component's size once quantised, replacing its measured size."""
     if plan.offload_policy != OFFLOAD_MODEL:
         return plan
     budget = plan.estimates.get("safe_device_budget_mib")
@@ -4992,6 +5038,7 @@ def refine_memory_plan_for_components(
             if not isinstance(component, torch.nn.Module):
                 continue
             sizes[str(name)] = (_module_storage_bytes(component, set()) + mib - 1) // mib
+        sizes.update({n: int(m) for n, m in (sizes_mib or {}).items() if n in sizes})
     except Exception:  # noqa: BLE001 - runtime measurement is an optional refinement
         return plan
 
@@ -5727,6 +5774,8 @@ STREAMED_RESIDENCY_ENV = "UNSLOTH_DIFFUSION_STREAMED_RESIDENCY"
 
 # "0": encoders beside a whole-resident transformer keep only the flat room (none on the streaming tier).
 TE_RESIDENT_ROOM_ENV = "UNSLOTH_DIFFUSION_TE_RESIDENT_ROOM"
+# Qwen-Image-2.1 edits ran out at the card limit for a 1% text gain; Z-Image and FLUX.2 klein gain 5 to 7% and do not.
+_NO_TE_ROOM_AT_CARD_LIMIT = frozenset({"qwen-image-2.1"})
 EDIT_WIDE_TE_COVER_ENV = "UNSLOTH_DIFFUSION_EDIT_WIDE_TE_COVER"
 TE_YIELDS_ATTR = "_unsloth_te_yields_to_edit"
 TE_BACKGROUND_RESTORE_ENV = "UNSLOTH_DIFFUSION_TE_BACKGROUND_RESTORE"
@@ -5756,11 +5805,20 @@ def _free_reading_untrusted() -> bool:
 
 
 def _resident_te_room_mib(
-    memory: Any, encoders_mib: int, dit_mib: int, headroom_mib: int, other_mib: int
+    memory: Any,
+    encoders_mib: int,
+    dit_mib: int,
+    headroom_mib: int,
+    other_mib: int,
+    family: Optional[str] = None,
 ) -> int:
     """No context reserve: free already excludes the CUDA context."""
     free = getattr(memory, "free_mib", None)
     if free is None or _env_off(TE_RESIDENT_ROOM_ENV) or _free_reading_untrusted():
+        return 0
+    from .windows_card_limit import applies
+
+    if str(family or "").lower() in _NO_TE_ROOM_AT_CARD_LIMIT and applies():
         return 0
     return min(
         int(encoders_mib),
@@ -6968,7 +7026,10 @@ def _refine_plan_from_loaded_weights(
                 cover = int(te_room)
                 if dense_mib is None and short > cover and not _env_off(EDIT_WIDE_TE_COVER_ENV):
                     cover = max(
-                        cover, _resident_te_room_mib(memory, encoders, dit, headroom, priced_other)
+                        cover,
+                        _resident_te_room_mib(
+                            memory, encoders, dit, headroom, priced_other, family
+                        ),
                     )
                 reference_cut = int(te_room) if short > cover else 0
                 te_yields = int(te_room) < short <= cover
@@ -7003,7 +7064,7 @@ def _refine_plan_from_loaded_weights(
             )
             and not reference_cut
         ):
-            wide_te = _resident_te_room_mib(memory, encoders, dit, headroom, priced_other)
+            wide_te = _resident_te_room_mib(memory, encoders, dit, headroom, priced_other, family)
             unlend = lend > 0 and wide_te > te_room
             ref_update: dict = {}
             if unlend and reference is not None:
@@ -14299,7 +14360,13 @@ def _apply_streaming_offload(
             dit_pin_mib += _first_render_reserve_mib(pipe)
         if prefetch:
             pin_dits, pin_encoders = _streamed_pin_plan(
-                dit_pin_mib, leaf_mib, logger, device = onload
+                dit_pin_mib,
+                leaf_mib,
+                logger,
+                device = onload,
+                reclaimable_mib = _host_int8_mib(dits)
+                if getattr(pipe, _HOST_INT8_ATTR, False)
+                else 0,
             )
         late_prefix = (
             defer

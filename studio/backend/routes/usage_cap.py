@@ -4,13 +4,14 @@
 from typing import Annotated, Any, Callable, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
 from core.inference import usage_cap
 from core.scheduled_tasks.schedule import InvalidSchedule
 from routes import auth
 from utils.account_context import current_account_id
+from utils.lazy_model import BaseModel
 
 router = APIRouter(dependencies = [Depends(get_current_subject)])
 

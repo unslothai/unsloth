@@ -45,6 +45,7 @@ _COMPANION_TOKENS = (
 )
 
 
+_H3_REPO = "unsloth/MiniMax-H3-GGUF"
 _H3_DEFAULT_FILE = "minimax_h3_fl2va_pruned-UD-Q3_K_XL.gguf"
 _H3_LARGER_FILE = "minimax_h3_fl2va_pruned-Q4_K.gguf"
 H3_LARGER_DEFAULT_ENV = "UNSLOTH_VIDEO_H3_GGUF_Q4K"
@@ -67,7 +68,11 @@ def _h3_larger_file_allowed() -> bool:
             return True
         from .diffusion_device import resolve_diffusion_device_target
 
-        return resolve_diffusion_device_target().backend == "rocm"
+        backend = resolve_diffusion_device_target().backend
+        if backend == "cpu":
+            from .video import h3_gguf_takes_vulkan_card
+            return h3_gguf_takes_vulkan_card(_H3_REPO, _H3_LARGER_FILE)
+        return backend == "rocm"
     except Exception as exc:  # noqa: BLE001 -- unreadable hardware keeps the smaller file
         logger.debug("video.gguf_default: device not read (%s)", type(exc).__name__)
         return False
@@ -85,6 +90,10 @@ def _h3_larger_file_fits() -> bool:
         if _runs_on_apple_metal():
             # Read without PyTorch; an M5 Max peaked at 28.8 GiB, 1.8 above the smaller file.
             return ram >= _H3_LARGER_RAM_GIB
+        from .diffusion_device import resolve_diffusion_device_target
+
+        if resolve_diffusion_device_target().backend == "cpu":
+            return _h3_larger_file_fits_vulkan(ram)
         shares_ram = device_integrated_status()
         if shares_ram is not False:
             return shares_ram is True and ram >= _H3_LARGER_SHARED_RAM_GIB
@@ -108,6 +117,21 @@ def _h3_larger_file_fits() -> bool:
     except Exception as exc:  # noqa: BLE001 -- unreadable hardware keeps the smaller file
         logger.debug("video.gguf_default: hardware not read (%s)", type(exc).__name__)
         return False
+
+
+def _h3_larger_file_fits_vulkan(ram: float) -> bool:
+    if ram < _H3_LARGER_MAPPED_RAM_GIB:
+        return False
+    from .video import _h3_vulkan_card
+
+    card = _h3_vulkan_card()
+    if card is None or not card.amd or not card.renders:
+        return False
+    if card.shares_ram:
+        return ram >= _H3_LARGER_SHARED_RAM_GIB
+    if card.total_bytes < _H3_LARGER_CARD_GIB * 1024**3:
+        return False
+    return ram >= _H3_LARGER_RAM_GIB or card.maps
 
 
 def _h3_file(names: Iterable[str], wanted: str) -> Optional[str]:

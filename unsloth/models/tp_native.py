@@ -7211,16 +7211,18 @@ def _checkpoint_index(name, kwargs):
         with safe_open(path, framework = "pt", device = "cpu") as f:
             return {key: path for key in f.keys()}
 
+    from ._weight_file import checkpoint_file_taken
+
     if os.path.isdir(name):
         root = os.path.join(name, sub)
-        index = os.path.join(root, "model.safetensors.index.json")
-        if os.path.isfile(index):
-            with open(index, encoding = "utf-8") as f:
+        file = checkpoint_file_taken(root, kwargs.get("config"))
+        path = os.path.join(root, file or "")
+        if os.path.isfile(path):
+            if not file.endswith(".index.json"):
+                return keys_of(path)
+            with open(path, encoding = "utf-8") as f:
                 weight_map = json.load(f)["weight_map"]
             return {k: os.path.join(root, v) for k, v in weight_map.items()}
-        single = os.path.join(root, "model.safetensors")
-        if os.path.isfile(single):
-            return keys_of(single)
         raise ValueError(
             f"Unsloth: tensor parallel sharded loading needs a safetensors checkpoint; none in {root}."
         )
@@ -7237,9 +7239,13 @@ def _checkpoint_index(name, kwargs):
         index = hf_hub_download(name, "model.safetensors.index.json", **hub)
     except Exception:
         index = None
-    if index is None:
-        return keys_of(hf_hub_download(name, "model.safetensors", **hub))
-    with open(index, encoding = "utf-8") as f:
+    path = index or hf_hub_download(name, "model.safetensors", **hub)
+    file = checkpoint_file_taken(os.path.dirname(path), kwargs.get("config"))
+    if file != os.path.basename(path):
+        path = hf_hub_download(name, file, **hub)
+    if not file.endswith(".index.json"):
+        return keys_of(path)
+    with open(path, encoding = "utf-8") as f:
         weight_map = json.load(f)["weight_map"]
     paths = {v: hf_hub_download(name, v, **hub) for v in sorted(set(weight_map.values()))}
     return {k: paths[v] for k, v in weight_map.items()}
@@ -9210,7 +9216,7 @@ def _tp_grpo_independent_rollout(trainer):
 def _tp_grpo_repeat_sampler(trainer, sampler, dp_size):
     """Resize TRL's GRPO / RLOO RepeatSampler, which counts each tp rank as a data rank."""
     args = trainer.args
-    num_generations = getattr(args, "num_generations", None)
+    num_generations = getattr(trainer, "num_generations", getattr(args, "num_generations", None))
     steps = getattr(args, "steps_per_generation", None)
     # Group-advantage trainers only: SDFT shares the sampler, not the group mean.
     if (
@@ -9257,8 +9263,10 @@ def _tp_grpo_eval_batch(trainer, dp_size):
         or _env_data_layout() is not None
     ):
         return
-    generations = getattr(args, "num_generations_eval", None) or getattr(
-        args, "num_generations", None
+    generations = (
+        getattr(trainer, "num_generations_eval", None)
+        or getattr(args, "num_generations_eval", None)
+        or getattr(trainer, "num_generations", getattr(args, "num_generations", None))
     )
     if not generations:
         return

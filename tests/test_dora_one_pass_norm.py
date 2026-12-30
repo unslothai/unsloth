@@ -153,7 +153,7 @@ def test_switch_cpu_and_failure_keep_the_factored_norm(dora_mod, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "capability, rows", [((7, 0), 0), ((7, 5), 32), ((8, 0), 64), ((9, 0), 64)]
+    "capability, rows", [((7, 0), 32), ((7, 2), 0), ((7, 5), 32), ((8, 0), 64), ((9, 0), 64)]
 )
 def test_rows_per_program_by_card_generation(monkeypatch, capability, rows):
     pytest.importorskip("unsloth")

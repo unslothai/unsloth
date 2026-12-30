@@ -65,6 +65,7 @@ SCRIPT = textwrap.dedent(
     untruncated["installed"] = True
 
     def init(self, **kw):
+        self.mode, self.enable_sleep_mode = mode, False  # TRL 1.21 reads both
         self.model, self.sampler = kw["model"], copy.deepcopy(kw["model"]).eval()
         self.top_k, self.top_p, self.return_sampling_mask = kw["top_k"], kw["top_p"], kw["return_sampling_mask"]
         config = {"logprobs_mode": "processed_logprobs", "return_sampling_mask": True}
