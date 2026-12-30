@@ -34,6 +34,8 @@ SERIAL = re.compile(
     r"tests/test_(mlx_.*|moe_bnb4bit_per_expert_conversions|hf_xet_fallback|gemma3_forced_float32_boundary_dtype)\.py"
 )
 # Not f"unsloth.models.{name}": a module loaded that way is in the record.
+KINDS = ("ran", "modules", "reads", "lists", "source", "programs")
+SKIPPED = "skipped on this host"  # zoo_ran_record.py writes it
 MENTION = re.compile(
     r"\bunsloth((?:\.\w+)+)(?!\w|\.\{)|\bfrom\s+unsloth((?:\.\w+)*)\s+import\s+(\([^)]*\)|[^\n#]+)"
 )
@@ -255,12 +257,32 @@ def _versions():
     }
 
 
+def join(setups: list) -> None:
+    """Each setup ran on another machine, so a test file needs what it needed in any of them."""
+    seen = {}
+    for data in setups:
+        for path, record in data["files"].items():
+            if path != "-":
+                names = {kind: {data["names"][i] for i in record[kind]} for kind in KINDS}
+                seen.setdefault(path, []).append(names)
+    for data in setups:
+        table = {name: i for i, name in enumerate(data["names"])}
+        for path, record in data["files"].items():
+            for kind in KINDS if path != "-" else ():
+                names = set().union(*(one[kind] for one in seen[path]))
+                if any(SKIPPED not in one["programs"] for one in seen[path]):
+                    names.discard(SKIPPED)
+                record[kind] = sorted(table.setdefault(name, len(table)) for name in names)
+        data["names"] = list(table)
+
+
 def merge(folder: str, zoo: str, out: str) -> None:
-    """Joins the shards of each setup: FOLDER/<setup>/*.json.gz and *.versions.json."""
+    """Joins FOLDER/<setup>/*.json.gz, one of each shard, with its *.versions.json."""
     shared.Git = lambda: Git(zoo)
     Path(out).mkdir(parents = True, exist_ok = True)
     git = Git(zoo)
     uses = {path: sorted(by) for path, by in _uses(mentions(zoo, git.tree("HEAD"))).items()}
+    setups = {}
     for parts in sorted(path for path in Path(folder).iterdir() if path.is_dir()):
         versions = [json.loads(path.read_text()) for path in sorted(parts.glob("*.versions.json"))]
         if not versions or any(v != versions[0] for v in versions):
@@ -269,8 +291,9 @@ def merge(folder: str, zoo: str, out: str) -> None:
         target = Path(out, f"{parts.name}.json.gz")
         shared.merge(str(parts), str(target))
         with gzip.open(target, "rt", encoding = "utf-8") as f:
-            data = json.load(f)
-        data.update(versions = versions[0], uses = uses)
+            setups[target] = {**json.load(f), "versions": versions[0], "uses": uses}
+    join(list(setups.values()))
+    for target, data in setups.items():
         with gzip.open(target, "wt", encoding = "utf-8") as f:
             json.dump(data, f, separators = (",", ":"))
 

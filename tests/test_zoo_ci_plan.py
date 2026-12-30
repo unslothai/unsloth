@@ -237,6 +237,24 @@ def test_the_split_keeps_every_file_once_and_never_adds_shards():
     assert len(plan.split({"tests/test_1.py"}, seconds)) == 1
 
 
+def _setup(ran, programs = ()):
+    names = [*ran, *programs]
+    record = {kind: [] for kind in plan.KINDS}
+    record.update(ran = list(range(len(ran))), programs = list(range(len(ran), len(names))))
+    return {"names": names, "files": {ALONE: record}}
+
+
+def test_a_file_needs_what_it_ran_in_any_setup():
+    skipped, ran = _setup(["a:f"], [plan.SKIPPED]), _setup(["a:g"], ["git"])
+    plan.join([skipped, ran])
+    for data in (skipped, ran):
+        named = lambda kind: {data["names"][i] for i in data["files"][ALONE][kind]}
+        assert named("ran") == {"a:f", "a:g"} and named("programs") == {"git"}
+    alone = _setup(["a:f"], [plan.SKIPPED])
+    plan.join([alone])
+    assert alone["names"][alone["files"][ALONE]["programs"][0]] == plan.SKIPPED
+
+
 def test_an_error_runs_the_full_suite(tmp_path, capsys):
     assert plan.main(["x", "plan", str(tmp_path), str(tmp_path / "none"), "not json"]) == 0
     assert "zoo_suite=true" in capsys.readouterr().out.splitlines()
@@ -252,6 +270,8 @@ def test_the_recorder_names_a_test_file_outside_the_recorded_checkout(tmp_path):
             {
                 "tests/test_a.py": "import unsloth\nfrom unsloth.a import f, g\ng()\ndef test_a(): f()\n",
                 "tests/test_b.py": "def test_b(): pass\n",
+                "tests/test_c.py": "import pytest\n@pytest.mark.parametrize('why', ['no native bfloat16', 'needs CUDA bf16'])\ndef test_c(why): pytest.skip(why)\n",
+                "tests/test_d.py": "import pytest\ndef test_d(): pytest.skip('needs CUDA bf16')\n",
             },
         ),
     ):
@@ -268,4 +288,6 @@ def test_the_recorder_names_a_test_file_outside_the_recorded_checkout(tmp_path):
 
     files = ran_record.pack(str(out), "main", "")["files"]
     assert files["tests/test_a.py"]["ran"] == ["unsloth/a.py:f", "unsloth/a.py:g"]
+    marked = [name for name, record in files.items() if record["programs"]]
+    assert marked == ["tests/test_c.py"] and files[marked[0]]["programs"] == [plan.SKIPPED]
     assert files["tests/test_b.py"]["ran"] == [] and files.get("-", {}).get("ran", []) == []
