@@ -16,7 +16,7 @@ type Ctx = {
 };
 
 const STRUCTURE =
-  /<a\s[^>]*\bhref|<(?:table|ul|ol|h[1-6]|blockquote|pre|strong|em|del|s|b|i)[\s>]|font-weight:\s*(?:bold|[6-9]00)|font-style:\s*italic|text-decoration(?:-line)?\s*:[^;"'<>]*\bline-through\b/i;
+  /<a\s[^>]*\bhref|<(?:table|ul|ol|h[1-6]|blockquote|pre|strong|em|del|strike|s|b|i)[\s>]|font-weight:\s*(?:bold|[6-9]00)|font-style:\s*italic|text-decoration(?:-line)?\s*:[^;"'<>]*\bline-through\b/i;
 const SKIP = new Set([
   "SCRIPT", "STYLE", "HEAD", "TITLE", "META", "LINK", "NOSCRIPT", "TEMPLATE",
   "SVG", "INPUT", "SELECT", "TEXTAREA", "IMG", "PICTURE", "VIDEO",
@@ -45,7 +45,13 @@ function elements(node: PasteNode): PasteNode[] {
 
 const FLEX = /display:\s*(?:inline-)?(?:flex|grid)/i;
 
+const struck = (node: PasteNode, ctx: Ctx) =>
+  !ctx.strike && !!node.style?.textDecorationLine?.split(/\s+/).includes("line-through");
+const holdsBlocks = (node: PasteNode): boolean =>
+  elements(node).some((child) => /^(?:UL|OL|TABLE|PRE|BLOCKQUOTE|H[1-6])$/i.test(child.nodeName) || holdsBlocks(child));
+
 function children(node: PasteNode, ctx: Ctx): string {
+  if (struck(node, ctx) && !holdsBlocks(node)) return wrap("~~", children(node, { ...ctx, strike: true }));
   const parts = Array.from(node.childNodes);
   const flex = ctx.labels && FLEX.test(attr(node, "style"));
   if (!flex && node.nodeName.toUpperCase() !== "BUTTON") return parts.map((part) => convert(part, ctx)).join("");
@@ -321,8 +327,7 @@ function convert(node: PasteNode, parent: Ctx): string {
   const style = attr(node, "style").toLowerCase();
   const ctx = resolve(node, parent);
   // The DOM resolves shorthand, mixed decorations and later overrides.
-  const strike = tag === "SPAN" && !ctx.strike &&
-    node.style?.textDecorationLine?.split(/\s+/).includes("line-through");
+  const strike = tag === "SPAN" && struck(node, ctx);
   switch (tag) {
     case "BR":
       return "\n";

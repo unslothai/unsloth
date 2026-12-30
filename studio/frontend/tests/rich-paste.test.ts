@@ -286,6 +286,24 @@ test("a styled strike reaches Markdown once, including a paste with no other for
   assert.equal(htmlNodeToMarkdown(el("ul", el("li", struck("done")), el("li", "next"))), "- ~~done~~\n- next");
 });
 
+test("a strike on a list item, cell, paragraph, link or <strike> tag is kept", () => {
+  const struck = (tag: string, ...rest: (Child | Record<string, string>)[]) => ({
+    ...(el as (tag: string, ...rest: unknown[]) => PasteNode)(tag, ...rest),
+    style: { textDecorationLine: "line-through" },
+  });
+  assert.equal(htmlNodeToMarkdown(el("ul", struck("li", "done"), el("li", "next"))), "- ~~done~~\n- next");
+  assert.equal(
+    htmlNodeToMarkdown(el("table", el("tr", struck("td", "done"), el("td", "9 AM")))),
+    "| ~~done~~ | 9 AM |\n| --- | --- |",
+  );
+  assert.equal(htmlNodeToMarkdown(el("div", struck("p", "done"), el("p", "next"))), "~~done~~\n\nnext");
+  assert.equal(htmlNodeToMarkdown(struck("a", { href: "https://a.b" }, "old")), "[~~old~~](https://a.b)");
+  assert.equal(htmlNodeToMarkdown(struck("p", el("s", "done"))), "~~done~~");
+  assert.equal(htmlNodeToMarkdown(struck("div", el("ul", el("li", "kept")))), "- kept");
+  const data = clipboard("<div><strike>done</strike></div><div>next</div>", "done\nnext");
+  assert.equal(richPasteMarkdown(data, () => el("body", el("div", el("strike", "done")), el("div", "next"))), "~~done~~\n\nnext");
+});
+
 test("use the browser's resolved decoration when a later declaration cancels a strike", () => {
   for (const line of ["underline", "none"]) {
     const span = el("span", { style: "text-decoration:line-through;text-decoration:" + line }, "deposit");
