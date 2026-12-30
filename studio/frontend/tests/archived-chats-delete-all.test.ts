@@ -8,7 +8,7 @@ import test from "node:test";
 register("./sidebar-items-resolver.mjs", import.meta.url);
 
 const { recorder, resetRecorder } = await import("./helpers/store-stubs/sidebar-items-deps.ts");
-const { deleteArchivedChatItems } = await import(
+const { deleteArchivedChatItems, deleteChatItems } = await import(
   "../src/features/chat/hooks/use-chat-sidebar-items.ts"
 );
 
@@ -27,6 +27,7 @@ test("a chat that another window restored is kept and the rest is deleted", asyn
   });
   assert.deepEqual(deleted.map(({ id }) => id), ["a", "c"]);
   assert.deepEqual(sent(), ["a,b,c", "a", "b", "c"]);
+  assert.deepEqual(recorder.stopped, ["a", "c"], "the reply of the kept chat goes on");
   assert.ok(
     recorder.events
       .filter((event) => event.startsWith("delete:"))
@@ -41,6 +42,12 @@ test("many chats go in groups, and only a refused group is sent chat by chat", a
   const deleted = await deleteArchivedChatItems(chats(...ids), undefined, () => {});
   assert.deepEqual(deleted.map(({ id }) => id), ids.slice(0, -1));
   assert.deepEqual(sent().map((group) => group.split(",").length), [50, 50, 20, ...Array(20).fill(1)]);
+});
+
+test("a plain delete stops the reply before the chat goes", async () => {
+  resetRecorder([], ["a"]);
+  await assert.rejects(() => deleteChatItems(chats("a"), undefined, () => {}), /offline/);
+  assert.deepEqual(recorder.stopped, ["a"]);
 });
 
 test("any other failure stops Delete all", async () => {

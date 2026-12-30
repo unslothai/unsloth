@@ -386,11 +386,12 @@ export async function deleteChatItems(
 ) {
   const threadIds = await collectItemThreadIds(items);
 
-  requestPromptQueueStop(threadIds);
-
-  for (const id of threadIds) {
-    cancelIfRunning(id);
-  }
+  const stopReplies = () => {
+    requestPromptQueueStop(threadIds);
+    for (const id of threadIds) cancelIfRunning(id);
+  };
+  // A restored chat is kept, so its reply must go on too.
+  if (!args.archivedOnly) stopReplies();
 
   const draftIds = [...threadIds, ...items.filter((i) => i.type !== "single").map((i) => i.id)];
   for (const id of draftIds) closeComposerDraft(id);
@@ -407,6 +408,7 @@ export async function deleteChatItems(
 
   try {
     const kept = await deleteStoredChatThreads(threadIds, args);
+    if (args.archivedOnly) stopReplies();
     notifyChatThreadsDeleted(
       threadIds,
       items.filter((item) => item.type === "compare").map((item) => item.id),

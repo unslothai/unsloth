@@ -17,6 +17,7 @@ interface Recorder {
   failOn: Set<string>;
   slowOn: Set<string>;
   restored: Set<string>;
+  stopped: string[];
 }
 
 export const recorder: Recorder = {
@@ -27,6 +28,7 @@ export const recorder: Recorder = {
   failOn: new Set(),
   slowOn: new Set(),
   restored: new Set(),
+  stopped: [],
 };
 
 export function resetRecorder(
@@ -41,6 +43,7 @@ export function resetRecorder(
   recorder.failOn = new Set(failOn);
   recorder.slowOn = new Set(slowOn);
   recorder.restored = new Set();
+  recorder.stopped = [];
 }
 
 export const CHAT_HISTORY_UPDATED_EVENT = "unsloth:chat-history-updated";
@@ -89,7 +92,9 @@ export function clearComposerDraft(): void {}
 export function closeComposerDraft(): void {}
 export function reopenComposerDraft(): void {}
 export async function offerToDeleteKeptSandboxes(): Promise<void> {}
-export async function stopChatThread(): Promise<void> {}
+export async function stopChatThread(id: string): Promise<void> {
+  recorder.stopped.push(id);
+}
 export function markChatThreadsDeleted(): void {}
 export function notifyChatThreadsDeleted(): void {}
 export function removeChatThreadTombstones(): void {}
