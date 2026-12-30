@@ -715,16 +715,18 @@ export function CreateDock({
       const grown = box
         ? box.offsetHeight - Number.parseFloat(getComputedStyle(box).minHeight)
         : 0;
-      stage.style.setProperty(
-        "--create-dock-height",
-        `${dock.offsetHeight - Math.max(0, grown || 0)}px`,
-      );
-      stage.style.setProperty("--create-dock-top", `${dock.offsetHeight}px`);
+      const height = dock.offsetHeight;
       const meets =
         (stage.clientWidth - dock.offsetWidth) / 2 < STRIP_ROOM * uiSpaceScale;
+      // Written last: a read after a write lays the whole page out again.
+      stage.style.setProperty(
+        "--create-dock-height",
+        `${height - Math.max(0, grown || 0)}px`,
+      );
+      stage.style.setProperty("--create-dock-top", `${height}px`);
       stage.style.setProperty(
         "--create-strip-bottom",
-        meets ? `${dock.offsetHeight + 8}px` : "0px",
+        meets ? `${height + 8}px` : "0px",
       );
     };
     paint();
