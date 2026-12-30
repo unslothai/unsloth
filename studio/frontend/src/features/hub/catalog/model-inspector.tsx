@@ -1036,7 +1036,7 @@ export const ModelInspector = memo(function ModelInspector({
           isGguf={model.isGguf}
           chatOnly={chatOnly && !mlxRunsHere}
           unslothSupport={unslothSupport}
-          vramInfo={vramInfo}
+          vramInfo={runsOnMediaRuntime ? null : vramInfo}
           fp8DequantOnly={
             !isDataset &&
             fp8MayRunDequantized(
