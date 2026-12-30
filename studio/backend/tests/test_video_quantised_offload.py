@@ -1062,6 +1062,7 @@ def test_a_cancel_during_the_background_pin_wait_ends_the_render_promptly(
 
     class _SlowPinner:
         module = None
+        pace = mem.pin_pace.PinPace()
 
         def start(self):
             pass
