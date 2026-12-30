@@ -757,22 +757,50 @@ class FileHistory:
     )
 
     @classmethod
-    def last_write(cls, db, workdir, rel, chat_id):
-        return db.execute(
+    def last_write(
+        cls,
+        db,
+        workdir,
+        rel,
+        chat_id,
+        *,
+        tables = None,
+    ):
+        queries = [
             f"SELECT c.id, fv.after_blob {cls._VERSIONS} AND c.chat_id=? AND fv.after_kind<>'absent'"
-            f" UNION ALL SELECT c.id, r.blob {cls._REWRITES} AND c.chat_id=?"
-            " UNION ALL SELECT checkpoint_id, blob FROM trimmed_writes"
-            " WHERE workdir=? AND rel_path=? AND chat_id=? ORDER BY 1 DESC LIMIT 1",
-            (workdir, rel, chat_id) * 3,
+        ]
+        if tables is None or "rewrites" in tables:
+            queries.append(f"SELECT c.id, r.blob {cls._REWRITES} AND c.chat_id=?")
+        if tables is None or "trimmed_writes" in tables:
+            queries.append(
+                "SELECT checkpoint_id, blob FROM trimmed_writes"
+                " WHERE workdir=? AND rel_path=? AND chat_id=?"
+            )
+        return db.execute(
+            " UNION ALL ".join(queries) + " ORDER BY 1 DESC LIMIT 1",
+            (workdir, rel, chat_id) * len(queries),
         ).fetchone()
 
     @classmethod
-    def later_write(cls, db, workdir, rel, checkpoint):
+    def later_write(
+        cls,
+        db,
+        workdir,
+        rel,
+        checkpoint,
+        *,
+        tables = None,
+    ):
+        queries = [f"SELECT 1 {cls._VERSIONS} AND c.id>?"]
+        if tables is None or "rewrites" in tables:
+            queries.append(f"SELECT 1 {cls._REWRITES} AND c.id>?")
+        if tables is None or "trimmed_writes" in tables:
+            queries.append(
+                "SELECT 1 FROM trimmed_writes WHERE workdir=? AND rel_path=? AND checkpoint_id>?"
+            )
         return db.execute(
-            f"SELECT 1 {cls._VERSIONS} AND c.id>? UNION ALL SELECT 1 {cls._REWRITES} AND c.id>?"
-            " UNION ALL SELECT 1 FROM trimmed_writes"
-            " WHERE workdir=? AND rel_path=? AND checkpoint_id>? LIMIT 1",
-            (workdir, rel, checkpoint) * 3,
+            " UNION ALL ".join(queries) + " LIMIT 1",
+            (workdir, rel, checkpoint) * len(queries),
         ).fetchone()
 
     def version_of(self, chat_id, workdir, rel, path) -> "tuple[Optional[bytes], bool]":

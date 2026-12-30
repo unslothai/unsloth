@@ -58,6 +58,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { missingPartsHint, missingPartsLabel, ownFileRowProblem } from "../lib/missing-parts";
 import { paramLabelFromId } from "../lib/view-models";
 import type {
   CachedInventoryRow,
@@ -401,6 +402,8 @@ export function buildRowStatusTooltip({
   isAvailableOnDevice,
   isSharedAsset,
   partialRepoId,
+  missingHint,
+  problem,
   downloading = false,
   unsupported,
   unsupportedReason,
@@ -411,6 +414,8 @@ export function buildRowStatusTooltip({
   isAvailableOnDevice?: boolean;
   isSharedAsset?: boolean;
   partialRepoId?: string;
+  missingHint?: string | null;
+  problem?: string | null;
   downloading?: boolean;
   unsupported?: boolean;
   unsupportedReason?: string | null;
@@ -438,6 +443,12 @@ export function buildRowStatusTooltip({
       <TooltipLegendRow key="downloading" toneClass={DOWNLOADING_DOT_CLASS}>
         Downloading <span className="font-medium">{partialRepoId}</span>.
         Progress is in the downloads panel.
+      </TooltipLegendRow>,
+    );
+  } else if (problem || (partialRepoId && missingHint)) {
+    lines.push(
+      <TooltipLegendRow key="partial" toneClass="bg-status-warning">
+        {problem || missingHint}
       </TooltipLegendRow>,
     );
   } else if (partialRepoId) {
@@ -702,12 +713,16 @@ export const InventoryRow = memo(function InventoryRow({
         : (row.repoId ?? row.loadId)
       : undefined;
   const downloading = Boolean(partialRepoId && row.downloading);
+  const missingLabel = missingPartsLabel(row);
+  const problem = isDataset ? null : ownFileRowProblem(row);
   const tooltip = buildRowStatusTooltip({
     isGguf: showFormatDot && row.isGguf,
     isAdapter: showFormatDot && row.modelFormat === "adapter",
     isAvailableOnDevice: !isUnfinishedRow(row),
     isSharedAsset: row.companionPrefetch,
     partialRepoId,
+    missingHint: missingPartsHint(row),
+    problem,
     downloading,
     unsupported,
     resourceLabel: isDataset ? "dataset" : "model",
@@ -758,7 +773,9 @@ export const InventoryRow = memo(function InventoryRow({
           className="inline-block size-[calc(5px*var(--ui-space-scale,1))] shrink-0 rounded-full bg-format-adapter"
         />
       )}
-      {partialRepoId ? (
+      {problem && !downloading ? (
+        <StatusDot tone="warning" label="Not ready to use" />
+      ) : partialRepoId ? (
         <PartialStatusDot downloading={downloading} />
       ) : row.companionPrefetch ? (
         <StatusDot tone="asset" label="Shared assets" />
@@ -772,9 +789,11 @@ export const InventoryRow = memo(function InventoryRow({
   );
 
   const compactMarkers =
-    partialRepoId || row.companionPrefetch || unsupported ? (
+    problem || partialRepoId || row.companionPrefetch || unsupported ? (
       <span className="flex shrink-0 items-center gap-1">
-        {partialRepoId ? (
+        {problem && !downloading ? (
+          <StatusDot tone="warning" label="Not ready to use" />
+        ) : partialRepoId ? (
           <PartialStatusDot downloading={downloading} />
         ) : row.companionPrefetch ? (
           <StatusDot tone="asset" label="Shared assets" />
@@ -793,6 +812,14 @@ export const InventoryRow = memo(function InventoryRow({
           aria-label="Verified Unsloth"
           className="hub-verified-badge size-3.5 shrink-0 text-verified"
         />
+      )}
+      {missingLabel && (
+        <>
+          <MetaDivider />
+          <span className="truncate" title={missingLabel}>
+            {missingLabel}
+          </span>
+        </>
       )}
     </span>
   );
@@ -997,6 +1024,14 @@ export const InventoryRow = memo(function InventoryRow({
                 <>
                   <MetaDivider />
                   <span className="shrink-0 tabular-nums">{paramLabel}</span>
+                </>
+              )}
+              {missingLabel && (
+                <>
+                  <MetaDivider />
+                  <span className="truncate" title={missingLabel}>
+                    {missingLabel}
+                  </span>
                 </>
               )}
             </span>

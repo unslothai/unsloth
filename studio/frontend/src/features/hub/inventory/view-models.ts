@@ -348,6 +348,8 @@ export function buildLocalInventoryRows(
         partialResumable: model.partial_resumable === true,
         isStrataPle: model.is_strata_ple,
         companionPrefetch: model.companion_prefetch === true,
+        partOf: model.part_of ?? null,
+        missingParts: model.missing_parts ?? [],
         activeCache: model.active_cache ?? null,
         pipelineTag: model.pipeline_tag ?? null,
         task: model.task ?? null,
