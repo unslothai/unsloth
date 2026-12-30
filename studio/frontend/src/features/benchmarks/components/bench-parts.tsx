@@ -381,6 +381,46 @@ export function ResultsHeading({
   );
 }
 
+/** A wide table scrolls sideways; the side it runs off fades, so it doesn't look cut short. */
+export function ScrollX({
+  className,
+  children,
+}: {
+  className?: string;
+  children: ReactNode;
+}): ReactElement {
+  const ref = useRef<HTMLDivElement>(null);
+  const [edge, setEdge] = useState({ left: false, right: false });
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const read = () => {
+      const left = el.scrollLeft > 1;
+      const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+      setEdge((e) => (e.left === left && e.right === right ? e : { left, right }));
+    };
+    read();
+    const observer = new ResizeObserver(read);
+    observer.observe(el);
+    if (el.firstElementChild) observer.observe(el.firstElementChild);
+    el.addEventListener("scroll", read, { passive: true });
+    return () => {
+      observer.disconnect();
+      el.removeEventListener("scroll", read);
+    };
+  }, []);
+  const fade = `linear-gradient(to right, ${edge.left ? "transparent" : "#000"}, #000 28px, #000 calc(100% - 28px), ${edge.right ? "transparent" : "#000"})`;
+  return (
+    <div
+      ref={ref}
+      className={cn("min-w-0 overflow-x-auto [scrollbar-width:thin]", className)}
+      style={edge.left || edge.right ? { maskImage: fade } : undefined}
+    >
+      {children}
+    </div>
+  );
+}
+
 export function EmptyPanel({
   icon,
   title,
@@ -394,7 +434,7 @@ export function EmptyPanel({
     <div
       className={cn(
         BENCH_CARD,
-        "flex min-h-[calc(320px*var(--ui-space-scale,1))] flex-col items-center justify-center gap-3 px-6 text-center",
+        "flex h-full min-h-[calc(320px*var(--ui-space-scale,1))] flex-col items-center justify-center gap-3 px-6 text-center",
       )}
     >
       <span className="inline-flex size-11 items-center justify-center rounded-md bg-muted text-muted-foreground">

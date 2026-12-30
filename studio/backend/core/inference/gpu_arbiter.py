@@ -675,6 +675,14 @@ def refuse_during_benchmark(owner: Optional[str] = None) -> None:
         raise BenchmarkRunningError()
 
 
+class SweepRunningError(RuntimeError):
+    """Unloading chat now would take the server from under a benchmark's rows."""
+
+    def as_http_exception(self, path: Optional[str] = None):
+        from fastapi import HTTPException
+        return HTTPException(status_code = 409, detail = str(self))
+
+
 def other_accounts_active(account_id: str) -> int:
     from state import active_generations
 
@@ -713,6 +721,7 @@ def acquire_for_request(
         ChatLoadInFlightRefusal,
         RestyleRunningError,
         BenchmarkRunningError,
+        SweepRunningError,
     ) as exc:
         raise exc.as_http_exception() from exc
 

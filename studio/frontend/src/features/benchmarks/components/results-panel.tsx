@@ -47,9 +47,9 @@ import {
   fmtMs,
   acceptText,
   fmtRate,
-  ngramIdle,
   ngramIdleNote,
   servedNote,
+  sharedContext,
   footerLines,
   headline,
   highlights,
@@ -62,7 +62,7 @@ import {
   vsBaselineText,
 } from "../lib/bench-math";
 import { BenchChart, type ChartKind, type PendingRow } from "./bench-chart";
-import { EmptyPanel, ResultsHeading } from "./bench-parts";
+import { EmptyPanel, ResultsHeading, ScrollX } from "./bench-parts";
 import { BENCH_CARD, HAIRLINE } from "./bench-ui";
 import { svgToPng, svgToString } from "./chart-export";
 import { useFamilyColors } from "./family-colors";
@@ -71,7 +71,7 @@ import { StatStrip, StatTile } from "./stat-tile";
 const CHART_KIND_LABEL: Record<ChartKind, string> = {
   bars: "Throughput",
   runs: "Run by run",
-  depth: "By draft depth",
+  depth: "By depth",
 };
 
 function ResultsTable({
@@ -85,21 +85,22 @@ function ResultsTable({
 }): ReactElement {
   const colors = useFamilyColors();
   const showVram = Object.keys(vram).length > 0;
-  const showServed = rows.some((r) => served[r.label]);
+  const { context, notes } = sharedContext(served);
+  const showServed = rows.some((r) => notes[r.label]);
   return (
-    <div className="min-w-0 overflow-x-auto [scrollbar-width:thin]">
+    <ScrollX>
       <table className="w-full border-collapse text-ui-12">
         <thead>
-          <tr className="text-left text-ui-11 text-muted-foreground [&>th]:whitespace-nowrap [&>th]:px-2.5 [&>th]:pb-2 [&>th]:font-normal [&>th:first-child]:pl-5 [&>th:last-child]:pr-5">
+          <tr className="text-left text-ui-11 text-muted-foreground [&>th]:whitespace-nowrap [&>th]:px-2 [&>th]:pb-2 [&>th]:font-normal [&>th:first-child]:pl-5 [&>th:last-child]:pr-5">
             <th>Setting</th>
-            {showServed && <th>Ran with</th>}
-            <th className="text-right">Throughput</th>
+            {showServed && <th>Ran with{context && ` ${context}`}</th>}
+            <th className="text-right">tok/s</th>
             <th className="text-right">Range</th>
             <th className="text-right">vs baseline</th>
             <th className="text-right">First token</th>
             <th className="text-right">Load</th>
             {showVram && <th className="text-right">VRAM</th>}
-            <th className="text-right">Draft accept</th>
+            <th className="text-right">Accepted</th>
           </tr>
         </thead>
         <tbody>
@@ -107,7 +108,7 @@ function ResultsTable({
             <tr
               key={r.label}
               className={cn(
-                "border-t tabular-nums transition-colors hover:bg-muted/40 [&>td]:whitespace-nowrap [&>td]:px-2.5 [&>td]:py-2.5 [&>td:first-child]:pl-5 [&>td:last-child]:pr-5",
+                "border-t tabular-nums transition-colors hover:bg-muted/40 [&>td]:whitespace-nowrap [&>td]:px-2 [&>td]:py-2.5 [&>td:first-child]:pl-5 [&>td:last-child]:pr-5",
                 HAIRLINE,
               )}
             >
@@ -124,20 +125,15 @@ function ResultsTable({
                       client-timed
                     </span>
                   )}
-                  {r.draftNote && ngramIdle(rows) && (
-                    <span className="text-ui-11 text-muted-foreground">
-                      ngram drafted 0
-                    </span>
-                  )}
                 </span>
               </td>
               {showServed && (
                 <td className="text-muted-foreground">
-                  {served[r.label] || "–"}
+                  {notes[r.label] || "–"}
                 </td>
               )}
               <td className="text-right font-semibold text-foreground">
-                {fmtRate(r.mean)}
+                {rateNumber(r.mean)}
               </td>
               <td className="text-right text-muted-foreground">
                 {r.n > 1 ? `${r.min.toFixed(1)}–${r.max.toFixed(1)}` : "–"}
@@ -175,7 +171,7 @@ function ResultsTable({
           ))}
         </tbody>
       </table>
-    </div>
+    </ScrollX>
   );
 }
 
@@ -504,6 +500,8 @@ export function RunResults({
       )
     : visibleRows(rows, expanded);
 
+  // Auto-tune can settle for a simpler setting than the fastest, so its number isn't "best".
+  const tune = run.config.sweep === "tune";
   const measuredCount = ranked.length;
   const tie = ranked.find((r) => !r.isBaseline)?.tie;
 
@@ -513,10 +511,24 @@ export function RunResults({
       {children}
       <StatStrip>
         <StatTile
-          label={live ? "Best so far" : "Best"}
+          label={
+            tune
+              ? live
+                ? "Leading so far"
+                : "Picked"
+              : live
+                ? "Best so far"
+                : "Best"
+          }
           value={hl.best ? rateNumber(hl.best.mean) : "–"}
-          unit={hl.best ? (hl.fastest ? "tok/s, tied" : "tok/s") : undefined}
-          detail={hl.best ? hl.best.label : "Waiting on the first row"}
+          unit={hl.best ? "tok/s" : undefined}
+          detail={
+            hl.best
+              ? hl.fastest && !tune
+                ? `${hl.best.label}, tied for first`
+                : hl.best.label
+              : "Waiting on the first row"
+          }
           detailTitle={
             hl.best && hl.fastest
               ? `Ties ${inSentence(hl.fastest.label)} (${fmtRate(hl.fastest.mean)}), so the simpler setting wins`
@@ -559,7 +571,7 @@ export function RunResults({
                 <PopoverTrigger asChild={true}>
                   <button
                     type="button"
-                    className="underline decoration-dotted underline-offset-2 transition-colors hover:text-foreground"
+                    className="text-left underline decoration-dotted underline-offset-2 transition-colors hover:text-foreground"
                   >
                     {skipped.length} skipped, see why
                   </button>
@@ -612,7 +624,7 @@ export function RunResults({
               </NoteChip>
             )}
             {idleNote && (
-              <NoteChip label="ngram idle" title="ngram drafted nothing">
+              <NoteChip label="Ngram idle" title="Why Ngram shows no gain">
                 {idleNote}
               </NoteChip>
             )}
@@ -644,6 +656,7 @@ export function RunResults({
               subtitle={headline(ranked)}
               footer={footer}
               pending={chartKind === "bars" ? pending : []}
+              picked={tune && !live ? (hl.best?.label ?? null) : null}
               bare={true}
             />
           </div>
@@ -681,6 +694,7 @@ export function RunResults({
               title={title}
               subtitle={headline(ranked)}
               footer={footer}
+              picked={tune ? (hl.best?.label ?? null) : null}
               svgRef={exportRef}
             />
           </div>

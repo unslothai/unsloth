@@ -50,7 +50,7 @@ export function StatTile({
         )}
       </span>
       <span
-        className="min-h-[1lh] truncate text-ui-11p5 text-muted-foreground"
+        className="line-clamp-2 min-h-[1lh] text-ui-11p5 leading-snug text-muted-foreground"
         title={detailTitle}
       >
         {detail}
