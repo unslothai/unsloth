@@ -14,7 +14,10 @@ type Scope = Record<string, any>;
 
 const PATH = "features/video/video-page.tsx";
 const PAGE = readSrc(PATH);
-const WANTED = ["revertPick", "abandonPick", "loadOrStage", "loadGgufRepoPick", "handleReapply", "switchingModel", "runHeld"];
+const WANTED = [
+  "holdForLoad", "releaseLoad", "revertPick", "abandonPick", "beginPick", "runStagedLoad", "planLoad", "loadOrStage",
+  "loadGgufRepoPick", "handleReapply", "switchingModel", "runHeld",
+];
 
 const DECLARED = (() => {
   const tree = ts.createSourceFile(PATH, PAGE, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -31,7 +34,7 @@ const DECLARED = (() => {
 function openPage(over: Scope = {}) {
   const pickGuard = createPickGuard();
   const state: Scope = {
-    steps: 20, guidance: 5, quant: null, familyOverride: "auto", pickOnTrial: false, busy: null, hosted: null,
+    steps: 20, guidance: 5, quant: null, familyOverride: "auto", pickOnTrial: false, pendingLoad: null, busy: null, hosted: null,
     recoveringVideo: false, addingRuns: false, readyToGenerate: true, status: { loaded: true }, loraSelection: [],
     quantRevert: { current: null }, stagedQuantRevert: { current: null }, pendingStagedLoad: { current: null },
     stagedLoadDeferred: { current: false }, pendingConsent: { current: null }, pickSeq: { current: 0 },
@@ -151,6 +154,102 @@ test("Reapply during a pick drops it and reloads the resident model with its own
   page.pick();
   page.call("handleReapply");
   assert.deepEqual([loads, page.held(), page.form()], [["org/wan"], false, [20, 5]]);
+});
+
+const PLAN = { entries: [{}] };
+function openDownloads(over: Scope = {}) {
+  const loads: string[] = [];
+  const page = openPage({
+    SWITCHING_MODELS: "Switching models", gpuSelectionKey: () => "auto", videoLoraRefusal: () => null, pinnedPipelinePath() {},
+    diffusionStagingEntries: (entries: unknown[]) => entries, stagedDownloadRepoId: () => "repo", stage() {},
+    getVideoDownloadPlan: async () => PLAN, requestConsent: async () => ({}), readAllowOversizedLoad: () => false,
+    ...over,
+  });
+  page.state.handleLoadRef = { current: async (repoId: string) => {
+    page.state.busy = "loading";
+    loads.push(repoId);
+    return true;
+  } };
+  return { ...page, loads, finishDownload: () => page.call("runStagedLoad", page.state.pendingStagedLoad.current) };
+}
+
+test("Generate is held while a GGUF pick's file is looked up, before the form changes", async () => {
+  let found: (filename: string | null) => void = () => {};
+  const page = openDownloads({ resolveDiffusionGgufFilename: () => new Promise((resolve) => (found = resolve)) });
+  const picked = page.call("loadGgufRepoPick", "org/ltx-GGUF", null);
+  assert.deepEqual([page.held(), page.form()], [true, [20, 5]]);
+  found("ltx-Q4_K_M.gguf");
+  assert.equal(await picked, true);
+  assert.deepEqual([page.held(), page.form(), page.loads], [true, [8, 1], []]);
+  page.finishDownload();
+  assert.deepEqual([page.loads, page.state.pendingLoad], [["org/ltx-GGUF"], null]);
+});
+
+test("a GGUF pick with no file to load gives Generate back", async () => {
+  const page = openDownloads({ resolveDiffusionGgufFilename: async () => null, toast: { error() {} } });
+  await page.call("loadGgufRepoPick", "org/ltx-GGUF", null);
+  assert.deepEqual([page.held(), page.form()], [false, [20, 5]]);
+});
+
+test("Reapply holds Generate through its own download, and a declined one gives it back", async () => {
+  const page = openDownloads();
+  page.call("handleReapply");
+  assert.deepEqual([page.held(), page.state.pendingLoad.notice], [true, "Reloading the model"]);
+  await new Promise(setImmediate);
+  assert.ok(page.state.pendingStagedLoad.current);
+  assert.deepEqual([page.held(), page.state.busy, page.form()], [true, null, [20, 5]]);
+  page.finishDownload();
+  assert.deepEqual([page.loads, page.state.pendingLoad], [["org/wan"], null]);
+
+  const declined = openDownloads({ requestConsent: async () => null });
+  declined.call("handleReapply");
+  await new Promise(setImmediate);
+  assert.equal(declined.held(), false);
+});
+
+test("a GGUF file found after Reapply does not replace the reload", async () => {
+  let found: (filename: string | null) => void = () => {};
+  const page = openDownloads({ resolveDiffusionGgufFilename: () => new Promise((resolve) => (found = resolve)) });
+  const picked = page.call("loadGgufRepoPick", "org/ltx-GGUF", null);
+  page.call("handleReapply");
+  found("ltx-Q4_K_M.gguf");
+  assert.equal(await picked, false);
+  await new Promise(setImmediate);
+  assert.deepEqual([page.held(), page.form(), page.state.pendingStagedLoad.current.repoId], [true, [20, 5], "org/wan"]);
+});
+
+test("Load anyway holds Generate again for the download it starts", async () => {
+  let retry: () => void = () => {};
+  const plans = [{ entries: [], incompatible_reason: "too large" }, PLAN];
+  const page = openDownloads({
+    getVideoDownloadPlan: async () => plans.shift(), shouldOfferLoadAnyway: () => true,
+    retryWhileCurrent: (_: unknown, run: () => void) => run, offerLoadAnyway: (_: string, run: () => void) => (retry = run),
+    oversizedLoadOnce: { current: false },
+  });
+  page.state.loadOrStageRef = { current: (...args: unknown[]) => page.call("loadOrStage", ...args) };
+  assert.equal(await page.call("loadOrStage", "org/ltx", { kind: "pipeline" }, "hub", page.pickGuard.claim()), false);
+  assert.equal(page.held(), false);
+  retry();
+  await new Promise(setImmediate);
+  assert.ok(page.state.pendingStagedLoad.current);
+  assert.equal(page.held(), true);
+});
+
+test("a load that ends late leaves the hold of the newer one alone, and a new pick drops a stale one", () => {
+  const page = openDownloads();
+  const older = page.call("holdForLoad", "older");
+  const newer = page.call("holdForLoad", "newer");
+  page.call("releaseLoad", older);
+  assert.equal(page.state.pendingLoad, newer);
+  page.call("beginPick");
+  assert.equal(page.held(), false);
+});
+
+test("cancelling the download and ejecting the model end the hold", () => {
+  const cancelled = PAGE.slice(PAGE.indexOf("onCancelled: () => {\n      pickToast"), PAGE.indexOf("stagedLoadDeferred.current) return;"));
+  assert.match(cancelled, /releaseLoad\(pendingStagedLoad\.current\?\.hold\);\s*pendingStagedLoad\.current = null;/);
+  const dropped = PAGE.slice(PAGE.indexOf("const dropResidentState = useCallback("));
+  assert.match(dropped.slice(0, dropped.indexOf("}, [")), /setPendingLoad\(null\);/);
 });
 
 test("a pick saves the form as it is now, not as it was when the handler was made", () => {
