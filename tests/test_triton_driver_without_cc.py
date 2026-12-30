@@ -487,10 +487,10 @@ def test_only_a_refusal_by_windows_is_remembered(monkeypatch, tmp_path):
         m.setattr(triton, "__version__", "99.0")
         assert process("compiled") == ("compiled", True) and len(notes()) == 1
     monkeypatch.setenv(helper.SWITCH, "compiled")
-    assert process("compiled") == ("compiled", True)
+    assert process("compiled") == ("compiled", True) and not notes()
     with pytest.raises(ImportError, match = "policy"):
         process(ImportError(POLICY))
-    notes()[0].unlink()
+    assert not notes()
     monkeypatch.setenv(helper.SWITCH, "python")
     assert process("compiled") == ("python", False)
 

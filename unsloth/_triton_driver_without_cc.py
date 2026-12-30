@@ -473,7 +473,8 @@ def _note():
 
 
 def _was_refused():
-    # Windows shows a notice at each try, so a new process asks again only after 30 days.
+    # Smart App Control refuses some builds of the same file and allows others, and shows a notice at each refusal: so a
+    # new process asks again only after 30 days.
     try:
         return 0 <= time.time() - os.stat(_note()).st_mtime < _REMEMBER_SECONDS
     except Exception:
@@ -488,7 +489,7 @@ def _remember(refused):
             with open(note, "w", encoding = "utf-8") as f:
                 f.write(
                     "Windows refused the cuda_utils that Triton compiled here. Unsloth uses its Python version for 30 "
-                    f"days, then asks again. To ask again now, delete this file. {SWITCH}=compiled never uses it.\n"
+                    f"days, then asks again. To ask again now, delete this file or set {SWITCH}=compiled.\n"
                 )
         elif os.path.exists(note):
             os.remove(note)
@@ -500,6 +501,7 @@ def serve_without_compiler():
     """Triton still compiles its helper where it can; where that fails, or Windows refuses the result, it gets the one
     above. True when it may."""
     if os.environ.get(SWITCH, "").strip().lower() == "compiled":
+        _remember(False)
         return False
     if sys.platform != "win32" and not sys.platform.startswith("linux"):
         return False
