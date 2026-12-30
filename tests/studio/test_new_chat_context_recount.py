@@ -747,7 +747,6 @@ def _harness_source() -> str:
             ),
         )
     )
-    # Taken from the source, so the tail reads the pick the way the hook does.
     picked_gpu_ids = "const pickedGpuIds = pendingConfig?.selectedGpuIds;"
     assert picked_gpu_ids in read(RUNTIME)
     resident = HARNESS_RESIDENT.replace("__FAST_PATH__", _resident_fast_path()).replace(

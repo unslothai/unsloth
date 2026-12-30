@@ -186,7 +186,6 @@ jobs:
           python -m pip install torchao
           python -m pytest tests/test_diffusion_load_stop_quantize.py tests/test_diffusion_te_fp32.py -q -rxXs --tb=short --timeout=600
 
-      # Last: Anima's denoiser needs torchvision, which no step above has.
       - name: Denoisers split between two cards pass block results straight on
         working-directory: studio/backend
         env:

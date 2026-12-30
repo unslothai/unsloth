@@ -123,7 +123,7 @@ def test_jsonl_picture_paths_after_text_chats_are_found(tmp_path, cell):
         )
 
     if cell != "list" and not hasattr(datasets, "Json"):
-        # Studio's datasets 4.3 has no column type for a cell that is a list in one row and text in another.
+        # Studio's datasets 4.3 has no type for a column that mixes list and text cells.
         with pytest.raises(datasets.exceptions.DatasetGenerationError):
             load()
         return
