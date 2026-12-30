@@ -32607,6 +32607,14 @@ class LlamaCppBackend:
     _empty_chat_render_refused = False
 
     @staticmethod
+    def _drop_empty_llama_args(env: dict) -> None:
+        """llama-server does not start with an empty number or path in a LLAMA_ARG_ variable."""
+        for name in [n for n, v in env.items() if not v and n.upper().startswith("LLAMA_ARG_")]:
+            # Of these llama-server only reads whether they are there.
+            if not name.upper().startswith("LLAMA_ARG_NO_"):
+                del env[name]
+
+    @staticmethod
     def _sanitize_p2p_env(env: dict) -> Optional[str]:
         """Drops an inherited GGML_CUDA_P2P opt-out; call on every launch path, as consumer GPUs skip the DC gate."""
         value = env.get("GGML_CUDA_P2P")
@@ -38683,6 +38691,7 @@ class LlamaCppBackend:
     ) -> dict[str, str]:
         """use_system_rocm=False skips Linux system ROCm, verify_system_rocm=False its GPU probe; WSL ignores both."""
         env = child_env_without_native_path_secret()
+        LlamaCppBackend._drop_empty_llama_args(env)
         # Every child inherits this env, so strip an off-meaning GGML_CUDA_P2P here (ggml reads presence).
         LlamaCppBackend._sanitize_p2p_env(env)
         # Studio's torch-only AMD_SERIALIZE_COPY=3 crashes llama-server on Windows ROCm (#20432).
