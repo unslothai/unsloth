@@ -817,6 +817,7 @@ def clip_params(
     end_img: Optional[str] = None,
     preview_path: Optional[str] = None,
     lossless: bool = False,
+    dmd_timesteps: Optional[tuple[int, ...]] = None,
 ) -> tuple[Any, int]:
     from .sd_cpp_args import SdCppClipParams
 
@@ -846,6 +847,11 @@ def clip_params(
                 )
                 width, height = width // 2, height // 2
                 total += len(LTX25_STAGE2_SIGMAS)
+    if dmd_timesteps:
+        from .video_dmd import dmd_sigmas
+
+        # The engine's lcm sampler is the student's own: predict the clean clip, then add fresh noise for the next level.
+        extra.update(sigmas = tuple(dmd_sigmas(dmd_timesteps)), sample_method = "lcm")
     if getattr(fam, "is_moe", False):
         extra.update(high_noise_cfg_scale = guidance, moe_boundary = WAN22_T2V_MOE_BOUNDARY)
         guidance = guidance if guidance_2 is None else float(guidance_2)
@@ -1088,6 +1094,7 @@ def generate(
     flow_shift: Optional[float],
     live_preview: Optional[bool],
     cancel: threading.Event,
+    dmd_timesteps: Optional[tuple[int, ...]] = None,
 ) -> dict[str, Any]:
     from . import video as host
     from .diffusion_preview import preview_wanted
@@ -1136,6 +1143,7 @@ def generate(
             end_img = stage(last_frame, "last"),
             preview_path = str(preview) if preview else None,
             lossless = lossless,
+            dmd_timesteps = dmd_timesteps,
         )
         if "--temporal-tiling" not in runtime.offload_flags:
             pieces = _decode_pieces(state.family, state.device, width, height, frames)
@@ -1223,7 +1231,8 @@ def generate(
         "guidance": guidance,
         "negative_prompt": params.negative_prompt,
         "flow_shift": flow_shift,
-        "applied_flow_shift": flow_shift,
+        # The student's noise levels are fixed.
+        "applied_flow_shift": None if dmd_timesteps else flow_shift,
         "audio_flow_shift": None,
         "model_kind": state.kind,
         "gguf_filename": state.gguf_filename,

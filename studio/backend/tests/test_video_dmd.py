@@ -52,8 +52,10 @@ def test_dense_13b_student_loads_as_wan21_13b(identifier, family):
         "FastVideo/FastWan2.1-T2V-14B-Diffusers",
         "FastWan2.1-T2V-1.3B-Q8_0.gguf",
         "FastWan2.1-T2V-1.3B_bf16.safetensors",
-        "FastWan2.2-TI2V-5B-FullAttn-Q4_K_M.gguf",
-        "someone/FastWan2.2-TI2V-5B-FullAttn-GGUF",
+        "FastWan2.2-TI2V-5B-VSA-Q8_0.gguf",
+        "someone/FastWan2.2-TI2V-5B-MLX",
+        "FastWan2.2-TI2V-5B-FullAttn.safetensors",
+        "karlsencoin/Wan2.2-TI2V-5B-Turbo-FastWan-Q8_0-GGUF",
         "FastVideo/FastWan2.2-TI2V-5B-Diffusers",
         "FastVideo/FastWan-QAD-1.3B",
         "FastVideo/FastWan2.2-TI2V-5B-FullAttention-VSA",
@@ -63,6 +65,22 @@ def test_sparse_attention_fastwan_stays_refused(identifier):
     message = vf.unsupported_video_checkpoint_reason(identifier)
     assert message is not None and "FastVideo FastWan checkpoint" in message
     assert vf.detect_video_family(identifier) is None
+
+
+GREEN_SKY = ("Green-Sky/FastWan2.2-TI2V-5B-FullAttn-GGUF", "FastWan2.2-TI2V-5B-q6_k.gguf")
+PATIPIX = ("PatiPix/FastWan2.2-TI2V-5B-GGUF", "FastWan2.2-TI2V-5B-Q6_K.gguf")
+
+
+@pytest.mark.parametrize(("repo", "filename"), [GREEN_SKY, PATIPIX])
+def test_the_gguf_files_of_the_5b_student_load_with_its_recipe(repo, filename):
+    from core.inference import video_dmd
+    from core.inference.video import VideoBackend
+
+    fam = VideoBackend().validate_load_request(repo, gguf_filename = filename, model_kind = "gguf")
+    assert fam.name == "wan2.2-ti2v-5b"
+    for name in (repo, filename):
+        assert video_dmd.dmd_timesteps(name) == (1000, 757, 522)
+        assert vf.default_video_generation_params(name, family = fam.name) == (3, 1.0)
 
 
 def test_base_wan_defaults_unchanged():

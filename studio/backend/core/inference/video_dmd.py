@@ -14,7 +14,7 @@ DMD_TRAINING_SHIFT = 8.0
 DMD_TRAIN_TIMESTEPS = 1000
 
 _DMD_RECIPES: tuple[tuple[str, tuple[int, ...]], ...] = (
-    (r"(?<![a-z0-9])fastwan-?2-2-ti2v-5b-fullattn(?![a-z0-9])", (1000, 757, 522)),
+    (r"(?<![a-z0-9])fastwan-?2-2-ti2v-5b(?![a-z0-9])", (1000, 757, 522)),
     # Distilled with sparse attention, but sampled dense.
     (r"(?<![a-z0-9])fastwan-?2-1-t2v-1-3b(?![a-z0-9])", (1000, 757, 522)),
 )
@@ -40,23 +40,11 @@ def dmd_timesteps(*identifiers: Optional[str]) -> Optional[tuple[int, ...]]:
     return None
 
 
-def training_sigma_table():
-    import torch
-
-    s = torch.linspace(1.0, float(DMD_TRAIN_TIMESTEPS), DMD_TRAIN_TIMESTEPS, dtype = torch.float64)
-    s = s.flip(0) / DMD_TRAIN_TIMESTEPS
-    shift = DMD_TRAINING_SHIFT
-    sigmas = shift * s / (1.0 + (shift - 1.0) * s)
-    return sigmas, sigmas * DMD_TRAIN_TIMESTEPS
-
-
 def dmd_sigmas(timesteps: tuple[int, ...]) -> list[float]:
-    import torch
-
-    sigmas, table = training_sigma_table()
-    t = torch.tensor([float(x) for x in timesteps], dtype = torch.float64)
-    idx = (table.unsqueeze(0) - t.unsqueeze(1)).abs().argmin(dim = 1)
-    return [float(v) for v in sigmas[idx]]
+    """The trained noise levels nearest to the timesteps. No torch: the native engine asks too."""
+    n, shift = DMD_TRAIN_TIMESTEPS, DMD_TRAINING_SHIFT
+    table = [shift * k / (n + (shift - 1.0) * k) for k in range(n, 0, -1)]
+    return [min(table, key = lambda sigma: abs(sigma * n - float(t))) for t in timesteps]
 
 
 def renoise_seed(seed: int) -> int:
