@@ -860,7 +860,10 @@ export async function deleteDocuments(
   try {
     const { failed } = await ragRequest<{ failed: RefusedDelete[] }>(
       "/documents/delete",
-      { method: "POST", body: { ids: documentIds } },
+      {
+        method: "POST",
+        body: { ids: documentIds, project_id: projectId },
+      },
     );
     if (projectId) announceProjectSourcesUpdated(projectId);
     return failed;

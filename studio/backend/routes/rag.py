@@ -941,6 +941,7 @@ def delete_document(document_id: str, subject: str = Depends(get_current_subject
 
 class DeleteDocumentsRequest(BaseModel):
     ids: list[str]
+    project_id: str | None = None
 
 
 # Other writers wait at most 5 s for the lock, so a large folder is committed in parts.
@@ -960,6 +961,10 @@ def delete_documents(
         for document_id in dict.fromkeys(payload.ids):
             try:
                 doc = _deletable_document(conn, document_id)
+                if payload.project_id and doc["scope"] != store.project_scope(payload.project_id):
+                    raise HTTPException(
+                        status_code = 409, detail = "This file does not belong to the project"
+                    )
             except HTTPException as exc:
                 failed.append({"id": document_id, "status": exc.status_code, "detail": exc.detail})
                 continue

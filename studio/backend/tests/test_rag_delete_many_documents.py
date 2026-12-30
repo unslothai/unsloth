@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import os
 import random
 import sqlite3
 import threading
@@ -109,6 +110,88 @@ def test_a_refused_file_gets_the_answer_of_the_single_route_and_the_others_go(
         "retired",
         "outside",
     }
+
+
+def test_a_project_removes_only_its_own_files(client, rag_conn):
+    files = {}
+    for name, scope in (
+        ("mine", store.project_scope("p")),
+        ("theirs", store.project_scope("other")),
+        ("chat", "thread:t"),
+        ("mine2", store.project_scope("p")),
+    ):
+        files[name] = _stored_file(f"{name}.txt")
+        _document(rag_conn, name, files[name], scope = scope)
+
+    response = client.post(DELETE_MANY, json = {"ids": list(files), "project_id": "p"})
+
+    assert [(e["id"], e["status"]) for e in response.json()["failed"]] == [
+        ("theirs", 409),
+        ("chat", 409),
+    ]
+    assert {name for name, path in files.items() if path.exists()} == {"theirs", "chat"}
+    assert {r[0] for r in rag_conn.execute("SELECT id FROM documents")} == {"theirs", "chat"}
+
+
+def test_two_knowledge_bases_with_the_same_file_keep_a_copy_each(client, rag_conn, stub_embeddings):
+    ids = {}
+    for kb in ("kb-1", "kb-2"):
+        store.create_kb(rag_conn, name = kb, kb_id = kb)
+        for name in ("one.txt", "two.txt"):
+            answer = client.post(
+                f"/api/rag/knowledge-bases/{kb}/documents",
+                files = {"file": (name, f"alpha bravo {name}".encode())},
+                data = {"relative_path": f"folder/{name}"},
+            ).json()
+            list(ingestion.job_events(answer["jobId"]))
+            ids.setdefault(kb, []).append(answer["documentId"])
+
+    assert client.post(DELETE_MANY, json = {"ids": ids["kb-1"]}).json() == {"failed": []}
+    left = rag_conn.execute("SELECT id, stored_path FROM documents").fetchall()
+    assert {r["id"] for r in left} == set(ids["kb-2"])
+    assert sorted(p.name for p in rag_uploads_root().iterdir()) == sorted(
+        os.path.basename(r["stored_path"]) for r in left
+    )
+
+
+def test_a_link_among_the_stored_copies_never_costs_the_user_a_file(client, rag_conn, tmp_path):
+    own = tmp_path / "users-own.txt"
+    own.write_text("words", encoding = "utf-8")
+    link = ensure_dir(rag_uploads_root()) / "link.txt"
+    try:
+        link.symlink_to(own)
+    except OSError:
+        pytest.skip("this account cannot create links")
+    _document(rag_conn, "linked-copy", link)
+    assert client.post(DELETE_MANY, json = {"ids": ["linked-copy"]}).json() == {"failed": []}
+    assert own.read_text(encoding = "utf-8") == "words"
+
+
+def test_a_removal_that_stops_halfway_keeps_the_files_it_did_not_reach(
+    client, rag_conn, monkeypatch
+):
+    files = {name: _stored_file(f"{name}.txt") for name in ("a", "b", "c")}
+    for name, path in files.items():
+        _document(rag_conn, name, path)
+    rag_conn.execute("UPDATE documents SET num_chunks = ?", (rag_routes._DELETE_CHUNKS_PER_COMMIT,))
+    rag_conn.commit()
+    real = store.delete_documents
+
+    def locked_on_b(conn, document_ids, **options):
+        real(conn, document_ids, commit = False)
+        if document_ids == ["b"]:
+            raise sqlite3.OperationalError("database is locked")
+        conn.commit()
+
+    monkeypatch.setattr(store, "delete_documents", locked_on_b)
+    with pytest.raises(sqlite3.OperationalError):
+        client.post(DELETE_MANY, json = {"ids": list(files)})
+    assert {r[0] for r in rag_conn.execute("SELECT id FROM documents")} == {"b", "c"}
+    assert {name for name, path in files.items() if path.exists()} == {"b", "c"}
+
+    monkeypatch.setattr(store, "delete_documents", real)
+    client.post(DELETE_MANY, json = {"ids": list(files)})
+    assert not any(path.exists() for path in files.values())
 
 
 def test_a_large_folder_takes_one_scan_per_part(client, rag_conn, monkeypatch):
