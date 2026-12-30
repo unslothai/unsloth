@@ -1131,3 +1131,24 @@ def test_layer_tag_goes_only_once_its_parameters_are_tagged():
     fsdp2_load._tag_decompressed_chunks(layer)
     assert layer.weight._unsloth_fsdp2_preload["shape"] == (8, 4)
     assert fsdp2_load._CT_CHUNK not in layer.__dict__
+
+
+def test_every_layer_of_a_chain_packs_after_fsdp2_sharded_loading():
+    chain = torch.nn.Sequential(*(ProjectedGatedDeltaNet() for _ in range(6)))
+    model = FakeHybrid(chain)
+    linears = [m for m in model.modules() if isinstance(m, torch.nn.Linear)]
+    whole = [m.weight for m in linears]
+    _as_fsdp2_sharded_loading_leaves_it(model)
+    assert patch_hybrid_linear_attention_varlen(model) is True
+
+    for module in model.modules():  # as shard_model does
+        module._forward_pre_hooks.clear()
+    for linear, weight in zip(linears, whole, strict = True):
+        linear.weight = weight
+    ids = torch.randint(0, 32, (1, 9), generator = torch.Generator().manual_seed(0))
+    positions = torch.tensor([[0, 1, 2, 3, 0, 1, 2, 3, 4]])
+    with torch.no_grad():
+        packed = model(input_ids = ids, position_ids = positions)
+        assert all(m._unsloth_varlen_conv_hit and m._unsloth_varlen_scan_hit for m in chain)
+        alone = [model(input_ids = part) for part in (ids[:, :4], ids[:, 4:])]
+    torch.testing.assert_close(packed, torch.cat(alone, dim = 1))
