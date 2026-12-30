@@ -15411,16 +15411,17 @@ async def _maybe_auto_switch_model(
         ) from exc
     except HTTPException as exc:
         path = getattr(getattr(fastapi_request, "url", None), "path", None)
+        cause = exc.detail if isinstance(exc.detail, dict) else {}
+        code = cause.get("error") or cause.get("error_kind")
         if (
             path
             and path.startswith("/v1/")
-            and isinstance(exc.detail, dict)
-            and exc.detail.get("error") == "gpu_busy"
+            and code in ("gpu_busy", "gguf_review_required", "gguf_blocked")
         ):
             raise HTTPException(
                 status_code = 409,
                 detail = error_body_for_path(
-                    path, exc.detail["message"], status = 409, code = "gpu_busy", param = "model"
+                    path, cause["message"], status = 409, code = code, param = "model"
                 ),
                 headers = exc.headers,
             ) from exc
@@ -23629,6 +23630,8 @@ async def _load_model_impl(
             }
         return message
 
+    from utils.security.gguf_scan import GgufReviewRequired
+
     _reset_load_progress_step()
 
     _load_event = api_monitor.record_lifecycle(
@@ -24949,6 +24952,8 @@ async def _load_model_impl(
 
     except HTTPException:
         raise
+    except GgufReviewRequired as e:
+        raise HTTPException(status_code = 409, detail = e.review.payload()) from e
     except ValueError as e:
         redacted_msg = redact_native_paths(str(e))
         _unsupported_quantization = _unsupported_quantization_detail(
@@ -25200,6 +25205,37 @@ def _mlx_base_for_config(config) -> Optional[str]:
         if base:
             return base
     return None
+
+
+def _gguf_review_for_validate(
+    request, config, model_identifier: str, extra_args, *, label: str, native_grant_backed: bool
+) -> Optional[dict]:
+    try:
+        from core.inference.llama_cpp import _user_chat_template
+        from hub.utils.gguf import resolve_local_gguf_path
+        from utils.security.gguf_scan import review_gguf
+
+        path = (
+            model_identifier
+            if native_grant_backed
+            else config.gguf_file or resolve_local_gguf_path(model_identifier, request.gguf_variant)
+        )
+        if not path:
+            return None
+        review = review_gguf(
+            str(path),
+            getattr(config, "gguf_hf_repo", None),
+            label = None if os.path.isabs(label) else label,
+            own_template = _user_chat_template(extra_args, {})
+            or resolve_effective_chat_template_override(
+                model_identifier = model_identifier,
+                user_override = getattr(request, "chat_template_override", None),
+            ),
+        )
+        return review.payload() if review else None
+    except Exception as e:  # noqa: BLE001
+        logger.debug("GGUF check failed for %s: %s", label, e)
+        return None
 
 
 @router.post("/validate", response_model = ValidateModelResponse)
@@ -25567,6 +25603,18 @@ async def validate_model(
                             chat_template = raw_template
             except Exception as e:
                 logger.debug("Header probe failed for %s: %s", model_log_label, e)
+        gguf_review = None
+        if is_gguf and not (request.include_context_length or request.include_chat_template):
+            # Asked here, before the picker unloads the resident; /load checks again.
+            gguf_review = await asyncio.to_thread(
+                _gguf_review_for_validate,
+                request,
+                config,
+                model_identifier,
+                effective_extra_args,
+                label = model_log_label,
+                native_grant_backed = native_grant_backed,
+            )
 
         managed_engine_offer = None
         if request.engine == "auto" and not is_gguf:
@@ -25607,6 +25655,7 @@ async def validate_model(
                 if transformers_upgrade is not None
                 else None,
                 requires_security_review = requires_security_review,
+                gguf_review = gguf_review,
                 context_length = context_length,
                 layer_count = layer_count,
                 moe_layer_count = moe_layer_count,
@@ -59198,6 +59247,7 @@ async def _selected_gpu_ordinal(
         resolve_selected_cuda_ordinal,
     )
     from core.inference.diffusion_memory import snapshot_upcoming_load_budget
+    from core.inference.torch_free import torch_absent
 
     snapshot_upcoming_load_budget()
     if not gpu_ids:
@@ -59222,7 +59272,7 @@ async def _selected_gpu_ordinal(
                 diffusion_device._PLANNED_ORDINAL.set(ordinal)
             return ordinal
         device = await asyncio.to_thread(lambda: resolve_diffusion_device_target().device)
-        if device != "cuda":
+        if device != "cuda" and not torch_absent():
             return None
         # The auto-picked ordinal is pinned for this request, so begin_load's fallback reuses it, even None (#8235).
         rule = {}
@@ -59645,6 +59695,7 @@ async def diffusion_download_plan(
             # Forced accumulate the checkpoint cannot bake declines the seed, else the plan stages a refused file
             transformer_quant_fast_accum = request.transformer_quant_fast_accum,
             loras = request.loras,
+            **({"pinned_path": request.pinned_path} if request.pinned_path else {}),
             **_component_file_kwargs(request),
             # The probe only reads capability, never allocates; without it a GGUF pick's plan reports 21 GB short.
             memory_verdict = not training,
@@ -63425,7 +63476,9 @@ def _may_offer_peer_models() -> bool:
 async def peer_image_model_list(current_subject: str = Depends(get_current_subject)):
     """For another Unsloth holding a key of this one: the downloaded image models it may load here."""
     if not _may_offer_peer_models():
-        return PeerImageModelsResponse()
+        several = account_access.account_scope() is not None and _loads_anything()
+        problem = remote_unsloth_images.SEVERAL_ACCOUNTS if several else None
+        return PeerImageModelsResponse(problem = problem)
     from core.inference import peer_image_models
 
     def read() -> dict:
@@ -63449,7 +63502,6 @@ async def load_peer_image_model(
     from core.inference.gpu_arbiter import DIFFUSION
     from core.inference.media_auto_switch import _start_load
     from core.inference.media_locality import cached_build
-    from core.inference.media_switch_errors import incomplete_message
 
     def refuse_if_busy() -> None:
         why = peer_image_models.in_use(body.load_token, _image_queue)
@@ -63463,7 +63515,7 @@ async def load_peer_image_model(
             raise HTTPException(status_code = 404, detail = "That model is no longer there.")
         missing, build = await asyncio.to_thread(cached_build, DIFFUSION, pick)
         if missing:
-            detail = incomplete_message(body.model, missing, "image")
+            detail = await asyncio.to_thread(peer_image_models.files_missing, pick)
             raise HTTPException(status_code = 409, detail = detail)
         await _start_load(
             DIFFUSION,
@@ -63510,8 +63562,10 @@ async def computer_image_models(
         found = await remote_unsloth_images.read_peer_models(
             _external_http_client(), base_url, headers
         )
-        if found is None or not found.models:
+        if found is None or not (found.models or found.problem):
             return None
+        if found.problem:
+            found.problem = remote_unsloth_images.problem_text(found.problem)
         return ComputerImageModels(
             provider_id = row["id"],
             provider_name = row.get("display_name") or row["provider_type"],

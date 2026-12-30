@@ -936,6 +936,17 @@ function RootLayout() {
               )}
             </div>
           </SidebarInset>
+          {/* Beside the scroller, or the wheel would scroll the page under a menu. */}
+          {isLibraryRoute && (
+            <div
+              aria-hidden="true"
+              className="modal-lock-cover"
+              // A press on the page clears the selection, but not Firefox's right button.
+              onPointerDown={({ button }) => {
+                if (button !== 2 || !CSS.supports("-moz-appearance", "none")) getSelection()?.removeAllRanges();
+              }}
+            />
+          )}
         </SidebarProvider>
       )}
       {/* Keep these mounts last so existing React useId paths do not shift. */}

@@ -51,10 +51,14 @@ from ._gc_kwargs import patch_gradient_checkpointing_enable_kwargs
 patch_gradient_checkpointing_enable_kwargs()
 
 # The CPU route skips _gpu_init: a compressed-tensors checkpoint still loads through transformers' quantizer here.
-from .import_fixes import fix_transformers_quantizer_unquantized_converters
+from .import_fixes import (
+    fix_transformers_4_global_scale_cast,
+    fix_transformers_quantizer_unquantized_converters,
+)
 
 fix_transformers_quantizer_unquantized_converters()
-del fix_transformers_quantizer_unquantized_converters
+fix_transformers_4_global_scale_cast()
+del fix_transformers_quantizer_unquantized_converters, fix_transformers_4_global_scale_cast
 
 from .import_fixes import fix_transformers_bnb_dense_checkpoint_linears
 
@@ -71,10 +75,14 @@ from .import_fixes import names_nemochonk, separate_avx2_compile_cache
 separate_avx2_compile_cache()
 del separate_avx2_compile_cache
 
-from .import_fixes import fix_compressed_tensors_kv_cache_in_training
+from .import_fixes import (
+    fix_compressed_tensors_kv_cache_in_training,
+    fix_transformers_init_of_integer_weights,
+)
 
 fix_compressed_tensors_kv_cache_in_training()
-del fix_compressed_tensors_kv_cache_in_training
+fix_transformers_init_of_integer_weights()
+del fix_compressed_tensors_kv_cache_in_training, fix_transformers_init_of_integer_weights
 from .import_fixes import fix_compressed_tensors_model_setup
 
 fix_compressed_tensors_model_setup()

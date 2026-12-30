@@ -124,7 +124,7 @@ def test_stands_in_is_false_for_an_unknown_family(probes, monkeypatch):
             "not (identity.load_id == cached_id and _prequant_stands_in(",
         ),
         ("hub/services/models/local_inventory.py", "not (active_cache and _prequant_stands_in("),
-        ("routes/models.py", "not (model_load_id is None and cached_prequant_stands_in("),
+        ("routes/models.py", "not (model_load_id is None and cached_hosted_files_are_the_model("),
     ],
 )
 def test_a_row_loaded_by_snapshot_path_keeps_its_denoiser_less_snapshot_partial(module, guard):
