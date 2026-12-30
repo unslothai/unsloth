@@ -366,3 +366,11 @@ def test_linux_pointer_checks_all_run_and_each_gates(tmp_path, failing):
             "VITE_TEST_CACHE_DIR"
         )
         assert cache == (str(tmp_path / "vite-frontend-render") if name in POINTER[:2] else None)
+
+
+def test_windows_unit_tests_are_the_npm_test_ones():
+    steps = yaml.safe_load(WORKFLOW.read_text(encoding = "utf-8"))["jobs"]["windows"]["steps"]
+    (run,) = [s["run"].strip() for s in steps if s.get("name") == "Unit tests"]
+    package = WORKFLOW.parents[2] / "studio/frontend/package.json"
+    script = json.loads(package.read_text(encoding = "utf-8"))["scripts"]["test"]
+    assert run == script.replace(" --test ", " --test --test-concurrency=5 ")
