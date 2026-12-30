@@ -1910,20 +1910,25 @@ def _answer_parts(
             reasoningDurations = answer.reasoning_durations,
         )
     metadata.update(answer.replay)
-    # Match Chat's accounting. A tool loop can exchange more tokens than its final context.
     usage = answer.usage
     if isinstance(usage, dict):
         details = usage.get("prompt_tokens_details")
-        cached = details.get("cached_tokens") if isinstance(details, dict) else None
+        if not isinstance(details, dict):
+            details = {}
+        cached = details.get("cached_tokens")
+        written = usage.get("cache_creation_input_tokens")
         counts = {
             "promptTokens": usage.get("prompt_tokens"),
             "completionTokens": usage.get("completion_tokens"),
             "totalTokens": usage.get("total_tokens"),
             "contextTokens": usage.get("context_tokens"),
             "cachedTokens": cached if cached is not None else usage.get("cache_read_input_tokens"),
+            "cacheWriteTokens": written
+            if written is not None
+            else details.get("cache_write_tokens"),
         }
         reported = {k: v for k, v in counts.items() if type(v) is int and v >= 0}
-        if reported.keys() & {"promptTokens", "completionTokens", "totalTokens"}:
+        if not reported.keys().isdisjoint(("promptTokens", "completionTokens", "totalTokens")):
             metadata["contextUsage"] = {"modelId": model, **reported}
     parts.extend(answer.steps)
     if answer.content.strip() or not answer.steps:
