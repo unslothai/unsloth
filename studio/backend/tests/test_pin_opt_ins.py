@@ -5395,7 +5395,7 @@ def test_a_chat_keeps_writing_beside_long_prompts_on_a_t4(
         assert share(**case) is None, case
     for ram[0] in ((ram_gb - 16) * 1024, None):
         assert share() is None, ram
-    ram[0] = ram_gb * 1024 - 700  # what such a PC reports
+    ram[0] = ram_gb * 1024 - 700
     assert share() == "5"
     with monkeypatch.context() as m:
         m.setattr(lc, "_is_wsl", lambda: True)

@@ -19778,7 +19778,7 @@ def _several_slots(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 # Only these were timed: beside the expert cache a prompt step is long, and the writing chat gets one token in it.
 _WRITE_SHARE_MODELS = ("gemma-4-26b-a4b-it-ud-q4_k_xl", "qwen4-35b-a3b-ud-q4_k_m")
-# With the RAM each was timed in (31 and 52 GB); a PC with 32 or 48 GB reports a little less.
+# Floors sit just under nominal 32 and 48 GB: a PC of that size reports a little less RAM.
 _WRITE_SHARE_T4_MIN_RAM_MIB = {
     "gemma-4-26b-a4b-it-ud-q4_k_xl": 30 * 1024,
     "qwen4-35b-a3b-ud-q4_k_xl": 46 * 1024,
@@ -22312,7 +22312,6 @@ _PIN_OPT_INS = (
         min_link_gbps = _PCIE_4_X8_GBPS,
         max_link_gbps = 16.0,
     ),
-    # Tesla T4 at PCIe 3.0 x16.
     _PinOptIn(
         "LLAMA_SERVER_WRITE_SHARE",
         "UNSLOTH_SERVER_WRITE_SHARE",
