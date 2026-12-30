@@ -271,16 +271,21 @@ def _total_size_fields(
     audio_type: Optional[str] = None,
     snapshot = None,
 ) -> dict:
-    """Empty for a model that reads nothing but its own files."""
+    """Empty unless older versions are present or the total exceeds ``row_size``, which counts them too."""
     from hub.services.models.catalog_classification import _LOADABLE_MEDIA_GGUF_TASKS
 
     if audio_type:
-        total = row_size + files_here.audio_bytes(audio_type, snapshot)
+        elsewhere = files_here.audio_bytes(audio_type, snapshot)
+        own = row_size
     elif task in _LOADABLE_MEDIA_GGUF_TASKS:
-        total = files_here.total_bytes(repo_id, repo_info, gguf = gguf)
+        own, elsewhere = files_here.sizes(repo_id, repo_info, gguf = gguf)
     else:
         return {}
-    return {"total_size_bytes": total} if total > row_size else {}
+    older = files_here.older_bytes(repo_info)
+    total = own - older + elsewhere
+    if total <= 0 or not (older or total > row_size):
+        return {}
+    return {"total_size_bytes": total, "elsewhere_size_bytes": elsewhere}
 
 
 def _repo_gguf_size_bytes(repo_info) -> int:

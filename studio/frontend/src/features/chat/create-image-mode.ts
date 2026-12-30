@@ -227,7 +227,6 @@ export function quantPartsKey(row: ImageQuantRow): string {
   return row.dependencyKey ?? `file:${row.filename}`;
 }
 
-/** One quant for each set of parts; without keys only the recommended one is asked for. */
 export function quantsToPlan(rows: readonly ImageQuantRow[]): ImageQuantRow[] {
   const byKey = new Map<string, ImageQuantRow>();
   for (const row of rows) {

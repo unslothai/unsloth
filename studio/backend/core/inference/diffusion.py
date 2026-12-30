@@ -12312,7 +12312,6 @@ class DiffusionBackend:
                 hosted_denoiser = skip_transformer_weights,
             )
         if getattr(fam, "name", None) == HIDREAM_FAMILY_NAME:
-            # The model's own repository names a text_encoder_4 that it does not ship.
             from huggingface_hub import HfApi
             try:
                 te4_revision, te4_files = hidream_te4_plan_files(

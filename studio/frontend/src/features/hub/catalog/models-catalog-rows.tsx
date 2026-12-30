@@ -78,13 +78,13 @@ const COARSE_POINTER =
 // Default true so out-of-row usage works.
 const CatalogRowInteractiveContext = createContext(true);
 
-function sizeLabel({ ownBytes, totalBytes }: { ownBytes: number; totalBytes: number }): string {
-  return totalBytes > ownBytes ? formatDownloadBytes(totalBytes) : formatBytes(totalBytes);
+function sizeLabel({ elsewhereBytes, totalBytes }: { elsewhereBytes: number; totalBytes: number }): string {
+  return elsewhereBytes > 0 ? formatDownloadBytes(totalBytes) : formatBytes(totalBytes);
 }
 
 function CachedSizeChip(props: {
   repoId: string;
-  ownBytes: number;
+  elsewhereBytes: number;
   totalBytes: number;
   isGguf: boolean;
   isDataset?: boolean;
@@ -101,14 +101,14 @@ function CachedSizeChip(props: {
 
 function CachedSizeChipLive({
   repoId,
-  ownBytes,
+  elsewhereBytes,
   totalBytes,
   isGguf,
   isDataset = false,
   cachePath,
 }: {
   repoId: string;
-  ownBytes: number;
+  elsewhereBytes: number;
   totalBytes: number;
   isGguf: boolean;
   isDataset?: boolean;
@@ -162,7 +162,7 @@ function CachedSizeChipLive({
       className="pointer-events-auto hub-modal-pe-guard"
       onClick={(e) => e.stopPropagation()}
     >
-      <StatChip icon={HardDriveIcon} value={sizeLabel({ ownBytes, totalBytes })} />
+      <StatChip icon={HardDriveIcon} value={sizeLabel({ elsewhereBytes, totalBytes })} />
     </span>
   );
 
@@ -175,9 +175,9 @@ function CachedSizeChipLive({
             size_bytes: variant.size_bytes,
           }))
         : null
-      : [{ label: repoId, size_bytes: ownBytes }];
-  if (rows && totalBytes > ownBytes) {
-    rows.push({ label: "Files it uses from other repositories", size_bytes: totalBytes - ownBytes });
+      : [{ label: repoId, size_bytes: totalBytes - elsewhereBytes }];
+  if (rows && elsewhereBytes > 0) {
+    rows.push({ label: "Files it uses from other repositories", size_bytes: elsewhereBytes });
   }
   const variantMessage =
     currentVariantState.status === "loading"
@@ -864,7 +864,6 @@ export const InventoryRow = memo(function InventoryRow({
                 : row.isGguf
                   ? "and all of its downloaded quantizations"
                   : "and all of its downloaded files"}
-              {/* A model's summary below says what Delete frees. */}
               {isDataset && row.kind === "cache" ? ` (${formatBytes(row.bytes)})` : ""} from
               disk. You can re-download it later.
             </>
@@ -1015,7 +1014,7 @@ export const InventoryRow = memo(function InventoryRow({
             {row.kind === "cache" ? (
               <CachedSizeChip
                 repoId={row.repoId}
-                ownBytes={row.bytes}
+                elsewhereBytes={row.elsewhereBytes ?? 0}
                 totalBytes={row.totalBytes ?? row.bytes}
                 isGguf={row.isGguf}
                 isDataset={isDataset}
@@ -1068,7 +1067,7 @@ export const InventoryRow = memo(function InventoryRow({
           {row.kind === "cache" ? (
             <CachedSizeChip
               repoId={row.repoId}
-              ownBytes={row.bytes}
+              elsewhereBytes={row.elsewhereBytes ?? 0}
               totalBytes={row.totalBytes ?? row.bytes}
               isGguf={row.isGguf}
               isDataset={isDataset}
