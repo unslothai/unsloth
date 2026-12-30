@@ -151,3 +151,46 @@ def test_the_ltx23_repo_asks_for_its_fp8_file_and_the_full_model_does_not():
     assert pick(None, "unsloth/LTX-2.3-FP8") and pick("auto", "unsloth/LTX-2.3-FP8")
     assert pick("fp8", "Lightricks/LTX-2.3")
     assert not pick(None, "Lightricks/LTX-2.3")
+
+
+@pytest.mark.parametrize("name", ["Tongyi-MAI/Z-Image-Turbo", "unsloth/Z-Image-Turbo-FP8"])
+def test_a_loaded_model_answers_to_both_names_without_a_download_index(monkeypatch, name):
+    from core.inference import media_auto_switch as mas
+
+    monkeypatch.setattr(mas, "resolve_local_media_model", lambda *_a, **_k: None)
+    request = DiffusionLoadRequest(model_path = "unsloth/Z-Image-Turbo-FP8")
+    resident = {
+        "loaded": True,
+        "repo_id": request.model_path,
+        "display_repo_id": request.display_repo_id,
+        "model_kind": "pipeline",
+    }
+    assert mas.resident_answers_media_request(resident, name, owner = mas.DIFFUSION)
+    assert not mas.resident_answers_media_request(
+        resident, "unsloth/Qwen-Image-2.1-FP8", owner = mas.DIFFUSION
+    )
+
+
+@pytest.mark.parametrize("quant", [None, "none"])
+@pytest.mark.parametrize("name", ["Lightricks/LTX-2.3", "unsloth/LTX-2.3-FP8"])
+def test_ltx23_is_found_on_disk_and_in_memory_by_both_names(monkeypatch, name, quant):
+    from core.inference import gpu_residency
+    from core.inference import media_auto_switch as mas
+
+    monkeypatch.setattr(mas, "resolve_local_media_model", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        gpu_residency, "_cached_pick", lambda repo, _file: repo == "unsloth/LTX-2.3-FP8"
+    )
+    pick = mas._resolve_pick(mas.VIDEO, name, mas.VIDEO_TASK)
+    assert (pick.model_id, pick.model_kind) == (name, "single_file")
+    request = VideoLoadRequest(model_path = "unsloth/LTX-2.3-FP8", transformer_quant = quant)
+    resident = {
+        "loaded": True,
+        "repo_id": request.model_path,
+        "model_kind": request.model_kind,
+        "gguf_filename": request.gguf_filename,
+    }
+    assert mas.resident_answers_media_request(resident, name, owner = mas.VIDEO)
+    other = {**resident, "gguf_filename": "ltx-2.3-22b-dev.safetensors"}
+    monkeypatch.setattr(mas, "_resident_answers_exactly", lambda *_a: False)
+    assert not mas.resident_answers_media_request(other, name, owner = mas.VIDEO)
