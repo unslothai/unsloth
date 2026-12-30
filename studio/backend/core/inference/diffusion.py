@@ -8239,9 +8239,7 @@ class DiffusionBackend:
         return True
 
     def _gguf_precision_shortfall(self, fam: DiffusionFamily, kwargs: dict) -> Optional[str]:
-        """Why INT8 or FP8 chosen for a GGUF pick cannot run on this card, asked before the download.
-
-        load_pipeline refuses the same plan, but only with every file here and the previous model unloaded."""
+        """Why INT8 or FP8 chosen for a GGUF pick cannot run on this card, asked before the download."""
         try:
             chosen = normalize_transformer_quant(kwargs.get("transformer_quant"))
             if chosen in (None, TQ_AUTO) or precision_fallback_allowed():
@@ -8259,13 +8257,11 @@ class DiffusionBackend:
                 return self._gguf_precision_shortfall_on(
                     fam, self._target_for_ordinal(fam, kwargs.get("gpu_ordinal")), kwargs
                 )
-        except Exception:  # noqa: BLE001 -- unsized: the load decides, as before
+        except Exception:  # noqa: BLE001
             return None
 
     def _desktop_mib(self, memory: Any) -> int:
-        """Card memory that stays taken after the unload: read only while Studio holds none itself, else 0."""
         from .gpu_arbiter import residents
-
         if self._state is not None or residents():
             return 0
         # A game or another program may be closed during the download, a desktop stays.
@@ -8282,7 +8278,6 @@ class DiffusionBackend:
         hf_token: Optional[str],
         **settings: Any,
     ) -> Optional[str]:
-        """What load_pipeline would say about INT8 or FP8 for a GGUF pick only after the loaded model is gone."""
         chosen = normalize_transformer_quant(settings.get("transformer_quant"))
         if kind != "gguf" or fam is None or chosen in (None, TQ_AUTO):
             return None
@@ -10044,7 +10039,6 @@ class DiffusionBackend:
             kwargs["_fetch_base"] = fetch_base
             # transformer/config.json is staged for every GGUF, so it proves nothing on Auto.
             weights_staged = any(_is_transformer_weight(f) for f in base_files)
-            # A cache-only load has no listing: a chosen precision reads what its plan downloaded.
             chosen = normalize_transformer_quant(kwargs.get("transformer_quant"))
             unlisted = local_files_only and kind == "gguf" and chosen not in (None, TQ_AUTO)
             if unlisted:
@@ -20173,7 +20167,6 @@ class DiffusionBackend:
     def _ideogram4_planned_refusal(
         self, fam: Any, repo_id: str, kwargs: dict, te_files: dict
     ) -> Optional[str]:
-        """The load's own answer on system RAM, asked before an fp8 release is downloaded."""
         if (
             getattr(fam, "name", None) not in (IDEOGRAM4_FAMILY_NAME, IDEOGRAM46_FAMILY_NAME)
             or _release_repo_id(repo_id).lower() not in _IDEOGRAM_FP8_RELEASES
@@ -20185,11 +20178,11 @@ class DiffusionBackend:
                 fam,
                 target.dtype,
                 lora_active = _has_active_lora(kwargs.get("loras")),
-                # A hosted encoder is in RAM or on the card before the load reads the free RAM: only the load can tell.
+                # A hosted encoder is already in RAM or on the card when free RAM is read: not counted.
                 text_encoder_ready = bool(te_files),
                 reclaimable_mib = self._outgoing_host_mib(),
             )
-        except Exception:  # noqa: BLE001 -- unsized: the load decides, as before
+        except Exception:  # noqa: BLE001
             return None
         return answer[1] if answer else None
 

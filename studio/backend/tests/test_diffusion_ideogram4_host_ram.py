@@ -254,7 +254,6 @@ _FP8, _FP8_46 = "ideogram-ai/ideogram-4-fp8", "ideogram-ai/Ideogram-4.6-dev-fp8"
 
 
 def _pick(monkeypatch, repo, total_gib, available_gib):
-    """A backend on a card in a PC with this much RAM, against a stand-in Hub."""
     import types
 
     from core.inference import diffusion as mod
@@ -304,7 +303,6 @@ def test_a_pc_too_small_for_the_fp8_release_is_told_before_the_download(monkeypa
     backend, plan = _pick(monkeypatch, repo, 32, 24)
     reason = plan()["incompatible_reason"]
     assert reason and reason.startswith("Not enough system RAM to load this model")
-    # Word for word what the load says once every file is here.
     with pytest.raises(RuntimeError) as late:
         backend._ideogram4_fp8_storage(
             detect_family(repo),

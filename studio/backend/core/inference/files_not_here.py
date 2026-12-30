@@ -107,10 +107,9 @@ def refuse(
 
 
 def refuse_too_large(reason_of: Callable[[], Optional[str]]) -> None:
-    """The load's own refusal of settings this PC cannot hold, while the loaded model is still there."""
     try:
         reason = reason_of()
-    except Exception as exc:  # noqa: BLE001 -- unanswerable: the load itself decides, as before
+    except Exception as exc:  # noqa: BLE001
         logger.debug("media.too_large: skipped (%r)", exc)
         return
     if reason:

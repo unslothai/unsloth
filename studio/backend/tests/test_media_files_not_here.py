@@ -158,7 +158,6 @@ def test_a_precision_chosen_for_a_gguf_needs_the_hosted_file_or_the_full_weights
     assert lacks("int8") and lacks("fp8")
     hosted.append("int8")
     assert not lacks("int8") and lacks("fp8")
-    # The adapters are put on the full weights.
     assert lacks("int8", loras = [("a/lora", 1.0)])
     (folder / "transformer/diffusion_pytorch_model.safetensors").write_bytes(b"x")
     assert not lacks("fp8") and not lacks("int8", loras = [("a/lora", 1.0)])

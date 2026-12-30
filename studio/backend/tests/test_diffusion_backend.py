@@ -16480,7 +16480,6 @@ def test_a_named_precision_still_stages_the_weights_first(pick_hub, monkeypatch,
 
 
 def _page_load(pick_hub, **kwargs):
-    """As the Images page: downloads what the plan names, then loads with local_files_only."""
     backend = DiffusionBackend()
     pick_hub.on_card(backend)
     plan = backend.download_plan(
@@ -16491,7 +16490,7 @@ def _page_load(pick_hub, **kwargs):
 
 
 def test_the_page_builds_int8_from_the_weights_it_downloaded(pick_hub):
-    _page_load(pick_hub, transformer_quant = "int8")  # the stand-in ends the build at the weights
+    _page_load(pick_hub, transformer_quant = "int8")
     assert set(_PICK_SHARDS) <= pick_hub.cached
     assert pick_hub.inline == [(_PICK_REPO, "transformer")]
 
@@ -16499,7 +16498,6 @@ def test_the_page_builds_int8_from_the_weights_it_downloaded(pick_hub):
 def test_a_hosted_file_the_plan_passed_over_is_not_asked_for_again(pick_hub, monkeypatch):
     from core.inference import diffusion as dmod
 
-    # Online its header says it is for another model; a cache-only load cannot read that header.
     for name in ("usable_prequant_source", "resolve_prequant_source"):
         monkeypatch.setattr(dmod, name, lambda *a, **k: _HOSTED_PREQUANT)
     monkeypatch.setattr(dmod, "prequant_checkpoint_cached", lambda source, **k: False)
@@ -16630,7 +16628,6 @@ def _card(
     gib,
     used = 0.3,
 ):
-    """A card with only a desktop on it, and the real sizes of the released weights."""
     from core.inference import diffusion as dmod
     from core.inference import diffusion_memory as dmem
     from core.inference import gpu_arbiter
@@ -16654,7 +16651,6 @@ def _card(
     plan_memory = DiffusionBackend._plan_memory
 
     def sized(self, *a, **k):
-        # The stand-in files are empty: the GGUF and the text encoder and VAE in their real size.
         if k.get("transformer_resident_override_mib") is None:
             k["transformer_resident_override_mib"] = 3672
         if k.get("companion_override_mib") is None:
@@ -16679,7 +16675,7 @@ def test_int8_too_big_for_the_card_is_refused_before_the_download(pick_hub, monk
     _card(monkeypatch, 8)
     reason = _plan_pick(pick_hub, "int8")["incompatible_reason"] or ""
     assert "transformer_quant='int8' could not be used" in reason and "Set Precision" in reason
-    pick_hub.load(ok = False, transformer_quant = "int8")  # a client that skips the plan
+    pick_hub.load(ok = False, transformer_quant = "int8")
     assert pick_hub.staged == []
 
 
@@ -16694,7 +16690,6 @@ def _built(
     monkeypatch,
     quant = "int8",
 ):
-    """The decision of load_pipeline itself, with every file here."""
     monkeypatch.setattr(DiffusionBackend, "_gguf_precision_shortfall", lambda *a, **k: None)
     pick_hub.cached |= set(_PICK_SHARDS)
     pick_hub.load(ok = False, transformer_quant = quant)
@@ -16748,7 +16743,6 @@ def test_the_reason_is_there_before_the_unload(pick_hub, monkeypatch):
     _card(monkeypatch, 12)
     assert "transformer_quant='int8' could not be used" in ask("int8")
     assert ask("auto") is ask(None) is ask("none") is ask("int8", kind = "pipeline") is None
-    # Only the load knows the size of a text encoder file of the caller's own.
     assert ask("int8", text_encoder_files = ["encoder.safetensors"]) is None
     _card(monkeypatch, 48)
     assert ask("int8") is None
