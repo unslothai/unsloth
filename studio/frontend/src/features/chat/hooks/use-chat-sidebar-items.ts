@@ -2,7 +2,10 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useEffect, useState } from "react";
+import { getAuthSessionEpoch } from "@/features/auth";
+import { translate } from "@/i18n";
 import { keepUnchanged } from "@/lib/keep-unchanged";
+import { settleEach } from "@/lib/settle-each";
 import {
   CHAT_HISTORY_UPDATED_EVENT,
   isChatNotArchived,
@@ -206,6 +209,23 @@ function cancelIfRunning(threadId: string): void {
   stopChatThread(threadId);
 }
 
+/** Writes a few chats at a time. The first failure is thrown once every write is done. */
+export async function writeEachChat<T>(
+  chats: readonly T[],
+  write: (chat: T) => Promise<unknown>,
+): Promise<void> {
+  const epoch = getAuthSessionEpoch();
+  const writes = await settleEach(chats, (chat) => {
+    // Another account may have signed in while this one waited.
+    if (getAuthSessionEpoch() !== epoch) {
+      throw new Error(translate("library.toast.signedOutBeforeSave"));
+    }
+    return write(chat);
+  });
+  const failure = writes.find((result) => result.status === "rejected");
+  if (failure) throw failure.reason;
+}
+
 export async function renameChatItem(
   item: SidebarItem,
   nextTitle: string,
@@ -223,8 +243,8 @@ export async function renameChatItem(
     includeArchived: true,
   });
   const threadIds = Array.from(new Set(threads.map((thread) => thread.id)));
-  await Promise.all(
-    threadIds.map((id) => updateStoredChatThread(id, { title: trimmed })),
+  await writeEachChat(threadIds, (id) =>
+    updateStoredChatThread(id, { title: trimmed }),
   );
 }
 
@@ -259,8 +279,8 @@ export async function archiveChatItems(
     cancelIfRunning(id);
   }
 
-  await Promise.all(
-    threadIds.map((id) => updateStoredChatThread(id, { archived: true })),
+  await writeEachChat(threadIds, (id) =>
+    updateStoredChatThread(id, { archived: true }),
   );
 
   if (activeId !== undefined && items.some((item) => item.id === activeId)) {
@@ -291,18 +311,13 @@ export async function archiveAllChatItems(
   requestPromptQueueStop(toArchive.map((thread) => thread.id));
   for (const t of toArchive) cancelIfRunning(t.id);
 
-  // allSettled: Promise.all rejects while slower siblings are still writing.
-  const writes = await Promise.allSettled(
-    toArchive.map((t) =>
+  try {
+    await writeEachChat(toArchive, (t) =>
       updateStoredChatThread(t.id, { archived: true }, { notify: false }),
-    ),
-  );
-  const failure = writes.find(
-    (write): write is PromiseRejectedResult => write.status === "rejected",
-  );
-  if (failure) {
+    );
+  } catch (error) {
     notifyChatHistoryUpdated();
-    throw failure.reason;
+    throw error;
   }
 
   const archivedActive =
@@ -333,8 +348,8 @@ export async function sleepChatItems(
     "until" in target
       ? { sleepUntil: target.until, sleepEvent: null }
       : { sleepUntil: null, sleepEvent: target.event };
-  await Promise.all(
-    threadIds.map((id) => updateStoredChatThread(id, patch, { notify: false })),
+  await writeEachChat(threadIds, (id) =>
+    updateStoredChatThread(id, patch, { notify: false }),
   );
   if (activeId !== undefined && items.some((item) => item.id === activeId)) {
     useChatRuntimeStore.getState().setActiveThreadId(null);
@@ -354,8 +369,8 @@ export async function wakeChatItems(
     sleepEvent: null,
     ...(args.arrivedAt !== undefined ? { updatedAt: args.arrivedAt } : {}),
   };
-  await Promise.all(
-    threadIds.map((id) => updateStoredChatThread(id, patch, { notify: false })),
+  await writeEachChat(threadIds, (id) =>
+    updateStoredChatThread(id, patch, { notify: false }),
   );
   notifyChatHistoryUpdated();
 }
@@ -371,8 +386,8 @@ export async function unarchiveChatItem(item: SidebarItem): Promise<void> {
           })
         ).map((t) => t.id);
 
-  await Promise.all(
-    threadIds.map((id) => updateStoredChatThread(id, { archived: false })),
+  await writeEachChat(threadIds, (id) =>
+    updateStoredChatThread(id, { archived: false }),
   );
 
   notifyChatHistoryUpdated();

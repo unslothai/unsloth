@@ -53,6 +53,7 @@ import {
   usePinnedProjectsStore,
   useSidebarOrganizationStore,
   useFileProjectInSection,
+  writeEachChat,
 } from "@/features/chat";
 import { openProjectSettings } from "@/features/chat/stores/project-settings-dialog-store";
 import { useMinuteClock } from "@/hooks/use-minute-clock";
@@ -639,7 +640,7 @@ export function ChatsLibrary({
     setSelection(new Set());
     void run(
       async () => {
-        await Promise.all(chats.map((chat) => moveChatItemToProject(chat, destination)));
+        await writeEachChat(chats, (chat) => moveChatItemToProject(chat, destination));
         notifyChatHistoryUpdated();
       },
       destination

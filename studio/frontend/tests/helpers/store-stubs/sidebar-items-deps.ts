@@ -18,6 +18,10 @@ interface Recorder {
   slowOn: Set<string>;
   restored: Set<string>;
   stopped: string[];
+  /** Signed-in session, and the most writes that were open at once. */
+  epoch: number;
+  open: number;
+  peak: number;
 }
 
 export const recorder: Recorder = {
@@ -29,6 +33,9 @@ export const recorder: Recorder = {
   slowOn: new Set(),
   restored: new Set(),
   stopped: [],
+  epoch: 0,
+  open: 0,
+  peak: 0,
 };
 
 export function resetRecorder(
@@ -44,7 +51,12 @@ export function resetRecorder(
   recorder.slowOn = new Set(slowOn);
   recorder.restored = new Set();
   recorder.stopped = [];
+  recorder.epoch = 0;
+  recorder.open = 0;
+  recorder.peak = 0;
 }
+
+export const getAuthSessionEpoch = (): number => recorder.epoch;
 
 export const CHAT_HISTORY_UPDATED_EVENT = "unsloth:chat-history-updated";
 
@@ -62,6 +74,10 @@ export async function updateStoredChatThread(
   _patch: unknown,
   options: { notify?: boolean } = {},
 ): Promise<StubThread> {
+  recorder.open += 1;
+  recorder.peak = Math.max(recorder.peak, recorder.open);
+  await Promise.resolve();
+  recorder.open -= 1;
   if (recorder.slowOn.has(threadId)) {
     await new Promise((resolve) => setTimeout(resolve, 0));
   }

@@ -1276,6 +1276,8 @@ export async function listStoredChatMessagesMany(
   return out;
 }
 
+const SURVIVOR_READS = 12;
+
 export async function deleteStoredChatThreads(
   idsToDelete: string[],
   args: { deleteFiles?: boolean; archivedOnly?: boolean } = {},
@@ -1290,16 +1292,19 @@ export async function deleteStoredChatThreads(
   } catch (error) {
     if (ids.length === 0 || isChatNotArchived(error)) throw error;
     // An aborted response doesn't prove failure; confirm rows survived.
-    const survived = await Promise.all(
-      ids.map((id) =>
-        getChatThread(id, { bounded: true }).then(
-          (thread) => thread !== null,
-          () => true,
+    // A few at a time: a browser drops requests past about a thousand. One survivor is enough.
+    for (let at = 0; at < ids.length; at += SURVIVOR_READS) {
+      const survived = await Promise.all(
+        ids.slice(at, at + SURVIVOR_READS).map((id) =>
+          getChatThread(id, { bounded: true }).then(
+            (thread) => thread !== null,
+            () => true,
+          ),
         ),
-      ),
-    );
-    if (survived.some(Boolean)) {
-      throw error;
+      );
+      if (survived.some(Boolean)) {
+        throw error;
+      }
     }
   }
   for (const id of ids) {
