@@ -375,14 +375,7 @@ out(verdict = verdict, has_mslk = asks_like_torchao.HAS, xformers = xf, found = 
     assert "Triton" in got["reason"]
 
 
-def test_real_torchao_with_mslk_imports_once_triton_is_off():
-    """The packages of a Linux install with a CUDA torch: transformers and diffusers import torchao, that imports mslk."""
-    for name in ("triton", "torchao", "diffusers", "transformers"):
-        pytest.importorskip(name)
-    pytest.importorskip("mslk", exc_type = ImportError)
-    got = _run(
-        _CARDS.format(cards = [(6, 1)], hip = None).replace("return healthy", "pass")
-        + """
+_NAMES_A_PIPELINE_NEEDS = """
 from core import _triton_guard as guard
 from core.inference import diffusion
 verdict = guard.ensure_triton_builds()
@@ -394,10 +387,34 @@ for home, name in ((transformers, "PreTrainedModel"), (diffusers, "ZImageTransfo
         getattr(home, name)
     except Exception as exc:
         failed[name] = f"{type(exc).__name__}: {exc}"[:300]
-import torchao.quantization
 out(verdict = verdict, failed = failed)
 """
-    )
+
+
+@pytest.mark.parametrize("why", ["no_compiler", "old_card"])
+def test_real_torchao_with_mslk_imports_once_triton_is_off(tmp_path, why):
+    """A Linux install with a CUDA torch: transformers and diffusers import torchao, and that imports mslk."""
+    for name in ("triton", "torchao", "diffusers", "transformers"):
+        pytest.importorskip(name)
+    pytest.importorskip("mslk", exc_type = ImportError)
+    if why == "old_card":
+        got = _run(
+            _CARDS.format(cards = [(6, 1)], hip = None).replace("return healthy", "pass")
+            + _NAMES_A_PIPELINE_NEEDS
+        )
+    else:
+        cc = _cc(
+            tmp_path,
+            'echo "driver.c:3:10: fatal error: Python.h: No such file or directory" >&2\nexit 1\n',
+        )
+        got = _run(
+            _REAL_TRITON + _NAMES_A_PIPELINE_NEEDS,
+            {
+                "CC": cc,
+                "TRITON_CACHE_DIR": str(tmp_path / "cache"),
+                "UNSLOTH_TRITON_HELPER": "compiled",
+            },
+        )
     assert got["verdict"] is False
     assert got["failed"] == {}
 
