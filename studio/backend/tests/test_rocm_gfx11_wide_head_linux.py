@@ -192,6 +192,27 @@ def test_latents_from_a_wrong_vae_are_not_reused(linux_rocm, arch, takes, apart)
     assert bool(X._latent_cache_salt()) is apart
 
 
+@pytest.mark.parametrize(
+    "arch, takes, apart",
+    [("gfx1151", True, True), ("gfx1151", False, True), ("gfx1201", True, False)],
+)
+def test_captions_from_a_wrong_gemma_4_are_not_reused(
+    linux_rocm, monkeypatch, tmp_path, arch, takes, apart
+):
+    import core.inference.video_ltx25 as v25
+    from core.training import diffusion_dit_trainer as dit
+    from core.training.diffusion_train_extras import PersistentConditioningCache
+
+    cfg = types.SimpleNamespace(base_model = "Lightricks/LTX-2.5-Diffusers", hf_token = None)
+    monkeypatch.setattr(v25, "ltx25_te_prequant_sources", lambda quant, base: {})
+    monkeypatch.setenv(v25.LTX25_TE_QUANT_ENV, "0")
+    monkeypatch.delenv("UNSLOTH_LTX25_TE_BOS", raising = False)
+    linux_rocm([arch], takes = takes)
+    assert (dit._ltx25_conditioning_key(cfg) != "te-bf16-pack-bos") is apart
+    cache = PersistentConditioningCache(str(tmp_path), "z-image", 64)
+    assert cache.text_key("a cat").startswith("txt_v1_z-image_")
+
+
 def test_a_card_is_judged_while_another_one_is_current(linux_rocm, monkeypatch):
     G = linux_rocm(["gfx1036", "gfx1100"])
     current = _one_current_card(monkeypatch, refusing = 0)
