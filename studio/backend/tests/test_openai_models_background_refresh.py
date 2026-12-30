@@ -331,6 +331,74 @@ def test_a_pinned_lookup_reports_only_the_current_scans_capabilities(scan, monke
     asyncio.run(_run())
 
 
+@pytest.fixture
+def pinned_alias(scan, monkeypatch):
+    """An alias of the only quant of a repo, which has no pin row of its own."""
+    from core.inference import local_model_resolver as resolver
+    from utils import model_aliases
+
+    def _servable(info):
+        info._scan_chat_capabilities = {"Q4": {"tools": info.id == "first"}}
+        return True, ("Q4",)
+
+    entry = resolver._LocalGgufEntry("first", "/m/first", ("Q4",))
+    monkeypatch.setattr(resolver, "local_servable_model", _servable)
+    monkeypatch.setattr(resolver, "_scan", (1.0, {"first": entry}))
+    monkeypatch.setattr(resolver, "_index", lambda: {"first": entry})
+    monkeypatch.setattr(resolver, "warm_index_soon", lambda: scan.calls.append("warm"))
+    monkeypatch.setattr(
+        model_aliases, "get_model_aliases", lambda: [{"name": "mine", "model": "first:Q4"}]
+    )
+    monkeypatch.setattr(inf.connection_api, "catalog", lambda: [])
+    return resolver
+
+
+@pytest.mark.parametrize("listing", [True, False])
+def test_an_alias_describes_the_same_catalog_as_its_model(scan, pinned_alias, monkeypatch, listing):
+    def _refresh_finishes():
+        info = SimpleNamespace(
+            id = "first",
+            model_id = "first",
+            path = "/m/first",
+            _scan_chat_capabilities = {"Q4": {"tools": False}},
+        )
+        cache = inf._CATALOG_CACHE
+        cache["models"] = [info]
+        if cache.get("listed"):
+            cache["listed"] = cache["listed"]._replace(models = [info])
+        return []
+
+    async def _run():
+        # Runs between the model rows and the alias rows.
+        monkeypatch.setattr(inf.connection_api, "catalog", _refresh_finishes)
+        rows = await inf._openai_catalog_with_aliases(listing = listing)
+        tools = {row["id"]: row["capabilities"]["tools"] for row in rows}
+        assert tools == {"first": True, "mine": True}
+        assert inf._pinned_quant_object("first:Q4", rows)["capabilities"] == {"tools": True}
+
+    asyncio.run(_run())
+
+
+def test_a_listed_alias_never_waits_for_the_resolver_index(scan, pinned_alias, monkeypatch):
+    async def _ids(**kwargs):
+        return [row["id"] for row in await inf._openai_catalog_with_aliases(**kwargs)]
+
+    async def _run():
+        entry = pinned_alias._scan[1]
+        scans = []
+        monkeypatch.setattr(pinned_alias, "_index", lambda: scans.append(True) or entry)
+        assert await _ids(listing = True) == ["first", "mine"]
+        assert scans == [] and "warm" in scan.calls
+        # A lookup, and a list right after a change in Studio, still scan.
+        assert await _ids() == ["first", "mine"]
+        assert len(scans) == 1
+        monkeypatch.setattr(pinned_alias, "_scan", (0.0, {}))
+        assert await _ids(listing = True) == ["first", "mine"]
+        assert len(scans) > 1
+
+    asyncio.run(_run())
+
+
 def test_many_accounts_polling_in_turn_rebuild_nothing(scan, monkeypatch):
     accounts = [AccountContext(f"{i:032x}", f"user{i}") for i in range(1, 25)]
     monkeypatch.setattr(account_access, "filter_model_rows", lambda rows: rows)

@@ -46318,6 +46318,14 @@ def _audio_cpp_speech_model_objects(created: int) -> list[dict]:
         return []
 
 
+class _CatalogRows(list):
+    """Model rows with the catalog they describe, which a refresh may replace before an alias reads it."""
+
+    def __init__(self, rows, catalog: Optional[list]) -> None:
+        super().__init__(rows)
+        self.catalog = catalog
+
+
 async def _openai_catalog_objects(quant_pins: bool = False, stale_ok: bool = False) -> list[dict]:
     """Ids are public, never absolute paths; quant_pins adds <id>:<quant> rows for multi-quant GGUF repos.
     stale_ok is for listings; a lookup that misses must have scanned."""
@@ -46399,7 +46407,7 @@ async def _openai_catalog_objects(quant_pins: bool = False, stale_ok: bool = Fal
     if quant_pins and pins:
         # Off-loop: a loaded row on a cold index reads residency from every slot.
         rows = await asyncio.to_thread(_with_quant_pin_rows, rows, pins, catalog)
-    return [_with_openai_residency(entry) for entry in rows]
+    return _CatalogRows([_with_openai_residency(entry) for entry in rows], catalog)
 
 
 def _with_quant_pin_rows(
@@ -46450,18 +46458,19 @@ async def _openai_catalog_with_aliases(listing: bool = False) -> list[dict]:
         objects = await _openai_catalog_objects(quant_pins = True, stale_ok = True)
     else:
         objects = await _openai_catalog_objects()
-    listed = _account_catalog_cache().get("listed") if listing else None
-    pinned_row = functools.partial(_pinned_quant_row, catalog = listed.models if listed else None)
+    catalog = getattr(objects, "catalog", None)
     # Never cache one key's connected models for another.
     connected = await asyncio.to_thread(connection_api.catalog)
     if connected:
-        objects = [*objects, *connected]
+        objects = _CatalogRows([*objects, *connected], catalog)
+    pinned_row = functools.partial(_pinned_quant_row, listing = listing)
     aliases = await asyncio.to_thread(
         lambda: [_alias_row_for_its_launch(row) for row in alias_model_objects(objects, pinned_row)]
     )
     # The rewrite gives an alias precedence, so a same-named model row would never be served.
     shadowed = {row["id"].lower() for row in aliases}
-    return [o for o in objects if str(o.get("id", "")).lower() not in shadowed] + aliases
+    rows = [o for o in objects if str(o.get("id", "")).lower() not in shadowed]
+    return _CatalogRows(rows + aliases, catalog)
 
 
 # Some clients (DEVONthink) skip the slash redirect; register /models/ so model discovery works.
@@ -46507,9 +46516,8 @@ def _resident_gguf_quants() -> dict[str, str]:
 def _pinned_quant_object(
     model_id: str,
     objects: list[dict],
-    catalog: Optional[list] = None,
+    allow_scan: bool = True,
 ) -> Optional[dict]:
-    """catalog: the one the objects came from, when that is not the latest."""
     from core.inference.local_model_resolver import local_gguf_pinned_variant
 
     base, sep, _ = model_id.rpartition(":")
@@ -46521,23 +46529,29 @@ def _pinned_quant_object(
     )
     if listed is None:
         return None
-    variant = local_gguf_pinned_variant(f"{listed['id']}:{model_id[len(base) + 1:]}")
+    variant = local_gguf_pinned_variant(
+        f"{listed['id']}:{model_id[len(base) + 1:]}", allow_scan = allow_scan
+    )
     if not variant:
         return None
-    return _quant_pin_object(
-        listed,
-        variant,
-        _resident_gguf_quants,
-        _account_catalog_cache()["models"] if catalog is None else catalog,
-    )
+    catalog = getattr(objects, "catalog", None)
+    if catalog is None:
+        catalog = _account_catalog_cache()["models"]
+    return _quant_pin_object(listed, variant, _resident_gguf_quants, catalog)
 
 
 def _pinned_quant_row(
     model_id: str,
     objects: list[dict],
-    catalog: Optional[list] = None,
+    listing: bool = False,
 ) -> Optional[dict]:
-    pinned = _pinned_quant_object(model_id, objects, catalog)
+    allow_scan = True
+    if listing:
+        # As for the pin rows: a polled list reads the last index unless Studio invalidated it.
+        from core.inference.local_model_resolver import index_is_built, warm_index_soon
+        allow_scan = not index_is_built()
+        warm_index_soon()
+    pinned = _pinned_quant_object(model_id, objects, allow_scan)
     return None if pinned is None else _with_openai_residency(pinned)
 
 
