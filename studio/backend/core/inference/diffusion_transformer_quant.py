@@ -1232,6 +1232,18 @@ def mark_source_precision(module: Any, precision: str) -> Any:
     return module
 
 
+def stored_transformer_precision(pipe: Any) -> Optional[str]:
+    """The precision a pre-quantized checkpoint was published in; its compute dtype does not say."""
+    for _, module in denoiser_modules(pipe):
+        for flag, label in (("is_loaded_in_4bit", "bnb-4bit"), ("is_loaded_in_8bit", "bnb-8bit")):
+            if getattr(module, flag, False) is True:
+                return label
+        marked = getattr(module, SOURCE_PRECISION_ATTR, None)
+        if isinstance(marked, str):
+            return marked
+    return None
+
+
 _NARROW_STORED_DTYPES: dict[str, str] = {
     "F8_E4M3": "fp8",
     "F8_E5M2": "fp8",

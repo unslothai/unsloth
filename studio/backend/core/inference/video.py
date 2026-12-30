@@ -309,6 +309,7 @@ from .diffusion_transformer_quant import (
     normalize_transformer_quant,
     quantize_transformer,
     mark_source_precision,
+    stored_transformer_precision,
     explicit_scheme_cached_ok,
     select_transformer_quant_scheme,
     stored_denoiser_precision,
@@ -24703,6 +24704,7 @@ class VideoBackend:
                 else None
             ),
             "transformer_quant": state.transformer_quant,
+            "transformer_stored_precision": stored_transformer_precision(state.pipe),
             "precision_options": precision_options(
                 fam.name,
                 state.base_repo,

@@ -7497,6 +7497,11 @@ class DiffusionStatusResponse(BaseModel):
         description = "Transformer quant engaged on the dense fast path: int8 | fp8 | "
         "nvfp4 | mxfp8 | null (null = the GGUF transformer was loaded)",
     )
+    transformer_stored_precision: Optional[str] = Field(
+        None,
+        description = "Precision a pre-quantized checkpoint is published in (bnb-4bit, fp8, ...), "
+        "or null for a dense or GGUF one. `dtype` is the compute dtype.",
+    )
     transformer_quant_backend: Optional[str] = Field(
         None,
         description = "Which NVFP4 kernel path the loaded DiT actually runs: flashinfer | "
@@ -9800,6 +9805,11 @@ class VideoStatusResponse(BaseModel):
         description = "Dense transformer quant engaged on a pipeline load: int8 | fp8 | nvfp4 | "
         "mxfp8 | null (null = the DiT(s) run at their loaded bf16 precision). For a dual-expert "
         "MoE family both experts share the reported scheme.",
+    )
+    transformer_stored_precision: Optional[str] = Field(
+        None,
+        description = "Precision a pre-quantized checkpoint is published in (bnb-4bit, fp8, ...), "
+        "or null for a dense or GGUF one. `dtype` is the compute dtype.",
     )
     transformer_quant_backend: Optional[str] = Field(
         None,
