@@ -21,7 +21,7 @@ import {
   seedImageComponents,
 } from "../src/features/images/image-model-recall.ts";
 import { splitComponentFileList } from "../src/features/images/component-files.ts";
-import { reapplyTarget } from "../src/features/images/lib/engine-choice.ts";
+import { leadingEnginePlan, reapplyTarget } from "../src/features/images/lib/engine-choice.ts";
 import { listedLoadOptions } from "../src/features/model-picker/components/model-selector/model-catalog.ts";
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
 
@@ -218,7 +218,7 @@ test("a Load-mode footprint plans the shown model with its own files, a Download
   const { outputText } = ts.transpileModule(`${declaration}\nreturn resolveDownloadFootprint;`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   });
-  const footprint = async (action: "load" | "download") => {
+  const footprint = async (action: "load" | "download", weighEngines = false, picked?: string, native = 11) => {
     const fields = { te: zFiles.textEncoderFiles.join("\n"), vae: zFiles.vaeFile };
     const planned: Record<string, unknown>[] = [];
     const scope = {
@@ -242,11 +242,16 @@ test("a Load-mode footprint plans the shown model with its own files, a Download
         return {};
       },
       getInventoryVersion: () => 0,
-      keptMediaDownloadPlan: () => Promise.resolve({ required_bytes: 1, checkpoint_bytes: 1, total_bytes: 1 }),
+      engineFor: () => picked,
+      mediaOffers: null,
+      mediaOffersOf: () => ({ weighEngines }),
+      keptMediaDownloadPlan: (_page: string, { engine = picked ?? "diffusers" }: { engine?: string }) =>
+        Promise.resolve(((bytes) => ({ required_bytes: bytes, checkpoint_bytes: 1, total_bytes: bytes, engine }))(engine === "sd_cpp" ? native : 23)),
+      leadingEnginePlan,
     };
     const resolve = new Function(...Object.keys(scope), outputText)(...Object.values(scope));
-    await resolve("org/other-GGUF", { ggufFilename: "o.gguf" });
-    return planned[0];
+    const { downloadBytes } = await resolve("org/other-GGUF", { isGguf: true, ggufFilename: "o.gguf" });
+    return { ...planned[0], downloadBytes } as Record<string, unknown>;
   };
 
   store.clear();
@@ -257,6 +262,13 @@ test("a Load-mode footprint plans the shown model with its own files, a Download
   assert.equal(load.cpu_offload, false);
   const download = await footprint("download");
   assert.deepEqual(download.text_encoder_file, zFiles.textEncoderFiles);
+  const sizes = [
+    await footprint("load"),
+    await footprint("load", true),
+    await footprint("load", true, "diffusers"),
+    await footprint("load", true, undefined, 22),
+  ];
+  assert.deepEqual(sizes.map((s) => s.downloadBytes), [23, 11, 23, 23]);
 });
 
 test("a recalled model's files come from the per-model map, the last-model slot only as a fallback", () => {
