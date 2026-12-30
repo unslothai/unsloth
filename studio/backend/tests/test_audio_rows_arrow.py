@@ -144,7 +144,10 @@ class _Processor:
 
     def apply_chat_template(self, conversation, **kwargs):
         self.calls += 1
-        self.turns.append((conversation[0]["role"], conversation[0]["content"][0]["text"]))
+        turn = conversation[0]
+        if not turn["role"].isdigit():
+            raise ValueError("The role must be an integer or a stringified integer")
+        self.turns.append((turn["role"], turn["content"][0]["text"]))
         if self.stop_after is not None and self.calls == self.stop_after:
             self.trainer.should_stop = True
         audio = torch.from_numpy(conversation[0]["content"][1]["path"])
@@ -165,14 +168,17 @@ def csm_trainer(monkeypatch):
         n,
         damaged = (),
         texts = None,
+        speakers = (),
+        mapping = None,
         **processor_kwargs,
     ):
         processor = _Processor(t, **processor_kwargs)
+        t.turns = processor.turns
         monkeypatch.setattr(
             transformers.AutoProcessor, "from_pretrained", lambda *a, **k: processor
         )
         t.should_stop = False
-        return t._preprocess_csm_dataset(_Clips(n, damaged, texts))
+        return t._preprocess_csm_dataset(_Clips(n, damaged, texts, speakers), mapping)
 
     return t, run
 
@@ -246,19 +252,30 @@ def test_each_clip_is_decoded_once(csm_trainer, monkeypatch):
     assert reads.count("array") == 3
 
 
-def test_csm_rows_without_a_speaker_are_speaker_0_and_a_transcript_can_be_0(monkeypatch):
-    monkeypatch.setattr(tmod, "should_use_mlx_training_backend", lambda: False)
-    processor = _Processor()
-    monkeypatch.setattr(transformers.AutoProcessor, "from_pretrained", lambda *a, **k: processor)
-    trainer = tmod.UnslothTrainer()
-    trainer.model_name = "org/csm"
-    trainer._preprocess_csm_dataset(
-        _Clips(5, texts = {0: 0, 1: 7}, speakers = (None, 0, "", float("nan"), "b"))
-    )
-    assert processor.turns == [
-        ("0", "0"),
-        ("0", "7"),
-        ("0", "clip 2"),
-        ("0", "clip 3"),
-        ("b", "clip 4"),
-    ]
+@pytest.mark.parametrize(
+    "speakers, mapping, roles",
+    [
+        ((None, 0, "", float("nan"), " ", "3"), None, "000003"),
+        # pandas saves a number column with gaps as floats.
+        ((0.0, float("nan"), 2.0), None, "002"),
+        # An eval file without the column the training file was mapped with.
+        (("7", "8"), {"audio": "audio", "text": "text", "narrator": "speaker_id"}, "00"),
+    ],
+)
+def test_csm_rows_without_a_speaker_are_speaker_0(csm_trainer, speakers, mapping, roles):
+    t, run = csm_trainer
+    run(len(speakers), speakers = speakers, mapping = mapping)
+    assert t.turns == [(role, f"clip {i}") for i, role in enumerate(roles)]
+    assert not t.training_progress.warnings
+
+
+def test_csm_says_that_rows_with_a_named_speaker_are_skipped(csm_trainer):
+    t, run = csm_trainer
+    assert len(run(3, speakers = ("ann", None, 1.5))) == 1
+    assert any("2 of 3 rows were skipped" in w for w in t.training_progress.warnings)
+
+
+def test_a_transcript_can_be_a_number(csm_trainer):
+    t, run = csm_trainer
+    run(4, texts = {0: 0, 1: 7, 2: float("nan")})
+    assert [text for _, text in t.turns] == ["0", "7", "clip 3"]

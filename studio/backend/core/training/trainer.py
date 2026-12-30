@@ -2911,11 +2911,20 @@ class UnslothTrainer:
             "input_values_cutoffs",
         ]
 
+        not_numbered = 0
+
         def encode_row(example, text, audio_array):
+            nonlocal not_numbered
+            speaker = example.get(speaker_key)
+            # A number column with gaps is read as floats, and the chat template takes only digits.
+            if isinstance(speaker, float) and speaker.is_integer():
+                speaker = int(speaker)
+            # A row without a speaker is speaker 0, as in a dataset without speakers.
+            role = cell_text(speaker).strip() or "0"
+            not_numbered += not role.isdigit()
             conversation = [
                 {
-                    # A row without a speaker is speaker 0, as in a dataset without speakers.
-                    "role": cell_text(example[speaker_key]) or "0",
+                    "role": role,
                     "content": [
                         {"type": "text", "text": text},
                         {"type": "audio", "path": audio_array},
@@ -2951,7 +2960,7 @@ class UnslothTrainer:
                 return None
             return out
 
-        return self._encode_audio_rows(
+        rows = self._encode_audio_rows(
             dataset,
             "CSM",
             "Preprocessing CSM",
@@ -2960,6 +2969,12 @@ class UnslothTrainer:
             encode_row,
             writer_batch_size = 8,
         )
+        if not_numbered:
+            self._record_warning(
+                f"{not_numbered} of {len(dataset)} rows were skipped: CSM knows speakers only by number, "
+                f"and their '{speaker_key}' is not one. Number the speakers to train on these rows."
+            )
+        return rows
 
     _resolve_audio_vlm_image_column = staticmethod(resolve_audio_vlm_image_column)
 
@@ -3355,8 +3370,6 @@ class UnslothTrainer:
         logger.info(f"DAC preprocessing: audio_col='{audio_col}', text_col='{text_col}'\n")
 
         def encode_row(example, text, audio_array):
-            if not isinstance(text, str):
-                return None
             audio_array = np.array(audio_array, dtype = np.float32)
             buf = io.BytesIO()
             sf.write(buf, audio_array, 24000, format = "WAV", subtype = "FLOAT")
