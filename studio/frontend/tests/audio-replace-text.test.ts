@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type * as Replace from "../src/features/audio/replace-text.ts";
+import { DESIGN_LINE } from "../src/features/audio/simple/jobs.ts";
 import { readLastPrompt, saveLastPrompt } from "../src/lib/last-prompt.ts";
 import { audioPage } from "./helpers/audio-page.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -58,4 +59,40 @@ test("using a Speech example lets Undo restore the stored script", async () => {
   assert.equal(action?.label, "Undo");
   await page.act(() => action?.onClick());
   assert.deepEqual(script(), [draft, draft]);
+});
+
+test("reusing a clip or an example over a draft lets Undo bring the draft back", async () => {
+  const page = await audioPage();
+  const { world, simple, clones, songs } = page;
+  const undo = () => page.act(() => world.actions.pop()?.onClick());
+  const step = (id: string, clip: object) =>
+    page.act(() => page.find("SimplePage")[0].props.page.steps({}, clip).find((one: { id: string }) => one.id === id).run());
+  const use = (text: string) => page.act(() => page.find("SimplePage")[0].props.onUse(text));
+  const draft = "Please take your seats.\nWe leave in ten minutes.";
+
+  const cloned = { id: "c", prompt: "Closing time", model: "m", workflow: "clone", duration_s: 4 };
+  clones.getState().setText(draft);
+  await step("more", cloned);
+  assert.deepEqual([clones.getState().text, clones.getState().reference?.id], ["", "c"]);
+  await undo();
+  assert.deepEqual([clones.getState().text, clones.getState().reference?.id], [draft, "c"]);
+  clones.getState().setText("");
+  await step("more", cloned);
+  assert.equal(world.actions.length, 0);
+
+  simple.getState().setVoice(draft);
+  await step("again", { id: "d", prompt: DESIGN_LINE, model: "m", workflow: "speak", settings: { instructions: "An old sailor" } });
+  assert.deepEqual([simple.getState().job, simple.getState().voice], ["design", "An old sailor"]);
+  await undo();
+  assert.equal(simple.getState().voice, draft);
+  await use("A young pilot");
+  assert.equal(simple.getState().voice, "A young pilot");
+  await undo();
+  assert.equal(simple.getState().voice, draft);
+
+  songs.getState().patchDraft("sfx", { prompt: draft });
+  await step("again", { id: "s", prompt: "Rain", model: "m", workflow: "music", duration_s: 5, settings: { mode: "sfx" } });
+  assert.deepEqual([songs.getState().mode, songs.getState().sfx.prompt], ["sfx", "Rain"]);
+  await undo();
+  assert.equal(songs.getState().sfx.prompt, draft);
 });
