@@ -373,6 +373,24 @@ def test_unsloth_merges_another_installs_chats_and_projects_by_path(tmp_path, ot
     assert run_import(unsloth.SOURCE, home = other / "studio.db").new_chats == 0
 
 
+@pytest.mark.parametrize("auto_sync", [False, True])
+@pytest.mark.parametrize("local", ["", "Use plain words"])
+def test_unsloth_reimport_respects_local_project_instructions(other, monkeypatch, auto_sync, local):
+    run_import(unsloth.SOURCE, home = other)
+    project_id = _thread(unsloth.SOURCE, "t1")["projectId"]
+    project = studio_db.get_chat_project(project_id)
+    assert project["instructions"] == "Be brief"
+    studio_db.upsert_chat_project({**project, "instructions": local, "updatedAt": 99})
+
+    assert run_import(unsloth.SOURCE, home = other, skip_unchanged = auto_sync).messages == 0
+    saved = studio_db.get_chat_project(project_id)
+    assert (saved["instructions"], saved["updatedAt"]) == (local, 99)
+
+    _add_source_reply(other, monkeypatch, "t1-m2", _text("again"))
+    assert run_import(unsloth.SOURCE, home = other, skip_unchanged = auto_sync).messages == 1
+    assert studio_db.get_chat_project(project_id)["instructions"] == local
+
+
 def test_unsloth_reimport_finds_new_turns_after_a_source_deletion(other, monkeypatch):
     run_import(unsloth.SOURCE, home = other)
     thread_id = _thread(unsloth.SOURCE, "t1")["id"]

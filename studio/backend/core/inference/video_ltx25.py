@@ -907,6 +907,16 @@ def connectors_off_the_card(pipe: Any, device: Any):
         yield
     finally:
         vars(pipe)["connectors"] = connectors
+    # diffusers 0.44 moves the prompt to where it believes the connectors run: the hook names the card, not the
+    # device of their resting weights. It moves nothing itself.
+    pipeline = sys.modules.get(type(pipe).__module__)
+    if hasattr(pipeline, "get_module_execution_device") and not hasattr(connectors, "_hf_hook"):
+        from accelerate.hooks import ModelHook, add_hook_to_module
+
+        hook = ModelHook()
+        hook.execution_device = device
+        add_hook_to_module(connectors, hook)
+
     layers = 0
     for module in connectors.modules():
         if any(t is not None for t in (*module._parameters.values(), *module._buffers.values())):
