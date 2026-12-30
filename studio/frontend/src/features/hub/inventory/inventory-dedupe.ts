@@ -20,6 +20,13 @@ function repoKey(repoId: string | null | undefined): string | null {
   return repoId?.trim().toLowerCase() || null;
 }
 
+export function isUnfinishedRow(row: {
+  partial?: boolean;
+  oneFileReady?: boolean;
+}): boolean {
+  return row.partial === true && row.oneFileReady !== true;
+}
+
 export type PartialFormatFamily = "gguf" | "model";
 
 function partialFormatFamily(
@@ -134,21 +141,23 @@ export function markDownloadingRows<
   return changed ? next : rows;
 }
 
-export function partialSetFromRows<T extends { partial?: boolean }>(
+export function partialSetFromRows<
+  T extends { partial?: boolean; oneFileReady?: boolean },
+>(
   rows: readonly T[],
   getRepoId: (row: T) => string | null | undefined,
 ): Set<string> {
   const complete = new Set<string>();
   for (const row of rows) {
     const repoId = getRepoId(row);
-    if (repoId && !row.partial) complete.add(repoId.toLowerCase());
+    if (repoId && !isUnfinishedRow(row)) complete.add(repoId.toLowerCase());
   }
   const partial = new Set<string>();
   for (const row of rows) {
     const repoId = getRepoId(row);
     if (!repoId) continue;
     const key = repoId.toLowerCase();
-    if (row.partial && !complete.has(key)) partial.add(key);
+    if (isUnfinishedRow(row) && !complete.has(key)) partial.add(key);
   }
   return partial;
 }
