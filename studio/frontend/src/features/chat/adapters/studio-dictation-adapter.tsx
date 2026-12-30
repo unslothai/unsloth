@@ -93,7 +93,6 @@ export class StudioDictationAdapter implements DictationAdapter {
       chatId?: string | null;
       language?: string;
       detectLanguage?: boolean;
-      /** Without it the mic only transcribes. */
       getThreadId?: () => string;
     } = {},
   ) {
