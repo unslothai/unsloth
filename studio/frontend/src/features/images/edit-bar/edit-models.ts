@@ -196,7 +196,6 @@ export function editRequest(
         limits,
         family,
       );
-  // A downloaded model's actual limit is only known after loading it.
   const references = ask.references ?? [];
   const limit = maxReferences(model);
   if (references.length > limit) {

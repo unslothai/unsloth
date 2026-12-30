@@ -4407,25 +4407,11 @@ export function ImagesPage({
   );
   const applyEditSource = useCallback(
     (dataUrl: string, galleryId?: string, tool?: ImageEditTool, instruction?: string) => {
-      if (tool) {
-        if (!isWorkflowEnabled(tool, supported)) {
-          toast.info("The loaded model cannot do this. Pick another model.");
-          return false;
-        }
-        setWorkflow(tool);
-        handleInitChange(dataUrl, galleryId);
-        showSource(galleryId, (image) => tool === "upscale" && setPromptFor("upscale", image.prompt));
-        return true;
+      if (tool && !isWorkflowEnabled(tool, supported)) {
+        toast.info("The loaded model cannot do this. Pick another model.");
+        return false;
       }
-      showSource(galleryId);
-      // FLUX.2 klein edits through Reference; without this fallback the source hides on Create.
-      const target: WorkflowId | null = isWorkflowEnabled("edit", supported)
-        ? "edit"
-        : isWorkflowEnabled("transform", supported)
-          ? "transform"
-          : isWorkflowEnabled("reference", supported)
-            ? "reference"
-            : null;
+      const target = tool ?? (["edit", "transform", "reference"] as const).find((id) => isWorkflowEnabled(id, supported));
       if (target) setWorkflow(target);
       if (instruction?.trim()) {
         const next = target ?? "edit";
@@ -4441,11 +4427,12 @@ export function ImagesPage({
         }
       }
       handleInitChange(dataUrl, galleryId);
-      if (target === "transform") {
+      showSource(galleryId, tool === "upscale" ? (image) => setPromptFor("upscale", image.prompt) : undefined);
+      if (!tool && target === "transform") {
         toast.success("Image added to Transform", {
           description: "The loaded model cannot follow edit instructions, so it redraws the image from your prompt.",
         });
-      } else if (target === null) {
+      } else if (!target) {
         toast.info("Image set as the source", {
           description: "The loaded model cannot edit images. Load an edit model, then pick Edit.",
         });

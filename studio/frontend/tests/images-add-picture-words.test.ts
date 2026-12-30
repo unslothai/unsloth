@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { handler } from "./helpers/page-code.ts";
+import { handler, passed } from "./helpers/page-code.ts";
 
 const OLD = "turn it into a pencil drawing";
 const TYPED = "make the sky purple";
@@ -176,5 +176,13 @@ test("a viewer edit follows the picture into the supported workflow and offers g
     text = "New typing";
     undo.pop()?.();
     assert.equal(text, "New typing");
+    const select = passed<Run>("features/create/wall-viewer.tsx", "DropdownMenuItem", "onClick", {
+      id: tool,
+      editPrompt: { current: draft },
+      editLibraryImage: (_navigate: unknown, _item: unknown, requested: unknown, prompt: unknown) =>
+        apply("data:,x", undefined, requested, prompt),
+    });
+    select();
+    assert.equal(text, draft);
   }
 });
