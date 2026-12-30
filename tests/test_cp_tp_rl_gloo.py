@@ -43,7 +43,6 @@ def _run(
     launch = None,
     **run,
 ):
-    """`launch` runs the ranks in place of torchrun: (args, env, cwd, world, port) to (exit code, log)."""
     from tests._rendezvous_port import free_port
 
     env = {k: v for k, v in os.environ.items() if not k.startswith("UNSLOTH_")}

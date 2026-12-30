@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time
 
-# Differ per run: left out of the server's key, set in each fork.
+# Differ in every run and are not read by an import: set in the fork.
 PER_RUN = ("MASTER_PORT", "PYTEST_CURRENT_TEST", "UNSLOTH_COMPILE_LOCATION")
 
 
@@ -101,7 +101,7 @@ class WarmScripts:
     def start(self, script, args, env, cwd, log):
         key = json.dumps(sorted((k, v) for k, v in env.items() if k not in PER_RUN))
         if key in self.servers and self.servers[key].process.poll() is not None:
-            self.servers.pop(key).close()  # dead: killed while importing, or an import failed
+            self.servers.pop(key).close()
         if key not in self.servers:
             self.servers[key] = _Server(self.imports, env, self.folder)
         server = self.servers[key]
@@ -136,7 +136,7 @@ def _run(run):
         code = end.code if isinstance(end.code, int) else int(end.code is not None)
         if end.code is not None and not isinstance(end.code, int):
             print(end.code, file = sys.stderr)
-    except BaseException:  # noqa: BLE001 - the test shows it
+    except BaseException:  # noqa: BLE001
         traceback.print_exc()
         code = 1
     return code
