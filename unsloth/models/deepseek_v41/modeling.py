@@ -2114,9 +2114,10 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
                 from unsloth_zoo.frozen_table_store import missing_tables_error
             except ImportError:  # an older one, without the lines that repair the folder
                 raise RuntimeError(
-                    f"Unsloth: {', '.join(tables)} are missing from {folder}. Loading stops here, or these engram "
-                    "tables would start with random rows. They are not trained: update unsloth_zoo, load again and "
-                    "follow the message to copy them from the checkpoint this model was trained from."
+                    f"Unsloth: could not find frozen tables {', '.join(tables)} in {folder}. Loading stops here, or "
+                    "they would start with random rows. These tables are not trained: copy these tensors into the "
+                    "folder's safetensors files from the checkpoint this model was trained from, then load again. A "
+                    "later unsloth_zoo has unsloth_zoo.frozen_table_store.copy_missing_tables() for this."
                 ) from None
             raise missing_tables_error(tables, folder, [single] if os.path.isfile(single) else ())
         if released and missing:

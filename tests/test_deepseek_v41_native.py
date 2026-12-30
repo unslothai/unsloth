@@ -710,9 +710,10 @@ def test_a_folder_without_its_engram_tables_never_starts_them_at_random(
         dsv41.DeepseekV41ForCausalLM.from_pretrained(tmp_path)
     message = str(stopped.value)
     assert str(tmp_path) in message and "tables.1.weight" not in message
-    if "copy_missing_tables" not in message:
+    if "from unsloth_zoo" not in message:
         # an unsloth_zoo without the repair: the short message, not its ImportError
-        assert "update unsloth_zoo" in message and stopped.value.__suppress_context__
+        assert "not trained" in message and "copy_missing_tables()" in message
+        assert stopped.value.__suppress_context__
         return
     monkeypatch.undo()
     _parameter_backed_engram(monkeypatch)
