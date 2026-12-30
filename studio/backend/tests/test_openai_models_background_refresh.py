@@ -64,19 +64,20 @@ def scan(monkeypatch):
 
 
 def _age(cache, seconds):
-    """Move the listed catalog into the past, stamps of its scans included."""
-    listed = cache["listed"]
-    at, scanned_at = listed.at - seconds, listed.scanned_at and listed.scanned_at - seconds
+    """Move the last catalog, its scans and any failed attempt into the past."""
+    old = cache["at"]
     for stamped in (
         inf._MEDIA_PICK_CACHE,
         inf._CUSTOM_STT_CACHE,
         cache.get("media", {}),
         cache.get("speech", {}),
     ):
-        if listed.at in stamped:
-            stamped[at] = stamped.pop(listed.at)
-    cache["listed"] = listed._replace(at = at, scanned_at = scanned_at)
-    cache.update(at = at, scanned_at = scanned_at)
+        if old in stamped:
+            stamped[old - seconds] = stamped.pop(old)
+    cache["at"] = old - seconds
+    cache["listed"] = cache["listed"]._replace(at = cache["listed"].at - seconds)
+    if cache.get("failed_at") is not None:
+        cache["failed_at"] -= seconds
 
 
 async def _listed(**kwargs):
@@ -176,19 +177,97 @@ def test_a_failed_first_scan_is_retried_by_a_waiting_request(scan):
     asyncio.run(_run())
 
 
-def test_a_failed_refresh_keeps_the_last_good_list_for_a_while(scan):
+def test_a_failed_refresh_keeps_the_last_good_list_until_it_is_too_old(scan):
     async def _run():
         cache = inf._CATALOG_CACHE
         assert await _listed() == ["first"]
         scan.fail = True
-        for _ in range(3):
-            _age(cache, inf._CATALOG_TTL_S + 1)
+        age = 0
+        while age + 58 < inf._CATALOG_MAX_STALE_S:
+            _age(cache, 58)
+            age += 58
             assert await _listed() == ["first"]
             await cache["refresh"]
+            scans = scan.calls.count("catalog")
             assert await _listed() == ["first"]
-        assert scan.calls.count("catalog") == 4, "a failed scan was not left alone for the TTL"
-        _age(cache, inf._CATALOG_MAX_STALE_S)
-        assert await _listed() == []
+            assert scan.calls.count("catalog") == scans, "a failed scan was retried at once"
+        _age(cache, inf._CATALOG_MAX_STALE_S - age + 1)
+        assert await _listed() == [], "failed scans extended the limit"
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_a_lookup_after_a_failed_scan_scans_again(scan, changed):
+    async def _run():
+        cache = inf._CATALOG_CACHE
+        assert await _listed() == ["first"]
+        scan.fail = True
+        scan.generation += changed
+        _age(cache, inf._CATALOG_TTL_S + 1)
+        assert await _listed(stale_ok = False) == ["first"]
+        scan.fail, scan.name = False, "second"
+        assert await _listed(stale_ok = False) == ["second"]
+        if changed:
+            assert await _listed() == ["second"]
+
+    asyncio.run(_run())
+
+
+@pytest.fixture
+def media_scan(scan, monkeypatch):
+    """The real media index over a fake walk that lists an image model until told otherwise."""
+    from core.inference import media_locality, media_model_index as index
+
+    scan.image = "org/image"
+
+    def _rows():
+        return [] if scan.fail or scan.image is None else [scan.image]
+
+    monkeypatch.setattr(index, "_scan_rows", _rows)
+    monkeypatch.setattr(
+        index,
+        "_task_picks",
+        lambda rows, task: {
+            name: index.MediaModelPick(name, f"/m/{name}")
+            for name in rows
+            if task == index.IMAGE_TASK
+        },
+    )
+    monkeypatch.setattr(
+        index,
+        "available_media_model_ids",
+        lambda task: sorted(pick.model_id for pick in index._cached_index(task).values()),
+    )
+    monkeypatch.setattr(media_locality, "catalog_gpu_ranker", lambda: lambda owner, pick: None)
+    monkeypatch.setattr(media_locality, "cached_build", lambda *a, **k: (0, None))
+    monkeypatch.setattr(media_locality, "is_edit_only", lambda pick: False)
+    index.invalidate_index()
+    yield scan
+    index.invalidate_index()
+
+
+def test_a_removed_image_model_leaves_the_next_list(media_scan):
+    async def _run():
+        assert await _listed() == ["first", "org/image"]
+        media_scan.image = None
+        media_scan.generation += 1
+        assert await _listed() == ["first"]
+
+    asyncio.run(_run())
+
+
+def test_a_failed_refresh_keeps_the_image_models(media_scan):
+    from core.inference import media_model_index
+    async def _run():
+        cache = inf._CATALOG_CACHE
+        assert await _listed() == ["first", "org/image"]
+        media_scan.fail = True
+        media_model_index.invalidate_index()
+        _age(cache, inf._CATALOG_TTL_S + 1)
+        assert await _listed() == ["first", "org/image"]
+        await cache["refresh"]
+        assert await _listed() == ["first", "org/image"]
 
     asyncio.run(_run())
 
@@ -220,6 +299,34 @@ def test_quant_pins_keep_their_capabilities_during_a_refresh(scan, monkeypatch):
         await inf._cached_local_catalog()
         assert not hasattr(inf._CATALOG_CACHE["models"][0], "_scan_chat_capabilities")
         assert await _pins() == expected
+
+    asyncio.run(_run())
+
+
+def test_a_pinned_lookup_reports_only_the_current_scans_capabilities(scan, monkeypatch):
+    from core.inference import local_model_resolver as resolver
+
+    monkeypatch.setattr(
+        resolver, "local_gguf_pinned_variant", lambda ref, allow_scan = True: ref.rpartition(":")[2]
+    )
+    known = {"Q4": {"tools": True}}
+
+    def _servable(info):
+        info._scan_chat_capabilities = dict(known)
+        return True, ("Q4",)
+
+    monkeypatch.setattr(resolver, "local_servable_model", _servable)
+
+    async def _pinned():
+        objects = await inf._openai_catalog_objects()
+        return inf._pinned_quant_object("first:Q4", objects).get("capabilities")
+
+    async def _run():
+        await _listed()
+        assert await _pinned() == {"tools": True}
+        known.clear()
+        _age(inf._CATALOG_CACHE, inf._CATALOG_TTL_S + 1)
+        assert await _pinned() is None
 
     asyncio.run(_run())
 

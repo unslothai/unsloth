@@ -46057,7 +46057,7 @@ def _stt_model_objects(created: int, catalog_at: Optional[float] = None) -> list
 
 
 def _catalog_is_current(cache: dict) -> bool:
-    """Keyed on 'at', so an empty or failed scan counts too. Studio's own changes end it early."""
+    """Keyed on 'at', so an empty scan counts too. Studio's own changes end it early."""
     return bool(
         cache["at"]
         and time.monotonic() - cache["at"] <= _CATALOG_TTL_S
@@ -46075,43 +46075,46 @@ async def _cached_local_catalog() -> list:
             return cache["models"]
         # Read before the scan, so a download or delete during it leaves the catalog outdated.
         generation = _inventory_generation()
-        try:
+
+        def _scan() -> list:
             from routes.models import collect_local_models
-            models = await asyncio.to_thread(
-                lambda: _classified_catalog(
-                    collect_local_models(Path("./models").resolve(), materialize_ollama_links = False)
-                )
+            if cache.get("generation") != generation:
+                # Its own short cache would list a removed image model for this catalog's lifetime.
+                from core.inference.media_model_index import invalidate_index
+                invalidate_index()
+            return _classified_catalog(
+                collect_local_models(Path("./models").resolve(), materialize_ollama_links = False)
             )
-            scanned_at = time.monotonic()
+
+        try:
+            models, scanned = await asyncio.to_thread(_scan), True
         except Exception as exc:
             logger.debug("model catalog scan failed: %s", exc)
-            # One failed scan must not empty the list; the next is due after the TTL.
-            models, scanned_at = cache["models"], cache.get("scanned_at")
-            if not _scanned_recently(scanned_at):
-                models, scanned_at = [], None
+            if cache.get("scanned") and time.monotonic() - cache["at"] <= _CATALOG_MAX_STALE_S:
+                # Keeps the last good catalog's own age and generation, so the next lookup scans again.
+                cache["failed_at"] = time.monotonic()
+                return cache["models"]
+            models, scanned = [], False
         # Stamp after the scan, else a scan slower than the TTL leaves the cache already expired.
         cache.update(
             models = models,
             generation = generation,
-            scanned_at = scanned_at,
+            scanned = scanned,
+            failed_at = None,
             at = time.monotonic(),
         )
     return cache["models"]
-
-
-def _scanned_recently(scanned_at: Optional[float]) -> bool:
-    return scanned_at is not None and time.monotonic() - scanned_at <= _CATALOG_MAX_STALE_S
 
 
 class _ListedCatalog(NamedTuple):
     models: list
     at: float
     generation: Optional[tuple]
-    scanned_at: Optional[float]  # last scan that succeeded
+    scanned: bool  # False: the scan failed with no earlier catalog to keep
 
 
 def _as_listed(cache: dict, models: list) -> _ListedCatalog:
-    return _ListedCatalog(models, cache["at"], cache.get("generation"), cache.get("scanned_at"))
+    return _ListedCatalog(models, cache["at"], cache.get("generation"), bool(cache.get("scanned")))
 
 
 async def _listed_local_catalog() -> tuple[list, float]:
@@ -46121,9 +46124,10 @@ async def _listed_local_catalog() -> tuple[list, float]:
     listed = cache.get("listed")
     # A download or delete through Studio moves the generation: wait for the scan that has it.
     if listed is not None and cache["at"] and listed.generation == _inventory_generation():
-        if time.monotonic() - listed.at <= _CATALOG_TTL_S:
+        age = time.monotonic() - listed.at
+        if age <= _CATALOG_TTL_S:
             return listed.models, listed.at
-        if _scanned_recently(listed.scanned_at):
+        if listed.scanned and age <= _CATALOG_MAX_STALE_S:
             _refresh_listed_catalog_soon(cache)
             return listed.models, listed.at
     models = await _cached_local_catalog()
@@ -46133,6 +46137,9 @@ async def _listed_local_catalog() -> tuple[list, float]:
 
 def _refresh_listed_catalog_soon(cache: dict) -> None:
     """One rebuild per account; the task inherits the caller's account."""
+    failed_at = cache.get("failed_at")
+    if failed_at is not None and time.monotonic() - failed_at <= _CATALOG_TTL_S:
+        return
     running = cache.get("refresh")
     # A finished loop leaves its task behind, and a second server thread has its own loop.
     if running is None or running.done() or running.get_loop() is not asyncio.get_running_loop():
@@ -46140,23 +46147,20 @@ def _refresh_listed_catalog_soon(cache: dict) -> None:
 
 
 async def _refresh_listed_catalog(cache: dict) -> None:
-    def _scan_dependents(at: float) -> None:
+    def _scan_dependents(listed: _ListedCatalog) -> None:
         # Keyed on the catalog stamp: unless built first, the next request would build them.
-        _validated_media_picks(at)
-        _downloaded_custom_stt_ids(at)
+        _validated_media_picks(listed.at)
+        _downloaded_custom_stt_ids(listed.at)
+        # Also fills in the capabilities the rows report.
+        _servable_catalog_scan(listed.models, listed.at)
 
     models = await _cached_local_catalog()
     listed = _as_listed(cache, models)
     try:
-        await asyncio.to_thread(_scan_dependents, listed.at)
+        await asyncio.to_thread(_scan_dependents, listed)
     except Exception as exc:  # noqa: BLE001 - the next listing retries it and reports it
         logger.debug("model list refresh incomplete: %s", exc)
     cache["listed"] = listed
-    try:
-        # Holds one catalog, so only once this one is listed.
-        await asyncio.to_thread(_servable_catalog_scan, listed.models, listed.at)
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("model servability refresh failed: %s", exc)
 
 
 # One-assignment tuple keeps the lock-free read whole; TTL catches file changes outside Studio.
@@ -46394,11 +46398,13 @@ async def _openai_catalog_objects(quant_pins: bool = False, stale_ok: bool = Fal
     rows = list(by_id.values())
     if quant_pins and pins:
         # Off-loop: a loaded row on a cold index reads residency from every slot.
-        rows = await asyncio.to_thread(_with_quant_pin_rows, rows, pins)
+        rows = await asyncio.to_thread(_with_quant_pin_rows, rows, pins, catalog)
     return [_with_openai_residency(entry) for entry in rows]
 
 
-def _with_quant_pin_rows(objects: list[dict], pins: dict[str, tuple[str, ...]]) -> list[dict]:
+def _with_quant_pin_rows(
+    objects: list[dict], pins: dict[str, tuple[str, ...]], catalog: list
+) -> list[dict]:
     """Dropdown clients cannot type a quant pin, so list each as a row (#9340)."""
     from core.inference.local_model_resolver import (
         index_is_built,
@@ -46417,7 +46423,7 @@ def _with_quant_pin_rows(objects: list[dict], pins: dict[str, tuple[str, ...]]) 
         if obj.get("task"):
             continue
         out.extend(
-            _quant_pin_object(obj, quant, resident_quants)
+            _quant_pin_object(obj, quant, resident_quants, catalog)
             for quant in pins.get(obj["id"], ())
             if f"{obj['id']}:{quant}" not in listed
             and local_gguf_pinned_variant(f"{obj['id']}:{quant}", allow_scan = allow_scan) == quant
@@ -46444,15 +46450,14 @@ async def _openai_catalog_with_aliases(listing: bool = False) -> list[dict]:
         objects = await _openai_catalog_objects(quant_pins = True, stale_ok = True)
     else:
         objects = await _openai_catalog_objects()
+    listed = _account_catalog_cache().get("listed") if listing else None
+    pinned_row = functools.partial(_pinned_quant_row, catalog = listed.models if listed else None)
     # Never cache one key's connected models for another.
     connected = await asyncio.to_thread(connection_api.catalog)
     if connected:
         objects = [*objects, *connected]
     aliases = await asyncio.to_thread(
-        lambda: [
-            _alias_row_for_its_launch(row)
-            for row in alias_model_objects(objects, _pinned_quant_row)
-        ]
+        lambda: [_alias_row_for_its_launch(row) for row in alias_model_objects(objects, pinned_row)]
     )
     # The rewrite gives an alias precedence, so a same-named model row would never be served.
     shadowed = {row["id"].lower() for row in aliases}
@@ -46499,7 +46504,12 @@ def _resident_gguf_quants() -> dict[str, str]:
     return resident
 
 
-def _pinned_quant_object(model_id: str, objects: list[dict]) -> Optional[dict]:
+def _pinned_quant_object(
+    model_id: str,
+    objects: list[dict],
+    catalog: Optional[list] = None,
+) -> Optional[dict]:
+    """catalog: the one the objects came from, when that is not the latest."""
     from core.inference.local_model_resolver import local_gguf_pinned_variant
 
     base, sep, _ = model_id.rpartition(":")
@@ -46514,19 +46524,25 @@ def _pinned_quant_object(model_id: str, objects: list[dict]) -> Optional[dict]:
     variant = local_gguf_pinned_variant(f"{listed['id']}:{model_id[len(base) + 1:]}")
     if not variant:
         return None
-    return _quant_pin_object(listed, variant, _resident_gguf_quants)
+    return _quant_pin_object(
+        listed,
+        variant,
+        _resident_gguf_quants,
+        _account_catalog_cache()["models"] if catalog is None else catalog,
+    )
 
 
-def _pinned_quant_row(model_id: str, objects: list[dict]) -> Optional[dict]:
-    pinned = _pinned_quant_object(model_id, objects)
+def _pinned_quant_row(
+    model_id: str,
+    objects: list[dict],
+    catalog: Optional[list] = None,
+) -> Optional[dict]:
+    pinned = _pinned_quant_object(model_id, objects, catalog)
     return None if pinned is None else _with_openai_residency(pinned)
 
 
-def _scanned_capabilities(model_id: str, variant: str) -> Optional[dict]:
-    cache = _account_catalog_cache()
-    # The servability scan fills these in, so a catalog newer than the listed one has none yet.
-    listed = cache.get("listed")
-    for info in (*(cache["models"] or ()), *(listed.models if listed else ())):
+def _scanned_capabilities(model_id: str, variant: str, catalog: list) -> Optional[dict]:
+    for info in catalog or ():
         found = getattr(info, "_scan_chat_capabilities", None)
         if (
             found
@@ -46537,7 +46553,7 @@ def _scanned_capabilities(model_id: str, variant: str) -> Optional[dict]:
     return None
 
 
-def _quant_pin_object(listed: dict, variant: str, resident_quants) -> dict:
+def _quant_pin_object(listed: dict, variant: str, resident_quants, catalog: list) -> dict:
     pinned_id = f"{listed['id']}:{variant}"
     if listed.get("loaded"):
         # A cold index leaves "quant" off the loaded row until it can prove the pin.
@@ -46554,7 +46570,7 @@ def _quant_pin_object(listed: dict, variant: str, resident_quants) -> dict:
         shared.update(
             (k, listed[k]) for k in ("native_context_length", "max_context_length") if k in listed
         )
-    capabilities = _scanned_capabilities(listed["id"], variant)
+    capabilities = _scanned_capabilities(listed["id"], variant, catalog)
     if capabilities is not None:
         shared["capabilities"] = capabilities
     return {"id": pinned_id, **shared, "loaded": False, "quant": variant}
