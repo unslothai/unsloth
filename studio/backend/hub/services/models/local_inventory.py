@@ -816,7 +816,6 @@ def _scan_hf_cache(
             and not gguf_partial
             and not has_gguf_variant_state
             and _hf_cache_contains_only_metadata(repo_dir)
-            # Its weights can lie in its FP8 / INT8 repository.
             and not (active_cache and _prequant_stands_in(model_id, scan_path))
         ):
             continue
@@ -2195,8 +2194,7 @@ async def list_unsloth_models_response() -> LocalModelListResponse:
 
 
 def _parts_with_their_model(models: List[LocalModelInfo]) -> List[LocalModelInfo]:
-    """A repository of FP8 files or other parts is no model of its own: beside its model it is no row, alone it says
-    what is missing."""
+    """A part repository is no row beside its model; alone, it says what is missing."""
     if not any(getattr(row, "_scan_holds_parts", False) for row in models):
         return models
     try:
@@ -2232,7 +2230,7 @@ def _parts_with_their_model(models: List[LocalModelInfo]) -> List[LocalModelInfo
                     continue
                 if not row.companion_prefetch:
                     if not parts.has_weights(row.model_id):
-                        continue  # Only its lists of tensors, read for the download size.
+                        continue
                     alone = parts.alone(row.model_id)
                     row = row.model_copy(
                         update = {

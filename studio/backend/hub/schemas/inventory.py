@@ -274,7 +274,6 @@ class LocalModelInfo(BaseModel):
     is_strata_ple: bool = False
     _scan_root: Optional[str] = PrivateAttr(None)
     _scan_model_id: Optional[str] = PrivateAttr(None)
-    # No download of this repository broke off, yet it is no whole model.
     _scan_holds_parts: bool = PrivateAttr(False)
     _scan_native_context_length: Optional[int] = PrivateAttr(None)
     # {quant: capabilities}, keyed None for a standalone file

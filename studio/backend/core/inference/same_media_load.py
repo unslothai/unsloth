@@ -33,13 +33,11 @@ class LoadKey:
     replicas: bool = False
     second_card_back: bool = False
     discovered_encoders: Optional[dict] = field(default_factory = dict, repr = False)
-    # The model under its official name, and the name to show for it.
     model: str = ""
     shown: str = ""
 
 
 def _same_model_name(request: Any, video: bool) -> str:
-    """One name for a model picked by its official id, by its mirror or by its FP8 repository; a path stays a path."""
     from core.inference.diffusion_families import canonical_base
 
     path = request.model_path
@@ -307,7 +305,6 @@ def same_load(then: LoadKey, now: LoadKey, state: Any) -> bool:
         # Later pictures fetch LoRAs and ControlNets with it. The state is frozen and known by identity.
         object.__setattr__(state, "hf_token", now.hf_token)
     if now.shown and now.shown != then.shown and hasattr(state, "display_repo_id"):
-        # The page marks the row that was picked, the FP8 repository or the model itself.
         same = now.shown == getattr(state, "repo_id", None)
         object.__setattr__(state, "display_repo_id", None if same else now.shown)
         object.__setattr__(then, "shown", now.shown)

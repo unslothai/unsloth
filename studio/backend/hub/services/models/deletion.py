@@ -1353,7 +1353,6 @@ async def delete_model_and_its_parts_response(
     only_if_orphan: bool = False,
     delete_with: Sequence[tuple[str, Optional[str]]] = (),
 ):
-    """The FP8 files of a model lie in a repository that the list does not show beside it, so they go with it."""
     account_access.require_installation_owner()
     parts: list[dict] = []
     if not only_if_orphan:
@@ -1381,7 +1380,6 @@ async def delete_model_and_its_parts_response(
             )
             gone.append(part["repo_id"])
         except HTTPException as exc:
-            # It is a row of its own from now on, so a person sees it and can delete it.
             logger.warning(
                 "Kept %s after deleting %s: %s",
                 part["repo_id"],

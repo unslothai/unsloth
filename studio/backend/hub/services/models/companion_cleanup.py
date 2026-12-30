@@ -294,7 +294,6 @@ def _delete_impact_blocking(
         # Must match orphan_companions_response's offerability test, since this row points at that list.
         elif base_key in offerable and any(not _repo_holds_denoiser(r) for r in base_repos):
             if part_repos.belongs_to(base_key, [repo_id, stored_id]):
-                # The list shows these files with the model, so they go with it.
                 own_parts += [
                     {
                         "repo_id": str(repo.repo_id),

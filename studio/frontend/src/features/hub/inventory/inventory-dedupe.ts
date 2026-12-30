@@ -254,7 +254,6 @@ export function dedupeSameSourceHubCacheRows({
     const key = repoFormatKey(row.repoId, row.modelFormat);
     return !(row.partial && key && completeHfCacheLocalKeys.has(key));
   });
-  // Files of a model whose rest is not here: a second row says no more than the first.
   const partsByRepo = new Map<string, LocalInventoryRow>();
   for (const row of localRows) {
     const repo = repoKey(row.repoId);

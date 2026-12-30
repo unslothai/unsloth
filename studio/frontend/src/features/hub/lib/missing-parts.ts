@@ -15,7 +15,6 @@ type PartRow = Pick<
   "partial" | "downloading" | "missingParts" | "partOf" | "repoId"
 >;
 
-/** "Missing: text encoder, VAE", for a repository that holds only parts of a model. */
 export function missingPartsLabel(row: PartRow): string | null {
   if (!row.partial || row.downloading || !row.missingParts?.length) return null;
   return `Missing: ${row.missingParts.map((part) => PART_NAMES[part]).join(", ")}`;
@@ -31,7 +30,6 @@ export function missingPartsHint(row: PartRow): string | null {
 const OWN_FILES_INCOMPLETE =
   "Some files of this model are missing or not complete. Copy or download it again.";
 
-/** Why a person's own file or folder cannot run, for its row and its page. */
 export function ownFileRowProblem(
   row: CachedInventoryRow | LocalInventoryRow,
 ): string | null {

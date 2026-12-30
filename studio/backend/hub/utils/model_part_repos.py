@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Repositories that hold only parts of a model, such as its FP8 files: whose they are, and what is not here yet."""
-
 from __future__ import annotations
 
 from collections.abc import Iterable
@@ -24,15 +22,12 @@ _INDEXES = ("model_index.json", "modular_model_index.json")
 
 @dataclass(frozen = True)
 class PartRepo:
-    """``part_of`` is the model to name, ``missing`` what it still needs; both empty when nothing is to be said."""
-
     part_of: str
     missing: tuple[str, ...]
 
 
 @lru_cache(maxsize = None)
 def _models_of() -> dict[str, tuple[tuple[Any, str], ...]]:
-    """Repository -> the models whose weights it holds, else those whose text encoder it holds."""
     weights: dict[str, dict[str, Any]] = {}
     encoders: dict[str, dict[str, Any]] = {}
     for _kind, fam in assets._family_tables():
@@ -62,7 +57,6 @@ def _model_ids(repo_key: str) -> set[str]:
 
 
 def _official(repo_id: str) -> str:
-    """The rows are lower case; the name to show is not."""
     from core.inference.diffusion_families import _ALL_MIRROR_PAIRS, mirror_repo
 
     key = assets._normalise(repo_id)
@@ -71,8 +65,6 @@ def _official(repo_id: str) -> str:
 
 
 class PartRepos:
-    """One look at the cache for a whole list."""
-
     def __init__(self, cache_scans: Iterable[Any]):
         self._scans = list(cache_scans or ())
         self._table = assets._hosted_component_table()
@@ -99,9 +91,7 @@ class PartRepos:
         *,
         media: Optional[Iterable[str]] = None,
     ) -> bool:
-        """Whether one of ``models`` is what these files are for: its weights, or an encoder or VAE that it reads.
-
-        ``media`` are those of them that make pictures or video: only they are asked what they read."""
+        """Whether one of ``models`` is what these files are for; only ``media`` are asked what they read."""
         models = list(models)
         key, ids = assets._normalise(repo_id), _ids(models)
         if key not in self._table or key in map(assets._normalise, models):
