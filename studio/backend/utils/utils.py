@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Callable, Optional, Union
 import shutil
 import tempfile
-from utils.paths.path_utils import is_appledouble_metadata
+from utils.paths.path_utils import is_appledouble_metadata, names_own_place
 from hub.utils.hf_errors import modelscope_missing
 from . import auth_safe
 
@@ -691,7 +691,7 @@ def checkpoint_directory_is_complete(root: Path, weights = None) -> bool:
             if not isinstance(value, str) or "\\" in value:
                 continue
             relative = PurePosixPath(value or ".")
-            if relative.is_absolute() or ".." in relative.parts:
+            if names_own_place(value) or ".." in relative.parts:
                 continue
             module_root = root.joinpath(*relative.parts)
             # sentence-transformers before 6 saves no Normalize files, so its folder may be absent.

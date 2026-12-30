@@ -3,7 +3,7 @@
 
 import os
 import sys
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Callable, Iterable, Optional, TypeVar
 import structlog
 from loggers import get_logger
@@ -371,6 +371,12 @@ def is_path_within(
     except ValueError:
         return False
     return common == base and (allow_root or candidate != base)
+
+
+def names_own_place(value, flavour: type[PurePath] = Path) -> bool:
+    """Joined onto a folder this leaves it: Windows calls neither "\\dir" nor "D:name" absolute."""
+    path = flavour(value)
+    return any(flavour(part).anchor for part in path.parts)
 
 
 def is_network_or_device_path(value) -> bool:

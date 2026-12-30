@@ -3976,6 +3976,8 @@ def _cached_embedding_gguf_size(repo: str) -> Optional[int]:
 def _cached_embedding_gguf_files(repo: str, files: list[str]) -> bool:
     from pathlib import Path, PurePosixPath
     from core.rag.embed_llama_server import LlamaServerBackend
+    from utils.paths.path_utils import names_own_place
+
     try:
         snapshot = LlamaServerBackend._cached_snapshot_dir(repo)
         if snapshot is None or not files:
@@ -3983,7 +3985,7 @@ def _cached_embedding_gguf_files(repo: str, files: list[str]) -> bool:
         for name in files:
             path = PurePosixPath(name)
             if (
-                path.is_absolute()
+                names_own_place(name)
                 or ".." in path.parts
                 or not (snapshot / Path(*path.parts)).is_file()
             ):
