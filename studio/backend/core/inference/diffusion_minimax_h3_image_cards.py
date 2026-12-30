@@ -195,6 +195,7 @@ class EncoderFill:
         self.device, self.resident, self.drop = device, int(resident), drop
         self.error: Optional[BaseException] = None
         self._cancel = threading.Event()
+        self._finish_early = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._handles: list = []
         self._file_slots: list = []
@@ -252,7 +253,20 @@ class EncoderFill:
             return []
 
     def release_host_copies(self) -> bool:
+        from . import diffusion_minimax_h3_image as h3i
+
         thread = self._thread
+        if (
+            thread is not None
+            and thread.is_alive()
+            and self._file_slots
+            and not h3i._env_off("UNSLOTH_H3_IMAGE_EARLY_EDIT")
+        ):
+            self._finish_early.set()
+            try:
+                self.wait()  # Stop ends this wait; the copies then go on
+            finally:
+                self._finish_early.clear()
         if thread is None or thread.is_alive() or self.error is not None or not self._file_slots:
             return False
         streamers = self.pipe._unsloth_h3_streamers
@@ -317,6 +331,7 @@ class EncoderFill:
                     self.device,
                     self.resident,
                     self.drop,
+                    finish_early = self._finish_early,
                 )
         except BaseException as exc:  # noqa: BLE001 - the next prompt reads the encoder again
             self.error = exc
@@ -377,7 +392,14 @@ def _willneed() -> Optional[Any]:
 
 
 def stream_encoder_layers(
-    pipe: Any, owner: Any, layers: Any, device: Any, resident: int, drop: Any
+    pipe: Any,
+    owner: Any,
+    layers: Any,
+    device: Any,
+    resident: int,
+    drop: Any,
+    *,
+    finish_early: Optional[threading.Event] = None,
 ) -> Any:
     """Streams off-card layers from host copies kept between prompts while RAM allows, else from the file."""
     from . import diffusion_minimax_h3_image as h3i
@@ -393,6 +415,8 @@ def stream_encoder_layers(
     def room(layer: Any) -> bool:
         h3i._check_te_stop()
         raise_if_load_stopped()
+        if finish_early is not None and finish_early.is_set():
+            return False
         return host_copies([h3i._module_host_bytes(layer)], h3i._host_available_gb()) == 1
 
     pinned = None
