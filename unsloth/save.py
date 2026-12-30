@@ -71,6 +71,7 @@ import subprocess
 import traceback
 import psutil
 import collections
+import contextlib
 import re
 from .models.loader_utils import (
     get_model_name,
@@ -1028,31 +1029,37 @@ def _merge_needs_cache_purge(model, *directories):
     return any(free < 2 * need for free in frees)
 
 
+@contextlib.contextmanager
 def _keep_tokenizer_files(tokenizer, model):
-    """Every save of a tokenizer reads its files again, so they leave the model's cache before it is deleted."""
+    """Every save of a tokenizer reads its files again, so they outlive the deletion of the model's cache."""
     from huggingface_hub import constants
     from huggingface_hub.file_download import repo_folder_name
 
     tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
     repo_id = getattr(tokenizer, "name_or_path", None)
     if not repo_id or repo_id != model.config._name_or_path or _tokenizer_cache_dir(tokenizer):
+        yield
         return
     folder = repo_folder_name(repo_id = repo_id, repo_type = "model")
     source = Path(constants.HF_HUB_CACHE, folder)
     cache_dir = os.path.abspath(
         os.path.join(KAGGLE_TMP if IS_KAGGLE_ENVIRONMENT else "", "huggingface_tokenizers_cache")
     )
-    try:
-        for pattern in ("refs/**/*", *(f"snapshots/*/{p}" for p in _ROOT_AUX_PREFETCH_PATTERNS)):
-            for path in filter(Path.is_file, source.glob(pattern)):
-                kept = Path(cache_dir, folder, path.relative_to(source))
-                kept.parent.mkdir(parents = True, exist_ok = True)
-                shutil.copyfile(path, kept)
-    except OSError as error:
-        logger.warning(f"Unsloth: Could not keep the tokenizer files of {repo_id}: {error}")
+    patterns = ("refs/**/*", *(f"snapshots/*/{p}" for p in _ROOT_AUX_PREFETCH_PATTERNS))
+    # In memory: the disk may only have room for them after the deletion.
+    files = {
+        path.relative_to(source): path.read_bytes()
+        for pattern in patterns
+        for path in source.glob(pattern)
+        if path.is_file()
+    }
+    yield
+    if not files:
         return
-    if not Path(cache_dir, folder).is_dir():
-        return
+    for name, data in files.items():
+        kept = Path(cache_dir, folder, name)
+        kept.parent.mkdir(parents = True, exist_ok = True)
+        kept.write_bytes(data)
     for values in (tokenizer.__dict__, getattr(tokenizer, "init_kwargs", None) or {}):
         for key, value in list(values.items()):
             if isinstance(value, str) and f"{os.sep}{folder}{os.sep}" in value:
@@ -2311,9 +2318,8 @@ def unsloth_save_model(
             "Unsloth: Kaggle/Colab has limited disk space. We need to delete the downloaded\n"
             "model which will save 4-16GB of disk space, allowing you to save on Kaggle/Colab."
         )
-        if tokenizer is not None:
-            _keep_tokenizer_files(tokenizer, internal_model)
-        _free_cached_model(internal_model)
+        with _keep_tokenizer_files(tokenizer, internal_model):
+            _free_cached_model(internal_model)
 
     from collections import OrderedDict
 
