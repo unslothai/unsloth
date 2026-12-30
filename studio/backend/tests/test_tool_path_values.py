@@ -285,6 +285,15 @@ def test_updating_encoding_does_not_enable_writes(change):
     assert _host_path_operands("python", code) == [(_A, False)]
 
 
+@pytest.mark.parametrize("change", ["opts['encoding'] = 'utf-8'", "opts.update(encoding='utf-8')"])
+def test_updating_another_key_keeps_the_supplied_path(change):
+    code = (
+        f"def save(opts):\n    {change}\n    open(opts.get('path', '{_A}'), 'w')\n"
+        f"save({{'path': '{_B}'}})"
+    )
+    assert _host_path_operands("python", code) == [(_B, True)]
+
+
 @pytest.mark.parametrize(
     "pairs, writing",
     [
@@ -525,8 +534,15 @@ def test_enumerating_does_not_determine_the_order():
     assert set(_host_path_operands("python", code)) == {(_A, False), (_B, False), ("/**", False)}
 
 
-def test_every_item_is_written_whatever_the_order():
-    code = f"for p in sorted(['{_A}', '{_B}'], reverse = True):\n    open(p, 'w')"
+@pytest.mark.parametrize("part", ["[1:]", "[:1]", "[::2]"])
+def test_partial_slice_of_unknown_order_has_no_definite_writes(part):
+    code = f"for p in sorted(['{_A}', '{_B}'], reverse=True){part}: open(p, 'w')"
+    assert set(_host_path_operands("python", code)) == {(_A, False), (_B, False), ("/**", False)}
+
+
+@pytest.mark.parametrize("part", ["", "[:]", "[::-1]"])
+def test_every_item_is_written_whatever_the_order(part):
+    code = f"for p in sorted(['{_A}', '{_B}'], reverse = True){part}:\n    open(p, 'w')"
     assert set(_host_path_operands("python", code)) == {(_A, True), (_B, True)}
 
 

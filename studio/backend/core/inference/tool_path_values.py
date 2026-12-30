@@ -29,7 +29,7 @@ _SAME_ITEMS = frozenset({"list", "tuple", "set", "frozenset", "sorted", "reverse
 _EVERY = frozenset({"range", "len", "enumerate", "keys", "sorted", "reversed", "list"})
 _MIXES = frozenset({"sorted", "set", "frozenset"})
 _MOVES_ITEMS = frozenset("sort reverse shuffle insert append extend".split())
-_DROPS_ITEMS = frozenset({"pop", "remove", "clear", "popitem", "update"})
+_DROPS_ITEMS = frozenset({"pop", "remove", "clear", "popitem"})
 _MAPS = frozenset({"map", "imap", "imap_unordered", "filter"})
 _YES_OR_NO = frozenset(
     "exists lexists isfile isdir islink ismount is_file is_dir is_symlink realpath".split()
@@ -37,6 +37,10 @@ _YES_OR_NO = frozenset(
 
 
 class _Pairs(tuple):
+    __slots__ = ()
+
+
+class _Update(_Pairs):
     __slots__ = ()
 
 
@@ -168,7 +172,11 @@ def _picked(
     out: list = []
     for value in values:
         if isinstance(value, _Mixed):
-            out += [value] if isinstance(at, slice) else _placed(value)
+            if isinstance(at, slice):
+                count = len(value[at])
+                out.append(value if count == len(value) else _maybe(value) if count else ())
+            else:
+                out += _placed(value)
             continue
         try:
             out.append(
@@ -317,11 +325,14 @@ class _Values:
                 steps.append((_end(node), self._pass_on, node, scope))
                 called, lists = _name_of(node.func), (getattr(node.func, "value", None), *node.args)
                 if called in _MOVES_ITEMS or called in _DROPS_ITEMS:
-                    if called == "update":
-                        lists = lists[:1]
                     changes += [(part, scope, _end(node), called in _DROPS_ITEMS) for part in lists]
             elif isinstance(node, ast.Subscript) and not isinstance(node.ctx, ast.Load):
-                changes.append((node.value, scope, _end(node), True))
+                if not (
+                    isinstance(node.ctx, ast.Store)
+                    and isinstance(node.slice, ast.Constant)
+                    and isinstance(node.slice.value, str)
+                ):
+                    changes.append((node.value, scope, _end(node), True))
             elif isinstance(node, (ast.Global, ast.Nonlocal)):
                 outside.append((scope, node.names))
             elif isinstance(node, ast.arg):
@@ -410,7 +421,13 @@ class _Values:
         elif isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant):
             key = target.slice.value
             if isinstance(key, str):
-                self._bind(target.value, [_Pairs(((key, v),)) for v in values], source, scope, at)
+                self._bind(
+                    target.value,
+                    [_Update(((key, v),)) for v in values or [None]],
+                    source,
+                    scope,
+                    at,
+                )
             elif isinstance(key, int):
                 self._bind(target.value, [_Mixed((v,)) for v in values], source, scope, at)
         elif isinstance(target, (ast.Tuple, ast.List)):
@@ -467,12 +484,23 @@ class _Values:
     def _read(self, home, name: str, scope, since, until) -> list:
         home.readers.setdefault(name, {})[scope.runner] = None
         out: list = []
+        updates = []
         filling, grows = self._filling
         for source, (at, values) in home.held.get(name, {}).items():
             # `text += more` in a loop builds on what was there before it, or it would never end.
             fed_back = source is filling or grows and getattr(source, "grows", False)
             if since <= at <= until and not fed_back:
-                out += values
+                if values and isinstance(values[0], _Update):
+                    updates.append(values)
+                else:
+                    out += values
+        if updates:
+            out = [
+                _Pairs(dict(itertools.chain.from_iterable(row)).items())
+                if all(isinstance(v, _Pairs) for v in row)
+                else row[0]
+                for row in _rows((out or [_Pairs()], *updates))
+            ]
         key = None if home.is_class else home, name
         if self._is_among(self._changed.get(key), since, until):
             out = [_Mixed(value) if type(value) is tuple else value for value in out]
@@ -757,10 +785,12 @@ class _Values:
         if adds and args and not own:
             self._bind(node.func.value, [_Mixed((v,)) for v in args[0]], node, scope, at)
         if isinstance(node.func, ast.Attribute) and node.func.attr == "update" and not own:
-            changes = [v for values in args for v in values if isinstance(v, _Pairs)]
-            changes.extend(_Pairs(zip(named, row)) for row in _rows(named.values()))
-            if changes:
-                self._bind(node.func.value, changes, node, scope, at)
+            base = [v for values in args for v in values if isinstance(v, _Pairs)] or [_Pairs()]
+            changes = [
+                _Update((*pairs, *zip(named, row)))
+                for pairs, *row in _rows((base, *named.values()))
+            ]
+            self._bind(node.func.value, changes, node, scope, at)
         for callee in own:
             self._hand(callee, args, named, node, scope)
         if own:
