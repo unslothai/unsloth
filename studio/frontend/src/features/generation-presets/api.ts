@@ -59,7 +59,7 @@ export async function upsertMediaGenerationPreset<Params>(
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(preset),
-    }),
+    }, { retryNetworkErrors: !copy }),
   );
 }
 
