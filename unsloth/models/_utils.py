@@ -18601,6 +18601,14 @@ def attach_offload_layers(
     swapper = _new_block_swap(layers, count, prefetch_depth, device = device, placement = "tail")
     layers._unsloth_block_swap = swapper
     model._unsloth_block_swap = swapper
+    if len({p.device for p in model.parameters() if p.device.type == "cuda"}) > 1:
+        # On a split model the RoPE tables and the mask arrive from another card, which dispatch hooks move.
+        from accelerate.hooks import AlignDevicesHook, add_hook_to_module
+        skip_keys = getattr(model, "_skip_keys_device_placement", None)
+        for layer in new:
+            add_hook_to_module(
+                layer, AlignDevicesHook(execution_device = device, skip_keys = skip_keys)
+            )
     if auto and swapper is not None:
         model._unsloth_offload_layers_load_auto = prefetch_depth
     return swapper

@@ -4,6 +4,7 @@
 
 import ast, functools, os, types
 
+import pytest
 import torch
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -130,6 +131,24 @@ def test_other_callables_tied_to_a_head_module_stay_there():
     assert not {"partial_of_module", "closure_of_module", "wrapper_of_method"} & set(
         vars(tail.q_proj)
     )
+
+
+@pytest.mark.parametrize("cards", [[0], [1], [0, 1]])
+def test_only_a_split_model_moves_the_tails_inputs(cards):
+    """RoPE tables and masks of a split model come from another card; one card needs no hook on every step."""
+    tail = _Layer(-1.0)
+    model = _model(_Layer(1.0))
+    model._skip_keys_device_placement = "past_key_values"
+    weights = [types.SimpleNamespace(device = torch.device("cuda", card)) for card in cards]
+    model.parameters = lambda: iter(weights)
+    _attach([tail])(model, {"num_hidden_layers": 2}, "m", torch.float32, False)
+    hook = vars(tail).get("_hf_hook")
+    if len(cards) == 1:
+        assert hook is None and "forward" not in vars(tail)
+    else:
+        assert hook.execution_device == torch.device("cuda", 0)  # the head's card
+        assert hook.skip_keys == "past_key_values" and not hook.offload
+        assert not hasattr(tail.q_proj, "_hf_hook")
 
 
 def test_fp4_offload_loads_are_delegated_to_fastmodel():
