@@ -948,6 +948,20 @@ for (const other of ["reset", "reload"] as const) {
   });
 }
 
+test("a queued prompt save does not acknowledge another window's newer reset", async () => {
+  freshBrowser();
+  const { saveGlobalPrompt } = await import("../src/features/settings/hooks/use-device-settings-sync.ts");
+  useGlobalSystemPromptStore.setState(original);
+  account = { ...empty, globalSystemPrompt: updated };
+  const saving = saveGlobalPrompt({ systemPrompt: "After" }, original);
+  store.delete(GLOBAL_SYSTEM_PROMPT_KEY);
+  writePending({ ...readPending(), globalSystemPrompt: true, resetAt: 2 });
+  await saving;
+  assert.deepEqual(puts, [{ globalSystemPrompt: { systemPrompt: "After" }, baseGlobalSystemPrompt: original }]);
+  assert.equal(readPending().globalSystemPrompt, true);
+  assert.equal(store.has(GLOBAL_SYSTEM_PROMPT_KEY), false);
+});
+
 test("a migration discovered mid-save cannot mask the confirmed prompt", async () => {
   freshBrowser();
   const { saveGlobalPrompt } = await import("../src/features/settings/hooks/use-device-settings-sync.ts");

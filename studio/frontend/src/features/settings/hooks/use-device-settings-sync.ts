@@ -255,9 +255,15 @@ let saving = Promise.resolve();
 function promptSnapshot() {
   const before = useGlobalSystemPromptStore.getState();
   const read = promptReads.get(before);
+  const { resetAt } = readPending();
   return {
     before,
-    current: () => before === useGlobalSystemPromptStore.getState() && read === promptReads.get(before),
+    current: () => {
+      // Another window's reset shows here before its storage event arrives.
+      const reset = readPending().resetAt;
+      return (reset === undefined || reset === resetAt) &&
+        before === useGlobalSystemPromptStore.getState() && read === promptReads.get(before);
+    },
   };
 }
 
@@ -309,11 +315,9 @@ async function writeGlobalPrompt(
     confirmed = await migratePrompt(snapshot.before, pending);
     assertAccount();
   }
-  const now = readPending();
-  const migrating = promptMigration && now.promptMigration;
-  const newerReset = now.resetAt !== undefined && now.resetAt !== resetAt;
+  const migrating = promptMigration && readPending().promptMigration;
   if (confirmed && pending && migrating) clearSent({ globalSystemPrompt: pending }, resetAt);
-  if (confirmed && !newerReset && migrating === promptMigration && snapshot.current()) {
+  if (confirmed && migrating === promptMigration && snapshot.current()) {
     useGlobalSystemPromptStore.setState(savedPrompt(confirmed.globalSystemPrompt));
   } else {
     await refreshGlobalPrompt(true);
