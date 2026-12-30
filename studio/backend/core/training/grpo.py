@@ -158,6 +158,10 @@ class _AutoReference(str):
     """An automatic `ground_truth` column: only a cell with one answer counts."""
 
 
+class _AutoRule(_AutoReference):
+    """An automatic `reward_spec` column: only a rule-based reward has a reference answer."""
+
+
 class _AutoCompletion(str):
     """A prompt-completion pair supplies one reply, never a whole dialogue."""
 
@@ -172,6 +176,12 @@ def _single_answer(value: Any) -> Any:
     if not isinstance(value, (str, int, float)) or not str(value).strip():
         return None
     return None if _holds_json_dicts(value) else value
+
+
+def _rule_answer(value: Any) -> Any:
+    if isinstance(value, dict) and value.get("method") == "rule":
+        return _single_answer(value.get("ground_truth"))
+    return None
 
 
 def _nested_answer(value: Any) -> Any:
@@ -198,7 +208,7 @@ def _answer_text(value: Any, column: Any = None) -> str:
     if isinstance(column, _AutoCompletion) and isinstance(value, (list, tuple, dict)):
         return (_final_assistant(value) or "") if len(value) == 1 else ""
     if isinstance(column, _AutoReference):
-        value = _single_answer(value)
+        value = _rule_answer(value) if isinstance(column, _AutoRule) else _single_answer(value)
     if isinstance(value, dict) and value.get("content") is None:
         answer = value.get("value")
         if answer is None:
@@ -1139,11 +1149,15 @@ def resolve_columns(
                 names.append(_AutoReference("ground_truth"))
             if _nested_answer((first_row or {}).get("reward_model")) is not None:
                 names.append("reward_model")
+            spec = (first_row or {}).get("reward_spec")
+            if _rule_answer(spec) is not None:
+                names.append(_AutoRule("reward_spec"))
             # A rollout next to a grading spec isn't a reference.
             if (
                 prompt == "prompt"
                 and "completion" in columns
                 and not ("ground_truth" in columns or "reward_model" in columns)
+                and not (isinstance(spec, dict) and spec.get("method") in ("rule", "reward_model"))
             ):
                 names.append(_AutoCompletion("completion"))
             # AQuA-RAT keeps the letter of the right option in "correct".
@@ -1537,7 +1551,7 @@ def _first_prompt_row(dataset, column: str) -> Optional[dict]:
 
     if not len(dataset):
         return None
-    fields = {column, "answers", "ground_truth", "reward_model"}
+    fields = {column, "answers", "ground_truth", "reward_model", "reward_spec"}
     fields.update(prefix for prefix, prompt in _PROMPT_PAIRS if prompt == column)
     sample = dataset.select_columns([c for c in dataset.column_names if c in fields])
     first = sample[0]

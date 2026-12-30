@@ -237,7 +237,7 @@ class GRPOSettings(BaseModel):
         max_length = 256,
         description = "Dataset column holding the reference answer for exact_match / numeric_match. Unset picks "
         "answer / solution / final_answer / target / output / label, then ground_truth, also inside reward_model, "
-        "then completion next to prompt",
+        "or inside reward_spec for rule-based rewards, then completion next to prompt",
     )
     system_prompt: Optional[str] = Field(
         None, max_length = 8000, description = "System message put before every prompt"
