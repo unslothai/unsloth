@@ -150,6 +150,7 @@ from .grpo import (
     GRPO_EVAL_MAX_PROMPTS,
     hold_out_problems,
     total_grpo_steps,
+    unseen_options,
 )
 from .preference import (
     PreferenceConfigError,
@@ -5824,6 +5825,10 @@ class UnslothTrainer:
             return None
         if missing:
             self._record_warning(missing)
+        if not grpo.get("prompt_column"):
+            hidden = unseen_options(dataset, prompt_col, answer_col)
+            if hidden:
+                self._record_warning(hidden)
         if self.should_stop:
             return None
         skipped = len(dataset) - len(mapped)

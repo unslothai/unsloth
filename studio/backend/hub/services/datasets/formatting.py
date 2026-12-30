@@ -235,6 +235,16 @@ def _decode_preview_rows_once(preview_slice):
     return _DecodedPreviewRows(preview_slice) if type(preview_slice) is Dataset else preview_slice
 
 
+def _grpo_warning(rows) -> Optional[str]:
+    from datasets import Dataset
+    from core.training.grpo import auto_columns_warning
+    try:
+        return auto_columns_warning(rows) if type(rows) is Dataset else None
+    except Exception as e:
+        logger.warning(f"GRPO column check failed (non-fatal): {e}")
+        return None
+
+
 def _serialize_preview_rows(rows):
     return [
         {str(key): _serialize_preview_value(value) for key, value in dict(row).items()}
@@ -807,7 +817,7 @@ def check_format_response(
         )
         if total_rows is None and hub_rows is not None:
             total_rows = hub_rows()
-        preview_slice = _decode_preview_rows_once(preview_slice)
+        raw_slice, preview_slice = preview_slice, _decode_preview_rows_once(preview_slice)
 
         more_rows = total_rows is None or total_rows > PREVIEW_SIZE
         result = check_dataset_format(preview_slice, is_vlm = request.is_vlm, more_rows = more_rows)
@@ -862,6 +872,9 @@ def check_format_response(
             preview_samples = preview_samples,
             total_rows = total_rows,
             warning = warning,
+            grpo_warning = None
+            if result.get("is_image") or result.get("is_audio")
+            else _grpo_warning(raw_slice),
         )
 
     except HTTPException:
