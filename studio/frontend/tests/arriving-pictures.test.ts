@@ -52,6 +52,7 @@ function arriving(onLost?: () => void) {
     },
     "@/lib/image-fit": { MAX_UPLOAD_IMAGE_SIDE: 4096 },
     "@/lib/toast": { toast: { error: () => {} } },
+    "@/lib/utils": {},
   });
   const view = () => {
     at = 0;
