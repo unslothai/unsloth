@@ -53,6 +53,7 @@ def _chat_worker_choice(
     studio_device = "cpu",
 ):
     pytest.importorskip("transformers")
+    pytest.importorskip("peft")
     from core.inference import native_audio, worker
 
     for name, answer in {
@@ -219,6 +220,7 @@ class _Loader:
 @pytest.mark.parametrize("cpu_backend", [True, False])
 def test_chat_loads_the_text_part_of_a_vision_model_on_the_cpu_backend(monkeypatch, cpu_backend):
     pytest.importorskip("transformers")
+    pytest.importorskip("peft")
     with stubbed_unsloth():
         from core.inference import inference
         from utils.models import diffusion_lm
