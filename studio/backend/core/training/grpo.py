@@ -510,12 +510,17 @@ def _plain_math(text: str) -> str:
     )
 
 
-def _trailing_power_of_ten(text: str) -> Optional[tuple[int, Optional[float]]]:
+def _plain_math_and_number_end(text: str) -> tuple[str, Optional[int]]:
     text = _plain_math(text)
     text = _TEX_RELATION.sub(lambda relation: "=" * len(relation.group()), text)
     number_end = None
     for last in _NUMBER.finditer(text):
         number_end = last.start() + len(last.group().rstrip(","))
+    return text, number_end
+
+
+def _trailing_power_of_ten(text: str) -> Optional[tuple[int, Optional[float]]]:
+    text, number_end = _plain_math_and_number_end(text)
     for match in _POWER_OF_TEN.finditer(text):
         if match.end("braced" if match["braced"] else "bare") == number_end:
             start, value = _power_of_ten_value(match)
@@ -633,11 +638,15 @@ def _answer_base(text: str) -> Optional[int]:
     return None
 
 
-# "3^{16}" or "(-2)**4". The lookbehind leaves out x3^2, 1.5^2 and 2/3^2.
+# "3^{16}", "(-2)**4" or "2^(-3)". The lookbehinds leave out x3^2, 1.5^2 and 2/3^2.
 _INTEGER_POWER = _re.compile(
-    rf"(?<![\w.,/^)\]}}])([+-]?)(?:({_INTEGER})|\(\s*([+-]?\d+)\s*\)|\{{\s*([+-]?\d+)\s*\}})"
-    r"(?:\s*\^\s*|\*\*(?=[+\d-])|\s\*\*\s)(?:\{\s*([+-]?\d+)\s*\}|([+-]?\d+))"
+    r"(?:(?<![\w.,/^)\]}])|(?<=[A-Za-z:]{2}\s\})|(?<=\\[,:;!])(?<![\w)}\]]\\[,:;!]))([+-]?)"
+    rf"(?:({_INTEGER})|(?:\\left\s*)?\(\s*([+-]?\d+)\s*(?:\\right\s*)?\)|\{{\s*([+-]?\d+)\s*\}})"
+    r"(?:\s*\^\s*|\*\*(?=[+\d-]|\(\s*[+-])|\s\*\*\s)"
+    r"(?:\{\s*([+-]?\d+)\s*\}|\(\s*([+-]?\d+)\s*\)|([+-]?\d+))"
 )
+# "2^{3^2}": the next character of a complete power is not an operator either.
+_POWER_CONTINUES = _re.compile(r"\s*(?:[!^π]|\\pi(?![A-Za-z]))")
 
 
 def _trailing_integer_power(text: str):
@@ -647,23 +656,17 @@ def _trailing_integer_power(text: str):
     """
     if "^" not in text and "**" not in text:
         return None
-    text = _plain_math(text)
-    number_end = None
-    for last in _NUMBER.finditer(text):
-        number_end = last.start() + len(last.group().rstrip(","))
+    text, number_end = _plain_math_and_number_end(text)
     # Only the end can match, so a long reply is not searched whole.
     for match in _INTEGER_POWER.finditer(text, max(0, (number_end or 0) - 10000)):
-        sign, bare, round_group, braced, *exponents = match.groups()
-        if match.end(5 if exponents[0] else 6) != number_end:
+        if match.end(match.lastindex) != number_end:
             continue
-        # "2^{3^2}": the next character of a complete power is not an operator either.
-        if _inside_expression(text, match.start()) or text[match.end() :].lstrip()[:1] in (
-            "^",
-            "!",
-        ):
+        start = match.start()
+        if _inside_expression(text, start) or _POWER_CONTINUES.match(text, match.end()):
             return None
+        sign, bare, round_group, braced = match.groups()[:4]
         base = (bare or round_group or braced).replace(",", "")
-        exponent = exponents[0] or exponents[1]
+        exponent = match[match.lastindex]
         # A completion chooses these numbers: int() raises above 4300 digits, and the power could be endless.
         if max(len(base), len(exponent)) > 4000:
             return False
@@ -673,25 +676,33 @@ def _trailing_integer_power(text: str):
         if abs(exponent) * base.bit_length() > 65536:
             return False
         value = Fraction(base) ** exponent
-        return -value if sign == "-" else value
+        return (
+            -value if sign == "-" or (not sign and _minus_before_currency(text, start)) else value
+        )
     return None
 
 
 def _power_values(reference: str, text: str):
     """Both sides as numbers if one is an integer power, so 3^{16} is 43046721 and not its exponent."""
-    want, got = _trailing_integer_power(reference), _trailing_integer_power(text)
-    if (want is None and got is None) or (want is False and got is False):
+    values = [_trailing_integer_power(side) for side in (reference, text)]
+    if all(value is None for value in values) or all(value is False for value in values):
         return None
-    if want is False or got is False:
+    if any(value is False for value in values):
         return None, None
-    want = _root_or_pi_number(reference) if want is None else want
-    got = _root_or_pi_number(text) if got is None else got
-    if want is None or got is None or want is False or got is False:
-        return None
+    for i, side in enumerate((reference, text)):
+        if values[i] is None:
+            number = _root_or_pi_number(side)
+            values[i] = parse_number(side) if number is False else number
+    if None in values:
+        return None, None
     try:
-        return float(want), float(got)
+        want, got = map(float, values)
     except OverflowError:
-        return Fraction(want), Fraction(got)
+        want = got = 0.0
+    # Exact where a float overflows, or would round 2^{-2000} to 0.
+    if (values[0] and not want) or (values[1] and not got):
+        want, got = map(Fraction, values)
+    return want, got
 
 
 def _numeric_values(reference: str, text: str):
@@ -707,6 +718,11 @@ def _numeric_values(reference: str, text: str):
     if want is False or got is False:
         return parse_number(reference), parse_number(text)
     return want, got
+
+
+def _minus_before_currency(text: str, start: int) -> bool:
+    sign = _MINUS_BEFORE_CURRENCY.search(text[:start])
+    return bool(sign) and not text[: sign.start()].rstrip()[-1:].isdigit()
 
 
 def parse_number(value: Any) -> Optional[float]:
@@ -742,10 +758,8 @@ def parse_number(value: Any) -> Optional[float]:
             number = float(last.group().replace(",", ""))
         except ValueError:
             return None
-    if text[start] != "-":
-        sign = _MINUS_BEFORE_CURRENCY.search(text[:start])
-        if sign and not text[: sign.start()].rstrip()[-1:].isdigit():
-            number = -number
+    if text[start] != "-" and _minus_before_currency(text, start):
+        number = -number
     return number if math.isfinite(number) else None
 
 

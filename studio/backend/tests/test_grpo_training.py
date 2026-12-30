@@ -499,6 +499,17 @@ def test_last_number_mode_still_reads_one_number():
         ("2^4950", "4^2475", "3^4950"),  # above the largest float
         ("2^4950", "2^{4950}", "4950"),
         ("2^-30", "4^-15", "0"),
+        ("2^-2000", "4^{-1000}", "0"),  # below the smallest float
+        ("0^5", "0", "5"),
+        ("3^{16}", r"\left(3\right)^{16}", "16"),
+        ("3^{16}", "3^(16)", r"\left(-2\right)^{16}"),
+        ("3^{16}", r"\approx3^{16}", r"\approx2^{16}"),
+        ("3^{16}", r"=\,3^{16}", r"\,2^{16}"),
+        ("3^{16}", r"\text{is }3^{16}", r"\text{is }2^{16}"),
+        ("3^{16}", r"with \sqrt{9} we get 43046721", r"with \sqrt{9} we get 16"),
+        ("2^{-3}", "2^(-3)", "2**(-4)"),
+        ("2^{-3}", "2**(-3)", "-3"),
+        ("-2^4", "-$2^4$", "$2^4$"),
     ],
 )
 @pytest.mark.parametrize("extract", ["auto", "last_number"])
@@ -514,8 +525,8 @@ def test_numeric_match_grades_the_value_of_an_integer_power(power, equal, wrong,
 
 def test_numeric_match_powers_inside_expressions_units_and_limits_grade_as_before():
     spec = {"type": "numeric_match"}
-    replies = ["5 + 3^2", "36 cm^2", "3^2, finally 7", "x^2", "2^{3^2}", "2^999999999"]
-    assert _score(spec, replies, ["2", "36", "7", "2", "2", "2^999999999"]) == [1] * 6
+    replies = ["5 + 3^2", "36 cm^2", "3^2, finally 7", "x^2", "2^{3^2}", "2^999999999", r"3^2\pi"]
+    assert _score(spec, replies, ["2", "36", "7", "2", "2", "2^999999999", "2"]) == [1] * 7
     assert _score({"type": "exact_match"}, ["2^3"], ["8"]) == [0]
 
 
