@@ -128,11 +128,11 @@ function harness({ owner = true, disclosure = false, quoted = false, paid = fals
       },
     },
   );
-  const render = (toolName = "terminal", args?: unknown) => {
+  const render = (toolName = "terminal", args?: unknown, argsText?: string) => {
     if (!approvalFor) confirmation.toolName = toolName;
     index = 0;
     effects = [];
-    const tree = module.ToolConfirmationControls({ toolCallId: "call", toolName, args, result: undefined, status: { type: "running" } });
+    const tree = module.ToolConfirmationControls({ toolCallId: "call", toolName, args, argsText, result: undefined, status: { type: "running" } });
     return descendants(tree);
   };
   const get = (nodes: Node[], type: string, text?: string) => {
@@ -443,6 +443,12 @@ test("the approve key stays off for what needs a closer look", () => {
     folding.render("terminal", { command: "ls", timeout: 5 });
     assert.equal(folding.armedFor.at(-1), "approval-a");
   }
+});
+
+test("the card shows a long number as the server gets it", () => {
+  const text = '{"id":9007199254740993}';
+  const nodes = harness().render("mcp__srv__get", JSON.parse(text), text);
+  assert.equal(nodes.find((node) => node.type === "Details")?.props.text, text);
 });
 
 test("the card says what Always allow covers", () => {

@@ -97,7 +97,7 @@ export function ApprovalCard({
       <div className="flex items-start gap-2 text-ui-12p5 text-muted-foreground [&_svg]:mt-px [&_svg]:size-4 [&_svg]:shrink-0">
         {icon}
         <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{context}</span>
-        {aside ? <span className="shrink-0 tabular-nums">{aside}</span> : null}
+        {aside ? <span className="-my-1 shrink-0 tabular-nums">{aside}</span> : null}
       </div>
       <div className="flex flex-col gap-1">
         {/* The run waits for this answer, so it is read out at once. */}
