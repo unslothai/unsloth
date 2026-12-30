@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import threading
 
@@ -1119,6 +1120,116 @@ def test_an_approved_call_carries_the_paths_its_card_named(executed, monkeypatch
     _run(_shared_setup_1(), tools = [PY], permission_mode = "auto", confirm_calls = True)
 
     assert executed[0]["host_access_approved"] is scope
+
+
+@pytest.mark.parametrize("tool", ["python", "terminal"])
+@pytest.mark.parametrize("mode", ["auto", "off"])
+def test_the_checks_before_a_card_leave_the_event_loop_free(executed, monkeypatch, tool, mode):
+    from state import tool_policy
+
+    asks = mode == "auto"
+    asked_by = contextvars.ContextVar("asked_by", default = None)
+    seen: list = []
+
+    def noted(step, answer):
+        def check(*_args, **_kwargs):
+            seen.append((step, threading.get_ident() == loop_thread, asked_by.get()))
+            return answer
+
+        return check
+
+    monkeypatch.setattr(tool_policy, "needs_tool_confirmation", noted("asks", asks))
+    monkeypatch.setattr(tool_policy, "requires_os_isolation", noted("isolation", False))
+    monkeypatch.setattr(loop_mod, "note_host_access", noted("host access", None))
+    monkeypatch.setattr(loop_mod, "sandbox_paths_for_card", noted("paths", None))
+    monkeypatch.setattr(
+        loop_mod, "wait_tool_decision", lambda slot, approval, cancel_event = None: "allow"
+    )
+    transport = _shared_setup_1()
+    transport.turns[0][0] = transport.turns[0][0].replace("python", tool)
+    loop_thread = threading.get_ident()
+    asked_by.set("this account")
+    _run(transport, tools = [_tool(tool)], permission_mode = mode, confirm_calls = True)
+
+    steps = ["asks", "isolation", "host access", "paths"] if asks else ["asks", "isolation"]
+    assert seen == [(step, False, "this account") for step in steps]
+    assert [call["name"] for call in executed] == [tool]
+
+
+@pytest.mark.parametrize("step", ["note_host_access", "sandbox_paths_for_card"])
+def test_a_request_cancelled_before_its_card_leaves_no_open_question(executed, monkeypatch, step):
+    from state import tool_approvals
+
+    started, release = threading.Event(), threading.Event()
+
+    def slow(*_args):
+        started.set()
+        release.wait(5)
+
+    monkeypatch.setattr(loop_mod, step, slow)
+    monkeypatch.setattr(
+        loop_mod, "wait_tool_decision", lambda slot, approval, cancel_event = None: "deny"
+    )
+    before = set(tool_approvals._pending)
+
+    async def scenario():
+        async def consume():
+            async for _line in stream_with_studio_tools(
+                _shared_setup_1(),
+                run = ToolLoopRun(
+                    messages = [{"role": "user", "content": "hi"}], session_id = "s1", thread_id = "t1"
+                ),
+                policy = ToolLoopPolicy(
+                    tools = [PY],
+                    max_calls = 25,
+                    timeout = 300,
+                    permission_mode = "auto",
+                    confirm_calls = True,
+                    bypass_permissions = False,
+                    rag_scope = None,
+                ),
+                cancel_event = threading.Event(),
+            ):
+                pass
+
+        task = asyncio.ensure_future(consume())
+        try:
+            assert await asyncio.to_thread(started.wait, 5)
+            assert set(tool_approvals._pending) - before
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            release.set()
+
+    asyncio.run(scenario())
+    assert set(tool_approvals._pending) == before
+    assert executed == []
+
+
+@pytest.mark.parametrize("asks", [True, False])
+def test_a_stop_while_a_call_is_checked_never_runs_it(executed, monkeypatch, asks):
+    from state import tool_approvals, tool_policy
+
+    transport = _shared_setup_1()
+    stream, stop = transport.stream, []
+
+    def streaming(**kwargs):
+        stop.append(kwargs["cancel_event"])
+        return stream(**kwargs)
+
+    def stopped_during_check(**_kwargs):
+        stop[0].set()
+        return asks
+
+    monkeypatch.setattr(transport, "stream", streaming)
+    monkeypatch.setattr(tool_policy, "needs_tool_confirmation", stopped_during_check)
+    before = set(tool_approvals._pending)
+    _run(transport, tools = [PY], permission_mode = "auto" if asks else "off", confirm_calls = True)
+
+    assert stop[0].is_set()
+    assert executed == []
+    assert set(tool_approvals._pending) == before
 
 
 def test_forced_choice_is_cleared_after_the_first_execution(executed):

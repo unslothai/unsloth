@@ -1109,6 +1109,12 @@ except Exception:
     pass
 
 try:
+    from ._full_clock import install_full_clock
+    install_full_clock()
+except Exception:
+    pass
+
+try:
     from ._frame_block import install_frame_block
     install_frame_block()
 except Exception:
