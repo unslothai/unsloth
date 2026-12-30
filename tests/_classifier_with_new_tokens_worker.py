@@ -162,7 +162,7 @@ def test_a_language_model_with_other_names_trains_its_new_token(name, tied, tmp_
         ("BertForMaskedLM", "AutoModelForMaskedLM", {"ensure_weight_tying": False}),
     ],
 )
-def test_a_float16_model_with_a_new_token_runs_without_autocast(name, kind, options):
+def test_a_float16_language_model_with_a_new_token_runs_without_autocast(name, kind, options):
     import transformers
     from unsloth import FastModel, add_new_tokens
 
