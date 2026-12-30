@@ -729,7 +729,9 @@ def local_media_facts(model, task: Optional[str]) -> tuple[Optional[str], Option
     """(family, why it cannot run) of a picture or video model of the person's own, as its page would load it."""
     if model.source == "hf_cache":
         return None, None
-    if task is None and str(model.artifact_kind).startswith("diffusers_"):
+    if task is None and _is_diffusers_pipeline_dir(Path(model.path)):
+        if not str(model.artifact_kind).startswith("diffusers_"):
+            return None, "Some files of this model are missing. Download or copy its folder again."
         return None, (
             "Unsloth cannot tell which model family this folder holds. Choose it under Family on the Images or "
             "Video page, then pick the folder there."

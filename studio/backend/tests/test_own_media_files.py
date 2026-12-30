@@ -170,7 +170,9 @@ def test_a_pipeline_folder_of_no_known_family_says_where_to_name_it(listed):
     _safetensors(folder / "transformer" / "diffusion_pytorch_model.safetensors", {"a": [1]})
     row = rows()["my-pipeline"]
     assert row.task is None and row.media_family is None
-    assert "under Family" in row.problem
+    assert "are missing" in row.problem
+    (folder / "transformer" / "config.json").write_text("{}")
+    assert "under Family" in rows()["my-pipeline"].problem
 
 
 def test_loras_encoders_and_chat_models_get_no_media_row(listed):
