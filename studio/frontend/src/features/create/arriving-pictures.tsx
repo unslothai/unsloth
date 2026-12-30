@@ -40,7 +40,7 @@ export function arrivingNote(slots: readonly string[]): string | null {
   return slots.length === 1 ? "Reading the picture…" : `Reading ${slots.length} pictures…`;
 }
 
-/** A dropped or replaced read settles at once: nothing waits for it. `onLost`: a picture failed, or all were dropped. */
+/** A dropped or replaced read settles at once: nothing waits for it. `onLost`: a picture failed or was dropped. */
 export function useArrivingPictures(onLost?: () => void) {
   const [slots, setSlots] = useState<readonly string[]>([]);
   const [noted, setNoted] = useState(false);
@@ -52,11 +52,12 @@ export function useArrivingPictures(onLost?: () => void) {
   }, []);
   const drop = useCallback(
     (slot?: string) => {
+      const lost = slot === undefined || claims.current.has(slot);
       for (const key of slot === undefined ? [...claims.current.keys()] : [slot]) {
         claims.current.get(key)?.();
         claims.current.delete(key);
       }
-      if (slot === undefined) onLost?.();
+      if (lost) onLost?.();
       show();
     },
     [onLost, show],
@@ -79,14 +80,17 @@ export function useArrivingPictures(onLost?: () => void) {
           await openPicture(source, (dataUrl) => (read = dataUrl), current);
           if (read === null) return void (current() && onLost?.());
           await after?.();
-          if (current()) take(read);
+          if (!current()) return;
+          claims.current.delete(slot);
+          take(read);
         };
         void land().finally(() => {
-          if (current()) drop(slot);
+          if (current()) claims.current.delete(slot);
+          show();
           settle();
         });
       }),
-    [drop, onLost, show],
+    [onLost, show],
   );
   const busy = slots.length > 0;
   useEffect(() => {
@@ -102,6 +106,15 @@ export function useArrivingPictures(onLost?: () => void) {
     return () => held.clear();
   }, []);
   return { busy, slots, note: noted ? arrivingNote(slots) : null, pick, drop };
+}
+
+/** Generate or Queue pressed while a picture is still read: kept as pressed, run once the picture is there. */
+export function usePressWhileArriving<Form>(made: string) {
+  const [pressed, press] = useState<Form | null>(null);
+  const forget = useCallback(() => press(null), []);
+  const arriving = useArrivingPictures(forget);
+  const note = arriving.note && pressed ? `${arriving.note} ${made} after that.` : arriving.note;
+  return { ...arriving, note, pressed, press, forget };
 }
 
 export function ArrivingNote({ note, onCancel }: { note: string | null; onCancel: () => void }) {

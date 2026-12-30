@@ -573,7 +573,7 @@ import {
   withWebpExif,
 } from "./lib/image-metadata";
 import { useLibrarySettingsStore } from "@/features/library/settings-store";
-import { ArrivingNote, openPicture, useArrivingPictures, type PictureSource } from "@/features/create/arriving-pictures";
+import { ArrivingNote, openPicture, usePressWhileArriving, type PictureSource } from "@/features/create/arriving-pictures";
 import { downloadLibraryItems, galleryIdOf } from "@/features/library/actions";
 import { useLibraryStore } from "@/features/library/store";
 import { useVideoStartHandoffStore } from "@/stores/video-start-handoff";
@@ -3055,11 +3055,8 @@ export function ImagesPage({
       },
     [selected, selectedThumb],
   );
-  // Generate pressed while a picture is still read: drawn as pressed, with that picture.
-  const [pressedForm, setPressedForm] = useState<GenerateForm | null>(null);
-  const dropPress = useCallback(() => setPressedForm(null), []);
-  const arriving = useArrivingPictures(dropPress);
-  const { drop: dropArriving } = arriving;
+  const arriving = usePressWhileArriving<{ form: GenerateForm; toQueue: boolean }>("Your image is made");
+  const { drop: dropArriving, pressed, press, forget: dropPress } = arriving;
   const pictureComing = arriving.busy;
   // An added picture lands after the one added before it and after the newest picture to work on.
   const addedLanding = useRef<Promise<unknown>>(Promise.resolve());
@@ -6709,14 +6706,14 @@ export function ImagesPage({
     }
   }, [watchArriving]);
 
-  const handleQueue = useCallback(async () => {
+  const handleQueue = useCallback(async (submitted?: GenerateForm) => {
     if (isSecondClick(startedAt.current, performance.now())) return;
     if (!imagePresets.hydrated) return;
     if (tryLoras) {
       offerLoraReload(loraReloadReason(status, loras) ?? "");
       return;
     }
-    await handleGenerate(true);
+    await handleGenerate(true, submitted);
     await imageQueue.refresh();
   }, [handleGenerate, imagePresets.hydrated, imageQueue.refresh, tryLoras, offerLoraReload, status, loras]);
   const queueAction = useCallback(
@@ -6789,7 +6786,7 @@ export function ImagesPage({
   };
   const generateButton = generateGate(gateInput);
   const pressGate = generateGate({ ...gateInput, missing: prompt.trim() ? null : "" });
-  const canPress = pictureComing && pressedForm === null && !pressGate.disabled && pressGate.action === "generate";
+  const canPress = pictureComing && pressed === null && !pressGate.disabled && pressGate.action !== "reload";
   const estimate = useMemo(() => {
     if (detailerOn || controlnetEngaged || workflow === "upscale" || workflow === "extend") return null;
     if (hiresRequest(hires, hiresCapability, workflow) !== undefined) return null;
@@ -7794,9 +7791,11 @@ export function ImagesPage({
       : generateButton.label;
   const shownEstimate = busy === null && !generateButton.disabled && !ideas.writing ? estimate : null;
   const starting = useRef(false);
+  const canQueueNow = imagePresets.hydrated && Boolean(prompt.trim()) && !(pictureComing && pressed);
   const queueAnother = () => {
-    const doubled = isSecondClick(startedAt.current, performance.now());
-    if (!doubled && !pictureComing && imagePresets.hydrated && prompt.trim()) void handleQueue();
+    if (isSecondClick(startedAt.current, performance.now()) || !canQueueNow) return;
+    if (pictureComing) press({ form: generateForm, toQueue: true });
+    else void handleQueue();
   };
   const startGenerate = (submitted?: GenerateForm) => {
     if (starting.current) return;
@@ -7820,15 +7819,19 @@ export function ImagesPage({
         toast.info("One run at a time with this model. Start the next when this one is ready.", { id: "one-run" });
       return;
     }
-    if (canPress) return setPressedForm(generateForm);
+    if (canPress) return press({ form: generateForm, toQueue: pressGate.action === "queue" });
     if (generateButton.disabled || pictureComing) return;
     if (generateButton.action === "queue") return void handleQueue();
     startGenerate();
   };
   useEffect(() => {
-    if (!pressedForm || pictureComing || busy !== null) return;
-    setPressedForm(null);
-    startGenerate({ ...pressedForm, workflow, initImage, initSourceId, maskImage, localizedLayer, referenceImages });
+    if (!pressed || pictureComing) return;
+    const queues = pressed.toQueue && canQueue && (busy === "generating" ? compareRun === null : queueWaiting);
+    if (busy !== null && !(queues && busy === "generating")) return;
+    dropPress();
+    const form = { ...pressed.form, workflow, initImage, initSourceId, maskImage, localizedLayer, referenceImages };
+    if (queues) void handleQueue(form);
+    else startGenerate(form);
   });
   const canEnhance = !external && busy === null && Boolean(status?.loaded) && isWorkflowEnabled("upscale", supported);
   const [enhanceQueued, setEnhanceQueued] = useState<{ count: number; batchSize: number } | null>(null);
@@ -8529,7 +8532,7 @@ export function ImagesPage({
                     />
                   </div>
                   <ArrivingNote
-                    note={arriving.note && pressedForm ? `${arriving.note} Your image is made after that.` : arriving.note}
+                    note={arriving.note}
                     onCancel={() => {
                       arriving.drop();
                       sourceLanding.current = Promise.resolve();
@@ -8570,7 +8573,7 @@ export function ImagesPage({
                           {stopButtonLabel({ stopping, done: genDone, count })}
                         </Button>
                         {canQueue && compareRun === null && (
-                          <RunArrow label="Queue" onClick={queueAnother} disabled={!imagePresets.hydrated || !prompt.trim() || pictureComing} />
+                          <RunArrow label="Queue" onClick={queueAnother} disabled={!canQueueNow} />
                         )}
                       </>
                     ) : choosing ? null : (
