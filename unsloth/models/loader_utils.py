@@ -6271,7 +6271,6 @@ def _accelerate_offload_hook(module):
 
 
 def _offload_store(hook):
-    """accelerate's store of offloaded tensors, and the prefix of this layer's names in it."""
     store, prefix = hook.weights_map, ""
     while hasattr(store, "prefix") and hasattr(store, "dataset"):
         store, prefix = store.dataset, store.prefix + prefix
@@ -6279,8 +6278,7 @@ def _offload_store(hook):
 
 
 def _read_packed_layers_in_their_own_dtype(model):
-    """Some Transformers 5 releases have accelerate cast every tensor on disk to the dtype of the model. A packed layer
-    does not survive that: its scale becomes infinite in fp16, which makes the whole layer zero."""
+    """Accelerate in some Transformers 5 releases casts on-disk tensors to model dtype; fp16 overflows packed scales."""
     for module in model.modules():
         hook = _accelerate_offload_hook(module) if _is_compressed(module) else None
         if hook is None:

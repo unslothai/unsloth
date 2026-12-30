@@ -267,7 +267,6 @@ def test_an_offloaded_packed_mxfp4_layer_stays_packed(wrapped):
 def test_an_nvfp4_layer_on_disk_keeps_its_small_weights(tmp_path, monkeypatch, dtype):
     if int(transformers.__version__.split(".")[0]) < 5:
         pytest.skip("transformers 4 cannot load a packed layer to disk")
-    # A scale above 65504: read in fp16 it was infinite, and the whole layer became zero without an error.
     monkeypatch.setitem(
         globals(), "nvfp4_tensors", lambda weight, _real = nvfp4_tensors: _real(weight * 0.2)
     )
