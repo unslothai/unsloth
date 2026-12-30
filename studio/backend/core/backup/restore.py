@@ -490,7 +490,7 @@ def _point_history_here(staged: Path, account_id: Optional[str]) -> None:
                 continue
             try:
                 new = str(run_as(contents.account_context(account_id), _chat_folder, thread))
-            except OSError:
+            except (OSError, ValueError):
                 continue  # The file restore will report the unavailable destination.
             if new == old or any(
                 conn.execute(f"SELECT 1 FROM {table} WHERE workdir=?", (new,)).fetchone()

@@ -1633,6 +1633,27 @@ def test_restored_history_is_per_account_even_for_the_same_chat_id(root, tmp_pat
             assert conn.execute("SELECT workdir FROM checkpoints").fetchall() == [(str(target),)]
 
 
+@pytest.mark.skipif(os.name == "nt", reason = "Creating a symlink needs extra rights on Windows")
+def test_an_account_folder_linked_elsewhere_does_not_stop_the_restore(root, tmp_path, monkeypatch):
+    alice = _account("alice")
+    account = contents.account_prefix(alice.account_id)
+    _tracked_creation(root / account, run_as(alice, _chat_makes, "chat", {}))
+    _setting("saved")
+    made = _back_up(root)
+    home = _other_computer(tmp_path, monkeypatch)
+    monkeypatch.setattr(contents, "managed_account_ids", lambda: [alice.account_id])
+    _setting("before")
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (home / account).mkdir(parents = True, exist_ok = True)
+    (home / account / "sandbox").symlink_to(outside)
+    restore.stage(made)
+    result = _restart()
+    assert result["ok"] and "Some chat files" in result["warning"]
+    assert _setting() == "saved"
+    assert not list(outside.iterdir())
+
+
 def test_a_restore_only_adds_files_to_a_chats_folder(root):
     folder = _chat_makes("chat", {"app/page.html": b"old", "gone.txt": b"gone", "out/x": b"x"})
     outside = root.parent / "outside"
