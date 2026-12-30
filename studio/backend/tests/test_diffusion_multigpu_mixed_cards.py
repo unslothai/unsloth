@@ -86,7 +86,6 @@ def test_identical_and_upward_pairs_decide_as_main(monkeypatch):
 
 @pytest.mark.parametrize("triton_off", [None, "off here"])
 def test_the_vae_stays_off_a_helper_that_triton_cannot_serve(monkeypatch, triton_off):
-    """RTX 20 with a GTX 10 beside it: the fused VAE kernels are chosen for the RTX 20."""
     from core import _triton_guard
 
     monkeypatch.setattr(_triton_guard, "triton_off_reason", lambda: triton_off)

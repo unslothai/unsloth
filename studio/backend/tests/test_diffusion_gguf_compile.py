@@ -88,22 +88,18 @@ def _no_triton_error(name):
 
 @pytest.mark.parametrize("name", ["GPUTooOldForTriton", "TritonMissing"])
 def test_a_gguf_layer_runs_eager_where_triton_cannot(monkeypatch, name):
-    """torch passes both errors on unwrapped, from the first picture on a GTX 10."""
     from core.inference import diffusion_gguf_exact as ex
 
     error = _no_triton_error(name)
     qtype = gguf_utils.gguf.GGMLQuantizationType.Q4_K
     raw = torch.randint(0, 200, (4, 144), dtype = torch.uint8, generator = torch.manual_seed(0))
-    raw[:, :4] = torch.tensor(
-        [0, 60, 0, 60], dtype = torch.uint8
-    )  # both fp16 scales of the block: 1.0
+    raw[:, :4] = torch.tensor([0, 60, 0, 60], dtype = torch.uint8)
     layer = gguf_utils.GGUFLinear(256, 4, bias = False, compute_dtype = torch.float16)
     layer.weight = gguf_utils.GGUFParameter(raw, quant_type = qtype)
     x = torch.ones(2, 256, dtype = torch.float16) / 1024
     want = layer(x)
     assert torch.isfinite(want).all() and want.abs().max() > 0
 
-    # The first install imports unsloth_zoo, which itself uses torch.compile.
     gc.install_compiled_dequant()
     gc.uninstall_all()
     calls = []
@@ -129,7 +125,6 @@ def test_a_gguf_layer_runs_eager_where_triton_cannot(monkeypatch, name):
 
 @pytest.mark.parametrize("name", ["GPUTooOldForTriton", "TritonMissing"])
 def test_every_compile_guard_knows_that_triton_cannot_run(name):
-    """The picture, video, VAE and training guards all ask this one function."""
     from core.inference import diffusion_speed
     assert diffusion_speed.is_compile_failure(_no_triton_error(name))
 

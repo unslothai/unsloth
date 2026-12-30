@@ -74,7 +74,6 @@ def note_refusal(exc: BaseException) -> bool:
 
 
 def card_below_triton(index: int | None = None) -> str | None:
-    """Why neither Triton nor torch.compile has code for this NVIDIA card, or None."""
     try:
         import torch  # noqa: PLC0415
 
@@ -84,7 +83,7 @@ def card_below_triton(index: int | None = None) -> str | None:
         if (major, minor) >= TRITON_MIN_CAPABILITY:
             return None
         name = torch.cuda.get_device_name(index)
-    except Exception:  # noqa: BLE001 - an unread card keeps today's path
+    except Exception:  # noqa: BLE001
         return None
     lowest = ".".join(map(str, TRITON_MIN_CAPABILITY))
     return f"{name} has compute capability {major}.{minor}, and Triton needs {lowest} or newer"
@@ -96,7 +95,7 @@ def _off_for_the_card(
     media: str | None = None,
     replaces: bool = False,
 ) -> bool:
-    """Most Triton kernels ask for Triton, not for the card, so a load on an old card switches it off for all."""
+    """Triton kernels ask whether Triton exists, not which card, so an old card switches it off for all."""
     global _CHECKED
     import torch  # noqa: PLC0415
 
@@ -143,7 +142,6 @@ def _refuse_beside_a_model_on_triton(too_old: str, media: str) -> None:
 
 
 def card_after_unload(log: logging.Logger, ordinal: int | None, media: str) -> None:
-    """The second half of ``replaces``: the old model is gone, so nothing uses Triton any more."""
     if _CHECKED:
         ensure_triton_builds(log, ordinal, media)
 
@@ -293,7 +291,7 @@ def precision_blocked_reason() -> str | None:
 def _hide_mslk(saved: dict) -> None:
     """mslk imports Triton at the top, and importing torchao (so every pipeline) or xformers imports mslk."""
     if "mslk" in sys.modules and "torchao" in sys.modules:
-        return  # both hold what they need already
+        return
     saved.update({n: m for n, m in sys.modules.items() if n == "mslk" or n.startswith("mslk.")})
     for name in ("mslk", *(n for n in saved if n.startswith("mslk."))):
         sys.modules[name] = None  # type: ignore[assignment]
@@ -381,10 +379,7 @@ def ensure_triton_builds(
     media: str | None = None,
     replaces: bool = False,
 ) -> bool:
-    """Call before a load uses the GPU; False means Triton is off until Studio restarts.
-
-    ``replaces``: the model this load unloads may render until then, so an old card waits for card_after_unload.
-    """
+    """``replaces``: the model this load unloads may still render, so an old card waits for card_after_unload."""
     global _CHECKED
     log = log or logger
     if _OFF_REASON is not None:
