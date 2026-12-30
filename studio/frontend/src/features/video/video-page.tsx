@@ -1340,7 +1340,6 @@ function VideoGenerator({
     setPendingLoad(hold);
     return hold;
   }, []);
-  // Only its own hold: a newer load has replaced it otherwise.
   const releaseLoad = useCallback((hold: LoadHold | undefined) => setPendingLoad((cur) => (cur === hold ? null : cur)), []);
   const revertPick = useCallback((r: PickRevert) => {
     setQuant(r.prev);
