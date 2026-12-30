@@ -72,7 +72,7 @@ test("a DataFrame leaves the text and sits beside the files", () => {
   assert.deepEqual(extractCreatedFiles(`ok${line(table)}\n__FOLDER__:2${files}${images}`), {
     text: `ok${images}`, files: [{ name: "a.png", size: 1 }], folder: 2, table,
   });
-  for (const bad of [{ ...table, rows: [["300"]] }, { ...table, shape: [0, 3] }, { ...table, columns: [1, 2] }, null, {}])
+  for (const bad of [{ ...table, rows: [["300"]] }, { ...table, shape: [0, 3] }, { ...table, index: Array(51).fill(""), rows: [Array(53).fill("")] }, { ...table, columns: [1, 2] }, null, {}])
     assert.deepEqual(extractCreatedFiles(`ok${line(bad)}`), { text: `ok${line(bad)}`, files: [] });
   assert.equal(extractCreatedFiles("ok\n__TABLE__:{").text, "ok\n__TABLE__:{");
 });

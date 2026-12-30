@@ -252,6 +252,15 @@ def test_a_table_goes_before_the_files_and_none_reach_the_model(run):
     assert strip_result_for_model(result, "python").split() == ["x", "0", "1"]
 
 
+def test_a_note_in_the_text_is_not_hidden_by_a_table(run, frame, monkeypatch):
+    broken = FRAME + "with open('b.py', 'w') as f: f.write('x = (')\npd.DataFrame([1])"
+    result = run(broken, session_id = "frames", timeout = 120)
+    assert "syntax error" in result and tools.TABLE_SENTINEL not in result
+    monkeypatch.setattr(tools, "_missing_path_hint", lambda *_a, **_k: "\nHint: look here")
+    text, table = frame("pd.DataFrame([1])")
+    assert "look here" in text and table is None
+
+
 @pytest.mark.parametrize(
     "payload", [b"", b"{", b"NaN", b"[" * 200_000, b"0" * 250_001, b'{"a": NaN}'], ids = range(6)
 )

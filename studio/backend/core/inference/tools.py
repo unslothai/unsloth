@@ -27912,7 +27912,7 @@ def _python_exec(
             f.write(code)
             f.flush()
             written = os.fstat(f.fileno())
-        shows_value, table = _ends_with_a_value(code), ""
+        shows_value, shown, table = _ends_with_a_value(code), "", ""
         runner = (_LAST_VALUE_RUNNER,) if shows_value else ()
 
         # Managed accounts keep their outer boundary (some confinement objects are placeholders).
@@ -28065,6 +28065,9 @@ def _python_exec(
         hint = _missing_path_hint(result, workdir, full_access = disable_sandbox)
         if proc.returncode != 0:
             hint += add_what_a_run_lacked(result, cancel_event)
+        # The table is drawn instead of the text, so a note in the text rules it out.
+        if hint or result != shown:
+            table = ""
         # Before the fit: defusing inserts characters, growing the result after measurement.
         result = _defuse_sentinels(result)
         result = (
@@ -28084,7 +28087,8 @@ def _python_exec(
         # Without an id every first turn shares `_default`, so a card would serve another chat's file.
         if session_id:
             files = _created_file_sentinels(workdir, _before, _scratch_name, call_token)
-            result = _with_changed_files(result + table, files, workdir)
+            changed = _with_changed_files(result, files, workdir)
+            result = result + table + files if changed == result + files else changed
 
         _forget_sandbox_capability_if_the_backend_failed(prepared, result)
         return result

@@ -7,7 +7,7 @@ import type { TablePreview } from "./sandbox-files";
 
 const CELL = "border-b border-border/60 px-2 py-1 whitespace-pre";
 
-export const ToolTable = memo(({ table }: { table: TablePreview }) => {
+export const ToolTable = memo(({ table, onShowText }: { table: TablePreview; onShowText: () => void }) => {
   const { shape, index, columns, dtypes, rows } = table;
   const side = (at: number) =>
     /^(u?int|float|complex|decimal)/i.test(dtypes[at - index.length] ?? "") ? "text-right" : "text-left";
@@ -53,6 +53,13 @@ export const ToolTable = memo(({ table }: { table: TablePreview }) => {
         {cut
           ? `Showing ${rows.length.toLocaleString()} of ${shape[0].toLocaleString()} rows, ${columns.length} of ${shape[1].toLocaleString()} columns`
           : `${shape[0].toLocaleString()} rows × ${shape[1].toLocaleString()} columns`}
+        <button
+          type="button"
+          onClick={onShowText}
+          className="ml-2 rounded-full px-1.5 py-0.5 transition-colors hover:bg-muted hover:text-foreground"
+        >
+          Show text
+        </button>
       </p>
     </div>
   );

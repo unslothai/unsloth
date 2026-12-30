@@ -32,7 +32,7 @@ import { urlToBlob } from "@/lib/native-files";
 import { cn } from "@/lib/utils";
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { useAuiState, useToolArgsStatus } from "@assistant-ui/react";
-import { type RefObject, memo, useEffect, useMemo, useRef } from "react";
+import { type RefObject, memo, useEffect, useMemo, useRef, useState } from "react";
 import { loadSandboxFile } from "./link-context-menu";
 import { pythonToolImagePath } from "./python-tool-image-path";
 import { temporaryChatOf } from "./session-images";
@@ -268,6 +268,7 @@ const PythonToolUIImpl: ToolCallMessagePartComponent = ({
   }
   const sessionId = useSideSession(ranIn);
 
+  const [asText, setAsText] = useState(false);
   const fullOutput = useToolOutput("toolFullOutput", toolCallId);
   const displayOutput = useMemo(
     () => preferSanitizedFullToolOutput(fullOutput, output),
@@ -342,8 +343,8 @@ const PythonToolUIImpl: ToolCallMessagePartComponent = ({
                 </span>
                 <CopyBtn text={displayOutput} />
               </div>
-              {table ? (
-                <ToolTable table={table} />
+              {table && !asText ? (
+                <ToolTable table={table} onShowText={() => setAsText(true)} />
               ) : (
                 <ToolResultOutput text={displayOutput} />
               )}

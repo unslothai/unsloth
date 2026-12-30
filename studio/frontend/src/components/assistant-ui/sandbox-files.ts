@@ -70,6 +70,7 @@ export function isTablePreview(value: unknown): value is TablePreview {
     shape.length === 2 &&
     shape.every((count) => Number.isSafeInteger(count) && count >= 0) &&
     strings(index) &&
+    index.length <= 50 &&
     strings(columns) &&
     strings(dtypes) &&
     dtypes.length === columns.length &&
