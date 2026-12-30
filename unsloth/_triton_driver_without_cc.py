@@ -16,7 +16,18 @@ __all__ = ["serve_without_compiler"]
 _MARK = "_unsloth_without_cc"
 _CLUSTER, _SPREAD, _PDL, _COOPERATIVE, _SHARED_MODE = 4, 5, 6, 2, 18  # CUlaunchAttribute ids
 ARG_CONSTEXPR, ARG_KERNEL, ARG_TUPLE = 0, 1, 2
-_INTS = {"i8": "b", "i16": "h", "i1": "i", "i32": "i", "i64": "q", "u8": "B", "u16": "H", "u1": "I", "u32": "I", "u64": "Q"}
+_INTS = {
+    "i8": "b",
+    "i16": "h",
+    "i1": "i",
+    "i32": "i",
+    "i64": "q",
+    "u8": "B",
+    "u16": "H",
+    "u1": "I",
+    "u32": "I",
+    "u64": "Q",
+}
 _FLOATS = {"fp16": "e", "fp32": "f", "f32": "f", "fp64": "d"}
 _MAP_BYTES = 128  # CUtensorMap
 
@@ -87,7 +98,9 @@ def load_binary(name, data, shared, device):
     _check(cuda.cuModuleGetFunction(ctypes.byref(function), module, name.encode()))
     registers, local, threads = (_function_attribute(function, a) for a in (4, 3, 0))
     optin = _device_attribute(device, 97)
-    if shared > 49152 and optin > 49152 and cuda.cuFuncSetAttribute(function, 17, 3):  # no oversized shared memory
+    if (
+        shared > 49152 and optin > 49152 and cuda.cuFuncSetAttribute(function, 17, 3)
+    ):  # no oversized shared memory
         _check(cuda.cuFuncSetCacheConfig(function, 1))
         _check(cuda.cuFuncSetAttribute(function, 8, optin - _function_attribute(function, 1)))
     return module.value, function.value, registers, local // 4, threads
@@ -107,7 +120,7 @@ def get_device_properties(device):
         "max_shared_mem": _device_attribute(device, 150 if capability == (10, 7) else 97),
         "max_num_regs": _device_attribute(device, 12),
         "multiprocessor_count": _device_attribute(device, 16),
-        "warp_size": _device_attribute(device, 10),
+        "warpSize": _device_attribute(device, 10),
         "sm_clock_rate": _device_attribute(device, 13),
         "mem_clock_rate": _device_attribute(device, 36),
         "mem_bus_width": _device_attribute(device, 37),
@@ -145,7 +158,11 @@ def occupancy_max_active_clusters(function, shared, cluster):
     attribute = _Attribute(_CLUSTER, 0, (cluster, 1, 1))
     config = _Config((cluster, 1, 1), (128, 1, 1), shared, None, ctypes.pointer(attribute), 1)
     _check(cuda.cuFuncSetAttribute(function, 14, 1))
-    _check(cuda.cuOccupancyMaxActiveClusters(ctypes.byref(most), ctypes.c_void_p(function), ctypes.byref(config)))
+    _check(
+        cuda.cuOccupancyMaxActiveClusters(
+            ctypes.byref(most), ctypes.c_void_p(function), ctypes.byref(config)
+        )
+    )
     return most.value
 
 
@@ -168,7 +185,9 @@ class PyCUtensorMap:
         self.data = bytes(_MAP_BYTES)
 
 
-def fill_tma_descriptor_tiled(address, swizzle, elem_size, elem_type, block, shape, strides, padding):
+def fill_tma_descriptor_tiled(
+    address, swizzle, elem_size, elem_type, block, shape, strides, padding
+):
     rank = len(block)
     if rank != len(shape) or rank != len(strides):
         raise RuntimeError("Rank mismatch")
@@ -201,7 +220,11 @@ def fill_tma_descriptor_im2col(*_):
 class PyKernelArg:
     __slots__ = ("nested_tuple", "type")
 
-    def __init__(self, nested_tuple, type = 0):
+    def __init__(
+        self,
+        nested_tuple,
+        type = 0,
+    ):
         self.nested_tuple, self.type = nested_tuple, type
 
 
@@ -320,21 +343,29 @@ def launch(
     try:
         signature.packer.pack_into(raw, shift, *flat, *tail)
     except (struct.error, OverflowError):
-        flat = [v if k in ("P", "bf16", "map") else _wrap(k, v) for k, v in zip(signature.kinds, flat)]
+        flat = [
+            v if k in ("P", "bf16", "map") else _wrap(k, v) for k, v in zip(signature.kinds, flat)
+        ]
         signature.packer.pack_into(raw, shift, *flat, *tail)
     warps, ctas, shared = kernel
     if x * y * z > 0:
         if ctas == 1 and not pdl and not cooperative and shared <= 228 * 1024:
-            code = _cuda().cuLaunchKernel(function, x, y, z, 32 * warps, 1, 1, shared, stream, params, None)
+            code = _cuda().cuLaunchKernel(
+                function, x, y, z, 32 * warps, 1, 1, shared, stream, params, None
+            )
         else:
-            code = _launch_with_attributes(x, y, z, stream, function, cooperative, pdl, warps, ctas, shared, params)
+            code = _launch_with_attributes(
+                x, y, z, stream, function, cooperative, pdl, warps, ctas, shared, params
+            )
         _check(code)
     signature.free.append(held)
     if leave is not None:
         leave(metadata)
 
 
-def _launch_with_attributes(x, y, z, stream, function, cooperative, pdl, warps, ctas, shared, params):
+def _launch_with_attributes(
+    x, y, z, stream, function, cooperative, pdl, warps, ctas, shared, params
+):
     wanted = []
     if shared > 228 * 1024:
         wanted.append((_SHARED_MODE, (3,)))
@@ -383,7 +414,12 @@ def serve_without_compiler():
         try:
             return original(*args, **kwargs)
         except (OSError, RuntimeError, subprocess.CalledProcessError):
-            name = kwargs.get("name", args[2 if entry == "_compile_so" and len(args) > 2 else 1] if len(args) > 1 else None)
+            name = kwargs.get(
+                "name",
+                args[2 if entry == "_compile_so" and len(args) > 2 else 1]
+                if len(args) > 1
+                else None,
+            )
             if name != "cuda_utils" or not kwargs.get("load_module", True):
                 raise
             return _module()
