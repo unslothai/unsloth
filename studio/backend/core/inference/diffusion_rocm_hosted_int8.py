@@ -184,16 +184,25 @@ def _automatic_load_reads_hosted_int8(fam: Any, scheme: Optional[str]) -> bool:
     ):
         return False
     from .diffusion_device import resolve_diffusion_device_target
-    from .diffusion_rocm_compile import rocm_block_compile_known
-    from .diffusion_transformer_quant import dense_transformer_supported, rdna_auto_w8a8_row
+    from .diffusion_speed import compile_eligible
+    from .diffusion_transformer_quant import (
+        RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY,
+        dense_transformer_supported,
+        rdna_auto_w8a8_row,
+    )
 
+    if (
+        fam.name not in RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY
+        and not rocm_image_hosted_int8_auto_enabled()
+    ):
+        return False
     target = resolve_diffusion_device_target()
     return (
         getattr(target, "device", None) == "cuda"
         and not dense_transformer_supported(target)
         and _target_arch_measured(target, fam.name)
         and rdna_auto_w8a8_row(target, fam.name) is not None
-        and rocm_block_compile_known(getattr(target, "ordinal", None)) is not False
+        and compile_eligible(target, is_gguf = False, family = fam, probe = False)
     )
 
 
