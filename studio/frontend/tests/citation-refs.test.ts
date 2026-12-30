@@ -259,6 +259,18 @@ test("a single price needs support from the sentence shown on hover", () => {
   assert.equal(addMissingCitations(both, [{ number: 1, text: spring }]), both + " [1]");
 });
 
+test("a matching price cannot outweigh a better match for the plan", () => {
+  const basic = "Basic costs $45 per month.";
+  const family = "Family costs $45 per month.";
+  const old = basic.replace("$45", "$25");
+  for (const text of [old + " " + family, family + " " + old]) {
+    const wrong = { number: 1, text };
+    assert.equal(addMissingCitations(basic, [wrong]), basic);
+    assert.equal(addMissingCitations(basic, [wrong, { number: 2, text: basic }]), basic + " [2]");
+    assert.equal(addMissingCitations(family, [wrong]), family + " [1]");
+  }
+});
+
 test("a number that names the subject keeps its citation when the supporting sentence has no number", () => {
   for (const [claim, text] of [
     ["Qwen3 supports tool calling and long context windows.", "Qwen3 is a model family. It supports tool calling and long context windows."],
