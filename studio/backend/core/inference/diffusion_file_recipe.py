@@ -161,19 +161,21 @@ def apply_file_recipe(
 _RELEASED_OWNERS = frozenset({"unsloth"})
 _PACKAGING = re.compile(
     r"(?<![a-z0-9])(?:"
-    r"(?:ud[-_])?i?q\d+(?:[-_](?:k|xxs|xs|s|m|l|xl|nl|cr|[0-9]))*|"
+    r"(?:ud[-_])?[it]?q\d+(?:[-_](?:k|xxs|xs|s|m|l|xl|nl|cr|[0-9]))*|"
     r"b?f16|f32|fp(?:4|8|16|32)|int[48]|nvfp4|mxfp4|\d+(?:\.\d+)?bpw|\d{5}-of-\d{5}"
     r")(?![a-z0-9])"
 )
 _NEUTRAL_WORDS = frozenset(
     # "base" is safe here: transformer_variant_differs_from_base tells a base model from its distilled one.
-    "base gguf ggufs diffusion model models transformer unet dit imatrix quant quants quantized sd sdcpp cpp".split()
+    "base gguf ggufs diffusion model models transformer unet dit imatrix quant quants quantized sd sdcpp cpp comfy comfyui".split()
 )
+# A base with one of these in its name is not the family's plain model: the file must say it too.
+_VARIANT_WORDS = frozenset("base flash hd sft turbo".split())
 
 
 def _name_words(name: str) -> frozenset[str]:
     text = re.sub(r"\.(?:gguf|safetensors)$", "", (name or "").lower())
-    return frozenset(re.findall(r"[a-z]+|\d+", _PACKAGING.sub(" ", text))) - _NEUTRAL_WORDS
+    return frozenset(re.findall(r"[a-z]+|\d+", _PACKAGING.sub(" ", text)))
 
 
 def gguf_is_released_model(
@@ -185,12 +187,17 @@ def gguf_is_released_model(
     if not gguf_filename or not base:
         return False
     owner, _, leaf = base.lower().rpartition("/")
-    spellings = [_name_words(n) for n in (leaf, fam.name, *getattr(fam, "aliases", ()))]
-    known = frozenset().union(*spellings)
+    base_words = _name_words(leaf)
+    spellings = [
+        words - _NEUTRAL_WORDS
+        for words in (base_words, *map(_name_words, (fam.name, *getattr(fam, "aliases", ()))))
+    ]
+    known = _NEUTRAL_WORDS.union(*spellings)
 
     def named(words: frozenset[str]) -> bool:
         return any(spelling and spelling <= words for spelling in spellings)
 
+    released = False
     names = [gguf_filename.replace("\\", "/")]
     for identifier in identifiers:
         if not identifier or canonical_base(identifier) == base:
@@ -203,8 +210,7 @@ def gguf_is_released_model(
                 names.append(folder)
             continue
         own, _, repo = text.partition("/")
-        if own.lower() in (_RELEASED_OWNERS | {owner}):
-            return True
+        released = released or own.lower() in (_RELEASED_OWNERS | {owner})
         names.append(repo or own)
     words = [
         _name_words(part)
@@ -212,4 +218,6 @@ def gguf_is_released_model(
         for part in name.split("/")
         if part and not _CONTAINER_SEGMENT.match(part)
     ]
-    return all(w <= known for w in words) and any(named(w) for w in words)
+    if not (base_words & _VARIANT_WORDS) <= frozenset().union(*words):
+        return False
+    return released or (all(w <= known for w in words) and any(named(w) for w in words))

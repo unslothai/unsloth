@@ -237,6 +237,9 @@ qwen-image Qwen/Qwen-Image QuantStack/Qwen-Image-GGUF Qwen_Image-Q2_K.gguf
 qwen-image Qwen/Qwen-Image-2512 byteshape/Qwen-Image-2512-GGUF Qwen-Image-2512-Q3_K_M-3.46bpw.gguf
 qwen-image-edit Qwen/Qwen-Image-Edit-2511 w3ss/Qwen-Image-Edit-2511-GGUF qwen-image-edit-2511-Q8_0.gguf
 qwen-image-2.1 Qwen/Qwen-Image-2.1 leejet/Qwen-Image-2.1-GGUF qwen_image_2.1-Q2_K.gguf
+qwen-image-2.1 Qwen/Qwen-Image-2.1 vantagewithai/Qwen-Image-2.1-ComfyUI-GGUF qwen_image_2.1-Q3_K_M.gguf
+qwen-image-2.1 Qwen/Qwen-Image-2.1-Turbo unsloth/Qwen-Image-2.1-Turbo-GGUF qwen-image-2.1-turbo-Q4_K_M.gguf
+moss-image OpenMOSS-Team/MOSS-Image-Base PALLER-NOVUS/MOSS-Image-GGUF MOSS-Image-BASE-TQ1_0.gguf
 krea-2 krea/Krea-2-Turbo realrebelai/KREA-2_GGUFs TURBO/Krea-2-Turbo-Q8_0.gguf
 krea-2 krea/Krea-2-Turbo vantagewithai/Krea-2-Turbo-GGUF krea2_turbo-Q2_K.gguf
 chroma lodestones/Chroma1-HD silveroxides/Chroma1-HD-GGUF Chroma1-HD-Q8_0.gguf
@@ -245,6 +248,7 @@ z-image Tongyi-MAI/Z-Image-Turbo /home/me/models z-image-turbo-Q4_K_M.gguf
 z-image Tongyi-MAI/Z-Image-Turbo C:\Users\me\Downloads z-image-turbo-Q4_K_M.gguf
 z-image Tongyi-MAI/Z-Image-Turbo /home/me/.cache/huggingface/hub/models--leejet--Z-Image-Turbo-GGUF/snapshots/abc z_image_turbo-Q4_K.gguf
 """
+# The last rows are released models too, but not the one the base repo holds.
 _FINE_TUNED_GGUFS = r"""
 z-image Tongyi-MAI/Z-Image RunDiffusion/Juggernaut-Z-Image Juggernaut_Z_V1_by_RunDiffusion_q4_k_m-002.gguf
 z-image Tongyi-MAI/Z-Image SeeSee21/Z-Anime gguf/z-anime-base-q4_k_s.gguf
@@ -261,6 +265,9 @@ z-image Tongyi-MAI/Z-Image-Turbo /home/me/models m.gguf
 qwen-image-2.1 Qwen/Qwen-Image-2.1 /home/me/lm/Qwen-Image-2.1-Uncensored-GGUF qwen-image-2.1-Q4_0.gguf
 z-image Tongyi-MAI/Z-Image-Turbo /home/me/.cache/huggingface/hub/models--wikeeyang--Z-Image-Turbo-Art/snapshots/abc z-image-turbo-Q8_0.gguf
 qwen-image-2.1 Qwen/Qwen-Image-2.1 D:\ai\Qwen-Image-2.1-Uncensored qwen-image-2.1-Q4_0.gguf
+chroma lodestones/Chroma1-HD someone/Chroma1-Base-GGUF Chroma1-Base-Q8_0.gguf
+moss-image OpenMOSS-Team/MOSS-Image-SFT realrebelai/MOSS-Image_GGUFs MOSS-Image-Base-Q2_K.gguf
+flux.2-klein black-forest-labs/FLUX.2-klein-base-9B unsloth/FLUX.2-klein-9B-GGUF flux-2-klein-9b-Q8_0.gguf
 """
 
 

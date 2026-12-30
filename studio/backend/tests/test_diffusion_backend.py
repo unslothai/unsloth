@@ -6569,6 +6569,74 @@ def test_an_explicit_precision_is_refused_for_a_fine_tuned_gguf(
     assert _dense_calls(calls, backend) == []
 
 
+_TURBO = "Tongyi-MAI/Z-Image-Turbo"
+
+
+@pytest.mark.parametrize("quant", [None, "fp8"])
+@pytest.mark.parametrize(
+    "pick, hosted",
+    [
+        (dict(repo_id = "leejet/Z-Image-Turbo-GGUF", gguf_filename = "z_image_turbo-Q4_K.gguf"), True),
+        (dict(repo_id = "a/Z-Image-Turbo-Art", gguf_filename = "z_image_turbo-Q4_K.gguf"), False),
+        (
+            dict(
+                repo_id = "/files",
+                display_repo_id = "a/Z-Image-Turbo-Art",
+                gguf_filename = "z_image_turbo-Q4_K.gguf",
+            ),
+            False,
+        ),
+        (
+            dict(
+                repo_id = "a/Z-Image-Turbo-Art",
+                gguf_filename = "z_image_turbo-Q4_K.gguf",
+                transformer_prequant_path = "/files/own",
+            ),
+            True,
+        ),
+    ],
+)
+def test_the_plan_counts_the_prebuilt_file_only_when_the_load_reads_it(
+    pick, hosted, quant, fake_runtime, tmp_path, monkeypatch
+):
+    _stub_hosted_prequant(monkeypatch, cached = True)
+    backend = _cuda_backend(tmp_path, monkeypatch)
+    entry = ("unsloth/Z-Image-Turbo-FP8", "z.safetensors", 7)
+    monkeypatch.setattr(backend, "_prequant_source_hub_entry", lambda *a, **k: entry)
+    fam = detect_family("z-image")
+    kwargs = {**pick, "base_repo": _TURBO, "transformer_quant": quant}
+    got = backend._dit_prequant_plan_source(fam, "gguf", None, kwargs)
+    assert got == (entry if hosted else None)
+
+
+def test_a_fixed_precision_for_a_fine_tune_is_refused_before_the_load(
+    fake_runtime, tmp_path, monkeypatch
+):
+    backend = _cuda_backend(tmp_path, monkeypatch)
+    monkeypatch.setattr(backend, "_assert_precision_for_target", lambda *a, **k: None)
+
+    def check(
+        repo,
+        quant = "fp8",
+        **kwargs,
+    ):
+        backend.assert_precision_available(
+            detect_family("z-image"),
+            model_kind = "gguf",
+            transformer_quant = quant,
+            repo_id = repo,
+            base_repo = _TURBO,
+            gguf_filename = "z_image_turbo-Q4_K.gguf",
+            **kwargs,
+        )
+
+    check("leejet/Z-Image-Turbo-GGUF")
+    check("a/Z-Image-Turbo-Art", quant = None)
+    check("a/Z-Image-Turbo-Art", transformer_prequant_path = "/files/own")
+    with pytest.raises(RuntimeError, match = "may be a fine-tune"):
+        check("a/Z-Image-Turbo-Art")
+
+
 @pytest.mark.parametrize("loras", [[("adapter", 0.0)], [("a", 0.0), ("b", 0.0)]])
 def test_all_zero_weight_loras_do_not_look_like_a_bake(loras, fake_runtime, tmp_path, monkeypatch):
     _stub_hosted_prequant(monkeypatch, cached = False)
@@ -13684,7 +13752,12 @@ def test_a_prequant_repo_missing_its_artifact_marks_the_plan_incomplete(monkeypa
         SimpleNamespace(name = "flux.2-klein"),
         "gguf",
         None,
-        {"transformer_quant": "fp8"},
+        {
+            "transformer_quant": "fp8",
+            "repo_id": "unsloth/FLUX.2-klein-4B-GGUF",
+            "gguf_filename": "flux-2-klein-4b-Q4_K_M.gguf",
+            "base_repo": "black-forest-labs/FLUX.2-klein-4B",
+        },
         failures,
     )
 
