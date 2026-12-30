@@ -234,6 +234,7 @@ function indexPassage({ number, text }: NumberedPassage): IndexedPassage {
 
 const MIN_TERMS = 3;
 const MIN_SHARE = 0.7;
+const BOUND = /[<>≤≥]|\b(?:than|at least|at most|under|over|up to|minimum|maximum)\b/iu;
 
 function numericSupport(
   passage: IndexedPassage,
@@ -243,15 +244,17 @@ function numericSupport(
 ) {
   const match = bestSentence(wanted, passage.sentences());
   if (!match || NEGATION.test(match.sentence)) return -1;
-  // An exact line inside a longer passage can be a superseded price.
+  if (!/\p{Sc}/u.test(phrase)) {
+    if (match.found.has(single) || !HAS_NUMBER.test(match.sentence)) return 0;
+    return fact(phrasing(match.sentence)) === fact(phrase) ? -1 : 0;
+  }
+  // A price can belong to another product or appear in a price history.
   if (phrasing(passage.text) === phrase) return 1;
-  // The subject and price can match even if the billing period is paraphrased.
   const amount = wanted.indexOf(single);
   if (wanted.every((term, i) => i > amount || match.found.has(term))) return 0;
 
   const pattern = fact(phrase);
-  const evidence = /^\p{L}/u.test(single) ? [match] : passage.sentences();
-  return evidence.some((other) =>
+  return passage.sentences().some((other) =>
     !other.found.has(single) && HAS_NUMBER.test(other.sentence) &&
     fact(phrasing(other.sentence)) === pattern
   ) ? -1 : 0;
@@ -277,7 +280,8 @@ function passageMatcher(
     let most = MIN_SHARE;
     const numbers = wanted.filter((term) => HAS_NUMBER.test(term));
     const negative = NEGATION.test(sentence);
-    const single = numbers.length === 1 && !negative ? numbers[0] : undefined;
+    const single = numbers.length === 1 && !negative && !BOUND.test(sentence)
+      ? numbers[0] : undefined;
     const phrase = single ? phrasing(sentence) : "";
     let support = -1;
     for (const passage of indexed) {
