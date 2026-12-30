@@ -369,6 +369,27 @@ def review_gguf(
     except Exception:  # noqa: BLE001
         shards = [path]
     contents = [c for c in (_cached(_parse, shard) for shard in shards) if c]
+    return _review(contents, repo, own_template, label or repo or os.path.basename(path))
+
+
+def review_hub_gguf(
+    repo: str,
+    hf_token = None,
+    *,
+    own_template: Optional[str] = None,
+) -> Optional[GgufReview]:
+    """Asks before a download, from the listing Studio reads anyway. The downloaded file is still checked."""
+    from hub.utils.gguf import _hub_model_info
+
+    info = getattr(_hub_model_info(repo, hf_token), "gguf", None) or {}
+    template = info.get("chat_template")
+    contents = [_Contents(((_TEMPLATE_KEY, template),))] if isinstance(template, str) else []
+    return _review(contents, repo, own_template, repo)
+
+
+def _review(
+    contents: list[_Contents], repo: Optional[str], own_template: Optional[str], label: str
+) -> Optional[GgufReview]:
     findings: list[Finding] = []
     templates = [t for c in contents for t in c.templates]
     if (own_template or "").strip():
@@ -405,7 +426,7 @@ def review_gguf(
         digest.update(part.encode("utf-8", "replace") + b"\0")
     ours = _is_unsloth_repo(repo)
     review = GgufReview(
-        label or repo or os.path.basename(path),
+        label,
         result.findings_payload(),
         digest.hexdigest(),
         result.max_severity,
