@@ -459,7 +459,11 @@ def test_unsloth_import_merges_only_new_sidebar_rows(other, monkeypatch):
     source = {
         "sections": {"s": section, "unused": section, "gone": None},
         "sectionByChatId": {
-            "pair-1": "s", "t2": "s", "f1": "gone", "empty": "unused", "t1": None,
+            "pair-1": "s",
+            "t2": "s",
+            "f1": "gone",
+            "empty": "unused",
+            "t1": None,
         },
         "sectionByProjectId": {"p1": "s"},
         "sectionByPageId": {"page": "unused"},
@@ -509,6 +513,30 @@ def test_unsloth_import_merges_only_new_sidebar_rows(other, monkeypatch):
     assert run_import(unsloth.SOURCE, home = other).new_chats == 1
     edited["sectionByChatId"][_thread(unsloth.SOURCE, "new")["id"]] = imported
     assert get_sidebar_layout() == edited
+
+
+def test_unsloth_late_compare_pane_does_not_move_its_imported_pair(other, monkeypatch):
+    from storage.sidebar_sections import get_sidebar_layout
+
+    def add_pane(tid, turns):
+        meta = {"id": tid, "title": "Compare", "modelType": tid, "pairId": "pair-1"}
+        studio_db.upsert_chat_thread({**meta, "modelId": "m", "createdAt": 30})
+        studio_db.sync_chat_messages(tid, turns)
+
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        add_pane("c1", [_msg("c1", 1, None, "user", _text("q"))])
+        add_pane("c2", [])
+    run_import(unsloth.SOURCE, home = other)
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        add_pane("c2", [_msg("c2", 1, None, "user", _text("q"))])
+        filed = {"sections": {"s": {"name": "Trip", "sort": "manual"}}}
+        studio_db.upsert_app_settings(
+            {"sidebarSections": {**filed, "sectionByChatId": {"pair-1": "s"}}}
+        )
+    assert run_import(unsloth.SOURCE, home = other).new_chats == 1
+    assert get_sidebar_layout().get("sectionByChatId", {}) == {}
 
 
 def test_unsloth_partial_import_respects_deleted_sections(other, monkeypatch):

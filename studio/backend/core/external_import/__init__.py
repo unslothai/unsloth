@@ -775,8 +775,15 @@ def _import_session(
         )
     elif not _mark_write_is_noop(stored_mark, mark):
         studio_db.record_external_import_mark(*mark)
-    if not existing and transcript.sidebar_id:
-        summary.new_chat_rows[transcript.sidebar_id] = thread.get("pairId") or thread_id
+    if not existing and (row := transcript.sidebar_id):
+        pair_id = thread.get("pairId")
+        # The other pane may have been imported, and unfiled, on an earlier run.
+        if (
+            not pair_id
+            or row in summary.new_chat_rows
+            or len(studio_db.list_chat_threads(pair_id = pair_id)) == 1
+        ):
+            summary.new_chat_rows[row] = pair_id or thread_id
     summary.new_chats += 0 if existing else 1
     summary.messages += len(pending)
     return True
