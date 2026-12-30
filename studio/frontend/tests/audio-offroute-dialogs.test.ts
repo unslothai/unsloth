@@ -9,6 +9,6 @@ import { readSrc } from "./helpers/kit.ts";
 test("the Clear all confirmation closes when the Audio page is hidden", () => {
   assert.match(
     readSrc("features/audio/transcript-gallery.tsx"),
-    /<AlertDialog open=\{active && confirmingClear\}/,
+    /<AlertDialog open=\{active && clearing !== null\}/,
   );
 });

@@ -2,7 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { RlMetricPoint, TrainingSeriesPoint } from "@/features/training";
-import { type ReactElement, Suspense, lazy, useMemo } from "react";
+import { type ReactElement, Suspense, lazy, useMemo, useState } from "react";
+import { createRowAppender } from "./charts/append-rows";
 
 const ChartsContent = lazy(() =>
   import("./charts-content").then((module) => ({
@@ -15,6 +16,22 @@ const SKELETON_KEYS = [
   "chart-skeleton-3",
   "chart-skeleton-4",
 ];
+
+const lossRows = () =>
+  createRowAppender(({ step, value }: TrainingSeriesPoint) => ({
+    step,
+    loss: value,
+  }));
+const lrRows = () =>
+  createRowAppender(({ step, value }: TrainingSeriesPoint) => ({
+    step,
+    lr: value,
+  }));
+const gradNormRows = () =>
+  createRowAppender(({ step, value }: TrainingSeriesPoint) => ({
+    step,
+    gradNorm: value,
+  }));
 
 interface ChartsSectionProps {
   isTraining: boolean;
@@ -37,26 +54,22 @@ export function ChartsSection({
   rlHistory,
 }: ChartsSectionProps): ReactElement | null {
   // One memo per history: a step redraws only charts it changes.
+  const [appendLoss] = useState(lossRows);
+  const [appendLr] = useState(lrRows);
+  const [appendGradNorm] = useState(gradNormRows);
+  const [appendEvalLoss] = useState(lossRows);
   const lossSeries = useMemo(
-    () => lossHistory.map((point) => ({ step: point.step, loss: point.value })),
-    [lossHistory],
+    () => appendLoss(lossHistory),
+    [appendLoss, lossHistory],
   );
-  const lrSeries = useMemo(
-    () => lrHistory.map((point) => ({ step: point.step, lr: point.value })),
-    [lrHistory],
-  );
+  const lrSeries = useMemo(() => appendLr(lrHistory), [appendLr, lrHistory]);
   const gradNormSeries = useMemo(
-    () =>
-      gradNormHistory.map((point) => ({
-        step: point.step,
-        gradNorm: point.value,
-      })),
-    [gradNormHistory],
+    () => appendGradNorm(gradNormHistory),
+    [appendGradNorm, gradNormHistory],
   );
   const evalLossSeries = useMemo(
-    () =>
-      evalLossHistory.map((point) => ({ step: point.step, loss: point.value })),
-    [evalLossHistory],
+    () => appendEvalLoss(evalLossHistory),
+    [appendEvalLoss, evalLossHistory],
   );
   const series = {
     lossHistory: lossSeries,

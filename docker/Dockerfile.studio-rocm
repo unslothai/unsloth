@@ -143,7 +143,12 @@ COPY studio_home.sh /usr/local/bin/unsloth-studio-home
 # kernels) into the Studio venv that the base deliberately leaves out.
 #
 # fetch+checkout FETCH_HEAD, not `clone --branch`: CI passes a commit SHA.
-RUN set -eux \
+# The uv and npm caches are BuildKit cache mounts: a rebuild after a new commit, which always misses this layer, reuses
+# ~15 GB of wheels, and neither cache lands in the image. copy: the mount is another filesystem than the venvs.
+# Only install.sh gets the mount's path; the marker it records goes back to the image's UV_CACHE_DIR.
+RUN --mount=type=cache,id=unsloth-studio-rocm-uv,target=/var/cache/unsloth-studio-uv,sharing=locked \
+    --mount=type=cache,id=unsloth-studio-rocm-npm,target=/root/.npm,sharing=locked \
+    set -eux \
  && . /etc/unsloth-rocm-build \
  && mkdir -p "${UNSLOTH_STUDIO_HOME}" \
  && git init -q "${UNSLOTH_STUDIO_HOME}/src" \
@@ -160,7 +165,10 @@ RUN set -eux \
     UNSLOTH_SKIP_WHISPER_INSTALL=1 \
     UNSLOTH_PYTHON=3.12 \
     UNSLOTH_ALLOW_CPU=1 \
+    UV_CACHE_DIR=/var/cache/unsloth-studio-uv \
+    UV_LINK_MODE=copy \
     bash install.sh --local \
+ && if [ -f "${UNSLOTH_STUDIO_HOME}/cache/uv-cache-dir" ]; then printf '%s\n' "${UV_CACHE_DIR}" > "${UNSLOTH_STUDIO_HOME}/cache/uv-cache-dir"; fi \
     # Assert the ROCm leaf, not the exact version: Studio's installer pins
     # torch>=2.11,<2.12 while the base resolves whatever the ROCm index serves
     # (2.12.1 today), so equality is unreachable here. The CUDA image can demand it

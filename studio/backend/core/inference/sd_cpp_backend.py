@@ -3833,10 +3833,16 @@ def _engine_card_free_mib(ordinal: Optional[int]) -> "tuple[Optional[int], Optio
 _CARD_TIE_MIB = 256
 
 
-def _roomier_nvidia_card(files: Any, binary: Optional[str]) -> Optional[int]:
-    """With weights in RAM the engine takes the first card, not the emptiest; another only if the first lacks room."""
+def _streamed_room_mib(files: Any) -> int:
+    """Free MiB of a card on which the text encoder, the steps and the decode all run while the weights wait in RAM."""
     from core.inference.sd_cpp_multigpu import CARD_RESERVE_MIB, DENOISE_HEADROOM_MIB, file_mib
 
+    steps = file_mib(getattr(files, "diffusion_model", None)) + DENOISE_HEADROOM_MIB
+    return CARD_RESERVE_MIB + max(steps, sd_cpp_args_mod.GPU_TE_MIN_FREE_MIB)
+
+
+def _roomier_nvidia_card(files: Any, binary: Optional[str]) -> Optional[int]:
+    """With weights in RAM the engine takes the first card, not the emptiest; another only if the first lacks room."""
     if os.environ.get("CUDA_VISIBLE_DEVICES") is not None:
         return None
     try:
@@ -3846,8 +3852,7 @@ def _roomier_nvidia_card(files: Any, binary: Optional[str]) -> Optional[int]:
         return None
     if len(free) < 2:
         return None
-    steps = file_mib(getattr(files, "diffusion_model", None)) + DENOISE_HEADROOM_MIB
-    need = CARD_RESERVE_MIB + max(steps, sd_cpp_args_mod.GPU_TE_MIN_FREE_MIB)
+    need = _streamed_room_mib(files)
     best = max(range(len(free)), key = lambda card: (free[card], -card))
     if free[0] >= need or free[best] - free[0] <= _CARD_TIE_MIB:
         return None
@@ -3897,6 +3902,42 @@ def _offload_would_exhaust_host_ram(
         dit,
     )
     return True
+
+
+# What an edit takes above the denoiser file where that is more than a new picture's room: Qwen-Image-2.1-Turbo
+# Q4_K_M (4005 MiB) edited a 1024 px picture with 10,640 MiB in use (Radeon 8060S, Windows, Vulkan).
+_EDIT_ABOVE_DENOISER_MIB = {"qwen-image-2.1": 6_635}
+
+
+def streamed_card_peak_mib(
+    files: Any,
+    memory_mode: Optional[str],
+    ordinal: Optional[int],
+    family: Optional[str] = None,
+) -> Optional[int]:
+    """What a load without PyTorch takes of a graphics card when its weights wait in RAM and pass through the card one
+    part at a time, with the text encoder and decode still on the card. None: another plan, or a GPU that shares the RAM."""
+    from core.inference.diffusion_engine_router import off_torch_sd_cpp_device
+    from core.inference.video_sd_cpp import host_device
+
+    klass = host_device()
+    if klass not in ("cuda", "vulkan") or off_torch_sd_cpp_device() is not None:
+        return None
+    binary = find_sd_server_binary() or find_sd_cpp_binary()
+    if klass == "vulkan" and (_vulkan_card_row(binary) or {"is_igpu": True}).get("is_igpu"):
+        return None
+    description = sd_cpp_listed_device(binary)[1] if klass == "vulkan" else None
+    if _memory_policy(memory_mode, True) == OFFLOAD_NONE or _offload_would_exhaust_host_ram(
+        files, klass, description, ordinal
+    ):
+        return None
+    room = _streamed_room_mib(files)
+    edit = _EDIT_ABOVE_DENOISER_MIB.get(family or "")
+    if edit is None:
+        return room
+    from core.inference.sd_cpp_multigpu import file_mib
+
+    return max(room, file_mib(getattr(files, "diffusion_model", None)) + edit)
 
 
 _VIDEO_ONLY_FIELDS = ("high_noise_diffusion_model", "embeddings_connectors", "audio_vae")
@@ -7009,6 +7050,7 @@ class SdCppDiffusionBackend:
         device_respawned = False
         device_losses = 0
         vram_restarted = False
+        chat_unloaded = False
         hires_payload: Optional[dict] = None
         hires_staged: list[Path] = []
 
@@ -7124,6 +7166,17 @@ class SdCppDiffusionBackend:
                                 state, str(exc), cancel
                             )
                             vram_restarted = server is not None
+                        # Marked first: a status poll during the unload would drop a load whose server died.
+                        if server is None and not chat_unloaded and self._begin_replacement(state):
+                            try:
+                                chat_unloaded = self._chat_made_room(str(exc), cancel)
+                                if chat_unloaded:
+                                    state = replace(state, vram_budget = None)
+                                    server = self._respawn_server(state, cancel)
+                                    slower = False
+                            finally:
+                                if server is None:
+                                    self._end_replacement(state.server)
                         if server is None:
                             raise _with_low_vram_budget_hint(state, exc)
                         old_server = state.server
@@ -7275,14 +7328,15 @@ class SdCppDiffusionBackend:
         """VK_ERROR_DEVICE_LOST needs a new device, which the running server never creates."""
         if not output_shows_vulkan_device_lost(error_text):
             return None
-        if state.server is None or cancel.is_set():
-            return None
-        if not self._begin_replacement(state):
-            return None
         logger.warning(
             "sd-server lost its Vulkan device; restarting it on the same build. Details: %s",
             error_text[:300],
         )
+        return self._respawn_server(state, cancel)
+
+    def _respawn_server(self, state: _SdState, cancel: threading.Event) -> Optional[SdCppServer]:
+        if state.server is None or cancel.is_set() or not self._begin_replacement(state):
+            return None
         state.server.stop()
         server = SdCppServer(state.server.binary)
         with self._lock:
@@ -7339,6 +7393,20 @@ class SdCppDiffusionBackend:
             extra_args = state.vram_budget_args(),
         )
         return started, offload
+
+    def _chat_made_room(self, error_text: str, cancel: threading.Event) -> bool:
+        if not _card_ran_out(error_text) or cancel.is_set():
+            return False
+        from core.inference.gpu_residency import unload_chat_for_picture
+
+        if not unload_chat_for_picture(cancel):
+            return False
+        logger.warning(
+            "The picture ran out of graphics memory beside a chat model; the chat model was unloaded and the picture "
+            "starts again. Details: %s",
+            error_text[:300],
+        )
+        return True
 
     def _ended_for_job(self, state: _SdState) -> bool:
         """Studio ended the server to stop a render: load stays, next request restarts it."""
@@ -7682,7 +7750,15 @@ class SdCppDiffusionBackend:
                                     self._state = in_ram
                             media_load_ids.forget_key("diffusion")
                             state = in_ram
-                            oneshot(offload = _offload_args(state))
+                            oneshot = functools.partial(oneshot, offload = _offload_args(state))
+                            try:
+                                oneshot()
+                            except RuntimeError as again:
+                                if not self._chat_made_room(str(again), cancel):
+                                    raise
+                                oneshot()
+                        elif self._chat_made_room(str(exc), cancel):
+                            oneshot()
                         elif not (
                             is_ggml_unsupported_op_abort(str(exc))
                             and "--clip-on-cpu" not in state.offload_flags
@@ -8127,6 +8203,9 @@ class _SdCppReplicaLane(SdCppDiffusionBackend):
         self, *_args: Any, **_kwargs: Any
     ) -> Optional[SdCppServer]:
         return None
+
+    def _chat_made_room(self, *_args: Any, **_kwargs: Any) -> bool:
+        return False
 
     def _restart_server_off_card(
         self, *_args: Any, **_kwargs: Any
