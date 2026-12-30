@@ -92,7 +92,6 @@ class PartRepos:
         *,
         media: Optional[Iterable[str]] = None,
     ) -> bool:
-        """Whether one of ``models`` is what these files are for; only ``media`` are asked what they read."""
         models = list(models)
         key, ids = assets._normalise(repo_id), _ids(models)
         if key not in self._table or key in map(assets._normalise, models):
@@ -108,7 +107,6 @@ class PartRepos:
         )
 
     def needed(self, media: Iterable[str]) -> set[str]:
-        """The repositories some model here depends on. Only media models can, and asking the others is slow."""
         asked = {*self._table, *assets._base_families(), *map(assets._normalise, media)}
         repos = [repo for key, found in self._here._repos.items() if key in asked for repo in found]
         return set(assets.required_companion_bases([SimpleNamespace(repos = repos)]))
@@ -120,7 +118,6 @@ class PartRepos:
         key = assets._normalise(repo_id)
         found = _models_of().get(key, ())
         own = self._here.files(key)
-        # LTX-2.3-FP8 can hold a whole checkpoint, which lacks nothing named here.
         whole = any(
             _is_weight(name) and "/" not in name and name not in self._table.get(key, ())
             for name in own

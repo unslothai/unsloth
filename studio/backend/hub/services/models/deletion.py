@@ -1362,7 +1362,7 @@ async def delete_model_and_its_parts_response(
                 repo_id, variant, cache_path, hf_token
             )
             parts = impact.get("own_parts") or []
-        except Exception as exc:  # noqa: BLE001 -- the model can go without them
+        except Exception as exc:  # noqa: BLE001
             logger.debug("Could not list the part repositories of %s: %s", repo_id, exc)
     result = await delete_cached_model_response(
         repo_id,

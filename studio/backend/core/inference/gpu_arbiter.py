@@ -376,7 +376,6 @@ def refuse_replacing_media(
     from core.inference.model_ids import hf_cache_repo_id
 
     def aliases(name: Optional[str]) -> set:
-        # A model and its mirror are one model: loading it by the other name replaces nothing.
         known = [alias for alias in (name, hf_cache_repo_id(name) if name else None) if alias]
         return {*known, *(canonical_base(alias) for alias in known)}
 

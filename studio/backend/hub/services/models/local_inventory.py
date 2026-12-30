@@ -2194,7 +2194,6 @@ async def list_unsloth_models_response() -> LocalModelListResponse:
 
 
 def _parts_with_their_model(models: List[LocalModelInfo]) -> List[LocalModelInfo]:
-    """A part repository is no row beside its model; alone, it says what is missing."""
     if not any(getattr(row, "_scan_holds_parts", False) for row in models):
         return models
     try:
@@ -2223,7 +2222,6 @@ def _parts_with_their_model(models: List[LocalModelInfo]) -> List[LocalModelInfo
         ]
         names = {row.model_id for row in listed}
         media = {row.model_id for row in listed if row.task in _LOADABLE_MEDIA_GGUF_TASKS}
-        # Delete finds the parts of a model here: a row that it would not name has to stay.
         needed = parts.needed(media)
         kept = []
         for row in models:
@@ -2243,7 +2241,7 @@ def _parts_with_their_model(models: List[LocalModelInfo]) -> List[LocalModelInfo
                     )
             kept.append(row)
         return kept
-    except Exception as e:  # noqa: BLE001 -- without it the rows are only less clear
+    except Exception as e:  # noqa: BLE001
         logger.warning("Could not match part repositories to their models: %s", scrub_paths(e))
         return models
 
@@ -2251,7 +2249,6 @@ def _parts_with_their_model(models: List[LocalModelInfo]) -> List[LocalModelInfo
 async def _account_local_response(response):
     models = response.models
     if _account_access().managed_account():
-        # Before the parts: a model this account may not see does not hide them.
         models = await asyncio.to_thread(_account_access().filter_model_rows, models)
     models = await asyncio.to_thread(_parts_with_their_model, models)
     return response if models is response.models else response.model_copy(update = {"models": models})

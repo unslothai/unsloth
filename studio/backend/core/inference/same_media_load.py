@@ -68,7 +68,6 @@ def _asked_settings(request: Any, model: str, video: bool) -> str:
 def _model_files(request: Any, model: str, family: Any) -> dict[str, Optional[tuple]]:
     names = [request.model_path]
     if model != request.model_path:
-        # Every copy by itself: the load may have read any of them, whatever name was picked.
         from core.inference.diffusion_families import canonical_base, mirror_repo
         official = canonical_base(request.model_path)
         names = [official, mirror_repo(official), *names]
