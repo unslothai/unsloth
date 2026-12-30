@@ -2678,7 +2678,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
     """Liveness plus launcher capability bits; host fingerprint gated on authentication.
 
     Unauthenticated callers get non-sensitive fields (service, studio_root_id,
-    chat_only, desktop_*, native_path_leases_supported) to re-adopt a sibling
+    chat_only, desktop_*, *_supported) to re-adopt a sibling
     backend and gate UI before a token exists. version / studio_version /
     device_type require authentication, including a valid desktop secret.
     """
@@ -2706,6 +2706,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
         "supports_desktop_backend_ownership": True,
         "studio_root_id": _studio_root_id(),
         "native_path_leases_supported": native_path_leases_supported(),
+        "project_folder_paths_supported": True,
         # Unauthenticated: an endpoint URL is no host fingerprint.
         **_reportable_hf_endpoints(request),
         "hub_source": _active_hub_source(),

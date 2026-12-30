@@ -5223,7 +5223,12 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                 pass
     if trainer_file == "ppo_trainer":
         try:
-            _wrap_ppo_train(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+            ppo_trainer = getattr(created_module, f"Unsloth{RLTrainer_name}")
+            _wrap_ppo_train(ppo_trainer)
+            if not getattr(ppo_trainer.train, "_unsloth_marks_models", False):
+                # PPO has its own train(), which never calls Trainer.train.
+                from ._utils import _trainer_marking_wrapper
+                ppo_trainer.train = _trainer_marking_wrapper(ppo_trainer.train, "before")
         except Exception as e:
             logger.info(f"Unsloth: Could not wrap PPO rollouts for {RLTrainer_name}: {e}")
     if trainer_file in ("distillation_trainer", "server_distillation_trainer"):

@@ -6,6 +6,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { loadedElsewhere, matchesRememberedModel } from "../src/features/images/image-model-recall.ts";
+import type { GalleryImage } from "../src/features/images/api.ts";
+import { DEFAULT_SIZE_LIMITS, fitSize, sizeLimitsFrom } from "../src/features/images/image-size.ts";
+import { promptUpsamplerCapability } from "../src/features/images/lib/prompt-enhance.ts";
+import { recipeForm } from "../src/features/images/lib/recipe-form.ts";
 import { residentReloadTarget } from "../src/features/images/lib/engine-choice.ts";
 import { restoredModelLanded } from "../src/lib/recipe-precision.ts";
 import { readSrc } from "./helpers/kit.ts";
@@ -20,10 +24,13 @@ type Model = typeof KLEIN;
 function openPage() {
   const tree = ts.createSourceFile(PAGE, readSrc(PAGE), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let write = "";
+  let keep = "";
   let seed = "";
   const visit = (node: ts.Node) => {
     if (ts.isVariableDeclaration(node) && node.name.getText(tree) === "setStatusIfNewest") {
       write = (node.initializer as ts.CallExpression).arguments[0]!.getText(tree);
+    } else if (ts.isVariableDeclaration(node) && node.name.getText(tree) === "keepRestoredOn") {
+      keep = (node.initializer as ts.CallExpression).arguments[0]!.getText(tree);
     } else if (ts.isCallExpression(node) && node.expression.getText(tree) === "useEffect" && node.getText(tree).includes("loadedElsewhere(")) {
       seed = node.arguments[0]!.getText(tree);
     }
@@ -52,12 +59,19 @@ function openPage() {
     matchesRememberedModel,
     residentReloadTarget,
     restoredModelLanded,
+    recipeForm,
+    fitSize,
+    sizeLimitsFrom,
+    promptUpsamplerCapability,
+    sameSize: () => false,
+    formSize: { current: { width: 1024, height: 1024 } },
+    prevLoraFamilyRef: { current: null },
   };
   const scope = new Proxy(page, {
     has: (target, key) => typeof key === "string" && (key in target || !(key in globalThis)),
     get: (target, key) => (typeof key === "symbol" || key in target ? target[key as string] : () => undefined),
   });
-  const { outputText } = ts.transpileModule(`return { write: ${write}, seed: ${seed} };`, {
+  const { outputText } = ts.transpileModule(`const keepRestoredOn = ${keep};\nreturn { write: ${write}, seed: ${seed} };`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   });
   const { write: accept, seed: effect } = new Function("scope", `with (scope) { ${outputText} }`)(scope);
@@ -69,6 +83,11 @@ function openPage() {
     return { steps: page.steps, guidance: page.guidance };
   };
   return { page, read, rerun: () => effect() };
+}
+
+function restored() {
+  const recipe = { model: BASE.repo_id, model_kind: "pipeline", steps: 33, guidance: 3, width: 1024, height: 1024, workflow: "txt2img" };
+  return { recipe, step: "waiting", shown: recipeForm(recipe as unknown as GalleryImage, DEFAULT_SIZE_LIMITS, null) };
 }
 
 const own = ({ steps, guidance }: Model) => ({ steps, guidance });
@@ -92,14 +111,14 @@ test("the same model read again, or loaded again elsewhere, keeps what the user 
 test("restored settings stay when their model is loaded elsewhere, and the next other model is followed again", () => {
   const { page, read } = openPage();
   read(KLEIN);
-  page.restoredRecipe.current = { recipe: { model: BASE.repo_id, model_kind: "pipeline", steps: 33, guidance: 3 }, step: "waiting" };
+  page.restoredRecipe.current = restored();
   Object.assign(page, { steps: 33, guidance: 3 });
   assert.deepEqual(read(BASE), { steps: 33, guidance: 3 });
   assert.deepEqual(read(BASE), { steps: 33, guidance: 3 });
   assert.deepEqual(read(KLEIN), own(KLEIN));
 
   const first = openPage();
-  first.page.restoredRecipe.current = page.restoredRecipe.current;
+  first.page.restoredRecipe.current = restored();
   Object.assign(first.page, { steps: 33, guidance: 3 });
   assert.deepEqual(first.read(BASE), { steps: 33, guidance: 3 });
 });
