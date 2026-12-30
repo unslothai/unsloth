@@ -143,7 +143,7 @@ import {
 } from "@/features/native-intents";
 import { useVideoStartHandoffStore, type VideoStart } from "@/stores/video-start-handoff";
 import { buildVideoTourSteps } from "./tour";
-import { guidanceNote, negativePromptHint, usesNegativePrompt } from "./guidance-notes";
+import { fixedRecipeNote, guidanceNote, negativePromptHint, usesNegativePrompt } from "./guidance-notes";
 import {
   type ConnectedVideoSettings,
   connectedPhaseLabel,
@@ -1774,7 +1774,8 @@ function VideoGenerator({
   }, [audioFlowShift, durationIntentSeconds, flowShift, fps, fpsOptions, guidance, pendingPresetFps, status?.defaults, keepsCanvas, matchedResolution, negativePrompt, sourceSized, videoSize, steps]);
   const defaultSteps = status?.defaults?.steps;
   const defaultGuidance = status?.defaults?.guidance;
-  const distilledNote = guidanceNote(defaultGuidance, guidance);
+  const fixedNote = fixedRecipeNote(status?.defaults, steps, guidance);
+  const distilledNote = fixedNote ?? guidanceNote(defaultGuidance, guidance);
   const familyDefaultFrames = status?.defaults?.num_frames;
   const defaultFlowShift = status?.defaults?.flow_shift ?? null;
   const defaultAudioFlowShift = status?.defaults?.audio_flow_shift ?? null;
@@ -4078,6 +4079,11 @@ function VideoGenerator({
       }
     };
     submittedAt.current = performance.now();
+    if (!hosted && fixedNote && defaultSteps != null && defaultGuidance != null) {
+      setSteps(defaultSteps);
+      setGuidance(defaultGuidance);
+      toast.info(fixedNote, { id: "video-fixed-recipe" });
+    }
     saveLastPrompt("video", prompt);
     if (!adding) runsStopped.current = false;
     const showRefusal = (err: unknown, taken = 0) => {
@@ -4176,6 +4182,9 @@ function VideoGenerator({
   }, [
     addMoreClip,
     connectedSettings,
+    defaultGuidance,
+    defaultSteps,
+    fixedNote,
     generating,
     heldStart,
     hosted,

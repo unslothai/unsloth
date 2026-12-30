@@ -582,6 +582,53 @@ def test_clips_render_to_mp4_with_their_frame_size_and_sound(engine):
     assert clip["has_audio"] is True and clip["steps"] == 8 and clip["guidance"] == 1.0
 
 
+def test_the_fastwan_student_takes_its_own_sampler_and_noise_levels():
+    pick = ("PatiPix/FastWan2.2-TI2V-5B-GGUF", "FastWan2.2-TI2V-5B-Q6_K.gguf")
+    cmd = _argv(pick, steps = 3, guidance = 1.0, dmd_timesteps = (1000, 757, 522))[0]
+    assert _opts(cmd, "--sampling-method", "--steps", "--cfg-scale") == ["lcm", "3", "1"]
+    assert "--scheduler" not in cmd
+    levels = [float(s) for s in _opts(cmd, "--sigmas")[0].split(",")]
+    assert levels == pytest.approx([1.0, 28 / 37, 12 / 23, 0.0])
+
+
+@pytest.mark.parametrize(
+    "pick",
+    [
+        ("Green-Sky/FastWan2.2-TI2V-5B-FullAttn-GGUF", "FastWan2.2-TI2V-5B-q6_k.gguf"),
+        ("PatiPix/FastWan2.2-TI2V-5B-GGUF", "FastWan2.2-TI2V-5B-Q6_K.gguf"),
+    ],
+)
+def test_a_fastwan_file_renders_with_its_three_trained_steps(engine, pick):
+    assert engine.load(pick)["loaded"]
+    size = dict(width = 64, height = 64, num_frames = 5)
+    for asked in ({}, dict(steps = 20, guidance = 5.0, negative_prompt = "blurry", first_frame = _png())):
+        clip = engine.backend.generate(prompt = "x", **size, **asked)
+        assert (clip["steps"], clip["guidance"], clip["applied_flow_shift"]) == (3, 1.0, None)
+        sent = engine.argv()[-1]
+        assert _opts(sent, "--sampling-method", "--steps", "--cfg-scale") == ["lcm", "3", "1"]
+        assert "--negative-prompt" not in sent and ("--init-img" in sent) is bool(asked)
+
+
+def test_a_renamed_fastwan_file_is_known_by_its_weights(engine, monkeypatch):
+    from core.inference import video_dmd
+
+    assert engine.load(WAN5B)["defaults"]["fixed_recipe"] is False
+    read = []
+    monkeypatch.setattr(
+        video_dmd,
+        "gguf_student_identifier",
+        lambda path: read.append(os.path.basename(path)) or "fastwan2.2-ti2v-5b",
+    )
+    defaults = engine.load(WAN5B)["defaults"]
+    assert read == [WAN5B[1]]
+    assert (defaults["steps"], defaults["guidance"], defaults["fixed_recipe"]) == (3, 1.0, True)
+    clip = engine.backend.generate(
+        prompt = "x", width = 64, height = 64, num_frames = 5, steps = 20, guidance = 5.0
+    )
+    assert (clip["steps"], clip["guidance"]) == (3, 1.0)
+    assert _opts(engine.argv()[-1], "--sampling-method", "--steps") == ["lcm", "3"]
+
+
 def test_the_picked_gpu_renders(engine, monkeypatch):
     from core.inference import sd_cpp_backend
 

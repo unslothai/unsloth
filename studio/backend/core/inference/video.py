@@ -1105,6 +1105,11 @@ def _h3_pdd_default_steps(fam: Any, pipe: Any, default_steps: int) -> int:
 
 
 def _generation_defaults(state: Any) -> tuple[int, float]:
+    from .video_dmd import state_dmd_timesteps
+
+    dmd_ts = state_dmd_timesteps(state)
+    if dmd_ts is not None:
+        return len(dmd_ts), 1.0
     fam = state.family
     pipe = getattr(state, "pipe", None)
     default_steps, default_guidance = default_video_generation_params(
@@ -15369,6 +15374,9 @@ class VideoBackend:
                     logger.info(
                         "video.ltx23_variant: %s (from the checkpoint's weights)", variant_id
                     )
+            if kind == "gguf" and fam.name == "wan2.2-ti2v-5b":
+                from .video_dmd import gguf_student_identifier
+                variant_id = gguf_student_identifier(checkpoint_path)
 
             if fam.name == "ltx-2":
                 from .video_ltx2 import ltx23_is_dit_or_connector_key as ltx_keys
@@ -16661,7 +16669,11 @@ class VideoBackend:
                             logger = logger,
                             key_map = _video_comfy_key_map(fam),
                         )
-                    return transformer_cls.from_single_file(str(path), **kwargs)
+                    source: Any = str(path)
+                    if kind == "gguf" and fam.name.startswith("wan"):
+                        from .video_wan_gguf import engine_converted_state
+                        source = engine_converted_state(source) or source
+                    return transformer_cls.from_single_file(source, **kwargs)
 
                 transformer = _load_expert(checkpoint_path, comfy_scan, "transformer")
                 experts: dict[str, Any] = {"transformer": transformer}
@@ -21200,17 +21212,9 @@ class VideoBackend:
             return "a background compile is pending"
         if self._inline_float_seeds(state) is not None:
             return "the compile's first clip is still seeding"
-        from .video_dmd import dmd_timesteps
+        from .video_dmd import state_dmd_timesteps
 
-        if (
-            dmd_timesteps(
-                *(
-                    getattr(state, name, None)
-                    for name in ("variant_id", "gguf_filename", "display_repo_id", "repo_id")
-                )
-            )
-            is not None
-        ):
+        if state_dmd_timesteps(state) is not None:
             return "a DMD student samples its own noise per clip"
         return None
 
@@ -21622,20 +21626,10 @@ class VideoBackend:
                 steps, guidance = _resolved_steps_guidance(state, steps, guidance)
                 if not fam.supports_cfg:
                     negative_prompt = None
-                from .video_dmd import dmd_timesteps
+                from .video_dmd import state_dmd_timesteps
 
-                dmd_ts = dmd_timesteps(
-                    state.variant_id,
-                    state.gguf_filename,
-                    state.display_repo_id,
-                    state.repo_id,
-                )
+                dmd_ts = state_dmd_timesteps(state)
                 if dmd_ts is not None:
-                    if state.engine != "diffusers":
-                        raise ValueError(
-                            "This FastWan checkpoint is a DMD few-step student, which only the Diffusers engine "
-                            "samples; load the Diffusers repo instead of a GGUF file."
-                        )
                     # DMD student: fixed steps, no CFG; other counts or scales are untrained.
                     if steps != len(dmd_ts) or guidance != 1.0:
                         logger.info(
@@ -21664,6 +21658,7 @@ class VideoBackend:
                         last_frame = last_pil,
                         conditioning = conditioning,
                         flow_shift = shift,
+                        dmd_timesteps = dmd_ts,
                         live_preview = live_preview,
                         cancel = cancel,
                     )
@@ -24496,6 +24491,8 @@ class VideoBackend:
             if ltx25_fused is not None and ltx25_fused.get("engaged"):
                 # Per request: never part of a calibration key.
                 speed_optims = [*speed_optims, "ltx25_fused_guidance"]
+        from .video_dmd import state_dmd_timesteps
+
         default_steps, default_guidance = _generation_defaults(state)
         card = state.placed_ordinal if state.placed_ordinal is not None else state.gpu_ordinal
         next_load_target = precision_target(state.device, state.dtype, card)
@@ -24596,6 +24593,7 @@ class VideoBackend:
             "defaults": {
                 "steps": default_steps,
                 "guidance": default_guidance,
+                "fixed_recipe": state_dmd_timesteps(state) is not None,
                 "from_lora": _defaults_from_lora(fam, getattr(state, "pipe", None)),
                 "num_frames": fam.default_num_frames,
                 "fps": fam.default_fps,
