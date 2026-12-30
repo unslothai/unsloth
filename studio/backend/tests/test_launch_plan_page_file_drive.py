@@ -432,7 +432,7 @@ def test_an_older_windows_leaves_the_same_free_space(monkeypatch, card_mib, free
     assert free_gb < 200 or old >= 2048
 
 
-def test_one_saved_chat_counts_the_full_sliding_window():
+def test_one_saved_chat_is_priced_as_the_server_saves_it(monkeypatch):
     from core.inference import llama_cpp as L
 
     backend = L.LlamaCppBackend()
@@ -440,8 +440,21 @@ def test_one_saved_chat_counts_the_full_sliding_window():
     shape.update(kv_key_length = 256, kv_value_length = 256, sliding_window = 512)
     for name, value in shape.items():
         setattr(backend, f"_{name}", value)
-    cmd = ["llama-server", "-c", "16384", "--parallel", "1"]
+    caps = {"found": True, "help_probe_ok": True, "ctx_checkpoints_flag": "--ctx-checkpoints"}
+    monkeypatch.setattr(
+        backend, "probe_server_capabilities", lambda binary: {**caps, "ctx_checkpoints_default": 32}
+    )
+
+    def size(*flags, env = None):
+        cmd = ["llama-server", "-c", "16384", "--parallel", "1", *flags]
+        return backend._one_saved_chat_mib(cmd, env or {})
+
+    none = size("--ctx-checkpoints", "0")
     whole_mib = backend._estimate_kv_cache_bytes(16384, "f16", swa_full = True) // 1024**2
-    assert backend._one_saved_chat_mib(cmd, {}) < whole_mib
-    assert backend._one_saved_chat_mib([*cmd, "--swa-full"], {}) >= whole_mib
-    assert backend._one_saved_chat_mib(cmd, {"LLAMA_ARG_SWA_FULL": "1"}) >= whole_mib
+    assert none < whole_mib
+    assert size("--ctx-checkpoints", "0", "--swa-full") >= whole_mib
+    assert size("--ctx-checkpoints", "0", env = {"LLAMA_ARG_SWA_FULL": "1"}) >= whole_mib
+    # Without a flag the server keeps its own default.
+    assert size() == size("--ctx-checkpoints", "32") > size("--ctx-checkpoints", "8") > none
+    assert size("--swa-checkpoints", "8") == size("--ctx-checkpoints", "8")
+    assert size(env = {"LLAMA_ARG_CTX_CHECKPOINTS": "8"}) == size("--ctx-checkpoints", "8")

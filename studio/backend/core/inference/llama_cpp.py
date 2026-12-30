@@ -39086,8 +39086,9 @@ class LlamaCppBackend:
         n_parallel = _extra_args_n_parallel(cmd, env) or 1
         if n_parallel > 1 and not _kv_unified_from_args(cmd, env = env):
             n_ctx //= n_parallel
-        raw = _last_flag_value(cmd, frozenset({"--ctx-checkpoints"}))
-        checkpoints = int(raw) if str(raw or "").isdigit() else 0
+        checkpoints = effective_ctx_checkpoints_for_caps(
+            self.probe_server_capabilities(cmd[0]), cmd, None, env = env
+        )
 
         def saved(n: int, checkpoints: int) -> int:
             return max(
