@@ -18,7 +18,6 @@ CONVERTED = "converted"
 _NOT_IN_LEAF = re.compile(r"-(?:gguf|fp8|diffusers)$", re.I)
 _EIGHT_BIT = ("int8", "fp8", "mxfp8")
 _CARDS = ("cuda", "rocm", "xpu")
-# What the screen and other programs usually hold of a card.
 _DESKTOP_MIB = 1024
 # Their 16-bit pipelines cannot be placed without a card.
 _FULL_NEEDS_A_CARD = frozenset({"minimax-h3", "minimax-h3-image"})
@@ -153,8 +152,7 @@ def _image_auto_build(model: _Model, target: Any, scheme: str) -> Optional[str]:
 
 
 def _auto_build(model: _Model, target: Any) -> Optional[str]:
-    """FAST_FP8 where Auto fetches an INT8 or FP8 model, CONVERTED where it fetches the 16-bit one and
-    turns it into 8 bits, None where it runs 16 bits. Reads recorded probes only."""
+    """FAST_FP8 if Auto fetches an 8-bit file, CONVERTED if it fetches the 16-bit one and converts it, None if it runs 16 bits. Reads recorded probes only."""
     from . import diffusion_transformer_quant as tq
 
     name = getattr(model.family, "name", None)
@@ -226,13 +224,12 @@ def _on_a_vulkan_card(model: _Model) -> bool:
 
 
 def _is_gtx_10(target: Any) -> bool:
-    """Its GGUF comes first: a GTX 1080 Ti drew Z-Image-Turbo from the Q4_K_M in 70 s, or 84 s with sd.cpp, and from the full model in 307 s."""
+    """Its GGUF comes first: a GTX 1080 Ti drew Z-Image-Turbo from the GGUF in 70 s and from the full model in 307 s."""
     from .diffusion_transformer_quant import _target_capability
     return getattr(target, "backend", None) == "cuda" and _target_capability(target) == (6, 1)
 
 
 def _on_its_card(target: Any) -> Any:
-    """Memory is read from the current card."""
     from .diffusion_device import diffusion_device_scope
     return diffusion_device_scope(target.ordinal)
 
@@ -271,7 +268,7 @@ def media_offers(target: Any, *, native_gpu: bool = False) -> list[dict]:
         except Exception:  # noqa: BLE001 -- a model without an answer keeps the list's own order
             continue
         needs_card = model.video and no_card and not (target and _on_a_vulkan_card(model))
-        # Both engines draw about as fast there: the page starts with the one that downloads far less.
+        # Both engines draw about as fast here: the page starts with the smaller download.
         weigh_engines = (
             offers[:1] == [GGUF] and not model.video and _native_gguf(model) and _is_gtx_10(target)
         )

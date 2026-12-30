@@ -29,9 +29,7 @@ export interface DownloadOffer {
   note: string;
   best: boolean;
   needsCard: boolean;
-  /** Precision Off, for the 16-bit model beside a Fast FP8 row; without one Auto runs it. */
   precision?: "none";
-  /** Both engines draw about as fast here, so the one that downloads far less starts. */
   weighEngines?: boolean;
 }
 
@@ -44,7 +42,6 @@ export interface DownloadOffersHost {
 const SMALLER = "Smaller files.";
 const SMALLER_BUT_SLOW = "Smaller files, usually slower on this card.";
 
-/** The offer to mark: the next one where the first cannot be had. */
 export function bestOffer(
   offers: readonly DownloadOffer[],
   refused: (offer: DownloadOffer) => boolean,
@@ -53,7 +50,7 @@ export function bestOffer(
   return next?.best || next?.kind === "gguf" ? next : undefined;
 }
 
-/** The rows of the window. Where the plans of Fast FP8 and of the full model fetch the same files, the PC takes the 16-bit model either way: one row. */
+/** Where Fast FP8 and the full model fetch the same files, one row remains, titled as the 16-bit model. */
 export function offerRows(
   offers: readonly DownloadOffer[],
   filesOf: (offer: DownloadOffer) => string | null,
@@ -120,7 +117,6 @@ function noteOf(
   return FULL_NOTE;
 }
 
-/** With those of a GGUF that is listed apart from its model (Wan 2.2 5B). */
 function artifactsOf(group: CatalogGroup, catalog: CatalogGroup[]): ModelArtifact[] {
   const apart = catalog.filter(
     (g) =>
@@ -155,7 +151,7 @@ export function downloadOffersFor(
     const own = listed[0].repoId.toLowerCase() === wanted && listed[0].format === "bf16" ? listed[0] : null;
     return own ?? pipeline ?? listed.find((a) => a.format === "bf16");
   };
-  // Only a pipeline is turned into 8 bits: a single file runs as it is stored, behind the GGUF.
+  // Only a pipeline is turned into 8 bits; a single file runs as stored, behind the GGUF.
   const in8Bits = model.fullIn8Bits && pipeline !== undefined;
   const order = model.fullIn8Bits && !in8Bits ? ggufFirst(model.offers, (kind) => kind === "gguf") : model.offers;
   const built = order.flatMap((kind) => {
@@ -169,7 +165,7 @@ export function downloadOffersFor(
     filename: artifact.filename,
     title: TITLES[kind],
     note: noteOf(kind, artifact, artifacts.length === 1, host, { ...model, fullIn8Bits: in8Bits }, i === 0),
-    // Where the 16-bit model runs in 16 bits nobody measured it against the GGUF, so it does not claim to be the best.
+    // A 16-bit model run in 16 bits was never measured against the GGUF, so it does not claim best.
     best: i === 0 && (kind !== "full" || in8Bits) && !model.needsCard,
     needsCard: model.needsCard,
     precision: kind === "full" && built.some((o) => o.kind === "fast_fp8") ? "none" : undefined,
@@ -186,7 +182,6 @@ export interface OfferPick {
   precision?: string | null;
 }
 
-/** Precision Off was set by hand. */
 const in16Bits = (offer: DownloadOffer): DownloadOffer =>
   offer.kind === "full" ? { ...offer, precision: "none", best: false, note: FULL_NOTE } : offer;
 

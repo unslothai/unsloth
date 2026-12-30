@@ -76,7 +76,6 @@ export function useOfferPlans(request: DownloadOffersRequest | null, known: Offe
   const gguf = answers.gguf?.offer ?? request?.offers.find((o) => o.kind === "gguf");
   const weigh = gguf?.weighEngines === true && !pickedEngine(gguf.repoId, gguf.filename);
   const otherEngine = switched ?? (weigh && nativeLeads(answers.gguf?.plan, answers.other_engine?.plan));
-  // Its size and engine show once, when both plans are there.
   const weighing =
     weigh &&
     answers.other_engine === undefined &&
@@ -93,7 +92,6 @@ export function useOfferPlans(request: DownloadOffersRequest | null, known: Offe
     setKind,
     otherEngine,
     setOtherEngine,
-    /** Set only when the engine Auto did not take was chosen. */
     engine:
       other || (offer?.weighEngines && plan?.plan.engine === "sd_cpp")
         ? (plan?.plan.engine as PickedEngine | undefined)

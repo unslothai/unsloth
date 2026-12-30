@@ -503,7 +503,6 @@ test("another build taken in the window loads with the precisions it was planned
     assert.deepEqual(shownFor("full", "none", "int8", "none"), [{ transformerQuant: "none", textEncoderQuant: "none" }]);
     assert.deepEqual(shownFor("fast_fp8", "auto", "none"), [{ transformerQuant: "auto", textEncoderQuant: "auto" }]);
     assert.deepEqual(shownFor("full", "none", "none", "none"), []);
-    // The 16-bit files that Studio turns into 8 bits keep Auto.
     assert.deepEqual(shownFor("full", "auto", "auto"), []);
   }
 });

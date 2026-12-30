@@ -9,9 +9,7 @@ export interface ModelOffers {
   offers: readonly OfferKind[];
   /** A video model on a PC without a graphics card. */
   needsCard: boolean;
-  /** Studio fetches the 16-bit model and runs it in 8 bits here. */
   fullIn8Bits: boolean;
-  /** Both engines draw about as fast here, so the one that downloads far less starts. */
   weighEngines: boolean;
 }
 
@@ -61,7 +59,6 @@ interface ModelBuilds {
   artifacts: readonly { repoId: string; format: string }[];
 }
 
-/** One group can hold several models (HiDream I1 Full, Dev, Fast), each with its own offers; one GGUF repository can serve two of them. */
 export function offersInGroup(all: MediaOffers | null | undefined, group: ModelBuilds, id: string): ModelOffers | null {
   const wanted = id.trim().toLowerCase();
   const shared = group.artifacts.some((a) => a.format === "gguf" && a.repoId.toLowerCase() === wanted);

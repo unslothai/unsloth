@@ -115,7 +115,6 @@ def test_an_rtx_card_is_offered_fast_fp8_first_then_gguf_then_the_full_model(car
 def test_only_a_build_that_fetches_8_bit_files_is_called_fast_fp8(card):
     offers = card((8, 9))
     converted = _in_8_bits(_target("cuda"))
-    # Their file belongs to another model or precision, so Auto fetches the 16-bit one.
     for model, order in {
         "qwen/qwen-image-edit-2511": [FULL, GGUF],
         "black-forest-labs/flux.2-klein-9b": [FULL, GGUF],
@@ -125,7 +124,6 @@ def test_only_a_build_that_fetches_8_bit_files_is_called_fast_fp8(card):
     }.items():
         assert offers[model] == (order, False), model
         assert model in converted, model
-    # A UNet keeps its 16 bits.
     assert offers["stabilityai/sdxl-turbo"] == ([FULL], False)
     assert "stabilityai/sdxl-turbo" not in converted
     assert "qwen/qwen-image-2.1" not in converted
@@ -171,14 +169,11 @@ def test_a_gtx_10_leads_with_the_gguf(card, h3_plans):
     weighed = {model for row in rows if row["weigh_engines"] for model in row["models"]}
     assert "tongyi-mai/z-image-turbo" in weighed
     assert not weighed & {"stabilityai/sdxl-turbo", "lightricks/ltx-2.5-diffusers"}
-    # The load takes our INT8 file of this one where the 16-bit model does not fit.
     assert offers["minimaxai/minimax-h3-image"] == ([GGUF, FAST, FULL], False)
     for clip in ("lightricks/ltx-2.5-diffusers", "minimaxai/minimax-h3"):
         assert offers[clip] == ([GGUF, FULL], False)
-    # Loading its GGUF takes too much RAM on a card that computes in float16.
     assert offers["wan-ai/wan2.2-ti2v-5b-diffusers"] == ([FULL, GGUF], False)
     assert offers["stabilityai/sdxl-turbo"] == ([FULL], False)
-    # A P100 is fast at float16, and older cards were not measured.
     for capability in ((6, 0), (5, 2)):
         assert card(capability, torch.float16)["tongyi-mai/z-image-turbo"] == ([FULL, GGUF], False)
 

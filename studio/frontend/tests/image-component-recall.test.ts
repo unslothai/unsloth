@@ -262,7 +262,6 @@ test("a Load-mode footprint plans the shown model with its own files, a Download
   assert.equal(load.cpu_offload, false);
   const download = await footprint("download");
   assert.deepEqual(download.text_encoder_file, zFiles.textEncoderFiles);
-  // A GTX 10 starts with the native engine where that downloads far less, unless a person chose the other one.
   const sizes = [
     await footprint("load"),
     await footprint("load", true),

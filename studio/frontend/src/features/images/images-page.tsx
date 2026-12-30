@@ -5247,7 +5247,6 @@ export function ImagesPage({
           },
           getInventoryVersion(),
         );
-      // As the download window starts.
       const ask = async (engine?: PickedEngine) => ({ plan: await planWith(engine) });
       const auto = await ask();
       const weigh =

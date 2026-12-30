@@ -1162,7 +1162,6 @@ function curatedPerfSuffix(
     (hit.artifact.format === "gguf" || hit.artifact.format === "bnb-4bit") &&
     (hit.group.scope === "image" || hit.group.scope === "video")
   ) {
-    // Slow is Diffusers there, which its download does not start with.
     if (hit.artifact.format === "gguf" && offersOf(mediaOffers, hit.artifact.repoId)?.offers[0] === "gguf") return null;
     return slowRowSuffix(hit.artifact, host, hit.group.artifacts.length > 1, slowRows);
   }

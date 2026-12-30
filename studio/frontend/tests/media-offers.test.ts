@@ -101,7 +101,6 @@ test("a 16-bit download that runs in 8 bits is not called Fast FP8, and stays th
   assert.deepEqual([full.title, full.best, gguf.title, gguf.best], ["Full model, 16-bit", true, "GGUF", false]);
   assert.match(full.note, /turns them into Fast FP8/);
   assert.equal(full.precision, undefined, "taking it keeps Auto");
-  // Precision Off by hand is the plain 16-bit model.
   const [byHand] = offersOfPick({ repoId: full.repoId, kind: "pipeline", precision: "none" }, IMAGE_CATALOG, on)?.offers ?? [];
   assert.deepEqual([byHand.best, byHand.precision, /Fast FP8/.test(byHand.note)], [false, "none", false]);
   assert.equal(downloadOffersFor("unsloth/Qwen-Image-2.1", IMAGE_CATALOG, RTX)[2].precision, "none");
@@ -127,7 +126,6 @@ test("the GGUF of a GTX 10 leads, is the best and is not called slow", () => {
   const name = (on: DownloadOffersHost) =>
     curatedRowLabelFor("unsloth/Qwen-Image-2.1-GGUF", IMAGE_CATALOG, on.hostClass, [], undefined, on.mediaOffers)?.name;
   assert.deepEqual([name(gtx), name(TURING)].map((n) => /Slow/.test(n ?? "")), [false, true]);
-  // Its load takes our INT8 file of some models; that build is not called the quickest there.
   const [, fast] = told("unsloth/Qwen-Image-2.1", host("accelerated", row(["gguf", "fast_fp8", "full"], QWEN)));
   assert.deepEqual([fast[0], fast[1], fast[3]], ["Fast FP8", false, "The full model in 8 bits."]);
 });
@@ -138,12 +136,10 @@ test("the next build is the best one where the first cannot be had", () => {
   const offers = downloadOffersFor("unsloth/Qwen-Image-Edit-2511", IMAGE_CATALOG, on);
   const not = (...kinds: OfferKind[]) => bestOffer(offers, (o) => kinds.includes(o.kind))?.kind;
   assert.deepEqual([not(), not("full"), not("full", "gguf")], ["full", "gguf", undefined]);
-  // Studio lists LTX-2.3 as a single file, which runs in 16 bits.
   assert.deepEqual(told("Lightricks/LTX-2.3", on, VIDEO_CATALOG).map(([title, best, , note]) => [title, best, note]), [
     ["GGUF", true, "Smaller files."],
     ["Full model, 16-bit", false, "The original weights. Needs the most memory."],
   ]);
-  // A full model that runs in 16 bits never claims it.
   const fast = downloadOffersFor("unsloth/Qwen-Image-2.1", IMAGE_CATALOG, RTX);
   assert.equal(bestOffer(fast, (o) => o.kind !== "full"), undefined);
   assert.equal(bestOffer(downloadOffersFor("MiniMaxAI/MiniMax-H3", VIDEO_CATALOG, NO_CARD), () => false), undefined);

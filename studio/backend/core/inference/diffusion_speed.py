@@ -493,7 +493,6 @@ def family_compiles_regionally(family: Any) -> bool:
     if source == "" or re.search(r"^    _repeated_blocks = \[\s*[\"']", body, re.M):
         return True
     # `import diffusers` imports torch._dynamo, so wait for the torch warm-up first.
-    # A question, not a load: the warm-ups still run after it.
     window: Any = nullcontext()
     try:
         from loggers import get_logger
