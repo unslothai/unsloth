@@ -10299,6 +10299,8 @@ export const ptBR = {
       memoryOffHint: "Ativar vale para todos os seus chats.",
       apps: "Apps e servidores MCP",
       appsHint: "Escolha o que os chats deste projeto podem usar.",
+      appsOwn: "Usar apps próprios deste projeto",
+      appsOwnHint: "Novos chats aqui começam com os apps escolhidos abaixo. Os outros chats não mudam.",
       appsNone: "Nenhum app ou servidor MCP ativado ainda.",
       useMemory: "Usar memória",
       useMemoryHint: "Os chats aqui lembram detalhes úteis para a próxima vez.",

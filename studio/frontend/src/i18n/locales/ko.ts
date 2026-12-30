@@ -10190,6 +10190,8 @@ export const ko = {
       memoryOffHint: "켜면 모든 채팅에 적용됩니다.",
       apps: "앱 및 MCP 서버",
       appsHint: "이 프로젝트의 채팅에서 사용할 항목을 선택하세요.",
+      appsOwn: "이 프로젝트 전용 앱 사용",
+      appsOwnHint: "이곳의 새 채팅은 아래에서 선택한 앱으로 시작합니다. 다른 채팅에는 영향을 주지 않습니다.",
       appsNone: "아직 켜진 앱이나 MCP 서버가 없습니다.",
       useMemory: "메모리 사용",
       useMemoryHint: "이곳의 채팅은 다음을 위해 유용한 내용을 기억합니다.",

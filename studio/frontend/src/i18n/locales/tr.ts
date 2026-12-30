@@ -10652,6 +10652,8 @@ export const tr = {
       memoryOffHint: "Açmak tüm sohbetlerinizi etkiler.",
       apps: "Uygulamalar ve MCP sunucuları",
       appsHint: "Bu projedeki sohbetlerin neleri kullanabileceğini seçin.",
+      appsOwn: "Bu projeye özel uygulamaları kullan",
+      appsOwnHint: "Buradaki yeni sohbetler aşağıda seçilen uygulamalarla başlar. Diğer sohbetler etkilenmez.",
       appsNone: "Henüz açık uygulama veya MCP sunucusu yok.",
       useMemory: "Belleği kullan",
       useMemoryHint: "Buradaki sohbetler yararlı ayrıntıları bir dahaki sefere hatırlar.",
