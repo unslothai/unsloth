@@ -13,6 +13,15 @@ import {
   fitWithinMaxSide,
 } from "../src/lib/image-fit.ts";
 
+class Reader {
+  result = "";
+  onload = () => undefined;
+  readAsDataURL(blob: { url: string }) {
+    this.result = blob.url;
+    queueMicrotask(() => this.onload());
+  }
+}
+
 test("the upload cap matches the backend decode limit", () => {
   const backend = readFileSync(
     new URL("../../backend/core/inference/diffusion.py", import.meta.url),
@@ -51,7 +60,8 @@ test("only JPEG sources are re-encoded as JPEG", () => {
 
 test("a picture for someone else is drawn again even when it fits, so its file details stay here", async () => {
   const page = globalThis as unknown as Record<string, unknown>;
-  const before = { Image: page.Image, document: page.document };
+  const before = { Image: page.Image, document: page.document, FileReader: page.FileReader };
+  page.FileReader = Reader;
   page.Image = class {
     naturalWidth = 640;
     naturalHeight = 480;
@@ -65,8 +75,8 @@ test("a picture for someone else is drawn again even when it fits, so its file d
       width: 0,
       height: 0,
       getContext: () => ({ drawImage: () => undefined }),
-      toDataURL(type: string) {
-        return `data:${type};base64,${this.width}x${this.height}`;
+      toBlob(done: (blob: object) => void, type: string) {
+        done({ url: `data:${type};base64,${this.width}x${this.height}` });
       },
     }),
   };
@@ -84,7 +94,8 @@ type Encoded = Partial<Record<"image/png" | "image/jpeg" | "image/webp", string>
 
 async function onPage(size: [number, number], encoded: Encoded, run: (filled: string[]) => Promise<void>) {
   const page = globalThis as unknown as Record<string, unknown>;
-  const before = { Image: page.Image, document: page.document };
+  const before = { Image: page.Image, document: page.document, FileReader: page.FileReader };
+  page.FileReader = Reader;
   const filled: string[] = [];
   page.Image = class {
     naturalWidth = size[0];
@@ -105,8 +116,9 @@ async function onPage(size: [number, number], encoded: Encoded, run: (filled: st
           filled.push(this.fillStyle);
         },
       }),
-      toDataURL(type: keyof Encoded) {
-        return `${encoded[type] ?? encoded["image/png"]}${this.width}x${this.height}`;
+      toBlob(done: (blob: object | null) => void, type: keyof Encoded) {
+        const start = encoded[type] ?? encoded["image/png"];
+        done(start ? { url: `${start}${this.width}x${this.height}` } : null);
       },
     }),
   };
@@ -147,6 +159,13 @@ test("a format the server cannot open is sent as PNG, every other file as it is"
       const file = `data:image/${type};base64,AAAA`;
       assert.equal(await fitImageDataUrl(file, 1024), file);
     }
+  });
+});
+
+test("a photo the browser cannot write again is sent as it is", async () => {
+  await onPage([9000, 9000], {}, async () => {
+    const photo = "data:image/jpeg;base64,AAAA";
+    assert.equal(await fitImageDataUrl(photo, 1024), photo);
   });
 });
 

@@ -465,3 +465,12 @@ test("the composer notes what a paste really inserts, and the built-in options h
   assert.ok(note < paste.indexOf("insertAtCaret(input, markdown,"));
   assert.match(MENU, /run\(o\.instruction, t\(look\?\.verb \?\? "chatExtras\.promptEnhance\.enhancing"\), true\)/);
 });
+
+test("hovering another submenu keeps a new or edited Enhance prompt option", () => {
+  const sub = MENU.slice(
+    MENU.indexOf("<DropdownMenuSub\n"),
+    MENU.indexOf("<PlusSubContent"),
+  );
+  assert.match(sub, /setExpanded\(false\)/);
+  assert.doesNotMatch(sub, /setDraft\(/);
+});

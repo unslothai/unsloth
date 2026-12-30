@@ -224,7 +224,11 @@ def test_rocm_expert_copy_kept_when_it_fits(plan):
         experts = plan["facts"][cell["model"]]["expert_bytes"]
         table = plan["facts"][cell["model"]].get("table_bytes", 0)
         prof = H.PROFILES[cell["profile"]]
-        avail = prof.get("avail_mib", H.cell_avail_gb(cell) * 1024) * (GIB // 1024)
+        room = (
+            prof.get("avail_mib", H.cell_avail_gb(cell) * 1024),
+            *prof.get("commit_mib", ())[:1],
+        )
+        avail = min(room) * (GIB // 1024)
         if experts + max(2 * GIB, experts // 16) + table + 4 * GIB <= avail:
             bad.append(
                 f"{cid}: experts {experts / GIB:.1f} GiB, {avail / GIB:.1f} GiB available, copy skipped"
@@ -542,6 +546,13 @@ def test_a_q8_0_step_for_the_windows_commit_limit_is_shown(plan):
     rows = [row for cid, row in plan["results"].items() if cid.endswith("|radeon_commit")]
     for row in rows:
         assert "524,288-token" in row["warning"] and "q8_0" in row["warning"]
+
+
+def test_a_load_mapped_for_the_windows_commit_limit_is_shown(plan):
+    rows = [row for cid, row in plan["results"].items() if cid.endswith("|commit_none")]
+    for row in rows:
+        assert row["warning"].count("so Unsloth loaded it with memory mapping instead") == 1
+        assert "none" != dict(zip(row["argv"], row["argv"][1:])).get("--load-mode")
 
 
 @pytest.mark.skipif(
