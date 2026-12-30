@@ -7165,8 +7165,8 @@ _RAG_GROUNDING_NUDGE = (
     "The user has attached documents to this conversation. Relevant "
     "passages are retrieved and provided to you automatically when there "
     "are any; base your answer on them. Right after each sentence that "
-    "uses a passage, write that passage's chunk id in square brackets, "
-    "like [3]. You can also call search_knowledge_base to look for more. "
+    "uses a passage, write the source marker with that passage's chunk id, "
+    "like 【source:3】. You can also call search_knowledge_base to look for more. "
     "Do not answer from memory when the attached documents are relevant."
 )
 
