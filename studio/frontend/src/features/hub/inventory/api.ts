@@ -212,6 +212,7 @@ export interface GgufVariantDetail {
   estimated_resident_gb?: number | null;
   /** Included in `size_bytes`; 0 when none or on an older backend. */
   lookup_table_bytes?: number;
+  task_default?: boolean;
   pending_drafter_filename?: string | null;
   pending_drafter_size_bytes?: number;
   download_remaining_bytes?: number | null;

@@ -5921,7 +5921,7 @@ class FastLlamaModel:
         )
         model.config.update({"unsloth_version": __version__})
 
-        if type(modules_to_save) is tuple:
+        if isinstance(modules_to_save, (list, tuple)):
             modules_to_save = list(modules_to_save)
 
         train_lm_head = False
@@ -6122,10 +6122,11 @@ class FastLlamaModel:
             kwargs.get("alpha_pattern"),
             use_rslora,
         )
-        if _rank_pattern:
-            kwargs["rank_pattern"] = _rank_pattern
-        if _alpha_pattern:
-            kwargs["alpha_pattern"] = _alpha_pattern
+        # Copies: PEFT adds its own entries for fused experts to them.
+        if _rank_pattern is not None:
+            kwargs["rank_pattern"] = dict(_rank_pattern)
+        if _alpha_pattern is not None:
+            kwargs["alpha_pattern"] = dict(_alpha_pattern)
 
         arguments = dict(
             r = r,
