@@ -572,6 +572,77 @@ out(polled = polled, first = asked[:1], off = guard.triton_off_reason())
     assert got["first"] == [1] and got["off"].startswith("Card 1 has compute capability 6.1")
 
 
+_BACKENDS = """
+from core.inference import diffusion, video
+images, videos = diffusion.DiffusionBackend(), video.VideoBackend()
+diffusion._diffusion_backend, video._backend = images, videos
+mine, other = (images, videos) if {backend!r} == "image" else (videos, images)
+def stop(*a, **k):
+    raise ValueError("stop here")
+diffusion.detect_family_for_pick = video._detect_load_family = stop
+def load(ordinal):
+    import threading
+    mine._loading = types.SimpleNamespace(error = None, repo_id = "new/model")
+    thread = threading.Thread(target = mine._run_load, kwargs = dict(repo_id = "new/model", gpu_ordinal = ordinal, _load_token = mine._load_token))
+    thread.start()
+    thread.join()
+    return mine._loading.error
+resident = lambda **k: types.SimpleNamespace(repo_id = "old/model", **k)
+guard.ensure_triton_builds(ordinal = 0)
+"""
+
+
+@pytest.mark.parametrize("backend", ["image", "video"])
+def test_a_failed_load_on_the_old_card_leaves_triton_to_the_model_still_loaded(backend):
+    got = _run(
+        _STUB_TRITON
+        + _CARDS.format(cards = [(8, 6), (6, 1)], hip = None)
+        + _BACKENDS.format(backend = backend)
+        + f"""
+mine._state = resident(engine = "diffusers")
+error = load(1)
+kept = [guard.triton_off_reason(), sys.modules["triton"] is stub]
+mine._state = None
+guard.card_after_unload(guard.logger, 0, {backend!r})
+newer = guard.triton_off_reason()
+guard.card_after_unload(guard.logger, 1, {backend!r})
+out(error = error, kept = kept, newer = newer, off = guard.triton_off_reason())
+"""
+    )
+    assert "stop here" in got["error"]
+    assert got["kept"] == [None, True] and got["newer"] is None
+    assert got["off"].startswith("Card 1 has compute capability 6.1")
+
+
+@pytest.mark.parametrize("backend", ["image", "video"])
+@pytest.mark.parametrize("what", ["loaded", "loading", "native", "failed"])
+def test_a_load_on_the_old_card_never_takes_triton_from_the_other_media_model(backend, what):
+    got = _run(
+        _STUB_TRITON
+        + _CARDS.format(cards = [(8, 6), (6, 1)], hip = None)
+        + _BACKENDS.format(backend = backend)
+        + f"""
+if {what!r} in ("loaded", "native"):
+    other._state = resident(engine = "sd_cpp" if {what!r} == "native" else "diffusers")
+else:
+    other._loading = resident(error = None if {what!r} == "loading" else "it failed")
+newer = load(0)
+error = load(1)
+out(newer = newer, error = error, off = guard.triton_off_reason())
+"""
+    )
+    assert "stop here" in got["newer"]
+    if what in ("loaded", "loading"):
+        kind = "video" if backend == "image" else "image"
+        assert (
+            f"the {kind} model old/model on another card uses it. Unload that model first"
+            in got["error"]
+        )
+        assert got["off"] is None
+    else:
+        assert "stop here" in got["error"] and got["off"].startswith("Card 1")
+
+
 def test_beside_a_newer_card_only_the_old_one_unpacks_gguf_uncompiled():
     got = _run(
         _STUB_TRITON

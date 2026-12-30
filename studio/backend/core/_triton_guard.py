@@ -90,7 +90,12 @@ def card_below_triton(index: int | None = None) -> str | None:
     return f"{name} has compute capability {major}.{minor}, and Triton needs {lowest} or newer"
 
 
-def _off_for_the_card(ordinal: int | None, log: logging.Logger) -> bool:
+def _off_for_the_card(
+    ordinal: int | None,
+    log: logging.Logger,
+    media: str | None = None,
+    replaces: bool = False,
+) -> bool:
     """Most Triton kernels ask for Triton, not for the card, so a load on an old card switches it off for all."""
     global _CHECKED
     import torch  # noqa: PLC0415
@@ -98,6 +103,10 @@ def _off_for_the_card(ordinal: int | None, log: logging.Logger) -> bool:
     count = torch.cuda.device_count()
     too_old = card_below_triton(ordinal) if count else None
     if too_old is None:
+        return False
+    if _CHECKED and media is not None:
+        _refuse_beside_a_model_on_triton(too_old, media)
+    if _CHECKED and replaces:
         return False
     _switch_off(too_old)
     _CHECKED = True
@@ -108,6 +117,35 @@ def _off_for_the_card(ordinal: int | None, log: logging.Logger) -> bool:
         " Restart Studio before using the newer card again." if newer else "",
     )
     return True
+
+
+_MEDIA_BACKENDS = {
+    "image": ("core.inference.diffusion", "_diffusion_backend"),
+    "video": ("core.inference.video", "_backend"),
+}
+
+
+def _refuse_beside_a_model_on_triton(too_old: str, media: str) -> None:
+    """A loaded model launches kernels by names that _switch_off clears, so its next render would fail."""
+    for kind, (home, name) in _MEDIA_BACKENDS.items():
+        backend = getattr(sys.modules.get(home), name, None)
+        if kind == media or backend is None:
+            continue
+        # Read without the backend's lock: a load may hold it for minutes.
+        model, loading = backend._state, backend._loading
+        if model is None or getattr(model, "engine", None) == "sd_cpp":
+            model = loading if loading is not None and loading.error is None else None
+        if model is not None:
+            raise RuntimeError(
+                f"{too_old}. This load would switch Triton off, and the {kind} model {model.repo_id} on another card "
+                "uses it. Unload that model first; both can be loaded after that."
+            )
+
+
+def card_after_unload(log: logging.Logger, ordinal: int | None, media: str) -> None:
+    """The second half of ``replaces``: the old model is gone, so nothing uses Triton any more."""
+    if _CHECKED:
+        ensure_triton_builds(log, ordinal, media)
 
 
 def _off_already() -> str | None:
@@ -337,8 +375,16 @@ def _give_up(exc: BaseException, log: logging.Logger) -> None:
     log.debug("Triton could not start", exc_info = exc)
 
 
-def ensure_triton_builds(log: logging.Logger | None = None, ordinal: int | None = None) -> bool:
-    """Call before a load uses the GPU; False means Triton is off until Studio restarts."""
+def ensure_triton_builds(
+    log: logging.Logger | None = None,
+    ordinal: int | None = None,
+    media: str | None = None,
+    replaces: bool = False,
+) -> bool:
+    """Call before a load uses the GPU; False means Triton is off until Studio restarts.
+
+    ``replaces``: the model this load unloads may render until then, so an old card waits for card_after_unload.
+    """
     global _CHECKED
     log = log or logger
     if _OFF_REASON is not None:
@@ -349,7 +395,7 @@ def ensure_triton_builds(log: logging.Logger | None = None, ordinal: int | None 
         if _OFF_REASON is not None:
             return False
         if _CHECKED:
-            return not _off_for_the_card(ordinal, log)
+            return not _off_for_the_card(ordinal, log, media, replaces)
         try:
             import torch  # noqa: PLC0415
 
