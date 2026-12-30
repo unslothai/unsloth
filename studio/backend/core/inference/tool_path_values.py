@@ -23,6 +23,7 @@ _DEFS = (*_FUNCTIONS, ast.ClassDef)
 _SCOPES = (*_DEFS, ast.Lambda, *_COMPREHENSIONS)
 _ASSIGNS = (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr)
 _LOOPS = (ast.For, ast.AsyncFor, ast.While)
+_BRANCHES = (*_LOOPS, ast.If, ast.IfExp, ast.BoolOp, ast.Try, ast.Match, *_COMPREHENSIONS)
 _WITHS = (ast.With, ast.AsyncWith)
 _LEAVES = (ast.Constant, ast.Name, ast.expr_context, ast.operator, ast.cmpop, ast.unaryop)
 _SAME_ITEMS = frozenset({"list", "tuple", "set", "frozenset", "sorted", "reversed", "iter", "tqdm"})
@@ -264,6 +265,7 @@ class _Values:
         self._scopes = {tree: _Scope(tree, None)}
         self._changed: dict = {}
         self._shrunk: dict = {}
+        self._conditional = set()
         self._collect(tree)
         self._sent: dict = {}
         self._handed: list = []
@@ -286,14 +288,16 @@ class _Values:
 
     def _collect(self, tree) -> None:
         outside, changes = [], []
-        stack = [(tree, self._scopes[tree], _START)]
+        stack = [(tree, self._scopes[tree], _START, False)]
         while stack:
-            node, scope, stop = stack.pop()
+            node, scope, stop, conditional = stack.pop()
             if isinstance(node, _LEAVES):
                 continue
             steps, inner = scope.runner.steps, scope
             if isinstance(node, _SCOPES):
                 inner = self._scopes[node] = _Scope(node, scope)
+                conditional = False
+            conditional = conditional or isinstance(node, _BRANCHES)
             loops = scope.runner.loops
             if isinstance(node, _LOOPS) and not (
                 loops and loops[-1][0] < _begin(node) < loops[-1][1]
@@ -319,6 +323,8 @@ class _Values:
                 for target in targets:
                     self._bound(target, scope, _end(node), stop)
                 step, names = ast.Assign(targets, value), {_name_of(t) for t in targets}
+                if conditional:
+                    self._conditional.add(step)
                 step.grows = any(getattr(piece, "id", None) in names for piece in ast.walk(value))
                 steps.append((_end(node), self._assign, step, scope))
             elif isinstance(node, (ast.For, ast.AsyncFor)):
@@ -333,6 +339,8 @@ class _Values:
                 self._returned(given, scope.runner, _end(node))
             elif isinstance(node, ast.Call):
                 steps.append((_end(node), self._pass_on, node, scope))
+                if conditional:
+                    self._conditional.add(node)
                 called, lists = _name_of(node.func), (getattr(node.func, "value", None), *node.args)
                 if called in _MOVES_ITEMS or called in _DROPS_ITEMS:
                     changes += [(part, scope, _end(node), called in _DROPS_ITEMS) for part in lists]
@@ -349,13 +357,15 @@ class _Values:
                 scope.names.add(node.arg)
             for field, value in ast.iter_fields(node):
                 if isinstance(value, ast.AST):
-                    stack.append((value, inner, stop))
+                    stack.append((value, inner, stop, conditional))
                 elif isinstance(value, list) and value and isinstance(value[-1], ast.AST):
                     around = scope if field in ("decorator_list", "bases") else inner
                     # A with-block always runs, so what it assigns counts after it too.
                     block = isinstance(value[-1], ast.stmt) and not isinstance(node, _WITHS)
                     last = _end(value[-1]) if block else stop
-                    stack.extend((child, around, last) for child in value if child is not None)
+                    stack.extend(
+                        (child, around, last, conditional) for child in value if child is not None
+                    )
         for scope, names in outside:
             scope.names.difference_update(names)
         for part, scope, at, drops in sorted(changes, key = lambda change: change[2]):
@@ -497,7 +507,7 @@ class _Values:
     def _read(self, home, name: str, scope, since, until) -> list:
         home.readers.setdefault(name, {})[scope.runner] = None
         out: list = []
-        updates = []
+        updates, optional = [], []
         filling, grows = self._filling
         for source, (at, values) in home.held.get(name, {}).items():
             # `text += more` in a loop builds on what was there before it, or it would never end.
@@ -505,15 +515,24 @@ class _Values:
             if since <= at <= until and not fed_back:
                 if values and isinstance(values[0], _Update):
                     updates.append(values)
+                    optional.append(source in self._conditional)
                 else:
                     out += values
         if updates:
-            out = [
-                _Pairs(dict(itertools.chain.from_iterable(row)).items())
-                if all(isinstance(v, _Pairs) for v in row)
-                else row[0]
-                for row in _rows((out or [_Pairs()], *updates))
-            ]
+            rows = _rows((out or [_Pairs()], *updates))
+            out = []
+            for base, *edits in rows:
+                if not isinstance(base, _Pairs):
+                    out.append(base)
+                    continue
+                variants = [base]
+                for edit, guarded in zip(edits, optional):
+                    if isinstance(edit, _Update):
+                        changed = [_Pairs(dict((*v, *edit)).items()) for v in variants]
+                        variants = (
+                            self._kept(dict.fromkeys(variants + changed)) if guarded else changed
+                        )
+                out.extend(map(_maybe, variants) if len(variants) > 1 else variants)
         key = None if home.is_class else home, name
         if self._is_among(self._changed.get(key), since, until):
             out = [_Mixed(value) if type(value) is tuple else value for value in out]
@@ -588,6 +607,8 @@ class _Values:
     def _evaluated(self, node, scope) -> list:
         if isinstance(node, ast.Constant):
             text = node.value
+            if isinstance(text, bool):
+                return [text]
             known = isinstance(text, str) and not _gate._windows_folder_elsewhere(text)
             return [text] if known else []
         if isinstance(node, ast.Call):
@@ -622,11 +643,16 @@ class _Values:
             branches = self._values(node.body, scope) + self._values(node.orelse, scope)
             return list(map(_maybe, branches))
         if isinstance(node, ast.BoolOp):
-            out: list = []
-            for part in node.values:
-                out += self._values(part, scope)
-                if isinstance(node.op, ast.Or) and out and all(out):
-                    break
+            out = []
+            stop = isinstance(node.op, ast.Or)
+            for row in _rows(self._columns(node.values, scope).values()):
+                for i, value in enumerate(row):
+                    if value is None or _is_maybe(value):
+                        out.extend(map(_maybe, row[i:]))
+                        break
+                    if bool(value) == stop or i == len(row) - 1:
+                        out.append(value)
+                        break
             return out
         if isinstance(node, (ast.NamedExpr, ast.Await, ast.Starred)):
             return self._values(node.value, scope)

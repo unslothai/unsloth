@@ -394,6 +394,21 @@ def test_sorted_paths_do_not_use_string_order():
     assert _host_path_operands("python", strings) == [(b, True)]
 
 
+@pytest.mark.parametrize("change", [f"cfg['path'] = '{_A}'", f"cfg.update(path='{_A}')"])
+def test_conditional_mapping_update_is_not_a_definite_write(change):
+    code = (
+        f"def save(cfg):\n    if 'path' not in cfg: {change}\n"
+        f"    open(cfg['path'], 'w')\nsave({{'path': '{_B}'}})"
+    )
+    assert set(_host_path_operands("python", code)) == {(_A, False), (_B, False), ("/**", False)}
+
+
+@pytest.mark.parametrize("write, expected", [(False, False), (True, True)])
+def test_boolean_short_circuit_preserves_mode(write, expected):
+    code = f"def use(p, write): open(p, write and 'w' or 'r')\nuse('{_A}', {write})"
+    assert _host_path_operands("python", code) == [(_A, expected)]
+
+
 def test_ambiguous_instance_paths_do_not_get_write_access():
     code = (
         "class Notes:\n    def __init__(self, path): self.path = path\n"
