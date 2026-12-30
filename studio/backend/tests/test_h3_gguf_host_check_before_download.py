@@ -493,6 +493,7 @@ def test_a_radeon_under_a_processor_only_torch_is_told_and_not_refused(
     monkeypatch.setattr(v, "h3_gguf_takes_vulkan_card", lambda *a, **k: True)
     card = v._H3VulkanCard(True, True, True, maps, 0)
     monkeypatch.setattr(v, "_h3_vulkan_card", lambda: card)
+    monkeypatch.setattr(v, "_h3_processor_refusal", lambda *a, **k: None)  # reads the real RAM
     host(backend = "cpu", total = 31.2, available = available)
     plan = _plan()
     said = plan.get("memory_notice", "")
@@ -589,12 +590,14 @@ def test_a_mac_short_of_ram_reads_the_weights_from_disk(host, mac, total, availa
     for mode in (None, "balanced"):
         plan = _plan(memory_mode = mode)
         assert "incompatible_reason" not in plan
-        assert f"{available + 1:.1f} GiB of RAM is available" in plan["memory_notice"]
+        assert f"{available:.1f} GiB of RAM is available" in plan["memory_notice"]
         assert v.h3_gguf_host_shortfall(REPO, Q3, memory_mode = mode) is None
 
 
-def test_a_mac_below_the_floor_is_refused_before_the_download(host, mac, monkeypatch):
-    _mac(host, 16, 8.5)
+@pytest.mark.parametrize("available", [8.5, 9.5])
+def test_a_mac_below_the_floor_is_refused_before_the_download(host, mac, monkeypatch, available):
+    # Studio's own 1 GiB does not come back: the load would refuse 9.5 too.
+    _mac(host, 16, available)
     assert "needs about 10.0 GiB of free memory on a Mac" in _plan()["incompatible_reason"]
     assert v.h3_gguf_host_shortfall(REPO, Q3)
     monkeypatch.setenv(SD_CPP_MMAP_ENV, "0")
