@@ -2229,7 +2229,7 @@ def test_unsloth_warns_when_the_instructions_file_cannot_be_imported(other, case
         existing = Path(root) / "sandbox" / "rules.md"
         existing.write_text("Existing rules.")
     summary = run_import(unsloth.SOURCE, home = other)
-    assert len(summary.warnings) == 1 and "Research" in summary.warnings[0]
+    assert (summary.warnings, summary.missing_documents) == ([], ["Research: rules.md"])
     saved = studio_db.get_chat_project(_thread(unsloth.SOURCE, "t1")["projectId"])
     assert saved["instructionsFile"] is None
     assert resolve_instructions(saved) == ("Be brief", False, None)
@@ -2252,3 +2252,19 @@ def test_unsloth_keeps_the_managed_instructions_file_beyond_the_prompt_limit(oth
     saved = studio_db.get_chat_project(_thread(unsloth.SOURCE, "t1")["projectId"])
     assert (Path(saved["sandboxPath"]) / "rules.md").read_bytes() == source.read_bytes()
     assert resolve_instructions(saved)[0].endswith(TRUNCATED_NOTE)
+
+
+def test_unsloth_keeps_the_instructions_file_of_a_docker_volume(other):
+    from core.project_instructions import resolve_instructions
+
+    root = "documents/Unsloth Studio/Projects/Research-p1"
+    with sqlite3.connect(other / "studio.db") as conn:
+        conn.execute(
+            "UPDATE chat_projects SET instructions_file='rules.md', root_path=? WHERE id='p1'",
+            (f"/opt/unsloth-studio/{root}",),
+        )
+    (folder := other / root / "sandbox").mkdir(parents = True)
+    (folder / "rules.md").write_text("Use euros.")
+    assert run_import(unsloth.SOURCE, home = other).missing_documents == []
+    saved = studio_db.get_chat_project(_thread(unsloth.SOURCE, "t1")["projectId"])
+    assert resolve_instructions(saved) == ("Use euros.", True, None)

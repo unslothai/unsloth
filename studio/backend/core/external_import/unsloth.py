@@ -403,7 +403,9 @@ def _managed_sandbox(home: Path, root: object) -> Optional[Path]:
     leaf = PureWindowsPath(root).name if isinstance(root, str) else ""
     if not is_plain_name(leaf):
         return None
-    return home / "Projects" / leaf / "sandbox"
+    # The Docker image keeps Documents inside the Studio folder.
+    docker = home / "documents" / "Unsloth Studio" / "Projects" / leaf / "sandbox"
+    return docker if docker.is_dir() else home / "Projects" / leaf / "sandbox"
 
 
 def _copy_instructions(db: Path, slug: str, project_id: str, summary: ImportSummary) -> None:
@@ -412,6 +414,7 @@ def _copy_instructions(db: Path, slug: str, project_id: str, summary: ImportSumm
     project = studio_db.get_chat_project(project_id)
     if not project:
         return
+    old = {}
     try:
         with read_only_db(db) as conn:
             row = conn.execute("SELECT * FROM chat_projects WHERE id = ?", (slug,)).fetchone()
@@ -450,10 +453,8 @@ def _copy_instructions(db: Path, slug: str, project_id: str, summary: ImportSumm
                 target.unlink(missing_ok = True)
                 raise
     except (OSError, RuntimeError, TypeError, ValueError):
-        summary.warnings.append(
-            f"{project['name']}: Could not import the instructions file. "
-            "Choose it again in the project settings."
-        )
+        # The chats did arrive, so this is a missing file and not a failed conversation.
+        summary.missing_documents.append(f"{project['name']}: {old.get('instructions_file') or 'instructions file'}")
 
 
 def copy_documents(
