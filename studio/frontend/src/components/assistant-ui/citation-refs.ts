@@ -252,11 +252,9 @@ const MONEY = /\p{Sc}|\b(?:usd|eur|gbp|dollar|euro|pound|pric|cost|fee|rate|pa(?
 
 /** $540 per year does not contradict $45 per month. */
 const PERIODS = [/\b(?:year|annual)/i, /\bmonth/i, /\bweek/i, /\bda(?:y|ily)/i, /\bhour/i];
-const PER = /(?:\bper\s|\/)\s*(\p{L}+)/giu;
-const periods = (text: string): RegExp[] => PERIODS.filter((period) => period.test(text));
 function otherPeriod(claim: string, sentence: string): boolean {
-  const [ours, theirs] = [periods(claim), periods(sentence)];
-  return ours.length > 0 && theirs.length > 0 && !ours.some((period) => theirs.includes(period));
+  const [ours, theirs] = [claim, sentence].map((text) => PERIODS.filter((period) => period.test(text)));
+  return ours!.length > 0 && theirs!.length > 0 && !ours!.some((period) => theirs!.includes(period));
 }
 
 const singular = (term: string): string => term.replace(/s$/, "");
@@ -333,31 +331,28 @@ function subject(text: string): string[] {
   return found.length ? found : earlier;
 }
 
-/** Whether a sentence gives the amount of the claim, and not to something else.
- *  `strict` wants the subject before the amount, and no other name there or inside its own. */
-function givesTo(
-  claim: string,
-  wanted: readonly string[],
-  strict = false,
-): (sentence: IndexedSentence) => boolean {
+const familiar = (wanted: readonly string[]): ReadonlySet<string> =>
+  new Set([...NO_NAME, ...wanted.map(singular)]);
+
+/** Whether a sentence gives the amount of the claim, and not to something else. */
+function givesTo(claim: string, wanted: readonly string[]): (sentence: IndexedSentence) => boolean {
   const amount = plainNumber(wanted.find((term) => HAS_NUMBER.test(term))!);
   const price = CURRENCY.test(claim);
   const name = subject(claim);
   const owner = name.map(singular);
-  const known = new Set([...NO_NAME, ...wanted.map(singular)]);
+  const known = familiar(wanted);
   return ({ sentence, found, amounts }) => {
     const before = amounts().before(amount);
     if (!before) return false;
     if (price ? !MONEY.test(sentence) : amounts().units.every((unit) => SIGN.test(unit))) return false;
-    if (strict ? !before.flat().includes(name[0]!) : found.has(name[0]!) || REFERS_BACK.test(sentence)) return !strict;
-    if (!strict && owner.includes(singular(amounts().subject[0] ?? ""))) return true;
+    if (found.has(name[0]!) || REFERS_BACK.test(sentence)) return true;
+    if (owner.includes(singular(amounts().subject[0] ?? ""))) return true;
     // "Family plan" stands where the claim has "Basic plan".
-    return !before.some((phrase) => {
-      const ours = phrase.map((term) => owner.includes(singular(term)));
-      return phrase
-        .slice(0, Math.max(0, strict ? ours.lastIndexOf(true) : ours.indexOf(true)))
-        .some((term) => !known.has(singular(term)));
-    });
+    return !before.some((phrase) =>
+      phrase
+        .slice(0, Math.max(0, phrase.findIndex((term) => owner.includes(singular(term)))))
+        .some((term) => !known.has(singular(term))),
+    );
   };
 }
 
@@ -393,20 +388,21 @@ function givesAnotherNumber(
   return !sentences.some(givesTo(claim, wanted));
 }
 
-/** "Family costs $45" or "Basic costs $45 per year" must not take the place of a rejected passage.
- *  With a second amount in the sentence, its owner and unit could belong to either. */
+/** A passage takes the place of a rejected one only for a sentence that adds nothing to the claim but
+ *  price words: "Family", "per year", "setup" or a second amount could each change whose price it is. */
 function canReplace(claim: string, wanted: readonly string[], passage: IndexedPassage): boolean {
-  const given = givesTo(claim, wanted, true);
+  const amount = plainNumber(wanted.find((term) => HAS_NUMBER.test(term))!);
   const [unit] = units(claim);
+  const [name] = subject(claim);
+  const known = familiar(wanted);
   return passage.sentences().some(
-    (indexed) =>
-      given(indexed) &&
-      indexed.amounts().units.length === 1 &&
-      indexed.amounts().units[0] === unit &&
-      periods(indexed.sentence).every((period) => period.test(claim)) &&
-      [...indexed.sentence.matchAll(PER)].every(([, each]) => claim.includes(each!)) &&
-      !BOUND.test(indexed.sentence) &&
-      NEGATION.test(claim) === NEGATION.test(indexed.sentence),
+    ({ sentence, found, amounts }) =>
+      amounts().before(amount)?.flat().includes(name!) &&
+      amounts().units.length === 1 &&
+      amounts().units[0] === unit &&
+      !BOUND.test(sentence) &&
+      NEGATION.test(claim) === NEGATION.test(sentence) &&
+      [...found].every((term) => HAS_NUMBER.test(term) || MONEY.test(term) || known.has(singular(term))),
   );
 }
 
