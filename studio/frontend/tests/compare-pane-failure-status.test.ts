@@ -251,36 +251,52 @@ test("a failed compare step stops the prompt queue; a successful one sends the n
   assert.deepEqual(queueStepAfter(passed.succeeded), { advanced: 1, reset: 0 });
 });
 
-test("queue timers submit the saved prompt, and stopping discards a pending send", () => {
-  const timers: (() => void)[] = [];
+test("queue waits for history, consumes each step once and honors stop", () => {
   const sent: string[] = [];
-  const queue = { current: ["first", "middle", "last"] };
-  const index = { current: 0 };
-  const loading = { current: false };
-  const schedule = new Function(
-    "queueRef", "queueIndexRef", "sendRef", "historyLoadingRef", "setTimeout", "useCallback", "useEffect",
-    body(slice("const schedulePrompt = useCallback(", "function advanceQueue()")) +
-      "\nreturn schedulePrompt;",
-  )(
-    queue, index, { current: (text: string) => sent.push(text) }, loading,
-    (fn: () => void) => timers.push(fn), (fn: unknown) => fn, () => {},
+  let pending: number | null = null;
+  const dispatch = new Function(
+    "pendingIndex", "historyLoading", "isQueueRunningRef", "schedulePrompt", "sendRef", "queueRef",
+    body(slice("if (pendingIndex === null", "}, [pendingIndex, historyLoading]);")),
   );
-  for (const i of [0, 1, 2]) {
-    index.current = i;
-    schedule(i);
-    timers.shift()!();
+  const prompts = ["first", "middle", "last"];
+  const render = (loading: boolean, running = true) => dispatch(
+    pending, loading, { current: running }, (i: number | null) => { pending = i; },
+    { current: (text: string) => sent.push(text) }, { current: prompts },
+  );
+  for (const i of prompts.keys()) {
+    pending = i;
+    render(true);
+    assert.equal(sent.length, i);
+    render(false);
+    render(false);
   }
-  loading.current = true;
-  schedule(2);
-  timers.shift()!();
-  timers.shift()!();
-  assert.equal(sent.length, 3, "waits while the comparison history loads");
-  loading.current = false;
-  timers.shift()!();
-  assert.deepEqual(sent, ["first", "middle", "last", "last"]);
-  schedule(2);
-  queue.current = [];
-  timers.shift()!();
-  assert.equal(timers.length, 0);
-  assert.equal(sent.length, 4);
+  pending = 0;
+  render(false, false);
+  assert.deepEqual(sent, prompts);
+});
+
+test("a list sends only its own text while the draft is being edited", () => {
+  const content = new Function(
+    "queuedPrompt", "isQueueRunningRef", "composingRef", "addingFiles", "convertingImages",
+    "pendingImages", "pendingAudio", "sendUnavailableReason", "handlesRef", "requireStableCheckpoint",
+    body(slice("const queued = queuedPrompt", "let compareLifecycleLease:")) + "\nreturn content;",
+  );
+  assert.deepEqual(content(
+    "saved", { current: true }, { current: true }, 1, 1,
+    [{ image: "draft" }], [{ name: "clip" }], undefined, { current: {} }, false,
+  ), [{ type: "text", text: "saved" }]);
+});
+
+test("the adapter cannot pick up draft audio during a list", () => {
+  const mirror = new Function(
+    "isQueueRunning", "pendingAudio", "mirroredAudioRef", "setPendingAudioStore", "clearPendingAudioStore",
+    body(slice("const first = isQueueRunning", "}, [isQueueRunning, pendingAudio,")),
+  );
+  const mirrored = { current: false };
+  let clip: string | null = null;
+  for (const running of [false, true, false]) {
+    mirror(running, [{ base64: "draft" }], mirrored,
+      (value: string) => { clip = value; }, () => { clip = null; });
+    assert.equal(clip, running ? null : "draft");
+  }
 });

@@ -816,8 +816,6 @@ export function SharedComposer({
       setCurrentText(next);
     });
   }, [syncDraft, draftSource, setCurrentText]);
-  // Count of attachments still classifying or converting; a ref so runPromptList reads it synchronously.
-  const attachingRef = useRef(0);
   useEffect(() => {
     textRef.current = text;
     pendingImagesRef.current = pendingImages;
@@ -864,8 +862,7 @@ export function SharedComposer({
   const queueIndexRef = useRef(0);
   const isQueueRunningRef = useRef(false);
   const compareQueueRef = useRef(false);
-  const historyLoadingRef = useRef(historyLoading);
-  useEffect(() => { historyLoadingRef.current = historyLoading; }, [historyLoading]);
+  const [pendingIndex, schedulePrompt] = useState<number | null>(null);
   const prevRunningRef = useRef(false);
   const prevComparingRef = useRef(false);
   const compareStepSucceededRef = useRef(false);
@@ -1072,7 +1069,8 @@ export function SharedComposer({
   );
   const mirroredAudioRef = useRef(false);
   useEffect(() => {
-    const [first] = pendingAudio;
+    // The adapter falls back to the mirrored clip on a text-only turn.
+    const first = isQueueRunning ? undefined : pendingAudio[0];
     if (first) {
       setPendingAudioStore(first.base64, first.name);
       mirroredAudioRef.current = true;
@@ -1080,7 +1078,7 @@ export function SharedComposer({
       clearPendingAudioStore();
       mirroredAudioRef.current = false;
     }
-  }, [pendingAudio, setPendingAudioStore, clearPendingAudioStore]);
+  }, [isQueueRunning, pendingAudio, setPendingAudioStore, clearPendingAudioStore]);
 
   const {
     isDictating,
@@ -1130,23 +1128,19 @@ export function SharedComposer({
       return;
     }
     isQueueRunningRef.current = false;
+    schedulePrompt(null);
     setIsQueueRunning(false);
     queueRef.current = [];
     queueIndexRef.current = 0;
     setQueueProgress({ current: 0, total: 0 });
   }
 
-  const schedulePrompt = useCallback((index: number) => {
-    const queue = queueRef.current;
-    const submit = () => {
-      if (queueRef.current !== queue || queueIndexRef.current !== index) return;
-      // The pair's history reloads after each run; sending before it is back is refused.
-      if (historyLoadingRef.current) setTimeout(submit, 100);
-      else sendRef.current?.(queue[index]);
-    };
-    setTimeout(submit, 100);
-  }, []);
-  useEffect(() => () => { queueRef.current = []; }, []);
+  useEffect(() => {
+    if (pendingIndex === null || historyLoading || !isQueueRunningRef.current) return;
+    schedulePrompt(null);
+    sendRef.current?.(queueRef.current[pendingIndex]);
+  }, [pendingIndex, historyLoading]);
+  useEffect(() => () => { isQueueRunningRef.current = false; }, []);
 
   function advanceQueue() {
     const nextIndex = queueIndexRef.current + 1;
@@ -1364,12 +1358,10 @@ export function SharedComposer({
 
   const [addingFiles, setAddingFiles] = useState(0);
   const trackAttaching = useCallback(async (work: () => Promise<void>) => {
-    attachingRef.current += 1;
     setAddingFiles((count) => count + 1);
     try {
       await work();
     } finally {
-      attachingRef.current -= 1;
       setAddingFiles((count) => count - 1);
     }
   }, []);
@@ -1459,11 +1451,10 @@ export function SharedComposer({
 
   async function send(queuedPrompt?: string) {
     const queued = queuedPrompt !== undefined;
-    if (!queued && isQueueRunningRef.current) return;
-    if (composingRef.current || convertingImages > 0 || addingFiles > 0) {
-      resetPromptQueue();
-      return;
-    }
+    if (
+      !queued &&
+      (isQueueRunningRef.current || composingRef.current || convertingImages > 0 || addingFiles > 0)
+    ) return;
     const submittedText = queuedPrompt ?? text;
     const submittedImages = queued ? [] : pendingImages;
     const submittedAudio = queued ? [] : pendingAudio;
@@ -2540,19 +2531,8 @@ export function SharedComposer({
         toast.error(translate("chatComposer.toast.finishDictatingBeforeList"));
         return;
       }
-      // send() cancels an in-flight transcription, which would discard it.
       if (audioUpload.busy) {
         toast.error(translate("chatComposer.toast.waitForTranscriptionBeforeList"));
-        return;
-      }
-      if (
-        pendingImagesRef.current.length > 0 ||
-        pendingAudioRef.current.length > 0 ||
-        attachingRef.current > 0
-      ) {
-        toast.error(translate("chatComposer.toast.removeAttachmentBeforeList"), {
-          description: translate("chatComposer.toast.removeAttachmentBeforeListDescription"),
-        });
         return;
       }
       const hasCompareHandles = Boolean(

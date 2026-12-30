@@ -479,7 +479,7 @@ test("picker launch snapshots before the native input opens", () => {
   );
 });
 
-test("Compare queue setup preserves an upload until a queued send is accepted", () => {
+test("Compare can run a list without consuming the draft or its attachments", () => {
   const advanceQueueStart = sharedComposerSource.indexOf(
     "function advanceQueue() {",
   );
@@ -503,7 +503,7 @@ test("Compare queue setup preserves an upload until a queued send is accepted", 
   );
   const schedule = runList.indexOf("schedulePrompt(0)");
   assert.ok(incompleteModelGuard >= 0 && incompleteModelGuard < schedule);
-  assert.doesNotMatch(runList, /setCurrentText/);
+  assert.doesNotMatch(runList, /setCurrentText|removeAttachmentBeforeList/);
   assert.doesNotMatch(runList, /audioUpload\.cancel\(\)/);
 });
 
