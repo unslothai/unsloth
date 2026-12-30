@@ -107,12 +107,22 @@ def _names(identifiers: tuple[Optional[str], ...]):
             yield re.sub(r"[^a-z0-9]+", "-", name).strip("-")
 
 
+def named_base(filename: Optional[str]) -> bool:
+    """ "Base" as a word of the file's own name; the folder says nothing."""
+    leaf = str(filename or "").replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return "base" in re.split(r"[^a-z0-9]+", leaf)
+
+
 def published_model(fam: Any, *identifiers: Optional[str]) -> Optional[PublishedModel]:
     rows = _PUBLISHED.get(getattr(fam, "name", None), ())
     for name in _names(identifiers) if rows else ():
         hits = [row for row in rows if row.name and re.search(row.name, name)]
         if hits:
             return hits[0] if len(hits) == 1 else None
+    # someMix_Flux2Klein_v4_Base.safetensors: a fine-tune of the undistilled model.
+    file = identifiers[0] if identifiers else None
+    if getattr(fam, "name", None) == "flux.2-klein" and named_base(file):
+        return rows[0]
     return None
 
 

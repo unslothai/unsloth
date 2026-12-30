@@ -71,7 +71,7 @@ def test_omitted_steps_and_guidance_follow_the_status_recipe(client, monkeypatch
 
 
 def test_without_a_status_recipe_the_family_table_decides(client, monkeypatch):
-    # sd.cpp and MLX report no generation_defaults; base_repo names a local path's family.
+    # MLX reports no generation_defaults; base_repo names a local path's family.
     flux = {"repo_id": "/models/my-flux", "base_repo": "black-forest-labs/FLUX.1-dev"}
     backend = _use(monkeypatch, _ModelBackend(flux))
     response = client.post("/api/inference/images/generate", json = {"prompt": "p"})

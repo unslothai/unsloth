@@ -15,6 +15,7 @@ from .diffusion_loss import (
     fusable_head,
     head_returns_hidden,
 )
+from ..out_of_memory import is_out_of_memory
 
 __all__ = [
     "DiffusionGenerationCancelled",
@@ -219,7 +220,7 @@ class GraphedForward:
             except Exception as error:
                 self.failed = f"{type(error).__name__}: {error}"[:300]
                 # Out of memory is transient: eager for this call only.
-                if self.owner is not None and not isinstance(error, torch.cuda.OutOfMemoryError):
+                if self.owner is not None and not is_out_of_memory(error):
                     self.owner.__dict__["_unsloth_graph_capture_failed"] = self.failed
                 self.graphs.clear()
                 torch.cuda.synchronize()

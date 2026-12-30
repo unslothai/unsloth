@@ -216,6 +216,7 @@ from unsloth_zoo.patching_utils import (
 )
 from ._uma_safetensors import is_integrated_unified_memory_gpu
 from ..rocm_build import is_rocm_torch
+from ..out_of_memory import is_out_of_memory, out_of_memory_errors
 
 try:
     from unsloth_zoo.block_swap import BlockSwap, find_decoder_layers
@@ -900,10 +901,7 @@ def triton_runs_on_device(index = 0):
         try:
             ok = _triton_probe(index)
         except Exception as error:
-            oom = getattr(torch, "OutOfMemoryError", None)
-            if (isinstance(oom, type) and isinstance(error, oom)) or "out of memory" in str(
-                error
-            ).lower():
+            if is_out_of_memory(error):
                 # A full card says nothing about the toolchain, so do not cache this result.
                 return False
             ok = False
@@ -8178,7 +8176,7 @@ def patch_gradient_accumulation_fix(Trainer):
                         packed.settle_tight_gguf_int8(
                             getattr(self, "model", None), not _step_runs_once(self)
                         )
-                except torch.cuda.OutOfMemoryError:
+                except out_of_memory_errors():
                     # Not swallowed: training must not continue on a half-switched base.
                     raise
                 except Exception as error:
@@ -16023,7 +16021,7 @@ def _retry_step_on_oom(training_step):
                     loss = training_step(self, *args, **kwargs)
                     finished = True
                     return loss
-                except torch.cuda.OutOfMemoryError:
+                except out_of_memory_errors():
                     if varlen_pack is not None:
                         marks = varlen_pack.restore_held_grads(self, marks)
                     if freed == "rows":
@@ -17929,31 +17927,55 @@ def set_processor_padding_side(tokenizer, side):
         inner.padding_side = side
 
 
+def padding_sides(model, processors_only = False):
+    found, m = {}, model
+    while m is not None and id(m) not in found:
+        found[id(m)] = m.__dict__.get("_saved_temp_tokenizer")
+        m = getattr(m, "model", None)
+    tokenizers = [getattr(t, "tokenizer", None) for t in found.values()]
+    if not processors_only:
+        tokenizers.extend(found.values())
+    return [
+        (t, t.padding_side, vars(t).get(_TRAINING_SIDE))
+        for t in {id(t): t for t in tokenizers if hasattr(t, "padding_side")}.values()
+    ]
+
+
+def put_back_padding_sides(sides):
+    for t, side, training_side in sides:
+        t.padding_side = side
+        vars(t).pop(_TRAINING_SIDE, None)
+        if training_side is not None:
+            setattr(t, _TRAINING_SIDE, training_side)
+
+
 def keep_processor_padding_side(generate):
     """generate() runs for_inference, but the batches after it (a callback inside of training) keep their side."""
 
     @functools.wraps(generate)
     def keeping(self, *args, **kwargs):
-        found, m = {}, self
-        while m is not None and id(m) not in found:
-            inner = getattr(m.__dict__.get("_saved_temp_tokenizer"), "tokenizer", None)
-            found[id(m)] = inner if hasattr(inner, "padding_side") else None
-            m = getattr(m, "model", None)
-        before = [
-            (t, t.padding_side, vars(t).get(_TRAINING_SIDE))
-            for t in found.values()
-            if t is not None
-        ]
+        sides = padding_sides(self, processors_only = True)
         try:
             return generate(self, *args, **kwargs)
         finally:
-            for t, side, training_side in before:
-                t.padding_side = side
-                vars(t).pop(_TRAINING_SIDE, None)
-                if training_side is not None:
-                    setattr(t, _TRAINING_SIDE, training_side)
+            put_back_padding_sides(sides)
 
     return keeping
+
+
+_TRAINING_WRAPPERS = {
+    "DataParallel": "module",
+    "DeepSpeedEngine": "module",
+    "DistributedDataParallel": "module",
+    "FullyShardedDataParallel": "module",
+    "OptimizedModule": "_orig_mod",
+}
+
+
+def without_training_wrappers(model):
+    while type(model).__name__ in _TRAINING_WRAPPERS:
+        model = getattr(model, _TRAINING_WRAPPERS[type(model).__name__])
+    return model
 
 
 def eval_generate_state(model):
@@ -18517,7 +18539,8 @@ def _moe_parameter_names(model) -> Optional[List[str]]:
     if not hasattr(model, "named_parameters"):
         return None
     try:
-        return [name for name, _ in model.named_parameters()]
+        # A second get_peft_model call sees expert weights under PEFT's base_layer.
+        return [name.replace(".base_layer", "") for name, _ in model.named_parameters()]
     except Exception:
         return None
 
@@ -18682,6 +18705,22 @@ def _moe_regex_matched_mlp_leaves(target_modules: str, expert_paths: tuple) -> f
     )
 
 
+def _moe_regex_blocks(
+    target_modules: str,
+    path: str,
+    other_names: tuple = (),
+) -> list:
+    """Paths by which a regex may mean the experts under `path`, which ends in "experts."."""
+    bare = path[: -len("experts.")]
+    blocks = [path, path + "0."]
+    if not bare.endswith("mlp."):
+        blocks += [bare + "mlp.experts.", bare + "mlp.experts.0."]
+    # A dense mlp.down_proj stands for the experts unless the regex names experts itself.
+    if _MOE_NAMES_EXPERTS.search(target_modules) is None:
+        blocks += [bare, bare + "mlp."] + [f"{bare}{name}." for name in other_names]
+    return blocks
+
+
 @functools.lru_cache(maxsize = 64)
 def _moe_regex_reachable_mlp_leaves(
     target_modules: str,
@@ -18693,16 +18732,9 @@ def _moe_regex_reachable_mlp_leaves(
         pattern = re.compile(target_modules)
     except re.error:
         return None
-    # A dense mlp.down_proj stands for the experts unless the regex names experts itself.
-    dense = _MOE_NAMES_EXPERTS.search(target_modules) is None
     reachable = set()
     for path in expert_paths:
-        bare = path[: -len("experts.")]
-        blocks = [path, path + "0."]
-        if not bare.endswith("mlp."):
-            blocks += [bare + "mlp.experts.", bare + "mlp.experts.0."]
-        if dense:
-            blocks += [bare, bare + "mlp."] + [f"{bare}{name}." for name in other_names]
+        blocks = _moe_regex_blocks(target_modules, path, other_names)
         for leaf in _MOE_BROAD_MLP_TARGETS - reachable:
             if any(pattern.fullmatch(block + leaf) for block in blocks):
                 reachable.add(leaf)
@@ -18836,18 +18868,19 @@ def get_moe_target_parameters(
             moe_params.append(down_name)
 
     if moe_params:
-        if isinstance(target_modules, str) and parameter_names and "experts" in target_modules:
+        if isinstance(target_modules, str) and parameter_names:
             from ..import_fixes import _scope_moe_regex_parameters
 
-            # Explicit expert regexes can select different projections in different layers.
-            aliases = {
-                target: [
-                    target.rpartition(".")[0] + "." + leaf for leaf in ("gate_proj", "up_proj")
-                ]
-                if target.endswith(".gate_up_proj")
-                else []
-                for target in moe_params
-            }
+            # A regex can select different projections in different layers; a short name reaches every layer.
+            other_names = tuple(tag for tag in ("ffn", "feed_forward") if tag in target_modules)
+            aliases = {}
+            for target in moe_params:
+                bank, _, leaf = target.rpartition(".")
+                leaves = (
+                    ("gate_up_proj", "gate_proj", "up_proj") if leaf == "gate_up_proj" else (leaf,)
+                )
+                blocks = _moe_regex_blocks(target_modules, bank + ".", other_names)
+                aliases[target] = [block + leaf for block in blocks for leaf in leaves]
             moe_params = _scope_moe_regex_parameters(
                 target_modules,
                 moe_params,

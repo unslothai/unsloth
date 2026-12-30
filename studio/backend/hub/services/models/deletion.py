@@ -1082,6 +1082,30 @@ def _inference_backend_blocks_delete(repo_id: str) -> bool:
     return False
 
 
+def _reads_file_under(files, target: str) -> bool:
+    return any(
+        Path(f).is_absolute() and _loaded_id_matches_repo(str(f), target) for f in files if f
+    )
+
+
+def _media_files(engine, status: dict) -> list[str]:
+    """Local files a loaded Images or Video model reads. status() names a loose file as its folder plus gguf_filename."""
+    files = [str(f) for f in getattr(engine, "loaded_files", tuple)()]
+    folder, name = status.get("repo_id"), status.get("gguf_filename")
+    if folder and name and Path(str(folder)).is_absolute():
+        from core.inference.video_moe_pair import moe_partner_filename
+        files += [str(Path(folder) / n) for n in (name, moe_partner_filename(name)) if n]
+    return files
+
+
+def _loads_from_folder_of(repo_ids, target: str) -> bool:
+    """A load in flight names only its folder, so every file in that folder waits for it."""
+    parent = Path(target).parent
+    return Path(target).is_absolute() and any(
+        Path(str(r)).is_absolute() and _resolved(r) == _resolved(parent) for r in repo_ids if r
+    )
+
+
 def _diffusion_blocks_delete(repo_id: str) -> Optional[str]:
     try:
         from core.inference.gpu_arbiter import DIFFUSION
@@ -1096,6 +1120,8 @@ def _diffusion_blocks_delete(repo_id: str) -> Optional[str]:
     if status.get("loaded") and status.get("repo_id"):
         if _loaded_id_matches_repo(str(status["repo_id"]), repo_id):
             return "Unload the model before deleting"
+        if _reads_file_under(_media_files(engine, status), repo_id):
+            return "Unload the model before deleting"
     # sd.cpp re-reads companion VAE and text-encoder files every generation.
     for lid in getattr(engine, "loaded_repo_ids", tuple)():
         if _loaded_id_matches_repo(str(lid), repo_id):
@@ -1103,6 +1129,10 @@ def _diffusion_blocks_delete(repo_id: str) -> Optional[str]:
     for lid in getattr(engine, "loading_repo_ids", tuple)():
         if _loaded_id_matches_repo(str(lid), repo_id):
             return "An Images model load is using this repo; wait for it to finish"
+    if _loads_from_folder_of(
+        getattr(engine, "loading_repo_ids", tuple)(), repo_id
+    ) or _reads_file_under(getattr(engine, "loading_files", tuple)(), repo_id):
+        return "An Images model load is using this folder; wait for it to finish"
     for lid in getattr(engine, "draining_repo_ids", tuple)():
         if _loaded_id_matches_repo(str(lid), repo_id):
             return "An Images model load is still releasing this repo; wait for it to finish"
@@ -1200,12 +1230,16 @@ def _video_blocks_delete(repo_id: str) -> Optional[str]:
             held = status.get(key)
             if held and _loaded_id_matches_repo(str(held), repo_id):
                 return "Unload the model before deleting"
+        if _reads_file_under(_media_files(backend, status), repo_id):
+            return "Unload the model before deleting"
     for lid in getattr(backend, "loaded_repo_ids", tuple)():
         if _loaded_id_matches_repo(str(lid), repo_id):
             return "Unload the model before deleting"
     for lid in getattr(backend, "loading_repo_ids", tuple)():
         if _loaded_id_matches_repo(str(lid), repo_id):
             return "A Video model load is using this repo; wait for it to finish"
+    if _loads_from_folder_of(getattr(backend, "loading_repo_ids", tuple)(), repo_id):
+        return "A Video model load is using this folder; wait for it to finish"
     return None
 
 

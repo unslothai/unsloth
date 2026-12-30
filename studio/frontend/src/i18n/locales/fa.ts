@@ -3167,6 +3167,7 @@ export const fa = {
         datasetsDescription: "Datasets و وابستگی‌های آن را برای پیش‌نمایش و پردازش آماده کنید.",
         mediaLabel: "مدل‌های تصویر و ویدیو",
         mediaDescription: "Diffusers و وابستگی‌های مشترک مدل‌ها را آماده کنید.",
+        mediaAutomatic: "به‌طور خودکار روشن است، چون در ۱۴ روز گذشته یک مدل تصویر یا ویدیو بارگذاری شده است.",
         advanced: "پیشرفته",
         quantizationLabel: "بررسی‌های اولیهٔ کوانتیزه‌سازی تصویر",
         quantizationDescription: "پیش از نخستین بارگذاری مدل تصویر کوانتیزه‌شده، پشتیبانی را بررسی کنید. ممکن است مصرف RAM را برای مدت کوتاهی افزایش دهد.",
@@ -9975,6 +9976,9 @@ export const fa = {
       updating: "در حال به‌روزرسانی…",
     },
     deleteImpact: {
+      localCounting: "در حال بررسی فایل‌های متعلق به این مدل…",
+      localFiles: "فایل‌هایی که حذف می‌شوند: {count} ({size})",
+      localKept: "جزو این مدل نیست و در پوشه می‌ماند: {names}",
       namesPair: "{first} و {second}",
       namesMore: "{first}، {second} و {count} مورد دیگر",
       blocked: "این‌ها دارایی‌های مشترکی هستند که {models} هنوز به آن‌ها نیاز دارد، بنابراین فعلاً حذف نمی‌شوند. ابتدا آن مدل‌ها را حذف کنید.",
