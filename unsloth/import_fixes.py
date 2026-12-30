@@ -15994,6 +15994,40 @@ def fix_slow_tokenizer_pickling():
     return True
 
 
+def fix_transformers_sentencepiece_protobuf():
+    """sentencepiece 0.2.3 refuses a protobuf older than 7.36.1 and Colab has 6.33.6, so Mistral 7B v0.3 did not
+    load on Transformers 4 and GGUF exports skipped the special tokens of a tokenizer.model. Transformers ships
+    the same definition for older protobuf, but reads it only when sentencepiece is absent."""
+    try:
+        # By name: transformers 4 exports a function under the same name as this module.
+        module = importlib.import_module("transformers.convert_slow_tokenizer")
+        original = module.import_protobuf
+    except Exception:
+        return False
+    if getattr(original, "_unsloth_older_protobuf", False):
+        return True
+
+    @functools.wraps(original)
+    def import_protobuf(*args, **kwargs):
+        try:
+            return original(*args, **kwargs)
+        except Exception as error:
+            for name in ("sentencepiece_model_pb2_new", "sentencepiece_model_pb2"):
+                try:
+                    return importlib.import_module(f"transformers.utils.{name}")
+                except Exception:
+                    continue
+            raise error
+
+    import_protobuf._unsloth_older_protobuf = True
+    module.import_protobuf = import_protobuf
+    # The tokenizers of Llama, T5 and others copied the name when they were imported.
+    for name, loaded in list(sys.modules.items()):
+        if name.startswith("transformers.") and vars(loaded).get("import_protobuf") is original:
+            loaded.import_protobuf = import_protobuf
+    return True
+
+
 def fix_dill_module_by_value_pickling():
     """No-op unless dill would pickle importable modules by value on this install."""
     if os.environ.get(_DILL_FIX_ENV, "0") in ("1", "True", "true"):
