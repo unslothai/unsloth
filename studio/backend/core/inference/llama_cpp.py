@@ -23541,7 +23541,8 @@ _WIN_MOE_PIN_FREE_FRAC = 0.15
 _WIN_MOE_PIN_MIN_TOTAL_MIB = 16 * 1024
 # On Linux ROCm, mmap'd expert pages get evicted and re-read from disk every token.
 _ROCM_MOE_PIN_ENV = "UNSLOTH_ROCM_MOE_PIN"
-# Linux-only cushion, not a measured term: a load right after an mmap load pushed other memory to swap.
+# A cushion, not a measured term: on Linux a load right after an mmap load pushed other memory to swap. Windows
+# keeps it only where RAM plus page file cannot hold the pin or cannot be read (#28293).
 _ROCM_MOE_PIN_LOAD_MARGIN_MIB = 4 * 1024
 # CUDA pins the experts where they fit beside the prompt cache the plan gives, not only beside llama-server's 8 GB
 # default. "on": every MoE and Windows, "0": the 8 GB are set aside again.
@@ -23566,12 +23567,12 @@ def _windows_manages_pagefile() -> bool:
     return pagefile is not None and pagefile.mode == "system"
 
 
-def _windows_commit_plan_on(env: Optional[Mapping[str, str]] = None) -> bool:
-    """NVIDIA only (Radeon was not measured), and not while the page file's growth is unknown."""
+def _windows_commit_plan_on(env: Optional[Mapping[str, str]] = None, any_gpu: bool = False) -> bool:
+    """NVIDIA only (Radeon was not measured) unless any_gpu, and not while the page file's growth is unknown."""
     if (
         sys.platform != "win32"
         or _moe_switch(_WINDOWS_COMMIT_PLAN_ENV, env = env) == "off"
-        or not LlamaCppBackend._sysmem_fallback_risk()
+        or not (any_gpu or LlamaCppBackend._sysmem_fallback_risk())
     ):
         return False
     pagefile = _windows_pagefile_state()
@@ -37920,6 +37921,20 @@ class LlamaCppBackend:
             == self._FIT_LOAD_MODE
         )
 
+    def _rocm_pin_margin_mib(self, fit_kwargs: Mapping[str, Any], keep_free_mib: int) -> int:
+        """None on Windows where RAM plus page file still back the card once the pin has used the RAM (#28293)."""
+        if sys.platform == "win32" and _windows_commit_plan_on(fit_kwargs.get("env"), any_gpu = True):
+            room_mib = self._windows_commit_room_mib()
+            avail_mib = self._available_system_memory_mib()
+            # Its expert cache fills the card.
+            card_mib = self._fit_vram_bytes(fit_kwargs) // (1024 * 1024)
+            card_mib += _WINDOWS_GPU_COMMIT_CAP_RESERVE_MIB + self._windows_sched_commit_mib(True)
+            if None not in (room_mib, avail_mib) and (
+                room_mib - avail_mib + keep_free_mib >= card_mib
+            ):
+                return 0
+        return _ROCM_MOE_PIN_LOAD_MARGIN_MIB
+
     def _pinned_load_mode_keeps(
         self,
         fit_kwargs: Mapping[str, Any],
@@ -38012,8 +38027,8 @@ class LlamaCppBackend:
             if avail is None:
                 avail = self._available_system_memory_mib()
             keep_free = max(_WIN_MOE_PIN_FREE_MIB, int(total * _WIN_MOE_PIN_FREE_FRAC))
-            if rocm_rule and sys.platform.startswith("linux"):
-                keep_free += _ROCM_MOE_PIN_LOAD_MARGIN_MIB
+            if rocm_rule:
+                keep_free += self._rocm_pin_margin_mib(fit_kwargs, keep_free)
             if (
                 avail is not None
                 and self._fit_derived_load_mode(
@@ -62476,7 +62491,7 @@ class LlamaCppBackend:
                             and _moe_cache_candidate
                             and _moe_cache_ram_ok
                             and not _moe_cache_on_mmap
-                            # Linux HIP keeps its own load margin (_ROCM_MOE_PIN_LOAD_MARGIN_MIB); Windows HIP uses the 15%/6 GiB floor in _pinned_load_mode_keeps (called by _win_moe_pin_cache_cap).
+                            # HIP keeps its own load margin (_ROCM_MOE_PIN_LOAD_MARGIN_MIB).
                             and not _moe_on_rocm
                             and _moe_pin_avail_experts_on(_fit_env)
                             and _moe_switch(_MOE_PINNED_CACHE_RAM_ENV, env = _fit_env) != "off"

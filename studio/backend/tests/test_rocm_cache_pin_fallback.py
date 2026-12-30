@@ -17,23 +17,13 @@ import _launch_plan_harness as H  # noqa: E402
 pytestmark = pytest.mark.xdist_group("rocm_cache_pin_fallback")
 
 QWEN, GEMMA = "qwen4_35b_a3b_q4kxl", "gemma4_26b_a4b_q4kxl"
-
-
 # (model, card GB, PC GB, available GB with room around the hole, available GB inside it)
-def _windows(group):
-    qwen_24_32 = (
-        (QWEN, 24, 32, (24, 25), (26, 27, 28, 29, 30))
-        if group == "rocm-win"
-        else (QWEN, 24, 32, (28, 29), (30,))
-    )
-    return (
-        qwen_24_32,
-        (QWEN, 24, 64, (22, 35), (28, 30, 33)),
-        (QWEN, 16, 64, (28, 36), (30, 33)),
-        (GEMMA, 16, 64, (21, 29), (24, 27)),
-    )
-
-
+WINDOWS = (
+    (QWEN, 24, 32, (28, 29), (30,)),
+    (QWEN, 24, 64, (22, 35), (28, 30, 33)),
+    (QWEN, 16, 64, (28, 36), (30, 33)),
+    (GEMMA, 16, 64, (21, 29), (24, 27)),
+)
 # RAM short of the mapped experts: the pinned cacheless load stays.
 SHORT = (24, 26)
 
@@ -50,7 +40,7 @@ def _cells(group):
             profile = "auto",
             avail_gb = avail,
         )
-        for model, vram, ram, around, hole in (*_windows(group), (QWEN, 24, 64, SHORT, ()))
+        for model, vram, ram, around, hole in (*WINDOWS, (QWEN, 24, 64, SHORT, ()))
         for avail in (*around, *hole)
     ]
 
@@ -60,10 +50,10 @@ def _is_short(cid):
 
 
 def _in_hole(cid):
-    group, model, vram, _gen, ram, avail = cid.split("|")
+    _group, model, vram, _gen, ram, avail = cid.split("|")
     return any(
         (model, vram, ram) == (m, f"v{v}", f"r{r}") and int(avail[5:]) in hole
-        for m, v, r, _around, hole in _windows(group)
+        for m, v, r, _around, hole in WINDOWS
     )
 
 
@@ -120,14 +110,6 @@ def test_the_mapped_plan_takes_the_prompt_cache_beside_registered_experts(plans)
     assert sizes == sorted(sizes) and sizes[0] < 4096 < sizes[-1] < 8192, sizes
 
 
-def test_windows_cache_only_pin_fallback_keeps_lowram_fixed_mapped_cache(plans):
-    on, off = plans
-    cid = f"rocm-win|{QWEN}|v24|g4|r32|avail26"
-    assert H.flag(on[cid][2], "--load-mode") is None
-    assert _cache(on[cid]) == "12544"
-    assert _cache(off[cid]) is None
-
-
 def test_iq3_experts_stay_mapped_where_the_pin_leaves_little_for_saved_chats(tmp_path):
     card = {"card": "AMD Radeon RX 9070 GRE", "total_mib": 12272, "free_mib": 11891}
     base = {**card, "ram_mib": 32268, "rocm_answered": True}
@@ -167,14 +149,10 @@ def test_iq3_experts_stay_mapped_where_the_pin_leaves_little_for_saved_chats(tmp
                     ):
                         assert H.flag(new, flag) == H.flag(old, flag), (group, free, flag)
                     if 27 < free < 30:
-                        if group == "rocm-linux":
-                            assert H.flag(old, "--load-mode") == "none", (group, free)
-                            assert int(H.flag(old, "--cache-ram")) < 2048, (group, free)
-                            assert H.flag(new, "--load-mode") is None, (group, free)
-                            continue
-                        # Without the Linux-only 4 GiB load margin, Windows ROCm already keeps >= 2048 MiB pinned.
-                        assert H.flag(new, "--load-mode") == "none", (group, free)
-                        assert int(H.flag(new, "--cache-ram")) >= 2048, (group, free)
+                        assert H.flag(old, "--load-mode") == "none", (group, free)
+                        assert int(H.flag(old, "--cache-ram")) < 2048, (group, free)
+                        assert H.flag(new, "--load-mode") is None, (group, free)
+                        continue
                 assert new == old, (group, model, free)
         assert min(saved.values()) >= 2048, (group, saved)
         named_rows = [
