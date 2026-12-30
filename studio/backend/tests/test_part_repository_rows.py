@@ -112,6 +112,37 @@ def test_the_weights_of_another_model_of_the_family_keep_their_row(pc):
     assert pc.frees("unsloth/FLUX.2-klein-9B")["own_parts"] == []
 
 
+@pytest.mark.parametrize("name", ["LTX-2.3-INT8", "ltx-2.3-22b-dev", "ltx-2.3-22b-distilled"])
+def test_weights_that_delete_leaves_keep_their_row(pc, name):
+    model, parts = "Lightricks/LTX-2.3", "unsloth/LTX-2.3-FP8"
+    pc.add(model, {"ltx-2.3-22b-distilled.safetensors": 900})
+    pc.add(parts, {f"{name}.safetensors": 500})
+    rows = pc.rows()
+    assert pc.frees(model)["own_parts"] == []
+    assert set(rows) == {model, parts} and rows[parts].missing_parts == []
+
+
+def test_one_repository_for_two_models_goes_only_with_the_one_it_has_weights_of(pc):
+    family = "hunyuanvideo-community/HunyuanVideo-1.5-Diffusers"
+    parts = "unsloth/HunyuanVideo-1.5-NVFP4"
+    index = '{"_class_name": "HunyuanVideo15Pipeline"}'
+    weights = {
+        "transformer/config.json": "{}",
+        "transformer/diffusion_pytorch_model.safetensors": 9,
+    }
+    pc.add(f"{family}-480p_t2v", {"model_index.json": index, **weights})
+    pc.add(parts, {"HunyuanVideo-1.5-Diffusers-720p_t2v-NVFP4.safetensors": 500})
+    assert parts in pc.rows()
+    assert pc.frees(f"{family}-480p_t2v")["own_parts"] == []
+
+
+def test_a_folder_with_only_notes_of_the_model_hides_nothing(pc):
+    parts = "unsloth/LTX-2.3-FP8"
+    pc.add("Lightricks/LTX-2.3", {"README.md": "notes", "config.json": "{}"})
+    pc.add(parts, {"LTX-2.3-FP8.safetensors": 500})
+    assert parts in pc.rows()
+
+
 def test_a_borrowed_text_encoder_belongs_to_the_model_that_reads_it(pc):
     index = WAN_SETTINGS["model_index.json"].replace(
         "[null, null]", '["diffusers", "WanTransformer3DModel"]'

@@ -2223,10 +2223,13 @@ def _parts_with_their_model(models: List[LocalModelInfo]) -> List[LocalModelInfo
         ]
         names = {row.model_id for row in listed}
         media = {row.model_id for row in listed if row.task in _LOADABLE_MEDIA_GGUF_TASKS}
+        # Delete finds the parts of a model here: a row that it would not name has to stay.
+        needed = parts.needed(media)
         kept = []
         for row in models:
             if holds_parts(row):
-                if parts.belongs_to(row.model_id, names, media = media):
+                key = row.model_id.strip().lower()
+                if key in needed and parts.belongs_to(row.model_id, names, media = media):
                     continue
                 if not row.companion_prefetch:
                     if not parts.has_weights(row.model_id):

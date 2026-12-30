@@ -6,6 +6,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import lru_cache
+from types import SimpleNamespace
 from typing import Any, Optional
 
 from hub.utils import companion_assets as assets
@@ -96,6 +97,9 @@ class PartRepos:
         key, ids = assets._normalise(repo_id), _ids(models)
         if key not in self._table or key in map(assets._normalise, models):
             return False
+        # Delete keeps a repository with weights it does not know, so its row has to stay too.
+        if any(map(assets.repo_holds_denoiser, self._here._repos.get(key, ()))):
+            return False
         if _model_ids(key) & ids:
             return True
         # Weights belong to their own model alone; a family shares only its encoders and VAE.
@@ -103,13 +107,25 @@ class PartRepos:
             key, models if media is None else media
         )
 
+    def needed(self, media: Iterable[str]) -> set[str]:
+        """The repositories some model here depends on. Only media models can, and asking the others is slow."""
+        asked = {*self._table, *assets._base_families(), *map(assets._normalise, media)}
+        repos = [repo for key, found in self._here._repos.items() if key in asked for repo in found]
+        return set(assets.required_companion_bases([SimpleNamespace(repos = repos)]))
+
     def has_weights(self, repo_id: str) -> bool:
         return any(map(_is_weight, self._here.files(repo_id)))
 
     def alone(self, repo_id: str) -> PartRepo:
         key = assets._normalise(repo_id)
         found = _models_of().get(key, ())
-        if not found:
+        own = self._here.files(key)
+        # LTX-2.3-FP8 can hold a whole checkpoint, which lacks nothing named here.
+        whole = any(
+            _is_weight(name) and "/" not in name and name not in self._table.get(key, ())
+            for name in own
+        )
+        if whole or not found:
             return PartRepo("", ())
         fam, base = found[0]
         here, ids = self._here, _model_ids(key) | {key}

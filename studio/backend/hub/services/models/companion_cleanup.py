@@ -280,6 +280,8 @@ def _delete_impact_blocking(
     from hub.utils.model_part_repos import PartRepos
 
     part_repos = PartRepos(scans)
+    # Leaves out weights of another model of the family, which own_bases does not tell apart.
+    needed = companion_assets.required_companion_bases(scans) if ignore else required_after
     offerable = companion_assets.known_companion_base_ids()
     for base_key in sorted(own_bases):
         base_repos = by_id.get(base_key, [])
@@ -293,7 +295,7 @@ def _delete_impact_blocking(
             retained.append(entry)
         # Must match orphan_companions_response's offerability test, since this row points at that list.
         elif base_key in offerable and any(not _repo_holds_denoiser(r) for r in base_repos):
-            if part_repos.belongs_to(base_key, [repo_id, stored_id]):
+            if base_key in needed and part_repos.belongs_to(base_key, [repo_id, stored_id]):
                 own_parts += [
                     {
                         "repo_id": str(repo.repo_id),
