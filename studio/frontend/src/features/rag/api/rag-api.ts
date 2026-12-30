@@ -847,6 +847,33 @@ export async function deleteDocument(
   return result;
 }
 
+export interface RefusedDelete {
+  id: string;
+  status: number;
+  detail: string;
+}
+
+/** One request for many files; resolves to the ones that were not deleted. */
+export async function deleteDocuments(
+  documentIds: string[],
+  projectId?: string | null,
+): Promise<RefusedDelete[]> {
+  try {
+    const { failed } = await ragRequest<{ failed: RefusedDelete[] }>(
+      "/documents/delete",
+      { method: "POST", body: { ids: documentIds } },
+    );
+    if (projectId) announceProjectSourcesUpdated(projectId);
+    return failed;
+  } catch (error) {
+    const { status } = error as { status?: number };
+    if (status !== 404 && status !== 405) throw error;
+    // An older backend has only the route for one file.
+    for (const id of documentIds) await deleteDocument(id, projectId);
+    return [];
+  }
+}
+
 export function getReembedStatus(): Promise<ReembedStatus> {
   return ragRequest("/reembed");
 }

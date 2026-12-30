@@ -14,6 +14,7 @@ type RagApi = {
   updateKnowledgeBase: (kbId: string, payload: { name: string }) => Promise<unknown>;
   deleteKnowledgeBase: (kbId: string) => Promise<unknown>;
   listKnowledgeBases: () => Promise<unknown>;
+  deleteDocuments: (ids: string[], projectId?: string) => Promise<unknown>;
   subscribeKnowledgeBasesChanged: (onChanged: () => void) => () => void;
 };
 
@@ -30,7 +31,7 @@ function load(responses: Response[]) {
         },
       },
       "@/lib/api-base": { apiUrl: (path: string) => path },
-      "@/lib/format-fastapi-error": { formatFastApiDetail: () => null },
+      "@/lib/format-fastapi-error": { formatApiErrorBody: () => null, formatFastApiDetail: () => null },
       "@/lib/open-stream-response": {},
       "@/lib/sse-json-events": {},
       "../types/rag": ragTypes,
@@ -82,4 +83,35 @@ test("an unsubscribed reader hears nothing more", async () => {
   api.subscribeKnowledgeBasesChanged(() => changes++)();
   await api.createKnowledgeBase({ name: "Notes" });
   assert.equal(changes, 0);
+});
+
+const DELETE_MANY = "POST /api/rag/documents/delete";
+
+test("many files are deleted with one request and the refused ones are named", async () => {
+  const failed = [{ id: "b", status: 409, detail: "Linked" }];
+  const { api, requests } = load([Response.json({ failed })]);
+  assert.deepEqual(await api.deleteDocuments(["a", "b"]), failed);
+  assert.deepEqual(requests, [DELETE_MANY]);
+});
+
+for (const status of [404, 405]) {
+  test(`a backend that answers ${status} gets one delete per file`, async () => {
+    const { api, requests } = load([
+      Response.json({ detail: "Not here" }, { status }),
+      Response.json({ ok: true }),
+      Response.json({ ok: true }),
+    ]);
+    assert.deepEqual(await api.deleteDocuments(["a", "b"]), []);
+    assert.deepEqual(requests, [
+      DELETE_MANY,
+      "DELETE /api/rag/documents/a",
+      "DELETE /api/rag/documents/b",
+    ]);
+  });
+}
+
+test("any other error of the request for many files is not retried file by file", async () => {
+  const { api, requests } = load([Response.json({}, { status: 500 })]);
+  await assert.rejects(api.deleteDocuments(["a", "b"]));
+  assert.deepEqual(requests, [DELETE_MANY]);
 });
