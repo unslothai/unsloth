@@ -6166,29 +6166,40 @@ def _verify_cache_blob(target: Path, name: str, digest: str) -> None:
         raise RuntimeError(f"Cached model file {name} failed verification. Download it again.")
 
 
-def _verify_launch_cache(model_path, projector_path, repo, variant) -> None:
+def _verify_launch_cache(
+    model_path,
+    projector_path,
+    repo,
+    variant,
+    engram_path = None,
+    skip_shard = None,
+) -> None:
     """Check the files actually selected, including ordinary Hub loads and projector retries."""
     from core.inference.offload_layout import split_shard_paths
     from hub.utils.download_manifest import read_manifest
 
     manifests = {}
     paths = list(split_shard_paths(model_path) or [model_path])
-    if projector_path:
-        paths.append(projector_path)
+    paths += [path for path in (projector_path, engram_path) if path]
     for path in paths:
         snapshot = _snapshot_dir_of(path)
         if not snapshot or not snapshot.parent.parent.name.startswith("models--"):
             continue
         name = Path(os.path.abspath(path)).relative_to(snapshot).as_posix()
+        if name == skip_shard:
+            continue
         if snapshot not in manifests:
             expected = {}
             if repo and variant:
                 record = read_manifest(
                     "model", repo, variant, hub_cache = _hub_cache_dir_for_snapshot_path(path)
                 )
-                if (record and record.commit_hash == snapshot.name
+                if (
+                    record
+                    and record.commit_hash == snapshot.name
                     and record.repo_id.casefold() == repo.casefold()
-                    and (record.variant or "").casefold() == variant.casefold()):
+                    and (record.variant or "").casefold() == variant.casefold()
+                ):
                     expected = {item.path: item for item in record.expected_files}
             manifests[snapshot] = expected
         item = manifests[snapshot].get(name)
@@ -6205,7 +6216,7 @@ def _verify_launch_cache(model_path, projector_path, repo, variant) -> None:
 
 
 def _local_quant(intent: GgufLoadIntent) -> Optional[GgufLoadIntent]:
-    """Resolve a complete, pinned Studio download. Missing evidence uses live resolution."""
+    """Pin a complete Studio download; hf_repo stays so the load still finds its companions."""
     from hub.utils.download_manifest import read_manifest, verify_against_disk
     from utils.account_context import is_owner_context, via_api_key_context
     from utils.utils import force_hf_offline_state
@@ -6213,24 +6224,43 @@ def _local_quant(intent: GgufLoadIntent) -> Optional[GgufLoadIntent]:
 
     repo, variant = intent.hf_repo, intent.hf_variant
     if (
-        not repo or not variant or intent.hf_token or intent.gguf_path or intent.mmproj_path
-        or intent.engram_precision or intent.mtp_draft_path or intent.dspark_draft_path
-        or intent.dflash_draft_path or intent.gguf_lora_path or intent.audio_codec_path
-        or not is_owner_context() or via_api_key_context() or force_hf_offline_state()[1]
+        not repo
+        or not variant
+        or intent.hf_token
+        or intent.gguf_path
+        or intent.mmproj_path
+        or intent.engram_precision
+        or intent.mtp_draft_path
+        or intent.dspark_draft_path
+        or intent.dflash_draft_path
+        or intent.gguf_lora_path
+        or intent.audio_codec_path
+        or not is_owner_context()
+        or via_api_key_context()
+        or force_hf_offline_state()[1]
         or not cache_reads_authorized(intent.hf_token, repo_id = repo)
     ):
         return None
-    vision = intent.is_vision and not intent.disable_vision and not extra_args_disable_mmproj(intent.extra_args)
+    vision = (
+        intent.is_vision
+        and not intent.disable_vision
+        and not extra_args_disable_mmproj(intent.extra_args)
+    )
     try:
         path = cached_gguf_for_load(repo, variant, strict = True, require_mmproj = vision)
         snapshot = _snapshot_dir_of(path) if path else None
         if not snapshot:
             return None
-        manifest = read_manifest("model", repo, variant, hub_cache = _hub_cache_dir_for_snapshot_path(path))
-        if (not manifest or manifest.commit_hash != snapshot.name
-                or manifest.repo_id.casefold() != repo.casefold()
-                or (manifest.variant or "").casefold() != variant.casefold()
-                or not verify_against_disk(manifest, snapshot).ok):
+        manifest = read_manifest(
+            "model", repo, variant, hub_cache = _hub_cache_dir_for_snapshot_path(path)
+        )
+        if (
+            not manifest
+            or manifest.commit_hash != snapshot.name
+            or manifest.repo_id.casefold() != repo.casefold()
+            or (manifest.variant or "").casefold() != variant.casefold()
+            or not verify_against_disk(manifest, snapshot).ok
+        ):
             return None
         expected = {item.path: item for item in manifest.expected_files}
         sizes = _cached_variant_sizes(repo, variant, path)
@@ -6256,8 +6286,7 @@ def _local_quant(intent: GgufLoadIntent) -> Optional[GgufLoadIntent]:
             if not re.fullmatch("[a-f0-9]{64}", digest):
                 return None
             _verify_cache_blob(target, name, digest)
-        return replace(intent, hf_repo = None, gguf_path = path, verified_gguf = None,
-                       mmproj_path = str(snapshot / projector) if projector else None)
+        return replace(intent, verified_gguf = (repo, variant, path, sizes))
     except (OSError, ValueError):
         return None
 
@@ -6289,10 +6318,10 @@ def _with_gguf_load_marker(load: Callable):
                 raise RuntimeError(
                     f"'{hf_repo}' is currently being downloaded by the download manager"
                 )
-            local = _local_quant(intent)
+            local = _local_quant(intent) if hf_repo else None
             if local is not None:
                 logger.info("Loading verified local quant %s %s", hf_repo, intent.hf_variant)
-                return load(self, local, load_cancel_event = load_cancel_event)
+                intent = local
             with hub_replay.chat_load(intent) as session:
                 hub_replay.keep_answers()
                 loaded = load(self, intent, load_cancel_event = load_cancel_event)
@@ -64504,7 +64533,12 @@ class LlamaCppBackend:
 
                 # Not on retries: a retry may use the CPU projector, no flash attention, or --fit.
                 _verify_launch_cache(
-                    model_path, launch_mmproj_path if effective_is_vision else None, hf_repo, hf_variant
+                    model_path,
+                    launch_mmproj_path if effective_is_vision else None,
+                    hf_repo,
+                    hf_variant,
+                    engram_path,
+                    _engram_skip_shard,
                 )
                 _image_detail_flags: list = []
                 if launch_mmproj_path and effective_is_vision:

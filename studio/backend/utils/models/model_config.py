@@ -5047,35 +5047,59 @@ class ModelConfig:
                 # bare repo still needs its live default and normal access checks.
                 from core.inference.llama_cpp import GgufLoadIntent, _local_quant, _snapshot_dir_of
 
-                local = _local_quant(GgufLoadIntent(
-                    model_identifier = identifier, hf_repo = identifier, hf_variant = gguf_variant,
-                    hf_token = hf_token,
-                ))
-                if local and local.gguf_path and _remembered_companions_present(
-                    identifier, gguf_variant, local.gguf_path
-                ):
-                    snapshot = _snapshot_dir_of(local.gguf_path)
-                    config = cls.from_identifier(
-                        model_id = local.gguf_path, hf_token = hf_token, gguf_variant = gguf_variant,
-                        drafter_accept = drafter_accept, mmproj_accept = mmproj_accept,
-                        gguf_companion_roots = gguf_companion_roots or ((str(snapshot),) if snapshot else None),
+                local = _local_quant(
+                    GgufLoadIntent(
+                        model_identifier = identifier,
+                        hf_repo = identifier,
+                        hf_variant = gguf_variant,
+                        hf_token = hf_token,
                     )
-                    if config and config.is_gguf and not (
-                        config.gguf_mtp_file or config.gguf_dspark_file or config.gguf_dflash_file
+                )
+                local_file = local.verified_gguf[2] if local else None
+                if local_file and _remembered_companions_present(
+                    identifier, gguf_variant, local_file
+                ):
+                    snapshot = _snapshot_dir_of(local_file)
+                    config = cls.from_identifier(
+                        model_id = local_file,
+                        hf_token = hf_token,
+                        gguf_variant = gguf_variant,
+                        drafter_accept = drafter_accept,
+                        mmproj_accept = mmproj_accept,
+                        gguf_companion_roots = gguf_companion_roots
+                        or ((str(snapshot),) if snapshot else None),
+                    )
+                    if (
+                        config
+                        and config.is_gguf
+                        and not (
+                            config.gguf_mtp_file
+                            or config.gguf_dspark_file
+                            or config.gguf_dflash_file
+                        )
                     ):
                         projector_ok = not config.is_vision and not config.gguf_mmproj_file
                         if config.is_vision and config.gguf_mmproj_file:
-                            vision = _local_quant(_dataclass_replace(
-                                local, gguf_path = None, hf_repo = identifier, is_vision = True
-                            ))
-                            projector_ok = vision is not None and vision.mmproj_path == config.gguf_mmproj_file
+                            projector_ok = (
+                                _local_quant(_dataclass_replace(local, is_vision = True)) is not None
+                            )
                         if projector_ok:
                             if require_llama_server:
                                 _require_llama_server_for_remote_gguf()
                             logger.info("Using verified local GGUF snapshot for %s", identifier)
-                            return _dataclass_replace(
-                                config, identifier = identifier, gguf_cache_repo = identifier, is_local = False,
+                            # Keep the repo: the load may still fetch a drafter or Engram table.
+                            return cls(
+                                identifier = identifier,
                                 display_name = f"{identifier.split('/')[-1]} ({gguf_variant})",
+                                path = identifier,
+                                is_local = False,
+                                is_cached = False,
+                                is_vision = config.is_vision,
+                                is_lora = False,
+                                is_gguf = True,
+                                gguf_verified = local.verified_gguf,
+                                gguf_hf_repo = identifier,
+                                gguf_variant = gguf_variant,
                             )
             detect_failures: List[Exception] = []
             failure_token = _gguf_remote_detect_failure.set(detect_failures)
