@@ -96,15 +96,26 @@ test("a LoRA is not kept as the last used model", async () => {
   assert.deepEqual(recorded, []);
 });
 
-for (const [name, change] of Object.entries({
-  "a chat model is loaded": () => void (status = { active_model: SHOWN, loading: [] }),
-  "another chat model is loaded": () => void (status = { active_model: "unsloth/other", loading: [] }),
-  "a load is running on the server": () => void (status = { active_model: null, loading: [SHOWN] }),
-  "the server cannot be read": () => void (status = null),
-  "the server unloaded it for being idle": () => void (idleUnload = true),
+const KEEPS: Record<string, () => void> = {
+  "a chat model is loaded": () => {
+    status = { active_model: SHOWN, loading: [] };
+  },
+  "another chat model is loaded": () => {
+    status = { active_model: "unsloth/other", loading: [] };
+  },
+  "a load is running on the server": () => {
+    status = { active_model: null, loading: [SHOWN] };
+  },
+  "the server cannot be read": () => {
+    status = null;
+  },
+  "the server unloaded it for being idle": () => {
+    idleUnload = true;
+  },
   "a character's model holds its place": () =>
     displaced.markChatModelDisplaced({ checkpoint: SHOWN, variant: "Q4_K_M" } as never),
-})) {
+};
+for (const [name, change] of Object.entries(KEEPS)) {
   test(`the shown model stays when ${name}`, async () => {
     change();
     assert.equal(await send({}), SHOWN);

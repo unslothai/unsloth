@@ -85,8 +85,8 @@ test("quant names match the way the remembered quant is picked", () => {
 test("a stand-in load never overwrites the remembered model", () => {
   assert.equal(
     source.match(RECORD_CALLS)?.length,
-    2,
-    "every auto-load record site must be gated",
+    3,
+    "both auto-load sites are gated; the third keeps the shown model, before a stand-in is looked for",
   );
   assert.match(source, CANDIDATE_RECORD);
   assert.match(source, DEFAULT_RECORD);
