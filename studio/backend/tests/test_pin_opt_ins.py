@@ -122,6 +122,8 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
+    "LLAMA_MOE_PROMPT_CHAIN",
+    "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
     "LLAMA_MOE_PROMPT_JOIN",
@@ -4791,6 +4793,38 @@ def test_a_24_gb_rtx_30_reads_the_prompts_of_two_chats_with_all_three_switches(
 )
 def test_no_new_prompt_switches_on_24_gb_where_untimed(tmp_path, linux, case):
     assert _two_chats(tmp_path, **case) == {}
+
+
+def test_a_16_gb_windows_card_reads_prompts_faster_from_a_mapped_file(tmp_path, linux, monkeypatch):
+    chat = ["-m", Q4_GGUF, *CACHE, "--ubatch-size", "1024", "--parallel", "2", *MTP]
+    timed = {"cuda_sm": 120, "gpu_free_mib": (15411,), "env": {"LLAMA_KV_LEND": "0"}}
+    want = {CHAIN: "1", MAPPED: "1", EXPERTS_AT: "1"}
+    assert _mapped_prompts(tmp_path, chat, **timed) == {}
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert _mapped_prompts(tmp_path, chat, **timed) == want
+    for case in (
+        {"lacks": MAPPED},
+        {"cuda_sm": 89},
+        {"cuda_sm": 86},
+        {"link_gbps": 7.88},
+        {"gpu_free_mib": (11327,)},
+        {"gpu_free_mib": (24100,)},
+        {"gpu_free_mib": (15411, 15411), "n_gpus": 2},
+        {"env": {"LLAMA_KV_LEND": "0", "LLAMA_MOE_CACHE_DEVICE": "0"}},
+        {"env": {"LLAMA_KV_LEND": "8192"}},
+    ):
+        assert _mapped_prompts(tmp_path, chat, **{**timed, **case}) == {}, case
+    for args in (
+        [*chat, "--parallel", "1"],
+        [*chat, "--ubatch-size", "2048"],
+        [*chat, "--moe-cache-mib", "4096"],
+        [*chat, "--mlock"],
+        [*chat, "-m", IQ3_GGUF],
+        chat[: -len(MTP)],
+    ):
+        assert _mapped_prompts(tmp_path, args, **timed) == {}, args
+    monkeypatch.setenv("UNSLOTH_MOE_PROMPT_CHAIN", "off")
+    assert _mapped_prompts(tmp_path, chat, **timed) == {}
 
 
 KEEP = "LLAMA_KV_LEND_KEEP"
