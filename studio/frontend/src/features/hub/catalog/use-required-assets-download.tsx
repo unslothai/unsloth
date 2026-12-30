@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import type { DownloadOffersRequest } from "@/components/download-offers";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DiffusionDownloadPlan } from "@/features/images/api";
 import { getAudioDownloadPlan } from "@/features/audio/api";
@@ -11,9 +10,8 @@ import {
   engineRequestField,
   readEngineChoices,
   withEngineChoice,
-} from "@/features/images/lib/engine-choice";
-import type { DownloadOffer } from "@/features/media-catalog/download-offers";
-import { useDownloadOffers } from "@/features/media-catalog/use-download-offers";
+} from "../../images/lib/engine-choice";
+import { type DownloadOffer, type DownloadOffersRequest, useDownloadOffers } from "@/features/media-catalog";
 import { useMediaHost } from "@/hooks/use-host-class";
 import { diffusionStagingEntries } from "@/lib/diffusion-pipeline-load-target";
 import { offersOf } from "@/lib/media-offers";

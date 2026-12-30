@@ -12,7 +12,7 @@ import {
   type ImageCheckpointFile,
 } from "../download-manager/required-assets";
 import { MediaDownloadChoices } from "./media-download-choices";
-import { type DownloadOffer, offerTitle } from "@/features/media-catalog/download-offers";
+import { type DownloadOffer, offerTitle } from "@/features/media-catalog";
 import { useHubDownloadPlan, useHubQueue } from "../download-manager/use-hub-download-queue";
 import { HubPlanProgress } from "../download-manager/hub-plan-progress";
 import { useRequiredAssetsDownload, type AssetRuntime } from "./use-required-assets-download";

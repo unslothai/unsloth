@@ -13,14 +13,14 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { DownloadOffers } from "@/components/download-offers";
+import { Spinner } from "@/components/ui/spinner";
 import {
-  DownloadOffers,
   type DownloadOffersRequest,
   type OfferPlan,
-  useDownloadOffers,
-} from "@/components/download-offers";
-import type { PickedEngine } from "@/features/images/lib/engine-choice";
-import { Spinner } from "@/components/ui/spinner";
+  type PickedEngine,
+  useOfferPlans,
+} from "@/features/media-catalog";
 import { cn } from "@/lib/utils";
 import {
   additionalAssetDownloads,
@@ -71,7 +71,7 @@ const NO_FILES: PendingAssetsDownload = { plan: { entries: [], total_bytes: 0 },
 
 function DownloadChoice({ checking = false, pending, onConfirm, modelLabel }: AssetsDownloadProps) {
   const { plan, entries: planned, offers, offer } = pending ?? NO_FILES;
-  const builds = useDownloadOffers(offers, { plan, entries: planned, offer });
+  const builds = useOfferPlans(offers, { plan, entries: planned, offer });
   const entries: OfferPlan["entries"] = offers ? (builds.plan?.entries ?? []) : planned;
   // A GGUF can be downloaded alone; every other build needs all its files.
   const optional = !offers || offers.picked === "gguf";

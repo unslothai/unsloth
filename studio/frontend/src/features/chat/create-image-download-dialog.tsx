@@ -23,9 +23,8 @@ import {
   engineModelKey,
   readEngineChoices,
   withEngineChoice,
-} from "@/features/images/lib/engine-choice";
-import type { DownloadOffer } from "@/features/media-catalog/download-offers";
-import { useDownloadOffers } from "@/features/media-catalog/use-download-offers";
+} from "../images/lib/engine-choice";
+import { type DownloadOffer, useDownloadOffers } from "@/features/media-catalog";
 import {
   canChooseImageEncoder,
   diffusionStagingEntries,

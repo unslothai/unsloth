@@ -12,6 +12,13 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { assetLabel, formatDownloadBytes } from "@/features/hub";
+import {
+  type DownloadOffersRequest,
+  type OfferPlan,
+  type PickedEngine,
+  planSize,
+  useOfferPlans,
+} from "@/features/media-catalog";
 import { currentMediaCatalog } from "@/features/media-catalog/catalog-store";
 import { licenseNoteFor } from "@/features/media-catalog/starter-choice";
 import {
@@ -21,15 +28,7 @@ import {
 } from "@/lib/diffusion-pipeline-load-target";
 import { saysPyTorchIsMissing, upgradeAction } from "@/lib/full-install-prompt";
 import { type ReactNode, useId, useState } from "react";
-import {
-  DownloadOffers,
-  type DownloadOffersRequest,
-  type OfferPlan,
-  RadioOption,
-  planSize,
-  useDownloadOffers,
-} from "./download-offers";
-import type { PickedEngine } from "@/features/images/lib/engine-choice";
+import { DownloadOffers, RadioOption } from "./download-offers";
 
 export type ImageDownloadPlan = OfferPlan;
 export type ImageDownloadChoice = ImageDownloadPlan & {
@@ -192,7 +191,7 @@ export function ImageDownloadConsentDialog({
   const offer = !!getUpgrade && canChooseImageEncoder(plan);
   const blocked = !!plan.incompatible_reason || !!plan.plan_failed;
   const offers = !offer && !blocked && offersRequest?.offers.length ? offersRequest : null;
-  const builds = useDownloadOffers(offers, { plan, entries });
+  const builds = useOfferPlans(offers, { plan, entries });
   const selected = upgrade
     ? lookup?.status === "ready"
       ? lookup.result

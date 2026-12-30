@@ -188,6 +188,9 @@ import {
   videoDefaultsKeyFor,
   type StarterEntry,
   type StarterOption,
+  type DownloadOffer,
+  offerPickMeta,
+  useDownloadOffers,
   useVideoCatalog,
 } from "@/features/media-catalog";
 import { type RestyleRecipe, VideoRestylePanel } from "./restyle-panel";
@@ -294,8 +297,6 @@ import {
   useNvfp4Diffusion,
   useNvfp4DiffusionKnown,
 } from "@/hooks/use-host-class";
-import { type DownloadOffer, offerPickMeta } from "@/features/media-catalog/download-offers";
-import { useDownloadOffers } from "@/features/media-catalog/use-download-offers";
 import { clipPrecisionSelection, clipTextEncoderPrecisionSelection } from "@/lib/clip-precision";
 import {
   type RestoredRecipe,
@@ -3311,7 +3312,7 @@ function VideoGenerator({
       }
       return handleLoadRef.current(repoId, opts, advanced, pickToastId);
     },
-    [stage, pickGuard, currentLoadAdvanced, pickToast, offerLoadAnyway, dismissLoadAnyway, requestConsent, revertPick],
+    [stage, pickGuard, currentLoadAdvanced, pickToast, offerLoadAnyway, dismissLoadAnyway, requestConsent, revertPick, offersOf],
   );
   const loadOrStageRef = useRef(loadOrStage);
   useEffect(() => {

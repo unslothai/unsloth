@@ -56,7 +56,7 @@ function card(props: Record<string, unknown>, plan: Plan, offer?: Partial<Downlo
       "./use-required-assets-download": {
         useRequiredAssetsDownload: () => ({ plan, offer, checking: false, checkpointInstalled: false, dialog: null }),
       },
-      "@/features/media-catalog/download-offers": { offerTitle },
+      "@/features/media-catalog": { offerTitle },
       "@/lib/hf-endpoint": { useHfEndpoint: () => "hf" },
       "@/components/ui/tooltip": parts,
       "../download-manager": {

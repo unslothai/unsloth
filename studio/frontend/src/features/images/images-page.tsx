@@ -127,8 +127,6 @@ import {
   useNvfp4Diffusion,
   useNvfp4DiffusionKnown,
 } from "@/hooks/use-host-class";
-import { type DownloadOffer, offerPickMeta } from "@/features/media-catalog/download-offers";
-import { useDownloadOffers } from "@/features/media-catalog/use-download-offers";
 import { reseedAction } from "@/lib/failed-load-reseed";
 import { clipPrecisionSelection, clipTextEncoderPrecisionSelection } from "@/lib/clip-precision";
 import {
@@ -304,6 +302,8 @@ import { CompareSlider } from "./compare-slider";
 import { restorableSlots } from "./lib/edit-history";
 import {
   currentMediaCatalog,
+  type DownloadOffer,
+  offerPickMeta,
   promptAfterStarter,
   type ModelRef,
   type Recipe,
@@ -311,6 +311,7 @@ import {
   savedSettingsFor,
   type StarterEntry,
   type StarterOption,
+  useDownloadOffers,
   useImageCatalog,
 } from "@/features/media-catalog";
 import { useExampleHandoff } from "@/features/create/library-examples";

@@ -370,12 +370,12 @@ test("the Images page renders and sends the engine through the host filter", () 
 test("the Hub's download window plans for the remembered engine and offers the other one", () => {
   const hook = readSrc("features/hub/catalog/use-required-assets-download.tsx");
   assert.match(hook, /engine: of\.engine \?\? engineRequestField\(readEngineChoices\(\)\[engineModelKey\(of\.repoId, of\.filename\)\]\)/);
-  assert.match(readSrc("components/download-offers.tsx"), /await otherEnginePlan\(\s*answer\.plan\.engine,/);
+  assert.match(readSrc("features/media-catalog/offer-plans.ts"), /await otherEnginePlan\(\s*answer\.plan\.engine,/);
   for (const file of ["features/hub/download-manager/required-assets-dialog.tsx", "components/image-download-consent-dialog.tsx"])
     assert.match(readSrc(file), /<DownloadOffers /);
   // The GGUF the card chose keeps its file, which names its row and its engine choice.
   assert.match(hook, /setPending\(\{ entries, plan, offers: dense \? null : offers, offer \}\)/);
-  assert.match(readSrc("features/hub/download-manager/required-assets-dialog.tsx"), /useDownloadOffers\(offers, \{ plan, entries: planned, offer \}\)/);
+  assert.match(readSrc("features/hub/download-manager/required-assets-dialog.tsx"), /useOfferPlans\(offers, \{ plan, entries: planned, offer \}\)/);
 });
 
 test("the other engine is offered only when its own plan came back in time", async () => {

@@ -1,18 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/* eslint-disable no-restricted-imports -- keeps the media pages split */
-import type { DownloadOffersRequest, OfferPlan } from "@/components/download-offers";
 import { usePlatformStore } from "@/config/env";
-import { listGgufVariants } from "@/features/hub/inventory/api";
-import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
-import type { PickedEngine } from "@/features/images/lib/engine-choice";
+import { listGgufVariants } from "../hub/inventory/api";
+import { getHfToken, hfApiToken } from "../hub/stores/hf-token-store";
 import { ggufQuantLabel } from "@/features/model-picker";
-import { leadingMediaGguf } from "@/features/model-picker/components/model-selector/leading-gguf";
+import { leadingMediaGguf } from "../model-picker/components/model-selector/leading-gguf";
 import {
   loadScopedGpu,
   withMediaLoadRam,
-} from "@/features/model-picker/components/model-selector/recommended-fit";
+} from "../model-picker/components/model-selector/recommended-fit";
 import { useGpuInfo } from "@/hooks/use-gpu-info";
 import { useMediaHost } from "@/hooks/use-host-class";
 import { gpuOnCard } from "@/lib/media-load-cards";
@@ -20,6 +17,7 @@ import { useCallback, useEffect, useRef } from "react";
 import { currentMediaCatalog } from "./catalog-store";
 import { type DownloadOffer, type OfferPick, offersOfPick } from "./download-offers";
 import type { MediaScope } from "./media-catalog";
+import type { DownloadOffersRequest, OfferPlan, PickedEngine } from "./offer-plans";
 
 type PlanOffer = (offer: DownloadOffer, engine?: PickedEngine) => Promise<Omit<OfferPlan, "offer">>;
 

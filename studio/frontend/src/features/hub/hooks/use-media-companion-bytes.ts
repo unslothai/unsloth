@@ -6,7 +6,7 @@ import {
   engineModelKey,
   engineRequestField,
   readEngineChoices,
-} from "@/features/images/lib/engine-choice";
+} from "../../images/lib/engine-choice";
 import type { GgufVariantDetail } from "../inventory";
 import { ggufVariantDownloadSizeBytes } from "../lib/gguf-variant-sort";
 import { inFlightMediaDownloadPlan } from "../lib/media-download-plan";
