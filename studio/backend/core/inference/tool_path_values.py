@@ -606,7 +606,8 @@ class _Values:
         if isinstance(node, ast.Subscript):
             return _picked(self._values(node.value, scope), node.slice, self._in_turn(node, scope))
         if isinstance(node, ast.IfExp):
-            return self._values(node.body, scope) + self._values(node.orelse, scope)
+            branches = self._values(node.body, scope) + self._values(node.orelse, scope)
+            return list(map(_maybe, branches))
         if isinstance(node, ast.BoolOp):
             out: list = []
             for part in node.values:
@@ -884,10 +885,12 @@ class _Values:
         modes = [dict(v).get("mode", "r") if isinstance(v, _Pairs) else v for v in columns[at]]
         # An unknown mode counts as writing.
         writes = any(_gate._mode_arg_writes(_as_code(mode)) for mode in modes)
-        if not writes or len(set(modes)) < 2:
+        if not writes:
             return True
         if any(map(_is_maybe, modes)):
             return False
+        if len(set(modes)) < 2:
+            return True
         source = self._filled_by(parts[at], scope)
         paths = [c for i, c in enumerate(columns) if i != at and len(set(c)) > 1]
         beside = [self._filled_by(part, scope) for i, part in enumerate(parts) if i != at and part]

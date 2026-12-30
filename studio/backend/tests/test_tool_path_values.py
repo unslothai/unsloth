@@ -334,6 +334,19 @@ def test_thread_target_receives_its_keywords(params):
     assert _host_path_operands("python", code) == [(_A, False)]
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        "open(p, 'w' if write else 'r')",
+        "mode = 'w' if write else 'r'; open(p, mode)",
+        "open(p, **{'mode': 'w' if write else 'r'})",
+    ],
+)
+def test_mode_branches_are_not_caller_rows(body):
+    code = f"def use(p, write): {body}\nuse('{_A}', False)\nuse('{_B}', True)"
+    assert set(_host_path_operands("python", code)) == {(_A, False), (_B, False), ("/**", False)}
+
+
 def test_ambiguous_instance_paths_do_not_get_write_access():
     code = (
         "class Notes:\n    def __init__(self, path): self.path = path\n"
