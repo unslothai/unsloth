@@ -208,7 +208,8 @@ const MIN_TERMS = 3;
 const MIN_SHARE = 0.7;
 const QUANTITY = /^\p{N}/u;
 const REFERS_BACK = /(?<!\p{L})(?:its?|s?he|his|hers?|this|they|these|their|same)(?!\p{L})/iu;
-
+// REFERS_BACK and COMMON are English; elsewhere "elle" would read as a name.
+const ENGLISH = /\b(?:the|and|are|has|have|with|from|costs?)\b/i;
 const AMOUNT = /(\p{Sc})?\s?\p{N}[\p{N}.,]*\s?(%|\p{L}+)?/gu;
 
 /** "$", "%" or "hour" for each amount: 100 API calls say nothing about a price. */
@@ -255,6 +256,7 @@ function givesAnotherNumber(
   if (/^(?:19|20)\d\d$/.test(number!) && !/\p{Sc}/u.test(unit!)) return false;
   const words = wanted.filter((term) => term !== number);
   const sentences = passage.sentences();
+  if (!sentences.some(({ sentence }) => ENGLISH.test(sentence))) return false;
   const other = sentences.find(
     ({ sentence, found }) =>
       !found.has(number!) &&
@@ -271,7 +273,7 @@ function givesAnotherNumber(
     const plain = sentence.normalize("NFKC").toLowerCase();
     return !phrases(plain.slice(0, plain.indexOf(number!))).some((phrase) =>
       phrase
-        .slice(0, Math.max(0, ...owner.map((term) => phrase.lastIndexOf(term))))
+        .slice(0, Math.max(0, phrase.findIndex((term) => owner.includes(term))))
         .some((term) => !wanted.includes(term)),
     );
   });
