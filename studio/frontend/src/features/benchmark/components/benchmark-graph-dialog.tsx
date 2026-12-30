@@ -340,7 +340,7 @@ export function GraphDialog({
           </div>
 
           {/* The in-app chart is the shared Benchmarks bar chart, so it reads like Config sweeps. */}
-          <div className="overflow-hidden rounded-xl">
+          <div className="px-0.5">
             <BarChart {...chart} bare={true} />
           </div>
           <div className="hidden" aria-hidden={true}>
