@@ -898,6 +898,19 @@ def test_long_generates_of_several_rows_borrow_the_layers_on_the_card(mod, rows,
     assert seen[1] is seen[0] and seen[0].calls[-1] is False
 
 
+@pytest.mark.parametrize("why", ["disk", "cards"])
+def test_disk_layers_and_several_cards_do_not_borrow(mod, why):
+    sw = _LendingSwapper(layers = 12)
+    if why == "disk":
+        sw.blocks[3].disk = object()
+    else:
+        sw.blocks[3].home = torch.device("cuda", 1)
+    seen = []
+    gen = mod.generate_with_decode_promote(lambda self, *a, **k: seen.append(sw._experts) or "x")
+    gen(_Model(sw), input_ids = torch.zeros(4, 10, dtype = torch.long), max_new_tokens = 256)
+    assert seen[0].asked is False and seen[0].calls == [False]
+
+
 def test_the_ram_of_borrowed_layers_goes_back_before_the_next_generate(mod):
     sw = _LendingSwapper(layers = 12)
     model, seen = _Model(sw), []

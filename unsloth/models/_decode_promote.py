@@ -471,10 +471,16 @@ def _lift_experts(
     return lift(budgets)
 
 
-def _borrows(rows, new_tokens):
+def _borrows(swapper, rows, new_tokens):
     """Whether a generate is long enough for the expert cache to also take the memory of layers that stay on the card:
-    their experts are copied back at its end. One or two rows route to few experts, which fit without it."""
-    return rows >= 3 and new_tokens >= 64
+    their experts are copied back at its end. One or two rows route to few experts, which fit without it.
+    Disk layers and several cards never do: lift_experts declines them, but the reader's `lending` does not."""
+    return (
+        rows >= 3
+        and new_tokens >= 64
+        and all(getattr(b, "disk", None) is None for b in swapper.blocks)
+        and len({getattr(b, "home", None) for b in swapper.blocks}) == 1
+    )
 
 
 def _park_for_expert_cache(swapper, experts, rows, new_tokens):
@@ -697,7 +703,7 @@ def generate_with_decode_promote(generate, for_training = None):
         swapper.__dict__[_CALL] = (working, kept_rows + all_rows)
         if _caches_experts(swapper):
             swapper._experts.prepare(rows * prompt_len)
-        lend = _borrows(rows, new_tokens)
+        lend = _borrows(swapper, rows, new_tokens)
         moved, nbytes, seconds = _promote(self, swapper, device, need, lift_need, lend)
         returned = swapper.__dict__.get(_RETURN) or {}
         if "began" in returned:

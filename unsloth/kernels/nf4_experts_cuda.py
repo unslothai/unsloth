@@ -71,11 +71,6 @@ _BODY = r"""
 // S slots (token, expert) share a block when they route to the same expert, so its weights are read once. The block of the
 // first such slot works, the others end at once. A lane owns 16 of K and one row of each of WN groups of 8 rows of N.
 struct Bits { u32 v[16]; };
-#if STACKED == 2
-#define PLACE(e) (spots[e] * 16)   // the codes of an expert may lie anywhere, its scales are in one stack
-#else
-#define PLACE(e) 0
-#endif
 
 __device__ __forceinline__ float value(const void* p, size_t i, int kind) {
   if (kind == 1) return ((const float*)p)[i];
@@ -109,7 +104,7 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_experts(
     const void* __restrict__ X, const long long* __restrict__ idx, const u8* __restrict__ W, const void* __restrict__ absmax,
     const void* __restrict__ code2, const void* __restrict__ absmax2, const float* __restrict__ offsets,
     const float* __restrict__ levels, const void* __restrict__ bias, const void* __restrict__ B, const float* __restrict__ H,
-    const void* __restrict__ rw, float* __restrict__ Y, const long long* __restrict__ spots,
+    const void* __restrict__ rw, float* __restrict__ Y,
     float scale, float alpha, float limit, long long be, long long bn, long long br, long long rw_step,
     int P, int N, int K, int top_k, int R, int bias_kind, int lora_kind, int rw_kind) {
   __shared__ float2 lut[256];
@@ -131,7 +126,7 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_experts(
 #endif
   const long long e = idx[me];
 #if STACKED
-  const u8* w8 = W + (long long)e * N * (K / 2) + PLACE(e);
+  const u8* w8 = W + (size_t)e * N * (K / 2);
   const size_t block0 = (size_t)e * N * (K / 64);
   const void *am = absmax, *am2 = absmax2, *c2 = code2;
 #else
@@ -275,7 +270,7 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_experts_token(
     const float* __restrict__ X, const long long* __restrict__ idx, const u8* __restrict__ W, const void* __restrict__ absmax,
     const float* __restrict__ code2, const float* __restrict__ absmax2, const float* __restrict__ offsets,
     const float* __restrict__ levels, const void* __restrict__ bias, const void* __restrict__ B, const float* __restrict__ H,
-    const void* __restrict__ rw, u16* __restrict__ Y, const long long* __restrict__ spots,
+    const void* __restrict__ rw, u16* __restrict__ Y,
     float scale, float alpha, float limit, long long be, long long bn, long long br, long long rw_step,
     int P, int N, int K, int top_k, int R, int bias_kind, int lora_kind, int rw_kind) {
   __shared__ float2 lut[256];
@@ -306,7 +301,7 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_experts_token(
 #pragma unroll
       for (int n = 0; n < WN; n++) {
         const size_t block = ((size_t)e * N + min(first + 8 * n + g, N - 1)) * units + u;
-        const uint2 w = *(const uint2*)(W + (long long)block * 32 + PLACE(e) + 8 * t);
+        const uint2 w = *(const uint2*)(W + block * 32 + 8 * t);
         float sum = 0.0f;
 #pragma unroll
         for (int j = 0; j < 8; j++) {
@@ -358,6 +353,23 @@ extern "C" __global__ void nf4_experts_sum(const float* __restrict__ X, void* __
 _SOURCE = C.MATRIX_OPS + HELPERS + _BODY
 
 
+def _spots_source():
+    """STACKED 2: the codes of an expert may lie anywhere, its scales are in one stack. _SOURCE itself stays as it is, so
+    the other kernels keep their machine code and their place in the disk cache."""
+    source = _SOURCE
+    for old, new, times in (
+        ("__restrict__ Y,\n", "__restrict__ Y, const long long* __restrict__ spots,\n", 2),
+        ("W + (size_t)e * N * (K / 2)", "W + (long long)e * N * (K / 2) + (spots[e] * 16)", 1),
+        ("W + block * 32 +", "W + (long long)block * 32 + (spots[e] * 16) +", 1),
+    ):
+        assert source.count(old) == times
+        source = source.replace(old, new)
+    return source
+
+
+_SPOTS_SOURCE = _spots_source()
+
+
 class _Arguments:
     """One function's launch: CUDA copies the values at the launch, _LOCK keeps other threads out until then."""
 
@@ -386,7 +398,8 @@ class _Arguments:
                 C.launch_failed(code, self.launch, arguments)
 
 
-_MAIN = [ctypes.c_void_p] * 14 + [ctypes.c_float] * 3 + [ctypes.c_longlong] * 4 + [ctypes.c_int] * 8
+_MAIN = [ctypes.c_void_p] * 13 + [ctypes.c_float] * 3 + [ctypes.c_longlong] * 4 + [ctypes.c_int] * 8
+_SPOTS_MAIN = [ctypes.c_void_p, *_MAIN]
 _SUM = [ctypes.c_void_p] * 2 + [ctypes.c_int] * 4
 
 
@@ -525,7 +538,9 @@ def _run(
     whole = whole and share == 0
     name = "nf4_experts_token" if whole else "nf4_experts"
     defines["S"] = share or 1
-    main = _ready(index, name, defines, _MAIN, 32 * split)
+    spots = stacked == 2
+    kinds, source = (_SPOTS_MAIN, _SPOTS_SOURCE) if spots else (_MAIN, _SOURCE)
+    main = _ready(index, name, defines, kinds, 32 * split, source)
     two = not gate and not whole
     last = _ready(index, "nf4_experts_sum", defines, _SUM, 256) if two else None
     if main is None or (two and last is None):
@@ -551,7 +566,7 @@ def _run(
                 H,
                 rw,
                 slots,
-                tb.get("spots"),
+                *((tb["spots"],) if spots else ()),
             ),
         ),
         scale,

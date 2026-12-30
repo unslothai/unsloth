@@ -48,7 +48,11 @@ def test_the_kernels_build(capability, bf16, share, gate, act, stacked):
         "SPLIT": 8,
         "S": share,
     }
-    assert len(C._compile(E._SOURCE, C.options_for(capability, defines))) > 1000
+    source = E._SPOTS_SOURCE if stacked == 2 else E._SOURCE
+    assert ("spots" in source) is (
+        stacked == 2
+    )  # a new text compiles and caches every kernel again
+    assert len(C._compile(source, C.options_for(capability, defines))) > 1000
 
 
 def _levels():
