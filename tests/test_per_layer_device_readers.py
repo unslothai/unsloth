@@ -632,9 +632,18 @@ def test_a_parameter_derived_answer_is_never_memoised(monkeypatch):
     )
 
 
-@pytest.mark.parametrize("card", [0, 1])
-def test_a_layer_without_a_card_runs_on_this_processs_card(monkeypatch, card):
-    """offload_layers keeps a layer in host RAM and publishes no card: cuda:0 was the wrong one on later ranks."""
+class _CardTensor(torch.Tensor):
+    """A host tensor that says it is on `card`."""
+
+    device = property(lambda self: self.card)
+
+
+def _cards(
+    monkeypatch,
+    count,
+    current,
+    initialized = True,
+):
     from unsloth.models import _utils
 
     monkeypatch.setattr(
@@ -644,11 +653,120 @@ def test_a_layer_without_a_card_runs_on_this_processs_card(monkeypatch, card):
         if value.__class__ is int
         else torch.device(value),
     )
-    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: True)
-    monkeypatch.setattr(torch.cuda, "current_device", lambda: card)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: count)
+    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: initialized)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: current)
+    return _utils
+
+
+def _on_card(layer, card):
+    weight = torch.zeros(2).as_subclass(_CardTensor)
+    weight.card = torch.device("cuda", card)
+    # First the host weight: only the card's one may answer.
+    weights = [layer.weight, weight]
+    layer.parameters = lambda recurse = True: iter(weights)
+    return layer
+
+
+@pytest.mark.parametrize("card", [0, 1])
+def test_a_layer_without_a_card_runs_on_this_processs_card(monkeypatch, card):
+    _utils = _cards(monkeypatch, 2, card)
     layer = _Layer()
-    for _ in range(2):  # the second answer comes from the memo
+    for _ in range(2):
         assert _utils.per_layer_device(layer) == (torch.device("cuda", card), card)
     # A published card always wins.
     layer._per_layer_device, layer._per_layer_device_index = torch.device("cuda", 0), 0
     assert _utils.per_layer_device(layer) == (torch.device("cuda", 0), 0)
+
+
+@pytest.mark.parametrize("model_card, current", [(0, 1), (1, 0)])
+def test_the_card_of_the_weights_wins_over_the_current_card(monkeypatch, model_card, current):
+    _utils = _cards(monkeypatch, 2, current)
+    layer = _on_card(_Layer(), model_card)
+    expected = (torch.device("cuda", model_card), model_card)
+    assert _utils.per_layer_device(layer) == expected
+    assert _utils.per_layer_device(layer) == expected
+
+
+def test_an_answer_from_before_the_process_chose_its_card_is_not_kept(monkeypatch):
+    _utils = _cards(monkeypatch, 2, 0, initialized = False)
+    layer = _Layer()
+    assert _utils.per_layer_device(layer)[1] == 0
+    _cards(monkeypatch, 2, 1)
+    assert _utils.per_layer_device(layer) == (torch.device("cuda", 1), 1)
+
+
+def test_a_meta_layer_without_a_hook_runs_on_this_processs_card(monkeypatch):
+    _utils = _cards(monkeypatch, 2, 1)
+    layer = _Layer(parameter_device = "meta", index = None)
+    assert _utils.per_layer_device(layer) == (torch.device("cuda", 1), 1)
+
+
+def test_one_card_keeps_the_memo(monkeypatch):
+    _utils = _cards(monkeypatch, 1, 0)
+    layer = _Layer()
+    assert _utils.per_layer_device(layer) == (torch.device("cuda", 0), 0)
+    memo = layer.__dict__[_utils._PER_LAYER_DEVICE_MEMO]
+    assert memo[2] == _utils._MEMO_FROM_DEFAULT
+    assert _utils.per_layer_device(layer) is memo[1]
+
+
+@pytest.mark.parametrize("model_card, current", [(0, 1), (1, 0), (1, 1)])
+@pytest.mark.parametrize("placement_support", [True, False])
+def test_every_swapped_layer_in_a_chain_gets_its_blocks_card(
+    monkeypatch, model_card, current, placement_support
+):
+    """offload_layers = N appends layers after the loader published the others; host-held ones say "cpu"."""
+    from types import SimpleNamespace
+
+    _utils = _cards(monkeypatch, 2, current)
+    home = torch.device("cuda", model_card)
+    layers = torch.nn.ModuleList(
+        [_Layer(device = home, index = model_card), _Layer(device = torch.device("cpu"), index = "cpu")]
+        + [_Layer() for _ in range(6)]
+    )
+
+    def swap(
+        layers,
+        n,
+        depth = 2,
+        **kwargs,
+    ):
+        if kwargs and not placement_support:
+            raise TypeError("unexpected keyword argument 'placement'")
+        return SimpleNamespace(indices = n, blocks = [SimpleNamespace(home = home) for _ in n])
+
+    monkeypatch.setattr(_utils, "BlockSwap", swap)
+    _utils._new_block_swap(layers, list(range(1, 8)), 2, placement = "tail")
+    for layer in layers:
+        assert _utils.per_layer_device(layer) == (home, model_card)
+        # Every later token is answered from the memo.
+        memo = layer.__dict__[_utils._PER_LAYER_DEVICE_MEMO]
+        assert memo[2] == _utils._MEMO_FROM_DEVICE
+        assert _utils.per_layer_device(layer) is memo[1]
+
+
+@pytest.mark.parametrize("model_card, current", [(0, 1), (1, 0)])
+def test_offloaded_tail_is_built_for_the_models_card_when_the_head_is_in_host_ram(
+    monkeypatch, model_card, current
+):
+    from types import SimpleNamespace
+
+    _utils = _cards(monkeypatch, 2, current)
+    model = torch.nn.Module()
+    model.layers = torch.nn.ModuleList([_on_card(_Layer(), model_card)])
+    model.config = SimpleNamespace(num_hidden_layers = 1)
+    model.get_output_embeddings = lambda: SimpleNamespace(weight = torch.zeros(1))
+    built = []
+    monkeypatch.setattr(_utils, "find_decoder_layers", lambda model: model.layers)
+    monkeypatch.setattr(_utils, "_checkpoint_tensors", lambda name, **kwargs: ({}, None))
+    monkeypatch.setattr(
+        _utils,
+        "build_host_layers",
+        lambda *args, device, **kwargs: built.append(device) or [_Layer()],
+    )
+    monkeypatch.setattr(
+        _utils, "_new_block_swap", lambda *args, device, **kwargs: built.append(device)
+    )
+    _utils.attach_offload_layers(model, {"num_hidden_layers": 2}, "m", torch.float32, False)
+    assert built == [torch.device("cuda", model_card)] * 2
