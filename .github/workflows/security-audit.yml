@@ -428,7 +428,6 @@ jobs:
 
       # No Trivy: its action tags were hijacked.
 
-      # PRs and pushes scan their own commits; the nightly scans all history.
       - name: TruffleHog (secrets in diff)
         continue-on-error: true
         uses: trufflesecurity/trufflehog@1b6c76a75e7c73c7b84fab503cc15fe4d3b1a821  # v3.100.2
@@ -436,7 +435,7 @@ jobs:
           path: ./
           base: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
           head: ${{ github.event.pull_request.head.sha || github.sha }}
-          # The action's SHA does not pin its image (default: latest). Bump both together.
+          # The action's SHA does not pin its image; bump both together.
           version: 3.100.2@sha256:95a65156437eb1a8c5504806f2cea2052a2d0ca08d105a44eae22017fe979332
           # The action already passes --no-update; repeating it is an error.
           # Egress is blocked, so most checks end as `unknown`; --only-verified would hide those leaks.
