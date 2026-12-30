@@ -104,6 +104,8 @@ def test_windows_packaged_launch_passes_context_and_checks_result(tmp_path, monk
 
 @pytest.mark.parametrize("returncode", [0, 1])
 def test_windows_packaged_launch_goes_through_the_app_alias(tmp_path, monkeypatch, returncode):
+    monkeypatch.setattr(desktop, "pids", lambda timeout: [42])
+    monkeypatch.setattr(desktop, "time", SimpleNamespace(monotonic = lambda: 0, sleep = lambda _: None))
     tmp_path = tmp_path / "A&B"
     alias = tmp_path / "Microsoft/WindowsApps/Claude_pzs8sxrjxfjjc/claude-desktop.exe"
     alias.parent.mkdir(parents = True)
@@ -132,6 +134,34 @@ def test_windows_packaged_launch_goes_through_the_app_alias(tmp_path, monkeypatc
     assert env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "8192"
     assert env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "2048"
     assert env["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] == "90"
+
+
+@pytest.mark.parametrize("scenario", ["missing", "transient", "cold", "running", "unknown"])
+def test_windows_alias_waits_for_a_stable_process(monkeypatch, scenario):
+    now = [0.0]
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    def observe(timeout):
+        assert 0 < timeout <= 20 - now[0]
+        if scenario == "unknown":
+            raise OSError("Cannot check processes")
+        if scenario == "transient":
+            return [int(now[0]) + 1]
+        if scenario == "running" or (scenario == "cold" and now[0] >= 7):
+            return [42]
+        return []
+
+    monkeypatch.setattr(desktop, "time", SimpleNamespace(monotonic = lambda: now[0], sleep = sleep))
+    monkeypatch.setattr(desktop, "pids", observe)
+    if scenario in ("running", "cold"):
+        desktop._wait_for_windows_app()
+        assert now[0] == (1 if scenario == "running" else 8)
+    else:
+        with pytest.raises(OSError, match = "Cannot check" if scenario == "unknown" else "confirm"):
+            desktop._wait_for_windows_app()
+        assert now[0] == (0 if scenario == "unknown" else 20)
 
 
 def test_connect_writes_a_profile_that_points_at_studio(library):

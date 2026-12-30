@@ -333,6 +333,27 @@ def _open_windows_app(settings: dict) -> None:
         raise OSError("Timed out starting Claude Desktop.") from exc
     if result.returncode:
         raise OSError("Windows couldn't start Claude Desktop. Update it, then try again.")
+    if command.startswith("cmd.exe "):
+        _wait_for_windows_app()
+
+
+def _wait_for_windows_app() -> None:
+    # WMI confirms cmd.exe started, even when its alias fails. Allow cold starts
+    # and require a matching desktop process to survive a second observation.
+    deadline = time.monotonic() + 20
+    previous = set()
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            running = set(pids(timeout = remaining))
+        except OSError:
+            if time.monotonic() >= deadline:
+                break
+            raise
+        if previous & running:
+            return
+        previous = running
+        time.sleep(min(1.0 if running else 0.5, max(0, deadline - time.monotonic())))
+    raise OSError("Could not confirm Claude Desktop started within 20 seconds. Please retry.")
 
 
 def installed() -> bool:
@@ -347,7 +368,7 @@ def installed() -> bool:
     return bool(display and shutil.which("claude-desktop"))
 
 
-def pids() -> list:
+def pids(timeout: float = 15) -> list:
     if os.name == "nt":
         # claude.exe is also Claude Code, so match the desktop app's install folders.
         command = [
@@ -363,7 +384,7 @@ def pids() -> list:
         name = "Claude" if sys.platform == "darwin" else "claude-desktop"
         command = ["pgrep", "-u", str(os.getuid()), "-x", name]
     try:
-        result = _run(command)
+        result = _run(command, timeout = timeout)
     except (OSError, subprocess.SubprocessError):
         result = None
     if result is None or result.returncode not in (0, 1):
