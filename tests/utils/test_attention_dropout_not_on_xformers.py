@@ -113,6 +113,9 @@ def test_no_dropout_keeps_xformers(monkeypatch, case):
     [
         ({"softcap": 50.0}, {}),
         ({"scale": 0.5}, {}),
+        ({"softcap": 50.0}, CASES["Mistral's window"]),
+        ({"scale": 0.5}, CASES["Mistral's window"]),
+        ({"p": 0.2}, CASES["Mistral's window"]),
         ({}, dict(causal_mask = BlockDiagonalCausalMask())),
         ({}, dict(causal_mask = BlockDiagonalCausalLocalAttentionMask(), sliding_window = None)),
         (
@@ -121,13 +124,23 @@ def test_no_dropout_keeps_xformers(monkeypatch, case):
         ),
         ({}, dict(causal_mask = BlockDiagonalCausalLocalAttentionMask(), sliding_window = 4)),
     ],
-    ids = ["softcap", "scale", "documents", "window", "windowed documents", "other window"],
+    ids = [
+        "softcap",
+        "scale",
+        "window softcap",
+        "window scale",
+        "window rate",
+        "documents",
+        "window",
+        "windowed documents",
+        "other window",
+    ],
 )
 def test_dropout_that_sdpa_cannot_do_stops(monkeypatch, extra, case):
     kwargs = dict(xformers_kwargs = {"p": 0.1, **extra}, sdpa_kwargs = {"dropout_p": 0.1})
     with pytest.raises(RuntimeError, match = "Attention dropout has wrong gradients on xFormers"):
         _run(monkeypatch, 4, kwargs, **case)
-    assert len(_run(monkeypatch, 4, dict(xformers_kwargs = {"p": 0.0, **extra}), **case)[0]) == 1
+    assert len(_run(monkeypatch, 4, dict(xformers_kwargs = {**extra, "p": 0.0}), **case)[0]) == 1
 
 
 def test_it_is_said_once(monkeypatch, capsys):

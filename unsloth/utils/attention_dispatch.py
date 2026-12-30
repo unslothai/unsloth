@@ -1900,7 +1900,11 @@ def _sdpa_replaces_half_kernel(config, context) -> bool:
     return True
 
 
-def _sdpa_replaces_xformers(config, context) -> bool:
+def _sdpa_replaces_xformers(
+    config,
+    context,
+    window_bias = False,
+) -> bool:
     """SDPA computes this xformers call: same scale and dropout, no softcap, no caller-built bias."""
     xformers_kwargs, sdpa_kwargs = config.xformers_kwargs or {}, config.sdpa_kwargs or {}
     return (
@@ -1911,6 +1915,7 @@ def _sdpa_replaces_xformers(config, context) -> bool:
             context.causal_mask is None
             or context.seq_info is not None
             or type(context.causal_mask).__name__ == "LowerTriangularMask"
+            or (window_bias and _sdpa_builds_window_bias(context))
         )
     )
 
@@ -3039,7 +3044,7 @@ def _run_attention(
         backend = SDPA
 
     if backend == XFORMERS and (config.xformers_kwargs or {}).get("p"):
-        if not (_sdpa_replaces_xformers(config, context) or _sdpa_builds_window_bias(context)):
+        if not _sdpa_replaces_xformers(config, context, window_bias = True):
             raise RuntimeError(
                 "Unsloth: Attention dropout has wrong gradients on xFormers, and PyTorch attention cannot "
                 "run this call: it has a custom xFormers causal_mask, attention softcapping or its own "
