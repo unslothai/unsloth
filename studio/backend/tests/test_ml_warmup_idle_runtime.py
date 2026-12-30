@@ -214,6 +214,9 @@ with TestClient(main.app) as client:
         assert reply.status_code == 200, reply.text
         assert 'memory' in reply.json() and 'gpu' in reply.json()
     assert main._hw_module.DETECTION_COMPLETE.is_set()
+    # A CUDA or CPU build is read from its files; Train, Export and Video then ask torch itself.
+    assert ('torch' in sys.modules) is not main._hw_module._VERDICT_FROM_TORCH_FILES
+    main._hw_module.confirm_torch()
     assert 'torch' in sys.modules
     unselected = ['datasets', 'diffusers', 'torchao']
     # Apple Silicon detection imports mlx_lm, which pulls in transformers.
