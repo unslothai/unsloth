@@ -118,9 +118,7 @@ def load_binary(name, data, shared, device):
     _check(cuda.cuModuleGetFunction(ctypes.byref(function), module, name.encode()))
     registers, local, threads = (_function_attribute(function, a) for a in (4, 3, 0))
     optin = _device_attribute(device, 97)
-    if (
-        shared > 49152 and optin > 49152 and cuda.cuFuncSetAttribute(function, 17, 3)
-    ):  # no oversized shared memory
+    if shared > 49152 and optin > 49152 and cuda.cuFuncSetAttribute(function, 17, 3):
         _check(cuda.cuFuncSetCacheConfig(function, 1))
         _check(cuda.cuFuncSetAttribute(function, 8, optin - _function_attribute(function, 1)))
     return module.value, function.value, registers, local // 4, threads
@@ -249,7 +247,7 @@ class PyKernelArg:
 
 
 class _Signature:
-    """How the arguments of one kernel are packed. A launch takes a slot from `free`, as another thread may launch too."""
+    """How the arguments of one kernel are packed. Each launch takes its own slot from `free`: threads launch at once."""
 
     __slots__ = ("kinds", "pointers", "others", "pick", "packer", "offsets", "free")
 
@@ -467,22 +465,18 @@ def _note():
     import triton
     from triton import knobs
 
-    build = (
-        sysconfig.get_config_var("EXT_SUFFIX") or sys.version.split()[0]
-    )  # Python version and architecture
+    build = sysconfig.get_config_var("EXT_SUFFIX") or sys.version.split()[0]
     return os.path.join(
         knobs.cache.dir, f"unsloth-cuda_utils-refused-{triton.__version__}{build}.txt"
     )
 
 
 def _was_refused():
-    # Smart App Control refuses some builds of the same file and allows others, and shows a notice at each refusal: so a
-    # new process asks again only after 30 days.
+    # Windows shows a notice at each refusal, and may allow the next build: ask again only after 30 days.
     try:
         age = time.time() - os.stat(_note()).st_mtime
-        return (
-            abs(age) < _REMEMBER_SECONDS
-        )  # a new file can be some milliseconds "younger" than Windows' clock
+        # abs: a new file can be some milliseconds "younger" than Windows' clock.
+        return abs(age) < _REMEMBER_SECONDS
     except Exception:
         return False
 
@@ -500,7 +494,7 @@ def _remember(refused):
         elif os.path.exists(note):
             os.remove(note)
     except Exception:
-        pass  # a folder that cannot be written: the next process asks Windows again
+        pass
 
 
 def serve_without_compiler():
@@ -515,7 +509,7 @@ def serve_without_compiler():
         from triton.runtime import build
     except Exception:
         return False
-    # Triton 3.8 and later compile through _compile_so; 3.7 through compile_module_from_src. Older ones compile per kernel.
+    # 3.8 and later, else 3.7. Older ones compile per kernel.
     entry = "_compile_so" if hasattr(build, "_compile_so") else "compile_module_from_src"
     original = getattr(build, entry, None)
     if original is None or getattr(original, _MARK, False):
