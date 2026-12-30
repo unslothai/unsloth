@@ -371,10 +371,10 @@ else:
 
 
 def _torchao_weight_without_transpose(weight):
-    """torchao INT8 / INT4 weights only multiply through their layer: the fused kernels would transpose them."""
+    """torchao weights (except Float8) must run through their layer: the fused kernels would transpose them."""
     return (
         type(weight)
-        is not torch.nn.Parameter  # a per-token path, and isinstance() on a tensor class is slow
+        is not torch.nn.Parameter  # fast exit: isinstance() is slow on this per-token path
         and isinstance(weight, TorchAOBaseTensor)
         and not isinstance(weight, Float8Tensor)
     )

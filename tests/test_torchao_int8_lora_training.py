@@ -14,8 +14,6 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""torchao INT8 / INT4 weights cannot be transposed: LoRA on them runs through the layer, and the adapter saves."""
-
 import copy
 
 import pytest
