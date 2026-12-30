@@ -276,7 +276,6 @@ class _Engine:
                 else "Unsloth: UNSLOTH_ASYNC_GRPO_PREFIX_CACHE_SYNCS has no effect with UNSLOTH_ASYNC_GRPO_INPLACE_LORA=0: "
                 "each adapter version has its own id, so vLLM keeps a separate prefix cache per version."
             )
-        self.aborted = None
         self.stats = {
             "requests": 0,
             "tokens": 0,
@@ -352,22 +351,23 @@ class _Engine:
                 if self.stopping:
                     break
                 commands, self.commands = self.commands, []
-                pending = []
-                if not self.paused:
-                    pending, self.pending = self.pending, []
             for fn, future in commands:
                 try:
                     future.set_result(fn())
                 except BaseException as error:
                     future.set_exception(error)
-            if self.aborted is not None:
-                # Requests taken from the queue alongside an abort never reach the engine.
+            # A sync can pause admission in this batch. Leave prompts queued so they
+            # pick up the adapter and its cache salt only after the resume.
+            if self.paused:
+                continue
+            if self.pending:
+                with self.cv:
+                    if self.stopping or self.commands:
+                        continue
+                    pending, self.pending = self.pending, []
                 for item in pending:
-                    item[-1].set_exception(self.aborted)
-                pending, self.aborted = [], None
-            for item in pending:
-                self._admit(*item)
-            if self.paused or not self.active:
+                    self._admit(*item)
+            if not self.active:
                 continue
             started = time.perf_counter()
             batch = len(self.active)
@@ -632,7 +632,6 @@ class _Engine:
             pending, self.pending = self.pending, []
         for item in pending:
             item[-1].set_exception(error)
-        self.aborted = error
         self._fail_active(error)
         return True
 

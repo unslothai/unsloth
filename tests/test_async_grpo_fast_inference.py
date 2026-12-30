@@ -13,6 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import weakref
+from concurrent.futures import Future
 from pathlib import Path
 
 import pytest
@@ -518,6 +519,17 @@ def test_abort_all_fails_in_flight_requests_and_the_server_keeps_serving(served)
     thread.join(10)
     assert "out" in box or box.get("code") == 400
     assert _complete(server, [4])["choices"][0]["token_ids"] == [5, 6]
+
+
+def test_abort_queued_with_a_rollout_prevents_admission(served):
+    server, llm = served
+    seen = _recording(llm.llm_engine)
+    with server.engine.cv:
+        rollout = server.start({"prompt": [7]})
+        server.engine.commands.append((server.engine.abort_all, Future()))
+    with pytest.raises(RuntimeError, match = "generation aborted"):
+        rollout.result(timeout = 5)
+    assert not seen
 
 
 def test_abort_all_also_fails_requests_still_queued(served_pausing):
@@ -1231,6 +1243,28 @@ def test_decoding_goes_on_between_pause_and_resume(served):
     assert seen[-1][1].lora_path == "/tmp/v2" and seen[-1][0]["cache_salt"] != v1_salt
     stats = server.engine.stats
     assert stats["syncs"] == 1 and stats["sync_steps"] >= 1 and server.engine.syncing is False
+
+
+def test_pause_queued_with_a_rollout_defers_adapter_selection(served_pausing):
+    server, llm = served_pausing
+    engine = server.engine
+    seen = _recording(llm.llm_engine)
+    engine.call(lambda: engine.add_adapter("v1", "adapter-1"))
+    _complete(server, [3])
+    old_salt = seen[-1][0]["cache_salt"]
+
+    # Let the engine pick up the pause and the next prompt in the same iteration.
+    paused = Future()
+    with engine.cv:
+        engine.commands.append((engine.begin_sync, paused))
+        rollout = server.start({"prompt": [3]})
+    paused.result(timeout = 5)
+    engine.call(lambda: engine.add_adapter("v2", "adapter-2"))
+    engine.call(engine.end_sync)
+    rollout.result(timeout = 5)
+
+    assert seen[-1][1].lora_path == "adapter-2"
+    assert seen[-1][0]["cache_salt"] != old_salt
 
 
 def test_kill_switch_stops_decoding_between_pause_and_resume(served_pausing):
