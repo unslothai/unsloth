@@ -31,6 +31,7 @@ _EVERY = frozenset({"range", "len", "enumerate", "keys", "sorted", "reversed", "
 _MIXES = frozenset({"sorted", "set", "frozenset"})
 _MOVES_ITEMS = frozenset("sort reverse shuffle insert append extend".split())
 _DROPS_ITEMS = frozenset({"pop", "remove", "clear", "popitem"})
+_TAKES_ITEMS = frozenset({"items", "values", "get", "pop", "popleft"})
 _MAPS = frozenset({"map", "imap", "imap_unordered", "filter"})
 _YES_OR_NO = frozenset(
     "exists lexists isfile isdir islink ismount is_file is_dir is_symlink realpath".split()
@@ -158,6 +159,22 @@ def _merged_pairs(entries):
     return _Pairs(merged.items())
 
 
+def _updated(base, edits, optional) -> list:
+    columns = {key: {value: None} for key, value in base}
+    for edit, guarded in zip(edits, optional):
+        for key, value in edit if isinstance(edit, _Update) else ():
+            if key is None:
+                columns = {k: dict.fromkeys(map(_maybe, held)) for k, held in columns.items()}
+            if not guarded:
+                columns[key] = {}
+            columns.setdefault(key, {_OMITTED: None}).setdefault(value)
+    rows = [
+        _Pairs((k, v) for k, v in zip(columns, row) if v is not _OMITTED)
+        for row in _rows([list(held) for held in columns.values()]) or [()]
+    ]
+    return list(map(_maybe, rows)) if len(rows) > 1 else rows
+
+
 def _dictionary(keys, row):
     size = len(keys)
     entries = zip(row[:size], row[size:])
@@ -177,6 +194,11 @@ def _index(node):
     return ast.literal_eval(node)
 
 
+def _all_held(values) -> list:
+    held = [[x for _k, x in v] if isinstance(v, _Pairs) else _items(v) for v in values]
+    return list(itertools.chain.from_iterable(held))
+
+
 def _picked(
     values,
     index,
@@ -186,8 +208,7 @@ def _picked(
     try:
         at = _index(index)
     except ValueError:
-        held = [[x for _k, x in v] if isinstance(v, _Pairs) else _items(v) for v in values]
-        return [item if in_turn else _maybe(item) for items in held for item in items]
+        return [item if in_turn else _maybe(item) for item in _all_held(values)]
     out: list = []
     for value in values:
         if isinstance(value, _Mixed):
@@ -532,22 +553,15 @@ class _Values:
             rows = _rows((out or [_Pairs()], *updates))
             out = []
             for base, *edits in rows:
-                if not isinstance(base, _Pairs):
-                    out.append(base)
-                    continue
-                variants = [base]
-                for edit, guarded in zip(edits, optional):
-                    if isinstance(edit, _Update):
-                        changed = [_merged_pairs((*v, *edit)) for v in variants]
-                        variants = (
-                            self._kept(dict.fromkeys(variants + changed)) if guarded else changed
-                        )
-                out.extend(map(_maybe, variants) if len(variants) > 1 else variants)
+                out += _updated(base, edits, optional) if isinstance(base, _Pairs) else [base]
         key = None if home.is_class else home, name
         if self._is_among(self._changed.get(key), since, until):
             out = [_Mixed(value) if type(value) is tuple else value for value in out]
         if self._is_among(self._shrunk.get(key), since, until):
             out = [_maybe(value) if isinstance(value, (_Mixed, _Pairs)) else value for value in out]
+        if len(out) > 3 * _MAX_VALUES:
+            # Cut lists no longer line up with those of other names.
+            out = list(map(_maybe, self._kept(out)))
         return out
 
     def _is_among(self, lines, since, until) -> bool:
@@ -634,12 +648,13 @@ class _Values:
                 return [()]
             rows = _rows(self._columns(node.elts, scope).values())
             stars = [isinstance(e, ast.Starred) for e in node.elts]
-            if any(stars):
-                rows = [
-                    [i for s, v in zip(stars, row) for i in (_items(v) if s else (v,))]
-                    for row in rows
-                ]
-            return [(_Mixed if any(stars) or isinstance(node, ast.Set) else tuple)(r) for r in rows]
+            out = []
+            for row in rows:
+                known = all(type(v) is tuple for s, v in zip(stars, row) if s)
+                kind = tuple if known and not isinstance(node, ast.Set) else _Mixed
+                items = (_items(v) if s else (v,) for s, v in zip(stars, row))
+                out.append(kind(itertools.chain.from_iterable(items)))
+            return out
         if isinstance(node, ast.Dict):
             if not node.keys:
                 return [_Pairs()]
@@ -700,11 +715,11 @@ class _Values:
             ]
         if name == "zip":
             return [_zipped(row) for row in _rows(given)]
-        if isinstance(func, ast.Attribute) and name in ("items", "values", "get"):
+        if isinstance(func, ast.Attribute) and name in _TAKES_ITEMS:
             held = self._values(func.value, scope)
-            if name == "get":
+            if name not in ("items", "values"):
                 if not node.args or not any(isinstance(v, _Pairs) for v in held):
-                    return []
+                    return [] if name == "get" else list(map(_maybe, _all_held(held)))
                 mappings = [v if isinstance(v, _Pairs) else None for v in held]
                 found = _picked(mappings, node.args[0], missing = _OMITTED)
                 defaults = given[1] if len(given) > 1 else []
@@ -759,7 +774,11 @@ class _Values:
         if isinstance(expr, ast.Subscript) and isinstance(expr.slice, ast.Constant):
             return self._per_argument(expr.value, scope, depth + 1)
         if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute):
-            if expr.func.attr == "get" and expr.args and isinstance(expr.args[0], ast.Constant):
+            if (
+                expr.func.attr in ("get", "pop")
+                and expr.args
+                and isinstance(expr.args[0], ast.Constant)
+            ):
                 return all(
                     self._per_argument(p, scope, depth + 1)
                     for p in (expr.func.value, *expr.args[1:])
@@ -1002,7 +1021,11 @@ class _Values:
         at = self._mode_at(node, columns)
         target = func.value if receiver else None
         sure = not at or self._is_sure(columns, [target, *parts], at, scope)
-        if not sure:
+        sure = sure and not any(
+            isinstance(part, ast.Starred) and any(isinstance(v, _Mixed) for v in column)
+            for part, column in zip(parts, columns[1:])
+        )
+        if at and not sure:
             # Each of the files may be the one that is written.
             columns[at] = ["w"]
         elif at:

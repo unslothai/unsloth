@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import ast
+import contextvars
 import fnmatch
 import functools
 import os
@@ -1856,11 +1857,26 @@ def _python_directory_change_targets(tree, operands) -> "list[tuple[str, bool]]"
     return targets
 
 
+_INLINE_SEEN: "contextvars.ContextVar[dict | None]" = contextvars.ContextVar(
+    "_INLINE_SEEN", default = None
+)
+
+
+# Scripts nested in scripts are read once each, or every level would double the work.
 def _inline_code_operands(source: str) -> "list[tuple[str, bool]]":
-    try:
-        return _python_followed_operands(ast.parse(source))
-    except Exception:  # noqa: BLE001 - not python, or not parseable: the token scan still applies
-        return []
+    seen = _INLINE_SEEN.get()
+    if seen is None:
+        token = _INLINE_SEEN.set({})
+        try:
+            return _inline_code_operands(source)
+        finally:
+            _INLINE_SEEN.reset(token)
+    if source not in seen:
+        try:
+            seen[source] = _python_followed_operands(ast.parse(source))
+        except Exception:  # noqa: BLE001 - not python, or not parseable: the token scan still applies
+            seen[source] = []
+    return list(seen[source])
 
 
 def _shell_words(text: str) -> "list[str]":

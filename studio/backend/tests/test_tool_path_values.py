@@ -69,6 +69,7 @@ _ASKS = [
     f"class Base:\n    def read(self):\n        return open(self.p).read()\nclass Notes(Base):\n    p = '{_FILE}'\nNotes().read()",
     f"class Notes:\n    class Meta:\n        p = '{_FILE}'\nprint(open(Notes.Meta.p).read())",
     f"from dataclasses import dataclass\n@dataclass\nclass Config:\n    p: str\ndef main(c):\n    print(open(c.p).read())\nmain(Config('{_FILE}'))",
+    f"import os\nqueue = ['{_FOLDER}']\nwhile queue:\n    for e in os.scandir(queue.pop()):\n        print(e)",
     f"import os\ncfg = {{'dir': '{_FOLDER}'}}\nprint(open(os.path.join(cfg['dir'], 'a')).read())",
 ]
 
@@ -107,6 +108,7 @@ _QUIET = [
     "class Cache:\n    def open(self, key):\n        return key\ndef look(cache, key):\n    return cache.open(key)\nlook(Cache(), '/users/1')",
     "class Api:\n    def __init__(self, path = '/v1'):\n        self.path = path\n    def load(self, name):\n        return open(name).read(), self.path\nApi().load('a.json')",
     "def slug(p):\n    return p.replace('/', '-')\nfor p in ['/a b', '/c']:\n    print(open(slug(p)).read())",
+    "def load(**opts):\n    print(opts['route'])\n    return open(opts.pop('path'))\nload(path = 'a.txt', route = '/users')",
     "import os\nfor p in ['/.dockerenv', '/opt/tool', '/home/linuxbrew/bin/tool']:\n    print(p, os.path.exists(p))",
     "for p in ['/usr/share/fonts/a.ttf', '/Library/Fonts/a.ttc', 'C:/Windows/Fonts/arial.ttf']:\n    print(len(open(p, 'rb').read()))",
 ]
@@ -455,7 +457,7 @@ def test_ambiguous_instance_paths_do_not_get_write_access():
     assert set(_host_path_operands("python", code)) == {(_A, False), (_B, False), ("/**", False)}
 
 
-@pytest.mark.parametrize("options", ["opts.get('mode', 'r')", "**opts"])
+@pytest.mark.parametrize("options", ["opts.get('mode', 'r')", "opts.pop('mode', 'r')", "**opts"])
 @pytest.mark.parametrize(
     "kwargs", ["", ", mode='r'", ", **{'mode': 'rb'}", ", mode='r', buffering=1"]
 )
@@ -671,6 +673,20 @@ def test_an_error_leaves_at_least_the_check_of_the_script_as_written(monkeypatch
     assert is_high_risk_tool_call("python", {"code": code}) is True
 
 
+def test_a_script_in_a_script_is_read_once(monkeypatch):
+    code, parsed = f"open('{_FILE}')", []
+    for _level in range(8):
+        code = f"import subprocess\nsubprocess.run(['python3', '-c', {code!r}])"
+    follow = tool_path_approval._python_followed_operands
+    monkeypatch.setattr(
+        tool_path_approval,
+        "_python_followed_operands",
+        lambda tree: parsed.append(tree) or follow(tree),
+    )
+    assert (_FILE, False) in _host_path_operands("python", code)
+    assert len(parsed) < 20
+
+
 def test_an_error_in_one_line_costs_only_that_line(monkeypatch):
     from core.inference import tool_path_values
 
@@ -688,6 +704,27 @@ def test_an_error_in_one_line_costs_only_that_line(monkeypatch):
 def test_python_run_from_the_terminal_asks_too():
     script = f"for p in ['{_FILE}']: print(open(p).read())"
     assert is_high_risk_tool_call("terminal", {"command": f'python3 -c "{script}"'}) is True
+
+
+@pytest.mark.parametrize("args", ["*['{}', 'r']", "*['{}'], 'r'"])
+def test_a_list_unpacked_into_a_list_keeps_its_order(args):
+    code = f"def read(args): open(*args)\nread([{args.format(_A)}])"
+    assert _host_path_operands("python", code) == [(_A, False)]
+
+
+def test_unpacked_arguments_in_an_unknown_order_are_not_definite_writes():
+    code = f"def read(args): open(*args)\nread([*unknown, '{_A}', 'r'])"
+    found = _host_path_operands("python", code)
+    assert (_A, False) in found and not any(writing for _path, writing in found)
+
+
+def test_a_conditional_key_may_still_be_missing():
+    code = (
+        f"def save(cfg, flag):\n    if flag: cfg['path'] = '{_A}'\n"
+        f"    open(cfg.get('path', '{_B}'), 'w')\nsave({{}}, True)"
+    )
+    found = _host_path_operands("python", code)
+    assert (_A, True) not in found and {_A, _B} <= {path for path, _writing in found}
 
 
 def _functions(count):
@@ -716,7 +753,25 @@ def _growing_text(count):
     return f"text = more = ''\nfor name in ['a', 'b', 'c']:\n{lines}print(text)"
 
 
-@pytest.mark.parametrize("write", [_functions, _chain, _one_name, _lists_in_lists, _growing_text])
+def _methods(count):
+    lines = "".join(
+        f"    def m{i}(self, p):\n        self.p = p\n        self.m{i + 1}(self.p + 'a')\n"
+        for i in range(count // 4)
+    )
+    return f"class A:\n{lines}A().m0('/')"
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        _functions,
+        _chain,
+        _one_name,
+        _lists_in_lists,
+        _growing_text,
+        _methods,
+    ],
+)
 def test_long_scripts_stay_cheap(write):
     def seconds(count):
         code, best = write(count), float("inf")
