@@ -6949,6 +6949,9 @@ def converted_checkpoint_values(model, missing, saved_keys, read, shapes):
     return out
 
 
+_COMPILED = "_orig_mod."
+
+
 def restore_converted_checkpoint_weights(
     model,
     checkpoint_dir,
@@ -6960,7 +6963,7 @@ def restore_converted_checkpoint_weights(
     `used` collects the saved names that were read for it."""
     import torch
 
-    # A torch.compile wrapper puts _orig_mod. before every name, so load_state_dict matches none.
+    # A torch.compile wrapper puts _orig_mod. before every name, in the model and in what it saves.
     plain = getattr(model, "_orig_mod", model)
     if not hasattr(plain, "config"):
         return []
@@ -6970,9 +6973,13 @@ def restore_converted_checkpoint_weights(
     targets = dict(plain.named_parameters(remove_duplicate = False))
     targets.update(dict(plain.named_buffers(remove_duplicate = False)))
     state_keys = list(plain.state_dict().keys())
-    unexpected = set(files) - set(state_keys)
-    missing = [k for k in state_keys if k not in files and k in targets]
-    by_name = [k for k in state_keys if k in files and k in targets] if plain is not model else []
+    prefix = "" if plain is model else _COMPILED
+    saved_names = {name.removeprefix(_COMPILED): name for name in files}
+    unexpected = set(saved_names) - set(state_keys)
+    missing = [k for k in state_keys if k not in saved_names and k in targets]
+    by_name = [
+        k for k in state_keys if k in saved_names and prefix + k not in files and k in targets
+    ]
     if not by_name and (not unexpected or not missing):
         return []
 
@@ -6980,7 +6987,8 @@ def restore_converted_checkpoint_weights(
 
     handles = {}
 
-    def read(saved_key):
+    def read(name):
+        saved_key = saved_names[name]
         if used is not None:
             used.add(saved_key)
         path = files[saved_key]
@@ -7012,7 +7020,7 @@ def restore_converted_checkpoint_weights(
 def _checkpoint_mismatch(model, saved, restored, used):
     """(trained tensors that got no saved value, saved tensors that found no place in the model)."""
     loads = set(model.state_dict().keys())
-    filled = (loads & set(saved)) | set(restored)
+    filled = {name.removeprefix(_COMPILED) for name in loads & set(saved)} | set(restored)
     plain = getattr(model, "_orig_mod", model)
     state_keys = set(plain.state_dict().keys())
     ignored = getattr(plain, "_keys_to_ignore_on_save", None) or ()
@@ -7035,7 +7043,7 @@ def _checkpoint_mismatch(model, saved, restored, used):
     left = [
         name
         for name in saved
-        if name not in state_keys
+        if name not in loads
         and name not in used
         and not any(re.search(pattern, name) for pattern in skipped)
     ]
@@ -7506,10 +7514,7 @@ def patch_trainer_resume_converted_weights():
         trainer, original, model, checkpoint_dir, files, restored, used, failure
     ):
         # transformers only logs names it cannot match, then trains on with the base model's weights.
-        try:
-            lost, left = _checkpoint_mismatch(model, files, restored, used)
-        except Exception:
-            return  # Only a report: it must not end a run.
+        lost, left = _checkpoint_mismatch(model, files, restored, used)
         if not lost and not left:
             return
         resumes = original is load_from_checkpoint
@@ -7534,7 +7539,8 @@ def patch_trainer_resume_converted_weights():
             + (", then resume with that model." if resumes else ".")
         )
         if trainer.is_world_process_zero():
-            print(message, flush = True)
+            encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+            print(message.encode(encoding, "backslashreplace").decode(encoding), flush = True)
 
     def _run(trainer, original, checkpoint_dir, model, call):
         # PEFT's default upcast replaces BF16 LoRA params on resume, stranding a caller's optimizer.
@@ -7597,16 +7603,19 @@ def patch_trainer_resume_converted_weights():
                     f"Unsloth: could not restore converted weights from {checkpoint_dir}{failure}"
                 )
         if files:
-            _warn_about_base_weights(
-                trainer, original, target, checkpoint_dir, files, restored, used, failure
-            )
+            try:
+                _warn_about_base_weights(
+                    trainer, original, target, checkpoint_dir, files, restored, used, failure
+                )
+            except Exception as e:  # Only a report: it must not end a run.
+                logger.debug(f"Unsloth: could not compare {checkpoint_dir} with the model ({e})")
         if not restored:
             return call()
         import types as _types
 
         restored_set = set(restored)
         if hasattr(target, "_orig_mod"):
-            restored_set |= {f"_orig_mod.{key}" for key in restored}
+            restored_set |= {_COMPILED + key for key in restored}
         keys = set(target.state_dict().keys())
         consumed = {k for k in files if k not in keys}
         issue = trainer._issue_warnings_after_load

@@ -334,3 +334,37 @@ def test_compiled_model_resumes_from_the_saved_weights(tmp_path):
     trainer.state.best_model_checkpoint = str(tmp_path / "best")
     trainer._load_best_model()
     assert _different(_tensors(saved), _tensors(model)) == []
+
+
+@pytest.mark.parametrize("into_compiled", [True, False])
+@pytest.mark.parametrize("build", [_gemma3n_text, _llava, _qwen3_moe])
+def test_checkpoint_of_a_compiled_model_resumes(build, into_compiled, tmp_path, capsys):
+    """The Trainer saves a compiled model with _orig_mod. before every name."""
+    straight = _model(build)
+    _trainer(torch.compile(straight, backend = "eager"), tmp_path / "a").train()
+    want = _tensors(straight)
+    resumed = _model(build)
+    model = torch.compile(resumed, backend = "eager") if into_compiled else resumed
+    capsys.readouterr()
+    _trainer(model, tmp_path / "b").train(
+        resume_from_checkpoint = str(tmp_path / "a" / "checkpoint-2")
+    )
+    assert "WARNING" not in capsys.readouterr().out
+    assert _different(want, _tensors(resumed)) == []
+
+
+@pytest.mark.parametrize("broken_report", [False, True])
+def test_the_report_never_ends_the_run(broken_report, tmp_path, monkeypatch):
+    import io
+    import sys
+
+    checkpoint = tmp_path / "\u8bad\u7ec3"
+    _model(_gemma3n_text, 1).save_pretrained(str(checkpoint))
+    _with_unknown_names(checkpoint)
+    out = io.TextIOWrapper(io.BytesIO(), encoding = "cp1252")
+    monkeypatch.setattr(sys, "stdout", out)
+    trainer = _trainer(_model(_gemma3n_text), tmp_path / "b")
+    if broken_report:
+        monkeypatch.setattr(trainer, "is_world_process_zero", lambda: 1 / 0)
+    trainer._load_from_checkpoint(str(checkpoint))
+    assert (b"WARNING" in out.buffer.getvalue()) is not broken_report
