@@ -647,6 +647,10 @@ def offline_seed_cached(
     from core.inference.diffusion_denoiser_prequant import denoiser_prequant_cached
 
     repo = pick.model_path
+    if Path(repo).is_dir():
+        repo = snapshot_load_repo(DIFFUSION, pick)
+        if repo is None:
+            return False
     ordinal = plan_gpu_ordinal(DIFFUSION, pick)
     backend = get_diffusion_backend()
     scheme = backend._pipeline_planned_denoiser_scheme(

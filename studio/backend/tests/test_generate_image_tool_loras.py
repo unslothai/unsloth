@@ -524,10 +524,13 @@ def test_a_lora_on_joined_layers_does_not_hide_the_other_one(first_offer, monkey
 
 
 @pytest.mark.parametrize("scheme, offered", [("int8", ["sketch"]), (None, [])])
-def test_without_the_hub_the_file_on_disk_decides(first_offer, monkeypatch, scheme, offered):
+def test_without_the_hub_the_file_on_disk_decides(
+    first_offer, swapped, monkeypatch, tmp_path, scheme, offered
+):
     from contextlib import nullcontext
 
-    from core.inference import diffusion, diffusion_denoiser_prequant as seeds
+    from core.inference import diffusion, diffusion_denoiser_prequant as seeds, media_locality
+    from core.inference.media_model_index import MediaModelPick
 
     first_offer.online = False
     planned = []
@@ -539,6 +542,14 @@ def test_without_the_hub_the_file_on_disk_decides(first_offer, monkeypatch, sche
     monkeypatch.setattr(seeds, "denoiser_prequant_cached", lambda fam, s, **k: s == "int8")
     _install_klein("sketch", _PLAIN)
     assert _offered_ids() == offered
+    # A half snapshot folder, as an earlier download leaves it, is planned under its repository.
+    monkeypatch.setattr(media_locality, "snapshot_load_repo", lambda *_a: "org/klein")
+    (tmp_path / "model_index.json").write_text(
+        json.dumps({"_class_name": "Flux2KleinPipeline", "transformer": ["diffusers", "X"]})
+    )
+    swapped["pick"] = MediaModelPick(swapped["pick"].model_id, str(tmp_path), None, "pipeline")
+    assert _offered_ids() == offered
+    assert planned[-1]["base"] == planned[-1]["repo_id"] == "org/klein"
     assert planned[0]["local_files_only"] and planned[0]["loras"] == [("sketch", 1.0)]
 
 

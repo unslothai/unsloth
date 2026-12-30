@@ -318,6 +318,8 @@ def _lora_load_missing(pick, fam, offer: _ChatLora, dense: bool) -> Optional[int
     missing, _build = chat_media_swap.build_on_disk(pick, loras)
     if missing is None and media_locality.offline_seed_cached(pick, fam, loras):
         missing = 0
+    if missing is None:
+        return None
     for old in [k for k in _LORA_LOADS if k[-1] != key[-1]]:
         _LORA_LOADS.pop(old, None)
     _LORA_LOADS[key] = (time.monotonic(), missing)
