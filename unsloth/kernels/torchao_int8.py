@@ -65,6 +65,26 @@ def _fix_version_1():
     int8_linear._unsloth_original = original
     table[check] = int8_linear
 
+    dynamic_check = getattr(ops, "_linear_int8_act_int8_weight_check", None)
+    dynamic = table.get(dynamic_check)
+    if dynamic is None:
+        return
+
+    def int8_dynamic_linear(x, weight, bias):
+        device = x.device.type
+        if (
+            device == "meta"
+            or not torch.is_autocast_enabled(device)
+            or torch.get_autocast_dtype(device) != _half
+        ):
+            return dynamic(x, weight, bias)
+        # Autocast casts torchao's float32 product to float16, overflowing to inf past 65504.
+        with torch.autocast(device, enabled = False):
+            return dynamic(x, weight, bias)
+
+    int8_dynamic_linear._unsloth_original = dynamic
+    table[dynamic_check] = int8_dynamic_linear
+
 
 def fix_torchao_int8_float16():
     if os.environ.get("UNSLOTH_TORCHAO_INT8_FLOAT16", "1") == "0":
