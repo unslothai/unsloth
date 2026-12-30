@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""`group_by_length`: a run resumed inside a later epoch goes on with the rows it had not seen."""
-
 import dataclasses
 
 import pytest
@@ -145,6 +143,6 @@ def test_a_resumed_training_run_sees_every_row_once(tmp_path, accumulation, disp
         return trainer.model.seen
 
     whole = train()
-    # 16 steps are an epoch, so 24 is the middle of the second one.
+    # 16 steps per epoch: step 24 is mid-epoch 2.
     first_part = train(callbacks = [_Stop()])
     assert first_part + train(str(tmp_path / "checkpoint-24")) == whole

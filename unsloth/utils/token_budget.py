@@ -604,7 +604,7 @@ def patch_length_grouped_samplers():
 
 
 def _repeat_length_groups_after_a_resume(sampler):
-    """The groups came from torch's global random state, so a run resumed inside a later epoch drew the first epoch's."""
+    """Groups come from torch's global RNG, so a run resumed in a later epoch redrew the first epoch's."""
     import functools
 
     if sampler is None or hasattr(sampler, "set_epoch") or hasattr(sampler, "_unsloth_epoch"):
@@ -640,7 +640,7 @@ def _repeat_length_groups_after_a_resume(sampler):
         return built
 
     def forwarding(set_epoch):
-        # The sampler gets no set_epoch of its own: accelerate would then stop telling the dataset.
+        # No set_epoch on the sampler: accelerate would then stop telling the dataset.
         @functools.wraps(set_epoch)
         def wrapper(self, epoch):
             set_epoch(self, epoch)
