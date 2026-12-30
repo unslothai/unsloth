@@ -201,14 +201,12 @@ function pendingValue(value: unknown, fields: PendingFields): unknown {
   return Object.fromEntries(fields.filter((key) => key in value).map((key) => [key, value[key]]));
 }
 
-function savedPrompt(value: Prefs | null): GlobalSystemPrompt {
+function savedPrompt(value: Prefs | null, fallback?: GlobalSystemPrompt): GlobalSystemPrompt {
   return {
-    systemPrompt: typeof value?.systemPrompt === "string" ? value.systemPrompt : "",
-    systemVariables: typeof value?.systemVariables === "string" ? value.systemVariables : "",
+    systemPrompt: typeof value?.systemPrompt === "string" ? value.systemPrompt : fallback?.systemPrompt ?? "",
+    systemVariables: typeof value?.systemVariables === "string" ? value.systemVariables : fallback?.systemVariables ?? "",
   };
 }
-
-let promptRevision = 0;
 
 export async function refreshGlobalPrompt(): Promise<void> {
   if (readPending().globalSystemPrompt || accountTransitionPending()) return;
@@ -219,7 +217,7 @@ export async function refreshGlobalPrompt(): Promise<void> {
     accountTransitionPending() || !sameBrowserAccount(account) ||
     before !== useGlobalSystemPromptStore.getState() || readPending().globalSystemPrompt
   ) return;
-  const current = savedPrompt(remote.globalSystemPrompt);
+  const current = savedPrompt(remote.globalSystemPrompt, remote.restoreId ? undefined : before);
   if (before.systemPrompt !== current.systemPrompt || before.systemVariables !== current.systemVariables)
     useGlobalSystemPromptStore.setState(current);
 }
@@ -227,23 +225,26 @@ export async function refreshGlobalPrompt(): Promise<void> {
 export async function saveGlobalPrompt(value: GlobalSystemPrompt, base: GlobalSystemPrompt) {
   const account = localStorage.getItem(BROWSER_ACCOUNT_KEY);
   if (accountTransitionPending()) throw new Error("Account changed");
+  const before = useGlobalSystemPromptStore.getState();
   const changes = Object.fromEntries(
     Object.entries(value).filter(([key, text]) => base[key as keyof GlobalSystemPrompt] !== text),
   );
   let saved;
-  let conflict = false;
   try {
     saved = await saveClientPreferences({ globalSystemPrompt: changes }, base);
   } catch (error) {
     if (!(error instanceof PromptConflict)) throw error;
-    conflict = true;
-    saved = await loadClientPreferences();
   }
   if (accountTransitionPending() || !sameBrowserAccount(account)) throw new Error("Account changed");
-  const current = savedPrompt(saved.globalSystemPrompt);
-  promptRevision++;
-  useGlobalSystemPromptStore.setState(current);
-  return conflict ? current : null;
+  if (saved && before === useGlobalSystemPromptStore.getState()) {
+    useGlobalSystemPromptStore.setState(savedPrompt(saved.globalSystemPrompt));
+  } else {
+    await refreshGlobalPrompt();
+    if (accountTransitionPending() || !sameBrowserAccount(account)) throw new Error("Account changed");
+  }
+  if (saved) return null;
+  const { systemPrompt, systemVariables } = useGlobalSystemPromptStore.getState();
+  return { systemPrompt, systemVariables };
 }
 
 export function startClientPreferencesSync(): () => void {
@@ -255,7 +256,7 @@ export function startClientPreferencesSync(): () => void {
   const touched = readPending();
   const restoreKey = accountDatabaseName("unsloth_client_prefs_restore");
   const previousRestore = localStorage.getItem(restoreKey);
-  const initialRevision = promptRevision;
+  const initialPrompt = useGlobalSystemPromptStore.getState();
   const duringLoad: Partial<Pending> = {};
   let edits = 0;
   const touch = (section: keyof Pending, fields: PendingFields = true) => {
@@ -339,7 +340,7 @@ export function startClientPreferencesSync(): () => void {
         if (localStorage.getItem(restoreKey) !== remote.restoreId) writePending(touched);
       }
       const shared = readPending();
-      const sectionsToLoad = initialRevision === promptRevision
+      const sectionsToLoad = initialPrompt === useGlobalSystemPromptStore.getState()
         ? PENDING_SECTIONS
         : PENDING_SECTIONS.filter((section) => section !== "globalSystemPrompt");
       for (const section of sectionsToLoad) {

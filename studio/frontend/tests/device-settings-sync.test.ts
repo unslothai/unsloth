@@ -55,7 +55,7 @@ const { useChatPreferencesStore } = await import(
 const { PLUS_MENU_LAYOUT, PLUS_MENU_ORDER, usePlusMenuPrefsStore } = await import(
   "../src/features/chat/stores/plus-menu-prefs-store.ts"
 );
-const { useGlobalSystemPromptStore } = await import(
+const { GLOBAL_SYSTEM_PROMPT_KEY, useGlobalSystemPromptStore } = await import(
   "../src/features/chat/stores/global-system-prompt-store.ts"
 );
 const { useCharacterPreferences } = await import(
@@ -729,30 +729,49 @@ test("focusing Studio refreshes just the prompt without writing it back", async 
   assert.deepEqual(puts, [{ chat: { showReplyTimes: true } }]);
 });
 
-test("a delayed initial read cannot roll back a confirmed prompt save", async () => {
-  freshBrowser();
-  const { saveGlobalPrompt } = await import("../src/features/settings/hooks/use-device-settings-sync.ts");
-  const original = { systemPrompt: "Before", systemVariables: "" };
-  const updated = { ...original, systemPrompt: "After" };
-  const realFetch = globalThis.fetch;
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => (release = resolve));
-  globalThis.fetch = async (_, init) => {
-    const saving = init?.method === "PUT";
-    if (!saving) await gate;
-    return Response.json({ ...empty, globalSystemPrompt: saving ? updated : original });
-  };
-  const stop = startClientPreferencesSync();
-  try {
-    await saveGlobalPrompt(updated, original);
-    release();
-    await settle();
-    assert.equal(useGlobalSystemPromptStore.getState().systemPrompt, "After");
-  } finally {
-    globalThis.fetch = realFetch;
-    stop();
-  }
-});
+const original = { systemPrompt: "Before", systemVariables: "" };
+const updated = { ...original, systemPrompt: "After" };
+
+for (const update of ["save", "storage", "refresh", "migration", "late save"] as const) {
+  test(`a delayed prompt response cannot undo ${update}`, async () => {
+    freshBrowser();
+    account = { ...empty, globalSystemPrompt: updated };
+    const local = update === "migration";
+    if (local) {
+      account = empty;
+      useGlobalSystemPromptStore.setState(updated);
+    }
+    const { saveGlobalPrompt, refreshGlobalPrompt } = await import(
+      "../src/features/settings/hooks/use-device-settings-sync.ts"
+    );
+    const realFetch = globalThis.fetch;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    globalThis.fetch = async () => {
+      globalThis.fetch = realFetch;
+      await gate;
+      return Response.json({ ...empty, globalSystemPrompt: local ? null : original });
+    };
+    const late = update === "late save";
+    const saving = late ? saveGlobalPrompt(original, { ...original, systemPrompt: "" }) : null;
+    const stop = late ? () => {} : startClientPreferencesSync();
+    try {
+      if (update === "save") await saveGlobalPrompt(updated, original);
+      else if (update === "storage" || late) {
+        store.set(GLOBAL_SYSTEM_PROMPT_KEY, JSON.stringify({ state: updated, version: 0 }));
+        fireWindowEvent("storage", { key: GLOBAL_SYSTEM_PROMPT_KEY });
+      } else await refreshGlobalPrompt();
+      release();
+      await saving;
+      await settle();
+      assert.equal(useGlobalSystemPromptStore.getState().systemPrompt, "After");
+      if (local) assert.deepEqual(puts, [{ globalSystemPrompt: updated }]);
+    } finally {
+      globalThis.fetch = realFetch;
+      stop();
+    }
+  });
+}
 
 test("a restored account without a Translate selection uses the default instead of seeding a stale pick", async () => {
   freshBrowser();
