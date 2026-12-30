@@ -252,6 +252,14 @@ class _Walk:
         self.state = self._joined(states)
         return self._one_of(*found)
 
+    def _perhaps(self, act):
+        """For what may not run, or not to its end."""
+        before = dict(self.state)
+        found = act()
+        if self.state != before:
+            self.state = self._joined([before, self.state])
+        return found
+
     def _on_each(self, holders, act):
         before = dict(self.state)
         found = self._one_of(*map(act, holders))
@@ -443,6 +451,11 @@ class _Walk:
         if node.value is not None:
             self._bind(node.target, self._value(node.value))
 
+    def _do_Assert(self, node) -> None:
+        self._value(node.test)
+        if node.msg is not None:
+            self._guarded_value(node.msg)
+
     def _do_AugAssign(self, node) -> None:
         self._bind(node.target, self._value(ast.BinOp(node.target, node.op, node.value)))
 
@@ -568,15 +581,23 @@ class _Walk:
     _do_TryStar = _do_Try
 
     def _do_With(self, node) -> None:
+        leave: list = []
         for item in node.items:
             value = self._value(item.context_expr)
             enter = self._attribute(value, "__enter__")
+            if isinstance(self._attribute(value, "__exit__"), _Func):
+                held = ast.Name(f"with {len(leave)} {id(node)}")
+                self._bind(held, value)
+                nothing = [ast.Constant(None)] * 3
+                leave.append(ast.Expr(ast.Call(ast.Attribute(held, "__exit__"), nothing, [])))
             value = self._call(enter, [], {}, False) if isinstance(enter, _Func) else value
             if item.optional_vars is not None:
                 self._bind(item.optional_vars, value)
         names = [_name_of(getattr(item.context_expr, "func", None)) for item in node.items]
-        if "suppress" in names or "raises" in names:
-            self._do_Try(ast.Try(node.body, [ast.ExceptHandler(None, None, [])], [], []))
+        quiet = "suppress" in names or "raises" in names
+        if quiet or leave:
+            handlers = [ast.ExceptHandler(None, None, [])] if quiet else []
+            self._do_Try(ast.Try(node.body, handlers, [], leave[::-1]))
         else:
             self._block(node.body)
 
@@ -675,13 +696,11 @@ class _Walk:
         return found
 
     def _guarded_value(self, node):
-        guarded, self.now.guarded, before = self.now.guarded, True, dict(self.state)
+        guarded, self.now.guarded = self.now.guarded, True
         try:
-            return self._value(node)
+            return self._perhaps(lambda: self._value(node))
         finally:
             self.now.guarded = guarded
-            if self.state != before:
-                self.state = self._joined([before, self.state])
 
     def _on_Constant(self, node):
         text = node.value
@@ -738,8 +757,8 @@ class _Walk:
         return value
 
     def _on_Yield(self, node):
-        if node.value is not None:
-            self.now.yields.append(self._value(node.value))
+        self.now.yields.append(self._value(node.value) if node.value else _UNKNOWN)
+        self.now.ends.append(dict(self.state))
         return _UNKNOWN
 
     def _on_YieldFrom(self, node):
@@ -829,7 +848,7 @@ class _Walk:
                 for test in loop.ifs:
                     self._value(test)
                 self.now.guarded = self.now.guarded or bool(loop.ifs)
-                level(rest)
+                self._perhaps(lambda: level(rest)) if loop.ifs else level(rest)
 
             items = self._items(self._value(loop.iter))
             flags[0] = flags[0] and bool(items and items.whole and not loop.ifs)
@@ -848,7 +867,10 @@ class _Walk:
             self._method(made, "__setitem__", [key, value], {})
         return made
 
-    _on_SetComp = _on_GeneratorExp = _on_DictComp = _on_ListComp
+    _on_SetComp = _on_DictComp = _on_ListComp
+
+    def _on_GeneratorExp(self, node):
+        return self._perhaps(lambda: self._on_ListComp(node))
 
     def _on_BinOp(self, node):
         left, right = self._value(node.left), self._value(node.right)
@@ -963,10 +985,11 @@ class _Walk:
         try:
             if isinstance(node, ast.Lambda):
                 return self._value(node.body)
-            start = self.state
+            start = dict(self.state)
             self._block(node.body)
             self.state = self._joined([self.state, *self.now.ends]) or start
             if self.now.yields:
+                self.state = self._joined([start, self.state])
                 return self._list(self.now.yields, len(self.now.yields) < 2, True)
             return self._one_of(*self.now.returns)
         finally:
@@ -1006,12 +1029,15 @@ class _Walk:
         if name in _MAPS and args:
             rows = self._zipped(args[1:2] if name == "filter" else args[1:])
             found: list = []
-            for callee in filter(
-                self._is_callable, _options(args[0]) if rows and rows.values else ()
-            ):
+
+            def run(callee):
                 self._repeat(
                     rows, lambda row: found.append(self._invoke(callee, [*row], {}, False)), None
                 )
+
+            for callee in filter(self._is_callable, _options(args[0])):
+                if rows and rows.values:
+                    self._perhaps(lambda: run(callee))
             return self._list(found, *rows[1:]) if name != "filter" and rows else _UNKNOWN
         ways = [(value, args[index + 1 :], named) for index, value in enumerate(args)]
         ways += [(value, [], {}) for key, value in named.items() if key != "target"]
@@ -1022,8 +1048,7 @@ class _Walk:
             ways.append((named["target"], items.values if items else (), options))
         for value, following, options in ways:
             for callee in filter(self._is_callable, _options(value)):
-                call = functools.partial(self._invoke, callee, following, options, False)
-                self._either([lambda: None, call])
+                self._perhaps(lambda: self._invoke(callee, following, options, False))
         if name in self.folds:
             return self._text(node)
         if name in ("encode", "decode", "as_posix"):
@@ -1063,8 +1088,9 @@ class _Walk:
         if name == "len":
             return len(values) if whole else _UNKNOWN
         if name == "enumerate":
-            exact = ordered and whole
-            rows = [(i if exact else _UNKNOWN, value) for i, value in enumerate(values)]
+            start = args[1] if len(args) > 1 else named.get("start", 0)
+            exact = ordered and whole and isinstance(start, int)
+            rows = [(start + i if exact else _UNKNOWN, value) for i, value in enumerate(values)]
             return self._list(rows, ordered, whole)
         if name not in _COPIES:
             return _UNKNOWN

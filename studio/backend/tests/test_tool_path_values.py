@@ -81,6 +81,7 @@ _ASKS = [
     _READ + f"names = ['a.txt']\nnames[0:1] = ['{_FILE}']\nfor p in names: read(p)",
     f"def read(p):\n    return open(p.encode())\nread('{_FILE}')",
     f"def first(names):\n    for n in names: return open(n)\nfirst(['a.txt'] if flag else ['b.txt', '{_FILE}'][1:])",
+    f"class C:\n    def __enter__(self): pass\n    def __exit__(self, *_):\n        global p\n        p = '{_FILE}'\nwith C(): pass\nopen(p)",
     f"last = 'a.txt'\nfor p in {{'{_FILE}', 'b.txt'}}:\n    print(open(last).read())\n    last = p",
     f"names = ['a.txt']\nfor n in names:\n    print(open(n).read())\n    if n == 'a.txt':\n        names.append('{_FILE}')\n        continue",
     f"names = ['{_FILE}', 'a.txt']\nfor n in names: names.reverse()\nprint(open(n).read())",
@@ -418,6 +419,25 @@ def test_python_run_from_the_terminal_asks_too():
 )
 def test_either_path_a_branch_picks_is_writable(code):
     assert set(_host_path_operands("python", code)) == {(_A, True), (_B, True)}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "[drop() for _ in [1] if flag]",
+        "{1: drop() for _ in [1] if flag}",
+        "later = (drop() for _ in [1])",
+        "later = map(lambda _: drop(), [1])",
+        "later = filter(lambda _: drop(), [1])",
+        "def later():\n    yield 1\n    drop()\nnext(later())",
+        "assert True, drop()",
+        "for i, _ in enumerate([1], 1): i or drop()",
+        "for i, _ in enumerate([1], start = 1): i or drop()",
+    ],
+)
+def test_what_may_not_run_does_not_hide_a_path(line):
+    code = f"paths = ['{_FILE}']\ndef drop(): paths.clear()\n{line}\nfor p in paths: open(p)"
+    assert (_FILE, False) in _host_path_operands("python", code)
 
 
 def _functions(count):
