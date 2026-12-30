@@ -21,6 +21,7 @@ import { snapshotChatTurn } from "../api/chat-session";
 import {
   type BaseSetting,
   type ChatFeatures,
+  chatFeaturesShort,
   chatFeaturesText,
   modelShort,
   SESSION_PROMPT_ID,
@@ -173,7 +174,7 @@ export function SettingsRows({
       {session && chatFeatures && (
         <MetaRow
           label="Chat"
-          value={chatFeaturesText(chatFeatures)}
+          value={chatFeaturesShort(chatFeatures)}
           title={chatFeaturesText(chatFeatures)}
         />
       )}

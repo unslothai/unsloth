@@ -922,6 +922,27 @@ export function servedNote(served: Record<string, unknown> | undefined): string 
 }
 
 
+/** Splits a context every row was served with out of their notes, so a table can say it once. */
+export function sharedContext(notes: Record<string, string>): {
+  context: string | null;
+  notes: Record<string, string>;
+} {
+  const said = Object.entries(notes).filter(([, note]) => note);
+  const first = said[0]?.[1].split(" · ")[0] ?? "";
+  if (
+    said.length < 2 ||
+    !first.endsWith(" ctx") ||
+    !said.every(([, note]) => note.startsWith(`${first} · `))
+  )
+    return { context: null, notes };
+  return {
+    context: first,
+    notes: Object.fromEntries(
+      said.map(([label, note]) => [label, note.slice(first.length + 3)]),
+    ),
+  };
+}
+
 export interface PromptSet {
   id: string;
   name: string;
@@ -1497,7 +1518,8 @@ export function fmtRate(x: number): string {
 
 export function fmtPct(p: number | null): string {
   if (p === null) return "";
-  return `${p > 0 ? "+" : ""}${Math.round(p)}%`;
+  const n = Math.round(p);
+  return n < 0 ? `\u2212${-n}%` : `${n > 0 ? "+" : ""}${n}%`;
 }
 
 export interface RunProgress {
@@ -1727,7 +1749,7 @@ export function ngramIdleNote(run: Pick<BenchRun, "config">, rows: AggRow[]): st
     run.config.promptSet === "code"
       ? "These code prompts didn't repeat enough for it to fire."
       : "The Code prompt set shows what it can do.";
-  return `ngram drafted nothing in this sweep. It only helps when the output repeats text already in the context (code edits, quoting, structured output). ${hint}`;
+  return `Ngram drafted nothing in this sweep. It only helps when the output repeats text already in the context (code edits, quoting, structured output). ${hint}`;
 }
 
 export function chatFeaturesText(f: ChatFeatures): string {
@@ -1744,6 +1766,17 @@ export function chatFeaturesText(f: ChatFeatures): string {
       : []),
   ];
   return parts.join(" · ");
+}
+
+/** The same for one line of the setup card, where the tools' names don't fit. */
+export function chatFeaturesShort(f: ChatFeatures): string {
+  const n = f.tools.length;
+  return [
+    n ? `${n} tool${n === 1 ? "" : "s"}` : "No tools",
+    ...(f.mcp ? ["MCP"] : []),
+    ...(f.rag ? ["documents"] : []),
+    ...(f.reasoning ? [`thinking ${f.reasoning}`] : []),
+  ].join(" · ");
 }
 
 export interface TurnStat {

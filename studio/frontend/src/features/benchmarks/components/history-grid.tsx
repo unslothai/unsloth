@@ -109,7 +109,7 @@ function MiniBars({ rows }: { rows: Scored[] }): ReactElement | null {
           className="w-1.5 min-w-[3px] rounded-t-[2px]"
           style={{
             height: `${Math.max(8, (r.tps / top) * 100)}%`,
-            background: r.isBase ? "var(--muted-foreground)" : colors[r.family],
+            background: colors[r.family],
             opacity: r.isBase ? 0.45 : 1,
           }}
         />
@@ -153,7 +153,7 @@ export function HistoryGrid({
         {["a", "b", "c"].map((k) => (
           <div
             key={k}
-            className="h-40 animate-pulse rounded-2xl border bg-muted/30"
+            className="elevated-card h-40 animate-pulse bg-card"
           />
         ))}
       </div>
