@@ -6221,7 +6221,8 @@ class DiffusionGenerateRequest(BaseModel):
     snapback: Optional[bool] = Field(
         None,
         description = "Edit workflow: put the original pixels back where the picture barely changed. Leave it off "
-        "for edits meant to change the whole picture's color or light.",
+        "for edits meant to change the whole picture's color or light. Omitted, only models made for it "
+        "(Ideogram 4.6) do this, when the output has the source's size.",
     )
     connection_options: Optional[Dict[str, str]] = Field(
         None,
@@ -7202,6 +7203,7 @@ class RemoteImageConditioning(BaseModel):
     unified_edit: bool = False
     multi_image_edit: bool = False
     localized_edit_modes: list[Literal["annotate", "paint", "mask"]] = Field(default_factory = list)
+    restores_unchanged_areas: bool = False
     notes: list[str] = Field(default_factory = list, max_length = 10)
 
     @model_validator(mode = "before")

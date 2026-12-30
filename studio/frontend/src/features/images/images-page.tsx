@@ -1961,7 +1961,6 @@ export function ImagesPage({
   const lost = external ? null : lostComputer(unreachableComputers, externalModelId);
   const checkingPick = !external && pickUnconfirmed(imageConnections, externalModelId);
   const [connectionChoices, setConnectionChoices] = useState<Record<string, string>>({});
-  const [snapback, setSnapback, showSnapback] = usePersistedToggle("unsloth_images_snapback");
   const { rootStyle: railRootStyle } = useMediaRailWidth("images");
   const [quant, setQuant] = useState<string | null>(galleryCache.quant);
   const trainBlocked = useTrainBlocked();
@@ -2356,6 +2355,8 @@ export function ImagesPage({
   );
   const sizeLimits = useMemo(() => sizeLimitsFrom(conditioning), [conditioning]);
   const unifiedEdit = Boolean(conditioning?.unified_edit);
+  const snapbackDefault = Boolean(conditioning?.restores_unchanged_areas) && editSizing === "source";
+  const [snapback, setSnapback, showSnapback] = usePersistedToggle("unsloth_images_snapback", snapbackDefault);
   const localizedEdit = Boolean(conditioning?.localized_edit_modes?.length);
   const localizedModeFor = useCallback(
     (picked: LocalizedEditMode | null) => (picked && conditioning?.localized_edit_modes?.includes(picked) ? picked : null),
@@ -6489,7 +6490,7 @@ export function ImagesPage({
         seed_is_random: seedPicked || compare ? undefined : true,
         batch_size: batchSize,
         source_image_id: usesInit ? (initSourceId ?? undefined) : undefined,
-        snapback: isEdit && snapback ? true : undefined,
+        snapback: isEdit && snapback !== snapbackDefault ? snapback : undefined,
         init_image: condInit,
         mask_image: condMask,
         strength: condStrength,
@@ -6770,7 +6771,7 @@ export function ImagesPage({
       setGenStep(null);
       setStopping(false);
     }
-  }, [setGenStep, computerProblem, modelShown, external, cloud, hosted, connectionChoices, snapback, loraReloadFor, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, shiftControl, shiftValue, fastCfgOn, fastCfgEnd, effectiveGuidance, onlyMaskedSupported, upscaleModels, hiresCapability, loraCapable, controlnetCapable, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, conditioning, editSize, sizeLimits, detailerReady, loadedFamily, generateForm, guidanceFixed, negativeEngagedFor, draftCapable, status, controlnetRuns, localizedModeFor, maxBatch, maxSteps]);
+  }, [setGenStep, computerProblem, modelShown, external, cloud, hosted, connectionChoices, snapback, snapbackDefault, loraReloadFor, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, shiftControl, shiftValue, fastCfgOn, fastCfgEnd, effectiveGuidance, onlyMaskedSupported, upscaleModels, hiresCapability, loraCapable, controlnetCapable, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, conditioning, editSize, sizeLimits, detailerReady, loadedFamily, generateForm, guidanceFixed, negativeEngagedFor, draftCapable, status, controlnetRuns, localizedModeFor, maxBatch, maxSteps]);
 
   // Latch before the POST, so a multi-run stops even if it loses the race.
   const handleCancelGenerate = useCallback(async () => {

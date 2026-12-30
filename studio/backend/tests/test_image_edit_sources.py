@@ -9,6 +9,7 @@ import os
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image, ImageDraw
@@ -164,6 +165,44 @@ def test_snapback_restores_only_what_barely_changed(monkeypatch):
     everything = Image.new("RGB", (512, 512), (250, 240, 10))
     for untouched in (everything, Image.new("RGB", (512, 256)), source.convert("RGBA")):
         assert image_snapback.apply(untouched, source) is untouched
+
+
+def _drifted_edit():
+    source = Image.new("RGB", (512, 512), (90, 140, 200))
+    edited = Image.eval(source, lambda v: min(255, v + 6))
+    ImageDraw.Draw(edited).ellipse((60, 60, 160, 160), fill = (230, 40, 40))
+    raw = io.BytesIO()
+    source.save(raw, "PNG")
+    return source, edited, "data:image/png;base64," + base64.b64encode(raw.getvalue()).decode()
+
+
+@pytest.mark.parametrize(
+    "asked, by_model, restored", [(None, True, True), (False, True, False), (None, False, False)]
+)
+def test_unchanged_areas_follow_the_model_unless_the_request_says(asked, by_model, restored):
+    from routes.inference import _snapback_edit
+
+    source, edited, url = _drifted_edit()
+    request = SimpleNamespace(snapback = asked, init_image = url)
+    result = {"workflow": "edit", "restores_unchanged_areas": by_model}
+    out, recorded = _snapback_edit(request, result, edited)
+    assert (out.getpixel((480, 480)) == source.getpixel((480, 480))) is restored
+    assert recorded == ({"snapback": True} if restored else {})
+
+
+def test_the_model_default_leaves_restyles_other_sizes_and_references_alone():
+    from routes.inference import _snapback_edit
+
+    _, edited, url = _drifted_edit()
+    request = SimpleNamespace(snapback = None, init_image = url)
+    edit = {"workflow": "edit", "restores_unchanged_areas": True}
+    restyled = Image.new("RGB", (512, 512), (250, 240, 10))
+    for result, image in (
+        (edit, restyled),
+        (edit, edited.resize((1024, 1024))),
+        ({**edit, "workflow": "reference"}, edited),
+    ):
+        assert _snapback_edit(request, result, image) == (image, {})
 
 
 def test_an_edit_too_faint_to_tell_from_drift_is_kept():

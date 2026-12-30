@@ -145,6 +145,7 @@ export interface DiffusionConditioning {
   unified_edit: boolean;
   multi_image_edit?: boolean;
   localized_edit_modes: LocalizedEditMode[];
+  restores_unchanged_areas?: boolean;
   notes?: string[];
 }
 

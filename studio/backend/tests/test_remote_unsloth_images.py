@@ -460,6 +460,13 @@ def test_only_a_png_is_opened():
     assert remote_unsloth_images._read_picture(postscript.encode()) is None
 
 
+def test_only_a_refusal_to_keep_unchanged_areas_is_sent_there():
+    for asked, sent in ((None, {}), (True, {}), (False, {"snapback": False})):
+        chosen = {} if asked is None else {"snapback": asked}
+        body = remote_unsloth_images.peer_body(DiffusionGenerateRequest(prompt = "a", **chosen))
+        assert {k: v for k, v in body.items() if k == "snapback"} == sent
+
+
 def test_a_newer_unsloth_with_more_to_offer_still_draws(studios):
     newer = {"localized_edit_modes": ["mask", "lasso"], "max_condition_images": 40}
     studios.engine.model = {**LOADED, "conditioning": {**LOADED["conditioning"], **newer}}

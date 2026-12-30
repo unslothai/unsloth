@@ -131,11 +131,6 @@ def in_tree_class(name: str) -> Any:
     return None
 
 
-def snapback_available() -> bool:
-    """Snapback needs OpenCV; without it the pipeline raises on edits."""
-    return importlib.util.find_spec("cv2") is not None
-
-
 def reference_snap_size(width: int, height: int) -> tuple[int, int]:
     """Must match the pipeline's ``_snap_reference_size``."""
     step = REFERENCE_PIXELS_PER_TOKEN_SIDE

@@ -197,8 +197,6 @@ def test_t2i_passes_size_and_no_references(ideogram46_backend):
 
 
 def test_one_reference_without_size_returns_the_reference_size(ideogram46_backend):
-    from core.inference.diffusion_ideogram4_6 import snapback_available
-
     backend, pipe, _ = ideogram46_backend
     backend.generate(
         prompt = "make the sky green",
@@ -215,7 +213,8 @@ def test_one_reference_without_size_returns_the_reference_size(ideogram46_backen
     assert refs[0][0].size == (1000, 750)
     # With no size, the pipeline renders on its 992 x 736 grid and returns 1000 x 750.
     assert call["width"] is None and call["height"] is None
-    assert call["snapback"] is snapback_available()
+    # Studio restores unchanged areas itself, so the pipeline must not do it a second time.
+    assert call["snapback"] is False
     # An explicit size equal to the grid size is still explicit.
     backend.generate(
         prompt = "make the sky green",

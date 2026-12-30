@@ -222,7 +222,6 @@ from .diffusion_ideogram4_6 import (
     load_ideogram46_pipeline,
     reference_budget_error as ideogram46_reference_budget_error,
     reference_snap_size as ideogram46_reference_snap_size,
-    snapback_available as ideogram46_snapback_available,
 )
 from .diffusion_hidream import (
     HIDREAM_FAMILY_NAME,
@@ -22580,7 +22579,8 @@ class DiffusionBackend:
                             )
                         )
                     if "snapback" in call_params:
-                        kwargs["snapback"] = ideogram46_snapback_available()
+                        # The route restores unchanged areas for every model, without OpenCV.
+                        kwargs["snapback"] = False
                 if shift is not None or base_shift is not None or max_shift is not None:
                     shift_w, shift_h = kwargs.get("width"), kwargs.get("height")
                     if (not shift_w or not shift_h) and init_pil is not None:
@@ -23684,6 +23684,9 @@ class DiffusionBackend:
                         "localized_edit": localized_edit.mode
                         if localized_edit is not None
                         else None,
+                        "restores_unchanged_areas": bool(
+                            getattr(state.family, "restores_unchanged_areas", False)
+                        ),
                         "sampler": sampler
                         if swapped is not None and sampler != DEFAULT_SAMPLER
                         else None,

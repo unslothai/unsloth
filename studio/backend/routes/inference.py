@@ -61793,7 +61793,10 @@ def _record_image_sources(request: DiffusionGenerateRequest) -> Optional[dict]:
 def _snapback_edit(
     request: DiffusionGenerateRequest, result: dict, image: Any
 ) -> tuple[Any, dict[str, bool]]:
-    if not request.snapback or result.get("workflow") != "edit" or not request.init_image:
+    by_default = request.snapback is None and result.get("restores_unchanged_areas")
+    if not (request.snapback or by_default):
+        return image, {}
+    if result.get("workflow") != "edit" or not request.init_image:
         return image, {}
     from core.inference import image_snapback
     from core.inference.diffusion import decode_b64_image
@@ -61801,10 +61804,15 @@ def _snapback_edit(
 
     try:
         source = condition_srgb(decode_b64_image(request.init_image, mode = "RGB"), in_place = True)
+        # Another output size was asked for its redrawn detail, which an enlarged source lacks.
+        if by_default and source.size != image.size:
+            return image, {}
         restored = image_snapback.apply(image, source)
     except Exception as exc:  # noqa: BLE001 -- the finished edit is worth more than the clean-up
         logger.warning("images.snapback: skipped (%s)", exc)
-        return image, {"snapback": False}
+        return image, {} if by_default else {"snapback": False}
+    if by_default and restored is image:
+        return image, {}
     return restored, {"snapback": restored is not image}
 
 
