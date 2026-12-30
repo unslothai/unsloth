@@ -54,7 +54,6 @@ def _leaves(names):
     return {name.rsplit(".", 1)[-1] for name in names or ()}
 
 
-# Tuples: the add_new_tokens branch appends to a caller's list in place.
 @pytest.mark.parametrize(
     "modules_to_save, ensure_weight_tying",
     [(None, None), (("embed_tokens",), None), (("lm_head",), None), (None, True)],
@@ -73,6 +72,20 @@ def test_new_tokens_train_one_tied_embedding(monkeypatch, modules_to_save, ensur
     trained_input = model.get_input_embeddings().modules_to_save.default.weight
     trained_output = model.get_output_embeddings().modules_to_save.default.weight
     assert trained_output is trained_input
+
+
+@pytest.mark.parametrize("asked", [[], ["lm_head"]])
+@pytest.mark.parametrize("tie", [False, True])
+def test_new_tokens_leave_the_callers_list_alone(monkeypatch, tie, asked):
+    # The next model gets the same list: it must not train tables that only this one needs.
+    saved = list(asked)
+    config = _lora_config_for(_tiny_llama(tie = tie), monkeypatch, modules_to_save = saved)
+    assert "embed_tokens" in _leaves(config.modules_to_save)
+    assert saved == asked
+    plain = _tiny_llama(tie = tie)
+    del plain._need_to_train_embeddings
+    config = _lora_config_for(plain, monkeypatch, modules_to_save = saved)
+    assert _leaves(config.modules_to_save) == set(asked)
 
 
 @pytest.mark.parametrize("tie, ensure_weight_tying", [(False, None), (True, False)])
