@@ -4317,7 +4317,8 @@ def _enable_float8_tensor_backward(model: torch.nn.Module):
             if isinstance(getattr(weight, "data", weight), Float8Tensor):
                 module._unsloth_lora_add = types.MethodType(_float8_tensor_lora_add, module)
         elif _is_torchao(weight) and _torchao_decodes(weight.data):
-            module._unsloth_lora_add = types.MethodType(_torchao_lora_add, module)
+            # Not a method: pickle would look its name up on nn.Linear.
+            module._unsloth_lora_add = functools.partial(_torchao_lora_add, module)
 
 
 def _tag_model_with_fp8_torchao_config(model: torch.nn.Module, fp8_mode: str):
