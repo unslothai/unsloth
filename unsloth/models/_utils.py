@@ -3941,6 +3941,55 @@ def _nested_qwen3_5_key_mapping(
     return dict(_NESTED_QWEN3_5_KEY_MAPPING)
 
 
+_QWEN3_5_EXPERT_LOADS = [0, None]
+_QWEN3_5_EXPERT_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def _qwen3_5_split_experts(config, model_name, **where):
+    """Transformers 5.5.2 to 5.6.0 cannot read Qwen3.5 / 3.6 MoE files with one tensor per expert: lend them the rule.
+
+    Only while such a file loads: the rule also turns saves around, and stacked models must keep their names.
+    """
+    key, lent = "qwen3_5_moe_text", False
+    try:
+        if getattr(config, "model_type", None) == "qwen3_5_moe":
+            from transformers import conversion_mapping as cm
+
+            known = cm.get_checkpoint_conversion_mapping
+            rule = known("qwen2_moe") or []
+            needed = not any(
+                type(c).__name__ == "WeightConverter"
+                for name in ("qwen3_5_moe", key)
+                for c in known(name) or []
+            )
+            # A second load may start while the rule is lent: it must count too.
+            if rule and (needed or _QWEN3_5_EXPERT_LOADS[0]):
+                names = _checkpoint_weight_names(model_name, **where) or ()
+                lent = any(".mlp.experts.0.gate_proj.weight" in name for name in names)
+            if lent:
+                with _QWEN3_5_EXPERT_LOCK:
+                    if not _QWEN3_5_EXPERT_LOADS[0]:
+                        _QWEN3_5_EXPERT_LOADS[1] = known(key) or []
+                        cm.register_checkpoint_conversion_mapping(
+                            key, _QWEN3_5_EXPERT_LOADS[1] + rule, overwrite = True
+                        )
+                    _QWEN3_5_EXPERT_LOADS[0] += 1
+    except Exception as error:
+        logger.info(f"Unsloth: Could not lend Transformers the Qwen3.5 MoE expert rule ({error})")
+        lent = False
+    try:
+        yield
+    finally:
+        if lent:
+            with _QWEN3_5_EXPERT_LOCK:
+                _QWEN3_5_EXPERT_LOADS[0] -= 1
+                if not _QWEN3_5_EXPERT_LOADS[0]:
+                    cm.register_checkpoint_conversion_mapping(
+                        key, _QWEN3_5_EXPERT_LOADS[1], overwrite = True
+                    )
+
+
 def _merge_key_mapping(kwargs, mapping):
     user_mapping = kwargs.get("key_mapping", None)
     kwargs["key_mapping"] = {**mapping, **user_mapping} if user_mapping else mapping
