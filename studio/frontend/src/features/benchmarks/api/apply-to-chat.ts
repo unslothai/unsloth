@@ -28,7 +28,11 @@ export async function applyVariantToChat(
   const base = same
     ? await chatBaseLoad(status)
     : {
-        ...(await chatBaseLoad({ ...status, active_model: target }, false)),
+        ...(await chatBaseLoad(
+          { ...status, active_model: target, gguf_variant: ggufVariant ?? null },
+          false,
+        )),
+        // chatBaseLoad falls back to chat's quant, which belongs to another model here.
         gguf_variant: ggufVariant ?? null,
       };
   const payload = variantLoad(base, variant);

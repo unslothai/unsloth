@@ -56,6 +56,7 @@ const chatState = {
   customContextLength: null as number | null,
   loadedCustomContextLength: null as number | null,
   speculativeType: "auto",
+  disableVision: false,
   gpuMemoryMode: "auto",
   gpuLayers: -1,
   reasoningBudget: -1,
@@ -137,11 +138,21 @@ const runSettings = loadWithStubs<{ currentRuntimePerModelConfig: () => Body }>(
   },
 );
 let flags: Body | null = null;
+/** Settings chat saved for a model, by the name it is loaded under. */
+let saved: Record<string, Body> = {};
 const chatBase = loadWithStubs<typeof ChatBase>(api("chat-base"), {
   "@/features/chat": chat,
   "@/features/hub": { servedCheckpoint: (_: unknown, id: string) => id },
-  "@/features/model-picker": runSettings,
+  "@/features/model-picker": {
+    ...runSettings,
+    resolveResidentInitialConfig: (id: string, variant: string | null) => {
+      const config = saved[`${id}:${variant}`];
+      return { config: config ?? {}, remembered: Boolean(config) };
+    },
+    resolvePickConfig: async (_: string, __: string, ___: string | null, local: () => Body | null) => local(),
+  },
   "@/features/model-picker/api/llama-flags": { loadManagedLlamaFlags: async () => flags },
+  react: {},
   "zustand/react/shallow": {},
   "../lib/bench-math": math,
 });
@@ -151,8 +162,7 @@ const { runBenchmark } = loadWithStubs<typeof Runner>(api("bench-runner"), {
   "@/features/hub": { pinnedCheckpoint },
   "@/lib/managed-engine": managedEngine,
   "@/lib/keepalive-budget": { isUnderKeepaliveBudget: () => true },
-  "@/hooks/gpu-memory-display": { gpuMemoryDisplay: () => ({}) },
-  "@/hooks/gpu-vram": { resolveGpuVramUsedGb: () => null },
+  "../lib/machine-gpus": { machineGpus: () => ({ usedGb: null }) },
   "./chat-session": {
     createReplyRecorder: () => ({ add() {}, content: () => [], toolNames: () => [] }),
     snapshotChatTurn: async () => {
@@ -210,6 +220,8 @@ beforeEach(() => {
   onChat = null;
   kept = {};
   caps = {};
+  saved = {};
+  chatState.disableVision = false;
   system = {};
   hardware = {};
   adopted = [];
@@ -477,6 +489,25 @@ test("replies are asked of the benched quant, not of whichever kept quant was us
   await run();
   const asked = calls.filter((c) => c.path.endsWith("/chat/completions")).map((c) => c.body.model);
   assert.deepEqual(asked, ["unsloth/mine-GGUF:Q4_K_M"]);
+});
+
+test("a picked model loads with its own Vision setting, not the one chat's model has", async () => {
+  const other = "unsloth/other-GGUF";
+  const vision = async () => {
+    calls = [];
+    status = { ...status, active_model: MODEL };
+    const { base } = await run({ tuneModel: other, tuneVariant: "Q8_0" });
+    return [loads().map((c) => c.body.disable_vision), base?.find((b) => b.field === "disable_vision")?.value];
+  };
+  onLoad = async (body) => {
+    status = { ...status, active_model: body.model_path, gguf_variant: body.gguf_variant };
+    return loaded();
+  };
+  chatState.disableVision = true;
+  assert.deepEqual(await vision(), [[false, false, true], "on"]);
+  saved[`${other}:Q8_0`] = { disableVision: true };
+  chatState.disableVision = false;
+  assert.deepEqual(await vision(), [[true, true, false], "off"]);
 });
 
 test("Benchmarks reads chat's own model, not the primary one", async () => {
