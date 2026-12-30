@@ -912,6 +912,9 @@ export function SharedComposer({
   const loadedVisionDisabledByUser = useChatRuntimeStore(
     (s) => s.loadedVisionDisabledByUser,
   );
+  const loadedVisionNeedsGpu = useChatRuntimeStore(
+    (s) => s.loadedVisionNeedsGpu,
+  );
   const mmprojFallbackReason = useChatRuntimeStore(
     (s) => s.mmprojFallbackReason,
   );
@@ -972,6 +975,7 @@ export function SharedComposer({
     modelLoaded,
     loadError: lastModelLoadError,
     visionDisabledByUser: loadedVisionDisabledByUser,
+    visionNeedsGpu: loadedVisionNeedsGpu,
     mmprojFallbackReason,
   });
   const isCompareMode = Boolean(model1?.id || model2?.id);
