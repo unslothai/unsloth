@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
+"""Which kernel fast_linear_forward asks for 2 to 4 rows of a 4-bit layer. The kernels are stand-ins, so no card is needed."""
+
 import types
 
 import pytest
