@@ -84,7 +84,6 @@ function loadRequest(pick: CreateImagePick) {
   } as const;
 }
 
-/** The pick of another build of the same model. */
 function pickOfOffer(pick: CreateImagePick, offer: DownloadOffer, engine?: PickedEngine): CreateImagePick {
   const model = pick.name.replace(/ GGUF$| \([^)]*\)$/i, "");
   return {

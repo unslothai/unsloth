@@ -16,21 +16,17 @@ import {
 } from "../model-picker/components/model-selector/model-catalog.ts";
 import type { SlowMediaRows } from "../../lib/slow-media-rows.ts";
 
-/** One build of a model that Studio can download for this PC. */
 export interface DownloadOffer {
   kind: OfferKind;
   repoId: string;
   loadKind: ModelArtifact["loadKind"];
   /** A single-file checkpoint, or the GGUF that was picked; a GGUF without one takes the file that leads its list. */
   filename?: string;
-  /** Its name in the title. */
   quant?: string;
-  /** Its name in the list of the repository. */
   variant?: string;
   title: string;
   note: string;
   best: boolean;
-  /** A video model on a PC without a graphics card. */
   needsCard: boolean;
 }
 
@@ -58,7 +54,6 @@ export function offerTitle({ title, quant }: Pick<DownloadOffer, "title" | "quan
   return quant ? `${title} (${quant})` : title;
 }
 
-/** An offer as the pick of its row in the model list. */
 export function offerPickMeta({ kind, filename, quant, variant }: DownloadOffer) {
   const isGguf = kind === "gguf";
   return {

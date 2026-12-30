@@ -11,7 +11,6 @@ export interface ModelOffers {
   needsCard: boolean;
 }
 
-/** By lowercase repository id. */
 export type MediaOffers = Readonly<Record<string, ModelOffers>>;
 
 const KINDS: readonly string[] = ["fast_fp8", "gguf", "full"];
@@ -39,7 +38,6 @@ export function normalizeMediaOffers(raw: unknown): MediaOffers | null {
   return found;
 }
 
-/** The offers of the first id the server knows. */
 export function offersOf(
   all: MediaOffers | null | undefined,
   ...ids: readonly (string | null | undefined)[]

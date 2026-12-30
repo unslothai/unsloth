@@ -30,7 +30,6 @@ import {
 } from "./required-assets";
 
 export interface PendingAssetsDownload extends OfferPlan {
-  /** The builds of the model for this PC. */
   offers: DownloadOffersRequest | null;
 }
 

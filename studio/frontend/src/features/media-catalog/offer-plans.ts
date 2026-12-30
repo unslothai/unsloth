@@ -14,7 +14,6 @@ export type { PickedEngine };
 export interface OfferPlan {
   plan: DiffusionDownloadPlan;
   entries: ReturnType<typeof diffusionStagingEntries>;
-  /** The build the plan is for, a GGUF with its file. */
   offer?: DownloadOffer;
 }
 

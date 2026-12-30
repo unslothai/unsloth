@@ -34,7 +34,6 @@ export function RadioOption({
   detail: ReactNode;
   disabled?: boolean;
   children: ReactNode;
-  /** After the sentence, with a control of its own. */
   aside?: ReactNode;
 }) {
   const id = useId();

@@ -34,7 +34,6 @@ class IncompletePlanError extends Error {}
 
 interface CardPlan {
   plan: DiffusionDownloadPlan;
-  /** The builds of the model for this PC. */
   offers: DownloadOffersRequest | null;
   /** The build the plan is for, when it was not named by a file. */
   offer?: DownloadOffer;
