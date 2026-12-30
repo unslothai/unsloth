@@ -59,7 +59,9 @@ def attention(monkeypatch):
         x = torch.randn(2, TOKENS, 32)
         positions = torch.arange(TOKENS)[None].expand(2, -1)
         tables = Gemma2RotaryEmbedding(config)(x, positions)
-        attn.rotary_emb = SimpleNamespace(get_cached = lambda *a: tables)
+        attn.rotary_emb = SimpleNamespace(
+            get_cached = lambda *a: tables, extend_rope_embedding = lambda *a, **k: None
+        )
         return attn, x, tables
 
     return build
