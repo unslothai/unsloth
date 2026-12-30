@@ -88,5 +88,7 @@ def marked(*args, **kwargs):
 trainer.evaluate = marked
 trainer.train()
 wrapped = isinstance(trainer.model_wrapped, torch.nn.parallel.DistributedDataParallel)
-(out / f"rank{rank}.json").write_text(json.dumps(dict(dropped, wrapped = wrapped, modes = modes)))
+(out / f"rank{rank}.json").write_text(
+    json.dumps(dict(dropped, wrapped = wrapped, modes = modes)), encoding = "utf-8"
+)
 torch.distributed.destroy_process_group()
