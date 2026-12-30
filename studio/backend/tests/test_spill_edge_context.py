@@ -96,6 +96,9 @@ def one_chat(tmp_path_factory):
     profiles["two_24092"] = {**profiles["one_24092"], "n_parallel": 2}
     profiles["ub_24270"] = {**profiles["one_24270"], "extra_args": ("-ub", "1024")}
     profiles["wsl_24092"] = {**profiles["one_24092"], "wsl": True}
+    profiles["ram_24092"] = {**profiles["one_24092"], "ram_mib": 32000, "avail_mib": 26000}
+    profiles["lend_24092"] = {**profiles["one_24092"], "env": {"UNSLOTH_KV_LEND": "0"}}
+    profiles["own_24092"] = {**profiles["one_24092"], "env": {"LLAMA_KV_LEND": "0"}}
     cids = [f"cuda-linux|qwen4_35b_a3b_q4kxl_v35|v24|g4|r64|{p}" for p in profiles]
     cids.append(cids[1].replace("|g4|", "|g3|"))
     rows = H.plan_variants(

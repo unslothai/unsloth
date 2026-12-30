@@ -22338,6 +22338,7 @@ _PIN_OPT_INS = (
         cuda_sms = frozenset({89}),
         markers = (_MOE_CACHE_PLACED_MARKER,),
     ),
+    # RTX 30 only: on an RTX 4090 with two chats the gain was uneven (1.00x to 1.08x).
     *(
         _PinOptIn(
             name,
@@ -56923,6 +56924,10 @@ class LlamaCppBackend:
                         and self._single_cuda_gpu_sm(gpus[0][0]) == 86
                         and (self._planned_gpus_host_link(gpus) or 0.0) >= _PCIE_4_X16_GBPS
                         and _moe_switch(_CARD24_ONE_CHAT_CTX_ENV) != "off"
+                        # Timed only where the K/V grows out of the expert cache: less RAM maps the experts and lends nothing.
+                        and (self._host_ram_budget_mib() or 0) >= _QWEN4_LEAN_RAM_MIN_MIB
+                        and _moe_switch("UNSLOTH_KV_LEND") != "off"
+                        and "LLAMA_KV_LEND" not in os.environ
                     )
                     _experts_spill = _spill_budget_mib * 1024 * 1024 < model_size_fit or bool(
                         self.n_moe_layers > 0
