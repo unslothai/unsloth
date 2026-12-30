@@ -88,6 +88,15 @@ export function saveModelSettings(
   filename: string | null | undefined,
   { steps, guidance, width, height }: SavedModelSettings,
 ): Promise<boolean> {
+  // Match source omits the video's size. A PUT replaces the whole row, so
+  // keep an explicit default without saving the current picture's dimensions.
+  if (kind === "video" && width === undefined && height === undefined) {
+    const saved = savedSettingsFor(kind, repoId, filename);
+    if (saved?.width && saved.height) {
+      width = saved.width;
+      height = saved.height;
+    }
+  }
   return write(kind, savedModelId(repoId, filename), {
     steps,
     guidance,
