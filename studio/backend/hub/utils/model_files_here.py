@@ -23,7 +23,7 @@ _DENOISER = re.compile(r"^(transformer(_\d)?|unet(_\d)?)/")
 _SCHEMES = ("int8", "fp8", "nvfp4")
 _ADD_ON = re.compile(r"lora|control|adapter|lightning|upscal")
 _QUANTIZED = re.compile(r"fp8|int8|nvfp4|nf4|[48]bit")
-_SHARD = re.compile(r"-\d{5}-of-\d{5}$")
+_SHARD = re.compile(r"-\d{5}-of-(\d{5})$")
 
 
 def _is_weight(name: str) -> bool:
@@ -105,6 +105,16 @@ def _denoiser_only_files(own: _Files) -> list[str]:
 
 def _weight_folders(names: Iterable[str]) -> set[str]:
     return {name.partition("/")[0] for name in names if "/" in name and _is_weight(name)}
+
+
+def _whole_weights(names: Iterable[str]) -> bool:
+    """One file, or every shard of one set."""
+    counts: dict[tuple[str, int], int] = {}
+    for stem in (name.rpartition(".")[0] for name in names):
+        shard = _SHARD.search(stem)
+        key = (_SHARD.sub("", stem), int(shard[1]) if shard else 1)
+        counts[key] = counts.get(key, 0) + 1
+    return any(count >= total for (_stem, total), count in counts.items())
 
 
 def _families(repo_id: str, names: Iterable[str]) -> list[tuple[str, Any]]:
@@ -338,7 +348,15 @@ class ModelFilesHere:
             ]
         else:
             filled = _weight_folders(own)
-            self._beside_denoiser(kind, fam, repo_id, name, filled)
+            found = self._beside_denoiser(kind, fam, repo_id, name, filled)
+            for base in _bases(kind, fam, repo_id, name):
+                shards = [
+                    file
+                    for file, (blob, _size) in self.files(base).items()
+                    if file.startswith("text_encoder/") and _is_weight(file) and blob in found
+                ]
+                if shards and not _whole_weights(shards):
+                    filled.discard("text_encoder")
             extras = self.files(LTX23_EXTRAS_REPO)
             parts = self._ltx23_parts(repo_id, name, own)
             lacking = [part for part in parts if part not in extras]

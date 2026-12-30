@@ -414,6 +414,11 @@ def test_a_one_file_repository_has_the_size_of_all_it_loads(tmp_path, monkeypatc
     for repo in ("Lightricks/LTX-2.3", "unsloth/LTX-2.3-FP8"):
         assert one_file(tmp_path, {repo: {full: 46_000}, **encoder}, repo) == (46_000, 15_000, ())
         assert one_file(tmp_path, {repo: {full: 46_000}}, repo) == (0, 0, ("text_encoder",))
+    shards = {f"text_encoder/m-0000{n}-of-00002.safetensors": 13_000 for n in (1, 2)}
+    for here, missing in ((shards, ()), (dict([*shards.items()][:1]), ("text_encoder",))):
+        found = {"Lightricks/LTX-2.3": {full: 46_000}, "Lightricks/LTX-2": here}
+        size = (46_000, sum(here.values()), missing)
+        assert one_file(tmp_path, found, "Lightricks/LTX-2.3") == size
     hosted = "unsloth/LTX-2.3-FP8"
     both = {hosted: {full: 46_000, fp8: 19_000}, **encoder}
     assert one_file(tmp_path, both, hosted) == (65_000, 15_000, ())
