@@ -1441,7 +1441,7 @@ export function AppSidebar() {
   // chatOnly is a platform guess until /api/health answers; gate rows on a measured verdict.
   const capabilitiesUnknown = usePlatformStore((s) => s.capabilitiesUnknown());
   const fullInstallOffered = useFullInstallOffered();
-  const { open: fullInstallOpen, openAfter: openAfterFullInstall } = useFullInstallPrompt();
+  const { open: fullInstallOpen, openAfter: openAfterFullInstall, model: pyTorchModel } = useFullInstallPrompt();
   useEffect(() => {
     useFullInstallPrompt.setState({ offerable: fullInstallOffered });
   }, [fullInstallOffered]);
@@ -7409,6 +7409,7 @@ export function AppSidebar() {
     {fullInstall && (
       <FullInstallDialog
         open={fullInstallOpen}
+        model={pyTorchModel}
         onOpenChange={(open) => {
           if (!open) closeFullInstall();
         }}

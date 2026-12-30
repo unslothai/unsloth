@@ -3361,15 +3361,16 @@ export const ko = {
         descriptionCpu:
           "가벼운 설치(GGUF). 지원되는 GPU가 없어 전체 설치에는 CPU 학습이 추가됩니다.",
         action: "전체 설치로 업그레이드",
-        confirmTitle: "전체 설치로 업그레이드할까요?",
-        confirmDescription:
-          "이 가벼운 설치는 GGUF 모델을 실행합니다. 전체 설치는 이 컴퓨터의 GPU에 맞는 PyTorch를 추가하여 학습, 내보내기, 동영상, safetensors 모델, 더 많은 이미지 생성 기능을 사용할 수 있게 합니다. 수 GB(디스크 공간 5GB 이상)를 다운로드하고 서버를 다시 시작합니다. 채팅, 모델, 설정은 유지됩니다. 몇 분 정도 걸릴 수 있습니다.",
-        confirmDescriptionMlx:
-          "이 가벼운 설치는 GGUF/MLX 모델을 실행합니다. 전체 설치는 이 컴퓨터의 GPU에 맞는 PyTorch를 추가하여 학습, 내보내기, 동영상, safetensors 모델, 더 많은 이미지 생성 기능을 사용할 수 있게 합니다. 수 GB(디스크 공간 5GB 이상)를 다운로드하고 서버를 다시 시작합니다. 채팅, 모델, 설정은 유지됩니다. 몇 분 정도 걸릴 수 있습니다.",
-        confirmDescriptionCpu:
-          "이 가벼운 설치는 GGUF 모델을 실행합니다. 이 컴퓨터에서 지원되는 GPU를 찾지 못했으므로 전체 설치는 CPU용 PyTorch를 추가하여 CPU에서 학습할 수 있게 합니다. CPU 학습은 GPU 학습보다 훨씬 느립니다. 디스크 공간이 5GB 이상 필요하며 서버를 다시 시작합니다. 채팅, 모델, 설정은 유지됩니다. 몇 분 정도 걸릴 수 있습니다.",
+        confirmTitle: "학습 설정",
+        confirmDescription: "학습, 내보내기, 동영상, 빠른 이미지 생성에는 PyTorch가 필요합니다(디스크 공간 5 GB).",
+        confirmDescriptionCpu: "이 컴퓨터의 CPU로 학습하려면 PyTorch가 필요합니다(디스크 공간 5 GB). 그래픽 카드보다 훨씬 느립니다.",
         runCommand: "Unsloth를 종료한 다음 설치된 컴퓨터에서 다음 명령을 실행하세요:",
-        confirmAction: "업그레이드",
+        confirmAction: "설치",
+        modelTitle: "이 모델에는 PyTorch가 필요합니다",
+        modelDescription: "PyTorch는 디스크 공간 5 GB를 사용합니다. GGUF 버전은 PyTorch 없이 작동합니다.",
+        modelDescriptionNoGguf: "PyTorch는 디스크 공간 5 GB를 사용합니다. 이 모델에는 GGUF 버전이 없습니다.",
+        useGguf: "GGUF 사용",
+        installPyTorch: "PyTorch 설치",
         keywords:
           "full install upgrade 설치 유형 전체 설치 업그레이드 채팅 전용 chat only gguf add training 학습 훈련 train fine-tune pytorch torch 내보내기 동영상 이미지 생성 safetensors",
       },

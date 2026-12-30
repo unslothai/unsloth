@@ -3342,15 +3342,16 @@ export const zhCN = {
         descriptionCpu:
           "轻量安装 (GGUF)。未找到受支持的 GPU，因此完整安装会添加 CPU 训练。",
         action: "升级到完整安装",
-        confirmTitle: "要升级到完整安装吗？",
-        confirmDescription:
-          "此轻量安装运行 GGUF 模型。完整安装会为本机 GPU 添加 PyTorch，从而启用训练、导出、视频、safetensors 模型和更多图像生成功能。它会下载几 GB 数据（至少 5 GB 磁盘空间）并重启服务器。聊天记录、模型和设置会保留。这可能需要几分钟。",
-        confirmDescriptionMlx:
-          "此轻量安装运行 GGUF/MLX 模型。完整安装会为本机 GPU 添加 PyTorch，从而启用训练、导出、视频、safetensors 模型和更多图像生成功能。它会下载几 GB 数据（至少 5 GB 磁盘空间）并重启服务器。聊天记录、模型和设置会保留。这可能需要几分钟。",
-        confirmDescriptionCpu:
-          "此轻量安装运行 GGUF 模型。本机未找到受支持的 GPU，因此完整安装会添加 CPU 版 PyTorch，从而启用 CPU 训练。CPU 训练比 GPU 训练慢得多。它需要至少 5 GB 磁盘空间并会重启服务器。聊天记录、模型和设置会保留。这可能需要几分钟。",
+        confirmTitle: "训练设置",
+        confirmDescription: "训练、导出、视频和快速图像生成需要 PyTorch（5 GB 磁盘空间）。",
+        confirmDescriptionCpu: "在这台电脑的 CPU 上训练需要 PyTorch（5 GB 磁盘空间），速度比显卡慢得多。",
         runCommand: "退出 Unsloth，然后在安装它的电脑上运行：",
-        confirmAction: "升级",
+        confirmAction: "安装",
+        modelTitle: "此模型需要 PyTorch",
+        modelDescription: "PyTorch 占用 5 GB 磁盘空间。GGUF 版本无需 PyTorch 即可运行。",
+        modelDescriptionNoGguf: "PyTorch 占用 5 GB 磁盘空间。此模型没有 GGUF 版本。",
+        useGguf: "使用 GGUF",
+        installPyTorch: "安装 PyTorch",
         keywords:
           "full install upgrade 安装类型 完整安装 升级 仅聊天 chat only gguf add training 训练 微调 train fine-tune pytorch torch 导出 视频 图像生成 safetensors",
       },

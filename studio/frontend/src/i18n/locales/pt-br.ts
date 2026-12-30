@@ -3409,15 +3409,20 @@ export const ptBR = {
         descriptionCpu:
           "Instalação leve (GGUF). Nenhuma GPU compatível foi encontrada, então a instalação completa adiciona treinamento na CPU.",
         action: "Atualizar para a instalação completa",
-        confirmTitle: "Atualizar para a instalação completa?",
+        confirmTitle: "Configurar o treinamento",
         confirmDescription:
-          "Esta instalação leve executa modelos GGUF. A instalação completa adiciona o PyTorch para a GPU desta máquina, o que habilita treinamento, exportação, vídeo, modelos safetensors e mais recursos de geração de imagens. Ela baixa vários gigabytes (pelo menos 5 GB de espaço em disco) e reinicia o servidor. As conversas, os modelos e as configurações são mantidos. Isso pode levar alguns minutos.",
-        confirmDescriptionMlx:
-          "Esta instalação leve executa modelos GGUF/MLX. A instalação completa adiciona o PyTorch para a GPU desta máquina, o que habilita treinamento, exportação, vídeo, modelos safetensors e mais recursos de geração de imagens. Ela baixa vários gigabytes (pelo menos 5 GB de espaço em disco) e reinicia o servidor. As conversas, os modelos e as configurações são mantidos. Isso pode levar alguns minutos.",
+          "Treinamento, exportação, vídeo e geração rápida de imagens precisam do PyTorch (5 GB de espaço em disco).",
         confirmDescriptionCpu:
-          "Esta instalação leve executa modelos GGUF. Nenhuma GPU compatível foi encontrada nesta máquina, então a instalação completa adiciona o PyTorch para a CPU, o que habilita o treinamento na CPU. Treinar na CPU é muito mais lento do que na GPU. Ela precisa de pelo menos 5 GB de espaço em disco e reinicia o servidor. As conversas, os modelos e as configurações são mantidos. Isso pode levar alguns minutos.",
+          "O treinamento na CPU deste computador precisa do PyTorch (5 GB de espaço em disco). É muito mais lento do que em uma placa de vídeo.",
         runCommand: "Feche o Unsloth e execute isto no computador em que ele está instalado:",
-        confirmAction: "Atualizar",
+        confirmAction: "Instalar",
+        modelTitle: "Este modelo precisa do PyTorch",
+        modelDescription:
+          "O PyTorch ocupa 5 GB de espaço em disco. A versão GGUF funciona sem ele.",
+        modelDescriptionNoGguf:
+          "O PyTorch ocupa 5 GB de espaço em disco. Este modelo não tem versão GGUF.",
+        useGguf: "Usar GGUF",
+        installPyTorch: "Instalar o PyTorch",
         keywords:
           "full install upgrade tipo de instalação instalação completa atualizar somente chat chat only gguf add training treinamento treinar train fine-tune pytorch torch exportação vídeo geração de imagens safetensors",
       },

@@ -84,6 +84,17 @@ export function curatedArtifactIsOfferable(
   return !(group.nativeGgufRoute || group.artifacts.some((a) => a.format === "gguf"));
 }
 
+/** Runs on this computer once PyTorch is added: a light install lists it and asks when it is picked. */
+export function curatedArtifactNeedsPyTorch(
+  repoId: string,
+  host: HostClass,
+  group?: OfferableGroup | null,
+): boolean {
+  if (host !== "torch-free" || !group || (group.scope !== "image" && group.scope !== "video")) return false;
+  const id = repoId.trim().toLowerCase();
+  return group.artifacts.some((a) => a.repoId.trim().toLowerCase() === id && a.format !== "gguf");
+}
+
 const H3_GGUF_ID = "unsloth/minimax-h3-gguf";
 
 const DENSE_EIGHT_BIT = new Set(["int8", "fp8", "mxfp8"]);

@@ -21,6 +21,7 @@ import {
 import {
   type HostClass,
   curatedArtifactIsOfferable,
+  curatedArtifactNeedsPyTorch,
   densePerfSuffix,
   h3PerfSuffix,
   hostIsAccelerated,
@@ -1275,11 +1276,15 @@ export function catalogToModelOptions(
   host: HostClass = "unknown",
   denseQuantSchemes: readonly string[] = [],
   slowRows?: SlowMediaRows,
+  withPyTorchRows = false,
 ): ModelOption[] {
   const options: ModelOption[] = [];
   for (const group of catalog) {
     for (const artifact of group.artifacts) {
-      if (!curatedArtifactIsOfferable(artifact.repoId, host, group)) continue;
+      if (
+        !curatedArtifactIsOfferable(artifact.repoId, host, group) &&
+        !(withPyTorchRows && curatedArtifactNeedsPyTorch(artifact.repoId, host, group))
+      ) continue;
       const name =
         curatedDisplayNameFor(artifact.repoId, catalog, host, denseQuantSchemes, slowRows) ??
         group.displayName;

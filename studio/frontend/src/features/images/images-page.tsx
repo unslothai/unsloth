@@ -64,6 +64,7 @@ import {
   registerNativeAttachmentPath,
   useNativeDropTarget,
 } from "@/features/native-intents";
+import { usePyTorchCanBeAdded } from "@/hooks/use-full-install-upgrade";
 import { useImageCrop } from "@/hooks/use-image-crop";
 import { useOnReturn } from "@/hooks/use-on-return";
 import { usePendingReload } from "@/hooks/use-pending-reload";
@@ -746,9 +747,10 @@ function useImageModels(
   slowRows: SlowMediaRows,
 ): ModelOption[] {
   const catalog = useImageCatalog();
+  const withPyTorchRows = usePyTorchCanBeAdded();
   return useMemo(
-    () => catalogToModelOptions(catalog, host, denseQuantSchemes, slowRows),
-    [catalog, host, denseQuantSchemes, slowRows],
+    () => catalogToModelOptions(catalog, host, denseQuantSchemes, slowRows, withPyTorchRows),
+    [catalog, host, denseQuantSchemes, slowRows, withPyTorchRows],
   );
 }
 
