@@ -25,7 +25,7 @@ from loggers import get_logger
 from utils.process_lifetime import is_signalable_pid, pid_is_running
 from utils.log_redaction import REDACTED, redact_log_text
 
-from hub.utils import state_dir
+from hub.utils import download_digests, state_dir
 from hub.utils.disk_full import is_disk_full_text
 from hub.utils.hf_errors import modelscope_missing
 from hub.utils.state_dir import RepoType
@@ -1150,6 +1150,7 @@ _NAMED_REGISTRIES_LOCK = threading.Lock()
 
 
 def terminate_active_downloads() -> None:
+    download_digests.stop_digests()
     for registry in list(_REGISTRIES):
         try:
             registry.terminate_all("download")
@@ -1697,7 +1698,8 @@ class DownloadRegistry:
             if self._delete_blocked_by_active_locked(repo_id, variant_key):
                 return False
             self._deleting.setdefault(repo_id, set()).add(variant_key)
-            return True
+        download_digests.stop_digests(repo_id, variant_key)
+        return True
 
     def begin_cache_purge(self) -> bool:
         """Purges nest."""
@@ -1708,7 +1710,8 @@ class DownloadRegistry:
                 if any(job.state in _ACTIVE_STATES for job in self._jobs.values()):
                     return False
             self._purging += 1
-            return True
+        download_digests.stop_digests()
+        return True
 
     def end_cache_purge(self) -> None:
         with self._lock:

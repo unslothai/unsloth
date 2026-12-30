@@ -333,6 +333,9 @@ def _lowest_priority() -> None:
                 kernel.GetCurrentThread(), 0x10000
             )  # THREAD_MODE_BACKGROUND_BEGIN
             return
+        if sys.platform == "darwin":
+            os.setpriority(3, 0, 0x1000)  # PRIO_DARWIN_THREAD, PRIO_DARWIN_BG
+            return
         thread = threading.get_native_id()
         os.setpriority(os.PRIO_PROCESS, thread, 19)
         import platform

@@ -19,6 +19,7 @@ from hub.services.models import account_access
 from utils.account_context import OWNER_ACCOUNT_ID, account_thread, current_account_id
 
 from hub.schemas.downloads import ActiveDownload, DownloadJobState
+from hub.utils import download_digests
 from hub.utils import download_heartbeat
 from hub.utils import download_manifest
 from hub.utils import download_registry
@@ -651,6 +652,11 @@ def finalize_worker_exit(
                 warm_index_soon()
             except Exception:
                 pass
+            download_digests.digest_download_soon(
+                repo_id,
+                download_registry.variant_from_key(key),
+                metadata.hub_cache if metadata is not None else None,
+            )
         if transport == download_registry.TRANSPORT_HTTP:
             registry.update_job_transport(key, download_registry.TRANSPORT_HTTP)
         if stderr_text:
