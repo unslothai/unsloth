@@ -4,9 +4,11 @@
 """A connected model with Browser on must not answer one message again and again (#28572)."""
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
+import core.inference.repeat_gate as repeat_gate
 import core.inference.studio_tool_loop as loop_mod
 from core.inference.repeat_gate import RepeatGate
 from test_studio_tool_loop import (
@@ -128,6 +130,18 @@ def test_the_newest_usage_count_wins_after_text_is_held(executed, second):  # no
 
     totals = [json.loads(line[5:])["usage"] for line in lines if '"usage"' in line]
     assert totals[-1]["completion_tokens"] == 14
+
+
+@pytest.mark.parametrize("extra", [{}, {"usage": {"completion_tokens": 7}}])
+def test_a_slow_repeat_keeps_the_stream_alive(executed, monkeypatch, extra):  # noqa: F811
+    clock = iter(range(0, 10_000, 4))
+    monkeypatch.setattr(repeat_gate, "time", SimpleNamespace(monotonic = lambda: next(clock)))
+    again = [_sse({"content": part}, **extra) for part in ANSWER.replace(" ", " \0").split("\0")]
+    transport = FakeTransport([_reply(ANSWER), [*again, _sse(finish = "stop"), _DONE]])
+    lines = _run(transport, tools = [WEB], nudge_tool_calls = True)
+
+    assert _visible_text(lines) == ANSWER
+    assert 1 < sum(line.startswith(":") for line in lines) < len(ANSWER.split())
 
 
 def _gate(shown, *pieces):

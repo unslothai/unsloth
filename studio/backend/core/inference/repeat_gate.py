@@ -7,7 +7,10 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import AsyncIterator
+
+from core.inference.tool_stream_exec import TOOL_HEARTBEAT_INTERVAL_S
 
 # Not "yes": after "No, I'll keep it." it is a different answer.
 _ACKNOWLEDGEMENTS = ("sure", "ok", "okay", "understood", "certainly", "absolutely", "alright")
@@ -109,10 +112,18 @@ class RepeatGate:
         return ends
 
     async def stream(self, lines: AsyncIterator[str]) -> AsyncIterator[str]:
+        last_sent = time.monotonic()
         try:
             async for line in lines:
                 for out in self.feed(line):
                     yield out
+                now = time.monotonic()
+                if not self._held:
+                    last_sent = now
+                # Quick tunnels drop a stream that stays silent for about 100 seconds.
+                elif now - last_sent >= TOOL_HEARTBEAT_INTERVAL_S:
+                    last_sent = now
+                    yield ": keep-alive"
             for out in self.finish():
                 yield out
         finally:

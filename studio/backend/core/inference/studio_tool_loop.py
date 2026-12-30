@@ -1699,7 +1699,7 @@ async def _stream_with_studio_tools(
     nudged_reply = ""
     # Per reply, until a tool brings something new: the same words on a new page are a new step.
     nudged_counts: dict[str, int] = {}
-    seen_results: set[tuple[str, str]] = set()
+    seen_results: set[int] = set()
     thought_nudged = False
     reply_before_tools = ""
     provider_turns = 0
@@ -2650,7 +2650,8 @@ async def _stream_with_studio_tools(
             turn_executed_real_tool = True
             executed_any = True
             last_reprompt_text = nudged_reply = ""
-            seen_result = (decision.key, str(completion.result))
+            # A hash: results can carry whole screenshots.
+            seen_result = hash((decision.key, str(completion.result)))
             if seen_result not in seen_results:
                 seen_results.add(seen_result)
                 nudged_counts.clear()
