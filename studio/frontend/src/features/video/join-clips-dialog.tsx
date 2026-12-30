@@ -153,7 +153,7 @@ export default function JoinClipsDialog({ asked }: { asked: JoinAsk }) {
           <Button variant="ghost" onClick={() => (joining ? running.current?.abort() : close())}>
             {joining ? "Stop" : "Cancel"}
           </Button>
-          <Button disabled={!plan || joining} onClick={() => void join()}>
+          <Button variant="dark" disabled={!plan || joining} onClick={() => void join()}>
             <HugeiconsIcon icon={FilmRoll01Icon} strokeWidth={1.75} className="size-4" />
             {joining ? "Joining…" : "Join clips"}
           </Button>
