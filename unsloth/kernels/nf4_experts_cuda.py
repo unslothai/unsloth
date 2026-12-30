@@ -10,6 +10,7 @@ import torch
 
 from ..rocm_build import is_rocm_torch
 from . import cuda_runtime as C
+from ..out_of_memory import out_of_memory_errors
 
 __all__ = ["gate_up", "down", "takes", "MAX_SLOTS", "STATS"]
 
@@ -584,7 +585,7 @@ def _guarded(*args):
         else:
             with torch.cuda.device(index):
                 done = _run(*args)
-    except torch.OutOfMemoryError:
+    except out_of_memory_errors():
         raise
     except Exception as error:
         _FAILED.append(error)
