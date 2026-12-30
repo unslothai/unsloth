@@ -246,9 +246,9 @@ async function openImage(read: () => Promise<Blob>, use: (dataUrl: string) => vo
 export const openLibraryImage = (item: LibraryItem, use: (dataUrl: string) => void) =>
   openImage(() => libraryItemFile(item, MAX_EDIT_SOURCE_BYTES), use);
 
-export function editImage(navigate: Navigate, read: () => Promise<Blob>): Promise<void> {
+export function editImage(navigate: Navigate, read: () => Promise<Blob>, prompt?: string): Promise<void> {
   return openImage(read, (dataUrl) => {
-    useImageEditHandoffStore.getState().offer(dataUrl);
+    useImageEditHandoffStore.getState().offer(dataUrl, undefined, undefined, prompt);
     void navigate({ to: "/images" });
   });
 }
@@ -256,9 +256,9 @@ export function editImage(navigate: Navigate, read: () => Promise<Blob>): Promis
 export const galleryIdOf = (item: LibraryItem): string | undefined =>
   item.id?.startsWith("image:") ? item.id.slice("image:".length) : undefined;
 
-export function editLibraryImage(navigate: Navigate, item: LibraryItem, tool?: ImageEditTool): Promise<void> {
+export function editLibraryImage(navigate: Navigate, item: LibraryItem, tool?: ImageEditTool, prompt?: string): Promise<void> {
   return openLibraryImage(item, (dataUrl) => {
-    useImageEditHandoffStore.getState().offer(dataUrl, galleryIdOf(item), tool);
+    useImageEditHandoffStore.getState().offer(dataUrl, galleryIdOf(item), tool, prompt);
     void navigate({ to: "/images" });
   });
 }
