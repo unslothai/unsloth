@@ -3192,12 +3192,19 @@ def run_server(
     _cloudflare_requested = _cloudflare_enabled
 
     if _cloudflare_enabled:
-        _start_launch_tunnel(
-            port,
-            host,
-            origin_host = app.state.server_request_host,
-            secure = secure,
-        )
+        try:
+            _start_launch_tunnel(
+                port,
+                host,
+                origin_host = app.state.server_request_host,
+                secure = secure,
+            )
+        except KeyboardInterrupt:
+            print("\nShutting down...", file = sys.stderr, flush = True)
+            _graceful_shutdown(_server)
+            _shutdown_event.set()
+            _wait_for_server_shutdown()
+            sys.exit(130)
 
     from cloudflare_tunnel import close_studio_tunnel_lifecycle
 
