@@ -125,8 +125,15 @@ def _load(backend, monkeypatch, **settings):
 
 def _reload(backend, **settings):
     settings.setdefault("speculative_type", "off")
-    intent = GgufLoadIntent(REPO, hf_repo = REPO, hf_variant = VARIANT, force_reload = True, **settings)
-    return backend.load_model(intent)
+    return _launch(
+        backend, "", REPO, hf_repo = REPO, hf_variant = VARIANT, force_reload = True, **settings
+    )
+
+
+def _check(paths, unused_shard, variant, cancelled):
+    check = lc._FileCheck(cancelled)
+    check.add(paths, unused_shard, variant)
+    check.wait()
 
 
 def _damage(path):
@@ -170,11 +177,14 @@ def test_a_load_by_path_uses_the_download_record(cache, backend, monkeypatch):
     intent = GgufLoadIntent(REPO, gguf_path = paths[0], speculative_type = "off")
     _launch(backend, paths[0], REPO, speculative_type = "off")
     label = lc._snapshot_variant(paths[0])
-    lc._check_cached_files(paths, None, label, lambda: False)
-    for path in reversed(paths):
-        _damage(Path(path))
-        with pytest.raises(DamagedModelFile, match = Path(path).name):
-            lc._check_cached_files(paths, None, label, lambda: False)
+    _check(paths, None, label, lambda: False)
+    for path in map(Path, paths):
+        whole = path.read_bytes()
+        _damage(path)
+        with pytest.raises(DamagedModelFile, match = path.name):
+            _check(paths, None, label, lambda: False)
+        path.write_bytes(whole)
+    _damage(Path(paths[0]))
     with pytest.raises(DamagedModelFile, match = MAIN):
         backend.load_model(lc.replace(intent, force_reload = True))
 
@@ -185,7 +195,7 @@ def test_a_shared_store_name_is_not_a_checksum(cache):
     store = link.resolve()
     link.unlink()
     link.symlink_to(store)
-    lc._check_cached_files([str(link)], None, "Q2_K", lambda: False)
+    _check([str(link)], None, "Q2_K", lambda: False)
 
 
 def test_an_older_copy_is_checked_against_its_own_checksums(cache):
@@ -201,10 +211,10 @@ def test_an_older_copy_is_checked_against_its_own_checksums(cache):
         metadata_derived = True,
         older_copies = {COMMIT: record.expected_files},
     )
-    lc._check_cached_files([str(snapshot / MAIN)], None, VARIANT, lambda: False)
+    _check([str(snapshot / MAIN)], None, VARIANT, lambda: False)
     _damage(snapshot / MAIN)
     with pytest.raises(DamagedModelFile):
-        lc._check_cached_files([str(snapshot / MAIN)], None, VARIANT, lambda: False)
+        _check([str(snapshot / MAIN)], None, VARIANT, lambda: False)
 
 
 @pytest.mark.parametrize("flag", ["-md", "--model-draft", "--spec-draft-model"])
@@ -237,7 +247,7 @@ def test_an_unchanged_file_is_read_once(cache, backend, monkeypatch, hashed):
 
 def test_a_cancelled_check_opens_no_further_file(cache, hashed):
     snapshot = cache(*SHARDS)
-    lc._check_cached_files([str(snapshot / SHARDS[0])], None, VARIANT, lambda: True)
+    _check([str(snapshot / SHARDS[0])], None, VARIANT, lambda: True)
     assert hashed == []
 
 
@@ -253,8 +263,11 @@ def test_a_check_can_be_cancelled(cache, backend, monkeypatch, stop):
         return read(*args)
 
     monkeypatch.setattr(snapshot_reuse, "file_digest", cancelled_midway)
-    intent = GgufLoadIntent(REPO, hf_repo = REPO, hf_variant = VARIANT, speculative_type = "off")
-    assert backend.load_model(intent, load_cancel_event = request) is False
+    # The server may be up before the read notices the cancel.
+    load = backend.load_model
+    backend.load_model = lambda intent: load(intent, load_cancel_event = request) is False
+    _reload(backend)
+    assert not backend.is_loaded
     assert not snapshot_reuse._load_digest_cache()
 
 
@@ -318,7 +331,7 @@ def test_a_snapshot_link_to_another_valid_blob_is_rejected(cache):
     link.unlink()
     link.symlink_to(other)
     with pytest.raises(DamagedModelFile, match = MAIN):
-        lc._check_cached_files([str(link)], None, VARIANT, lambda: False)
+        _check([str(link)], None, VARIANT, lambda: False)
 
 
 def test_a_failed_checksum_read_stops_the_load(cache, backend, monkeypatch):
@@ -350,9 +363,9 @@ def test_without_a_recorded_digest_only_a_blob_has_a_checksum(cache, symlinks):
     _damage(path)
     if symlinks:
         with pytest.raises(DamagedModelFile, match = MAIN):
-            lc._check_cached_files([str(path)], None, VARIANT, lambda: False)
+            _check([str(path)], None, VARIANT, lambda: False)
     else:
-        lc._check_cached_files([str(path)], None, VARIANT, lambda: False)
+        _check([str(path)], None, VARIANT, lambda: False)
 
 
 def test_the_shards_of_a_model_share_one_read_of_the_record(cache, monkeypatch):
@@ -364,7 +377,7 @@ def test_the_shards_of_a_model_share_one_read_of_the_record(cache, monkeypatch):
         "read_manifest",
         lambda *a, **kw: reads.append(a) or read_manifest(*a, **kw),
     )
-    lc._check_cached_files([str(first)], None, VARIANT, lambda: False)
+    _check([str(first)], None, VARIANT, lambda: False)
     assert len(reads) == 1
 
 
@@ -373,4 +386,107 @@ def test_a_missing_shard_is_named_as_missing(cache):
     snapshot = cache(*names)
     (snapshot / names[1]).unlink()
     with pytest.raises(DamagedModelFile, match = f"{names[1]} is missing"):
-        lc._check_cached_files([str(snapshot / names[0])], None, VARIANT, lambda: False)
+        _check([str(snapshot / names[0])], None, VARIANT, lambda: False)
+
+
+@pytest.fixture
+def slow_read(cache, backend, monkeypatch):
+    """A cached model whose file is read only after ``read`` is set, beside a server that is healthy at once."""
+    snapshot = cache(MAIN)
+    _hub_lists(monkeypatch, MAIN)
+    real, events = snapshot_reuse.file_digest, []
+    state = SimpleNamespace(
+        path = snapshot / MAIN, events = events, read = threading.Event(), up = threading.Event()
+    )
+
+    def digest(
+        path,
+        kind,
+        cancel = None,
+        *args,
+    ):
+        events.append("read begins")
+        while not state.read.wait(0.01):
+            if cancel():
+                events.append("read cancelled")
+                raise snapshot_reuse.HashCancelled(path)
+        found = real(path, kind, cancel, *args)
+        events.append("read ends")
+        return found
+
+    def health(**_kw):
+        events.append("server up")
+        state.up.set()
+        return state.healthy
+
+    state.healthy = True
+    kill = backend._kill_process
+    monkeypatch.setattr(snapshot_reuse, "file_digest", digest)
+    backend._wait_for_health = health
+    backend._kill_process = lambda **kw: events.append("stopped") or kill(**kw)
+    state.start = lambda: state.up.wait(20) and state.read.set()
+    return state
+
+
+def _load_in_thread(backend, monkeypatch, **settings):
+    result = {}
+
+    def run():
+        try:
+            result["cmd"] = _load(backend, monkeypatch, speculative_type = "off", **settings)
+        except BaseException as exc:  # noqa: BLE001 - handed to the test
+            result["error"] = exc
+
+    thread = threading.Thread(target = run)
+    thread.start()
+    return thread, result
+
+
+def test_the_server_starts_beside_the_check_and_is_ready_after_it(backend, monkeypatch, slow_read):
+    thread, result = _load_in_thread(backend, monkeypatch)
+    assert slow_read.up.wait(20), "the server waits for the whole file"
+    while (backend.load_progress() or {}).get("phase") != "check":
+        assert thread.is_alive()
+    assert not backend.is_loaded
+    slow_read.read.set()
+    thread.join(20)
+    assert "cmd" in result and backend.is_loaded
+    assert slow_read.events[-1] == "read ends"
+
+
+@pytest.mark.parametrize("healthy", [True, False])
+def test_a_damaged_file_ends_the_server_and_is_named(backend, monkeypatch, slow_read, healthy):
+    _damage(slow_read.path)
+    slow_read.healthy = healthy
+    thread, result = _load_in_thread(backend, monkeypatch)
+    slow_read.start()
+    thread.join(20)
+    assert isinstance(result["error"], DamagedModelFile)
+    assert slow_read.events.count("server up") == 1, "a crash is not retried with a damaged file"
+    assert slow_read.events[slow_read.events.index("read ends") + 1] == "stopped"
+    assert not backend.is_loaded
+
+
+def test_a_load_is_cancelled_while_only_the_check_is_left(backend, monkeypatch, slow_read):
+    cancel = threading.Event()
+    load = backend.load_model
+    backend.load_model = lambda intent: load(intent, load_cancel_event = cancel) or cancel.is_set()
+    thread, _result = _load_in_thread(backend, monkeypatch)
+    assert slow_read.up.wait(20)
+    cancel.set()
+    thread.join(20)
+    assert not thread.is_alive() and not backend.is_loaded
+    assert slow_read.events[-1] == "stopped" or "read cancelled" in slow_read.events
+    assert not snapshot_reuse._load_digest_cache()
+
+
+def test_a_file_known_as_damaged_leaves_the_former_model_running(backend, monkeypatch, slow_read):
+    slow_read.read.set()
+    _load(backend, monkeypatch, speculative_type = "off")
+    _damage(slow_read.path)
+    with pytest.raises(DamagedModelFile):
+        _reload(backend)
+    slow_read.events.clear()
+    with pytest.raises(DamagedModelFile):
+        _reload(backend)
+    assert slow_read.events == []

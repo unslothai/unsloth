@@ -6253,66 +6253,135 @@ def _snapshot_variant(path: str) -> Optional[str]:
     )
 
 
-def _check_cached_files(
-    paths: Iterable[Optional[str]],
-    unused_shard: Optional[str],
-    variant: Optional[str],
-    cancelled: Callable[[], bool],
-) -> None:
-    from concurrent.futures import ThreadPoolExecutor
+# Shards are read side by side.
+_FILE_CHECK_READERS = 4
 
-    from core.inference.offload_layout import split_shard_paths
-    from hub.utils.download_manifest import read_manifest
-    from hub.utils.snapshot_reuse import (
-        _load_digest_cache,
-        _remember_digests,
-        cached_file_digest,
-        digest_kind,
-    )
-    from utils.scan_memo import scan_memo
 
-    files = (file for path in filter(None, paths) for file in split_shard_paths(path) or [path])
-    known = _load_digest_cache()
-    read_record = functools.cache(read_manifest)
-    expected, found = {}, {}
-    with scan_memo():
-        for path in map(Path, dict.fromkeys(files)):
-            if unused_shard and path.name == os.path.basename(unused_shard):
-                continue
-            snapshot = _snapshot_dir_of(str(path))
-            checksum = snapshot and _cached_file_checksum(path, snapshot, variant, read_record)
-            if digest_kind(checksum) == "sha256":
-                expected[path] = checksum
-                found[path], _ = cached_file_digest(
-                    path, "sha256", compute = False, persisted = lambda: known
-                )
-    unread = [path for path, digest in found.items() if digest is None and path.is_file()]
-    if unread:
+class _FileCheck:
+    """Compares the files of a load with their checksums while llama-server starts from them.
+
+    It begins before the server and reads each file from its start, so on a slow disk the server follows from the
+    page cache. Nothing is announced ready before ``wait`` returns."""
+
+    def __init__(self, cancelled: Callable[[], bool]):
+        self._cancelled = cancelled
+        self._closed = False
+        self._changed = threading.Condition()
+        self._expected: dict[Path, str] = {}
+        self._found: dict[Path, Optional[str]] = {}
+        self._queue: collections.deque[Path] = collections.deque()
+        self._readers = 0
+        self.bytes_total = self.bytes_read = 0
+        self.awaited = False
+
+    def add(
+        self, paths: Iterable[Optional[str]], unused_shard: Optional[str], variant: Optional[str]
+    ) -> None:
+        """Raises at once for a file that is missing or already known as damaged."""
+        from core.inference.offload_layout import split_shard_paths
+        from hub.utils.download_manifest import read_manifest
+        from hub.utils.snapshot_reuse import _load_digest_cache, cached_file_digest, digest_kind
+        from utils.scan_memo import scan_memo
+
+        files = (file for path in filter(None, paths) for file in split_shard_paths(path) or [path])
+        known = functools.cache(_load_digest_cache)
+        read_record = functools.cache(read_manifest)
+        unread = []
+        with scan_memo():
+            for path in map(Path, dict.fromkeys(files)):
+                if path in self._expected or (
+                    unused_shard and path.name == os.path.basename(unused_shard)
+                ):
+                    continue
+                snapshot = _snapshot_dir_of(str(path))
+                checksum = snapshot and _cached_file_checksum(path, snapshot, variant, read_record)
+                if digest_kind(checksum) != "sha256":
+                    continue
+                self._expected[path] = checksum
+                digest, _ = cached_file_digest(path, "sha256", compute = False, persisted = known)
+                if digest is None and path.is_file():
+                    unread.append(path)
+                    continue
+                with self._changed:
+                    self._found[path] = digest
+        self._refuse_damaged()
+        if not unread:
+            return
         logger.info("Checking %s against the checksums", ", ".join(path.name for path in unread))
-        learned: dict = {}
+        with self._changed:
+            self._queue.extend(unread)
+            self.bytes_total += sum(path.stat().st_size for path in unread)
+            start = min(len(self._queue), _FILE_CHECK_READERS - self._readers)
+            self._readers += start
+        for _ in range(start):
+            threading.Thread(target = self._read, daemon = True, name = "gguf-check").start()
 
-        def read(path: Path) -> Optional[str]:
-            if cancelled():
-                return None
-            return cached_file_digest(path, "sha256", learned = learned, cancel = cancelled)[0]
+    def _stopped(self) -> bool:
+        return self._closed or self._cancelled()
 
-        with ThreadPoolExecutor(max_workers = 4, thread_name_prefix = "gguf-check") as pool:
-            found.update(zip(unread, pool.map(read, unread)))
-        _remember_digests(learned)
-    if cancelled():
-        return
-    for path, digest in found.items():
-        if digest is None:
-            raise DamagedModelFile(
-                f"Could not verify the checksum of {path.name}. Check that the file is readable and retry."
-                if path.is_file()
-                else f"The model file {path.name} is missing. Download the model again."
-            )
-        if digest != expected[path]:
-            raise DamagedModelFile(
-                f"The model file {path.name} is damaged: it does not match its checksum. "
-                "Delete the model and download it again."
-            )
+    def _read(self) -> None:
+        from hub.utils.snapshot_reuse import _HASH_CHUNK, _remember_digests, cached_file_digest
+        def block_read() -> bool:
+            with self._changed:
+                self.bytes_read = min(self.bytes_read + _HASH_CHUNK, self.bytes_total)
+            return self._stopped()
+
+        while True:
+            with self._changed:
+                if self._stopped() or not self._queue:
+                    self._readers -= 1
+                    self._changed.notify_all()
+                    return
+                path = self._queue.popleft()
+            digest, learned = None, {}
+            try:
+                digest, _ = cached_file_digest(path, "sha256", learned = learned, cancel = block_read)
+                _remember_digests(learned)
+            except Exception as exc:  # noqa: BLE001 - an unread file is refused below
+                logger.warning("Could not read %s for its checksum: %s", path.name, exc)
+            with self._changed:
+                if digest is not None or not self._stopped():
+                    self._found[path] = digest
+                self._changed.notify_all()
+
+    def _refuse_damaged(self) -> None:
+        with self._changed:
+            found = dict(self._found)
+        for path, digest in found.items():
+            if digest is None:
+                raise DamagedModelFile(
+                    f"Could not verify the checksum of {path.name}. Check that the file is readable and retry."
+                    if path.is_file()
+                    else f"The model file {path.name} is missing. Download the model again."
+                )
+            if digest != self._expected[path]:
+                raise DamagedModelFile(
+                    f"The model file {path.name} is damaged: it does not match its checksum. "
+                    "Delete the model and download it again."
+                )
+
+    @property
+    def damaged(self) -> bool:
+        with self._changed:
+            return any(digest != self._expected[path] for path, digest in self._found.items())
+
+    def wait(self) -> None:
+        """Until every file matches, one is damaged (raises) or the load is cancelled (returns)."""
+        self.awaited = True
+        try:
+            while not self._stopped():
+                self._refuse_damaged()
+                with self._changed:
+                    if not self._readers and not self._queue:
+                        break
+                    self._changed.wait(0.25)
+            if not self._stopped():
+                self._refuse_damaged()
+        finally:
+            self.awaited = False
+
+    def close(self) -> None:
+        self._closed = True
 
 
 def _with_gguf_load_marker(load: Callable):
@@ -6324,6 +6393,10 @@ def _with_gguf_load_marker(load: Callable):
     ):
         hf_repo = intent.hf_repo
         cached_repo = None if hf_repo else hf_cache_repo_id(intent.gguf_path)
+        check = self._file_check = _FileCheck(
+            lambda: self._cancel_event.is_set()
+            or bool(load_cancel_event is not None and load_cancel_event.is_set())
+        )
         # Must not leak: polling outside a load needs LIVE VRAM, never this snapshot.
         with (
             _load_probe_memo_scope(),
@@ -6344,7 +6417,10 @@ def _with_gguf_load_marker(load: Callable):
                 )
             with hub_replay.chat_load(intent) as session:
                 hub_replay.keep_answers()
-                loaded = load(self, intent, load_cancel_event = load_cancel_event)
+                try:
+                    loaded = load(self, intent, load_cancel_event = load_cancel_event)
+                finally:
+                    check.close()
                 if session is not None:
                     session.complete = loaded
                 return loaded
@@ -26905,6 +26981,16 @@ class LlamaCppBackend:
             getattr(proc, "args", None),
             launched[1] if launched is not None and launched[0] is proc else None,
         )
+
+        check = getattr(self, "_file_check", None)
+        if check is not None and check.awaited and not self._healthy:
+            done, total = check.bytes_read, check.bytes_total
+            return {
+                "phase": "check",
+                "bytes_loaded": done,
+                "bytes_total": total,
+                "fraction": round(done / total, 4) if total else 0.0,
+            }
 
         stage = getattr(self, "_load_stage", None)
         if stage is None or stage[0] != pid:
@@ -51171,6 +51257,12 @@ class LlamaCppBackend:
                 )
                 raise RuntimeError(self._sched_reserve_abort_message())
 
+            # A file that is missing or known as damaged is refused while the former model still runs.
+            if not _as_auto_silent:
+                self._file_check.add(
+                    (model_path,), _engram_skip_shard, hf_variant or _snapshot_variant(model_path)
+                )
+
             # ── Phase 1: kill old process (under lock, fast) ──────────
             # Clear the advisory at the point of no return; earlier stand-downs keep it.
             _replaying_cpu_fallback = intent.cpu_fallback
@@ -65640,7 +65732,7 @@ class LlamaCppBackend:
                     else None
                 )
 
-                _check_cached_files(
+                self._file_check.add(
                     (
                         model_path,
                         launch_mmproj_path if effective_is_vision else None,
@@ -65650,10 +65742,9 @@ class LlamaCppBackend:
                     ),
                     _engram_skip_shard,
                     hf_variant or _snapshot_variant(model_path),
-                    _load_cancelled,
                 )
                 if _load_cancelled():
-                    logger.info("Load cancelled while its files were checked")
+                    logger.info("Load cancelled before llama-server started")
                     return False
 
                 # Not on retries: a retry may use the CPU projector, no flash attention, or --fit.
@@ -69536,7 +69627,7 @@ class LlamaCppBackend:
                         )
                         self._stdout_thread.start()
                         _wait_timeout, _wait_kwargs = _vulkan_wait_args(label)
-                        if self._wait_for_health(
+                        if self._starts_with_checked_files(
                             timeout = _wait_timeout,
                             cancelled = _load_cancelled,
                             **_wait_kwargs,
@@ -75558,6 +75649,24 @@ class LlamaCppBackend:
             room += pagefile.growth_mib if pagefile is not None else 0
             low = self._load_commit_low_mib
             self._load_commit_low_mib = room if low is None else min(low, room)
+
+    def _starts_with_checked_files(self, *, cancelled: Callable[[], bool], **wait) -> bool:
+        """Healthy, and every file matches its checksum. A crash waits for the check too: a damaged file explains it."""
+        check = self._file_check
+        healthy = self._wait_for_health(cancelled = lambda: cancelled() or check.damaged, **wait)
+        if getattr(self, "_health_wait_cancelled", False) and not check.damaged:
+            return False
+        try:
+            check.wait()
+        except DamagedModelFile:
+            self._kill_process()
+            raise
+        if cancelled():
+            logger.info("Load cancelled while its files were checked")
+            self._health_wait_cancelled = True
+            return False
+        process = self._process
+        return healthy and process is not None and process.poll() is None
 
     def _wait_for_health(
         self,
