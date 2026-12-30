@@ -12,6 +12,11 @@ import pytest
 from core.inference import same_media_load, torch_free, video as v, video_sd_cpp as native
 from core.inference.video_release_files import companion_folder, local_partner
 
+try:
+    from ._whole_model_files import write_whole
+except ImportError:
+    from _whole_model_files import write_whole
+
 HIGH = "HighNoise/Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf"
 LOW = "LowNoise/Wan2.2-T2V-A14B-LowNoise-Q4_K_M.gguf"
 WAN = (HIGH, LOW, HIGH.replace("Q4_K_M", "Q8_0"), "VAE/Wan2.1_VAE.safetensors")
@@ -33,7 +38,7 @@ LTX23 = (
 def _put(root: Path, *names: str) -> Path:
     for name in names:
         (root / name).parent.mkdir(parents = True, exist_ok = True)
-        (root / name).write_bytes(b"GGUF")
+        write_whole(root / name)
     return root
 
 
@@ -230,6 +235,8 @@ def test_both_experts_are_counted_when_a_load_is_sized(tmp_path, added, monkeypa
 
     fp8 = [name.replace("Q4_K_M.gguf", "fp8_scaled.safetensors") for name in (HIGH, LOW)]
     root = added(_put(tmp_path / "release", *fp8))
+    # No readable header, so the name decides.
+    (root / fp8[0]).write_bytes(b"GGUF")
     (root / fp8[1]).write_bytes(b"x" * 5000)
     fam = v._detect_load_family("", HIGH, None)
     monkeypatch.setattr("core.inference.diffusion_comfy_quant.comfy_fp8_storage", lambda _: True)
