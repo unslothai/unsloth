@@ -40,7 +40,7 @@ export function arrivingNote(slots: readonly string[]): string | null {
   return slots.length === 1 ? "Reading the picture…" : `Reading ${slots.length} pictures…`;
 }
 
-/** A dropped or replaced read settles at once: nothing waits for it. `onLost`: a picture failed or was dropped. */
+/** A dropped or replaced read settles at once: nothing waits for it. */
 export function useArrivingPictures(onLost?: () => void) {
   const [slots, setSlots] = useState<readonly string[]>([]);
   const [noted, setNoted] = useState(false);
@@ -108,7 +108,6 @@ export function useArrivingPictures(onLost?: () => void) {
   return { busy, slots, note: noted ? arrivingNote(slots) : null, pick, drop };
 }
 
-/** Generate or Queue pressed while a picture is still read: kept as pressed, run once the picture is there. */
 export function usePressWhileArriving<Form>(made: string) {
   const [pressed, press] = useState<Form | null>(null);
   const forget = useCallback(() => press(null), []);
