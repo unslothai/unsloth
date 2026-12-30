@@ -148,7 +148,6 @@ def layernorm_backward(
     )
 
 
-
 _LN_PACK_MAX_BLOCK = 512
 _LN_PACK_MIN_ROWS = 1024
 _LN_PACK_TARGET_ELEMS = 2048
@@ -249,8 +248,12 @@ def layernorm_backward_packed(
     mask = row_mask[:, None] & col_mask[None, :]
 
     W_row = tl.load(W + col_offsets, mask = col_mask, other = 0).to(tl.float32)
-    dY_row = tl.load(dY + rows[:, None] * dY_row_stride + col_offsets[None, :], mask = mask, other = 0).to(tl.float32)
-    X_row = tl.load(X + rows[:, None] * X_row_stride + col_offsets[None, :], mask = mask, other = 0).to(tl.float32)
+    dY_row = tl.load(
+        dY + rows[:, None] * dY_row_stride + col_offsets[None, :], mask = mask, other = 0
+    ).to(tl.float32)
+    X_row = tl.load(X + rows[:, None] * X_row_stride + col_offsets[None, :], mask = mask, other = 0).to(
+        tl.float32
+    )
 
     inv_var = tl.load(r + rows, mask = row_mask, other = 0).to(tl.float32)
     mean = tl.load(mu + rows, mask = row_mask, other = 0).to(tl.float32)
@@ -262,6 +265,7 @@ def layernorm_backward_packed(
         - normed * (tl.sum(dY_W * normed, axis = 1) / n_cols)[:, None]
     ) * inv_var[:, None]
     tl.store(dX + rows[:, None] * dX_row_stride + col_offsets[None, :], dX_row, mask = mask)
+
 
 # MIT 2023-2026 Songlin Yang et al.: dW/dB follow flash-linear-attention's layer_norm_bwd_kernel_row
 @triton.jit(do_not_specialize = ("n_rows", "rows_per_program"))
