@@ -558,10 +558,14 @@ _DECIMAL = r"(?:\d+(?:\.\d+)?|\.\d+)"
 _EULER = _re.compile(r"(?<![\w.\\])e\b|(?<=\d)e\b(?![+-]\d)")
 # "3 e -3" and "-√2 e √2" can be two answers: "e" is "and" in Portuguese and Italian.
 _EULER_OR_AND = _re.compile(r"(?:[\d)}π]|pi)\s+e\s+(?:[-+]\S|\\(?:sqrt|pi)|sqrt|pi|[√π(])")
+_EXPLICIT_LOG = _re.compile(
+    rf"(?:\\log|(?<![\\A-Za-z])log)\s*_\s*(?:\{{\s*[+-]?{_DECIMAL}\s*\}}|[+-]?{_DECIMAL})"
+)
 _ROOT_TOKEN = _re.compile(
     rf"\s*(?:(?P<number>{_DECIMAL})|(?P<root>\\sqrt(?:\s*\[\s*\d+\s*\])?|sqrt|√)|(?P<pi>\\pi|pi|π)|(?P<pair>\\[dt]?(?:frac|binom))"
     rf"|(?P<euler>{_EULER.pattern})"
     r"|(?P<ln>\\?ln(?![a-zA-Z])|\\(?:text|mathrm|operatorname)\{\s*ln\s*\})"
+    rf"|(?P<log_base>{_EXPLICIT_LOG.pattern})"
     r"|(?P<times>[×*·]|\\times|\\cdot)|(?:\\left\s*|\\right\s*)?(?P<mark>[-+/^(){}]))\s*"
 )
 
@@ -613,11 +617,11 @@ class _RootExpression:
         self.tokens.append((None, ""))
         self.at = self.depth = 0
         self.has_euler = ("euler", "e") in self.tokens
-        inexact = ("root", "pi", "euler", "ln")
+        inexact = ("root", "pi", "euler", "ln", "log_base")
         self.exact = not any(
             kind in inexact or text.endswith("binom") for kind, text in self.tokens
         )
-        self.strict_limits = self.has_euler or "ln" in text
+        self.strict_limits = self.has_euler or "ln" in text or "log" in text
 
     def take(self, *kinds):
         kind = self.tokens[self.at][0]
@@ -667,7 +671,7 @@ class _RootExpression:
     def product(self, divisor: bool) -> float:
         """Factors without a sign between them: √3/2π is √3/(2π)."""
         value = self.power()
-        while (kind := self.tokens[self.at][0]) in ("root", "pi", "euler", "ln", "("):
+        while (kind := self.tokens[self.at][0]) in ("root", "pi", "euler", "ln", "log_base", "("):
             # Two readings: 1/2(√5 + 1). Repeated value: 2√3 (3.46), unlike 1000(1.05)^3.
             if kind == "(" and (
                 divisor
@@ -712,7 +716,7 @@ class _RootExpression:
             return math.e
         if kind == "pi":
             return math.pi
-        if kind == "ln":
+        if kind in ("ln", "log_base"):
             # The scope of ln 2π is not guessed.
             operand = self.tokens[self.at][0]
             if operand not in ("(", "{", "number", "root", "pi", "euler", "pair"):
@@ -723,7 +727,12 @@ class _RootExpression:
                 raise ValueError("not a number")
             if inside <= 0:
                 raise OverflowError("not a real logarithm")
-            return math.log(inside)
+            if kind == "ln":
+                return math.log(inside)
+            base = float(text.partition("_")[2].strip().strip("{}"))
+            if base <= 0 or base == 1 or not math.isfinite(base):
+                raise OverflowError("not a real logarithm")
+            return math.log(inside, base)
         if kind in ("(", "{"):
             return self.group(")" if kind == "(" else "}")
         if kind == "pair":
@@ -803,8 +812,10 @@ def _root_or_pi_number(
 ):
     """False for unsupported symbolic expressions, None for invalid real values."""
     markers = ("sqrt", "√", "pi", "π", "binom", "ln")
+    explicit_log = "_" in text and _EXPLICIT_LOG.search(text)
     if (
         not log_in_both
+        and not explicit_log
         and not any(mark in text for mark in markers)
         and not ("e" in text and _EULER.search(text))
     ):
@@ -828,7 +839,9 @@ def _root_or_pi_number(
     if answer.endswith("</answer>"):
         answer = answer[:-9].rpartition("<answer>")[2].strip()
     answer = _EQUALS.split(answer)[-1].strip().strip("*` ").rstrip(".,")
-    has_log = log_in_both and _LOG_WORD.search(answer)
+    has_log = (log_in_both and _LOG_WORD.search(answer)) or (
+        explicit_log and _EXPLICIT_LOG.search(answer)
+    )
     if not has_log and not any(mark in answer for mark in markers) and not _EULER.search(answer):
         return parse_number(text)
     too_long = len(answer) > 256
