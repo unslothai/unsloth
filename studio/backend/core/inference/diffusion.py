@@ -26328,17 +26328,23 @@ def _swap_in_fp16_twins(repo_id: str, info: Any, picked: list[Any], hf_token: An
         ):
             return picked
 
-        def _cached(name: str) -> bool:
-            # An older commit counts: its unchanged files are not downloaded again.
-            return any(
-                isinstance(
-                    try_to_load_from_cache(repo_id, name, cache_dir = hub_cache_dir(), revision = r),
-                    str,
-                )
-                for r in dict.fromkeys((revision, None))
-            )
+        from hub.utils.snapshot_reuse import repo_cache_dir
 
-        if all(_cached(n) for n in defaults) and not all(_cached(t) for t in plan.values()):
+        blobs = repo_cache_dir("model", repo_id, hub_cache_dir()) / "blobs"
+
+        def _cached(name: str) -> bool:
+            hit = try_to_load_from_cache(
+                repo_id, name, cache_dir = hub_cache_dir(), revision = revision
+            )
+            key = _sibling_blob_key(siblings[name])
+            return isinstance(hit, str) or bool(key and (blobs / key).is_file())
+
+        # An older commit's files count only where the download reuses them: by blob, or by verified copy.
+        missing = [n for n in (*sorted(defaults), *plan.values()) if not _cached(n)]
+        gone = set(missing) - DiffusionBackend._reusable_from_older_snapshot(
+            repo_id, missing, revision, {n: int(siblings[n].size or 0) for n in missing}, hf_token
+        )
+        if not gone & defaults and gone & set(plan.values()):
             return picked
         twins = [siblings[t] for t in plan.values()]
         return [s for s in picked if s.rfilename not in defaults] + twins

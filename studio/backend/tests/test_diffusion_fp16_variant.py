@@ -368,7 +368,11 @@ def test_only_sdxl_reads_twins_in_bf16(family, dtype, twins):
     assert fv.load_takes_twins(family, dtype) is twins
 
 
-def test_defaults_of_an_older_commit_are_not_downloaded_again(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "older, kept",
+    [("same blobs", True), ("same copies", True), ("changed", False)],
+)
+def test_files_of_an_older_commit_count_only_if_unchanged(monkeypatch, tmp_path, older, kept):
     _stub_hub(monkeypatch, tmp_path)
     monkeypatch.setattr(
         "huggingface_hub.try_to_load_from_cache",
@@ -376,7 +380,26 @@ def test_defaults_of_an_older_commit_are_not_downloaded_again(monkeypatch, tmp_p
             f"/cache/{filename}" if revision is None and filename in SDXL_DEFAULTS else None
         ),
     )
-    assert set(SDXL_DEFAULTS) <= _plan(True)[1]
+    monkeypatch.setattr(diffusion_mod, "hub_cache_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(
+        diffusion_mod, "_sibling_blob_key", lambda s: "new-" + s.rfilename.replace("/", "-")
+    )
+    blobs = tmp_path / f"models--{SDXL.replace('/', '--')}" / "blobs"
+    blobs.mkdir(parents = True)
+    for name in SDXL_DEFAULTS:
+        prefix = "new-" if older == "same blobs" else "old-"
+        (blobs / (prefix + name.replace("/", "-"))).write_bytes(b"0")
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_reusable_from_older_snapshot",
+        staticmethod(
+            lambda repo, names, *a: (
+                set(names) & set(SDXL_DEFAULTS) if older == "same copies" else set()
+            )
+        ),
+    )
+    files = _plan(True)[1] & {*SDXL_DEFAULTS, *SDXL_TWINS}
+    assert files == set(SDXL_DEFAULTS if kept else SDXL_TWINS)
 
 
 def test_cached_defaults_are_not_downloaded_again_as_twins(monkeypatch, tmp_path):
