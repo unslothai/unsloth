@@ -359,6 +359,32 @@ class TestPreLaunch:
             cmd, _CARD, {}, commit_headroom_mib = 21 * _MIB, **kwargs
         )
 
+    @pytest.mark.parametrize(
+        "pagefile, refused",
+        [(None, True), (("system", 0), True), (("system", 12 * _MIB), False)],
+    )
+    def test_page_file_growth_counts_as_free_commit(self, windows, monkeypatch, pagefile, refused):
+        state = pagefile and llama_cpp_module._WindowsPagefile(*pagefile)
+        monkeypatch.setattr(llama_cpp_module, "_windows_pagefile_state", lambda: state)
+        monkeypatch.setattr(
+            llama_cpp_module, "_windows_host_commit_headroom_mib", lambda: 30 * _MIB
+        )
+        msg = _backend(kv_gb = 0)._windows_host_commit_refusal(
+            _cmd("--no-mmap"), _CARD, {}, avail_mib = 96 * _MIB
+        )
+        assert bool(msg) is refused
+
+    def test_page_file_growth_does_not_raise_the_ram_limit(self, windows, monkeypatch):
+        state = llama_cpp_module._WindowsPagefile("system", 64 * _MIB)
+        monkeypatch.setattr(llama_cpp_module, "_windows_pagefile_state", lambda: state)
+        monkeypatch.setattr(
+            llama_cpp_module, "_windows_host_commit_headroom_mib", lambda: 30 * _MIB
+        )
+        msg = _backend(kv_gb = 0)._windows_host_commit_refusal(
+            _cmd("--no-mmap"), _CARD, {}, avail_mib = 41 * _MIB
+        )
+        assert msg and "system RAM" in msg
+
     def test_a_looped_model_places_weights_by_physical_layers(self, windows):
         # 24 physical layers visited twice (48 cache slots): -ngl 25 offloads every weight.
         backend = _backend(model_gb = 20, kv_gb = 8)

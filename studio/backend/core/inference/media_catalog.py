@@ -7,8 +7,9 @@ from __future__ import annotations
 
 from typing import List, Literal, Optional
 
-from pydantic import BaseModel
+from utils.lazy_model import BaseModel
 
+from .diffusion_families import prequant_only_repo_ids
 from .diffusion_families import _FAMILIES as IMAGE_FAMILIES
 from .diffusion_families import (
     detect_family,
@@ -48,8 +49,10 @@ def _row(
     size_gb: Optional[float],
     low_vram: bool = False,
 ):
-    # Prefer the unsloth mirror: gated vendor repos stay out.
+    # Prefer the unsloth mirror: gated vendor repos stay out. One that only stores FP8 or INT8 files is no model to load.
     repo_id = mirror_repo(repo) or repo
+    if repo_id.lower() in prequant_only_repo_ids() and not repo_id.endswith("-GGUF"):
+        repo_id = repo
     return MediaCatalogModel(
         id = repo_id,
         kind = kind,

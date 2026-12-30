@@ -1732,7 +1732,8 @@ class _MergedLoraRig:
         class Child(_FakeChildBackend):
             def begin_load(self, **kw):
                 rig.loads.append(kw["loras"])
-                super().begin_load(**kw)
+                self.loaded_with = kw
+                # In one step: the copies share this stand-in, and the other card may be rendering.
                 self._state = held(kw["loras"])
 
             def generate(self, **kw):

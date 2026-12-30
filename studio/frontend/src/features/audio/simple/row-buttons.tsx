@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils";
 import { recordingSupported } from "../hooks/use-audio-source";
 import type { SimpleTool } from "./jobs";
 import { ICON } from "./look";
-import { pairOf } from "./tools";
+import { pairOf, pairOnTop } from "./tools";
 
 export function AddButton({
   label,
@@ -43,7 +43,8 @@ export function SideSwitch({
   onPick: (tool: SimpleTool) => void;
 }) {
   const pair = pairOf(tool);
-  if (!pair) return null;
+  const onTop = pairOnTop(tool);
+  if (!pair || (onTop && !over)) return null;
   const side = ({ id, label, icon }: (typeof pair)[number]) => ({
     value: id,
     label: (
@@ -63,7 +64,9 @@ export function SideSwitch({
       onValueChange={onPick}
       className={
         over
-          ? "@min-[30rem]/composer:hidden!"
+          ? onTop
+            ? "@min-[30rem]/composer:w-64"
+            : "@min-[30rem]/composer:hidden!"
           : "h-9 w-auto shrink-0 @max-[30rem]/composer:hidden! [&_label>span:last-child]:px-2.5"
       }
     />
