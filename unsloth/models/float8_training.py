@@ -2615,6 +2615,24 @@ def _block_swapped_modules(model, modules = None) -> set:
     return out
 
 
+def _streamed_int8_enabled() -> bool:
+    return os.environ.get("UNSLOTH_INT8_LORA_STREAMED", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _streamed_layers(model) -> dict:
+    """{id(module): (swapper, layer index, card)} for the modules offload_layers streams, if it can tell of arrivals."""
+    out = {}
+    for module in walk_modules(model):
+        swapper = module.__dict__.get("_unsloth_block_swap")
+        if not isinstance(module, torch.nn.ModuleList) or not callable(getattr(swapper, "follow", None)):
+            continue
+        for block, index in zip(swapper.blocks, swapper.indices):
+            if 0 <= index < len(module) and block.home is not None:
+                home = torch.device(block.home)
+                out.update((id(m), (swapper, index, home)) for m in module[index].modules())
+    return out
+
+
 def _fp8_lora_owner(model):
     getter = getattr(model, "get_base_model", None)
     return getter() if getattr(model, "peft_config", None) and callable(getter) else model
@@ -3555,6 +3573,8 @@ def _enable_fp8_lora(
     for _, p in model.named_parameters(remove_duplicate = False):
         uses[id(p)] = uses.get(id(p), 0) + 1
     swapped = _block_swapped_modules(model)
+    streams = _streamed_layers(model) if int8 and swapped and _streamed_int8_enabled() else {}
+    followers = {}
     offload = _masters_may_offload(fp8_kernels, int8 and int8_lora_ddp.mode(model) is not None)
     tracked_bases = _fp8_lora_owner(model).__dict__
     auto = int8 and _model_attr(model, "_unsloth_int8_lora_auto", bool) is True
@@ -3586,8 +3606,28 @@ def _enable_fp8_lora(
         if base_nf4:
             attached = "_unsloth_fp8_lora" in base.__dict__
             why = None if attached else kernels.nf4_eligible_base(base)
+        elif id(base) in streams:
+            why = kernels.eligible_base(base, streamed = True)
         else:
             why = kernels.eligible_base(base)
+        if why is None and not base_nf4 and id(base) in streams:
+            swapper, index, card = streams[id(base)]
+            why = f"weight for {card}" if card.type != "cuda" else kernels._device_refusal(card)
+            if why is None and uses.get(id(base.weight), 0) > 1:
+                why = "weight shared with another module"
+            if why is not None:
+                skipped[name] = why
+                continue
+            kernels.attach_int8_streamed_base(base, card)
+            fused = _frozen_base_lora_forward()
+            if fused is not None:
+                base.__dict__["_unsloth_fused_lora_forward"] = fused
+            else:
+                base.__dict__.pop("_unsloth_fused_lora_forward", None)
+            followers.setdefault((id(swapper), index), (swapper, []))[1].append(base)
+            _restore_master_before_merge(module)
+            converted.append(name)
+            continue
         if why is None and not allow_cpu:
             state = base.__dict__.get("_unsloth_fp8_lora")
             device = state.device if state is not None and state.offloaded else base.weight.device
@@ -3638,6 +3678,8 @@ def _enable_fp8_lora(
         offloaded += int(state.offloaded)
         _restore_master_before_merge(module)
         converted.append(name)
+    for (_, index), (swapper, bases) in followers.items():
+        swapper.follow(index, kernels.StreamedCodes(bases))
     if from_fp8:
         _drop_fp8_quantization_config(model)
     if offloaded and torch.cuda.is_available():
@@ -3649,6 +3691,8 @@ def _enable_fp8_lora(
     detail = {"skipped": len(skipped)} if skipped else {}
     if offloaded:
         detail["master_offloaded"] = offloaded
+    if followers:
+        detail["streamed"] = sum(len(bases) for _, bases in followers.values())
     if nf4 is not None:
         nvfp4 = any(
             getattr(type(m.__dict__.get("_unsloth_fp8_lora")), "_unsloth_int8_nvfp4", False)

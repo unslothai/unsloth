@@ -781,16 +781,20 @@ def _device_ctx(t):
     return torch.cuda.device(t.device) if _MULTI_GPU else contextlib.nullcontext()
 
 
-def quantize_rotated_rows(x: torch.Tensor):
-    """x [M, K], K % 128 == 0 -> (int8 codes of x @ H / sqrt(128) [M, K], fp32 per-row scales [M])."""
+def quantize_rotated_rows(x: torch.Tensor, out = None):
+    """x [M, K], K % 128 == 0 -> (int8 codes of x @ H / sqrt(128) [M, K], fp32 per-row scales [M]), in `out` if given."""
     M, K = x.shape
     if x.stride(1) != 1:
         x = x.contiguous()
     if _arch(x.device).cublas and not _ROCM:
         # ROCm keeps the Triton kernel: its fp32 accumulation does not round rotated bf16 values before quantizing.
-        return _quantize_rotated_rows_cublas(x)
-    q = torch.empty((M, K), device = x.device, dtype = torch.int8)
-    s = torch.empty((M,), device = x.device, dtype = torch.float32)
+        codes = _quantize_rotated_rows_cublas(x)
+        return codes if out is None else tuple(o.copy_(c) for o, c in zip(out, codes))
+    if out is None:
+        q = torch.empty((M, K), device = x.device, dtype = torch.int8)
+        s = torch.empty((M,), device = x.device, dtype = torch.float32)
+    else:
+        q, s = out
     h = _hadamard_pm1(x.device, x.dtype)
     width = _one_pass_block(K)
     if width is not None and _arch(x.device).rotq_one_pass:
@@ -1706,8 +1710,8 @@ def _device_refusal(device) -> Optional[str]:
     return f"{cls} ({device}): {gate.reason}" if gate.status == "refused" else None
 
 
-def eligible_base(module) -> Optional[str]:
-    why = _fp8.eligible_base(module)
+def eligible_base(module, streamed = False) -> Optional[str]:
+    why = _fp8.eligible_base(module, streamed)
     if why is not None:
         return why
     weight = getattr(module, "weight", None)
@@ -1772,6 +1776,124 @@ def attach_int8_lora_base(module, offload: Optional[bool] = None) -> Int8LoRABas
         offload = offload_supported()
     if offload:
         state.offload(module)
+    return state
+
+
+class Int8StreamedBaseState(Int8LoRABaseState):
+    """The base of a layer that offload_layers streams: codes exist only while the layer is on the card."""
+
+    def __init__(self, module, device):
+        self.dtype, self.device = module.weight.dtype, torch.device(device)
+        self.shape = (module.out_features, module.in_features)
+        self.w8 = self.w8t = self.w_inv = self.w_inv_fwd = self.w_inv_dgrad = self.unit_scale = None
+        self.scaling, self.offloaded, self.quantizations = "int8_rotated", False, 0
+        with torch.inference_mode(False):
+            self.wq = torch.empty(0, dtype = torch.int8, device = self.device)
+            self.ws = torch.empty(0, dtype = torch.float32, device = self.device)
+        self._gone = (self.wq.data, self.ws.data)
+        self.wqt = None
+        self.ready = False
+
+    @property
+    def _key(self):
+        return None
+
+    @_key.setter
+    def _key(self, _):
+        # Whoever marks the codes as stale does it here: 16 bit until the layer arrives again.
+        self.ready = False
+
+    def refresh(self, weight):
+        return self
+
+    def offload(self, module):
+        return False
+
+    def restore(self, module):
+        self.ready = False
+        return False
+
+    def _dense(self, W):
+        return W
+
+    def _use_fp8(self, X):
+        return self.ready and super()._use_fp8(X)
+
+    def resident_bytes(self, module = None):
+        return {"fp8": 0, "int8": 0, "master_device": 0, "master_host": 0}
+
+
+_CODE_BUFFERS = {}  # device -> idle uint8 buffers; every user runs on the compute stream, so reuse needs no wait
+
+
+class StreamedCodes:
+    """A streamed layer's int8 bases (BlockSwap.follow): one kernel makes each one's codes when the layer arrives."""
+
+    def __init__(self, bases):
+        self.bases, self.buffer = [(module, module.__dict__["_unsloth_fp8_lora"]) for module in bases], None
+        self.layout, self.nbytes = [], 0
+        for _, state in self.bases:
+            rows, cols = state.shape
+            self.layout.append((self.nbytes, self.nbytes + rows * cols))
+            self.nbytes += -(-(rows * cols + 4 * rows) // 512) * 512
+
+    def arrived(self):
+        if self.buffer is not None:
+            return
+        live = [(m, s, at) for (m, s), at in zip(self.bases, self.layout)
+                if m.__dict__.get("_unsloth_fp8_lora") is s]
+        if not live:
+            return
+        device = live[0][1].device
+        with torch.inference_mode(False), torch.no_grad():
+            free = _CODE_BUFFERS.setdefault(device, [])
+            fits = next((i for i, b in enumerate(free) if b.numel() >= self.nbytes), None)
+            try:
+                buffer = free.pop(fits) if fits is not None else None
+                if buffer is None:
+                    free.clear()  # too small for this layer
+                    buffer = torch.empty(self.nbytes, dtype = torch.uint8, device = device)
+                for module, state, (q0, s0) in live:
+                    rows, cols = state.shape
+                    q = buffer[q0:s0].view(torch.int8).view(rows, cols)
+                    s = buffer[s0 : s0 + 4 * rows].view(torch.float32)
+                    quantize_rotated_rows(module.weight.detach(), (q, s))
+                    state.wq.data, state.ws.data = q, s
+                    state.quantizations += 1
+                    state.ready = True
+            except torch.cuda.OutOfMemoryError:
+                # The layer runs in 16 bit this time.
+                for _, state in self.bases:
+                    state.ready = False
+                return
+        self.buffer = buffer
+        _count("quantize_streamed")
+
+    def left(self):
+        for _, state in self.bases:
+            state.ready = False
+            state.wq.data, state.ws.data = state._gone
+        buffer, self.buffer = self.buffer, None
+        if buffer is not None:
+            _CODE_BUFFERS.setdefault(self.bases[0][1].device, []).append(buffer)
+
+
+def attach_int8_streamed_base(module, device) -> Int8StreamedBaseState:
+    """attach_int8_lora_base for a layer offload_layers streams; StreamedCodes fills the codes."""
+    import types
+
+    state = module.__dict__.get("_unsloth_fp8_lora")
+    if state is not None:
+        return state
+    state = Int8StreamedBaseState(module, device)
+    _warm_activation_consts(state.device, module.in_features)
+    _fp8.keep_rounding_forward(module, state)
+    module.__dict__["_unsloth_fp8_lora"] = state
+    module.forward = types.MethodType(_int8_base_forward, module)
+    module._apply = types.MethodType(_fp8_base_apply, module)
+    module.__dict__["_unsloth_fp8_lora_load_hook"] = module.register_load_state_dict_post_hook(
+        _fp8_requantize_after_load
+    )
     return state
 
 
