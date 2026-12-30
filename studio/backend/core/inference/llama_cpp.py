@@ -6221,7 +6221,7 @@ def hf_gguf_load_in_flight(hf_repo: str) -> bool:
 def _cached_file_checksum(
     path: Path, snapshot: Path, variant: Optional[str], read_manifest: Callable
 ) -> Optional[str]:
-    """Prefer the recorded snapshot path. A link can point to another valid blob."""
+    """Prefer the recorded checksum; a link may point to another valid blob."""
     from core.inference.diffusion_prequant_cache import _repo_blob_name
     from hub.utils.snapshot_reuse import digest_kind
     from utils.models.model_config import _gguf_variant_key
@@ -6271,7 +6271,6 @@ def _check_cached_files(
 
     files = (file for path in filter(None, paths) for file in split_shard_paths(path) or [path])
     known = _load_digest_cache()
-    # The shards of a model share one record.
     read_record = functools.cache(read_manifest)
     expected, found = {}, {}
     with scan_memo():
