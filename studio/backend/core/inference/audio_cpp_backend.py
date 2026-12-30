@@ -30,6 +30,7 @@ from core.inference.audio_cpp_models import (
     resolve,
     runtime_spec,
     takes_seed,
+    with_current_voice_name,
     workflow_options,
 )
 from core.inference.audio_cpp_server import (
@@ -766,6 +767,7 @@ class AudioCppBackend:
             and any(o["name"] == "speed" for o in workflow_options(model, wf))
         ):
             audio_options["speed"] = speed
+        audio_options = with_current_voice_name(model, wf, audio_options)
         ignored = ignored_options(model, wf, audio_options)
         audio_options = {k: v for k, v in audio_options.items() if k not in ignored}
         seeded = takes_seed(model, wf)
@@ -1042,8 +1044,9 @@ class AudioCppBackend:
         if instructions and str(instructions).strip() and model.family in _DESCRIPTION_IN_TEXT:
             body["input"] = with_description(body["input"], str(instructions).strip())
         elif instructions and str(instructions).strip():
-            # Breeze and Irodori v4 call it instruction, DramaBox has neither.
-            name = next((n for n in ("instruct", "instruction") if keys is None or n in keys), None)
+            # Breeze and Irodori v4 call it instruction, Irodori v3 VoiceDesign caption, DramaBox has none.
+            names = ("instruct", "instruction", *(("caption",) if model.design else ()))
+            name = next((n for n in names if keys is None or n in keys), None)
             if name:
                 requested[name] = str(instructions).strip()
             else:
