@@ -378,7 +378,10 @@ export function samplesInWindow(
 ): MonitorSample[] {
   const start = now - windowMs;
   const i = firstIndex(samples, start);
-  const rows = samples.slice(i);
+  // Changing the range while paused fetches history up to the server's
+  // present. Anchor to the held live reading, including its fractional ms.
+  const end = (samples.at(-1)?.t ?? now) > now ? firstIndex(samples, now, true) : samples.length;
+  const rows = samples.slice(i, end);
   const first = rows[0], previous = samples[i - 1];
   if (first && (first.cpuTrace?.length || (first.cpuTime ?? first.t) < start)) {
     // Do not feed pre-window samples to other charts. Only the CPU curve
@@ -394,11 +397,11 @@ export function samplesInWindow(
   return rows;
 }
 
-function firstIndex(samples: readonly MonitorSample[], start: number) {
+function firstIndex(samples: readonly MonitorSample[], start: number, strictlyAfter = false) {
   let lo = 0, hi = samples.length;
   while (lo < hi) {
     const mid = (lo + hi) >>> 1;
-    if (samples[mid].t < start) lo = mid + 1;
+    if (strictlyAfter ? samples[mid].t <= start : samples[mid].t < start) lo = mid + 1;
     else hi = mid;
   }
   return lo;

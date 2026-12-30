@@ -44,18 +44,22 @@ export const HISTORY_REFRESH_MS = 60_000;
 export function onBrowserClock(
   history: RecordedHistory,
   browserMs: number,
+  pausedAt?: number,
 ): RecordedHistory {
   const ahead = history.now === undefined ? 0 : browserMs / 1000 - history.now;
-  if (Math.abs(ahead) <= CLOCK_SLACK_S) {
-    return history;
+  const shift = Math.abs(ahead) <= CLOCK_SLACK_S ? 0 : ahead;
+  const samples = shift
+    ? history.samples.map((row) => ({ ...row, t: row.t + shift }))
+    : history.samples;
+  // Only a new fetch on pause can include later readings in the same mean.
+  // Buckets are labelled by their start and cannot be split in the browser.
+  if (pausedAt !== undefined && history.bucket_s > RECORD_STEP_S) {
+    return {
+      ...history,
+      samples: samples.filter((row) => (row.t + history.bucket_s) * 1000 <= pausedAt),
+    };
   }
-  return {
-    ...history,
-    samples: history.samples.map((sample) => ({
-      ...sample,
-      t: sample.t + ahead,
-    })),
-  };
+  return shift ? { ...history, samples } : history;
 }
 
 export function recordedSamples(

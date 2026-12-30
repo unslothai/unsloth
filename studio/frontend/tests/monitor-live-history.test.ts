@@ -41,6 +41,7 @@ import {
   throughputAt,
 } from "../src/features/monitor/live-history.ts";
 import { monitorSummary } from "../src/features/monitor/monitor-summary.ts";
+import { endNow, fillGaps } from "../src/features/monitor/recorded-history.ts";
 import { setTemperatureUnit } from "../src/lib/temperature-unit.ts";
 import { installLocalStorageFake } from "./helpers/kit.ts";
 
@@ -123,6 +124,21 @@ test("history keeps the widest window, and a clock stepping back drops what it o
     later.map((entry) => entry.t),
     [2000 + 16 * 60_000],
   );
+});
+
+test("switching ranges on pause keeps both charts at the frozen live reading", () => {
+  const live = sample(60_000.5, 80);
+  const history = [0, 10_000, 30_000, 60_000.5, 60_000.75, 90_000].map((t) => ({
+    ...sample(t, 125), recorded: true as const,
+  }));
+  const short = samplesInWindow(fillGaps([live], history), live.t, 60_000);
+  assert.deepEqual(short.map((s) => s.t), [10_000, 30_000, live.t]);
+  assert.equal(short.at(-1)?.gpus[0].powerW, 80);
+  const long = samplesInWindow(history, live.t, 86_400_000);
+  assert.equal(long.at(-1), history[3], "keep the reading exactly at the cutoff");
+  assert.equal(endNow(long, live, 60_000).at(-1)?.t, live.t);
+  assert.deepEqual(samplesInWindow(history.slice(4), live.t, 60_000), []);
+  assert.equal(samplesInWindow(history, 90_000, 60_000).at(-1), history[5]);
 });
 
 test("legacy running estimates never add completed replies or prefill rates", () => {

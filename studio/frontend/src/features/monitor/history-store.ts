@@ -111,7 +111,7 @@ function isHistoryWindow(windowMs: number): boolean {
 export function useRecordedHistory(
   windowMs: number,
   available: boolean,
-  { paused, hidden }: { paused: boolean; hidden: boolean },
+  { paused, hidden, pausedAt }: { paused: boolean; hidden: boolean; pausedAt?: number },
 ): RecordedHistory | null {
   const cleared = useMonitorHistoryStore((state) => state.cleared);
   const [loaded, setLoaded] = useState<{
@@ -135,6 +135,7 @@ export function useRecordedHistory(
             `?window_s=${windowMs / 1000}&points=${points}`,
           ),
           Date.now(),
+          pausedAt,
         ),
       onLoaded: (history) => setLoaded({ windowMs, cleared, history }),
       repeatMs: long ? HISTORY_REFRESH_MS : null,
@@ -147,6 +148,6 @@ export function useRecordedHistory(
       stop();
       document.removeEventListener("visibilitychange", load);
     };
-  }, [windowMs, available, paused, hidden, held, cleared]);
+  }, [windowMs, available, paused, hidden, held, cleared, pausedAt]);
   return available ? (current?.history ?? null) : null;
 }

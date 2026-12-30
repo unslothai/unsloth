@@ -1811,10 +1811,6 @@ export function useMonitorCards(
     customMinutes,
     hasHistory,
   );
-  const recorded = useRecordedHistory(windowMs, hasHistory, {
-    paused: userPaused,
-    hidden,
-  });
   const setWindowMs = useMonitorWindowStore((state) => state.setWindowMs);
   const windowOptions = monitorWindows(customMinutes, hasHistory).map((value) => ({
     value,
@@ -1834,6 +1830,11 @@ export function useMonitorCards(
   } = useLiveReadings(paused);
   const current = latest(allSamples);
   const now = current?.t ?? Date.now();
+  const recorded = useRecordedHistory(windowMs, hasHistory, {
+    paused: userPaused,
+    pausedAt: userPaused ? current?.t : undefined,
+    hidden,
+  });
   const gpus = useMemo(() => monitorGpus(system), [system]);
   const history = useMemo(
     () =>
