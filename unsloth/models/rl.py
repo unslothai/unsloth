@@ -4067,8 +4067,18 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             )
         data_collator_check += (
             "from unsloth_zoo.vision_utils import UnslothVisionDataCollator\n"
+            "from unsloth.models._own_collator import is_own_collator, labels_if_missing, padding_with\n"
             "if not isinstance(data_collator, UnslothVisionDataCollator):\n"
-            "    if isinstance(data_collator, DataCollatorForSeq2Seq) and 'labels' not in _unsloth_dataset_column_names(train_dataset):\n"
+            "    if is_own_collator(data_collator, DataCollatorForSeq2Seq):\n"
+            + (
+                "        if 'labels' not in _unsloth_dataset_column_names(train_dataset):\n"
+                "            data_collator = labels_if_missing(data_collator)\n"
+                if trainer_file == "sft_trainer"
+                else "        pass\n"
+            )
+            + "    elif is_own_collator(data_collator, TransformersDataCollatorForLanguageModeling):\n"
+            "        pass\n"
+            "    elif isinstance(data_collator, DataCollatorForSeq2Seq) and 'labels' not in _unsloth_dataset_column_names(train_dataset):\n"
             "        data_collator = TransformersDataCollatorForLanguageModeling(\n"
             "            __tokenizer,\n"
             "            mlm = False,\n"
@@ -4098,7 +4108,10 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         pad_check = (
             "if not isinstance(data_collator, UnslothVisionDataCollator):\n"
             "    if not hasattr(__tokenizer, 'pad') and hasattr(__tokenizer, 'tokenizer'):\n"
-            "        if isinstance(data_collator, DataCollatorForSeq2Seq):\n"
+            "        if (is_own_collator(data_collator, DataCollatorForSeq2Seq)\n"
+            "                or is_own_collator(data_collator, TransformersDataCollatorForLanguageModeling)):\n"
+            "            data_collator = padding_with(data_collator, __tokenizer.tokenizer)\n"
+            "        elif isinstance(data_collator, DataCollatorForSeq2Seq):\n"
             "            data_collator = DataCollatorForSeq2Seq(\n"
             "                __tokenizer.tokenizer,\n"
             "                pad_to_multiple_of = getattr(args, 'pad_to_multiple_of', None),\n"
