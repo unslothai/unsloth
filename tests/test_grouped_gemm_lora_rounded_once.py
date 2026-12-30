@@ -108,7 +108,7 @@ def test_a_small_addend_arrives(permute_x, dtype, compiled):
 
     out, grads = [], []
     for f, d in ((fn, dtype), (lambda *a: _plain(*a[:3], index, *a[4:]), torch.float32)):
-        xs, a = x.to(d).requires_grad_(True), addend.to(d).requires_grad_(True)
+        xs, a = (t.to(d, copy = True).requires_grad_(True) for t in (x, addend))
         y = f(xs, w.to(d), a, sizes, gather, permute_x)
         (y.float() * torch.linspace(-1, 1, y.numel(), device = "cuda").view_as(y)).sum().backward()
         out.append(y.float())
