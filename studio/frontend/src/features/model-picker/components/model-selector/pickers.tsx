@@ -6714,10 +6714,12 @@ export function HubModelPicker({
     const haystack = (model: (typeof externalModels)[number]) =>
       compactSearchHaystack(model.name, model.providerName, model.id);
     const terms = modelSearchTermsFor(debouncedQuery, externalModels, haystack);
+    const matches = (model: (typeof externalModels)[number]) =>
+      !terms.length || compactHaystackHasTerms(haystack(model), terms);
     return externalModels.filter((model) => {
-      if (terms.length && !compactHaystackHasTerms(haystack(model), terms)) {
-        return false;
-      }
+      if (model.text)
+        return matches(model) || externalModels.some((m) => m.offer && m.providerId === model.providerId && matches(m));
+      if (!matches(model)) return false;
       if (connectedModality === "all") return true;
       // Image pages list only connections they generate through; chat marks know only a built-in image tool.
       if (connectedModality === "imageGen" && imageGenPicker) return true;
@@ -6819,6 +6821,7 @@ export function HubModelPicker({
           .flatMap((group) => group.models)
           .sort(
             (a, b) =>
+              Number(!a.text) - Number(!b.text) ||
               (connectedSort === "recent"
                 ? loadedAt(loadTimes, b.id) - loadedAt(loadTimes, a.id)
                 : 0) || a.name.localeCompare(b.name),
@@ -6842,9 +6845,9 @@ export function HubModelPicker({
       for (const group of connectedGroups) {
         if (collapsedConnectedGroups.has(group.providerId)) continue;
         keys.push(
-          ...group.models.map((model) =>
-            makeModelOptionKey("connected", model.id),
-          ),
+          ...group.models
+            .filter((model) => !model.text)
+            .map((model) => makeModelOptionKey("connected", model.id)),
         );
       }
       return keys;
@@ -7640,6 +7643,13 @@ export function HubModelPicker({
     model: ExternalModelOption,
     headless = false,
   ) => {
+    if (model.text) {
+      return (
+        <p key={model.id} className="ml-4 px-3.5 py-1.5 text-xs leading-relaxed text-muted-foreground">
+          {headless ? `${model.providerName}: ${model.text}` : model.text}
+        </p>
+      );
+    }
     const optionKey = makeModelOptionKey("connected", model.id);
     const isSelected = value === model.id;
     const isPinned = pinnedConnectedSet.has(model.id);
@@ -7661,7 +7671,8 @@ export function HubModelPicker({
         <div className="min-w-0 flex-1">
           <ModelRow
             label={model.name}
-            about={model.description}
+            meta={model.mark}
+            about={model.offer && !headless ? undefined : model.description}
             tooltipText={
               headless || model.description ? (
                 <>
@@ -7685,7 +7696,7 @@ export function HubModelPicker({
             className={cn(downloadedRowButtonClassName, "pl-3.5")}
           />
         </div>
-        <span className={ROW_ACTIONS_CLASS}>
+        {!model.offer && <span className={ROW_ACTIONS_CLASS}>
           <ModelRowMenu
             ariaLabel={`More options for ${model.name}`}
             pin={{
@@ -7747,7 +7758,7 @@ export function HubModelPicker({
               })
             }
           />
-        </span>
+        </span>}
       </div>
     );
   };
