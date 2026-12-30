@@ -651,6 +651,20 @@ class _PPTableStub(nn.Module):
         return f"layer {self._pp_index}, owned by another pipeline stage"
 
 
+def _read_from_files(table):
+    store = getattr(table, "frozen_table_store", None)
+    if getattr(store, "planes", None):
+        planes = {name: plane.locations for name, plane in store.planes.items()}
+        try:
+            table.frozen_table_store = type(store)(
+                planes, decode = store.decode, mode = "disk", reader = store.reader, name = store.name
+            )
+        except OSError:
+            pass  # files moved after load: the open mapping still reads them
+        table._memo = []
+    return table
+
+
 def _model_adapter(decoder):
     from .inkling2 import inkling2_pipeline_adapter
     return inkling2_pipeline_adapter(decoder)
@@ -2912,6 +2926,7 @@ class PipelineParallel:
             p.requires_grad for p in model.parameters()
         )
         self._unsplit = []
+        self._file_tables = []
         self._tied_keys = ()
         self._tied_differ = False
         self._tied_grad_sent = False
@@ -4011,9 +4026,16 @@ class PipelineParallel:
                         "Unsloth: the first and the last pipeline stage hold different values of the tied input / "
                         "output embedding, so the model was not saved. Please report this to Unsloth."
                     )
-                type(self.parts.inner).save_pretrained(
-                    self.parts.inner, save_directory, state_dict = whole, **kwargs
-                )
+                stubs = [tables[key] for tables, key, _ in self._file_tables]
+                try:
+                    for tables, key, table in self._file_tables:
+                        tables[key] = table
+                    type(self.parts.inner).save_pretrained(
+                        self.parts.inner, save_directory, state_dict = whole, **kwargs
+                    )
+                finally:
+                    for (tables, key, _), stub in zip(self._file_tables, stubs):
+                        tables[key] = stub
 
         _agree_write(write, None if self.composed else self.group)
 
@@ -4400,6 +4422,10 @@ def apply_pipeline_parallel(
         for key in list(tables.keys()):
             if int(key) not in owned:
                 stub = _PPTableStub(int(key))
+                if rank == 0 and pp_stage.full_finetuning and not _has_params(tables[key]):
+                    # In no stage's state dict, so save_model puts it back.
+                    table = tables[key] if kept is not None else _read_from_files(tables[key])
+                    pp_stage._file_tables.append((tables, key, table))
                 if kept is not None:
                     kept.append((tables, key, tables[key], stub))
                 tables[key] = stub
