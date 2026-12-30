@@ -9,6 +9,7 @@ import json
 import math
 from fractions import Fraction
 from functools import lru_cache
+from itertools import islice, takewhile
 from typing import Any, Callable, Iterable, Optional
 
 try:  # `regex` matchers take a timeout; plain `re` is the fallback.
@@ -553,8 +554,14 @@ def _trailing_fraction(text: str, number_end: int) -> Optional[tuple[int, Option
 
 
 _DECIMAL = r"(?:\d+(?:\.\d+)?|\.\d+)"
+# A coefficient may touch Euler's number (11e/24), but 2e-3 is scientific notation.
+_EULER = _re.compile(r"(?<![\w.\\])e\b|(?<=\d)e\b(?![+-]\d)")
+# "3 e -3" and "-√2 e √2" can be two answers: "e" is "and" in Portuguese and Italian.
+_EULER_OR_AND = _re.compile(r"(?:[\d)}π]|pi)\s+e\s+(?:[-+]\S|\\(?:sqrt|pi)|sqrt|pi|[√π(])")
 _ROOT_TOKEN = _re.compile(
     rf"\s*(?:(?P<number>{_DECIMAL})|(?P<root>\\sqrt(?:\s*\[\s*\d+\s*\])?|sqrt|√)|(?P<pi>\\pi|pi|π)|(?P<pair>\\[dt]?(?:frac|binom))"
+    rf"|(?P<euler>{_EULER.pattern})"
+    r"|(?P<ln>\\?ln(?![a-zA-Z])|\\(?:text|mathrm|operatorname)\{\s*ln\s*\})"
     r"|(?P<times>[×*·]|\\times|\\cdot)|(?:\\left\s*|\\right\s*)?(?P<mark>[-+/^(){}]))\s*"
 )
 
@@ -583,6 +590,8 @@ class _RootExpression:
             end = match.end()
         self.tokens.append((None, ""))
         self.at = self.depth = 0
+        self.has_euler = ("euler", "e") in self.tokens
+        self.strict_limits = self.has_euler or "ln" in text
 
     def take(self, *kinds):
         kind = self.tokens[self.at][0]
@@ -604,7 +613,7 @@ class _RootExpression:
     def sum(self) -> float:
         self.depth += 1
         if self.depth > 8:
-            raise ValueError("not a number")
+            raise (OverflowError if self.strict_limits else ValueError)("not a number")
         value = self.signed_term()
         while sign := self.take("+", "-"):
             value += self.term() if sign == "+" else -self.term()
@@ -625,7 +634,7 @@ class _RootExpression:
     def product(self, divisor: bool) -> float:
         """Factors without a sign between them: √3/2π is √3/(2π)."""
         value = self.power()
-        while (kind := self.tokens[self.at][0]) in ("root", "pi", "("):
+        while (kind := self.tokens[self.at][0]) in ("root", "pi", "euler", "ln", "("):
             # Two readings: 1/2(√5 + 1). Repeated value: 2√3 (3.46).
             if kind == "(" and (divisor or self.tokens[self.at + 2][0] == ")"):
                 raise ValueError("not a number")
@@ -636,11 +645,18 @@ class _RootExpression:
         value = self.factor()
         if self.take("^"):
             braced = self.take("{")
-            sign = -1 if self.take("-") else 1
-            self.need("number")
-            value **= sign * int(self.tokens[self.at - 1][1])
-            if braced:
-                self.need("}")
+            # e^{-1/2} and (1/e)^{1/e} need the whole exponent, not an integer.
+            if braced and self.has_euler and value > 0:
+                exponent = self.group("}")
+            else:
+                sign = -1 if self.take("-") else 1
+                self.need("number")
+                exponent = sign * int(self.tokens[self.at - 1][1])
+                if braced:
+                    self.need("}")
+            powered = math.exp(exponent) if value == math.e else value**exponent
+            # e^{-9999} underflows, it is not 0.
+            return math.nan if self.has_euler and value and not powered else powered
         return value
 
     def group(self, close: str) -> float:
@@ -653,8 +669,22 @@ class _RootExpression:
         self.at += 1
         if kind == "number":
             return float(text)
+        if kind == "euler":
+            return math.e
         if kind == "pi":
             return math.pi
+        if kind == "ln":
+            # The scope of ln 2π is not guessed.
+            operand = self.tokens[self.at][0]
+            if operand not in ("(", "{", "number", "root", "pi", "euler", "pair"):
+                raise ValueError("not a number")
+            inside = self.factor()
+            following = self.tokens[self.at][0]
+            if operand not in ("(", "{") and following not in (None, ")", "}", "+", "-", "times"):
+                raise ValueError("not a number")
+            if inside <= 0:
+                raise OverflowError("not a real logarithm")
+            return math.log(inside)
         if kind in ("(", "{"):
             return self.group(")" if kind == "(" else "}")
         if kind == "pair":
@@ -680,16 +710,35 @@ class _RootExpression:
         return math.sqrt(inside) if index == 2 else inside ** (1 / index)
 
 
-def _root_or_pi_number(text: str):
+# A bare log may mean ln or log10, so it is not read by value.
+_LOG_WORD = _re.compile(r"(?<![a-z])(?:ln|ℓn|log(?:arithm)?)(?![a-z])", _re.I)
+
+
+def _root_or_pi_number(
+    text: str,
+    euler_in_both: bool = False,
+    log_in_both: bool = False,
+):
     """False for unsupported symbolic expressions, None for invalid real values."""
-    markers = ("sqrt", "√", "pi", "π", "binom")
-    if not any(mark in text for mark in markers):
+    markers = ("sqrt", "√", "pi", "π", "binom", "ln")
+    if (
+        not log_in_both
+        and not any(mark in text for mark in markers)
+        and not ("e" in text and _EULER.search(text))
+    ):
         return parse_number(text)
     # Closing prose or a lone "\]" may follow the answer line.
     text = text.replace("\N{MINUS SIGN}", "-")
     plain = _without_unit_exponents(text)
-    lines = reversed(plain.splitlines())
+    lines = plain.splitlines()[::-1]
     answer = next((line for line in lines if _re.search(r"[\dπ]|\bpi\b", line)), "")
+    if euler_in_both:
+        # "There are 2 steps.\nThe answer is e."
+        later = takewhile(lambda line: line is not answer, lines[:32])
+        explicit = (line for line in later if _EULER.search(line) and _root_or_pi_number(line))
+        answer = next(explicit, answer)
+    # "e" is also a word (Portuguese "and"), so such a line counts only when no other has a number.
+    answer = answer or next((line for line in lines if _EULER.search(line)), "")
     removed_unit = plain != text
     if removed_unit:
         answer = _re.sub(_UNIT_SPACE, " ", answer)
@@ -697,9 +746,12 @@ def _root_or_pi_number(text: str):
     if answer.endswith("</answer>"):
         answer = answer[:-9].rpartition("<answer>")[2].strip()
     answer = _re.split(r"[:=]|####|\banswer is\b", answer, flags = _re.I)[-1].strip()
-    if not any(mark in answer for mark in markers):
+    answer = answer.strip("*` ").rstrip(".,")
+    has_log = log_in_both and _LOG_WORD.search(answer)
+    if not has_log and not any(mark in answer for mark in markers) and not _EULER.search(answer):
         return parse_number(text)
     too_long = len(answer) > 256
+    two_answers = not too_long and _EULER_OR_AND.search(answer)
     for left, right in (
         ("$$", "$$"),
         ("$", "$"),
@@ -714,12 +766,17 @@ def _root_or_pi_number(text: str):
         # "\pi/cm^2" has lost its divisor.
         answer = _re.sub(r"\{\s*\}$", "{1}", answer.rstrip("/ "))
     try:
-        if too_long:
+        if two_answers:
             raise ValueError("not a number")
-        value = _RootExpression(answer).value()
+        expression = _RootExpression(answer)
+        if too_long:
+            raise (OverflowError if expression.strict_limits else ValueError)("not a number")
+        value = expression.value()
     except (ValueError, IndexError):
-        # Plain "pi" and "binom" also occur in prose ("spin", "the binomial theorem").
-        if not any(mark in answer for mark in ("sqrt", "√", r"\pi", "π")):
+        # Plain "pi", "binom" and "e" also occur in prose ("spin", "the binomial theorem", "option e").
+        # With a logarithm in both sides, "equals ln 2" is not prose.
+        symbols = ("sqrt", "√", r"\pi", "π", r"\ln")
+        if not euler_in_both and not has_log and not any(mark in answer for mark in symbols):
             return parse_number(text)
         return False
     except (ZeroDivisionError, OverflowError):
@@ -837,7 +894,10 @@ def _numeric_values(reference: str, text: str):
     if powers is not None:
         return powers
     # If either side is unsupported, both keep the last-number extraction so equal answers still match.
-    want, got = _root_or_pi_number(reference), _root_or_pi_number(text)
+    both = bool(_EULER.search(reference) and _EULER.search(text))
+    logs = bool(_LOG_WORD.search(reference) and _LOG_WORD.search(text))
+    want = _root_or_pi_number(reference, both, logs)
+    got = _root_or_pi_number(text, both, logs)
     if want is False or got is False:
         return parse_number(reference), parse_number(text)
     return want, got
@@ -918,6 +978,9 @@ def _exact_match(spec: dict) -> Callable:
 
 def _uses_scientific_notation(text: str) -> bool:
     """Only the number being graded counts, not earlier steps in the solution."""
+    # The word "e" beside a plain number does not count.
+    if _EULER.search(text) and _root_or_pi_number(text) not in (False, parse_number(text)):
+        return True
     last = _last_number_text(text.replace("\N{MINUS SIGN}", "-"))
     if last and "e" in last.lower():
         return True
@@ -1614,12 +1677,24 @@ def _final_assistant(value: Any) -> Optional[str]:
 _ALPACA_PROMPT = ("instruction", "input")
 _CONTEXT_QA = ("context", "question")
 _READING_PAIRS = (("passage", "question"), ("article", "question"))
-_PROMPT_PAIRS = (_ALPACA_PROMPT, _CONTEXT_QA, *_READING_PAIRS)
+_OPTION_CONTEXTS = ("premise", "goal", "sentence", "startphrase", "context", "passage", "article")
+_OPTION_PAIRS = tuple((name, "question") for name in _OPTION_CONTEXTS[:4])
+_PROMPT_PAIRS = (_ALPACA_PROMPT, _CONTEXT_QA, *_READING_PAIRS, *_OPTION_PAIRS)
 _CHOICE_COLUMNS = ("choices", "options")
 
 
 class _ChoicePrompt(tuple):
     labels = "text"
+    width = 1
+
+
+def _options_cell(row, columns: tuple[str, ...]):
+    if len(columns) == 1:
+        return row[columns[0]]
+    options = [row[name] for name in columns]
+    while options and not _content_text(options[-1]).strip():
+        options.pop()
+    return options
 
 
 def _choices(value: Any) -> tuple[Optional[list], list[str]]:
@@ -1652,7 +1727,7 @@ def _option_names(kind: str, labels: Optional[list], texts: list[str]) -> Option
 
 
 def _choice_labels(
-    dataset, column: str, answer_col: str, prompt_columns: tuple[str, ...]
+    dataset, options_in: tuple[str, ...], answer_col: str, prompt_columns: tuple[str, ...]
 ) -> Optional[str]:
     """How answers name an option: "text", "own" label, "letter", or "0"/"1"-based number; else None."""
 
@@ -1660,11 +1735,12 @@ def _choice_labels(
         return _normalize_text(extract_answer(_answer_text(value)), False)
 
     def rows():
-        fields = [column, answer_col, *prompt_columns]
+        fields = [*options_in, answer_col, *prompt_columns]
         for batch in dataset.select_columns(fields).iter(1000):
-            for options, answer, *prompts in zip(*(batch[c] for c in fields)):
-                if any(_content_text(p).strip() for p in prompts):
-                    yield options, answer
+            for index, answer in enumerate(batch[answer_col]):
+                row = _Row(batch, index)
+                if any(_content_text(row[p]).strip() for p in prompt_columns):
+                    yield _options_cell(row, options_in), answer
 
     class_label = hasattr((getattr(dataset, "features", None) or {}).get(answer_col), "int2str")
     kinds, found = ["text", "own", "letter", "0", "1"], False
@@ -1689,6 +1765,24 @@ def _choice_labels(
     if not found or (kinds[0] == "0" and "1" in kinds):
         return None
     return kinds[0]
+
+
+def _are_references(dataset, columns: tuple[str, ...], answer_col: str) -> bool:
+    """Whether solution1, solution2, ... mostly work out the answer, so the prompt must not show them."""
+
+    if not _re.match("(?i)ans|sol", columns[0]):
+        return False
+
+    def key(value, mode = "auto"):
+        return _normalize_text(extract_answer(_answer_text(value), mode), False)
+
+    fields = dataset.select_columns([answer_col, *columns])
+    known = ((name, row) for row in fields if (name := key(row[answer_col])))
+    hits = [
+        any(name in (key(row[c]), key(row[c], "last_number")) for c in columns)
+        for name, row in islice(known, 1000)
+    ]
+    return sum(hits) * 2 > len(hits)
 
 
 @lru_cache(maxsize = 64)
@@ -1763,17 +1857,26 @@ def build_prompt_dataset(
     answer_column: Optional[str] = None,
     system_prompt: Optional[str] = None,
     rewards: Iterable[dict] = (),
+    columns_only: bool = False,
 ):
+    from utils.datasets.format_detection import option_columns
+
     rewards = list(rewards)
     columns = list(getattr(dataset, "column_names", None) or [])
     # The worker passes the resolved selector back in for a separate eval split.
     choice = prompt_column if isinstance(prompt_column, _ChoicePrompt) else None
     if choice:
-        prompt_column = choice[0] if len(choice) == 2 else tuple(choice[:-1])
-        if choice[-1] not in columns:
-            raise GRPOConfigError(f"Expected a {choice[-1]} column in the eval dataset.")
+        prompt_column = tuple(choice[: -choice.width])
+        if len(prompt_column) == 1:
+            prompt_column = prompt_column[0]
+        for name in choice[-choice.width :]:
+            if name not in columns:
+                raise GRPOConfigError(f"Expected a {name} column in the eval dataset.")
     pair = prompt_column if prompt_column in _PROMPT_PAIRS else None
     source = pair[1] if pair else prompt_column
+    options = () if prompt_column else option_columns(columns)
+    if options and _default_prompt_column(columns) is None:
+        source = next((name for name in _OPTION_CONTEXTS if name in columns), None)
     column = source or _default_prompt_column(columns)
     first_row = _first_prompt_row(dataset, column) if column in columns else None
     prompt_col, answer_col = resolve_columns(columns, source, answer_column, rewards, first_row)
@@ -1803,11 +1906,23 @@ def build_prompt_dataset(
         prompt_columns = pair if pair == _ALPACA_PROMPT else (prompt_col,)
         for name in _CHOICE_COLUMNS:
             if name in columns and name not in (prompt_col, answer_col):
-                kind = _choice_labels(dataset, name, answer_col, prompt_columns)
+                kind = _choice_labels(dataset, (name,), answer_col, prompt_columns)
                 if kind:
                     choice = _ChoicePrompt((*(pair or (prompt_col,)), name))
                     choice.labels = kind
                     break
+        if options and not choice and answer_col not in options:
+            kind = _choice_labels(dataset, options, answer_col, prompt_columns)
+            if kind and not _are_references(dataset, options, answer_col):
+                context = [c for c in _OPTION_CONTEXTS[:4] if c in columns and c != answer_col]
+                if pair is None and prompt_col == "question" and len(context) == 1:
+                    if isinstance((first_row or {}).get(context[0]), (str, type(None))):
+                        pair = (context[0], prompt_col)
+                choice = _ChoicePrompt((*(pair or (prompt_col,)), *options))
+                choice.labels, choice.width = kind, len(options)
+    if source and not prompt_column and not choice:
+        # Without options a goal or a sentence is no prompt; this raises unless another column is.
+        resolve_columns(columns, None, answer_column, rewards, first_row)
     if answer_col == "correct" and not answer_column:
         # Often a grade (true, 1) of another column, so only strings count.
         column = (getattr(dataset, "features", None) or {}).get(answer_col)
@@ -1823,6 +1938,12 @@ def build_prompt_dataset(
         and first_row is not None
         and _final_assistant(first_row.get(prompt_col)) is not None
     )
+    selected = (
+        choice or pair or prompt_col,
+        answer_col or (prompt_col if answer_from_messages else None),
+    )
+    if columns_only:
+        return None, *selected
 
     def _row(example):
         prompt = example[prompt_col]
@@ -1832,7 +1953,9 @@ def build_prompt_dataset(
         elif pair == _CONTEXT_QA:
             prompt = _content_text(prompt).strip()
         if choice and isinstance(prompt, str) and prompt.strip():
-            prompt = _with_choices(prompt, example[choice[-1]], choice.labels)
+            prompt = _with_choices(
+                prompt, _options_cell(example, choice[-choice.width :]), choice.labels
+            )
         # The context can mention every option without listing its label.
         if pair and pair != _ALPACA_PROMPT and isinstance(prompt, str) and prompt.strip():
             prefix = _content_text(example[pair[0]]).strip()
@@ -1862,8 +1985,59 @@ def build_prompt_dataset(
     mapped = map_rows(
         dataset, lambda row: [_row(row)], features, EmptyPromptError, "Building GRPO prompts"
     )
-    selector = choice or pair or prompt_col
-    return mapped, selector, answer_col or (prompt_col if answer_from_messages else None)
+    return mapped, *selected
+
+
+def unseen_options(dataset, prompt_col, answer_col: Optional[str]) -> Optional[str]:
+    from utils.datasets.format_detection import option_columns
+
+    if isinstance(prompt_col, _ChoicePrompt) or answer_col is None or not len(dataset):
+        return None
+    shown = prompt_col if isinstance(prompt_col, tuple) else (prompt_col,)
+    rest = [name for name in dataset.column_names if name not in (answer_col, *shown)]
+    rows = dataset.select(range(min(len(dataset), 1000)))
+    answers = {_answer_text(row[answer_col]).strip() for row in rows.select_columns([answer_col])}
+    answers.discard("")
+    if not answers or not all(
+        int(name) <= 26 if name.isdecimal() else len(name) == 1 and name.isalpha()
+        for name in answers
+    ):
+        return None
+
+    def is_text(name):
+        if getattr(dataset.features.get(name), "dtype", None) not in ("string", "large_string"):
+            return False
+        cells = [cell.strip() for cell in rows.select_columns([name])[:][name] if cell]
+        return min(len(set(cells)), sum(" " in cell for cell in cells)) > len(rows) / 2
+
+    options = option_columns(rest)
+    if options and _are_references(dataset, options, answer_col):
+        return None
+    hidden = options or [name for name in rest if name in _CHOICE_COLUMNS]
+    if not hidden and answer_col == "label":
+        hidden = [name for name in rest if is_text(name)]
+    if not hidden:
+        return None
+    return (
+        f"The answers in column {answer_col!r} are only {', '.join(sorted(answers)[:4])}, but the prompt is only "
+        f"{' and '.join(map(repr, shown))}, so the model does not see {', '.join(map(repr, hidden))}. If the answer names something in there, "
+        "write it into the prompt column."
+    )
+
+
+def auto_columns_warning(rows) -> Optional[str]:
+    """`unseen_options` for the first rows of a dataset, which cannot show how its answers number the options."""
+    from utils.datasets.format_detection import option_columns
+    try:
+        # Mapping the rows would write a cache file next to a local dataset.
+        _, prompt_col, answer_col = build_prompt_dataset(rows, columns_only = True)
+        return (
+            None
+            if option_columns(rows.column_names)
+            else unseen_options(rows, prompt_col, answer_col)
+        )
+    except GRPOConfigError:
+        return None
 
 
 def check_answers(
@@ -2036,6 +2210,58 @@ def merged_rl_metrics(logs: Optional[dict]) -> Optional[dict]:
 
 # Each evaluation generates num_generations completions for every eval prompt, so prompts are capped.
 GRPO_EVAL_MAX_PROMPTS = 64
+
+
+def _rows_with_text(dataset, texts) -> list:
+    """Rows in which some turn is one of these texts, read from Arrow so that no other row is decoded."""
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    texts, rows, start = pa.array(texts, pa.string()), [], 0
+    for table in dataset.select_columns(["prompt"]).with_format("arrow").iter(4096):
+        turns = table["prompt"].combine_chunks()
+        same = pc.is_in(pc.struct_field(pc.list_flatten(turns), "content"), value_set = texts)
+        rows += [start + i for i in pc.list_parent_indices(turns).filter(same).unique().to_pylist()]
+        start += len(table)
+    return rows
+
+
+def hold_out_problems(
+    mapped,
+    train,
+    held,
+    limit = GRPO_EVAL_MAX_PROMPTS,
+) -> tuple:
+    """The split (train, held) of mapped, without a problem in both.
+
+    One problem can fill many rows, each with its own solution. The other rows of an evaluated problem leave training,
+    up to 5% of all rows (or as many as are held out) and half of training; a problem with too many leaves the
+    evaluation instead.
+    """
+
+    def keys(dataset):
+        columns = [name for name in ("prompt", "tools") if name in dataset.column_names]
+        return [
+            json.dumps([row[name] for name in columns]) for row in dataset.select_columns(columns)
+        ]
+
+    texts = {prompt[-1]["content"] for prompt in held["prompt"]}
+    # Mapped lies in memory in order, where it reads 30 times faster than its shuffled rows.
+    if len(_rows_with_text(mapped, texts)) == len(held):
+        return train, held
+    rows = _rows_with_text(train, texts)
+    repeats = {}
+    for row, key in zip(rows, keys(train.select(rows))):
+        repeats.setdefault(key, []).append(row)
+    most = min(max(len(held), len(mapped) // 20), len(train) // 2)
+    kept, left_out = [], set()
+    for i, key in enumerate(keys(held)):
+        if len(kept) < limit and len(left_out) + len(repeats.get(key, ())) <= most:
+            kept.append(i)
+            left_out.update(repeats.pop(key, ()))
+    if left_out:
+        train = train.select([row for row in range(len(train)) if row not in left_out])
+    return train, held.select(kept)
 
 
 def _finite(value: Any) -> Optional[float]:

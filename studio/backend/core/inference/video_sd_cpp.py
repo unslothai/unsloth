@@ -127,11 +127,16 @@ def _native_accelerator() -> str:
     return image_build_accelerator("cpu")
 
 
-def host_device() -> str:
+def _accelerator_for(card: Optional[str]) -> str:
+    from .diffusion_engine_router import image_build_accelerator
+    return image_build_accelerator("cpu", card) if card else _native_accelerator()
+
+
+def host_device(card: Optional[str] = None) -> str:
     if sys.platform == "darwin":
         from .sd_cpp_args import apple_silicon_machine, metal_is_paravirtual
         return "mps" if apple_silicon_machine() and not metal_is_paravirtual() else "cpu"
-    accelerator = _native_accelerator()
+    accelerator = _accelerator_for(card)
     return accelerator if accelerator in ("cuda", "vulkan", "rocm") else "cpu"
 
 
@@ -141,9 +146,15 @@ def processor_notice(binary: str, card: Optional[str] = None) -> Optional[str]:
     return notice(image_install_accelerator("cpu"), binary, card, what = "clips")
 
 
+def engine_build(binary: str, card: Optional[str] = None) -> Optional[dict]:
+    from .diffusion_engine_router import image_install_accelerator
+    from .sd_cpp_backend import engine_build_info
+    return engine_build_info(image_install_accelerator("cpu"), binary, card)
+
+
 def failed_card_notice(binary: str, card: Optional[str] = None) -> Optional[str]:
     """MiniMax-H3 leaves some working cards on purpose: only a recorded failure is worth a word."""
-    return processor_notice(binary, card) if _native_accelerator() == "cpu" else None
+    return processor_notice(binary, card) if _accelerator_for(card) == "cpu" else None
 
 
 def h3_target(target: Any) -> Any:
@@ -158,7 +169,13 @@ def nvidia_card_bytes() -> list[int]:
 
 
 def takes_gpu_pick() -> bool:
-    return torch_absent() and host_device() in ("cuda", "rocm")
+    if not torch_absent():
+        return False
+    device = host_device()
+    # Of the Vulkan devices only NVIDIA cards have a number on the page.
+    from .diffusion_device import torchless_cuda_cards
+
+    return device in ("cuda", "rocm") or (device == "vulkan" and bool(torchless_cuda_cards()))
 
 
 def _pinned_device(binary: str, ordinal: Optional[int]) -> Optional[str]:
@@ -168,11 +185,14 @@ def _pinned_device(binary: str, ordinal: Optional[int]) -> Optional[str]:
         physical_card_name,
         sd_cpp_device_name_for_ordinal,
         sd_cpp_device_named,
+        vulkan_twin_on_bus,
     )
 
     name, position = physical_card_name(ordinal)
-    return sd_cpp_device_name_for_ordinal(binary, ordinal) or sd_cpp_device_named(
-        binary, name, position = position
+    return (
+        sd_cpp_device_name_for_ordinal(binary, ordinal)
+        or vulkan_twin_on_bus(binary, ordinal)
+        or sd_cpp_device_named(binary, name, position = position)
     )
 
 
@@ -412,7 +432,7 @@ def _find_binary(fam: Any, *, allow_install: bool, card: Optional[str]) -> str:
     )
     from .sd_cpp_engine import SdCppEngine
 
-    accelerator = _native_accelerator()
+    accelerator = _accelerator_for(card)
     binary = usable_or_recorded_failure(
         ensure_sd_cpp_binary(allow_install = allow_install, accelerator = accelerator),
         accelerator,
@@ -454,23 +474,6 @@ def _server_slot(
     )
 
 
-def _declined(requested: dict[str, Any]) -> dict[str, tuple]:
-    from .diffusion_auto_policy import RESOLVED_UNSUPPORTED
-
-    out = {}
-    for name in ("speed_mode", "attention_backend", "transformer_cache", "text_encoder_quant"):
-        value = requested.get(name)
-        if value is None or str(value).strip().lower() in ("", "auto", "none", "off"):
-            continue
-        out[name] = (
-            value,
-            "off",
-            "the native engine runs the GGUF as it is; this needs PyTorch",
-            RESOLVED_UNSUPPORTED,
-        )
-    return out
-
-
 def run_load(
     backend: Any,
     *,
@@ -491,8 +494,14 @@ def run_load(
     from .diffusion_auto_policy import build_resolved_record
     from .diffusion_families import _family_override_resolved, resolve_local_gguf_child
     from .diffusion_memory import normalize_memory_mode
+    from .native_unused_settings import VIDEO_SPEEDS, unused_record
     from .sd_cpp_args import SdCppModelFiles
-    from .sd_cpp_backend import _install_allowed, _tree_reader, selected_card_identity
+    from .sd_cpp_backend import (
+        _install_allowed,
+        _tree_reader,
+        install_stops_when,
+        selected_card_identity,
+    )
     from .sd_cpp_engine import SdCppEngine
     from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
 
@@ -505,9 +514,12 @@ def run_load(
         if backend._load_token == token and backend._loading is not None:
             backend._loading.asset_repos = companion_repos(fam, repo_id, gguf_filename)
     stop_if_cancelled()
-    device = host_device()
     card = selected_card_identity(gpu_ordinal)
-    binary = _find_binary(fam, allow_install = _install_allowed() and not local_files_only, card = card)
+    device = host_device(card) if card else host_device()
+    with install_stops_when(cancel_event.is_set):
+        binary = _find_binary(
+            fam, allow_install = _install_allowed() and not local_files_only, card = card
+        )
     stop_if_cancelled()
     if not local_files_only:
         _publish_expected_bytes(backend, token, files, hf_token)
@@ -564,6 +576,10 @@ def run_load(
         server_slot = _server_slot(binary, model_files, upscaler, device, gpu_ordinal),
     )
     policy = "model" if mode == "low_vram" and flags else "group" if flags else "none"
+    variant_id = None
+    if fam.name == "wan2.2-ti2v-5b":
+        from .video_dmd import gguf_student_identifier
+        variant_id = gguf_student_identifier(paths["diffusion_model"])
 
     backend._enter_load_assembly(token, cancel_event)
     with backend._lock:
@@ -589,6 +605,7 @@ def run_load(
                     kind = "gguf",
                     engine = "sd_cpp",
                     gguf_filename = gguf_filename or Path(repo_id).name,
+                    variant_id = variant_id,
                     offload_policy = policy,
                     vae_tiling = "--vae-tiling" in flags,
                     memory_mode = mode,
@@ -597,10 +614,11 @@ def run_load(
                         {
                             "family_override": _family_override_resolved(family_override, fam),
                             "memory_mode": (memory_mode, policy, "stable-diffusion.cpp placement"),
-                            **_declined(requested),
+                            **unused_record(requested, VIDEO_SPEEDS),
                         }
                     ),
                     processor_notice = processor_notice(binary, card),
+                    engine_build = engine_build(binary, card),
                 )
                 host.commit_load_budget_fraction("video")
             finally:
@@ -817,8 +835,9 @@ def clip_params(
     end_img: Optional[str] = None,
     preview_path: Optional[str] = None,
     lossless: bool = False,
+    dmd_timesteps: Optional[tuple[int, ...]] = None,
 ) -> tuple[Any, int]:
-    from .sd_cpp_args import SdCppClipParams
+    from .sd_cpp_args import SdCppClipParams, family_scheduler_enabled
 
     fam, runtime = state.family, state.pipe
     extra: dict[str, Any] = {}
@@ -846,9 +865,18 @@ def clip_params(
                 )
                 width, height = width // 2, height // 2
                 total += len(LTX25_STAGE2_SIGMAS)
+    elif fam.name.startswith("wan") and family_scheduler_enabled():
+        # The engine's default grid spends its last step at noise 0.008, where nothing is left to remove.
+        extra["scheduler"] = "simple"
     if getattr(fam, "is_moe", False):
         extra.update(high_noise_cfg_scale = guidance, moe_boundary = WAN22_T2V_MOE_BOUNDARY)
         guidance = guidance if guidance_2 is None else float(guidance_2)
+    if dmd_timesteps:
+        from .video_dmd import dmd_sigmas
+
+        # The engine's lcm sampler is the student's own: predict the clean clip, then add fresh noise for the next level.
+        extra.pop("scheduler", None)
+        extra.update(sigmas = tuple(dmd_sigmas(dmd_timesteps)), sample_method = "lcm")
     params = SdCppClipParams(
         prompt = prompt,
         negative_prompt = negative_prompt,
@@ -1088,6 +1116,7 @@ def generate(
     flow_shift: Optional[float],
     live_preview: Optional[bool],
     cancel: threading.Event,
+    dmd_timesteps: Optional[tuple[int, ...]] = None,
 ) -> dict[str, Any]:
     from . import video as host
     from .diffusion_preview import preview_wanted
@@ -1136,6 +1165,7 @@ def generate(
             end_img = stage(last_frame, "last"),
             preview_path = str(preview) if preview else None,
             lossless = lossless,
+            dmd_timesteps = dmd_timesteps,
         )
         if "--temporal-tiling" not in runtime.offload_flags:
             pieces = _decode_pieces(state.family, state.device, width, height, frames)
@@ -1223,7 +1253,8 @@ def generate(
         "guidance": guidance,
         "negative_prompt": params.negative_prompt,
         "flow_shift": flow_shift,
-        "applied_flow_shift": flow_shift,
+        # The student's noise levels are fixed.
+        "applied_flow_shift": None if dmd_timesteps else flow_shift,
         "audio_flow_shift": None,
         "model_kind": state.kind,
         "gguf_filename": state.gguf_filename,

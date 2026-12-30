@@ -2,9 +2,14 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useEffect, useState } from "react";
+import { getAuthSessionEpoch } from "@/features/auth";
+import { translate } from "@/i18n";
 import { keepUnchanged } from "@/lib/keep-unchanged";
+import { firstFew, nameFailures } from "@/lib/name-failures";
+import { settleEach } from "@/lib/settle-each";
 import {
   CHAT_HISTORY_UPDATED_EVENT,
+  isChatNotArchived,
   notifyChatHistoryUpdated,
 } from "../api/chat-api";
 import { useBookmarkedTurnsStore } from "../stores/bookmarked-turns-store";
@@ -205,6 +210,47 @@ function cancelIfRunning(threadId: string): void {
   stopChatThread(threadId);
 }
 
+const chatDeleted = () => translate("messageActions.toast.chatDeleted");
+
+export async function eachChat<T extends { title: string }>(
+  chats: readonly T[],
+  act: (chat: T) => Promise<unknown>,
+  atOnce?: number,
+): Promise<{ done: T[]; error?: Error }> {
+  const epoch = getAuthSessionEpoch();
+  const signedOut = () =>
+    getAuthSessionEpoch() === epoch
+      ? undefined
+      : new Error(translate("library.toast.signedOutBeforeSave"));
+  const results = await settleEach(
+    chats,
+    async (chat) => {
+      const left = signedOut();
+      if (left) throw left;
+      await act(chat);
+    },
+    atOnce,
+  );
+  const done: T[] = [];
+  const failures: { name: string; reason: unknown }[] = [];
+  results.forEach((result, i) => {
+    if (result.status === "fulfilled") done.push(chats[i]);
+    else failures.push({ name: chats[i].title, reason: result.reason });
+  });
+  if (failures.length === 0) return { done };
+  if (chats.length === 1) return { done, error: failures[0].reason as Error };
+  // The next account must not read the names.
+  return { done, error: signedOut() ?? new Error(nameFailures(failures)) };
+}
+
+export async function writeEachChat<T extends { title: string }>(
+  chats: readonly T[],
+  write: (chat: T) => Promise<unknown>,
+): Promise<void> {
+  const { error } = await eachChat(chats, write);
+  if (error) throw error;
+}
+
 export async function renameChatItem(
   item: SidebarItem,
   nextTitle: string,
@@ -221,26 +267,26 @@ export async function renameChatItem(
     pairId: item.id,
     includeArchived: true,
   });
-  const threadIds = Array.from(new Set(threads.map((thread) => thread.id)));
-  await Promise.all(
-    threadIds.map((id) => updateStoredChatThread(id, { title: trimmed })),
+  await writeEachChat(threads, ({ id }) =>
+    updateStoredChatThread(id, { title: trimmed }),
   );
 }
 
-async function collectItemThreadIds(
+async function collectItemThreads(
   items: SidebarItem[],
   args: { includeArchived?: boolean } = {},
-): Promise<string[]> {
-  const ids = new Set<string>();
+): Promise<{ id: string; title: string }[]> {
+  const threads = new Map<string, { id: string; title: string }>();
   for (const item of items) {
+    const { id, title } = item;
     if (item.type === "single") {
-      ids.add(item.id);
+      threads.set(id, { id, title });
       continue;
     }
-    const pair = await listStoredChatThreads({ pairId: item.id, ...args });
-    for (const thread of pair) ids.add(thread.id);
+    const pair = await listStoredChatThreads({ pairId: id, ...args });
+    for (const thread of pair) threads.set(thread.id, { id: thread.id, title });
   }
-  return Array.from(ids);
+  return [...threads.values()];
 }
 
 export async function archiveChatItems(
@@ -248,18 +294,16 @@ export async function archiveChatItems(
   activeId: string | undefined,
   onSelect: (view: { mode: "single"; newThreadNonce: string }) => void,
 ): Promise<void> {
-  const threadIds = await collectItemThreadIds(items, {
-    includeArchived: true,
-  });
+  const threads = await collectItemThreads(items, { includeArchived: true });
 
-  requestPromptQueueStop(threadIds);
+  requestPromptQueueStop(threads.map(({ id }) => id));
 
-  for (const id of threadIds) {
+  for (const { id } of threads) {
     cancelIfRunning(id);
   }
 
-  await Promise.all(
-    threadIds.map((id) => updateStoredChatThread(id, { archived: true })),
+  await writeEachChat(threads, ({ id }) =>
+    updateStoredChatThread(id, { archived: true }, { ifDeleted: chatDeleted() }),
   );
 
   if (activeId !== undefined && items.some((item) => item.id === activeId)) {
@@ -290,18 +334,13 @@ export async function archiveAllChatItems(
   requestPromptQueueStop(toArchive.map((thread) => thread.id));
   for (const t of toArchive) cancelIfRunning(t.id);
 
-  // allSettled: Promise.all rejects while slower siblings are still writing.
-  const writes = await Promise.allSettled(
-    toArchive.map((t) =>
-      updateStoredChatThread(t.id, { archived: true }, { notify: false }),
-    ),
-  );
-  const failure = writes.find(
-    (write): write is PromiseRejectedResult => write.status === "rejected",
-  );
-  if (failure) {
+  try {
+    await writeEachChat(toArchive, (t) =>
+      updateStoredChatThread(t.id, { archived: true }, { notify: false, ifDeleted: chatDeleted() }),
+    );
+  } catch (error) {
     notifyChatHistoryUpdated();
-    throw failure.reason;
+    throw error;
   }
 
   const archivedActive =
@@ -327,14 +366,18 @@ export async function sleepChatItems(
   activeId: string | undefined,
   onSelect: (view: { mode: "single"; newThreadNonce: string }) => void,
 ): Promise<void> {
-  const threadIds = await collectItemThreadIds(items, { includeArchived: false });
+  const threads = await collectItemThreads(items, { includeArchived: false });
   const patch =
     "until" in target
       ? { sleepUntil: target.until, sleepEvent: null }
       : { sleepUntil: null, sleepEvent: target.event };
-  await Promise.all(
-    threadIds.map((id) => updateStoredChatThread(id, patch, { notify: false })),
+  const { error } = await eachChat(threads, ({ id }) =>
+    updateStoredChatThread(id, patch, { notify: false }),
   );
+  if (error) {
+    notifyChatHistoryUpdated();
+    throw error;
+  }
   if (activeId !== undefined && items.some((item) => item.id === activeId)) {
     useChatRuntimeStore.getState().setActiveThreadId(null);
     applyTemporaryChatDefault();
@@ -347,31 +390,24 @@ export async function wakeChatItems(
   items: SidebarItem[],
   args: { arrivedAt?: number } = {},
 ): Promise<void> {
-  const threadIds = await collectItemThreadIds(items, { includeArchived: false });
+  const threads = await collectItemThreads(items, { includeArchived: false });
   const patch = {
     sleepUntil: null,
     sleepEvent: null,
     ...(args.arrivedAt !== undefined ? { updatedAt: args.arrivedAt } : {}),
   };
-  await Promise.all(
-    threadIds.map((id) => updateStoredChatThread(id, patch, { notify: false })),
+  const { error } = await eachChat(threads, ({ id }) =>
+    updateStoredChatThread(id, patch, { notify: false }),
   );
   notifyChatHistoryUpdated();
+  if (error) throw error;
 }
 
 export async function unarchiveChatItem(item: SidebarItem): Promise<void> {
-  const threadIds: string[] =
-    item.type === "single"
-      ? [item.id]
-      : (
-          await listStoredChatThreads({
-            pairId: item.id,
-            includeArchived: true,
-          })
-        ).map((t) => t.id);
+  const threads = await collectItemThreads([item], { includeArchived: true });
 
-  await Promise.all(
-    threadIds.map((id) => updateStoredChatThread(id, { archived: false })),
+  await writeEachChat(threads, ({ id }) =>
+    updateStoredChatThread(id, { archived: false }, { ifDeleted: chatDeleted() }),
   );
 
   notifyChatHistoryUpdated();
@@ -381,15 +417,16 @@ export async function deleteChatItems(
   items: SidebarItem[],
   activeId: string | undefined,
   onSelect: (view: { mode: "single"; newThreadNonce: string }) => void,
-  args: { deleteFiles?: boolean } = {},
+  args: { deleteFiles?: boolean; archivedOnly?: boolean } = {},
 ) {
-  const threadIds = await collectItemThreadIds(items);
+  const threadIds = (await collectItemThreads(items)).map(({ id }) => id);
 
-  requestPromptQueueStop(threadIds);
-
-  for (const id of threadIds) {
-    cancelIfRunning(id);
-  }
+  const stopReplies = () => {
+    requestPromptQueueStop(threadIds);
+    for (const id of threadIds) cancelIfRunning(id);
+  };
+  // A restored chat is kept, so its reply must go on too.
+  if (!args.archivedOnly) stopReplies();
 
   const draftIds = [...threadIds, ...items.filter((i) => i.type !== "single").map((i) => i.id)];
   for (const id of draftIds) closeComposerDraft(id);
@@ -406,6 +443,7 @@ export async function deleteChatItems(
 
   try {
     const kept = await deleteStoredChatThreads(threadIds, args);
+    if (args.archivedOnly) stopReplies();
     notifyChatThreadsDeleted(
       threadIds,
       items.filter((item) => item.type === "compare").map((item) => item.id),
@@ -431,4 +469,31 @@ export async function deleteChatItem(
   args: { deleteFiles?: boolean } = {},
 ) {
   return deleteChatItems([item], activeId, onSelect, args);
+}
+
+const ARCHIVED_DELETE_GROUP = 50;
+
+export async function deleteArchivedChatItems(
+  items: SidebarItem[],
+  activeId: string | undefined,
+  onSelect: (view: { mode: "single"; newThreadNonce: string }) => void,
+  args: { deleteFiles?: boolean } = {},
+): Promise<{ done: SidebarItem[]; error?: Error }> {
+  const done: SidebarItem[] = [];
+  const remove = async (group: SidebarItem[]) => {
+    try {
+      await deleteChatItems(group, activeId, onSelect, { ...args, archivedOnly: true });
+      done.push(...group);
+    } catch (error) {
+      if (!isChatNotArchived(error)) throw error;
+      if (group.length > 1) for (const item of group) await remove([item]);
+    }
+  };
+  const groups: { title: string; chats: SidebarItem[] }[] = [];
+  for (let i = 0; i < items.length; i += ARCHIVED_DELETE_GROUP) {
+    const chats = items.slice(i, i + ARCHIVED_DELETE_GROUP);
+    groups.push({ title: firstFew(chats.map(({ title }) => title)), chats });
+  }
+  const { error } = await eachChat(groups, ({ chats }) => remove(chats), 1);
+  return { done, error };
 }

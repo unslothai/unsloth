@@ -5,7 +5,7 @@
 import { authFetch } from "@/features/auth/api";
 import type { SttDevice } from "../stores/voice-settings-store";
 
-type SttDeviceState = { device: SttDevice | "gpu"; saved?: boolean };
+type SttDeviceState = { device: SttDevice; saved?: boolean };
 
 // Serialize saves so the last choice wins.
 let pending: Promise<unknown> = Promise.resolve();
@@ -30,7 +30,7 @@ export function syncSttDevicePreference(
       if (onlyIfUnset && response.ok) {
         const state = (await response.json()) as SttDeviceState;
         if (revision === saving && state.device !== device) {
-          adopt?.(state.device === "cpu" ? "cpu" : "auto");
+          adopt?.(state.device);
         }
       }
     })
@@ -53,7 +53,7 @@ export async function reconcileSttDevicePreference(
       return;
     }
     if (state.saved) {
-      adopt(state.device === "cpu" ? "cpu" : "auto");
+      adopt(state.device);
     } else if (local !== "auto") {
       syncSttDevicePreference(local, true, adopt);
     }

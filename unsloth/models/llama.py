@@ -2,6 +2,7 @@
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
 from .._lora_init_seed import seed_default_lora_init
+from .._frame_block import in_one_block
 import torch
 import contextlib
 import math
@@ -83,6 +84,7 @@ from ._utils import (
     raise_if_expert_lora_shortfall,
 )
 from .loader_utils import (
+    _float8_tensor_lora_add,
     _resolved_revision,
     _checkpoint_config_kwargs,
     _checkpoint_tokenizer_dir,
@@ -493,12 +495,14 @@ def _keep_input_dtype(module) -> None:
         module.register_forward_hook(_cast_output_to_input_dtype)
 
 
-def _match_promoted_copies(model) -> None:
+def _match_promoted_copies(model, with_head = False) -> None:
     """Promoted float32 copies need an input cast that autocast hides; the fused losses decline a hooked lm_head."""
     get_output_head = getattr(model, "get_output_embeddings", None)
     output_head = get_output_head() if callable(get_output_head) else None
     for module in model.modules():
-        if not isinstance(module, ModulesToSaveWrapper) or module is output_head:
+        if not isinstance(module, ModulesToSaveWrapper):
+            continue
+        if module is output_head and not with_head:
             continue
         if not any(p.dtype == torch.float16 for p in module.original_module.parameters()):
             continue
@@ -4594,7 +4598,7 @@ class FastLlamaModel:
         if _prefetched and kwargs.get("force_download", False):
             kwargs["force_download"] = False
 
-        # Colab/Kaggle route the tokenizer to a special cache, so resolve the cache_dir it will actually use.
+        # Colab/Kaggle: only a tokenizer from another repo goes to the special cache.
         from ..tokenizer_utils import (
             IS_COLAB_ENVIRONMENT,
             IS_KAGGLE_ENVIRONMENT,
@@ -4605,7 +4609,8 @@ class FastLlamaModel:
             tokenizer_name if (isinstance(tokenizer_name, str) and tokenizer_name) else model_name
         )
         _tokenizer_cache_dir = kwargs.get("cache_dir")
-        if _tokenizer_cache_dir is None:
+        _tokenizer_beside_model = _tokenizer_repo == model_name and tokenizer_revision == revision
+        if _tokenizer_cache_dir is None and not _tokenizer_beside_model:
             if IS_COLAB_ENVIRONMENT:
                 _tokenizer_cache_dir = "huggingface_tokenizers_cache"
             elif IS_KAGGLE_ENVIRONMENT:
@@ -5245,6 +5250,9 @@ class FastLlamaModel:
                 load_vllm_kwargs.update(vllm_tensor_parallel_kwargs(allowed_args))
 
                 llm = load_vllm(**load_vllm_kwargs)
+                from ._vllm_stream import keep_vllm_on_its_stream
+
+                keep_vllm_on_its_stream(llm)
                 if os.environ.get("UNSLOTH_MEMORY_REPORT", "0") != "0":
                     from unsloth.utils.run_report import report_memory
                     report_memory("vLLM init", llm)
@@ -5301,8 +5309,8 @@ class FastLlamaModel:
         if tokenizer_name is None:
             tokenizer_name = _checkpoint_tokenizer_dir(model_name, kwargs, token, revision)
         _tokenizer_cache_kwargs = {}
-        if kwargs.get("cache_dir") is not None:
-            _tokenizer_cache_kwargs["cache_dir"] = kwargs["cache_dir"]
+        if kwargs.get("cache_dir") is not None or _tokenizer_beside_model:
+            _tokenizer_cache_kwargs["cache_dir"] = kwargs.get("cache_dir")
         tokenizer = load_correct_tokenizer(
             tokenizer_name = tokenizer_name,
             model_max_length = max_position_embeddings,
@@ -5571,9 +5579,11 @@ class FastLlamaModel:
             model._old_generate = model.generate
             unsloth_fast_generate.__doc__ = model._old_generate.__doc__
             model.generate = types.MethodType(
-                with_generation_blas(
-                    generate_with_decode_promote(
-                        unsloth_fast_generate, for_training = FastLlamaModel.for_training
+                in_one_block(
+                    with_generation_blas(
+                        generate_with_decode_promote(
+                            unsloth_fast_generate, for_training = FastLlamaModel.for_training
+                        )
                     )
                 ),
                 model,
@@ -6490,7 +6500,7 @@ class FastLlamaModel:
             # matmul_lora's rule: narrow FP8 layers train faster in the old order.
             add = module.__dict__.get("_unsloth_lora_add")
             if (
-                getattr(add, "__name__", None) == "_float8_tensor_lora_add"
+                getattr(add, "__func__", None) is _float8_tensor_lora_add
                 and module.in_features < _FP8_ADD_MIN_WIDTH
             ):
                 del module._unsloth_lora_add

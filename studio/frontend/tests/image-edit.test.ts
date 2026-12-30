@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readdirSync } from "node:fs";
 import test from "node:test";
 import * as zustand from "zustand";
 import * as conditioning from "../src/features/images/edit-conditioning.ts";
@@ -151,6 +152,8 @@ test("only models that can edit are offered, and a pick survives its load", () =
   assert.equal(editModels(null, [onDisk], [])[0].id, editModels(status, [onDisk], [])[0].id);
   assert.deepEqual(editModels(status, [], [hosted]).map(({ label }) => label), ["klein", "GPT Image"], "as the prompt bar names a loaded one");
   assert.deepEqual(editModels({ ...status, workflows: ["txt2img"] }, [], [{ ...hosted, remote: { workflows: ["txt2img"] } }]), []);
+  const layered = { family: "qwen-image-layered", workflows: ["edit"] };
+  assert.deepEqual(editModels({ ...status, ...layered }, [], [{ ...hosted, remote: layered }]), [], "its first layer is no edited picture");
 });
 
 test("an edit goes to the picked model at the picture's size, saved under the user's words", () => {
@@ -339,6 +342,15 @@ test("the loaded model edits, unless another one was picked while it was loaded"
 const offerStubs = Object.fromEntries(
   ["@hugeicons/core-free-icons", "@hugeicons/react", "react", "@/components/ui/button", "@/components/ui/dropdown-menu", "@/components/ui/info-hint", "@/features/hub/download-manager", "@/features/hub/stores/hf-token-store", "@/features/media-catalog/use-media-catalog", "@/features/media-catalog/use-starter-cards", "@/features/model-picker/components/model-selector/model-catalog", "@/hooks/use-host-class", "@/i18n", "@/lib/loaded-media-name", "@/lib/diffusion-pipeline-load-target", "../api", "../examples/fox-watercolor.webp", "../examples/fox.webp", "../lib/model-note", "./edit-offer.css", "react/jsx-runtime"].map((name) => [name, {}]),
 );
+
+test("an offered model says in one short line whether it fits, in every language", () => {
+  const offer = readSrc("features/images/edit-bar/edit-offer.tsx");
+  assert.match(offer, /className=\{refused \? "text-balance" : "min-w-0 truncate"\}/);
+  const locales = readdirSync(new URL("../src/i18n/locales/", import.meta.url));
+  const lines = locales.flatMap((file) => /fitsWithMemory: "(.*)"/.exec(readSrc(`i18n/locales/${file}`))?.[1] ?? []);
+  assert.ok(lines.length > 20 && lines.includes("Fits but a little slower"));
+  for (const line of lines) assert.ok(line.length <= 36, line);
+});
 
 test("other models are offered beside the listed ones, but not while one is arriving", () => {
   const { editOffers } = loadWithStubs<{

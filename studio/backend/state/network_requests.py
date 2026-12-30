@@ -23,6 +23,9 @@ def begin_request(
     account_id: str,
     host: str,
     kind: str = "website",
+    *,
+    thread_id: str = "",
+    user_message_id: str = "",
 ) -> tuple[str, dict]:
     request_id = secrets.token_urlsafe(16)
     slot = {
@@ -33,6 +36,8 @@ def begin_request(
         "account_id": account_id,
         "host": host,
         "kind": kind,
+        "thread_id": thread_id,
+        "user_message_id": user_message_id,
     }
     with _lock:
         _pending[request_id] = slot
@@ -83,12 +88,38 @@ def pending_question(
         return slot["host"], slot["kind"]
 
 
+def selected_in_chat(request_id: str, message_id: str, account_id: str) -> bool:
+    from core.inference.message_content import content_to_text
+    from core.inference.web_access_policy import selected_sites
+    from storage.studio_db import get_chat_message
+
+    with _lock:
+        slot = _pending.get(request_id)
+        if (
+            not slot
+            or slot["account_id"] != account_id
+            or slot["kind"] != "website"
+            or slot["user_message_id"] != message_id
+        ):
+            return False
+        thread, host = slot["thread_id"], slot["host"]
+    if not thread or not message_id:
+        return False
+    message = get_chat_message(thread, message_id)
+    if not message or message["role"] != "user":
+        return False
+    sites = selected_sites(content_to_text(message["content"]), message.get("metadata"))
+    return host.removeprefix("www.") in sites
+
+
 def resolve_request(
     request_id: str,
     decision: str,
     session_id: Optional[str],
     account_id: str,
     clicked: bool = False,
+    *,
+    require_click: bool = False,
 ) -> bool:
     with _lock:
         slot = _pending.get(request_id)
@@ -98,6 +129,8 @@ def resolve_request(
             or slot["session"] != (session_id or "")
             or slot["event"].is_set()
         ):
+            return False
+        if require_click and slot["thread_id"] and decision == "allow" and not clicked:
             return False
         slot["decision"] = decision
         slot["clicked"] = clicked

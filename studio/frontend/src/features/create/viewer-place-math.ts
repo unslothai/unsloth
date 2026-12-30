@@ -3,40 +3,28 @@
 
 import type { MediaViewerPlace } from "../../components/media-viewer-place.ts";
 
-type Box = Pick<DOMRect, "left" | "right" | "bottom" | "width">;
-
-const BESIDE = 704;
+const PHONE = 640;
+const NARROW = 704;
 const ARROW = 68;
 const RAIL_EDGE = 18;
 const RAIL_WIDTH = 80;
-const BAR_HEIGHT = 64;
+const BAR_MAX = 664;
+const BAR_BOTTOM = 16;
 
-export function viewerPlace(
-  page: Box,
-  dock: Box,
-  dockPad: number,
-  window: { width: number; height: number },
-  scale = 1,
-): MediaViewerPlace | null {
-  if (page.width < BESIDE * scale || window.width < 640) return null;
-  const shown = dock.width > 0;
-  const middle = shown
-    ? (dock.left + dock.right) / 2
-    : (page.left + page.right) / 2;
-  const width = shown ? dock.width : Math.min(820 * scale, page.width - 208 * scale);
-  const rail = window.width - page.right + RAIL_EDGE * scale;
-  const bottom = shown ? window.height - dock.bottom + dockPad : 16;
-  const meets = middle + width / 2 > window.width - rail - RAIL_WIDTH * scale;
+export function viewerPlace(width: number, scale = 1): MediaViewerPlace | null {
+  if (width < Math.max(PHONE, NARROW * scale)) {
+    return null;
+  }
+  const beside = (RAIL_EDGE + RAIL_WIDTH) * scale;
+  const bar = Math.min(BAR_MAX * scale, width - 2 * beside);
   return {
-    left: Math.round(ARROW * scale),
-    right: Math.round(rail + (RAIL_WIDTH + ARROW) * scale),
-    middle: Math.round(middle),
-    rail: Math.round(rail),
-    railBottom: meets ? Math.round(bottom + BAR_HEIGHT * scale) : 0,
+    side: Math.round(beside + ARROW * scale),
+    rail: Math.round(RAIL_EDGE * scale),
+    arrow: Math.round(beside),
     bar: {
-      left: Math.round(middle - width / 2),
-      width: Math.round(width),
-      bottom: Math.round(bottom),
+      left: Math.round((width - bar) / 2),
+      width: Math.round(bar),
+      bottom: Math.round(BAR_BOTTOM * scale),
     },
   };
 }

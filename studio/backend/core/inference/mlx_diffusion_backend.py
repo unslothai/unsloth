@@ -55,6 +55,7 @@ from core.inference import (
     hub_replay,
     mlx_diffusion_convert as convert,
 )
+from core.inference.mlx_diffusion_copies import link_from_another_copy
 from core.inference.mlx_diffusion_routing import mlx_capabilities
 from core.inference.diffusion_batched import SEED_MASK
 from loggers import get_logger
@@ -920,7 +921,7 @@ class MfluxRuntime:
         if not snapshot or getattr(model, "text_encoder", None) is None:
             return False
         path = Path(snapshot)
-        if not path.exists():
+        if not path.exists() and not link_from_another_copy(path):
             tmp = path.with_name(path.name + ".partial.safetensors")
             try:
                 mx.save_safetensors(str(tmp), dict(tree_flatten(model.text_encoder.parameters())))
@@ -1637,8 +1638,9 @@ class MlxDiffusionBackend:
         gpu_ids: Optional[list[int]] = None,
         gpu_ordinal: Optional[int] = None,
         allow_oversized_load: bool = False,
-        # Accepted and ignored: MLX has no Studio INT8 attention kernel.
+        # Accepted and ignored: MLX has no Studio INT8 attention kernel and merges no LoRA for speed.
         int8_attention: Optional[str] = None,
+        lora_fuse: Optional[str] = None,
         on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None,
         **_ignored: Any,
     ) -> dict[str, Any]:

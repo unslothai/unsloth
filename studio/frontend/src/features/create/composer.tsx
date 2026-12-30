@@ -27,19 +27,18 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import type { PromptKind } from "@/features/chat/api/prompts-api";
+import { useComposerTextFade } from "@/hooks/use-composer-text-fade";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 
 import { useCreateView } from "./create-store";
-import { SavePromptButton } from "./save-prompt";
 import "./create.css";
 
 export const COMPOSER_CARD =
   "create-composer unsloth-composer-surface @container/composer";
 export const COMPOSER_INPUT =
-  "create-prompt peer block min-h-[calc(42px*var(--ui-space-scale,1))] w-full resize-none overflow-y-auto rounded-none border-0 bg-transparent px-1.5 pt-[calc(5px*var(--ui-space-scale,1))] pb-[calc(11px*var(--ui-space-scale,1))] text-ui-16 font-[450] leading-[1.6] shadow-none md:text-ui-15 outline-none placeholder:text-muted-foreground/80 focus-visible:border-0 focus-visible:ring-0 field-sizing-content focus:!bg-transparent dark:bg-transparent dark:focus:!bg-transparent";
+  "create-prompt composer-text-fade peer block min-h-[calc(42px*var(--ui-space-scale,1))] w-full resize-none overflow-y-auto rounded-none border-0 bg-transparent px-1.5 pt-[calc(5px*var(--ui-space-scale,1))] pb-[calc(11px*var(--ui-space-scale,1))] text-ui-16 leading-[1.6] shadow-none md:text-ui-16 outline-none placeholder:text-muted-foreground/80 focus-visible:border-0 focus-visible:ring-0 field-sizing-content focus:!bg-transparent dark:bg-transparent dark:focus:!bg-transparent";
 export const COMPOSER_ROW =
   "flex min-w-0 items-center justify-end gap-1.5 pt-2 @max-[44rem]/composer:grid @max-[44rem]/composer:grid-cols-[minmax(0,max-content)_minmax(auto,1fr)_auto] @max-[25rem]/composer:gap-x-1";
 export const COMPOSER_RUN =
@@ -149,17 +148,15 @@ const SECOND_CLICK = 300;
 export function ComposerPrompt({
   pictures,
   hint,
-  save,
+  text = "",
   children,
 }: {
   pictures?: ReactNode;
   hint?: string;
-  save?: { text: string; kind: PromptKind };
+  text?: string;
   children: ReactNode;
 }) {
   const t = useT();
-  const text = save?.text ?? "";
-  const typed = Boolean(text.trim());
   const frame = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState<"rest" | "writing" | "tall">("rest");
   const [long, setLong] = useState(false);
@@ -217,6 +214,7 @@ export function ComposerPrompt({
     const pad = Number.parseFloat(style.paddingTop) + Number.parseFloat(style.paddingBottom);
     setLong(box.scrollHeight - pad > Number.parseFloat(style.lineHeight) * 2.5);
   }, [text]);
+  useComposerTextFade(frame, text);
   const runs = useCreateView((s) => s.runs.image + s.runs.video);
   const seenRuns = useRef(runs);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a run gives the picture its room back
@@ -249,14 +247,11 @@ export function ComposerPrompt({
         }}
       >
         <div className="relative min-w-0 flex-1">{children}</div>
-        {(hint || typed || tall) && (
+        {(hint || long || tall) && (
           <span
             // Keeps the prompt's focus, or the box shrinks away under the press.
             onMouseDown={(event) => event.preventDefault()}
-            className={cn(
-              "flex h-[calc(36px*var(--ui-space-scale,1))] shrink-0 items-center",
-              !(hint || long || tall) && "@max-[30rem]/composer:hidden",
-            )}
+            className="flex h-[calc(36px*var(--ui-space-scale,1))] shrink-0 items-center"
           >
             {hint && (
               <span className="grid w-8 place-items-center">
@@ -277,12 +272,6 @@ export function ComposerPrompt({
                 <WritingSizeIcon expanded={tall} />
               </TooltipIconButton>
             )}
-            {save && typed && (
-              <SavePromptButton
-                {...save}
-                className="create-pop -mt-1 @max-[30rem]/composer:hidden"
-              />
-            )}
           </span>
         )}
       </div>
@@ -296,7 +285,7 @@ export function ComposerSlot({
   onClick,
 }: { before: string; after?: string; onClick: () => void }) {
   return (
-    <div className="create-rise pointer-events-none invisible absolute inset-x-0 top-0 flex h-[calc(36px*var(--ui-space-scale,1))] min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap px-1.5 text-ui-16 text-muted-foreground/80 md:text-ui-15 peer-placeholder-shown:visible">
+    <div className="create-rise pointer-events-none invisible absolute inset-x-0 top-0 flex h-[calc(36px*var(--ui-space-scale,1))] min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap px-1.5 text-ui-16 text-muted-foreground/80 peer-placeholder-shown:visible">
       <span className="min-w-0 truncate">{before}</span>
       <button
         type="button"

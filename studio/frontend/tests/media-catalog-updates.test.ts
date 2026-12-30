@@ -205,5 +205,7 @@ test("every repository of a limited model carries its license limit into the dow
   assert.match(dialog, /const license = blocked \? null : licenseNoteFor\(repoId, currentMediaCatalog\(\)\);/);
   assert.match(dialog, /\{license && \(/);
   assert.match(readSrc("features/chat/create-image-download-dialog.tsx"), /repoId=\{pending\.repoId\}/);
-  assert.match(readSrc("features/images/edit-bar/edit-offer.tsx"), /<InfoHint>\{entry\.note\}<\/InfoHint>/);
+  const offer = readSrc("features/images/edit-bar/edit-offer.tsx");
+  assert.match(offer, /note: entry\.note,/);
+  assert.match(offer, /<InfoHint>\{note\}<\/InfoHint>/);
 });

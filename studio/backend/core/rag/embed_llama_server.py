@@ -39,7 +39,7 @@ from utils.process_lifetime import (
 )
 
 from . import config
-from utils.paths.path_utils import is_appledouble_metadata
+from utils.paths.path_utils import is_appledouble_metadata, names_own_place
 from utils.rocm_blas_env import strip_torch_blas_env
 from utils.rocm_pal_env import limit_llama_resource_cache, strip_copy_serialize_default
 
@@ -509,7 +509,7 @@ class LlamaServerBackend:
             paths = []
             for name in planned:
                 relative = PurePosixPath(name)
-                if relative.is_absolute() or ".." in relative.parts:
+                if names_own_place(name) or ".." in relative.parts:
                     return None
                 path = snapshot.joinpath(*relative.parts)
                 if not path.is_file():
@@ -706,6 +706,7 @@ class LlamaServerBackend:
                 LlamaCppBackend._emit_child_gpu_visibility(
                     env, ",".join(str(i) for i in _pinned), prefer_rocr = True
                 )
+                LlamaCppBackend._leave_out_old_cuda_cards(env, binary)
                 logger.info("pinning the embed server to arch-supported GPU(s) %s", _pinned)
         # Not else: a macOS CPU start still has to blank the devices.
         if not use_gpu:

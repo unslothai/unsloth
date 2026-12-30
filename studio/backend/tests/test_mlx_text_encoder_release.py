@@ -162,6 +162,47 @@ def test_release_writes_one_snapshot_and_restore_rebuilds_the_quantized_encoder(
     assert plain.text_encoder is not None
 
 
+def test_another_size_of_the_model_shares_the_encoder_file(monkeypatch, tmp_path):
+    from core.inference.mlx_diffusion_copies import copy_bytes, remove_copy
+
+    core = types.ModuleType("mlx.core")
+    core.synchronize = core.clear_cache = lambda: None
+    core.save_safetensors = lambda path, arrays: Path(path).write_bytes(b"x" * 64)
+    utils = types.ModuleType("mlx.utils")
+    utils.tree_flatten = lambda params: list(params.items())
+    mlx = types.ModuleType("mlx")
+    mlx.core, mlx.utils = core, utils
+    for name, mod in {"mlx": mlx, "mlx.core": core, "mlx.utils": utils}.items():
+        monkeypatch.setitem(sys.modules, name, mod)
+
+    encoder = tmp_path / "base" / "text_encoder"
+    encoder.mkdir(parents = True)
+
+    def released(
+        repo,
+        name,
+        bits = 8,
+    ):
+        copy = tmp_path / "mlx_diffusion" / repo / name
+        copy.mkdir(parents = True)
+        (copy / "text_encoder").symlink_to(encoder, target_is_directory = True)
+        path = Path(mb._te_snapshot_path(str(copy), bits))
+        model = types.SimpleNamespace(
+            text_encoder = types.SimpleNamespace(parameters = dict), _unsloth_te_snapshot = str(path)
+        )
+        assert mb.MfluxRuntime().release_text_encoder(model) is True
+        return path
+
+    q4 = released("unsloth--Z-Image-Turbo-GGUF@rev", "z-image-turbo-Q4_K_M-d8-bf16")
+    q8 = released("unsloth--Z-Image-Turbo-GGUF@rev", "z-image-turbo-Q8_0-d8-bf16")
+    other_bits = released("unsloth--Z-Image-Turbo-GGUF@rev", "z-image-turbo-Q6_K-d8-bf16", 4)
+    other_dtype = released("unsloth--Z-Image-Turbo-GGUF@rev", "z-image-turbo-Q5_K-d8-f16")
+    assert q8.samefile(q4)
+    assert not other_bits.samefile(q4) and not other_dtype.samefile(q4)
+    assert copy_bytes([q4.parent]) == 0 and copy_bytes([q4.parent, q8.parent]) == 64
+    assert remove_copy(q4.parent) and q8.read_bytes() == b"x" * 64
+
+
 def test_snapshot_path_follows_the_linked_base_revision(tmp_path):
     model_dir = tmp_path / "converted"
     model_dir.mkdir()

@@ -26,6 +26,7 @@ from ..device_type import (
 from ..bnb_availability import native_kernels_ready
 from ..fake_tensors import cpp_is_fake, dispatch_modes_active as _dispatch_stack
 from ..rocm_build import is_rocm_torch as _is_rocm_torch
+from ..torch_native_fallback import _DRIVER
 from .indexing import long_indexing
 from .input_rounding import apply_rounding_straight_through, shared_input_rounding
 from .fp8 import weight_dequant, fp8_linear, can_use_fp8_rowwise_gemv, fp8_rowwise_gemv
@@ -360,8 +361,26 @@ if importlib.util.find_spec("torchao") is not None:
                 f"Unsloth: `from torchao.quantization import Float8Tensor` failed on version={torchao.__version__}"
             )
         Float8Tensor = type(None)
+    try:
+        from torchao.utils import TorchAOBaseTensor
+    except Exception:
+        TorchAOBaseTensor = ()
+    from .torchao_int8 import fix_torchao_int8_float16
+
+    fix_torchao_int8_float16()
 else:
     Float8Tensor = type(None)
+    TorchAOBaseTensor = ()
+
+
+def _torchao_weight_without_transpose(weight):
+    """torchao weights (except Float8) must run through their layer: the fused kernels would transpose them."""
+    return (
+        type(weight)
+        is not torch.nn.Parameter  # fast exit: isinstance() is slow on this per-token path
+        and isinstance(weight, TorchAOBaseTensor)
+        and not isinstance(weight, Float8Tensor)
+    )
 
 
 def float8_block_linear(
@@ -588,9 +607,10 @@ def _has_packed_qweight(proj):
     base_layer = proj._modules.get("base_layer", proj)
     if is_llm_int8_linear(base_layer):
         return True
-    return _packed_base(base_layer) is None and not isinstance(
-        getattr(base_layer, "weight", None), torch_Tensor
-    )
+    if _packed_base(base_layer) is not None:
+        return False
+    weight = getattr(base_layer, "weight", None)
+    return not isinstance(weight, torch_Tensor) or _torchao_weight_without_transpose(weight)
 
 
 def _fp8_lora_state(base_layer, W):
@@ -2432,6 +2452,7 @@ def _fusable_bias(X, bias, N):
 # Compute capabilities where nf4_lora_rows_cuda.py without a LoRA was timed against bitsandbytes.
 _SHIM_ONE_LAUNCH = (75, 80, 86, 89, 120)
 _SHIM_MOST_ROWS = {}
+_SHIM_CARD = {}
 # Their dequantized weight wins at other sizes than on GeForce cards.
 _SHIM_T4 = set()
 _SHIM_A100 = set()
@@ -2446,7 +2467,8 @@ def shim_most_rows(X):
     if rows is None:
         try:
             major, minor = torch.cuda.get_device_capability(index)
-            rows = 256 if 10 * major + minor in _SHIM_ONE_LAUNCH else 16
+            card = _SHIM_CARD[index] = 10 * major + minor
+            rows = 256 if card in _SHIM_ONE_LAUNCH else 16
             if major == 7:
                 _SHIM_T4.add(index)
             elif (major, minor) == (8, 0):
@@ -2455,6 +2477,22 @@ def shim_most_rows(X):
             rows = 16
         _SHIM_MOST_ROWS[index] = rows
     return rows
+
+
+def _one_launch_first(X, quant_state):
+    """Do 2 to 4 rows skip _gemv_rows? Always where Triton only runs with the helper in Python: its launches cost more."""
+    if not _SHIM_ROWS or type(quant_state) is list or shim_most_rows(X) < 256:
+        return False
+    if getattr(_DRIVER.get("helper"), "IN_USE", False):
+        return True
+    card, rows = _SHIM_CARD.get(X.device.index), X.shape[0]
+    # T4, RTX 5060 Ti, RTX 5090: few rows keep the largest layers in _gemv_rows (5090, recorded steps: 1024 x 4096 takes 4.9 us there, 5.2 us in the one launch).
+    if card in (75, 120):
+        N, K = quant_state.shape
+        if rows == 2:
+            return min(N, K) < 4096 and not (card == 120 and K >= 4096 and N * K <= 1 << 22)
+        return not (card == 120 and rows == 3 and K == 4096 and N >= 3 * K)
+    return card == 86
 
 
 def _one_launch_rows(
@@ -3142,10 +3180,13 @@ def fast_linear_forward(
         # The 4bit gemv kernels are fp16/bf16 only.
         out = fast_gemv(X, W, W_quant, out = out)
     elif (
-        2 <= bsz <= _GEMV_MAX_ROWS
-        and _USE_NF4_KERNELS
-        and _TRITON_GEMV_EAGER
-        and _quant_state_dtype(W_quant) != torch_float32
+        (
+            few_rows := 2 <= bsz <= _GEMV_MAX_ROWS
+            and _USE_NF4_KERNELS
+            and _TRITON_GEMV_EAGER
+            and _quant_state_dtype(W_quant) != torch_float32
+        )
+        and not _one_launch_first(X, W_quant)
         and (rows := _gemv_rows(X, W, W_quant, out)) is not None
     ):
         out = rows
@@ -3159,6 +3200,14 @@ def fast_linear_forward(
         and (rows := _shim_one_launch(X.view(bsz, in_dim), W, W_quant, bias, out)) is not None
     ):
         out, bias = rows, None
+    elif (
+        # Gemv after the one launch declined (fp4, bf16 on a T4, another autocast).
+        few_rows
+        and not unpack
+        and _SHIM_ROWS
+        and (rows := _gemv_rows(X, W, W_quant, out)) is not None
+    ):
+        out = rows
     elif (
         # The bitsandbytes stand-in, only where bitsandbytes would run its fused gemm_4bit (T4 fp16).
         _SHIM_ROWS

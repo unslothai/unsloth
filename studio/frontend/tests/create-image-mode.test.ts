@@ -22,6 +22,8 @@ const {
   deviceModelChoices,
   imageModelChoices,
   imageQuantRows,
+  quantPartsKey,
+  quantsToPlan,
   namesModel,
   splitDownloaded,
   withLocalCreateImage,
@@ -507,7 +509,7 @@ test("without an image model, Create image swaps the panel for the model picker"
   assert.doesNotMatch(picker, /<div className="create-image-picker">/);
   assert.match(
     picker,
-    /curatedRowLabelFor\(id, catalog, host, denseQuantSchemes, slowRows\)/,
+    /curatedRowLabelFor\(id, catalog, host, denseQuantSchemes, slowRows, mediaOffers\)/,
   );
   assert.match(picker, /bg-format-gguf/);
   assert.match(picker, /formatCompact\(choice\.totalParams\)/);
@@ -546,6 +548,17 @@ test("a GGUF row expands to every quantization, the repo default marked", () => 
     ],
   );
   assert.deepEqual(imageQuantRows([], "Q4_K_M"), []);
+});
+
+test("the size of a quantization includes its text encoder and VAE, asked once for each set of them", () => {
+  const v = (quant: string, key?: string) => ({ filename: `m-${quant}.gguf`, quant, size_bytes: 4, dependency_key: key });
+  const plans = (rows: ReturnType<typeof imageQuantRows>) => quantsToPlan(rows).map((r) => r.quant);
+  const keyed = imageQuantRows([v("Q2_K", "a"), v("Q4_K_M", "a"), v("Q8_0", "b")], "Q4_K_M");
+  assert.deepEqual(plans(keyed), ["Q2_K", "Q8_0"]);
+  assert.equal(quantPartsKey(keyed[0]), quantPartsKey(keyed[1]));
+  const plain = imageQuantRows([v("Q2_K"), v("Q4_K_M")], "Q4_K_M");
+  assert.deepEqual(plans(plain), ["Q4_K_M"]);
+  assert.notEqual(quantPartsKey(plain[0]), quantPartsKey(plain[1]));
 });
 
 test("the image picker uses the inventory cache and distinguishes on-device files from loaded models", () => {
@@ -769,7 +782,7 @@ test("an incomplete plan cannot defer a load even after staging every listed fil
   }
   const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
   assert.match(dialog, /void loadPick\(pending, plan\.plan, undefined, pickToast\.take\(preparing\.current\)\)/);
-  assert.match(dialog, /staged\.current = \{\s*pick: pending,\s*plan: choice\.plan,/);
+  assert.match(dialog, /staged\.current = \{\s*pick: taken,\s*plan: choice\.plan,/);
 });
 
 test("a local Create image turn offers the swap-aware native tool with the picked generator, unforced", () => {
@@ -796,12 +809,12 @@ test("a local Create image turn offers the swap-aware native tool with the picke
     adapter,
     /if \(createImageOn && !isExternalRequest && localCreateImageSwapAllowed\(\)\) \{\s*createImageGenerator = await createImageGeneratorForTurn\(\);[\s\S]{0,260}?else if \(!createImageGenerator\)/,
   );
-  assert.match(adapter, /if \(createImageGenerator\) \{\s*requestPayload = withLocalCreateImage\(requestPayload, createImageGenerator, useCreateImageStore\.getState\(\)\.askBeforePaid\);/);
+  assert.match(adapter, /if \(createImageGenerator\) \{[\s\S]{0,250}?requestPayload = withLocalCreateImage\(requestPayload, createImageGenerator, askBeforePaid, build\);/);
   const ready = readSrc("features/chat/create-image-ready.ts");
   assert.match(ready, /return isAccountOwner\(\) && getFullAccessAllowed\(\);/);
   assert.match(ready, /useCreateImageStore\.getState\(\)\.setGenerator\(resident\);\s*return resident;/);
   const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
-  assert.match(dialog, /useCreateImageStore\.getState\(\)\.setGenerator\(generatorName\(pick\.repoId, pick\.filename\)\);/);
+  assert.match(dialog, /\.setGenerator\(generatorName\(pick\.repoId, pick\.filename\), null, pick\.fullModel \? "full"/);
   assert.match(
     readSrc("features/chat/create-image-model-picker.tsx"),
     /useCreateImageConfirmStore\.setState\(\{ latest: pick \}\);\s*useCreateImageStore\.getState\(\)\.setGenerator\(generatorName\(loaded\.repoId, pick\.filename \?\? loaded\.filename\)\);/,
@@ -843,4 +856,23 @@ test("Create image is one global switch, synced across windows like the image mo
     readSrc("features/chat/api/chat-adapter.ts"),
     /localMediaToolsForTurn\(\{\s*\.\.\.state,\s*createImageEnabled: useCreateImageStore\.getState\(\)\.enabled,\s*\}\)/,
   );
+});
+
+test("a send names the build that was chosen, until another generator is", async () => {
+  const { useCreateImageStore } = await import("../src/features/chat/stores/create-image-store.ts");
+  const { setGenerator } = useCreateImageStore.getState();
+  const build = () => useCreateImageStore.getState().generatorBuild ?? null;
+  setGenerator("org/m", null, "full");
+  setGenerator("org/m");
+  assert.equal(build(), "full");
+  setGenerator("org/m", null, null);
+  assert.equal(build(), null);
+  setGenerator("org/m", null, "full");
+  setGenerator("org/other");
+  assert.equal(build(), null);
+  setGenerator(null);
+
+  const payload: Parameters<typeof withLocalCreateImage>[0] = { enable_tools: true, enabled_tools: ["generate_image"] };
+  assert.equal(withLocalCreateImage(payload, "org/m", true, "sd_cpp").image_generator_build, "sd_cpp");
+  assert.equal("image_generator_build" in withLocalCreateImage(payload, "org/m"), false);
 });

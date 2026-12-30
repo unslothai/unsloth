@@ -187,6 +187,18 @@ function images() {
   };
 }
 
+test("Images: Ideogram 4.6 restores Match Image 1, not a custom size with the same dimensions", () => {
+  const { form, restore } = images();
+  form.recipeWorkflowTab = () => "edit";
+  form.externalModelId = null;
+  form.sizeLimits = { maxSide: 6272, maxPixels: 4096 ** 2 };
+  const edit = { ...image, model: "ideogram-ai/Ideogram-4.6-dev", workflow: "edit", width: 768, height: 432 };
+  restore({ ...edit, edit_match_source: true });
+  assert.equal(form.editSizing, "source");
+  restore(edit);
+  assert.equal(form.editSizing, "custom");
+});
+
 const RESTORED = { steps: 12, guidance: 5 };
 
 test("Images: loading the restored picture's model keeps its steps and guidance", async () => {
@@ -547,6 +559,7 @@ function video() {
     modelSeeded: { current: true },
     familySeeded: { current: true },
     resolutionChosen: { current: true },
+    durationChosen: { current: false },
     resolutionIntentRef: { current: [832, 480] },
     prevFamilyRef: { current: null },
     prevFpsRef: { current: 24 },
@@ -688,6 +701,22 @@ test("Video: any other model, and a second pick, still get their own defaults", 
   assert.deepEqual(values(), { steps: 50, guidance: 5, frames: 81, fps: 16 });
 });
 
+test("Video: a length the user chose outlives a change of the model family, an untouched one does not", () => {
+  for (const chosen of [true, false]) {
+    const { form, land, values } = video();
+    land("ltx", LTX);
+    assert.equal(values().frames, 121);
+    Object.assign(form, { durationIntentSeconds: 2, numFrames: 49, durationChosen: { current: chosen } });
+    form.familySeeded = { current: false };
+    land("wan", WAN);
+    assert.equal(values().frames, chosen ? 33 : 81);
+    form.familySeeded = { current: false };
+    land("ltx", LTX);
+    assert.equal(values().frames, chosen ? 49 : 121);
+  }
+  assert.match(readSrc("features/video/video-page.tsx"), /durationChosen\.current = true;\s*setDurationIntentSeconds\(frames \/ fps\);/);
+});
+
 test("Video: a restored clip's precision is sent for its own model and no other", () => {
   const { form, restore, loadOptions, loaded } = video();
   restore({ ...clip, transformer_quant: "int8", text_encoder_quant: "fp8" });
@@ -695,6 +724,42 @@ test("Video: a restored clip's precision is sent for its own model and no other"
   assert.deepEqual(sent(loadOptions("Lightricks/ltx", { kind: "pipeline" })), [undefined, undefined]);
   loaded({ repo_id: "Lightricks/ltx" });
   assert.deepEqual([form.transformerQuant, form.textEncoderQuant], ["auto", "auto"]);
+});
+
+test("Video: a GGUF from an MP4 keeps its recipe when picking the same file, including in distilled/", () => {
+  const model = "unsloth/LTX-2.5-GGUF";
+  const gguf_filename = "ltx-2.5-22b-distilled-UD-Q4_K_XL";
+  const saved = { ...clip, model, model_kind: "gguf", gguf_filename, text_encoder_quant: "int8" };
+  for (const folder of ["", "distilled/"]) {
+    const filename = folder + gguf_filename + ".gguf";
+    const resident = { loaded: true, repo_id: model, model_kind: "gguf", gguf_filename: filename };
+    assert.equal(recipes.recipeModelToReload(saved, resident), null);
+    const { restore, pick, values, loadOptions, land } = video();
+    restore(saved);
+    pick(model + "/" + filename);
+    assert.equal(values().steps, saved.steps);
+    assert.equal(values().guidance, saved.guidance);
+    assert.equal(loadOptions(model, { kind: "gguf", filename }).text_encoder_quant, "int8");
+    land(model, LTX);
+    assert.equal(values().steps, saved.steps);
+    assert.equal(values().guidance, saved.guidance);
+    assert.match(recipes.recipeModelReloadNote(saved, "clip"), /UD-Q4_K_XL\.gguf is not loaded/);
+    assert.equal(recipes.recipeModelToReload(saved, { ...resident, gguf_filename: "other.gguf" }), model);
+    assert.equal(recipes.pickRunsRecipe(saved, model + "/other.gguf"), false);
+    assert.equal(recipes.pickRunsRecipe(saved, model + "-other/" + filename), false);
+    assert.equal(recipes.pickRunsRecipe(saved, "other/repo/" + filename), false);
+    assert.equal(recipes.pickRunsRecipe({ ...saved, gguf_filename: filename }, model + "/other/" + filename), false);
+  }
+});
+
+test("Video: a safetensors file from an MP4 is found in its folder, an ending is never invented for it", () => {
+  const model = "org/video-files";
+  const saved = { model, model_kind: "single_file", gguf_filename: "wan_fp8.safetensors" };
+  assert.equal(recipes.pickRunsRecipe(saved, `${model}/split_files/wan_fp8.safetensors`), true);
+  assert.equal(recipes.pickRunsRecipe(saved, `${model}/split_files/other.safetensors`), false);
+  const resident = { loaded: true, repo_id: model, model_kind: "single_file" };
+  assert.equal(recipes.recipeModelToReload(saved, { ...resident, gguf_filename: "split_files/wan_fp8.safetensors" }), null);
+  assert.equal(recipes.recipeModelToReload(saved, { ...resident, gguf_filename: "split_files/other.safetensors" }), model);
 });
 
 test("Video: a failed load of another model keeps the restored precision", () => {

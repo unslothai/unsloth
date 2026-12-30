@@ -170,3 +170,12 @@ def test_a_failed_decode_is_not_cached():
         view[0]
     assert view[0] == {"a": 1} and view[0] == {"a": 1}
     assert calls["n"] == 2
+
+
+def test_the_check_carries_the_grpo_warning(monkeypatch):
+    rows = [
+        {"question": f"q{i}?", "sentence": f"fact number {i}", "label": i % 2} for i in range(4)
+    ]
+    assert "'sentence'" in _check(monkeypatch, Dataset.from_list(rows)).grpo_warning
+    plain = [{"question": "q", "answer": "a"}]
+    assert _check(monkeypatch, Dataset.from_list(plain)).grpo_warning is None

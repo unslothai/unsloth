@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import faulthandler
+import gc
 import logging
 import os
 import pickle
@@ -366,6 +367,7 @@ def _serve() -> None:
         answers.flush()
 
     limit(_IDLE_SECONDS)
+    gc.disable()  # a tenth of the import's time
     with contextlib.suppress(ImportError):  # reported by the first call, as without a reader
         import pymupdf
 
@@ -386,6 +388,7 @@ def _serve() -> None:
             return load_page(self, page_id)
 
         pymupdf.Document.load_page = load_and_report
+    gc.enable()
     send(pickle.dumps((_READY, os.getpid())))
     while True:
         limit(_IDLE_SECONDS)

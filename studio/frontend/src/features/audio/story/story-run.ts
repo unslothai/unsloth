@@ -4,7 +4,9 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
+import { getAuthSessionEpoch } from "@/features/auth";
 import { guardedLocalStorage } from "@/features/characters/guarded-storage";
+import { settleEach } from "@/lib/settle-each";
 import { deleteAudioClip, fetchAudioBlob, runAudio } from "../api";
 import { joinClips } from "../records/sound-tools-api";
 import type { VoiceCard } from "../records/voice-cards";
@@ -212,6 +214,11 @@ async function work(job: StoryJob, mine: number, without: boolean) {
         } catch (error) {
           problem = error;
           if (mine !== turn) return;
+          // Refused: another model is loaded, and the page may name it before a retry.
+          if ((error as { status?: number }).status === 409) {
+            set({ phase: "stopped", now: null, error: message(error), ready: countReady(job), ...pauseClock() });
+            return;
+          }
         }
       }
       if (mine !== turn) return;
@@ -249,7 +256,12 @@ function forgetParts() {
   const { made } = get();
   const parts = Object.entries(made);
   set({ made: Object.fromEntries(parts.filter(([key]) => !ours.has(key))) });
-  for (const [key, id] of parts) if (ours.has(key)) void deleteAudioClip(id).catch(() => undefined);
+  const mine = parts.filter(([key]) => ours.has(key));
+  const epoch = getAuthSessionEpoch();
+  // Another account may have signed in while a part waited.
+  void settleEach(mine, async ([, id]) => {
+    if (getAuthSessionEpoch() === epoch) await deleteAudioClip(id);
+  });
   ours = new Set();
 }
 

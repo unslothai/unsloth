@@ -15,6 +15,7 @@ import { revealCachedModel } from "@/features/chat";
 import {
   DeleteConfirmDialog,
   DeleteImpactSummary,
+  ForeignFilesNote,
   LocalDeletePlanSummary,
   UpdateConfirmDialog,
   deleteConfirmGate,
@@ -89,6 +90,7 @@ interface ModelRowMenuDelete {
   impact?: { repoId: string; variant?: string | null; cachePath?: string | null };
   /** A model outside the Hugging Face cache: the dialog says which files go and which stay. */
   local?: { path: string; id?: string };
+  trainedPath?: string;
   successMessage: string;
   disabled?: boolean;
   /** `together`: the dependents the dialog listed; pass them on to `deleteCachedModel`. */
@@ -143,6 +145,10 @@ export function ModelRowMenu({
   );
   const localPlan = useLocalDeletePlan(deleteOpen, del?.local?.path, del?.local?.id);
   const [updateOpen, setUpdateOpen] = useState(false);
+  const [asked, setAsked] = useState({ del: false, update: false });
+  if ((deleteOpen && !asked.del) || (updateOpen && !asked.update)) {
+    setAsked({ del: asked.del || deleteOpen, update: asked.update || updateOpen });
+  }
 
   const onUpdatedRef = useRef(update?.onUpdated);
   useEffect(() => {
@@ -395,7 +401,7 @@ export function ModelRowMenu({
         </DropdownMenuContent>
       </DropdownMenu>
 
-      {del && (
+      {del && asked.del && (
         <DeleteConfirmDialog
           open={deleteOpen}
           onOpenChange={(nextOpen) => {
@@ -408,6 +414,7 @@ export function ModelRowMenu({
               {del.description}
               <DeleteImpactSummary impact={deleteImpact} />
               <LocalDeletePlanSummary {...localPlan} />
+              <ForeignFilesNote path={deleteOpen ? del.trainedPath : null} />
             </>
           }
           deleting={deleting}
@@ -417,7 +424,7 @@ export function ModelRowMenu({
         />
       )}
 
-      {update && (
+      {update && asked.update && (
         <UpdateConfirmDialog
           open={updateOpen}
           onOpenChange={setUpdateOpen}

@@ -56,6 +56,7 @@ INT8_LORA_STATS = {
     "fwd_16bit": 0,
     "dgrad_16bit": 0,
     "quantize": 0,
+    "quantize_streamed": 0,
     "x_quant": 0,
     "x_quant_shared": 0,
     "x_quant_kernel": 0,
@@ -782,16 +783,20 @@ def _device_ctx(t):
     return torch.cuda.device(t.device) if _MULTI_GPU else contextlib.nullcontext()
 
 
-def quantize_rotated_rows(x: torch.Tensor):
-    """x [M, K], K % 128 == 0 -> (int8 codes of x @ H / sqrt(128) [M, K], fp32 per-row scales [M])."""
+def quantize_rotated_rows(x: torch.Tensor, out = None):
+    """x [M, K], K % 128 == 0 -> (int8 codes of x @ H / sqrt(128) [M, K], fp32 per-row scales [M]), in `out` if given."""
     M, K = x.shape
     if x.stride(1) != 1:
         x = x.contiguous()
     if _arch(x.device).cublas and not _ROCM:
         # ROCm keeps the Triton kernel: its fp32 accumulation does not round rotated bf16 values before quantizing.
-        return _quantize_rotated_rows_cublas(x)
-    q = torch.empty((M, K), device = x.device, dtype = torch.int8)
-    s = torch.empty((M,), device = x.device, dtype = torch.float32)
+        codes = _quantize_rotated_rows_cublas(x)
+        return codes if out is None else tuple(o.copy_(c) for o, c in zip(out, codes))
+    if out is None:
+        q = torch.empty((M, K), device = x.device, dtype = torch.int8)
+        s = torch.empty((M,), device = x.device, dtype = torch.float32)
+    else:
+        q, s = out
     h = _hadamard_pm1(x.device, x.dtype)
     width = _one_pass_block(K)
     if width is not None and _arch(x.device).rotq_one_pass:
@@ -1707,8 +1712,8 @@ def _device_refusal(device) -> Optional[str]:
     return f"{cls} ({device}): {gate.reason}" if gate.status == "refused" else None
 
 
-def eligible_base(module) -> Optional[str]:
-    why = _fp8.eligible_base(module)
+def eligible_base(module, streamed = False) -> Optional[str]:
+    why = _fp8.eligible_base(module, streamed)
     if why is not None:
         return why
     weight = getattr(module, "weight", None)
@@ -1773,6 +1778,166 @@ def attach_int8_lora_base(module, offload: Optional[bool] = None) -> Int8LoRABas
         offload = offload_supported()
     if offload:
         state.offload(module)
+    return state
+
+
+_STREAM_ROWS = 128
+_STREAM_SCRATCH = {}  # shared scratch: safe only while every user runs on the compute stream
+
+
+def _stream_scratch(device, rows, cols):
+    q, s = _STREAM_SCRATCH.get(device, (None, None))
+    if q is None or q.numel() < _STREAM_ROWS * cols:
+        q = torch.empty(_STREAM_ROWS * cols, dtype = torch.int8, device = device)
+    if s is None or s.numel() < rows:
+        s = torch.empty(rows, dtype = torch.float32, device = device)
+    _STREAM_SCRATCH[device] = q, s
+    return q, s
+
+
+def _codes_in_place(weight):
+    N, K = weight.shape
+    raw = weight.view(torch.int8).view(-1)
+    first, scales = _stream_scratch(weight.device, N, K)
+    row = min(N, _STREAM_ROWS)
+    quantize_rotated_rows(weight[:row], (first[: row * K].view(row, K), scales[:row]))
+    raw[: row * K].copy_(first[: row * K])
+    while row < N:
+        # Codes of rows [row, end) end at byte end * K <= 2 * row * K, where these rows' weights begin.
+        end = min(2 * row, N)
+        out = raw[row * K : end * K].view(end - row, K), scales[row:end]
+        quantize_rotated_rows(weight[row:end], out)
+        row = end
+    ws = raw[N * K : N * K + 4 * N].view(torch.float32)
+    ws.copy_(scales[:N])
+    return raw[: N * K].view(N, K), ws
+
+
+class Int8StreamedBaseState(Int8LoRABaseState):
+    """Codes take the 16-bit copy's place on the card; while the layer is there, the weight is the host master."""
+
+    _unsloth_int8_streamed = True
+
+    def __init__(self, module, device):
+        self.dtype, self.device = module.weight.dtype, torch.device(device)
+        self.shape = (module.out_features, module.in_features)
+        self.w8 = self.w8t = self.w_inv = self.w_inv_fwd = self.w_inv_dgrad = self.unit_scale = None
+        self.scaling, self.quantizations = "int8_rotated", 0
+        with torch.inference_mode(False):
+            self.wq = torch.empty(0, dtype = torch.int8, device = self.device)
+            self.ws = torch.empty(0, dtype = torch.float32, device = self.device)
+        self._gone = (self.wq.data, self.ws.data)
+        self.wqt = None
+        self.place = None
+        self.ready = False
+
+    @property
+    def offloaded(self):
+        return self.place is not None
+
+    @property
+    def _key(self):
+        return None
+
+    @_key.setter
+    def _key(self, _):
+        self.ready = False
+
+    def arrived(self, weight, host):
+        place = weight.data
+        if place.data_ptr() == host.data_ptr():
+            return False  # never write over the master
+        try:
+            self.wq.data, self.ws.data = _codes_in_place(place)
+        except out_of_memory_errors():
+            place.copy_(host)
+            self.wq.data, self.ws.data = self._gone
+            return False
+        self.place, weight.data, self.ready = place, host, True
+        self.quantizations += 1
+        return True
+
+    def left(self):
+        self.ready, self.place = False, None
+        self.wq.data, self.ws.data = self._gone
+
+    def refresh(self, weight):
+        if self.place is None or self.ready or _compiling():
+            return self
+        with torch.inference_mode(False), torch.no_grad():
+            place, host = self.place, weight.data
+            place.copy_(host)
+            weight.data = place
+            self.place = None
+            self.arrived(weight, host)
+        return self
+
+    def offload(self, module):
+        return False
+
+    def restore(self, module):
+        if self.place is None:
+            return False
+        with torch.inference_mode(False), torch.no_grad():
+            place = self.place
+            place.copy_(module.weight.data)
+            module.weight.data = place
+        self.left()
+        return True
+
+    def _use_fp8(self, X):
+        return self.ready and X.dtype in (torch.bfloat16, torch.float16)
+
+    def resident_bytes(self, module = None):
+        return {"fp8": 0, "int8": 0, "master_device": 0, "master_host": 0}
+
+
+class StreamedCodes:
+    def __init__(
+        self,
+        bases,
+        swapper = None,
+        index = None,
+    ):
+        self.bases = [(module, module.__dict__["_unsloth_fp8_lora"]) for module in bases]
+        self.swapper = (lambda: None) if swapper is None else weakref.ref(swapper)
+        self.index = index
+        for _, state in self.bases:
+            _stream_scratch(state.device, *state.shape)
+
+    def arrived(self):
+        swapper, made = self.swapper(), 0
+        if swapper is None:
+            return
+        with torch.inference_mode(False), torch.no_grad():
+            for module, state in self.bases:
+                if state.place is not None or module.__dict__.get("_unsloth_fp8_lora") is not state:
+                    continue
+                host = swapper.host_copy(self.index, module.weight)
+                made += host is not None and state.arrived(module.weight, host)
+        if made:
+            _count("quantize_streamed")
+
+    def left(self):
+        for _, state in self.bases:
+            state.left()
+
+
+def attach_int8_streamed_base(module, device) -> Int8StreamedBaseState:
+    import types
+
+    state = module.__dict__.get("_unsloth_fp8_lora")
+    if state is not None:
+        return state
+    state = Int8StreamedBaseState(module, device)
+    _warm_activation_consts(state.device, module.in_features)
+    _fp8.keep_rounding_forward(module, state)
+    module.__dict__["_unsloth_fp8_lora"] = state
+    module.forward = types.MethodType(_int8_base_forward, module)
+    module._apply = types.MethodType(_fp8_base_apply, module)
+    module.__dict__["_unsloth_fp8_lora_load_hook"] = module.register_load_state_dict_post_hook(
+        _fp8_requantize_after_load
+    )
     return state
 
 

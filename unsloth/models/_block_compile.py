@@ -5557,6 +5557,9 @@ def _module_sliding_window(module):
     # Cohere 2 sets None on its full layers; Mistral and Phi-3 keep the window on the config only.
     if window is None and (slides or not hasattr(module, "sliding_window")):
         types = _config_get(config, "layer_types")
+        # Keep before the layer_idx read: it guards per layer, so no two layers would share a graph.
+        if isinstance(types, (list, tuple)) and not any("sliding" in str(t) for t in types):
+            return None
         index = getattr(module, "layer_idx", None)
         if _config_get(config, "use_sliding_window") is False or (
             isinstance(types, (list, tuple))
@@ -6348,6 +6351,63 @@ def _tag_efficient_backward_cache():
     set_torch_config(config, "cache_key_tag", value)
     sync_compile_cache_tag_to_workers()
     return True
+
+
+def _attention_switches():
+    """Graph guards and torch's stored-graph key ignore attention switches: math runs were served flash graphs."""
+    return _sdpa_state()[2:]
+
+
+_ATTENTION_CACHE_TAG = "unsloth/attention-"
+_TAGGED_SWITCHES = [None]
+
+
+def _tag_attention_switches(switches):
+    _TAGGED_SWITCHES[0] = switches
+    config = getattr(torch.compiler, "config", None)
+    if config is None or not isinstance(getattr(config, "cache_key_tag", None), str):
+        return
+    old = [t for t in config.cache_key_tag.split(",") if t]
+    tags = [t for t in old if not t.startswith(_ATTENTION_CACHE_TAG)]
+    *enabled, order = switches
+    default = getattr(sys.modules.get(_DISPATCH_MODULE), "_DEFAULT_SDP_ORDER", None)
+    if not all(enabled) or (default is not None and order != tuple(default)):
+        text = "".join(str(int(on)) for on in enabled) + "-" + "".join(str(int(b)) for b in order)
+        tags.append(_ATTENTION_CACHE_TAG + text)
+    if tags == old:
+        return
+    value = ",".join(tags)
+    # The compile workers read it from there.
+    os.environ["TORCH_COMPILE_CACHE_KEY_TAG"] = value
+    try:
+        from ..kernels.triton_launch import set_torch_config
+    except Exception:
+        config.cache_key_tag = value
+        return
+    # Every thread: a reentrant checkpoint compiles on autograd's device thread.
+    set_torch_config(config, "cache_key_tag", value)
+
+
+@contextlib.contextmanager
+def _attention_switched_to(switches):
+    """A checkpoint recompute runs after the caller's sdpa_kernel scope: it gets the switches of its forward."""
+    before = _attention_switches()
+    _set_attention_switches(switches)
+    try:
+        yield
+    finally:
+        _set_attention_switches(before)
+
+
+def _set_attention_switches(switches):
+    cuda = torch.backends.cuda
+    flash, cudnn, efficient, math_, order = switches
+    cuda.enable_flash_sdp(flash)
+    cuda.enable_cudnn_sdp(cudnn)
+    cuda.enable_mem_efficient_sdp(efficient)
+    cuda.enable_math_sdp(math_)
+    if order and hasattr(torch._C, "_set_sdp_priority_order"):
+        torch._C._set_sdp_priority_order(list(order))
 
 
 def _sdpa_alignment_without_guard():
@@ -7155,6 +7215,20 @@ def _wrap(
     limit_seen = [0]
     kv_unread = [False]  # the running call's K/V are thrown away: no copy out of the graph pool
     keep_order = [False]
+    compiled_for = [None]
+    switched = {}
+
+    def region_for(switches):
+        """A graph does not notice other switches: they get their own region, or run eager before torch 2.13."""
+        if switches not in switched:
+            switched[switches] = isolate and torch.compile(
+                original,
+                fullgraph = False,
+                dynamic = None,
+                options = {**compile_options, "triton.cudagraphs": False},
+                **isolate,
+            )
+        return switched[switches]
 
     def count_shapes_for_this_run():
         """The cap binds one run; shapes of earlier runs stay known while their pool lives."""
@@ -7182,6 +7256,11 @@ def _wrap(
             keep_order[0] = True
         elif keep_order[0] and torch._C._current_graph_task_id() != -1:
             keep_order[0] = False
+        switches = now = _attention_switches()
+        if torch._C._current_graph_task_id() == -1:
+            self.__dict__["_unsloth_attention_switches"] = now
+        else:
+            switches = self.__dict__.get("_unsloth_attention_switches", now)
         held = _kept_backward_manager(hidden_states)
         if held is not None:
             held.running_forwards_with_pending_backwards = True
@@ -7193,8 +7272,11 @@ def _wrap(
                 _call_recompile_limit(cls, kinds, may_split, limit_seen),
                 _oldest_graph_first() if keep_order[0] else contextlib.nullcontext(),
                 _stance_at_limit() if cls.__name__ in _FULL_BLOCKS else contextlib.nullcontext(),
+                _attention_switched_to(switches) if switches != now else contextlib.nullcontext(),
             ):
-                out = _run(self, hidden_states, args, kwargs, mode)
+                if switches != _TAGGED_SWITCHES[0]:
+                    _tag_attention_switches(switches)
+                out = _run(self, hidden_states, args, kwargs, mode, switches)
         finally:
             if flag is not None:
                 flag[0].store_full_length_kv, kv_unread[0] = not flag[1], False
@@ -7207,7 +7289,7 @@ def _wrap(
             shared[0].update(shared[1])
         return out
 
-    def _run(self, hidden_states, args, kwargs, mode):
+    def _run(self, hidden_states, args, kwargs, mode, switches):
         previous = inline_flag[0]
         inline_flag[0] = True
         _IN_BLOCK[0] = mode
@@ -7240,6 +7322,15 @@ def _wrap(
                     return original(self, hidden_states, *args, **kwargs)
                 if _set_lru_cache is None and _second_forward_runs_stock(self):
                     # Its small compiled functions have the same fault: run them eager too.
+                    ran_stock[0] = True
+                    with torch.compiler.set_stance("force_eager"):
+                        return original(self, hidden_states, *args, **kwargs)
+                if compiled_for[0] is None:
+                    compiled_for[0] = switches
+                if switches != compiled_for[0]:
+                    region = region_for(switches)
+                    if region:
+                        return region(self, hidden_states, *args, **kwargs)
                     ran_stock[0] = True
                     with torch.compiler.set_stance("force_eager"):
                         return original(self, hidden_states, *args, **kwargs)
@@ -7447,6 +7538,8 @@ def _wrap(
             # PrefixGrouper's int segment table would recompile at every new GRPO length.
             or kwargs.get("prefix_seg_info") is not None
         )
+        # What the recompute of a layer that fell back receives: none of the changes made below for the graph.
+        asked = hidden_states, args, kwargs
         if not stock and not tracing and hidden_states.dtype is torch.float32:
             hidden_states = _dora_block_input(self, hidden_states)
         if not stock and unsloth_forward and kwargs.get("packed_seq_lengths") is not None:
@@ -7586,6 +7679,7 @@ def _wrap(
                     _IN_TRIAL[0] = False
             mode = self.__dict__["_unsloth_block_mode"]
             if mode == _OFF:
+                hidden_states, args, kwargs = asked
                 return original(self, hidden_states, *args, **kwargs)
             checked = self.__dict__.get("_unsloth_block_checked", 0)
         skip_down = bit == 4
@@ -7651,6 +7745,7 @@ def _wrap(
                         f"{cls.__name__} layers of this kind run the stock (eager) forward, without "
                         "the compiled speedup. UNSLOTH_BLOCK_COMPILE_DEBUG=1 prints the traceback."
                     )
+                hidden_states, args, kwargs = asked
                 return original(self, hidden_states, *args, **kwargs)
 
     forward._unsloth_block_original = decorated

@@ -15,6 +15,7 @@ import * as storyWords from "../src/features/audio/story/story-words.ts";
 import { languageOf } from "../src/features/audio/text-language.ts";
 import { jsxRuntime, open, react } from "./helpers/component-view.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
+import { settleEach } from "../src/lib/settle-each.ts";
 
 const make = (init: (set: any, get: any) => any) => {
   const heard = new Set<(now: any, was: any) => void>();
@@ -45,6 +46,8 @@ const run = loadWithStubs<typeof import("../src/features/audio/story/story-run.t
     zustand: { create: (init: any) => (init ? make(init) : make) },
     "zustand/middleware": { persist: (create: unknown) => create, createJSONStorage: () => undefined },
     "@/features/characters/guarded-storage": {},
+    "@/features/auth": { getAuthSessionEpoch: () => 0 },
+    "@/lib/settle-each": { settleEach },
     "./story-lines": storyLines,
     "./story-voices": storyVoices,
     "../api": {
@@ -90,7 +93,7 @@ const { StoryStage } = loadWithStubs<{ StoryStage: (props: any) => unknown }>(
     "@hugeicons/core-free-icons": looks,
     "@hugeicons/react": { HugeiconsIcon: "Icon" },
     "@/components/ui/popover": { Popover: "Popover", PopoverContent: "PopoverContent", PopoverTrigger: "PopoverTrigger" },
-    "@/features/library/audio-playback": { usePlayback: () => ({ playing: false, track: null }) },
+    "@/features/library/audio-playback": { usePlayback: () => ({ playing: false, track: null }), usePlaybackOf: () => "off" },
     "@/features/native-intents/use-native-file-drop": { useNativeFileDrop: () => ({ ref: () => undefined, dragging: false, dragHandlers: {} }) },
     "@/lib/toast": { toast },
     "@/lib/utils": { cn: () => "" },
@@ -159,7 +162,7 @@ async function page(text: string) {
     onMade: () => undefined,
   }));
   await view.settle();
-  view.find("section")[0].props.ref({ clientWidth: 1200, clientHeight: 900, querySelector: () => null, focus: () => undefined });
+  view.find("section")[0].props.ref({ clientWidth: 1200, clientHeight: 900, querySelector: () => null, focus: () => undefined, contains: () => false });
   await view.settle();
   const buttons = (label: string) => view.find("button").filter(({ props }) => [props.children].flat().join("") === label);
   const press = async (label: string) => {

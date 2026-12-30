@@ -11,7 +11,7 @@ import * as zustand from "zustand";
 import * as zustandMiddleware from "zustand/middleware";
 import { keepUnchanged } from "../src/lib/keep-unchanged.ts";
 import { readLimitedBlob } from "../src/lib/read-limited-blob.ts";
-import { settleEach } from "../src/lib/settle-each.ts";
+import { settleEach, takeTurns } from "../src/lib/settle-each.ts";
 
 import { installLocalStorageFake } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -187,6 +187,7 @@ test("the next account's edit does not wait behind one the account that left nev
 
 type Item = { id: string; name: string; favorite: boolean; folderId: string | null };
 
+const galleryNotices: string[] = [];
 const unpinned: string[] = [];
 
 function loadStore(
@@ -226,8 +227,9 @@ function loadStore(
       },
     },
     "@/i18n": { translate: (key: string) => key },
-    "@/lib/gallery-flags": { notifyGalleryChanged: () => {} },
+    "@/lib/gallery-flags": { notifyGalleryChanged: (kind: string) => galleryNotices.push(kind) },
     "@/lib/keep-unchanged": { keepUnchanged },
+    "@/lib/settle-each": { settleEach, takeTurns },
     "./api": { errorMessage: String, ...api },
     "./audio-playback": { stopLibraryAudio: () => {}, stopLibraryAudioOf: () => {} },
     "./favorites-store": {
@@ -250,6 +252,97 @@ function loadStore(
 }
 
 const item = (id: string, name = id): Item => ({ id, name, favorite: false, folderId: null });
+
+async function bigLibrary(count: number, session = { epoch: 0 }) {
+  const ids = Array.from({ length: count }, (_, i) => `${i % 3 ? "image" : "video"}:${i}`);
+  const sent: string[] = [];
+  let open = 0;
+  let peak = 0;
+  const request = async (id: string) => {
+    sent.push(id);
+    open += 1;
+    peak = Math.max(peak, open);
+    await new Promise((resolve) => setTimeout(resolve));
+    open -= 1;
+    return [id];
+  };
+  const store = loadStore(
+    {
+      getLibrary: async () => ({ items: ids.map((id) => item(id)), folders: [] }),
+      deleteLibraryItem: request,
+      updateLibraryItem: request,
+    },
+    [],
+    session,
+  );
+  await store.getState().refresh();
+  galleryNotices.length = 0;
+  return { ids, store, sent, peak: () => peak };
+}
+
+test("a delete of thousands leaves the screen at once and is sent a few requests at a time", async () => {
+  const { ids, store, sent, peak } = await bigLibrary(1500);
+  const done = Promise.allSettled(ids.map((id) => store.getState().removeItem(id)));
+  assert.equal(store.getState().items.length, 0);
+  const results = await done;
+  assert.ok(results.every(({ status }) => status === "fulfilled"));
+  assert.deepEqual(sent, ids);
+  assert.ok(peak() <= 16, `${peak()} at once: a browser drops requests past about a thousand`);
+  assert.deepEqual(galleryNotices.sort(), ["images", "videos"]);
+});
+
+test("a move of thousands shows at once and is sent a few requests at a time", async () => {
+  const { ids, store, sent, peak } = await bigLibrary(300);
+  const done = Promise.all(ids.map((id) => store.getState().patchItem(id, { folderId: "trip" })));
+  assert.ok(store.getState().items.every(({ folderId }) => folderId === "trip"));
+  await done;
+  assert.deepEqual(sent, ids);
+  assert.ok(peak() <= 16, `${peak()} at once`);
+  assert.deepEqual(galleryNotices, []);
+});
+
+test("one failed delete of many brings only that file back and still tells the galleries", async () => {
+  const kept = "image:1";
+  let gone: string[] = [];
+  const ids = Array.from({ length: 40 }, (_, i) => `image:${i}`);
+  const store = loadStore({
+    getLibrary: async () => ({
+      items: ids.filter((id) => !gone.includes(id)).map((id) => item(id)),
+      folders: [],
+    }),
+    deleteLibraryItem: async (id: string) => {
+      if (id === kept) throw new Error("in use");
+      gone = [...gone, id];
+      return [id];
+    },
+  });
+  await store.getState().refresh();
+  galleryNotices.length = 0;
+  const results = await Promise.allSettled(ids.map((id) => store.getState().removeItem(id)));
+  assert.deepEqual(
+    results.flatMap(({ status }, i) => (status === "rejected" ? [ids[i]] : [])),
+    [kept],
+  );
+  assert.deepEqual(store.getState().items.map(({ id }) => id), [kept]);
+  assert.deepEqual(galleryNotices, ["images"]);
+});
+
+test("a delete still waiting at sign-out is never sent for the next account", async () => {
+  const session = { epoch: 0 };
+  const { ids, store, sent } = await bigLibrary(100, session);
+  const done = Promise.allSettled(ids.map((id) => store.getState().removeItem(id)));
+  await Promise.resolve();
+  const before = sent.length;
+  assert.ok(before < ids.length);
+  session.epoch += 1;
+  fireWindowEvent(SIGNED_OUT, {});
+  await store.getState().refresh();
+  const results = await done;
+  assert.equal(sent.length, before);
+  assert.equal(results.filter(({ status }) => status === "rejected").length, ids.length - before);
+  assert.equal(store.getState().items.length, ids.length);
+  assert.deepEqual(galleryNotices, []);
+});
 
 test("an edit is filed in the folder of the picture it was made from", async () => {
   const filed: unknown[] = [];
@@ -534,6 +627,7 @@ function loadDownloads(
     downloadLibraryItems: (
       items: { id?: string; name: string; sizeBytes: number | null; textOnly?: boolean }[],
       examples?: LibraryExample[],
+      readerFor?: (item: { name: string }) => ((item: { name: string }) => Promise<File>) | undefined,
     ) => Promise<void>;
   }>(new URL("../src/features/library/actions.ts", import.meta.url), {
     fflate,
@@ -691,6 +785,49 @@ test("single, native and over-budget examples keep direct downloads", async () =
     await download(sizeBytes === 0 ? [] : [{ name: "note.txt", sizeBytes }], [cat]);
     assert.deepEqual(names(saved), sizeBytes === 0 ? ["cat.webp"] : ["note.txt", "cat.webp"]);
   }
+});
+
+test("a page's own copies are what is saved, alone, zipped and in the desktop app", async () => {
+  const read = async ({ name }: { name: string }) => new File(["stamped"], name);
+  const two = [{ name: "a.png", sizeBytes: 1 }, { name: "b.png", sizeBytes: 1 }];
+  for (const native of [false, true]) {
+    const saved: Blob[] = [];
+    const stored: string[] = [];
+    const download = loadDownloads(fflate, saved, { uniqueFileNames }, undefined, (name) => stored.push(name), { native });
+    await download(two.slice(0, 1), [], () => read);
+    assert.equal(await saved[0].text(), "stamped");
+    await download(two, [cat], () => read);
+    assert.equal(saved.length, 2, "one archive");
+    const archive = fflate.unzipSync(new Uint8Array(await saved[1].arrayBuffer()));
+    assert.deepEqual(Object.values(archive).map((bytes) => new TextDecoder().decode(bytes)), ["stamped", "stamped", "ab"]);
+    assert.deepEqual(stored, []);
+  }
+});
+
+test("the desktop app streams what a page does not change and stays quiet when its archive is cancelled", async () => {
+  const clip = { id: "clip", name: "clip.mp4", sizeBytes: 1 };
+  const picture = { id: "a", name: "a.png", sizeBytes: 1 };
+  const readerFor = ({ name }: { name: string }) =>
+    name.endsWith(".png") ? async () => new File(["stamped"], name) : undefined;
+  const saved: File[] = [];
+  const read: string[] = [];
+  const picked: string[] = [];
+  const errors: unknown[] = [];
+  const nativeFiles = {
+    pickNativeDownloadDirectory: async () => "folder",
+    downloadUrlInDirectory: async (_token: string, _url: string, name: string) => void picked.push(name),
+    releaseNativeDownloadDirectory: async () => {},
+  };
+  const download = loadDownloads(fflate, saved, { uniqueFileNames }, undefined, (name) => read.push(name), { native: true, nativeFiles });
+  await download([clip], [], readerFor);
+  await download([clip, clip], [], readerFor);
+  assert.deepEqual([names(saved), picked, read], [["clip.mp4"], ["1-clip.mp4", "2-clip.mp4"], []]);
+
+  const save = async () => {
+    throw cancelledDownload;
+  };
+  await loadDownloads(fflate, saved, { uniqueFileNames }, undefined, undefined, { native: true, save, errors })([picture, picture], [], readerFor);
+  assert.deepEqual(errors, []);
 });
 
 test("a file named __proto__ is kept in a zipped download", async () => {
