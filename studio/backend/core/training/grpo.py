@@ -651,8 +651,10 @@ _POWER_CONTINUES = _re.compile(
     r"(?:(?:[-+*/×·⋅÷{(]|\\(?:times|cdot|div)(?![A-Za-z]))(?:[~\s]|\\[,:;! ]){0,16})?"
     r"(?:π|\\?pi(?![A-Za-z]))"
 )
-_MINUS_BEFORE_GROUP = _re.compile(r"-(?:\\left\s*)?[({]\s*$")
-_ROOT_BEFORE_POWER = _re.compile(r"[√∛∜]\s*(?:(?:\\left\s*)?[({]\s*)*$")
+_MINUS_BEFORE_GROUP = _re.compile(r"-(?:(?:\\left\s*)?[({]\s*)+$")
+_FUNCTION_BEFORE_POWER = _re.compile(
+    r"(?:[√∛∜]\s*|(?<=[A-Za-z])(?<!\\left)(?=(?:\\left\s*)?\())(?:(?:\\left\s*)?[({]\s*)*$"
+)
 
 
 def _trailing_integer_power(text: str):
@@ -671,7 +673,7 @@ def _trailing_integer_power(text: str):
         before = text[max(0, start - 16) : start]
         if (
             _inside_expression(text, start)
-            or _ROOT_BEFORE_POWER.search(before)
+            or _FUNCTION_BEFORE_POWER.search(before)
             or _POWER_CONTINUES.match(text, match.end())
         ):
             return None
