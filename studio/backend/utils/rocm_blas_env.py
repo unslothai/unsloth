@@ -22,7 +22,7 @@ def strip_torch_blas_env(env: MutableMapping[str, str]) -> None:
 
 _PROTECT_LOCK = threading.Lock()
 _PROTECTED: list = []
-_SETTING: dict = {}  # its env vars; a later unsloth_zoo import removes them
+_SETTING: dict = {}  # its env vars; unsloth_zoo can remove them
 
 
 def _gemm_tables_module() -> Optional[Any]:
@@ -37,26 +37,18 @@ def _gemm_tables_module() -> Optional[Any]:
     return None
 
 
+def _card_was_used(torch: Any) -> bool:
+    cuda = torch.cuda
+    return bool(cuda.is_initialized()) and any(
+        cuda.max_memory_allocated(i) for i in range(int(cuda.device_count()))
+    )
+
+
 def _hand_to_unsloth_zoo(tables: Any) -> None:
-    """unsloth_zoo's import asks with a matmul whether its tables came too late. Set here, they did not, and a thread
-    without library handles that multiplies on a full card ends the process."""
-
-    def check_late(
-        torch: Any,
-        environ: Optional[MutableMapping[str, str]] = None,
-        **_: Any,
-    ) -> None:
-        try:
-            cuda = torch.cuda
-            used = cuda.is_initialized() and any(
-                cuda.max_memory_allocated(i) for i in range(int(cuda.device_count()))
-            )
-        except Exception:  # noqa: BLE001 - perhaps not read yet: the setting stays
-            return
-        if used:
-            strip_torch_blas_env(os.environ if environ is None else environ)
-
-    tables.check_late = check_late
+    """Its import would set the tables again and run a matmul to see if they came too late. That matmul ends the process
+    when the card is full. The setting stays: weights can be on the card before the first matmul reads it."""
+    tables.protect = lambda *_a, **_k: "tables"
+    tables.check_late = lambda *_a, **_k: None
     sys.modules.setdefault("unsloth_zoo.rocm_gemm_tables", tables)
 
 
@@ -78,7 +70,11 @@ def protect_torch_matmuls(torch: Any) -> Optional[str]:
                     if how in ("tables", "rocblas"):
                         names = (HIPBLASLT_LIBPATH_ENV, "ROCBLAS_USE_HIPBLASLT")
                         _SETTING.update({k: os.environ[k] for k in names if k in os.environ})
-                    if how == "tables" and "unsloth_zoo" not in sys.modules:
+                    if (
+                        how == "tables"
+                        and "unsloth_zoo" not in sys.modules
+                        and not _card_was_used(torch)
+                    ):
                         _hand_to_unsloth_zoo(tables)
         except Exception as exc:  # noqa: BLE001 - the matmuls run as they did before
             logger.warning("ROCm matmul kernels left as they are: %r", exc)

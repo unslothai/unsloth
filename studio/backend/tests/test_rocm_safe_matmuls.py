@@ -48,6 +48,8 @@ def fake_torch(*archs, hip = "7.13.99004"):
             get_device_properties = lambda i = 0: props[i],
             get_device_capability = lambda i = 0: (12, 0),
             is_bf16_supported = is_bf16_supported,
+            is_initialized = lambda: False,
+            max_memory_allocated = lambda _i: 0,
         ),
     )
 
@@ -120,35 +122,36 @@ tables.check_late(torch)
 """
 CHECK = """
 def check_late(torch_module, environ = None, say = print):
-    torch_module.events.append(("matmul", threading.current_thread().name))
+    torch_module.events.append(("matmul",))
 """
 
 
-@pytest.mark.parametrize("used", [True, False])
-def test_the_first_import_of_unsloth_zoo_runs_no_matmul(zoo, monkeypatch, used):
+@pytest.mark.parametrize("used_before", [False, True])
+def test_the_first_import_of_unsloth_zoo_runs_no_matmul(zoo, monkeypatch, used_before):
     """The compile warm-up imports it beside a picture: on a full card that matmul ended the server."""
     import threading
 
     from core.inference import diffusion_bg_compile as bg
 
-    tables = "import threading" + TABLES.format(body = "pass") + CHECK
-    (zoo / "rocm_gemm_tables.py").write_text(tables)
+    (zoo / "rocm_gemm_tables.py").write_text(TABLES.format(body = "pass") + CHECK)
     (zoo / "__init__.py").write_text(ZOO)
     (zoo / "temporary_patches").mkdir()
     (zoo / "temporary_patches" / "__init__.py").write_text("")
     (zoo / "temporary_patches" / "utils.py").write_text("")
     torch = fake_torch("gfx1201")
     torch.cuda.is_initialized = lambda: True
-    torch.cuda.max_memory_allocated = lambda _i: 512 if used else 0
+    torch.cuda.max_memory_allocated = lambda _i: 512 if used_before else 0
     monkeypatch.setitem(sys.modules, "torch", torch)
     assert rocm_blas_env.protect_torch_matmuls(torch) == "tables"
-    warm = threading.Thread(target = bg.warm_engage_imports, name = "warm-up")
+    torch.cuda.max_memory_allocated = lambda _i: 512  # the weights; no matmul yet
+    warm = threading.Thread(target = bg.warm_engage_imports)
     warm.start()
     warm.join(60)
     assert "unsloth_zoo.temporary_patches.utils" in sys.modules
-    assert [e[0] for e in torch.events] == ["protect", "protect"]
-    # Read by the first matmul, then taken out for child programs that bring another ROCm.
-    assert os.environ.get(LIBPATH) == (None if used else "/safe/tables")
+    # After an earlier use of the card its own check still has to run.
+    late = ["protect", "matmul"] if used_before else []
+    assert [e[0] for e in torch.events] == ["protect", *late]
+    assert os.environ[LIBPATH] == "/safe/tables"
     from unsloth_zoo import rocm_gemm_tables
 
     assert rocm_gemm_tables is sys.modules["unsloth_zoo.rocm_gemm_tables"]
