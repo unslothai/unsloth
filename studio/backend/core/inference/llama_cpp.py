@@ -60299,7 +60299,16 @@ class LlamaCppBackend:
                         and launch_mmproj_path
                         and _effective_ubatch == _MMPROJ_NON_CAUSAL_IMAGE_TOKENS["gemma4v"]
                         and _scratch_cache_type_kv in ("q8_0", "f16")
-                        and n_parallel in (1, 2, 4)
+                        and (
+                            n_parallel in (1, 2, 4)
+                            # Forced parking may hold one waiting chat less with the longer context.
+                            or (
+                                n_parallel == 3
+                                and not _preempt.preempt_switch_forced()
+                                and sys.platform == "linux"  # measured there only
+                                and self._mtp_draft_gpu_backend(binary) == "cuda"
+                            )
+                        )
                     )
                     # Text-only plans would pay for the context with prompt cache.
                     _gemma_chosen_ok = bool(
