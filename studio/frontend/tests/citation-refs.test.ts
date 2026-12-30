@@ -322,6 +322,7 @@ test("a number in a name or heading need not be in the supporting sentence", () 
     ["The model supports a long context window of 128K tokens.", "The Qwen3 model supports a long context window. The maximum is 128K tokens."],
     ["Section 7 lets the tenant end the lease early after giving written notice.", "Section 7. Termination\nThe tenant may end the lease early after giving 30 days of written notice."],
     ["Revenue grew strongly in 2023 thanks to cloud subscriptions.", "Annual report 2023. Revenue grew strongly by 15% thanks to cloud subscriptions."],
+    ["Revenue grew strongly in 2023 thanks to cloud subscriptions.", "Revenue grew strongly in 2022 thanks to cloud subscriptions.\nReport for fiscal 2023\nRevenue grew strongly."],
     ["Revenue grew strongly in fiscal year 2023 thanks to cloud subscriptions.", "Fiscal year 2023 results. Revenue grew strongly by 15% thanks to cloud subscriptions."],
   ])
     assert.equal(addMissingCitations(claim!, [{ number: 1, text: text! }]), claim + " 【source:1】");
