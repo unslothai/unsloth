@@ -352,6 +352,22 @@ PROFILES = {
             "Total Committed": 3100,
         },
     },
+    # Load mode none with enough RAM for the model but too little commit, so the file is mapped.
+    "commit_none": {
+        "load_mode": "none",
+        "total_mib": 8176,
+        "free_mib": 8026,
+        "ram_mib": 65143,
+        "avail_mib": 49007,
+        "commit_mib": (20000, 65143),
+        "pagefile_growth": 0,
+        "wddm": {
+            "own": 8176,
+            "Dedicated Usage": 3100,
+            "Shared Usage": 0,
+            "Total Committed": 3100,
+        },
+    },
     "xtx_filled": {
         "total_mib": 24560,
         "free_mib": 24410,
@@ -1116,6 +1132,8 @@ def cells(full = None):
     add("rocm-win", "qwen4_35b_a3b_q4kxl", 24, 4, 64, "xtx_filled")
     for group in ("rocm-win", "vulkan-win"):
         add(group, "qwen38_27b_q4kxl", 8, 4, 64, "radeon_commit")
+        add(group, "qwen4_35b_a3b_q4kxl", 8, 4, 64, "commit_none")
+    add("rocm-win", "nemochonk_95b_a7b_q4kxl", 8, 4, 64, "commit_none")
     for model in (
         "nemochonk_95b_a7b_q4kxl",
         "qwen4_35b_a3b_q4kxl",
