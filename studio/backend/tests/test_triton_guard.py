@@ -258,6 +258,7 @@ def test_triton_stays_on_without_its_compiled_helper(error, refused, check, swit
         + _NO_COMPILED_HELPER.format(error = error)
         + f"""
 from core import _msvc_env as env
+torch.version.hip = None
 out(on = {check}, refused = guard.refused_before(), warnings = records)
 """,
         {
@@ -270,6 +271,26 @@ out(on = {check}, refused = guard.refused_before(), warnings = records)
         assert got["on"] is False and got["refused"] is refused
     else:
         assert got == {"on": True, "refused": False, "warnings": []}
+
+
+@pytest.mark.parametrize("card", ["amd", "none"])
+@pytest.mark.parametrize("check", ["guard._build_driver()", "env._triton_driver_builds()"])
+def test_only_nvidia_cards_get_the_replacement(card, check):
+    got = _run(
+        _STUB_TRITON
+        + f"""
+make = runtime.build = sys.modules["triton.runtime.build"] = types.ModuleType("triton.runtime.build")
+own = make._compile_so = lambda *a, **k: None
+build = lambda: types.SimpleNamespace(utils = healthy.utils, get_current_target = lambda: "hip:gfx1151")
+torch.version.hip = "7.2" if {card!r} == "amd" else None
+torch.cuda.is_available = lambda: {card!r} == "amd"
+from core import _msvc_env as env
+{check}
+out(own = make._compile_so is own, built = len(builds) > 0, loaded = [n for n in sys.modules if n.startswith("_unsloth_t")])
+""",
+        {"PYTHONPATH": str(_BACKEND.parents[1])},
+    )
+    assert got == {"own": True, "built": True, "loaded": []}
 
 
 def test_every_holder_of_triton_is_switched_off_and_the_reason_is_logged_once():

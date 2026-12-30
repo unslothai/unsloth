@@ -38,6 +38,14 @@ def install(log = None) -> bool:
 
 def triton_without_compiler() -> None:
     """Call before Triton's driver starts: with NVIDIA cards, a helper that cannot be built or loaded is replaced."""
+    try:
+        import torch  # noqa: PLC0415
+
+        # ROCm answers torch.cuda.is_available() too.
+        if torch.version.hip is not None or not torch.cuda.is_available():
+            return
+    except Exception:  # noqa: BLE001 - Triton then reports it itself
+        return
     install()
     module = sys.modules.get("_unsloth_torch_native")
     serve = getattr(module, "_serve_triton_without_compiler", None)
