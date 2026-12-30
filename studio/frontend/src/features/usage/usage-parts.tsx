@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { RecordedModelMark } from "@/components/assistant-ui/composer-model-picker/composer-model-picker";
 import { ApiProviderLogo } from "@/features/chat/api-provider-logo";
 import {
   formatCompactNumber,
   formatFullNumber,
 } from "@/features/profile/utils/stats-format";
-import { resolveOwnerProviderLogo } from "@/features/hub";
 import { type Locale, useLocale } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { ComputerIcon, UnavailableIcon } from "@hugeicons/core-free-icons";
@@ -17,7 +15,6 @@ import {
   LOCAL_PROVIDER,
   TOKEN_KINDS,
   type UsageMetric,
-  type UsageModel,
   type UsageProvider,
   type UsageTokens,
   amountsByKind,
@@ -75,29 +72,6 @@ export function ProviderMark({
       className={cn("shrink-0 text-muted-foreground", className)}
       aria-hidden={true}
     />
-  );
-}
-
-export function ModelMark({
-  model,
-  provider,
-}: {
-  model: UsageModel;
-  provider: UsageProvider | undefined;
-}): ReactElement {
-  const id = model.detail ?? model.label;
-  const name = (id.split("/").pop() ?? id).split(":")[0];
-  const maker = resolveOwnerProviderLogo("unsloth", name);
-  if (!maker && model.provider !== LOCAL_PROVIDER) {
-    return <ProviderMark provider={provider} className="size-4.5" />;
-  }
-  return (
-    <span className="flex size-4.5 shrink-0 items-center justify-center [&>*]:size-4.5!">
-      <RecordedModelMark
-        modelId={maker ? `unsloth/${name}` : id}
-        label={model.label}
-      />
-    </span>
   );
 }
 

@@ -10,13 +10,8 @@ import {
 import { useLocale } from "@/i18n";
 import type { ReactElement } from "react";
 import { type TimeLabel, UsageChart } from "./usage-chart";
-import {
-  KindBar,
-  ModelMark,
-  UsageStat,
-  costLabel,
-  formatAmount,
-} from "./usage-parts";
+import { ModelMark } from "./usage-model-mark";
+import { KindBar, UsageStat, costLabel, formatAmount } from "./usage-parts";
 import {
   type UsageMetric,
   type UsageModel,

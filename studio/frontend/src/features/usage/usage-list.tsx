@@ -7,7 +7,8 @@ import { useLocale } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { type ReactElement, useState } from "react";
 import type { TimeLabel } from "./usage-chart";
-import { ModelMark, costLabel, formatAmount } from "./usage-parts";
+import { ModelMark } from "./usage-model-mark";
+import { costLabel, formatAmount } from "./usage-parts";
 import {
   type BreakdownBy,
   LOCAL_PROVIDER,
