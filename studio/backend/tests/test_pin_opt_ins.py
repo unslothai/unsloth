@@ -7,6 +7,7 @@ from __future__ import annotations
 import functools
 import os
 import struct
+import subprocess
 import sys
 from pathlib import Path
 
@@ -28,6 +29,7 @@ ALL = (
     "LLAMA_GRAMMAR_TILES",
     "GGML_CUDA_FA_SERIAL_KV",
     "GGML_CPU_MMID_LOCAL_WIDE",
+    "HSA_USERPTR_FOR_PAGED_MEM",
     "GGML_CPU_FP4_ROWS4",
     "GGML_CUDA_MMQ_FEW_MULTI",
     "LLAMA_SPEC_TREE_N",
@@ -56,6 +58,7 @@ ALL = (
     "GGML_ALLOC_PLANS",
     "LLAMA_MTP_DRAFT_HEAD_VIEW",
     "LLAMA_SERVER_LM_TAIL_MERGE",
+    "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
@@ -113,6 +116,7 @@ ALL = (
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
     "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
+    "LLAMA_MOE_PROMPT_JOIN",
     "LLAMA_KV_LEND_KEEP",
     "LLAMA_KV_LEND_KEEP",
     "LLAMA_MOE_PROMPT_CHAIN",
@@ -257,6 +261,9 @@ ALL = (
     "LLAMA_QSA_ALLFIT_MAX_TOKENS",
     *("LLAMA_DFLASH2_P_CUM",) * 4,
     "LLAMA_MOE_PROMPT_IDS_ONCE",
+    "GGML_METAL_FA_SPARSE_TENSOR",
+    "GGML_METAL_CONV_ROWS",
+    "GGML_METAL_GDN_BLOCKS",
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
 LIBS = {
@@ -4521,6 +4528,84 @@ def test_a_12_gb_rtx_50_keeps_the_lookahead_after_the_chat_memory_grew(
     assert _run(_build(tmp_path, libs), args, env = env, **kw)[1][WHOLE_MAX] == "0.3"
 
 
+JOIN = "LLAMA_MOE_PROMPT_JOIN"
+WIDE_GROUPS = {
+    JOIN: "2",
+    "LLAMA_MOE_LAYER_MAJOR_BATCH": "6144",
+    "LLAMA_MOE_PROMPT_LEND": "1",
+    "LLAMA_BATCH_CUTS_BALANCE": "0",
+    "LLAMA_MOE_PROMPT_LEND_FLOOR_MIB": "480",
+}
+ONE_LONG_CHAT = [
+    *_from_ram("1536"),
+    *("--batch-size", "3072", "-c", "131072", "--parallel", "1"),
+    *("--cache-type-k", "q8_0", "--cache-type-v", "q8_0", *MTP),
+]
+
+
+def _wide_groups(
+    tmp_path,
+    args = ONE_LONG_CHAT,
+    *,
+    lacks = "",
+    **kw,
+):
+    (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
+    kw = {
+        "arch": "qwen4exp",
+        "cuda_sm": 86,
+        "gpu_free_mib": (11905,),
+        "link_gbps": 31.5,
+        "table_in_ram": True,
+        **kw,
+    }
+    reads = (CHAIN, EXPERTS_AT, LAYER, *WIDE_GROUPS)
+    libs = {"libllama.so.1.1.1": tuple(x for x in reads if x != lacks)}
+    env = _run(_build(at, libs), args, **{**kw, "env": {**LENDS, **kw.get("env", {})}})[1]
+    return {k: v for k, v in env.items() if k in WIDE_GROUPS}
+
+
+def test_a_12_gb_rtx_30_reads_prompts_in_groups_of_6144_tokens(tmp_path, linux, monkeypatch):
+    assert _wide_groups(tmp_path) == WIDE_GROUPS
+    monkeypatch.setenv("UNSLOTH_MOE_GROUPS", "off")
+    assert _wide_groups(tmp_path) == {}
+    monkeypatch.delenv("UNSLOTH_MOE_GROUPS")
+    for off in ("0", "off"):
+        monkeypatch.setenv("UNSLOTH_MOE_PROMPT_JOIN", off)
+        assert _wide_groups(tmp_path) == {}
+    monkeypatch.delenv("UNSLOTH_MOE_PROMPT_JOIN")
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
+    assert _wide_groups(tmp_path) == {}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"lacks": JOIN},
+        {"lacks": "LLAMA_MOE_PROMPT_LEND_FLOOR_MIB"},
+        {"lacks": LAYER},
+        {"cuda_sm": 89},
+        {"cuda_sm": 120},
+        {"cuda_sm": None},
+        {"link_gbps": 15.76},
+        {"link_gbps": None},
+        {"gpu_free_mib": (15000,)},
+        {"table_in_ram": False},
+        {"args": [*ONE_LONG_CHAT, "--parallel", "2"]},
+        {"args": [*ONE_LONG_CHAT, "--batch-size", "1536"]},
+        {"args": [*ONE_LONG_CHAT, "--cache-type-k", "f16", "--cache-type-v", "f16"]},
+        {"args": [*ONE_LONG_CHAT, "-c", "32768"]},
+    ],
+)
+def test_no_groups_of_6144_tokens_where_untimed(tmp_path, linux, case):
+    assert _wide_groups(tmp_path, **case) == {}
+
+
+@pytest.mark.parametrize("name", [*WIDE_GROUPS][1:])
+def test_a_user_value_keeps_today_s_groups(tmp_path, linux, name):
+    assert _wide_groups(tmp_path, env = {name: "7"}) == {name: "7"}
+
+
 KEEP = "LLAMA_KV_LEND_KEEP"
 GIVES_BACK = {
     KEEP: "2",
@@ -5323,6 +5408,21 @@ def test_the_lookup_table_is_in_ram_when_llama_cpp_keeps_it_there(
     env = {} if once is None else {"LLAMA_LAZY_READ_ONCE": once}
     out = backend._pin_opt_in_spawn_env(cmd, env, (0,)) or {}
     assert (out.get(ONE_PASS) == "auto") is on
+
+
+@pytest.mark.parametrize("lazy", [None, "off"])
+def test_more_ram_for_larger_prompt_groups_is_counted_with_the_lookup_table(monkeypatch, lazy):
+    cls, mib = lc.LlamaCppBackend, 1024 * 1024
+    named = {"per_layer_token_embd.weight": 10986 * mib}
+    monkeypatch.setattr(cls, "_gguf_tensor_scan", lambda self, p: ("qwen4exp", named, 20928 * mib))
+    need = 20928 + 10986 + lc._LAZY_READ_ONCE_SPARE_MIB + lc._HOST_RAM_HEADROOM_MIB
+    backend = cls.__new__(cls)
+    cmd = ["llama-server", "-m", Q4_GGUF, *(("--lazy-mode", lazy) if lazy else ())]
+    env = {"LLAMA_LAZY_READ_ONCE": "1"}
+    for free, extra, fits in ((need, 0, True), (need + 299, 300, False), (need + 300, 300, True)):
+        monkeypatch.setattr(cls, "_host_ram_budget_mib", lambda self: free)
+        assert backend._lookup_table_in_ram(cmd, env, extra) is fits
+    assert {row.table_ram_extra_mib for row in lc._PIN_OPT_INS if row.env == JOIN} == {300}
 
 
 INKLING_16_GB = [
@@ -6343,7 +6443,7 @@ def test_experts_partly_iq4_xs_get_the_prompt_chain_on_a_16_gb_rtx_50(tmp_path, 
         b._detected_gpu_count = case.get("cards", 1)
         b._single_cuda_gpu_sm = lambda gpu: case.get("sm", 120)
         b._nvidia_host_links = lambda: {0: case.get("link", 15.752)}
-        b._lookup_table_in_ram = lambda cmd, env: case.get("table", True)
+        b._lookup_table_in_ram = lambda cmd, env, extra_mib = 0: case.get("table", True)
         b._gguf_tensor_scan = lambda model: (None, {}, int(gib * (1 << 30)))
         b._as_auto_fit_target = case.get("typed")
         monkeypatch.setattr(lc, "_gguf_weight_types", lambda model: (frozenset(types), frozenset()))
@@ -6396,3 +6496,118 @@ def test_experts_partly_iq4_xs_get_the_prompt_chain_on_a_16_gb_rtx_50(tmp_path, 
             check(False)
     monkeypatch.setattr(lc, "_is_wsl", lambda: True)
     check(False)
+
+
+SPARSE = "GGML_METAL_FA_SPARSE_TENSOR"
+METAL = [SPARSE, "GGML_METAL_CONV_ROWS", "GGML_METAL_GDN_BLOCKS"]
+METAL_SWITCHES = [row.switch for row in lc._PIN_OPT_INS if row.env in METAL]
+METAL_LIB = {"libggml-metal.0.dylib": tuple(METAL)}
+METAL_ON = (METAL, dict.fromkeys(METAL, "1"))
+
+
+def _mac(
+    monkeypatch,
+    chip = "Apple M5 Max",
+    macos = "26.2",
+):
+    values = {"machdep.cpu.brand_string": chip, "kern.osproductversion": macos}
+    monkeypatch.setattr(lc.sys, "platform", "darwin")
+    monkeypatch.setattr(lc, "_apple_sysctl", lambda name, as_str = False: values.get(name))
+
+
+@pytest.mark.parametrize(
+    "chip, macos, on",
+    [
+        ("Apple M5", "26.2", True),
+        ("Apple M5 Pro", "26.2.1", True),
+        ("Apple M5 Max", "26.10", True),
+        ("Apple M5 Max", "27", True),
+        ("Apple M5 Max", "26.1", False),
+        ("Apple M5 Max", "26", False),
+        ("Apple M5 Max", "15.7.2", False),
+        ("Apple M5 Max", None, False),
+        ("Apple M4 Max", "26.2", False),
+        ("Apple M50", "26.2", False),
+        (None, "26.2", False),
+    ],
+)
+def test_metal_prompt_kernels_need_an_m5_and_macos_26_2(tmp_path, monkeypatch, chip, macos, on):
+    _mac(monkeypatch, chip, macos)
+    server = _build(tmp_path, METAL_LIB)
+    want = METAL_ON if on else ([], {})
+    assert _run(server, MTP, arch = "qwen4exp", backend = "metal", n_gpus = None) == want
+    for switch in METAL_SWITCHES:
+        monkeypatch.setenv(switch, "on")
+    assert _run(server, MTP, arch = "qwen4exp", backend = "metal", n_gpus = None) == want
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason = "reads the real Mac")
+def test_the_real_mac_reports_its_own_chip_and_macos_version():
+    def shown(*cmd):
+        return subprocess.run(cmd, capture_output = True, text = True, check = True).stdout.strip()
+
+    assert lc._apple_sysctl("kern.osproductversion", as_str = True) == shown(
+        "/usr/bin/sw_vers", "-productVersion"
+    )
+    chip = shown("/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string")
+    assert lc._apple_sysctl("machdep.cpu.brand_string", as_str = True) == chip
+
+
+def test_metal_prompt_kernels_are_only_set_for_a_build_that_reads_them(tmp_path, monkeypatch):
+    _mac(monkeypatch)
+
+    def run(name, libs, **kw):
+        (at := tmp_path / name).mkdir(exist_ok = True)
+        kw = {"arch": "qwen4exp", "backend": "metal", "n_gpus": None, **kw}
+        return _run(_build(at, libs), MTP, **kw)
+
+    assert run("new", METAL_LIB) == METAL_ON
+    assert run("attention", {"libggml-metal.0.dylib": (SPARSE,)}) == ([SPARSE], {SPARSE: "1"})
+    assert run("old", {"libggml-metal.0.dylib": (f"({SPARSE})\n",)}) == ([], {})
+    assert run("none", {}) == ([], {})
+    for value in ("0", "1", "-1"):
+        env = dict.fromkeys(METAL, value)
+        assert run("new", METAL_LIB, env = dict(env)) == ([], env)
+    for arch in ("qwen35", "gemma4", "inkling2", "nemochonk"):
+        assert run("new", METAL_LIB, arch = arch) == ([], {}), arch
+    for backend in ("cpu", "unknown"):
+        assert run("new", METAL_LIB, backend = backend) == ([], {}), backend
+    with monkeypatch.context() as m:
+        m.setattr(lc.sys, "platform", "linux")
+        assert run("new", METAL_LIB) == ([], {})
+    for i, switch in enumerate(METAL_SWITCHES, 1):
+        monkeypatch.setenv(switch, "off")
+        assert run("new", METAL_LIB) == (METAL[i:], dict.fromkeys(METAL[i:], "1"))
+
+
+@pytest.mark.parametrize(
+    "model, qwen4",
+    [
+        ("Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", True),
+        ("Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf", False),
+    ],
+)
+def test_metal_prompt_kernels_of_a_mac_launch_leave_out_flash_next(
+    tmp_path, monkeypatch, model, qwen4
+):
+    _mac(monkeypatch)
+    monkeypatch.setattr(lc, "_metal_capable_host", lambda: True)
+    backend = lc.LlamaCppBackend.__new__(lc.LlamaCppBackend)
+    backend._architecture = "qwen4exp"
+    backend._detected_gpu_count = 0  # Apple GPUs are not counted
+    cmd = [_build(tmp_path, METAL_LIB), "-m", model, *MTP]
+
+    def value(env = {}, ids = None):
+        got = backend._pin_opt_in_spawn_env(cmd, env, ids) or env
+        (one,) = {got.get(kernel) for kernel in METAL}  # all three or none
+        return one
+
+    assert value() == ("1" if qwen4 else None)
+    assert value(ids = ()) is None
+    assert value(dict.fromkeys(METAL, "0")) == "0"
+    for switch in METAL_SWITCHES:
+        monkeypatch.setenv(switch, "on")
+    assert value() == "1"
+    for switch in METAL_SWITCHES:
+        monkeypatch.setenv(switch, "off")
+    assert value() is None

@@ -11,7 +11,8 @@ export type AudioSourceStatus =
   | { phase: "uploading"; name: string; progress: number | null }
   | { phase: "loading" }
   | { phase: "ready" }
-  | { phase: "error"; message: string }
+  /** `gone`: the picked sound itself is lost, not just a file refused in its place. */
+  | { phase: "error"; message: string; gone?: true }
   | { phase: "expired" };
 
 interface AudioSourceState {
@@ -27,7 +28,7 @@ type AudioSourceAction =
   | { type: "upload-done"; key: string }
   | { type: "load-start"; key: string }
   | { type: "load-done" }
-  | { type: "fail"; message: string }
+  | { type: "fail"; message: string; gone?: boolean }
   | { type: "expire" }
   | { type: "reset" };
 
@@ -45,6 +46,13 @@ export const REFERENCE_EXPIRED_MESSAGE =
   "This reference expired. Add it again.";
 export const RECORDING_GONE =
   "That recording is no longer kept here. Add it again.";
+
+export const sourceCardEmpty = ({ phase }: AudioSourceStatus) =>
+  phase === "error" || phase === "expired";
+
+export const sourceLost = (status: AudioSourceStatus) =>
+  status.phase === "expired" ||
+  (status.phase === "error" && status.gone === true);
 
 export function audioSourceReducer(
   state: AudioSourceState,
@@ -86,7 +94,15 @@ export function audioSourceReducer(
         ? { ...state, status: { phase: "ready" } }
         : state;
     case "fail":
-      return { ...state, status: { phase: "error", message: action.message } };
+      return {
+        ...state,
+        status: {
+          phase: "error",
+          message: action.message,
+          // A refused file does not bring back a pick that was lost before it.
+          ...((action.gone || sourceLost(state.status)) && { gone: true }),
+        },
+      };
     case "expire":
       return { status: { phase: "expired" }, key: null };
     case "reset":

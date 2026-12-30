@@ -2723,9 +2723,21 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
 
     growth = PROFILES[cell["profile"]].get("pagefile_growth")
     if growth is not None:
+        held = PROFILES[cell["profile"]].get("pagefile_held", 0)
+        below = PROFILES[cell["profile"]].get("pagefile_below", 0)
         L._windows_pagefile_state = lambda: L._WindowsPagefile(
-            "system" if growth else "none", growth
+            "system" if growth else "none",
+            growth,
+            False,
+            held,
+            "C:",
+            below,
+            PROFILES[cell["profile"]].get("pagefile_lock_held", 0),
+            PROFILES[cell["profile"]].get("pagefile_lock_below", 0),
         )
+    build = PROFILES[cell["profile"]].get("windows_build")
+    if build is not None:
+        L._windows_build = lambda: build
     wddm = PROFILES[cell["profile"]].get("wddm")
     if wddm:
         import utils.hardware.hardware as hw
@@ -3007,6 +3019,9 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._linux_x86_cpu_vendor = lambda *a, **k: "AuthenticAMD"
         L._x86_64_linux_or_windows = lambda: True
         L._cpu_has_avx512_vnni = lambda: True
+    if prof.get("keep_resident"):
+        import utils.model_memory_settings as _memory
+        _memory.get_keep_resident = lambda: True
     if prof.get("hybrid_keep_lib") and hasattr(L, "_HYBRID_KEEP_ENV"):
         _hk_reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: name == L._HYBRID_KEEP_ENV or _hk_reads(

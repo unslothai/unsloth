@@ -40,19 +40,21 @@ function settingsRow(s: { transformer_quant?: string | null; model_kind?: string
 
 const headerFor = (s: never) => loadedMediaName(s) ?? { name: "", quant: null, full: "" };
 
-test("an INT8 load of the BF16 MOSS-Image row reads INT8 in the header, settings and chip", () => {
+test("an INT8 load of the BF16 MOSS-Image row reads Fast FP8 in the header and chip, and INT8 beside it in the settings", () => {
   const s = status({ transformer_quant: "int8" });
   const header = headerFor(s);
-  assert.equal(header.quant, "INT8");
-  assert.doesNotMatch(`${header.name} ${header.quant}`, /BF16|FP8/);
-  assert.equal(settingsRow(status({ transformer_quant: "int8" }) as never), "INT8");
+  assert.equal(header.quant, "Fast FP8");
+  assert.doesNotMatch(`${header.name} ${header.quant}`, /BF16/);
+  assert.equal(settingsRow(status({ transformer_quant: "int8" }) as never), "Fast FP8 (INT8)");
   const chip = describeDiffusionStatus(s)[0]?.detail ?? "";
-  assert.match(chip, /\bINT8\b/);
+  assert.match(chip, /Fast FP8/);
   assert.doesNotMatch(chip, /BF16/);
 });
 
 test("FP8 and BF16 loads name what runs", () => {
-  assert.equal(headerFor(status({ transformer_quant: "fp8" })).quant, "FP8");
+  const fp8 = (source: string) => status({ transformer_quant: "fp8", resolved: { transformer_quant: { value: "fp8", source } } });
+  assert.equal(headerFor(fp8("auto")).quant, "Fast FP8");
+  assert.equal(headerFor(fp8("explicit")).quant, "FP8");
   const bf16 = headerFor(status({}));
   assert.equal(bf16.quant, "BF16");
   assert.equal(bf16.name, "MOSS-Image-SFT");
@@ -67,7 +69,7 @@ test("a GGUF keeps its quant, and a dense fast path on a GGUF pick reads the eng
   );
   assert.equal(
     loadedTransformerPrecisionLabel(status({ model_kind: "gguf", gguf_variant: "Q4_K_M", transformer_quant: "int8" })),
-    "INT8",
+    "Fast FP8",
   );
   assert.equal(loadedTransformerPrecisionLabel({ loaded: false, transformer_quant: "int8" }), null);
   assert.equal(loadedTransformerPrecisionLabel(status({ transformer_quant: "none" })), "BF16");
@@ -87,7 +89,7 @@ test("a model from a folder is named by its file, one from the Hub by its reposi
     quant: "Q4_K_M",
     full: "unsloth/MOSS-Image-Base-GGUF\nMOSS-Image-Base-Q4_K_M.gguf",
   });
-  assert.equal(headerFor(status({ ...GGUF, repo_id: folder, transformer_quant: "int8" })).quant, "INT8");
+  assert.equal(headerFor(status({ ...GGUF, repo_id: folder, transformer_quant: "int8" })).quant, "Fast FP8");
   assert.equal(headerFor(status({ repo_id: "/models/my-flux" })).name, "my-flux");
   assert.equal(loadedMediaName({ loaded: false, repo_id: MOSS }), null);
 });

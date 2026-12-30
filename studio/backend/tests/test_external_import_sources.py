@@ -1944,14 +1944,14 @@ def test_unsloth_sync_separates_a_local_file_of_the_same_name(other, monkeypatch
 
 
 @pytest.mark.parametrize(
-    "case", ["compare", "move", "fork", "orphan", "no_blob", "middle", "deep", "removed"]
+    "case", ["compare", "move", "fork", "orphan", "no_blob", "legacy", "middle", "deep", "removed"]
 )
 def test_unsloth_keeps_each_project_result_version(other, monkeypatch, case):
     from core.backup import contents
     from core.inference import file_history, tools
     from routes.inference import _contained_sandbox_path
 
-    moved = case not in ("compare", "no_blob")
+    moved = case not in ("compare", "no_blob", "legacy")
     fork = case in ("fork", "orphan", "middle")
     name = "a/" * 15 + "report.csv" if case == "deep" else "report.csv"
     with monkeypatch.context() as m:
@@ -1961,7 +1961,7 @@ def test_unsloth_keeps_each_project_result_version(other, monkeypatch, case):
         if case == "middle":
             studio_db.update_chat_thread("t1", {"forkedFromThreadId": "t2"})
         for n, data in enumerate((b"first" * 1000, b"second")):
-            if n and case == "no_blob":
+            if n and case in ("no_blob", "legacy"):
                 m.setattr(file_history, "MAX_FILE_BYTES", 1)
             tid = "t1" if moved or not n else "t2"
             pid = "p4" if moved and n else "p3"
@@ -1989,6 +1989,11 @@ def test_unsloth_keeps_each_project_result_version(other, monkeypatch, case):
             message = _msg(tid, k, f"{tid}-m{k-1}", "assistant", [call])
             studio_db.sync_chat_messages(tid, [message], prune_missing = False)
         file_history.close_store(history.root)
+        if case == "legacy":
+            # v0.1.942-beta stored writes only in file_versions.
+            index = other / "file_history" / "index.sqlite"
+            _sql(index, "DROP TABLE rewrites; DROP TABLE trimmed_writes;")
+            original = index.read_bytes()
         if case == "removed":
             project = studio_db.get_chat_project("p3")
             studio_db.delete_chat_project("p3")
@@ -2007,6 +2012,8 @@ def test_unsloth_keeps_each_project_result_version(other, monkeypatch, case):
                 assert studio_db.get_chat_thread("fork")["forkedFromThreadId"] == "t2"
     summary = run_import(unsloth.SOURCE, home = other)
     assert not summary.warnings and not summary.missing_documents
+    if case == "legacy":
+        assert index.read_bytes() == original
     for n, data in enumerate((b"first" * 1000, b"second")):
         tid = "t1" if moved or not n else "t2"
         if fork:

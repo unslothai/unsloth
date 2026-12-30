@@ -4959,7 +4959,7 @@ async def delete_cached_model(
     from hub.services.models import deletion
 
     # API-key callers can only name a copy by reference; omitting it acts on the active root.
-    return await deletion.delete_cached_model_response(
+    return await deletion.delete_model_and_its_parts_response(
         repo_id, variant, hf_token, resolve_host_path_reference(cache_path) or cache_path
     )
 
