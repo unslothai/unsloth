@@ -237,9 +237,19 @@ function otherPeriod(a: string, b: string): boolean {
 
 const singular = (term: string): string => term.replace(/s$/, "");
 
+const WRITTEN_UNITS: [RegExp, string][] = [
+  [/^(?:usd|dollars?)$/i, "$"],
+  [/^(?:eur|euros?)$/i, "€"],
+  [/^(?:gbp|pounds?)$/i, "£"],
+  [/^percent$/i, "%"],
+];
+
 /** "$", "%" or "hour" for each amount: 100 API calls say nothing about a price. */
 const units = (text: string): string[] =>
-  [...text.matchAll(AMOUNT)].map(([, sign, unit = ""]) => sign ?? terms(unit)[0] ?? unit);
+  [...text.matchAll(AMOUNT)].map(
+    ([, sign, unit = ""]) =>
+      sign ?? WRITTEN_UNITS.find(([name]) => name.test(unit))?.[1] ?? terms(unit)[0] ?? unit,
+  );
 
 /** 45.50 is 45.5, 1,200 is 1200, and 100Mbps is 100. */
 function plainNumber(term: string): number | string {
@@ -351,7 +361,8 @@ function givesAnotherNumber(
   return !sentences.some(givesTo(claim, wanted));
 }
 
-/** "Family costs $45" or "Basic costs $45 per year" must not take the place of a rejected passage. */
+/** "Family costs $45" or "Basic costs $45 per year" must not take the place of a rejected passage.
+ *  With a second amount in the sentence, its owner and unit could belong to either. */
 function canReplace(claim: string, wanted: readonly string[], passage: IndexedPassage): boolean {
   const given = givesTo(claim, wanted);
   const [unit] = units(claim);
@@ -360,7 +371,8 @@ function canReplace(claim: string, wanted: readonly string[], passage: IndexedPa
     passage.sentences().some(
       (indexed) =>
         given(indexed) &&
-        indexed.amounts().units.includes(unit!) &&
+        indexed.amounts().units.length === 1 &&
+        indexed.amounts().units[0] === unit &&
         !otherPeriod(claim, indexed.sentence) &&
         NEGATION.test(claim) === NEGATION.test(indexed.sentence),
     )
@@ -385,17 +397,17 @@ function passageMatcher(
     const total = weights.reduce((sum, w) => sum + w, 0);
     let best: IndexedPassage | undefined;
     let most = MIN_SHARE;
-    let rejected = false;
+    let closest: IndexedPassage | undefined;
+    let highest = MIN_SHARE;
     for (const passage of indexed) {
       const held = weights.filter((_, i) => passage.terms.has(wanted[i]!));
       const share = held.reduce((sum, w) => sum + w, 0) / total;
-      const wins =
-        share === most ? !(best && best.number < passage.number) : share > most;
-      if (!wins) continue;
-      if (givesAnotherNumber(sentence, wanted, passage)) rejected = true;
-      else [best, most] = [passage, share];
+      const beats = (other: IndexedPassage | undefined, least: number) =>
+        share === least ? !(other && other.number < passage.number) : share > least;
+      if (beats(closest, highest)) [closest, highest] = [passage, share];
+      if (beats(best, most) && !givesAnotherNumber(sentence, wanted, passage)) [best, most] = [passage, share];
     }
-    if (rejected && best && !canReplace(sentence, wanted, best)) return null;
+    if (best !== closest && best && !canReplace(sentence, wanted, best)) return null;
     return best && !contradicts(sentence, wanted, best) ? best.number : null;
   };
 }
