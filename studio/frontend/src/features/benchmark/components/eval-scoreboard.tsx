@@ -13,7 +13,14 @@ import {
 } from "@/features/benchmarks/components/stat-tile";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { type ReactElement, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  type ReactElement,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   type BenchmarkRunSummary,
   listBenchmarkRuns,
@@ -95,9 +102,15 @@ export function EvalScoreboard(): ReactElement | null {
           label={t("benchmark.scoreboard.models")}
           value={models.length}
           // A name wraps whole, never between the model and its quant.
-          detail={models
-            .map((m) => (labels.get(m) ?? m).replaceAll(" ", "\u00a0"))
-            .join(", ")}
+          detail={models.map((m, i) => (
+            <Fragment key={m}>
+              {i > 0 && " "}
+              <span className="inline-block max-w-full truncate align-bottom">
+                {labels.get(m) ?? m}
+                {i < models.length - 1 && ","}
+              </span>
+            </Fragment>
+          ))}
           detailTitle={models.map((m) => labels.get(m) ?? m).join(", ")}
         />
       </StatStrip>
