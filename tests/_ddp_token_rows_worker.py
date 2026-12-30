@@ -29,7 +29,6 @@ torch.distributed.init_process_group("gloo")
 
 name = "trl-internal-testing/tiny-Qwen3ForCausalLM"
 if sys.argv[2] == "gemma3n":
-    # Up to transformers 5.5.4 its last two layers have a k_proj / v_proj that they never run.
     from transformers import AutoTokenizer, Gemma3nForCausalLM, Gemma3nTextConfig
 
     tokenizer = AutoTokenizer.from_pretrained(name)

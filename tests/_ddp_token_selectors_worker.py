@@ -43,7 +43,7 @@ class Attention(GradientCheckpointingLayer):
 
     def forward(self, x):
         if self.reuses_kv:
-            return self.q_proj(x)  # the keys and values of an earlier layer; its own never run
+            return self.q_proj(x)
         scores = self.q_proj(x) @ self.k_norm(self.k_proj(x)).transpose(-1, -2)
         mask = torch.full_like(scores, -10.0).scatter(-1, self.indexer(x), 0.0)
         return torch.softmax(scores + mask, -1) @ self.v_proj(x)
