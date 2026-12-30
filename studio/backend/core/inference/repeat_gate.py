@@ -6,68 +6,45 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import AsyncIterator
 
-from core.inference.tool_call_parser import _REPEAT_TRAIL_PUNCT, _normalize_for_repeat
-
 # Not "yes": after "No, I'll keep it." it is a different answer.
-_ACKNOWLEDGEMENTS = frozenset(
-    {"sure", "ok", "okay", "understood", "certainly", "absolutely", "alright"}
-)
-_CLOSING_MARKS = "\"'`)]}*_’”"
+_ACKNOWLEDGEMENTS = ("sure", "ok", "okay", "understood", "certainly", "absolutely", "alright")
+_LEADING = re.compile(rf"(?i)\s*(?:(?:{'|'.join(_ACKNOWLEDGEMENTS)})\b[,.!]*\s*)*")
+_NEXT_SENTENCE = re.compile(r"[.!?…][\"'`)\]}*_’”]*\s+")
 
 
-def repeat_words(text: str) -> list[str]:
-    return _normalize_for_repeat(text).split()
-
-
-def _said(words: list[str]) -> list[str]:
-    start = 0
-    while start < len(words) and words[start] in _ACKNOWLEDGEMENTS:
-        start += 1
-    return words[start:]
+def _said(text: str) -> str:
+    said = text[_LEADING.match(text).end() :]
+    # "Sure, here it is" repeats "Here it is".
+    return said[:1].lower() + said[1:]
 
 
 class RepeatGate:
     """Holds text only while it can still be the end of `shown`; anything new is let through."""
 
     def __init__(self, shown: str) -> None:
-        words = repeat_words(shown)
-        self._shown = _said(words)
-        # Sentence starts in the first half only. Mid-sentence, "use the red wire" also ends
-        # "don't use the red wire"; a short tail can be the answer: "Is it 4 or 5?" then "5".
-        before = shown.split()[len(words) - len(self._shown) :][: len(self._shown) // 2]
-        self._starts = [0] + [
-            i
-            for i, word in enumerate(before, 1)
-            if word.rstrip(_CLOSING_MARKS).endswith((".", "!", "?", "…"))
+        said = _said(shown.rstrip())
+        # Mid-sentence, "use the red wire" also ends "don't use the red wire". A short tail can
+        # be the answer itself: "Is it 4 or 5?" then "5".
+        self._endings = [said] + [
+            _said(said[sentence.end() :])
+            for sentence in _NEXT_SENTENCE.finditer(said)
+            if 2 * len(said[sentence.end() :].split()) >= len(said.split())
         ]
         self._held: list[str] = []
         self._text = ""
-        self._open = not self._shown
+        self._open = not said
         self.repeated = False
 
     def _matches(self, *, whole: bool) -> bool:
-        words = repeat_words(self._text)
-        said = _said(words)
-        if not said:
-            return not whole
-        # An opening mark can stream before its word: " (" then "final".
-        last = said[-1] if said[-1].strip(_REPEAT_TRAIL_PUNCT) else ""
-        for start in self._starts:
-            rest = self._shown[start:]
-            if whole:
-                if said == rest:
-                    return True
-            elif (
-                len(said) <= len(rest)
-                and said[:-1] == rest[: len(said) - 1]
-                and rest[len(said) - 1].startswith(last)
-            ):
-                return True
-        # The last word may still be growing into an acknowledgement.
-        growing = not whole and len(said) == 1
-        return growing and any(word.startswith(said[0]) for word in _ACKNOWLEDGEMENTS)
+        said = _said(self._text)
+        if whole:
+            return bool(said) and said.rstrip() in self._endings
+        return any(ending.startswith(said.rstrip()) for ending in self._endings) or any(
+            word.startswith(said.lower()) for word in _ACKNOWLEDGEMENTS
+        )
 
     def _release(self) -> list[str]:
         self._open = True
@@ -106,8 +83,15 @@ class RepeatGate:
         elif not (self._held and choice.get("finish_reason")):
             return [line]
         # The finish waits with the text, so a released reply still ends after its words.
-        self._held.append(line)
-        return []
+        # Usage counts are cumulative, so an older one must not arrive after a newer one.
+        if not isinstance(payload.get("usage"), dict):
+            self._held.append(line)
+            return []
+        usage = "data: " + json.dumps({**payload, "choices": []})
+        del payload["usage"]
+        payload.pop("timings", None)
+        self._held.append("data: " + json.dumps(payload))
+        return [usage]
 
     def finish(self) -> list[str]:
         if self._open or not self._text.strip():
@@ -115,11 +99,10 @@ class RepeatGate:
         self.repeated = self._matches(whole = True)
         if not self.repeated:
             return self._release()
-        # Some servers put usage on the finish chunk, so that one goes on without its text.
         ends = []
         for line in self._held:
             payload = json.loads(line[5:])
-            if payload.get("usage") or payload["choices"][0].get("finish_reason"):
+            if payload["choices"][0].get("finish_reason"):
                 payload["choices"][0]["delta"] = {}
                 ends.append("data: " + json.dumps(payload))
         self._held = []

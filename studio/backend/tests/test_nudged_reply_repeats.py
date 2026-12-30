@@ -95,6 +95,26 @@ def test_usage_on_the_finish_chunk_of_a_repeat_is_counted(executed):  # noqa: F8
     assert totals[-1]["completion_tokens"] == 14
 
 
+@pytest.mark.parametrize("second", ["I'll send it.", "I'll send a letter."])
+def test_the_newest_usage_count_wins_after_text_is_held(executed, second):  # noqa: F811
+    def usage(count):
+        return {
+            "usage": {"prompt_tokens": 5, "completion_tokens": count, "total_tokens": 5 + count}
+        }
+
+    def turn(text):
+        parts = [_sse({"content": text[:9]}, **usage(2)), _sse({"content": text[9:]}, **usage(5))]
+        final = "data: " + json.dumps({"choices": [], **usage(7)})
+        return [*parts, _sse(finish = "stop"), final, _DONE]
+
+    lines = _run(
+        FakeTransport([turn("I'll send it."), turn(second)]), tools = [WEB], nudge_tool_calls = True
+    )
+
+    totals = [json.loads(line[5:])["usage"] for line in lines if '"usage"' in line]
+    assert totals[-1]["completion_tokens"] == 14
+
+
 def _gate(shown, *pieces):
     gate = RepeatGate(shown)
     out = [gate.feed(_sse({"content": piece})) for piece in pieces]
@@ -110,6 +130,8 @@ def _gate(shown, *pieces):
         ("No, I'll keep the old name.", "Yes, I'll keep the old name."),
         ("No, I'll keep the old name.", "Sure, I'll keep the old name."),
         ("I'll answer: don't use the red wire.", "Use the red wire."),
+        ("I'll call `foo()`.", "I'll call `foo`."),
+        ("I'll press Start.", "I'll press start."),
         ("I'll look it up.", "The capital is Paris."),
         ("I'll send it.", "Okay."),
         ("I'll send it tomorrow morning.", "I'll send it"),
@@ -130,6 +152,7 @@ def test_an_answer_that_says_something_else_is_kept(shown, second):
         ("I'll send it (the final one).", ["I'll send it", " (", "the final one", ")."]),
         ("I'll run `ls` now.", ["I'll run", " `", "ls", "`", " now."]),
         ("I'll look. The total is 5.", ["The", " total", " is", " 5", "."]),
+        ("Sure, here is what I'll do.", ["Ok", "ay", ".", " Here is", " what I'll do."]),
     ],
 )
 def test_a_repeat_is_hidden_however_it_is_split(shown, pieces):

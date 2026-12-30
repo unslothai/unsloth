@@ -37,6 +37,7 @@ from core.inference.sse_control_frames import is_sse_error, sanitize_provider_ss
 from core.inference.stream_errors import LlamaStreamError
 from core.inference.tool_call_parser import (
     MAX_ACT_REPROMPTS,
+    _normalize_for_repeat,
     answered_before_tools,
     is_reprompt_repeat,
     is_short_intent_without_action,
@@ -65,7 +66,7 @@ def _append_mcp_images_owned(
     )
 
 
-from core.inference.repeat_gate import RepeatGate, repeat_words
+from core.inference.repeat_gate import RepeatGate
 from core.inference.usage_cap import TokenLimitReached
 from core.inference.tool_facts import ASK_USER_TOOL_NAME
 from core.inference.tool_loop_controller import (
@@ -2106,7 +2107,7 @@ async def _stream_with_studio_tools(
             # A turn that only thought leaves a blank reply (#23890).
             thought_only = not visible_answer.strip() and bool("".join(turn.thought).strip())
             intent_text = "".join(turn.thought) if thought_only else visible_answer
-            stall = (" ".join(repeat_words(visible_answer)), last_result)
+            stall = (_normalize_for_repeat(visible_answer), last_result)
             # Not nudged when truncated: the next round's stop would hide the length stop.
             if (
                 tools_available
