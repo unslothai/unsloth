@@ -38107,26 +38107,23 @@ class LlamaCppBackend:
         )
 
     def _expert_lock_dropped_notice(self, more_gb: Optional[int], whole: bool) -> Optional[str]:
+        """whole: more_gb brings the page lock back, else only the next faster plan starts there."""
         room = self._windows_commit_room_mib()
         if room is None or not more_gb:
             return None
         if _windows_manages_pagefile():
-            how = "close other programs, or free space on the drive that holds the page file"
+            # The room counts growth that Windows may still add, so it is not what is free now.
+            has, how = "too little RAM plus page file free", "close other programs"
         else:
+            has = f"only {max(0, room) / 1024:.1f} GB of RAM plus page file free"
             larger = f"{more_gb} GB larger" if whole else "larger"
             how = (
                 f"let Windows manage the page file size, or make it {larger}, under "
                 f"{self._GPU_COMMIT_SETTINGS_PATH}"
             )
-        # Without the expert cache the next plan may spend the new room on context first.
-        gain = (
-            f"With about {more_gb} GB more it runs at full speed"
-            if whole
-            else f"It needs at least {more_gb} GB more to run faster"
-        )
         return (
-            f"This model runs slower because Windows has only {max(0, room) / 1024:.1f} GB of RAM plus "
-            f"page file free. {gain}: {how}."
+            f"This model runs slower because Windows has {has}. "
+            f"With at least {more_gb} GB more it can run faster: {how}."
         )
 
     @staticmethod
@@ -65527,9 +65524,14 @@ class LlamaCppBackend:
                             - _mapped_commit_spare
                         )
                         _short_of_cache = _cache_short_mib > 0
-                        if _pin_mib >= _MOE_PIN_SIZED_CACHE_MIN_MIB and (
+                        if (
+                            _pin_mib >= _MOE_PIN_SIZED_CACHE_MIN_MIB
+                            # llama.cpp locks nothing with these, whatever is free.
+                            and load_mode_left_auto(cmd, env)
+                            and not _extra_args_set_any_flag(cmd, ("--no-host",))
+                            and not {"LLAMA_ARG_NO_HOST", "GGML_CUDA_NO_PINNED"} & set(env)
                             # With more commit the prompt cache grows back first.
-                            _ram_keeps_lock is None or _ram_keeps_lock(_commit_cut_cram_mib)
+                            and (_ram_keeps_lock is None or _ram_keeps_lock(_commit_cut_cram_mib))
                         ):
                             # A prompt cache that Studio sized shrinks before the lock goes.
                             _least_cram = (
@@ -65538,8 +65540,9 @@ class LlamaCppBackend:
                                 else _pin_cram
                             )
                             _frees_ram = _windows_manages_pagefile()
+                            # 1,000 MiB per GB: a size typed in as 1,000 MB per GB is enough too.
                             _more_gb = (
-                                math.ceil(_cache_short_mib / 1024)
+                                math.ceil(_cache_short_mib / 1000)
                                 if _short_of_cache
                                 else next(
                                     (
@@ -65547,8 +65550,8 @@ class LlamaCppBackend:
                                         for gb in range(1, 65)
                                         if _least_cram
                                         <= _cram_beside_lock(
-                                            _pin_mib_with(1024 * gb if _frees_ram else 0)
-                                            - 1024 * gb,
+                                            _pin_mib_with(1000 * gb if _frees_ram else 0)
+                                            - 1000 * gb,
                                             _frees_ram,
                                         )
                                     ),

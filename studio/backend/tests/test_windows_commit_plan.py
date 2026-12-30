@@ -443,14 +443,15 @@ def test_a_dropped_page_lock_says_how_much_page_file_brings_it_back(tmp_path):
         rooms,
         size = "v08",
         model = "qwen4_35b_a3b_q4kxl",
+        env = {},
         **card,
     ):
         profiles = {
-            f"c{mib}": {**TI3060, "avail_mib": avail, "commit_mib": (mib, mib + 12_000), **card}
-            for mib, avail in rooms
+            f"c{n}": {**TI3060, "avail_mib": avail, "commit_mib": (mib, mib + 12_000), **card}
+            for n, (mib, avail) in enumerate(rooms)
         }
         cells = [f"cuda-win|{model}|{size}|g4|r32|{name}" for name in profiles]
-        (rows,) = H.plan_variants(tmp_path, [(cells, {}, RELEASE)], profiles)
+        (rows,) = H.plan_variants(tmp_path, [(cells, env, RELEASE)], profiles)
         return [
             ("GGML_CUDA_REGISTER_HOST" not in rows[c][0]["env_added"], rows[c][0]["warning"])
             for c in cells
@@ -459,15 +460,15 @@ def test_a_dropped_page_lock_says_how_much_page_file_brings_it_back(tmp_path):
     assert plan([(60_000, 28_000), (90_000, 28_000)]) == [(True, None)] * 2
     ((locked, warning),) = plan([(14_000, 25_600)], "v12", total_mib = 12_288, free_mib = 11_300)
     assert not locked
-    assert re.search(r"needs at least \d+ GB more to run faster", warning)
+    assert re.search(r"With at least \d+ GB more it can run faster", warning)
     for avail in (25_600, 28_000):
         more = []
         for mib, (locked, warning) in zip(rooms, plan([(mib, avail) for mib in rooms])):
             assert not locked, mib
             assert f"only {mib / 1024:.1f} GB of RAM plus page file free" in warning
-            more.append(int(re.search(r"With about (\d+) GB more", warning).group(1)))
+            more.append(int(re.search(r"With at least (\d+) GB more", warning).group(1)))
         assert (
-            plan([(mib + 1024 * gb, avail) for mib, gb in zip(rooms, more)]) == [(True, None)] * 3
+            plan([(mib + 1000 * gb, avail) for mib, gb in zip(rooms, more)]) == [(True, None)] * 3
         )
         less = plan([(mib + 1024 * (gb - 2), avail) for mib, gb in zip(rooms, more)])
         assert [locked for locked, _ in less] == [False] * 3
@@ -475,9 +476,13 @@ def test_a_dropped_page_lock_says_how_much_page_file_brings_it_back(tmp_path):
     iq3 = "qwen4_35b_a3b_iq3xxs"
     ((locked, warning),) = plan([(14_000, 20_000)], model = iq3, **managed)
     assert not locked
-    gb = 1024 * int(re.search(r"With about (\d+) GB more", warning).group(1))
+    gb = 1000 * int(re.search(r"With at least (\d+) GB more", warning).group(1))
     managed["avail_mib"] += gb
     assert plan([(14_000 + gb, 20_000 + gb)], model = iq3, **managed) == [(True, None)]
+    # Loads that lock nothing even with room for it.
+    for name in ("LLAMA_ARG_LOAD_MODE", "LLAMA_ARG_NO_HOST", "GGML_CUDA_NO_PINNED"):
+        ((_, warning),) = plan([(22_000, 25_600)], env = {name: "mmap" if "MODE" in name else "1"})
+        assert "page file" not in (warning or ""), name
     card = {"total_mib": 24_576, "free_mib": 23_200}
     limited = plan([(32_000, 25_600), (200_000, 25_600)], "v24", **card)
     assert [locked for locked, _ in limited] == [False] * 2
@@ -490,13 +495,15 @@ def test_the_notice_of_a_dropped_page_lock_names_the_way_out(monkeypatch, mode):
     state = None if mode is None else lc._WindowsPagefile(mode, 0)
     monkeypatch.setattr(lc, "_windows_pagefile_state", lambda: state)
     text = backend._expert_lock_dropped_notice(6, True)
-    assert "only 20.0 GB of RAM plus page file free" in text
-    assert "With about 6 GB more it runs at full speed" in text
+    managed = mode == "system"
+    assert "With at least 6 GB more it can run faster" in text
+    assert ("only 20.0 GB of RAM plus page file free" in text) == (not managed)
+    assert ("make it 6 GB larger" in text) == (not managed)
+    assert ("let Windows manage the page file size" in text) == (not managed)
+    assert text.endswith("faster: close other programs.") == managed
     least = backend._expert_lock_dropped_notice(6, False)
-    assert "It needs at least 6 GB more to run faster" in least
+    assert "With at least 6 GB more it can run faster" in least
     assert "6 GB larger" not in least
-    assert ("let Windows manage the page file size" in text) == (mode != "system")
-    assert ("close other programs" in text) == (mode == "system")
     assert backend._expert_lock_dropped_notice(None, True) is None
     monkeypatch.setattr(lc, "_windows_host_commit_headroom_mib", lambda: None)
     assert backend._expert_lock_dropped_notice(6, True) is None
