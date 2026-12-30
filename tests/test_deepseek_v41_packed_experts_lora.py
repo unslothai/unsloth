@@ -15,13 +15,12 @@ from dsv41_native import native_experts_forward  # noqa: E402
 
 @pytest.fixture(autouse = True)
 def own_forward():
-    """A model loaded by an earlier test puts zoo's MoE backend on the class for the whole process."""
+    """A model loaded by an earlier test puts zoo's MoE backend and its marks on the class for the whole process."""
     from unsloth.models.deepseek_v41 import modeling
 
     experts = modeling._DeepseekV41Experts
     before = dict(vars(experts))
     experts.forward = native_experts_forward(modeling)
-    # zoo also reads the marks it left there.
     for name in before:
         if name.startswith(("_unsloth_", "_original_")):
             delattr(experts, name)
@@ -134,7 +133,6 @@ def test_deepseek_v41_packed_experts_lora_forward_and_grads_match_dense(fmt, gro
     from unsloth.models.deepseek_v41 import modeling as dsv41
 
     if grouped == "zoo":
-        # What a model loaded with Unsloth runs.
         from unsloth_zoo.temporary_patches.deepseek_v41 import patch_deepseek_v41_moe
         patch_deepseek_v41_moe()
         assert dsv41.DeepseekV41Experts.forward.__module__.startswith("unsloth_zoo.")

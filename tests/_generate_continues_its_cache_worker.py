@@ -26,7 +26,6 @@ OPTIONS = dict(
 
 @functools.lru_cache(maxsize = None)
 def _folder(repo):
-    """One download for all tests: a request that the Hub refuses would fail one of 16 loads."""
     from huggingface_hub import snapshot_download
     return snapshot_download(repo)
 

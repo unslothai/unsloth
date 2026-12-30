@@ -429,7 +429,6 @@ def _loss_and_grads(model):
 @needs_cpu_scaled_mm
 def test_enable_fp8_lora_on_a_peft_model():
     model = _tiny_qwen3_peft()
-    # As with gradient checkpointing. Without it only PEFT's own forward skips the first q, k and v.
     model.enable_input_require_grads()
     loss_ref, grads_ref = _loss_and_grads(model)
     f8t.mark_fp8_lora(model.base_model.model, f8t.FP8_LORA_RECIPE)

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Loading a model through Unsloth puts its generated classes into transformers for the whole process."""
-
 import importlib
 import importlib.util
 import sys
@@ -17,7 +15,6 @@ def _replaced(module) -> bool:
 
 
 def use_own_model_classes(monkeypatch, model_type: str) -> None:
-    """Gives a test the classes that transformers ships, also after a test that loaded such a model."""
     import transformers
 
     name = f"transformers.models.{model_type}.modeling_{model_type}"
@@ -33,7 +30,7 @@ def use_own_model_classes(monkeypatch, model_type: str) -> None:
         for holder in (transformers, package):
             getattr(holder, key, None)  # a lazy module keeps what it is asked for first
             monkeypatch.setattr(holder, key, getattr(own, key), raising = False)
-    # As on a first import: zoo's fused loss knows the classes that it patched by their names only.
+    # As on a first import: zoo's fused loss keys its patches by class name only.
     fused = sys.modules.get("unsloth_zoo.fused_losses.forward_install")
     if fused is not None and fused._INSTALL_DONE:
         others = {key: value for key, value in fused._PATCHED.items() if key not in vars(own)}

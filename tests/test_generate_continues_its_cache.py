@@ -23,7 +23,7 @@ def test_generate_continues_the_cache_it_returned():
         "-q",
         "-rsfE",
         "--tb=short",
-        "--disable-warnings",  # they filled the part of the output that is kept
+        "--disable-warnings",
         "-p",
         "no:cacheprovider",
         "-o",
