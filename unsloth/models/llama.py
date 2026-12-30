@@ -2,6 +2,7 @@
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
 from .._lora_init_seed import seed_default_lora_init
+from .._frame_block import in_one_block
 import torch
 import contextlib
 import math
@@ -5577,9 +5578,11 @@ class FastLlamaModel:
             model._old_generate = model.generate
             unsloth_fast_generate.__doc__ = model._old_generate.__doc__
             model.generate = types.MethodType(
-                with_generation_blas(
-                    generate_with_decode_promote(
-                        unsloth_fast_generate, for_training = FastLlamaModel.for_training
+                in_one_block(
+                    with_generation_blas(
+                        generate_with_decode_promote(
+                            unsloth_fast_generate, for_training = FastLlamaModel.for_training
+                        )
                     )
                 ),
                 model,

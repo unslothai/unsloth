@@ -43,6 +43,8 @@ import {
   localReasoningEffort,
   persistLocalReasoningEffort,
   persistReasoningEnabled,
+  pinnedReasoningEnabled,
+  reasoningDefaultOnLoad,
 } from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
 import type { ModelSelectorChangeMeta } from "@/features/model-picker/components/model-selector/types";
@@ -1058,7 +1060,7 @@ function persistSetting(key: string, raw: string): void {
     captureThreadScopedEdit(
       mirrored.field,
       writeGlobal,
-      pill !== undefined ? raw === "true" : undefined,
+      pill !== undefined || mirrored.field === "reasoningEnabled" ? raw === "true" : undefined,
     )
   ) {
     return;
@@ -1340,6 +1342,11 @@ export async function clearInheritedSystemPrompt(prompt: string): Promise<void> 
       useChatRuntimeStore.setState({ params: { ...state.params, systemPrompt: "" } });
     }
   }
+}
+
+/** The open chat's saved Thinking choice; unlike the live value it survives clearing the model. */
+export function chatSavedThinking(): boolean | undefined {
+  return activeThreadScopedSettings?.reasoningEnabled;
 }
 
 export function threadScopedOverride<K extends ThreadScopedSettingKey>(
@@ -1947,6 +1954,10 @@ function restoreChatOwnedValues(
   threadId: string,
   settings: ThreadScopedSettings,
 ): void {
+  // Without a model the live value is not the chat's: clearing the model turned it on.
+  if (threadId === threadScopedSettingsThreadId && !useChatRuntimeStore.getState().params.checkpoint) {
+    settings.reasoningEnabled = activeThreadScopedSettings?.reasoningEnabled;
+  }
   // A model forcing thinking on must not overwrite the chat's stored false.
   if (
     threadId === threadScopedSettingsThreadId &&
@@ -2885,7 +2896,7 @@ function captureThreadScopedEdit(
         reasoningEffort: value as ReasoningEffort,
       };
     }
-    if (isClampedPillKey(field) && typeof value === "boolean") {
+    if ((isClampedPillKey(field) || field === "reasoningEnabled") && typeof value === "boolean") {
       activeThreadScopedSettings = {
         ...activeThreadScopedSettings,
         [field]: value,
@@ -4624,6 +4635,18 @@ let loadEdits: {
 } | null = null;
 
 export let samplingEditVersion = 0;
+
+/** Tokens the open chat (the longest of `threadIds`) holds, undefined for an empty one. A count made for another model is close enough here. */
+export function openChatTokens(
+  state: Pick<ChatRuntimeStore, "activeThreadId" | "contextUsageByThreadId">,
+  threadIds: (string | null | undefined)[] = [state.activeThreadId],
+): number | undefined {
+  const tokens = threadIds.map((id) => {
+    const usage = id ? state.contextUsageByThreadId[id] : undefined;
+    return usage?.recountedTokens ?? usage?.contextTokens ?? usage?.totalTokens ?? 0;
+  });
+  return Math.ceil(Math.max(0, ...tokens)) || undefined;
+}
 
 export function modelOnPage(state: Pick<ChatRuntimeStore, "loadingModelPick" | "params">): string {
   const pick = state.loadingModelPick;
@@ -7033,6 +7056,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           if (isThreadEditMarker(edit.field) && typeof edit.value === "boolean") {
             heldMarkers[edit.field] = edit.value;
           }
+          if (edit.field === "reasoningEnabled" && typeof edit.value === "boolean") {
+            heldMarkers.reasoningEnabled = edit.value;
+          }
           if (edit.field === "reasoningEffort" && edit.value !== undefined) {
             heldEffort = edit.value as ReasoningEffort;
           }
@@ -7127,6 +7153,12 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         : globalReasoningEffortSaved
           ? null
           : state.reasoningEffortDefault;
+      // A saved chat without a Thinking choice, and no preference: the loaded model's own default.
+      const thinkingOfModel =
+        stored !== null && checkpoint && !isExternalModelId(checkpoint) && state.supportsReasoning &&
+        loadOptionalBool(CHAT_REASONING_ENABLED_KEY) === null
+          ? (pinnedReasoningEnabled(checkpoint) ?? reasoningDefaultOnLoad(checkpoint, true))
+          : undefined;
       for (const key of THREAD_SCOPED_SETTING_KEYS) {
         if (heldFields.has(key)) {
           if (isClampedPillKey(key) && heldPills[key] !== undefined) {
@@ -7148,6 +7180,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
             activeThreadScopedSettings = { ...activeThreadScopedSettings, reasoningEffort: heldEffort };
             if (pinOwnsLiveReasoningEffort(state)) effortDisplacedByPin = heldEffort;
             else nextState.reasoningEffort = heldEffort;
+          } else if (key === "reasoningEnabled" && heldMarkers.reasoningEnabled !== undefined) {
+            applied[key] = heldMarkers.reasoningEnabled;
+            nextState.reasoningEnabled = heldMarkers.reasoningEnabled;
           } else {
             applied[key] = readThreadScopedValue(state, key);
           }
@@ -7180,6 +7215,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           ? begun[key]
           : key === "reasoningEffort" && stored?.[key] === undefined && effortOfModel
             ? effortOfModel
+            : key === "reasoningEnabled" && stored?.[key] === undefined && thinkingOfModel !== undefined
+            ? thinkingOfModel
             : firstSetThreadScopedValue(
                 stored?.[key],
                 npuPillDefault(checkpoint, key),
@@ -7249,6 +7286,11 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           if (threadId !== null) constraintSuppressedThreadFields.add("reasoningEnabled");
           if (state.reasoningEnabled || target.reasoningEnabled) target.reasoningEnabled = false;
         }
+      }
+      // Without a model or a preference, "on" is no choice to save with a new chat.
+      if (stored === null && !state.params.checkpoint && !heldFields.has("reasoningEnabled") &&
+          loadOptionalBool(CHAT_REASONING_ENABLED_KEY) === null) {
+        delete applied.reasoningEnabled;
       }
       if (threadId !== null && (stored === null || heldFields.size > 0 || begunDuringLoad)) {
         scheduleThreadScopedSettingsWrite(
@@ -7355,7 +7397,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         activeDiffusionCanvasByThreadId: {},
         liveGenerationByThreadId: {},
       }),
-      reasoningEnabled: true,
+      reasoningEnabled: loadBool(CHAT_REASONING_ENABLED_KEY, true),
       reasoningEffort: restoredEffort ?? state.reasoningEffort,
       toolsEnabled: pillPreference("toolsEnabled"),
       codeToolsEnabled: pillPreference("codeToolsEnabled"),

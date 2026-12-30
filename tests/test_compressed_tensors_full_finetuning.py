@@ -5,7 +5,9 @@
 """decompress_model keeps int64 `weight_shape` as a parameter, breaking requires_grad_(True)."""
 
 import ast
+import inspect
 import os
+import sys
 import types
 
 import pytest
@@ -22,7 +24,7 @@ def _load_functions(*names):
     )
     tree = ast.parse(open(path, encoding = "utf-8").read())
     nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
-    namespace = {"torch": torch, "os": os, **the_test_itself()}
+    namespace = {"torch": torch, "os": os, "sys": sys, "inspect": inspect, **the_test_itself()}
     exec(compile(ast.Module(body = nodes, type_ignores = []), path, "exec"), namespace)
     namespace.setdefault("_tag_compressed_tensors_modules", lambda model: None)
     namespace.setdefault("_route_compressed_tensors_nvfp4_to_unsloth", lambda model: False)
@@ -31,6 +33,7 @@ def _load_functions(*names):
 
 
 _NS = _load_functions(
+    "_freeze_layers_on_disk",
     "_prepare_compressed_tensors_model",
     "_prepare_compressed_tensors_full_finetuning",
     "_compressed_tensors_format",
