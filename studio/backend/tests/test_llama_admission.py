@@ -1089,7 +1089,6 @@ def test_the_stream_retries_a_park_that_was_refused():
 
 @pytest.mark.parametrize("cpus", [1, 2, 4, 6])
 def test_a_waiting_chat_parks_on_a_small_computer_and_beside_an_older_one(monkeypatch, cpus):
-    """The older one belongs to a server that a model reload replaced; its question is still open."""
     monkeypatch.setattr(llama_admission.os, "process_cpu_count", lambda: cpus, raising = False)
     monkeypatch.setattr(llama_admission.os, "cpu_count", lambda: cpus)
 

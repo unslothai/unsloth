@@ -41429,7 +41429,6 @@ async def produce_openai_chat_completions(
                     return True
 
                 async def _reclaim_approval_cache(lease):
-                    """Only on demand; a server that saves idle chats itself needs no erase. Stop is honored only before the send."""
                     try:
                         while True:
                             if lease.reclaim_would_admit():

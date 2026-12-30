@@ -46,7 +46,6 @@ DEFAULT_ADMISSION_KV_BUDGET = True
 DEFAULT_RECOST_WAIT_TIMEOUT_S = 300.0
 
 
-# A chat waits for its answer in its own thread, so this only bounds the threads.
 _MAX_PARKED = 64
 
 # Process-wide: base_url changes port on every load.
