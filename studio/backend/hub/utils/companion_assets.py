@@ -150,7 +150,6 @@ _WEIGHT_SUFFIXES = (".safetensors", ".bin", ".ckpt", ".pt", ".pth", ".gguf")
 
 
 _HOSTED_DENOISER = "denoiser"
-# Not read by a GGUF, whose engine takes a GGUF encoder.
 _HOSTED_PIPELINE_ENCODER = "pipeline_encoder"
 # Read by a GGUF, and by the others while the released VAE is not on disk.
 _HOSTED_SPARE_VAE = "spare_vae"
@@ -275,7 +274,6 @@ def _hosted_component_table() -> dict[str, dict[str, set[tuple[str, str, str]]]]
             repo = h3_component_source(name)
             for owner in by_name.get("minimax-h3", ()):
                 add(repo, [name], owner, kind)
-            # Older builds left these copies; nothing reads them now.
             add(repo, [name.replace("/official/", "/")], ("video", ""), kind)
     except Exception as exc:  # noqa: BLE001
         logger.debug("H3 VAE table unavailable: %s", exc)
