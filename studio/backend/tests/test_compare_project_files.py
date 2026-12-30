@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import hashlib
 import os
 import shutil
 from pathlib import Path
@@ -324,6 +325,8 @@ def test_a_side_keeps_its_file_after_an_earlier_folder_is_gone(project, tmp_path
 
     assert read("left").text == "left"
     assert read("right").text == read(None).text == "right"
+    digest = hashlib.sha256(b"left").hexdigest()
+    assert inference._sandbox_page("project-p1@1", "page.html", digest) == b"left"
     project.add("p2")
     assert read("left", "p2").status_code == 404
     alice = AccountContext("alice-id", "alice")

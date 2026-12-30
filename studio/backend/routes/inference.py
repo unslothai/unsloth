@@ -45471,7 +45471,11 @@ def _sandbox_page(session_id: str, filename: str, version: Optional[str]) -> byt
     page = None
     if version is not None:
         try:
-            page = file_history.store().read_version(sandbox_dir, name, version)
+            read = file_history.store().read_version
+            recorded = recorded_workdir(session_id) or sandbox_dir
+            page = read(recorded, name, version)
+            if page is None and recorded != sandbox_dir:
+                page = read(sandbox_dir, name, version)
         except Exception:
             logger.warning("file history: could not read a page", exc_info = True)
     if page is None:

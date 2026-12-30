@@ -4,7 +4,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { loadSavedPage, savedPages } from "../src/features/chat/live/python-page.ts";
+import { registerBundlerResolver } from "./helpers/kit.ts";
+
+registerBundlerResolver();
+const { loadSavedPage, savedPages } = await import("../src/features/chat/live/python-page.ts");
 
 const VERSION = "a".repeat(64);
 const PAGE = { sessionId: "chat", file: "beam.html", version: VERSION };
@@ -36,6 +39,12 @@ test("a listed project page stays in its original folder", () => {
   const result = { text: "", images: [], sessionId: "project-p", folder: 3, files: [{ name: "beam.html", version: VERSION }] };
   const messages = [{ id: "m", parts: [{ type: "tool-call", toolName: "python", result }] }];
   assert.deepEqual(savedPages("beam.html", messages, "m", 1), [{ ...PAGE, sessionId: "project-p@3" }]);
+});
+
+test("a saved page uses the same HTML decoding as the file preview", async () => {
+  const source = "<title>Café</title><script>show()</script>";
+  const read = async () => new Response(Buffer.from("\uFEFF" + source, "utf16le"));
+  assert.deepEqual(await loadSavedPage([PAGE], read), { ...PAGE, source });
 });
 
 test("a page is loaded in its version, or not at all", async () => {

@@ -3,6 +3,7 @@
 
 "use client";
 
+import { useSideSession } from "@/components/assistant-ui/use-side-session";
 import { authFetch } from "@/features/auth";
 import { translate } from "@/i18n";
 import { isExpanded, subscribeExpanded } from "@/lib/expanded-surface";
@@ -108,7 +109,12 @@ function usePageFile(saved: readonly SavedPage[] | null, wanted: boolean) {
       current = false;
     };
   }, [saved, wanted, found]);
-  const [file, fault] = typeof found === "string" ? [null, found] : [found, null];
+  const [loaded, fault] = typeof found === "string" ? [null, found] : [found, null];
+  const sessionId = useSideSession(loaded?.sessionId);
+  const file = useMemo(
+    () => loaded && sessionId && sessionId !== loaded.sessionId ? { ...loaded, sessionId } : loaded,
+    [loaded, sessionId],
+  );
   const loadAgain = () => {
     againRef.current = true;
     setAnswer(null);

@@ -104,7 +104,10 @@ export async function loadSavedPage(
       const { sessionId, file, version } = page;
       const query = new URLSearchParams({ session_id: sessionId, filename: file, ...(version && { version }) });
       const response = await fetchFile(`/api/inference/sandbox-page?${query}`);
-      if (response.ok) return { ...page, source: await response.text() };
+      if (response.ok) {
+        const { decodeHtmlAttachmentBytes } = await import("../attachment-content.ts");
+        return { ...page, source: decodeHtmlAttachmentBytes(new Uint8Array(await response.arrayBuffer())) };
+      }
       if (response.status === 413) return "fileTooLarge";
       if (response.status !== 404 && response.status !== 403) return "failed";
     }
