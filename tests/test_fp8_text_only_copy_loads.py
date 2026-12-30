@@ -140,6 +140,140 @@ def test_the_fp8_copy_of_a_qwen3_5_with_nested_names_holds_its_weights(on_cpu, t
         assert (got.float() - want.float()).norm() <= 0.05 * want.float().norm(), name
 
 
+def _split(tensors, prefix = ""):
+    out = {}
+    for name, tensor in tensors.items():
+        head, stacked, kind = name.partition(".mlp.experts.")
+        if not stacked or kind[0].isdigit():
+            out[name] = tensor
+            continue
+        for index, expert in enumerate(tensor):
+            parts = {kind: expert}
+            if kind == "gate_up_proj":
+                parts = dict(zip(("gate_proj", "up_proj"), expert.chunk(2)))
+            for part, value in parts.items():
+                out[f"{prefix}{head}.mlp.experts.{index}.{part}.weight"] = value.clone()
+    return out
+
+
+def _qwen3_5_moe(source, how, split):
+    import transformers
+    from safetensors.torch import save_file
+
+    if not hasattr(transformers, "Qwen3_5MoeForConditionalGeneration"):
+        pytest.skip(reason = "this Transformers has no Qwen3.5 MoE")
+    vision = dict(hidden_size = 32, intermediate_size = 32, depth = 1, num_heads = 2)
+    vision.update(out_hidden_size = 256, num_position_embeddings = 16)
+    text = dict(TEXT, moe_intermediate_size = 32, num_experts = 3, num_experts_per_tok = 2)
+    config = transformers.Qwen3_5MoeConfig(text_config = text, vision_config = vision)
+    name = "ForConditionalGeneration"
+    if how == "text":
+        config, name = config.text_config, "ForCausalLM"
+    config.architectures = ["Qwen3_5Moe" + name]
+    model = getattr(transformers, "Qwen3_5Moe" + name)(config).to(torch.bfloat16)
+    config.save_pretrained(source)
+    tensors = {n: t.clone() for n, t in model.state_dict().items() if n != "lm_head.weight"}
+    if split:
+        tensors = _split(tensors)
+        assert sum(".mlp.experts.0." in name for name in tensors) == 6
+    else:
+        extra = {n: t for n, t in tensors.items() if "layers.0.mlp.experts." in n}
+        tensors.update(_split(extra, "mtp."))
+    save_file(tensors, source / "model.safetensors", {"format": "pt"})
+    return config, model
+
+
+def _old_copy(tmp_path, source, how):
+    name = f"source-fp8-row-{loader_utils._fp8_source_digest(str(source))}"
+    old = tmp_path / (f"text/{name}-text-only" if how == "text_only" else name)
+    old.mkdir(mode = 0o700, parents = True)
+    old.parent.chmod(0o700)
+    return old
+
+
+@pytest.mark.parametrize("how", ["whole", "text_only", "text"])
+def test_the_fp8_copy_of_a_qwen3_5_moe_with_split_experts_holds_its_weights(on_cpu, tmp_path, how):
+    import transformers
+    from unsloth.models._utils import _qwen3_5_split_experts
+
+    source = tmp_path / "source"
+    config, model = _qwen3_5_moe(source, how, split = True)
+    old = _old_copy(tmp_path, source, how)
+    copy = loader_utils._offline_quantize_to_fp8(str(source), "row", text_only = how == "text_only")
+    assert copy != str(old)
+    auto = "AutoModelForImageTextToText" if how == "whole" else "AutoModelForCausalLM"
+    with _qwen3_5_split_experts(config, copy):
+        loaded, info = getattr(transformers, auto).from_pretrained(copy, output_loading_info = True)
+    assert set(info["missing_keys"]) <= {"lm_head.weight"} and not info["unexpected_keys"], info
+    whole = model.model.language_model if how == "text_only" else model.model
+    state = loaded.model.state_dict()
+    for name, want in whole.state_dict().items():
+        got = state[name]
+        got = got.dequantize() if isinstance(got, kernel_utils.Float8Tensor) else got
+        assert (got.float() - want.float()).norm() <= 0.05 * want.float().norm(), name
+
+
+@pytest.mark.parametrize("how", ["whole", "text_only", "text"])
+def test_an_fp8_copy_with_stacked_experts_is_used_again(on_cpu, tmp_path, monkeypatch, how):
+    from safetensors.torch import load_file
+
+    source = tmp_path / "source"
+    _qwen3_5_moe(source, how, split = False)
+    assert any(".mlp.experts.0." in name for name in load_file(source / "model.safetensors"))
+    old = _old_copy(tmp_path, source, how)
+    for name in ("config.json", "model.safetensors"):
+        (old / name).write_text("{}")
+    copy = loader_utils._offline_quantize_to_fp8(str(source), "row", text_only = how == "text_only")
+    assert copy == str(old) and (old / "config.json").read_text() == "{}"
+
+
+@pytest.mark.parametrize("cached", [True, False])
+def test_the_names_come_from_the_cache_when_the_hub_is_out_of_reach(monkeypatch, cached):
+    from unsloth.models import _utils
+
+    names = {
+        "model.layers.0.mlp.experts.gate_up_proj",
+        "mtp.layers.0.mlp.experts.0.gate_proj.weight",
+    }
+
+    def read(
+        name,
+        local_files_only = False,
+        **where,
+    ):
+        return names if cached and local_files_only else None
+
+    monkeypatch.setattr(_utils, "_checkpoint_weight_names", read)
+    config = types.SimpleNamespace(model_type = "qwen3_5_moe")
+    found = _utils._has_split_qwen3_5_experts(config, "org/model", token = None)
+    assert found is (False if cached else None)
+
+
+@pytest.mark.parametrize("family", ["gemma3", "qwen3_5_moe"])
+def test_a_checkpoint_with_missing_weights_is_not_converted(on_cpu, tmp_path, family):
+    from safetensors.torch import load_file, save_file
+
+    source = tmp_path / "source"
+    _source(family, source) if family in FAMILIES else _qwen3_5_moe(source, "whole", split = True)
+    lost = "input_layernorm" if family in FAMILIES else ".mlp.experts."
+    tensors = load_file(source / "model.safetensors")
+    tensors = {name: tensor for name, tensor in tensors.items() if lost not in name}
+    save_file(tensors, source / "model.safetensors", {"format": "pt"})
+    with pytest.raises(Exception, match = "input_layernorm|gate_up_proj"):
+        loader_utils._offline_quantize_to_fp8(str(source), "row")
+    assert not [name for name in os.listdir(tmp_path) if "fp8" in name]
+
+
+def test_a_tensor_that_the_model_does_not_use_is_no_reason_to_stop(on_cpu, tmp_path):
+    from safetensors.torch import load_file, save_file
+
+    source = tmp_path / "source"
+    _source("gemma3", source)
+    tensors = {**load_file(source / "model.safetensors"), "mtp.norm.weight": torch.zeros(4)}
+    save_file(tensors, source / "model.safetensors", {"format": "pt"})
+    assert os.path.isdir(loader_utils._offline_quantize_to_fp8(str(source), "row"))
+
+
 @pytest.mark.parametrize("lora", [True, False], ids = ["lora", "no-lora"])
 @pytest.mark.parametrize("family", FAMILIES)
 def test_a_16bit_save_takes_the_16bit_source_not_the_rounded_copy(

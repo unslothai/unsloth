@@ -663,7 +663,7 @@ def test_chat_classifies_a_hub_lora_by_its_base_before_the_vision_branch():
     src = inspect.getsource(inference_mod.InferenceBackend.load_model)
     base_probe = src.index("diffusion_lm_profile_for_model(\n                    config.base_model")
     diffusion_load = src.index("FastModel.from_pretrained(", base_probe)
-    assert diffusion_load < src.index("elif config.is_vision:", base_probe)
+    assert diffusion_load < src.index("elif config.is_vision", base_probe)
 
 
 def test_chat_diffusion_load_refuses_an_unmarked_model_and_keeps_the_token_boundary(inference_mod):

@@ -31,7 +31,8 @@ for (const [page, path] of [
 
   test(`${page}: both failure paths bump the reseed after re-reading status`, () => {
     const bumps = src.match(/void refreshStatus\(\)\.finally\(\(\) => setFailedLoadReseed\(\(n\) => n \+ 1\)\);/g) ?? [];
-    assert.equal(bumps.length, 2, "the polled phase: error branch and the start-request catch");
+    // Images has a third: the cancelled question for files the new settings need.
+    assert.equal(bumps.length, page === "images" ? 3 : 2, "the polled phase: error branch and the start-request catch");
     const errorBranch = src.slice(src.indexOf('if (p.phase === "error") {'));
     assert.match(errorBranch.slice(0, errorBranch.indexOf("return;")), /setFailedLoadReseed/);
     const startCatch = src.slice(src.indexOf('reportLoadFailure(err, "Failed to start load")'));

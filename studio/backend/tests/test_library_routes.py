@@ -264,6 +264,10 @@ def test_rename_favorite_and_folders_are_an_overlay(client):
     assert _items(client)[0][image]["folderId"] is None
     response = client.patch("/api/library/items", json = {"id": image, "folderId": "nope"})
     assert response.status_code == 404
+    for gone in ("upload:gone", "image:gone"):
+        response = client.patch("/api/library/items", json = {"id": gone, "folderId": folder})
+        assert (response.status_code, response.json()["detail"]) == (404, "Item not found")
+        assert gone not in library_db.list_entries()
     inner = _folder(client, "Inner", folder)
     child = _folder(client, "Child", inner)
     for parent in (inner, folder):

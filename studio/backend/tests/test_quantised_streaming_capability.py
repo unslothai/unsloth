@@ -44,7 +44,10 @@ def test_the_bit_defaults_to_unknown_until_resolved():
     ],
 )
 def test_a_default_is_marked_until_the_probe_has_answered(dense, streaming, failed, pending):
-    assert '"media_capabilities_pending": _media_capabilities_pending()' in _src("get_system_info")
+    # Without the offers the page has to ask again too.
+    assert '"media_capabilities_pending": _media_capabilities_pending() or _offers is None' in _src(
+        "get_system_info"
+    )
     namespace: dict = {
         "_dense_quant_capability": dense,
         "_quantised_streaming_capability": streaming,

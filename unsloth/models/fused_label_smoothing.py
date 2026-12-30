@@ -420,7 +420,7 @@ def fused_label_smoothing_compute_loss(
 
 
 def _call_with_repairs(trainer, call, num_items_in_batch, shift):
-    original = trainer.label_smoother
+    original = getattr(trainer, "label_smoother", None)
     smoother = _over_the_step(trainer, original, num_items_in_batch)
     if shift:
         smoother = _ShiftedLabelSmoother(smoother)

@@ -227,7 +227,14 @@ def main() -> None:
             # A load pick with companions asks first (#23554); Download only was its own consent.
             dialog = page.get_by_role("dialog")
             expect(dialog).to_contain_text("Download model files?")
-            expect(dialog).to_contain_text("Decoder & configuration")
+            # The window lists builds, not files (#28553): the size must hold the 1 KB GGUF and the 2 KB decoder.
+            picked = dialog.get_by_role("radio", checked = True)
+            expect(picked).to_have_accessible_name(
+                re.compile(rf"GGUF \({'Q8_0' if DIFFERENT_QUANT else 'Q4_K_M'}\).*\b4 KB\b")
+            )
+            expect(dialog.get_by_role("button", name = re.compile(r"^Download"))).to_have_text(
+                "Download 4 KB"
+            )
             assert not state["calls"], state
             dialog.get_by_role("button", name = re.compile(r"^Download")).click()
             expect(dialog).to_have_count(0)

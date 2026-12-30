@@ -547,6 +547,19 @@ def _query_gpu_inventory(caller: str) -> Any:
     return rows
 
 
+def linux_has_no_nvidia_pci_device() -> bool:
+    """True only when the PCI bus answers without one; WSL's bus never lists the card."""
+    root = "/sys/bus/pci/devices"
+    vendors = set()
+    try:
+        for device in os.listdir(root):
+            with open(os.path.join(root, device, "vendor"), encoding = "utf-8") as f:
+                vendors.add(f.read().strip().lower())
+    except OSError:
+        return False
+    return bool(vendors) and "0x10de" not in vendors and not os.path.exists("/dev/dxg")
+
+
 def _linux_nvidia_procfs_gpu_count() -> int:
     """How many GPUs the NVIDIA kernel driver enumerates under /proc, or 0. One subdirectory per GPU, published whatever nvidia-smi's state is, which is why the installer falls back to it too. Never raises; 0 on any platform without it."""
     if platform.system() != "Linux":

@@ -2,14 +2,23 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
+  historicalSessionStartStep,
   sessionEtaSeconds,
   sessionStepsPerSecond,
 } from "../src/features/studio/sections/progress-section-lib.ts";
 import { consumeTrainingProgressStream } from "../src/features/training/lib/training-sse-stream.ts";
 import { useTrainingRuntimeStore } from "../src/features/training/stores/training-runtime-store.ts";
+
+function source(path: string): string {
+  return readFileSync(
+    new URL(`../src/features/studio/${path}`, import.meta.url),
+    "utf8",
+  );
+}
 
 function payload(step: number, extra: Record<string, unknown> = {}) {
   return {
@@ -36,6 +45,44 @@ test("a resumed run's throughput counts only the steps done in this session", ()
   assert.equal(sessionStepsPerSecond(0, 900, 60), null);
   assert.equal(sessionStepsPerSecond(910, 900, null), null);
   assert.equal(sessionStepsPerSecond(910, 900, 0), null);
+});
+
+test("a resumed run in History counts only the steps after its checkpoint", () => {
+  const start = historicalSessionStartStep("/runs/a/checkpoint-6");
+  assert.equal(start, 6);
+  assert.equal(sessionStepsPerSecond(10, start ?? 0, 17.111)?.toFixed(2), "0.23");
+  assert.equal(historicalSessionStartStep("C:\\runs\\checkpoint-42\\"), 42);
+  assert.equal(historicalSessionStartStep("checkpoint-7"), 7);
+});
+
+test("a run in History that was not resumed starts at step 0", () => {
+  for (const none of [null, undefined, ""]) {
+    assert.equal(historicalSessionStartStep(none), 0);
+  }
+});
+
+test("a resume path without a step gives no rate instead of a wrong one", () => {
+  for (const path of [
+    "ref:3f2a",
+    "/runs/checkpoint-1/final",
+    "/runs/my-checkpoint-5",
+    "checkpoint-123456789123456789",
+    7,
+  ]) {
+    assert.equal(historicalSessionStartStep(path), undefined);
+  }
+  const card = source("sections/progress-section.tsx");
+  assert.match(
+    card,
+    /isHistorical && data\.sessionStartStep == null\s*\? null/,
+  );
+});
+
+test("the History view passes the step it resumed from to the progress card", () => {
+  assert.match(
+    source("historical-training-view.tsx"),
+    /sessionStartStep: historicalSessionStartStep\(\s*detail\.config\?\.resume_from_checkpoint,?\s*\)/,
+  );
 });
 
 test("the fallback ETA uses the same session window", () => {

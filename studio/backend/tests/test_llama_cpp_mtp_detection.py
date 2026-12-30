@@ -3677,7 +3677,7 @@ def test_the_marker_comes_from_the_launch_snapshot_not_a_probe_after_startup():
         for node in ast.walk(load_model)
         if isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "_wait_for_health"
+        and node.func.attr == "_starts_with_checked_files"
     ]
     pins = [
         node.lineno
