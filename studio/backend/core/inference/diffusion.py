@@ -67,7 +67,14 @@ from .diffusion_pickle_guard import install_diffusers_pickle_guard, torch_pickle
 from .diffusion_rocm_discrete import rocm_discrete_streams_int8
 from .diffusion_step_noise import edit_row_seeds, seeded_scheduler_step
 from .image_color import condition_srgb
-from . import diffusion_memory, finished_images, hub_reachability, hub_replay, numpy_huge_pages
+from . import (
+    diffusion_memory,
+    finished_images,
+    hub_reachability,
+    hub_replay,
+    numpy_huge_pages,
+    pin_pace,
+)
 from .diffusion_families import (
     SMALL_DIT_BF16_WHEN_RESIDENT,
     small_dit_rule_excludes,
@@ -347,6 +354,8 @@ from .diffusion_memory import (
     finish_encoder_pins_at_load,
     trim_host_heap_after_load,
     finish_background_pins,
+    paused_pin_mib,
+    resume_background_pins,
     start_background_pins,
     stop_background_pins,
     refine_balanced_plan_for_components,
@@ -20543,9 +20552,11 @@ class DiffusionBackend:
 
             if streams:
                 # the ControlNet's pin limit reads free RAM, so the denoiser's pins must finish first
-                finish_background_pins(state.pipe, cancel)
+                finish_background_pins(state.pipe, cancel, limit = pin_pace.wait_limit_s())
             # A split's resident fit also priced the base pipeline alone.
-            if streams and _offload_controlnet_module(cn_model, state.device, logger):
+            if streams and _offload_controlnet_module(
+                cn_model, state.device, logger, paused_pin_mib(state.pipe)
+            ):
                 pass
             elif calibrated or is_split(state.pipe):
                 del cn_model
@@ -24159,6 +24170,8 @@ class DiffusionBackend:
                                         te_bg_left()
                     except Exception as exc:  # noqa: BLE001 - the groups keep streaming
                         logger.warning("diffusion.memory: re-residency failed: %s", exc)
+                if state is not None:
+                    resume_background_pins(state.pipe)
                 if state is not None and not kick_bg:
                     start_host_copy_build(
                         state.pipe,
@@ -25833,8 +25846,14 @@ def _hf_base_model(repo_id: str, hf_token: Optional[str]) -> Optional[str]:
     return base if isinstance(base, str) and base.strip() else None
 
 
-def _offload_controlnet_module(cn_model: Any, device: str, logger: Any) -> bool:
-    """Group-offloads one ControlNet; on False the caller must place it resident, or refuse on a calibrated tier."""
+def _offload_controlnet_module(
+    cn_model: Any,
+    device: str,
+    logger: Any,
+    owed_mib: int = 0,
+) -> bool:
+    """Group-offloads one ControlNet; on False the caller must place it resident, or refuse on a calibrated tier.
+    ``owed_mib``: free RAM that the denoiser's paused pins still take."""
     try:
         import inspect
 
@@ -25876,7 +25895,7 @@ def _offload_controlnet_module(cn_model: Any, device: str, logger: Any) -> bool:
         if use_stream and "low_cpu_mem_usage" in params:
             # page-locked only within the free host RAM, as the denoiser beside it
             pin = _streamed_pin_plan(
-                _module_pin_mib(cn_model),
+                _module_pin_mib(cn_model) + owed_mib,
                 0,
                 device = onload,
                 commit_credit_mib = _mapped_commit_mib((cn_model,)),
