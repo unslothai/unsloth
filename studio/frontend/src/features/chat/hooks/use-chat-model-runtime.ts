@@ -2999,6 +2999,7 @@ export function useChatModelRuntime() {
                     rollbackState.loadedEngine === "auto" &&
                     rollbackConfig?.loadIn4bit !== false,
                   is_lora: previousIsLora,
+                  open_chat_tokens: openChatTokens(useChatRuntimeStore.getState()),
                   gguf_variant: previousVariant,
                   trust_remote_code:
                     previousModelRequiresTrustRemoteCode || trustRemoteCode,

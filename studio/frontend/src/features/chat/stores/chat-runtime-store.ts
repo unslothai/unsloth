@@ -4625,15 +4625,16 @@ let loadEdits: {
 
 export let samplingEditVersion = 0;
 
-/** Tokens the open chat holds, undefined for an empty one. A count made for another model is close enough here. */
+/** Tokens the open chat (the longest of `threadIds`) holds, undefined for an empty one. A count made for another model is close enough here. */
 export function openChatTokens(
   state: Pick<ChatRuntimeStore, "activeThreadId" | "contextUsageByThreadId">,
+  threadIds: (string | null | undefined)[] = [state.activeThreadId],
 ): number | undefined {
-  const usage = state.activeThreadId
-    ? state.contextUsageByThreadId[state.activeThreadId]
-    : undefined;
-  const tokens = usage?.recountedTokens ?? usage?.contextTokens ?? usage?.totalTokens;
-  return tokens ? Math.ceil(tokens) : undefined;
+  const tokens = threadIds.map((id) => {
+    const usage = id ? state.contextUsageByThreadId[id] : undefined;
+    return usage?.recountedTokens ?? usage?.contextTokens ?? usage?.totalTokens ?? 0;
+  });
+  return Math.ceil(Math.max(0, ...tokens)) || undefined;
 }
 
 export function modelOnPage(state: Pick<ChatRuntimeStore, "loadingModelPick" | "params">): string {
