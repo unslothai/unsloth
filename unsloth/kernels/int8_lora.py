@@ -25,6 +25,7 @@ from .fp8_lora import (
     _opaque_under_compile,
     offload_supported,
 )
+from ..out_of_memory import out_of_memory_errors
 
 try:
     import triton
@@ -1675,6 +1676,7 @@ def _int8_base_forward(self, x):
     """nn.Linear.forward of a converted base when Unsloth's fused LoRA kernels do not run it."""
     state = self.__dict__.get("_unsloth_fp8_lora")
     weight = self.weight
+    x = _fp8.round_input(self, x)
     if x.is_floating_point() and torch.is_autocast_enabled(x.device.type):
         dtype = torch.get_autocast_dtype(x.device.type)
         x = x if x.dtype == dtype else x.to(dtype)
@@ -1754,12 +1756,13 @@ def attach_int8_lora_base(module, offload: Optional[bool] = None) -> Int8LoRABas
             state = _fp8.unpark_fp8_lora_base(module, to_host, Int8LoRABaseState)
             if state is None:
                 state = Int8LoRABaseState(module.weight)
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             if not to_host or not (module.weight.is_cuda or _fp8._OFFLOAD_CPU_WEIGHTS):
                 raise
             state = None
         if state is None:
             state = _codes_in_place_of_the_master(module.weight)
+        _fp8.keep_rounding_forward(module, state)
         module.__dict__["_unsloth_fp8_lora"] = state
         module.forward = types.MethodType(_int8_base_forward, module)
         module._apply = types.MethodType(_fp8_base_apply, module)
@@ -2149,6 +2152,7 @@ def _int8_nf4_base_forward(self, x):
     if state.wq is None:
         own = getattr(state, "module_methods", {}).get("forward")
         return type(self).forward(self, x) if own is None else own(x)
+    x = _fp8.round_input(self, x)
     if x.is_floating_point() and torch.is_autocast_enabled(x.device.type):
         dtype = torch.get_autocast_dtype(x.device.type)
         x = x if x.dtype == dtype else x.to(dtype)
@@ -2167,6 +2171,7 @@ def _int8_nf4_lora_add(self, x):
     state = self.__dict__.get("_unsloth_fp8_lora").refresh(self.weight)
     if state.wq is None:
         return None
+    x = _fp8.round_input(self, x)
     if not state._use_fp8(x):
         _count("fwd_16bit")
         return lambda delta: torch.addmm(delta, x, state._dense(None).to(x.dtype).t())

@@ -195,6 +195,10 @@ def test_ram_the_unpinned_blocks_are_read_through_is_not_free(
     ]
     monkeypatch.setattr(residency, "h3_offload_groups", lambda _denoiser: (None, blocks))
     room = (L4_TOTAL, _keep() + 3, None)
+    if small_radeon:
+        assert not te.keep_h3_te_resident(encoder, groups = groups, host_ram = room, denoiser = denoiser)
+        more = te._H3_CLIP_RAM_MIB - sh._ENCODER_RESIDENT_RUNTIME_MIB
+        room = (L4_TOTAL, _keep() + more + 3, None)
     copy = te.keep_h3_te_resident(encoder, groups = groups, host_ram = room, denoiser = denoiser)
     assert copy == copied * LEAF_MIB
     if small_radeon:

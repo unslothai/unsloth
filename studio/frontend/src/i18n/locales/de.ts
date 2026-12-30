@@ -177,6 +177,7 @@ export const de = {
     modelReady: "{model} ist bereit zum Bearbeiten",
     failedModel: "{model} konnte nicht vorbereitet werden",
     moreModels: "Mit allen Modellen und Einstellungen bearbeiten",
+    getAnother: "Weiteres Modell herunterladen",
     thisComputer: "Dieser Computer",
     connected: "Verbunden",
     addReference: "Referenzbild hinzufügen",
@@ -1307,6 +1308,7 @@ export const de = {
     cancel: "Abbrechen",
     close: "Schließen",
     delete: "Löschen",
+    discard: "Verwerfen",
     done: "Fertig",
     error: "Fehler",
     export: "Exportieren",
@@ -3028,6 +3030,7 @@ export const de = {
         datasetsDescription: "Datasets und seine Abhängigkeiten für Vorschauen und die Verarbeitung vorbereiten.",
         mediaLabel: "Bild- und Videomodelle",
         mediaDescription: "Diffusers und gemeinsam genutzte Modellabhängigkeiten vorbereiten.",
+        mediaAutomatic: "Automatisch aktiviert, weil in den letzten 14 Tagen ein Bild- oder Videomodell geladen wurde.",
         advanced: "Erweitert",
         quantizationLabel: "Vorabprüfungen für die Bildquantisierung",
         quantizationDescription: "Die Unterstützung vor dem ersten Laden eines quantisierten Bildmodells prüfen. Kann den RAM-Verbrauch kurzzeitig erhöhen.",
@@ -3102,7 +3105,7 @@ export const de = {
           "Lädt ein in einer API-Anfrage genanntes GGUF herunter, das noch nicht vorhanden ist. Wer einen API-Schlüssel hat, kann dann Speicherplatz und Bandbreite verbrauchen.",
         keepKv: "Chat-Kontext über Entladungen hinweg behalten",
         keepKvDescription:
-          "Speichert den KV-Cache vor dem Entladen bei Inaktivität oder bevor ein Bild- oder Videomodell die GPU übernimmt, damit der Verlauf bei fortgesetzten Chats nicht erneut eingelesen werden muss. Bis zu 10 GB auf der Festplatte.",
+          "Speichert den KV-Cache vor dem Entladen bei Inaktivität oder bevor ein Bild- oder Videomodell die GPU übernimmt, damit der Verlauf bei fortgesetzten Chats nicht erneut eingelesen werden muss. Bis zu 32 GB auf der Festplatte.",
         keepKvKeywords: "kv cache kontext wechsel fortsetzen bild video",
         apiOnly: "Nur über die API geladene Modelle entladen",
         apiOnlyDescription:
@@ -3409,19 +3412,20 @@ export const de = {
       fullInstall: {
         label: "Installationstyp",
         description:
-          "Nur Chat (GGUF). Die vollständige Installation ergänzt Training, Export, Video, Safetensors-Modelle und weitere Funktionen zur Bildgenerierung.",
+          "Schlanke Installation (GGUF). Die vollständige Installation ergänzt Training, Export, Video, Safetensors-Modelle und weitere Funktionen zur Bildgenerierung.",
         descriptionMlx:
-          "Nur Chat (GGUF/MLX). Die vollständige Installation ergänzt Training, Export, Video, Safetensors-Modelle und weitere Funktionen zur Bildgenerierung.",
+          "Schlanke Installation (GGUF/MLX). Die vollständige Installation ergänzt Training, Export, Video, Safetensors-Modelle und weitere Funktionen zur Bildgenerierung.",
         descriptionCpu:
-          "Nur Chat (GGUF). Es wurde keine unterstützte GPU gefunden, daher ergänzt die vollständige Installation Training auf der CPU.",
+          "Schlanke Installation (GGUF). Es wurde keine unterstützte GPU gefunden, daher ergänzt die vollständige Installation Training auf der CPU.",
         action: "Auf vollständige Installation upgraden",
         confirmTitle: "Auf die vollständige Installation upgraden?",
         confirmDescription:
-          "Diese Nur-Chat-Installation führt GGUF-Modelle aus. Die vollständige Installation ergänzt PyTorch für die GPU dieses Rechners und ermöglicht damit Training, Export, Video, Safetensors-Modelle und weitere Funktionen zur Bildgenerierung. Sie lädt mehrere Gigabyte herunter (mindestens 5 GB Speicherplatz) und startet den Server neu. Chats, Modelle und Einstellungen bleiben erhalten. Dies kann einige Minuten dauern.",
+          "Diese schlanke Installation führt GGUF-Modelle aus. Die vollständige Installation ergänzt PyTorch für die GPU dieses Rechners und ermöglicht damit Training, Export, Video, Safetensors-Modelle und weitere Funktionen zur Bildgenerierung. Sie lädt mehrere Gigabyte herunter (mindestens 5 GB Speicherplatz) und startet den Server neu. Chats, Modelle und Einstellungen bleiben erhalten. Dies kann einige Minuten dauern.",
         confirmDescriptionMlx:
-          "Diese Nur-Chat-Installation führt GGUF/MLX-Modelle aus. Die vollständige Installation ergänzt PyTorch für die GPU dieses Rechners und ermöglicht damit Training, Export, Video, Safetensors-Modelle und weitere Funktionen zur Bildgenerierung. Sie lädt mehrere Gigabyte herunter (mindestens 5 GB Speicherplatz) und startet den Server neu. Chats, Modelle und Einstellungen bleiben erhalten. Dies kann einige Minuten dauern.",
+          "Diese schlanke Installation führt GGUF/MLX-Modelle aus. Die vollständige Installation ergänzt PyTorch für die GPU dieses Rechners und ermöglicht damit Training, Export, Video, Safetensors-Modelle und weitere Funktionen zur Bildgenerierung. Sie lädt mehrere Gigabyte herunter (mindestens 5 GB Speicherplatz) und startet den Server neu. Chats, Modelle und Einstellungen bleiben erhalten. Dies kann einige Minuten dauern.",
         confirmDescriptionCpu:
-          "Diese Nur-Chat-Installation führt GGUF-Modelle aus. Auf diesem Rechner wurde keine unterstützte GPU gefunden, daher ergänzt die vollständige Installation PyTorch für die CPU und ermöglicht damit Training auf der CPU. CPU-Training ist deutlich langsamer als GPU-Training. Sie benötigt mindestens 5 GB Speicherplatz und startet den Server neu. Chats, Modelle und Einstellungen bleiben erhalten. Dies kann einige Minuten dauern.",
+          "Diese schlanke Installation führt GGUF-Modelle aus. Auf diesem Rechner wurde keine unterstützte GPU gefunden, daher ergänzt die vollständige Installation PyTorch für die CPU und ermöglicht damit Training auf der CPU. CPU-Training ist deutlich langsamer als GPU-Training. Sie benötigt mindestens 5 GB Speicherplatz und startet den Server neu. Chats, Modelle und Einstellungen bleiben erhalten. Dies kann einige Minuten dauern.",
+        runCommand: "Beenden Sie Unsloth und führen Sie dann auf dem Computer, auf dem es installiert ist, diesen Befehl aus:",
         confirmAction: "Upgraden",
         keywords:
           "full install upgrade installationstyp vollständige installation nur chat chat only gguf add training training trainieren train fine-tune pytorch torch export video bildgenerierung safetensors",
@@ -3434,8 +3438,6 @@ export const de = {
         confirmTitle: "Diese Installation reparieren?",
         confirmDescription:
           "Stoppt den Server und führt das Installationsprogramm erneut aus, wodurch PyTorch für die GPU dieses Rechners neu installiert wird. Chats und Einstellungen bleiben erhalten. Dies kann einige Minuten dauern.",
-        confirmDescriptionChatOnly:
-          "Stoppt den Server und führt das Installationsprogramm erneut aus. Dies ist eine Nur-Chat-Installation, daher upgradet das Installationsprogramm sie auch auf die vollständige Installation mit PyTorch, insgesamt mehrere Gigabyte. Chats und Einstellungen bleiben erhalten. Dies kann einige Minuten dauern.",
         confirmAction: "Jetzt reparieren",
         recommendedTorch:
           "Reparatur empfohlen: Diese Installation hat PyTorch {torch}, älter als das verwaltete {managedTorch}, auf dem GPUs der RTX-50-Serie unterstützt werden.",
@@ -4869,7 +4871,7 @@ export const de = {
         sectionTitle: "Sichern & Wiederherstellen",
         make: "Jetzt sichern",
         makeDescription: "Speichert Chats, hochgeladene Dateien, die Dokumentensuche, deine Bibliothek und die Einstellungen in einer Datei.",
-        makeHint: "Modelle, Trainingsergebnisse, Projektordner, Passwörter und Anmeldungen sind nicht enthalten.",
+        makeHint: "Modelle, Trainingsergebnisse, Projektordner, verknüpfte Fähigkeiten, installierte Pakete, Passwörter und Anmeldungen sind nicht enthalten.",
         makeAction: "Sichern",
         running: "Wird gesichert… {percent} %",
         checking: "Wird geprüft… {percent} %",
@@ -4891,7 +4893,7 @@ export const de = {
         automatic: "Automatisch",
         restore: "Wiederherstellen",
         restoreTitle: "Diese Sicherung wiederherstellen?",
-        restoreDescription: "Sie ersetzt deine Chats, Dateien und Einstellungen beim nächsten Start von Unsloth. Die Dateien werden in den Standardordnern wiederhergestellt. Vorhandene Dateien in eigenen Ordnern bleiben dort.",
+        restoreDescription: "Sie ersetzt deine Chats, Dateien und Einstellungen beim nächsten Start von Unsloth. Die Dateien werden in den Standardordnern wiederhergestellt. Vorhandene Dateien in eigenen Ordnern bleiben dort. Strengere Einschränkungen auf diesem Computer, etwa bei Genehmigungen und Websites, bleiben bestehen.",
         pending: "Starte Unsloth neu, um {name} wiederherzustellen.",
         cancelRestore: "Wiederherstellung abbrechen",
         restored: "{name} wurde wiederhergestellt. Deine früheren Daten liegen in {folder}. Dateien aus eigenen Ordnern sind weiterhin dort.",
@@ -5027,6 +5029,11 @@ export const de = {
         label: "Tools nie auf diesem Computer ausführen",
         description:
           "Kann das entfernte Unsloth ein Tool nicht ausführen, wird deine Nachricht nicht gesendet.",
+      },
+      holdMcpTools: {
+        label: "MCP-Toolliste unverändert lassen",
+        description:
+          "Fügt neu gefundene MCP-Tools nach deiner Nachricht hinzu, damit der Server nicht den ganzen Chat neu liest. Schalte dies aus, wenn das Modell Tools übersieht oder das falsche aufruft.",
       },
       firstTokenWait: {
         useSettings: "Limit aus Einstellungen",
@@ -6678,6 +6685,11 @@ export const de = {
       knowledgeBaseHint: "Dokumente, die neue Chats vor dem Antworten durchsuchen.",
       noKnowledgeBase: "Keine",
       missingKnowledgeBase: "Eine Wissensdatenbank, die nicht mehr existiert",
+      folder: "Ordner",
+      folderHint: "Neue Chats teilen sich die Dateien, Quellen und den Arbeitsordner dieses Projekts.",
+      noFolder: "Keiner",
+      newFolder: "Neuer Ordner",
+      missingFolder: "Ein Ordner, der nicht mehr existiert",
       replyLanguage: "Antwortsprache",
       replyLanguageHint: "Leer lassen, um in der Sprache der jeweiligen Nachricht zu antworten.",
       replyLanguagePlaceholder: "Zum Beispiel: Spanisch",
@@ -7966,7 +7978,7 @@ export const de = {
     checking: "Wird geprüft...",
     installPrompt: "Klicken Sie auf „Los geht’s“, um Unsloth zu installieren.",
     getStarted: "Los geht’s",
-    chatOnly: "Nur Chat: kleinere Installation, kein Training",
+    includeTraining: "Training mitinstallieren (etwa 5 GB). Es lässt sich später hinzufügen.",
     installLocation: "Installationsort:",
     changeLocation: "Ändern",
     useDefaultLocation: "Standard verwenden",
@@ -8006,6 +8018,7 @@ export const de = {
         "PyTorch und seine Bibliotheken werden für die GPU dieses Rechners heruntergeladen. Dies kann mehrere Minuten dauern.",
       wontTakeLong: "Das dauert nicht lange.",
       upgradeFailed: "Upgrade auf die vollständige Installation nicht möglich",
+      keepCurrent: "Unsloth ohne das Upgrade weiter nutzen",
       updateFailed: "Update fehlgeschlagen",
     },
     closing: "Unsloth Desktop wird geschlossen...",
@@ -8264,6 +8277,7 @@ export const de = {
       ram: "{size} GB RAM",
       chat: "Chat",
       train: "Training",
+      trainLater: "Training (später hinzufügbar)",
       image: "Bilder",
       video: "Videos",
     },
@@ -8400,6 +8414,7 @@ export const de = {
         "Während eine Antwort läuft oder die Warteschlange aktiv ist, können nur Textnachrichten und fertige Anhänge eingereiht werden.",
       modelLoading: "Ein Modell wird geladen",
       modelLoadingDescription: "Warte, bis es fertig ist, oder brich den Ladevorgang zuerst ab.",
+      changesKept: "Deine Änderungen für {model} bleiben erhalten und sind wieder da, wenn du es lädst.",
       finishDictatingBeforeList: "Beende das Diktat, bevor du eine Liste ausführst",
       waitForTranscriptionBeforeList:
         "Warte auf das Ende der Transkription, bevor du eine Liste ausführst",
@@ -8419,6 +8434,8 @@ export const de = {
         "Ein Vergleichsschritt ist fehlgeschlagen; die übrigen Nachrichten wurden nicht gesendet.",
       queueProgress: "Nachricht {current} / {total}",
       queuePausedDescription: "Die nächste Nachricht konnte nicht gesendet werden. Setze die Warteschlange fort, um es erneut zu versuchen.",
+      messageNotSent: "Nachricht nicht gesendet",
+      documentFailedDescription: "{name} konnte nicht verarbeitet werden. Du kannst die Nachricht trotzdem ohne die Datei senden.",
       messageNotQueued: "Nachricht wurde nicht eingereiht",
       messageNotQueuedDescription: "Der Chat oder die Einstellungen haben sich geändert. Sende sie erneut.",
       queueStartFailed: "Warteschlange konnte nicht gestartet werden",
@@ -8456,6 +8473,9 @@ export const de = {
       retrySend: "Bitte sende die Nachricht erneut.",
       waitingForResponse: "Warten, bis die aktuelle Antwort fertig ist",
       waitingForImages: "Warten auf abgelegte Bilder",
+      waitingForPhoto: "Dein Foto wird vorbereitet…",
+      editedPhotoNotKept:
+        "Dieser Browser kann dein bearbeitetes Foto nicht aufbewahren. Sende die Nachricht, bevor du die Seite neu lädst, oder füge das Foto später erneut an.",
       waitingForAudio: "Warten auf abgelegtes Audio",
       waitingForVideo: "Warten auf abgelegtes Video",
       waitingForSettings: "Einstellungen dieses Chats werden geladen",
@@ -9545,6 +9565,7 @@ export const de = {
       noModels: "Keine Modelle",
       ggufMlxOnly: "Dieses Gerät führt nur GGUF- und MLX-Modelle aus.",
       ggufOnly: "Dieses Gerät führt nur GGUF-Modelle aus.",
+      needsFullInstall: "Diese Installation führt GGUF-Modelle aus. Safetensors-Modelle brauchen die vollständige Installation.",
     },
     connections: {
       fallbackName: "Anbieter",
@@ -9692,6 +9713,9 @@ export const de = {
       updating: "Wird aktualisiert…",
     },
     deleteImpact: {
+      localCounting: "Es wird geprüft, welche Dateien zu diesem Modell gehören…",
+      localFiles: "Dateien, die gelöscht werden: {count} ({size})",
+      localKept: "Gehört nicht zu diesem Modell und bleibt im Ordner: {names}",
       namesPair: "{first} und {second}",
       namesMore: "{first}, {second} und {count} weitere",
       blocked: "Dies sind gemeinsam genutzte Dateien, die {models} noch benötigt, daher können sie noch nicht entfernt werden. Lösche zuerst diese Modelle.",
@@ -9768,6 +9792,7 @@ export const de = {
   chatExtras: {
     edits: {
       note: "Aus den Bearbeitungsaufrufen des Chats, nicht von der Festplatte gelesen",
+      scopeNote: "Dateien, die dieser Chat bearbeitet hat. Nur durch Befehle geänderte Dateien sind nicht aufgeführt.",
       filesOne: "1 Datei",
       files: "{count} Dateien",
       added: "Von diesem Chat erstellt",
@@ -9793,6 +9818,7 @@ export const de = {
       filter: "Dateien filtern",
       noMatch: "Keine passenden Dateien",
       binary: "Binärdatei, kein Text zum Vergleichen",
+      noLines: "Diese Änderung lässt sich nicht zeilenweise anzeigen",
       loadFailed: "Diese Änderung konnte nicht geladen werden",
       firstFiles: "Die ersten {count} Dateien werden angezeigt",
       onlyRenamed: "Umbenannt, sonst nichts geändert",
@@ -10056,6 +10082,7 @@ export const de = {
         saved: "Für dieses Modell gespeichert",
         unsaved: "Nicht gespeicherte Änderungen",
         willForget: "Gespeicherte Einstellungen werden vergessen",
+        afterLoad: "Wird gespeichert, sobald das Modell geladen ist",
       },
     },
     browserUse: {

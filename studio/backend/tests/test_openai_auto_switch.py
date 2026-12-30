@@ -4,6 +4,7 @@
 import asyncio
 import json
 import os
+import sys
 import threading
 import time
 import types
@@ -475,6 +476,7 @@ def test_a_snapshot_save_keeps_the_repo_rows_flags_over_the_files(
     assert resolved.get("llama_extra_args") != ["--keep", "16"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason = "Windows has no file names with a colon")
 def test_a_standalone_file_with_a_colon_is_not_read_as_a_folder_selector(override_store, tmp_path):
     other = tmp_path / "M" / "Q6_K.gguf"
     other.parent.mkdir()
@@ -3916,6 +3918,125 @@ def test_repo_level_request_reloads_resident_snapshot_without_companion_roots(
     assert tuple(map(Path, backend._openai_gguf_companion_roots)) == (old, newer)
 
 
+def _cached_revisions(
+    tmp_path,
+    monkeypatch,
+    active = False,
+    **revisions,
+):
+    repo = tmp_path / "models--org--Vision-GGUF"
+    (repo / "blobs").mkdir(parents = True)
+    (repo / "refs").mkdir()
+    for age, (name, quants) in enumerate(revisions.items(), start = 1):
+        snapshot = repo / "snapshots" / name
+        snapshot.mkdir(parents = True)
+        for quant in quants:
+            (snapshot / f"vision-model-{quant}.gguf").write_bytes(b"GGUF weights")
+        os.utime(snapshot, (1_000 * age, 1_000 * age))
+        (repo / "refs" / "main").write_text(name)
+    caches = {"hf_cache_dir": tmp_path} if active else {"known_hf_caches": (tmp_path,)}
+    _local_sources(monkeypatch, tmp_path, **caches)
+    monkeypatch.setattr("utils.hf_cache_settings.known_hf_hub_caches", lambda: [tmp_path])
+    monkeypatch.setattr(studio_db, "list_scan_folders", lambda: [])
+    monkeypatch.setattr(settings, "get_openai_auto_switch_enabled", lambda: True)
+    resolver.invalidate_index()
+    return repo / "snapshots"
+
+
+def _resident(
+    monkeypatch,
+    snapshot,
+    quant,
+    *,
+    api_loaded = False,
+    idle = False,
+):
+    backend = _FakeBackend(str(snapshot), quant, "org/Vision-GGUF" if api_loaded else None)
+    backend._openai_gguf_companion_roots = (str(snapshot),) if api_loaded else ()
+    backend._openai_gguf_companion_state = resolver.local_gguf_companion_state((str(snapshot),))
+    launch = LoadRequest(
+        model_path = str(snapshot),
+        gguf_variant = quant,
+        max_seq_length = 8192,
+        cache_type_kv = "q8_0",
+    )
+    inference_route._note_replay_launch(backend, launch)
+    recorder = _LaunchRecorder(backend)
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: backend)
+    monkeypatch.setattr(inference_route, "_load_model_impl", recorder)
+    if idle:
+        kw.stash_for_reload(kw.loaded_identity(), kw.launch_to_replay())
+        backend.is_loaded = False
+        backend.model_identifier = None
+    return backend, recorder
+
+
+def _launched(call):
+    return (Path(call.model_path).name, call.gguf_variant, call.max_seq_length, call.cache_type_kv)
+
+
+@pytest.mark.parametrize("arrival", ["mmproj-vision-model-F16", "vision-model-UD-Q4_K_XL"])
+@pytest.mark.parametrize("api_loaded", [False, True])
+@pytest.mark.parametrize("requested", ["org/Vision-GGUF", "org/Vision-GGUF:Q8_0"])
+def test_repo_request_keeps_the_resident_and_a_new_file_reloads_it_unchanged(
+    tmp_path, monkeypatch, requested, api_loaded, arrival
+):
+    snapshots = _cached_revisions(tmp_path, monkeypatch, only = ("Q4_K_M", "Q8_0"))
+    assert resolver.resolve_local_gguf("org/Vision-GGUF")[1] == "Q4_K_M"
+    backend, recorder = _resident(monkeypatch, snapshots / "only", "Q8_0", api_loaded = api_loaded)
+
+    _run_hook(requested)
+    assert backend._openai_advertised_id == "org/Vision-GGUF"
+    _run_hook(requested)
+    assert recorder.calls == []
+
+    (snapshots / "only" / f"{arrival}.gguf").write_bytes(b"GGUF new file")
+    resolver.invalidate_index()
+    _run_hook(requested)
+    _run_hook(requested)
+    assert [_launched(call) for call in recorder.calls] == [("only", "Q8_0", 8192, "q8_0")]
+
+
+@pytest.mark.parametrize("active", [False, True])
+@pytest.mark.parametrize("idle", [False, True])
+def test_bare_id_keeps_a_quant_that_only_an_older_revision_holds(
+    tmp_path, monkeypatch, idle, active
+):
+    snapshots = _cached_revisions(tmp_path, monkeypatch, active, old = ("Q4_K_M",), new = ("Q8_0",))
+    assert resolver.resolve_local_gguf("org/Vision-GGUF")[1] == "Q8_0"
+    _, recorder = _resident(monkeypatch, snapshots / "old", "Q4_K_M", idle = idle)
+    _run_hook("org/Vision-GGUF")
+    _run_hook("org/Vision-GGUF")
+    assert [_launched(call) for call in recorder.calls] == [("old", "Q4_K_M", 8192, "q8_0")]
+    _run_hook("org/Vision-GGUF:Q8_0")
+    assert _launched(recorder.calls[-1]) == ("new", "Q8_0", 0, None)
+
+
+@pytest.mark.parametrize("idle", [False, True])
+@pytest.mark.parametrize(
+    "current, pinned, expected",
+    [
+        (("old", "Q4_K_M"), "new", ("new", "Q8_0")),
+        (("new", "Q8_0"), "old", ("old", "Q4_K_M")),
+    ],
+)
+def test_a_revision_request_never_loads_another_revision(
+    tmp_path, monkeypatch, current, pinned, expected, idle
+):
+    snapshots = _cached_revisions(tmp_path, monkeypatch, old = ("Q4_K_M",), new = ("Q8_0",))
+    _, recorder = _resident(monkeypatch, snapshots / current[0], current[1], idle = idle)
+    _run_hook(pinned)
+    assert [_launched(call) for call in recorder.calls] == [(*expected, 0, None)]
+
+
+def test_a_native_grant_load_records_no_companion_state(tmp_path):
+    _repo, old, _newer = _vision_gguf_cache_repo(tmp_path)
+    assert inference_route._load_companion_state(str(old), (), True) == ()
+    assert inference_route._load_companion_state(str(tmp_path / "model.gguf"), (), False) == ()
+    ((path, *_),) = inference_route._load_companion_state(str(old), (), False)
+    assert Path(path).parent == old
+
+
 @pytest.mark.parametrize("precreated", [False, True])
 def test_resident_repo_reloads_when_companion_finishes_in_existing_snapshot(
     tmp_path, monkeypatch, precreated
@@ -4722,6 +4843,45 @@ def test_named_request_reloads_the_idle_freed_model_with_its_launch_settings(mon
     assert reload.cache_type_kv == "q8_0"
 
 
+def _index_quants(monkeypatch, load_path, loader_id, *variants):
+    real = resolver.resolve_local_gguf
+    entry = resolver._LocalGgufEntry(loader_id, load_path, tuple(variants))
+    monkeypatch.setattr(resolver, "_build_index", lambda: {loader_id.lower(): entry})
+    resolver.invalidate_index()
+    return real
+
+
+@pytest.mark.parametrize(
+    "requested, on_disk, expected",
+    [
+        ("org/A-GGUF", ("UD-Q4_K_XL", "Q4_K_M"), "Q4_K_M"),
+        ("org/A-GGUF:latest", ("UD-Q4_K_XL", "Q4_K_M"), "Q4_K_M"),
+        ("org/A-GGUF:UD-Q4_K_XL", ("UD-Q4_K_XL", "Q4_K_M"), "UD-Q4_K_XL"),
+        ("org/A-GGUF", ("UD-Q4_K_XL",), "UD-Q4_K_XL"),
+    ],
+)
+def test_bare_id_reloads_the_quant_idle_unload_freed(monkeypatch, requested, on_disk, expected):
+    resolve = _index_quants(monkeypatch, "/cache/snap/A", "org/A-GGUF", *on_disk)
+    rec = _idle_unload_a_custom_launch(monkeypatch, enabled = True)
+    monkeypatch.setattr(resolver, "resolve_local_gguf", resolve)
+    _run_hook(requested)
+    (reload,) = rec.calls
+    assert (reload.model_path, reload.gguf_variant) == ("/cache/snap/A", expected)
+    kept = expected == "Q4_K_M"
+    assert reload.max_seq_length == (8192 if kept else 0)
+    assert reload.cache_type_kv == ("q8_0" if kept else None)
+
+
+def test_bare_id_of_another_repo_ignores_the_idle_freed_quant(monkeypatch):
+    resolve = _index_quants(monkeypatch, "/cache/snap/B", "org/B-GGUF", "UD-Q4_K_XL", "Q4_K_M")
+    rec = _idle_unload_a_custom_launch(monkeypatch, enabled = True)
+    monkeypatch.setattr(resolver, "resolve_local_gguf", resolve)
+    _run_hook("org/B-GGUF")
+    (reload,) = rec.calls
+    assert (reload.model_path, reload.gguf_variant) == ("/cache/snap/B", "UD-Q4_K_XL")
+    assert reload.max_seq_length == 0
+
+
 def test_named_request_for_another_model_does_not_take_the_freed_launch(monkeypatch):
     rec = _idle_unload_a_custom_launch(
         monkeypatch, enabled = True, resolves_to = ("/cache/snap/B", "Q4_K_M", "org/B-GGUF")
@@ -5489,9 +5649,9 @@ def test_build_index_survives_a_failing_scanner(tmp_path, monkeypatch):
 
     from hub.services.models import local_inventory
 
-    lm_info = _scanned_row(
-        "/lm/Repo", source = "lmstudio", model_id = "org/Repo-GGUF", display_name = "Repo"
-    )
+    # A path with a drive on Windows: "/lm/Repo" is not absolute there.
+    repo = str(tmp_path / "Repo")
+    lm_info = _scanned_row(repo, source = "lmstudio", model_id = "org/Repo-GGUF", display_name = "Repo")
     monkeypatch.setattr(local_inventory, "_scan_models_dir", _boom)
     monkeypatch.setattr(local_inventory, "_scan_lmstudio_dir", lambda *a, **k: [lm_info])
     _local_sources(monkeypatch, tmp_path, lm_dirs = (tmp_path,))
@@ -5499,7 +5659,7 @@ def test_build_index_survives_a_failing_scanner(tmp_path, monkeypatch):
     monkeypatch.setattr(
         resolver,
         "_local_gguf_entry",
-        lambda loader_id, info: resolver._LocalGgufEntry(loader_id, "/lm/Repo", ()),
+        lambda loader_id, info: resolver._LocalGgufEntry(loader_id, repo, ()),
     )
     resolver._scan = (0.0, {})
     index = resolver._build_index()
@@ -5865,7 +6025,7 @@ def test_loaded_models_only_scope_routes_but_never_loads(monkeypatch):
     backend, rec = _wired(monkeypatch, _FakeBackend(None), ("/p/B", "Q8_0", "org/B-GGUF"))
     routed = []
 
-    async def route(requested):
+    async def route(requested, **_kw):
         routed.append(requested)
         return None
 
@@ -12929,8 +13089,11 @@ def test_a_model_type_without_architectures_is_not_switchable(tmp_path):
         (path / "config.json").write_text(json.dumps({"model_type": model_type}))
         assert resolver.local_servable_model(info) is None, model_type
 
-    import transformers  # noqa: F401
 
+def test_a_model_type_without_architectures_is_not_switchable_beside_transformers(tmp_path):
+    pytest.importorskip("transformers")
+    path = _local_checkpoint(tmp_path, "no-arch")
+    info = SimpleNamespace(id = str(path), path = str(path))
     for model_type in ("t5", "deberta-v2", "qwen3"):
         (path / "config.json").write_text(json.dumps({"model_type": model_type}))
         assert resolver.local_servable_model(info) is None, model_type
@@ -13870,8 +14033,10 @@ def test_audio_workflow_switch_admission(
 def test_target_audio_workflows_reads_audio_cpp_targets_from_the_cache(monkeypatch):
     from core.inference import audio_cpp_models
 
-    sep = SimpleNamespace(workflows = {"separate": None})
-    monkeypatch.setattr(audio_cpp_models, "resolve", lambda target, network: sep)
+    sep = SimpleNamespace(workflows = {"separate": None}, family = "htdemucs")
+    monkeypatch.setattr(
+        audio_cpp_models, "resolve", lambda target, network: sep if "HTDemucs" in target else None
+    )
     workflows = inference_route._target_audio_workflows
     assert workflows("audio-cpp/audio.cpp-gguf/HTDemucs-6stems-GGUF", None) == ["separate"]
     assert workflows("/local/csm", "csm") == ["speak"]

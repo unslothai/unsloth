@@ -49,6 +49,7 @@ _still_refused = []
 _torch_refused = None, float("-inf")
 _absent = {}
 _refused_texts = None
+_signed_files = None
 
 
 def _say(text):
@@ -89,6 +90,25 @@ def came_from_refusal(error):
         error = error.__cause__ or (None if error.__suppress_context__ else error.__context__)
         seen += 1
     return False
+
+
+def _signed_copy(file, refused = False):
+    global _signed_files
+    if _signed_files is None:
+        _signed_files = False  # its imports (_hashlib, _socket) come back through this hook
+        if not _smart_app_control_is_on():
+            return False
+        try:
+            path = os.path.join(
+                os.path.dirname(os.path.abspath(__file__)), "_windows_signed_files.py"
+            )
+            spec = importlib.util.spec_from_file_location("_unsloth_windows_signed_files", path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            _signed_files = module
+        except Exception:
+            pass
+    return bool(_signed_files) and _signed_files.before_load(file, refused)
 
 
 def _try_again(load, error, package, file):
@@ -165,12 +185,19 @@ def _wrap_extension_modules(loader):
     def create_module(self, spec):
         if spec.name in _PLAIN_BY_IMPORT_ERROR and _smart_app_control_is_on():
             raise ImportError("not loaded while Smart App Control is on", name = spec.name)
+        _signed_copy(spec.origin)
         try:
             return original(self, spec)
         except ImportError as error:
             if not is_refusal(error):
                 raise
             refused = error
+        if _signed_copy(spec.origin, refused = True):
+            try:
+                return original(self, spec)
+            except ImportError as error:
+                if not is_refusal(error):
+                    raise
         package = spec.name.partition(".")[0]
         try:
             return _try_again(
@@ -195,13 +222,21 @@ def _wrap_ctypes(ctypes):
         *args,
         **kwargs,
     ):
+        file = str(name)
+        if name is not None:
+            _signed_copy(file)
         try:
             return original(self, name, *args, **kwargs)
         except OSError as error:
             if not is_refusal(error):
                 raise
             refused = error
-        file = str(name)
+        if _signed_copy(file, refused = True):
+            try:
+                return original(self, name, *args, **kwargs)
+            except OSError as error:
+                if not is_refusal(error):
+                    raise
         inside = re.split(r"[\\/](?:site|dist)-packages[\\/]", file)[-1]
         package = re.split(r"[\\/]", inside)[0].partition(".")[0]
         _try_again(lambda: original(self, name, *args, **kwargs), refused, package, file)
@@ -372,8 +407,24 @@ def _shut_s3_down():
         s3.ensure_s3_finalized()
 
 
+def _sign_torch(module, refused = None):
+    """torch loads its DLLs through kernel32, past the hooks of this file."""
+    try:
+        folder = os.path.join(os.path.dirname(module.__spec__.origin), "lib")
+        if refused is None:
+            for name in sorted(os.listdir(folder)):
+                if name.lower().endswith(".dll"):
+                    _signed_copy(os.path.join(folder, name))
+            return False
+        return _signed_copy(refused, refused = True)
+    except Exception:
+        return False
+
+
 def _run_torch(run, module):
     """torch 2.15+ allows one start per process; before torch._C loads, a refusal may retry."""
+    if _smart_app_control_is_on() and "torch._C" not in sys.modules:
+        _sign_torch(module)
     try:
         run(module)
     except (ImportError, OSError) as error:
@@ -406,7 +457,18 @@ def _execute(name, run, module):
         if not isinstance(refused, OSError) or not is_refusal(refused):
             raise refused  # an extension module, already tried again
         # torch loads its DLLs through kernel32 first, so its body can simply run again.
-        named = re.search(r'"([^"]+\.(?:dll|pyd))"', str(refused))
+        library = re.compile(r'"([^"]+\.(?:dll|pyd))"')
+        named = library.search(str(refused))
+        # torch_cpu.dll and torch_cuda.dll are both too large to fetch before a refusal.
+        while named and _sign_torch(module, named.group(1)):
+            try:
+                _run_torch(run, module)
+                return
+            except OSError as error:
+                if not is_refusal(error):
+                    raise
+                refused = error
+            named = library.search(str(refused))
         _try_again(
             lambda: _run_torch(run, module), refused, "torch", named.group(1) if named else "torch"
         )

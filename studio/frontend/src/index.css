@@ -3470,7 +3470,7 @@ html[data-chat-font] .aui-root {
 		width: calc(100% + 0.375rem * var(--ui-space-scale, 1));
 	}
 
-	.unsloth-composer-input:not(:placeholder-shown) {
+	:is(.unsloth-composer-input, .composer-text-fade):not(:placeholder-shown) {
 		mask-image:
 			linear-gradient(
 				to bottom,
@@ -3485,11 +3485,11 @@ html[data-chat-font] .aui-root {
 		mask-repeat: no-repeat;
 	}
 
-	.unsloth-composer-input[data-fade-top] {
+	:is(.unsloth-composer-input, .composer-text-fade)[data-fade-top] {
 		--composer-fade-top: calc(1.5rem * var(--ui-space-scale, 1));
 	}
 
-	.unsloth-composer-input[data-fade-bottom] {
+	:is(.unsloth-composer-input, .composer-text-fade)[data-fade-bottom] {
 		--composer-fade-bottom: calc(1rem * var(--ui-space-scale, 1));
 	}
 
@@ -6451,6 +6451,12 @@ body[data-edit-bar-open] [data-overlay-rail] {
 	background-clip: padding-box;
 }
 
+/* Inset, not narrower: --classic-scrollbar-width measures the lane. */
+:root.client-windows [data-media-rail-root] :not(.image-prompt-box)::-webkit-scrollbar-thumb {
+	border: 1px solid transparent;
+	background-clip: padding-box;
+}
+
 /* !important beats the Windows rule that restores scrollbar-width on every element. */
 [data-settings-main-scroll] {
 	scrollbar-width: none !important;
@@ -9205,6 +9211,13 @@ html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-
   mask-position: 0 0, right;
   -webkit-mask-repeat: no-repeat;
   mask-repeat: no-repeat;
+}
+/* Centres the turn rail in the part of the panel above the mask's fade. */
+.character-novel-dialogue .aui-turn-navigator-anchor {
+  top: calc(50% - (var(--thread-header-offset, 1rem) + var(--novel-dock)) / 2);
+}
+.character-novel-dialogue .aui-turn-navigator-gutter {
+  height: var(--novel-dock);
 }
 .character-novel-dialogue .thread-bottom-fade {
   display: none;

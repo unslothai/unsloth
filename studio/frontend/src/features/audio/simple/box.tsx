@@ -21,6 +21,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { useComposerTextFade } from "@/hooks/use-composer-text-fade";
 import { StopIcon } from "@/lib/media-control-icons";
 import { cn } from "@/lib/utils";
 import { RunArrow } from "@/features/create";
@@ -29,7 +30,6 @@ import type { GenerateBlocker } from "../generate-blocker";
 import { type GettingReady, modelLabel } from "../records/getting-ready";
 import { CARD, LINK, POPUP, POPUP_ROOM, SOFT } from "./look";
 import { ClosePopup, popupFocus } from "./popup-list";
-import { useEdgeFade } from "./use-edge-fade";
 import { useKeepsFocus } from "./use-keeps-focus";
 
 export interface Asked {
@@ -106,7 +106,7 @@ export function Box({
     >
         {children}
         {error && (
-          <p role="alert" className="px-1.5 text-pretty text-ui-14 text-destructive">
+          <p role="alert" className="px-1.5 text-pretty text-ui-14 text-destructive [overflow-wrap:anywhere]">
             {error.reason}{" "}
             {error.actions?.map(({ label, onClick }) => (
               <button
@@ -207,7 +207,7 @@ function Ask({
   const main = useTakesFocus<HTMLButtonElement>();
   return (
     <div className="simple-in grid gap-3.5 rounded-[20px] bg-wash-4 p-4">
-      <div className="grid gap-1">
+      <div className="grid gap-1 [overflow-wrap:anywhere]">
         <h2 className="font-heading text-ui-18 font-medium">
           {asked.here ? (
             <>
@@ -367,7 +367,7 @@ export function WriteField({
     return () => observer.disconnect();
   }, [value, rows]);
   const wide = useRef(0);
-  const fade = useEdgeFade(box, value);
+  useComposerTextFade(box, value);
   return (
     <textarea
       {...field}
@@ -382,10 +382,10 @@ export function WriteField({
       onChange={(event) => onChange(event.target.value)}
       placeholder={placeholder}
       className={cn(
-        "hover-scrollbar block max-h-[46dvh] w-full resize-none overflow-y-auto bg-transparent px-1.5 py-1 text-ui-18 leading-[1.6] outline-none placeholder:text-muted-foreground/70 disabled:opacity-60",
+        "hover-scrollbar composer-text-fade block max-h-[46dvh] w-full resize-none overflow-y-auto bg-transparent px-1.5 py-1 text-ui-18 leading-[1.6] outline-none placeholder:text-muted-foreground/70 disabled:opacity-60",
         className,
       )}
-      style={{ minHeight: `calc(${rows * 1.6}em + 0.5rem)`, ...fade }}
+      style={{ minHeight: `calc(${rows * 1.6}em + 0.5rem)` }}
     />
   );
 }

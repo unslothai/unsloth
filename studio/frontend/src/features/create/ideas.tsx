@@ -226,6 +226,7 @@ export function usePromptIdeas({
   };
   const undo = () => {
     run.current?.abort();
+    leave.current = null;
     if (written) put(written.before);
     setWritten(null);
   };
@@ -799,7 +800,8 @@ export function IdeasButton({
   );
   const saved = useSavedPrompts((s) => s.entries.length);
   const loadSaved = useSavedPrompts((s) => s.load);
-  const [managing, setManaging] = useState(false);
+  // Mount on first use and keep unsaved edits when the dialog closes.
+  const [managing, setManaging] = useState<boolean | null>(null);
   const open = view !== null;
   useEffect(() => {
     if (open && !managing) void loadSaved();
@@ -940,10 +942,10 @@ export function IdeasButton({
 
   return (
     <>
-      {managing && (
+      {managing !== null && (
         <Suspense>
           <PromptManager
-            open={true}
+            open={managing}
             onOpenChange={setManaging}
             onUse={(text) => ideas.reuse(text, true)}
             kind={saveAs}

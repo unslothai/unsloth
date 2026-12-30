@@ -445,11 +445,34 @@ def _dense_parameters(base):
         resident.close()
 
 
+# A decoded embedding is far larger and does not get a second pass.
+_FP16_FINGERPRINT_ELEMENTS = 1 << 22
+
+
+def _fingerprints(p):
+    """Of `p`; a load that casts bf16 to float16 afterwards also records the values after that rounding."""
+    found = (_tensor_fingerprint(p, p.dtype),)
+    if (
+        p.dtype == torch.bfloat16
+        and p.numel() <= _FP16_FINGERPRINT_ELEMENTS
+        and os.environ.get("UNSLOTH_FORCE_FLOAT32", "0") == "1"
+    ):
+        rounded = p.detach().to(torch.float16).to(torch.bfloat16)
+        if not torch.equal(rounded, p.detach()):
+            found += (_tensor_fingerprint(rounded, p.dtype),)
+    return found
+
+
 def dense_fingerprints(base):
     return {
-        name: (p.dtype, tuple(p.shape), _tensor_fingerprint(p, p.dtype))
-        for name, p in _dense_parameters(base)
+        name: (p.dtype, tuple(p.shape), _fingerprints(p)) for name, p in _dense_parameters(base)
     }
+
+
+def _holds(dtype, p):
+    """False when `p` has values that `dtype` would round: an edit that the fingerprint in `dtype` cannot see."""
+    parts = p.detach().reshape(-1).split(1 << 24)
+    return all(torch.equal(part.to(dtype).to(part.dtype), part) for part in parts)
 
 
 def _dense_edit(base):
@@ -463,12 +486,13 @@ def _dense_edit(base):
         if name not in recorded:
             continue
         missing.discard(name)
-        dtype, shape, fingerprint = recorded[name]
+        dtype, shape, fingerprints = recorded[name]
         if tuple(parameter.shape) != shape:
             return name
-        if not _same_fingerprint(
-            _tensor_fingerprint(parameter, dtype, fingerprint[0]), fingerprint
-        ):
+        if parameter.dtype != dtype and not _holds(dtype, parameter):
+            return name
+        now = _tensor_fingerprint(parameter, dtype, fingerprints[0][0])
+        if not any(_same_fingerprint(now, known) for known in fingerprints):
             return name
     return next(iter(sorted(missing)), None)
 
@@ -962,6 +986,14 @@ def _expert_lora_factors(
     return out, None
 
 
+def _has_weight_scale(stem, infos, parameter_scales):
+    """A `.scale` that is a parameter of the model (Gemma 4's router) is copied as it is and does not count."""
+    if f"{stem}.input_scale" in infos:
+        return True
+    name = f"{stem}.scale"
+    return name in infos and not (parameter_scales and parameter_scales.search(name))
+
+
 def plan_stream_merge(
     model,
     tokenizer,
@@ -1161,12 +1193,7 @@ def plan_stream_merge(
                     if info["name"].endswith(".weight")
                     else info["name"]
                 )
-                if f"{stem}.input_scale" in infos:
-                    return None, f"{info['name']} carries a weight scale"
-                scale_name = f"{stem}.scale"
-                if scale_name in infos and (
-                    parameter_scales is None or not parameter_scales.search(scale_name)
-                ):
+                if _has_weight_scale(stem, infos, parameter_scales):
                     return None, f"{info['name']} carries a weight scale"
                 if info["type"] != expected_type or info["type"] not in REQUANT_TYPES:
                     return None, f"{info['name']} type {info['type']} cannot be requantized here"
@@ -1182,7 +1209,7 @@ def plan_stream_merge(
             return None, f"{name} maps to {len(candidates)} GGUF tensors"
         info = infos[candidates[0]]
         stem = info["name"][: -len(".weight")] if info["name"].endswith(".weight") else info["name"]
-        if f"{stem}.scale" in infos or f"{stem}.input_scale" in infos:
+        if _has_weight_scale(stem, infos, parameter_scales):
             return None, f"{info['name']} carries a weight scale"
         if is_dense_linear:
             if embedding is not None and base_layer.weight is getattr(embedding, "weight", None):

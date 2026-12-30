@@ -159,6 +159,7 @@ class SdCppServer:
         self._planned_free_vram_mib: dict[str, int] = {}
         self._weights_on_device: Optional[bool] = None
         self.model_dropped = False
+        self._rendered = False
         self._tail: deque[str] = deque(maxlen = 200)
         self._engine_log = EngineLog("sd-server")
         self._lines_seen = 0
@@ -306,6 +307,7 @@ class SdCppServer:
             self._planned_free_vram_mib = {}
             self._weights_on_device = None
             self.model_dropped = False
+            self._rendered = False
             self._spawn_error: Optional[Exception] = None
             spawned = threading.Event()
 
@@ -535,6 +537,11 @@ class SdCppServer:
     @property
     def planned_free_vram_mib(self) -> dict[str, int]:
         return dict(self._planned_free_vram_mib)
+
+    @property
+    def weights_read(self) -> bool:
+        """The engine reads its weights with the first render, not at start (RTX 5090: 1 GB until then)."""
+        return self._rendered and not self.model_dropped
 
     @property
     def weights_on_device(self) -> Optional[bool]:
@@ -790,6 +797,7 @@ class SdCppServer:
                 if status in (_TERMINAL_OK, _TERMINAL_FAIL, _TERMINAL_CANCELLED):
                     gpu_stop.end_work(pid)
                 if status == _TERMINAL_OK:
+                    self._rendered = True
                     return decode(jd)
                 if status == _TERMINAL_FAIL:
                     err = jd.get("error") or {}

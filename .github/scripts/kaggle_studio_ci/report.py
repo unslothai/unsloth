@@ -44,6 +44,7 @@ ASSERTION_BLURB = {
     "preflight": "a GPU is present and there is disk to use it",
     "studio_ready": "Unsloth answered /api/health as healthy, hardware detection settled",
     "authenticate": "the bootstrap credential worked",
+    "mtp_drafter": "a model of 3B or more started with its own MTP drafter",
     "gpu_inference": "the GGUF was on the GPU, not on a CPU fallback that returns text anyway",
     "tool_calling": "the model emitted a real tool call, not prose",
     "lora_training": "a training run completed AND left an adapter on disk",

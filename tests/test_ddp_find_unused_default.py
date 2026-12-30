@@ -97,7 +97,7 @@ def test_env_opt_out(ddp_env, monkeypatch):
     "make",
     [
         lambda: _lora(_llama(num_local_experts = 4)),
-        lambda: _lora(_llama(), modules_to_save = ["lm_head", "norm"]),
+        lambda: _lora(_llama(), modules_to_save = ["lm_head", "mlp"]),
         # Unsloth's fused paths may read head or embedding base weights directly.
         lambda: _lora(_llama(), target_modules = ["q_proj", "lm_head"]),
         lambda: _lora(_llama(), target_modules = ["q_proj", "embed_tokens"]),
@@ -182,6 +182,16 @@ def test_extra_trainable_targets_keep_default(ddp_env, attr):
     assert _helper()(_args(), model) is None
 
 
+@pytest.mark.parametrize("tied", [False, True])
+def test_active_trainable_token_rows_default_to_false(ddp_env, tied):
+    rows = [1, 2] if tied else {"embed_tokens": [1, 2], "lm_head": [1, 2]}
+    model = _lora(_llama(tie_word_embeddings = tied), trainable_token_indices = rows)
+    assert _helper()(_args(), model) is False
+    assert _helper()(_args(ddp_find_unused_parameters = True), model) is True
+    model.get_base_model().model.norm.weight.requires_grad_(True)
+    assert _helper()(_args(), model) is None
+
+
 def test_transformers_native_adapter_keeps_default(ddp_env):
     model = _llama()
     model.add_adapter(peft.LoraConfig(r = 4, lora_alpha = 8, target_modules = ["q_proj"]))
@@ -197,9 +207,7 @@ def test_non_lora_peft_type_keeps_default(ddp_env):
 
 
 def test_modules_to_save_config_keeps_default(ddp_env):
-    model = _lora(_llama())
-    cfg = next(iter(model.peft_config.values()))
-    object.__setattr__(cfg, "modules_to_save", ["score"])
+    model = _lora(_llama(), modules_to_save = ["rotary_emb", "mlp"])
     assert _helper()(_args(), model) is None
 
 
@@ -224,7 +232,7 @@ def test_sequence_classification_head_defaults_to_false(ddp_env):
 
 
 def test_sequence_classification_extra_modules_to_save_keep_default(ddp_env):
-    model = _lora(_llama_classifier(), task_type = "SEQ_CLS", modules_to_save = ["score", "norm"])
+    model = _lora(_llama_classifier(), task_type = "SEQ_CLS", modules_to_save = ["score", "mlp"])
     assert _helper()(_args(), model) is None
 
 
@@ -236,12 +244,89 @@ def test_sequence_classification_trainable_embeddings_default_to_false(ddp_env):
 
 
 @pytest.mark.parametrize(
-    "modules_to_save", [["embed_tokens", "lm_head"], ["lm_head"], ["embed_tokens"]]
+    "modules_to_save",
+    [
+        ["embed_tokens", "lm_head"],
+        ["lm_head"],
+        ["embed_tokens"],
+        ["model.embed_tokens"],
+        ["model.embed_tokens", "lm_head"],
+    ],
 )
 def test_trainable_embeddings_default_to_false(ddp_env, modules_to_save):
     model = _lora(_llama(), modules_to_save = modules_to_save)
     assert any(".modules_to_save." in n and p.requires_grad for n, p in model.named_parameters())
     assert _helper()(_args(), model) is False
+
+
+def test_another_module_that_ends_like_the_embedding_keeps_default(ddp_env):
+    model = _llama()
+    model.model.aux = torch.nn.ModuleDict({"embed_tokens": torch.nn.Embedding(64, 16)})
+    model = _lora(model, modules_to_save = ["embed_tokens"])
+    assert _helper()(_args(), model) is None
+
+
+def _qwen3():
+    config = transformers.Qwen3Config(
+        vocab_size = 64,
+        hidden_size = 16,
+        intermediate_size = 32,
+        num_hidden_layers = 2,
+        num_attention_heads = 2,
+        num_key_value_heads = 1,
+        head_dim = 8,
+    )
+    return transformers.Qwen3ForCausalLM(config)
+
+
+@pytest.mark.parametrize(
+    "modules_to_save",
+    [
+        ["input_layernorm"],
+        ["layers.1.post_attention_layernorm"],
+        ["q_norm", "k_norm"],
+        ["model.norm"],
+    ],
+)
+def test_trainable_layer_norms_default_to_false(ddp_env, modules_to_save):
+    model = _lora(_qwen3(), modules_to_save = modules_to_save)
+    assert any(".modules_to_save." in n and p.requires_grad for n, p in model.named_parameters())
+    assert _helper()(_args(), model) is False
+    model.get_base_model().config.num_experts = 4
+    assert _helper()(_args(), model) is None
+
+
+@pytest.mark.parametrize("where", ["branch", "vision", "expert", "reused_kv"])
+def test_layer_norms_a_step_can_skip_keep_default(ddp_env, where):
+    model = _qwen3()
+    layer = model.model.layers[1]
+    if where == "branch":
+        layer.branches = torch.nn.ModuleList(
+            [torch.nn.ModuleDict({"q_norm": torch.nn.LayerNorm(16)})]
+        )
+    elif where == "reused_kv":
+        layer.self_attn.is_kv_shared_layer = True
+    else:
+        setattr(layer, where, torch.nn.ModuleDict({"q_norm": torch.nn.LayerNorm(16)}))
+    saved = "k_norm" if where == "reused_kv" else "q_norm"
+    assert _helper()(_args(), _lora(model, modules_to_save = [saved])) is None
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"modules_to_save": ["encoder_attn_layer_norm"]}])
+def test_unused_cross_attention_of_a_decoder_only_model_keeps_default(ddp_env, kwargs):
+    config = transformers.BartConfig(
+        vocab_size = 64,
+        d_model = 16,
+        encoder_layers = 1,
+        decoder_layers = 1,
+        encoder_attention_heads = 2,
+        decoder_attention_heads = 2,
+        encoder_ffn_dim = 32,
+        decoder_ffn_dim = 32,
+    )
+    model = transformers.BartForCausalLM(config)
+    targets = r".*\.self_attn\.q_proj" if kwargs else ["q_proj"]
+    assert _helper()(_args(), _lora(model, target_modules = targets, **kwargs)) is None
 
 
 @pytest.mark.skipif(
@@ -280,6 +365,7 @@ def test_trainable_embeddings_train_under_ddp_reentrant_checkpointing(tmp_path):
         assert got["names"] == ref["names"]
         assert any("embed_tokens.modules_to_save" in n for n in got["names"])
         assert any("lm_head.modules_to_save" in n for n in got["names"])
+        assert any("input_layernorm.modules_to_save" in n for n in got["names"])
         for a, b in zip(got["losses"], ref["losses"]):
             assert abs(a - b) <= 1e-5 * max(1.0, abs(b)), (got["losses"], ref["losses"])
         for name, a, b in zip(got["names"], got["grad_norms"], ref["grad_norms"]):

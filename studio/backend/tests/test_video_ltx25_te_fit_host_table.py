@@ -121,6 +121,35 @@ def test_a_card_that_met_the_conservative_need_is_untouched(monkeypatch, windows
     assert keep_on_host(model) == 0
 
 
+def test_a_later_prompt_with_less_room_still_gets_the_table_on_the_host(monkeypatch, windows_card):
+    worker = windows_card
+    model = _model()
+    parts = worker._stream_parts(model)
+    _room(monkeypatch, worker._stream_need_mib(parts))
+    config = {"device": "cuda:0", "resident": False}
+    assert worker._encode_plan(config, model)[0] == "cuda:0"
+
+    class Stop(Exception):
+        pass
+
+    def streamed(*_a, **_k):
+        raise Stop
+
+    monkeypatch.setattr(worker, "_streamed", streamed)
+    monkeypatch.setattr(worker, "_own_host_copy", lambda _m: False)
+    monkeypatch.setattr(worker, "_bounce_for_encode", lambda _m, _d: False)
+    with pytest.raises(Stop):
+        worker._run_encode(model, config, {"input_ids": None}, "cuda:0", parts)
+    assert config["_embed_host_bytes"] == 0
+    fit = _fit_with_table_on_host(worker, model)
+    before = worker._stream_fit_need_mib_or_none(config, model)
+    _room(monkeypatch, fit)
+    device, stream = worker._encode_plan(config, model)
+    assert (device, stream is not None) == ("cuda:0", True)
+    assert config["_embed_host_bytes"] == 8 << 20
+    assert worker._stream_fit_need_mib_or_none(config, model) == fit == before - 8
+
+
 def test_the_host_table_gathers_the_same_rows(monkeypatch, windows_card):
     from core.inference.diffusion_te_embed_host import keep_on_host, set_device
 

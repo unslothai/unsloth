@@ -54,6 +54,68 @@ def test_regex_keeps_different_expert_leaves_in_their_own_layers(prefix):
     ]
 
 
+@pytest.mark.parametrize(
+    "suffix, leaves",
+    [
+        (r"(?:self_attn|mlp)\..*proj", ("gate_up_proj", "down_proj")),
+        (r"mlp\.(gate_proj|up_proj|down_proj)", ("gate_up_proj", "down_proj")),
+        (r"mlp\.down_proj", ("down_proj",)),
+        (r"mlp\.experts\.\d+\.(gate_proj|up_proj)", ("gate_up_proj",)),
+        (r"mlp\.experts\..*proj", ("gate_up_proj", "down_proj")),
+    ],
+)
+@pytest.mark.parametrize("prefix", ["", "thinker."])
+def test_a_regex_for_one_layer_trains_the_experts_of_that_layer(prefix, suffix, leaves):
+    from unsloth.models._utils import get_moe_target_parameters
+
+    pattern = re.escape(prefix) + r"model\.layers\.1\." + suffix
+    for model, bank in ((_SharedExpertMoeModel(), "mlp."), (_SiblingExpertMoeModel(), "")):
+        assert get_moe_target_parameters(model, pattern, path_prefix = prefix) == [
+            f"model.layers.1.{bank}experts.{leaf}" for leaf in leaves
+        ]
+    whole = pattern.replace(r"layers\.1", r"layers\.\d+")
+    assert get_moe_target_parameters(_SharedExpertMoeModel(), whole, path_prefix = prefix) == [
+        f"mlp.experts.{leaf}" for leaf in leaves
+    ]
+
+
+@pytest.mark.parametrize(
+    "layers, requested",
+    [("[12]", [2]), ("[12]", [1, 2]), ("2", [1, 2]), (r"\d+", [2]), (r"\d+", [0, 1, 2])],
+)
+def test_the_same_layered_regex_again_matches_the_adapter(layers, requested):
+    from peft import LoraConfig, get_peft_model
+    from transformers import GptOssConfig, GptOssForCausalLM
+
+    from unsloth.models._utils import get_moe_target_parameters
+    from unsloth.models.llama import _layered_request_matches_adapter
+    from unsloth.models.vision import _regex_targets_as_names, _target_parameters_in_layers
+
+    config = GptOssConfig(
+        vocab_size = 64,
+        hidden_size = 16,
+        intermediate_size = 32,
+        num_hidden_layers = 3,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+        head_dim = 8,
+        num_local_experts = 4,
+        num_experts_per_tok = 2,
+        pad_token_id = 0,
+    )
+    model = GptOssForCausalLM(config)
+    pattern = rf"model\.layers\.{layers}\.(?:self_attn|mlp)\..*proj"
+    parameters = get_moe_target_parameters(model, pattern)
+    lora = LoraConfig(
+        r = 2,
+        target_modules = _regex_targets_as_names(model, pattern, requested),
+        target_parameters = _target_parameters_in_layers(model, parameters, requested),
+    )
+    wrapped = get_peft_model(model, lora)
+    assert _layered_request_matches_adapter(wrapped, pattern, requested)
+    assert not _layered_request_matches_adapter(wrapped, pattern, [0])
+
+
 def test_explicit_dotted_module_target_does_not_discover_moe_parameters():
     from unsloth.models._utils import get_moe_target_parameters
     assert (
@@ -719,6 +781,37 @@ class _SharedExpertMoeModel(torch.nn.Module):
         self.model.layers = torch.nn.ModuleList([_Layer(), _Layer()])
 
 
+@pytest.mark.parametrize(
+    "target_modules",
+    [
+        r"^(?!.*\.experts\.).*_proj$",
+        r"^(?!.*expert).*mlp\.(gate_proj|up_proj|down_proj)$",
+        r"^(?!.*\.experts\.).*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)$",
+        r"^(?!.*mlp).*_proj$",
+        r".*mlp\.shared_expert\..*proj",
+    ],
+)
+def test_a_regex_that_leaves_the_experts_out_does_not_train_them(target_modules):
+    from unsloth.models._utils import get_moe_target_modules, get_moe_target_parameters
+    assert get_moe_target_parameters(_SharedExpertMoeModel(), target_modules) is None
+    assert get_moe_target_modules(_per_expert_linear_moe_model(), target_modules) == []
+
+
+@pytest.mark.parametrize(
+    "target_modules",
+    [
+        r".*mlp.*proj",
+        r".*(self_attn|mlp)\..*_proj",
+        r"^(?!.*visual).*(self_attn|mlp|experts).*_proj$",
+        r"^(?!.*shared_experts).*mlp\.(gate_proj|up_proj|down_proj)$",
+    ],
+)
+def test_a_regex_that_reaches_the_experts_still_trains_them(target_modules):
+    from unsloth.models._utils import get_moe_target_parameters
+    names = get_moe_target_parameters(_SharedExpertMoeModel(), target_modules)
+    assert names == ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"]
+
+
 def test_generated_regex_is_not_read_for_experts_once_a_family_is_scoped_off():
     from unsloth_zoo.peft_utils import get_peft_regex
     from unsloth.models._utils import (
@@ -858,7 +951,7 @@ def test_text_core_probe_keeps_the_wrapper_prefix(target_modules):
     ]
 
 
-def _get_peft_model(model, target_modules, monkeypatch):
+def _get_peft_model(model, target_modules, monkeypatch, **kwargs):
     from transformers.trainer import Trainer
     from unsloth.models.vision import FastBaseModel
 
@@ -869,7 +962,7 @@ def _get_peft_model(model, target_modules, monkeypatch):
     monkeypatch.setattr(Trainer, "_inner_training_loop", _fast_inner_training_loop)
     model.max_seq_length = 32
     return FastBaseModel.get_peft_model(
-        model, r = 2, target_modules = target_modules, use_gradient_checkpointing = False
+        model, r = 2, target_modules = target_modules, use_gradient_checkpointing = False, **kwargs
     )
 
 
@@ -913,3 +1006,88 @@ def test_default_targets_warn_only_when_the_experts_stay_frozen(target_modules, 
         "experts" in name for name, param in model.named_parameters() if param.requires_grad
     )
     assert any("will NOT be trained" in message for message in records) is not trained
+
+
+def _stacked_moe(name):
+    transformers = pytest.importorskip("transformers")
+    if not hasattr(transformers, f"{name}ForCausalLM"):
+        pytest.skip(reason = f"{name} needs a newer transformers than the oldest one supported")
+    sizes = dict(_TINY, intermediate_size = 16, num_local_experts = 4, num_experts_per_tok = 2)
+    config = getattr(transformers, f"{name}Config")(pad_token_id = 0, **sizes)
+    torch.manual_seed(0)
+    return getattr(transformers, f"{name}ForCausalLM")(config)
+
+
+_MLP_LEAVES = ["gate_proj", "up_proj", "down_proj"]
+_STACKED = ["GptOss", "Qwen3Moe", "Qwen2Moe", "Olmoe", "Mixtral"]
+
+
+@pytest.mark.parametrize("name", _STACKED)
+@pytest.mark.parametrize(
+    "target_modules, off",
+    [
+        (None, "finetune_attention_modules"),
+        (_MLP_LEAVES, "finetune_attention_modules"),
+        (_MLP_LEAVES, "finetune_vision_layers"),
+        (["q_proj", *_MLP_LEAVES], "finetune_attention_modules"),
+    ],
+)
+def test_a_request_for_the_mlp_alone_trains_the_experts(name, target_modules, off, monkeypatch):
+    model = _stacked_moe(name)
+    if name == "Mixtral" and target_modules and any(".w1" in n for n, _ in model.named_modules()):
+        pytest.skip(reason = "Transformers 4 names Mixtral's expert layers w1, w2 and w3")
+    model = _get_peft_model(model, target_modules, monkeypatch, **{off: False})
+    trained = [n for n, p in model.named_parameters() if p.requires_grad]
+    assert trained and all(".mlp." in n or ".block_sparse_moe." in n for n in trained), trained
+    ids = torch.randint(1, 100, (2, 12))
+    model(input_ids = ids, labels = ids).loss.backward()
+    grads = {n: p.grad for n, p in model.named_parameters() if ".lora_B." in n}
+    assert any(".experts." in n or ".shared_expert." in n for n in grads)
+    assert any(g is not None and g.any() for g in grads.values())
+    if name == "GptOss":
+        assert len(grads) == 4
+
+
+@pytest.mark.parametrize("name", ["GptOss", "Qwen3Moe"])
+@pytest.mark.parametrize("target_modules", [None, _MLP_LEAVES])
+@pytest.mark.parametrize("layers", [{"finetune_last_n_layers": 1}, {"layers_to_transform": [1]}])
+def test_expert_only_requests_keep_their_layers(name, target_modules, layers, monkeypatch):
+    model = _get_peft_model(
+        _stacked_moe(name), target_modules, monkeypatch, finetune_attention_modules = False, **layers
+    )
+    trained = [n for n, p in model.named_parameters() if p.requires_grad]
+    assert trained and all(".layers.1.mlp.experts." in n for n in trained), trained
+
+
+@pytest.mark.parametrize("name", ["GptOss", "Qwen3Moe"])
+def test_a_layer_that_does_not_exist_still_stops(name, monkeypatch):
+    with pytest.raises(RuntimeError, match = "No layers to finetune"):
+        _get_peft_model(
+            _stacked_moe(name),
+            None,
+            monkeypatch,
+            finetune_attention_modules = False,
+            layers_to_transform = [99],
+        )
+
+
+@pytest.mark.parametrize(
+    "target_modules, off",
+    [
+        (None, "finetune_mlp_modules"),
+        (None, "finetune_language_layers"),
+        (_MLP_LEAVES, "finetune_language_layers"),
+        (["q_proj", "v_proj"], None),
+        (["up_porj"], None),
+    ],
+)
+def test_nothing_to_train_still_stops(target_modules, off, monkeypatch):
+    flags = {off: False} if off else {}
+    with pytest.raises(RuntimeError, match = "No (layers|modules) to finetune"):
+        _get_peft_model(
+            _stacked_moe("GptOss"),
+            target_modules,
+            monkeypatch,
+            finetune_attention_modules = False,
+            **flags,
+        )

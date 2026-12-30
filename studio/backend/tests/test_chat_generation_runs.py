@@ -3,12 +3,14 @@
 
 import hashlib
 import json
+import time
 from pathlib import Path
 
 import pytest
 
 from routes.chat_generation_runs import (
     CreateChatGenerationRun,
+    _contains_sensitive_json_key_text,
     _contains_sensitive_key,
     _event_cursor,
     _sanitize_request,
@@ -847,6 +849,34 @@ def test_request_sanitization_bounds_nested_envelopes():
         )
 
 
+def _agent_messages(calls, argument):
+    return [
+        {"role": "user", "content": "hello"},
+        *(message for _ in range(calls) for message in _tool_messages(argument)[-1:]),
+    ]
+
+
+def test_a_long_agent_chat_can_be_kept():
+    code = json.dumps({"code": "print('a line of a script')\n" * 300})
+    sanitized = _sanitize_request(_model(messages = _agent_messages(800, code)))
+    assert len(sanitized["messages"]) == 801
+    messages = _agent_messages(800, code)
+    messages += _agent_messages(1, json.dumps({"api_key": "secret"}))
+    with pytest.raises(Exception, match = "Credentials"):
+        _sanitize_request(_model(messages = messages))
+    with pytest.raises(Exception, match = "Credentials"):
+        _sanitize_request(_model(messages = _agent_messages(1200, code)))
+
+
+def test_a_cut_off_script_is_searched_once():
+    line = 'd = {"name": "x", "value": f("a")}\n'
+    cut_off = json.dumps({"code": line * 10_000})[:-2]
+    started = time.perf_counter()
+    assert not _contains_sensitive_json_key_text(cut_off)
+    assert time.perf_counter() - started < 5
+    assert _contains_sensitive_json_key_text(cut_off + '", "api_key": "x')
+
+
 @pytest.mark.parametrize("messages", [None, 1, [{"role": "user", "content": None}]])
 def test_request_sanitization_returns_json_safe_validation_errors(messages):
     with pytest.raises(Exception) as exc_info:
@@ -1387,6 +1417,23 @@ def test_research_handoff_accepts_json_prompt_text_but_still_checks_config():
         request.researchSettings = invalid
         with pytest.raises(HTTPException, match = "Invalid research"):
             _sanitize_request(request)
+
+
+def test_research_handoff_keeps_json_pasted_in_the_user_message():
+    from fastapi import HTTPException
+
+    sample = json.dumps(
+        {"token": "word", "description": "A word in the sample text.", "count": 127}
+    )
+    request = _model(
+        deep_research_armed = True,
+        messages = [{"role": "user", "content": "Explain the counts.\n" + sample}],
+    )
+    request.researchSettings = {"inlinePastes": [sample, "not in the message"]}
+    assert _sanitize_request(request)["research_handoff"]["inlinePastes"] == [sample]
+    request.researchSettings = {"inlinePastes": [{"token": "word"}]}
+    with pytest.raises(HTTPException, match = "Invalid research"):
+        _sanitize_request(request)
 
 
 @pytest.mark.parametrize(("matching", "retried"), [(True, False), (False, False), (True, True)])

@@ -2,16 +2,17 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { CreateTool } from "@/features/create";
-import { AiSpeechIcon } from "@/lib/hugeicons-derived";
+import { AiSpeechIcon, UserVoiceIcon, VoiceIsolatorIcon } from "@/lib/hugeicons-derived";
 import type { IconSvgElement } from "@hugeicons/react";
 import {
+  AiSpeechIcon as AiSpeechSparkleIcon,
   ArrowReloadHorizontalIcon,
   CleanIcon,
   ClosedCaptionIcon,
+  Copy02Icon,
   Edit03Icon,
   MusicThreeIcon,
   SplitIcon,
-  UserMultipleIcon,
   VolumeHighIcon,
 } from "@hugeicons/core-free-icons";
 import type { SimpleTool } from "./jobs";
@@ -25,7 +26,7 @@ export const SIMPLE_TOOLS: readonly (CreateTool & {
   {
     id: "voices",
     label: "Voices",
-    icon: UserMultipleIcon,
+    icon: UserVoiceIcon,
   },
   {
     id: "music",
@@ -51,7 +52,7 @@ export const SIMPLE_TOOLS: readonly (CreateTool & {
   {
     id: "separate",
     label: "Clean & split",
-    icon: CleanIcon,
+    icon: VoiceIsolatorIcon,
   },
   {
     id: "transcribe",
@@ -68,6 +69,10 @@ interface Side {
 }
 
 export const PAIRS: Partial<Record<PageTool, readonly [Side, Side]>> = {
+  speak: [
+    { id: "speak", label: "Speak", icon: AiSpeechSparkleIcon },
+    { id: "clone", label: "Clone", icon: Copy02Icon },
+  ],
   separate: [
     { id: "clean", label: "Remove noise", icon: CleanIcon },
     { id: "separate", label: "Split into parts", icon: SplitIcon },

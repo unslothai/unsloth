@@ -841,10 +841,10 @@ def test_chat_autoload_scopes_variant_lookup_to_cached_repo_path():
     src = _read("features/chat/api/chat-adapter.ts")
     sources = src.split("function buildAutoLoadSources", 1)[1]
     sources = sources.split("function rememberedMatch", 1)[0]
-    assert sources.count("preferLocalCache: true") == 2
-    assert "localPath: repo.load_id || repo.cache_path" in sources
+    assert "preferLocalCache: true" in sources
+    assert "variantsFor(repo.repo_id, repo.load_id || repo.cache_path)" in sources
     assert "loadId: repo.load_id || repo.repo_id" in sources
-    assert "localPath: row.path" in sources
+    assert "variantsFor(row.path, row.path)" in sources
 
     chat_api = _read("features/chat/api/chat-api.ts")
     variants_fn = chat_api.split("export async function listGgufVariants", 1)[1]
@@ -1422,12 +1422,13 @@ def test_a_routed_local_single_file_pick_keeps_its_load_kind():
 
 
 def test_video_reapply_recovers_a_resident_pipeline_target_after_remount():
-    src = _read("features/video/video-page.tsx")
-    assert 'status?.model_kind !== "pipeline"' in src
-    assert "displayRepoId: status.display_repo_id ?? undefined," in src
-    assert 'status.h3_task === "fl2va" || status.h3_task === "ref2va"' in src
-    assert "lastLoad.current = {" in src
-    assert "setCanReapply(true);" in src
+    helper = _read("features/video/video-reapply.ts")
+    assert 'if (kind === "pipeline") {' in helper
+    assert "const displayRepoId = status.display_repo_id ?? undefined;" in helper
+    assert 'h3Task: task === "fl2va" || task === "ref2va" ? task : undefined' in helper
+    page = _read("features/video/video-page.tsx")
+    assert "const l = videoReapplyTarget(status);" in page
+    assert "const canReapply = videoReapplyTarget(status) !== null;" in page
 
 
 def test_a_routed_curated_pick_uses_the_same_load_spec_as_a_direct_one():
@@ -2328,7 +2329,9 @@ def test_vulkan_inference_devices_are_the_pickable_set():
     # ROCm reuses torch.cuda.* and physical IDs, so excluding it hides the multi-GPU picker.
     assert (
         "const diffusionBackend = "
-        'data?.device_backend === "cuda" || data?.device_backend === "rocm";' in src
+        'data?.device_backend === "cuda" || data?.device_backend === "rocm" || '
+        '(nativeOnly && inventory?.backend === "cuda" && '
+        "inventory.gguf_gpu_ids_supported === true);" in src
     )
     assert (
         "diffusionPinnable: diffusionBackend && "
@@ -2996,7 +2999,7 @@ def test_a_blank_batch_still_caps_the_micro_batch_at_the_llama_default():
 def test_autoload_sees_every_on_device_inventory_and_fails_closed():
     src = _read("features/chat/api/chat-adapter.ts")
     auto_load = src.split("async function autoLoadSmallestModel", 1)[1]
-    discovery = auto_load.split("for (const source of sources)", 1)[0]
+    discovery = auto_load.split("\n    for (const ", 1)[0]
     assert "listLocalModels()" in discovery
     assert "listCachedGguf(options?.abortSignal)" in discovery
     assert "listCachedModels(hfToken, options?.abortSignal)" in discovery
@@ -3126,7 +3129,8 @@ def test_download_cancel_survives_the_pending_start_window():
 
 def test_a_failed_quant_is_marked_tried_so_the_repo_continues():
     src = _read("features/chat/api/chat-adapter.ts")
-    cascade = src.split("for (const source of sources)", 1)[1]
+    cascade = src.split("async function autoLoadSmallestModel", 1)[1]
+    cascade = cascade.split("\n    for (const ", 1)[1]
     cascade = cascade.split("    try {\n      const rt = useChatRuntimeStore.getState();", 1)[0]
     assert_guard_holds(
         cascade,
@@ -3173,7 +3177,7 @@ def test_variant_scans_take_the_run_signal():
     src = _read("features/chat/api/chat-adapter.ts")
     build = src.split("function buildAutoLoadSources", 1)[1]
     build = build.split("function rememberedMatch", 1)[0]
-    assert build.count("signal,") == 2
+    assert "localPath,\n        signal," in build
     assert "options?.abortSignal,\n      )," in src
 
 
@@ -3342,7 +3346,7 @@ def test_every_footprint_group_gets_its_own_resolve_call():
     effect = effect.split("const variantOptionKeys = useMemo(", 1)[0]
     assert "for (const footprintVariant of footprintVariants) {" in effect
     assert "resolveDownloadFootprint(repoId, {" in effect
-    assert "next.set(dependencyKey, companion);" in effect
+    assert "next.set(dependencyKey, known);" in effect
     assert "const next = new Map(previous);" in effect
     assert "setCompanionBytesByKey(new Map());" in effect
 
@@ -3423,13 +3427,13 @@ def test_the_backend_keys_the_footprint_on_family_and_text_encoders():
     assert "dependency_key: Optional[str] = Field(" in schema
 
 
-def test_the_diffusion_gpu_choices_are_memoized():
+def test_the_diffusion_gpu_choices_keep_their_array():
     """A new array each render re-POSTs download plans on every poll."""
     src = " ".join(_read("hooks/use-gpu-info.ts").split())
     choices = src[src.index("export function useDiffusionGpuChoices") :]
     choices = choices[: choices.index("export function gpuDeviceCacheReady(")]
-    assert "return useMemo(() => {" in choices
-    assert "}, [devices]);" in choices
+    assert "const choices = steadyGpuChoices(held, devices);" in choices
+    assert "if (choices !== held) setHeld(choices);" in choices
 
 
 def test_the_media_gpu_pick_survives_a_reload():

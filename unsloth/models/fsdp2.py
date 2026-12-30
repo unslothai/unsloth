@@ -13,6 +13,14 @@ import weakref
 
 import torch
 
+try:
+    from ..out_of_memory import out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
 __all__ = [
     "fsdp2_trainer_setup",
     "install_fsdp2_hooks",
@@ -375,14 +383,25 @@ def _gate_fused_lora(
     FSDPModule,
     blocks = None,
 ):
-    from .llama import _decline_fused_lora_for_fsdp, _fused_lora_modules
+    from .llama import (
+        _decline_fused_lora_for_fsdp,
+        _fused_lora_modules,
+        _restore_peft_lora_forwards,
+    )
 
+    if any(
+        isinstance(unit, FSDPModule)
+        for module in model.modules()
+        for name in ("lora_A", "lora_B")
+        for unit in module._modules.get(name, torch.nn.Module()).modules()
+    ):
+        _restore_peft_lora_forwards()
     fused = _fused_lora_modules(model)
     # GGUF int8 codes on bases outside fused kernels (UNSLOTH_GGUF_LORA_INT8=1) would stay whole on every rank.
     try:
         from .gguf_packed import drop_gguf_int8_outside_fused
         drop_gguf_int8_outside_fused(model)
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         raise
     except Exception:
         pass
@@ -622,7 +641,7 @@ def fsdp2_gather_output_head(trainer, model):
     ):
         try:
             plan = _output_head_plan(trainer, model, FSDPModule)
-        except (torch.cuda.OutOfMemoryError, getattr(torch, "OutOfMemoryError", MemoryError)):
+        except out_of_memory_errors():
             raise
         except Exception:
             plan = None

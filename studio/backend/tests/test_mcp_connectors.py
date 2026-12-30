@@ -49,6 +49,16 @@ def slack_server():
     yield from _consent_server("--slack")
 
 
+@pytest.fixture(scope = "module")
+def address_server():
+    yield from _consent_server("--address-clients")
+
+
+@pytest.fixture(scope = "module")
+def strict_server():
+    yield from _consent_server("--strict-clients")
+
+
 def _consent_server(*options):
     port = _free_port()
     proc = subprocess.Popen(
@@ -66,7 +76,8 @@ def _consent_server(*options):
             time.sleep(0.2)
     else:
         proc.kill()
-        pytest.skip("OAuth fixture server did not start")
+        proc.wait(timeout = 10)
+        pytest.fail("OAuth fixture server did not start")
     yield base
     proc.kill()
     proc.wait(timeout = 10)
@@ -127,18 +138,26 @@ def _whoami(url: str, kwargs: dict) -> str:
     return mcp_client.call_tool_sync(url, None, "whoami", {}, timeout = 60, use_oauth = True, **kwargs)
 
 
-def _approve(
+def _consent_redirect(
     authorization_url: str,
     base: str,
     allow: bool = True,
-) -> dict:
+) -> str:
     with httpx.Client(follow_redirects = False, timeout = 10) as client:
         consent = client.get(authorization_url).headers["location"]
         request_id = parse_qs(urlsplit(consent).query)["request"][0]
         answer = client.get(
             f"{base}/consent/answer", params = {"request": request_id, "allow": "1" if allow else "0"}
         )
-    redirect = answer.headers["location"]
+    return answer.headers["location"]
+
+
+def _approve(
+    authorization_url: str,
+    base: str,
+    allow: bool = True,
+) -> dict:
+    redirect = _consent_redirect(authorization_url, base, allow)
     assert redirect.startswith(CALLBACK)
     return {k: v[0] for k, v in parse_qs(urlsplit(redirect).query).items()}
 
@@ -395,6 +414,82 @@ def test_a_server_without_client_registration_asks_for_an_oauth_app(studio, monk
     flow = asyncio.run(_run_flow(_create("https://x.example/mcp")))
     assert flow.status == "failed" and flow.public()["needs_client"] is True
     assert "Create an OAuth app" in flow.error and "Registration failed" not in flow.error
+
+
+def test_a_server_without_registration_signs_in_with_studios_address(studio, address_server):
+    url = f"{address_server}/mcp"
+    server_id = _create(url)
+
+    async def run():
+        flow = await _start(server_id)
+        query = parse_qs(urlsplit(flow["authorization_url"]).query)
+        assert query["client_id"] == ["http://127.0.0.1:8888/"]
+        assert query["redirect_uri"] == [CALLBACK]
+        return await _finish(flow, address_server)
+
+    flow = asyncio.run(run())
+    assert flow.status == "connected" and flow.tool_count == 3
+    assert mcp_servers_db.get_server(server_id)["oauth_client_id"] is None
+    assert "(http://127.0.0.1:8888/)" in _whoami(url, _kwargs(server_id))
+
+    adapter = mcp_client._oauth(url, **_kwargs(server_id)).token_storage_adapter
+    before = asyncio.run(adapter.get_tokens())
+    asyncio.run(adapter.set_tokens(before.model_copy(update = {"expires_in": -60})))
+    assert "(http://127.0.0.1:8888/)" in _whoami(url, _kwargs(server_id))
+    assert asyncio.run(adapter.get_tokens()).access_token != before.access_token
+
+
+def test_a_local_callback_sign_in_uses_its_own_address(studio, address_server, monkeypatch):
+    async def run():
+        opened = asyncio.Queue()
+        monkeypatch.setattr("webbrowser.open", opened.put_nowait)
+        connect = partial(
+            mcp_client.list_tools_async, f"{address_server}/mcp", use_oauth = True, timeout = 30
+        )
+        task = asyncio.create_task(connect())
+        link = await asyncio.wait_for(opened.get(), 20)
+        query = parse_qs(urlsplit(link).query)
+        assert query["client_id"][0] + "callback" == query["redirect_uri"][0]
+        location = await asyncio.to_thread(_consent_redirect, link, address_server)
+        async with httpx.AsyncClient(transport = httpx.AsyncHTTPTransport(retries = 5)) as client:
+            (await client.get(location)).raise_for_status()
+        assert len(await task) == 3
+        assert len(await connect()) == 3 and opened.empty()
+
+    asyncio.run(run())
+
+
+def test_a_server_that_refuses_studios_address_asks_for_an_oauth_app(studio, strict_server):
+    flow = asyncio.run(_run_flow(_create(f"{strict_server}/mcp")))
+    assert flow.attempts == 1
+    assert flow.status == "failed" and flow.public()["needs_client"] is True
+    assert "Create an OAuth app" in flow.error
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"client_id_metadata_document_supported": None},
+        {"registration_endpoint": "https://acme.example/register"},
+    ],
+)
+def test_studios_address_is_only_for_servers_that_take_no_registrations(
+    studio, address_server, monkeypatch, fields
+):
+    parse = oauth2.OAuthMetadata.model_validate_json
+    monkeypatch.setattr(
+        oauth2.OAuthMetadata,
+        "model_validate_json",
+        lambda content: parse(content).model_copy(update = fields),
+    )
+    monkeypatch.setattr(
+        oauth2,
+        "create_client_registration_request",
+        lambda *_: HTTP.Request("POST", f"{address_server}/register"),
+    )
+    flow = asyncio.run(_run_flow(_create(f"{address_server}/mcp")))
+    assert flow.attempts == 0
+    assert flow.status == "failed" and flow.public()["needs_client"] is True
 
 
 def test_a_signed_in_chat_keeps_one_connection_and_a_new_sign_in_replaces_it(studio, oauth_server):

@@ -15,6 +15,10 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
   workflow-trigger-lint:
     name: workflow-trigger lint (pull_request_target / cache-poisoning)
@@ -74,6 +78,7 @@ jobs:
             tests/studio/test_agent_guides_verdicts.py \
             tests/studio/test_agent_guides_openclaw_node.py \
             tests/studio/test_apt_steps_are_bounded.py \
+            tests/studio/test_git_downloads_give_up_when_stalled.py \
             tests/studio/test_backend_ci_matrix.py \
             tests/studio/test_backend_ci_parallel_isolation.py \
             tests/studio/test_cache_budget_discipline.py \
@@ -138,6 +143,7 @@ jobs:
             tests/studio/test_windows_small_checks_stay_on_their_image.py \
             tests/studio/test_windows_installer_paths_cover_inputs.py \
             tests/studio/test_windows_sac_probe.py \
+            tests/studio/test_windows_bundled_job_phases.py \
             tests/studio/test_windows_ui_lanes_are_isolated.py \
             tests/studio/test_workflow_guards_run_unfiltered.py \
             tests/studio/test_wsl_shortcut_script_is_valid_powershell.py \

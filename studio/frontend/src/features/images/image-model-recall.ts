@@ -404,6 +404,11 @@ function readPendingImageLoad(): PendingImageLoad | null {
   }
 }
 
+/** Another window or device loaded the model the status names now; `own`: this page did. */
+export function loadedElsewhere(seen: string | null, now: string | null | undefined, own: boolean): boolean {
+  return Boolean(seen && now && seen !== now && !own);
+}
+
 export function finishedLoadTarget<T extends ImageModelKey & { fieldFiles?: ImageComponentFiles }>(
   current: T | null,
   status: Parameters<typeof matchesRememberedModel>[1] & Parameters<typeof forgetStaleImageComponents>[1],

@@ -865,7 +865,15 @@ class H3Residency:
                     stop_check()
                 make_resident(self.blocks[i])
         # Block groups only: the top-level group keeps its own pinned copy.
-        freed = sum(release_host_copy(self.blocks[i], logger = self.logger) for i in range(n))
+        mapped = _small_radeon_pc()
+        spent: list = []
+        freed = 0
+        for block in self.blocks[:n]:
+            hosts = list((block.cpu_param_dict or {}).values()) if mapped else []
+            released = release_host_copy(block, logger = self.logger)
+            freed += released
+            spent += hosts if released else []
+        _drop_file_pages(spent)
         self.compacted_bytes = 0
         if freed or getattr(self, "compact_pending", False):
             groups = list(self.blocks) + ([self.top] if self.top is not None else [])
@@ -1100,6 +1108,19 @@ def _small_radeon_pc() -> bool:
     return _on_rocm() and h3_small_host() and h3_radeon_16gb()
 
 
+def _drop_file_pages(hosts: list) -> int:
+    # Linux keeps the pages of released host copies and swaps the server out instead.
+    from .diffusion_offload_prefetch import source_page_dropper
+
+    drop = source_page_dropper() if hosts else None
+    if drop is None:
+        return 0
+    try:
+        return drop([leaf for host in hosts for leaf in _host_leaves(host)])
+    finally:
+        drop.close()
+
+
 def _unchanged_pages(pagemap: Any, leaf: Any) -> bool:
     """Whether no page of a mapped tensor was written: a merged LoRA leaves private copies, which would go to swap."""
     import mmap
@@ -1127,14 +1148,25 @@ def cool_mapped_blocks(transformer: Any) -> int:
     if cool is None:
         return 0
     _top, blocks = h3_offload_groups(transformer)
-    with open("/proc/self/pagemap", "rb", buffering = 0) as pagemap:
-        return sum(
-            cool(leaf)
-            for group in blocks
-            for host in (getattr(group, "cpu_param_dict", None) or {}).values()
-            for leaf in _host_leaves(host)
-            if _unchanged_pages(pagemap, leaf)
-        )
+    leaves = [
+        leaf
+        for group in blocks
+        for host in (getattr(group, "cpu_param_dict", None) or {}).values()
+        for leaf in _host_leaves(host)
+    ]
+    try:
+        pagemap = open("/proc/self/pagemap", "rb", buffering = 0)
+    except OSError:
+        # tools.py makes pagemap unreadable; smaps then says which mappings were written.
+        from .rocm_shared_mapping import _dirty_ranges, _overlaps
+
+        dirty = _dirty_ranges()
+        if dirty is None:
+            return 0
+        spans = [(int(t.data_ptr()), t.numel() * t.element_size()) for t in leaves]
+        return sum(cool(t) for t, (at, n) in zip(leaves, spans) if not _overlaps(dirty, at, at + n))
+    with pagemap:
+        return sum(cool(leaf) for leaf in leaves if _unchanged_pages(pagemap, leaf))
 
 
 def _block_pin_spare_bytes(blocks: list, streamed: list) -> int:

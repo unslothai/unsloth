@@ -51,6 +51,8 @@ from utils.audio_tokens import (
     declares_audio_token as _declares_audio_token,
     is_audio_input_type,
     may_hold_audio_tokens as _may_hold_audio_tokens,
+    names_whisper_without_tokens as _names_whisper_without_tokens,
+    whisper_processor_audio_type as _whisper_processor_audio_type,
 )
 from utils.models.gguf_metadata import (
     _model_size_tokens,
@@ -1776,22 +1778,16 @@ def _audio_cpp_repo_audio_type(
     except Exception:  # noqa: BLE001 - no audio.cpp support
         return None
     name = model_name.strip()
-    lowered = name.lower()
-    if not (
-        audio_cpp_models.is_umbrella_id(name)
-        or lowered.startswith("audio-cpp/")
-        or "gguf" in lowered.rsplit("/", 1)[-1]
-        or "audiocpp" in lowered
-        or "audio.cpp" in lowered
-    ):
-        return None
     if audio_cpp_models.parse_identifier(name) is None:
+        return None
+    named_gguf = "gguf" in name.lower().rsplit("/", 1)[-1]
+    if not named_gguf and not audio_cpp_models.is_audio_cpp_repo(name):
         return None
     try:
         model = audio_cpp_models.resolve(name, None, hf_token, network = not offline)
     except Exception:  # noqa: BLE001 - unknown, not "not audio.cpp"
         return None
-    if model is None:
+    if model is None or audio_cpp_models.is_chat_by_name(model, name):
         return None
     return model.audio_type or ""
 
@@ -1924,14 +1920,23 @@ def _read_local_model_config(root: Path, missing_is_absent: bool) -> Optional[di
     return config if isinstance(config, dict) else {}
 
 
+# Their checkpoints saved by Transformers 5 list no audio token, or no audio_config beside it.
+_AUDIO_INPUT_PROCESSORS = ("GraniteSpeechProcessor", "VoxtralProcessor")
+
+
 def _classify_audio_tokenizer(tok_config: dict, read_model_config) -> Tuple[Optional[str], bool]:
-    """Declared audio_token needs an encoder; Gemma 4 26B/31B lack one, so config.json decides."""
+    """config.json decides when a declared audio_token may lack an encoder (Gemma 4 26B/31B) or WhisperProcessor serves another model."""
     result = _check_token_patterns(tok_config)
-    if result or not _declares_audio_token(tok_config):
+    if not result and tok_config.get("processor_class") in _AUDIO_INPUT_PROCESSORS:
+        result = "audio_vlm"
+    names_whisper = _names_whisper_without_tokens(tok_config)
+    if result or not (names_whisper or _declares_audio_token(tok_config)):
         return result, True
     model_config = read_model_config()
     if model_config is None:
         return None, False
+    if names_whisper:
+        return _whisper_processor_audio_type(model_config), True
     from core.inference.local_model_resolver import _host_serves_mlx
 
     thinker = model_config.get("thinker_config")
@@ -1939,6 +1944,28 @@ def _classify_audio_tokenizer(tok_config: dict, read_model_config) -> Tuple[Opti
         isinstance(thinker, dict) and thinker.get("audio_config") and _host_serves_mlx()
     )
     return ("audio_vlm" if model_config.get("audio_config") or mlx_hears_thinker else None), True
+
+
+def _is_voxtral_config(model_config) -> bool:
+    """Voxtral ships tekken.json and no tokenizer_config.json, so only config.json shows that it hears."""
+    return isinstance(model_config, dict) and model_config.get("model_type") == "voxtral"
+
+
+def is_voxtral_model(
+    model_name: str,
+    hf_token: Optional[str] = None,
+    local_files_only: bool = False,
+    revision: Optional[str] = None,
+) -> bool:
+    # The cached copy first: detection has just read it, and asking the Hub again costs a request.
+    for cached_only in (True,) if local_files_only else (True, False):
+        try:
+            config = _read_raw_config_json(model_name, hf_token, cached_only, revision)
+        except Exception:
+            continue
+        if config:
+            return _is_voxtral_config(config)
+    return False
 
 
 def _detect_audio_from_tokenizer(
@@ -1952,6 +1979,7 @@ def _detect_audio_from_tokenizer(
     read_any = False  # parsed at least one tokenizer_config -> a None is definitive
     # A declared audio_token whose encoder config could not be read keeps every negative unknown.
     unresolved = False
+    cached_config = None
 
     # 1) Selected local directory or local HF cache first (works for gated/offline models)
     try:
@@ -2030,6 +2058,10 @@ def _detect_audio_from_tokenizer(
                     root_read.add(tok_path)
                 except Exception as e:
                     logger.debug(f"Could not read {tok_file} for {model_name}: {e}")
+            if not root_read:
+                cached_config = _read_local_model_config(root, local_model) or cached_config
+                if _is_voxtral_config(cached_config):
+                    return "audio_vlm", True
             # Negatives are cached for the process, so only answer negatively after reading every path.
             if root_read and not is_local_path(model_name):
                 if not current:
@@ -2115,6 +2147,12 @@ def _detect_audio_from_tokenizer(
             continue
         read_any = True
 
+    if not (read_any or transient or unresolved):
+        model_config = cached_config or _fetch_model_config()
+        if model_config is None:
+            return None, False
+        if _is_voxtral_config(model_config):
+            return "audio_vlm", True
     return None, (read_any or not transient) and not unresolved
 
 
@@ -3909,6 +3947,8 @@ def detect_gguf_model_remote(repo_id: str, hf_token: Optional[str] = None) -> Op
                 logger.debug(f"Could not check GGUF files for '{repo_id}': {e}")
                 _note_gguf_remote_detect_failure(e)
                 return None
+            if err_name == "OfflineModeIsEnabled":
+                break
             if attempt < 2:
                 time.sleep(2**attempt)
 
@@ -5097,9 +5137,16 @@ class ModelConfig:
                 if hf_env_offline():
                     raise GgufRepoUnreadableError(_gguf_repo_unreadable_message(identifier, None))
             if gguf_filename:
+                from core.inference.llama_cpp import _cached_variant_resolution
+
+                cached_name = (
+                    _cached_variant_resolution(identifier, gguf_variant)[0]
+                    if gguf_variant
+                    else None
+                )
                 # A GGUF only audio.cpp reads never reaches llama-server; check before download.
                 audio_cpp_config = cls._from_audio_cpp_identifier(
-                    identifier, gguf_variant, hf_token, gguf_hint = gguf_filename
+                    identifier, gguf_variant, hf_token, gguf_hint = cached_name or gguf_filename
                 )
                 if audio_cpp_config is not None:
                     return audio_cpp_config

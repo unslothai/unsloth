@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type * as Player from "../src/features/library/audio-playback.ts";
+import { jsxRuntime } from "./helpers/component-view.ts";
 import { registerBundlerResolver } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -65,7 +66,7 @@ function player(refuse?: string, page: object[] = []) {
           release: () => undefined,
         }),
       },
-      react: {},
+      react: { useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read() },
       "./api": {
         errorMessage: String,
         fetchLibraryStreamUrl: async ({ id }: { id: string }) => `stream:${id}`,
@@ -108,6 +109,55 @@ test("a second press while a clip loads does not bring back the one before", asy
   link("b");
   await loading;
   assert.deepEqual(p.heard, ["stream:audio:a", "b"]);
+});
+
+test("a row hears only of its own clip", async () => {
+  const p = player();
+  assert.equal(p.usePlaybackOf("audio:a"), "off");
+  await p.playTrack(p.libraryTrack(clip("audio:a")));
+  p.ready();
+  assert.equal(p.usePlaybackOf("audio:a"), "playing");
+  assert.equal(p.usePlaybackOf("audio:b"), "off");
+  p.pausePlayback();
+  p.seekTo(7);
+  assert.equal(p.usePlaybackOf("audio:a"), "loaded");
+  assert.equal(p.usePlaybackOf("audio:b"), "off");
+});
+
+test("the wave of a paused clip follows a seek made in another player", async () => {
+  const p = player();
+  await p.playTrack(p.libraryTrack(clip("audio:a")));
+  p.ready();
+  p.pausePlayback();
+  const played = { style: { width: "" } };
+  let leave: () => void = () => undefined;
+  const { Wave } = loadWithStubs<{ Wave: (props: object) => unknown }>(
+    new URL("../src/features/audio/simple/wave.tsx", import.meta.url),
+    {
+      react: {
+        useEffect: (run: () => typeof leave, deps?: unknown[]) => {
+          const stop = run();
+          if (!deps) leave = stop;
+        },
+        useMemo: (make: () => unknown) => make(),
+        useRef: (first: unknown) => ({ current: first === null ? played : first }),
+        useState: (first: unknown) => [first, () => undefined],
+      },
+      "react/jsx-runtime": jsxRuntime,
+      "@/features/library/audio-playback": p,
+      "@/lib/utils": { cn: () => "" },
+      "../components/waveform-peaks": { formatSeconds: String },
+      "./use-box-size": { useBoxSize: () => [null, { width: 200 }] },
+    },
+  );
+  Object.assign(globalThis, { cancelAnimationFrame: () => undefined });
+  Wave({ sound: null, length: 60, loaded: true, playing: false, height: 20, name: "a" });
+  assert.equal(played.style.width, "0%");
+  p.seekTo(30);
+  assert.equal(played.style.width, "50%");
+  leave();
+  p.seekTo(45);
+  assert.equal(played.style.width, "50%");
 });
 
 test("only a sound that can be heard pauses the player", async () => {

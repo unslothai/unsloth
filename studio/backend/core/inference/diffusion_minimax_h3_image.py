@@ -2403,6 +2403,9 @@ def _pinned_bytes(size: int) -> Any:
     return torch.empty(size, dtype = torch.uint8, pin_memory = True)
 
 
+_STAGED_UPLOAD_BYTES = 128 << 20
+
+
 class StagedUploads:
     def __init__(self, device: Any) -> None:
         self.device = device
@@ -2421,14 +2424,23 @@ class StagedUploads:
             or not host.is_contiguous()
         ):
             return None
+        locked = min(size, _STAGED_UPLOAD_BYTES)
         try:
-            if self._buffer is None or self._buffer.numel() < size:
+            if self._buffer is None or self._buffer.numel() < locked:
                 self._buffer = None
-                self._buffer = _pinned_bytes(size)
+                self._buffer = _pinned_bytes(locked)
         except RuntimeError as exc:
             logger.warning("diffusion.minimax_h3_image: encoder uploads stay direct: %s", exc)
             self.refused = True
             return None
+        if size > locked:
+            out = torch.empty(host.shape, dtype = host.dtype, device = self.device)
+            source, target = (t.view(-1).view(torch.uint8) for t in (host, out))
+            for start in range(0, size, locked):
+                part = self._buffer[: min(locked, size - start)]
+                part.copy_(source[start : start + part.numel()])
+                target[start : start + part.numel()].copy_(part)
+            return out
         staged = self._buffer[:size].view(host.dtype).view(host.shape)
         staged.copy_(host)
         # blocking: the next tensor reuses the buffer
@@ -4523,6 +4535,7 @@ class _ShardReader:
     def get(self, key: str) -> Any:
         from safetensors import safe_open
 
+        raise_if_load_stopped()
         path = self.map[key]
         handle = self._open.get(path)
         if handle is None:
@@ -6303,6 +6316,7 @@ def load_h3_image_vae(root: Path, *, dtype: Any = None) -> Any:
     for path in files:
         with safe_open(str(path), framework = "pt", device = "cpu") as f:
             for key in f.keys():
+                raise_if_load_stopped()
                 tensor = f.get_tensor(key)
                 pairs = (
                     convert_native_vae_tensor(key, tensor, heads, head_dim)

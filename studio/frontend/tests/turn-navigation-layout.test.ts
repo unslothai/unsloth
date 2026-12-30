@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { messageJumpInset } from "../src/components/assistant-ui/message-jump.ts";
+import { railFade, railMaxHeight } from "../src/components/assistant-ui/turn-rail-fit.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 test("file jumps clear the current pane's header fade while ordinary jumps keep the viewport padding", () => {
@@ -65,6 +66,40 @@ test("turn navigation is on by default and stays off once turned off", async () 
   const prefs = readSrc("features/chat/stores/chat-preferences-store.ts");
   assert.match(prefs, /showTurnNavigation: true,/);
   assert.match(prefs, /showTurnNavigation: saved\?\.showTurnNavigation !== false,/);
+});
+
+test("the visual novel view keeps the rail above the composer's fade and refits it as the composer grows", () => {
+  const css = readSrc("index.css");
+  assert.match(
+    css,
+    /\.character-novel-dialogue \.aui-turn-navigator-anchor \{\n\s*top: calc\(50% - \(var\(--thread-header-offset, 1rem\) \+ var\(--novel-dock\)\) \/ 2\);/,
+  );
+  assert.match(css, /\.character-novel-dialogue \.aui-turn-navigator-gutter \{\n\s*height: var\(--novel-dock\);/);
+  const source = readSrc("components/assistant-ui/turn-navigation.tsx");
+  assert.match(source, /const gutter = anchorRef\.current\?\.firstElementChild;\n\s*if \(gutter\) \{\n\s*resize\.observe\(gutter\);/);
+});
+
+test("a tall draft in a short panel still leaves room for the rail", () => {
+  const ROW = 8;
+  const PADDING = 8;
+  assert.equal(railMaxHeight(430, 430), 764);
+  assert.equal(railMaxHeight(430, 192), 288);
+  let previous = Number.POSITIVE_INFINITY;
+  for (const half of [125, 58, 47, 36, 25]) {
+    const height = railMaxHeight(half, half + 200);
+    assert.ok(height >= PADDING + ROW, `${half}px leaves ${height}px`);
+    assert.ok(height <= half * 2);
+    assert.ok(height < previous);
+    previous = height;
+  }
+  assert.equal(railMaxHeight(-10, 200), 0);
+});
+
+test("the rail's end fades never cover a short rail", () => {
+  assert.equal(railFade(500, 328), 24);
+  assert.equal(railFade(10, 328), 10);
+  assert.equal(railFade(-4, 328), 0);
+  for (const height of [16, 28, 60]) assert.ok(railFade(500, height) * 2 <= height / 2);
 });
 
 test("Bookmark is offered only once the rail shows, from the rail's own turn minimum", () => {

@@ -7,6 +7,7 @@ import { afterEach, test } from "node:test";
 
 import { DraftScopedAttachmentAdapter } from "../src/features/chat/draft-attachment-adapter.ts";
 import * as accept from "../src/features/chat/open-document-accept.ts";
+import * as photos from "../src/features/chat/photo-edit.ts";
 import * as guards from "../src/features/chat/utils/composer-send-guard.ts";
 import * as draftPick from "../src/features/chat/utils/draft-project-pick.ts";
 import { hasPreStreamRunReservation, releasePreStreamRunReservation, reservePreStreamRun } from "../src/features/chat/utils/pre-stream-run-reservation.ts";
@@ -199,6 +200,7 @@ async function openTab(initial: { search?: Search; share?: boolean; later?: bool
   const { useDraftFiles } = loadWithStubs<{ useDraftFiles: unknown }>(new URL("../src/features/chat/hooks/use-draft-files.ts", import.meta.url), {
     "@assistant-ui/react": { useAui: () => aui },
     react,
+    "../photo-edit": photos,
     "../utils/draft-files": draftFiles,
     "../utils/composer-draft": drafts,
     "../utils/pasted-text": { draftPasteOf },

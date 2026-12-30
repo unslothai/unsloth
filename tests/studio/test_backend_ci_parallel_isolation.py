@@ -249,6 +249,8 @@ BENIGN_TIMING = {
         "test_command_checks_grow_with_the_text.py",
         "test_twice_the_text_is_not_four_times_the_work",
     ),
+    ("test_web_page_footer.py", "test_a_huge_footer_takes_no_longer_than_the_same_text"),
+    ("test_html_to_md_disclosure.py", "test_unterminated_noscript_starts_stay_linear"),
 }
 
 

@@ -1227,13 +1227,20 @@ def _wav(samples):
     return base64.b64encode(out.getvalue()).decode()
 
 
+@pytest.mark.parametrize("av_installed", [True, False])
 @pytest.mark.parametrize("samples", [0, 1, 320])
-def test_a_clip_with_nothing_to_hear_is_a_client_error(monkeypatch, samples):
+def test_a_clip_with_nothing_to_hear_is_a_client_error(monkeypatch, samples, av_installed):
     import sys
     from types import SimpleNamespace
 
     pytest.importorskip("torch")
     pytest.importorskip("soundfile")
+    # Studio installs librosa on demand, so the answer must not depend on it.
+    monkeypatch.setitem(sys.modules, "librosa", None)
+    if av_installed:
+        pytest.importorskip("av")
+    else:
+        monkeypatch.setitem(sys.modules, "av", None)
     seen = []
     backend = SimpleNamespace(
         active_model_name = "m",
@@ -1258,6 +1265,9 @@ def test_a_clip_with_nothing_to_hear_is_a_client_error(monkeypatch, samples):
         asyncio.run(switch)
     assert (response.status_code, refused.value.status_code, seen) == (400, 400, [])
     assert "too short" in response.text and "too short" in str(refused.value.detail)
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(inference_route._preflight_audio_for_switch({"clips": [_wav(samples)]}, True))
+    assert refused.value.status_code == 400
 
 
 def _replay_request(replay_on_latest = False):
