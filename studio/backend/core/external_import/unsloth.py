@@ -163,6 +163,7 @@ def _restorable_settings(settings: object) -> Optional[dict]:
 
 
 def copy_sections(home: Path, summary: ImportSummary) -> None:
+    """Merge a single layout across Recents and all selected projects."""
     from routes.sidebar_sections import Layout
     from storage.sidebar_sections import get_sidebar_layout, save_sidebar_layout
 
