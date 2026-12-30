@@ -652,17 +652,23 @@ class _Values:
         if name == "zip":
             return [_zipped(row) for row in _rows(given)]
         if isinstance(func, ast.Attribute) and name in ("items", "values", "get"):
-            held = [v for v in self._values(func.value, scope) if isinstance(v, _Pairs)]
+            held = self._values(func.value, scope)
             if name == "get":
-                if not held or not node.args:
+                if not node.args or not any(isinstance(v, _Pairs) for v in held):
                     return []
-                found = _picked(held, node.args[0], missing = _OMITTED)
+                mappings = [v if isinstance(v, _Pairs) else None for v in held]
+                found = _picked(mappings, node.args[0], missing = _OMITTED)
                 defaults = given[1] if len(given) > 1 else []
                 return [
                     default if value is _OMITTED else value
                     for value, default in _rows((found, defaults))
                 ]
-            return [tuple(v if name == "items" else (item for _k, item in v)) for v in held]
+            return [
+                tuple(v if name == "items" else (item for _k, item in v))
+                if isinstance(v, _Pairs)
+                else None
+                for v in held
+            ]
         return self._texts(node, scope) if name in self._folds else []
 
     def _given_back(self, callee, node, scope) -> list:
@@ -780,7 +786,10 @@ class _Values:
             if keyword.arg is not None:
                 named[keyword.arg] = values
             else:
-                named.update(_keywords(values))
+                for key, column in _keywords(values).items():
+                    if key in named:
+                        column = [a if b is _OMITTED else b for a, b in _rows((named[key], column))]
+                    named[key] = column
         own = self._scopes_in(node.func, scope)
         adds = isinstance(node.func, ast.Attribute) and node.func.attr in ("append", "add")
         if adds and args and not own:
@@ -802,9 +811,16 @@ class _Values:
             for callee in values:
                 self._hand(callee, positional, options, node, scope)
         for index, values in enumerate(args):
+            if not any(isinstance(v, _Scope) for v in values):
+                continue
             rest = args[index + 1 :]
             if _name_of(node.func) in _MAPS:
-                rest = [[item for value in column for item in _items(value)] for column in rest]
+                if _name_of(node.func) != "map":
+                    rest = rest[:1]
+                mapped = itertools.chain.from_iterable(map(_zipped, _rows(rest)))
+                rest = list(zip(*mapped))
+                if not rest:
+                    continue
             for callee in values:
                 self._hand(callee, rest, named, node, scope)
 
@@ -825,7 +841,8 @@ class _Values:
             return
         spec = callee.node.args
         fields = _parameters(callee.node)[1 if callee.takes_self else 0 :]
-        given = {**callee.defaults, **dict(zip(fields, args)), **named}
+        given = dict(zip(fields, args))
+        given.update(named)
         if spec.vararg is not None:
             tail = args[len(fields) :]
             given[spec.vararg.arg] = [
@@ -833,14 +850,21 @@ class _Values:
                 for row in _rows(tail) or [(None,) * len(tail)]
             ]
         names = [*fields, *(p.arg for p in (*spec.kwonlyargs, spec.vararg) if p)]
+        explicit = {p.arg for p in (*spec.args, *spec.kwonlyargs)}
         for name in names:
-            values = given.get(name, ())
+            if name not in given and (None not in named or name not in explicit):
+                given[name] = callee.defaults.get(name, [])
+                continue
+            values = given.get(name, [_OMITTED])
             if _OMITTED in values:
                 defaults = callee.defaults.get(name, ())
                 default = defaults[0] if len(defaults) == 1 else None
-                given[name] = [default if v is _OMITTED else v for v in values]
+                unknown = named.get(None, []) if name in explicit else []
+                given[name] = [
+                    v if v is not _OMITTED else default if opaque is _OMITTED else None
+                    for v, opaque in _rows((values, unknown or [_OMITTED]))
+                ]
         if spec.kwarg is not None:
-            explicit = {p.arg for p in (*spec.args, *spec.kwonlyargs)}
             extra = {key: values for key, values in named.items() if key not in explicit}
             options = _rows(extra.values()) or [(None,) * len(extra)]
             given[spec.kwarg.arg] = [
@@ -892,6 +916,8 @@ class _Values:
         if len(set(modes)) < 2:
             return True
         source = self._filled_by(parts[at], scope)
+        if isinstance(parts[at], ast.Call) and self._per_argument(parts[at], scope):
+            source = {(scope, "args")}
         paths = [c for i, c in enumerate(columns) if i != at and len(set(c)) > 1]
         beside = [self._filled_by(part, scope) for i, part in enumerate(parts) if i != at and part]
         together = len(source) == 1 and all(source <= other for other in beside if other)

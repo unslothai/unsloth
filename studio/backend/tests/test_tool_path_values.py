@@ -347,6 +347,35 @@ def test_mode_branches_are_not_caller_rows(body):
     assert set(_host_path_operands("python", code)) == {(_A, False), (_B, False), ("/**", False)}
 
 
+def test_multiple_keyword_expansions_keep_disjoint_keys_per_row():
+    code = (
+        "def use(p, **opts): open(p, **opts)\n"
+        f"for p, first, last in [('{_A}', {{'mode':'w'}}, {{'encoding':'utf-8'}}), "
+        f"('{_B}', {{}}, {{'mode':'r'}})]: use(p, **first, **last)"
+    )
+    assert set(_host_path_operands("python", code)) == {(_A, True), (_B, False)}
+
+
+@pytest.mark.parametrize("signature", ["p, mode='r'", "p, *, mode='r'"])
+def test_unresolved_options_can_override_a_default(signature):
+    code = f"def use({signature}): open(p, mode)\nuse('{_A}', **options())"
+    assert _host_path_operands("python", code) == [(_A, True)]
+
+
+def test_unresolved_get_keeps_its_row():
+    code = (
+        "def use(p, opts): open(p, opts.get('mode', 'r'))\n"
+        f"use('{_A}', options())\nuse('{_B}', {{'mode':'r'}})"
+    )
+    assert set(_host_path_operands("python", code)) == {(_A, True), (_B, False)}
+
+
+@pytest.mark.parametrize("modes", ["[]", "['w']"])
+def test_map_stops_at_the_shortest_input(modes):
+    code = f"def use(p, mode): open(p, mode)\nlist(map(use, ['a', '{_B}'], {modes}))"
+    assert _host_path_operands("python", code) == []
+
+
 def test_ambiguous_instance_paths_do_not_get_write_access():
     code = (
         "class Notes:\n    def __init__(self, path): self.path = path\n"
