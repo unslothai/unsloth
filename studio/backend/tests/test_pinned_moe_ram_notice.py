@@ -163,7 +163,7 @@ def test_replay_a_need_past_reachable_ram_says_nothing(replay):
     assert row.get("warning") is None
 
 
-# An RTX 3060 Ti with 32 GB of RAM (#28207): too little free RAM costs the expert cache and the drafter.
+# RTX 3060 Ti with 32 GB of RAM (#28207).
 def _small_card(
     tmp_path,
     *avail,

@@ -37583,7 +37583,6 @@ class LlamaCppBackend:
         return self._moe_ram_notice(keeps, "pinned load")
 
     def _mapped_moe_ram_notice(self, fit_kwargs: Mapping[str, Any]) -> Optional[str]:
-        """The same notice for an expert cache refused because RAM cannot hold the memory-mapped experts."""
         return self._moe_ram_notice(
             lambda avail: (
                 self._fit_derived_load_mode(
