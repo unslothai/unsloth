@@ -3496,6 +3496,9 @@ if FbgemmFp8Linear is not None:
     FbgemmFp8Linear.forward = module_forward_patch(fbgemm_fp8_linear, "weight_scale")
 
 
+_FP8_BLOCK_ADD_MIN_ROWS = 768
+
+
 def _fp8_block_lora_add(self, x):
     """Returns add(delta) = delta + this layer's output without bias, rounded once; None: the base output comes first."""
     weight, scale = self.weight, self.weight_scale_inv
@@ -3508,8 +3511,8 @@ def _fp8_block_lora_add(self, x):
         or _is_per_row_scale(weight, scale)
         # RTX 5060 Ti: Qwen3-0.6B took 1% more time per step, layers of 2048 and wider none.
         or weight.shape[-1] < _FP8_ADD_MIN_WIDTH
-        # 16 rows and fewer have a faster kernel of their own.
-        or (not torch.compiler.is_compiling() and x.shape[0] <= _SMALL_M_MAX)
+        # RTX 5060 Ti: 1 x 512 took 1% longer without compile. No guard on the rows in compiled layers.
+        or (not torch.compiler.is_compiling() and x.shape[0] < _FP8_BLOCK_ADD_MIN_ROWS)
         # Hopper multiplies blocks with cuBLASLt or FBGEMM, which cannot add onto a tensor.
         or (x.is_cuda and not _is_rocm_torch(torch) and _fp8_cublas_blockwise_device(x) is not None)
     ):

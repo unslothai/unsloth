@@ -88,7 +88,7 @@ def test_a_small_update_arrives(device, block):
 
 @pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("compiled", [False, True])
-@pytest.mark.parametrize("rows", [40, 200, 700])
+@pytest.mark.parametrize("rows", [800, 1000, 1500])
 def test_output_and_gradients_match_the_old_order(device, compiled, rows):
     if compiled and tuple(int(v) for v in torch.__version__.split(".")[:2]) < (2, 10):
         pytest.skip("compiled layers keep PEFT's order before torch 2.10")
@@ -120,15 +120,19 @@ def test_output_and_gradients_match_the_old_order(device, compiled, rows):
         assert a.dtype == b.dtype and (a - b).float().norm() < 0.01 * b.float().norm()
 
 
-def test_narrow_layers_keep_the_faster_order():
-    x = torch.randn(64, 384, dtype = BF16)
-    assert _layer("cpu", K = 384).base_layer._unsloth_lora_add(x) is None
+def test_narrow_layers_and_few_rows_keep_the_faster_order():
+    x = torch.randn(1000, 2048, dtype = BF16)
+    assert _layer("cpu", K = 384).base_layer._unsloth_lora_add(x[:, :384]) is None
+    wide = _layer("cpu").base_layer
+    assert wide._unsloth_lora_add(x) is not None
+    assert wide._unsloth_lora_add(x[:512]) is None
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "the FP8 kernels need CUDA")
 @pytest.mark.parametrize("rows", [17, 64, 100, 1000])
 @pytest.mark.parametrize("N,K", [(512, 2048), (1024, 3072)])
-def test_the_kernel_adds_before_it_rounds(rows, N, K):
+def test_the_kernel_adds_before_it_rounds(rows, N, K, monkeypatch):
+    monkeypatch.setattr(fp8, "_FP8_BLOCK_ADD_MIN_ROWS", 17)
     layer = _layer("cuda", N, K)
     base = layer.base_layer
     x = torch.randn(rows, K, device = "cuda", dtype = BF16)
