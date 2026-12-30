@@ -2711,8 +2711,10 @@ def test_small_models_draft_with_their_head_on_rocm(monkeypatch, card, names, pa
     has = lambda _dir, globs, name: (globs[0].split(".")[0], name) in reads
     monkeypatch.setattr(mod, "_lib_reads_env", has)
     monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda binary = None: card)
-    monkeypatch.setattr(backend, "_rocm_arch_by_physical_id", lambda: {0: "gfx1151"})
+    chip = "gfx1030" if card == "rocm" else "gfx1151"
+    monkeypatch.setattr(backend, "_rocm_arch_by_physical_id", lambda: {0: chip})
     monkeypatch.setattr(backend, "_rocm_usable_gpu_ids", lambda binary = None: {0})
+    monkeypatch.setattr(backend, "_get_gpu_memory", lambda *_a, **_k: [(0, 8000, 8192)])
     _vulkan_devices(monkeypatch, names)
     assert backend._small_mtp_pays(SMALL, "/fake/llama-server") is pays
     assert not backend._small_mtp_pays(SMALL, "/fake/llama-server", gpus = False)
@@ -2734,6 +2736,8 @@ def test_small_models_draft_with_their_head_on_rocm(monkeypatch, card, names, pa
         (SMALL, "unified", "gfx1150", None),
         (SMALL, "unified", None, None),
         (SMALL, "rocm", "gfx1030", (1, "128", "16")),
+        (SMALL, "rocm", "gfx1103", None),  # Radeon 780M, which PyTorch takes for a card
+        (SMALL, "rocm", "gfx1150", None),
         ("unsloth/Qwen3.5-0.8B-MTP-GGUF", "rocm", "gfx1030", None),
         (None, "rocm", "gfx1030", None),
         (SMALL, "cuda", None, None),
@@ -2744,6 +2748,7 @@ def test_the_small_head_drafts_as_measured(monkeypatch, name, card, chip, run):
     monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda binary = None: card)
     monkeypatch.setattr(backend, "_rocm_arch_by_physical_id", lambda: {0: chip} if chip else {})
     monkeypatch.setattr(backend, "_rocm_usable_gpu_ids", lambda binary = None: {0} if chip else set())
+    monkeypatch.setattr(backend, "_get_gpu_memory", lambda *_a, **_k: [(0, 8000, 8192)])
     setup = backend._small_mtp_setup(name)
     if run is None:
         assert setup is None
@@ -2751,6 +2756,32 @@ def test_the_small_head_drafts_as_measured(monkeypatch, name, card, chip, run):
     drafts, env = setup
     assert (drafts, env["LLAMA_SPEC_LONG_ROWS"], env["LLAMA_SPEC_EXTEND"]) == run
     assert env["LLAMA_MTP_PROMPT_TAIL"] == "512"
+
+
+@pytest.mark.parametrize(
+    "rows, listed, kept",
+    [
+        ([(0, 8000, 8192)], ["AMD Radeon RX 7600"], True),
+        (
+            [(0, 8000, 8192)],
+            ["AMD Radeon(TM) Graphics"],
+            False,
+        ),  # graphics built into the processor
+        ([(0, 8000, 0)], [], False),  # shares the RAM
+        ([(0, 15000, 0), (1, 8000, 8192)], ["AMD Radeon(TM) Graphics", "AMD Radeon RX 7600"], True),
+        ([], ["AMD Radeon(TM) 890M Graphics"], False),
+    ],
+)
+def test_without_rocm_pytorch_only_a_separate_radeon_keeps_the_head(
+    monkeypatch, rows, listed, kept
+):
+    backend = LlamaCppBackend()
+    monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda binary = None: "rocm")
+    monkeypatch.setattr(backend, "_rocm_arch_by_physical_id", dict)
+    monkeypatch.setattr(backend, "_get_gpu_memory", lambda *_a, **_k: rows)
+    inventory = [{"index": i, "name": n} for i, n in enumerate(listed)]
+    monkeypatch.setattr(backend, "hip_device_inventory", lambda *_a, **_k: inventory)
+    assert (backend._small_mtp_setup(SMALL) is not None) is kept
 
 
 @pytest.mark.parametrize(

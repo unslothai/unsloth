@@ -29409,10 +29409,28 @@ class LlamaCppBackend:
         larger = size is not None and size >= _SMALL_MTP_LARGER_SIZE_B
         backend = self._mtp_draft_gpu_backend(binary)
         archs = self._rocm_arch_by_physical_id() if backend == "unified" else {}
-        if archs and {archs.get(i) for i in self._rocm_usable_gpu_ids(binary)} == {"gfx1151"}:
+        # The other chips that share the RAM were not measured.
+        if self._listed_strix_halo(binary) or (
+            archs and {archs.get(i) for i in self._rocm_usable_gpu_ids(binary)} == {"gfx1151"}
+        ):
             return 2, {**_SMALL_MTP_HEAD_ENV, **(_SMALL_MTP_LARGER_APU_ENV if larger else {})}
+        if backend != "rocm" or not larger or not self._sizes_separate_radeon_cards(binary):
+            return None
         # With two drafts four chats of the 2B wrote at 0.86x on a W6800, with one at 1.00x.
-        return (1, _SMALL_MTP_HEAD_ENV) if backend == "rocm" and larger else None
+        return 1, _SMALL_MTP_HEAD_ENV
+
+    def _sizes_separate_radeon_cards(self, binary: Optional[str]) -> bool:
+        """ "rocm" is also the answer for built-in graphics that ROCm PyTorch does not know, such as the 780M."""
+        cards = [
+            i
+            for i, _free, total in self._get_gpu_memory(binary, for_llama_server = True)
+            if total > 0
+        ]
+        archs = self._rocm_arch_by_physical_id()
+        names = {row["index"]: row["name"] for row in self.hip_device_inventory(binary)}
+        return bool(cards) and not any(
+            _hip_listed_row_is_integrated(names.get(i, ""), archs.get(i)) for i in cards
+        )
 
     def _small_mtp_pays(
         self,
