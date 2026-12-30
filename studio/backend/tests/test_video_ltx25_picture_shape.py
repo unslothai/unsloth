@@ -68,3 +68,13 @@ def test_a_picked_size_and_a_normal_picture_are_queued(busy):
     assert queued[picked.json()["video_id"]].size == "704x1280"
     normal = busy.post(PAGE, json = {"prompt": "walk", "first_frame": _picture(900, 1600)})
     assert normal.status_code == 200, normal.json()
+
+
+def test_an_unreadable_picture_is_refused_before_the_queue(busy):
+    before = [entry.id for entry in video_routes._ordered_queue()]
+    broken = "data:image/png;base64," + base64.b64encode(b"not a picture").decode()
+    answer = busy.post(
+        PAGE, json = {"prompt": "walk", "first_frame": broken, "width": 704, "height": 1280}
+    )
+    assert answer.status_code == 400, answer.json()
+    assert [entry.id for entry in video_routes._ordered_queue()] == before

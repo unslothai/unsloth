@@ -1860,6 +1860,7 @@ function VideoGenerator({
       setAspect(matched.key);
       setPortrait(matched.portrait);
       setMatchSource((on) => on && keepsCanvas);
+      if (params === videoDefaultRecipe) durationChosen.current = false;
       setDurationIntentSeconds(params.durationSeconds);
       setNegativePrompt(params.negativePrompt);
       if (params.negativePrompt) setNegativeOpen(true);
@@ -1870,7 +1871,7 @@ function VideoGenerator({
       setAudioFlowShift(params.audioFlowShift);
       return { ...params, fps: rate };
     },
-    [keepsCanvas, numFrames, presetDurationOptions, presetFps, setPickedFps, sizeLimits, statusKnown],
+    [keepsCanvas, numFrames, presetDurationOptions, presetFps, setPickedFps, sizeLimits, statusKnown, videoDefaultRecipe],
   );
   const normalizeVideoPresetParams = useCallback(
     (params: VideoGenerationPresetParams) => {
@@ -2246,6 +2247,7 @@ function VideoGenerator({
           ratio: video.aspect_ratio ?? null,
           choices: video.connection_options ?? {},
         });
+        setHeldStart(null);
         setFirstFrame(null);
         setLastFrame(null);
         const inputs = CONDITIONING_INPUTS[video.conditioning ?? ""];
@@ -3948,6 +3950,12 @@ function VideoGenerator({
       toast.error("Prompt is empty");
       return;
     }
+    if (heldStart && modelKnown && !supportsFirstFrame) {
+      toast.error("This model cannot start from a picture", {
+        description: "Remove the picture to make a clip from text, or pick another model.",
+      });
+      return;
+    }
     if (hosted && lastFrame && !firstFrame) {
       toast.error("Add a start frame too: this model only uses an end frame together with one");
       return;
@@ -4159,7 +4167,9 @@ function VideoGenerator({
     addMoreClip,
     connectedSettings,
     generating,
+    heldStart,
     hosted,
+    modelKnown,
     runs,
     setGenStep,
     livePreview,
