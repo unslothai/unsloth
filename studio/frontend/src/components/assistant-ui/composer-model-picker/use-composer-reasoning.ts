@@ -19,6 +19,7 @@ import {
   type ComparePaneKey,
   useCompareReasoningStore,
 } from "@/features/chat/stores/compare-reasoning-store";
+import { setCompareThinking } from "@/features/chat/stores/compare-settings-store";
 import { useExternalProvidersStore } from "@/features/chat/stores/external-providers-store";
 import { applyQwenThinkingParams } from "@/features/chat/utils/qwen-params";
 import { type TranslationKey, useT } from "@/i18n";
@@ -27,6 +28,8 @@ import {
   OFF_LEVEL,
   type SliderLevel,
   effortLabel,
+  isThinkingOffLevel,
+  mayThinkWithTools,
   sliderLevels,
   sliderValue,
 } from "./picker-model";
@@ -48,6 +51,7 @@ export interface ComposerReasoning {
   setFast: (next: boolean) => void;
   preserve: boolean;
   setPreserve: (next: boolean) => void;
+  thinksWithTools: boolean;
   chipLabel: string | null;
 }
 
@@ -63,6 +67,7 @@ const EFFORT_TEXT: Readonly<Record<string, TranslationKey>> = {
 
 export interface ComposerReasoningPane {
   key: ComparePaneKey;
+  pairId: string;
   id: string;
 }
 
@@ -75,10 +80,11 @@ export function useComposerReasoning(
   const runtimeCheckpoint = useChatRuntimeStore((s) => s.params.checkpoint);
   const checkpoint = pane ? pane.id : runtimeCheckpoint;
   const paneReasoning = useCompareReasoningStore((s) =>
-    pane ? s.byPane[pane.key] : undefined,
+    pane ? s.byPair[pane.pairId]?.[pane.key] : undefined,
   );
-  const setPaneChoice = useCompareReasoningStore((s) => s.setChoice);
+  const storedCaps = useCompareReasoningStore((s) => (pane ? s.capsByPane[pane.key] : undefined));
   const setPaneCaps = useCompareReasoningStore((s) => s.setCaps);
+  const setPaneModel = useCompareReasoningStore((s) => s.setModel);
   const supportsReasoning = useChatRuntimeStore((s) => s.supportsReasoning);
   const reasoningAlwaysOn = useChatRuntimeStore((s) => s.reasoningAlwaysOn);
   const reasoningEnabled = useChatRuntimeStore((s) => s.reasoningEnabled);
@@ -102,18 +108,17 @@ export function useComposerReasoning(
   );
   const preserve = useChatRuntimeStore((s) => s.preserveThinking);
   const setPreserveThinking = useChatRuntimeStore((s) => s.setPreserveThinking);
-  const connectionsEnabled = useExternalProvidersStore(
-    (s) => s.connectionsEnabled,
-  );
   const providers = useExternalProvidersStore((s) => s.providers);
 
   useSyncExternalStore(subscribeModelCatalog, modelCatalogVersion);
 
-  // Recorded so they survive the other pane's load.
   const paneKey = pane?.key;
   const paneId = pane?.id;
   const paneLoaded =
     paneKey != null && runtimeModelLoaded && runtimeCheckpoint === paneId;
+  useEffect(() => {
+    if (paneKey) setPaneModel(paneKey, paneId ?? "");
+  }, [paneKey, paneId, setPaneModel]);
   useEffect(() => {
     if (!(paneKey && paneId && paneLoaded)) return;
     setPaneCaps(paneKey, {
@@ -138,11 +143,11 @@ export function useComposerReasoning(
     reasoningEffortDefault,
   ]);
   const paneCaps =
-    pane && paneReasoning?.caps?.forId === pane.id ? paneReasoning.caps : null;
+    pane && storedCaps?.forId === pane.id ? storedCaps : null;
 
   const externalSelection = parseExternalModelId(checkpoint);
   const provider =
-    externalSelection != null && connectionsEnabled
+    externalSelection != null
       ? providers.find((p) => p.id === externalSelection.providerId)
       : undefined;
   const isKimiExternal = kimiSearchExcludesThinking(
@@ -155,6 +160,7 @@ export function useComposerReasoning(
           provider?.providerType,
           externalSelection.modelId,
           {
+            id: provider?.id,
             isReasoningProvider: provider?.isReasoningModel === true,
             baseUrl: provider?.baseUrl ?? null,
             apiType: provider?.apiType,
@@ -178,13 +184,12 @@ export function useComposerReasoning(
   const chosenEffort = paneReasoning?.effort ?? reasoningEffort;
   const lockedOn = supports && (alwaysOn || !supportsOff);
   const enabled = lockedOn ? true : chosenEnabled;
-  // The stored effort clamped to this ladder, without overwriting the choice.
   const effort =
     ladder.length > 0
       ? clampReasoningEffortToLevels(
           chosenEffort,
           ladder,
-          caps ? null : localCaps ? (localCaps.reasoningEffortDefault ?? null) : reasoningEffortDefault,
+          caps ? caps.fallbackEffort : localCaps ? (localCaps.reasoningEffortDefault ?? null) : reasoningEffortDefault,
         )
       : chosenEffort;
   const isEffort =
@@ -213,7 +218,7 @@ export function useComposerReasoning(
 
   const turnOn = (nextEffort?: ReasoningEffort) => {
     if (pane) {
-      setPaneChoice(pane.key, {
+      setCompareThinking(pane.pairId, pane.key, {
         enabled: true,
         ...(nextEffort !== undefined ? { effort: nextEffort } : {}),
       });
@@ -228,13 +233,10 @@ export function useComposerReasoning(
   };
   const turnOff = () => {
     if (pane) {
-      setPaneChoice(pane.key, { enabled: false });
+      setCompareThinking(pane.pairId, pane.key, { enabled: false });
       return;
     }
-    applyQwenThinkingParams(false, () => {
-      setReasoningEnabled(false);
-      setPreserveThinking(false);
-    });
+    applyQwenThinkingParams(false, () => setReasoningEnabled(false));
   };
 
   const setValue = (next: string) => {
@@ -262,9 +264,13 @@ export function useComposerReasoning(
     if (codexFast) store.setCodexFastMode(next);
     else store.setParams({ ...store.params, fastMode: next });
   };
+  const thinkingOff = supports && (isEffort ? isThinkingOffLevel(value) : !enabled);
   const setPreserve = (next: boolean) => {
-    if (next && externalSelection === null) {
+    if (next && (externalSelection === null || thinkingOff)) {
       applyQwenThinkingParams(true, () => {
+        if (effort === "none") {
+          setReasoningEffort(clampReasoningEffortToLevels("medium", ladder));
+        }
         setPreserveThinking(true);
         setReasoningEnabled(true);
       });
@@ -272,6 +278,9 @@ export function useComposerReasoning(
       setPreserveThinking(next);
     }
   };
+
+  const thinksWithTools =
+    externalSelection === null && thinkingOff && mayThinkWithTools(checkpoint);
 
   // Not while loading: the store still holds the previous model's reasoning until the new one lands.
   const modelLoaded = pane ? known : runtimeModelLoaded;
@@ -301,8 +310,9 @@ export function useComposerReasoning(
     supportsFast,
     fast,
     setFast,
-    preserve,
+    preserve: preserve && !thinkingOff,
     setPreserve,
+    thinksWithTools,
     chipLabel,
   };
 }

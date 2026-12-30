@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A hand-set context a discrete GPU cannot hold must say so (issues #11349, #11336)."""
-
 import logging
 import sys
 import types as _types
@@ -57,8 +55,6 @@ def backend():
 
 
 class TestKVEstimateAgainstHardware:
-    """The estimator must reproduce what llama-server actually allocated."""
-
     def test_kv_cache_estimate_matches_measured_allocation(self, backend):
         kv = backend._estimate_kv_cache_bytes(REPORTED_CTX, None)
         assert kv / MIB == pytest.approx(
@@ -67,13 +63,11 @@ class TestKVEstimateAgainstHardware:
         assert kv / GIB == pytest.approx(9.0, abs = 0.01)
 
     def test_kv_scales_linearly_with_context(self, backend):
-        """Halving the context halves the cache: the term that dominates the budget."""
         full = backend._estimate_kv_cache_bytes(REPORTED_CTX, None)
         half = backend._estimate_kv_cache_bytes(REPORTED_CTX // 2, None)
         assert half / GIB == pytest.approx(full / GIB / 2, rel = 0.01)
 
     def test_q8_0_cache_is_substantially_smaller(self, backend):
-        """q8_0 is the lever the planner never pulls; it must be worth suggesting."""
         f16 = backend._estimate_kv_cache_bytes(REPORTED_CTX, None)
         q8 = backend._estimate_kv_cache_bytes(REPORTED_CTX, "q8_0")
         assert q8 < f16
@@ -82,8 +76,6 @@ class TestKVEstimateAgainstHardware:
 
 
 class TestSixteenGibBudget:
-    """The reported configuration must be recognised as not fitting a 16 GiB card."""
-
     def test_reported_config_exceeds_a_16gib_card(self, backend):
         kv = backend._estimate_kv_cache_bytes(REPORTED_CTX, None)
         footprint = (
@@ -100,7 +92,6 @@ class TestSixteenGibBudget:
         assert 0 < footprint_mib - CARD_16GIB_MIB < 200
 
     def test_the_budget_rejects_it_by_a_clear_margin(self, backend):
-        """Against the 0.97 budget rather than the raw card, the verdict is unambiguous."""
         kv = backend._estimate_kv_cache_bytes(REPORTED_CTX, None)
         footprint_mib = (
             WEIGHTS_BYTES
@@ -114,7 +105,6 @@ class TestSixteenGibBudget:
         assert footprint_mib - budget_mib > 500
 
     def test_q8_0_brings_the_same_config_under_the_card(self, backend):
-        """The suggestion the notice makes has to be true."""
         kv_q8 = backend._estimate_kv_cache_bytes(REPORTED_CTX, "q8_0")
         footprint = (
             WEIGHTS_BYTES
@@ -126,20 +116,16 @@ class TestSixteenGibBudget:
         assert footprint / MIB < CARD_16GIB_MIB
 
     def test_text_only_at_16gib_fits_which_is_why_it_was_hard_to_see(self, backend):
-        """Without the mmproj the same context fits, matching the Linux run that passed."""
         kv = backend._estimate_kv_cache_bytes(REPORTED_CTX, None)
         footprint = WEIGHTS_BYTES + backend._CUDA_CONTEXT_RESERVE_BYTES + kv
         assert footprint / MIB < CARD_16GIB_MIB
 
 
 class TestOvercommitNotice:
-    """The advisory itself: when it speaks, when it stays quiet, and what it says."""
-
     def test_silent_when_the_context_fits(self):
         assert LlamaCppBackend._cuda_context_overcommit_notice(8192, 65536, None) is None
 
     def test_silent_without_a_measured_ceiling(self):
-        """No ceiling means no fit maths ran; _unmeasured_context_notice owns that case."""
         assert LlamaCppBackend._cuda_context_overcommit_notice(65536, 0, None) is None
         assert LlamaCppBackend._cuda_context_overcommit_notice(0, 65536, None) is None
 
@@ -157,7 +143,6 @@ class TestOvercommitNotice:
         assert "Sysmem" not in msg
 
     def test_q8_hint_only_when_it_actually_fixes_it(self):
-        """A suggestion that would not help is worse than no suggestion."""
         helped = LlamaCppBackend._cuda_context_overcommit_notice(
             65536, 32768, None, quantised_ctx_fits = True
         )
@@ -181,7 +166,6 @@ class TestOvercommitNotice:
         assert isinstance(msg, str) and msg.strip()
 
     def test_is_an_advisory_not_a_refusal(self):
-        """Unlike Metal, a discrete GPU spills, so this warns rather than refuses."""
         msg = LlamaCppBackend._cuda_context_overcommit_notice(65536, 32768, None)
         for word in ("cannot load", "refused", "aborted", "will not start"):
             assert word not in msg.lower()
@@ -207,7 +191,6 @@ def test_the_notice_names_a_context_that_fits(tmp_path, monkeypatch):
 
 
 def test_no_context_is_offered_when_the_weights_alone_overflow(tmp_path, monkeypatch):
-    """40 GB of weights on a 24 GB card: no context fits, so none may be offered."""
     warning = _launch_explicit_ctx(tmp_path, monkeypatch, model_gb = 40, n_ctx = 32768)
     assert "The largest that fits is" not in warning
 
@@ -250,7 +233,6 @@ def test_the_q8_hint_prices_q8_compute_scratch(
 
 
 def test_no_notice_when_the_kv_cache_stays_on_the_host(tmp_path, monkeypatch):
-    """-nkvo keeps the cache off the GPU, so the priced KV overflow does not happen."""
     warning = _launch_explicit_ctx(
         tmp_path, monkeypatch, model_gb = 18, n_ctx = 131072, extra_args = ["-nkvo"]
     )
@@ -274,7 +256,7 @@ def test_no_notice_when_an_inherited_env_fixes_the_layer_count(tmp_path, monkeyp
 
 
 def test_no_largest_context_claimed_at_the_native_ceiling(tmp_path, monkeypatch):
-    """Past the native window the sweep stops at native, so the true maximum is unknown."""
+    """The sweep stops at the native window, so the true largest context is unknown."""
     monkeypatch.setattr(LlamaCppBackend, "_context_length", 32768, raising = False)
     from test_llama_cpp_placement import _backend as _placement_backend, _launch
 

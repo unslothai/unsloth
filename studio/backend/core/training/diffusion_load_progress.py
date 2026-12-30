@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Loader progress for the spawned diffusion training worker: diffusers has no per-weight callback, so observe
-tensor placement / quantizer calls and library tqdm bars, crediting only successful returns; hooks always restored."""
+"""Diffusers has no per-weight load callback, so temporary hooks track the training worker's load progress."""
 
 from contextlib import contextmanager
 from functools import wraps

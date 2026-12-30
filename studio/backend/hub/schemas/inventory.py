@@ -3,10 +3,11 @@
 
 """Pydantic Hub inventory schemas, kept independent of upstream models/models.py by design."""
 
-from pydantic import BaseModel, Field, PrivateAttr, model_validator
-from typing import List, Literal, Optional
+from pydantic import Field, PrivateAttr, model_validator
+from typing import Dict, List, Literal, Optional
 
 from core.inference.audio_workflows import inventory_audio_workflows
+from utils.lazy_model import BaseModel
 
 
 ModelFormat = Literal["gguf", "safetensors", "adapter", "checkpoint", "unknown"]
@@ -60,6 +61,9 @@ class GgufVariantDetail(BaseModel):
     estimated_resident_gb: Optional[float] = Field(
         None,
         description = "audio.cpp only: GiB of GPU memory the load check requires for this variant",
+    )
+    audio_tools: Optional[List[str]] = Field(
+        None, description = "audio.cpp only: the Audio page tools this variant serves"
     )
     lookup_table_bytes: int = Field(
         0,
@@ -174,6 +178,10 @@ class GgufVariantsResponse(BaseModel):
     default_variant: Optional[str] = Field(
         None, description = "Recommended default quantization variant"
     )
+    audio_tool_variants: Optional[Dict[str, str]] = Field(
+        None,
+        description = "The variant to start with on each Audio page tool an audio.cpp repo serves",
+    )
     resolved_locally: bool = Field(
         False,
         description = "Whether this answer came from resolving repo_id as a local path",
@@ -181,6 +189,13 @@ class GgufVariantsResponse(BaseModel):
     dependencies_resolved: bool = Field(
         False,
         description = "Whether Hub metadata was available to resolve the variant's required companion files",
+    )
+    drafter_kinds: Optional[List[str]] = Field(
+        None,
+        description = (
+            "Separate-file drafters ('dspark', 'dflash') published in the repo or cached beside "
+            "it; None when the Hub's file list was not available"
+        ),
     )
     loadable_variants: Optional[List[str]] = Field(
         None,
@@ -214,6 +229,28 @@ class GgufVariantsResponse(BaseModel):
             "None when the repo publishes none or the build could not be probed"
         ),
     )
+    extras_pending: bool = Field(
+        False,
+        description = (
+            "Lookup table and Engram details were still being read; ask again shortly to get them"
+        ),
+    )
+
+
+class LocalGgufVariantsTarget(BaseModel):
+    repo_id: str = Field(..., max_length = 4096, description = "HuggingFace repo ID or local path")
+    local_path: Optional[str] = Field(None, max_length = 4096)
+
+
+class LocalGgufVariantsRequest(BaseModel):
+    targets: List[LocalGgufVariantsTarget] = Field(..., max_length = 256)
+
+
+class LocalGgufVariantsResponse(BaseModel):
+    results: List[Optional[GgufVariantsResponse]] = Field(
+        ...,
+        description = "One entry per target, in order; None where it failed or was not ready in time",
+    )
 
 
 class LocalModelCapabilities(BaseModel):
@@ -234,6 +271,8 @@ class LocalModelInfo(BaseModel):
     _scan_root: Optional[str] = PrivateAttr(None)
     _scan_model_id: Optional[str] = PrivateAttr(None)
     _scan_native_context_length: Optional[int] = PrivateAttr(None)
+    # {quant: capabilities}, keyed None for a standalone file
+    _scan_chat_capabilities: dict[Optional[str], dict] = PrivateAttr(default_factory = dict)
 
     id: str = Field(..., description = "Identifier to use for loading/training")
     inventory_id: Optional[str] = Field(
@@ -285,6 +324,9 @@ class LocalModelInfo(BaseModel):
     audio_workflows: Optional[List[str]] = Field(
         None,
         description = "Audio page workflows (speak, clone, music, transcribe) this row serves; null when not audio",
+    )
+    audio_tools: Optional[List[str]] = Field(
+        None, description = "audio.cpp only: the Audio page tools this row's files serve"
     )
     base_model: Optional[str] = Field(
         None,
@@ -387,6 +429,7 @@ class CachedRepoBase(BaseModel):
     audio_type: Optional[str] = None
     # Audio page workflows the row serves, from the task first: audio.cpp music rows carry no audio_type.
     audio_workflows: Optional[List[str]] = None
+    audio_tools: Optional[List[str]] = None
 
     @model_validator(mode = "after")
     def derive_audio_workflows(self):
@@ -406,11 +449,26 @@ class CachedGgufRepo(CachedRepoBase):
         ),
     )
     umbrella_folder: bool = False
+    has_unfinished_variant: bool = Field(
+        False, description = "The audio.cpp umbrella row only: some folder's download was stopped"
+    )
 
 
 class CachedGgufResponse(BaseModel):
     cached: List[CachedGgufRepo] = Field(default_factory = list)
     scan_confirmed: bool = True
+
+
+class CachedLoraAdapter(BaseModel):
+    """A downloaded adapter GGUF, for llama-server's ``--lora``."""
+
+    repo_id: str
+    filename: str
+    path: str
+
+
+class CachedLoraAdaptersResponse(BaseModel):
+    adapters: List[CachedLoraAdapter] = Field(default_factory = list)
 
 
 class CachedModelRepo(CachedRepoBase):
@@ -497,6 +555,20 @@ class CompanionAssetInfo(BaseModel):
     )
 
 
+class CachedCopyInfo(BaseModel):
+    repo_id: str
+    size_bytes: int = 0
+    cache_path: Optional[str] = None
+    # Opaque stand-in for ``cache_path``, stable for the server's life and not reversible.
+    cache_ref: Optional[str] = None
+
+
+class ConfirmedCopy(BaseModel):
+    repo_id: str
+    # A path or its ``cache_ref``.
+    cache_path: Optional[str] = None
+
+
 class DeleteImpactResponse(BaseModel):
     """What a pending delete would actually do, so the confirm dialog can say it."""
 
@@ -521,18 +593,14 @@ class DeleteImpactResponse(BaseModel):
         default_factory = list,
         description = "Installed models that make this delete impossible (shared-asset guard)",
     )
-
-
-class OrphanCompanionInfo(BaseModel):
-    repo_id: str
-    size_bytes: int = 0
-    cache_path: Optional[str] = None
-    # Opaque stand-in for ``cache_path``, stable for the server's life and not reversible.
-    cache_ref: Optional[str] = None
+    delete_with: List[CachedCopyInfo] = Field(
+        default_factory = list,
+        description = "Installed copies that must go with this one, in the order the server deletes them",
+    )
 
 
 class OrphanCompanionsResponse(BaseModel):
-    companions: List[OrphanCompanionInfo] = Field(default_factory = list)
+    companions: List[CachedCopyInfo] = Field(default_factory = list)
     total_bytes: int = 0
 
 

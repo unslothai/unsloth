@@ -1,0 +1,65 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0 */
+
+.simple-page {
+  --ground: var(--background);
+  --ink: var(--foreground);
+}
+.simple-shimmer {
+  background: linear-gradient(
+      100deg,
+      transparent 20%,
+      color-mix(in srgb, var(--primary) 55%, transparent) 50%,
+      transparent 80%
+    )
+    0 0 / 220% 100%
+    color-mix(in srgb, var(--primary) 22%, var(--card));
+  animation: simple-sweep 1.5s steps(45) infinite;
+}
+@keyframes simple-sweep {
+  from {
+    background-position: 160% 0;
+  }
+  to {
+    background-position: -60% 0;
+  }
+}
+.simple-in {
+  animation: simple-in 0.32s cubic-bezier(0.2, 0.9, 0.3, 1) both;
+}
+@keyframes simple-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+.simple-page .transcript-field {
+  background: var(--background);
+  color: var(--foreground);
+}
+.record-line {
+  margin-inline: -0.2em;
+  padding-inline: 0.2em;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 3rem;
+}
+.record-word {
+  transition: opacity 120ms linear, background-color 120ms linear;
+}
+.record-word:hover {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+.record-word[data-now] {
+  background: color-mix(in srgb, currentColor 16%, transparent);
+  box-shadow: 0 0 0 0.12em color-mix(in srgb, currentColor 16%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .simple-shimmer,
+  .simple-in {
+    animation: none;
+  }
+  .record-word {
+    transition: none;
+  }
+}

@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** suppresses wheel-scroll hover churn while preserving Chromium hit-testing and drags (#12025). */
-
-// Chromium smooth-scroll animation can outlast the final wheel event by about 200ms.
+// Chromium smooth scroll can outlast wheel events.
 const WHEEL_TAIL_MS = 300;
 const SETTLE_MS = 150;
 const MESSAGE = "[data-message-id]";
@@ -32,7 +30,7 @@ export function attachWheelHoverSuppression(viewport: HTMLElement): () => void {
   };
   const onWheel = (event: WheelEvent) => {
     wheelAt = event.buttons ? Number.NEGATIVE_INFINITY : event.timeStamp;
-    // mounting under a still pointer sets `:hover` without mouseenter; wheel fires before scroll.
+    // New rows under a still pointer miss mouseenter.
     if (timer === undefined) {
       hovered = viewport.querySelector(`${MESSAGE}:hover`);
     }

@@ -26,13 +26,12 @@ export function formatRelativeTime(
   value: number,
   unit: Intl.RelativeTimeFormatUnit,
 ): string {
-  // format() throws on NaN, and a throw during commit would unmount the tree.
   if (!Number.isFinite(value)) {
     return "";
   }
   const short = getFormatter(locale, "short");
   const formatted = short.format(value, unit);
-  // Some CLDR short patterns drop the tense marker (Arabic "few" months); fall back to long style.
+  // Some CLDR short forms drop tense; use long.
   if (value !== 0 && formatted === short.format(-value, unit)) {
     return getFormatter(locale, "long").format(value, unit);
   }

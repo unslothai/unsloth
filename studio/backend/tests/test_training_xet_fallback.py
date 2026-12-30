@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import contextlib
-import logging
 import queue
 import sys
 import threading
@@ -30,57 +29,13 @@ _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
-_SAVED: dict = {}
-
-
-def _stub(name, mod):
-    _SAVED[name] = sys.modules.get(name)
-    sys.modules[name] = mod
-
-
-_lg = _types.ModuleType("loggers")
-_lg.get_logger = lambda name: logging.getLogger(name)
-_stub("loggers", _lg)
-_je = _types.ModuleType("loggers.job_errors")
-_je.log_job_error = lambda *a, **k: None
-_stub("loggers.job_errors", _je)
-_stub("structlog", _types.ModuleType("structlog"))
-_hw = _types.ModuleType("utils.hardware")
-_hw.get_device = lambda: _types.SimpleNamespace(value = "cpu")
-_hw.prepare_gpu_selection = lambda *a, **k: (None, None)
-_stub("utils.hardware", _hw)
-_npl = _types.ModuleType("utils.native_path_leases")
-_npl.native_path_secret_removed_for_child_start = lambda: contextlib.nullcontext()
-_npl.run_without_native_path_secret = lambda fn: fn
-_stub("utils.native_path_leases", _npl)
-_pth = _types.ModuleType("utils.paths")
-_pth.is_local_path = lambda *a, **k: False
-_pth.outputs_root = lambda *a, **k: "/tmp/outputs"
-_stub("utils.paths", _pth)
-
 import core.training.training as training_mod
 from core.training.training import TrainingBackend
-
-# Restore stubs: a leaked bare ``structlog`` breaks later modules that log at import.
-for _name in (
-    "loggers",
-    "loggers.job_errors",
-    "structlog",
-    "utils.hardware",
-    "utils.native_path_leases",
-    "utils.paths",
-):
-    _prev = _SAVED.get(_name)
-    if _prev is None:
-        sys.modules.pop(_name, None)
-    else:
-        sys.modules[_name] = _prev
 
 
 @pytest.fixture(autouse = True)
 def _stub_worker_module():
-    """Stub ``core.training.worker`` so the respawn's lazy import of the
-    torch-heavy worker is never required."""
+    """Avoid the torch-heavy worker import."""
     prev = sys.modules.get("core.training.worker")
     stub = _types.ModuleType("core.training.worker")
     stub.run_training_process = lambda **kwargs: None

@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Tensor parallel (gloo, 2 CPU ranks) resume of an AdamW4bit run from its per-rank optimizer shards after
-changing embedding_bits between 32 and 8. The 32-bit choice moves the embedding and lm_head into their own
-group, so the shards paired by position no longer matched their parameters (AttributeError: 'Parameter'
-object has no attribute '_local_tensor'). Now every group follows the saved schedule, moments in an
-unchanged format are restored bit for bit, and the embedding / lm_head moments equal the receiver's own
-conversion of the saved ones."""
+"""Changing embedding_bits on AdamW4bit resume must not misalign optimizer groups with their parameters."""
 
 from __future__ import annotations
 

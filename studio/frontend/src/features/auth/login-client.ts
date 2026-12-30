@@ -11,6 +11,7 @@ import {
 export type LoginMode = "single" | "multi";
 export type AuthStatusResponse = {
   initialized: boolean;
+  proxy_username?: string;
   requires_password_change: boolean;
   bootstrap_deadline_seconds?: number | null;
   login_mode?: LoginMode;
@@ -121,13 +122,18 @@ export async function loginWithPassword(
   username: string,
   password: string,
 ): Promise<TokenResponse> {
-  const response = await fetch(apiUrl("/api/auth/login"), {
+  return postLogin("/api/auth/login", { username: normalizeAccountUsername(username), password });
+}
+
+export function loginWithProxySession(username: string): Promise<TokenResponse> {
+  return postLogin("/api/auth/proxy-login", { username });
+}
+
+async function postLogin(path: string, body: Record<string, string>): Promise<TokenResponse> {
+  const response = await fetch(apiUrl(path), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      username: normalizeAccountUsername(username),
-      password,
-    }),
+    body: JSON.stringify(body),
   });
   if (!response.ok) {
     const payload = await response.json().catch(() => null);

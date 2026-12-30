@@ -120,7 +120,7 @@ export const AutoCompactControl: FC<{
       : `${percent}%`;
   return (
     <div
-      className={cn("grid gap-2", className)}
+      className={cn("grid gap-[max(8px,var(--spacing)*2)]", className)}
       data-slot="auto-compact-control"
     >
       <div
@@ -276,7 +276,7 @@ export const ChatAutoCompact: FC<{
               onClick={() => {
                 if (threadId) requestCompactionNow(threadId);
               }}
-              className="h-[calc(26px*var(--ui-space-scale,1))] shrink-0 rounded-lg px-[calc(11px*var(--ui-space-scale,1))] text-xs font-medium transition-opacity disabled:opacity-40"
+              className="h-7 shrink-0 rounded-lg pt-0 pb-0.5 bg-[rgb(0_0_0_/_calc(0.08*var(--contrast-wash-gain,1)))] px-3 text-xs font-medium text-foreground hover:bg-[rgb(0_0_0_/_calc(0.13*var(--contrast-wash-gain,1)))] disabled:opacity-40 dark:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.16*var(--contrast-wash-gain,1)))]"
             >
               {t("context.autoCompact.compact")}
             </Button>

@@ -137,7 +137,7 @@ export function AssistantTemplatesDialog({ open, onClose }: { open: boolean; onC
         <ul
           ref={fades.attach}
           onScroll={fades.onScroll}
-          className={cn("panel-scroll-fade-action -mx-2.5 grid min-h-0 flex-1 gap-1 overflow-y-auto sm:grid-cols-2", fades.className)}
+          className={cn("panel-scroll-fade-action -mx-2.5 grid min-h-0 flex-1 grid-cols-1 gap-1 overflow-y-auto sm:grid-cols-2", fades.className)}
         >
           {failed ? (
             <li className="sm:col-span-2">

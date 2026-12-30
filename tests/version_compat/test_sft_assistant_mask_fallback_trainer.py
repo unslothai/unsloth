@@ -1,10 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""assistant_only_loss on a chat template TRL has no training template for, through the real UnslothSFTTrainer.
-
-TRL raises "not training-compatible" for such templates (every Unsloth-edited one). Unsloth swaps in Zoo's
-train_on_responses_only masks instead. TRL 1.18 changed the call it patches to pass require_prefix_preservation=False.
-"""
 
 from __future__ import annotations
 
@@ -102,7 +97,7 @@ def _build(tmp_path):
         pytest.skip(f"could not fetch {_MODEL}: {str(error)[:150]}")
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
-    # Plain ChatML without {% generation %} markers, rendered unlike any TRL family: TRL has no training template.
+    # No {% generation %} markers and no TRL family match, so TRL has no training template.
     tok.chat_template = _TEMPLATE
     model.max_seq_length = 128
     rows = [

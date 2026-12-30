@@ -16,6 +16,7 @@ from utils.hardware import nvidia
 GIB = 1 << 30
 # The real query, captured at import: the autouse conftest fixture replaces it for every test.
 _REAL_GET_CUDA_DEVICE_INFO = getattr(nvidia, "get_cuda_device_info", None)
+_REAL_GET_CUDA_MEMORY = getattr(nvidia, "get_cuda_memory", None)
 
 
 class _CountingTorch(types.ModuleType):
@@ -297,3 +298,73 @@ def test_hardware_redetection_asks_the_driver_again(monkeypatch):
     gpu_query.invalidate_static("test: card replaced")
     assert nvidia.get_cuda_device_info() == [("0000:02:00.0", False, 25769803776, "NVIDIA L4")]
     assert len(runs) == 2
+
+
+def _torch_that_reads_memory(monkeypatch, count):
+    opened = []
+
+    def _mem_get_info(ordinal = 0):
+        opened.append(ordinal)
+        return 7 * GIB, 8 * GIB
+
+    torch = types.ModuleType("torch")
+    torch.version = types.SimpleNamespace(hip = None, cuda = "13.0")
+    torch.cuda = types.SimpleNamespace(
+        is_available = lambda: True,
+        device_count = lambda: count,
+        mem_get_info = _mem_get_info,
+        get_device_properties = lambda o: types.SimpleNamespace(
+            name = "NVIDIA B200", total_memory = 8 * GIB, is_integrated = 0
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    return torch, opened
+
+
+def _free_memory_by_path(monkeypatch, torch):
+    from utils.hardware import hardware as hw
+
+    monkeypatch.setattr(
+        LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: set())
+    )
+    monkeypatch.setattr(LlamaCppBackend, "_integrated_cuda_gpu_ids", staticmethod(lambda: set()))
+    monkeypatch.setattr(
+        LlamaCppBackend, "_resolve_visible_physical_ids", staticmethod(lambda: None)
+    )
+    monkeypatch.setattr(hw, "_torch_get_device_module", lambda: (torch.cuda, "cuda"))
+    monkeypatch.setattr(hw, "get_device", lambda: hw.DeviceType.CUDA)
+    monkeypatch.setattr(hw, "IS_ROCM", False)
+    chat = [(i, free) for i, free, _ in LlamaCppBackend._get_gpu_memory_torch(None, False)]
+    rows = [(d["index"], d["used_gb"]) for d in hw._torch_get_per_device_info([0, 1])]
+    return chat, rows
+
+
+@pytest.mark.parametrize(
+    "stdout, opened",
+    [
+        (
+            f"{6 * GIB} {8 * GIB}\n{5 * GIB} {8 * GIB}\n",
+            [],
+        ),
+        (f"{6 * GIB} {8 * GIB}\nERR\n", [1, 1]),
+        (f"{6 * GIB} {8 * GIB}\n", [0, 1, 0, 1]),
+        ("garbage\n", [0, 1, 0, 1]),
+    ],
+)
+def test_reading_free_memory_opens_no_context_here(monkeypatch, stdout, opened):
+    monkeypatch.setattr(nvidia, "get_cuda_memory", _REAL_GET_CUDA_MEMORY, raising = False)
+    _child(monkeypatch, 0, stdout)
+    torch, torch_opened = _torch_that_reads_memory(monkeypatch, 2)
+    chat, rows = _free_memory_by_path(monkeypatch, torch)
+    free = [6 if 0 not in opened else 7, 5 if not opened else 7]
+    assert chat == [(0, free[0] * 1024), (1, free[1] * 1024)]
+    assert rows == [(0, 8 - free[0]), (1, 8 - free[1])]
+    assert torch_opened == opened
+
+
+def test_the_free_figure_is_the_free_half(monkeypatch):
+    monkeypatch.setattr(nvidia, "get_cuda_memory", _REAL_GET_CUDA_MEMORY)
+    _child(monkeypatch, 0, f"{6 * GIB} {8 * GIB}\nERR\n")
+    assert nvidia.get_cuda_free_mib() == [6 * 1024, None]
+    _child(monkeypatch, 3)
+    assert nvidia.get_cuda_free_mib() is None

@@ -1,4 +1,5 @@
 #!/usr/bin/env pwsh
+# SPDX-License-Identifier: AGPL-3.0-only
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest  # setup.ps1 runs under its caller's strict mode.
@@ -19,7 +20,7 @@ function Check($name, $cond) {
     if ($cond) { Write-Host "  PASS  $name" } else { Write-Host "  FAIL  $name" -ForegroundColor Red; $script:failures++ }
 }
 
-# 206 only for exactly the 1 KiB range on a fresh connection, 403 without a User-Agent (as on CERNET); /slow sends 512 bytes and stalls, /whole ignores Range, /late answers after 2 s.
+# 206 needs the exact 1 KiB range, a fresh connection and a User-Agent.
 $server = @'
 import http.server, time
 class H(http.server.BaseHTTPRequestHandler):
@@ -48,8 +49,7 @@ try {
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
     $r = Wait-MirrorProbe ($state = Start-MirrorProbe -Urls @("$base/ok", "$base/slow", "$base/whole", "$base/late", "$base/404", "http://127.0.0.1:9/") -Seconds 1.5 -LastByte 1023)
     Check "probe: gives up at its deadline, cancelling what has not answered" ($clock.Elapsed.TotalSeconds -lt 3 -and $r["$base/late"][0] -eq 0 -and [System.Threading.Tasks.Task]::WaitAny(@($state.Heads["$base/late"]), 200) -eq 0)
-    # The speed is bytes over the probe's clock, so it can only be bounded by the whole batch's time: a loaded runner can take
-    # over a second to answer, which a fixed 1 KiB/s floor read as a broken probe.
+    # Bound speed by batch time: runners can be slow.
     Check "probe: a ranged 1 KiB answer is 206 with its speed" ($r["$base/ok"][0] -eq 206 -and $state.Buffers["$base/ok"].Position -eq 1024 -and $r["$base/ok"][1] -ge [long](1024 / $clock.Elapsed.TotalSeconds))
     Check "probe: redirects are followed" ((Wait-MirrorProbe (Start-MirrorProbe -Urls @("$base/redirect") -Seconds 1.5 -LastByte 1023))["$base/redirect"][0] -eq 206)  # alone: pwsh 7 gets resets from this server on side-by-side redirects
     Check "probe: a stalled body reports the speed so far" ($r["$base/slow"][0] -eq 206 -and $r["$base/slow"][1] -gt 200 -and $r["$base/slow"][1] -lt 600)

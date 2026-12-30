@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keyless admission with the setting off or a fresh cache takes no AnyIO worker thread, so a saturated pool cannot stall liveness."""
+"""With keyless off or a fresh cache, admission takes no AnyIO worker thread."""
 
 from __future__ import annotations
 

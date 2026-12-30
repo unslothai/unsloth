@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The cache key must be as specific as the request, and unsized rows must not stick.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -88,7 +86,7 @@ test("a 200 that sized nothing counts as unsized", () => {
 });
 
 test("any figure at all means the answer is real", () => {
-  // Weights alone is a real answer and must not expire in 30 seconds.
+  // Weights alone is a real answer and must not expire.
   assert.equal(
     estimateIsUnsized({
       kvBytes: null,
@@ -119,7 +117,7 @@ const { extraArgsOwnPlacement, PLACEMENT_OWNING_ARGS } = await import(
 );
 
 test("draft depth and checkpoints key apart, including zero", () => {
-  // Zero is a real choice, so it must not collapse into unset like `?? ""` would.
+  // Zero is a real choice, so it must not collapse into unset.
   for (const field of ["specDraftNMax", "ctxCheckpoints"] as const) {
     const unset = estimateCacheKey({ ...BASE });
     const zero = estimateCacheKey({ ...BASE, [field]: 0 });
@@ -142,7 +140,6 @@ test("draft cache dtype and vision both re-key", () => {
 });
 
 test("pass-through args that own placement make the bar abstain", () => {
-  // These come after Unsloth's flags, so they decide placement.
   for (const flag of PLACEMENT_OWNING_ARGS) {
     assert.equal(
       extraArgsOwnPlacement([flag, "0"]),
@@ -159,6 +156,5 @@ test("ordinary pass-through args do not suppress the bar", () => {
   assert.equal(extraArgsOwnPlacement([]), false);
   assert.equal(extraArgsOwnPlacement(["--temp", "0.7", "--verbose"]), false);
   assert.equal(extraArgsOwnPlacement(["--device-draft"]), false);
-  // --gpu-layers-draft is in _DRAFT_GPU_LAYER_FLAGS and owns the drafter's placement.
   assert.equal(extraArgsOwnPlacement(["--gpu-layers-draft"]), true);
 });

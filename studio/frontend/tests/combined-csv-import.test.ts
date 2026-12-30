@@ -4,8 +4,8 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import vm from "node:vm";
-import ts from "@typescript/typescript6";
-import { type ViteDevServer, createServer } from "vite";
+import ts from "./helpers/typescript.mjs";
+import type { ViteDevServer } from "vite";
 import type { ParsedConversation } from "../src/features/chat/types.ts";
 import {
   COMBINED_CSV_HEADER,
@@ -17,15 +17,13 @@ import { canMergeConversationExport } from "../src/features/chat/utils/ndjson.ts
 import { planChatItemSources } from "../src/features/chat/utils/project-source-plan.ts";
 
 import { readSrc } from "./helpers/kit.ts";
+import { createSsrServer } from "./helpers/vite-ssr.ts";
 
 let vite: ViteDevServer;
 let parseImportText: (text: string, filename: string) => ParsedConversation[];
 
 before(async () => {
-  vite = await createServer({
-    appType: "custom",
-    server: { middlewareMode: true },
-  });
+  vite = await createSsrServer();
   const loaded = await vite.ssrLoadModule("/src/features/chat/utils/chat-import.ts");
   parseImportText = loaded.parseImportText as typeof parseImportText;
 });

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { buildExternalModelId, isExternalModelId } from "./external-providers.ts";
+
 export type ModelStamp = {
   modelId: string;
   ggufVariant?: string;
@@ -26,7 +28,15 @@ function record(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-/** Older replies fall back to their response details or context usage. */
+/** A recovered reply stores the bare model name beside its providerId. */
+export function detailsModelId(details: Record<string, unknown> | undefined): string | undefined {
+  const modelId = text(details?.modelId);
+  const providerId = text(details?.providerId);
+  return modelId && providerId && !isExternalModelId(modelId)
+    ? buildExternalModelId(providerId, modelId)
+    : modelId;
+}
+
 export function messageModelStamp(message: MessageLike): ModelStamp | null {
   const custom = record(record(message.metadata)?.custom);
   if (!custom) return null;
@@ -34,7 +44,7 @@ export function messageModelStamp(message: MessageLike): ModelStamp | null {
   const details = record(custom.responseDetails);
   const modelId =
     text(stamp?.modelId) ??
-    text(details?.modelId) ??
+    detailsModelId(details) ??
     text(record(custom.contextUsage)?.modelId);
   if (!modelId) return null;
   const ggufVariant = text(stamp?.ggufVariant);
@@ -52,7 +62,6 @@ export function messageModelStamp(message: MessageLike): ModelStamp | null {
 
 export type ReplyModel = { name: string; quant?: string };
 
-/** The details sheet's name and the GGUF quant; audio replies have only a stamp. */
 export function replyModel(message: MessageLike): ReplyModel | undefined {
   const details = record(record(record(message.metadata)?.custom)?.responseDetails);
   const stamp = messageModelStamp(message);
@@ -65,7 +74,6 @@ export function replyModel(message: MessageLike): ReplyModel | undefined {
   if (!name) return undefined;
   const quant = stamp?.ggufVariant?.trim();
   if (!quant || name.toLowerCase().includes(quant.toLowerCase())) return { name };
-  // The quant already says it is a GGUF.
   return { name: name.replace(/-GGUF$/i, "") || name, quant };
 }
 
@@ -97,7 +105,7 @@ function stampOf(message: MessageLike): ModelStamp | null {
   const known = stampOfMessage.get(message);
   if (known) return known;
   const fresh = messageModelStamp(message);
-  // Not cached while missing: a reply that has not streamed yet may still be the same object.
+  // Not cached while missing: an unstreamed reply may still be the same object.
   if (!fresh) return null;
   const key = stampKey(fresh);
   const stamp = internedStamps.get(key) ?? fresh;

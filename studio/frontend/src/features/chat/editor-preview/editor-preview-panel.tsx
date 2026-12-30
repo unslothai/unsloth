@@ -27,6 +27,7 @@ import {
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { authFetch } from "@/features/auth";
+import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { ContractArrowsIcon, ExpandArrowsIcon } from "@/lib/expand-icons";
 import { downloadBlobStreaming, isDownloadCancelled } from "@/lib/native-files";
 import { cn } from "@/lib/utils";
@@ -412,13 +413,8 @@ export function EditorPreviewPanel({ onClose, threadId }: { onClose?: () => void
 
   async function copyPairingCode() {
     if (!localPairing) return;
-    let result: "copied" | "failed" = "copied";
-    try {
-      await navigator.clipboard.writeText(localPairing.pairing);
-    } catch {
-      result = "failed";
-    }
-    if (active.current === localPairing) setCopyStatus(result);
+    const ok = await copyToClipboard(localPairing.pairing);
+    if (active.current === localPairing) setCopyStatus(ok ? "copied" : "failed");
   }
 
   const pairingInput = localPairing && (

@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import asyncio
+import contextlib
 import importlib
 import sys
 import threading
@@ -189,9 +190,6 @@ def test_a_base_pane_transcription_turns_the_lora_back_on_afterwards():
     class _Lora:
         disabled = False
 
-        def disable_adapter_layers(self):
-            self.disabled = True
-
         def enable_adapter_layers(self):
             self.disabled = False
 
@@ -199,6 +197,14 @@ def test_a_base_pane_transcription_turns_the_lora_back_on_afterwards():
         def __init__(self):
             torch.nn.Module.__init__(self)
             self.base_model = _Lora()
+
+        @contextlib.contextmanager
+        def disable_adapter(self):
+            self.base_model.disabled = True
+            try:
+                yield
+            finally:
+                self.base_model.disabled = False
 
     model = _PeftWhisper()
     backend = InferenceBackend.__new__(InferenceBackend)

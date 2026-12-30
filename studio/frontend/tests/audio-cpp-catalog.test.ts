@@ -19,6 +19,7 @@ import {
   audioCppModelFor,
   audioCppWorkflowsFor,
   isAudioCppFolderId,
+  listingForTool,
 } from "../src/features/audio/audio-cpp-catalog.ts";
 import { formatBytes } from "../src/features/hub/lib/format.ts";
 import {
@@ -89,6 +90,7 @@ import { readAudioWorkspaceSource } from "./helpers/audio-workspace.ts";
 
 registerBundlerResolver();
 installLocalStorageFake();
+const { toolsOf } = await import("../src/features/audio/model-tools.ts");
 const {
   ENGLISH_ONLY_STT_MODELS,
   isSttModelId,
@@ -96,7 +98,6 @@ const {
   normalizeSttModel,
 } = await import("../src/features/settings/stores/voice-settings-store.ts");
 const {
-  audioCapabilityLine,
   audioModelRequiresRemoteCode,
   audioTaskFor,
   isMusicGenerationModel,
@@ -113,6 +114,22 @@ const MINIMAX_GGUF = "audio-cpp/MiniMax-Music3-GGUF";
 const YUE2 = "audio-cpp/Yue2-3B-GGUF";
 
 const BRAND = /audio\.cpp|audiocpp/i;
+
+test("mixed listings select only compatible files and keep legacy listings intact", () => {
+  const chat = { quant: "chat", audio_tools: null };
+  const voice = { quant: "voice", audio_tools: ["speak"] };
+  const mixed = { default_variant: "chat", variants: [chat, voice] };
+  assert.deepEqual(listingForTool(mixed, "speak"), {
+    default_variant: "voice",
+    variants: [voice],
+  });
+  assert.deepEqual(listingForTool(mixed, "transcribe"), {
+    default_variant: null,
+    variants: [],
+  });
+  const legacy = { variants: [chat, { quant: "other" }] };
+  assert.equal(listingForTool(legacy, "speak"), legacy);
+});
 
 test("recommended ids are unique and name their Hub repo or package folder", () => {
   const ids = new Set(AUDIO_CPP_MODELS.map((model) => model.id.toLowerCase()));
@@ -157,7 +174,6 @@ test("folders of the shared repo the pickers leave out are never seeded and say 
     assert.match(folder, /-GGUF$/);
     assert.ok(reason.trim(), folder);
   }
-  // Transcription models with limited language coverage declare it.
   for (const [folder, languages] of [
     ["Citrinet-ASR-GGUF", ["en"]],
     [
@@ -205,7 +221,6 @@ test("recommended models are plain GGUF Audio rows named as on the Hub", () => {
       const option = options.find((candidate) => candidate.id === model.id);
       assert.ok(option, `${host}: ${model.id}`);
       assert.equal(option.isGguf, true);
-      // The name already ends in -GGUF, so a "GGUF" suffix would only repeat it.
       assert.equal(option.descriptionSuffix, undefined, `${host}: ${model.id}`);
     }
   }
@@ -228,7 +243,6 @@ test("a hub GGUF named like a bundled folder does not read as its twin", () => {
   assert.notDeepEqual(hub, folder);
   assert.deepEqual(hub?.tags, ["llama.cpp"]);
   assert.deepEqual(folder?.tags, []);
-  // A GGUF with no twin keeps a bare row.
   assert.deepEqual(curatedRowLabelFor(KOKORO, AUDIO_CATALOG)?.tags, []);
   assert.deepEqual(curatedRowLabelFor("unsloth/Z-Image-Turbo-GGUF", IMAGE_CATALOG)?.tags, []);
 });
@@ -321,7 +335,7 @@ test("MiniMax Music 3 and YuE2 need a description beside the lyrics", () => {
     page,
     /musicModelNeedsDescription\(status\?\.audio_type, status\?\.audio_family\)/,
   );
-  assert.match(page, /\(musicNeedsDescription && !audioInstructions\.trim\(\)\)/);
+  assert.match(page, /: musicNeedsDescription && !audioInstructions\.trim\(\)/);
 });
 
 test("Hub rows published for the audio runtime are runnable on the Audio page", () => {
@@ -450,14 +464,13 @@ test("dictation settings list the saved keys by their Hub name", () => {
   );
 });
 
-// Transcribe models Settings > Voice may leave out, each with the reason it cannot dictate.
 const STT_PICKER_EXCLUDED: Readonly<Record<string, string>> = {};
 
 test("Settings > Voice lists every ASR model the Transcribe page offers", () => {
   const transcribe = new Set(
-    AUDIO_CATALOG.filter((group) => group.task === "stt").map((group) =>
-      group.canonicalId.toLowerCase(),
-    ),
+    AUDIO_CATALOG.filter((group) =>
+      toolsOf({ id: group.canonicalId })?.includes("transcribe"),
+    ).map((group) => group.canonicalId.toLowerCase()),
   );
   const settings = new Set(
     STT_PICKER_MODELS.map((model) => {
@@ -476,7 +489,6 @@ test("Settings > Voice lists every ASR model the Transcribe page offers", () => 
     );
   }
   assert.deepEqual([...settings].sort(), [...transcribe].sort());
-  // Every Moonshine size Transcribe offers has its own key.
   assert.deepEqual(
     AUDIO_CPP_DICTATION_MODELS.filter((model) =>
       model.id.endsWith("/Moonshine-Streaming-GGUF"),
@@ -486,21 +498,19 @@ test("Settings > Voice lists every ASR model the Transcribe page offers", () => 
 });
 
 test("Transcribe's other ASR folders are listed by id, after the keyed models", () => {
-  assert.equal(AUDIO_CPP_STT_FOLDER_IDS.length, 16);
+  assert.equal(AUDIO_CPP_STT_FOLDER_IDS.length, 18);
   const keyedFolders = new Set(
     AUDIO_CPP_DICTATION_MODELS.map((model) => model.id),
   );
   for (const id of AUDIO_CPP_STT_FOLDER_IDS) {
     assert.ok(isAudioCppFolderId(id), id);
-    assert.equal(audioCppModelFor(id)?.task, "asr", id);
+    assert.ok(toolsOf({ id })?.includes("transcribe"), id);
     assert.ok(!keyedFolders.has(id), `${id} is listed twice`);
     assert.equal(sttEngineForRepoId(id), "audiocpp", id);
-    // A saved folder id survives the store's id gate and a reload.
     assert.ok(isSttModelId(id), id);
     assert.equal(normalizeSttModel(id), id);
     assert.equal(sttModelName(id), audioCppDisplayName(id));
     assert.doesNotMatch(sttModelName(id), BRAND);
-    // Their size comes from the variant listing, not a hand-kept table.
     assert.equal(sttModelSize(id), "");
   }
   assert.deepEqual(STT_PICKER_MODELS, [
@@ -512,7 +522,6 @@ test("Transcribe's other ASR folders are listed by id, after the keyed models", 
       (model, index) => STT_PICKER_MODELS[index] === model,
     ),
   );
-  // The two largest sort last.
   assert.deepEqual(AUDIO_CPP_STT_FOLDER_IDS.slice(-2), [
     `${AUDIO_CPP_REPO}/VibeVoice-ASR-GGUF`,
     `${AUDIO_CPP_REPO}/Voxtral-Mini-4B-Realtime-2602-GGUF`,
@@ -522,7 +531,6 @@ test("Transcribe's other ASR folders are listed by id, after the keyed models", 
     voiceTab,
     /pickerModels\.filter\(\(model\) =>\s*isSttModelLanguageCompatible\(model, language\)/,
   );
-  // Searching finds them by name too, not only Hub Whisper repos.
   assert.match(
     voiceTab,
     /pickerModels\.filter\(\s*\(model\) =>\s*\(sttModelName\(model\)\.toLowerCase\(\)\.includes\(needle\)/,
@@ -579,7 +587,6 @@ test("an Audio-page ASR pick sends its quant; other engines and saved keys send 
     page,
     /trackSttDownload\(sidecarKey, \{[\s\S]*ggufVariant,[\s\S]*downloadId: download\.download_id,[\s\S]*\}\)/,
   );
-  // Settings > Voice sends its saved quant only for package folders.
   const voiceTab = readSrc("features/settings/tabs/voice-tab.tsx");
   assert.match(
     voiceTab,
@@ -621,13 +628,12 @@ test("the saved quant is cleared with its model and rehydrated only beside it", 
 
 test("every Settings dictation path carries the saved quant", () => {
   const adapter = readSrc("features/chat/adapters/studio-model-dictation-adapter.ts");
-  // a raw transcription folds the quant into the id so a cold sidecar does not load the default.
+  // The quant is folded into the id so a cold sidecar does not load the default.
   assert.match(
     adapter,
     /model:\s*engine === "audiocpp" && variant \? withSttVariant\(model, variant\) : model,/,
   );
   assert.match(adapter, /sttModelVariant\(model, settings\.sttGgufVariant\)/);
-  // the session pins the quant for preload and every segment.
   assert.match(adapter, /const sessionVariant = usesExternalEndpoint\s*\?\s*null\s*:\s*sttModelVariant\(sessionModel, settings\.sttGgufVariant\);/);
   assert.match(adapter, /ggufVariant: sessionVariant,/);
   assert.match(adapter, /sessionEngine,\s*undefined,\s*undefined,\s*sessionVariant,/);
@@ -635,19 +641,16 @@ test("every Settings dictation path carries the saved quant", () => {
   const voiceTab = readSrc("features/settings/tabs/voice-tab.tsx");
   assert.match(voiceTab, /await loadSttModel\(sttModel, undefined, undefined, undefined, sttVariant\);/);
   assert.match(voiceTab, /void autoLoadSttModel\(sttModel, sttVariant\);/);
-  // ready requires the pinned quant to be resident, not merely its row.
   assert.match(voiceTab, /\(!sttVariant \|\| engineStatus\.loaded_variant === sttVariant\)/);
   // status is row-level; the listing shows whether the pinned quant is cached.
   assert.match(
     voiceTab,
     /!sttListedQuantDownloaded\(sttVariantListing\.listing, sttVariant\)\s*\?\s*sttDownload\?\.error\s*\?\s*"error"\s*:\s*"missing"/,
   );
-  // binding Select to the pin preserves an active quant selection.
   assert.match(voiceTab, /value=\{sttVariant \?\? ""\}/);
   assert.match(voiceTab, /setSttGgufVariant\(next\);\s*if \(next === shownSttVariant\) return;/);
   assert.match(voiceTab, /<SelectValue placeholder=\{shownSttLabel\}>/);
 
-  // the prompt fetches the requester's pin, not the current Voice setting.
   const prompt = readSrc("features/settings/components/stt-download-prompt.tsx");
   assert.match(prompt, /hfApiToken\(hfToken\),\s*undefined,\s*request\.ggufVariant,/);
   assert.match(prompt, /const variant = pending\?\.ggufVariant \?\? null;/);
@@ -659,12 +662,12 @@ test("every Settings dictation path carries the saved quant", () => {
   assert.match(offer, /requestSttDownload\(sttModel, \{ selectLocalEngine: true, ggufVariant \}\)/);
 
   const mirror = readSrc("features/settings/lib/stt-download-mirror.ts");
-  // a stopped second-quant download must not look complete because its row is already listed.
+  // A stopped second-quant download must not look complete because its row is listed.
   const cancelledAt = mirror.indexOf("download?.cancelled && (download.cancelled_model ?? model) === model");
   const erroredAt = mirror.indexOf("if (download?.error)");
   const downloadedAt = mirror.indexOf("if (engineStatus?.downloaded_models.includes(model))");
   assert.ok(cancelledAt > 0 && cancelledAt < erroredAt && erroredAt < downloadedAt);
-  // do not warm a new pin after another quant lands; adopted downloads warm only unpinned rows.
+  // Don't warm a new pin after another quant lands; adopted downloads warm only unpinned rows.
   assert.match(
     mirror,
     /\(tracked === undefined \? variant === null : tracked === variant\)/,
@@ -673,7 +676,6 @@ test("every Settings dictation path carries the saved quant", () => {
     voiceTab,
     /trackSttDownload\(sttModel, \{\s*ggufVariant: sttVariant,\s*downloadId: download\.download_id,/,
   );
-  // The tab's own watcher loads a landed download only when it is still the pinned quant.
   assert.match(voiceTab, /startedDownloadRef\.current = \{ model: sttModel, variant: sttVariant \};/);
   assert.match(
     voiceTab,
@@ -693,9 +695,8 @@ test("every Settings dictation path carries the saved quant", () => {
   for (const holder of ["target", "source", "failed\\.snapshot"]) {
     assert.match(upload, new RegExp(`requestSttDownload\\([^)]*\\{\\s*ggufVariant: ${holder}\\.ggufVariant,`));
   }
-  // status lists a row after any quant is cached; a pin needs its own listing row.
+  // Status lists a row once any quant is cached; a pin needs its own listing row.
   assert.match(adapter, /return !listing \|\| sttListedQuantDownloaded\(listing, ggufVariant\);/);
-  // upload readiness and the no-service fallback require the pinned quant on disk.
   assert.match(upload, /sttQuantDownloaded\(\s*targetModel,\s*target\.ggufVariant,\s*signal,\s*\)/);
   assert.match(
     upload,
@@ -746,7 +747,7 @@ test("English-only and partial-language ASR models are gated by language", () =>
     assert.equal(isSttModelLanguageCompatible(canary, language), true, language);
   }
   assert.equal(isSttModelLanguageCompatible(canary, "ja-JP"), false);
-  // Nemotron lists its spec's 40 locales; the backend sends the one its prompt dictionary keys.
+  // The backend sends the locale that Nemotron's prompt dictionary keys.
   const nemotron = "audiocpp-nemotron-3.5-asr-0.6b";
   assert.ok(!ENGLISH_ONLY_STT_MODELS.has(nemotron));
   for (const language of ["en-US", "ja-JP", "zh-CN", "nb-NO", "pt-BR", "auto"]) {
@@ -795,7 +796,7 @@ test("GGUF music length follows the backend clamp; the MiniMax pipeline keeps it
     min: AUDIO_CPP_MUSIC_MIN_SECONDS,
     max: AUDIO_CPP_MUSIC_MAX_SECONDS,
   });
-  assert.equal(AUDIO_CPP_MUSIC_MAX_SECONDS, 240);
+  assert.equal(AUDIO_CPP_MUSIC_MAX_SECONDS, 600);
   assert.deepEqual(musicDurationRange(true), { min: 1, max: MINIMAX_MUSIC_MAX_SECONDS });
   const page = readAudioWorkspaceSource();
   assert.match(page, /musicDurationRange\(cudaMusicGeneration\)/);
@@ -811,13 +812,12 @@ test("GGUF runtime speech trades sampling controls for the model's own options",
   const page = readAudioWorkspaceSource();
   assert.match(
     page,
-    // Advanced always renders: the load device lives there even when a model has no options.
-    /<AdvancedDisclosure[\s\S]*?ariaLabel="Load model into"[\s\S]*?!musicGeneration && samplingControls \? \(\s*<ParamSlider/,
+    /export function RunSettings[\s\S]*?!musicGeneration && samplingControls \? \(\s*<ParamSlider[\s\S]*?ariaLabel="Load model into"/,
   );
   assert.match(page, /!musicGeneration && samplingControls && temperatureEdited/);
   assert.match(page, /audioOptionSpecsFor\(status, workflow\)/);
-  assert.match(page, /\{ audio_options: requestOptions \}/);
-  assert.match(page, /"Voice or style description"/);
+  assert.match(page, /\{ audio_options: seedForTake\(requestOptions, index\) \}/);
+  assert.match(page, /"Voice and style"/);
 });
 
 test("pickers, toasts, downloads and loaded models show no engine name", () => {
@@ -846,8 +846,8 @@ test("an Audio GGUF pick downloads its quant as the standard variant job", () =>
   const page = readAudioWorkspaceSource();
   assert.match(page, /ggufVariant: meta\.ggufVariant,/);
   const staged = readSrc("features/hub/download-manager/use-staged-download.ts");
-  assert.match(staged, /current\.ggufVariant \?\? scopedVariant\(scopeId\)/);
-  assert.match(staged, /variant: current\.ggufVariant,/);
+  assert.match(staged, /entry\.ggufVariant \?\? scopedVariant\(scopeId\)/);
+  assert.match(staged, /const variant = variantOf\(entry\);[\s\S]*?repoId: entry\.repoId,\s+variant,/);
 });
 
 test("recommended speech and music picks are refused when the runtime cannot run them", () => {
@@ -901,16 +901,6 @@ test("recommended speech and music picks are refused when the runtime cannot run
   );
 });
 
-test("the capability line names GGUF audio and music, never the runtime's internal type", () => {
-  assert.equal(audioCapabilityLine("tts", "audiocpp_tts"), "Text-to-speech · GGUF");
-  assert.equal(audioCapabilityLine("music", "audiocpp_music"), "Music generation · GGUF");
-  assert.equal(audioCapabilityLine("clone", "audiocpp_tts"), "Voice cloning · GGUF");
-  assert.equal(audioCapabilityLine("convert", "audiocpp_tts"), "Voice conversion · GGUF");
-  assert.equal(audioCapabilityLine("convert"), "Voice conversion");
-  assert.equal(audioCapabilityLine("tts", "higgs_tts2"), "Text-to-speech · higgs_tts2");
-  assert.equal(audioCapabilityLine("stt", "ready"), "Speech-to-text · ready");
-});
-
 test("YuE2 generates from a style description alone; other music still needs lyrics", () => {
   assert.equal(musicLyricsOptional("audiocpp_music", "yue2"), true);
   for (const family of ["ace_step", "minimax_music3", "stable_audio", null]) {
@@ -918,7 +908,7 @@ test("YuE2 generates from a style description alone; other music still needs lyr
   }
   assert.equal(musicLyricsOptional("audiocpp_tts", "yue2"), false);
   const page = readAudioWorkspaceSource();
-  assert.match(page, /\(!prompt\.trim\(\) && !lyricsOptional\)/);
+  assert.match(page, /: !prompt\.trim\(\) && !lyricsOptional/);
   assert.match(page, /if \(!text && !lyricsOptional\) return;/);
 });
 
@@ -943,13 +933,9 @@ test("the quant Select shows the quant a dictation would actually run", () => {
       { quant: "v3-rnnt/F16", downloaded: true },
     ],
   };
-  // a pin overrides the resident quant.
   assert.equal(sttShownVariant("v3-rnnt/F16", "v3-ctc/F16", listing), "v3-rnnt/F16");
-  // without a pin, the resident quant runs.
   assert.equal(sttShownVariant(null, "v3-rnnt/F16", listing), "v3-rnnt/F16");
-  // without a resident quant, an offline bare load uses the first cached quant.
   assert.equal(sttShownVariant(null, null, listing), "v3-ctc/F16");
-  // without a cache, use the default.
   const cold = { ...listing, variants: listing.variants.map((v) => ({ ...v, downloaded: false })) };
   assert.equal(sttShownVariant(null, null, cold), "multilingual-ctc/F16");
   // a cache-only load reports a loose key that maps to its sole cached quant.
@@ -961,7 +947,6 @@ test("the quant Select shows the quant a dictation would actually run", () => {
     ],
   };
   assert.equal(sttShownVariant(null, "Q8_0", moonshine), "small/Q8_0");
-  // without a listing, use the resident quant.
   assert.equal(sttShownVariant(null, "Q8_0", null), "Q8_0");
   const voiceTab = readSrc("features/settings/tabs/voice-tab.tsx");
   assert.match(voiceTab, /const shownSttVariant = sttShownVariant\(\s*sttVariant,\s*sttLoadedVariant,/);
@@ -976,8 +961,7 @@ test("only the pinned quant's own listing row can say it is not on disk", () => 
   };
   assert.equal(sttListedQuantDownloaded(online, "multilingual-ctc/F16"), true);
   assert.equal(sttListedQuantDownloaded(online, "v3-ctc/F16"), false);
-  // A cache-only listing keys cached files by what tells them apart, so a pinned key it leaves out
-  // may still be cached (the backend matches it on load): defer instead of calling it missing.
+  // A cache-only listing may omit a cached pinned key, so don't call it missing.
   const offline = {
     variants: [
       { quant: "ctc/F16", downloaded: true },
@@ -999,7 +983,6 @@ test("adopting a saved-key audio download keeps it warmable", async () => {
 test("older clips labelled with a GGUF file stem show the catalog name", () => {
   assert.equal(audioCppNameForFileStem("kokoro-82m-q8_0"), "Kokoro-82M-GGUF");
   assert.equal(audioCppNameForFileStem("Kokoro-82M-Q4_K_M"), "Kokoro-82M-GGUF");
-  // No quant tag, or no catalog match: the label stays as stored.
   assert.equal(audioCppNameForFileStem("kokoro-82m"), null);
   assert.equal(audioCppNameForFileStem("my-voice-q8_0"), null);
 });

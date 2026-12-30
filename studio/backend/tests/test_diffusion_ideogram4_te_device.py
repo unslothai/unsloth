@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Ideogram 4 under group offload with streamed text encoders: ``text_encoder.device`` reads CPU while the hooks
-return every tapped state on the GPU, so ``encode_prompt``'s mask multiply raised a device mismatch. CPU only."""
-
 from __future__ import annotations
 
 import types
@@ -16,8 +13,6 @@ from core.inference import diffusion_ideogram4 as ide  # noqa: E402
 
 
 class _State:
-    """A tensor stand-in on a named device (CPU CI has no second real device)."""
-
     def __init__(self, device):
         self.device = torch.device(device) if isinstance(device, str) else device
         self.moves: list = []

@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -18,8 +19,15 @@ for _entry in (str(Path(_TESTS_DIR).parent), _TESTS_DIR):
 from core.inference import tools as tools_mod
 from core.inference.tool_loop_controller import ToolLoopController
 from core.inference.tools import ASK_USER_TOOL, ask_user_options
+from llama_backend_double import FakeLlamaCppBackend
 
 QUESTION = {"question": "Which framework?", "options": ["React", "Vue", "Svelte"]}
+LONG_OPTIONS = [
+    "Optimistic sync: "
+    + "changes save locally first and upload once a connection is back, " * 3
+    + end
+    for end in ("last write wins.", "conflicts are merged by hand.")
+]
 
 
 def _ask_result(name, arguments, **_kwargs):
@@ -50,9 +58,41 @@ def test_options_are_normalized(raw, expected):
     assert ask_user_options(raw) == expected
 
 
+def test_long_options_are_shown_whole():
+    assert all(120 < len(option) <= 400 for option in LONG_OPTIONS)
+    result = tools_mod._ask_user_result({"question": "Which sync?", "options": LONG_OPTIONS})
+    assert result.startswith("Asked the user:")
+    assert "; ".join(LONG_OPTIONS) in result
+
+
+def test_options_over_the_limit_are_refused_not_cut():
+    from core.inference.tool_loop_controller import is_tool_error
+
+    shown = tools_mod._ask_user_result({"question": "Pick?", "options": ["a" * 400, "B"]})
+    assert "a" * 400 in shown
+    refused = tools_mod._ask_user_result({"question": "Pick?", "options": ["a" * 401, "B"]})
+    assert is_tool_error(refused)
+    assert "400" in refused
+
+
+@pytest.mark.parametrize("gap", ["\n", "\r\n", "\n\n"])
+def test_a_short_question_may_follow_a_line_of_context(gap):
+    question = f"Staging is broken.{gap}Where should I deploy?\n"
+    result = tools_mod._ask_user_result({"question": question, "options": ["Staging", "Nowhere"]})
+    assert result.startswith("Asked the user: Staging is broken. Where should I deploy?")
+
+
+def test_a_question_padded_with_blank_lines_is_checked_quickly():
+    question = "Staging is broken." + "\n" * 40_000 + "Where should I deploy?"
+    started = time.perf_counter()
+    result = tools_mod._ask_user_result({"question": question, "options": ["Staging", "Nowhere"]})
+    assert time.perf_counter() - started < 5
+    assert result.startswith("Asked the user: Staging is broken. Where should I deploy?")
+
+
 def test_lone_surrogates_never_reach_the_stored_result():
-    options = ask_user_options(["a" * 119 + "\U0001f600tail", "half \ud83d emoji"])
-    assert options == ["a" * 119 + "\U0001f600", "half \ufffd emoji"]
+    options = ask_user_options(["whole \U0001f600 emoji", "half \ud83d emoji"])
+    assert options == ["whole \U0001f600 emoji", "half \ufffd emoji"]
     result = tools_mod._ask_user_result({"question": "Pick \udc00?", "options": options})
     assert result.startswith("Asked the user: Pick \ufffd?")
     result.encode("utf-8")
@@ -242,6 +282,30 @@ def test_the_gguf_loop_still_continues_after_a_bad_question(monkeypatch):
     )
 
 
+def test_the_gguf_loop_lets_the_model_shorten_options_that_are_too_long(monkeypatch):
+    import test_llama_cpp_tool_loop as harness
+
+    too_long = {"question": "Which sync?", "options": ["a" * 401, "b" * 401]}
+    retry = {"question": "Which sync?", "options": LONG_OPTIONS}
+    backend, payloads = harness._backend_and_payloads(
+        monkeypatch,
+        [
+            harness._structured_tool_call("ask_user", too_long, "c1"),
+            harness._structured_tool_call("ask_user", retry, "c2"),
+        ],
+    )
+    monkeypatch.setattr("core.inference.tools.execute_tool", _ask_result)
+
+    events = harness._run_tool_loop(
+        backend, [{"role": "user", "content": "hi"}], [ASK_USER_TOOL], max_tool_iterations = 5
+    )
+
+    assert len(payloads) == 2
+    refused, shown = [e["result"] for e in events if e.get("type") == "tool_end"]
+    assert refused.startswith("Error:")
+    assert "; ".join(LONG_OPTIONS) in shown
+
+
 def test_the_safetensors_loop_ends_the_turn_after_asking():
     from core.inference.safetensors_agentic import run_safetensors_tool_loop
 
@@ -327,7 +391,7 @@ def _tool_result():
     return {"role": "tool", "tool_call_id": "c", "content": "Asked the user: Which?"}
 
 
-def test_two_questions_in_a_row_withdraw_the_tool():
+def test_two_questions_in_a_row_keep_the_tool_and_show_no_third():
     from models.inference import ChatCompletionRequest
     from routes.inference import _ask_user_streak, _select_request_tools
 
@@ -350,19 +414,23 @@ def test_two_questions_in_a_row_withdraw_the_tool():
         {"role": "user", "content": "Thanks"},
     ]
 
-    def offered(messages):
+    def shows(messages):
         payload = ChatCompletionRequest(
             model = "local-model", messages = messages, enabled_tools = ["web_search", "ask_user"]
         )
-        tools = asyncio.run(_select_request_tools(payload, tools_on = True, mcp_allowed = False))
-        return "ask_user" in [tool["function"]["name"] for tool in tools]
+        return asyncio.run(_ask(payload))
+
+    async def _ask(payload):
+        tools = await _select_request_tools(payload, tools_on = True, mcp_allowed = False)
+        assert ASK_USER_TOOL in tools
+        return tools_mod._ask_user_result(QUESTION).startswith("Asked the user:")
 
     assert _ask_user_streak(ChatCompletionRequest(model = "m", messages = one).messages) == 1
-    assert offered(one)
+    assert shows(one)
     assert _ask_user_streak(ChatCompletionRequest(model = "m", messages = two).messages) == 2
-    assert not offered(two)
+    assert not shows(two)
     assert _ask_user_streak(ChatCompletionRequest(model = "m", messages = answered).messages) == 0
-    assert offered(answered)
+    assert shows(answered)
 
 
 def test_only_shown_unanswered_questions_count_toward_the_streak():
@@ -400,9 +468,191 @@ def test_only_shown_unanswered_questions_count_toward_the_streak():
 
 
 @pytest.mark.parametrize(
-    "question", ["1. Capital of France?\n2. Capital of Japan?", "Why " + "really " * 40 + "?"]
+    "question",
+    [
+        "1. Capital of France?\n2. Capital of Japan?",
+        "Capital of France?\n\nCapital of Japan?",
+        "**Which language?**\n**Which framework?**",
+        "Which language? (pick one)\nWhich framework?",
+        "Which one?\n- Paris\n- Tokyo",
+        "Why " + "really " * 40 + "?",
+    ],
 )
 def test_a_long_or_multi_part_question_is_not_shown(question):
     from core.inference.tool_loop_controller import is_tool_error
     result = tools_mod._ask_user_result({"question": question, "options": ["A", "B"]})
     assert is_tool_error(result)
+
+
+@pytest.fixture
+def no_question():
+    yield tools_mod.set_no_question_now
+    tools_mod.set_no_question_now(None)
+
+
+def test_a_question_that_was_not_shown_ends_nothing(no_question):
+    no_question("skipped")
+    controller = ToolLoopController(tools = [ASK_USER_TOOL])
+    for index in range(2):
+        question = {**QUESTION, "question": f"Which {index}?"}
+        call = {
+            "id": str(index),
+            "function": {"name": "ask_user", "arguments": json.dumps(question)},
+        }
+        decision = controller.prepare_call(call)
+        assert decision.should_execute
+        controller.record_result(decision, tools_mod._ask_user_result(question))
+    assert not controller.asked_user and not controller.force_final_answer
+    assert controller.active_tools() == [ASK_USER_TOOL]
+
+
+@pytest.mark.parametrize("reworded", [True, False])
+@pytest.mark.parametrize("works", [True, False])
+def test_only_asking_without_end_runs_into_the_guard(no_question, reworded, works):
+    no_question("skipped")
+    terminal = {"type": "function", "function": {"name": "terminal", "parameters": {}}}
+    controller = ToolLoopController(tools = [ASK_USER_TOOL, terminal])
+
+    def run(name, arguments, result):
+        call = {"function": {"name": name, "arguments": json.dumps(arguments)}}
+        decision = controller.prepare_call(call)
+        assert decision.should_execute
+        controller.record_result(decision, result)
+
+    asked = 0
+    while asked < 30 and not controller.force_final_answer:
+        question = {**QUESTION, "question": f"Which {asked if reworded else ''}?"}
+        run("ask_user", question, tools_mod._ask_user_result(question))
+        asked += 1
+        if works:
+            run("terminal", {"command": f"cat {asked}"}, f"file {asked}")
+    assert asked == (30 if works else 10)
+
+
+class _AskingBackend(FakeLlamaCppBackend):
+    supports_tools = True
+    context_length = 8192
+
+    def generate_chat_completion_with_tools(self, **_kwargs):
+        yield {"type": "content", "text": tools_mod._ask_user_result(QUESTION)}
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_the_reason_reaches_the_tool_and_no_other_request(monkeypatch, stream):
+    import routes.inference as route
+    from auth.authentication import authenticated_via_api_key, get_current_subject
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(route, "get_llama_cpp_backend", _AskingBackend)
+    monkeypatch.setattr(route, "_effective_enable_tools", lambda _payload: True)
+    app = FastAPI()
+    app.include_router(route.router)
+    app.dependency_overrides[get_current_subject] = lambda: "test-user"
+    app.dependency_overrides[authenticated_via_api_key] = lambda: False
+    client = TestClient(app)
+
+    def said(**fields):
+        body = {
+            "model": "local-model",
+            "messages": [{"role": "user", "content": "hi"}],
+            "enabled_tools": ["web_search", "ask_user"],
+            "stream": stream,
+            **fields,
+        }
+        reply = client.post("/chat/completions", json = body, headers = {"X-Unsloth-Events": "1"})
+        assert reply.status_code == 200, reply.text
+        return reply.text
+
+    assert "the user skipped the last one" in said(no_questions = "skipped")
+    assert "Asked the user:" in said()
+
+
+@pytest.mark.parametrize("why", ["skipped", "queued", "asked"])
+def test_the_gguf_loop_goes_on_with_the_same_tools(monkeypatch, no_question, why):
+    import test_llama_cpp_tool_loop as harness
+
+    call = harness._structured_tool_call("ask_user", QUESTION, "c1")
+    answer = [harness._sse({"content": "I chose React."}), harness._done()]
+    backend, payloads = harness._backend_and_payloads(monkeypatch, [call, answer])
+    monkeypatch.setattr("core.inference.tools.execute_tool", _ask_result)
+    no_question(why)
+
+    events = harness._run_tool_loop(
+        backend, [{"role": "user", "content": "hi"}], [ASK_USER_TOOL], max_tool_iterations = 5
+    )
+
+    assert payloads[0]["tools"] == payloads[1]["tools"]
+    (result,) = [e["result"] for e in events if e.get("type") == "tool_end"]
+    assert result.startswith("This question was not shown")
+    assert "I chose React." in "".join(e.get("text", "") for e in events if e["type"] == "content")
+
+
+@pytest.mark.parametrize("why", [None, "skipped", "queued"])
+def test_a_message_without_questions_sends_the_same_tools_and_tip(no_question, why):
+    from models.inference import ChatCompletionRequest
+    from routes.inference import _build_tool_action_nudge, _select_request_tools
+
+    async def sent(**fields):
+        payload = ChatCompletionRequest(
+            model = "m",
+            messages = [{"role": "user", "content": "hi"}],
+            enabled_tools = ["web_search", "ask_user"],
+            **fields,
+        )
+        tools = await _select_request_tools(payload, tools_on = True, mcp_allowed = False)
+        shown = tools_mod._ask_user_result(QUESTION).startswith("Asked the user:")
+        return tools, _build_tool_action_nudge(tools = tools, model_name = "m"), shown
+
+    plain, held = asyncio.run(sent()), asyncio.run(sent(no_questions = why))
+    assert plain[:2] == held[:2]
+    assert plain[2] and held[2] is (why is None)
+
+
+def test_the_safetensors_loop_goes_on_with_the_same_tools(no_question):
+    from core.inference.safetensors_agentic import run_safetensors_tool_loop
+
+    no_question("skipped")
+    call = '<tool_call>{"name": "ask_user", "arguments": ' + json.dumps(QUESTION) + "}</tool_call>"
+    turns, offered = iter([call, "I chose React."]), []
+
+    def single_turn(_messages, active_tools = None):
+        offered.append(active_tools)
+        yield next(turns)
+
+    events = list(
+        run_safetensors_tool_loop(
+            single_turn = single_turn,
+            messages = [{"role": "user", "content": "Build me a frontend."}],
+            tools = [ASK_USER_TOOL],
+            execute_tool = _ask_result,
+        )
+    )
+
+    assert offered == [[ASK_USER_TOOL], [ASK_USER_TOOL]]
+    assert [e["text"] for e in events if e["type"] == "content"][-1] == "I chose React."
+
+
+def test_the_provider_loop_goes_on_with_the_same_tools(monkeypatch, no_question):
+    import test_studio_tool_loop as harness
+    from core.inference import studio_tool_loop as loop_mod
+
+    no_question("queued")
+    monkeypatch.setattr(loop_mod, "execute_tool", _ask_result)
+    monkeypatch.setattr(loop_mod, "build_rag_autoinject", lambda *a, **k: None)
+    call = {
+        "index": 0,
+        "id": "c1",
+        "function": {"name": "ask_user", "arguments": json.dumps(QUESTION)},
+    }
+    asks = [harness._sse({"tool_calls": [call]}), harness._sse(finish = "tool_calls"), harness._DONE]
+    transport = harness.FakeTransport(
+        [asks, [harness._sse({"content": "I chose React."}), harness._DONE]]
+    )
+
+    lines = harness._run(transport, tools = [ASK_USER_TOOL])
+
+    assert len(transport.requests) == 2
+    (end,) = harness._events(lines, "tool_end")
+    assert end["result"].startswith("This question was not shown")
+    assert "I chose React." in harness._visible_text(lines)

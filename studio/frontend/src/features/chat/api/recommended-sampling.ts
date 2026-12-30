@@ -47,14 +47,13 @@ export async function readRecommendedSampling(
   return { status, recommendFor };
 }
 
-/** An unloaded model's own recommendation, through the same resolution a load uses. */
 export async function readUnloadedRecommendedSampling(
   modelId: string,
   defaults: InferenceParams,
   qwenThinking: typeof resolveQwenThinkingParams,
   model: {
     reasoningEnabled: boolean;
-    /** From its chat template; the thinking table applies only to a model that reasons. */
+    /** The thinking table applies only to a model that reasons. */
     supportsReasoning: boolean | null;
     variant?: string | null;
   },

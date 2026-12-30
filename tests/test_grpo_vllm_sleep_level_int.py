@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL < 0.23 has no vLLM sleep of its own, so Unsloth wraps each self.llm.generate with wake_up / sleep. The
-level came from os.environ unconverted: a set VLLM_SLEEP_MODE reached LLM.sleep as a string, which vLLM's
-level == 1 test never matches (weights discarded instead of offloaded) and vLLM 0.29 rejects (level >= 1).
-The level is now an int read before wake_up: unset / blank is 1, and anything but 0, 1, 2 fails before the
-engine is touched (not after a finished rollout)."""
+"""vLLM's LLM.sleep needs an int level; a VLLM_SLEEP_MODE string is mishandled or rejected."""
 
 import os
 import textwrap

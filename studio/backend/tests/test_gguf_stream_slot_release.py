@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A finished GGUF stream must free its llama-server slot at data: [DONE], not at ASGI teardown."""
-
 import asyncio
 import json
 
@@ -33,14 +31,13 @@ _ONE_SLOT = llama_admission.LlamaAdmissionConfig(max_queue = 4)
 
 
 def _reserve_one_slot():
-    """Take the single slot of a 1-parallel backend. Needs a running loop."""
+    """Needs a running loop."""
     queue = llama_admission.get_llama_admission_queue("http://llama.test")
     reservation = queue.reserve(capacity = 1, config = _ONE_SLOT)
     return queue, reservation.lease_nowait()
 
 
 def test_slot_is_freed_at_done_even_if_teardown_never_finishes():
-    """Release the slot at [DONE], not after teardown, or a stuck teardown starves the next CI request."""
     wedged = asyncio.Event()
 
     async def _stream():
@@ -70,7 +67,7 @@ def test_slot_is_freed_at_done_even_if_teardown_never_finishes():
         saw_done = asyncio.Event()
 
         async def _consume():
-            # Starlette keeps pulling after the last chunk, so the generator resumes past [DONE] into the teardown.
+            # Starlette keeps pulling after the last chunk, so the generator resumes past [DONE] into teardown.
             async for chunk in _admitted(lease):
                 seen.append(chunk)
                 if chunk == inference_route._SSE_DONE_CHUNK:
@@ -113,8 +110,6 @@ def test_release_is_idempotent_so_the_finally_stays_a_backstop():
 
 
 def test_stopping_the_disconnect_watcher_cannot_hang():
-    """The watcher stop runs in the stream's finally; it must be bounded."""
-
     async def _drive():
         started = asyncio.Event()
 
@@ -133,7 +128,6 @@ def test_stopping_the_disconnect_watcher_cannot_hang():
 
         watcher = asyncio.create_task(_unstoppable())
         await started.wait()
-        # Would hang forever if the stop awaited the watcher outright.
         await asyncio.wait_for(
             inference_route._stop_local_disconnect_cancel_watcher(watcher, timeout_s = 0.2),
             timeout = 5.0,
@@ -147,8 +141,6 @@ def test_stopping_the_disconnect_watcher_cannot_hang():
 
 
 class _OneSlotGgufBackend(FakeLlamaCppBackend):
-    """A loaded 1-parallel GGUF backend, the shape CI runs."""
-
     base_url = "http://llama.test"
     effective_parallel_slots = 1
 
@@ -163,7 +155,6 @@ class _OneSlotGgufBackend(FakeLlamaCppBackend):
 
 
 def test_real_stream_frees_the_slot_at_done_with_a_wedged_teardown(monkeypatch):
-    """A wedged _stop_local_disconnect_cancel_watcher in the success-path finally must not hold the slot."""
     monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: _OneSlotGgufBackend())
     monkeypatch.setattr(inference_route, "_effective_enable_tools", lambda payload: False)
 

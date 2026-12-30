@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Each family needs a pinned VAE config in the seam fixture; this copy runs without torch."""
+"""This copy of the fixture coverage check runs without torch."""
 
 from __future__ import annotations
 

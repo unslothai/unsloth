@@ -24,6 +24,8 @@ export function Mark({
   onOpen,
   outline = true,
   compact = false,
+  edge = Number.POSITIVE_INFINITY,
+  onPaper = false,
 }: {
   box: Box;
   label: string;
@@ -33,12 +35,18 @@ export function Mark({
   outline?: boolean;
   /** A smaller bubble, for marks over chat text. */
   compact?: boolean;
+  edge?: number;
+  onPaper?: boolean;
 }) {
+  const pinLeft = box.left < edge ? Math.min(box.left + box.width - 14, Math.max(box.left, edge - 44)) : box.left + box.width - 14;
   return (
     <>
       {outline ? (
         <div
-          className="absolute animate-in rounded-md border-[1.5px] border-dashed border-wash-60 bg-wash-5 fade-in-0 duration-150"
+          className={cn(
+            "absolute animate-in rounded-md border-[1.5px] border-dashed border-wash-60 bg-wash-5 fade-in-0 duration-150",
+            onPaper && "dark:border-primary dark:bg-primary/10",
+          )}
           style={box}
         />
       ) : null}
@@ -56,7 +64,7 @@ export function Mark({
         style={
           compact
             ? { left: box.left + box.width - 10, top: box.top - 14 }
-            : { left: box.left + box.width - 14, top: box.top - 18 }
+            : { left: pinLeft, top: box.top - 18 }
         }
       >
         {number}

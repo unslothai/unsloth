@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Real MLX raw-prompt completion (/v1/completions), on Apple Silicon only."""
-
 from __future__ import annotations
 
 import platform
@@ -50,8 +48,7 @@ def test_raw_prompt_matches_a_direct_untemplated_mlx_lm_run(backend):
     assert resolved["ids"] == backend._tokenizer.encode(_PROMPT, add_special_tokens = True)
     assert resolved["text"] == _PROMPT
 
-    # Decoded from the ids: mlx_lm's streaming detokenizer trims the first piece's leading
-    # space, which a raw continuation (and llama-server) keeps.
+    # Decode from ids: mlx_lm's streaming detokenizer trims the first piece's leading space.
     tokens = [
         r.token
         for r in stream_generate(
@@ -63,7 +60,6 @@ def test_raw_prompt_matches_a_direct_untemplated_mlx_lm_run(backend):
     )
     assert direct.strip()
     assert _greedy(backend, resolved["ids"]) == direct
-    # Token ids resolve to themselves and decode as the same greedy text.
     assert backend.resolve_completion_prompt(resolved["ids"])["ids"] == resolved["ids"]
 
 
@@ -109,7 +105,6 @@ def test_raw_vision_prompt_matches_the_decoded_sampled_ids():
         if r.token is not None
     }
     tokens = [by_count[n] for n in sorted(by_count)]
-    # Leading space included: the runtime's own text trims it, a raw continuation keeps it.
     direct = backend._tokenizer.decode(
         tokens, skip_special_tokens = True, clean_up_tokenization_spaces = False
     )
@@ -117,10 +112,7 @@ def test_raw_vision_prompt_matches_the_decoded_sampled_ids():
 
 
 def _direct_logprobs(backend, ids):
-    """mlx_lm's log_softmax for the first generated position with no processors, under the
-    scopes Studio decodes in: the logits llama-server reads ``n_probs`` from."""
     from mlx_lm import stream_generate
-
     with backend._prefill_decision_scopes(), backend._generation_scopes():
         (first,) = list(
             stream_generate(backend._model, backend._tokenizer, prompt = ids, max_tokens = 1)
@@ -128,8 +120,7 @@ def _direct_logprobs(backend, ids):
     return first.logprobs
 
 
-# mlx_lm reduces its log_softmax in the model's dtype, so its reference carries a few ulps of
-# that dtype (bf16 for a 4-bit checkpoint); the recorder reads float32 like llama-server.
+# mlx_lm's log_softmax is in the model's dtype, so its reference carries a few ulps.
 _REF_EPS = {"bfloat16": 2.0**-8, "float16": 2.0**-11, "float32": 2.0**-24}
 
 

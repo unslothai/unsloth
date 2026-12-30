@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""AdaLN precompute on tiny FLUX.1 / Qwen-Image transformers: outputs stay bit-identical."""
-
 from __future__ import annotations
 
 import types
@@ -12,6 +10,7 @@ import pytest
 torch = pytest.importorskip("torch")
 diffusers = pytest.importorskip("diffusers")
 
+from core.inference import diffusion as D  # noqa: E402
 from core.inference import diffusion_adaln_precompute as ap  # noqa: E402
 
 DTYPES = [torch.float32, torch.bfloat16]
@@ -160,7 +159,7 @@ def test_flux_bit_identical_one_weight_pass(dtype, batch):
     before = _counts()
     assert ap.install(model, _pipe(len(calls)), requested = ap.MODE_ON)
     after_total = sum(p.numel() for p in model.parameters())
-    # every modulation Linear left the module tree (the parameters a placement / offloader would move)
+    # Modulation Linears leave the tree, so placement and offloaders never move them.
     assert total - after_total == mod_params
     assert not any("norm1.linear" in n or "norm.linear" in n for n, _ in model.named_parameters())
     out = _run(model, calls)
@@ -204,7 +203,7 @@ def test_unpredicted_timestep_computes_lazily():
     model = _flux()
     calls = _flux_calls(torch.float32)
     ref = _run(model, calls)
-    # a scheduler grid that never matches: every step is its own lazy pass, still exact
+    # A grid that never matches runs one lazy pass per step, still exact.
     assert ap.install(model, _keep(_Pipe(torch.linspace(999.0, 31.0, 9))), requested = ap.MODE_ON)
     before = _counts()["weight_passes"]
     assert all(torch.equal(a, b) for a, b in zip(ref, _run(model, calls)))
@@ -268,7 +267,7 @@ def test_layer_split_declines_and_rows_follow_block_device():
     model = _flux()
     assert ap.install(model, _pipe(4), requested = ap.MODE_ON, split = True) is False
     assert not ap.installed(model)
-    # a stand-in whose block sits on another device returns its row there (CPU mock: "meta" as the second card)
+    # Meta stands in for a second card; the row must return on the block's device.
     stand = ap.AdaLNTable(torch.nn.Linear(4, 6), "transformer_blocks.0.norm1.linear", "silu")
     stand.unsloth_adaln_cur = torch.randn(1, 6)
     out = stand(torch.empty(1, 4, device = "meta"))
@@ -282,11 +281,11 @@ def test_uninstall_restores_beside_owning_block():
     assert ap.install(model, _pipe(4), requested = ap.MODE_ON)
     model.to("meta")
     st = model.__dict__[ap.STATE_ATTR]
-    # the placement is resolved from the owning block, not the parameter-less parent (norm / Sequential)
+    # Placement follows the owning block, not its parameter-less norm or Sequential parent.
     for name, *_rest in st.sites:
         assert ap._owner_device(model, name).type == "meta", name
     assert ap.uninstall(model, reason = "LoRA adapters requested")
-    # meta is never a target: real weights are kept rather than dropped (sequential offload's meta params)
+    # Never restore onto meta: sequential offload's meta params would drop real weights.
     assert model.transformer_blocks[0].norm1.linear.weight.device.type == "cpu"
 
 
@@ -306,11 +305,11 @@ def test_predicted_rows_over_budget_keep_the_served_row(monkeypatch):
     calls = _flux_calls(torch.float32, steps = 6)
     ref = _run(model, calls)
     assert ap.install(model, _pipe(len(calls)), requested = ap.MODE_ON)
-    # room for about two rows: the predicted rows of the request overflow it on the first miss
+    # Budget fits about two rows, so the request overflows it on the first miss.
     with torch.no_grad():
         model(**calls[0])
         st = model.__dict__[ap.STATE_ATTR]
-        assert len(st.rows) == len(calls)  # every step predicted on the first miss
+        assert len(st.rows) == len(calls)
         row = st.row_bytes / len(st.rows)
         ap.uninstall(model)
         assert ap.install(model, _pipe(len(calls)), requested = ap.MODE_ON)
@@ -341,7 +340,6 @@ def _mark_streamed(model):
 
 
 def _flux_cfg_loop(model, steps = 4):
-    """FluxPipeline true-CFG loop: per step one latent object, cond then uncond call (different pooled)."""
     calls_c = _flux_calls(torch.float32, pooled_seed = 1, steps = steps)
     calls_u = _flux_calls(torch.float32, pooled_seed = 7, steps = steps)
     outs = []
@@ -389,7 +387,7 @@ def _lora_file(tmp_path, keys):
 
 
 def _group_offloaded(model, fake_stream = True):
-    """Real diffusers block-level group offload on CPU; ``fake_stream`` adds the stream-mode slot ring."""
+    """Real block-level group offload on CPU; fake_stream adds the streaming slot ring."""
     from core.inference.diffusion_memory import _offload_groups
     from core.inference.diffusion_offload_prefetch import PREFETCHER_ATTR, GroupPrefetcher
 
@@ -435,7 +433,7 @@ def test_streamed_restore_rebuilds_offload_bookkeeping():
         if id(g) in pf.slot_of:
             need = _packed_bytes([g.cpu_param_dict[t] for t in _group_tensors(g)])
             assert need <= pf.slot_size
-            views = pf._views_for(g, pf.slot_of[id(g)])  # KeyError before the rebuild
+            views = pf._views_for(g, pf.slot_of[id(g)])
             assert len(views) == len(_group_tensors(g))
     assert (
         grew == len(model.transformer_blocks) + len(model.single_transformer_blocks) + 1
@@ -506,8 +504,190 @@ def test_baked_lora_load_declines():
     assert ap.install(model, pipe, requested = ap.MODE_ON) is False
 
 
+def _int8_with_loras(
+    build,
+    targets,
+    dora = False,
+    quantize = True,
+):
+    peft = pytest.importorskip("peft")
+    quant = pytest.importorskip("torchao.quantization")
+    model = build().to(torch.bfloat16)
+    for seed, name in enumerate(("a", "b")):
+        cfg = peft.LoraConfig(r = 2, lora_alpha = 4, target_modules = targets, use_dora = dora)
+        model.add_adapter(cfg, adapter_name = name)
+        torch.manual_seed(seed)
+        for m in model.modules():
+            if name in getattr(m, "lora_B", {}):
+                torch.nn.init.normal_(m.lora_B[name].weight, std = 0.2)
+    model.set_adapters(["a", "b"], [1.0, 0.5])
+    if quantize:
+        quant.quantize_(
+            model,
+            quant.Int8DynamicActivationInt8WeightConfig(),
+            filter_fn = lambda m, n: type(m) is torch.nn.Linear
+            and ".attn.to_" in n
+            and "lora" not in n,
+        )
+    pipe = _pipe(4)
+    pipe.transformer = model.eval()
+    pipe.components = {"transformer": model}
+    pipe._unsloth_loras = (("a", "a.safetensors", 1.0), ("b", "b.safetensors", 0.5))
+    pipe._unsloth_loras_baked = True
+    return model, pipe
+
+
+_LORA_FLUX = r".*\.(to_q|to_k|norm1\.linear|norm\.linear|proj_mlp)"
+_LORA_QWEN = r".*\.(to_q|to_k|img_mod\.1|txt_mod\.1)"
+
+
+@pytest.mark.parametrize("family", ["flux", "qwen"])
+def test_quantized_load_with_loras_frees_the_modulation_layers(family):
+    build, targets, calls = (
+        (_flux, _LORA_FLUX, _flux_calls(torch.bfloat16))
+        if family == "flux"
+        else (_qwen, _LORA_QWEN, _qwen_calls(torch.bfloat16))
+    )
+    stock, stock_pipe = _int8_with_loras(build, targets)
+    model, pipe = _int8_with_loras(build, targets)
+    full = sum(p.numel() for n, p in model.named_parameters() if "lora" not in n)
+    assert ap.install(model, pipe, offloaded = True)
+    left = sum(p.numel() for n, p in model.named_parameters() if "lora" not in n)
+    assert left < 0.8 * full
+    lora = [n for n, _p in model.named_parameters() if "lora_B" in n]
+    assert lora == [n for n, _p in stock.named_parameters() if "lora_B" in n]
+    before = ap.COUNTS["rows_computed"]
+    for m, p in ((stock, stock_pipe), (model, pipe)):
+        assert D._pin_baked_lora_scales(p, "cpu") == len(lora)
+    seen = []
+    for weights in ({"a": 1.0, "b": 0.5}, {"a": 0.3, "b": 0.0}, {}, {"a": 0.8, "b": 1.2}):
+        for p in (stock_pipe, pipe):
+            assert D._set_pinned_lora_scales(p, weights)
+            D._bypass_zero_baked_loras(p, weights)
+        ref, got = _run(stock, calls), _run(model, calls)
+        assert all(torch.equal(a, b) for a, b in zip(ref, got))
+        seen.append(got[0])
+    assert not any(torch.equal(a, b) for a, b in zip(seen, seen[1:]))
+    assert ap.COUNTS["rows_computed"] - before == 4  # one per step: the rows hold no adapter
+    assert ap.uninstall(model)
+    assert not any(isinstance(m, ap.AdaLNTable) for m in model.modules())
+    assert all(torch.equal(a, b) for a, b in zip(ref, _run(model, calls)))
+
+
+def test_loras_that_keep_the_modulation_layers(monkeypatch):
+    model, pipe = _int8_with_loras(_flux, _LORA_FLUX)
+    assert ap.install(model, pipe, offloaded = True, resident = True) is False
+    assert not any(isinstance(m, ap.AdaLNTable) for m in model.modules())
+    model, pipe = _int8_with_loras(_flux, _LORA_FLUX, quantize = False)
+    assert ap.install(model, pipe, offloaded = True) is False
+    model, pipe = _int8_with_loras(_flux, r".*(to_q|timestep_embedder\.linear_1)")
+    assert ap.install(model, pipe, offloaded = True) is False
+    model, pipe = _int8_with_loras(_flux, _LORA_FLUX)
+    monkeypatch.setenv(ap.LORA_ENV, "0")
+    assert ap.install(model, pipe, offloaded = True) is False
+
+
+def test_the_loader_tells_which_plans_keep_the_denoiser_resident():
+    import ast
+    import inspect
+
+    from core.inference import diffusion_memory as dm
+
+    calls = [
+        n
+        for n in ast.walk(ast.parse(inspect.getsource(D)))
+        if isinstance(n, ast.Call) and ast.unparse(n.func) == "adaln_precompute.install"
+    ]
+    assert len(calls) == 1
+    passed = {k.arg: ast.unparse(k.value) for k in calls[0].keywords}
+    assert passed["resident"] == "plan_keeps_transformer_resident(plan)"
+    target = types.SimpleNamespace(supports_model_cpu_offload = True)
+    for total, resident in ((32607, True), (24564, False), (16303, False)):
+        plan = dm.plan_diffusion_memory(
+            target = target,
+            device_memory = dm.DeviceMemory("cuda", "cuda", "discrete_vram", total - 1000, total),
+            model_dense_mib = 22019,
+            companion_dense_mib = 9536,
+            text_encoder_dense_mib = 9346,
+            runtime_headroom_mib = 8192,
+        )
+        assert plan.offload_policy == dm.OFFLOAD_GROUP
+        assert dm.plan_keeps_transformer_resident(plan) is resident
+
+
+def test_only_a_new_prompt_moves_the_modulation_weights():
+    model, pipe = _int8_with_loras(_flux, _LORA_FLUX)
+    calls = _flux_calls(torch.bfloat16)
+    assert ap.install(model, pipe, offloaded = True)
+    _run(model, calls)
+    passes = ap.COUNTS["weight_passes"]
+    _run(model, calls)
+    assert ap.COUNTS["weight_passes"] == passes
+    _run(model, [{**c, "pooled_projections": c["pooled_projections"] + 1} for c in calls])
+    assert ap.COUNTS["weight_passes"] > passes
+
+
+@pytest.mark.parametrize("loras", [False, True])
+def test_an_install_that_fails_halfway_puts_the_layers_back(monkeypatch, loras):
+    if loras:
+        model, pipe = _int8_with_loras(_flux, _LORA_FLUX)
+    else:
+        model, pipe = _flux().to(torch.bfloat16), _pipe(4)
+    calls = _flux_calls(torch.bfloat16)
+    ref, names = _run(model, calls), [n for n, _m in model.named_modules()]
+    real, left = ap._to_host, [2]
+
+    def full(mod, pin):
+        if not left[0]:
+            raise RuntimeError("not enough memory")
+        left[0] -= 1
+        return real(mod, pin)
+
+    monkeypatch.setattr(ap, "_to_host", full)
+    with pytest.raises(RuntimeError, match = "not enough memory"):
+        ap.install(model, pipe, offloaded = True)
+    assert [n for n, _m in model.named_modules()] == names
+    assert all(torch.equal(a, b) for a, b in zip(ref, _run(model, calls)))
+
+
+def test_lokr_wrappers_on_a_lora_layer_stay_live():
+    from core.inference import diffusion_lora_files as lf
+
+    built = [_int8_with_loras(_flux, _LORA_FLUX) for _ in range(2)]
+    krons = []
+    for model, _p in built:
+        layer = model.transformer_blocks[0].norm1.linear
+        base = layer.get_base_layer()
+        gen = torch.Generator().manual_seed(3)
+        w1 = torch.randn(2, 2, generator = gen)
+        w2 = torch.randn(base.out_features // 2, base.in_features // 2, generator = gen)
+        krons.append(lf.KronAdapter(model, layer, w1, w2, 0.5))
+    (stock, _sp), (model, pipe) = built
+    calls = _flux_calls(torch.bfloat16)
+    assert ap.install(model, pipe, offloaded = True)
+    wrapper = model.transformer_blocks[0].norm1.linear
+    assert isinstance(wrapper.base_layer.base_layer, ap.AdaLNTable)
+    seen = []
+    for strength in (1.0, 0.0, 0.4):
+        for kron in krons:
+            kron.set_weight(strength)
+        ref, got = _run(stock, calls), _run(model, calls)
+        assert all(torch.equal(a, b) for a, b in zip(ref, got))
+        seen.append(got[0])
+    assert not any(torch.equal(a, b) for a, b in zip(seen, seen[1:]))
+
+
+def test_dora_modulation_layers_stay_live():
+    stock, _p = _int8_with_loras(_flux, _LORA_FLUX.replace("to_q|to_k|", ""), dora = True)
+    model, pipe = _int8_with_loras(_flux, _LORA_FLUX.replace("to_q|to_k|", ""), dora = True)
+    calls = _flux_calls(torch.bfloat16)
+    assert ap.install(model, pipe, offloaded = True)
+    assert not isinstance(model.transformer_blocks[0].norm1.linear.base_layer, ap.AdaLNTable)
+    assert isinstance(model.transformer_blocks[0].norm1_context.linear, ap.AdaLNTable)
+    assert all(torch.equal(a, b) for a, b in zip(_run(stock, calls), _run(model, calls)))
+
+
 def test_sequential_cpu_offload_restore_keeps_weights_and_renders():
-    """Sequential CPU offload: a LoRA request restores the modules under accelerate hooks."""
     from accelerate import cpu_offload
     from accelerate.hooks import remove_hook_from_module
 
@@ -568,11 +748,10 @@ def test_precompute_holds_at_most_the_table_budget(monkeypatch):
 
 
 def test_cfg_batch_doubled_call_failure_falls_back_on_its_own_rows(monkeypatch):
-    """The doubled forward raises after arming; the fallback and later calls read their own rows."""
     from core.inference import diffusion_cfg_batch as cb
 
     monkeypatch.setenv(cb.CFG_BATCH_ENV, "force")
-    ref = _flux_cfg_loop(_flux())  # router off, lever off
+    ref = _flux_cfg_loop(_flux())
 
     head = _flux()
     assert ap.install(head, None, requested = ap.MODE_ON)
@@ -602,10 +781,10 @@ def test_cfg_batch_doubled_call_failure_falls_back_on_its_own_rows(monkeypatch):
 
 
 def test_renders_under_inference_mode_like_diffusion_backend(monkeypatch):
-    """Inference-mode renders (no version counter) plain, CFG-batched and no_grad all match stock."""
+    """Inference tensors have no version counter; renders must still match stock."""
     from core.inference import diffusion_cfg_batch as cb
 
-    with torch.inference_mode():  # the pipeline builds its timesteps inside it: inference tensors
+    with torch.inference_mode():
         calls = _flux_calls(torch.bfloat16)
         assert calls[0]["timestep"].is_inference()
         ref = [_flux().to(torch.bfloat16)(**kw)[0].clone() for kw in calls]
@@ -615,9 +794,7 @@ def test_renders_under_inference_mode_like_diffusion_backend(monkeypatch):
     with torch.inference_mode():
         out = [model(**kw)[0].clone() for kw in calls]
     assert all(torch.equal(a, b) for a, b in zip(ref, out))
-    with (
-        torch.no_grad()
-    ):  # a later call outside inference_mode refills the same row buffer in place
+    with torch.no_grad():
         plain_calls = _flux_calls(torch.bfloat16)
         again = [model(**kw)[0].clone() for kw in plain_calls]
     assert all(torch.equal(a, b) for a, b in zip(ref, again))
@@ -676,7 +853,7 @@ def test_layerwise_cast_modulation_layers_stay_live():
 
 
 def test_hook_bound_clone_would_read_the_host_original():
-    """Why: the clone of a hook-bound Linear keeps the original's bound ``forward``, so its own weights are ignored."""
+    """The clone keeps the original's bound forward, so its own weights are ignored."""
     from diffusers.hooks import apply_layerwise_casting
 
     lin = torch.nn.Linear(8, 4)
@@ -722,7 +899,6 @@ def test_streamed_restore_without_moduleGroup_to_cpu(tmp_path, monkeypatch):
 
 
 def test_modulation_weights_pin_through_the_packed_arena(monkeypatch):
-    """Every weight moved to host goes through one PinnedArena (per-tensor pins round up)."""
     from core.inference import diffusion_pinned_arena as arena_mod
 
     seen = []
@@ -755,16 +931,12 @@ def test_modulation_weights_pin_through_the_packed_arena(monkeypatch):
 
 
 def test_multigpu_batch_split_arms_each_half(monkeypatch):
-    """A distilled batch of 2 on a multi-GPU router splits along the batch: the source half runs past
-    ``model.__call__``, after the pre-hook armed the full batch, so it must arm its own half's rows (and so must the
-    source-side retry of the second half and the whole-batch fallback)."""
+    """The source half skips module.__call__, so it must arm its own half's rows."""
     from core.inference import diffusion_multigpu as mg
 
     monkeypatch.delenv("UNSLOTH_DIFFUSION_MULTIGPU_ALL", raising = False)
     calls = _flux_calls(torch.float32, batch = 2, steps = 4)
-    for (
-        kw
-    ) in calls:  # a new latent each step, as a sampler makes: one call per step, no guidance pair
+    for kw in calls:
         kw["hidden_states"] = kw["hidden_states"].clone()
     ref = _run(_flux(), calls)
     model = _flux()
@@ -782,7 +954,6 @@ def test_multigpu_batch_split_arms_each_half(monkeypatch):
     for a, b in zip(ref, out):
         torch.testing.assert_close(a, b, rtol = 1e-5, atol = 1e-6)
 
-    # the replica refuses: the second half retries on the source, with its own rows
     monkeypatch.setattr(router, "run_pair", lambda primary_call, a, k, **kw: (primary_call(), None))
     with torch.no_grad():
         again = [model(**kw)[0].clone() for kw in calls]
@@ -791,7 +962,6 @@ def test_multigpu_batch_split_arms_each_half(monkeypatch):
 
 
 def test_host_move_keeps_gguf_parameters_and_their_quant_type():
-    """An arena-pinned GGUF weight stays a GGUFParameter with its quant_type."""
     utils = pytest.importorskip("diffusers.quantizers.gguf.utils")
 
     def arena_like(t):
@@ -812,11 +982,11 @@ def test_host_move_keeps_gguf_parameters_and_their_quant_type():
     )
     clone = ap._device_clone(lin, torch.device("cpu"))
     assert getattr(clone.weight, "quant_type", None) == 8
-    assert type(lin.bias) is torch.nn.Parameter  # plain parameters keep the plain wrapper
+    assert type(lin.bias) is torch.nn.Parameter
 
 
 def test_cross_device_rows_do_not_recompile_a_fullgraph_block():
-    # The counter read is a Dynamo value guard: counted under compile, every call recompiles until the limit.
+    # Under compile the counter read becomes a Dynamo guard; each call would recompile.
     stand = ap.AdaLNTable(torch.nn.Linear(4, 6), "transformer_blocks.0.norm1.linear", "silu")
     stand.unsloth_adaln_cur = torch.randn(1, 6)
     compiled = torch.compile(stand, backend = "eager", fullgraph = True)
@@ -827,7 +997,6 @@ def test_cross_device_rows_do_not_recompile_a_fullgraph_block():
 
 
 def _gguf_q8(model, match):
-    """Swaps matching Linears for the GGUFLinear diffusers' GGUF loader builds from a Q8_0 tensor."""
     gguf = pytest.importorskip("gguf")
     utils = pytest.importorskip("diffusers.quantizers.gguf.utils")
     dtype = next(model.parameters()).dtype
@@ -853,7 +1022,6 @@ def _gguf_q8(model, match):
 
 
 def _gguf_qwen_edit(dtype = torch.float32):
-    """Qwen-Image-Edit-2511's layout: zero_cond_t, GGUF time embedder and per-block modulation."""
     model = _qwen(zero_cond_t = True).to(dtype)
     return _gguf_q8(model, lambda n: "time_text_embed" in n or "_mod." in n).requires_grad_(False)
 
@@ -878,7 +1046,7 @@ def test_gguf_time_embedder_gets_a_host_copy():
 
 
 def test_fallback_restore_joins_the_top_level_host_map():
-    """Studio's pinned / no-copy-back top-level group onloads only its host map: a restored norm_out must join it."""
+    """The top-level group onloads only its host map, so a restored norm_out must join it."""
     from diffusers.hooks import group_offloading as go
 
     from core.inference.diffusion_memory import TOP_GROUP_HOST_ATTR
@@ -899,7 +1067,7 @@ def test_fallback_restore_joins_the_top_level_host_map():
 
 
 def test_host_copy_runs_on_its_own_weights():
-    """A deep copy: an instance-bound forward (MethodType patch) is rebound to the copy, never the live module."""
+    """Deep copy: an instance-bound forward is rebound to the copy, not the live module."""
     model = _gguf_qwen_edit()
     lin = model.time_text_embed.timestep_embedder.linear_2
     lin.forward = types.MethodType(type(lin).forward, lin)
@@ -911,7 +1079,6 @@ def test_host_copy_runs_on_its_own_weights():
 
 @pytest.mark.parametrize("guidance", [True, False])
 def test_gguf_flux_time_embedder_gets_a_host_copy(guidance):
-    """FLUX.1 GGUF (dev and schnell embedders): same deepcopy failure, same host copy."""
     model = _gguf_q8(
         _flux(guidance = guidance), lambda n: "timestep_embedder" in n or "guidance_embedder" in n
     )
@@ -922,15 +1089,13 @@ def test_gguf_flux_time_embedder_gets_a_host_copy(guidance):
     assert all(torch.equal(a, b) for a, b in zip(ref, _run(model, calls)))
 
 
-# CUDA only: the failure is a CPU weight meeting a CUDA activation after an offload onload
+# Reproduces a CPU weight meeting a CUDA activation after an offload onload.
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
 @pytest.mark.parametrize("policy", ["streaming", "group"])
 @pytest.mark.parametrize("top", ["pinned", "pageable"])
 @pytest.mark.parametrize("fallback", [False, True])
 def test_gguf_qwen_edit_streamed_render_matches_stock(monkeypatch, policy, top, fallback):
-    """Issue 18759: GGUF Qwen-Image-Edit placed by Studio's streaming / group offload, top-level group pinned or
-    pageable with the copy-back skipped, rendered every step (precompute on, and after a fallback) bit-identical
-    to the stock model."""
+    """Issue 18759: offloaded GGUF Qwen-Image-Edit must match stock, even after a fallback."""
     from diffusers.hooks import group_offloading as go
 
     from core.inference import diffusion_memory as dm
@@ -980,7 +1145,7 @@ def test_gguf_qwen_edit_streamed_render_matches_stock(monkeypatch, policy, top, 
 
 @pytest.mark.parametrize("mid_capture", [False, True])
 def test_uninstall_drops_recorded_graphs_before_their_buffers(mid_capture):
-    """Uninstall resets the pipe's graphs before freeing the buffers they read, deferred past an active capture."""
+    """Reset the pipe's graphs before freeing the buffers they read; defer past a capture."""
     import gc
     import weakref
 
@@ -1011,7 +1176,7 @@ def test_uninstall_drops_recorded_graphs_before_their_buffers(mid_capture):
     try:
         assert ap.uninstall(model, reason = "unsupported call: test")
         if mid_capture:
-            assert seen == []  # nothing dropped while the recording runs
+            assert seen == []
             gc.collect()
             assert all(r() is not None for r in bufs)
     finally:
@@ -1033,7 +1198,7 @@ def _layout_refs(model):
 
 @pytest.mark.parametrize("via_hook", [False, True])
 def test_uninstall_from_a_workflow_pipe_resets_the_owner_graphs(via_hook):
-    """A workflow pipe sharing the denoiser lacks the handles; uninstall must still reset the model's graph."""
+    """A workflow pipe sharing the denoiser lacks the handles; reset the model's graph anyway."""
     import gc
     import types
     from unittest.mock import patch
@@ -1071,7 +1236,7 @@ def test_uninstall_from_a_workflow_pipe_resets_the_owner_graphs(via_hook):
 
 
 def test_standalone_install_keeps_no_buffers_after_uninstall():
-    """``install(model)`` without a pipe: nothing graphs the model, so uninstall frees the layouts at once."""
+    """Without a pipe nothing graphs the model, so uninstall frees layouts at once."""
     import gc
 
     model = _flux()
@@ -1124,7 +1289,7 @@ def _bnb(model, match, kind):
             weight = child.weight.detach().clone()
             if kind == "nf4":
                 lin = bnb.nn.Linear4bit(*shape, compute_dtype = dtype, quant_type = "nf4")
-                # like diffusers' loader, no ``module``: bitsandbytes cannot recover a lost quant_state from the layer
+                # Like diffusers' loader (no module): bitsandbytes cannot recover a lost quant_state.
                 lin.weight = bnb.nn.Params4bit(weight, quant_type = "nf4")
             else:
                 lin = bnb.nn.Linear8bitLt(*shape, has_fp16_weights = False)
@@ -1157,7 +1322,7 @@ def _bnb_case(family, parts, kind):
     "parts", [_MODULATION, ("time_text_embed",)], ids = ["modulation", "embedder"]
 )
 def test_bnb_4bit_layers_keep_their_quant_state(family, parts):
-    """Issue 24790: the per-request copy of an NF4 layer lost its quant_state, so every offloaded render failed."""
+    """Issue 24790: per-request copies of NF4 layers must keep quant_state."""
     model, calls = _bnb_case(family, parts, "nf4")
     ref = _run(model, calls)
     assert ap.install(model, _pipe(len(calls)), offloaded = True)
@@ -1229,4 +1394,4 @@ def test_bnb_whole_model_offload_matches_stock(family, kind):
     _stock, ref = render(False)
     model, out = render(True)
     assert all(torch.equal(a, b) for a, b in zip(ref, out))
-    assert ap.installed(model) is (kind == "nf4")  # int8 embedder: the stock modules are restored
+    assert ap.installed(model) is (kind == "nf4")

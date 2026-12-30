@@ -1,5 +1,4 @@
-"""Grouped local experts under expert parallel (transformers 4.x ModuleList experts with LoRA on every projection):
-the packed gate/up output is dead before the down GEMM, and the result matches the per-expert loop."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import types
 import weakref
@@ -78,7 +77,7 @@ def test_grouped_locals_release_packed_gate_up_before_down(monkeypatch):
     assert y is not None, getattr(shard, "grouped_declined", None)
     assert alive_at_down == [False], alive_at_down
     y.float().sum().backward()
-    # The per-expert loop on the same rows (bf16 rounding differs, so a tolerance).
+    # bf16 rounding differs from the per-expert loop, hence a tolerance.
     ref = torch.zeros_like(y)
     for e, c in enumerate(counts):
         if c:

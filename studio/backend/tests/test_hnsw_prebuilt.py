@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""studio/install_hnsw_prebuilt.py: hash-pinned install, probe / marker / lock, in-place debug stripping,
-and one real install of the pinned pair for this interpreter."""
-
 import importlib.util
 import json
 import os
@@ -376,8 +373,7 @@ def test_the_pinned_pair_installs_slims_and_runs_on_this_interpreter(tmp_path):
 
 
 def _elf(tail_segment: bool) -> bytes:
-    """A tiny ELF64 shaped like the PyPI builds: code, then DWARF, then (as patchelf leaves them)
-    another loaded segment and the symbol / string tables, section headers last."""
+    """Tiny ELF64 like the PyPI builds: code, DWARF, then segments and tables patchelf appends."""
     import struct
 
     align, debug = 0x1000, 3 * 0x1000 + 123

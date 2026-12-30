@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""UNSLOTH_STUDIO_STREAM_SCAN_FAST: the streaming strips keep three non-call trigger literals on the incremental
-scan (``#include <functional>``, a ``call: dict`` annotation, an orphan ``</param>``). Every prefix must match the
-old literal search (the kill switch) and the full strip, and the kill switch must restore the old path."""
+"""UNSLOTH_STUDIO_STREAM_SCAN_FAST off must restore the old literal search."""
 
 import os
 import random

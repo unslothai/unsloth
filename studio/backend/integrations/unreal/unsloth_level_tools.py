@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Runs inside the Unreal Editor, not in Studio: Studio copies this file into a project's
-Content/Python. Epic's Unreal MCP toolsets can build a whole scene but cannot save the level, so
-on a headless editor (no Ctrl+S) everything an agent built is lost when the editor stops. This adds
-an MCP toolset, unsloth_level_tools.LevelSaveTools, through Epic's own toolset registry."""
+"""Runs inside the Unreal Editor: Epic's MCP tools cannot save a level."""
 
 import unreal
 
@@ -19,32 +16,27 @@ def _current_level_path() -> str:
 
 @unreal.uclass()
 class LevelSaveTools(unreal.ToolsetDefinition):
-    """Saves the level open in the editor, including a never-saved (Untitled, /Temp/...) level, and
-    every other unsaved asset. Call save_current_level_as once for a new level, then save_current_level.
-    Save before starting Play In Editor: PIE on a never-saved World Partition level (the default Open
-    World template) can crash the editor (UE 5.8 'Levels mismatch' assertion), losing everything unsaved."""
+    """Saves the open level and other unsaved assets. StartPIE can crash on a never-saved level."""
 
     @toolset_registry.tool_call
     @staticmethod
     def get_current_level_path() -> str:
-        """Returns the package path of the open level; '/Temp/...' means it has never been saved.
+        """Path of the open level.
 
         Returns:
-            The level package path, e.g. '/Game/Maps/MyLevel' or '/Temp/Untitled_1'.
-        """
+            '/Temp/...' when never saved."""
         return _current_level_path()
 
     @toolset_registry.tool_call
     @staticmethod
     def save_current_level_as(level_path: str) -> str:
-        """Saves the open level, with all its actors, as a new level asset and switches to it.
+        """Saves the open level as a new asset.
 
         Args:
-            level_path: Asset path under /Game, e.g. '/Game/Maps/NeonCity'. Must not already exist.
+            level_path: New path, e.g. '/Game/Maps/City'.
 
         Returns:
-            The saved level path.
-        """
+            The saved path."""
         level_path = level_path.strip().rstrip("/")
         if not level_path.startswith("/Game/"):
             raise RuntimeError(f"{level_path!r}: level_path must start with /Game/")
@@ -57,7 +49,6 @@ class LevelSaveTools(unreal.ToolsetDefinition):
         if not unreal.EditorLoadingAndSavingUtils.save_map(world, level_path):
             raise RuntimeError(f"Saving the level as {level_path!r} failed; see the editor log")
         if _current_level_path() != level_path:
-            # SaveWorld copies the level; the editor keeps the original: load the saved copy.
             unreal.get_editor_subsystem(unreal.LevelEditorSubsystem).load_level(level_path)
         if _current_level_path() != level_path:
             raise RuntimeError(
@@ -72,12 +63,10 @@ class LevelSaveTools(unreal.ToolsetDefinition):
     @toolset_registry.tool_call
     @staticmethod
     def save_current_level() -> str:
-        """Saves the open level and every other unsaved asset. A never-saved level needs
-        save_current_level_as first.
+        """Saves a level that has a path.
 
         Returns:
-            The saved level path.
-        """
+            The saved path."""
         path = _current_level_path()
         if path.startswith("/Temp/"):
             raise RuntimeError("This level has never been saved; call save_current_level_as first")
@@ -91,7 +80,7 @@ _tick_handle = None
 
 
 def register_when_ready() -> None:
-    """init_unreal.py order across plugins is not guaranteed, so retry on tick until the registry is up."""
+    """Retries until the registry is up."""
     global _tick_handle
     if _registration.register():
         unreal.log("Unsloth: registered unsloth_level_tools.LevelSaveTools")

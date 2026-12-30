@@ -5,7 +5,9 @@
 
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import Field
+
+from utils.lazy_model import BaseModel
 
 
 class Token(BaseModel):

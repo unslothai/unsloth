@@ -164,22 +164,27 @@ function logInventorySourceFailure(
   console.warn(`Inventory source "${source}" failed to refresh:`, error);
 }
 
+/** Model rows land only once the hidden-model matchers have, as readers filter with them. */
 async function runSourceFetch<K extends DeviceInventorySource>(
   source: K,
   hfToken?: string | null,
 ): Promise<InventorySourceFetchResult<K>> {
   switch (source) {
     case "cachedGguf": {
-      await ensureHiddenModelMatchers();
-      const result = await fetchCachedGgufInventory(hfToken);
+      const [result] = await Promise.all([
+        fetchCachedGgufInventory(hfToken),
+        ensureHiddenModelMatchers(),
+      ]);
       return {
         rows: result.cached as DeviceInventoryRows[K],
         scanConfirmed: result.scan_confirmed !== false,
       };
     }
     case "cachedModels": {
-      await ensureHiddenModelMatchers();
-      const result = await fetchCachedModelsInventory(hfToken);
+      const [result] = await Promise.all([
+        fetchCachedModelsInventory(hfToken),
+        ensureHiddenModelMatchers(),
+      ]);
       return {
         rows: result.cached as DeviceInventoryRows[K],
         scanConfirmed: result.scan_confirmed !== false,
@@ -191,9 +196,12 @@ async function runSourceFetch<K extends DeviceInventorySource>(
         scanConfirmed: true,
       };
     case "localModels": {
-      await ensureHiddenModelMatchers();
+      const [result] = await Promise.all([
+        listLocalModels(),
+        ensureHiddenModelMatchers(),
+      ]);
       return {
-        rows: (await listLocalModels()).models as DeviceInventoryRows[K],
+        rows: result.models as DeviceInventoryRows[K],
         scanConfirmed: true,
       };
     }

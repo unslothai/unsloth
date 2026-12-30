@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Two log lines that named the wrong thing: the MTP reserve naming parameters it
-is not a function of, and an unload event for a backend that held no model."""
-
 import os
 import sys
 

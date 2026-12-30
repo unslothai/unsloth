@@ -6,9 +6,7 @@ import test from "node:test";
 
 import { readSrcAsync } from "./helpers/kit.ts";
 
-// thread.isEmpty is false while a thread loads, so a dock gated on `!thread.isEmpty` mounted a
-// composer at the bottom of a new chat and unmounted it ~100-200ms later for the welcome screen's.
-// A menu opened on the first composer closed with it (the WebKit permission-pill flake in CI).
+// thread.isEmpty is false while loading.
 test("a loading new chat does not mount the docked composer ahead of the welcome one", async () => {
   const thread = await readSrcAsync("components/assistant-ui/thread.tsx");
 

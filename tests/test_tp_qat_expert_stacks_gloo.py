@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Full-finetuning QAT on fused MoE expert stacks under tensor parallel (gloo CPU, 2 ranks) matches one process."""
-
 import multiprocessing
 import os
 
@@ -86,7 +84,7 @@ def _case(rank, world):
         n for n, p in model.named_parameters() if ".experts." in n and tpn._is_dtensor(p)
     )
     out["tp"] = _grads(model, ids)
-    # save_pretrained_torchao under TP: rank 0 alone bakes the stacks; it must keep training like the other ranks.
+    # Rank 0 alone bakes the stacks on export; it must keep training like the other ranks.
     trp = load_models_module("tp_replica")
     trp.tp_collective(
         model, "save_pretrained_torchao", lambda: qes.bake_trainable_expert_stacks(model)

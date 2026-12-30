@@ -1,17 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""Transformers 4.x remote code (Kimi-K3) against the transformers 5 model API, offline on CPU."""
 
 import inspect
 import linecache
@@ -108,7 +96,6 @@ def test_an_untied_remote_model_keeps_its_own_head():
 
 
 def test_native_classes_are_left_alone():
-    """Only `transformers_modules` classes get the tie_weights wrapper or the mapping."""
     from transformers import LlamaConfig, LlamaForCausalLM
 
     cfg = LlamaConfig(

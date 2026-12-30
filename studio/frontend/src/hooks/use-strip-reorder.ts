@@ -2,30 +2,41 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type React from "react";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
 export interface StripDropCue {
   id: string;
   edge: "before" | "after";
 }
 
-// Custom type so other drop targets do not read the drag as a file or link.
+// Custom type: drop targets see no file or link.
 export const GALLERY_ITEM_DRAG_TYPE = "application/x-unsloth-gallery-item";
 
-/** Ignore events from portalled menus or dialogs inside the tile. */
+/** Skips portalled menu and dialog events */
 function fromTile(event: React.SyntheticEvent<HTMLElement>): boolean {
   return event.currentTarget.contains(event.target as Node);
 }
 
-/** Tiles carry `data-reorder-id` in display order; a drop reports the id it now follows
- * (null = front). Alt + arrows move the focused tile one slot. */
+/** Tiles need `data-reorder-id` in display order; a null afterId means front. */
 export function useStripReorder(
   onMove: (id: string, afterId: string | null) => void,
-  { axis = "x" }: { axis?: "x" | "y" } = {},
+  {
+    axis = "x",
+    dragData = (id) => id,
+  }: {
+    axis?: "x" | "y";
+    /** What an image drop target reads as the dragged item's id. */
+    dragData?: (id: string) => string;
+  } = {},
 ) {
   const vertical = axis === "y";
   const backKey = vertical ? "ArrowUp" : "ArrowLeft";
   const forwardKey = vertical ? "ArrowDown" : "ArrowRight";
+  // A memoized tile may hold stale props.
+  const latestMove = useRef(onMove);
+  useLayoutEffect(() => {
+    latestMove.current = onMove;
+  }, [onMove]);
   const dragIdRef = useRef<string | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [cue, setCue] = useState<StripDropCue | null>(null);
@@ -62,7 +73,7 @@ export function useStripReorder(
 
   const stripProps = {
     onDragOver: (event: React.DragEvent<HTMLElement>) => {
-      if (!dragIdRef.current) return;
+      if (!dragIdRef.current || !event.dataTransfer.types.includes(GALLERY_ITEM_DRAG_TYPE)) return;
       event.preventDefault();
       event.dataTransfer.dropEffect = "move";
       const next = resolve(event.currentTarget, vertical ? event.clientY : event.clientX)?.cue ?? null;
@@ -77,7 +88,7 @@ export function useStripReorder(
     },
     onDrop: (event: React.DragEvent<HTMLElement>) => {
       const dragged = dragIdRef.current;
-      if (!dragged) return;
+      if (!dragged || !event.dataTransfer.types.includes(GALLERY_ITEM_DRAG_TYPE)) return;
       event.preventDefault();
       const drop = resolve(event.currentTarget, vertical ? event.clientY : event.clientX);
       end();
@@ -94,7 +105,8 @@ export function useStripReorder(
         dragIdRef.current = id;
         setDraggingId(id);
         event.dataTransfer.effectAllowed = "copyMove";
-        event.dataTransfer.setData(GALLERY_ITEM_DRAG_TYPE, id);
+        const source = (event.target as HTMLElement).dataset.dragId ?? id;
+        event.dataTransfer.setData(GALLERY_ITEM_DRAG_TYPE, dragData(source));
       },
       onDragEnd: end,
       onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {
@@ -113,9 +125,9 @@ export function useStripReorder(
         const from = order.indexOf(id);
         event.preventDefault();
         if (event.key === backKey && from > 0) {
-          onMove(id, from > 1 ? order[from - 2] : null);
+          latestMove.current(id, from > 1 ? order[from - 2] : null);
         } else if (event.key === forwardKey && from >= 0 && from < order.length - 1) {
-          onMove(id, order[from + 1]);
+          latestMove.current(id, order[from + 1]);
         }
       },
     };

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Colocated vLLM + IS correction requests untruncated rollout logprobs; otherwise off."""
-
 from __future__ import annotations
 
 import ast

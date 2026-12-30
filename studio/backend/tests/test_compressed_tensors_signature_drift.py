@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Drift guard reads the route's signatures via ast, so it runs with only transformers installed."""
-
 from __future__ import annotations
 
 import ast
@@ -16,11 +14,7 @@ _ROUTE = Path(__file__).resolve().parent.parent / "routes" / "inference.py"
 
 
 def _route_pieces():
-    """`_MISSING_COMPRESSED_TENSORS_SIGNATURES` and `_diagnosis_text`, without importing.
-
-    Lifting them out with `ast` is what lets this run beside a transformers the backend
-    environment cannot hold.
-    """
+    """ast lifting lets this run beside a transformers the backend env can't hold."""
     tree = ast.parse(_ROUTE.read_text(encoding = "utf-8"))
     literals = {}
     diagnosis = None
@@ -52,7 +46,6 @@ def _matches(message: str) -> bool:
 
 
 def _refusals_from_installed_transformers():
-    """The two refusals are taken from the installed transformers, so they are real strings, not copies."""
     pytest.importorskip("transformers")
     from transformers.quantizers import quantizer_compressed_tensors as quantizer_module
     from transformers.utils import quantization_config as config_module
@@ -73,7 +66,6 @@ def _refusals_from_installed_transformers():
 
 
 def test_the_installed_transformers_refusals_are_both_recognised():
-    """The drift guard proper, runnable against any transformers on any host."""
     import transformers
     for site, message in _refusals_from_installed_transformers().items():
         assert "pip install" in message, (site, message)
@@ -85,7 +77,6 @@ def test_the_installed_transformers_refusals_are_both_recognised():
 
 
 def test_no_signature_pins_a_version_number():
-    """The version token is what moved in 5.10, so no signature may contain one."""
     signatures, _ = _route_pieces()
     assert signatures
     for signature in signatures:
@@ -94,7 +85,6 @@ def test_no_signature_pins_a_version_number():
 
 
 def test_no_other_quantizer_family_is_claimed():
-    """No other quantizer's missing-library message may match; the module count is asserted."""
     pytest.importorskip("transformers")
     import transformers.quantizers as quantizers_package
 
@@ -118,7 +108,7 @@ def test_no_other_quantizer_family_is_claimed():
 
 
 def test_this_guard_needs_no_studio_backend_dependency():
-    """The guard must not import fastapi or the route module, which would pull in the <5.5 pin."""
+    """Importing fastapi or the route pulls in the transformers <5.5 pin."""
     tree = ast.parse(Path(__file__).read_text(encoding = "utf-8"))
     imported = set()
     for node in ast.walk(tree):
@@ -131,7 +121,6 @@ def test_this_guard_needs_no_studio_backend_dependency():
 
 
 def test_a_workflow_that_installs_a_modern_transformers_actually_collects_this_file():
-    """The guard must be collected by a workflow that installs modern transformers, or it never runs."""
     workflow = (
         Path(__file__).resolve().parents[3] / ".github" / "workflows" / "consolidated-tests-ci.yml"
     )
@@ -139,7 +128,7 @@ def test_a_workflow_that_installs_a_modern_transformers_actually_collects_this_f
     assert (
         "studio/backend/tests/test_compressed_tensors_signature_drift.py" in text
     ), "the modern-transformers matrix does not collect this file"
-    # Any 5.x floor counts, capped with < or <=: the latest leg's ceiling moves as releases are vetted.
+    # Any 5.x floor counts, since the latest leg's ceiling moves.
     assert re.search(
         r'transformers_spec: "transformers>=5(?:,<=?[0-9.]+)?"', text
     ), "no consolidated matrix leg installs transformers 5.x"

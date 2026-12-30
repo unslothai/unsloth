@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A tokenizer kept on a tensor parallel model saves once per world (rank 0 writes, the others wait), but only
-when every rank saves to the same place: a rank saving to its own directory, or after a save rank 0 made alone
-(`if rank == 0: tokenizer.save_pretrained(...)`), still ends with complete files of its own."""
-
 import multiprocessing
 import os
 
@@ -67,18 +63,15 @@ def _case(rank, world, tmp):
             if ".unsloth_tp_rank" in d
         )
 
-    # 1. one shared directory, every rank at once: complete files on every rank when it returns
     shared = os.path.join(tmp, "shared")
     out["shared_err"] = _raised(lambda: tok.save_pretrained(shared))
     out["shared_on_return"] = os.path.isfile(os.path.join(shared, "tokenizer_config.json"))
     out["shared_writers"] = list(writers)
     dist.barrier()
-    # 2. every rank its own directory: every directory written
     own = os.path.join(tmp, f"own_{rank}")
     out["own_err"] = _raised(lambda: tok.save_pretrained(own))
     out["own_on_return"] = os.path.isfile(os.path.join(own, "tokenizer_config.json"))
     dist.barrier()
-    # 3. rank 0 saves alone, then every rank saves new state to the SAME directory
     same = os.path.join(tmp, "same")
     tok.model_max_length = 111
     if rank == 0:
@@ -142,18 +135,16 @@ def test_tp2_kept_tokenizer_saves_complete_files_on_every_rank():
             assert res.get(key) is None, (rank, key, res.get(key))
         assert res["after_on_return"] == 222 and res["after_final"] == 222, (rank, res)
         assert res["shared_on_return"], (rank, res)
-        assert res["own_on_return"], (rank, res)  # its own directory, written
+        assert res["own_on_return"], (rank, res)
         assert res["shared_writers"] == [
             rank
         ], res  # its own private copy, moved in with os.replace
         paths = [p for p in res["after_return"] if str(p).endswith("tokenizer_config.json")]
         assert paths and os.path.basename(os.path.dirname(paths[0])) == "same", res["after_return"]
-        assert res["leftovers"] == [], res["leftovers"]  # private directories removed
+        assert res["leftovers"] == [], res["leftovers"]
 
 
 class _PicklableProcessor:
-    """A processor stand-in with its own save_pretrained (mark_world_save wraps it)."""
-
     def __init__(self):
         self.saved = []
 
@@ -173,6 +164,5 @@ def test_marked_processor_stays_picklable(tmp_path):
     clone = pickle.loads(pickle.dumps(processor))
     assert clone.save_pretrained.__name__ == "save_pretrained"
     assert clone.save_pretrained(str(tmp_path)) == (str(tmp_path),)
-    # Outside torch.distributed the wrapped save still writes through the object's own save.
     assert processor.save_pretrained(str(tmp_path / "out"))
     assert processor.saved

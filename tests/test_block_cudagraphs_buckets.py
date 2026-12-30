@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Block CUDA graph length buckets: padded training micro batches are right-padded to a few bucket
-lengths while graphs may engage, auto mode keeps probing across those bucket shapes, and the padding
-changes neither the loss nor the gradients. CPU only (timing and devices stubbed)."""
-
 import importlib.util
 import os
 import sys

@@ -10,7 +10,7 @@ import {
 } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
 
-/** desktop reloads blob: URLs because the page CSP blocks fetch() and the native save dialog needs bytes. */
+/** CSP blocks fetch() of blob: URLs on desktop. */
 export async function saveAudio(
   filename: string,
   url: string | null,

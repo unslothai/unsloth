@@ -63,6 +63,7 @@ def test_libllama_mapped_once_across_kv_fallback_and_vk_gdn_pending(tmp_path):
     (tmp_path / "libggml-vulkan.so").write_bytes(
         b"x\0GGML_VK_HC_DOWN_SILU\0GGML_VK_QK_RMS_PAIR\0"
         b"GGML_VK_GDN_BETA_GATE\0GGML_VK_HC_POST_NORM\0GGML_VK_GDN_PENDING\0"
+        b"GGML_VK_KERNEL_CACHE_DIR\0"
     )
     card = dict(
         index = 0,
@@ -85,7 +86,10 @@ def test_libllama_mapped_once_across_kv_fallback_and_vk_gdn_pending(tmp_path):
     bs.map_counts.clear()
     assert lc._kv_host_fallback_available(str(server), {}) is True
     assert lc._llama_lib_has_qsa_kv_rows(tmp_path, {}) is True
-    out = lc._vk_pin_env(cmd, {}, lib_dir = tmp_path, devices = (card,))
+    folder = lc._vulkan_kernel_cache_dir({}, str(server))
+    assert folder is not None
+    env = {lc._VULKAN_KERNEL_CACHE_DIR_ENV: folder}
+    out = lc._vk_pin_env(cmd, env, lib_dir = tmp_path, devices = (card,))
     assert out is not None and out.get("GGML_VK_GDN_PENDING") == "1"
     assert all(count == 1 for count in bs.map_counts.values()), bs.map_counts
 

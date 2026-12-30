@@ -161,8 +161,7 @@ function DayHeatmap({
           ),
         )}
       </div>
-      {/* Same columns as the squares, so a month sits under the week its 1st falls in. One that
-          starts in the last weeks ends flush with the grid instead of adding columns past it. */}
+      {/* Same columns as the squares to align months with weeks; a late month ends flush with the grid. */}
       <div
         className="grid text-ui-11 text-muted-foreground"
         style={{ gridTemplateColumns: columnTemplate, columnGap: CELL_GAP }}

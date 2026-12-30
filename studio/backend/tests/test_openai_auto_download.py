@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Opt-in /v1 GGUF auto-download: off runs nothing; a non-repo name still uses the resident model."""
-
 import asyncio
 import time
 
@@ -68,7 +66,7 @@ def _clean_slot():
     auto_dl.reset_for_tests()
     with llama_keepwarm._lock:
         llama_keepwarm._admitted_inference = 0
-    # The hook warms the index in the background; drop it so a scan never leaks between tests.
+    # The hook warms the index in the background; invalidate so no scan leaks between tests.
     local_model_resolver.invalidate_index()
     yield
     auto_dl.reset_for_tests()
@@ -88,7 +86,7 @@ def _gated_error():
 
 
 def _hub_error(error_type, status_code: int, message: str):
-    """Hub 1.x makes response keyword-only, so build positionally and fall back; attach a response."""
+    """Hub 1.x makes `response` keyword-only, so build positionally and fall back."""
     try:
         exc = error_type(message)
     except TypeError:
@@ -110,15 +108,12 @@ def _hub_error(error_type, status_code: int, message: str):
 
 
 def test_the_hub_error_helper_carries_a_status_on_both_majors():
-    # CI and local hub versions accept different constructor shapes; the helper must handle both.
     from hub.utils.hf_errors import hf_error_status
 
     class _Legacy(Exception):
         """0.x: response is optional and unset when built positionally."""
 
     class _Modern(Exception):
-        """1.x: response is required and keyword-only."""
-
         def __init__(self, message, *, response):
             super().__init__(message)
             self.response = response
@@ -129,7 +124,6 @@ def test_the_hub_error_helper_carries_a_status_on_both_majors():
 
 @pytest.fixture
 def hub(monkeypatch):
-    """Wire the whole remote surface to fakes and record what was dispatched."""
     import huggingface_hub
 
     state = {
@@ -271,7 +265,6 @@ def test_looks_like_gguf_hub_repo_id(repo_id, expected):
 
 
 def test_a_mistyped_gguf_repo_is_refused_while_another_model_is_loaded(monkeypatch):
-    # A mistyped GGUF catalog id must 404, not be answered by the resident model.
     loaded = _Loaded("unsloth/A-GGUF", "UD-Q4_K_XL")
     with pytest.raises(HTTPException) as excinfo:
         _reject("unsloth/typo-vision-GGUF", loaded, monkeypatch)
@@ -292,7 +285,6 @@ def test_looks_like_quant_separates_quants_from_foreign_tags():
     assert auto_dl.looks_like_quant("q4_k_m")
     assert auto_dl.looks_like_quant("F16")
     assert auto_dl.looks_like_quant("minimax_h3_ref2va_pruned-Q6_K")
-    # Ollama-style tags are not quants and must not read as a GGUF reference.
     assert not auto_dl.looks_like_quant("latest")
     assert not auto_dl.looks_like_quant("8b")
     assert not auto_dl.looks_like_quant("8b-instruct-q4_0")
@@ -304,7 +296,6 @@ def test_match_variant_is_case_insensitive_and_exact():
     variants = {"UD-Q4_K_XL": 1, "Q8_0": 2}
     assert auto_dl._match_variant("ud-q4_k_xl", variants) == "UD-Q4_K_XL"
     assert auto_dl._match_variant("Q5_K_M", variants) is None
-    # A bare id picks a real local label, never invents one.
     assert auto_dl._match_variant(None, variants) in variants
 
 
@@ -344,7 +335,6 @@ def test_missing_quant_lists_the_real_ones(hub):
 
 def test_missing_repo_is_404_without_confirming_existence(hub):
     hub["raise"] = _hub_error(_repo_not_found_error(), 404, "nope")
-    # An explicit quant is a deliberate GGUF reference, so a miss is answered.
     refusal = _run("unsloth/not-real:UD-Q4_K_XL")
     assert refusal.status == 404 and refusal.code == "model_not_found"
     assert "not accessible" in refusal.message
@@ -376,7 +366,6 @@ def test_a_foreign_id_is_probed_once_then_cached(hub):
     hub["raise"] = _hub_error(_repo_not_found_error(), 404, "nope")
     assert _run("anthropic/claude-3.5-sonnet") is None
     assert hub["probes"] == 1
-    # Every later request would otherwise pay another Hub round trip.
     assert _run("anthropic/claude-3.5-sonnet") is None
     assert hub["probes"] == 1
 
@@ -403,7 +392,7 @@ def test_the_cache_is_per_token(hub):
 
 
 def test_the_gated_message_names_the_header_that_actually_works(hub):
-    # Auto-download never uses the server's token, so an Unsloth setting would loop the caller.
+    # Auto-download never uses the server's token.
     hub["info"] = _Info(_gguf_repo_info().siblings, gated = "manual")
     hub["auth_denied"] = True
     refusal = _run("meta-llama/Llama-2-7b-hf")
@@ -463,7 +452,7 @@ def test_remote_code_repo_is_refused(hub):
 
 
 def test_unreadable_config_fails_closed(hub):
-    # _config_has_auto_map returns None when it cannot tell; never assume safe.
+    # _config_has_auto_map returns None when it cannot tell.
     hub["auto_map"] = None
     refusal = _run("someone/unknown-GGUF")
     assert refusal.status == 403 and refusal.code == "remote_code_consent_required"
@@ -502,7 +491,7 @@ def test_repeat_request_reports_progress_without_reprobing(hub, monkeypatch):
 
 
 def test_progress_is_scaled_to_a_percentage(monkeypatch):
-    # The hub service reports a 0-1 fraction; a raw 0.492 would render as "0%".
+    # The hub service reports progress as a 0-1 fraction.
 
     async def _fraction(
         repo_id,
@@ -526,7 +515,6 @@ def test_failed_job_surfaces_once_then_frees_the_slot(hub, monkeypatch):
     monkeypatch.setattr(auto_dl, "_job_state", _errored)
     refusal = _run("unsloth/x-GGUF")
     assert refusal.status == 502 and "disk exploded" in refusal.message
-    # Slot released, so a different model can now start.
     assert _run("unsloth/other-GGUF").code == "model_downloading"
 
 
@@ -536,7 +524,6 @@ def test_hf_token_is_passed_to_the_worker(hub):
 
 
 def test_a_refused_dispatch_is_not_reported_as_downloading(hub):
-    # The hub service can decline without raising (accepted=False), so the caller hears "busy".
     hub["dispatch_result"] = {
         "job_key": "unsloth/x-gguf::ud-q5_k_xl",
         "state": "running",
@@ -573,13 +560,12 @@ def test_an_unknown_state_still_reports_the_download_to_a_retry(hub, monkeypatch
         return "unknown", None
 
     monkeypatch.setattr(auto_dl, "_job_state", _unknown)
-    # Still downloading as far as anyone knows, so the slot stays taken.
     assert _run("unsloth/x-GGUF:UD-Q4_K_XL").code == "model_downloading"
     assert _run("unsloth/other-GGUF").code == "model_download_busy"
 
 
 def test_a_hanging_code_probe_does_not_pin_the_slot(hub, monkeypatch):
-    # Hub calls have no timeout and hold the slot, so a stalled probe must refuse, not admit.
+    # Hub calls have no timeout and hold the slot.
 
     entered, release = threading.Event(), threading.Event()
 
@@ -603,7 +589,6 @@ def test_a_hanging_code_probe_does_not_pin_the_slot(hub, monkeypatch):
     assert entered.is_set()
     assert refusal.status == 403 and refusal.code == "remote_code_consent_required"
     assert waited < 5
-    # The slot was handed back, so the next request is admitted rather than told busy.
     assert auto_dl._active is None
 
 
@@ -665,7 +650,7 @@ def test_a_stale_watcher_cannot_release_a_newer_download(hub, monkeypatch):
 
 
 def test_a_cancelled_admission_does_not_wedge_the_slot(hub):
-    # CancelledError is a BaseException, so an `except Exception` cleanup would wedge the slot.
+    # CancelledError is a BaseException, so `except Exception` cleanup would wedge the slot.
     def _cancel():
         raise asyncio.CancelledError()
 
@@ -746,7 +731,6 @@ def test_hook_uses_the_anthropic_envelope_on_messages(hub):
 
 
 def test_hook_swallows_unexpected_failures(hub, monkeypatch):
-    # A broken download path must not turn a servable request into a 500.
     async def _boom(
         model,
         hf_token = None,
@@ -763,7 +747,6 @@ def _download_rows():
 
 
 def test_a_ui_session_download_is_not_marked_as_api_traffic(hub):
-    """Session-JWT downloads from Unsloth's own chat must not set via_api_key, or the overlay pops open."""
     api_monitor.clear()
     with pytest.raises(HTTPException):
         _hook("unsloth/x-GGUF", _Req(), enabled = True, current_subject = "unsloth")
@@ -772,7 +755,6 @@ def test_a_ui_session_download_is_not_marked_as_api_traffic(hub):
 
 
 def test_an_api_key_download_keeps_the_attribution_and_names_its_caller(hub):
-    """Shared row needs the subject, or attribution reaches every logged-in browser."""
     from auth.authentication import API_KEY_PREFIX
 
     api_monitor.clear()
@@ -791,7 +773,6 @@ def test_an_api_key_download_keeps_the_attribution_and_names_its_caller(hub):
 
 
 def test_an_api_key_caller_waiting_on_someone_elses_download_gets_a_row(hub):
-    """API-key callers refused by another's download still need a monitor row, or look like Unsloth's."""
     from auth.authentication import API_KEY_PREFIX
 
     api_monitor.clear()
@@ -809,7 +790,6 @@ def test_an_api_key_caller_waiting_on_someone_elses_download_gets_a_row(hub):
     assert excinfo.value.status_code == 503
 
     fresh = [e for e in api_monitor.snapshot(subject = "unsloth") if e["id"] not in seeded]
-    # New (so the overlay counts it as unseen traffic) and attributed to this caller.
     assert [e for e in fresh if e["via_api_key"]], "the refused API-key call left no row"
     row = next(e for e in fresh if e["via_api_key"])
     assert row["endpoint"] == "/v1/chat/completions"
@@ -831,8 +811,6 @@ def test_hook_prefers_the_hub_header_token(hub):
 
 
 class _CatalogInfo:
-    """Minimal stand-in for a local model the /v1/models scan listed."""
-
     def __init__(self, model_id, path):
         self.model_id = model_id
         self.id = model_id
@@ -840,8 +818,6 @@ class _CatalogInfo:
 
 
 class _Loaded:
-    """Minimal stand-in for the GGUF backend with one model resident."""
-
     def __init__(
         self,
         identifier,
@@ -885,7 +861,6 @@ async def _fake_unavailable_message(model):
 
 
 def test_wrong_quant_is_not_answered_by_the_loaded_one(monkeypatch):
-    # The reported bug: asking for UD-Q6_K_XL while UD-Q4_K_XL is resident returned 200.
     loaded = _Loaded("unsloth/gemma-4-E2B-it-GGUF", "UD-Q4_K_XL")
     with pytest.raises(HTTPException) as excinfo:
         _reject("unsloth/gemma-4-E2B-it-GGUF:UD-Q6_K_XL", loaded, monkeypatch)
@@ -893,7 +868,6 @@ def test_wrong_quant_is_not_answered_by_the_loaded_one(monkeypatch):
 
 
 def test_bare_repo_id_is_satisfied_by_any_loaded_quant(monkeypatch):
-    # No quant named means "this model", so the resident quant answers it.
     loaded = _Loaded("unsloth/gemma-4-E2B-it-GGUF", "UD-Q4_K_XL")
     assert _reject("unsloth/gemma-4-E2B-it-GGUF", loaded, monkeypatch) is None
 
@@ -959,7 +933,6 @@ def test_a_repo_that_is_here_is_refused_without_a_quant(monkeypatch):
 
 
 def test_a_diagnosis_failure_does_not_serve_the_wrong_model(monkeypatch):
-    # The mismatch is already established, so falling through would answer as another model.
     loaded = _Loaded("unsloth/A-GGUF", "UD-Q4_K_XL")
     monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: loaded)
     monkeypatch.setattr(
@@ -1010,7 +983,6 @@ def test_diagnosis_failure_never_breaks_a_servable_request(monkeypatch):
 
 
 def _reject_with_active(model, active, monkeypatch):
-    """Refusal check with a non-GGUF backend resident under *active*."""
     idle = type("B", (), {"is_loaded": False, "model_identifier": None, "hf_variant": None})()
     monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: idle)
     monkeypatch.setattr(
@@ -1069,7 +1041,6 @@ def test_auto_download_defaults_off_and_is_gated_on_auto_switch(monkeypatch):
     assert settings.get_openai_auto_download_enabled() is False
 
     store[settings.OPENAI_AUTO_DOWNLOAD_SETTING_KEY] = True
-    # Stored on, but auto-switch off: nothing would load the result, so it is off.
     assert settings.get_stored_openai_auto_download_enabled() is True
     assert settings.get_openai_auto_download_enabled() is False
 
@@ -1131,7 +1102,6 @@ def test_every_other_bad_key_stays_indistinguishable():
 
 
 def test_the_servers_own_hf_token_is_never_borrowed(monkeypatch):
-    # The repo is named by an API key holder, so the owner's Hub identity must not be used.
     import routes.settings as settings_route
 
     monkeypatch.setattr(settings_route, "_ambient_hf_token", lambda: "hf_owner_secret")
@@ -1150,7 +1120,6 @@ def test_a_quant_cannot_be_satisfied_by_a_non_gguf_backend(monkeypatch):
     )
     assert inference_route._loaded_satisfies("org/model") is True
     assert inference_route._loaded_satisfies("org/model:Q4_K_M") is False
-    # An Ollama-style tag is not a claim about the weights, so it still matches.
     assert inference_route._loaded_satisfies("org/model:latest") is True
 
 
@@ -1180,7 +1149,7 @@ def test_an_ollama_tag_still_matches_the_resident_gguf(monkeypatch):
 
 
 def test_a_windows_path_matches_the_gguf_loaded_from_it(monkeypatch):
-    # A Windows drive letter was parsed as repo:quant, so the model never matched its own path.
+    # A Windows drive letter must not parse as repo:quant.
     loaded = _Loaded("C:\\models\\qwen.gguf", "Q4_K_M")
     monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: loaded)
     assert inference_route._loaded_satisfies("C:\\models\\qwen.gguf") is True
@@ -1221,7 +1190,7 @@ def test_the_default_pick_survives_lowercase_quant_labels():
 
 
 def test_a_slashless_local_model_is_still_a_concrete_reference(monkeypatch):
-    # /v1/models advertises these without a namespace, so a namespace decides nothing.
+    # /v1/models advertises local models without a namespace.
     loaded = _Loaded("unsloth/A-GGUF", "UD-Q4_K_XL")
     monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: loaded)
     monkeypatch.setattr(
@@ -1358,24 +1327,20 @@ def test_a_cold_index_is_scanned_rather_than_read_as_nothing_here(monkeypatch):
         "utils.openai_auto_switch_settings.get_openai_auto_switch_enabled", lambda: False
     )
 
-    # The bug: a bare name that IS on disk used to fall through to the resident model.
     with pytest.raises(HTTPException) as excinfo:
         asyncio.run(inference_route._reject_unservable_model("org/other", _Req()))
     assert excinfo.value.status_code == 404
     assert scans == [1], "the cold index was not scanned"
 
-    # Built now, so the request path reads the cache and never scans again.
     assert asyncio.run(inference_route._reject_unservable_model("gpt-4", _Req())) is None
     assert scans == [1]
 
 
 def test_a_cold_scan_that_never_finishes_says_so_instead_of_guessing(monkeypatch):
-    # An unfinished scan knows nothing about the name, so answer "not yet" instead of falling through.
-
     monkeypatch.setattr(resolver, "_scan", (0.0, {}))
     monkeypatch.setattr(inference_route, "_COLD_INDEX_WAIT_S", 0.05)
     released = threading.Event()
-    # 0.5s (10x the 0.05s budget): asyncio.run waits out the whole scan before finally releases it.
+    # 0.5s exceeds the 0.05s budget; asyncio.run waits out the whole scan before release.
     monkeypatch.setattr(resolver, "_build_index", lambda: (released.wait(0.5), {})[1])
     warmed = []
     monkeypatch.setattr(resolver, "warm_index_soon", lambda: warmed.append(1))
@@ -1433,7 +1398,7 @@ def test_warming_the_index_never_waits_on_the_scan_lock(monkeypatch):
         elapsed = _time.perf_counter() - started
     finally:
         released.set()
-        # Join before the monkeypatches unwind, or the scan publishes its stub result over them.
+        # Join before monkeypatches unwind, or the scan publishes its stub result over them.
         for _ in range(500):
             if not resolver._warming:
                 break
@@ -1496,7 +1461,7 @@ def test_invalidation_during_a_warm_preserves_a_second_scan(monkeypatch):
 
 
 def test_a_stale_index_is_refreshed_so_a_hub_download_becomes_visible(monkeypatch):
-    # Only the auto-download watcher invalidates, so a Hub UI download is seen only if warm reruns.
+    # Only the auto-download watcher invalidates; a Hub UI download needs warm to rerun.
 
     scans = []
     monkeypatch.setattr(resolver, "_build_index", lambda: scans.append(1) or {})
@@ -1511,7 +1476,7 @@ def test_a_stale_index_is_refreshed_so_a_hub_download_becomes_visible(monkeypatc
 
 
 def test_an_id_v1_models_advertised_is_refused_before_the_resolver_warms(monkeypatch):
-    # /v1/models may advertise an unloaded GGUF while the index is cold; that is the evidence here.
+    # /v1/models may advertise an unloaded GGUF while the index is cold.
 
     monkeypatch.setattr(resolver, "_scan", (0.0, {}))
     # Stub the walk: a real scan can exceed the cold-wait budget and 503 under load.
@@ -1533,7 +1498,6 @@ def test_an_id_v1_models_advertised_is_refused_before_the_resolver_warms(monkeyp
     with pytest.raises(HTTPException) as excinfo:
         asyncio.run(inference_route._reject_unservable_model("org/Other", _Req()))
     assert excinfo.value.status_code == 404
-    # An id the catalog never listed still proves nothing, so it falls through.
     assert asyncio.run(inference_route._reject_unservable_model("org/Unlisted", _Req())) is None
 
 
@@ -1559,7 +1523,6 @@ def test_an_advertised_alias_for_the_resident_weights_is_still_served(monkeypatc
 
 
 def test_a_rejected_token_says_so_instead_of_asking_for_a_retry(hub):
-    # An expired HF token gives 401, which must not fall through to a misleading retryable 503.
     from huggingface_hub.utils import HfHubHTTPError
 
     hub["raise"] = _hub_error(HfHubHTTPError, 401, "unauthorized")
@@ -1605,7 +1568,7 @@ def test_two_models_differing_only_in_case_are_not_the_same_weights(monkeypatch)
 
 
 def test_a_quant_request_is_not_satisfied_by_transformers_weights(monkeypatch):
-    # Only llama.cpp has a quant identity, so a Transformers model must not satisfy an explicit quant.
+    # Only llama.cpp has a quant identity.
 
     entry = resolver._LocalGgufEntry("alias", "/srv/models/tuned", ("Q4_K_M",))
     monkeypatch.setattr(resolver, "_scan", (time.monotonic(), {"alias": entry}))
@@ -1621,12 +1584,11 @@ def test_a_quant_request_is_not_satisfied_by_transformers_weights(monkeypatch):
     with pytest.raises(HTTPException) as excinfo:
         asyncio.run(inference_route._reject_unservable_model("alias:Q4_K_M", _Req()))
     assert excinfo.value.status_code == 404
-    # A bare name claims nothing about the weights, so the active model still answers.
     assert asyncio.run(inference_route._reject_unservable_model("alias", _Req())) is None
 
 
 def test_a_timed_out_download_keeps_the_slot_while_it_is_still_running(monkeypatch):
-    # Releasing on the clock while the worker lives would admit a second large download beside it.
+    # Releasing on the clock while the worker lives would admit a second large download.
     monkeypatch.setattr(auto_dl, "_MAX_WATCH_S", 0.0)
     monkeypatch.setattr(auto_dl, "_WATCH_POLL_S", 0.001)
     monkeypatch.setattr(auto_dl, "_TIMED_OUT_POLL_S", 0.001)
@@ -1641,7 +1603,6 @@ def test_a_timed_out_download_keeps_the_slot_while_it_is_still_running(monkeypat
         monkeypatch.setattr(auto_dl, "_job_state", _state)
         auto_dl._active = active
         watcher = asyncio.create_task(auto_dl._watch(active, None))
-        # Long past the deadline, and still running: the slot must not come back.
         await asyncio.sleep(0.05)
         held = auto_dl._active is active
         finished.set()
@@ -1654,7 +1615,7 @@ def test_a_timed_out_download_keeps_the_slot_while_it_is_still_running(monkeypat
 
 
 def test_a_timed_out_download_stops_holding_the_slot_once_unprobeable(monkeypatch):
-    # A probe that can no longer confirm the worker is alive must not wedge auto-download forever.
+    # An unprobeable worker must not wedge auto-download forever.
     monkeypatch.setattr(auto_dl, "_MAX_WATCH_S", 0.0)
     monkeypatch.setattr(auto_dl, "_WATCH_POLL_S", 0.001)
     monkeypatch.setattr(auto_dl, "_TIMED_OUT_POLL_S", 0.001)
@@ -1674,7 +1635,7 @@ def test_a_timed_out_download_stops_holding_the_slot_once_unprobeable(monkeypatc
 
 
 def test_a_sibling_quant_in_the_same_directory_is_not_the_resident_one(monkeypatch):
-    # Quants share a directory, so a path match alone let a resident Q4_K_M answer :Q8_0.
+    # Quants share a directory, so a path match alone is not enough.
 
     entry = resolver._LocalGgufEntry("org/model", "/hf/org--model/snap", ("Q4_K_M", "Q8_0"))
     monkeypatch.setattr(resolver, "_scan", (time.monotonic(), {"org/model": entry}))
@@ -1798,7 +1759,6 @@ def test_a_rekeyed_slash_pin_is_admitted_for_a_bare_local_id(monkeypatch):
 
 
 def test_a_remote_tag_that_names_no_quant_picks_the_preferred_one(hub):
-    # ":latest" and ":8b" name no quant, so remote admission must default-select, not 404.
     assert _run("unsloth/x-GGUF").code == "model_downloading"
     bare_repo, bare_variant, _ = hub["started"][0]
     for tag in (":latest", ":8b"):
@@ -1808,7 +1768,6 @@ def test_a_remote_tag_that_names_no_quant_picks_the_preferred_one(hub):
         assert hub["started"][0][0] == bare_repo
         assert hub["started"][0][1] == bare_variant, f"{tag} did not default-select"
 
-    # A real quant the repo does not have is still a 404, never a substitution.
     auto_dl.reset_for_tests()
     hub["started"].clear()
     refusal = _run("unsloth/x-GGUF:Q2_K")
@@ -1832,7 +1791,7 @@ def test_windows_style_paths_still_match_their_own_directory(monkeypatch):
     import ntpath
 
     monkeypatch.setattr(inference_route.os.path, "normcase", ntpath.normcase)
-    # A manual load records the file, so only the descendant check can match the resolver's dir.
+    # A manual load records the file, so only the descendant check matches the resolver's dir.
     loaded = _Loaded("C:\\models\\repo\\model.gguf")
     loaded.gguf_path = "C:\\models\\repo\\model.gguf"
     monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: loaded)
@@ -1984,7 +1943,7 @@ def test_a_foreign_label_is_not_told_to_wait_for_someone_elses_download(hub):
 
 
 def test_a_failed_download_keeps_the_slot_until_someone_is_told(monkeypatch):
-    # Retry-After outlasts the poll, so the client returned to an empty slot and retried the failure.
+    # Retry-After outlasts the poll, so a freed slot would let the client retry the failure.
     monkeypatch.setattr(auto_dl, "_MAX_WATCH_S", 60.0)
     monkeypatch.setattr(auto_dl, "_WATCH_POLL_S", 0.001)
 
@@ -2015,7 +1974,6 @@ def test_the_retry_after_a_failure_is_told_instead_of_restarting_it(hub, monkeyp
     refusal = _run("unsloth/x-GGUF:UD-Q5_K_XL")
     assert refusal.status == 502 and "disk exploded" in refusal.message
     assert hub["started"] == [], "the retry restarted the failing download"
-    # Told once, so the slot is free again for a fresh attempt.
     assert auto_dl._active is None
 
 
@@ -2033,7 +1991,6 @@ def test_an_exact_generic_variant_beats_the_default_pick(hub):
     assert _run("unsloth/generic-GGUF:llama-13b").code == "model_downloading"
     assert hub["started"][0][1] == "llama-13b"
 
-    # A quant-shaped suffix that matches nothing is still a miss, never a swap.
     auto_dl.reset_for_tests()
     hub["started"].clear()
     hub["info"] = _gguf_repo_info()
@@ -2082,7 +2039,6 @@ def _unavailable_message(
     rows = None,
     listing = None,
 ):
-    """Unavailable-model message compares downloaded models with the servable GET /v1/models listing."""
     from types import SimpleNamespace
 
     async def _catalog():
@@ -2104,11 +2060,9 @@ def _unavailable_message(
 
 
 def test_a_downloaded_but_unservable_model_is_not_reported_as_missing(monkeypatch):
-    """The reported confusion: an installed model that this backend withholds was told it was not
-    downloaded, which sends the caller to download something they already have."""
     message = _unavailable_message(
         "ornith-ai/Ornith-1.5-35B-A3B-MLX-4bit",
-        # Last, not first: a lookup that only ever reads row zero would pass either way.
+        # Last, not first: a lookup that only reads row zero would pass either way.
         downloaded = ["unsloth/A-GGUF", "org/Other", "ornith-ai/Ornith-1.5-35B-A3B-MLX-4bit"],
         servable = ["unsloth/A-GGUF"],
         monkeypatch = monkeypatch,
@@ -2130,8 +2084,7 @@ def test_a_model_that_is_really_absent_still_says_it_is_not_downloaded(monkeypat
 
 
 def test_the_downloaded_check_ignores_id_case(monkeypatch):
-    """Scan folders and the HF cache disagree about case, and the resolver index is casefolded, so
-    a case-variant request must not read as a model nobody downloaded."""
+    """Scan folders and HF cache disagree about case; the resolver index is casefolded."""
     message = _unavailable_message(
         "Ornith-AI/Ornith-1.5-35B-A3B-MLX-4bit",
         downloaded = ["ornith-ai/ornith-1.5-35b-a3b-mlx-4bit"],
@@ -2142,7 +2095,6 @@ def test_the_downloaded_check_ignores_id_case(monkeypatch):
 
 
 def test_a_loaded_model_is_never_called_unservable(monkeypatch):
-    """Anything the listing serves is never withheld, so the servable set decides, not the catalog alone."""
     message = _unavailable_message(
         "unsloth/A-GGUF",
         downloaded = ["unsloth/A-GGUF"],
@@ -2164,7 +2116,7 @@ def _row(
 
 
 def test_a_scanner_row_without_a_model_id_still_counts_as_downloaded(monkeypatch):
-    """Scanner rows (./models, LM Studio) have no model_id, so the public-id fallback must name them."""
+    """Scanner rows (./models, LM Studio) have no model_id."""
     message = _unavailable_message(
         "Ornith-1.5-35B-A3B-MLX-4bit",
         downloaded = [],
@@ -2173,13 +2125,11 @@ def test_a_scanner_row_without_a_model_id_still_counts_as_downloaded(monkeypatch
         monkeypatch = monkeypatch,
     )
     assert "is downloaded, but this server cannot serve it here" in message
-    # And never the host path the row was keyed by.
+    # Never the host path the row was keyed by.
     assert "/srv/" not in message
 
 
 def test_a_partial_download_is_not_called_downloaded(monkeypatch):
-    """An interrupted download is not something this server has, and blaming its architecture would
-    send the caller away from the thing that actually fixes it."""
     message = _unavailable_message(
         "org/Half-Fetched",
         downloaded = [],
@@ -2192,8 +2142,6 @@ def test_a_partial_download_is_not_called_downloaded(monkeypatch):
 
 
 def test_a_quant_tagged_name_still_gets_the_downloaded_diagnosis(monkeypatch):
-    """The wrong-quant branch only fires for an indexed repo carrying variants, so a tagged name
-    reaches here whenever the repo is withheld, and the tag must not hide that it is on disk."""
     for tag in (":Q4_K_M", ":latest"):
         message = _unavailable_message(
             f"org/Withheld{tag}",
@@ -2206,8 +2154,7 @@ def test_a_quant_tagged_name_still_gets_the_downloaded_diagnosis(monkeypatch):
 
 
 def test_a_model_listed_only_for_another_task_is_not_called_available(monkeypatch):
-    """Whisper on an MLX host is listed for transcription and withheld from the chat loader, so the
-    listing alone would report it available for a chat request it cannot answer."""
+    """Whisper on an MLX host is listed for transcription but withheld from the chat loader."""
     message = _unavailable_message(
         "openai/whisper-tiny",
         downloaded = ["openai/whisper-tiny"],
@@ -2219,8 +2166,7 @@ def test_a_model_listed_only_for_another_task_is_not_called_available(monkeypatc
 
 
 def test_the_diagnosis_does_not_report_a_model_this_account_cannot_see(monkeypatch):
-    """The raw catalog spans every account's private directories. Confirming "that one is
-    downloaded" for a row the listing filters out would disclose another account's inventory."""
+    """The raw catalog spans every account's private directories; never disclose another's."""
 
     def _only_granted(rows, **_kw):
         return [row for row in rows if getattr(row, "model_id", None) == "org/Granted"]
@@ -2238,7 +2184,6 @@ def test_the_diagnosis_does_not_report_a_model_this_account_cannot_see(monkeypat
     assert "is downloaded" not in hidden
     assert "is not downloaded on this server" in hidden
 
-    # Kept rows must still be diagnosed, or managed accounts are told nothing they own is downloaded.
     granted = _unavailable_message(
         "org/Granted",
         downloaded = [],

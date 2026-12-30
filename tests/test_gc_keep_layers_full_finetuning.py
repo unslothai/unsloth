@@ -34,12 +34,11 @@ def _prepared_full_finetuning_model(
         )
     )
     model = _mark_full_finetuning(model, full)
-    # trust_remote_code skips the check that a trainer import patched the training loop (no trainer here).
+    # trust_remote_code skips the check that a trainer import patched the training loop.
     model = FastBaseModel.post_patch_model(
         model, use_gradient_checkpointing = "unsloth", trust_remote_code = True
     )
     kept = [vars(layer).get("_unsloth_skip_checkpoint", False) for layer in model.model.layers]
-    # The trainer re-enables checkpointing at train(): a kept layer must still read False, the others True.
     model.gradient_checkpointing_enable()
     assert [not layer.gradient_checkpointing for layer in model.model.layers] == kept, kept
     _prepared_full_finetuning_model.last = model

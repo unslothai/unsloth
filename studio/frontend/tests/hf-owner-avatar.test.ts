@@ -95,7 +95,7 @@ test("hits and 404s both survive a relaunch, so neither is asked for again", asy
   useHfOwnerAvatar("user-owner", true);
   useHfOwnerAvatar("gone-owner", true);
   await settle();
-  // Org endpoint first, then the user endpoint, for each owner.
+  // Org endpoint first, then user, for each owner.
   assert.equal(requests.length, 4);
   assert.equal(readCachedHfOwnerAvatar("user-owner"), "https://cdn/user.png");
 
@@ -134,8 +134,7 @@ test("a failed URL held only in memory is expired too", async () => {
   resetAvatarCacheForTests();
   useHfOwnerAvatar("user-owner", true);
   await settle(400);
-  // A read midway promotes user-owner in the cache only, so 256 newer misses evict it
-  // from the persisted list while the cache keeps it.
+  // This read promotes user-owner only in the cache, so the persisted list still evicts it.
   for (let i = 0; i < 128; i++) useHfOwnerAvatar(`gone-${i}`, true);
   await settle(1000);
   readCachedHfOwnerAvatar("user-owner");
@@ -161,7 +160,7 @@ test("a 404 held in memory expires with its persisted copy", async () => {
     await settle();
     assert.deepEqual(requests, []);
 
-    // Same session, eight days on: the 7-day miss TTL has passed.
+    // Past the 7-day miss TTL.
     const later = realNow() + 8 * 24 * 60 * 60 * 1000;
     Date.now = () => later;
     useHfOwnerAvatar("gone-owner", true);

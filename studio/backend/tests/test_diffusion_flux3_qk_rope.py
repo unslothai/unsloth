@@ -291,8 +291,7 @@ def test_install_swaps_stock_processors_and_uninstall_restores(monkeypatch):
 
 
 def test_a_strided_int8_processor_holds_the_qk_processor_it_would_give_back(monkeypatch):
-    """A strided INT8 processor holds the Q/K processor it replaced; install makes that one the
-    module would have had without the kernel, bitwise; uninstall restores stock."""
+    """The strided INT8 processor holds the one it replaced."""
     from core.inference import diffusion_flux3_attn as fa
 
     model = _tiny()

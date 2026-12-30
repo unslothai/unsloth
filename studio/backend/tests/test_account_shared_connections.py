@@ -203,7 +203,11 @@ def test_a_base_url_carrying_a_credential_cannot_be_shared():
         assert moved.status_code == 400
         unshared = client.put(
             f"/providers/{provider_id}",
-            json = {"base_url": "https://gw.example.com/v1?key=s", "shared": False},
+            json = {
+                "base_url": "https://gw.example.com/v1?key=s",
+                "shared": False,
+                "clear_api_key": True,
+            },
         )
         assert unshared.status_code == 200
     assert listed(ALICE) == []
@@ -498,7 +502,7 @@ def test_checking_a_shared_connection_probes_no_model_and_quotes_no_upstream_err
         )
     assert failed.json() == {
         "success": False,
-        "message": "Connection failed. Ask the owner to check this connection.",
+        "message": "Connection failed. Ask the owner to check this provider.",
         "models_count": None,
         "error_kind": None,
     }

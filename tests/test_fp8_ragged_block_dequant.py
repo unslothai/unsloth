@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Block-FP8 weights whose last block is partial (GLM-5.3 / Ling-3.0 kv_a_proj_with_mqa: 576 rows, 5 scale rows) dequantize on 16-bit loads."""
 
 import importlib.util
 from pathlib import Path
@@ -15,7 +14,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _import_fixes():
-    # By file spec, so unsloth/__init__ (zoo, GPU init) does not run.
+    # By file spec, to skip unsloth/__init__ (zoo, GPU init).
     spec = importlib.util.spec_from_file_location(
         "_unsloth_import_fixes_fp8_ragged_under_test", REPO_ROOT / "unsloth" / "import_fixes.py"
     )
@@ -29,11 +28,9 @@ class _Quantizer:
 
 
 def _op_cls(patched):
-    # A subclass, so patching never leaks into the real class other tests use.
+    # Subclass, so patches never leak into the real class.
     cls = type("Fp8DequantizeUnderTest", (fp8.Fp8Dequantize,), {})
-    # An in-process fp8 load earlier in the session (test_fp8_16bit_text_loader_dequant) patches
-    # the real class, and so does unsloth_zoo's partial-block patch on import; unwrap both so the
-    # unpatched case is transformers' own op.
+    # Unwrap earlier tests' Unsloth and zoo patches to get transformers' op.
     for attr in ("_dequantize_one", "convert"):
         fn = getattr(cls, attr, None)
         while fn is not None:
@@ -106,7 +103,7 @@ def test_ragged_rows_already_cast_weight():
 
 
 def test_ragged_columns_and_stacked_experts():
-    # 200 columns over 2 scale columns divides exactly, so transformers 5.17 would use a 100-wide block.
+    # 200 / 2 scale columns is exact, so transformers 5.17 would use 100-wide blocks.
     q, s = _case(2, 256, 200, seed = 3)
     out = _dequant(q, s)
     assert out.shape == (2, 256, 200)
@@ -126,16 +123,14 @@ def test_divisible_shapes_unchanged_and_idempotent():
 def test_grid_that_is_not_a_ceil_tiling_still_raises():
     q, _ = _case(576, 256)
     with pytest.raises(ValueError):
-        _dequant(q, torch.ones(7, 2))  # no block edge gives ceil(576 / b) == 7
+        _dequant(q, torch.ones(7, 2))
 
 
 def test_unpatched_op_carries_no_unsloth_wrapper():
-    # The ValueError baseline above is only meaningful against transformers' own op.
     assert _unsloth_markers(_op_cls(patched = False)) == []
 
 
 def test_ragged_padding_composes_over_the_zoo_partial_block_patch(monkeypatch):
-    # Both patches can be live in one process; stacked, they must still give the block reference.
     zoo = pytest.importorskip("unsloth_zoo.temporary_patches.fp8_partial_block_dequant")
     if not hasattr(fp8.Fp8Dequantize, "_dequantize_one"):
         pytest.skip("this transformers has no Fp8Dequantize._dequantize_one")

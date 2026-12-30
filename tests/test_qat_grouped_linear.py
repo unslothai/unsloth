@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""QAT prepare / convert / export must leave block-diagonal grouped Linears in full precision."""
-
 import copy
 import importlib.util
 import warnings
@@ -21,7 +19,7 @@ G, D, R = 2, 128, 64  # groups, inputs per group, outputs per group
 
 
 class _GroupedLinear(torch.nn.Linear):
-    """Upstream layout: x [..., groups, in_features] -> [..., groups, out_features // groups]."""
+    """Layout: [..., groups, in] -> [..., groups, out // groups]."""
 
     def __init__(self, in_features, out_features, n_groups):
         super().__init__(in_features, out_features, bias = False)
@@ -82,18 +80,17 @@ def test_every_scheme_leaves_the_grouped_linear_alone_and_persists_it(scheme):
     assert torch.equal(model.o_a_proj(x), expected)
     assert _fake_quantized(model.o_b_proj)
     _train_step(model, x)
-    # The stored config (read again by convert and export) carries the exclusion, structurally.
+    # Convert and export reread this config, so it must carry the exclusion.
     for _, filter_fn in model._torchao_config.base_config_and_filter_fns:
         assert not filter_fn(model.o_a_proj, "o_a_proj")
         assert not qat._unquantized_filter(filter_fn)(model.o_a_proj, "o_a_proj")
         assert not copy.deepcopy(filter_fn)(copy.deepcopy(model.o_a_proj), "o_a_proj")
     assert any("grouped" in m and "o_a_proj" in m for m in messages)
-    # Scans never report the grouped layer for another reason.
     assert not any("not divisible" in m and "o_a_proj" in m for m in messages)
 
 
 def test_the_warning_names_only_layers_the_exclusion_changes():
-    # in_features 100 is not divisible by 128: int4 would not select it anyway, so it is not named.
+    # in_features 100 is not divisible by 128, so int4 would skip it anyway.
     model, _ = _prepare(_Model(grouped_in = 100), "int4")
     _, messages = model, _
     assert not any("grouped" in m and "o_a_proj" in m for m in messages)

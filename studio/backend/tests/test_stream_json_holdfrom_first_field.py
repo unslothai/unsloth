@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A first-field JSON container with a mismatched closer must not show a pending call key.
-
-Drives the real tool loop final pass (tool_choice=none) at the production cap (16,384). The cursor
-path (UNSLOTH_STUDIO_STREAM_JSON_DATA on) must emit the same visible texts as the full classifier
-(switch off). Before this fix, the first-field cursor returns before
-_StreamingJsonTail.hold_from runs."""
-
 import pytest
 
 from .test_llama_cpp_tool_loop import (
@@ -21,7 +14,7 @@ from .test_llama_cpp_tool_loop import (
     _web_search_tool,
 )
 
-FILL = 9000  # '1,' * FILL keeps the probe past the 16,384-character hold
+FILL = 9000  # '1,' * FILL keeps the probe past the 16,384-char hold
 
 
 def _answers():
@@ -48,8 +41,7 @@ def _visible(
     step = 57,
     tail = 64,
 ):
-    # Chunks of `step`, then one character at a time over the last `tail` characters, so an
-    # update can end inside a pending key.
+    # The tail arrives one character at a time, so an update can end inside a pending key.
     cut = len(text) - tail
     parts = [text[i : min(i + step, cut)] for i in range(0, cut, step)] + list(text[cut:])
     payloads = []
@@ -86,14 +78,11 @@ def test_first_field_cursor_keeps_pending_key_hold(monkeypatch, name, text):
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(llama_cpp, "_STREAM_JSON_DATA", True)
         on, n_on = _visible(mp, text)
-    # Streaming updates (all but the last content event) must never end inside a pending call key
-    # unless the full classifier shows the same text.
     leaked = [t for t in on[:-1] if _pending_key(t) and t not in off]
     assert (
         not leaked
     ), f"{name}: {len(leaked)} updates show a pending call key, e.g. ...{leaked[0][-40:]!r}"
     assert n_on == n_off
-    # Same visible texts as the full classifier (order-free multiset), and the same final text.
     assert sorted(on) == sorted(
         off
     ), f"{name}: cursor emitted {len(on)} vs reference {len(off)} updates"
