@@ -2680,10 +2680,10 @@ def _refuse_aux_with_reentrant_checkpointing(
         return
     if non_reentrant_checkpointing_only(model) is False:
         raise ValueError(
-            "Unsloth: pipeline parallelism carries the router auxiliary loss only without reentrant gradient "
-            "checkpointing, which would drop its gradient. Load the model and add LoRA with "
-            "use_gradient_checkpointing = False (Transformers 5 with TRL 1.x needs no change), or train without the "
-            "auxiliary loss (router_aux_loss_coef = 0.0 in SFTConfig, or config.output_router_logits = False)."
+            "Unsloth: pipeline parallelism carries the router auxiliary loss only without gradient checkpointing or "
+            "with torch's non-reentrant one: reentrant checkpointing would drop its gradient. Load the model and add "
+            "LoRA with use_gradient_checkpointing = False (Transformers 5 with TRL 1.x needs no change), or train "
+            "without the auxiliary loss (router_aux_loss_coef = 0.0 in SFTConfig, or config.output_router_logits = False)."
         )
 
 
