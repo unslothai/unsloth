@@ -538,6 +538,12 @@ def test_autos_own_value_set_by_hand_keeps_autos_launch(plan, tmp_path_factory):
     _report(bad, "lose something when Auto's own value is set by hand")
 
 
+def test_a_q8_0_step_for_the_windows_commit_limit_is_shown(plan):
+    rows = [row for cid, row in plan["results"].items() if cid.endswith("|radeon_commit")]
+    for row in rows:
+        assert "524,288-token" in row["warning"] and "q8_0" in row["warning"]
+
+
 @pytest.mark.skipif(
     sys.platform == "darwin",
     reason = "33 of the plans depend on the Linux machine that made the table (ARM PCs, CUDA libraries)",

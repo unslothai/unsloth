@@ -642,6 +642,7 @@ def test_an_encoder_that_cannot_give_up_its_copies_is_read_again(
         elif fails == "error":
             fill.error = RuntimeError("no room")
         else:
+            monkeypatch.setenv("UNSLOTH_H3_IMAGE_EARLY_EDIT", "0")
             monkeypatch.setattr(fill._thread, "is_alive", lambda: True)
         assert h3i.demote_dit_blocks(pipe, 0, "a larger canvas")
         assert pipe._unsloth_h3_te_kept is None and pipe._unsloth_h3_te_fill is None
@@ -652,3 +653,129 @@ def test_an_encoder_that_cannot_give_up_its_copies_is_read_again(
         assert torch.equal(want, _latents(pipe, "a red bicycle")) and len(built) == 2
     finally:
         pipe.release()
+
+
+@linux_only
+def test_an_edit_during_the_host_copies_keeps_the_second_card(release, monkeypatch, tmp_path):
+    import base64
+    import io
+
+    from core.inference import diffusion as d
+    from core.inference.diffusion_families import detect_family
+
+    monkeypatch.setenv(h3i.SOURCE_RESIZE_ENV, "0")
+    monkeypatch.setattr(h3i, "H3_IMAGE_REFERENCE_SHORT_EDGE", (256, 256))
+    monkeypatch.setattr(h3i, "H3_IMAGE_VISION_SHORT_EDGE", (256, 256))
+    monkeypatch.setattr(h3i, "_PREPARED_PICTURES", type(h3i._PREPARED_PICTURES)())
+
+    def run(mp, early):
+        mp.setenv("UNSLOTH_H3_IMAGE_KEEP_CARD", "1")
+        mp.setenv("UNSLOTH_H3_IMAGE_EARLY_EDIT", "1" if early else "0")
+        pipe, built, original = _load_mapped(release, mp, tmp_path)
+        plan = pipe._unsloth_h3_plan
+        plan.layout, plan.slack_gb = "today", 0
+        plan.working_gb = h3i.stream_working_gb(plan.layout, 256, 256, 0, plan.vram_gb)
+        image_pad = pipe.tokenizer.convert_tokens_to_ids("<|image_pad|>")
+        pipe.__dict__["processor"] = types.SimpleNamespace(
+            image_processor = types.SimpleNamespace(
+                patch_size = 16, temporal_patch_size = 2, merge_size = 2
+            ),
+            create_mm_token_type_ids = lambda rows: [
+                [int(token == image_pad) for token in row] for row in rows
+            ],
+        )
+        backend = d.DiffusionBackend()
+        repo = "MiniMaxAI/MiniMax-H3-Image"
+        backend._state = d._LoadState(
+            pipe, detect_family(repo), repo, repo, "cpu", "float32", False, kind = "pipeline"
+        )
+        copying = threading.Event()
+        completed = []
+        stream = cards.stream_encoder_layers
+
+        def record(*args, **kwargs):
+            result = stream(*args, **kwargs)
+            completed.append(len(result._unsloth_host_copies))
+            return result
+
+        mp.setattr(cards, "stream_encoder_layers", record)
+        available = h3i._host_available_gb
+
+        def room():
+            fill = pipe._unsloth_h3_te_fill
+            if (
+                fill is not None
+                and threading.current_thread() is fill._thread
+                and not copying.is_set()
+            ):
+                layer = built[0].model.language_model.layers[2]
+                if layer.self_attn.q_proj.weight.data_ptr() != original[0]:
+                    copying.set()
+                    for _ in range(3000):
+                        if (
+                            fill._cancel.wait(0.01)
+                            or getattr(fill, "_finish_early", fill._cancel).is_set()
+                        ):
+                            break
+                    else:
+                        raise AssertionError("the edit never stopped the fill")
+            return available()
+
+        mp.setattr(h3i, "_host_available_gb", room)
+        args = dict(width = 256, height = 256, steps = 2, guidance = 1.0, seed = 3)
+        try:
+            image = backend.generate(prompt = "a red bicycle", **args)["images"][0]
+            assert copying.wait(10)
+            fill = pipe._unsloth_h3_te_fill
+            worker = fill._thread
+            assert worker.is_alive() and fill._file_slots
+            png = io.BytesIO()
+            image.save(png, format = "PNG")
+            ref = base64.b64encode(png.getvalue()).decode("ascii")
+            edit = backend.generate(prompt = "make it blue", workflow = "edit", init_image = ref, **args)
+            assert not worker.is_alive() and plan.dit_resident_blocks == 0
+            assert pipe._unsloth_h3_te_fill.wait()
+            assert len(built) == (1 if early else 2)
+            if early:
+                assert pipe._unsloth_h3_te_fill is fill and fill._thread is not worker
+                assert pipe._unsloth_h3_te_kept is built[0]
+                assert not fill._finish_early.is_set()
+                assert len(completed) == 2 and 0 < completed[0] < completed[1]
+            third = backend.generate(prompt = "two cats", **args)
+            return edit["images"][0].tobytes(), third["images"][0].tobytes()
+        finally:
+            backend.unload()
+
+    with monkeypatch.context() as mp:
+        want = run(mp, False)
+    assert run(monkeypatch, True) == want
+
+
+def test_stop_ends_an_edit_that_waits_for_a_slow_layer(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_H3_IMAGE_EARLY_EDIT", raising = False)
+    fill = object.__new__(cards.EncoderFill)
+    fill.error, fill._file_slots = None, [object()]
+    fill._finish_early = threading.Event()
+    layer, stop, errors = threading.Event(), threading.Event(), []
+    fill._thread = threading.Thread(target = layer.wait, args = (30,), daemon = True)
+    fill._thread.start()
+
+    def edit():
+        with h3i.deferred_te_stop_scope(stop):
+            try:
+                fill.release_host_copies()
+            except RuntimeError as exc:
+                errors.append(exc)
+
+    waiting = threading.Thread(target = edit, daemon = True)
+    waiting.start()
+    try:
+        assert fill._finish_early.wait(5)
+        stop.set()
+        waiting.join(5)
+        assert not waiting.is_alive() and len(errors) == 1
+        assert fill._thread.is_alive() and not fill._finish_early.is_set()
+        assert len(fill._file_slots) == 1
+    finally:
+        layer.set()
+        fill._thread.join(5)

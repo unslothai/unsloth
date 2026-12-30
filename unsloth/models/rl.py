@@ -672,6 +672,7 @@ from torch.nn import functional as F
 import inspect
 from transformers import DataCollatorForSeq2Seq, DataCollatorForLanguageModeling as TransformersDataCollatorForLanguageModeling
 from transformers.training_args import ParallelMode
+from unsloth._optimizer_groups import _KW_ONLY
 from unsloth_zoo.device_type import DEVICE_TYPE, DEVICE_TYPE_TORCH, device_synchronize
 
 # Wrap trainer with padding to right and enable training mode
@@ -744,7 +745,8 @@ def prepare_for_training_mode(f):
             use_gc = _model._unsloth_gradient_checkpointing
         else:
             use_gc = getattr(self.args, 'gradient_checkpointing', True)
-        self._unsloth_run_checkpointing = use_gc
+        # Restored after a callback's for_inference(): the config's own True outranks the model's False.
+        self._unsloth_run_checkpointing = getattr(self.args, 'gradient_checkpointing', False) if use_gc is False else use_gc
         if hasattr(self, 'model') and hasattr(self.model, "training"):
             _was_training = self.model.training
         if hasattr(self, 'model') and hasattr(self.model, "for_training"):
@@ -850,6 +852,9 @@ class Unsloth{RLConfig_name}({RLConfig_name}):
     )
     from unsloth.models._config_reuse import set_by_caller as __setattr__
     {max_seq_length_pre}
+    # TrainingArguments.to_dict() and dataclasses.replace() keep only declared fields.
+    loraplus_lr_ratio: Optional[float] = field(default = None, **_KW_ONLY)
+    embedding_learning_rate: Optional[float] = field(default = None, **_KW_ONLY)
     def __init__({RLConfig_arguments},
         vllm_sampling_params = None,
         unsloth_num_chunks = -1,

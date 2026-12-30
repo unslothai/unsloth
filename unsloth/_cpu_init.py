@@ -4,12 +4,15 @@
 # CPU backend: never imports the GPU model or kernel stack.
 
 import contextlib
+import dataclasses
 import functools
 import inspect
 import os
 import sys
 import threading
 import types
+from typing import Optional
+
 import torch
 
 from ._no_network import loads_without_network
@@ -17,6 +20,8 @@ from ._version import __version__
 from ._lora_init_seed import seed_default_lora_init
 from ._rope_buffers import keep_rope_out_of_ddp
 from ._optimizer_groups import (
+    _KW_ONLY,
+    _check_loraplus_ratio,
     _EMBEDDING_SPLIT_MARKER,
     _MODULE_IDENTITY_SPLIT,
     _TOKEN_ROWS_SPLIT,
@@ -717,6 +722,10 @@ class FastLanguageModel(FastCPUModel):
         _drop_cpu_offload_kwargs(kwargs, "get_peft_model")
         # A GPU get_peft_model option, not a LoraConfig field: LoraConfig would refuse it.
         checkpoint_skip_layers = kwargs.pop("checkpoint_skip_layers", 0)
+        # PEFT edits these in place: the caller may pass the same ones to the next model.
+        for name in ("modules_to_save", "rank_pattern", "alpha_pattern"):
+            if isinstance(kwargs.get(name), (list, dict)):
+                kwargs[name] = kwargs[name].copy()
         lora_init = _cpu_lora_init()
         with lora_init.fast_lora_init() as fast:
             model = FastCPUModel.get_peft_model(*args, **kwargs)
@@ -1332,6 +1341,12 @@ def _install_cpu_max_steps_none(config_cls = _SFTConfig):
 _install_cpu_max_steps_none()
 
 
+@dataclasses.dataclass(**_KW_ONLY)
+class _CpuLrGroups:
+    loraplus_lr_ratio: Optional[float] = None
+    embedding_learning_rate: Optional[float] = None
+
+
 def _install_cpu_lr_groups(config_cls = _SFTConfig):
     # Stock TRL configs refuse the LoRA+ / embedding lr keywords, so pop them before __init__ and set them after.
     import functools
@@ -1347,11 +1362,7 @@ def _install_cpu_lr_groups(config_cls = _SFTConfig):
         extra = {
             key: kwargs.pop(key, None) for key in ("loraplus_lr_ratio", "embedding_learning_rate")
         }
-        ratio = extra["loraplus_lr_ratio"]
-        if ratio is not None and not ratio > 0:
-            raise ValueError(
-                f"Unsloth: loraplus_lr_ratio must be a positive number, got {ratio!r}."
-            )
+        _check_loraplus_ratio(extra["loraplus_lr_ratio"])
         original_init(self, *args, **kwargs)
         for key, value in extra.items():
             # UnslothTrainingArguments sets its own before this runs: keep it unless a value came in here.
@@ -1360,6 +1371,19 @@ def _install_cpu_lr_groups(config_cls = _SFTConfig):
 
     __init__._unsloth_lr_groups_init = True
     config_cls.__init__ = __init__
+    # Declared as fields: dataclasses.replace(), to_dict() and HfArgumentParser know nothing else.
+    declared = getattr(config_cls, "__dataclass_fields__", {})
+    fields = {k: v for k, v in _CpuLrGroups.__dataclass_fields__.items() if k not in declared}
+    config_cls.__dataclass_fields__ = {**declared, **fields}
+    # Python 3.14 keeps no __annotations__ in the class dict; 3.9 would return the parent's here.
+    own = (
+        config_cls.__annotations__
+        if sys.version_info >= (3, 10)
+        else config_cls.__dict__.get("__annotations__", {})
+    )
+    config_cls.__annotations__ = {**own, **dict.fromkeys(fields, Optional[float])}
+    for key in fields:
+        setattr(config_cls, key, None)
 
 
 def _install_cpu_lr_groups_optimizer():
@@ -1535,6 +1559,7 @@ class UnslothTrainer(_SFTTrainer):
         ratio = getattr(self.args, "loraplus_lr_ratio", None)
         if (embedding_lr is None and ratio is None) or self.optimizer is not None:
             return _parent_create_optimizer(self, *args, **kwargs)
+        _check_loraplus_ratio(ratio)
         model = self.model
         # Pipeline parallel: this stage's parameters only (models/pp_env.py checked the whole model at init).
         pipeline_stage = self.__dict__.get("_unsloth_pipeline_parallel") is not None

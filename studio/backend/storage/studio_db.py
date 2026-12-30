@@ -7385,14 +7385,17 @@ def _may_hold_a_term(column: str) -> str:
     )
 
 
+_SEARCH_ATTACHMENT_MATCH = (
+    "(m.attachments_json LIKE ?2 ESCAPE '!' OR m.attachments_json LIKE ?3 ESCAPE '!')"
+)
 _SEARCH_MESSAGES_SQL = f"""
     SELECT m.thread_id, m.role, m.content_json,
-           CASE WHEN m.attachments_json LIKE ?2 ESCAPE '!' THEN m.attachments_json END
+           CASE WHEN {_SEARCH_ATTACHMENT_MATCH} THEN m.attachments_json END
                AS attachments_json
     FROM chat_threads AS t JOIN chat_messages AS m ON m.thread_id = t.id
     WHERE t.archived = 0
       AND ({_may_hold_a_term("m.content_json")}
-           OR (m.attachments_json LIKE ?2 ESCAPE '!'
+           OR ({_SEARCH_ATTACHMENT_MATCH}
                AND {_may_hold_a_term("m.attachments_json")}))
 """
 _SEARCH_PATTERN_CHARS = 100
@@ -7408,7 +7411,7 @@ def _like_pattern(term: str) -> str:
 def find_terms_in_chats(
     terms: list[str],
     searchable_text: Callable[[list, Any], str],
-    attachment_marker: str,
+    attachment_markers: tuple[str, str],
     stopped: Callable[[], bool],
     thread_ids: list[str] | None = None,
 ) -> list[tuple[list[str], list[str]]]:
@@ -7418,11 +7421,13 @@ def find_terms_in_chats(
     conn = get_connection()
     try:
         conn.set_progress_handler(stopped, _SEARCH_STOP_CHECK_STEPS)
-        patterns = json.dumps([r"%\u%", *map(_like_pattern, terms)])
+        # Annotation requests are JSON strings inside the attachment JSON.
+        nested = (json.dumps(t)[1:-1] for t in terms if '"' in t or "\\" in t)
+        patterns = json.dumps([r"%\u%", *map(_like_pattern, terms), *map(_like_pattern, nested)])
         sql = _SEARCH_MESSAGES_SQL
-        params = [patterns, _like_pattern(attachment_marker)]
+        params = [patterns, *map(_like_pattern, attachment_markers)]
         if thread_ids is not None:
-            sql += " AND m.thread_id IN (SELECT value FROM json_each(?3))"
+            sql += " AND m.thread_id IN (SELECT value FROM json_each(?4))"
             params.append(json.dumps(thread_ids))
         for row in conn.execute(sql, params):
             if stopped():
