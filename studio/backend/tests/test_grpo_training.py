@@ -665,6 +665,10 @@ def test_numeric_match_grades_every_term_of_a_root_or_pi_answer():
         (r"\binom{99999999}{4999999}", "4999999", 1),
         (r"\binom{9000}{4500}", r"\binom{9000}{4500}", 1),
         (r"\binom{n}{2}", "2", 1),
+        # A word, or a binomial coefficient inside a sentence, is no expression.
+        (r"3\sqrt{2}", "By the binomial theorem it is 4.2426406871", 1),
+        (r"3\sqrt{2}", "word " * 60 + "binomial 4.2426406871", 1),
+        (r"3\sqrt{2}", r"With \binom{4}{2} pairs it is 4.2426406871", 1),
         # Two readings, a part that is no number, or no root at all: the last number, as before.
         ("1", "1/2(√5+1)", 1),
         ("3.46", "2√3 (3.46)", 1),

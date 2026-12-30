@@ -689,8 +689,7 @@ def _root_or_pi_number(text: str):
     answer = _re.split(r"[:=]|####|\banswer is\b", answer, flags = _re.I)[-1].strip()
     if not any(mark in answer for mark in markers):
         return parse_number(text)
-    if len(answer) > 256:
-        return False
+    too_long = len(answer) > 256
     for left, right in (
         ("$$", "$$"),
         ("$", "$"),
@@ -705,10 +704,12 @@ def _root_or_pi_number(text: str):
         # "\pi/cm^2" and "\frac{\pi}{cm^2}" have lost their divisor.
         answer = _re.sub(r"\{\s*\}$", "{1}", answer.rstrip("/ "))
     try:
+        if too_long:
+            raise ValueError("not a number")
         value = _RootExpression(answer).value()
     except (ValueError, IndexError):
-        # Plain "pi" can also occur in prose ("spin", "pi is about 3.14").
-        if not any(mark in answer for mark in ("sqrt", "√", r"\pi", "π", "binom")):
+        # Plain "pi" and "binom" also occur in prose ("spin", "the binomial theorem").
+        if not any(mark in answer for mark in ("sqrt", "√", r"\pi", "π")):
             return parse_number(text)
         return False
     except (ZeroDivisionError, OverflowError):
