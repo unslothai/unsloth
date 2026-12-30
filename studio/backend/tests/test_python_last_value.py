@@ -180,3 +180,17 @@ def test_wide_frame_preview_is_bounded_and_reports_shape(run):
     # A display option changes the printed representation, not the underlying data.
     altered = run(code + "pd.set_option('display.max_columns', 4)\ntable", timeout = 120)
     assert json.loads(altered) == table
+
+
+def test_an_emoji_frame_fits_the_preview_the_page_accepts(run):
+    pytest.importorskip("pandas")
+    code = (
+        "import pandas as pd\n"
+        "text = 'Loved this so much, will buy again! 😍🔥🎉👏 Shipping was quick and the box was perfect 😀👍'\n"
+        "pd.DataFrame({'title': [text] * 60, 'review': [text] * 60})"
+    )
+    preview = run(code, timeout = 120)
+    table = json.loads(preview)
+    assert table["shape"] == [60, 2] and table["rows"]
+    # tool-output-text.ts measures the text in UTF-16 units.
+    assert len(preview.encode("utf-16-le")) // 2 <= 9700

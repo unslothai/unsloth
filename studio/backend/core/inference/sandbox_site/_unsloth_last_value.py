@@ -75,13 +75,17 @@ def _table(value):
     def encode():
         return dumps(data, separators = (",", ":"), ensure_ascii = False)
 
+    def size():
+        # The page counts UTF-16 units, two for an emoji.
+        return len(encode().encode("utf-16-le", "surrogatepass")) // 2
+
     # Keep whole records, including the header, inside the UI preview budget.
-    while len(encode()) > 4500:
+    while size() > 4500:
         data["columns"].pop()
         data["dtypes"].pop()
     for row in view.itertuples(index = True, name = None):
-        data["rows"].append([cell(item) for item in row[:len(data["columns"]) + 1]])
-        if len(encode()) > 9700:
+        data["rows"].append([cell(item) for item in row[: len(data["columns"]) + 1]])
+        if size() > 9700:
             data["rows"].pop()
             break
     return encode()
