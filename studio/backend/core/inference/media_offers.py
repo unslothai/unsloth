@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from contextlib import nullcontext
 from functools import lru_cache
 from typing import Any, NamedTuple, Optional
@@ -19,6 +20,20 @@ _NOT_IN_LEAF = re.compile(r"-(?:gguf|fp8|diffusers)$", re.I)
 _EIGHT_BIT = ("int8", "fp8", "mxfp8")
 _CARDS = ("cuda", "rocm", "xpu")
 _DESKTOP_MIB = 1024
+_MIB_PER_GB = 1000.0**3 / 2**20
+# Installed RAM less this, not the free RAM of the moment: the order must not change between two calls.
+_RAM_IN_USE_MIB = 6656
+# Q4_K_M and UD-Q4_K_XL files of our repositories: 0.29 to 0.38 of the 16-bit denoiser, most 0.31 to 0.33.
+_GGUF_SHARE = 0.33
+# The GGUF leads only where it reads at most this part of what the first build reads.
+_GGUF_READS_AT_MOST = 2 / 3
+_GGUF_GB = {"minimax-h3-image": 13.6}
+# Without a measured peak of its own, a model takes that of the model it was made from.
+_SAME_DENOISER = {"flux.1-kontext": "flux.1", "qwen-image-layered": "qwen-image"}
+# Denoiser files that keep many layers in 16 bits, far above the planner's 0.55 of the 16-bit size.
+_HOSTED_GB = {"qwen-image": 34.1, "flux.1": 15.2, "minimax-h3-image": 20.3}
+# 16-bit GB of the modulation layers that diffusion_adaln_precompute runs once per picture: no step reads them.
+_ONCE_PER_PICTURE_GB = {"qwen-image": 13.6, "flux.1": 6.5}
 # Their 16-bit pipelines cannot be placed without a card.
 _FULL_NEEDS_A_CARD = frozenset({"minimax-h3", "minimax-h3-image"})
 
@@ -233,7 +248,156 @@ def _on_its_card(target: Any) -> Any:
     return diffusion_device_scope(target.ordinal)
 
 
-def _order(model: _Model, target: Any, auto: Optional[str]) -> list[str]:
+def _first_denoiser_mib(model: _Model, target: Any, auto: Optional[str]) -> Optional[float]:
+    from .diffusion_auto_policy import estimate_dense_quant, family_bf16_components_gb
+
+    fam = model.family
+    parts = fam.bf16_components_gb if model.video else family_bf16_components_gb(fam, model.base)
+    if not parts:
+        return None
+    if auto is None:
+        return parts[0] * _MIB_PER_GB
+    if model.video:
+        from .video_families import video_family_prequant_resident_gb
+        in_8_bits = video_family_prequant_resident_gb(fam, "int8") or parts[0] * 0.55
+    else:
+        in_8_bits = estimate_dense_quant(fam, "int8", base_repo = model.base)
+        in_8_bits = in_8_bits and in_8_bits.steady_transformer_mib / _MIB_PER_GB
+    if auto == FAST_FP8:
+        in_8_bits = _HOSTED_GB.get(fam.name, in_8_bits)
+    if not in_8_bits:
+        return None
+    # As _inplace_int8_streams: converted weights stream only from page-locked RAM, else the load keeps 16 bits.
+    # A video load writes them to a file of its own instead and streams that.
+    if auto == CONVERTED and not model.video and in_8_bits * _MIB_PER_GB > _lockable_mib():
+        return parts[0] * _MIB_PER_GB
+    return in_8_bits * _MIB_PER_GB
+
+
+def _once_per_picture_mib(family: Any) -> float:
+    name = getattr(family, "name", None) or ""
+    return _MIB_PER_GB * next(
+        (
+            gb
+            for of, gb in _ONCE_PER_PICTURE_GB.items()
+            if name in (of, f"{of}-edit") or _SAME_DENOISER.get(name) == of
+        ),
+        0.0,
+    )
+
+
+def _lockable_mib() -> int:
+    from . import diffusion_memory as memory
+    total = memory._host_ram_capacity_mib() or 0
+    return max(0, total - _RAM_IN_USE_MIB - memory._pin_reserve_mib(total))
+
+
+def _disk_mib_per_step(model: _Model, target: Any, denoiser_mib: float) -> int:
+    """What a denoise pass reads from the disk: the streamed part that neither page-locked RAM nor the page cache holds."""
+    from . import diffusion_memory as memory
+    from .diffusion_auto_policy import family_bf16_components_gb
+
+    fam, card = model.family, _empty_card(target)
+    parts = fam.bf16_components_gb if model.video else family_bf16_components_gb(fam, model.base)
+    encoders, other = (int(gb * _MIB_PER_GB) for gb in parts[1:3])
+    denoiser = int(denoiser_mib)
+    if model.video:
+        width, height = fam.resolution_presets[0]
+        plan = memory.plan_diffusion_memory(
+            target = target,
+            device_memory = card,
+            model_dense_mib = denoiser + encoders + other,
+            companion_dense_mib = encoders + other,
+            text_encoder_dense_mib = encoders,
+            runtime_headroom_mib = memory.estimate_video_runtime_mib(
+                width = width, height = height, num_frames = fam.default_num_frames
+            ),
+        )
+    else:
+        from .diffusion import get_diffusion_backend
+        plan = get_diffusion_backend()._plan_memory(
+            target,
+            None,
+            model.base,
+            fam,
+            None,
+            False,
+            kind = "pipeline",
+            repo_id = model.base,
+            transformer_resident_override_mib = denoiser,
+            companion_override_mib = encoders + other,
+            text_encoder_override_mib = encoders,
+            device_memory_override = card,
+        )
+    if memory.plan_keeps_transformer_resident(plan) or memory._model_offload_fits_quantised(plan):
+        return 0
+    # As refine_memory_plan_for_components: parts that fit the card one by one are moved there whole, once per picture.
+    budget = plan.estimates.get("safe_device_budget_mib") or 0
+    if plan.offload_policy == memory.OFFLOAD_MODEL and max(denoiser, encoders) <= budget:
+        return 0
+    measured = _SAME_DENOISER.get(fam.name, fam.name)
+    streamed = None if model.video else memory.streamed_denoiser_mib(plan, measured, "default")
+    streamed = denoiser if streamed is None else int(streamed)
+    lockable = _lockable_mib()
+    if streamed <= lockable:
+        return 0
+    # A video denoiser that cannot be locked whole gets no locked RAM; an image one gets it on Linux.
+    locked = lockable if not model.video and memory._partial_denoiser_pin_supported() else 0
+    total = memory._host_ram_capacity_mib() or 0
+    streamed -= locked
+    return streamed if streamed > total - _RAM_IN_USE_MIB - locked else 0
+
+
+def _linux_refuses_to_map(name: Optional[str], auto: Optional[str]) -> bool:
+    """The load maps its 8-bit file private and writable; Linux refuses that for a file larger than RAM and swap."""
+    if auto != FAST_FP8 or name != "qwen-image" or not sys.platform.startswith("linux"):
+        return False
+    import psutil
+
+    room = psutil.virtual_memory().total + psutil.swap_memory().total
+    return _HOSTED_GB[name] * 1e9 > room
+
+
+def _gguf_suits_the_ram(model: _Model, target: Any, auto: Optional[str]) -> bool:
+    """The first offer cannot be loaded, or is read from the disk in every step and the GGUF hardly or not."""
+    from . import diffusion_memory as memory
+
+    name = getattr(model.family, "name", None)
+    if not model.gguf or getattr(target, "backend", None) != "cuda":
+        return False
+    if name == "minimax-h3":
+        from .video_minimax_h3 import H3_RELEASED_LOAD_HOST_GB, h3_host_total_bytes
+        return h3_host_total_bytes() / 1e9 + 0.5 < H3_RELEASED_LOAD_HOST_GB
+    if not memory._host_ram_capacity_mib() or _empty_card(target).is_unified:
+        return False
+    if _linux_refuses_to_map(name, auto):
+        return True
+    first = _first_denoiser_mib(model, target, auto)
+    if not first:
+        return False
+    once = _once_per_picture_mib(model.family)
+    read = _disk_mib_per_step(model, target, first - once)
+    if not read:
+        return False
+    from .diffusion_auto_policy import family_bf16_components_gb
+
+    parts = (
+        model.family.bf16_components_gb
+        if model.video
+        else family_bf16_components_gb(model.family, model.base)
+    )
+    gguf = memory.estimate_gguf_resident_mib(
+        _GGUF_GB.get(name, parts[0] * _GGUF_SHARE) * _MIB_PER_GB - once * _GGUF_SHARE
+    )
+    return _disk_mib_per_step(model, target, gguf) <= read * _GGUF_READS_AT_MOST
+
+
+def _order(
+    model: _Model,
+    target: Any,
+    auto: Optional[str],
+    short_of_ram: bool = False,
+) -> list[str]:
     from .diffusion_engine_router import cpu_gguf_rule_enabled
 
     gguf = [GGUF] if model.gguf else []
@@ -247,9 +411,12 @@ def _order(model: _Model, target: Any, auto: Optional[str]) -> list[str]:
         )
         return gguf + ([] if refused else [FULL])
     if auto == FAST_FP8:
-        return [*gguf, FAST_FP8, FULL] if _is_gtx_10(target) else [FAST_FP8, *gguf, FULL]
-    gguf_first = (_is_gtx_10(target) and name != "wan2.2-ti2v-5b") or _full_cannot_load(
-        model, target
+        gguf_first = _is_gtx_10(target) or short_of_ram
+        return [*gguf, FAST_FP8, FULL] if gguf_first else [FAST_FP8, *gguf, FULL]
+    gguf_first = (
+        (_is_gtx_10(target) and name != "wan2.2-ti2v-5b")
+        or _full_cannot_load(model, target)
+        or short_of_ram
     )
     return [*gguf, FULL] if gguf_first else [FULL, *gguf]
 
@@ -263,19 +430,22 @@ def media_offers(target: Any, *, native_gpu: bool = False) -> list[dict]:
             on_a_card = getattr(target, "backend", None) in _CARDS
             with _on_its_card(target) if on_a_card else nullcontext():
                 auto = _auto_build(model, target) if on_a_card else None
-                offers = _order(model, target, auto)
+                short_of_ram = on_a_card and _gguf_suits_the_ram(model, target, auto)
+                offers = _order(model, target, auto, short_of_ram)
         except Exception:  # noqa: BLE001 -- a model without an answer keeps the list's own order
             continue
+        # Without the RAM for the converted weights an image load keeps 16 bits.
+        in_8_bits = auto == CONVERTED and (model.video or not short_of_ram)
         needs_card = model.video and no_card and not (target and _on_a_vulkan_card(model))
         weigh_engines = (
             offers[:1] == [GGUF] and not model.video and _native_gguf(model) and _is_gtx_10(target)
         )
         row = rows.setdefault(
-            (*offers, needs_card, auto == CONVERTED, weigh_engines),
+            (*offers, needs_card, in_8_bits, weigh_engines),
             {
                 "offers": offers,
                 "needs_card": needs_card,
-                "full_in_8_bits": auto == CONVERTED,
+                "full_in_8_bits": in_8_bits,
                 "weigh_engines": weigh_engines,
                 "models": [],
             },

@@ -10,13 +10,15 @@ import types
 from pathlib import Path
 from typing import Optional
 
+import psutil
 import pytest
 
 torch = pytest.importorskip("torch")
 
-from core.inference import diffusion_families, diffusion_memory, diffusion_minimax_h3_image
+from core.inference import diffusion, diffusion_families, diffusion_memory
+from core.inference import diffusion_minimax_h3_image
 from core.inference import diffusion_speed
-from core.inference import media_offers, video
+from core.inference import media_offers, video, video_minimax_h3
 from core.inference import diffusion_transformer_quant as tq
 from core.inference.diffusion_device import DiffusionDeviceTarget
 
@@ -77,6 +79,9 @@ def h3_plans(monkeypatch):
 def card(monkeypatch, h3_plans):
     monkeypatch.setattr(diffusion_speed, "torch_compile_runtime_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(diffusion_memory, "_host_ram_capacity_mib", lambda: 64 * 1024)
+    monkeypatch.setattr(video_minimax_h3, "h3_host_total_bytes", lambda: 64 << 30)
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: types.SimpleNamespace(total = 64 << 30))
 
     def of(
         capability,
@@ -137,6 +142,121 @@ def test_wan_5b_follows_what_the_size_of_the_card_makes_auto_fetch(card, gib, or
     wan = "wan-ai/wan2.2-ti2v-5b-diffusers"
     assert card((8, 9), gib = gib)[wan] == (order, False)
     assert (wan in _in_8_bits(_target("cuda"))) is in_8_bits
+
+
+@pytest.fixture
+def pc(monkeypatch, card):
+    """The offers of an RTX card of so many GB in a PC with so much RAM."""
+    monkeypatch.setattr(diffusion, "sdpa_subquadratic_confirmed", lambda *_a: True)
+
+    def of(
+        gib,
+        ram_gib,
+        locks_part = True,
+        swap_gib = 64,
+    ):
+        ram = int(ram_gib * 1024 * 0.97)
+        monkeypatch.setattr(
+            psutil, "virtual_memory", lambda: types.SimpleNamespace(total = ram << 20)
+        )
+        monkeypatch.setattr(
+            psutil, "swap_memory", lambda: types.SimpleNamespace(total = swap_gib << 30)
+        )
+        monkeypatch.setattr(diffusion_memory, "_host_ram_capacity_mib", lambda: ram)
+        monkeypatch.setattr(video_minimax_h3, "h3_host_total_bytes", lambda: ram << 20)
+        monkeypatch.setattr(
+            diffusion_memory, "_partial_denoiser_pin_supported", lambda *_a: locks_part
+        )
+        return {model: order for model, (order, _) in card((8, 6), gib = gib).items()}
+
+    return of
+
+
+@pytest.mark.parametrize("gib, locks_part", [(8, True), (8, False), (12, True), (12, False)])
+def test_little_ram_puts_the_gguf_before_a_build_that_is_read_from_the_disk_in_every_step(
+    pc, gib, locks_part
+):
+    offers = pc(gib, 16, locks_part)
+    for model in (
+        "qwen/qwen-image-edit-2511",
+        "qwen/qwen-image-layered",
+        "black-forest-labs/flux.1-kontext-dev",
+        "black-forest-labs/flux.2-klein-9b",
+    ):
+        assert offers[model] == [GGUF, FULL], model
+    for model in ("qwen/qwen-image-2512", "qwen/qwen-image"):
+        assert offers[model] == [GGUF, FAST, FULL], model
+    for model in (
+        # Its modulation layers, 6.5 of 15.2 GB, run once per picture; the rest stays in RAM.
+        "black-forest-labs/flux.1-dev",
+        "qwen/qwen-image-2.1",
+        "tongyi-mai/z-image-turbo",
+        "black-forest-labs/flux-3-image-klein",
+        "black-forest-labs/flux.2-klein-4b",
+    ):
+        assert offers[model] == [FAST, GGUF, FULL], model
+    # No GGUF in the window: nothing to put first.
+    assert offers["krea/krea-2-turbo"] == [FAST, FULL]
+
+
+def test_the_16_bit_files_are_not_promised_8_bits_where_the_ram_cannot_hold_them(pc):
+    pc(12, 16)
+    assert "qwen/qwen-image-edit-2511" not in _in_8_bits(_target("cuda"))
+    # A video load converts them into a file of its own and streams that.
+    assert "lightricks/ltx-2.3" in _in_8_bits(_target("cuda"))
+    pc(12, 64)
+    assert "qwen/qwen-image-edit-2511" in _in_8_bits(_target("cuda"))
+
+
+def test_h3_leads_with_the_gguf_where_its_int8_load_refuses_the_ram(pc):
+    assert pc(12, 24)["minimaxai/minimax-h3"][0] == GGUF
+    assert pc(12, 32)["minimaxai/minimax-h3"][0] == FAST
+
+
+def test_the_order_stays_where_the_ram_or_the_card_holds_the_first_build(pc):
+    plenty = pc(12, 512)
+    assert plenty["qwen/qwen-image-edit-2511"] == [FULL, GGUF]
+    assert plenty["qwen/qwen-image-2512"] == [FAST, GGUF, FULL]
+    assert pc(12, 128) == plenty
+    changed = {model for model, order in pc(12, 32).items() if order != plenty[model]}
+    assert "qwen/qwen-image-edit-2511" in changed
+    assert not changed & {
+        "qwen/qwen-image-2512",
+        "black-forest-labs/flux.1-kontext-dev",
+        "black-forest-labs/flux.2-klein-9b",
+        "lightricks/ltx-2.5-diffusers",
+        "minimaxai/minimax-h3",
+    }
+
+
+@pytest.mark.parametrize("ram_gib", [16, 24])
+def test_a_clip_model_that_is_streamed_from_the_disk_leads_with_the_gguf(pc, ram_gib):
+    offers = pc(12, ram_gib)
+    for model in ("lightricks/ltx-2.5-diffusers", "lightricks/ltx-2.3"):
+        assert offers[model][0] == GGUF, model
+
+
+def test_a_clip_model_converted_into_a_file_of_its_own_keeps_its_place(pc):
+    # Measured with 13.5 GiB of RAM: Wan 2.2 5B streams its converted INT8 file and reads nothing in a step.
+    assert pc(12, 14)["wan-ai/wan2.2-ti2v-5b-diffusers"][0] == FULL
+    assert "lightricks/ltx-2.5" in pc(12, 32)
+    assert pc(12, 32)["lightricks/ltx-2.5"][0] == FULL
+
+
+@pytest.mark.parametrize("platform, first", [("linux", GGUF), ("win32", FAST)])
+def test_a_file_that_linux_refuses_to_map_is_not_the_first_offer(pc, monkeypatch, platform, first):
+    # Seen with 15.5 GiB of RAM and 8 GiB of swap: the 34.1 GB INT8 file was refused after its download.
+    monkeypatch.setattr(media_offers, "sys", types.SimpleNamespace(platform = platform))
+    assert pc(24, 16, swap_gib = 8)["qwen/qwen-image-2512"][0] == first
+    assert pc(24, 32, swap_gib = 0)["qwen/qwen-image-2512"][0] == first
+    assert pc(24, 32, swap_gib = 8)["qwen/qwen-image-2512"][0] == FAST
+
+
+def test_the_order_does_not_follow_the_free_ram_of_the_moment(pc, monkeypatch):
+    before = pc(12, 16)
+    for free in (500, 6000, 14000):
+        monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda f = free: f)
+        assert pc(12, 16) == before
 
 
 def test_a_card_without_torchao_int8_keeps_it_where_auto_loads_our_int8_files(card):
