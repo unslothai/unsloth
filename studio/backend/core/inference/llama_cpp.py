@@ -6879,7 +6879,6 @@ class _AsAutoPlan(Exception):
         max_ctx: int = 0,
         # What the user's own plan got from the Hub, so that no plan asks twice.
         fetched: Optional[dict[str, Any]] = None,
-        # What to tell the user when the user's own plan could not keep the load mode that was set.
         load_note: str = "",
     ):
         super().__init__(tries)
@@ -36102,11 +36101,6 @@ class LlamaCppBackend:
         shared_gpu_ids: Iterable[int] = (),
         integrated_gpu_ids: Iterable[int] = (),
     ) -> tuple[Optional[list[str]], str]:
-        """For a launch that needs more commit than there is, graphics memory included: its argv with a q8_0 KV cache
-        where that fits (and a notice), else what would fit. A refused one can also be memory-mapped, alone or with
-        q8_0. Without own_ctx (Auto chose the context) only a refused launch changes. Without own_cache_ram a mapped
-        one gets the prompt cache that the commit left can hold. commit_gap_mib: free card memory beyond the commit,
-        which the rows lack and --fit-target keeps free. card_mib: the size of each card."""
         room = self._windows_commit_room_mib()
         raw = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"}))
         if room is None or not str(raw or "").isdigit():
@@ -36129,7 +36123,6 @@ class LlamaCppBackend:
             if _moe_cache_on(mapped, env)
             else force_pageable_load(mapped, mapped_env, auto_unmapped = auto_unmapped)
         )
-        # What the scheduler and the rest of the system take beside a mapped launch.
         mapped_mib = (
             self._windows_sched_commit_mib(False)
             + _MOE_CACHE_COPY_SERVER_EXTRA_MIB.get(getattr(self, "_architecture", None) or "", 0)
@@ -36178,7 +36171,6 @@ class LlamaCppBackend:
             return 0 if priced is None else need_mib(priced, env) - room
 
         def kept(argv: list[str], env: Mapping[str, str]) -> list[str]:
-            """argv with a prompt cache that the commit left can hold once it is full."""
             cap = _commit_cache_ram_mib(-over_mib(argv, env))
             raw = _last_flag_value(argv, _CACHE_RAM_FLAGS)
             now = int(raw) if str(raw or "").isdigit() else _LLAMA_CACHE_RAM_DEFAULT_MIB
@@ -36225,7 +36217,7 @@ class LlamaCppBackend:
             steps = []
 
         def step_for(size: Sequence[str], refused: bool) -> Optional[tuple]:
-            """The first step that fits. A load mode that the user chose is left only where the load is refused."""
+            """The first step that fits; one that drops the user's load mode is tried only where the load is refused."""
             for argv, argv_env, notice in steps:
                 if (refused or argv_env is env) and fits([*argv, *size], argv_env):
                     return argv, argv_env, notice
@@ -36254,7 +36246,6 @@ class LlamaCppBackend:
             return argv, notice
         note, shorter, near = "", ctx // 2 // 256 * 256, 0
         while shorter >= _FIT_MIN_CTX:
-            # The launch that a load with this context gets.
             size = ["-c", str(shorter)]
             again, stopped = [*cmd, *size], refusal([*cmd, *size], env) is not None
             as_is = not stopped and over_mib(again, env) <= _WINDOWS_COMMIT_CLEARLY_OVER_MIB
@@ -36287,7 +36278,6 @@ class LlamaCppBackend:
                 else " Or let Windows manage the page file size, or raise it"
             ) + f" by about {gb} GB, under {self._GPU_COMMIT_SETTINGS_PATH}."
         if not refused:
-            # It starts all the same; if it fails, this says why.
             tips = note or f" {self._WINDOWS_VIRTUAL_MEMORY_ADVICE}"
             if changed and step_for((), True):
                 tips = f" It would fit with Mmap/Mlock set to mmap.{tips}"
@@ -66758,7 +66748,6 @@ class LlamaCppBackend:
                 _win_commit_msg = _commit_refusal(cmd, env)
                 _commit_load_note = ""
                 if _as_auto_trial and _as_auto_try.auto_load and _as_auto.load_note:
-                    # Auto maps by itself, so only the user's own plan knew that a chosen mode was dropped.
                     self._last_load_warning = (
                         f"{self._last_load_warning or ''}{_as_auto.load_note}".strip()
                     )
@@ -66780,7 +66769,6 @@ class LlamaCppBackend:
                         avail_mib = _commit_avail_mib,
                         auto_unmapped = _launch_auto_unmapped,
                         own_ctx = _own_ctx,
-                        # A disk cache that the user asked for needs a prompt cache in RAM.
                         own_cache_ram = cache_ram is not None
                         or _extra_args_set_any_flag(
                             extra_args, _CACHE_RAM_FLAGS | {"-cdisk", "--cache-disk"}
@@ -74382,7 +74370,6 @@ class LlamaCppBackend:
         )
 
     _load_commit_low_mib: Optional[int] = None
-    # A launch that starts although it needs more commit than there is: how much is missing and what would fit.
     _load_commit_note: str = ""
 
     def _note_load_commit(self) -> None:

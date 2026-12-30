@@ -352,7 +352,6 @@ PROFILES = {
             "Total Committed": 3100,
         },
     },
-    # Load mode none with enough RAM for the model but too little commit, so the file is mapped.
     "commit_none": {
         "load_mode": "none",
         "total_mib": 8176,

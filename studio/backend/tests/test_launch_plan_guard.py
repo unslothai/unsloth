@@ -224,7 +224,6 @@ def test_rocm_expert_copy_kept_when_it_fits(plan):
         experts = plan["facts"][cell["model"]]["expert_bytes"]
         table = plan["facts"][cell["model"]].get("table_bytes", 0)
         prof = H.PROFILES[cell["profile"]]
-        # The copy also takes Windows commit.
         room = (
             prof.get("avail_mib", H.cell_avail_gb(cell) * 1024),
             *prof.get("commit_mib", ())[:1],

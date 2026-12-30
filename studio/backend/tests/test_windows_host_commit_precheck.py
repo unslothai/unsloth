@@ -663,7 +663,6 @@ class TestWayOut:
             (cmd, _), refused = self._run(
                 monkeypatch, room, *mode, free_mib = card_gb * _MIB, ram_gb = ram_gb
             )
-            # Below that a launch without memory mapping is mapped, which leaves the weights in the file.
             in_ram = cmd is not None and (not mode or "none" in cmd)
             assert refused and in_ram is fits
 
@@ -730,14 +729,12 @@ class TestWayOut:
         assert refused is None and cmd[-4:] == ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
         assert "262,144-token context" in note
         assert self.load_note == ""
-        # Where nothing smaller fits, it starts as before, and a failure can say what is missing.
         kv = ("--cache-type-k", "f16")
         (cmd, note), refused = self._run(monkeypatch, 17, *kv, ctx = 262144)
         assert refused is None and cmd is None
         assert self.load_note.startswith("This load needs about 4.4 GB more than Windows had left.")
         assert "A context of 131,072 tokens would fit. Or " in self.load_note
         assert re.search(r"by about \d+ GB, under", self.load_note)
-        # Over by less than 640 MiB: f16 may well load, so it stays.
         for room, stepped in ((21.6, False), (21, False), (20.5, True)):
             (cmd, _), refused = self._run(monkeypatch, room, ctx = 262144)
             assert refused is None and (cmd is not None) is stepped, room
@@ -759,7 +756,6 @@ class TestWayOut:
         moe_flags = (),
         **k,
     ):
-        """The launch of _run with --load-mode none, a 16 GB model, 4 GB of KV cache and a 4 GB card."""
         monkeypatch.setattr(LlamaCppBackend, "_moe_cache_flags", list(moe_flags), raising = False)
         k = {"ctx": 65536, "own_cache_ram": False, "free_mib": 4 * _MIB, **k}
         return self._run(monkeypatch, room_gb, "--load-mode", "none", *extra, **k)[0]
@@ -783,7 +779,6 @@ class TestWayOut:
         assert cmd[-2:] == ["--cache-ram", "5095"] and cmd.count("--cache-ram") == 1
 
     def test_a_chosen_mode_stays_where_the_load_starts(self, monkeypatch):
-        """Over the commit, but the check of the RAM lets it start: only a failure names the way out."""
         cmd, note = self._unmapped(monkeypatch, 18)
         assert cmd is None
         assert (
