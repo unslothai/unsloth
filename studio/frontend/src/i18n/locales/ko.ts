@@ -1142,6 +1142,10 @@ export const ko = {
     title: "모델이 느려졌습니다",
     description:
       "다른 프로그램이 그래픽 카드의 메모리를 사용하고 있습니다. 해당 프로그램을 닫으면 원래 속도로 돌아옵니다.",
+    ownDescription:
+      "음성 모델 같은 다른 Unsloth 모델이 그래픽 카드 메모리를 사용하고 있습니다. 그 모델을 언로드하거나 CPU에서 실행한 다음 채팅 모델을 다시 로드하세요.",
+    reloadDescription:
+      "그래픽 카드 메모리가 다시 비었지만 모델 일부가 아직 시스템 RAM에 있습니다. 모델을 다시 로드하면 원래 속도로 돌아옵니다.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -3907,6 +3911,8 @@ export const ko = {
         title: "GPU 장치",
         memory: "GPU 메모리",
         sharedWithSystemRam: "시스템 RAM과 공유",
+        noGgufKernels:
+          "GGUF 모델은 이 카드를 사용하지 않습니다. 설치된 llama.cpp 엔진에 이 카드용 코드가 없습니다.",
         estimatedAvailable: "예상 사용 가능: {value}",
         alsoSystemRam: "시스템 RAM에서 최대 {value}까지 추가로 사용 가능",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend} 빌드",

@@ -2213,6 +2213,7 @@ def _other_weights_cached(repo_id: str, snapshot: Any) -> bool:
     from pathlib import Path
 
     from .diffusion_families import detect_family
+    from .diffusion_hidream import HIDREAM_LLAMA_REPO
     from .diffusion_hosted_vae import hosted_vae_enabled, hosted_vae_source
     from .diffusion_te_prequant import (
         _dense_component_cached,
@@ -2239,6 +2240,11 @@ def _other_weights_cached(repo_id: str, snapshot: Any) -> bool:
             if source is not None and _local_te_path(*source) is not None:
                 continue
         elif hosted_text_encoder_cached(fam, repo_id, name):
+            continue
+        if name == "text_encoder_4":
+            # HiDream names it but takes it from the Llama repository.
+            if not _dense_component_cached(HIDREAM_LLAMA_REPO, ""):
+                return False
             continue
         if not _dense_component_cached(repo_id, name, twins = True):
             return False

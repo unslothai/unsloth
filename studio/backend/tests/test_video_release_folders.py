@@ -43,6 +43,11 @@ def _put(root: Path, *names: str) -> Path:
 
 
 @pytest.fixture
+def tmp_path(folder_studio_allows):
+    return folder_studio_allows
+
+
+@pytest.fixture
 def added():
     from storage import studio_db
 

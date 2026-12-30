@@ -31,7 +31,18 @@ function scroller(element: Element): Element | null {
   return null;
 }
 
+const isSkipped = (element: Element) =>
+  element.checkVisibility?.({ contentVisibilityAuto: true }) === false;
+
 function onScreen(element: Element): boolean {
+  // Reading a box inside a skipped part lays that part out, so the part's own box answers first.
+  let part = element;
+  while (isSkipped(part) && part.parentElement) part = part.parentElement;
+  if (part !== element && !inWindow(part)) return false;
+  return inWindow(element);
+}
+
+function inWindow(element: Element): boolean {
   const { top, bottom } = element.getBoundingClientRect();
   return bottom > 0 && top < window.innerHeight;
 }

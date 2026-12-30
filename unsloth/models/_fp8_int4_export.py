@@ -118,13 +118,17 @@ def warn_if_fp8_int4_is_not_savable():
 
 def _is_old_int8(config):
     """torchao 0.16 and 0.17 still default to version 1, whose tensors transformers 5 cannot write to safetensors."""
+    if type(config).__name__ not in (
+        "Int8WeightOnlyConfig",
+        "Int8DynamicActivationInt8WeightConfig",
+    ):
+        return False
     import torchao.quantization
     import transformers
     from packaging.version import Version
 
     return (
-        type(config).__name__ in ("Int8WeightOnlyConfig", "Int8DynamicActivationInt8WeightConfig")
-        and getattr(config, "version", None) == 1
+        getattr(config, "version", None) == 1
         and getattr(config, "group_size", None) is None
         and type(getattr(config, "layout", None)).__name__ in ("NoneType", "PlainLayout")
         and hasattr(torchao.quantization, "Int8Tensor")
