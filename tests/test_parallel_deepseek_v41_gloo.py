@@ -387,7 +387,6 @@ def _case_full_save(
     tmp,
     table_mode = None,
 ):
-    """table_mode: how a table loaded from files is kept; None: tables given as tensors."""
     import torch.distributed as dist
     from safetensors.torch import load_file
     from torch.distributed.device_mesh import init_device_mesh

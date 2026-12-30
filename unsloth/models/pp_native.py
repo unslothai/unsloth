@@ -652,7 +652,6 @@ class _PPTableStub(nn.Module):
 
 
 def _read_from_files(table):
-    """Drop the RAM or GPU copy of a file-backed table's rows: another stage looks them up, only a save reads them."""
     store = getattr(table, "frozen_table_store", None)
     if getattr(store, "planes", None):
         planes = {name: plane.locations for name, plane in store.planes.items()}
@@ -661,7 +660,7 @@ def _read_from_files(table):
                 planes, decode = store.decode, mode = "disk", reader = store.reader, name = store.name
             )
         except OSError:
-            pass  # the files moved since the load: its open mapping still reads them
+            pass  # files moved after load: the open mapping still reads them
         table._memo = []
     return table
 
@@ -2927,7 +2926,7 @@ class PipelineParallel:
             p.requires_grad for p in model.parameters()
         )
         self._unsplit = []
-        self._file_tables = []  # pp rank 0: (ModuleDict, key, table) of other stages' layers
+        self._file_tables = []
         self._tied_keys = ()
         self._tied_differ = False
         self._tied_grad_sent = False
