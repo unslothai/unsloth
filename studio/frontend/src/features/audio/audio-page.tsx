@@ -2034,7 +2034,8 @@ export function AudioPage({
     if (!inputsThere) return setAsk(toolKey, null);
     if (openFailure) return;
     if (voiceToUse && toolKey === "speak") return;
-    if (!canGenerate) {
+    const joinsQueue = toolKey === "speak" && busy === "generating" && modelFits && generateBlocker === null;
+    if (!canGenerate && !joinsQueue) {
       if (modelFits && busy === null && generateBlocker) setAsk(toolKey, null);
       return;
     }

@@ -569,3 +569,35 @@ test("another model picked during the download still speaks the submitted script
   await page.act(() => page.world.loads.at(-1)?.finish());
   assert.deepEqual(made(page), [["speak", KOKORO, "Submitted"]]);
 });
+
+test("going back to the open model during a clip queues the submitted script before the next one", async () => {
+  const page = await audioPage({ here: [POCKET, KOKORO], opened: POCKET });
+  page.world.hold = true;
+  await page.type("First");
+  await page.press();
+  await page.pick(KOKORO);
+  await page.type("Second");
+  await page.press();
+  await page.type("Third");
+  await page.pick(POCKET);
+  await page.press();
+  page.world.hold = false;
+  await page.act(() => page.world.release());
+  assert.deepEqual(made(page), ["First", "Second", "Third"].map((text) => ["speak", POCKET, text]));
+});
+
+test("a model downloaded during a clip still speaks the script that waits for it", async () => {
+  const page = await audioPage({ here: [POCKET], opened: POCKET });
+  page.world.hold = true;
+  await page.type("First");
+  await page.press();
+  await page.pick(KOKORO);
+  await page.type("Second");
+  await page.press();
+  await page.type("Third");
+  await page.act(() => page.world.download?.finish());
+  page.world.hold = false;
+  await page.act(() => page.world.release());
+  await opened(page, KOKORO);
+  assert.deepEqual(made(page), [["speak", POCKET, "First"], ["speak", KOKORO, "Second"]]);
+});
