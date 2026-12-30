@@ -103,6 +103,9 @@ def test_a_gguf_layer_runs_eager_where_triton_cannot(monkeypatch, name):
     want = layer(x)
     assert torch.isfinite(want).all() and want.abs().max() > 0
 
+    # The first install imports unsloth_zoo, which itself uses torch.compile.
+    gc.install_compiled_dequant()
+    gc.uninstall_all()
     calls = []
 
     def compile_on_an_old_card(fn, **kwargs):
