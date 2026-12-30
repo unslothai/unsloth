@@ -6953,8 +6953,11 @@ def restore_converted_checkpoint_weights(
     model,
     checkpoint_dir,
     files = None,
+    used = None,
 ):
-    """Copies the saved tensors that load_state_dict cannot match by name; returns the names it filled."""
+    """Copies the saved tensors that load_state_dict cannot match by name; returns the names it filled.
+
+    `used` collects the saved names that were read for it."""
     import torch
 
     # A torch.compile wrapper puts _orig_mod. before every name, so load_state_dict matches none.
@@ -6978,6 +6981,8 @@ def restore_converted_checkpoint_weights(
     handles = {}
 
     def read(saved_key):
+        if used is not None:
+            used.add(saved_key)
         path = files[saved_key]
         if path not in handles:
             handles[path] = (
@@ -7004,8 +7009,8 @@ def restore_converted_checkpoint_weights(
     return restored
 
 
-def _trained_weights_not_in_checkpoint(model, saved, restored):
-    """Trainable tensors that neither load_state_dict nor the restore filled. Tied ones count once."""
+def _checkpoint_mismatch(model, saved, restored, used):
+    """(trained tensors that got no saved value, saved tensors that found no place in the model)."""
     loads = set(model.state_dict().keys())
     filled = (loads & set(saved)) | set(restored)
     plain = getattr(model, "_orig_mod", model)
@@ -7013,16 +7018,28 @@ def _trained_weights_not_in_checkpoint(model, saved, restored):
     ignored = getattr(plain, "_keys_to_ignore_on_save", None) or ()
     params = dict(plain.named_parameters(remove_duplicate = False))
     where = lambda p: p.data_ptr() or id(p)
-    seen = {where(p) for name, p in params.items() if name in filled}
-    return [
+    tied = {where(p) for name, p in params.items() if name in filled}
+    lost = [
         name
         for name, p in params.items()
         if p.requires_grad
         and name in state_keys
         and name not in filled
         and name not in ignored
-        and where(p) not in seen
+        and where(p) not in tied
     ]
+    # A quantized layer is saved as several tensors whose names the model does not list.
+    if getattr(plain, "hf_quantizer", None) is not None:
+        return lost, []
+    skipped = getattr(plain, "_keys_to_ignore_on_load_unexpected", None) or ()
+    left = [
+        name
+        for name in saved
+        if name not in state_keys
+        and name not in used
+        and not any(re.search(pattern, name) for pattern in skipped)
+    ]
+    return lost, left
 
 
 def patch_trainer_max_steps_none():
@@ -7485,20 +7502,26 @@ def patch_trainer_resume_converted_weights():
             return None
         return model
 
-    def _refuse_base_weights(original, model, checkpoint_dir, files, restored, failure):
+    def _refuse_base_weights(original, model, checkpoint_dir, files, restored, used, failure):
         # transformers only logs names it cannot match, then trains on with the base model's weights.
-        lost = _trained_weights_not_in_checkpoint(model, files, restored)
-        if not lost:
+        lost, left = _checkpoint_mismatch(model, files, restored, used)
+        if not lost and not left:
             return
         resumes = original is load_from_checkpoint
         source = getattr(getattr(model, "config", None), "_name_or_path", None)
         if resumes and source and os.path.realpath(source) == os.path.realpath(checkpoint_dir):
             return  # The model was loaded from this folder, so it already has these weights.
+        found = []
+        if lost:
+            found.append(
+                f"no weights for {len(lost)} trained tensors of the model ({lost[0]}, ...)"
+            )
+        if left:
+            found.append(f"{len(left)} tensors that have no place in the model ({left[0]}, ...)")
         raise RuntimeError(
-            f"Unsloth: {checkpoint_dir} has no weights under the names of {len(lost)} trained tensors of "
-            f"{type(model).__name__}, for example {lost[0]} (saved: {next(iter(files))}){failure}. "
+            f"Unsloth: {checkpoint_dir} has {' and '.join(found)}{failure}. "
             + (
-                "Resuming would train on from the base model's weights. "
+                "Resuming would go on from the base model's weights. "
                 if resumes
                 else "The best checkpoint cannot be put back into this model. "
             )
@@ -7556,18 +7579,18 @@ def patch_trainer_resume_converted_weights():
                     else:
                         peft.load_adapter = previous
         target = _plain_model(trainer, model) if checkpoint_dir else None
-        files, restored, failure = None, [], ""
+        files, restored, used, failure = None, [], set(), ""
         if target is not None and os.path.isdir(checkpoint_dir):
             try:
                 files = _checkpoint_tensor_index(checkpoint_dir)
-                restored = restore_converted_checkpoint_weights(target, checkpoint_dir, files)
+                restored = restore_converted_checkpoint_weights(target, checkpoint_dir, files, used)
             except Exception as e:
                 failure = f" ({e})"
                 logger.warning(
                     f"Unsloth: could not restore converted weights from {checkpoint_dir}{failure}"
                 )
         if files:
-            _refuse_base_weights(original, target, checkpoint_dir, files, restored, failure)
+            _refuse_base_weights(original, target, checkpoint_dir, files, restored, used, failure)
         if not restored:
             return call()
         import types as _types

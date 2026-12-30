@@ -270,7 +270,7 @@ def test_unknown_names_stop_the_run_instead_of_training_the_base_weights(tmp_pat
     _with_unknown_names(checkpoint)
 
     trainer = _trainer(_model(_gemma3n_text), tmp_path / "b")
-    with pytest.raises(RuntimeError, match = "has no weights under the names of .* trained tensors"):
+    with pytest.raises(RuntimeError, match = "no weights for .* trained tensors"):
         trainer.train(resume_from_checkpoint = str(checkpoint))
     assert trainer.state.global_step == 0
     trainer.state.best_model_checkpoint = str(checkpoint)
@@ -283,6 +283,23 @@ def test_unknown_names_stop_the_run_instead_of_training_the_base_weights(tmp_pat
     trainer = _trainer(loaded, tmp_path / "c")
     trainer.train(resume_from_checkpoint = str(checkpoint))
     assert trainer.state.global_step == 4
+
+
+def test_saved_tensor_without_a_place_stops_the_run(tmp_path):
+    """For example a part that was trained before and is frozen now: it would keep the base weights."""
+    from safetensors.torch import load_file, save_file
+
+    _trainer(_model(_gemma3n_text), tmp_path / "a").train()
+    checkpoint = tmp_path / "a" / "checkpoint-2"
+    file = str(checkpoint / "model.safetensors")
+    state = load_file(file)
+    name = next(k for k in state if k.endswith("layers.0.self_attn.q_proj.weight"))
+    state["old." + name] = state.pop(name)
+    save_file(state, file, {"format": "pt"})
+    model = _model(_gemma3n_text)
+    model.model.layers[0].self_attn.q_proj.weight.requires_grad_(False)
+    with pytest.raises(RuntimeError, match = "1 tensors that have no place in the model"):
+        _trainer(model, tmp_path / "b").train(resume_from_checkpoint = str(checkpoint))
 
 
 def test_frozen_and_tied_tensors_that_were_not_saved_do_not_stop_a_run(tmp_path):
