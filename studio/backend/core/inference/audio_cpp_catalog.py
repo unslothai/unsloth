@@ -33,8 +33,6 @@ _MAX_COMMUNITY_PROBES = 96
 _WORKERS = 8
 _DEADLINE_SECONDS = 10.0
 _LIVE_TTL_SECONDS = 300.0
-# For a repo the Hub's audio.cpp list does not name: a download reads its files again anyway.
-_UNNAMED_REPO_KEEP_SECONDS = 3600.0
 # A saved or cache-only answer is retried sooner, but not on every call of an offline host.
 _DEGRADED_TTL_SECONDS = 30.0
 _FAMILY_RE = re.compile(r"^[a-z0-9_]+$")
@@ -357,9 +355,7 @@ def _build(network: bool, specs_dir: Optional[Path]) -> tuple[AudioCatalogRespon
     def listed(repo: str) -> tuple[list[RepoFile], bool, str]:
         if not network:
             return *acm.list_files(repo, "", False, network = False), ""
-        # No answer at all: ask for each repo, so that a Hub that is away is noticed as before.
-        keep = 0.0 if commits is None or repo == AUDIO_CPP_REPO else _UNNAMED_REPO_KEEP_SECONDS
-        return acm.list_public_files(repo, (commits or {}).get(repo.lower(), ""), keep)
+        return acm.list_public_files(repo, (commits or {}).get(repo.lower(), ""))
 
     # The community half needs nothing from the umbrella half, so the two ask the Hub side by side.
     with ThreadPoolExecutor(1, thread_name_prefix = "audio-catalog") as pool:
@@ -371,19 +367,23 @@ def _public_commits(repos: Sequence[str]) -> Optional[dict[str, str]]:
     """What each public audio.cpp repo is at now, in one request; None if there is no answer."""
     if hf_env_offline() or not any(acm._saved_listing(repo) for repo in repos):
         return None
-    if _commits and time.monotonic() - _commits[0][0] < _LIVE_TTL_SECONDS:
-        return _commits[0][1]
+    with _cache_lock:
+        held = list(_commits)
+    if held and time.monotonic() - held[0][0] < _LIVE_TTL_SECONDS:
+        return held[0][1]
     from huggingface_hub import HfApi
 
-    try:
+    def ask() -> dict[str, str]:
         listed = HfApi(token = False).list_models(
-            filter = "audio.cpp", sort = "downloads", limit = 100, expand = ["sha"]
+            filter = "audio.cpp", sort = "downloads", limit = 1000, expand = ["sha"]
         )
-        commits = {info.id.lower(): info.sha for info in listed if info.sha}
-    except Exception as exc:  # noqa: BLE001 - each repo is asked instead
-        logger.debug("audio.cpp catalog: no list of commits: %s", exc)
-        return None
-    _commits[:] = [(time.monotonic(), commits)]
+        return {info.id.lower(): info.sha for info in listed if info.sha}
+
+    # Bounded: list_models has no timeout, and every caller of the catalog waits for this one.
+    commits = _bounded({"commits": ask}).get("commits")
+    if commits is not None:
+        with _cache_lock:
+            _commits[:] = [(time.monotonic(), commits)]
     return commits
 
 

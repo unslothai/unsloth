@@ -470,6 +470,33 @@ def test_first_rows_come_early_and_later_ones_only_join_at_the_end(monkeypatch):
     assert [m.id for m in last.models] == ["ann/a", "ann/slow", "ann/c"] and last.pending == 0
 
 
+def test_polls_of_a_partly_answered_search_do_not_ask_for_the_list_again(monkeypatch):
+    import threading
+    from concurrent.futures import wait
+
+    asked, go = [], threading.Event()
+
+    def lane(_query, name):
+        asked.append(name)
+        return [_found("a", "1", 9)] if name == "audio.cpp" else None
+
+    monkeypatch.setattr(audio_cpp_search, "_list", lane)
+    monkeypatch.setattr(audio_cpp_search, "_IN_ORDER_SECONDS", 0.0)
+    monkeypatch.setattr(audio_cpp_search, "_row", lambda _info: (go.wait(30) and None, True))
+    try:
+        for _poll in range(3):
+            found = audio_cpp_search.search("voice", wait_seconds = 0.01)
+            assert found.pending == 1 and found.complete is False
+        assert len(asked) == len(set(asked))
+    finally:
+        go.set()
+    wait([job for _asked, job in list(audio_cpp_search._reading.values())])
+    before = len(asked)
+    with pytest.raises(audio_cpp_search.HubUnreachable):
+        audio_cpp_search.search("voice")
+    assert len(asked) == 2 * before
+
+
 def test_after_a_restart_an_unchanged_public_repo_is_not_listed_again(tmp_path, monkeypatch):
     public = [_found("a", "1", 9), _found("b", "2", 8)]
     asked = []
@@ -481,8 +508,8 @@ def test_after_a_restart_an_unchanged_public_repo_is_not_listed_again(tmp_path, 
         def list_models(self, *, filter, **_kwargs):
             return public if filter == "audio.cpp" else []
 
-        def model_info(self, repo_id, *, revision, files_metadata):
-            assert files_metadata
+        def model_info(self, repo_id, *, revision, files_metadata, timeout):
+            assert files_metadata and timeout
             asked.append((repo_id, revision))
             name = f"{repo_id.partition('/')[2]}-q8_0.gguf"
             files = [SimpleNamespace(rfilename = name, size = 1000, lfs = None)]

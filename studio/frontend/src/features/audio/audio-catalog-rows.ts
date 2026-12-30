@@ -391,6 +391,7 @@ export function createAudioSearchStore(
         last = null;
         show({
           searching: false,
+          settledRows: snapshot.rows,
           error: error instanceof Error ? error.message : "Could not search Hugging Face.",
         });
       }

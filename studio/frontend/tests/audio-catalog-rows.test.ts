@@ -378,6 +378,22 @@ test("rows show at once, settled rows all together, and a repeated search never 
   assert.deepEqual(seen, ["0/0", "1/0", "2/0", "2/2", "1/1", "2/2"]);
 });
 
+test("a search that fails halfway still shows the found rows in the settled list", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  let asked = 0;
+  const store = createAudioSearchStore(async () => {
+    asked += 1;
+    if (asked > 1) throw new Error("away");
+    return { models: [row({})], pending: 1 };
+  });
+  const done = store.search("");
+  await new Promise((next) => setImmediate(next));
+  t.mock.timers.tick(250);
+  await done;
+  const { error, settledRows } = store.getSnapshot();
+  assert.deepEqual([error, settledRows.length], ["away", 1]);
+});
+
 test("a search that Hugging Face only partly answered is asked again", async () => {
   let asked = 0;
   const store = createAudioSearchStore(async () => {

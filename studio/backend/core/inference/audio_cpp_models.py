@@ -1913,15 +1913,11 @@ _LISTING_TTL_SECONDS = 300.0
 _LISTING_CACHE_MAX = 512
 
 
-def list_public_files(
-    repo_id: str,
-    commit: str = "",
-    keep_seconds: float = 0.0,
-) -> tuple[list[RepoFile], bool, str]:
+def list_public_files(repo_id: str, commit: str = "") -> tuple[list[RepoFile], bool, str]:
     """(files, whether the Hub named them, their commit) of a public repo, read anonymously and saved.
 
-    A commit never changes, so ``commit`` (what the Hub names today) needs no second listing, not
-    even after a restart. Without it a saved list is good for ``keep_seconds``."""
+    ``commit`` is what the Hub names to an anonymous caller today: only that proves the repo is still
+    public, so a saved list is never used without it."""
     if hf_env_offline():
         return *list_files(repo_id, "", False), ""
     key = (repo_id.lower(), "", _token_id(False), commit)
@@ -1929,11 +1925,9 @@ def list_public_files(
         hit = _listing_cache.get(key)
     if hit is not None and time.monotonic() - hit[0] < _LISTING_TTL_SECONDS:
         return list(hit[1]), True, hit[3]
-    saved = _saved_listing(repo_id)
-    if saved is not None and (
-        saved["commit"] == commit if commit else 0 <= time.time() - saved["at"] < keep_seconds
-    ):
-        files, sha = saved["files"], saved["commit"]
+    saved = _saved_listing(repo_id) if commit else None
+    if saved is not None and saved["commit"] == commit:
+        files, sha = saved["files"], commit
     else:
         try:
             files, sha = _public_files(repo_id, commit)
@@ -1941,8 +1935,8 @@ def list_public_files(
             logger.debug("audio.cpp: Hub listing of %s failed: %s", repo_id, exc)
             return _cached_listing(repo_id, ""), False, ""
         if sha:
-            data = {"repo": key[0], "commit": sha, "at": time.time()}
-            data["files"] = [[f.path, f.size, f.sha256] for f in files]
+            listed = [[f.path, f.size, f.sha256] for f in files]
+            data = {"repo": key[0], "commit": sha, "files": listed}
             _save_json(lambda: _saved_listing_path(repo_id, create = True), data)
     _keep_listing(key, files, sha)
     return list(files), True, sha
@@ -1950,10 +1944,12 @@ def list_public_files(
 
 def _public_files(repo_id: str, commit: str = "") -> tuple[list[RepoFile], str]:
     from huggingface_hub import HfApi
-    from utils.models.model_config import _MAX_COMPLETE_LISTING
+    from utils.models.model_config import _HUB_MODEL_INFO_TIMEOUT, _MAX_COMPLETE_LISTING
 
     # One request however many files, where a tree is read in pages, and it names the commit.
-    info = HfApi(token = False).model_info(repo_id, revision = commit or None, files_metadata = True)
+    info = HfApi(token = False).model_info(
+        repo_id, revision = commit or None, files_metadata = True, timeout = _HUB_MODEL_INFO_TIMEOUT
+    )
     files = info.siblings or []
     if len(files) > _MAX_COMPLETE_LISTING or not all(isinstance(f.size, int) for f in files):
         return _hub_listing(repo_id, "", False), ""
@@ -1982,7 +1978,7 @@ def _saved_listing(repo_id: str) -> Optional[dict]:
         if data["repo"] != repo_id.lower():
             return None
         files = [RepoFile(str(name), int(size), str(sha)) for name, size, sha in data["files"]]
-        return {"commit": str(data["commit"]), "at": float(data["at"]), "files": files}
+        return {"commit": str(data["commit"]), "files": files}
     except Exception:  # noqa: BLE001 - missing or damaged: ask the Hub
         return None
 

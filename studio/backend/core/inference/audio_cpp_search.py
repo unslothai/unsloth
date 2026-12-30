@@ -36,7 +36,7 @@ _MAX_QUERIES = 64
 _MAX_ROWS = 2000
 
 _lock = threading.Lock()
-_queries: OrderedDict[str, tuple[float, list[Any]]] = OrderedDict()
+_queries: OrderedDict[str, tuple[float, list[Any], bool]] = OrderedDict()
 _rows: OrderedDict[tuple[str, str], Optional[AudioCatalogModel]] = OrderedDict()
 _reading: dict[tuple[str, str], tuple[float, Future]] = {}
 _partly: OrderedDict[tuple[str, str], tuple[float, Optional[AudioCatalogModel]]] = OrderedDict()
@@ -59,7 +59,7 @@ def search(query: str = "", *, wait_seconds: float = _ANSWER_SECONDS) -> AudioSe
     query = " ".join(query.split())[:96]
     listed, whole = _candidates(query)
     found = listed[:_MAX_REPOS]
-    keys = [(str(info.id), str(getattr(info, "sha", None) or "")) for info in found]
+    keys = [_key(info) for info in found]
 
     def shown(rows: list[AudioCatalogModel]) -> list[AudioCatalogModel]:
         return rows if query else [row for row in rows if not row.unsupported_reason]
@@ -84,6 +84,10 @@ def search(query: str = "", *, wait_seconds: float = _ANSWER_SECONDS) -> AudioSe
     return AudioSearchResponse(models = rows, pending = pending, complete = whole)
 
 
+def _key(info: Any) -> tuple[str, str]:
+    return str(info.id), str(getattr(info, "sha", None) or "")
+
+
 def _answers(keys: Sequence[tuple[str, str]]) -> tuple[list[AudioCatalogModel], int, int]:
     """The rows to show in the order found, how many repos are still read, how many failed."""
     late = time.monotonic() - _IN_ORDER_SECONDS
@@ -104,8 +108,11 @@ def _candidates(query: str) -> tuple[list[Any], bool]:
     low = query.lower()
     with _lock:
         hit = _queries.get(low)
+        # A partial list serves the polls for its own repos; a new search asks the Hub again.
+        if hit is not None and not hit[2] and not any(_key(info) in _reading for info in hit[1]):
+            hit = None
     if hit is not None and time.monotonic() - hit[0] < _QUERY_TTL_SECONDS:
-        return hit[1], True
+        return hit[1], hit[2]
     if hf_env_offline():
         raise HubUnreachable("Unsloth Studio is offline.")
     lanes = [*acm.REPO_TAGS, *(["gguf"] if query else [])]
@@ -128,11 +135,10 @@ def _candidates(query: str) -> tuple[list[Any], bool]:
             found.setdefault(info.id.lower(), info)
     ranked = sorted(found.values(), key = lambda info: -(info.downloads or 0))
     whole = all(answer is not None for answer in answers)
-    if whole:
-        with _lock:
-            _queries[low] = (time.monotonic(), ranked)
-            while len(_queries) > _MAX_QUERIES:
-                _queries.popitem(last = False)
+    with _lock:
+        _queries[low] = (time.monotonic(), ranked, whole)
+        while len(_queries) > _MAX_QUERIES:
+            _queries.popitem(last = False)
     return ranked, whole
 
 

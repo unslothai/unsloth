@@ -559,19 +559,22 @@ def test_a_refresh_and_a_restart_ask_only_for_repos_that_changed(env, monkeypatc
     shas[AUDIO_CPP_REPO] = "3" * 40
     env["umbrella"].append(RepoFile("Extra-GGUF/new-tts-q8_0.gguf", 300))
     assert len(later()) == len(first) + 1 and asked == ["commits", AUDIO_CPP_REPO]
-    # A repo the Hub's list does not name is asked for by itself, but not every time.
-    commit = shas.pop("Jmica/Drama-3-GGUF")
-    later()
-    assert asked == ["commits"]
-    monkeypatch.setattr(catalog, "_UNNAMED_REPO_KEEP_SECONDS", 0.0)
-    shas_now, shas["Jmica/Drama-3-GGUF"] = dict(shas), commit
+    # A repo the Hub's list does not name may have been deleted or made private: it is asked for.
+    tagged = {AUDIO_CPP_REPO: shas[AUDIO_CPP_REPO]}
     monkeypatch.setattr(
         Api,
         "list_models",
-        lambda _self, **_kw: [SimpleNamespace(id = r, sha = s) for r, s in shas_now.items()],
+        lambda _self, **_kw: [SimpleNamespace(id = r, sha = s) for r, s in tagged.items()],
     )
-    later()
-    assert asked == ["Jmica/Drama-3-GGUF"]
+    sizes = {row["id"]: row["size_bytes"] for row in later()}
+    assert asked == ["Jmica/Drama-3-GGUF"] and sizes["Jmica/Drama-3-GGUF"]
+    files = acm._public_files
+    monkeypatch.setattr(
+        acm, "_public_files", lambda repo, _c = "": 1 / 0 if repo != AUDIO_CPP_REPO else files(repo)
+    )
+    sizes = {row["id"]: row["size_bytes"] for row in later()}
+    assert not sizes["Jmica/Drama-3-GGUF"]
+    monkeypatch.setattr(acm, "_public_files", files)
     # No list of commits: every repo is asked for, as when nothing was saved.
     monkeypatch.setattr(Api, "list_models", lambda _self, **_kw: 1 / 0)
     later()
