@@ -514,7 +514,11 @@ if is_tp:
 else:
     state = trainer.model.state_dict()
 state = {
-    k.replace("module.", "").replace("_orig_mod.", ""): v.detach().clone()
+    k.replace("module.", "").replace("_orig_mod.", ""): (
+        v.full_tensor() if hasattr(v, "full_tensor") else v
+    )
+    .detach()
+    .clone()
     for k, v in state.items()
     if full or "lora_" in k
 }
@@ -544,6 +548,7 @@ torch.save(
             memory = query.memory,
             packing = query.packing,
             expert_lora = query.expert_lora,
+            router_aux_loss = query.router_aux_loss,
         ),
         layer_runs = layer_runs,
         seen = sorted(seen),

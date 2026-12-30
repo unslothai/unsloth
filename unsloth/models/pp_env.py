@@ -1373,22 +1373,26 @@ def _set_router_aux_request(stage, value):
 
 
 def _apply_trainer_aux_coef(trainer, stage):
-    """TRL >= 1.18 does not write the coef into the config; undo with _restore_trainer_aux_coef after the step."""
-    config = getattr(getattr(getattr(stage, "ctx", None), "moe", None), "config", None)
+    """TRL >= 1.18 does not write the coef into the model; undo with _restore_trainer_aux_coef after the step."""
+    moe = getattr(getattr(stage, "ctx", None), "moe", None)
     coef = getattr(trainer, "router_aux_loss_coef", None)
-    if coef is None or config is None or not hasattr(config, "router_aux_loss_coef"):
+    if coef is None or moe is None:
         return None
-    old = config.router_aux_loss_coef
-    if old == coef:
-        return None
-    config.router_aux_loss_coef = coef
-    return (config, old)
+    # Qwen3 MoE's CausalLM reads its own copy of the config value.
+    places = (getattr(moe, "config", None), getattr(moe, "owner", None))
+    old = [
+        (place, place.router_aux_loss_coef)
+        for place in places
+        if hasattr(place, "router_aux_loss_coef") and place.router_aux_loss_coef != coef
+    ]
+    for place, _ in old:
+        place.router_aux_loss_coef = coef
+    return old
 
 
 def _restore_trainer_aux_coef(applied):
-    if applied is not None:
-        config, old = applied
-        config.router_aux_loss_coef = old
+    for place, old in applied or ():
+        place.router_aux_loss_coef = old
 
 
 _FOLD = "_unsloth_pp_fold"
