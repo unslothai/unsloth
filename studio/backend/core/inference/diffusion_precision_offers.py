@@ -129,7 +129,6 @@ def text_encoder_options(
     options: dict[str, Optional[str]] = {mode: None for mode in TE_QUANT_MODES}
     if precision_fallback_allowed():
         return options
-    # sd.cpp runs a MiniMax-H3 GGUF with the encoder file that comes with it.
     own_encoder = _name(fam) in (H3_VIDEO, H3_IMAGE) and model_kind == "gguf"
     for mode in TE_QUANT_MODES:
         try:
