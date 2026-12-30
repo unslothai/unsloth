@@ -1331,7 +1331,7 @@ def _symlink(name):
         lambda manifest, members: members.update({"library/unlisted": b"x"}),
         lambda manifest, members: members.pop("AGENTS.md"),
         lambda manifest, members: members.update({"AGENTS.md": b"tampered"[:6]}),
-        lambda manifest, members: manifest.update(format_version = 3),
+        lambda manifest, members: manifest.update(format_version = archive.FORMAT_VERSION + 1),
     ],
 )
 def test_a_bad_backup_is_refused_and_changes_nothing(root, change):
@@ -1603,6 +1603,22 @@ def test_only_a_backup_with_chat_files_needs_the_new_version(root, monkeypatch):
     monkeypatch.setattr(archive, "FORMAT_VERSION", 1)
     assert archive.inspect(without)
     assert archive.inspect(vanished)
+    with pytest.raises(BackupError, match = "Update Unsloth"):
+        archive.inspect(made)
+
+
+def test_only_a_backup_with_pronunciations_asks_older_versions_to_update(root, monkeypatch):
+    from core.inference import audio_gallery, audio_pronounce
+    from utils.paths import studio_root
+
+    monkeypatch.setattr(audio_gallery, "studio_root", studio_root)
+    _setting("saved")
+    _chat_makes("chat", {"a.txt": b"a"})
+    without = _back_up(root)
+    audio_pronounce.save([{"word": "SQL", "say": "sequel"}])
+    made = _back_up(root)
+    monkeypatch.setattr(archive, "FORMAT_VERSION", 2)
+    assert archive.inspect(without)
     with pytest.raises(BackupError, match = "Update Unsloth"):
         archive.inspect(made)
 

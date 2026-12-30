@@ -31,7 +31,8 @@ from storage import sqlite_gate, usage_cap_db
 logger = get_logger(__name__)
 
 FORMAT = "unsloth-backup"
-FORMAT_VERSION = 2
+# 2 added chat files, 3 the pronunciation dictionary.
+FORMAT_VERSION = 3
 MANIFEST = "manifest.json"
 WORK_FOLDER = ".backup-work"
 # Restoring an older token limit or its counter would undo a cap already reached.
@@ -384,9 +385,13 @@ def create(
                     output.truncate(end)
                     archive.start_dir = end
                     del archive.filelist[count:], entries[count:]
+                words = any(
+                    contents.split_account(entry["path"])[1] == contents.PRONUNCIATIONS
+                    for entry in entries
+                )
                 manifest = {
                     "format": FORMAT,
-                    "format_version": FORMAT_VERSION if len(entries) > count else 1,
+                    "format_version": FORMAT_VERSION if words else 2 if len(entries) > count else 1,
                     "app_version": app_version,
                     "created_at": datetime.now(timezone.utc).isoformat(timespec = "seconds"),
                     "automatic": automatic,
