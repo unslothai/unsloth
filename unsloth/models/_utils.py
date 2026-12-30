@@ -15186,6 +15186,9 @@ class _AutoCheckpointSkip:
 
     @property
     def can_give_back(self):
+        # In the backward the marks already show the longest batch's plan, so ask what this forward kept.
+        if self.sizing is not None and getattr(self, "last_forward", (None, 0))[1]:
+            return True
         return bool(self.kept) or (self.kept is None and self.non_reentrant)
 
     def grad_marks(self):
