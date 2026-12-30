@@ -303,14 +303,24 @@ test("an ended event stream keeps the file indexing until the job completes", as
   }
 });
 
-test("many files being read ask the server for the first few only, and unchanged answers draw nothing", async () => {
-  let sent = 0;
-  let status = "running";
+test("behind the first eight files being read, the list has the news and each file asks once", async () => {
+  const running = { status: "running", progress: 0.2, stage: "parsing", error: null as string | null };
+  const jobs = Array.from({ length: 30 }, () => ({ ...running }));
   const asked: string[] = [];
+  let sent = 0;
+  let withJobs = true;
   const app = harness({
     events: () => {
       throw new Error("RAG stream capacity reached");
     },
+    list: async () =>
+      jobs.map(({ status, progress, stage }, i) => ({
+        id: `doc${i + 1}`,
+        filename: `${i + 1}.pdf`,
+        status,
+        managed: false,
+        ...(withJobs && status === "running" && { job: { stage, progress } }),
+      })) as unknown as RagDocument[],
     api: {
       uploadThreadDocument: async () => {
         sent += 1;
@@ -318,24 +328,43 @@ test("many files being read ask the server for the first few only, and unchanged
       },
       getJob: async (jobId: string) => {
         asked.push(jobId);
-        return { id: jobId, documentId: jobId.replace("job", "doc"), status, progress: 0.2 };
+        return { id: jobId, documentId: jobId.replace("job", "doc"), ...jobs[Number(jobId.slice(3)) - 1] };
       },
     },
   });
+  const row = (id: string) =>
+    app.render().documents.find((doc) => doc.id === id) as RagDocument & { progress?: number; stage?: string };
+  const nextRound = () => new Promise((resolve) => setTimeout(resolve, 1600));
   try {
     const hook = app.render();
     await flush();
     await hook.upload(Array.from({ length: 30 }, (_, i) => report(`${i + 1}.pdf`)));
     await flush();
+    assert.equal(new Set(asked).size, 30);
+    assert.equal(row("doc30").progress, 0.2);
+    await app.render().refresh();
     const before = app.render().documents;
-    assert.equal(before.length, 30);
-    assert.deepEqual(new Set(asked), new Set(Array.from({ length: 8 }, (_, i) => `job${i + 1}`)));
-    await new Promise((resolve) => setTimeout(resolve, 1600));
-    assert.equal(asked.length, 16);
-    assert.equal(app.render().documents, before);
+    asked.length = 0;
+    await nextRound();
+    assert.deepEqual(asked, Array.from({ length: 8 }, (_, i) => `job${i + 1}`));
+    assert.equal(app.render().documents, before, "unchanged answers draw nothing");
+
+    jobs[29] = { ...running, progress: 0.7, stage: "embedding" };
+    await app.render().refresh();
+    assert.deepEqual([row("doc30").progress, row("doc30").stage], [0.7, "embedding"]);
+    withJobs = false;
+    await app.render().refresh();
+    assert.equal(row("doc30").progress, 0.7, "an older server's list leaves what is known");
+
+    jobs[28] = { ...running, status: "failed", error: "bad file" };
+    asked.length = 0;
+    await app.render().refresh();
+    await flush();
+    assert.deepEqual(asked, ["job29"]);
+    assert.deepEqual(app.errors, ["Couldn't index 29.pdf"]);
   } finally {
     // Leaving the page goes on asking until each file is done.
-    status = "completed";
+    for (const job of jobs) job.status = "completed";
     app.dispose();
   }
 });
