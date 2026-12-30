@@ -54,10 +54,13 @@ def update_client_preferences(changes: dict, base_prompt: Optional[dict] = None)
     while True:
         previous = get_app_setting(CLIENT_PREFERENCES_KEY, None)
         stored = previous if isinstance(previous, dict) else {}
-        # Recheck each CAS retry: a field conflicts only if it differs from both base and new value.
-        if base_prompt is not None:
+        if base_prompt is not None and "globalSystemPrompt" in changes:
             current = stored.get("globalSystemPrompt") or {}
-            for key, value in changes.get("globalSystemPrompt", {}).items():
+            if not stored.get("restoreId"):
+                # An edit can arrive before this browser migrates its local-only fields.
+                current = {**base_prompt, **current}
+                stored = {**stored, "globalSystemPrompt": current}
+            for key, value in changes["globalSystemPrompt"].items():
                 if current.get(key, "") not in (base_prompt.get(key, ""), value):
                     raise PromptChanged
         merged = {**stored, **{k: v for k, v in changes.items() if v is not None}}

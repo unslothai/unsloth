@@ -208,18 +208,37 @@ function savedPrompt(value: Prefs | null, fallback?: GlobalSystemPrompt): Global
   };
 }
 
+let readSequence = 0;
+const promptReads = new WeakMap<GlobalSystemPrompt, number>();
+
+function beginPromptRead() {
+  const order = ++readSequence;
+  const before = useGlobalSystemPromptStore.getState();
+  return {
+    current() {
+      const now = useGlobalSystemPromptStore.getState();
+      const applied = promptReads.get(now);
+      return applied === undefined ? now === before : applied < order;
+    },
+    applied: () => promptReads.set(useGlobalSystemPromptStore.getState(), order),
+  };
+}
+
 export async function refreshGlobalPrompt(): Promise<void> {
   if (readPending().globalSystemPrompt || accountTransitionPending()) return;
   const account = localStorage.getItem(BROWSER_ACCOUNT_KEY);
-  const before = useGlobalSystemPromptStore.getState();
+  const read = beginPromptRead();
   const remote = await loadClientPreferences();
   if (
     accountTransitionPending() || !sameBrowserAccount(account) ||
-    before !== useGlobalSystemPromptStore.getState() || readPending().globalSystemPrompt
+    !read.current() || readPending().globalSystemPrompt
   ) return;
+  if (!remote.globalSystemPrompt && !remote.restoreId) return;
+  const before = useGlobalSystemPromptStore.getState();
   const current = savedPrompt(remote.globalSystemPrompt, remote.restoreId ? undefined : before);
   if (before.systemPrompt !== current.systemPrompt || before.systemVariables !== current.systemVariables)
     useGlobalSystemPromptStore.setState(current);
+  read.applied();
 }
 
 export async function saveGlobalPrompt(value: GlobalSystemPrompt, base: GlobalSystemPrompt) {
@@ -256,7 +275,7 @@ export function startClientPreferencesSync(): () => void {
   const touched = readPending();
   const restoreKey = accountDatabaseName("unsloth_client_prefs_restore");
   const previousRestore = localStorage.getItem(restoreKey);
-  const initialPrompt = useGlobalSystemPromptStore.getState();
+  const initialPrompt = beginPromptRead();
   const duringLoad: Partial<Pending> = {};
   let edits = 0;
   const touch = (section: keyof Pending, fields: PendingFields = true) => {
@@ -340,7 +359,7 @@ export function startClientPreferencesSync(): () => void {
         if (localStorage.getItem(restoreKey) !== remote.restoreId) writePending(touched);
       }
       const shared = readPending();
-      const sectionsToLoad = initialPrompt === useGlobalSystemPromptStore.getState()
+      const sectionsToLoad = initialPrompt.current()
         ? PENDING_SECTIONS
         : PENDING_SECTIONS.filter((section) => section !== "globalSystemPrompt");
       for (const section of sectionsToLoad) {
@@ -362,6 +381,7 @@ export function startClientPreferencesSync(): () => void {
                 )
               : value,
           );
+          if (section === "globalSystemPrompt") initialPrompt.applied();
         }
         last[section] = all[section].read();
       }

@@ -732,6 +732,26 @@ test("focusing Studio refreshes just the prompt without writing it back", async 
 const original = { systemPrompt: "Before", systemVariables: "" };
 const updated = { ...original, systemPrompt: "After" };
 
+test("a refresh started during initialization wins even when it finishes last", async () => {
+  freshBrowser();
+  const { refreshGlobalPrompt } = await import("../src/features/settings/hooks/use-device-settings-sync.ts");
+  const realFetch = globalThis.fetch;
+  const reads: ((response: Response) => void)[] = [];
+  globalThis.fetch = () => new Promise((resolve) => reads.push(resolve));
+  const stop = startClientPreferencesSync();
+  try {
+    const refreshing = refreshGlobalPrompt();
+    reads[0](Response.json({ ...empty, globalSystemPrompt: original }));
+    await settle();
+    reads[1](Response.json({ ...empty, globalSystemPrompt: updated }));
+    await refreshing;
+    assert.equal(useGlobalSystemPromptStore.getState().systemPrompt, "After");
+  } finally {
+    globalThis.fetch = realFetch;
+    stop();
+  }
+});
+
 for (const update of ["save", "storage", "refresh", "migration", "late save"] as const) {
   test(`a delayed prompt response cannot undo ${update}`, async () => {
     freshBrowser();

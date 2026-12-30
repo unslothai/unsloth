@@ -511,3 +511,18 @@ def test_stale_global_prompt_save_keeps_the_other_edit(client):
         assert response.status_code == 200
         assert response.json()["globalSystemPrompt"] == {**newer, "systemPrompt": "Mine"}
     assert "baseGlobalSystemPrompt" not in sync.get_client_preferences()
+
+
+@pytest.mark.parametrize("restored", [False, True])
+def test_first_partial_prompt_save_keeps_local_text_unless_restored(client, restored):
+    if restored:
+        sync.update_client_preferences({"restoreId": "restored"})
+    patch = {
+        "globalSystemPrompt": {"systemVariables": "{}"},
+        "baseGlobalSystemPrompt": {"systemPrompt": "Local only"},
+    }
+    response = client.put("/api/settings/client-preferences", json = patch)
+    assert response.status_code == 200
+    prompt = response.json()["globalSystemPrompt"]
+    assert prompt["systemPrompt"] == (None if restored else "Local only")
+    assert prompt["systemVariables"] == "{}"
