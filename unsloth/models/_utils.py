@@ -15240,6 +15240,9 @@ class _AutoCheckpointSkip:
 
     @property
     def can_give_back(self):
+        # In the backward the marks already show the longest batch's plan, so ask what this forward kept.
+        if self.sizing is not None and getattr(self, "last_forward", (None, 0))[1]:
+            return True
         return bool(self.kept) or (self.kept is None and self.non_reentrant)
 
     def grad_marks(self):
@@ -15277,7 +15280,7 @@ class _AutoCheckpointSkip:
             self._apply(0)
             self.forward_count = 0
             self._recount_offload()
-        return self.sizing is not None and self.planned > 0
+        return self.sizing is not None and (self.planned > 0 or self.count_for(*last[0]) > 0)
 
     def _eligible(self):
         swapper = getattr(self.model, "_unsloth_block_swap", None)
