@@ -269,3 +269,31 @@ def test_a_radeon_is_watched_and_shared_memory_is_not(
     assert (monitor is not None) is watched
     if watched:
         assert (monitor._free_mib is not None) is asks
+
+
+@pytest.mark.parametrize(
+    "probe, backend_name",
+    [("_rocm_unified_memory_gpu_ids", "hip"), ("_integrated_cuda_gpu_ids", "cuda")],
+)
+@pytest.mark.parametrize(
+    "gpus, watched", [([(0, 60_000)], False), ([(0, 60_000), (1, 15_000)], True)]
+)
+def test_a_lone_integrated_gpu_is_not_watched(monkeypatch, probe, backend_name, gpus, watched):
+    from types import SimpleNamespace
+
+    backend = LlamaCppBackend()
+    backend._process = SimpleNamespace(pid = 4)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_installed_ggml_backends",
+        staticmethod(lambda binary = None: frozenset({backend_name})),
+    )
+    monkeypatch.setattr(LlamaCppBackend, probe, staticmethod(lambda: {0}))
+    monkeypatch.setattr(backend, "_watch_probes", lambda: (lambda: BUSY, lambda: True))
+    monkeypatch.setattr(gms.MemorySqueezeMonitor, "start", lambda self: self)
+    try:
+        backend._start_memory_squeeze_watch("llama-server", gpus)
+    finally:
+        backend._process = None
+    assert (backend._memory_squeeze_monitor is not None) is watched
