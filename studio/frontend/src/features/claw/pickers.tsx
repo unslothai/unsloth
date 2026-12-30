@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import "@/i18n/en/surfaces";
+import "@/i18n/en/agent";
 import { type ComponentProps, type ReactElement, Suspense, lazy, useEffect, useMemo, useRef } from "react";
 import { useComposerModelPickerSource } from "@/components/assistant-ui/composer-model-picker/context";
 import { Skeleton } from "@/components/ui/skeleton";

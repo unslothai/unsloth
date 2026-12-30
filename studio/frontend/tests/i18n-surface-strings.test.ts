@@ -13,6 +13,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { LAZY_SURFACES, splitEnglish } from "../src/i18n/en/split.ts";
 import { enStartup } from "../src/i18n/en/startup.ts";
 import { enSurfaces } from "../src/i18n/en/surfaces.ts";
+import { enAgent } from "../src/i18n/en/agent.ts";
 import {
   addEnglishMessages,
   currentEnglishMessages,
@@ -24,7 +25,9 @@ import { englishSplit, startupModule, surfacesModule } from "../vite-plugin-engl
 const TS_FILE = /\.tsx?$/;
 const IMPORTS_FULL_CATALOG =
   /^import\s+(?!type\b)[^;]*from\s+["'][^"']*i18n\/locales\/en(?:\.ts)?["']/m;
-const IMPORTS_SURFACES = /^import\s+["'][^"']*i18n\/en\/surfaces(?:\.ts)?["'];/m;
+const partOf = (key: string) => (key.startsWith("claw.") ? "agent" : "surfaces");
+const importsPart = (text: string, part: string) =>
+  new RegExp(`^import\\s+["'][^"']*i18n/en/${part}(?:\\.ts)?["'];`, "m").test(text);
 const SRC = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
 
 type Tree = { readonly [key: string]: string | Tree };
@@ -60,7 +63,7 @@ function sourceFiles(dir: string): string[] {
 }
 
 function namesSurfaceKey(path: string[]): boolean {
-  let node: string | Tree = enSurfaces;
+  let node: string | Tree = { ...enSurfaces, ...enAgent };
   for (const segment of path) {
     if (typeof node === "string" || !Object.hasOwn(node, segment)) {
       return false;
@@ -96,13 +99,15 @@ function namedSurfaceKeys(text: string): string[] {
   return [...quoted, ...templated];
 }
 
-test("the two parts are disjoint and together are exactly locales/en.ts", () => {
+test("the parts are disjoint and together are exactly locales/en.ts", () => {
   const startup = flat(enStartup as Tree);
   const surfaces = flat(enSurfaces as Tree);
+  const agent = flat(enAgent as Tree);
   const whole = flat(en as Tree);
-  assert.deepEqual([...startup.keys()].filter((key) => surfaces.has(key)), []);
-  assert.equal(startup.size + surfaces.size, whole.size);
-  for (const [key, value] of [...startup, ...surfaces]) {
+  assert.deepEqual([...startup.keys()].filter((key) => surfaces.has(key) || agent.has(key)), []);
+  assert.deepEqual([...surfaces.keys()].filter((key) => partOf(key) === "agent"), []);
+  assert.equal(startup.size + surfaces.size + agent.size, whole.size);
+  for (const [key, value] of [...startup, ...surfaces, ...agent]) {
     assert.equal(value, whole.get(key), key);
   }
   assert.throws(() => mergeMessageTrees(enStartup, enStartup), /both define/);
@@ -140,25 +145,29 @@ test("the build inlines the same parts the runtime split computes", async () => 
   const surfacesCode = transform("", "C:\\repo\\studio\\frontend\\src\\i18n\\en\\surfaces.ts?v=1")?.code ?? "";
   assert.equal(startupCode, startupModule(enStartup));
   assert.equal(surfacesCode, surfacesModule(enSurfaces));
+  const agentCode = transform("", "/repo/studio/frontend/src/i18n/en/agent.ts")?.code ?? "";
+  assert.equal(agentCode, surfacesModule(enAgent, "enAgent"));
+  assert.match(agentCode, /\naddEnglishMessages\(enAgent\);/);
   assert.equal(transform("", "/repo/studio/frontend/src/i18n/english.ts"), null);
-  assert.doesNotMatch(startupCode + surfacesCode, /locales\/en/);
+  assert.doesNotMatch(startupCode + surfacesCode + agentCode, /locales\/en/);
   const literal = (code: string) =>
     JSON.parse(code.slice(code.indexOf(" = ") + 3, code.indexOf(";\n", code.indexOf(" = "))));
   assert.deepEqual(literal(startupCode), JSON.parse(JSON.stringify(enStartup)));
   assert.deepEqual(literal(surfacesCode), JSON.parse(JSON.stringify(enSurfaces)));
+  assert.deepEqual(literal(agentCode), JSON.parse(JSON.stringify(enAgent)));
   assert.match(surfacesCode, /\naddEnglishMessages\(enSurfaces\);/);
 });
 
-test("importing the surfaces part makes its strings readable", () => {
+test("importing the lazy parts makes their strings readable", () => {
   // A fresh process observes the live catalog before en/surfaces.ts has ever loaded.
   const english = pathToFileURL(join(SRC, "i18n", "english.ts")).href;
-  const surfaces = pathToFileURL(join(SRC, "i18n", "en", "surfaces.ts")).href;
+  const lazy = ["surfaces.ts", "agent.ts"].map((file) => pathToFileURL(join(SRC, "i18n", "en", file)).href);
   const script = `
     const count = (tree) => Object.values(tree).reduce(
       (n, v) => n + (typeof v === "object" ? count(v) : 1), 0);
     const { currentEnglishMessages } = await import(${JSON.stringify(english)});
     const before = count(currentEnglishMessages());
-    await import(${JSON.stringify(surfaces)});
+    for (const part of ${JSON.stringify(lazy)}) await import(part);
     console.log(JSON.stringify({ before, after: count(currentEnglishMessages()) }));
   `;
   const run = spawnSync(
@@ -171,10 +180,11 @@ test("importing the surfaces part makes its strings readable", () => {
   assert.equal(before, leaves(enStartup as Tree).length);
   assert.equal(after, leaves(en as Tree).length);
   addEnglishMessages(enSurfaces);
+  addEnglishMessages(enAgent);
   assert.equal(leaves(currentEnglishMessages() as Tree).length, after);
 });
 
-test("every module that names a lazy string imports en/surfaces", () => {
+test("every module that names a lazy string imports its part", () => {
   const missing: string[] = [];
   let users = 0;
   for (const file of sourceFiles(SRC)) {
@@ -188,10 +198,11 @@ test("every module that names a lazy string imports en/surfaces", () => {
       continue;
     }
     users += 1;
-    if (!IMPORTS_SURFACES.test(text)) {
-      const key = named[0] ?? "";
+    for (const part of ["surfaces", "agent"]) {
+      const key = named.find((name) => partOf(name) === part);
+      if (key === undefined || importsPart(text, part)) continue;
       missing.push(
-        `src/${rel} names "${key}", which loads with lazy surfaces: add \`import "@/i18n/en/surfaces";\` to src/${rel}, or, if a startup module renders it, add its subtree to LAZY_SURFACES.${key.split(".")[0]} in src/i18n/en/split.ts`,
+        `src/${rel} names "${key}", which loads with lazy surfaces: add \`import "@/i18n/en/${part}";\` to src/${rel}, or, if a startup module renders it, add its subtree to LAZY_SURFACES.${key.split(".")[0]} in src/i18n/en/split.ts`,
       );
     }
   }

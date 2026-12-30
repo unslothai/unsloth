@@ -108,7 +108,12 @@ function put(tree: Tree, path: string[], value: string | Tree): void {
   node[last] = value;
 }
 
-export function splitEnglish(en: MessageTree): { startup: MessageTree; surfaces: MessageTree } {
+/** `agent` is the `claw` namespace: it loads with the Agent's own modules, the other surfaces with theirs. */
+export function splitEnglish(en: MessageTree): {
+  startup: MessageTree;
+  surfaces: MessageTree;
+  agent: MessageTree;
+} {
   const startup = clone(en);
   const surfaces: Tree = {};
   for (const [namespace, keep] of Object.entries(LAZY_SURFACES)) {
@@ -121,5 +126,6 @@ export function splitEnglish(en: MessageTree): { startup: MessageTree; surfaces:
       put(startup, segments, take(surfaces, segments, path));
     }
   }
-  return { startup, surfaces };
+  const { claw, ...others } = surfaces;
+  return { startup, surfaces: others, agent: { claw } as MessageTree };
 }

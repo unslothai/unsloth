@@ -12,17 +12,17 @@ export function startupModule(startup: MessageTree): string {
   return `export const enStartup = ${JSON.stringify(startup)};\n`;
 }
 
-export function surfacesModule(surfaces: MessageTree): string {
+export function surfacesModule(surfaces: MessageTree, name = "enSurfaces"): string {
   return [
     'import { addEnglishMessages } from "../english.ts";',
-    `export const enSurfaces = ${JSON.stringify(surfaces)};`,
-    "addEnglishMessages(enSurfaces);",
+    `export const ${name} = ${JSON.stringify(surfaces)};`,
+    `addEnglishMessages(${name});`,
     "",
   ].join("\n");
 }
 
 export function englishSplit(): Plugin {
-  const { startup, surfaces } = splitEnglish(en);
+  const { startup, surfaces, agent } = splitEnglish(en);
   return {
     name: "unsloth:english-split",
     apply: "build",
@@ -34,6 +34,9 @@ export function englishSplit(): Plugin {
       }
       if (file.endsWith("/src/i18n/en/surfaces.ts")) {
         return { code: surfacesModule(surfaces), map: null };
+      }
+      if (file.endsWith("/src/i18n/en/agent.ts")) {
+        return { code: surfacesModule(agent, "enAgent"), map: null };
       }
       return null;
     },
