@@ -1342,6 +1342,11 @@ export async function clearInheritedSystemPrompt(prompt: string): Promise<void> 
   }
 }
 
+/** The open chat's saved Thinking choice; unlike the live value it survives clearing the model. */
+export function chatSavedThinking(): boolean | undefined {
+  return activeThreadScopedSettings?.reasoningEnabled;
+}
+
 export function threadScopedOverride<K extends ThreadScopedSettingKey>(
   key: K,
 ): ThreadScopedSettings[K] | undefined {

@@ -66,6 +66,33 @@ test("leaving keeps the chat's own choices through resident model adoption", asy
   assert.equal(withChatOwnedSettings(store()).reasoningEnabled, false);
 });
 
+test("a model that the server lets go and loads again keeps the chat's Thinking", async () => {
+  const { applyActiveModelStatusToStore } = await import("../src/features/chat/lib/apply-inference-status-to-store.ts");
+  const store = () => useChatRuntimeStore.getState();
+  const thinkingAfter = (chat: string, model: string, saved: { reasoningEnabled?: boolean }) => {
+    const adopt = () => {
+      store().setCheckpoint(model, "UD-Q4_K_XL");
+      applyActiveModelStatusToStore(
+        { active_model: model, gguf_variant: "UD-Q4_K_XL", is_gguf: true, supports_reasoning: true, loaded: [model], loading: [] } as never,
+        { previousCheckpoint: "", adoptingExistingServerModel: true },
+      );
+    };
+    store().setCheckpoint("", null);
+    useChatRuntimeStore.setState({ activeThreadId: chat, reasoningEnabled: true });
+    adopt();
+    store().applyThreadScopedSettings(chat, saved);
+    store().clearCheckpoint(); // an engine update, a crash or an image model
+    adopt();
+    assert.equal(withChatOwnedSettings(store()).reasoningEnabled, store().reasoningEnabled);
+    return store().reasoningEnabled;
+  };
+  const small = "unsloth/Qwen3.5-2B-GGUF";
+  assert.equal(thinkingAfter("small-off", small, { reasoningEnabled: false }), false);
+  assert.equal(thinkingAfter("small-default", small, {}), false, "up to 9B Thinking is off by default");
+  assert.equal(thinkingAfter("small-on", small, { reasoningEnabled: true }), true);
+  assert.equal(thinkingAfter("large-off", "unsloth/Qwen3.8-27B-GGUF", { reasoningEnabled: false }), false);
+});
+
 function slice(from: string, to: string): string {
   const start = page.indexOf(from);
   assert.ok(start > 0, from);
