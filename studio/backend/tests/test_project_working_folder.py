@@ -2721,4 +2721,4 @@ def test_approval_card_lists_grants_for_a_sandboxed_project(env, monkeypatch):
     assert env.tools.approval_sandbox_paths("python", args, session_id = "project-p1") is None
     _keep_sandbox(env, True)
     paths = env.tools.approval_sandbox_paths("python", args, session_id = "project-p1")
-    assert paths is not None and paths["read"]
+    assert paths is not None and paths.card()["read"]

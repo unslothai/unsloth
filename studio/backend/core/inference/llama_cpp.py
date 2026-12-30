@@ -4636,7 +4636,27 @@ if _SLOT_SAVE_HTTP_TIMEOUT <= 0:
 # Bytes per second that a slot file is written and, after the reload, read back.
 _SLOT_FILE_BYTES_PER_S = 1 << 30
 _SLOT_SAVE_MIN_TIMEOUT = 5.0
+_SLOT_SLOW_DISK_S = 600.0
+_slot_slow_disks: dict[str, tuple[float, float]] = {}
 _SLOT_RESTORE_MIN_BYTES_PER_S = 50 << 20
+
+
+def _slot_write_bytes_per_s(folder: Optional[str]) -> float:
+    found = _slot_slow_disks.get(str(folder))
+    if found is None or time.monotonic() - found[0] > _SLOT_SLOW_DISK_S:
+        return _SLOT_FILE_BYTES_PER_S
+    return found[1]
+
+
+def _note_slow_slot_disk(path: Path, seconds: float) -> None:
+    try:
+        written = path.stat().st_size
+    except OSError:
+        return
+    # Nothing written: the timeout was the wait for a running answer, not the disk.
+    if written:
+        speed = min(written / seconds, _SLOT_FILE_BYTES_PER_S)
+        _slot_slow_disks[str(path.parent)] = (time.monotonic(), speed)
 
 
 def _free_disk_bytes(path) -> Optional[int]:
@@ -20604,7 +20624,7 @@ def _whole_with_pictures(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
-# Untimed on Windows. On an RTX 3090 with DFlash, 32K prompts were 5% slower with these and LLAMA_DFLASH2_P_CUM.
+# Untimed on Windows.
 # The switch below turns all of these off.
 _QWEN4_STEP_KERNELS_SWITCH = "UNSLOTH_CUDA_QWEN4_STEP_KERNELS"
 _RS_PENDING_FIRST_ENV = "LLAMA_RS_PENDING_FIRST"
@@ -20649,6 +20669,11 @@ def _qwen4_step_kernels_with_room(cmd: Sequence[str], env: Mapping[str, str]) ->
 
 def _qwen4_step_kernels_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _qwen4_prompts_24gb_desktop(cmd, env) and _qwen4_step_kernels(cmd, env)
+
+
+def _qwen4_step_kernels_24gb_lending(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    # RTX 3090: +9% writing, prompts level. Its 8-bit K/V launch, which does not lend, is not timed.
+    return not _is_wsl() and _qwen4_lending_prompts_24gb(cmd, env) and _qwen4_step_kernels(cmd, env)
 
 
 _QWEN4_24GB_DESKTOP_LAUNCH = (
@@ -20767,6 +20792,7 @@ _QWEN4_STEP_CARDS = (
         _qwen4_step_kernels_with_room,
     ),
     (frozenset({86}), _KV_LEND_FREE_MIB, _qwen4_step_kernels_12gb_lending),
+    (frozenset({86}), _KV_LEND_FREE_MIB_24, _qwen4_step_kernels_24gb_lending),
 )
 
 
@@ -22602,9 +22628,13 @@ _PIN_OPT_INS = (
                     name,
                     _GGML_CUDA_LIB_GLOBS,
                     (),
-                    _qwen4_block_selection(name, _qwen4_block_selection_24gb),
-                    frozenset({89}),
+                    _qwen4_block_selection(name, when),
+                    frozenset({sm}),
                     _KV_LEND_FREE_MIB_24,
+                )
+                for sm, when in (
+                    (89, _qwen4_block_selection_24gb),
+                    (86, _qwen4_step_kernels_24gb_lending),
                 )
                 for name in _QWEN4_BLOCK_SELECTION
             ),
@@ -23541,7 +23571,8 @@ _WIN_MOE_PIN_FREE_FRAC = 0.15
 _WIN_MOE_PIN_MIN_TOTAL_MIB = 16 * 1024
 # On Linux ROCm, mmap'd expert pages get evicted and re-read from disk every token.
 _ROCM_MOE_PIN_ENV = "UNSLOTH_ROCM_MOE_PIN"
-# A cushion, not a measured term: a load right after an mmap load pushed other memory to swap.
+# A cushion, not a measured term: on Linux a load right after an mmap load pushed other memory to swap. Windows
+# keeps it only where RAM plus page file cannot hold the pin or cannot be read (#28293).
 _ROCM_MOE_PIN_LOAD_MARGIN_MIB = 4 * 1024
 # CUDA pins the experts where they fit beside the prompt cache the plan gives, not only beside llama-server's 8 GB
 # default. "on": every MoE and Windows, "0": the 8 GB are set aside again.
@@ -23566,12 +23597,12 @@ def _windows_manages_pagefile() -> bool:
     return pagefile is not None and pagefile.mode == "system"
 
 
-def _windows_commit_plan_on(env: Optional[Mapping[str, str]] = None) -> bool:
-    """NVIDIA only (Radeon was not measured), and not while the page file's growth is unknown."""
+def _windows_commit_plan_on(env: Optional[Mapping[str, str]] = None, any_gpu: bool = False) -> bool:
+    """NVIDIA only (Radeon was not measured) unless any_gpu, and not while the page file's growth is unknown."""
     if (
         sys.platform != "win32"
         or _moe_switch(_WINDOWS_COMMIT_PLAN_ENV, env = env) == "off"
-        or not LlamaCppBackend._sysmem_fallback_risk()
+        or not (any_gpu or LlamaCppBackend._sysmem_fallback_risk())
     ):
         return False
     pagefile = _windows_pagefile_state()
@@ -37920,6 +37951,20 @@ class LlamaCppBackend:
             == self._FIT_LOAD_MODE
         )
 
+    def _rocm_pin_margin_mib(self, fit_kwargs: Mapping[str, Any], keep_free_mib: int) -> int:
+        """None on Windows where RAM plus page file still back the card once the pin has used the RAM (#28293)."""
+        if sys.platform == "win32" and _windows_commit_plan_on(fit_kwargs.get("env"), any_gpu = True):
+            room_mib = self._windows_commit_room_mib()
+            avail_mib = self._available_system_memory_mib()
+            # Its expert cache fills the card.
+            card_mib = self._fit_vram_bytes(fit_kwargs) // (1024 * 1024)
+            card_mib += _WINDOWS_GPU_COMMIT_CAP_RESERVE_MIB + self._windows_sched_commit_mib(True)
+            if None not in (room_mib, avail_mib) and (
+                room_mib - avail_mib + keep_free_mib >= card_mib
+            ):
+                return 0
+        return _ROCM_MOE_PIN_LOAD_MARGIN_MIB
+
     def _pinned_load_mode_keeps(
         self,
         fit_kwargs: Mapping[str, Any],
@@ -38013,7 +38058,7 @@ class LlamaCppBackend:
                 avail = self._available_system_memory_mib()
             keep_free = max(_WIN_MOE_PIN_FREE_MIB, int(total * _WIN_MOE_PIN_FREE_FRAC))
             if rocm_rule:
-                keep_free += _ROCM_MOE_PIN_LOAD_MARGIN_MIB
+                keep_free += self._rocm_pin_margin_mib(fit_kwargs, keep_free)
             if (
                 avail is not None
                 and self._fit_derived_load_mode(
@@ -61604,18 +61649,21 @@ class LlamaCppBackend:
                             _moe_cache_ram_ok,
                             _moe_cache_lazy_table,
                         )
+                        _rocm_cached_pin_ok = bool(
+                            _moe_cache_ram_ok
+                            and (
+                                not _rocm_pin_for_cache_only
+                                or _rocm_cached_pin_keeps(_moe_cache_lazy_table)
+                                or (_moe_table_bytes > 0 and _rocm_cached_pin_keeps(True))
+                            )
+                        )
                         _rocm_try_mapped = bool(
                             _moe_on_rocm
                             and _fit_load_mode == self._FIT_LOAD_MODE
                             and not _pin_refused
                             and _moe_switch(_ROCM_CACHE_PIN_FALLBACK_ENV, env = _fit_env) != "off"
                             and not (
-                                _moe_cache_ram_ok
-                                and (
-                                    not _rocm_pin_for_cache_only
-                                    or _rocm_cached_pin_keeps(_moe_cache_lazy_table)
-                                    or (_moe_table_bytes > 0 and _rocm_cached_pin_keeps(True))
-                                )
+                                _rocm_cached_pin_ok
                                 and (
                                     not _rocm_pin_spare_bytes
                                     or _rocm_cached_pin_keeps(
@@ -61623,6 +61671,11 @@ class LlamaCppBackend:
                                     )
                                 )
                             )
+                        )
+                        # Only skip low-RAM fixed mapped caches when falling back from _rocm_try_mapped keeps a pinned load;
+                        # a cache-only pin whose cached pin does not fit will be revoked below anyway.
+                        _rocm_try_mapped_keeps_pin = _rocm_try_mapped and (
+                            not _rocm_pin_for_cache_only or _rocm_cached_pin_ok
                         )
                         if _rocm_try_mapped:
                             # The cache does not fit beside the pin: try the mapped plans below.
@@ -61819,7 +61872,7 @@ class LlamaCppBackend:
                         elif (
                             _lowram_fixed
                             # On ROCm, RAM short of the mapped experts stops the GPU, while the pinned load fits.
-                            and not _rocm_try_mapped
+                            and not _rocm_try_mapped_keeps_pin
                             and _cache_mmap_left
                             and _pin_refused
                             and _moe_expert_bytes > 0
@@ -61960,7 +62013,7 @@ class LlamaCppBackend:
                         elif (
                             not _moe_cache_ram_ok
                             and _lowram_fixed
-                            and not _rocm_try_mapped
+                            and not _rocm_try_mapped_keeps_pin
                             and _cache_mmap_left
                             and _moe_switch(_MOE_CACHE_MMAP_ENV) != "off"
                             and _moe_map_for_cache
@@ -74024,10 +74077,11 @@ class LlamaCppBackend:
             most = self._slot_ctx_checkpoints * self._ctx_checkpoint_bytes(cache_type, **shape)
             return kv + most * min(1.0, tokens / self._sliding_window)
 
+        per_byte = 1 / _slot_write_bytes_per_s(self._slot_save_dir) + 1 / _SLOT_FILE_BYTES_PER_S
         return {
             slot
             for slot, tokens in slot_tokens.items()
-            if tokens <= 0 or 2 * file_bytes(slot, tokens) / _SLOT_FILE_BYTES_PER_S > tokens / rate
+            if tokens <= 0 or file_bytes(slot, tokens) * per_byte > tokens / rate
         }
 
     def _drop_unfinished_slot_files(self) -> None:
@@ -74128,6 +74182,10 @@ class LlamaCppBackend:
                     cap,
                 )
                 return None
+            disk = _slot_write_bytes_per_s(self._slot_save_dir)
+            if disk < _SLOT_FILE_BYTES_PER_S and estimate / disk > _SLOT_SAVE_HTTP_TIMEOUT:
+                logger.info("Skipping slot save: the last one was too slow for this disk")
+                return None
             if estimate > _SLOT_SAVE_MAX_BYTES:
                 speed = rate or (self._prompt_tokens_per_s() if cached else None)
                 if speed and 2 * estimate / _SLOT_FILE_BYTES_PER_S > cached / speed:
@@ -74165,6 +74223,8 @@ class LlamaCppBackend:
                 )
             except Exception as e:
                 logger.info(f"slot {slot} save failed: {e}")
+                if isinstance(e, httpx.ReadTimeout):
+                    _note_slow_slot_disk(path, timeout)
                 # The server opens the file again for the checkpoints, which would undo this unlink.
                 self._unfinished_slot_files.append(path)
                 with contextlib.suppress(OSError):
@@ -81006,12 +81066,13 @@ class LlamaCppBackend:
                     if paid is not None:
                         paid.asked(decision_slot)
                         start_event["paid_picture"] = paid.card()
+                    sandbox_paths = None
                     if needs_confirm:
                         sandbox_paths = sandbox_paths_for_card(
                             decision.tool_name, decision.arguments, session_id, sandbox_level
                         )
                         if sandbox_paths is not None:
-                            start_event["sandbox_paths"] = sandbox_paths
+                            start_event["sandbox_paths"] = sandbox_paths.card()
 
                     try:
                         # Gated calls are not running yet; a counting badge would read as a hang.
@@ -81433,7 +81494,9 @@ class LlamaCppBackend:
                     _last_result_budget: list = ["<not passed>"]
 
                     # Only a call the user answered: the executor lets it reach the host paths it names.
-                    _host_access_approved = _decision not in (None, "deny")
+                    _host_access_approved = _decision not in (None, "deny") and (
+                        sandbox_paths or True
+                    )
                     _started_spec, _, _started_read = _started_reads.pop(
                         _call_index, (None, None, None)
                     )
@@ -81497,7 +81560,7 @@ class LlamaCppBackend:
                         if accepts_kwarg(execute_tool, "conversation_branch"):
                             kwargs["conversation_branch"] = _extend_live_branch(conversation)
                         if _approved and accepts_kwarg(execute_tool, "host_access_approved"):
-                            kwargs["host_access_approved"] = True
+                            kwargs["host_access_approved"] = _approved
                         # Recount on every search: a cached count misses the loop's new exchanges.
                         if self._effective_context_length:
                             _exact_prompt_tokens: Optional[int] = None

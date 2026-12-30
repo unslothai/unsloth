@@ -851,7 +851,8 @@ def get_hugging_face_token(
     via_api_key: bool = Depends(authenticated_via_api_key),
 ) -> HuggingFaceTokenResponse:
     require_ui_session(via_api_key)
-    token = credential_secrets.get_hf_token()
+    # 503 while Windows holds the encryption library back: "no token" would stay in the page until a reload.
+    token = credential_secrets.get_hf_token(strict = True)
     return HuggingFaceTokenResponse(token = token, has_token = token is not None)
 
 
