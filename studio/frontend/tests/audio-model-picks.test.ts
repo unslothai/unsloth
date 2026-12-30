@@ -449,9 +449,9 @@ test("the box under an open story takes its text when the story closes", async (
   assert.deepEqual(made(page), [["speak", POCKET, "Once upon a time"]]);
 });
 
-test("Create reopens on the side used last, also after Voices, a reload on another tool, and the first look at Speak", async () => {
+test("Speech reopens on the side used last, also after Voices, a reload on another tool, and the first look at Speak", async () => {
   const page = await audioPage();
-  const switchTo = (id: string) => page.act(() => page.find("SideSwitch")[0].props.onPick(id));
+  const switchTo = (id: string) => page.act(() => page.find("IntentStrip")[0].props.onPick(id));
   await switchTo("clone");
   for (const away of ["music", "voices"]) {
     await page.tool(away);
@@ -468,4 +468,23 @@ test("Create reopens on the side used last, also after Voices, a reload on anoth
   assert.equal(started.simple.getState().sides.speak, "clone");
   await started.tool("speak");
   assert.equal(started.toolNow(), "speak");
+
+  const page2 = await audioPage();
+  await page2.act(() => page2.find("IntentStrip")[0].props.onPick("clone"));
+  assert.equal(page2.toolNow(), "clone");
+  await page2.act(() => page2.find("IntentStrip")[0].props.onPick("story"));
+  await page2.act(() => page2.find("StoryStage")[0].props.onClose());
+  assert.equal(page2.toolNow(), "clone");
+  assert.equal(page2.simple.getState().sides.speak, "clone");
+  await page2.tool("music");
+  await page2.act(() => page2.find("CreateHeader")[0].props.onHome());
+  assert.equal(page2.toolNow(), "music");
+  await page2.tool("speak");
+  assert.equal(page2.toolNow(), "clone");
+
+  const page3 = await audioPage({ sides: { speak: "clone" } });
+  assert.equal(page3.toolNow(), "speak");
+  await page3.act(() => page3.find("IntentStrip")[0].props.onPick("story"));
+  await page3.act(() => page3.find("StoryStage")[0].props.onClose());
+  assert.equal(page3.toolNow(), "speak");
 });

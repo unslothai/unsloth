@@ -102,6 +102,30 @@ export function curatedArtifactIsOfferable(
   return !(group.nativeGgufRoute || group.artifacts.some((a) => a.format === "gguf"));
 }
 
+/** Runs on this computer once PyTorch is added: a light install lists it and asks when it is picked. */
+export function curatedArtifactNeedsPyTorch(
+  repoId: string,
+  host: HostClass,
+  group?: OfferableGroup | null,
+): boolean {
+  if (host !== "torch-free" || !group || (group.scope !== "image" && group.scope !== "video")) return false;
+  const id = repoId.trim().toLowerCase();
+  return group.artifacts.some((a) => a.repoId.trim().toLowerCase() === id && a.format !== "gguf");
+}
+
+/** The GGUF version of a curated model that this host can run; it may be listed in a group of its own. */
+export function curatedGgufFor<G extends OfferableGroup & { displayName: string }>(
+  group: G,
+  catalog: readonly G[],
+  host: HostClass,
+  mediaOffers?: MediaOffers | null,
+): G["artifacts"][number] | undefined {
+  return catalog
+    .filter((other) => other.scope === group.scope && other.displayName === group.displayName)
+    .flatMap((other) => other.artifacts.filter((a) => a.format === "gguf" && curatedArtifactIsOfferable(a.repoId, host, other, mediaOffers)))
+    .at(0);
+}
+
 const H3_GGUF_ID = "unsloth/minimax-h3-gguf";
 
 /** The one name of a model that runs in INT8 or FP8. */

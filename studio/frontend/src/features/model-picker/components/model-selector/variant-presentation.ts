@@ -148,7 +148,7 @@ export function groupGgufVariantsForPicker<T extends PresentableGgufVariant>(
     {
       key: "reference-media",
       title: "Reference media",
-      description: `Generate using reference images, video, or audio.${
+      description: `Add a reference picture or video. Sound is optional.${
         referenceMedia.some((variant) => isUnusableH3Quant(variant.filename))
           ? " Q2_K gives a broken picture and noise for sound; choose Q3_K or larger."
           : ""

@@ -9,7 +9,7 @@ import {
   DropdownMenuLabel,
 } from "@/components/ui/dropdown-menu";
 import {
-  formatBytes,
+  formatDownloadBytes,
   listCachedGguf,
   listCachedModels,
   isHuggingFaceOffline,
@@ -51,10 +51,12 @@ import {
   imageModelChoices,
   imageQuantRows,
   namesModel,
+  quantPartsKey,
   splitDownloaded,
 } from "./create-image-mode";
 import { subscribeModelEjected } from "@/lib/model-lifecycle-events";
 import { deviceImageModels, loadedImageInfo, turnOnCreateImage } from "./create-image-ready";
+import { useImageQuantParts } from "./use-image-quant-sizes";
 import { useConnectedImageModels } from "@/features/images/connected-models-api";
 import { type ConnectedImageModel, connectedModelId, runNote } from "@/features/images/lib/connected-models";
 import { isAccountOwner } from "@/features/auth/account-session";
@@ -234,13 +236,22 @@ function ConnectedModelRow({
   );
 }
 
+function quantSizeTitle(quant: ImageQuantRow, partsBytes: number | undefined): string | undefined {
+  if (quant.sizeBytes <= 0) return undefined;
+  return partsBytes === undefined
+    ? "This file only. The text encoder and VAE it needs can add more."
+    : `${formatDownloadBytes(quant.sizeBytes)} model + ${formatDownloadBytes(partsBytes)} text encoder and VAE`;
+}
+
 function QuantRow({
   choice,
   quant,
+  partsBytes,
   onPick,
 }: {
   choice: ImageModelChoice;
   quant: ImageQuantRow;
+  partsBytes: number | undefined;
   onPick: (pick: CreateImagePick) => void;
 }) {
   return (
@@ -262,10 +273,10 @@ function QuantRow({
       ) : null}
       <span className="ml-auto flex shrink-0 items-center gap-2">
         <span
-          className="w-[calc(42px*var(--ui-space-scale,1))] shrink-0 pr-[calc(0.375rem+1px)] text-right font-mono text-ui-10 text-muted-foreground tabular-nums"
-          title={quant.sizeBytes > 0 ? "This file only. The text encoder and VAE it needs can add more." : undefined}
+          className="w-[calc(54px*var(--ui-space-scale,1))] shrink-0 pr-[calc(0.375rem+1px)] text-right font-mono text-ui-10 text-muted-foreground tabular-nums"
+          title={quantSizeTitle(quant, partsBytes)}
         >
-          {quant.sizeBytes > 0 ? formatBytes(quant.sizeBytes) : ""}
+          {quant.sizeBytes > 0 ? formatDownloadBytes(quant.sizeBytes + (partsBytes ?? 0)) : ""}
         </span>
         <span
           aria-hidden="true"
@@ -275,6 +286,8 @@ function QuantRow({
     </DropdownMenuItem>
   );
 }
+
+const NO_ROWS: ImageQuantRow[] = [];
 
 type QuantListing =
   | { status: "loading" }
@@ -488,6 +501,9 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
     setExpanded(next);
   };
 
+  const openListing = expanded ? quants[expanded] : undefined;
+  const quantParts = useImageQuantParts(expanded, openListing?.status === "ready" ? openListing.rows : NO_ROWS);
+
   const rows = (list: ImageModelChoice[], onDeviceRows: boolean) =>
     list.map((choice) => {
       const open = expanded === choice.repoId;
@@ -528,6 +544,7 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
                 key={`${choice.repoId}:${quant.filename}`}
                 choice={choice}
                 quant={quant}
+                partsBytes={quantParts.get(quantPartsKey(quant))}
                 onPick={onPick}
               />
             ))

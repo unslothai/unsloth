@@ -4,6 +4,7 @@
 import { useMemo } from "react";
 import { useHubName } from "@/lib/hf-endpoint";
 import { detectCapabilities, detectLicense } from "../lib/model-capabilities";
+import { shownTaskTag } from "../lib/own-media-model.ts";
 import {
   buildSummary,
   localSourceLabel,
@@ -31,6 +32,21 @@ const hubStats = (result: HfResult) =>
   result?.statsUnknown
     ? {}
     : { downloads: result?.downloads, likes: result?.likes };
+
+function ownFileFields(row: LocalInventoryRow) {
+  return {
+    task: row.task ?? null,
+    audioType: row.audioType ?? null,
+    audioTools: row.audioTools ?? null,
+    mediaFamily: row.mediaFamily ?? null,
+    problem:
+      row.problem ??
+      (row.partial && row.source !== "hf_cache"
+        ? "Some files of this model are missing or not complete. Copy or download it again."
+        : null),
+    cachedBytes: row.bytes ?? undefined,
+  };
+}
 
 function localFormatLabel(row: LocalInventoryRow): string {
   if (row.modelFormat === "gguf") return "local GGUF";
@@ -102,6 +118,7 @@ export function useSelectedModelView({
           capabilities: selectedDiscoverRow.capabilities,
           license: detectLicense(selectedDiscoverRow.result.tags),
           pipelineTag: selectedDiscoverRow.result.pipelineTag,
+          ...ownFileFields(selectedLocalRow),
           libraryName: selectedDiscoverRow.result.libraryName,
           gated: selectedDiscoverRow.result.gated,
           private: selectedDiscoverRow.result.private,
@@ -198,6 +215,7 @@ export function useSelectedModelView({
         totalParams: selectedDiscoverRow.result.totalParams,
         estimatedSizeBytes: selectedDiscoverRow.result.estimatedSizeBytes,
         cachedBytes: selectedCachedRow?.bytes,
+        cachedTotalBytes: selectedCachedRow?.totalBytes,
         updatedAt: selectedDiscoverRow.result.updatedAt,
         createdAt: selectedDiscoverRow.result.createdAt,
         tags: selectedDiscoverRow.result.tags,
@@ -272,6 +290,7 @@ export function useSelectedModelView({
         totalParams: selectedHfResult?.totalParams,
         estimatedSizeBytes: selectedHfResult?.estimatedSizeBytes,
         cachedBytes: selectedCachedRow.bytes,
+        cachedTotalBytes: selectedCachedRow.totalBytes,
         updatedAt: selectedHfResult?.updatedAt,
         createdAt: selectedHfResult?.createdAt,
         tags: mergedTags,
@@ -392,7 +411,7 @@ export function useSelectedModelView({
         runtimeCanChat: selectedLocalRow.capabilities.canChat,
         capabilities: detectViewCapabilities(
           mergedTags,
-          mergedPipelineTag,
+          mergedPipelineTag ?? shownTaskTag({ task: selectedLocalRow.task }),
           selectedLocalRow.repoId ?? selectedLocalRow.title,
           selectedLocalRow.baseModel,
           selectedLocalRow.loadId,
@@ -400,8 +419,7 @@ export function useSelectedModelView({
         ),
         license: detectLicense(mergedTags),
         pipelineTag: mergedPipelineTag,
-        task: selectedLocalRow.task ?? null,
-        audioType: selectedLocalRow.audioType ?? null,
+        ...ownFileFields(selectedLocalRow),
         libraryName: mergedLibraryName,
         gated: localHubMetadata?.gated,
         private: localHubMetadata?.private,

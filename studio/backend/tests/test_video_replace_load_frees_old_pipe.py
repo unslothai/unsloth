@@ -18,6 +18,11 @@ from .test_video_backend import (  # noqa: F401
     fake_runtime,
 )
 
+try:
+    from ._whole_model_files import write_whole
+except ImportError:
+    from _whole_model_files import write_whole
+
 
 def test_video_replacement_load_frees_the_old_pipe_before_the_new_load(
     fake_runtime, tmp_path, monkeypatch
@@ -41,7 +46,7 @@ def test_video_replacement_load_frees_the_old_pipe_before_the_new_load(
     for name in ("a", "b"):
         d = tmp_path / name
         d.mkdir()
-        (d / "model.gguf").write_bytes(b"weights")
+        write_whole(d / "model.gguf")
         dirs.append(str(d))
     backend = VideoBackend()
     kw = dict(gguf_filename = "model.gguf", base_repo = "Lightricks/LTX-2", family_override = "ltx-2")

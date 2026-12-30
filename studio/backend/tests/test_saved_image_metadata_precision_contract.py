@@ -23,6 +23,8 @@ from auth.authentication import authenticated_via_api_key, get_current_subject
 from core.inference.diffusion import DiffusionBackend
 from routes.inference import router as openai_router, studio_router
 
+from ._whole_model_files import write_whole  # noqa: E402
+
 _FRONTEND = Path(__file__).resolve().parents[2] / "frontend" / "src"
 
 # Never add to image_gallery._REQUIRED_META: older PNGs lack these and would stop listing.
@@ -188,7 +190,7 @@ def backend(stub_runtime):
 
 
 def _load(backend, tmp_path, monkeypatch, torch, **kwargs):
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     monkeypatch.setattr(backend, "_pick_device_and_dtype", lambda: ("cuda", torch.bfloat16))
     return backend.load_pipeline(
         str(tmp_path), gguf_filename = "m.gguf", family_override = "z-image", **kwargs

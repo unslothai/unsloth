@@ -23,7 +23,7 @@ import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 registerBundlerResolver();
 const { servesTool, singsLyrics, speaksInCopiedVoices, toolForLoaded, toolsOf, toolsOfLoaded } =
   await import("../src/features/audio/model-tools.ts");
-const { PAIRS, SIMPLE_TOOLS, pairOf } = await import(
+const { ALL_AUDIO_TOOLS, INTENTS, SIMPLE_TOOLS, clipGroupOf, intentsFor, tabOf } = await import(
   "../src/features/audio/simple/tools.ts"
 );
 
@@ -131,9 +131,8 @@ test("the models that copy voices are the ones the catalogue says do", () => {
 test("every tool a model can serve has a way in on the page", () => {
   const shown = new Set<string>([
     ...SIMPLE_TOOLS.map(({ id }) => id),
-    ...Object.values(PAIRS).flatMap((pair) => pair.map(({ id }) => id)),
-    // Voices opens it with "Describe a voice".
-    "design",
+    ...Object.values(INTENTS).flatMap((group) => group.map(({ id }) => id)),
+    ...ALL_AUDIO_TOOLS.map(({ id }) => id),
   ]);
   for (const { id } of AUDIO_CPP_MODELS) {
     const tools = toolsOf({ id }) ?? [];
@@ -141,8 +140,46 @@ test("every tool a model can serve has a way in on the page", () => {
   }
 });
 
-test("Create switches between speaking and cloning a voice", () => {
-  assert.deepEqual(pairOf("clone")?.map(({ id }) => id), ["speak", "clone"]);
+test("every pillar surfaces its sub-modes in the intent strip and scopes clips cleanly", () => {
+  assert.deepEqual(
+    intentsFor("speak")?.map(({ id }) => id),
+    ["speak", "story", "podcast", "clone"],
+  );
+  assert.deepEqual(
+    intentsFor("voices")?.map(({ id }) => id),
+    ["voices", "design"],
+  );
+  assert.deepEqual(
+    intentsFor("music")?.map(({ id }) => id),
+    ["music", "remix"],
+  );
+  assert.deepEqual(
+    intentsFor("separate")?.map(({ id }) => id),
+    ["clean", "separate"],
+  );
+  assert.equal(intentsFor("sounds"), null);
+  assert.equal(intentsFor("convert"), null);
+  assert.equal(intentsFor("edit"), null);
+  assert.equal(intentsFor("transcribe"), null);
+
+  assert.equal(tabOf("story"), "speak");
+  assert.equal(tabOf("podcast"), "speak");
+  assert.equal(tabOf("remix"), "music");
+  assert.equal(tabOf("sounds"), "sounds");
+  assert.equal(tabOf("convert"), "convert");
+  assert.equal(tabOf("edit"), "edit");
+  assert.equal(tabOf("clean"), "separate");
+  assert.equal(tabOf("separate"), "separate");
+
+  assert.equal(clipGroupOf("speak"), "speak");
+  assert.equal(clipGroupOf("clone"), "speak");
+  assert.equal(clipGroupOf("music"), "music");
+  assert.equal(clipGroupOf("sounds"), "sounds");
+  assert.equal(clipGroupOf("edit"), "edit");
+  assert.equal(clipGroupOf("convert"), "convert");
+  assert.equal(clipGroupOf("clean"), "separate");
+  assert.equal(clipGroupOf("separate"), "separate");
+
   const base = { id: `${AUDIO_CPP_REPO}/Qwen3-TTS-12Hz-0.6B-Base-GGUF` };
   assert.ok(!servesTool(base, "speak"));
   assert.ok(servesTool(base, "clone"));

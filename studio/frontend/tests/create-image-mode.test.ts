@@ -22,6 +22,8 @@ const {
   deviceModelChoices,
   imageModelChoices,
   imageQuantRows,
+  quantPartsKey,
+  quantsToPlan,
   namesModel,
   splitDownloaded,
   withLocalCreateImage,
@@ -546,6 +548,17 @@ test("a GGUF row expands to every quantization, the repo default marked", () => 
     ],
   );
   assert.deepEqual(imageQuantRows([], "Q4_K_M"), []);
+});
+
+test("the size of a quantization includes its text encoder and VAE, asked once for each set of them", () => {
+  const v = (quant: string, key?: string) => ({ filename: `m-${quant}.gguf`, quant, size_bytes: 4, dependency_key: key });
+  const plans = (rows: ReturnType<typeof imageQuantRows>) => quantsToPlan(rows).map((r) => r.quant);
+  const keyed = imageQuantRows([v("Q2_K", "a"), v("Q4_K_M", "a"), v("Q8_0", "b")], "Q4_K_M");
+  assert.deepEqual(plans(keyed), ["Q2_K", "Q8_0"]);
+  assert.equal(quantPartsKey(keyed[0]), quantPartsKey(keyed[1]));
+  const plain = imageQuantRows([v("Q2_K"), v("Q4_K_M")], "Q4_K_M");
+  assert.deepEqual(plans(plain), ["Q4_K_M"]);
+  assert.notEqual(quantPartsKey(plain[0]), quantPartsKey(plain[1]));
 });
 
 test("the image picker uses the inventory cache and distinguishes on-device files from loaded models", () => {

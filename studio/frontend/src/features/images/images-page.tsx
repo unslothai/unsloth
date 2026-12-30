@@ -20,6 +20,7 @@ import ComparePanel from "./compare/compare-panel";
 import {
   type ComponentProps,
   type DragEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type SetStateAction,
   useCallback,
@@ -55,6 +56,7 @@ import { ImagesIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import {
   ReloadPendingNote,
 } from "@/components/media-generate-bar";
+import { openImageViewer } from "@/components/image-viewer";
 import { ViewerPill } from "@/components/media-viewer";
 import { shortPrompt } from "@/lib/prompt-text";
 
@@ -64,6 +66,7 @@ import {
   registerNativeAttachmentPath,
   useNativeDropTarget,
 } from "@/features/native-intents";
+import { usePyTorchCanBeAdded } from "@/hooks/use-full-install-upgrade";
 import { useImageCrop } from "@/hooks/use-image-crop";
 import { useOnReturn } from "@/hooks/use-on-return";
 import { usePendingReload } from "@/hooks/use-pending-reload";
@@ -157,6 +160,9 @@ import {
   type AddChoice,
   type ExampleUse,
   type WallExample,
+  ExampleViewer,
+  ViewerPlace,
+  exampleKeyOf,
   AddMenu,
   AdvancedSettings,
   COMPOSER_CARD,
@@ -325,7 +331,7 @@ import { ModelAbilities } from "./model-abilities";
 import { activeTier, draftEnhancement, draftSettings, qualityTiers, sizeChanged, tierSettings } from "./lib/quality-tiers";
 import { estimateLabel, estimateSeconds } from "./lib/time-estimate";
 import { useComputerLoad, useComputerModels } from "./computer-models-api";
-import { type ComputerLoad, isLoadPick } from "./lib/computer-models";
+import { type ComputerLoad, computerRows, findOffer, isLoadPick, loadChoice, loadingLine, parseLoadChoice } from "./lib/computer-models";
 import { ConnectedModelSettings, RunTarget } from "./run-target";
 import { SourceDropzone, type StagePicture } from "./source-dropzone";
 import {
@@ -354,6 +360,7 @@ import {
   downloadFile,
   downloadUrl,
   isDownloadCancelled,
+  urlToBlob,
 } from "@/lib/native-files";
 import { resolveDiffusionGgufFilename } from "@/lib/diffusion-gguf-filename";
 import { createPickGuard, runGgufRepoPick } from "@/lib/diffusion-gguf-pick";
@@ -570,7 +577,7 @@ import {
   withWebpExif,
 } from "./lib/image-metadata";
 import { useLibrarySettingsStore } from "@/features/library/settings-store";
-import { ArrivingNote, openPicture, useArrivingPictures, type PictureSource } from "@/features/create/arriving-pictures";
+import { ArrivingNote, openPicture, usePressWhileArriving, type PictureSource } from "@/features/create/arriving-pictures";
 import { downloadLibraryItems, galleryIdOf } from "@/features/library/actions";
 import { useLibraryStore } from "@/features/library/store";
 import { useVideoStartHandoffStore } from "@/stores/video-start-handoff";
@@ -711,6 +718,7 @@ import {
 } from "./lib/sd-controls";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { confirmLinkedModel, modelLinkedFromOutside } from "@/lib/linked-model-arrival";
+import { takeMediaPick, useHandedMediaPick } from "@/lib/media-pick-handoff";
 import { useStagedDownload, type StagedDownloadEntry } from "@/features/hub/download-manager";
 import { DiffusionTrainPanel } from "./train/diffusion-train-panel";
 import { FIRST_FAMILY } from "./train/train-families";
@@ -746,9 +754,10 @@ function sendsTransformerQuant(kind: string | null | undefined, repoId: string):
 
 function useImageModels({ hostClass, denseQuantSchemes, slowRows, mediaOffers }: MediaHost): ModelOption[] {
   const catalog = useImageCatalog();
+  const withPyTorchRows = usePyTorchCanBeAdded();
   return useMemo(
-    () => catalogToModelOptions(catalog, hostClass, denseQuantSchemes, slowRows, mediaOffers),
-    [catalog, hostClass, denseQuantSchemes, slowRows, mediaOffers],
+    () => catalogToModelOptions(catalog, hostClass, denseQuantSchemes, slowRows, mediaOffers, withPyTorchRows),
+    [catalog, hostClass, denseQuantSchemes, slowRows, mediaOffers, withPyTorchRows],
   );
 }
 
@@ -1070,11 +1079,6 @@ function RunWall({
     [left, ratio, step, preview, run],
   );
   return <MediaWall {...wall} pending={pending} />;
-}
-
-function RunTimeLeft({ progress }: { progress: RunProgress<DiffusionGenerateProgress> }) {
-  const left = useRunProgress(progress, timeLeft);
-  return left && <span data-testid="images-time-left" className={COMPOSER_ESTIMATE}>{left}</span>;
 }
 
 function RunStopRing({ progress }: { progress: RunProgress<DiffusionGenerateProgress> }) {
@@ -1701,6 +1705,13 @@ function LoadedBuildSummary({ status }: { status: DiffusionStatus | null }) {
   const multiGpu = multiGpuPlacementRow(status.multi_gpu);
   return (
     <PanelGroup title="Loaded build" hint="What the loaded model is actually running, reported by the backend. A control whose requested value could not be used shows it next to that control, with the reason.">
+      {status.engine_build ? (
+        <BuildRow
+          label="Engine"
+          value={`Native (${status.engine_build.name})`}
+          badge={<InfoHint>{status.engine_build.reason}</InfoHint>}
+        />
+      ) : null}
       <BuildRow
         label="Transformer"
         value={
@@ -1910,6 +1921,7 @@ export function ImagesPage({
         id: connectedModelId(m),
         name: m.label,
         description: m.remote ? `Runs on ${m.provider_name}` : m.note,
+        mark: m.remote ? "Loaded" : undefined,
         providerId: m.provider_id,
         providerName: m.provider_name,
         providerType: m.provider_type,
@@ -2564,13 +2576,18 @@ export function ImagesPage({
     if (externalModelId === null) localRecipe.current = null;
   }, [externalModelId]);
   const { computers: downloadedThere, look: lookForDownloaded } = useComputerModels();
+  const computerName = (load: ComputerLoad) => connections.find((c) => c.id === load.provider_id)?.name ?? "the other computer";
   const computerLoads = useComputerLoad(externalModelId, (load: ComputerLoad, { models }: ImageConnections) => {
     const ready = load.phase === "ready" && models.find((m) => m.remote && m.provider_id === load.provider_id);
+    if (load.phase === "error") toast.error(`Could not load ${load.label} on ${computerName(load)}`, { description: load.error });
     if (!ready) return;
     if (isLoadPick(load, externalModelId)) pickExternal(connectedModelId(ready), models);
     else toast.success(`${ready.label} is ready on ${ready.provider_name}`);
   });
   const loadsPick = isLoadPick(computerLoads.load, externalModelId);
+  useEffect(() => {
+    if (active && selectorOpen) lookForDownloaded();
+  }, [active, lookForDownloaded, selectorOpen]);
   const loadKnown = computerLoads.known;
   const lostId = lost?.provider_id;
   useEffect(() => {
@@ -2689,8 +2706,11 @@ export function ImagesPage({
       const applied = pickRecipe(recommended, lorasRef.current, sortedLorasRef.current);
       setSteps(applied.steps);
       setGuidance(applied.guidance);
-      const nativeSize =
-        published?.width && published.height
+      // Only settings saved for this model replace a size chosen by hand.
+      const keepsSize = sizeChosen.current && !(saved?.width && saved.height);
+      const nativeSize = keepsSize
+        ? null
+        : published?.width && published.height
           ? { width: published.width, height: published.height }
           : defaultSizeFor(recipeKey);
       if (nativeSize) {
@@ -3052,11 +3072,8 @@ export function ImagesPage({
       },
     [selected, selectedThumb],
   );
-  // Generate pressed while a picture is still read: drawn as pressed, with that picture.
-  const [pressedForm, setPressedForm] = useState<GenerateForm | null>(null);
-  const dropPress = useCallback(() => setPressedForm(null), []);
-  const arriving = useArrivingPictures(dropPress);
-  const { drop: dropArriving } = arriving;
+  const arriving = usePressWhileArriving<{ form: GenerateForm; toQueue: boolean }>("Your image is made");
+  const { drop: dropArriving, pressed, press, forget: dropPress } = arriving;
   const pictureComing = arriving.busy;
   // An added picture lands after the one added before it and after the newest picture to work on.
   const addedLanding = useRef<Promise<unknown>>(Promise.resolve());
@@ -3949,6 +3966,9 @@ export function ImagesPage({
             setPageSize(start);
             setWidth(start.width);
             setHeight(start.height);
+            const matched = matchAspect(start.width, start.height);
+            setAspect(matched.key);
+            setPortrait(matched.portrait);
             toast.info(`Picture size set to ${start.width}x${start.height}`, {
               description: start.fromLoad
                 ? "This model runs on the processor here, so it starts small: 1024x1024 takes more than three times as long. You can choose a larger size at any time."
@@ -5724,6 +5744,21 @@ export function ImagesPage({
     };
   }, [handleModelSelect, precisionFor, showPrecisionOf]);
 
+  const handedPick = useHandedMediaPick("images");
+  useEffect(() => {
+    if (!(active && imagePresets.hydrated && handedPick)) return;
+    if (busy === null && modelSelectionAction === "download") {
+      setModelSelectionAction("load");
+      return;
+    }
+    if (!takeMediaPick(handedPick)) return;
+    if (busy !== null) {
+      toast.info("Images is busy", { description: "Wait until it is done, then choose Run again." });
+      return;
+    }
+    handleModelSelect(handedPick.id, handedPick.meta);
+  }, [active, busy, handedPick, handleModelSelect, imagePresets.hydrated, modelSelectionAction]);
+
   const handleDeployAdapter = useCallback(
     (args: {
       baseRepo: string;
@@ -6761,14 +6796,14 @@ export function ImagesPage({
     }
   }, [watchArriving]);
 
-  const handleQueue = useCallback(async () => {
+  const handleQueue = useCallback(async (submitted?: GenerateForm) => {
     if (isSecondClick(startedAt.current, performance.now())) return;
     if (!imagePresets.hydrated) return;
     if (tryLoras) {
       offerLoraReload(loraReloadReason(status, loras) ?? "");
       return;
     }
-    await handleGenerate(true);
+    await handleGenerate(true, submitted);
     await imageQueue.refresh();
   }, [handleGenerate, imagePresets.hydrated, imageQueue.refresh, tryLoras, offerLoraReload, status, loras]);
   const queueAction = useCallback(
@@ -6841,7 +6876,7 @@ export function ImagesPage({
   };
   const generateButton = generateGate(gateInput);
   const pressGate = generateGate({ ...gateInput, missing: prompt.trim() ? null : "" });
-  const canPress = pictureComing && pressedForm === null && !pressGate.disabled && pressGate.action === "generate";
+  const canPress = pictureComing && pressed === null && !pressGate.disabled && pressGate.action !== "reload";
   const estimate = useMemo(() => {
     if (detailerOn || controlnetEngaged || workflow === "upscale" || workflow === "extend") return null;
     if (hiresRequest(hires, hiresCapability, workflow) !== undefined) return null;
@@ -7404,33 +7439,64 @@ export function ImagesPage({
       : sourceDims
         ? sourceDims.width / sourceDims.height
         : 1;
-  const choosing = noModel && !pickInFlight;
+  const loadingThere = loadsPick ? computerLoads.load : null;
+  const choosing = noModel && !pickInFlight && !loadingThere;
   const loadedName = useMemo(() => loadedMediaName(status), [status]);
   const loadedVariant = loadedMediaVariant(status);
+  const listedModels = useMemo(
+    () => [...externalModels, ...computerRows(unreachableComputers, downloadedThere)],
+    [downloadedThere, externalModels, unreachableComputers],
+  );
+  const loadThere = (providerId: string, model: { id: string; label: string }) => {
+    handleModelSelect(buildExternalModelId(providerId, model.id), { source: "external", isLora: false });
+    computerLoads.start(providerId, model);
+  };
+  const pickListed = (id: string, meta: ModelSelectorChangeMeta) => {
+    const toLoad = parseLoadChoice(id);
+    if (!toLoad) return handleModelSelect(id, meta);
+    if (busy !== null) return;
+    if (computerLoads.load) {
+      toast.error(`${computerLoads.load.label} is still loading. Cancel that first, or wait for it.`);
+      return;
+    }
+    const model = findOffer(downloadedThere, toLoad);
+    if (model) loadThere(toLoad.providerId, model);
+  };
   const modelPicker = (
     <ComposerModel
       choosing={choosing}
-      loading={busy === "loading"}
+      loading={busy === "loading" || loadingThere !== null}
       className={busy === "generating" ? NARROW_HIDDEN : undefined}
     >
       {busy === "loading" && closedLoad && (
         <LoadInlineStatus p={closedLoad} />
       )}
+      {loadingThere && (
+        <ModelLoadCompactStatus
+          label={`Loading on ${computerName(loadingThere)}…`}
+          title={loadingLine(loadingThere, computerName(loadingThere))}
+          progressPercent={loadingThere.fraction === null ? null : loadingThere.fraction * 100}
+        />
+      )}
       <ModelSelector
         triggerDataTour="images-model"
         models={imageModels}
-        externalModels={externalModels}
-        value={(external && externalModelId) || selectorModelId}
+        externalModels={listedModels}
+        value={
+          loadingThere
+            ? loadChoice(loadingThere.provider_id, loadingThere.model)
+            : (external && externalModelId) || selectorModelId
+        }
         loadedModelIdOverride={selectorModelId}
         loadedName={!external && busy !== "unloading" ? loadedName : null}
         loadedGgufVariantOverride={loadedVariant}
         activeGgufVariant={quant}
-        onValueChange={handleModelSelect}
+        onValueChange={pickListed}
         resolveDownloadFootprint={resolveDownloadFootprint}
-        loaded={busy === "unloading" ? false : undefined}
+        loaded={busy === "unloading" || loadingThere ? false : undefined}
         onEject={status?.loaded && busy !== "unloading" ? handleEject : undefined}
         variant="ghost"
-        className={cn(choosing ? COMPOSER_MODEL_CHOOSE : COMPOSER_MODEL, busy === "loading" && NARROW_HIDDEN)}
+        className={cn(choosing ? COMPOSER_MODEL_CHOOSE : COMPOSER_MODEL, (busy === "loading" || loadingThere) && NARROW_HIDDEN)}
         triggerLabel={choosing ? "Select model" : undefined}
         align="end"
         task={IMAGE_GEN_TASKS}
@@ -7463,6 +7529,11 @@ export function ImagesPage({
           <TooltipContent>Stop loading this model</TooltipContent>
         </Tooltip>
       )}
+      {loadingThere && (
+        <Button type="button" variant="outline" size="sm" aria-label="Cancel load" className={COMPOSER_STOP} onClick={computerLoads.cancel}>
+          <span>Cancel<span className={PHONE_HIDDEN}> load</span></span>
+        </Button>
+      )}
     </ComposerModel>
   );
   const toolList: CreateTool[] = [
@@ -7492,8 +7563,8 @@ export function ImagesPage({
       </Button>
     );
   const pictureAwaited = useRef(false);
-  const [stageExample, setStageExample] = useState<{ id: string; dataUrl: string } | null>(null);
-  const { loaded: examplesReady } = useLoadedExampleMarks(active);
+  const [stageExample, setStageExample] = useState<{ id: string; key: string; dataUrl: string } | null>(null);
+  const { marks: exampleMarks, loaded: examplesReady } = useLoadedExampleMarks(active);
   const noPictures =
     useLibraryStore(
       (s) =>
@@ -7641,7 +7712,7 @@ export function ImagesPage({
     void (
       example &&
       readExample(example, (dataUrl) => {
-        setStageExample({ id: example.id, dataUrl });
+        setStageExample({ id: example.id, key: exampleKeyOf(example), dataUrl });
         onRead(dataUrl);
       })
     );
@@ -7773,6 +7844,35 @@ export function ImagesPage({
     else if (target === "describe") void openPicture(source, (dataUrl) => void ideas.offer(dataUrl));
     else addPicture(source, target as WorkflowId);
   };
+  const stageExamples = keptExamples(IMAGE_EXAMPLES, exampleMarks);
+  const openStagePicture = () => {
+    if (!stageUpload) return selected && setViewing(`image:${selected.id}`);
+    if (onExample && stageExample && stageExamples.some(({ id }) => id === stageExample.id))
+      return setViewing(stageExample.key);
+    openImageViewer([
+      {
+        // The viewer lists a picture's edits by its key, so each one needs its own.
+        key: `images-stage:${paintRound}`,
+        title: "",
+        fileName: (type) => `picture.${type.split("/")[1] ?? "png"}`,
+        load: () => urlToBlob(stageUpload),
+      },
+    ]);
+  };
+  const opensPicture = {
+    role: "button",
+    tabIndex: 0,
+    "aria-label": openImageLabel(t, stageUpload || !selected ? "" : selected.prompt),
+    onClick: openStagePicture,
+    onKeyDown: (event: ReactKeyboardEvent) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      openStagePicture();
+    },
+  };
+  const toolStart = stageShown
+    ? { label: activeWorkflowTab.label, icon: activeWorkflowTab.icon, onPick: (example: WallExample) => workOnExample(example) }
+    : undefined;
   const extending =
     workflow === "extend" && initImage && sourceDims && sourceOnStage && busy !== "generating" ? sourceDims : null;
   const runLabel =
@@ -7781,9 +7881,11 @@ export function ImagesPage({
       : generateButton.label;
   const shownEstimate = busy === null && !generateButton.disabled && !ideas.writing ? estimate : null;
   const starting = useRef(false);
+  const canQueueNow = imagePresets.hydrated && Boolean(prompt.trim()) && !(pictureComing && pressed);
   const queueAnother = () => {
-    const doubled = isSecondClick(startedAt.current, performance.now());
-    if (!doubled && !pictureComing && imagePresets.hydrated && prompt.trim()) void handleQueue();
+    if (isSecondClick(startedAt.current, performance.now()) || !canQueueNow) return;
+    if (pictureComing) press({ form: generateForm, toQueue: true });
+    else void handleQueue();
   };
   const startGenerate = (submitted?: GenerateForm) => {
     if (starting.current) return;
@@ -7807,15 +7909,24 @@ export function ImagesPage({
         toast.info("One run at a time with this model. Start the next when this one is ready.", { id: "one-run" });
       return;
     }
-    if (canPress) return setPressedForm(generateForm);
+    if (canPress) return press({ form: generateForm, toQueue: pressGate.action === "queue" });
     if (generateButton.disabled || pictureComing) return;
     if (generateButton.action === "queue") return void handleQueue();
     startGenerate();
   };
+  const inputCount = [initImage, ...referenceImages].filter(Boolean).length;
+  const inputsBefore = useRef(0);
   useEffect(() => {
-    if (!pressedForm || pictureComing || busy !== null) return;
-    setPressedForm(null);
-    startGenerate({ ...pressedForm, workflow, initImage, initSourceId, maskImage, localizedLayer, referenceImages });
+    const removed = inputCount < inputsBefore.current;
+    inputsBefore.current = inputCount;
+    if (pressed && (removed || pageMode !== "create")) return dropPress();
+    if (!pressed || pictureComing) return;
+    const queues = pressed.toQueue && canQueue && (busy === "generating" ? compareRun === null : queueWaiting);
+    if (busy !== null && !(queues && busy === "generating")) return;
+    dropPress();
+    const form = { ...pressed.form, workflow, initImage, initSourceId, maskImage, localizedLayer, referenceImages };
+    if (queues) void handleQueue(form);
+    else startGenerate(form);
   });
   const canEnhance = !external && busy === null && Boolean(status?.loaded) && isWorkflowEnabled("upscale", supported);
   const [enhanceQueued, setEnhanceQueued] = useState<{ count: number; batchSize: number } | null>(null);
@@ -7959,10 +8070,7 @@ export function ImagesPage({
         lookForDownloaded();
       }}
       onPick={(id) => handleModelSelect(id, { source: "external", isLora: false })}
-      onLoad={(providerId, model) => {
-        handleModelSelect(buildExternalModelId(providerId, model.id), { source: "external", isLora: false });
-        computerLoads.start(providerId, model);
-      }}
+      onLoad={loadThere}
       onLocal={() => pickExternal(null)}
     />
   );
@@ -8209,6 +8317,11 @@ export function ImagesPage({
                 </>
               )}
             />
+            {!wallShown && active && pageMode === "create" && (
+              <ViewerPlace>
+                <ExampleViewer examples={stageExamples} onUse={takeExample} toolStart={toolStart} />
+              </ViewerPlace>
+            )}
             <div className={cn("flex min-h-0 flex-1 flex-col", !wallShown && "hidden")} inert={!wallShown || undefined}>
               <RunWall
                 active={active && wallShown}
@@ -8221,15 +8334,7 @@ export function ImagesPage({
                 onEnhance={canEnhance ? (item) => withImage(item, enhanceDraft) : undefined}
                 examples={IMAGE_EXAMPLES}
                 onExample={takeExample}
-                toolStart={
-                  workflow === "create"
-                    ? undefined
-                    : {
-                        label: activeWorkflowTab.label,
-                        icon: activeWorkflowTab.icon,
-                        onPick: (example) => workOnExample(example),
-                      }
-                }
+                toolStart={toolStart}
                 empty={
                   busy === "generating" || !settingUp ? null : (
                     <div className="flex justify-center pt-12 text-center sm:px-[calc(76px*var(--ui-space-scale,1))]">
@@ -8293,28 +8398,25 @@ export function ImagesPage({
                       sides={extendSides}
                       percent={extendPct}
                       onToggle={(side) => setExtendSides((now) => ({ ...now, [side]: !now[side] }))}
+                      open={opensPicture}
                     />
                   ) : stageUpload ? (
-                    <img src={stageUpload} alt="The picture to work on" className="max-h-full max-w-full object-contain" />
+                    <img
+                      {...opensPicture}
+                      src={stageUpload}
+                      alt="The picture to work on"
+                      className="max-h-full max-w-full cursor-zoom-in object-contain"
+                    />
                   ) : selected && selectedSrc ? (
                     <>
                       {comparing && before ? (
                         <CompareSlider before={before} after={selectedSrc} width={selected.width} height={selected.height} />
                       ) : (
                         <img
+                          {...opensPicture}
                           src={selectedSrc}
                           alt={selected.prompt}
                           style={TRANSPARENCY_CHECKER}
-                          role="button"
-                          tabIndex={0}
-                          aria-label={openImageLabel(t, selected.prompt)}
-                          onClick={() => setViewing(`image:${selected.id}`)}
-                          onKeyDown={(event) => {
-                            if (event.key === "Enter" || event.key === " ") {
-                              event.preventDefault();
-                              setViewing(`image:${selected.id}`);
-                            }
-                          }}
                           className="media-stage-shadow max-h-full max-w-full cursor-zoom-in object-contain shadow-sm"
                         />
                       )}
@@ -8420,7 +8522,7 @@ export function ImagesPage({
                 <ComposerDrop active={active} targets={dropTargets} onDrop={dropPicture} />
                 <ComposerPrompt
                   hint={(external ? remote : status)?.prompt_hint || undefined}
-                  save={{ text: prompt, kind: "image" }}
+                  text={prompt}
                   pictures={
                     <>
                     <IdeasLine ideas={ideas} />
@@ -8525,13 +8627,13 @@ export function ImagesPage({
                     />
                   </div>
                   <ArrivingNote
-                    note={arriving.note && pressedForm ? `${arriving.note} Your image is made after that.` : arriving.note}
+                    note={arriving.note}
                     onCancel={() => {
                       arriving.drop();
                       sourceLanding.current = Promise.resolve();
                     }}
                   />
-                  {generateButton.notice ? (
+                  {generateButton.notice && !loadingThere ? (
                     <p role="status" data-testid="images-generate-notice" title={generateButton.notice} className={COMPOSER_NOTE}>
                       {generateButton.notice}
                     </p>
@@ -8545,7 +8647,6 @@ export function ImagesPage({
                       {[drafting && "Draft", shownEstimate !== null && estimateLabel(shownEstimate).replace("About ", "~")].filter(Boolean).join(", ")}
                     </span>
                   )}
-                  {busy === "generating" && <RunTimeLeft progress={genProgress} />}
                   {modelPicker}
                   <div className={cn(COMPOSER_RUN, busy === "loading" ? NARROW_HIDDEN : choosing && busy !== "generating" && RUN_AWAY)}>
                     <DictateButton active={active} className={PHONE_HIDDEN} />
@@ -8567,7 +8668,7 @@ export function ImagesPage({
                           {stopButtonLabel({ stopping, done: genDone, count })}
                         </Button>
                         {canQueue && compareRun === null && (
-                          <RunArrow label="Queue" onClick={queueAnother} disabled={!imagePresets.hydrated || !prompt.trim() || pictureComing} />
+                          <RunArrow label="Queue" onClick={queueAnother} disabled={!canQueueNow} />
                         )}
                       </>
                     ) : choosing ? null : (

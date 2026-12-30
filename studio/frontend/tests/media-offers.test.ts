@@ -112,6 +112,16 @@ test("the lists name and order their rows by the same offers", () => {
   assert.equal(curatedArtifactIsOfferable("unsloth/Qwen-Image-2.1", "torch-free", group, host("torch-free", row([], QWEN)).mediaOffers), false);
 });
 
+test("a light install lists the models that need PyTorch beside the offers it can run", () => {
+  const on = host("torch-free", row(["gguf"], QWEN));
+  const ids = (withPyTorchRows: boolean) =>
+    catalogToModelOptions(IMAGE_CATALOG, on.hostClass, [], undefined, on.mediaOffers, withPyTorchRows).map((option) => option.id);
+  assert.deepEqual([ids(false).includes("unsloth/Qwen-Image-2.1"), ids(true).includes("unsloth/Qwen-Image-2.1")], [false, true]);
+  assert.ok(ids(false).includes("unsloth/Qwen-Image-2.1-GGUF"));
+  const names = [on.mediaOffers, undefined].map((known) => curatedRowLabelFor("unsloth/Qwen-Image-2.1", IMAGE_CATALOG, on.hostClass, [], undefined, known)?.name);
+  assert.equal(names[0], names[1], "named as it will run with PyTorch");
+});
+
 test("a start card takes the best build that fits", () => {
   const entry = {
     model: "unsloth/Qwen-Image-2.1", scope: "image", prompt: "", note: null,
