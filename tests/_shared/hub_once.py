@@ -5,7 +5,7 @@ _loaded = set()
 
 
 def from_hub(auto_class, repo):
-    """Ask the Hub once per (class, repo) per process, then read the cache: Hub rate limits stalled tests."""
+    """Hub rate limits stalled tests, so repeat loads read the local cache."""
     key = (auto_class.__name__, repo)
     if key in _loaded:
         try:
