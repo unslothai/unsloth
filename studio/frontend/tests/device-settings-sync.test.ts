@@ -868,6 +868,39 @@ test("a late migration cannot acknowledge another window's pending reset", async
   }
 });
 
+test("a migration discovered mid-save cannot mask the confirmed prompt", async () => {
+  freshBrowser();
+  const { saveGlobalPrompt } = await import("../src/features/settings/hooks/use-device-settings-sync.ts");
+  const local = { ...original, systemVariables: "{}" };
+  const saved = { ...local, systemPrompt: "Saved" };
+  useGlobalSystemPromptStore.setState(local);
+  const realFetch = globalThis.fetch;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let first = true;
+  globalThis.fetch = async (_url, init) => {
+    if (first) {
+      first = false;
+      return Response.json({ ...empty, globalSystemPrompt: { systemPrompt: "Before" } });
+    }
+    if (init?.method === "PUT") await gate;
+    return Response.json({ ...empty, globalSystemPrompt: saved });
+  };
+  const stop = startClientPreferencesSync();
+  try {
+    const saving = saveGlobalPrompt({ systemPrompt: "Saved" }, local);
+    await elapse(100);
+    assert.equal(readPending().promptMigration, true);
+    release();
+    await saving;
+    assert.equal(useGlobalSystemPromptStore.getState().systemPrompt, "Saved");
+  } finally {
+    release();
+    globalThis.fetch = realFetch;
+    stop();
+  }
+});
+
 test("a debounced migration cannot overwrite a direct save awaiting its reply", async () => {
   freshBrowser();
   const { saveGlobalPrompt } = await import("../src/features/settings/hooks/use-device-settings-sync.ts");

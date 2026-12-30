@@ -226,14 +226,18 @@ function beginPromptRead() {
   };
 }
 
-export async function refreshGlobalPrompt(): Promise<void> {
-  if (readPending().globalSystemPrompt || accountTransitionPending()) return;
+export async function refreshGlobalPrompt(confirmSave = false): Promise<void> {
+  const blocked = () => {
+    const pending = readPending();
+    return pending.globalSystemPrompt && !(confirmSave && pending.promptMigration);
+  };
+  if (blocked() || accountTransitionPending()) return;
   const account = localStorage.getItem(BROWSER_ACCOUNT_KEY);
   const read = beginPromptRead();
   const remote = await loadClientPreferences();
   if (
     accountTransitionPending() || !sameBrowserAccount(account) ||
-    !read.current() || readPending().globalSystemPrompt
+    !read.current() || blocked()
   ) return;
   if (!remote.globalSystemPrompt && !remote.restoreId) return;
   const before = useGlobalSystemPromptStore.getState();
@@ -303,7 +307,7 @@ async function writeGlobalPrompt(
     if (pending && promptMigration) clearSent({ globalSystemPrompt: pending });
     useGlobalSystemPromptStore.setState(savedPrompt(confirmed.globalSystemPrompt));
   } else {
-    await refreshGlobalPrompt();
+    await refreshGlobalPrompt(true);
     if (accountTransitionPending() || !sameBrowserAccount(account)) throw new Error("Account changed");
   }
   if (saved) return null;
