@@ -101,7 +101,7 @@ export function processorEditNote(
     };
   }
   const why = !matchSizeChoosable(status.family)
-    ? "This model edits at a large size, so one edit can take hours."
+    ? "This model always edits at a large size."
     : larger !== null
       ? `At ${size.width}x${size.height} an edit takes roughly ${Math.max(2, Math.round(larger ** TIME_BY_PIXELS))} times as long as at ${start} px, and needs more memory.`
       : "A smaller picture is much quicker.";

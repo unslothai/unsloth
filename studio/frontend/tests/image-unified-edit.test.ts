@@ -207,7 +207,7 @@ test("the page says before the run how long an edit takes, only on the processor
   assert.match(note(onProcessor("flux.3-klein"), 448, 576)?.title ?? "", /start small, at about 512 px/);
   assert.match(note(onProcessor("flux.3-klein"), 1024, 1024)?.description ?? "", /At 1024x1024 an edit takes roughly 6 times/);
   assert.match(note(onProcessor("qwen-image-2.1"), 2048, 2048)?.description ?? "", /roughly 37 times .* more memory/);
-  assert.match(note(onProcessor("minimax-h3-image", null), 2048, 2048)?.description ?? "", /can take hours/);
+  assert.match(note(onProcessor("minimax-h3-image", null), 2048, 2048)?.description ?? "", /always edits at a large size/);
   assert.match(note(onProcessor("qwen-image-edit", null, false), 1024, 1024)?.description ?? "", /smaller picture is much quicker/);
   assert.equal(note({ ...onProcessor("flux.3-klein"), device: "cuda" }, 1024, 1024), null);
   assert.equal(note({ ...onProcessor("flux.3-klein"), loaded: false }, 512, 512), null);
