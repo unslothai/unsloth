@@ -10584,16 +10584,19 @@ def grpo_trainer_compute_loss(function_name, function):
             inputs["old_per_token_logps"] = _stored_old_logps
             _old_logps_store.zero_()
             self._unsloth_old_logps_stored = getattr(self, "_unsloth_old_logps_stored", 0) + 1
+        # The loss returns a placeholder zero when beta is zero and no reference was scored.
         if "train" in self._metrics:
             # model.training like TRL; should_evaluate is False under eval_on_start and evaluate().
             mode = "train" if self.model.training else "eval"
             _unsloth_grpo_defer_metric(
                 self, self._metrics[mode]["completion_length"], completion_length
             )
-            _unsloth_grpo_defer_metric(self, self._metrics[mode]["kl"], mean_kl)
+            if self.beta != 0.0:
+                _unsloth_grpo_defer_metric(self, self._metrics[mode]["kl"], mean_kl)
         else:
             _unsloth_grpo_defer_metric(self, self._metrics["completion_length"], completion_length)
-            _unsloth_grpo_defer_metric(self, self._metrics["kl"], mean_kl)
+            if self.beta != 0.0:
+                _unsloth_grpo_defer_metric(self, self._metrics["kl"], mean_kl)
         # Reuses the loss's entropy mean (set only if it scored entropies); no extra vocab pass.
         _entropy_mean = self.__dict__.pop("_unsloth_grpo_entropy_mean", None)
         if _entropy_mean is not None:
