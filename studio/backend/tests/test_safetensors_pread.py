@@ -410,11 +410,11 @@ def test_concurrent_loads_keep_their_own_rules(monkeypatch, tmp_path):
     seen = {}
     real = modeling_utils.safe_open
 
+    @functools.wraps(real)
     def spy(filename, *args, **kwargs):
         seen[str(filename)] = kwargs.get("backend")
         return real(filename, *args, **kwargs)
 
-    spy.__text_signature__ = real.__text_signature__
     monkeypatch.setattr(modeling_utils, "safe_open", spy)
     opened, release = threading.Event(), threading.Event()
 

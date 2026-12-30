@@ -530,7 +530,9 @@ def test_qwen25_vl_from_pretrained_in_scope_skips_tower_and_cast_cache_ignores_i
     with tv.vision_tower_skipped():
         lean, info = cls.from_pretrained(tmp_path, dtype = torch.float32, output_loading_info = True)
     lean = lean.eval()
-    assert not info["missing_keys"] and not info["unexpected_keys"]
+    # Transformers 5.5 names the skipped tower here
+    assert not info["missing_keys"]
+    assert not [k for k in info["unexpected_keys"] if "visual." not in k]
     assert tv.drop_vision_tower(lean)
     assert not _vision_params(lean) and _vision_params(full)
     assert tv.vision_dropped(lean)

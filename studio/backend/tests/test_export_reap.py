@@ -690,6 +690,8 @@ def test_stateful_model_types_match_transformers():
         if model_type not in CONFIG_MAPPING_NAMES:
             continue
         module = importlib.import_module(f"transformers.models.{model_type}.modeling_{model_type}")
+        if model_type == "glm_moe_dsa" and "prev_" not in inspect.getsource(module):
+            continue  # Transformers 5.5 keeps no state between its layers yet
         layers = [
             c
             for n, c in vars(module).items()
