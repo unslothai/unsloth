@@ -168,7 +168,11 @@ function terms(text: string): string[] {
   return out;
 }
 
-type IndexedSentence = { sentence: string; found: ReadonlySet<string> };
+type IndexedSentence = {
+  sentence: string;
+  found: ReadonlySet<string>;
+  fact?: ReturnType<typeof fact>;
+};
 
 // Unlike search terms, keep bounds, signs and units when comparing claims.
 function phrasing(text: string) {
@@ -228,6 +232,7 @@ type IndexedPassage = {
   number: number;
   terms: ReadonlySet<string>;
   text: string;
+  phrase?: string;
   sentences: () => IndexedSentence[];
 };
 
@@ -248,31 +253,37 @@ const BOUND = /[<>≤≥]|\b(?:than|at least|at most|under|over|up to|minimum|ma
 function numericSupport(
   passage: IndexedPassage,
   wanted: readonly string[],
-  single: string,
-  phrase: string,
+  claim: { single: string; phrase: string; fact: ReturnType<typeof fact> },
 ) {
-  const match = bestSentence(wanted, passage.sentences());
+  const { single, phrase } = claim;
+  const sentences = passage.sentences();
+  const match = bestSentence(wanted, sentences);
   if (!match || NEGATION.test(match.sentence)) return -1;
   const currency = /\p{Sc}/u.test(phrase);
-  if (currency) {
-    if (phrasing(passage.text) === phrase) return 1;
-    const amount = wanted.indexOf(single);
-    if (wanted.every((term, i) => i > amount || match.found.has(term))) return 0;
-  } else if (match.found.has(single) || !HAS_NUMBER.test(match.sentence)) return 0;
+  if (!currency && (match.found.has(single) || !HAS_NUMBER.test(match.sentence))) return 0;
+  if (currency && (passage.phrase ??= phrasing(passage.text)) === phrase) return 2;
 
-  const claim = fact(phrase);
-  const evidence = currency ? passage.sentences() : [match];
+  const evidence = currency ? sentences : [match];
   const conflict = evidence.some((other) => {
     if (other.found.has(single) || !HAS_NUMBER.test(other.sentence)) return false;
-    const source = fact(phrasing(other.sentence));
-    return source.pattern === claim.pattern && !source.values.some((v) => claim.values.includes(v));
+    const source = other.fact ??= fact(phrasing(other.sentence));
+    return source.pattern === claim.fact.pattern && !source.values.some((v) => claim.fact.values.includes(v));
   });
-  if (!conflict) return 0;
-  if (!currency && passage.sentences().some((other) =>
+  if (currency) {
+    if (!conflict && phrasing(match.sentence) === phrase) return 1;
+    const linked = sentences.some(({ sentence, found }, i) =>
+      i > 0 && /^(?:it|this)\s/i.test(sentence) && found.has(single) &&
+      phrase.endsWith(phrasing(sentence).replace(/^\S+ /, "")) &&
+      wanted.every((term) => found.has(term) || sentences[i - 1]!.found.has(term))
+    );
+    if (linked) return !conflict && sentences.length === 2 ? 1 : 0;
+    const amount = wanted.indexOf(single);
+    if (wanted.every((term, i) => i > amount || match.found.has(term))) return 0;
+  } else if (conflict && sentences.some((other) =>
     other !== match && !NEGATION.test(other.sentence) &&
     wanted.every((term) => term === single || other.found.has(term))
   )) return 0;
-  return -1;
+  return conflict ? -1 : 0;
 }
 
 function passageMatcher(
@@ -298,18 +309,24 @@ function passageMatcher(
     const single = numbers.length === 1 && !negative && !BOUND.test(sentence)
       ? numbers[0] : undefined;
     const phrase = single ? phrasing(sentence) : "";
-    let support = -1;
+    const claim = single ? { single, phrase, fact: fact(phrase) } : null;
+    let support = 0;
+    let fallback: number | undefined;
     for (const passage of indexed) {
       let held = 0;
       for (let i = 0; i < wanted.length; i++)
         if (passage.terms.has(wanted[i]!)) held += weights[i]!;
       const share = held / total;
       if (share < most) continue;
-      // Only break ties on complete matches: a partial match may omit the subject.
-      if (single && share === 1) {
-        const score = numericSupport(passage, wanted, single, phrase);
-        if (share === most && (score < support ||
-            (score === support && best && best.number < passage.number))) continue;
+      // A fallback needs direct support, not just the absence of a contradiction.
+      if (claim && share === 1) {
+        const score = numericSupport(passage, wanted, claim);
+        if (score > 0 && (fallback === undefined || passage.number < fallback))
+          fallback = passage.number;
+        if (share === most && best) {
+          const exact = score === 2;
+          if (exact !== (support === 2) ? !exact : best.number < passage.number) continue;
+        }
         support = score;
       } else if (share === most && best && best.number < passage.number) {
         continue;
@@ -319,9 +336,9 @@ function passageMatcher(
     }
     if (!best) return null;
     if (numbers.some((term) => !best.terms.has(term))) return null;
-    if (single) {
-      if (most < 1) support = numericSupport(best, wanted, single, phrase);
-      return support < 0 ? null : best.number;
+    if (claim) {
+      if (most < 1) support = numericSupport(best, wanted, claim);
+      return support < 0 ? fallback ?? null : best.number;
     }
     const highlight = bestSentence(wanted, best.sentences())?.sentence ?? "";
     return negative === NEGATION.test(highlight) ? best.number : null;
