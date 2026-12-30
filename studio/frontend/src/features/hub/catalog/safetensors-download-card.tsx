@@ -6,7 +6,12 @@ import {
   rememberedSdxlCheckpoints,
   rememberSdxlCheckpoints,
 } from "../lib/sdxl-checkpoints";
-import { imageCheckpointSelection, type ImageCheckpointFile } from "../download-manager/required-assets";
+import {
+  formatDownloadBytes,
+  imageCheckpointSelection,
+  type ImageCheckpointFile,
+} from "../download-manager/required-assets";
+import { MediaDownloadChoices } from "./media-download-choices";
 import { useHubDownloadPlan, useHubQueue } from "../download-manager/use-hub-download-queue";
 import { HubPlanProgress } from "../download-manager/hub-plan-progress";
 import { useRequiredAssetsDownload, type AssetRuntime } from "./use-required-assets-download";
@@ -165,8 +170,13 @@ export function SafetensorsDownloadCard({
     runtime: discovering ? undefined : assetRuntime,
     modelLabel: checkpoint?.filename,
   });
-  const installed = checkpoint ? assets.checkpointInstalled : isDownloaded;
-  const partial = !checkpoint && isPartial;
+  // Image, video and audio models fetch what this computer needs, not the repository.
+  const planned = assetRuntime && !discovering ? assets.plan : null;
+  const plannedBytes = planned?.required_bytes ? planned.total_bytes : null;
+  const installed = checkpoint
+    ? assets.checkpointInstalled
+    : isDownloaded || plannedBytes === 0;
+  const partial = !checkpoint && isPartial && plannedBytes !== 0;
   const run = checkpoint ? onRunCheckpoint?.bind(null, checkpoint.filename) : onRun;
   const modelTotalBytes =
     knownBytes && knownBytes > 0
@@ -246,7 +256,19 @@ export function SafetensorsDownloadCard({
     partialsResumable,
   });
   const hubPlan = useHubDownloadPlan(repoId, checkpoint?.filename);
-  const displayBytes = checkpoint ? checkpoint.bytes : modelTotalBytes;
+  const repositoryBytes = info?.weightsBytes ?? null;
+  const ownBytes = checkpoint
+    ? checkpoint.bytes
+    : assetRuntime && installed
+      ? knownBytes
+      : modelTotalBytes;
+  const sizeLabel = !installed && planned === undefined
+    ? null
+    : !installed && plannedBytes
+      ? formatDownloadBytes(plannedBytes)
+      : ownBytes && ownBytes > 0
+        ? formatBytes(ownBytes)
+        : null;
   const showDownloadAction = !hubPlan && (
     !installed || downloading || cancelling || downloadAction.starting);
   const showRunAction = !hubPlan &&
@@ -304,8 +326,8 @@ export function SafetensorsDownloadCard({
                 This will remove{" "}
                 <span className="font-medium text-foreground">{repoId}</span>{" "}
                 and its downloaded files
-                {modelTotalBytes && modelTotalBytes > 0
-                  ? ` (${formatBytes(modelTotalBytes)})`
+                {ownBytes && ownBytes > 0
+                  ? ` (${formatBytes(ownBytes)})`
                   : ""}{" "}
                 from disk. You can re-download it later.
                 <DeleteImpactSummary impact={deleteImpact} />
@@ -348,10 +370,8 @@ export function SafetensorsDownloadCard({
             {!checkpoint && (
               <DotTag tone={formatModelTone(modelFormat)} label={formatModelLabel(modelFormat)} />
             )}
-            {displayBytes && displayBytes > 0 && (
-              <span className="tabular-nums">
-                {formatBytes(displayBytes)}
-              </span>
+            {sizeLabel && (
+              <span className="tabular-nums">{sizeLabel}</span>
             )}
           </span>
           <div className="ml-auto flex items-center gap-0.5">
@@ -395,6 +415,36 @@ export function SafetensorsDownloadCard({
             className={repoPeerActive ? "opacity-70" : undefined}
           />
         )}
+        {showDownloadAction && !downloading && !checkpoint && plannedBytes && repositoryBytes &&
+          repositoryBytes > plannedBytes ? (
+          <MediaDownloadChoices
+            repoId={repoId}
+            disabled={downloadAction.disabled || assets.checking}
+            needed={{
+              label: "What this PC needs",
+              hint: "The files the model runs with here",
+              bytes: plannedBytes,
+              start: () => void assets.request(downloadAction.onClick),
+            }}
+            readDense={assetRuntime === "audio" ? null : async () => {
+              const dense = await assets.readDensePlan();
+              return dense.total_bytes > plannedBytes
+                ? {
+                    label: "16-bit files",
+                    hint: "For the model precision Off (bf16)",
+                    bytes: dense.total_bytes,
+                    start: () => void assets.request(downloadAction.onClick, true),
+                  }
+                : null;
+            }}
+            repository={{
+              label: "Whole repository",
+              hint: "Every weight file, also those Studio does not read",
+              bytes: repositoryBytes,
+              start: downloadAction.onClick,
+            }}
+          />
+        ) : null}
         {hubPlan && <span className="px-3 text-ui-12 text-muted-foreground">Downloading…</span>}
         {showRunAction && run && (
           <ModelRunActionButton

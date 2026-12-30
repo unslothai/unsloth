@@ -25,6 +25,7 @@ import {
   formatShortDate,
 } from "@/features/hub/lib/format";
 import { useHfTokenStore } from "@/features/hub/stores/hf-token-store";
+import { catalogPageFor } from "@/features/model-picker/components/model-selector/model-catalog";
 import { taskForMediaPick } from "@/features/model-picker/components/model-selector/audio-picker-policy";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { cn, formatCompact } from "@/lib/utils";
@@ -699,7 +700,9 @@ export const ModelInspector = memo(function ModelInspector({
   const mediaPage =
     runsAudio || audioUnsupported
       ? undefined
-      : studioPageForTask(mediaTask ?? undefined);
+      : mediaTask
+        ? studioPageForTask(mediaTask)
+        : catalogPageFor(model.hubRepoId);
   const audioPage =
     mediaPage === undefined && hubModelRunsOnAudioPage(model, mediaTask);
   const runsOnMediaRuntime = mediaPage !== undefined || audioPage;

@@ -1293,6 +1293,25 @@ export function loadSpecFor(
   return { kind: hit.artifact.loadKind, filename: hit.artifact.filename };
 }
 
+/** The page of a built-in model whose Hub card could not be read. */
+export function catalogPageFor(repoId: string | null | undefined): "images" | "video" | undefined {
+  if (!repoId) return undefined;
+  if (artifactForRepoId(repoId, IMAGE_CATALOG)) return "images";
+  return artifactForRepoId(repoId, VIDEO_CATALOG) ? "video" : undefined;
+}
+
+/** How a listed row loads when picked; null for a GGUF repository whose file is not known yet. */
+export function listedLoadOptions(
+  repoId: string,
+  pick: { ggufFilename?: string | null; isGguf?: boolean },
+  catalog: CatalogGroup[],
+): { kind: LoadKind; filename?: string } | null {
+  if (pick.ggufFilename) return { kind: "gguf", filename: pick.ggufFilename };
+  const spec = loadSpecFor(repoId, catalog);
+  if (spec) return spec.kind === "gguf" ? null : spec;
+  return pick.isGguf ? null : { kind: "pipeline" };
+}
+
 const GGUF_QUANT_TOKENS = [
   "q2",
   "q3",

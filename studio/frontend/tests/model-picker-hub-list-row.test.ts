@@ -96,6 +96,9 @@ function rowIn(list: (typeof LISTS)[number], id: string, over = {}) {
     mediaGpuGb: () => undefined,
     rowNote: undefined,
     focusFirstChildOption: () => true,
+    askRowDownload: null,
+    rowDownloads: new Map(),
+    downloadRowRef: undefined,
     ...over,
   });
   return render(id, list);
@@ -151,6 +154,15 @@ test("an open row draws the shared quant list under its own option key", () => {
     });
     assert.equal(rowIn(list, "org/model-GGUF").children[1], false);
   }
+});
+
+test("a page that plans its downloads gives every row its size, but not a catalog row that has one", () => {
+  const known = { bytes: 49.8e9 };
+  const row = (over: object) => rowIn("recommended", "org/a", { askRowDownload: () => null, ...over }).children[0].props;
+  assert.equal(row({ rowDownloads: new Map([["org/a", known]]) }).download, known);
+  assert.equal(row({}).download, null, "keeps its place until the size is known");
+  assert.equal(row({ moreById: new Map([["org/a", { name: "A" }]]) }).download, undefined);
+  assert.equal(row({ askRowDownload: null }).download, undefined);
 });
 
 test("every Hub list is drawn by the shared row", () => {

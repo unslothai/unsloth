@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import { register } from "node:module";
+import test from "node:test";
+import { renderToStaticMarkup } from "react-dom/server";
+
+import { readSrc } from "./helpers/kit.ts";
+import { type StubElement, loadWithStubs } from "./helpers/module-stubs.ts";
+
+register("./helpers/settings-api-resolver.mjs", import.meta.url);
+const { createElement, Fragment } = await import("react");
+const jsx = await import("react/jsx-runtime");
+const { formatDownloadBytes } = await import("../src/features/hub/download-manager/required-assets.ts");
+const { catalogPageFor } = await import("../src/features/model-picker/components/model-selector/model-catalog.ts");
+const { formatBytes } = await import("../src/features/hub/lib/format.ts");
+
+const REPOSITORY = 204e9;
+const part = ({ children }: { children?: unknown }) => createElement(Fragment, null, children as never);
+const parts = new Proxy({}, { get: () => part });
+const noop = () => undefined;
+
+type Plan = { required_bytes: number; total_bytes: number } | null | undefined;
+
+function card(props: Record<string, unknown>, plan: Plan) {
+  const seen: { choices?: StubElement["props"]; whole: number } = { whole: 0 };
+  let states = 0;
+  const { SafetensorsDownloadCard } = loadWithStubs<{ SafetensorsDownloadCard: (props: object) => never }>(
+    new URL("../src/features/hub/catalog/safetensors-download-card.tsx", import.meta.url),
+    {
+      "react/jsx-runtime": jsx,
+      react: {
+        useEffect: noop,
+        useMemo: (make: () => unknown) => make(),
+        // The first state is the repository listing, answered here at once.
+        useState: (init: unknown) =>
+          states++ === 0
+            ? [{ key: "hf::org/model::", info: { weightsBytes: REPOSITORY, totalBytes: REPOSITORY } }, noop]
+            : [init, noop],
+      },
+      "../lib/sdxl-checkpoints": parts,
+      "../download-manager/required-assets": {
+        formatDownloadBytes,
+        imageCheckpointSelection: () => ({ active: undefined, selected: undefined }),
+      },
+      "./media-download-choices": {
+        MediaDownloadChoices: (choices: StubElement["props"]) => {
+          seen.choices = choices;
+          return null;
+        },
+      },
+      "../download-manager/use-hub-download-queue": { useHubDownloadPlan: () => undefined, useHubQueue: noop },
+      "../download-manager/hub-plan-progress": parts,
+      "./use-required-assets-download": {
+        useRequiredAssetsDownload: () => ({ plan, checking: false, checkpointInstalled: false, dialog: null }),
+      },
+      "@/lib/hf-endpoint": { useHfEndpoint: () => "hf" },
+      "@/components/ui/tooltip": parts,
+      "../download-manager": {
+        useHttpPartialsResumable: () => true,
+        useRepoDownload: () => ({ progress: null, cancelling: false, repoPeerActive: false }),
+      },
+      "../hooks/use-online-status": { useOnlineStatus: () => true },
+      "../inventory": parts,
+      "@/features/model-picker/components/model-selector/model-catalog": {
+        groupForRepoId: () => ({}),
+        IMAGE_CATALOG: [],
+      },
+      "../stores/inventory-events": { bumpInventoryVersion: noop },
+      "../lib/dataset-size": parts,
+      "../lib/delete-blocker": { deleteBlocker: () => null },
+      "../lib/format": { formatBytes },
+      "../lib/token-fingerprint": { fingerprintToken: () => "" },
+      "../stores/hf-token-store": { useHfTokenStore: () => null },
+      "./dot-tag": { DotTag: ({ label }: { label: string }) => createElement("i", null, label) },
+      "./download-card": {
+        CardDivider: () => null,
+        DeleteConfirmDialog: () => null,
+        DownloadActionButton: () => createElement("button", null, "Download"),
+        DownloadCard: part,
+        ModelRunActionButton: () => createElement("button", null, "Run"),
+        useConfigureIntent: noop,
+      },
+      "./gguf-download-card": { QuantOptionsMenu: () => null },
+      "./mlx-update-action": { MlxUpdateAction: () => null, useMlxRootUpdate: () => false },
+      "./use-card-delete": { useCardDelete: () => ({ deleting: false, runDelete: noop }) },
+      "./delete-impact": {
+        DeleteImpactSummary: () => null,
+        deleteConfirmGate: () => ({}),
+        listedDependents: () => [],
+        useDeleteImpact: noop,
+      },
+      "./use-download-card-state": {
+        isRepoDownloadProgress: () => false,
+        useDownloadCardState: () => ({ starting: false, disabled: false, onClick: () => seen.whole++ }),
+      },
+    },
+  );
+  const Card = () =>
+    SafetensorsDownloadCard({
+      repoId: "org/model",
+      isDownloaded: false,
+      isActive: false,
+      isLoadingThisModel: false,
+      ...props,
+    });
+  const text = renderToStaticMarkup(createElement(Card)).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  return { text, seen };
+}
+
+test("a picture model's card shows what Download fetches, and offers the whole repository beside it", () => {
+  const { text, seen } = card({ assetRuntime: "images" }, { required_bytes: 49.8e9, total_bytes: 49.8e9 });
+  assert.equal(text, "Safetensors 49.8 GB Download");
+  const { needed, repository } = seen.choices as Record<string, { bytes: number; start: () => void }>;
+  assert.deepEqual([needed.bytes, repository.bytes], [49.8e9, REPOSITORY]);
+  repository.start();
+  assert.equal(seen.whole, 1);
+});
+
+test("files that are already here are taken off the size", () => {
+  assert.match(card({ assetRuntime: "video" }, { required_bytes: 53.2e9, total_bytes: 5.2e9 }).text, / 5\.2 GB /);
+});
+
+test("no wrong size is shown while the plan is asked for", () => {
+  assert.equal(card({ assetRuntime: "images" }, undefined).text, "Safetensors Download");
+});
+
+test("a model with nothing left to download has no Download button", () => {
+  const { text } = card({ assetRuntime: "images" }, { required_bytes: 49.8e9, total_bytes: 0 });
+  assert.equal(text, "On device Safetensors");
+});
+
+test("without a plan, and for a chat model, the repository is what Download fetches", () => {
+  for (const [assetRuntime, plan] of [["images", null], ["images", { required_bytes: 0, total_bytes: 0 }], [undefined, undefined]] as const) {
+    const { text, seen } = card({ assetRuntime }, plan);
+    assert.equal(text, "Safetensors 204 GB Download");
+    assert.equal(seen.choices, undefined);
+  }
+});
+
+test("a built-in model whose Hub card names no task still downloads for its page", () => {
+  assert.equal(catalogPageFor("nvidia/Cosmos3-Nano"), "video");
+  assert.equal(catalogPageFor("MiniMaxAI/MiniMax-H3-Image"), "images");
+  assert.equal(catalogPageFor("unsloth/Qwen3-8B"), undefined);
+  assert.equal(catalogPageFor(null), undefined);
+  assert.match(
+    readSrc("features/hub/catalog/model-inspector.tsx"),
+    /mediaTask\s*\? studioPageForTask\(mediaTask\)\s*: catalogPageFor\(model\.hubRepoId\);/,
+  );
+});
