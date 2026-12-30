@@ -1259,6 +1259,11 @@ export function ResourcesTab() {
                       total: totalText,
                     })}
                   </span>
+                  {displayedGpu?.backend === "cuda" && device.no_llama_kernels ? (
+                    <span className="text-xs text-muted-foreground">
+                      {t("settings.resources.gpu.noGgufKernels")}
+                    </span>
+                  ) : null}
                 </div>
                 {/* 392px: the Model downloads control's width, so both start on one edge. */}
                 <div className="flex w-[min(calc(392px*var(--ui-space-scale,1)),100%)] shrink-0 flex-col gap-2.5 pt-0.5 max-[992px]:w-full">

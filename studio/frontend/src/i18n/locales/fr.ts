@@ -1145,6 +1145,10 @@ export const fr = {
     title: "Le modèle est ralenti",
     description:
       "Un autre programme utilise la mémoire de la carte graphique. Fermez-le pour retrouver toute la vitesse.",
+    ownDescription:
+      "Un autre modèle d'Unsloth, par exemple le modèle vocal, utilise la mémoire de la carte graphique. Déchargez-le ou exécutez-le sur le processeur, puis rechargez le modèle de chat.",
+    reloadDescription:
+      "La mémoire de la carte graphique est de nouveau libre, mais une partie du modèle est encore dans la mémoire vive. Rechargez le modèle pour retrouver toute la vitesse.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -3976,6 +3980,8 @@ export const fr = {
         title: "Périphériques GPU",
         memory: "Mémoire GPU",
         sharedWithSystemRam: "Partagée avec la RAM système",
+        noGgufKernels:
+          "Les modèles GGUF n'utilisent pas cette carte : le moteur llama.cpp installé n'a pas de code pour elle.",
         estimatedAvailable: "Disponibilité estimée : {value}",
         alsoSystemRam: "Peut aussi emprunter jusqu'à {value} de RAM système",
         llamaCppBuild: "Unsloth optimized llama.cpp, build {backend}",

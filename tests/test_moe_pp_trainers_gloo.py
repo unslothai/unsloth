@@ -7,7 +7,8 @@ import sys
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_cp_tp_rl_gloo import _close, _run, reference  # noqa: E402,F401
+from _shared.warm_script import WarmScripts  # noqa: E402
+from test_cp_tp_rl_gloo import WORKER, _close, _run  # noqa: E402
 
 pytestmark = [
     pytest.mark.timeout(900),
@@ -32,10 +33,43 @@ RUNS = {
 }
 
 
-@pytest.mark.parametrize("run", list(RUNS))
+@pytest.fixture(scope = "module")
+def launch(tmp_path_factory):
+    warm = WarmScripts(tmp_path_factory.mktemp("warm"), ("unsloth", "datasets"))
+
+    def run(args, env, cwd, world, port):
+        env = dict(env, UNSLOTH_FORCE_CPU = "1")  # the warm server imports unsloth with this env
+        if world > 1:
+            env.update(MASTER_ADDR = "127.0.0.1", MASTER_PORT = str(port), TORCHELASTIC_RUN_ID = "none")
+        ranks = []
+        for rank in range(world):
+            if world > 1:
+                env.update(RANK = str(rank), LOCAL_RANK = str(rank))
+                env.update(WORLD_SIZE = str(world), LOCAL_WORLD_SIZE = str(world))
+            ranks.append(warm.start(WORKER, args, env, cwd, cwd / f"{world}.{rank}.log"))
+        code = 0
+        try:
+            for rank in ranks:
+                code = rank.wait(60 if code else 900) or code
+        finally:
+            for rank in ranks:
+                rank.kill()
+        return code, "\n".join(open(rank.log, errors = "replace").read() for rank in ranks)
+
+    yield run
+    warm.close()
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        pytest.param(name, marks = pytest.mark.xdist_group(f"moe_pp_trainers_{run['four']}"))
+        for name, run in RUNS.items()
+    ],
+)
 @pytest.mark.parametrize("kind", ["sft", "dpo", "grpo"])
 @pytest.mark.parametrize("arch", list(CLASSES))
-def test_pp2_moe_trainers_match_one_process(reference, arch, kind, run):  # noqa: F811
+def test_pp2_moe_trainers_match_one_process(launch, tmp_path, arch, kind, run):
     pytest.importorskip("torch.distributed.pipelining")
     transformers = pytest.importorskip("transformers")
     if CLASSES[arch] and not (
@@ -56,8 +90,8 @@ def test_pp2_moe_trainers_match_one_process(reference, arch, kind, run):  # noqa
     four = run["four"]
     if four:
         pytest.importorskip("bitsandbytes")
-    tmp, one = reference(kind, arch, 4, **run)
-    stages = _run(tmp, kind, 4, arch, 2, "pp=2", **run)
+    (one,) = _run(tmp_path, kind, 4, arch, 1, None, launch, **run)
+    stages = _run(tmp_path, kind, 4, arch, 2, "pp=2", launch, **run)
     for rank, res in enumerate(stages):
         assert f"stage {rank}" in res["stage"], res["stage"]
         assert res["ran"] == one["ran"] and res["ran"]["expert_lora"], (res["ran"], one["ran"])

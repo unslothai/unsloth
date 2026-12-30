@@ -726,6 +726,42 @@ test("Video: a restored clip's precision is sent for its own model and no other"
   assert.deepEqual([form.transformerQuant, form.textEncoderQuant], ["auto", "auto"]);
 });
 
+test("Video: a GGUF from an MP4 keeps its recipe when picking the same file, including in distilled/", () => {
+  const model = "unsloth/LTX-2.5-GGUF";
+  const gguf_filename = "ltx-2.5-22b-distilled-UD-Q4_K_XL";
+  const saved = { ...clip, model, model_kind: "gguf", gguf_filename, text_encoder_quant: "int8" };
+  for (const folder of ["", "distilled/"]) {
+    const filename = folder + gguf_filename + ".gguf";
+    const resident = { loaded: true, repo_id: model, model_kind: "gguf", gguf_filename: filename };
+    assert.equal(recipes.recipeModelToReload(saved, resident), null);
+    const { restore, pick, values, loadOptions, land } = video();
+    restore(saved);
+    pick(model + "/" + filename);
+    assert.equal(values().steps, saved.steps);
+    assert.equal(values().guidance, saved.guidance);
+    assert.equal(loadOptions(model, { kind: "gguf", filename }).text_encoder_quant, "int8");
+    land(model, LTX);
+    assert.equal(values().steps, saved.steps);
+    assert.equal(values().guidance, saved.guidance);
+    assert.match(recipes.recipeModelReloadNote(saved, "clip"), /UD-Q4_K_XL\.gguf is not loaded/);
+    assert.equal(recipes.recipeModelToReload(saved, { ...resident, gguf_filename: "other.gguf" }), model);
+    assert.equal(recipes.pickRunsRecipe(saved, model + "/other.gguf"), false);
+    assert.equal(recipes.pickRunsRecipe(saved, model + "-other/" + filename), false);
+    assert.equal(recipes.pickRunsRecipe(saved, "other/repo/" + filename), false);
+    assert.equal(recipes.pickRunsRecipe({ ...saved, gguf_filename: filename }, model + "/other/" + filename), false);
+  }
+});
+
+test("Video: a safetensors file from an MP4 is found in its folder, an ending is never invented for it", () => {
+  const model = "org/video-files";
+  const saved = { model, model_kind: "single_file", gguf_filename: "wan_fp8.safetensors" };
+  assert.equal(recipes.pickRunsRecipe(saved, `${model}/split_files/wan_fp8.safetensors`), true);
+  assert.equal(recipes.pickRunsRecipe(saved, `${model}/split_files/other.safetensors`), false);
+  const resident = { loaded: true, repo_id: model, model_kind: "single_file" };
+  assert.equal(recipes.recipeModelToReload(saved, { ...resident, gguf_filename: "split_files/wan_fp8.safetensors" }), null);
+  assert.equal(recipes.recipeModelToReload(saved, { ...resident, gguf_filename: "split_files/other.safetensors" }), model);
+});
+
 test("Video: a failed load of another model keeps the restored precision", () => {
   const { form, restore, loadOptions, reseed } = video();
   form.status = { loaded: false };

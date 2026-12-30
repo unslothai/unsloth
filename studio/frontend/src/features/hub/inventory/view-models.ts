@@ -158,6 +158,8 @@ export function buildCachedInventoryRow(
   row: {
     repo_id: string;
     size_bytes: number;
+    total_size_bytes?: number | null;
+    elsewhere_size_bytes?: number | null;
     cache_path?: string;
     load_cache_path?: string;
     partial?: boolean;
@@ -221,6 +223,8 @@ export function buildCachedInventoryRow(
     formatVariant: row.format_variant ?? null,
     capabilities,
     bytes: row.size_bytes,
+    totalBytes: row.total_size_bytes ?? undefined,
+    elsewhereBytes: row.elsewhere_size_bytes ?? undefined,
     cachePath: row.cache_path ?? null,
     loadCachePath: row.load_cache_path ?? null,
     lastModified: normalizeTimestamp(row.last_modified),

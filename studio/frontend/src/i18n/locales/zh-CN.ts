@@ -1142,6 +1142,10 @@ export const zhCN = {
     title: "模型速度变慢了",
     description:
       "另一个程序正在占用显卡内存。关闭该程序即可恢复全速。",
+    ownDescription:
+      "另一个 Unsloth 模型（例如语音模型）正在使用显卡内存。请卸载它或让它在 CPU 上运行，然后重新加载聊天模型。",
+    reloadDescription:
+      "显卡内存已重新空出，但模型的一部分仍在系统内存中。重新加载模型即可恢复全速。",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -3881,6 +3885,8 @@ export const zhCN = {
         title: "GPU 设备",
         memory: "GPU 内存",
         sharedWithSystemRam: "与系统 RAM 共享",
+        noGgufKernels:
+          "GGUF 模型不使用此显卡：已安装的 llama.cpp 引擎没有适用于它的代码。",
         estimatedAvailable: "预计可用：{value}",
         alsoSystemRam: "还可借用最多 {value} 系统 RAM",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend} 版本",
