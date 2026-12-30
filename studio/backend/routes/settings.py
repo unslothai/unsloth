@@ -6082,7 +6082,10 @@ class ClientPreferencesResponse(ClientPreferencesPayload):
 
 def _client_preferences_response(stored: dict) -> ClientPreferencesResponse:
     response = ClientPreferencesResponse.model_validate(
-        {k: stored.get(k) for k in (*ClientPreferencesPayload.model_fields, "updatedAt", "restoreId")}
+        {
+            k: stored.get(k)
+            for k in (*ClientPreferencesPayload.model_fields, "updatedAt", "restoreId")
+        }
     )
     response.saved = bool(stored)
     return response
