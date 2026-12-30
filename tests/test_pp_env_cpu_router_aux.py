@@ -224,7 +224,6 @@ def test_wrapper_coefficient_restored_when_the_stage_raises(plain_helpers):
 @pytest.mark.parametrize("fails", [False, True], ids = ["runs", "raises"])
 @pytest.mark.parametrize("call", ["step", "eval_loss"])
 def test_the_models_own_copy_of_the_coefficient_is_put_back(plain_helpers, call, fails):
-    # Qwen3 MoE's CausalLM reads its own attribute, not the config.
     stage = _WrapperStage(coef = 0.001)
     owner = stage.ctx.moe.owner = types.SimpleNamespace(router_aux_loss_coef = 0.002)
 
