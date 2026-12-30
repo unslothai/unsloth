@@ -2380,8 +2380,11 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
 
     growth = PROFILES[cell["profile"]].get("pagefile_growth")
     if growth is not None:
+        # pagefile_held: the part of that growth which would leave its drive nearly full.
+        held = PROFILES[cell["profile"]].get("pagefile_held", 0)
+        below = PROFILES[cell["profile"]].get("pagefile_below", 0)
         L._windows_pagefile_state = lambda: L._WindowsPagefile(
-            "system" if growth else "none", growth
+            "system" if growth else "none", growth, False, held, "C:", below
         )
     wddm = PROFILES[cell["profile"]].get("wddm")
     if wddm:
