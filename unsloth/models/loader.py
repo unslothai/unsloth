@@ -272,6 +272,7 @@ from ._utils import (
     _get_remote_composite_text_only,
     _merge_key_mapping,
     _nested_qwen3_5_key_mapping,
+    _qwen3_5_split_experts,
     _convert_qwen3_asr_package_config,
     _rebase_user_quantization_config,
     _drop_text_only_key_mapping,
@@ -4435,12 +4436,9 @@ class FastModel(FastBaseModel):
                     "converting it to transformers' Qwen3-ASR format while loading."
                 )
         # Read the repo's own config before text_only replaces it; vLLM reads the files itself.
-        _nested_key_mapping = None
+        _nested_key_mapping, _split_experts = None, contextlib.nullcontext()
         if not fast_inference:
-            _nested_key_mapping = _nested_qwen3_5_key_mapping(
-                model_config,
-                model_name,
-                key_mapping = kwargs.get("key_mapping"),
+            _checkpoint_place = dict(
                 token = token,
                 revision = base_revision if not is_peft else adapter_base_revision,
                 local_files_only = local_files_only,
@@ -4449,6 +4447,13 @@ class FastModel(FastBaseModel):
                 cache_dir = kwargs.get("cache_dir"),
                 use_safetensors = kwargs.get("use_safetensors"),
             )
+            _nested_key_mapping = _nested_qwen3_5_key_mapping(
+                model_config,
+                model_name,
+                key_mapping = kwargs.get("key_mapping"),
+                **_checkpoint_place,
+            )
+            _split_experts = _qwen3_5_split_experts(model_config, model_name, **_checkpoint_place)
         # Capture the user's task attrs before text_only can replace a parent VLM config with its nested text config.
         task_config_attrs = _get_user_task_config_attrs(user_config)
         for _cfg_key in ("num_labels", "id2label", "label2id", "problem_type"):
@@ -4735,54 +4740,60 @@ class FastModel(FastBaseModel):
         # Ahead of the text-only renames, which expect the usual names.
         if _nested_key_mapping:
             _merge_key_mapping(kwargs, _nested_key_mapping)
-        model, tokenizer = FastBaseModel.from_pretrained(
-            model_name = model_name,
-            max_seq_length = max_seq_length,
-            rope_scaling = rope_scaling,
-            dtype = _get_dtype(dtype),
-            load_in_4bit = load_in_4bit_kwargs,
-            load_in_8bit = load_in_8bit_kwargs,
-            load_in_16bit = load_in_16bit,
-            full_finetuning = full_finetuning,
-            token = token,
-            device_map = device_map,
-            device_map_planner_kwargs = device_map_planner_kwargs,
-            fix_tokenizer = fix_tokenizer,
-            trust_remote_code = trust_remote_code,
-            revision = model_revision,
-            tokenizer_revision = _revision_for_tokenizer_repo(
-                tokenizer_name, model_name, old_model_name, adapter_commit, model_revision, is_peft
-            ),
-            model_types = model_types,
-            tokenizer_name = tokenizer_name,
-            auto_model = auto_model,
-            use_gradient_checkpointing = use_gradient_checkpointing,
-            supports_sdpa = supports_sdpa,
-            whisper_language = whisper_language,
-            whisper_task = whisper_task,
-            auto_config = model_config,
-            auto_config_from_caller = user_config is not None,
-            # resize_token_embeddings replaces the embedding after the load, and offload hooks do not follow.
-            offload_embedding = (
-                False
-                if (resize_model_vocab is not None or _adapter_grows_vocab)
-                and offload_embedding == OFFLOAD_EMBEDDING_AUTO
-                else offload_embedding
-            ),
-            float32_mixed_precision = float32_mixed_precision,
-            fast_inference = fast_inference,
-            gpu_memory_utilization = gpu_memory_utilization,
-            float8_kv_cache = float8_kv_cache,
-            random_state = random_state,
-            max_lora_rank = max_lora_rank,
-            disable_log_stats = disable_log_stats,
-            load_in_fp8 = load_in_fp8,
-            text_only = load_text_only,
-            text_intent = bool(text_only),
-            text_only_decoder = text_only_decoder,
-            *args,
-            **kwargs,
-        )
+        with _split_experts:
+            model, tokenizer = FastBaseModel.from_pretrained(
+                model_name = model_name,
+                max_seq_length = max_seq_length,
+                rope_scaling = rope_scaling,
+                dtype = _get_dtype(dtype),
+                load_in_4bit = load_in_4bit_kwargs,
+                load_in_8bit = load_in_8bit_kwargs,
+                load_in_16bit = load_in_16bit,
+                full_finetuning = full_finetuning,
+                token = token,
+                device_map = device_map,
+                device_map_planner_kwargs = device_map_planner_kwargs,
+                fix_tokenizer = fix_tokenizer,
+                trust_remote_code = trust_remote_code,
+                revision = model_revision,
+                tokenizer_revision = _revision_for_tokenizer_repo(
+                    tokenizer_name,
+                    model_name,
+                    old_model_name,
+                    adapter_commit,
+                    model_revision,
+                    is_peft,
+                ),
+                model_types = model_types,
+                tokenizer_name = tokenizer_name,
+                auto_model = auto_model,
+                use_gradient_checkpointing = use_gradient_checkpointing,
+                supports_sdpa = supports_sdpa,
+                whisper_language = whisper_language,
+                whisper_task = whisper_task,
+                auto_config = model_config,
+                auto_config_from_caller = user_config is not None,
+                # resize_token_embeddings replaces the embedding after load; offload hooks do not follow.
+                offload_embedding = (
+                    False
+                    if (resize_model_vocab is not None or _adapter_grows_vocab)
+                    and offload_embedding == OFFLOAD_EMBEDDING_AUTO
+                    else offload_embedding
+                ),
+                float32_mixed_precision = float32_mixed_precision,
+                fast_inference = fast_inference,
+                gpu_memory_utilization = gpu_memory_utilization,
+                float8_kv_cache = float8_kv_cache,
+                random_state = random_state,
+                max_lora_rank = max_lora_rank,
+                disable_log_stats = disable_log_stats,
+                load_in_fp8 = load_in_fp8,
+                text_only = load_text_only,
+                text_intent = bool(text_only),
+                text_only_decoder = text_only_decoder,
+                *args,
+                **kwargs,
+            )
         _drop_text_only_key_mapping(model, _text_key_mapping)
         # Saves write the native layout, matching the converted config.
         _drop_text_only_key_mapping(model, _qwen3_asr_key_mapping)
