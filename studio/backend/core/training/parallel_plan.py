@@ -2012,6 +2012,13 @@ def plan_for_request(
         try:
             result = plan(fallback, host, model)
         except ParallelPlanError:
-            mode = SINGLE if _uses_vllm(request) else AUTO
-            result = plan({**fallback, "parallel_mode": mode, "gpu_ids": None}, host, model)
+            fallback["gpu_ids"] = None
+            if _uses_vllm(request):
+                # The refusal already says it does not fit.
+                result = {
+                    **plan({**fallback, "parallel_mode": SINGLE}, host, model),
+                    "warnings": [],
+                }
+            else:
+                result = plan(fallback, host, model)
         return {**result, "requested_mode": request.get("parallel_mode"), "error": exc.payload}

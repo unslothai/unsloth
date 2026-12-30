@@ -316,6 +316,7 @@ def test_grpo_with_vllm_refuses_weights_larger_than_every_gpu(client, host, vllm
     assert detail["alternative"].startswith("turn vLLM off")
     preview = _preview(client, _vllm_body(client))
     assert preview["error"] == detail and preview["mode"] == "single"
+    assert preview["warnings"] == []
     # The Train page's request carries the flag without the GRPO settings.
     flat = {**_body(client, "GRPO"), "use_vllm": True}
     del flat["grpo"]
