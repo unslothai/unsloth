@@ -33,6 +33,9 @@ class Run:
             answer = self.server.read(None if end is None else max(0, end - time.monotonic()))
             if answer is None:
                 raise subprocess.TimeoutExpired(self.log, timeout)
+            if not answer:
+                self.code = self.server.ended(self.log)
+                break
             self.pid, self.code = answer.get("pid", self.pid), answer.get("code")
         return self.code
 
@@ -49,7 +52,7 @@ class Run:
             self.server.process.kill()
         else:
             os.killpg(self.pid, signal.SIGKILL)
-            self.wait()
+        self.wait()
 
 
 class _Server:
@@ -70,13 +73,18 @@ class _Server:
         self.process.stdin.flush()
 
     def read(self, timeout):
+        """None: no answer in time. Empty: the process ended."""
         if timeout is not None and not select.select([self.process.stdout], [], [], timeout)[0]:
             return None
         line = self.process.stdout.readline()
-        if not line:
-            with open(self.log.name, encoding = "utf-8", errors = "replace") as f:
-                raise RuntimeError(f"the warm process ended:\n{f.read()[-6000:]}")
-        return json.loads(line)
+        return json.loads(line) if line else {}
+
+    def ended(self, log):
+        """Its exit code, never 0. The run's log then says why."""
+        code = self.process.wait() or 1
+        with open(self.log.name, encoding = "utf-8", errors = "replace") as f, open(log, "a") as out:
+            out.write(f"the warm process ended with {code}:\n{f.read()[-6000:]}")
+        return code
 
     def close(self):
         self.process.stdin.close()
@@ -100,6 +108,8 @@ class WarmScripts:
     def start(self, script, args, env, cwd, log):
         """Like Popen([python, script, *args], env, cwd) with its output in the file `log`."""
         key = json.dumps(sorted((k, v) for k, v in env.items() if k not in PER_RUN))
+        if key in self.servers and self.servers[key].process.poll() is not None:
+            self.servers.pop(key).close()  # killed with an earlier run
         if key not in self.servers:
             self.servers[key] = _Server(self.imports, env, self.folder)
         server = self.servers[key]
