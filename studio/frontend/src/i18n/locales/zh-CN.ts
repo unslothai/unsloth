@@ -10086,6 +10086,8 @@ export const zhCN = {
       memoryOffHint: "开启后适用于你的所有聊天。",
       apps: "应用和 MCP 服务器",
       appsHint: "选择此项目的聊天可以使用什么。",
+      appsOwn: "使用此项目自己的应用",
+      appsOwnHint: "此处的新聊天会默认启用下面选择的应用，其他聊天不受影响。",
       appsNone: "还没有启用任何应用或 MCP 服务器。",
       useMemory: "使用记忆",
       useMemoryHint: "此处的聊天会记住有用的细节，供下次使用。",

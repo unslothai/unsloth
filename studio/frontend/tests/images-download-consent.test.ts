@@ -17,6 +17,7 @@ import {
   canChooseImageEncoder,
   diffusionStagingEntries,
   needsOnlyAssets,
+  pinnedPipelinePath,
   stagedDownloadLabel,
 } from "../src/lib/diffusion-pipeline-load-target.ts";
 import { readSrc } from "./helpers/kit.ts";
@@ -148,6 +149,7 @@ function setup(
     readEngineChoices: () => ({}),
     withEngineChoice: (_all: object, key: string, engine: string) => ({ [key]: engine }),
     diffusionStagingEntries,
+    pinnedPipelinePath,
     stagedDownloadLabel,
     setPlannedPrecisionOptions: noOp,
     gpuSelectionKey: noOp,

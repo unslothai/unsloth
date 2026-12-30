@@ -317,6 +317,7 @@ async def video_download_plan(
             base_repo = request.base_repo,
             family_override = request.family_override,
             display_repo_id = request.display_repo_id,
+            **({"pinned_path": request.pinned_path} if request.pinned_path else {}),
             model_kind = kind,
             hf_token = request.hf_token,
             text_encoder_quant = request.text_encoder_quant,

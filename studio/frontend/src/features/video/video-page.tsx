@@ -379,6 +379,7 @@ import {
   diffusionPipelineLoadTarget,
   diffusionStagingEntries,
   needsOnlyAssets,
+  pinnedPipelinePath,
   stagedDownloadRepoId,
 } from "@/lib/diffusion-pipeline-load-target";
 import {
@@ -3201,6 +3202,7 @@ function VideoGenerator({
       try {
         const planFor = (id: string, opts: VideoLoadOptions, advanced: VideoLoadAdvanced) => getVideoDownloadPlan({
           model_path: id,
+          pinned_path: pinnedPipelinePath(repoId, opts),
           gguf_filename: opts.filename,
           base_repo: opts.baseRepo,
           model_kind: opts.kind,

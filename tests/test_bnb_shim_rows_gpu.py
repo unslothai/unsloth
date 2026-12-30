@@ -170,6 +170,45 @@ def test_one_launch_takes_many_rows_and_matches_the_reference():
     assert "one" not in took and err < 2**-7, out["failed"]
 
 
+def test_a_weight_quantized_from_another_dtype_takes_the_one_launch():
+    """Its layer still computes in bf16 (fp16 on cards without it), as the kernel does."""
+    out = run(
+        """
+        other = torch.float16 if dtype is torch.bfloat16 else torch.bfloat16
+        res = {"applies": U.shim_most_rows(torch.empty(1, device = "cuda")) >= 256, "cases": []}
+        for before in (torch.float32, other, dtype):
+            for bias in (False, True):
+                torch.manual_seed(1)
+                layer = bnb.nn.Linear4bit(1024, 1024, bias = bias, compute_dtype = dtype, quant_type = "nf4")
+                layer.weight = bnb.nn.Params4bit((torch.randn(1024, 1024) / 32).to(before), requires_grad = False, quant_type = "nf4")
+                if bias:
+                    layer.bias = torch.nn.Parameter(torch.randn(1024).to(dtype), requires_grad = False)
+                layer = layer.cuda(); qs = layer.weight.quant_state
+                for M in (1, 8, 64):
+                    X = torch.randn(M, 1, 1024, dtype = dtype, device = "cuda")
+                    W = F.dequantize_4bit(layer.weight, qs).float()
+                    want = X.float() @ W.t() + (layer.bias.float() if bias else 0)
+                    count = U.SHIM_ROWS_STATS["one"]
+                    with torch.no_grad():
+                        got = [layer(X) for _ in range(2)]
+                    res["cases"].append([str(before), str(qs.dtype), bias, M, U.SHIM_ROWS_STATS["one"] - count,
+                        got[0].dtype is dtype and torch.equal(*got), float((got[0].float() - want).abs().max() / want.abs().max())])
+        print("OUT " + json.dumps(res))
+        """
+    )
+    assert out["applies"] and len(out["cases"]) == 18
+    for before, kept, bias, M, launches, same, err in out["cases"]:
+        assert before == kept and launches == 2 and same and err < 2**-7, (
+            before,
+            kept,
+            bias,
+            M,
+            launches,
+            same,
+            err,
+        )
+
+
 def test_fp16_bias_cancelling_a_large_sum_stays_finite():
     out = run(
         """

@@ -10257,6 +10257,8 @@ export const zhTW = {
       memoryOffHint: "開啟後適用於你的所有聊天。",
       apps: "應用程式和 MCP 伺服器",
       appsHint: "選擇此專案的聊天可以使用什麼。",
+      appsOwn: "使用此專案自己的應用程式",
+      appsOwnHint: "此處的新聊天會預設啟用下方選擇的應用程式，其他聊天不受影響。",
       appsNone: "還沒有啟用任何應用程式或 MCP 伺服器。",
       useMemory: "使用記憶",
       useMemoryHint: "此處的聊天會記住有用的細節，供下次使用。",
