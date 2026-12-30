@@ -66,8 +66,7 @@ export function ImageDropzone({
 }: {
   value: string | null;
   onChange: (dataUrl: string | null, galleryId?: string) => void;
-  /** Takes over a picked picture: reading it, waiting for it and giving it up. */
-  onRead?: (read: () => Promise<string>) => void;
+  onRead?:(read: () => Promise<string>) => void;
   label?: string;
   removeLabel?: string;
   className?: string;
