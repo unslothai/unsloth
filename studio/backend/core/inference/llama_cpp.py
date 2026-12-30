@@ -22705,6 +22705,20 @@ _PIN_OPT_INS = (
         backends = frozenset({"cuda", "rocm"}),
         when = _projector_on_cpu,
     ),
+    # The build keeps 384 MiB free beside a picture: Muse Glimmer missed that by 15 to 20 MiB and the processor read
+    # it, 100 s instead of 6 on an RTX 3060, where 396 MiB stayed free at the lowest. Its sum leaves out the 32-bit
+    # copy of BF16 weights on RTX 20 and the cuBLAS workspace, so other models and cards keep the 384.
+    _PinOptIn(
+        "LLAMA_MMPROJ_VISIT_FREE_MIB",
+        "UNSLOTH_MMPROJ_VISIT_FREE_MIB",
+        _MTMD_LIB_GLOBS,
+        _MUSE_GLIMMER_ARCHS,
+        requires = ("LLAMA_MMPROJ_VISIT",),
+        when = _projector_on_cpu,
+        host = lambda: _x86_64_linux() and not _is_wsl(),
+        value = "320",
+        cuda_sms = frozenset({86}),
+    ),
     _PinOptIn(
         "LLAMA_ROWS_AHEAD",
         "UNSLOTH_ROWS_AHEAD",
