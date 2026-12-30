@@ -186,19 +186,8 @@ export function SettingsRows({
   );
 }
 
-export function RunFooter({
-  status,
-  metadataPending = false,
-  metadataError = null,
-  onRetryMetadata,
-  onRun,
-}: {
-  status: InferenceStatusResponse | null;
-  metadataPending?: boolean;
-  metadataError?: string | null;
-  onRetryMetadata?: () => void;
-  onRun: () => void;
-}): ReactElement {
+/** The model the next run measures, and whether it is the one chat has loaded. */
+function useRunModel(status: InferenceStatusResponse | null) {
   const config = useBenchmarksStore((s) => s.config);
   const disabled = useBenchmarksStore((s) => s.disabled);
   const models = useChatRuntimeStore((s) => s.models);
@@ -214,19 +203,45 @@ export function RunFooter({
     : loaded
       ? status?.active_model
       : null;
+  return { config, rows, ownModel, modelPath };
+}
+
+export function RunSummary({
+  status,
+}: {
+  status: InferenceStatusResponse | null;
+}): ReactElement {
+  const { config, rows, ownModel } = useRunModel(status);
+  return (
+    <>
+      <MetaRow
+        label="Generations"
+        value={rows * (config.warmup + config.repetitions)}
+      />
+      <SettingsRows ownModel={ownModel} />
+    </>
+  );
+}
+
+export function RunFooter({
+  status,
+  metadataPending = false,
+  metadataError = null,
+  onRetryMetadata,
+  onRun,
+}: {
+  status: InferenceStatusResponse | null;
+  metadataPending?: boolean;
+  metadataError?: string | null;
+  onRetryMetadata?: () => void;
+  onRun: () => void;
+}): ReactElement {
+  const { config, rows, ownModel, modelPath } = useRunModel(status);
   const hasModel = Boolean(modelPath);
   const ready = hasModel && rows > 0 && !metadataPending && !metadataError;
 
   return (
     <>
-      <div className="flex flex-col gap-2">
-        <MetaRow
-          label="Generations"
-          value={rows * (config.warmup + config.repetitions)}
-        />
-        <SettingsRows ownModel={ownModel} />
-      </div>
-
       {metadataError && (
         <ErrorNote>
           The model's details could not be read, so the rows can't be built:{" "}
