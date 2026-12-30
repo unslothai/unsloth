@@ -16479,6 +16479,55 @@ def test_a_named_precision_still_stages_the_weights_first(pick_hub, monkeypatch,
     assert pick_hub.inline == [(_PICK_REPO, "transformer")]
 
 
+def _page_load(pick_hub, **kwargs):
+    """As the Images page: downloads what the plan names, then loads with local_files_only."""
+    backend = DiffusionBackend()
+    pick_hub.on_card(backend)
+    plan = backend.download_plan(
+        _PICK_REPO, gguf_filename = "z-image-Q4_K_M.gguf", model_kind = "gguf", **kwargs
+    )
+    pick_hub.cached |= {f for entry in plan["entries"] for f in entry["files"]}
+    pick_hub.load(ok = False, local_files_only = True, **kwargs)
+
+
+def test_the_page_builds_int8_from_the_weights_it_downloaded(pick_hub):
+    _page_load(pick_hub, transformer_quant = "int8")  # the stand-in ends the build at the weights
+    assert set(_PICK_SHARDS) <= pick_hub.cached
+    assert pick_hub.inline == [(_PICK_REPO, "transformer")]
+
+
+def test_a_hosted_file_the_plan_passed_over_is_not_asked_for_again(pick_hub, monkeypatch):
+    from core.inference import diffusion as dmod
+
+    # Online its header says it is for another model; a cache-only load cannot read that header.
+    for name in ("usable_prequant_source", "resolve_prequant_source"):
+        monkeypatch.setattr(dmod, name, lambda *a, **k: _HOSTED_PREQUANT)
+    monkeypatch.setattr(dmod, "prequant_checkpoint_cached", lambda source, **k: False)
+    monkeypatch.setattr(dmod, "load_prequantized_transformer", lambda *a, **k: None)
+    monkeypatch.setattr(
+        DiffusionBackend, "_prequant_source_hub_entry", staticmethod(lambda *a, **k: None)
+    )
+    monkeypatch.setattr(
+        dmod,
+        "resolve_dense_quant_candidate",
+        lambda **k: dmod.estimate_dense_quant(
+            k["fam"],
+            "int8",
+            base_repo = k["base_repo"],
+            prequant_available = not k["force_dense"],
+        ),
+    )
+    _page_load(pick_hub, transformer_quant = "int8")
+    assert pick_hub.inline == [(_PICK_REPO, "transformer")]
+
+
+@pytest.mark.parametrize("quant", [None, "auto", "none"])
+def test_a_cache_only_load_without_a_chosen_precision_keeps_the_gguf(pick_hub, quant):
+    pick_hub.cached |= set(_PICK_SHARDS)
+    pick_hub.load(local_files_only = True, transformer_quant = quant)
+    assert pick_hub.inline == []
+
+
 def test_a_first_load_of_an_unsized_family_is_not_refused_for_its_size(pick_hub, monkeypatch):
     _unsized_family(monkeypatch)
     monkeypatch.setattr(
@@ -16574,3 +16623,132 @@ def test_the_download_plan_counts_the_weights_of_an_unsized_family(pick_hub, mon
     planned = {f for entry in plan["entries"] for f in entry["files"]}
     pick_hub.load(ok = False, transformer_quant = "int8")
     assert set(_PICK_SHARDS) <= planned == set(pick_hub.staged)
+
+
+def _card(
+    monkeypatch,
+    gib,
+    used = 0.3,
+):
+    """A card with only a desktop on it, and the real sizes of the released weights."""
+    from core.inference import diffusion as dmod
+    from core.inference import diffusion_memory as dmem
+    from core.inference import gpu_arbiter
+
+    monkeypatch.setattr(gpu_arbiter, "_owner", None)
+    monkeypatch.setattr(
+        dmod,
+        "resolve_dense_quant_candidate",
+        lambda **k: dmod.estimate_dense_quant(k["fam"], "int8", base_repo = k["base_repo"]),
+    )
+    total, free = int(gib * 1024), int((gib - used) * 1024)
+    memory = dmem.DeviceMemory("cuda", "cuda", "discrete_vram", free, total)
+    for module in (dmod, dmem):
+        monkeypatch.setattr(module, "snapshot_device_memory", lambda *a, **k: memory)
+    monkeypatch.setattr(dmod, "settled_snapshot_device_memory", lambda *a, **k: memory)
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_dense_transformer_resident_bytes",
+        staticmethod(lambda *a, **k: 12_309_817_448),
+    )
+    plan_memory = DiffusionBackend._plan_memory
+
+    def sized(self, *a, **k):
+        # The stand-in files are empty: the GGUF and the text encoder and VAE in their real size.
+        if k.get("transformer_resident_override_mib") is None:
+            k["transformer_resident_override_mib"] = 3672
+        if k.get("companion_override_mib") is None:
+            k.update(companion_override_mib = 7820, text_encoder_override_mib = 7629)
+        return plan_memory(self, *a, **k)
+
+    monkeypatch.setattr(DiffusionBackend, "_plan_memory", sized)
+
+
+def _plan_pick(pick_hub, quant):
+    backend = DiffusionBackend()
+    pick_hub.on_card(backend)
+    return backend.download_plan(
+        _PICK_REPO,
+        gguf_filename = "z-image-Q4_K_M.gguf",
+        model_kind = "gguf",
+        transformer_quant = quant,
+    )
+
+
+def test_int8_too_big_for_the_card_is_refused_before_the_download(pick_hub, monkeypatch):
+    _card(monkeypatch, 8)
+    reason = _plan_pick(pick_hub, "int8")["incompatible_reason"] or ""
+    assert "transformer_quant='int8' could not be used" in reason and "Set Precision" in reason
+    pick_hub.load(ok = False, transformer_quant = "int8")  # a client that skips the plan
+    assert pick_hub.staged == []
+
+
+@pytest.mark.parametrize("gib, quant", [(8, "auto"), (8, "none"), (48, "int8")])
+def test_a_choice_that_runs_is_planned_as_before(pick_hub, monkeypatch, gib, quant):
+    _card(monkeypatch, gib)
+    assert _plan_pick(pick_hub, quant)["incompatible_reason"] is None
+
+
+def _built(
+    pick_hub,
+    monkeypatch,
+    quant = "int8",
+):
+    """The decision of load_pipeline itself, with every file here."""
+    monkeypatch.setattr(DiffusionBackend, "_gguf_precision_shortfall", lambda *a, **k: None)
+    pick_hub.cached |= set(_PICK_SHARDS)
+    pick_hub.load(ok = False, transformer_quant = quant)
+    return bool(pick_hub.inline)
+
+
+@pytest.mark.parametrize("used", [0.3, 0.7])
+@pytest.mark.parametrize("gib", [8, 12, 16, 20, 23.5, 24, 25, 26, 28, 30, 32, 48])
+def test_the_plan_refuses_exactly_what_the_load_cannot_build(pick_hub, monkeypatch, gib, used):
+    _card(monkeypatch, gib, used)
+    refused = _plan_pick(pick_hub, "int8")["incompatible_reason"] is not None
+    assert refused is not _built(pick_hub, monkeypatch)
+
+
+@pytest.mark.parametrize("used", [6, 22])
+def test_a_program_that_can_be_closed_or_a_loaded_model_does_not_refuse_the_download(
+    pick_hub, monkeypatch, used
+):
+    from core.inference import gpu_arbiter
+
+    _card(monkeypatch, 28, used)
+    assert _plan_pick(pick_hub, "int8")["incompatible_reason"] is None
+    _card(monkeypatch, 24, 0.7)
+    assert _plan_pick(pick_hub, "int8")["incompatible_reason"] is not None
+    monkeypatch.setattr(gpu_arbiter, "_owner", gpu_arbiter.CHAT)
+    assert _plan_pick(pick_hub, "int8")["incompatible_reason"] is None
+
+
+def test_the_reason_is_there_before_the_unload(pick_hub, monkeypatch):
+    from core.inference.diffusion_families import detect_family
+
+    backend = DiffusionBackend()
+    pick_hub.on_card(backend)
+
+    def ask(
+        quant,
+        kind = "gguf",
+        **more,
+    ):
+        return backend.precision_refusal_before_unload(
+            detect_family(_PICK_REPO),
+            _PICK_REPO,
+            kind = kind,
+            base_repo = None,
+            gguf_filename = "z-image-Q4_K_M.gguf",
+            hf_token = None,
+            transformer_quant = quant,
+            **more,
+        )
+
+    _card(monkeypatch, 12)
+    assert "transformer_quant='int8' could not be used" in ask("int8")
+    assert ask("auto") is ask(None) is ask("none") is ask("int8", kind = "pipeline") is None
+    # Only the load knows the size of a text encoder file of the caller's own.
+    assert ask("int8", text_encoder_files = ["encoder.safetensors"]) is None
+    _card(monkeypatch, 48)
+    assert ask("int8") is None

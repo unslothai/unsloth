@@ -141,6 +141,29 @@ def test_doubt_leaves_the_load_as_it_was(cache, tmp_path):
     assert not _image_lacks(transformer_prequant_path = "/models/own.safetensors")
 
 
+def test_a_precision_chosen_for_a_gguf_needs_the_hosted_file_or_the_full_weights(cache):
+    root, hosted = cache
+    folder = _snapshot(root, KLEIN)
+
+    def lacks(quant, **more):
+        return _image_lacks(
+            kind = "gguf",
+            base_repo = KLEIN,
+            gguf_filename = "flux-2-klein-4b-Q4_K_M.gguf",
+            transformer_quant = quant,
+            **more,
+        )
+
+    assert not lacks("auto") and not lacks("none")
+    assert lacks("int8") and lacks("fp8")
+    hosted.append("int8")
+    assert not lacks("int8") and lacks("fp8")
+    # The adapters are put on the full weights.
+    assert lacks("int8", loras = [("a/lora", 1.0)])
+    (folder / "transformer/diffusion_pytorch_model.safetensors").write_bytes(b"x")
+    assert not lacks("fp8") and not lacks("int8", loras = [("a/lora", 1.0)])
+
+
 def test_a_video_model_needs_both_of_its_denoisers(cache):
     root, hosted = cache
     name = "diffusion_pytorch_model.safetensors"
@@ -303,4 +326,34 @@ def test_an_answer_nobody_can_give_leaves_the_load_as_it_was(route, monkeypatch)
     for cls in base:
         monkeypatch.setattr(cls, "asked", broken, raising = False)
     answer, _backend = load()
+    assert answer.status_code == 200, answer.text
+
+
+def test_a_precision_too_large_for_the_card_is_refused_before_anything_goes(
+    image_client, monkeypatch
+):
+    evicted: list = []
+    monkeypatch.setattr(gpu_arbiter, "_owner", gpu_arbiter.CHAT)
+    monkeypatch.setitem(gpu_arbiter._EVICTORS, gpu_arbiter.CHAT, lambda: evicted.append(True))
+    backend = _backend(_FakeBackend, lacks = False)
+    monkeypatch.setattr(diffusion_module, "get_diffusion_backend", lambda: backend)
+    body = {
+        "model_path": "unsloth/Z-Image-GGUF",
+        "gguf_filename": "z-image-Q4_K_M.gguf",
+        "transformer_quant": "int8",
+    }
+    asked: list = []
+    said = "transformer_quant='int8' could not be used: too large. Set Precision to Auto."
+
+    def refusal(fam, repo_id, **pick):
+        asked.append({**pick, "repo_id": repo_id})
+        return said
+
+    backend.precision_refusal_before_unload = refusal
+    answer = image_client.post("/api/inference/images/load", json = body)
+    assert answer.status_code == 409 and answer.json()["detail"] == said
+    assert evicted == [] and not getattr(backend, "last_load_kwargs", None)
+    assert asked[0]["gguf_filename"] == body["gguf_filename"] and asked[0]["kind"] == "gguf"
+    backend.precision_refusal_before_unload = lambda *a, **k: None
+    answer = image_client.post("/api/inference/images/load", json = body)
     assert answer.status_code == 200, answer.text
