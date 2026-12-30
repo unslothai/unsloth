@@ -631,7 +631,6 @@ def missing_download_bytes(
 
 
 def missing_parts(owner: str, pick: MediaModelPick) -> list[str]:
-    """Which parts of a pick are not on disk, for the plans that know: model, text_encoder, vae, tokenizer."""
     target = normalized_pick(pick)
     try:
         plans = [

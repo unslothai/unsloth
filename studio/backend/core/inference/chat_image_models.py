@@ -52,7 +52,6 @@ def _loads_for_chat(pick: MediaModelPick, workflows: frozenset[str] = DRAWS) -> 
 
 
 def _runs_here(pick: MediaModelPick, family: Any) -> bool:
-    """Asks the refusals a load meets here first, such as a checkpoint that needs PyTorch."""
     from core.inference.diffusion_engine_router import refuse_diffusers_without_torch
     from core.inference.media_locality import predicted_engine
 
@@ -61,7 +60,7 @@ def _runs_here(pick: MediaModelPick, family: Any) -> bool:
         refuse_diffusers_without_torch(family, kind, predicted_engine(pick, family))
     except (ValueError, RuntimeError):
         return False
-    except Exception as exc:  # noqa: BLE001 -- a failed probe is no refusal
+    except Exception as exc:  # noqa: BLE001
         logger.debug("engine probe for %s failed: %s", pick.model_id, type(exc).__name__)
     return True
 

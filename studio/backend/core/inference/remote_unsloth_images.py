@@ -102,8 +102,7 @@ def _several_models(folder: str) -> bool:
 def model_label(
     name: str, filename: Optional[str], quant: Optional[str], folder: Optional[str]
 ) -> str:
-    """One name for a model while it is on disk and once it is loaded. In a folder of one's own with several
-    models the file names it; the name of the folder would fit them all."""
+    """In a folder of one's own with several models the file names it; the name of the folder would fit them all."""
     from core.inference.model_ids import display_model_name
 
     if filename and folder and _several_models(folder):

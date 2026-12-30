@@ -4910,7 +4910,6 @@ def _assert_pick_is_not_speech(
 _UNREAD_LOADING_CARD = object()
 
 
-# What a plan calls the files that are not text encoders.
 _PLAN_PARTS = {"diffusion_model": "model", "vae": "vae", "tokenizer": "tokenizer"}
 
 

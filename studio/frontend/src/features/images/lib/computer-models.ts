@@ -17,7 +17,6 @@ export interface ComputerModels {
   provider_name: string;
   models: { id: string; label: string }[];
   may_unload: ReplacedModel[];
-  /** Why it lists nothing, in words. */
   problem?: string | null;
 }
 
@@ -64,7 +63,6 @@ export function mayUnloadNote(models: readonly ReplacedModel[]): string | null {
   return `Loading a model there can unload ${names.length > 0 ? `${names.join(", ")} and ` : ""}${last}.`;
 }
 
-/** What each computer without a loaded model says about itself; the models it could load say it better. */
 export function computerProblems(
   unreachable: readonly UnreachableComputer[],
   downloaded: readonly ComputerModels[] | null,
@@ -76,7 +74,6 @@ export function computerProblems(
   });
 }
 
-/** What the model list shows of the connected computers beside their loaded models: the same offers as Run on. */
 export function computerRows(
   unreachable: readonly UnreachableComputer[],
   downloaded: readonly ComputerModels[] | null,

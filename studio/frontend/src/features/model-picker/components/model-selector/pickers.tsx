@@ -6567,7 +6567,6 @@ export function HubModelPicker({
     const matches = (model: (typeof externalModels)[number]) =>
       !terms.length || compactHaystackHasTerms(haystack(model), terms);
     return externalModels.filter((model) => {
-      // A warning stays with the offers it is about.
       if (model.text)
         return matches(model) || externalModels.some((m) => m.offer && m.providerId === model.providerId && matches(m));
       if (!matches(model)) return false;

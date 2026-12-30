@@ -21,10 +21,8 @@ FILES_MISSING = "files_missing"
 
 
 def files_missing(pick: MediaModelPick) -> dict[str, Any]:
-    """The refusal of a load that would have to download. The asking computer says it in its own words."""
     from core.inference.gpu_arbiter import DIFFUSION
     from core.inference.media_locality import missing_parts
-
     return {
         "code": FILES_MISSING,
         "message": "Files this model needs are missing there. Load it once on the Images page of that computer.",
