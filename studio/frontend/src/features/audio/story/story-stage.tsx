@@ -605,7 +605,7 @@ export function StoryStage({
                 {writing ? (
                   <Writing
                     onRead={() => {
-                      if (read === page && !useCreateView.getState().dictating) readButton.current?.click();
+                      if (!useCreateView.getState().dictating) readButton.current?.click();
                     }}
                     text={text}
                     label={`The ${way}`}

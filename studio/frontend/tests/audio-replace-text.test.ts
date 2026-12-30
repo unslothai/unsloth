@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type * as Replace from "../src/features/audio/replace-text.ts";
-import { readLastPrompt } from "../src/lib/last-prompt.ts";
+import { readLastPrompt, saveLastPrompt } from "../src/lib/last-prompt.ts";
 import { audioPage } from "./helpers/audio-page.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -51,6 +51,7 @@ test("using a Speech example lets Undo restore the stored script", async () => {
   assert.equal(page.world.actions.length, 0);
   const draft = "First line.\nSecond line.";
   await page.type(draft);
+  saveLastPrompt("audio", "Draft from another tab");
   await useExample();
   assert.deepEqual(script(), ["Try this.", "Try this."]);
   const action = page.world.actions.at(-1);
