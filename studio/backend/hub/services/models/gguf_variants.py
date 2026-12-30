@@ -546,6 +546,11 @@ def _quants_from_state(
 
 def _variant_dependency_key(repo_id: str, filename: str) -> Optional[str]:
     try:
+        from core.inference.video_gguf_default import _h3_task_of
+
+        if _h3_task_of(filename):
+            from core.inference.video_minimax_h3 import h3_text_encoder_filename
+            return f"minimax-h3:{h3_text_encoder_filename(filename)}"
         from core.inference.diffusion_families import (
             detect_family_for_pick,
             sd_cpp_text_encoders_for,

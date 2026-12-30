@@ -677,6 +677,119 @@ def test_numeric_match_reads_a_whole_root_or_pi_expression(answer, reply, score)
     assert _score({"type": "numeric_match"}, [_chat(reply)], [answer]) == [score]
 
 
+@pytest.mark.parametrize(
+    "answer, equal, wrong",
+    [
+        (r"\( e^{-2} \)", r"\boxed{\frac{1}{e^2}}", "-2"),
+        (r"\frac{1}{e}", "0.367879441", "1"),
+        (r"\frac{11e}{24}", "1.245879171", "24"),
+        ("e", "2.718281828", "2.718"),
+        (r"\sqrt{e}", "e^{1/2}", "0.5"),
+        (r"\frac{1}{\sqrt{e^{\pi}}}", r"e^{-\pi/2}", "2"),
+        (r"\left(\frac{1}{e}\right)^{\frac{1}{e}}", r"e^{-\frac{1}{e}}", "1"),
+        ("e^100", "e^{100}", "100"),
+        ("e-1", "1.718281828", "-1"),
+        ("e^2", "7.389056", "2"),
+    ],
+)
+def test_numeric_match_reads_eulers_number(answer, equal, wrong):
+    spec = {"type": "numeric_match"}
+    assert _score(spec, [_chat(equal), _chat(wrong)], [answer] * 2) == [1, 0]
+    assert _score(spec, [answer], [equal]) == [1]
+
+
+def test_eulers_number_does_not_replace_scientific_notation_or_prose():
+    spec = {"type": "numeric_match"}
+    assert (
+        _score(spec, ["2e-3", "2e+3", "2e3", "The value is 2."], ["0.002", "2000", "2000", "2"])
+        == [1] * 4
+    )
+    assert (
+        _score(spec, ["e^99999", "e^{1/0}", "e^{-9999}", "e^-9999"], ["99999", "0", "0", "0"])
+        == [0] * 4
+    )
+    assert _score({"type": "exact_match"}, ["2.718281828"], ["e"]) == [0]
+
+
+@pytest.mark.parametrize("answer", ["5", r"\sqrt{5}", "100(e - 1)", r"\frac{1}{e}", "m^2"])
+@pytest.mark.parametrize(
+    "ending",
+    [
+        "",
+        "\nPortanto, e isso é tudo.",
+        " e isso conclui.",
+        " (i.e. done)",
+        "\nHence option e is wrong.",
+    ],
+)
+def test_the_word_e_after_an_answer_costs_no_reward(answer, ending):
+    assert _score({"type": "numeric_match"}, [f"The answer is {answer}.{ending}"], [answer]) == [1]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "e^{99999}",
+        "(-e)^{99999}",
+        r"\left(\frac{1}{e}\right)^{99999}",
+        "(e^e)^{e^e}",
+        "e^{-1/0}",
+        r"e^{10^{300} \cdot 10^{300}}",
+        "e^{" * 9 + "5" + "}" * 9,
+        "e^{" * 200 + "5" + "}" * 200,
+        "e^{" + "9" * 5000 + "}",
+        "e^{" * 20000,
+    ],
+)
+def test_huge_or_nested_exponents_of_e_give_no_reward(reply):
+    answers = ["0", "1", "5", "9", "300", "99999", "e^{-2}"]
+    assert _score({"type": "numeric_match"}, [reply] * len(answers), answers) == [0] * len(answers)
+
+
+@pytest.mark.parametrize(
+    "reply, answer",
+    [
+        ("As soluções são: 3 e -4", "-4"),
+        (r"\boxed{3 e -3}", "-3"),
+        ("Soluções: 1 e (-2)", "-2"),
+        ("Le soluzioni sono: -√2 e √2", "√2"),
+        ("Respostas: 3 e 4", "4"),
+        ("La risposta è 42\ne questo è tutto", "42"),
+        ("The answer is 12 (Appendix e)", "12"),
+        ("12: see Appendix e", "12"),
+    ],
+)
+def test_the_word_e_between_or_after_numbers_keeps_the_last_number(reply, answer):
+    assert _score({"type": "numeric_match"}, [reply], [answer]) == [1]
+
+
+@pytest.mark.parametrize(
+    "reply, answer, score",
+    [
+        ("There are 2 steps.\nThe answer is e.", "e", 1),
+        ("There are 2 steps.\n$$\\sqrt{e}$$", r"\sqrt{e}", 1),
+        ("The answer is e.\nPortanto, e isso é tudo.", "e", 1),
+        ("There are 2 steps.\nThe answer is e.", "2e", 0),
+        ("The answer is e^{-2}.\nPortanto, e isso é tudo.", "e^{-2}", 1),
+        # A choice letter when the reference is a plain number.
+        ("The value is 5.\nThe answer is e.", "5", 1),
+    ],
+)
+def test_a_last_line_that_is_only_e_counts_after_lines_with_numbers(reply, answer, score):
+    assert _score({"type": "numeric_match"}, [reply], [answer]) == [score]
+
+
+def test_small_powers_of_e_are_not_all_equal():
+    spec = {"type": "numeric_match"}
+    replies = [r"\frac{1}{e^{20}}", "2.061153622e-9", "0", "e^{-50}", "-20"]
+    assert _score(spec, replies, ["e^{-20}"] * 5) == [1, 1, 0, 0, 0]
+    assert _score(spec, ["e^{-50}", "e^{-20}"], ["0.000000002061153622"] * 2) == [0, 1]
+    # The word "e" does not make the tolerance relative.
+    endings = ["", " e pronto.", "\nPortanto, e isso é tudo."]
+    replies = [f"The answer is 0.00000050001{end}" for end in endings]
+    assert _score(spec, replies, ["0.0000005"] * 3) == [1] * 3
+
+
 def test_numeric_match_reads_scientific_notation_answers():
     cases = [
         (r"3.086 \times 10^{13}", "3.086e13", "13"),

@@ -7,6 +7,15 @@ export type SandboxFile = {
   modified?: number;
 };
 
+export type TablePreview = {
+  shape: [rows: number, columns: number];
+  index: string[];
+  columns: string[];
+  dtypes: string[];
+  rows: string[][];
+};
+
+const TABLE_LINE = /\n__TABLE__:([^\n]*)(?=\n__|$)/;
 const FILES_MARKER = "\n__FILES__:";
 const FOLDER_MARKER = /\n__FOLDER__:(\d+)(?=\n__FILES__:|\n__IMAGES__:|$)/;
 
@@ -49,12 +58,44 @@ function isSandboxFile(entry: unknown): entry is SandboxFile {
   );
 }
 
+export function isTablePreview(value: unknown): value is TablePreview {
+  if (typeof value !== "object" || value === null) return false;
+  const { shape, index, columns, dtypes, rows } = value as Record<string, unknown>;
+  const strings = (list: unknown): list is string[] =>
+    Array.isArray(list) && list.every((item) => typeof item === "string");
+  return (
+    Array.isArray(shape) &&
+    shape.length === 2 &&
+    shape.every((count) => Number.isSafeInteger(count) && count >= 0) &&
+    strings(index) &&
+    index.length <= 50 &&
+    strings(columns) &&
+    strings(dtypes) &&
+    dtypes.length === columns.length &&
+    columns.length <= Math.min(shape[1], 50) &&
+    Array.isArray(rows) &&
+    rows.length <= Math.min(shape[0], 60) &&
+    rows.every((row) => strings(row) && row.length === index.length + columns.length)
+  );
+}
+
 /** `__FILES__` precedes `__IMAGES__`: older clients slice from that marker on. */
 export function extractCreatedFiles(raw: string): {
   text: string;
   files: SandboxFile[];
   folder?: number;
+  table?: TablePreview;
 } {
+  const drawn = TABLE_LINE.exec(raw);
+  if (drawn) {
+    try {
+      const table: unknown = JSON.parse(drawn[1]);
+      const rest = raw.slice(0, drawn.index) + raw.slice(drawn.index + drawn[0].length);
+      if (isTablePreview(table)) return { ...extractCreatedFiles(rest), table };
+    } catch {
+      // Keep a malformed line as text.
+    }
+  }
   const ran = FOLDER_MARKER.exec(raw);
   if (ran) return { ...extractCreatedFiles(raw.replace(ran[0], "")), folder: Number(ran[1]) };
   const start = raw.lastIndexOf(FILES_MARKER);

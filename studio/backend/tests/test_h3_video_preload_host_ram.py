@@ -171,17 +171,17 @@ def test_message_names_q2_as_a_manual_pick_when_the_default_gguf_does_not_fit(ho
     assert (
         "UD-Q3_K_XL" in message and "34.3 GiB" in message and "does not fit here either" in message
     )
-    assert "Q2_K" in message and "26.9 GiB" in message
-    assert "Auto never picks it" in message and "choose Q2_K" in message
+    assert "Q2_K" in message and "28.1 GiB" in message
+    assert "Auto never picks it" in message and "choose UD-Q2_K_XL" in message
     assert "Load the GGUF artifact instead" not in message
 
 
 def test_generate_time_message_tells_the_same_truth(host):
-    host(total_gb = 48.0, available_gb = 16.0, held_gb = 14.0)
+    host(total_gb = 48.0, available_gb = 17.0, held_gb = 14.0)
     message = vmh3.h3_host_ram_shortfall(
         23.0, text_encoder_gb = 27.2, transformer_gb = 20.3, text_encoder_streamed = True
     )
-    assert "40 GB" in message and "choose Q2_K" in message
+    assert "40 GB" in message and "choose UD-Q2_K_XL" in message
     assert "Load the GGUF artifact instead" not in message
 
 
@@ -190,9 +190,9 @@ def test_generate_time_message_tells_the_same_truth(host):
     [
         (40, "Load the GGUF artifact instead."),
         (34.4, "Load the GGUF artifact instead."),
-        (34.2, "choose Q2_K"),
-        (27.0, "choose Q2_K"),
-        (26.8, "does not fit either"),
+        (34.2, "choose UD-Q2_K_XL"),
+        (28.2, "choose UD-Q2_K_XL"),
+        (28.0, "does not fit either"),
     ],
 )
 def test_gguf_advice_follows_the_published_pair_sizes(room_gib, expect):
