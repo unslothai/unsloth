@@ -5,6 +5,7 @@ import ast
 import contextlib
 import copy
 import functools
+import importlib
 import pathlib
 import sys
 import threading
@@ -119,6 +120,9 @@ def test_merged_save_after_reload_keeps_trained_weights(tmp_path, monkeypatch, p
         "fast_pissa": False,
         "fast_lora_init": None,
         "_report_unplaced": contextlib.nullcontext(),
+        "adapter_must_fit": importlib.import_module(
+            "_residual_lora_models._missing_weights"
+        ).adapter_must_fit,
         "block_swap_shaped": lambda *args, **kwargs: contextlib.nullcontext(),
     }
     exec(compile(ast.Module([_load_blocks()[path]], []), "loader.py", "exec"), namespace)

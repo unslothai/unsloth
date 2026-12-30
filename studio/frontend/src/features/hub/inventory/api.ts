@@ -135,6 +135,8 @@ export interface LocalModelInfo {
   partial_resumable?: boolean;
   /** Holds only a GGUF load's VAE or text encoder: not a download to continue. */
   companion_prefetch?: boolean;
+  part_of?: string | null;
+  missing_parts?: ModelPart[];
   pipeline_tag?: string | null;
   task?: string | null;
   audio_type?: string | null;
@@ -146,6 +148,8 @@ export interface LocalModelInfo {
   library_name?: string | null;
   quant_method?: string | null;
 }
+
+export type ModelPart = "model" | "text_encoder" | "vae" | "settings";
 
 export type LocalArtifactKind =
   | "diffusers_pipeline"
@@ -418,6 +422,7 @@ export interface DeleteImpact {
   retained_companions: CompanionAssetInfo[];
   freeable_companions: CompanionAssetInfo[];
   blocked_by: string[];
+  own_parts?: CachedCopyInfo[];
   /** Copies that must be deleted with this one, in the order the server deletes them. */
   delete_with?: CachedCopyInfo[];
 }
@@ -557,13 +562,15 @@ export interface LocalDeletePlan {
   kept: string[];
   kept_count: number;
   refusal: string | null;
+  foreign?: [string, number | null][];
+  foreign_count?: number;
 }
 
-export async function fetchLocalDeletePlan(path: string, id?: string): Promise<LocalDeletePlan> {
+export async function fetchLocalDeletePlan(path: string, id?: string, trained?: boolean): Promise<LocalDeletePlan> {
   const response = await authFetch("/api/hub/local/delete-plan", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path, id }),
+    body: JSON.stringify({ path, id, trained }),
   });
   return parseJsonOrThrow<LocalDeletePlan>(response);
 }

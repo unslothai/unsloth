@@ -37,9 +37,9 @@ export function useAudioCppModels({
   const results = useMemo(
     () =>
       active && (audioFilter || text)
-        ? audioCppResults(catalog.rows, audioFilter ? search.rows : [], { query: text, tool })
+        ? audioCppResults(catalog.rows, audioFilter ? search.settledRows : [], { query: text, tool })
         : NONE,
-    [active, audioFilter, text, tool, catalog.rows, search.rows],
+    [active, audioFilter, text, tool, catalog.rows, search.settledRows],
   );
   const retry = useCallback(() => {
     if (asks) searchAudioAgain(text);
