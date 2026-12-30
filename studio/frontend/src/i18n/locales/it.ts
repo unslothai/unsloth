@@ -225,6 +225,7 @@ export const it = {
     noResult: "Il modello non ha restituito un'immagine. Riprova.",
     loadFailed: "Impossibile caricare {model}. Aprilo una volta nella pagina Immagini, poi riprova.",
     cannotEdit: "{model} può solo creare nuove immagini. Scegli un altro modello per modificare questa.",
+    pickGone: "{model} non è disponibile al momento. Scegli un altro modello per questa modifica.",
     notExtended: "Impossibile estendere l’immagine",
     notExtendedHint: "Il modello ha lasciato vuoti i nuovi bordi. Nulla è stato modificato.",
     notExtendedPaid: "Il modello ha lasciato vuoti i nuovi bordi. Il fornitore addebita comunque questo ordine. L’immagine comparirà nella galleria tra qualche minuto, contrassegnata come “{mark}”.",

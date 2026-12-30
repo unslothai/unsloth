@@ -228,6 +228,7 @@ export const vi = {
     noResult: "Mô hình không trả về hình ảnh. Hãy thử lại.",
     loadFailed: "Không thể tải {model}. Hãy mở mô hình một lần ở trang Hình ảnh rồi thử lại.",
     cannotEdit: "{model} chỉ có thể tạo hình ảnh mới. Hãy chọn mô hình khác để chỉnh sửa hình ảnh này.",
+    pickGone: "{model} hiện không khả dụng. Hãy chọn mô hình khác cho lần chỉnh sửa này.",
     notExtended: "Không thể mở rộng hình ảnh",
     notExtendedHint: "Mô hình để trống các cạnh mới. Không có gì thay đổi.",
     notExtendedPaid: "Mô hình để trống các cạnh mới. Nhà cung cấp vẫn tính phí cho đơn đặt này. Hình ảnh sẽ xuất hiện trong thư viện của bạn sau vài phút với dấu “{mark}”.",

@@ -228,6 +228,7 @@ export const ptBR = {
     noResult: "O modelo não retornou uma imagem. Tente de novo.",
     loadFailed: "Não foi possível carregar {model}. Abra-o uma vez na página Imagens e tente de novo.",
     cannotEdit: "{model} só pode criar imagens novas. Escolha outro modelo para editar esta.",
+    pickGone: "{model} não está disponível no momento. Escolha outro modelo para esta edição.",
     notExtended: "Não foi possível estender a imagem",
     notExtendedHint: "O modelo deixou as novas bordas vazias. Nada foi alterado.",
     notExtendedPaid: "O modelo deixou as novas bordas vazias. O provedor cobra este pedido mesmo assim. A imagem aparecerá na sua galeria em alguns minutos, marcada como “{mark}”.",

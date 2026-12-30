@@ -228,6 +228,7 @@ export const pl = {
     noResult: "Model nie zwrócił obrazu. Spróbuj ponownie.",
     loadFailed: "Nie udało się wczytać {model}. Otwórz go raz na stronie Obrazy i spróbuj ponownie.",
     cannotEdit: "{model} potrafi tylko tworzyć nowe obrazy. Wybierz inny model, aby edytować ten.",
+    pickGone: "{model} jest teraz niedostępny. Wybierz inny model do tej edycji.",
     notExtended: "Nie udało się rozszerzyć obrazu",
     notExtendedHint: "Model pozostawił nowe krawędzie puste. Nic nie zmieniono.",
     notExtendedPaid: "Model pozostawił nowe krawędzie puste. Dostawca i tak naliczy opłatę za to zamówienie. Obraz pojawi się w galerii za kilka minut z oznaczeniem „{mark}”.",

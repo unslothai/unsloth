@@ -228,6 +228,7 @@ export const cs = {
     noResult: "Model nevrátil žádný obrázek. Zkuste to znovu.",
     loadFailed: "{model} se nepodařilo načíst. Otevřete ho jednou na stránce Obrázky a zkuste to znovu.",
     cannotEdit: "{model} umí jen vytvářet nové obrázky. K úpravě tohoto vyberte jiný model.",
+    pickGone: "{model} teď není k dispozici. Vyberte pro tuto úpravu jiný model.",
     notExtended: "Obrázek se nepodařilo rozšířit",
     notExtendedHint: "Model nechal nové okraje prázdné. Nic se nezměnilo.",
     notExtendedPaid: "Model nechal nové okraje prázdné. Poskytovatel tuto objednávku přesto účtuje. Obrázek se za několik minut objeví v galerii s označením „{mark}“.",
