@@ -353,6 +353,7 @@ def _promote(
     device,
     need,
     lift_need = None,
+    lend = False,
 ):
     """`lift` may leave only `lift_need` free: before_cache_growth gives layers back when the KV cache grows."""
     lift_need = need if lift_need is None else min(need, lift_need)
@@ -389,7 +390,7 @@ def _promote(
             _demote_on_train(model)
             _print_host_once(swapper, host, host_bytes, lift_need)
             return 0, 0, time.perf_counter() - start
-    layers = _lift_experts(swapper, {device: budget})
+    layers = _lift_experts(swapper, {device: budget}, lend)
     if layers:
         _demote_on_train(model)
         _print_experts_once(swapper, layers)
@@ -457,9 +458,23 @@ def _expert_cache_on():
     return sys.platform.startswith("linux") and getattr(torch.version, "hip", None) is None
 
 
-def _lift_experts(swapper, budgets):
+def _lift_experts(
+    swapper,
+    budgets,
+    lend = False,
+):
     lift = getattr(swapper, "lift_experts", None)
-    return lift(budgets) if lift is not None and _expert_cache_on() else 0
+    if lift is None or not _expert_cache_on():
+        return 0
+    if lend and "lend" in inspect.signature(lift).parameters:
+        return lift(budgets, lend = True)
+    return lift(budgets)
+
+
+def _borrows(rows, new_tokens):
+    """Whether a generate is long enough for the expert cache to also take the memory of layers that stay on the card:
+    their experts are copied back at its end. One or two rows route to few experts, which fit without it."""
+    return rows >= 3 and new_tokens >= 64
 
 
 def _park_for_expert_cache(swapper, experts, rows, new_tokens):
@@ -664,6 +679,8 @@ def generate_with_decode_promote(generate, for_training = None):
             demote_for_training(self)
             return generate(self, *args, **kwargs)
         rows = _rows(self, kwargs, batch)
+        if getattr(swapper, "lent_ram_is_needed", bool)():
+            demote_for_training(self)  # gives the RAM back
         key = (rows, _bucket(prompt_len))
         working = _working_set(self, key, _floor_bytes(swapper))
         # A disk tier keeps its estimate: its layers cannot come back during a generate.
@@ -680,7 +697,8 @@ def generate_with_decode_promote(generate, for_training = None):
         swapper.__dict__[_CALL] = (working, kept_rows + all_rows)
         if _caches_experts(swapper):
             swapper._experts.prepare(rows * prompt_len)
-        moved, nbytes, seconds = _promote(self, swapper, device, need, lift_need)
+        lend = _borrows(rows, new_tokens)
+        moved, nbytes, seconds = _promote(self, swapper, device, need, lift_need, lend)
         returned = swapper.__dict__.get(_RETURN) or {}
         if "began" in returned:
             returned["cost"] = time.perf_counter() - returned.pop("began")
@@ -694,6 +712,8 @@ def generate_with_decode_promote(generate, for_training = None):
                 "back to disk when training resumes. UNSLOTH_DECODE_PROMOTE = 0 turns this off."
             )
         experts = getattr(swapper, "_experts", None)
+        if hasattr(experts, "lending"):
+            experts.lending(lend)
         if experts is not None:
             experts.spare = _expert_cache_room(
                 self, rows, prompt_len, new_tokens, _floor_bytes(swapper)
@@ -737,6 +757,9 @@ def generate_with_decode_promote(generate, for_training = None):
             out_of_memory = True
         finally:
             hook.remove()
+            if lend and not out_of_memory and hasattr(experts, "rest"):
+                with torch.inference_mode(False):
+                    experts.rest()
         if out_of_memory:
             # Outside the handler: its traceback keeps the failed call's frames alive.
             demote_for_training(self)
