@@ -4,6 +4,7 @@
 import { create } from "zustand";
 
 import { composerDraftClosed, isTemporaryDraft, readQuoteDraft, saveQuoteDraft } from "../utils/composer-draft.ts";
+import { isThreadIncognito } from "../utils/incognito-threads.ts";
 import type { QuoteParts } from "./quote-prompt";
 
 export type SelectionQuote = QuoteParts & { id: string };
@@ -97,9 +98,12 @@ export const useSelectionQuotes = create<SelectionQuotesState>((set) => ({
 
 // Persist only the editable quote records. DOM ranges belong to the old page.
 export function bindQuoteDraft(threadId: string, key: string): () => void {
-  if (isTemporaryDraft(threadId) || composerDraftClosed(threadId)) return () => {};
+  if (isTemporaryDraft(threadId) || isThreadIncognito(threadId) || composerDraftClosed(threadId)) return () => {};
   const { byThread } = useSelectionQuotes.getState();
-  if (!byThread[key]) {
+  if (byThread[key]?.length) {
+    // A temporary chat's quotes were never stored, so store them once it is saved.
+    saveQuoteDraft(threadId, JSON.stringify(byThread[key]));
+  } else if (!byThread[key]) {
     const saved = readQuoteDraft(threadId);
     if (saved) {
       try {

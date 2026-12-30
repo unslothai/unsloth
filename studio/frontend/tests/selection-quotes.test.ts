@@ -248,6 +248,25 @@ test("selection drafts survive reload and clear when removed, staged or deleted"
   quotes.clear("second");
 });
 
+test("saving a temporary chat stores the quotes it already has", async () => {
+  const { store } = installLocalStorageFake();
+  const { bindQuoteDraft } = await import("../src/features/chat/quotes/selection-quotes-store.ts");
+  const { markThreadIncognito, unmarkThreadIncognito } = await import("../src/features/chat/utils/incognito-threads.ts");
+  const quotes = useSelectionQuotes.getState();
+  const slot = "chat-draft-quotes:kept";
+  markThreadIncognito("kept");
+  quotes.add("item", "Train ticket", null);
+  bindQuoteDraft("kept", "item")();
+  assert.equal(store.size, 0);
+  unmarkThreadIncognito("kept");
+  bindQuoteDraft("kept", "item")();
+  assert.equal(JSON.parse(store.get(slot)!)[0].text, "Train ticket");
+  store.set(slot, "newer");
+  bindQuoteDraft("kept", "item")();
+  assert.equal(store.get(slot), "newer");
+  quotes.clear("item");
+});
+
 test("quotes respect temporary chats and newer edits in another window", async () => {
   const { store } = installLocalStorageFake();
   const { bindQuoteDraft } = await import("../src/features/chat/quotes/selection-quotes-store.ts");
