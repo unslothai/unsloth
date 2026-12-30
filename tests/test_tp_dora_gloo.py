@@ -89,7 +89,35 @@ def _case_qdora(rank, world, tmp, dtype, kv_heads):
     return out
 
 
+def _case_compiled(rank, world, tmp, dtype):
+    from torch.distributed.device_mesh import init_device_mesh
+
+    ref = build(LLAMA, QLORA_SIZES, use_dora = True)
+    model = build(LLAMA, QLORA_SIZES, use_dora = True)
+    for m in (ref, model):
+        for name, p in m.named_parameters():
+            if name.endswith("base_layer.weight"):
+                p.data = p.data.to(dtype)
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))
+    tpn.apply_tensor_parallel(model, mesh["tp"])
+    ids = _batch(ref)
+    layers = model.base_model.model.model.layers
+    eager = model(input_ids = ids, labels = ids, use_cache = False).loss
+    for layer in layers:
+        layer.forward = torch.compile(layer.forward, backend = "aot_eager", fullgraph = True)
+    tp = _train(model, ids, 3, tpn.tp_clip_grad_norm_)
+    for layer in layers:
+        del layer.forward
+    again = build(LLAMA, QLORA_SIZES, use_dora = True)
+    for name, p in again.named_parameters():
+        if name.endswith("base_layer.weight"):
+            p.data = p.data.to(dtype)
+    tpn.apply_tensor_parallel(again, mesh["tp"])
+    return {"eager": float(eager), "tp": tp, "ref": _train(again, ids, 3, tpn.tp_clip_grad_norm_)}
+
+
 kv.CASES["qdora"] = _case_qdora
+kv.CASES["compiled"] = _case_compiled
 
 
 _run = kv._worker
@@ -146,6 +174,18 @@ def test_dora_on_4bit_weights_matches_one_process(dtype, kv_heads):
         if dtype is torch.bfloat16:
             # One small sum per o / down projection after each optimizer step, none while the adapter stays.
             assert res["evaluated"] <= 2 * res["layers"]
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_dora_in_a_compiled_layer_matches_the_eager_one(dtype):
+    for res in _spawn("compiled", dtype = dtype):
+        logits, grads, losses, norms = res["tp"]
+        ref_logits, ref_grads, ref_losses, ref_norms = res["ref"]
+        assert losses == pytest.approx(ref_losses, rel = 1e-4) and res["eager"] == pytest.approx(
+            losses[0], rel = 1e-5
+        )
+        for name in ref_grads:
+            torch.testing.assert_close(grads[name], ref_grads[name], rtol = 1e-3, atol = 1e-5, msg = name)
 
 
 def _raises(model, message):

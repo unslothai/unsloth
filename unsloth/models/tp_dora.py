@@ -7,6 +7,7 @@ q / k / v / gate / up hold whole rows, so their norms are local and the magnitud
 a slice of every row: their squared norms add up over the tp ranks, and the magnitude stays replicated."""
 
 import functools
+import sys
 
 import torch
 import torch.nn.functional as F
@@ -15,8 +16,9 @@ _NORM = "_unsloth_tp_dora_norm"  # (local norm, summed norm): kernels/dora.py re
 
 
 def _tpn():
-    from . import tp_native
-    return tp_native
+    return sys.modules[
+        __package__ + ".tp_native"
+    ]  # its only caller; Dynamo does not trace a circular import
 
 
 def magnitudes(proj):
@@ -112,8 +114,10 @@ def shard(proj, style, parts, mesh, rank, tp):
 
 
 def _raw(t):
-    # The local tensor itself, not a new view: the norm cache is keyed on it.
-    return t if torch.compiler.is_compiling() or not _tpn()._is_dtensor(t) else t._local_tensor
+    if not _tpn()._is_dtensor(t):
+        return t
+    # Eager: the local tensor itself, not a new view, because the norm cache is keyed on it.
+    return t.to_local() if torch.compiler.is_compiling() else t._local_tensor
 
 
 def _local_norm(base, A, B, scaling, dtype):
