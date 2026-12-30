@@ -168,13 +168,18 @@ function terms(text: string): string[] {
   return out;
 }
 
-type IndexedSentence = { sentence: string; found: ReadonlySet<string> };
+type IndexedSentence = {
+  sentence: string;
+  found: ReadonlySet<string>;
+  amounts: () => Amounts;
+};
 
 const indexSentences = (passage: string): IndexedSentence[] =>
-  splitSentences(passage).map((sentence) => ({
-    sentence,
-    found: new Set(terms(sentence)),
-  }));
+  splitSentences(passage).map((sentence) => {
+    const found = new Set(terms(sentence));
+    let amounts: Amounts | undefined;
+    return { sentence, found, amounts: () => (amounts ??= indexAmounts(sentence, found)) };
+  });
 
 export const supportingSentence = (
   claim: string,
@@ -231,7 +236,7 @@ const MIN_SHARE = 0.7;
 const QUANTITY = /^\p{N}/u;
 const REFERS_BACK = /(?<!\p{L})(?:its?|s?he|his|hers?|this|they|these|their|same|former|latter)(?!\p{L})/iu;
 // REFERS_BACK and COMMON are English; elsewhere "elle" would read as a name.
-const ENGLISH = /\b(?:the|and|are|has|have|with|from|costs?)\b/i;
+const ENGLISH = /\b(?:the|and|are|has|have|with|from|costs?|(?:month|year|day|hour)(?:s|ly)?)\b/i;
 /** "$25" supports "less than $45". */
 const BOUND = /\b(?:than|under|below|over|above|up to|at (?:least|most)|within|exceeds?)\b/i;
 const AMOUNT = /(\p{Sc})?\s?\p{N}[\p{N}.,]*\s?(%|\p{L}+)?/gu;
@@ -240,9 +245,9 @@ const AMOUNT = /(\p{Sc})?\s?\p{N}[\p{N}.,]*\s?(%|\p{L}+)?/gu;
 const units = (text: string): string[] =>
   [...text.matchAll(AMOUNT)].map(([, sign, unit = ""]) => sign ?? terms(unit)[0] ?? unit);
 
-/** 45.00 is 45, and 1,200 is 1200. */
-const plainNumber = (term: string): string =>
-  term.replace(/[.,](?=\d{3}(?!\d))/g, "").replace(/[.,]0+$/, "");
+/** 45.00 is 45, 45.50 is 45.5, and 1,200 is 1200. */
+const plainNumber = (term: string): number | string =>
+  Number(term.replace(/[.,](?=\d{3}(?!\d))/g, "").replace(",", ".")) || term;
 
 /** Runs of words with no small word or comma between them: "On renewal | the | Basic plan costs". */
 function phrases(text: string): string[][] {
@@ -253,6 +258,30 @@ function phrases(text: string): string[][] {
     else out.push([]);
   }
   return out.filter((phrase) => phrase.length);
+}
+
+type Amounts = {
+  units: readonly string[];
+  /** The words before the amount, or undefined when the sentence does not give it. */
+  before: (amount: number | string) => string[][] | undefined;
+};
+
+function indexAmounts(sentence: string, found: ReadonlySet<string>): Amounts {
+  const plain = sentence.normalize("NFKC").toLowerCase();
+  const written = new Map<number | string, string>();
+  for (const term of found)
+    if (HAS_NUMBER.test(term) && !written.has(plainNumber(term))) written.set(plainNumber(term), term);
+  const seen = new Map<string, string[][]>();
+  return {
+    units: units(sentence),
+    before: (amount) => {
+      const term = written.get(amount);
+      if (term === undefined) return undefined;
+      const words = seen.get(term) ?? phrases(plain.slice(0, plain.indexOf(term)));
+      seen.set(term, words);
+      return words;
+    },
+  };
 }
 
 /** "Basic plan" in "The cost of the Basic plan is $45" and in "The Basic plan has a cost of $45". */
@@ -285,25 +314,23 @@ function givesAnotherNumber(
   if (/^(?:19|20)\d\d$/.test(number!) && !/\p{Sc}/u.test(unit!)) return false;
   const words = wanted.filter((term) => term !== number);
   const sentences = passage.sentences();
+  if (!sentences.some(({ sentence }) => ENGLISH.test(sentence))) return false;
   const amount = plainNumber(number!);
-  const claimed = (found: ReadonlySet<string>) =>
-    [...found].find((term) => plainNumber(term) === amount);
   const other = sentences.find(
-    ({ sentence, found }) =>
-      !claimed(found) &&
-      units(sentence).includes(unit!) &&
-      words.filter((term) => found.has(term)).length * 2 >= words.length,
+    ({ found, amounts }) =>
+      words.filter((term) => found.has(term)).length * 2 >= words.length &&
+      amounts().units.includes(unit!) &&
+      !amounts().before(amount),
   );
   const lead = wanted.slice(0, wanted.indexOf(number!));
   if (!other || !lead.some((term) => other.found.has(term))) return false;
   const owner = subject(claim);
-  return !sentences.some(({ sentence, found }) => {
-    const written = claimed(found);
-    if (!written) return false;
+  return !sentences.some(({ sentence, found, amounts }) => {
+    const before = amounts().before(amount);
+    if (!before) return false;
     if (found.has(owner[0]!) || REFERS_BACK.test(sentence)) return true;
     // "Family plan" stands where the claim has "Basic plan".
-    const plain = sentence.normalize("NFKC").toLowerCase();
-    return !phrases(plain.slice(0, plain.indexOf(written))).some((phrase) =>
+    return !before.some((phrase) =>
       phrase
         .slice(0, Math.max(0, phrase.findIndex((term) => owner.includes(term))))
         .some((term) => !wanted.includes(term)),
