@@ -456,6 +456,7 @@ def _visible(rate: Optional[Fraction]) -> Callable[[Any], list[Any]]:
         nonlocal held, slot
         if rate is None:
             return [] if frame is None else [frame]
+        # A hidden picture is one tick before the next, so both round to the same place.
         here = None if frame is None else round(frame.pts * frame.time_base * rate)
         ready = [held] if held is not None and here != slot else []
         held, slot = frame, here
