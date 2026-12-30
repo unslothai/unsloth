@@ -3,6 +3,7 @@
 
 """generate(adapter_names = [...]) answers with one call per adapter: same rows, and nothing left behind."""
 
+import queue
 import threading
 import types
 
@@ -22,7 +23,7 @@ PROMPT = 9
 def model():
     torch.manual_seed(0)
     config = transformers.LlamaConfig(
-        vocab_size = 96, hidden_size = 64, intermediate_size = 96, num_hidden_layers = 2, num_attention_heads = 4,
+        vocab_size = 96, hidden_size = 64, intermediate_size = 96, num_hidden_layers = 4, num_attention_heads = 4,
         num_key_value_heads = 2, max_position_embeddings = 128, pad_token_id = 0, bos_token_id = 1, eos_token_id = 2,
     )  # fmt: skip
     model = transformers.LlamaForCausalLM(config).float()
@@ -156,6 +157,92 @@ def test_a_call_that_looks_at_the_whole_batch_stays_mixed(model, split, kwargs):
     names = ["default", "second", "default", "third"]
     model.generate(**batch(4), adapter_names = names, **settings(max_new_tokens = 3, **kwargs))
     assert split() == {"split": 0, "mixed": 1}
+
+
+@pytest.mark.parametrize("name", ["token_healing", "use_mtp", "assistant_early_exit"])
+def test_settings_that_read_the_whole_batch_stay_mixed(model, name):
+    call = dict(batch(2), adapter_names = ["default", "second"], max_new_tokens = 9)
+    assert _mixed_adapters._rows_per_adapter(model, (), call) == {"default": [0], "second": [1]}
+    assert _mixed_adapters._rows_per_adapter(model, (), call | {name: 1}) is None
+
+
+@pytest.mark.parametrize("where", ["call", "model"])
+def test_the_filler_without_a_pad_token_is_the_first_eos(model, split, monkeypatch, where):
+    """An adapter whose rows all end early is filled by us, not by transformers."""
+    config, names, inputs = model.generation_config, ["default", "second"], batch(2)
+    free = model.generate(**inputs, adapter_names = names, **settings(eos_token_id = 1))[:, PROMPT:]
+    eos = [token for token in range(2, 96) if token not in free[1]]
+    assert free[0, 0] in eos
+    monkeypatch.setattr(model.config, "eos_token_id", None)
+    monkeypatch.setattr(config, "pad_token_id", None)
+    monkeypatch.setattr(config, "eos_token_id", eos if where == "model" else None)
+    kwargs = dict(max_new_tokens = 24, do_sample = False, adapter_names = names)
+    if where == "call":
+        kwargs["eos_token_id"] = eos
+    out = model.generate(**inputs, **kwargs)
+    assert set(out[0, PROMPT + 1 :].tolist()) == {eos[0]}
+    monkeypatch.setenv("UNSLOTH_SPLIT_ADAPTER_ROWS", "0")
+    assert torch.equal(out, model.generate(**inputs, **kwargs))
+    assert split() == {"split": 2, "mixed": 1}
+
+
+def test_a_call_without_names_is_plain(model, split, monkeypatch):
+    def used(*args):
+        raise AssertionError("work for a call without adapter_names")
+
+    for name in ("_switching", "_rows_per_adapter", "_adapters_restored", "_mixed_batch"):
+        monkeypatch.setattr(_mixed_adapters, name, used)
+    model.generate(**batch(2), **settings(max_new_tokens = 2))
+    model.generate(**batch(2), adapter_names = None, **settings(max_new_tokens = 2))
+    assert split() == {"split": 0, "mixed": 0}
+
+
+def test_a_call_from_inside_a_mixed_batch(model, split):
+    inner = dict(batch(3), adapter_names = ["default"] * 3, **settings(max_new_tokens = 4))
+    names, before = ["third", "second", "__base__"], state(model)
+    alone, got = model.generate(**inner), []
+
+    def ask(ids, scores, **kwargs):
+        got.append(model.generate(**inner))
+        return torch.zeros(len(ids), dtype = torch.bool)
+
+    model.generate(
+        **batch(3), adapter_names = names, stopping_criteria = [ask], **settings(max_new_tokens = 2)
+    )
+    assert got and all(torch.equal(out, alone) for out in got)
+    assert state(model) == before
+    assert split() == {"split": 1, "mixed": 1 + len(got)}
+    assert torch.equal(model.generate(**inner), alone)
+    assert split()["split"] == 2, "the layers must not keep the mark of a mixed batch"
+
+
+def test_a_streamed_call_and_one_from_its_reader(model, split):
+    class Streamer:
+        def __init__(self):
+            self.items = queue.Queue()
+
+        def put(self, value):
+            self.items.put(value)
+
+        def end(self):
+            self.items.put(None)
+
+    streamer, before = Streamer(), state(model)
+    call = settings(max_new_tokens = 8, eos_token_id = 1)
+    other = dict(batch(2), adapter_names = ["third", "__base__"], **call)
+    alone = model.generate(**other)
+    kwargs = dict(batch(1), adapter_names = ["second"], streamer = streamer, **call)
+    writer = threading.Thread(target = model.generate, kwargs = kwargs, daemon = True)
+    writer.start()
+    streamer.items.get(timeout = 60)
+    out = []
+    reader = threading.Thread(target = lambda: out.append(model.generate(**other)), daemon = True)
+    reader.start()
+    reader.join(60)
+    writer.join(60)
+    assert not reader.is_alive() and not writer.is_alive()
+    assert torch.equal(out[0], alone) and state(model) == before
+    assert split() == {"split": 2, "mixed": 1}
 
 
 def test_an_error_leaves_the_adapters_as_they_were(model, split, monkeypatch):

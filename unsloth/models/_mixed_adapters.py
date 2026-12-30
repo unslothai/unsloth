@@ -21,7 +21,8 @@ _OTHER_INPUTS = ("generation_config", "tokenizer", "logits_to_keep", "num_logits
 # Settings whose output or stopping looks at the whole batch.
 _WHOLE_BATCH = (
     "output_scores", "output_logits", "output_attentions", "output_hidden_states", "return_dict_in_generate",
-    "synced_gpus", "prompt_lookup_num_tokens", "max_time", "stop_strings",
+    "synced_gpus", "prompt_lookup_num_tokens", "assistant_early_exit", "use_mtp", "token_healing", "max_time",
+    "stop_strings",
 )  # fmt: skip
 _LOCKS, _NEW_LOCK = weakref.WeakKeyDictionary(), threading.Lock()
 
@@ -160,6 +161,8 @@ def _rows_per_adapter(model, args, kwargs):
             # Merged or disabled layers: PEFT decides what such a call means.
             if not isinstance(module, LoraLayer) or module.merged or module.disable_adapters:
                 return None
+            if "__base__" in module.active_adapters:
+                return None  # called from inside a mixed batch, whose hooks would route these rows
             layers.append(module.get_base_layer())
     return rows if len(rows) <= _most_adapters(model, layers, ids, args, kwargs) else None
 
@@ -195,9 +198,10 @@ def _filler(model, kwargs):
         return value[0] if isinstance(value, (list, tuple)) else value
 
     pad, eos = setting("pad_token_id", 2), setting("eos_token_id")
-    if pad is None:
+    if pad is None and "generate" in vars(model.get_base_model()):  # Unsloth's, which picks its own
         own = getattr(model.config, "eos_token_id", None)
         pad = _own_pad_token_id(model, own[0] if isinstance(own, (list, tuple)) else own)
+    pad = next((v for v in (pad, setting("pad_token_id"), eos) if v is not None), None)
     beams = setting("num_beams") or 1
     return (pad or eos) if beams > 1 else pad  # beam search takes pad 0 for none
 
