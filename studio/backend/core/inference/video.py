@@ -16165,10 +16165,20 @@ class VideoBackend:
                     and not (ltx2_keys and getattr(c, "component", "") == "connectors")
                 ]
             if cast_missed:
-                from .diffusion_cast_cache import defer_writes
+                from .diffusion_cast_cache import defer_writes, render_turn
 
                 # Names only: the write reads the live tensors once the load is published.
-                cast_writes = defer_writes(pipe, cast_missed, logger = logger)
+                cast_writes = defer_writes(
+                    pipe,
+                    cast_missed,
+                    logger = logger,
+                    # The first clip releases the held write, so without a turn it copies beside the second one.
+                    device_turn = render_turn(
+                        self._generate_lock,
+                        wait = self._gc_settle_busy,
+                        give_up = lambda: self._teardown_waiters > 0,
+                    ),
+                )
                 if cast_writes is not None:
                     from .diffusion_memory import note_cast_cache_writes
                     note_cast_cache_writes(pipe, cast_writes)
