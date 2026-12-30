@@ -399,13 +399,17 @@ def _tool_results(message):
     for part in message["content"] or []:
         if isinstance(part, dict) and part.get("type") == "tool-call":
             result = part.get("result")
-            if isinstance(result, dict) and isinstance(result.get("sessionId"), str):
+            if (
+                isinstance(result, dict)
+                and isinstance(result.get("sessionId"), str)
+                and isinstance(result.get("files"), list)
+            ):
                 yield result
 
 
 def _copy_chat_files(
     db: Path,
-    sessions: set[str],
+    original: list[dict],
     session_id: str,
     thread_id: str,
     messages: list[dict],
@@ -417,15 +421,41 @@ def _copy_chat_files(
     projects = {}
     prefix = tools.project_session_id("")
     files: dict[str, set[str]] = {}
-    version = (
-        messages[0]["id"]
-        if any(result.get("files") for message in stored for result in _tool_results(message))
-        else None
-    )
+
+    def names(result):
+        return {
+            file["name"]
+            for file in result["files"]
+            if isinstance(file, dict) and isinstance(file.get("name"), str)
+        }
+
+    previous = {}
+    used = {}
+    if stored:
+        by_id = {message["id"]: message for message in stored}
+        for message in original:
+            saved = by_id.get(message["id"])
+            if not saved:
+                continue
+            for result, local in zip(_tool_results(message), _tool_results(saved)):
+                if (
+                    local.get("files")
+                    and studio_db.split_import_session(local["sessionId"])[0] == thread_id
+                ):
+                    previous[result["sessionId"]] = local["sessionId"]
+                    used.setdefault(local["sessionId"], set()).update(names(local))
+    writing = {
+        result["sessionId"]
+        for message in messages
+        for result in _tool_results(message)
+        if names(result) & used.get(previous.get(result["sessionId"]), set())
+    }
 
     def destination(old):
-        if version:
-            return f"{thread_id}@{stable_id('workspace', old, version)}"
+        if old in previous:
+            if old not in writing:
+                return previous[old]
+            return f"{thread_id}@{stable_id('workspace', old, messages[0]['id'])}"
         owner, workspace = studio_db.split_import_session(old)
         if owner == session_id:
             return thread_id + (f"@{workspace}" if workspace else "")
@@ -436,12 +466,11 @@ def _copy_chat_files(
         old = record.get("sessionId")
         if not isinstance(old, str):
             return None
-        if studio_db.split_import_session(old)[0] in sessions:
+        # A deleted intermediate fork drops out of the lineage, not out of the saved cards.
+        if not old.startswith(prefix) or old == session_id:
             record["sessionId"] = destination(old)
             record.pop("folder", None)
             return old
-        if not old.startswith(prefix):
-            return None
         if old not in projects:
             with read_only_db(db) as conn:
                 row = conn.execute(
@@ -471,21 +500,14 @@ def _copy_chat_files(
             remap(details)
         for result in _tool_results(message):
             old = remap(result, fallback)
-            if not isinstance(result.get("files"), list):
-                continue
-            names = {
-                file["name"]
-                for file in result["files"]
-                if isinstance(file, dict) and isinstance(file.get("name"), str)
-            }
             if old:
-                files.setdefault(old, set()).update(names)
+                files.setdefault(old, set()).update(names(result))
             elif "sessionId" not in result:
-                summary.missing_documents.extend(sorted(names))
-    for old, names in files.items():
-        if names:
+                summary.missing_documents.extend(sorted(names(result)))
+    for old, downloads in files.items():
+        if downloads:
             _copy_downloads(
-                db, old, projects.get(old), session_id, destination(old), names, summary
+                db, old, projects.get(old), session_id, destination(old), downloads, summary
             )
 
 
@@ -621,14 +643,6 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         if row is None:
             raise OSError(f"chat {session_id} is gone")
         thread = studio_db._chat_thread_from_row(row)
-        sessions = {session_id}
-        ancestor = thread["forkedFromThreadId"]
-        while ancestor and ancestor not in sessions:
-            sessions.add(ancestor)
-            parent = conn.execute(
-                "SELECT forked_from_thread_id FROM chat_threads WHERE id=?", (ancestor,)
-            ).fetchone()
-            ancestor = parent[0] if parent else None
         rows = conn.execute(
             "SELECT * FROM chat_messages WHERE thread_id = ? ORDER BY created_at, id", (session_id,)
         ).fetchall()
@@ -666,7 +680,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         thread = _thread_fields(thread, tools_off = scene is not None),
         by_time = True,
         on_new = partial(_save_scene, db, thread_id, scene) if scene else None,
-        on_messages = partial(_copy_chat_files, db, sessions, session_id, thread_id),
+        on_messages = partial(_copy_chat_files, db, messages, session_id, thread_id),
     )
 
 

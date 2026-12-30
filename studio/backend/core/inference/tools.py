@@ -27145,6 +27145,13 @@ _MAX_HISTORY_DIRS = 20000
 
 def _user_path_parts(parts: "list[str]", root: "str | None" = None) -> "list[str]":
     """Pass root so links and wrong-case names are not discounted."""
+    if (
+        parts
+        and parts[0].startswith("workspace-")
+        and re.fullmatch(r"workspace-[0-9a-f]{12}", parts[0])
+    ):
+        if root is None or re.fullmatch(r"unsloth-thread-[0-9a-f]{12}", os.path.basename(root)):
+            parts = parts[1:]
     if not parts or parts[0] != _SANDBOX_TEMP_DIRNAME:
         return parts
     if root is not None and not _is_sandbox_temp_dir(

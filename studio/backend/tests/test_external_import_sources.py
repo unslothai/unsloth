@@ -1480,20 +1480,38 @@ def test_unsloth_import_keeps_chat_downloads(other, monkeypatch, reimport):
     assert reply["metadata"]["responseDetails"]["sessionId"] == session
     assert (Path(tools.reply_workdir(session)) / "March.csv").read_bytes() == b"New version"
     assert (local / "March.csv").read_bytes() == b"Edited"
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        link = _msg(
+            "t2",
+            5,
+            "t2-m4",
+            "assistant",
+            _text("[report](March.csv)"),
+            metadata = {"responseDetails": details},
+        )
+        studio_db.sync_chat_messages("t2", [link], prune_missing = False)
+    run_import(unsloth.SOURCE, home = other)
+    assert (
+        studio_db.list_chat_messages(tid)[-1]["metadata"]["responseDetails"]["sessionId"] == session
+    )
 
 
-@pytest.mark.parametrize("case", ["compare", "move", "fork", "orphan", "no_blob"])
+@pytest.mark.parametrize("case", ["compare", "move", "fork", "orphan", "no_blob", "middle", "deep"])
 def test_unsloth_keeps_each_project_result_version(other, monkeypatch, case):
     from core.backup import contents
     from core.inference import file_history, tools
     from routes.inference import _contained_sandbox_path
 
     moved = case not in ("compare", "no_blob")
-    fork = case in ("fork", "orphan")
+    fork = case in ("fork", "orphan", "middle")
+    name = "a/" * 15 + "report.csv" if case == "deep" else "report.csv"
     with monkeypatch.context() as m:
         m.setenv("UNSLOTH_STUDIO_HOME", str(other))
         m.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(other / "Projects"))
         history = file_history.store()
+        if case == "middle":
+            studio_db.update_chat_thread("t1", {"forkedFromThreadId": "t2"})
         for n, data in enumerate((b"first" * 1000, b"second")):
             if n and case == "no_blob":
                 m.setattr(file_history, "MAX_FILE_BYTES", 1)
@@ -1509,9 +1527,10 @@ def test_unsloth_keeps_each_project_result_version(other, monkeypatch, case):
             session = tools.project_session_id(pid) if pid else tid
             workdir = tools.get_sandbox_workdir(session)
             token = history.begin(tid, workdir, "u", tools._history_walk(workdir)[0])
-            (Path(workdir) / "report.csv").write_bytes(data)
+            (Path(workdir) / name).parent.mkdir(parents = True, exist_ok = True)
+            (Path(workdir) / name).write_bytes(data)
             history.end(token, tools._history_walk(workdir)[0])
-            result = {"sessionId": session, "folder": 0, "files": [{"name": "report.csv"}]}
+            result = {"sessionId": session, "folder": 0, "files": [{"name": name}]}
             call = {
                 "type": "tool-call",
                 "toolCallId": str(n),
@@ -1527,8 +1546,10 @@ def test_unsloth_keeps_each_project_result_version(other, monkeypatch, case):
         if fork:
             ids = iter(f"copy-{i}" for i in range(4))
             studio_db.fork_chat_thread("t1", "t1-m4", "fork", 40, lambda: next(ids))
-            if case == "orphan":
+            if case in ("orphan", "middle"):
                 studio_db.delete_chat_threads(["t1"])
+            if case == "middle":
+                assert studio_db.get_chat_thread("fork")["forkedFromThreadId"] == "t2"
     summary = run_import(unsloth.SOURCE, home = other)
     assert not summary.warnings and not summary.missing_documents
     for n, data in enumerate((b"first" * 1000, b"second")):
