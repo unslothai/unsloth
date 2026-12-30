@@ -46180,16 +46180,17 @@ def _refresh_listed_catalog_soon(cache: dict) -> None:
 
 
 async def _refresh_listed_catalog(cache: dict) -> None:
-    def _scan_dependents(listed: _ListedCatalog) -> None:
+    def _scan_dependents(listed: _ListedCatalog) -> tuple:
         # Keyed on the catalog stamp: unless built first, the next request would build them.
         _validated_media_picks(listed.at)
         _downloaded_custom_stt_ids(listed.at)
-        _servable_catalog_scan(listed.models, listed.at)
+        return _servable_scan_entry(listed.models, listed.at)
 
     models = await _cached_local_catalog()
     listed = _as_listed(cache, models)
     try:
-        await asyncio.to_thread(_scan_dependents, listed)
+        # Published with the list: until then the one entry and its lock serve the old catalog's readers.
+        _SERVABLE_SCAN_CACHE["entry"] = await asyncio.to_thread(_scan_dependents, listed)
     except Exception as exc:  # noqa: BLE001 - the next listing retries it and reports it
         logger.debug("model list refresh incomplete: %s", exc)
     cache["listed"] = listed
@@ -46216,14 +46217,43 @@ def _servability_generation() -> tuple[int, int, int]:
     return (*_inventory_generation(), int(hw.DETECTION_GENERATION))
 
 
-def _servable_catalog_scan(catalog, catalog_at: Optional[float]):
-    from core.inference.local_model_resolver import (
-        index_generation,
-        local_load_dir,
-        local_servable_model,
-    )
+def _servable_scan_entry(catalog, catalog_at: Optional[float]) -> tuple:
+    from core.inference.local_model_resolver import local_servable_model
     from hub.services.models.catalog_classification import _UNSUPPORTED_DIFFUSION_TASK
+    from utils.hardware import hardware as hw
 
+    # Non-GGUF servability needs the device; undetected hardware would list GGUF only.
+    hw.ensure_hardware_detected()
+    # Captured before the scan so an invalidation during it leaves the entry stale.
+    generation = _servability_generation()
+    scanned = []
+    for info in catalog:
+        if getattr(info, "task", None) in (
+            *_MEDIA_MODEL_TASKS,
+            _STT_MODEL_TASK,
+            _TTS_MODEL_TASK,
+            _SEP_MODEL_TASK,
+            _UNSUPPORTED_DIFFUSION_TASK,
+        ):
+            continue
+        servable = local_servable_model(info)
+        if servable is None:
+            continue
+        is_gguf, quants = servable
+        # Source path: HF snapshot pointers can move, making a loaded model look unloaded.
+        row_id = getattr(info, "id", None)
+        scanned.append(
+            (
+                info,
+                is_gguf,
+                quants,
+                row_id if is_ollama_manifest_ref(row_id or "") else getattr(info, "path", None),
+            )
+        )
+    return catalog_at, catalog, generation, time.monotonic(), scanned
+
+
+def _servable_catalog_scan(catalog, catalog_at: Optional[float]):
     # Check catalog identity too, not just its stamp, which only the cached scan advances.
     def _fresh():
         """Read the generation before and after: invalidate_index does not take this lock."""
@@ -46246,45 +46276,10 @@ def _servable_catalog_scan(catalog, catalog_at: Optional[float]):
         hit = _fresh()
         if hit is not None:
             return hit
-        from utils.hardware import hardware as hw
-
-        # Non-GGUF servability needs the device; undetected hardware would list GGUF only.
-        hw.ensure_hardware_detected()
-        # Captured before the scan so an invalidation during it leaves the entry stale.
-        generation = _servability_generation()
-        scanned = []
-        for info in catalog:
-            if getattr(info, "task", None) in (
-                *_MEDIA_MODEL_TASKS,
-                _STT_MODEL_TASK,
-                _TTS_MODEL_TASK,
-                _SEP_MODEL_TASK,
-                _UNSUPPORTED_DIFFUSION_TASK,
-            ):
-                continue
-            servable = local_servable_model(info)
-            if servable is None:
-                continue
-            is_gguf, quants = servable
-            # Source path: HF snapshot pointers can move, making a loaded model look unloaded.
-            row_id = getattr(info, "id", None)
-            scanned.append(
-                (
-                    info,
-                    is_gguf,
-                    quants,
-                    row_id if is_ollama_manifest_ref(row_id or "") else getattr(info, "path", None),
-                )
-            )
+        entry = _servable_scan_entry(catalog, catalog_at)
         if catalog_at is not None:
-            _SERVABLE_SCAN_CACHE["entry"] = (
-                catalog_at,
-                catalog,
-                generation,
-                time.monotonic(),
-                scanned,
-            )
-        return scanned
+            _SERVABLE_SCAN_CACHE["entry"] = entry
+        return entry[-1]
 
 
 def _servable_catalog_rows(

@@ -103,6 +103,38 @@ def test_an_expired_list_is_answered_while_one_scan_rebuilds_it(scan):
     asyncio.run(_run())
 
 
+def test_a_list_does_not_wait_for_the_refreshs_servability_scan(scan, monkeypatch):
+    scanned, scanning, finish = [], threading.Event(), threading.Event()
+
+    def _servable(info):
+        scanned.append(info.id)
+        if info.id == "second":
+            scanning.set()
+            assert finish.wait(10)
+        return True, ("Q4",)
+
+    monkeypatch.setattr("core.inference.local_model_resolver.local_servable_model", _servable)
+
+    async def _run():
+        assert await _listed() == ["first"]
+        scan.name = "second"
+        _age(inf._CATALOG_CACHE, inf._CATALOG_TTL_S + 1)
+        try:
+            assert await _listed() == ["first"]
+            assert await asyncio.to_thread(scanning.wait, 10)
+            # As if its five seconds were over.
+            inf._SERVABLE_SCAN_CACHE["entry"] = None
+            assert await asyncio.wait_for(_listed(), 5) == ["first"]
+        finally:
+            finish.set()
+        await inf._CATALOG_CACHE["refresh"]
+        scanned.clear()
+        assert await _listed() == ["second"]
+        assert scanned == [], "the list repeated the refresh's scan"
+
+    asyncio.run(_run())
+
+
 @pytest.mark.parametrize("why", ["changed", "too_old"])
 def test_a_list_that_may_be_wrong_waits_for_the_scan(scan, why):
     async def _run():
