@@ -29,6 +29,8 @@ SAME = {
     "switch_off": {"ctx": 98_304, "env": {"UNSLOTH_QWEN4_UBATCH": "off"}},
     "windows": {"ctx": 98_304},
     "wsl": {"ctx": 98_304, "wsl": True},
+    "after_out_of_memory": {"ctx": 98_304, "oom_headroom_mib": 1024},
+    "smaller_vram_budget": {"ctx": 98_304, "env": {"UNSLOTH_VRAM_FRACTION": "0.93"}},
 }
 
 

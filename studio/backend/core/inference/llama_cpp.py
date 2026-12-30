@@ -14394,8 +14394,7 @@ _SPARK_WIN_RESIDENT_UBATCH = {
 _SPARK_WIN_UBATCH_COMMIT_LEFT_MIB = 4096 + 2560
 # Free VRAM the raised launch must still leave, on top of the occupancy cap.
 _RESIDENT_MOE_UBATCH_MIN_FREE_MIB = 256
-# Free by the estimate at 1024 in the tightest launch measured: 598 MiB, of which 412 stayed free with two full chats
-# and pictures (UD-IQ3_XXS, 98,304 tokens set by hand, 22,000 MiB free on an RTX 4090, Linux).
+# The tightest launch measured had 598 MiB free by the estimate; 412 stayed free with two full chats and pictures.
 _QWEN4_TYPED_CTX_1024_MIN_FREE_MIB = 590
 _RESIDENT_MOE_UBATCH_PINNED_TODAY_SHARE = 0.9
 # From this context on, 2048 with the one-bit mask needs less VRAM than 512 with the fp16 mask.
@@ -59871,11 +59870,15 @@ class LlamaCppBackend:
                                 ),
                             )
                         )
-                        # Whole on one 24 GB RTX 40 with a context set by hand: where 2048 does not fit, 1024 reads
-                        # prompts 1.32x as fast as 512 (UD-IQ3_XXS, 98,304 tokens, 4 slots, RTX 4090, Linux).
+                        # Measured on an RTX 4090. An earlier out-of-memory or a smaller VRAM budget needs its room back.
                         _res_typed_24gb = bool(
                             explicit_ctx
-                            and _res_n == 1
+                            and _res_grows
+                            and not _res_fits
+                            and _res_arch == "qwen4exp"
+                            and len(_res_on) == 1
+                            and not _oom_headroom_mib
+                            and _vram_frac >= _CTX_FIT_VRAM_FRACTION
                             and _x86_64_linux()
                             and not _is_wsl()
                             and self._single_cuda_gpu_sm(_res_on[0][0]) == 89
