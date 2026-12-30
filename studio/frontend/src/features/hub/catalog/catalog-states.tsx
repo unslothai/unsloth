@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/button";
 import { useHubAvailability } from "../hooks/use-online-status";
 import {
   clearRemoteBackoff,
-  hubAuthFailure,
+  hubResponseFailure,
   type HubFailure,
 } from "../lib/network";
 import { useIsAccountOwner } from "@/features/auth";
@@ -61,6 +61,18 @@ function describeFailure(
         body: failure.message,
         offlineLike: false,
         tokenRejected: true,
+      };
+    case "rate-limited":
+      return {
+        title: translate("picker.rateLimitedTitle"),
+        body: translate("picker.rateLimitedBody", {
+          noun: translate(
+            resourceLabel === "datasets"
+              ? "studio.datasetPicker.noun"
+              : "studio.modelPicker.noun",
+          ),
+        }),
+        offlineLike: false,
       };
     case "network-opaque":
     case "unknown":
@@ -146,7 +158,7 @@ export function NetworkErrorState({
 }) {
   const t = useT();
   // An SDK 401 error carries only text, so the refusal is recovered from the message.
-  const shown = failure ?? hubAuthFailure({ message });
+  const shown = failure ?? hubResponseFailure({ message });
   const { title, body, offlineLike, tokenRejected } = describeFailure(
     shown,
     resourceLabel,
@@ -167,7 +179,7 @@ export function NetworkErrorState({
         <p className="max-w-md text-ui-12p5 leading-5 text-muted-foreground">
           {body}
         </p>
-        {tokenRejected ? null : (
+        {tokenRejected || shown?.kind === "rate-limited" ? null : (
           <p className="text-ui-11 text-muted-foreground/70">{message}</p>
         )}
       </div>
@@ -209,7 +221,7 @@ export function HubFailureHint({
 }) {
   const t = useT();
   const { phase, failure: availabilityFailure } = useHubAvailability();
-  const failure = availabilityFailure ?? hubAuthFailure({ message });
+  const failure = availabilityFailure ?? hubResponseFailure({ message });
   const { title, body, offlineLike, tokenRejected } = describeFailure(
     failure,
     "models",
