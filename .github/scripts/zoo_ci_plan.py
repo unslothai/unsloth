@@ -33,12 +33,12 @@ MOST = 0.6  # of the suite's time; above it the full shards run
 SERIAL = re.compile(
     r"tests/test_(mlx_.*|moe_bnb4bit_per_expert_conversions|hf_xet_fallback|gemma3_forced_float32_boundary_dtype)\.py"
 )
-# Not f"unsloth.models.{name}": a module loaded that way is in the record.
 KINDS = ("ran", "modules", "reads", "lists", "source", "programs")
 SKIPPED = "skipped on this host"  # zoo_ran_record.py writes it
-MENTION = re.compile(
-    r"\bunsloth((?:\.\w+)+)(?!\w|\.\{)|\bfrom\s+unsloth((?:\.\w+)*)\s+import\s+(\([^)]*\)|[^\n#]+)"
-)
+# Also in a string that is code. Not f"unsloth.models.{name}": the record has that load.
+START = r"(?:^|\\n|[\"'])[ \t]*"
+IMPORT = re.compile(START + r"from\s+unsloth((?:\.\w+)*)\s+import\s+(\([^)]*\)|[^\n#]+)", re.M)
+NAMED = re.compile(START + r"(?:import\s+)?unsloth((?:\.\w+)+)(?=[ \t]*(?:[\"'#\\]|$|as\s))", re.M)
 
 
 class Git(shared.Git):
@@ -90,16 +90,17 @@ def mentions(zoo, tree: dict) -> dict:
         text = path.read_text(encoding = "utf-8")
         attributes = {a or b for a, b in re.findall(r"\.\s*(\w+)|[\"'](\w+)[\"']", text)}
         named, imported = collections.defaultdict(set), collections.defaultdict(set)
-        for dotted, origin, taken in MENTION.findall(text):
-            module, rest = "unsloth" + (dotted or origin), ""
+        whole = [(dotted, "") for dotted in NAMED.findall(text)]
+        for dotted, names in (*whole, *IMPORT.findall(text)):
+            module, rest = "unsloth" + dotted, ""
             while module not in modules and "." in module:
                 module, _, rest = module.rpartition(".")
-            for name in re.findall(r"\w+", f"{taken} {rest}"):
+            for name in re.findall(r"\w+", f"{names} {rest}"):
                 if f"{module}.{name}" in modules:
                     named[f"{module}.{name}"] |= attributes
                 named[module].add(name)
                 imported[module].add(name)
-            if dotted and not rest:
+            if not names and not rest:
                 named[module] |= attributes
         for module in named.keys() & modules.keys():
             source = path.relative_to(zoo).as_posix()
@@ -115,14 +116,14 @@ def _uses(by_zoo: dict) -> dict:
 
 
 class Record(shared.Record):
-    def __init__(self, data: dict, words: dict, by_zoo: dict):
+    def __init__(self, data: dict, words: dict, by_zoo: dict, imports):
         super().__init__(data, words)
-        self.by_zoo = by_zoo
+        self.by_zoo, self.imports = by_zoo, imports
 
     def named(self, name: str, path: str) -> set:
         """A value that unsloth_zoo itself reads from a module of unsloth shows in no recording; a load does."""
         for source, (names, _) in self.by_zoo.get(path, {}).items():
-            if name in names and name != shared._module(path):
+            if name in names and not self.imports(path, name):
                 raise shared.Everything(f"{source} uses {name} of {path}")
         return super().named(name, path)
 
@@ -135,7 +136,16 @@ def affected(git: Git, base: str, head: str, data: dict) -> set:
         path: set(re.findall(r"\w+", git.run("cat-file", "blob", now[path]))) for path in current
     }
     by_zoo = mentions(git.zoo, {**git.tree(base), **git.tree(head)})
-    record = Record(data, words, by_zoo)
+    stems = {shared._module(path) for path in git.tree(head) if path.startswith("unsloth/")}
+
+    def imports(path, name):
+        """Whether the name is a module there, not a value: the record shows who loads a module."""
+        units = [git.units(git.tree(commit).get(path)) for commit in (base, head)]
+        return name in stems and not any(
+            kind + name in unit for unit in units for kind in ("f:", "c:", "s:")
+        )
+
+    record = Record(data, words, by_zoo, imports)
     for path, _, _ in git.changed(base, head):
         new = _uses(by_zoo).get(path, set()) - set(data["uses"].get(path, ()))
         if new:
