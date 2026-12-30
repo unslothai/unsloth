@@ -16,6 +16,7 @@ from ._utils import (
     DISABLE_SDPA_MODEL_NAMES,
 )
 from ._custom_dtype import register_custom_dtype
+from ._missing_weights import adapter_must_fit
 from .._fp8_adapter import point_adapters_at_original, record_fp8_source
 from .._no_network import loads_without_network
 from ..bnb_shim import refuse_int8 as bnb_shim_refuse_int8, vllm_blocked as bnb_shim_vllm_blocked
@@ -3327,7 +3328,14 @@ class FastLanguageModel(FastLlamaModel):
                 cache_dir = kwargs.get("cache_dir"),
             )
             load_config = peft_load_kwargs.get("config", peft_config)
+            try:
+                from unsloth_zoo.peft_utils import report_unplaced_adapter_tensors
+                _report_unplaced = report_unplaced_adapter_tensors()
+            except ImportError:
+                _report_unplaced = contextlib.nullcontext()  # older unsloth_zoo
             with (
+                _report_unplaced,
+                adapter_must_fit(old_model_name),
                 fast_lora_init(force = True) if fast_pissa else contextlib.nullcontext(),
                 block_swap_shaped(
                     model,
@@ -4959,6 +4967,7 @@ class FastModel(FastBaseModel):
                 load_config = peft_load_kwargs.get("config", peft_config)
                 with (
                     _report_unplaced,
+                    adapter_must_fit(old_model_name),
                     fast_lora_init(force = True) if fast_pissa else contextlib.nullcontext(),
                     block_swap_shaped(
                         model,
