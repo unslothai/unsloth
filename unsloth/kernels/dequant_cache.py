@@ -14,6 +14,14 @@ from typing import List, Optional
 import torch
 
 try:
+    from ..out_of_memory import out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
+try:
     from ..rocm_build import is_rocm_torch
 except ImportError:  # loaded by its path, without the package
     import importlib.util as _importlib_util
@@ -657,7 +665,7 @@ def _miss(
             return decode(False)
         try:
             out = decode(True)
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             out = None
         if out is None:
             _DISABLED = True

@@ -518,6 +518,8 @@ _SERVER_DEFAULTS: dict[Any, tuple[str, str]] = {
         ("-fa", "LLAMA_ARG_FLASH_ATTN", "auto"),
         ("-b", "LLAMA_ARG_BATCH", "2048"),
         ("-ub", "LLAMA_ARG_UBATCH", "512"),
+        ("-ctk", "LLAMA_ARG_CACHE_TYPE_K", "f16"),
+        ("-ctv", "LLAMA_ARG_CACHE_TYPE_V", "f16"),
         ("-ctkd", "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K", "f16"),
         ("-ctvd", "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V", "f16"),
         # 0 means the main micro-batch.
