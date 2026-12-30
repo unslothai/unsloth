@@ -48,6 +48,11 @@ RATE_LIMITED_ERROR = "Cloudflare rate limited the request"
 _PUBLIC_PROBE_TIMEOUT = 90.0
 _PUBLIC_PROBE_ATTEMPT_TIMEOUT = 5.0
 _PUBLIC_PROBE_RETRY_DELAY = 1.0
+# Cloudflare can need many minutes to publish a new name (cloudflare/cloudflared#1835), and a new
+# tunnel gets a new name and starts that wait again.
+ADDRESS_WAIT = 30 * 60.0
+_ADDRESS_POLL_DELAY = 10.0
+_ADDRESS_MAX_UNREACHABLE = 6
 
 # Resolve via DoH first: an early OS lookup negative-caches the NXDOMAIN for up to 30 min.
 _DNS_POLL_DELAY = 2.0
@@ -659,6 +664,7 @@ _shutdown_requested = False
 # Set on shutdown so a pending retry delay, which holds _start_lock, ends at once.
 _cancel_retry = threading.Event()
 _tunnel_generation = 0
+_address_wait_generation: Optional[int] = None
 _tunnel_lifecycle = 0
 _accepting_starts = True
 _tunnel_state = "off"
@@ -763,6 +769,9 @@ def get_studio_tunnel_status() -> dict:
             "error": _tunnel_error,
             "port": _tunnel_port,
             "stop_pending": bool(_tunnels_pending_stop_snapshot()),
+            "waiting_for_address": (
+                _tunnel_state == "starting" and _address_wait_generation == _tunnel_generation
+            ),
         }
 
 
@@ -825,6 +834,48 @@ def _wait_before_retry(delay: float) -> bool:
     return _cancel_retry.wait(delay)
 
 
+def _wait_for_address(
+    tunnel: CloudflareTunnel,
+    url: str,
+    generation: int,
+    seconds: float,
+    on_wait: Optional[Callable[[], None]],
+) -> bool:
+    """Keeps a registered tunnel until Cloudflare serves its name, a stop, or the deadline."""
+    global _address_wait_generation
+    from urllib.parse import urlsplit
+
+    host = urlsplit(url).hostname
+    if seconds <= 0 or not host or not tunnel.is_running():
+        return False
+    with _active_lock:
+        if _shutdown_requested or generation != _tunnel_generation:
+            return False
+        _address_wait_generation = generation
+    logging.getLogger(__name__).warning(
+        "Cloudflare has not published %s yet; keeping the tunnel open for up to %.0f minutes",
+        url,
+        seconds / 60,
+    )
+    if on_wait is not None:
+        on_wait()
+    deadline = time.monotonic() + seconds
+    unreachable = 0
+    while time.monotonic() < deadline and unreachable < _ADDRESS_MAX_UNREACHABLE:
+        if _cancel_retry.wait(_ADDRESS_POLL_DELAY):
+            return False
+        with _active_lock:
+            if generation != _tunnel_generation or _active_tunnel is not tunnel:
+                return False
+        if not tunnel.is_running():
+            return False
+        answers = [_probe_edge(address, host) for address in _edge_addresses()]
+        if True in answers:
+            return True
+        unreachable = 0 if False in answers else unreachable + 1
+    return False
+
+
 def start_studio_tunnel(
     port: int,
     timeout: float = _READY_TIMEOUT,
@@ -832,6 +883,8 @@ def start_studio_tunnel(
     managed_by: str = "launch",
     admission: Optional[Tuple[int, int]] = None,
     origin_host: str = "localhost",
+    address_wait: float = 0.0,
+    on_address_wait: Optional[Callable[[], None]] = None,
 ) -> Optional[str]:
     """Returns the URL only after /api/health answers over it, so no dead link is advertised."""
     global _active_tunnel, _shutdown_requested, _tunnel_generation
@@ -913,7 +966,13 @@ def start_studio_tunnel(
                 tunnel.start()
                 url = tunnel.wait_for_ready(timeout)
                 registered = url is not None
-                if url and not verify_public_url(url):
+                if (
+                    url
+                    and not verify_public_url(url)
+                    and not _wait_for_address(
+                        tunnel, url, generation, address_wait, on_address_wait
+                    )
+                ):
                     url = None
             except Exception:
                 url = None
