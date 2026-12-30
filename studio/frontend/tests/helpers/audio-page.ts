@@ -54,6 +54,20 @@ const withPlain = (given: object) => {
 
 interface Load { id: string; finish: () => void; fail: (message: string) => void }
 
+// The modules run anew for every page, but their source is the same: translating it again was most of the test time.
+const translated = new Map<string, string>();
+const compiled = (file: string): string => {
+  let code = translated.get(file);
+  if (code === undefined) {
+    code = ts.transpileModule(readFileSync(file, "utf8").replaceAll("import.meta.env", "({})"), {
+      fileName: file,
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: false },
+    }).outputText;
+    translated.set(file, code);
+  }
+  return code;
+};
+
 export async function audioPage({ here = [], opened = null, ahead = false, address = {}, sides = {} }: {
   here?: string[];
   opened?: string | null;
@@ -252,11 +266,7 @@ export async function audioPage({ here = [], opened = null, ahead = false, addre
     if (known) return known.exports;
     const module = { exports: {} };
     modules.set(file, module);
-    const { outputText } = ts.transpileModule(readFileSync(file, "utf8").replaceAll("import.meta.env", "({})"), {
-      fileName: file,
-      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: false },
-    });
-    new Function("require", "module", "exports", "setTimeout", "setInterval", "window", "document", outputText)(
+    new Function("require", "module", "exports", "setTimeout", "setInterval", "window", "document", compiled(file))(
       (name: string) => need(name, file), module, module.exports, quick, () => 0,
       { setTimeout: quick, setInterval: () => 0, clearInterval: () => {}, addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => {} },
       { getElementById: () => null, addEventListener: () => {}, removeEventListener: () => {}, hidden: false },
