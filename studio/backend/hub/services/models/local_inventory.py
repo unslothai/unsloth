@@ -2198,7 +2198,7 @@ async def list_unsloth_models_response() -> LocalModelListResponse:
 def _parts_with_their_model(models: List[LocalModelInfo]) -> List[LocalModelInfo]:
     """A repository of FP8 files or other parts is no model of its own: beside its model it is no row, alone it says
     what is missing."""
-    if not any(row._scan_holds_parts for row in models):
+    if not any(getattr(row, "_scan_holds_parts", False) for row in models):
         return models
     try:
         from hub.services.models.catalog_classification import _LOADABLE_MEDIA_GGUF_TASKS
@@ -2208,7 +2208,10 @@ def _parts_with_their_model(models: List[LocalModelInfo]) -> List[LocalModelInfo
         hosted = _hosted_component_table()
 
         def holds_parts(row: LocalModelInfo) -> bool:
-            return row._scan_holds_parts and (row.model_id or "").strip().lower() in hosted
+            return (
+                getattr(row, "_scan_holds_parts", False)
+                and (row.model_id or "").strip().lower() in hosted
+            )
 
         if not any(map(holds_parts, models)):
             return models
