@@ -134,6 +134,7 @@ _ATTACHMENT = re.compile(
     r"^(?:\[(?:PDF|DOCX|HTML|ODS|ODT|XLSX|PPTX|RTF): [^\n]*\]\n"
     r"|<(attachment|attachment_lines|pasted_text) name=[^\n]*>\n(?s:.*?)\n</\1>"
     r"|\[[^\n]* is saved at [^\n]+ in the python tool's working directory[^\n]*\]$"
+    r'|(?P<annotations><document_annotations file="[^"<>\n]*"(?: url="[^"<>\n]*"| chat="true")?>)$'
     r"|\[(?P<python_file>[^\n]*): its text is below, so answer from it\. "
     r"For calculations, the python tool has the file at path = \"[^\n]*\]$"
     r"|\[[^\n]*(?:: only the python tool can read this file| could not be uploaded, so it cannot be read)\]$)",
@@ -157,6 +158,34 @@ def _text_of(message: dict) -> str:
         ]
         return "\n".join(parts)
     return ""
+
+
+def _instruction_text(text: str, attachment: Optional[re.Match]) -> str:
+    """Studio's annotations contain both quoted material and the user's own requests."""
+    if not attachment:
+        return text.strip()
+    typed = text[: attachment.start()].strip()
+    if attachment["python_file"] == "annotations.txt":
+        attachment = _ATTACHMENT.match(text, attachment.end() + 1)
+    if not attachment or not attachment["annotations"]:
+        return typed
+
+    end = text.find("\n</document_annotations>", attachment.end())
+    start = text.find("\n[", attachment.end(), end)
+    if end < 0 or start < 0:
+        return typed
+    try:
+        items = json.loads(text[start + 1 : end])
+    except (ValueError, RecursionError):
+        return typed
+    requests = [
+        item["request"].strip()
+        for item in items
+        if isinstance(item, dict)
+        and isinstance(item.get("selection"), str)
+        and isinstance(item.get("request"), str)
+    ]
+    return "\n".join(filter(None, [typed, *requests]))
 
 
 def _neutralise(text: str) -> str:
@@ -361,7 +390,7 @@ def _select_items(
             return None
         text = without_loop_notice(_user_text(head))
         attachment = _ATTACHMENT.search(text) if "[" in text or "<" in text else None
-        text = (text[: attachment.start()] if attachment else text).strip()
+        text = _instruction_text(text, attachment)
         if not text:
             return None
         # Judge only the bullet: attachments do not reach the block.
@@ -1001,7 +1030,7 @@ def _notes(
             names.pop(name, None)
             names[name] = None
         attachment = _ATTACHMENT.search(text)
-        typed = (text[: attachment.start()] if attachment else text).strip()
+        typed = _instruction_text(text, attachment)
         item = _neutralise(typed)
         if not typed and attachment and (name := attachment["python_file"]):
             paste = _ATTACHED.match(text, attachment.end() + 1)
