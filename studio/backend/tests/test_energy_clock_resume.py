@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Observed times between polls and a package reading just after a gap."""
 
+from datetime import timezone
+
 import pytest
 
 from test_energy_host import OWNER, setup
-from test_energy_math import J, T, new_book, point, request, tick, today
+from test_energy_math import J, PLAN, T, new_book, point, request, tick, today
+from utils.energy_math import erase
 
 
 @pytest.mark.parametrize("midnight", [False, True])
@@ -170,8 +173,8 @@ def test_erase_uses_observed_dates_for_overlapping_replies(tmp_path, restart, er
 @pytest.mark.parametrize("reverse", [False, True])
 def test_overlapping_group_ending_across_midnight_can_be_erased(tmp_path, reverse):
     hw, _, service, reopen = setup(tmp_path, T - 2500)
-    # One request completes on each date. In the reverse case the second
-    # finishes after a backward step, before the clock returns to normal.
+    # In the reverse case the second finishes on the previous date after
+    # a backward step, before the clock returns to normal.
     for start, end, tokens in [(2400, 2850, 50), (2550, 2950, 30)]:
         hw.window("owner", start / 1000, end / 1000, tokens)
         hw.complete(OWNER, str(start), start / 1000, end / 1000, tokens)
@@ -203,6 +206,33 @@ def test_overlapping_group_ending_across_midnight_can_be_erased(tmp_path, revers
     totals = reopen().view(OWNER)["totals"]
     assert totals["All time"]["tokens"] == (30 if reverse else 80)
     assert totals["All time"]["pricedTokens"] == totals["Generation"]["tokens"] == 0
+
+
+@pytest.mark.parametrize("mode", ["both", "gpu"])
+@pytest.mark.parametrize("erase_yesterday", [False, True])
+def test_erase_filters_delayed_cpu_by_observed_calendar(erase_yesterday, mode):
+    h = new_book()
+    plan = dict(PLAN, mode = mode)
+    a, b, c = point(20, 20), point(3020, 20), point(6020, 6020)
+    observed = dict(request(120, 420), opened = T - 780, completed = T - 480)
+    tick(h, a, b, [observed], plan)
+    # In GPU mode the CPU is a deferred diagnostic only.
+    assert h["last"] == (a if mode == "both" else b)["t"]
+    day = "2026-01-01" if erase_yesterday else "2026-01-02"
+    erase(h, day, day, at = b["t"], tz = timezone.utc)
+    tick(h, b, c, plan = plan)
+    if erase_yesterday:
+        assert day not in h["days"]
+        assert 3 < today(h)["seconds"] <= 5.7
+        assert h["generation"]["tokens"] == 0
+    else:
+        assert today(h)["seconds"] == pytest.approx(3)
+        prior = h["days"]["2026-01-01"]["sum"]
+        assert prior["seconds"] >= 0.3
+        assert prior["cpu"] * J == pytest.approx(prior["seconds"] * 100)
+        assert prior["tokens"] == prior["pricedTokens"] == 50
+        watts = 140 if mode == "both" else 40
+        assert prior["genCost"] * J == pytest.approx(0.3 * watts * 10)
 
 
 def test_completion_at_poll_boundary_is_an_observation(tmp_path):

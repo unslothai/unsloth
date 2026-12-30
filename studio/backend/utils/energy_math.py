@@ -121,23 +121,11 @@ class _Cutoffs:
         return at <= self.latest and at <= self.on(_day(at, tz))
 
 
-def _deleted(
-    book,
-    at,
-    tz,
-    completion = False,
-):
-    for first, last, until in book.get("_deleted", ()):
-        if (at < until or (completion and at == until)) and first <= _day(at, tz) <= last:
-            return True
-    return False
-
-
-def _after_deletion(book, left, right, tz):
+def _after_deletion(book, left, right, tz, calendar = None):
     # Call only on a single date. A fractional cutoff must not discard
     # a whole subsequent pause or an unsettled diagnostic interval.
     if book.get("_deleted"):
-        day = _day(left, tz)
+        day = _day(left if calendar is None else calendar, tz)
         for first, last, until in book["_deleted"]:
             if first <= day <= last:
                 left = max(left, until)
@@ -221,6 +209,12 @@ def erase(
     if _day(book["start"], tz) <= last and _day(book["end"], tz) >= first:
         book.pop("_span", None)
         book.update(generation = empty_sum(), start = 0, end = 0, pending = False, running = [])
+    tail = book.get("_tail")
+    if tail and any(not first <= _day(edge.minute, tz) <= last for edge in tail.get("edges", ())):
+        # A rounded sensor cursor can be on the erased date while an observed
+        # part of its unsettled interval belongs to an adjacent day. Let the
+        # normal settlement cuts filter each part on its own calendar.
+        return
     if first <= _day(at, tz) <= last:
         if "_tail" in book:
             # At midnight the final seconds of yesterday may still be waiting
@@ -1116,7 +1110,7 @@ def _supplement(
             right = start_at
         if left < end_at < right:
             right = end_at
-        left = _after_deletion(book, left, right, tz)
+        left = _after_deletion(book, left, right, tz, calendar)
         amount = curve.energy(left, right)
         if amount is not None:
             for s in _rows(book, calendar, tz):
@@ -1216,7 +1210,11 @@ def _settle(book, plan, left, right, cpu, gpu, events, edits, weights, tz, bound
                 _credit(_rows(book, completed, tz), instant, True)
                 g["tokens"] += max(0, instant.get("tokens") or 0)
                 g["incomplete"] = True
-        deleted = l < limit and _deleted(book, l, tz)
+        # Use the same calendar as the tariff, keeping the cutoff itself on
+        # the sensor axis. Delayed readings must not recreate an erased day.
+        deleted = l < limit and any(
+            l < until and first <= current_date <= last for first, last, until in book["_deleted"]
+        )
         if not deleted:
             if targets is None:
                 targets = _dated_rows(book, current_date)
