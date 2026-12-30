@@ -388,6 +388,7 @@ test("a number naming the subject need not be repeated in the supporting sentenc
   for (const [claim, text] of [
     [qwen, description],
     ["Qwen3 supports tool calling.", "Qwen2 supports tool calling. Qwen3 is a model family. It supports tool calling."],
+    ["The Qwen3 model supports tool calling.", "The Qwen2 model supports tool calling.\nQwen3 model details\nIt supports tool calling."],
     [qwen, description.replace("windows.", "windows with up to 128K tokens.")],
     ["GPT-4 supports tool calling and long context windows.", "GPT-4 is a model family. It supports tool calling and long context windows with up to 128K tokens."],
     ["The model supports a long context window of 128K tokens.", "The Qwen3 model supports a long context window. The maximum is 128K tokens."],

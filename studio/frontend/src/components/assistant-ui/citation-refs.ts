@@ -294,8 +294,10 @@ function numericSupport(
   }
 
   if (/^\p{L}/u.test(single)) {
-    return sentences.some((entry) => entry !== match && !NEGATION.test(entry.sentence) &&
-      wanted.every((term) => term === single || entry.found.has(term))) ? "neutral" : "conflict";
+    // Reject only if all descriptive evidence belongs to the other model.
+    const shared = sentences.some((entry) => entry !== match &&
+      wanted.some((term) => term !== single && entry.found.has(term)));
+    return shared ? "neutral" : "conflict";
   }
 
   if (subject.includes("#")) return "neutral";
