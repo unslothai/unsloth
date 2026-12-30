@@ -245,7 +245,6 @@ def test_user_owned_load_mode_none_is_never_stripped(tmp_path, monkeypatch):
     "machine,modes",
     [
         ("x86_64", ["none", "mmap+mlock"]),
-        # Grace Hopper: CUDA does not promise that its host memory is page-locked there.
         ("aarch64", ["mmap+mlock"]),
     ],
 )

@@ -17726,12 +17726,11 @@ def _moe_cache_reads_locked_experts(argv: Sequence[str], env: Mapping[str, str])
     return mlock and not reserves_ram and not direct_io
 
 
-# The experts of a CUDA expert cache are page-locked by the driver, faster than under --mlock (#28207).
+# The CUDA driver page-locks expert-cache experts, faster than --mlock (#28207).
 _MOE_CACHE_PIN_IS_LOCK_ENV = "UNSLOTH_MOE_CACHE_PIN_IS_LOCK"
 
 
 def _weights_stay_in_ram(argv: Sequence[str], env: Mapping[str, str], registers: bool) -> bool:
-    """--mlock, a pinned load, or (`registers`) mapped experts the CUDA driver page-locks for the expert cache."""
     mlock, reserves_ram, _direct_io = resolve_effective_load_state(list(argv), env)
     return (
         mlock
@@ -66820,7 +66819,6 @@ class LlamaCppBackend:
                     _mem_dio_possible,
                     _mem_extra_args,
                 )
-                # --mlock would replace the pinned load, and with it the expert cache or its fast uploads.
                 _lock_settings = _mem_settings
                 if (
                     _mem_should_mlock
@@ -66833,7 +66831,7 @@ class LlamaCppBackend:
                     and not _as_auto_mode
                     and not memory_env_selects_load_mode(_mem_env)
                     and not extra_args_select_load_mode(extra_args)
-                    # Left in, it reaches a llama-server that no longer knows it.
+                    # A user's --mlock left in the args reaches a llama-server that no longer knows it.
                     and not _extra_args_set_any_flag(extra_args, ("--mlock", "-mlock"))
                     and self._mtp_draft_gpu_backend(binary) == "cuda"
                     # CUDA may not lock host memory where the GPU uses the CPU's page tables (Grace Hopper).
@@ -67526,7 +67524,6 @@ class LlamaCppBackend:
                         def _ram_keeps_lock(more_cram_mib: int) -> bool:
                             if _copy_peak is None or _copy_budget is None:
                                 return False
-                            # With the lookup off --mlock comes back below.
                             _peak = _copy_peak
                             if _lock_settings is not _mem_settings and _mapped_peak is not None:
                                 _peak = _mapped_peak + _moe_copied_bytes
@@ -67915,7 +67912,6 @@ class LlamaCppBackend:
                 if _lock_settings is not _mem_settings and not _weights_stay_in_ram(
                     cmd, env, _moe_cache_on_mmap and not self._moe_cache_no_copy_env
                 ):
-                    # The driver does not lock all experts in this launch, so the setting needs --mlock after all.
                     _mem_managed = keep_resident_lock_flags(load_mode_support(server_caps))
                     cmd.extend(_mem_managed)
                     self._memory_mlock_applicable = bool(_mem_managed)
@@ -68939,7 +68935,6 @@ class LlamaCppBackend:
                         and _weights_stay_in_ram(_was, _before[0], True)
                         and not _weights_stay_in_ram(cmd, env, True)
                     ):
-                        # The drive has no room for the driver's lock. --mlock needs less and keeps the GPU lookups.
                         env.clear()
                         env.update(_before[0])
                         for name, flags in _before[1].items():
@@ -70266,7 +70261,6 @@ class LlamaCppBackend:
                         if _lock_settings is not _mem_settings and not _weights_stay_in_ram(
                             run_cmd, _attempt_env, _moe_cache_on_mmap and not _spawn_cpu_only
                         ):
-                            # A retry gave up the start in which the driver locks the experts.
                             _retry_lock = keep_resident_lock_flags(load_mode_support(server_caps))
                             run_cmd = [*run_cmd, *_retry_lock]
                             self._record_memory_state(run_cmd, _attempt_env)

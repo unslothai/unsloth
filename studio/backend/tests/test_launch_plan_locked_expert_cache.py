@@ -108,12 +108,10 @@ def test_the_setting_keeps_the_pinned_expert_cache(tmp_path, group):
     plan = {name: plans[cell] for name, cell in cells.items()}
     argv = {name: row[2] for name, row in plan.items()}
 
-    # Enough RAM to pin the load: the same launch as without the setting.
     assert H.flag(argv["unlocked_much"], "--load-mode") == "none", plan["unlocked_much"][1]
     assert H.flag(argv["unlocked_much"], "--moe-cache-mib") == "auto"
     assert argv["locked_much"] == argv["unlocked_much"]
 
-    # Less RAM: Windows page-locks the mapped experts at load, Linux does not, so --mlock stays there.
     if group == "cuda-win":
         assert argv["locked"] == argv["unlocked"]
         assert plan["locked"][0]["env_added"] == plan["unlocked"][0]["env_added"]
@@ -121,7 +119,6 @@ def test_the_setting_keeps_the_pinned_expert_cache(tmp_path, group):
     else:
         assert H.flag(argv["locked"], "--load-mode") == "mmap+mlock"
 
-    # RAM too short for the driver's lock, or no expert cache: --mlock as before.
     tight = plan["locked_tight"]
     assert H.flag(argv["locked_tight"], "--load-mode") == "mmap+mlock", tight[1]
     assert H.flag(argv["locked_tight"], "--moe-cache-mib") == "auto", tight[1]
@@ -139,7 +136,6 @@ def test_a_launch_that_keeps_the_lock_stays_as_it_was(tmp_path):
         assert sorted(new[cell][2]) == sorted(old[cell][2]), (cell, new[cell][1], old[cell][1])
         assert new[cell][0]["env_added"] == old[cell][0]["env_added"], cell
         assert new[cell][2].count("mmap+mlock") == 1, cell
-        # The current llama-server does not know the old option.
         assert "--mlock" not in new[cell][2], cell
 
 
