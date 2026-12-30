@@ -210,3 +210,16 @@ def test_a_visible_split_price_is_not_repeated():
 def test_a_price_after_a_link_left_open_by_its_paragraph_is_read(main_content):
     html = '<p><a href="/p">Pan<div aria-label="Now £5">£5</div>'
     assert "£5" in html_to_markdown(html, main_content = main_content)
+
+
+def test_page_metadata_keeps_the_offer_and_variant_separate_from_visible_prices():
+    details = """<script type="application/ld+json">{"@type":"Product","name":"Boots","offers":[
+        {"@type":"Offer","sku":"red","price":"89.90","priceCurrency":"GBP"},
+        {"@type":"Offer","sku":"blue","price":"99.99","priceCurrency":"EUR"},
+        {"@type":"Offer","price":"missing currency"}]}</script>"""
+    result = _read("<p>Now £49.99</p>" + details)
+    assert "Now £49.99" in result and "may differ" in result
+    assert '"red", "offer": "89.90 GBP"' in result
+    assert '"blue", "offer": "99.99 EUR"' in result
+    assert "missing currency" not in result
+    assert _read('<script type="application/ld+json">broken</script>') == _read("")
