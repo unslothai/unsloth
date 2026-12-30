@@ -542,6 +542,7 @@ class TestWayOut:
         ctx = 524288,
         head_dim = 128,
         sidecar_gb = 0,
+        ram_gb = 64,
     ):
         monkeypatch.setattr(sys, "platform", "win32")
         monkeypatch.setattr(
@@ -583,14 +584,14 @@ class TestWayOut:
                 argv,
                 [(0, free_mib)],
                 env,
-                avail_mib = 64 * _MIB,
+                avail_mib = int(ram_gb * _MIB),
                 commit_headroom_mib = int(room_gb * _MIB),
             )
 
         return backend._windows_commit_way_out(cmd, [(0, free_mib)], env, refusal), refusal(cmd)
 
     def test_a_smaller_kv_cache_starts_where_f16_is_refused(self, monkeypatch):
-        (cmd, note), refused = self._run(monkeypatch, 17.8)
+        (cmd, note), refused = self._run(monkeypatch, 23, ram_gb = 17.8)
         assert refused and cmd[-4:] == ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
         assert "524,288-token context" in note and "q8_0" in note
 
@@ -603,7 +604,7 @@ class TestWayOut:
         ],
     )
     def test_a_kv_type_the_user_set_stays(self, monkeypatch, extra, env):
-        (cmd, note), _ = self._run(monkeypatch, 17.8, *extra, env = env)
+        (cmd, note), _ = self._run(monkeypatch, 23, *extra, ram_gb = 17.8, env = env)
         assert cmd is None and "tokens would fit" in note and "page file" in note
 
     @pytest.mark.parametrize(
@@ -616,22 +617,35 @@ class TestWayOut:
         ],
     )
     def test_q8_0_is_not_used_where_the_planner_would_not(self, monkeypatch, extra, env, head_dim):
-        (cmd, _), refused = self._run(monkeypatch, 17.8, *extra, env = env, head_dim = head_dim)
+        (cmd, _), refused = self._run(
+            monkeypatch, 23, *extra, ram_gb = 17.8, env = env, head_dim = head_dim
+        )
         assert refused and cmd is None
 
     @pytest.mark.parametrize("flag", ["--mmproj", "--model-draft"])
     def test_the_projector_and_the_drafter_count_too(self, monkeypatch, flag):
-        assert self._run(monkeypatch, 17.8, flag, "side.gguf")[0][0] is not None
-        assert self._run(monkeypatch, 17.8, flag, "side.gguf", sidecar_gb = 2)[0][0] is None
+        assert self._run(monkeypatch, 23, flag, "side.gguf", ram_gb = 17.8)[0][0] is not None
+        assert (
+            self._run(monkeypatch, 23, flag, "side.gguf", ram_gb = 17.8, sidecar_gb = 2)[0][0] is None
+        )
 
     def test_the_context_llama_cpp_reads_is_the_one_named(self, monkeypatch):
-        assert "524,288-token" in self._run(monkeypatch, 17.8, ctx = 0)[0][1]
+        assert "524,288-token" in self._run(monkeypatch, 23, ctx = 0, ram_gb = 17.8)[0][1]
         (cmd, note), _ = self._run(monkeypatch, 17, "-c", "524288", ctx = 8192)
         assert cmd is None and "context of 262,144 tokens would fit" in note
 
+    @pytest.mark.parametrize("unmapped, need_gb", [((), 22.3), (("--load-mode", "none"), 34.9)])
+    def test_what_the_card_cannot_take_counts_in_ram(self, monkeypatch, unmapped, need_gb):
+        # 16 GB of weights and 17 GB of KV cache on 7 GB: the KV cache of the layers in RAM is charged.
+        for room, fits in ((need_gb - 0.2, False), (need_gb + 0.2, True)):
+            (cmd, _), refused = self._run(
+                monkeypatch, room, *unmapped, ram_gb = 20 if unmapped else 17.8
+            )
+            assert refused and (cmd is not None) is fits
+
     def test_the_switch_keeps_f16(self, monkeypatch):
         monkeypatch.setenv(llama_cpp_module._KV_STEP_ENV, "off")
-        assert self._run(monkeypatch, 17.8)[0][0] is None
+        assert self._run(monkeypatch, 23, ram_gb = 17.8)[0][0] is None
 
     def test_the_card_memory_counts_too(self, monkeypatch):
         # 14 GB of the KV cache in RAM alone would pass; with 7 GB on the card it does not fit.
