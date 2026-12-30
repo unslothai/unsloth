@@ -3,7 +3,9 @@
 
 import { zipSync } from "fflate";
 
-self.onmessage = ({ data }: MessageEvent<Record<string, Uint8Array<ArrayBuffer>>>) => {
+self.onmessage = ({
+  data,
+}: MessageEvent<Record<string, Uint8Array<ArrayBuffer>>>) => {
   const zipped = zipSync(data);
   self.postMessage(zipped, { transfer: [zipped.buffer] });
 };

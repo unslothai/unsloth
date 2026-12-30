@@ -19,7 +19,9 @@ import { zipFiles } from "../src/features/chat/utils/zip-files.ts";
 import { readSrc } from "./helpers/kit.ts";
 import ts from "./helpers/typescript.mjs";
 
-const SOURCE = readSrc("features/chat/prompt-storage/prompt-storage-dialog.tsx");
+const SOURCE = readSrc(
+  "features/chat/prompt-storage/prompt-storage-dialog.tsx",
+);
 
 function between(from: string, to: string): string {
   const start = SOURCE.indexOf(from);
@@ -31,26 +33,43 @@ function between(from: string, to: string): string {
 const CODE = ts.transpileModule(
   [
     between("async function loadConversationMessages(", "function exportTs("),
-    between("const loadDisplayedBranchMessages =", "export const exportConversationMarkdown ="),
+    between(
+      "const loadDisplayedBranchMessages =",
+      "export const exportConversationMarkdown =",
+    ),
     between("async function buildThreadContent(", "function csvMessageRows("),
     between("function csvHeader(", "function exportMime("),
     between("/** Thread titles,", "const SCOPE_BASENAMES"),
     "globalThis.__separate = exportBulkConversationsSeparate;",
   ].join("\n"),
-  { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } },
+  {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+    },
+  },
 ).outputText;
 
 const IDS = Array.from({ length: 14 }, (_, i) => `c${i}`);
 const EMPTY = "c4";
 
-async function exportZip(format: string, { fails, known = true }: { fails?: string; known?: boolean } = {}) {
+async function exportZip(
+  format: string,
+  { fails, known = true }: { fails?: string; known?: boolean } = {},
+) {
   const messageReads: string[] = [];
   const threadReads: string[] = [];
   const toasts: string[] = [];
   const zips: Record<string, Uint8Array>[] = [];
   let reading = 0;
   let most = 0;
-  const thread = (id: string) => ({ id, title: "Same title", createdAt: 0, projectId: null, settings: {} });
+  const thread = (id: string) => ({
+    id,
+    title: "Same title",
+    createdAt: 0,
+    projectId: null,
+    settings: {},
+  });
   const context: Record<string, unknown> = {
     exports: {},
     require: () => ({ strToU8 }),
@@ -62,7 +81,16 @@ async function exportZip(format: string, { fails, known = true }: { fails?: stri
       await new Promise((done) => setTimeout(done, 20 - IDS.indexOf(id)));
       reading--;
       if (id === fails) throw new Error("offline");
-      return id === EMPTY ? [] : [{ id: `${id}-u`, role: "user", content: `question of ${id}`, createdAt: 1 }];
+      return id === EMPTY
+        ? []
+        : [
+            {
+              id: `${id}-u`,
+              role: "user",
+              content: `question of ${id}`,
+              createdAt: 1,
+            },
+          ];
     },
     getStoredChatThread: async (id: string) => {
       threadReads.push(id);
@@ -77,8 +105,12 @@ async function exportZip(format: string, { fails, known = true }: { fails?: stri
     characterChatTranscript: () => null,
     createConversationMarkdownBuilder,
     messageToMarkdown: (msg: { content: unknown }) =>
-      typeof msg.content === "string" ? msg.content : (msg.content as { text: string }[])[0].text,
-    messageToOpenAI: (msg: { role: string; content: unknown }) => [{ role: msg.role, content: msg.content }],
+      typeof msg.content === "string"
+        ? msg.content
+        : (msg.content as { text: string }[])[0].text,
+    messageToOpenAI: (msg: { role: string; content: unknown }) => [
+      { role: msg.role, content: msg.content },
+    ],
     conversationJsonlBody,
     exportFormatIncludesSiblings,
     ndjsonBody,
@@ -95,17 +127,28 @@ async function exportZip(format: string, { fails, known = true }: { fails?: stri
   };
   vm.runInNewContext(CODE, context);
   const separate = context.__separate as (...args: unknown[]) => Promise<void>;
-  const error = await separate(IDS, format, "chats", known ? IDS.map(thread) : undefined).then(
+  const error = await separate(
+    IDS,
+    format,
+    "chats",
+    known ? IDS.map(thread) : undefined,
+  ).then(
     () => null,
     (reason: Error) => reason.message,
   );
-  const files = zips.map((zip) => Object.entries(zip).map(([name, body]) => [name, new TextDecoder().decode(body)]));
+  const files = zips.map((zip) =>
+    Object.entries(zip).map(([name, body]) => [
+      name,
+      new TextDecoder().decode(body),
+    ]),
+  );
   return { messageReads, threadReads, toasts, files: files[0], error, most };
 }
 
 for (const format of ["markdown", "jsonl-raw"]) {
   test(`${format}: a zip of many chats reads each chat once, a few at a time, and keeps their order`, async () => {
-    const { messageReads, threadReads, toasts, files, error, most } = await exportZip(format);
+    const { messageReads, threadReads, toasts, files, error, most } =
+      await exportZip(format);
     assert.equal(error, null);
     assert.deepEqual(messageReads, IDS);
     assert.deepEqual([...threadReads].sort(), [...IDS].sort());
@@ -115,7 +158,11 @@ for (const format of ["markdown", "jsonl-raw"]) {
     const ext = format === "markdown" ? "md" : "jsonl";
     assert.deepEqual(
       files.map(([name]) => name),
-      kept.map((id) => (id === "c0" ? `Same title.${ext}` : `Same title (${IDS.indexOf(id) + 1}).${ext}`)),
+      kept.map((id) =>
+        id === "c0"
+          ? `Same title.${ext}`
+          : `Same title (${IDS.indexOf(id) + 1}).${ext}`,
+      ),
     );
     kept.forEach((id, i) => {
       assert.match(files[i][1], new RegExp(`Rules of ${id}\\b`));
@@ -132,17 +179,38 @@ test("chats picked by id read their record once more for the file names", async 
 
 test("a chat that cannot be read fails the export when its turn comes", async () => {
   const early = await exportZip("jsonl-raw", { fails: "c3" });
-  assert.deepEqual([early.error, early.files, early.toasts], ["offline", undefined, []]);
-  assert.ok(early.messageReads.length <= 8, "no chat beyond the ones already asked for");
+  assert.deepEqual(
+    [early.error, early.files, early.toasts],
+    ["offline", undefined, []],
+  );
+  assert.ok(
+    early.messageReads.length <= 8,
+    "no chat beyond the ones already asked for",
+  );
   const late = await exportZip("jsonl-raw", { fails: "c6" });
-  assert.deepEqual([late.error, late.files, late.toasts.length], ["offline", undefined, 1]);
+  assert.deepEqual(
+    [late.error, late.files, late.toasts.length],
+    ["offline", undefined, 1],
+  );
 });
 
 test("the zip is written in a worker, and on the page when none runs", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 0, 1) });
-  const files = { "a/b.md": strToU8("one ".repeat(500)), "c.md": strToU8("two") };
+  const files = {
+    "a/b.md": strToU8("one ".repeat(500)),
+    "c.md": strToU8("two"),
+  };
   const page = globalThis as { Worker?: unknown };
-  const fake = (post: (worker: { onmessage?: (event: object) => void; onerror?: (event: object) => void; onmessageerror?: (event: object) => void }, data: typeof files) => void) => {
+  const fake = (
+    post: (
+      worker: {
+        onmessage?: (event: object) => void;
+        onerror?: (event: object) => void;
+        onmessageerror?: (event: object) => void;
+      },
+      data: typeof files,
+    ) => void,
+  ) => {
     const calls: string[] = [];
     page.Worker = class {
       postMessage(data: typeof files) {
