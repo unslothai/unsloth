@@ -262,6 +262,7 @@ function generalTab(initialToken: string) {
         settings: null,
       }),
     },
+    "../stores/voice-settings-store": { resetVoicePreferences: noop },
     "../stores/keyboard-shortcuts-store": {
       KEYBOARD_SHORTCUTS_STORAGE_KEY: "shortcuts",
     },
