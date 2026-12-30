@@ -7,6 +7,8 @@
 ``python zoo_files.py FILE...`` or, for a whole shard, ``python zoo_files.py --shard 1/2``."""
 
 import sys
+import tempfile
+import types
 import warnings
 from pathlib import Path
 
@@ -32,6 +34,10 @@ def _warm() -> None:
         _import_conftest()
 
 
+# unsloth_zoo's conftest.py knows pytest's temporary folders by this name.
+_FOLDERS = types.SimpleNamespace(mkdtemp = lambda prefix: tempfile.mkdtemp(prefix = "pytest-of-files-"))
+
+
 def main(argv: list) -> int:
     files = argv[1:]
     if files[:1] == ["--shard"]:
@@ -42,7 +48,7 @@ def main(argv: list) -> int:
     if missing or not files:
         print(f"::error::not test files of this unsloth_zoo checkout: {missing}")
         return 2
-    file_processes._warm = _warm
+    file_processes._warm, file_processes.tempfile = _warm, _FOLDERS
     file_processes.CONFTEST = str(Path("tests", "conftest.py").resolve())
     return file_processes.main([*files, "--", *ARGS])
 
