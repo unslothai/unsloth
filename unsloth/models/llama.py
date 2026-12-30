@@ -4477,8 +4477,7 @@ class FastLlamaModel:
         if _prefetched and kwargs.get("force_download", False):
             kwargs["force_download"] = False
 
-        # Colab/Kaggle route a tokenizer from another repo to a special cache; the model's own one is in the cache
-        # its download has just filled.
+        # Colab/Kaggle: only a tokenizer from another repo goes to the special cache.
         from ..tokenizer_utils import (
             IS_COLAB_ENVIRONMENT,
             IS_KAGGLE_ENVIRONMENT,

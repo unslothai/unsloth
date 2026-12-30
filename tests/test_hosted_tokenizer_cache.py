@@ -64,6 +64,10 @@ def test_a_tokenizer_from_another_repo_keeps_its_folder(loads):
     assert loads["other repo folders"] == (["models--org--tokenizer"] if hosted else [])
 
 
-def test_tokenizer_model_outlives_the_purge_of_a_short_disk(loads):
+def test_the_tokenizer_is_saved_whole_after_a_short_disk_deleted_the_model(loads):
     assert loads["purged"] is True
-    assert "tokenizer.model" in loads["merged"]
+    saved = loads["saved"]
+    assert "tokenizer.model" in saved["before"]
+    for name in ("first", "second", "after"):
+        assert sorted(saved[name]) == sorted(saved["before"]), name
+        assert saved[name] == saved["before"], name
