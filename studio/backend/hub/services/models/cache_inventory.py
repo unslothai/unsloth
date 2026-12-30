@@ -16,6 +16,7 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import NamedTuple, Optional
 
+from core.inference.engram_tables import engram_table_precision
 from core.inference.lfm3_speech import has_lfm3_codec
 from loggers import get_logger
 from utils.scan_memo import in_scan_memo
@@ -359,6 +360,7 @@ def _repo_gguf_blob_map(
     repo_info,
     *,
     include_companions: bool = False,
+    include_tables: bool = False,
     snapshot_hashes = None,
     commit: Optional[str] = None,
 ) -> dict[str, set[str]]:
@@ -370,7 +372,9 @@ def _repo_gguf_blob_map(
             continue
         for f in cached_repo_files(revision):
             name = _cached_repo_file_name(f)
-            if include_companions:
+            if include_tables and engram_table_precision(name):
+                pass
+            elif include_companions:
                 if not _is_gguf_filename(name):
                     continue
             elif not _is_main_gguf_filename(name):

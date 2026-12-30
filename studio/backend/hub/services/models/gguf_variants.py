@@ -727,6 +727,7 @@ def _local_main_gguf_blobs_by_quant(
         for path, hashes in cache_inventory._repo_gguf_blob_map(
             repo_info,
             include_companions = True,
+            include_tables = True,
             snapshot_hashes = lambda revision: _snapshot_file_hashes(repo_id, revision, hf_token),
             commit = commit,
         ).items():
@@ -735,7 +736,11 @@ def _local_main_gguf_blobs_by_quant(
                 continue
             if _is_imatrix_filename(normalized):
                 continue
-            if _is_mmproj_filename(normalized) or _is_mtp_drafter_path(normalized):
+            if (
+                _is_mmproj_filename(normalized)
+                or _is_mtp_drafter_path(normalized)
+                or engram_table_precision(normalized)
+            ):
                 companion_blobs.setdefault(normalized, set()).update(
                     str(blob) for blob in hashes if blob
                 )
