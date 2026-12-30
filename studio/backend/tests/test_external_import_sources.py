@@ -1372,7 +1372,9 @@ def test_unsloth_keeps_project_sources_before_the_first_chat(other, monkeypatch,
     project = project_id_for(unsloth.SOURCE, "p2")
     assert studio_db.get_chat_project(project)["instructions"] == "Check dates"
     assert _indexed_documents(store.project_scope(project))["dates.txt"]["text"] == "May 12"
+    studio_db.update_chat_project(project, {"instructions": ""})
     assert run_import(unsloth.SOURCE, home = other).indexing_documents == {}
+    assert studio_db.get_chat_project(project)["instructions"] == ""
 
 
 def test_unsloth_keeps_new_project_memory_only_once(other, monkeypatch):
@@ -1401,10 +1403,13 @@ def test_unsloth_keeps_new_project_memory_only_once(other, monkeypatch):
     assert "linked" not in saved
 
 
-def test_unsloth_import_keeps_chat_downloads(other, monkeypatch):
+@pytest.mark.parametrize("reimport", [False, True])
+def test_unsloth_import_keeps_chat_downloads(other, monkeypatch, reimport):
     from core import library
     from core.inference import tools
 
+    if reimport:
+        run_import(unsloth.SOURCE, home = other)
     originals = {"March.csv": b"name\nAsha", "notes/March.txt": b"First host is Asha"}
     folder = other / "sandbox" / "t2"
     for name, data in originals.items():
@@ -1438,8 +1443,10 @@ def test_unsloth_import_keeps_chat_downloads(other, monkeypatch):
     for name, data in originals.items():
         assert (local / name).read_bytes() == data
     (local / "March.csv").write_bytes(b"Edited")
+    (local / "notes/March.txt").unlink()
     run_import(unsloth.SOURCE, home = other)
     assert (local / "March.csv").read_bytes() == b"Edited"
+    assert not (local / "notes/March.txt").exists()
     assert (folder / "March.csv").read_bytes() == originals["March.csv"]
 
 
@@ -1488,11 +1495,17 @@ def test_unsloth_leaves_a_deleted_empty_project_deleted(other, monkeypatch):
     assert studio_db.get_chat_project(deleted)
 
 
-def test_unsloth_leaves_a_deleted_project_deleted_after_its_source_loses_its_chats(other):
+def test_unsloth_leaves_a_deleted_project_deleted_after_its_source_loses_its_chats(
+    other, monkeypatch
+):
     run_import(unsloth.SOURCE, home = other)
     project = _thread(unsloth.SOURCE, "t1")["projectId"]
     studio_db.delete_chat_project(project)
     with sqlite3.connect(other / "studio.db") as conn:
         conn.execute("DELETE FROM chat_threads WHERE id = 't1'")
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        studio_db.upsert_chat_project({"id": "p2", "name": "New", "createdAt": 1, "updatedAt": 1})
     run_import(unsloth.SOURCE, home = other)
+    assert studio_db.get_chat_project(project_id_for(unsloth.SOURCE, "p2"))
     assert studio_db.get_chat_project(project) is None

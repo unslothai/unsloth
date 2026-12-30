@@ -84,7 +84,8 @@ class Transcript:
     new_ids: bool = False
     # {message id: what an older reader stored}; a row still holding it is upgraded.
     superseded: dict[str, list[dict]] = field(default_factory = dict)
-    on_new: Optional[Callable[[ImportSummary], None]] = None
+    on_new: Optional[Callable[[], None]] = None
+    on_messages: Optional[Callable[[list[dict], ImportSummary], None]] = None
     forward_parents: dict[str, str] = field(default_factory = dict)
 
 
@@ -723,7 +724,7 @@ def _import_session(
             summary.skipped += 1
             return False
     if not existing and transcript.on_new:
-        transcript.on_new(summary)
+        transcript.on_new()
     stored = studio_db.list_chat_messages(thread_id) if existing else []
     stored_mark = studio_db.get_external_import_mark(source.key, session_id) if existing else None
     if transcript.new_ids:
@@ -762,6 +763,8 @@ def _import_session(
         revision = transcript.revision,
     )
     if pending:
+        if transcript.on_messages:
+            transcript.on_messages(pending, summary)
         studio_db.sync_chat_messages(
             thread_id,
             pending,
@@ -839,7 +842,6 @@ def _import_project(
         project_id = project_id_for(source, project.slug)
         existing = studio_db.get_chat_project(project_id) or {}
     standalone = project.studio_db is not None and not project.sessions
-    # Chats leave tombstones when deleted; a project without any needs its own mark.
     mark = f"project:{project.slug}"
     marked = (
         project.studio_db is not None
@@ -847,7 +849,9 @@ def _import_project(
     )
     if standalone and marked and not existing and not revive:
         return
-    if project_id and (existing or standalone or not _all_filed(source, project)):
+    if project_id and not existing and not standalone and _all_filed(source, project):
+        project_id = None
+    if project_id and not (existing and project.studio_db is not None):
         prefix = f"{source.label} · " if source.prefix_projects else ""
         name = existing.get("name")
         if not name or (project.legacy_name and name == f"{prefix}{project.legacy_name}"):
@@ -863,8 +867,6 @@ def _import_project(
                 "updatedAt": existing.get("updatedAt") or now_ms,
             }
         )
-    else:
-        project_id = None
     before = (summary.new_chats, summary.messages)
     imported = 0
     changed = {}

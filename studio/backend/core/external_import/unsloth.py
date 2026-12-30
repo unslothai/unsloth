@@ -392,16 +392,24 @@ def copy_documents(
         studio_db.remap_chat_thread_document_ids(thread_id, copies)
 
 
-def _copy_chat_extras(
-    db: Path,
-    session_id: str,
-    thread_id: str,
-    scene: Optional[dict],
-    files: set[str],
-    summary: ImportSummary,
+def _copy_chat_files(
+    db: Path, session_id: str, thread_id: str, messages: list[dict], summary: ImportSummary
 ) -> None:
-    if scene:
-        _save_scene(db, thread_id, scene)
+    files = set()
+    for message in messages:
+        for part in message["content"] or []:
+            if not isinstance(part, dict) or part.get("type") != "tool-call":
+                continue
+            result = part.get("result")
+            if not isinstance(result, dict) or result.get("sessionId") != session_id:
+                continue
+            if isinstance(result.get("files"), list):
+                result["sessionId"] = thread_id
+                files.update(
+                    file["name"]
+                    for file in result["files"]
+                    if isinstance(file, dict) and isinstance(file.get("name"), str)
+                )
     if not files:
         return
     from core import library
@@ -410,9 +418,8 @@ def _copy_chat_extras(
     from core.inference.os_sandbox import TOOL_TEMP_DIRNAME
     from routes.inference import _sandbox_listing_names
 
-    # Never follow a source project folder, copy a whole environment, or overwrite a destination edit.
-    folder = db.parent.resolve() / contents.CHAT_FILES / tools._sandbox_name(session_id)
     try:
+        folder = db.parent.resolve() / contents.CHAT_FILES / tools._sandbox_name(session_id)
         if folder.resolve() != folder:
             raise OSError("Linked chat directory")
         names = set(_sandbox_listing_names(str(folder)))
@@ -434,15 +441,17 @@ def _copy_chat_extras(
             if target.parent.resolve() != target.parent:
                 raise OSError("Missing or linked file")
             target.parent.mkdir(parents = True, exist_ok = True)
-            with library._open_regular(str(folder / name)) as source, target.open("xb") as output:
+            with library._open_regular(str(folder / name)) as source:
                 try:
-                    shutil.copyfileobj(source, output)
+                    output = target.open("xb")
+                except FileExistsError:
+                    continue
+                try:
+                    with output:
+                        shutil.copyfileobj(source, output)
                 except OSError:
-                    output.close()
                     target.unlink(missing_ok = True)
                     raise
-        except FileExistsError:
-            continue
         except (OSError, RuntimeError, LookupError):
             summary.missing_documents.append(name)
 
@@ -459,7 +468,6 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         ).fetchall()
         scene = _scene(conn, session_id)
     messages = []
-    files = set()
     for row in rows:
         # A copy belongs to no run of this install, like a fork or a restored backup.
         data = dict(row)
@@ -471,19 +479,6 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
             data["content_json"], data["metadata_json"]
         )
         message = studio_db._chat_message_from_row(data)
-        for part in message["content"] or []:
-            if not isinstance(part, dict) or part.get("type") != "tool-call":
-                continue
-            result = part.get("result")
-            if not isinstance(result, dict) or result.get("sessionId") != session_id:
-                continue
-            if isinstance(result.get("files"), list):
-                result["sessionId"] = thread_id
-                files.update(
-                    file["name"]
-                    for file in result["files"]
-                    if isinstance(file, dict) and isinstance(file.get("name"), str)
-                )
         messages.append(
             {
                 **message,
@@ -504,7 +499,8 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         messages = messages,
         thread = _thread_fields(thread, tools_off = scene is not None),
         by_time = True,
-        on_new = partial(_copy_chat_extras, db, session_id, thread_id, scene, files),
+        on_new = partial(_save_scene, db, thread_id, scene) if scene else None,
+        on_messages = partial(_copy_chat_files, db, session_id, thread_id),
     )
 
 
