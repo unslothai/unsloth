@@ -3579,9 +3579,13 @@ def _footer_lines(segment: str, site_links: SiteLinks) -> Iterator[tuple[str, bo
 
 _MAX_MICRODATA_CHARS = 512_000
 _JSON_LD_TAG = re.compile(
-    r"<!--|</?template(?=[\s/>])|<(?P<raw>script|style|textarea)(?=[\s/>])[^>]{0,2000}>",
+    r"<!--|</?(?P<template>template)(?=[\s/>])"
+    r"|<(?P<raw>script|style|textarea)(?=[\s/>])[^>]{0,2000}>"
+    # An attribute can hold markup, such as srcdoc.
+    r"""|<[a-z][^<]*=\s*(?:"[^"<]*<|'[^'<]*<)""",
     re.IGNORECASE,
 )
+_TAG_END = re.compile(r"""=\s*(?:"[^"]*"|'[^']*')|(>)""")
 _JSON_LD_TYPE = re.compile(r"""\stype\s*=\s*["']?\s*application/ld\+json\b""", re.IGNORECASE)
 _RAW_END = {
     tag: re.compile(rf"</{tag}(?=[\s/>])", re.IGNORECASE) for tag in ("script", "style", "textarea")
@@ -3603,8 +3607,11 @@ def _json_ld(source_html: str) -> list:
             pos = source_html.find("-->", pos - 2) + 3
             if pos < 3:
                 break
-        elif not tag["raw"]:
+        elif tag["template"]:
             templates = max(0, templates + (-1 if tag[0][1] == "/" else 1))
+        elif not tag["raw"]:
+            ends = (end.end() for end in _TAG_END.finditer(source_html, tag.start()) if end[1])
+            pos = next(ends, len(source_html))
         else:
             end = _RAW_END[tag["raw"].lower()].search(source_html, pos)
             if end is None:
@@ -3779,7 +3786,9 @@ def _prices(spec, context):
         return
     if (tax := spec.get("valueAddedTaxIncluded")) is not None:
         context = {**context, "valueAddedTaxIncluded": _field(str(tax)).lower()}
-    listed = _term(spec.get("priceType")) in ("ListPrice", "StrikethroughPrice")
+    if kind := _term(spec.get("priceType")):
+        context = {**context, "priceType": kind}
+    listed = kind in ("ListPrice", "StrikethroughPrice")
     for key in ("price", "previousPrice", "lowPrice", "highPrice"):
         role = "previousPrice" if listed and key == "price" else key
         for raw in _items(spec.get(key)):

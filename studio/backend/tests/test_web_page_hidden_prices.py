@@ -414,6 +414,7 @@ def test_metadata_that_is_not_part_of_the_page_is_not_read():
     )
     out = _read(
         f"<!--{old}--><template>{old}</template><textarea>{old}</textarea>"
+        f"<iframe title='a>b' srcdoc='{old}'></iframe><i class=it's data-html = '{old}'>x</i>"
         + _json_ld(_product("Boots", 89))
     )
     assert re.findall('"product": "(.*?)"', out) == ["Boots"]
@@ -464,6 +465,7 @@ def test_a_price_specification_is_a_price_unless_it_has_conditions():
         "priceSpecification": [
             {**spec, "price": "18.00"},
             {**spec, "price": "15.00", "valueAddedTaxIncluded": False},
+            {**spec, "price": "20.00", "priceType": "https://schema.org/MSRP"},
             {**spec, "price": "25.00", "priceType": "https://schema.org/ListPrice"},
             {**spec, "price": "3.60", "referenceQuantity": {"value": "100", "unitCode": "GRM"}},
             {**spec, "price": "15.00", "validForMemberTier": {"name": "Gold"}},
@@ -474,11 +476,13 @@ def test_a_price_specification_is_a_price_unless_it_has_conditions():
     assert re.findall('"role": "(.*?)", "offer": "(.*?)"', out) == [
         ("price", "18.00 GBP"),
         ("price", "15.00 GBP"),
+        ("price", "20.00 GBP"),
         ("previousPrice", "25.00 GBP"),
     ]
     assert re.findall('"valueAddedTaxIncluded": "(.*?)", .*"offer": "(.*?)"', out) == [
         ("false", "15.00 GBP")
     ]
+    assert '"priceType": "MSRP", "role": "price", "offer": "20.00 GBP"' in out
 
 
 def test_a_quoted_metadata_record_is_whole(monkeypatch):
