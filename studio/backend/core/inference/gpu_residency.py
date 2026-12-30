@@ -138,8 +138,14 @@ def _weights_place(owner: str) -> str:
 
 
 def _unallocated_when_loaded_mib(owner: str, need: dict, gpu: int) -> int:
-    pending = _weights_place(owner) == "pending"
-    return int(need[gpu] if pending else getattr(need, "headroom_mib", 0))
+    if _weights_place(owner) == "pending":
+        return int(need[gpu])
+    headroom = int(getattr(need, "headroom_mib", 0))
+    if getattr(need, "streams", False) and _weights_place(owner) == "card":
+        # A Vulkan card with room keeps the denoiser, which this headroom counts as passing through.
+        from core.inference.sd_cpp_backend import _CARD_RESIDENT_ROOM_MIB
+        return min(headroom, _CARD_RESIDENT_ROOM_MIB)
+    return headroom
 
 
 def _weights_on_card_mib(owner: str, need: dict, gpu: int) -> int:
@@ -154,7 +160,9 @@ def _read_card_weights_mib(owner: str, need: dict, gpu: int) -> int:
         return 0
     weights = max(0, int(need[gpu]) - int(getattr(need, "headroom_mib", 0)))
     state = getattr(_media_engine(owner), "_state", None)
-    if "te=cpu" not in tuple(getattr(state, "offload_flags", None) or ()):
+    if getattr(need, "streams", False):
+        weights = int(need[gpu])
+    elif "te=cpu" not in tuple(getattr(state, "offload_flags", None) or ()):
         return max(0, weights - _streamed_encoder_mib(state, need))
     from core.inference.diffusion_memory import file_size_mib
 
@@ -1851,14 +1859,48 @@ def settle_unpriced_chat_beside_media(policy: str, *, allow_evict: bool = True) 
         _evict_or_refuse_locked(media, policy, allow_evict, current_account_id(), None)
 
 
-def forget_media_price(owner: str, cancel: Any = None) -> None:
+def _lock_unless_cancelled(cancel: Any) -> None:
     """Gives up on cancel: a lock-holding evictor awaits our drain."""
     while not arb._lock.acquire(timeout = 0.05):
         if cancel is not None and cancel.is_set():
             from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
             raise RuntimeError(DIFFUSION_CANCELLED_MSG)
+
+
+def forget_media_price(owner: str, cancel: Any = None) -> None:
+    _lock_unless_cancelled(cancel)
     try:
         arb._media_needs.pop(owner, None)
+    finally:
+        arb._lock.release()
+
+
+def unload_chat_for_picture(cancel: Any = None) -> bool:
+    """When they fit, without PyTorch: a picture ran out of memory beside an idle chat model, which makes room."""
+    from core.inference.load_policy import LoadPolicy, current_load_policy
+    from core.inference.torch_free import torch_absent
+    from state import active_generations
+    from utils.account_context import current_account_id
+
+    if (
+        not torch_absent()
+        or current_policy() != "fit"
+        or current_load_policy() is not LoadPolicy.ANY
+    ):
+        return False
+    _lock_unless_cancelled(cancel)
+    try:
+        arb._sync_from_view()
+        view = arb._view()
+        if arb.CHAT not in view or not _overlaps(view[arb.CHAT], view.get(arb.DIFFUSION)):
+            return False
+        if active_generations.count() or chat_load_in_flight():
+            return False
+        _evict_resident(arb.CHAT, current_account_id(), None, [])
+        return True
+    except Exception as exc:  # noqa: BLE001 - the picture's own error is the one to show
+        logger.warning("gpu_residency: could not unload the chat model for a picture: %s", exc)
+        return False
     finally:
         arb._lock.release()
 
@@ -1874,10 +1916,7 @@ def refuse_unless_fits(
     """Unloads no model; gives up on cancel: a lock-holding evictor awaits our drain."""
     from utils.account_context import current_account_id
 
-    while not arb._lock.acquire(timeout = 0.05):
-        if cancel is not None and cancel.is_set():
-            from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
-            raise RuntimeError(DIFFUSION_CANCELLED_MSG)
+    _lock_unless_cancelled(cancel)
     try:
         arb._sync_from_view()
         others = [name for name in arb._residents if name != owner]

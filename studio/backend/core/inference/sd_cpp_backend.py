@@ -3809,12 +3809,12 @@ def streamed_card_peak_mib(
     klass = host_device()
     if klass not in ("cuda", "vulkan") or off_torch_sd_cpp_device() is not None:
         return None
-    if klass == "vulkan" and (_vulkan_card_row(find_sd_cpp_binary()) or {"is_igpu": True}).get(
-        "is_igpu"
-    ):
+    binary = find_sd_server_binary() or find_sd_cpp_binary()
+    if klass == "vulkan" and (_vulkan_card_row(binary) or {"is_igpu": True}).get("is_igpu"):
         return None
+    description = sd_cpp_listed_device(binary)[1] if klass == "vulkan" else None
     if _memory_policy(memory_mode, True) == OFFLOAD_NONE or _offload_would_exhaust_host_ram(
-        files, klass, None, ordinal
+        files, klass, description, ordinal
     ):
         return None
     room = _streamed_room_mib(files)
@@ -6830,6 +6830,7 @@ class SdCppDiffusionBackend:
         device_respawned = False
         device_losses = 0
         vram_restarted = False
+        chat_unloaded = False
         hires_payload: Optional[dict] = None
         hires_staged: list[Path] = []
 
@@ -6945,6 +6946,12 @@ class SdCppDiffusionBackend:
                                 state, str(exc), cancel
                             )
                             vram_restarted = server is not None
+                        if server is None and not chat_unloaded:
+                            chat_unloaded = self._chat_made_room(str(exc), cancel)
+                            if chat_unloaded:
+                                state = replace(state, vram_budget = None)
+                                server = self._respawn_server(state, cancel)
+                                slower = False
                         if server is None:
                             raise _with_low_vram_budget_hint(state, exc)
                         old_server = state.server
@@ -7096,14 +7103,15 @@ class SdCppDiffusionBackend:
         """VK_ERROR_DEVICE_LOST needs a new device, which the running server never creates."""
         if not output_shows_vulkan_device_lost(error_text):
             return None
-        if state.server is None or cancel.is_set():
-            return None
-        if not self._begin_replacement(state):
-            return None
         logger.warning(
             "sd-server lost its Vulkan device; restarting it on the same build. Details: %s",
             error_text[:300],
         )
+        return self._respawn_server(state, cancel)
+
+    def _respawn_server(self, state: _SdState, cancel: threading.Event) -> Optional[SdCppServer]:
+        if state.server is None or cancel.is_set() or not self._begin_replacement(state):
+            return None
         state.server.stop()
         server = SdCppServer(state.server.binary)
         with self._lock:
@@ -7160,6 +7168,20 @@ class SdCppDiffusionBackend:
             extra_args = state.vram_budget_args(),
         )
         return started, offload
+
+    def _chat_made_room(self, error_text: str, cancel: threading.Event) -> bool:
+        if not _card_ran_out(error_text) or cancel.is_set():
+            return False
+        from core.inference.gpu_residency import unload_chat_for_picture
+
+        if not unload_chat_for_picture(cancel):
+            return False
+        logger.warning(
+            "The picture ran out of graphics memory beside a chat model; the chat model was unloaded and the picture "
+            "starts again. Details: %s",
+            error_text[:300],
+        )
+        return True
 
     def _ended_for_job(self, state: _SdState) -> bool:
         """Studio ended the server to stop a render: load stays, next request restarts it."""
@@ -7492,7 +7514,15 @@ class SdCppDiffusionBackend:
                                     self._state = in_ram
                             media_load_ids.forget_key("diffusion")
                             state = in_ram
-                            oneshot(offload = _offload_args(state))
+                            oneshot = functools.partial(oneshot, offload = _offload_args(state))
+                            try:
+                                oneshot()
+                            except RuntimeError as again:
+                                if not self._chat_made_room(str(again), cancel):
+                                    raise
+                                oneshot()
+                        elif self._chat_made_room(str(exc), cancel):
+                            oneshot()
                         elif not (
                             is_ggml_unsupported_op_abort(str(exc))
                             and "--clip-on-cpu" not in state.offload_flags
@@ -7933,6 +7963,9 @@ class _SdCppReplicaLane(SdCppDiffusionBackend):
         self, *_args: Any, **_kwargs: Any
     ) -> Optional[SdCppServer]:
         return None
+
+    def _chat_made_room(self, *_args: Any, **_kwargs: Any) -> bool:
+        return False
 
     def _restart_server_off_card(
         self, *_args: Any, **_kwargs: Any
