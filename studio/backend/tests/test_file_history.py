@@ -2715,7 +2715,6 @@ def test_a_change_is_compared_once_for_the_same_contents(chat, monkeypatch):
     _edit("a.txt", "two", "three")
     edits = [("u1", "a.txt")] * 2
     assert "+three" in _net(monkeypatch, *edits)["a.txt"]["diff"] and len(compared) == 2
-    # Undone outside the chat: seen although nothing was compared again.
     (workdir / "a.txt").write_text("one\n", encoding = "utf-8")
     assert _net(monkeypatch, *edits)["a.txt"]["status"] == "unchanged"
     # A file that was not there is not an empty one.
@@ -2737,7 +2736,6 @@ def test_kept_changes_stay_within_their_size(monkeypatch):
     assert 0 < sum(map(project_files._kept_bytes, kept.values())) <= 4000
     assert project_files._net_diffs_bytes == sum(map(project_files._kept_bytes, kept.values()))
     assert next(reversed(kept))[0] == "19.txt"
-    # One wide character makes Python hold the whole text at four bytes each.
     wide = ("\U0001f600\n" + "line\n" * 400).encode()
     project_files.kept_net_file_diff("wide.txt", None, wide)
     assert not kept and project_files._net_diffs_bytes == 0
