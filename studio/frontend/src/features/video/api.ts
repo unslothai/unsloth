@@ -26,6 +26,7 @@ export interface VideoResolvedControl {
 export interface VideoGenerationDefaults {
   steps: number;
   guidance: number;
+  from_lora?: boolean;
   num_frames: number;
   fps: number;
   fps_range?: [number, number] | null;
@@ -384,7 +385,7 @@ export async function loadVideoModel(body: VideoLoadRequest): Promise<VideoStatu
 export async function getVideoDownloadPlan(
   body: VideoLoadRequest,
 ): Promise<DiffusionDownloadPlan> {
-  return parseJson(
+  return parseLoadJson(
     await authFetch("/api/inference/video/download-plan", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
