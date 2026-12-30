@@ -52545,11 +52545,9 @@ def _count_response(
     prompt,
     *,
     passthrough = False,
-    reprocess_tokens = None,
+    reprocess = None,
 ):
-    content = {"input_tokens": int(total), "model": model}
-    if reprocess_tokens is not None:
-        content["reprocess_tokens"] = reprocess_tokens
+    content = {"input_tokens": int(total), "model": model, **(reprocess or {})}
     reserve = getattr(payload, "reserve_output_tokens", None)
     if reserve is not None:
         window = _positive_int_or_none(context_length)
@@ -52757,9 +52755,9 @@ def _reasoning_reprocess_tokens(
     tools,
     nudge,
     branch_states = None,
-) -> int:
+) -> dict:
     if llama_backend._prompt_cache_off():
-        return 0
+        return {"reprocess_tokens": 0}
     controls = ("enable_thinking", "reasoning_effort", "preserve_thinking")
     before = payload.model_copy(
         update = {name: getattr(payload.previous_reasoning, name) for name in controls}
@@ -52770,7 +52768,7 @@ def _reasoning_reprocess_tokens(
         request,
         next_turn = (),
         asked = None,
-    ) -> str:
+    ) -> tuple[str, Optional[bool]]:
         prompts: list[str] = []
         rendered, template_kwargs = _count_reasoning_inputs(
             llama_backend, request, messages, tools, asked
@@ -52786,13 +52784,13 @@ def _reasoning_reprocess_tokens(
             next_turn = next_turn,
             on_prompt = prompts.append,
         )
-        return prompts[0]
+        return prompts[0], (template_kwargs or {}).get("preserve_thinking")
 
     # The cache holds the trailing reply as generated, under settings chosen before it existed.
-    cached = render(before, asked = messages[:-1])
+    cached, preserved = render(before, asked = messages[:-1])
 
     def uncached_tokens(request) -> int:
-        prompt = render(request, ({"role": "user", "content": ""},))
+        prompt, _ = render(request, ({"role": "user", "content": ""},))
         rest = prompt[len(os.path.commonprefix([cached, prompt])) :]
         body = {"content": rest, "add_special": False}
         tokens = (llama_backend._llama_post_json("/tokenize", body) or {}).get("tokens")
@@ -52800,7 +52798,10 @@ def _reasoning_reprocess_tokens(
             raise RuntimeError("llama-server tokenizer failed")
         return len(tokens)
 
-    return max(0, uncached_tokens(payload) - uncached_tokens(before))
+    return {
+        "reprocess_tokens": max(0, uncached_tokens(payload) - uncached_tokens(before)),
+        "previous_preserve_thinking": preserved,
+    }
 
 
 @router.post("/chat/count_tokens", dependencies = [Depends(_refuse_ignored_alias_load_settings)])
@@ -53115,7 +53116,7 @@ async def chat_count_tokens(
             inventory,
             _count_states,
         )
-        reprocess_tokens = (
+        reprocess = (
             await asyncio.to_thread(
                 _reasoning_reprocess_tokens,
                 llama_backend,
@@ -53151,7 +53152,7 @@ async def chat_count_tokens(
         getattr(llama_backend, "context_length", None),
         prompt,
         passthrough = _takes_passthrough,
-        reprocess_tokens = reprocess_tokens,
+        reprocess = reprocess,
     )
 
 

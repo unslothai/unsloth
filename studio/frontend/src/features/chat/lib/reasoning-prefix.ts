@@ -47,7 +47,14 @@ export function reasoningChoice(
   };
 }
 
-/** An omitted switch was the server's choice: a cost from that switch alone means it chose the opposite. */
-export function preserveToRestore(from: ReasoningChoice, to: ReasoningChoice): boolean {
-  return from.preserve ?? (from.option === to.option ? !to.preserve : true);
+/** `ran` is the server's choice for a reply sent without the switch. Null leaves the switch unset. */
+export function preserveToRestore(
+  from: ReasoningChoice,
+  to: ReasoningChoice,
+  ran: boolean | null,
+): boolean | null {
+  if (from.preserve !== null) return from.preserve;
+  if (ran !== false) return true;
+  // With thinking off the switch always reads false, so it may never have been touched.
+  return to.preserve === null || to.option === "off" || to.option === "none" ? null : false;
 }

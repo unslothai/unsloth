@@ -44,7 +44,7 @@ export interface ComposerReasoning {
   setValue: (value: string) => void;
   enabled: boolean;
   setEnabled: (next: boolean) => void;
-  restore: (option: string, preserve: boolean) => void;
+  restore: (option: string, preserve: boolean | null) => void;
   supportsPreserve: boolean;
   supportsFast: boolean;
   codexFast: boolean;
@@ -233,14 +233,17 @@ export function useComposerReasoning(
     if (next) turnOn();
     else turnOff();
   };
-  const restore = (option: string, nextPreserve: boolean) => {
+  const restore = (option: string, nextPreserve: boolean | null) => {
     if (option === "off") {
       if (!lockedOn) turnOff();
       return;
     }
     turnOn(
       option === "on" ? undefined : (option as ReasoningEffort),
-      supportsPreserve && !isThinkingOffLevel(option) && nextPreserve !== preserve
+      supportsPreserve &&
+        !isThinkingOffLevel(option) &&
+        nextPreserve !== null &&
+        nextPreserve !== preserve
         ? nextPreserve
         : undefined,
     );

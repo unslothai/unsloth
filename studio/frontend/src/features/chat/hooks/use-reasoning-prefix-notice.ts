@@ -25,24 +25,27 @@ import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { modelReadsSamplingSeed } from "../types/runtime";
 import { currentContextUsageReasoningKey } from "../utils/refresh-context-usage";
 
+type Reprocess = { tokens: number; preserve: boolean | null };
+const NOTHING: Reprocess = { tokens: 0, preserve: null };
+
 async function countReprocessedTokens(
   messages: readonly ThreadMessage[],
   previous: ReasoningChoice["fields"],
   signal: AbortSignal,
-): Promise<number> {
+): Promise<Reprocess> {
   if (
     messagesContainImage(messages) ||
     hasUncountableChatAudio(messages, false) ||
     hasUncountableChatVideo(messages)
   ) {
-    return 0;
+    return NOTHING;
   }
   const { activeThreadId, params } = useChatRuntimeStore.getState();
   const threadId = activeThreadId ?? undefined;
   const reasoning = buildLocalTokenCountReasoning();
   const { rolling, ...history } = await buildLocalTokenCountHistory(messages, threadId);
   const extras = await buildLocalTokenCountExtras(threadId, history.messages, rolling);
-  if (signal.aborted) return 0;
+  if (signal.aborted) return NOTHING;
   const counted = await countChatInputTokens({
     model: params.checkpoint,
     ...history,
@@ -50,7 +53,11 @@ async function countReprocessedTokens(
     ...extras,
     previous_reasoning: previous,
   });
-  return counted.model === params.checkpoint ? (counted.reprocess_tokens ?? 0) : 0;
+  if (counted.model !== params.checkpoint) return NOTHING;
+  return {
+    tokens: counted.reprocess_tokens ?? 0,
+    preserve: counted.previous_preserve_thinking ?? null,
+  };
 }
 
 export function useReasoningPrefixNotice() {
@@ -93,12 +100,15 @@ export function useReasoningPrefixNotice() {
     // A stopped reply restored from the server names no variant.
     (stamp.ggufVariant ?? variant) === variant;
 
-  const [counted, setCounted] = useState<{
-    messages: readonly ThreadMessage[];
-    from: ReasoningChoice;
-    to: ReasoningChoice;
-    tokens: number;
-  } | null>(null);
+  const [counted, setCounted] = useState<
+    | (Reprocess & {
+        messages: readonly ThreadMessage[];
+        key: string | undefined;
+        from: ReasoningChoice;
+        to: ReasoningChoice;
+      })
+    | null
+  >(null);
   useEffect(() => {
     const from = changed && reasoningChoice(previousKey, style, defaultEffort);
     const to = changed && reasoningChoice(currentKey, style, defaultEffort);
@@ -109,9 +119,11 @@ export function useReasoningPrefixNotice() {
     const controller = new AbortController();
     const timer = setTimeout(() => {
       void countReprocessedTokens(messages, from.fields, controller.signal)
-        .catch(() => 0)
-        .then((tokens) => {
-          if (!controller.signal.aborted) setCounted({ messages, from, to, tokens });
+        .catch(() => NOTHING)
+        .then((result) => {
+          if (!controller.signal.aborted) {
+            setCounted({ ...result, messages, key: currentKey, from, to });
+          }
         });
     }, 150);
     return () => {
@@ -123,18 +135,19 @@ export function useReasoningPrefixNotice() {
   if (
     !changed ||
     counted?.messages !== messages ||
+    counted.key !== currentKey ||
     counted.tokens < REASONING_REPROCESS_NOTICE_TOKENS
   ) {
     return { changed, notice: null };
   }
-  const { from, to, tokens } = counted;
+  const { from, to, tokens, preserve } = counted;
   return {
     changed,
     notice: {
       from: from.option,
       to: to.option,
       tokens,
-      restore: () => picker.restore(from.option, preserveToRestore(from, to)),
+      restore: () => picker.restore(from.option, preserveToRestore(from, to, preserve)),
     },
   };
 }

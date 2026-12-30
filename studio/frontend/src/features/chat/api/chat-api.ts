@@ -585,6 +585,7 @@ export async function countChatInputTokens(payload: {
 export interface ChatCountTokensResponse {
   input_tokens: number;
   reprocess_tokens?: number;
+  previous_preserve_thinking?: boolean | null;
   model?: string;
   breakdown?: {
     system: number;
