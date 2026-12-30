@@ -607,8 +607,7 @@ def test_real_fx_graph_cache_key_changes_with_the_tag(monkeypatch):
     from torch._inductor import codecache
 
     assert "torch._inductor.codecache" in patches._POST_IMPORT
-    # Pickle looks for torch's constants in every loaded module and imports the package of the first that has them.
-    # The parts that a failed `import unsloth` left behind have no package.
+    # Pickle imports the package of the first loaded module with torch's constants; failed-import leftovers have none.
     for name in [n for n in sys.modules if n.startswith("unsloth.")]:
         if "unsloth" not in sys.modules:
             monkeypatch.delitem(sys.modules, name)

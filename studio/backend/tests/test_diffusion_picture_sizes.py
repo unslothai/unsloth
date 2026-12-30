@@ -345,7 +345,6 @@ def test_whole_pictures_follow_the_rule_and_the_cache_lists_no_uncompiled_size(
     )
     object.__setattr__(backend._state, "picture_sizes", bg.PictureSizes(net, job, LOG))
     if second_card:
-        # The real router, so a render may ask it for anything it has. The fake runtime's torch has no devices.
         with monkeypatch.context() as real:
             real.setattr(multigpu, "_torch", lambda: torch)
             router = multigpu.CfgParallelRouter(net, primary = "cpu", secondary = "cpu")

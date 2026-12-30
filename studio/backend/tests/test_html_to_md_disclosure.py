@@ -176,7 +176,6 @@ def test_unterminated_noscript_starts_stay_linear():
     button = f'<button aria-expanded="false" aria-controls="n">{label}</button>'
 
     def cost(starts):
-        """CPU time, so that a busy runner does not count; the collector would walk what other tests left."""
         best = float("inf")
         for _ in range(3):
             began = time.process_time()
@@ -187,7 +186,7 @@ def test_unterminated_noscript_starts_stay_linear():
     collects = gc.isenabled()
     gc.disable()
     try:
-        # Eight times the starts: 8 when linear, 64 when each start reads the rest of the page.
+        # 8x starts cost 8x if linear, 64x if quadratic; 24 splits them.
         assert cost(16000) < 24 * cost(2000)
     finally:
         if collects:
