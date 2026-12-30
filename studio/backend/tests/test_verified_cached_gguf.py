@@ -121,7 +121,6 @@ def _reload(backend, **settings):
 
 
 def _damage(path):
-    """Same size, one byte changed."""
     blob = path.resolve()
     blob.write_bytes(blob.read_bytes()[:-1] + b"\xff")
 

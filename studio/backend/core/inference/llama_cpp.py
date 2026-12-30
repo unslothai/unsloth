@@ -4205,7 +4205,6 @@ def _image_pixels_needed(
     if limits.get("image_max_pixels"):
         # Twice the limit: the server resizes once more, and small text blurs when sizes are close.
         return 2 * limits["image_max_pixels"]
-    # A build that logs no limits still obeys the launch flag.
     patch = _MERGED_PATCH_PX.get(projector)
     tokens = extra_args_image_max_tokens(launch_args, {}) if patch else None
     if tokens and tokens >= (extra_args_image_min_tokens(launch_args, {}) or 0):
@@ -6202,7 +6201,7 @@ def hf_gguf_load_in_flight(hf_repo: str) -> bool:
 def _cached_file_checksum(
     path: Path, snapshot: Path, repo: Optional[str], variant: Optional[str]
 ) -> Optional[str]:
-    """The SHA-256 the Hub gave a cached file: its blob's name, else (no symlinks) the download record."""
+    """The checksum the Hub gave a cached file: its blob's name, else (no symlinks) the download record."""
     from hub.utils.download_manifest import read_manifest
 
     target = path.resolve()
@@ -6223,7 +6222,6 @@ def _check_cached_files(
     variant: Optional[str],
     cancelled: Callable[[], bool],
 ) -> None:
-    """Raises DamagedModelFile for a Hub file that differs from its checksum; an unchanged file is read once."""
     from concurrent.futures import ThreadPoolExecutor
 
     from hub.utils.snapshot_reuse import (
