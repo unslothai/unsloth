@@ -6217,6 +6217,17 @@ class FastBaseModel:
                     "Unsloth: QLoRA and full finetuning all not selected. Switching to 16bit LoRA."
                 )
 
+        if full_finetuning and getattr(auto_config, "model_type", None) == "nemochonk":
+            from .nemochonk.convert import refuse_full_finetuning
+            refuse_full_finetuning(
+                model_name,
+                auto_config,
+                token = token,
+                revision = kwargs.get("revision"),
+                cache_dir = kwargs.get("cache_dir"),
+                local_files_only = local_files_only,
+            )
+
         bfloat16_mixed_precision = False
         if full_finetuning:
             os.environ["UNSLOTH_ENABLE_FULL_FINETUNING"] = "1"
@@ -7629,6 +7640,7 @@ class FastBaseModel:
             skip = _vllm_unmovable_embedding_modules(model, target_modules),
         )
         _raise_if_no_lora_targets_left(target_modules, _moved, target_parameters)
+        _tie = None
         # add_new_tokens rows stay frozen at their mean init otherwise, and on a padded vocab PEFT saves neither matrix, so reload drops them (#1343). Matches FastLanguageModel; skipped under vLLM, which cannot train them; trainable_token_indices trains only the rows it names instead.
         if (
             getattr(model, "_need_to_train_embeddings", False)
@@ -7644,24 +7656,10 @@ class FastBaseModel:
             and finetune_language_layers
             and getattr(model, "vllm_engine", None) is None
         ):
-            if modules_to_save is None:
-                modules_to_save = []
-            elif isinstance(modules_to_save, str):
-                modules_to_save = [modules_to_save]
-            else:
-                modules_to_save = list(modules_to_save)
-            _missing = [
-                m
-                for m in ("embed_tokens", "lm_head")
-                if m not in _embedding_leaves(modules_to_save)
-            ]
-            if _missing:
-                print(
-                    "Unsloth: You added new tokens but did not specify if you wanted to "
-                    "train the lm_head and embed_tokens.\nWe must turn it on for you."
-                )
-                modules_to_save.extend(_missing)
-        ensure_weight_tying = _effective_weight_tying(
+            modules_to_save, _tie = _modules_for_new_tokens(
+                model, modules_to_save, ensure_weight_tying
+            )
+        ensure_weight_tying = (_tie and ensure_weight_tying is None) or _effective_weight_tying(
             model,
             modules_to_save,
             ensure_weight_tying,
@@ -7682,7 +7680,11 @@ class FastBaseModel:
         refuse_training_host_tables(
             model, modules_to_save, target_modules, kwargs.get("trainable_token_indices")
         )
-        if any(str(m).split(".")[-1] == "embed_tokens" for m in (modules_to_save or ())):
+        _embedding_name = _own_embedding_names(model)[0] or "embed_tokens"
+        if any(
+            str(m).split(".")[-1] == "embed_tokens" or f".{_embedding_name}".endswith(f".{m}")
+            for m in (modules_to_save or ())
+        ):
             if restore_input_embedding(model):
                 print("Unsloth: Moved the offloaded input embedding back to the GPU to train it.")
 
@@ -8214,9 +8216,13 @@ class FastBaseModel:
             float32_mixed_precision = float32_mixed_precision,
             patch_modules_to_save = True,
         )
-        from .llama import _unfreeze_modules_to_save
+        from .llama import _match_promoted_copies, _unfreeze_modules_to_save
 
         _unfreeze_modules_to_save(model)
+        _embedding_name, _, _has_lm_head = _own_embedding_names(model)
+        if _embedding_name is not None and not _has_lm_head:
+            _match_promoted_copies(model, with_head = True)
+            _keep_embedding_output_dtype(model)
         freeze_peft_variant_weights(model)
         if full_finetuning:
             # prepare_model_for_training re-enabled every parameter, a kept wrapper's siblings too.

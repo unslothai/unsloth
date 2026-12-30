@@ -826,6 +826,7 @@ export const ko = {
     ask: "{tool}이(가) {host}에 연결하려고 합니다.",
     upload: "{tool}이(가) {host}에 {size}를 보냈으며 더 보내려고 합니다.",
     page: "모델이 {host}을(를) 열려고 합니다.",
+    pickSites: "이 메시지에서 허용:",
     allow: "이 채팅에서 허용",
     always: "항상 허용",
     deny: "거부",
@@ -2763,9 +2764,15 @@ export const ko = {
           "한도가 작을수록 메모리를 적게 사용합니다. 한도를 초과하는 녹음은 한도를 높이거나 ‘자동’을 선택해야 합니다. ‘음성’과 ‘받아쓰기’에서 사용하는 Qwen3-ASR에 적용됩니다.",
         sttContextTokens: "{count} 토큰",
         sttDeviceAuto: "GPU(사용 가능할 때)",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "CPU RAM",
-        sttDeviceAutoDescription:
-          "GPU가 있으면 GPU를, 없으면 CPU를 사용합니다.",
+        sttDeviceAutoDescription: "채팅 모델 옆에 여유가 있으면 GPU를, 없으면 CPU를 사용합니다.",
+        sttDeviceGpuDescription:
+          "항상 GPU를 사용합니다. 채팅 모델이 이미 GPU를 채우고 있으면 채팅이 훨씬 느려집니다.",
+        sttDeviceBesideChat:
+          "채팅 모델이 GPU 메모리를 사용 중이라 지금은 CPU에서 실행됩니다. 바꾸려면 GPU를 선택하세요.",
+        sttDeviceSlowOnCpu:
+          "이 모델은 CPU에서 느려서 녹음 길이의 몇 배가 걸릴 수 있습니다. 더 작은 모델이 훨씬 빠릅니다.",
         sttDeviceCpuDescription:
           "모델을 시스템 RAM에 유지합니다. 변환은 느리지만 GPU 메모리를 쓰지 않습니다.",
         sttModelSearchPlaceholder: "모델 검색",

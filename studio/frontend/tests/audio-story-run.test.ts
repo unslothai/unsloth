@@ -18,6 +18,7 @@ let joined: { lines: { clip_id: string; text: string }[]; title: string; kind: s
 let deleted: string[] = [];
 let greeted: string[] = [];
 let failing: (text: string) => string | null = () => null;
+let refusedWith: number | undefined;
 let joinFails: () => string | null = () => null;
 let hold: (text: string) => Promise<void> | null = () => null;
 let count = 0;
@@ -43,7 +44,7 @@ const load = () => loadWithStubs<typeof import("../src/features/audio/story/stor
         const id = `clip${++count}`;
         await hold(request.text);
         const problem = failing(request.text);
-        if (problem) throw new Error(problem);
+        if (problem) throw Object.assign(new Error(problem), { status: refusedWith });
         return { clips: [{ id, url: `/${id}` }] };
       },
       deleteAudioClip: async (id: string) => void deleted.push(id),
@@ -97,6 +98,7 @@ beforeEach(() => {
   deleted = [];
   greeted = [];
   failing = () => null;
+  refusedWith = undefined;
   joinFails = () => null;
   hold = () => null;
 });
@@ -178,6 +180,19 @@ test("another model stops the reading before it changes voice", async () => {
   readTheStory(job([line("a", "One."), line("b", "Two."), line("c", "Three.")]));
   await until("stopped");
   assert.deepEqual([asked.length, state().error, state().ready], [2, "Another model was loaded.", 2]);
+});
+
+test("a line refused for another model stops the reading at once, and it goes on from there", async () => {
+  failing = (text) => (text === "Two." ? "The audio model changed." : null);
+  refusedWith = 409;
+  const story = job([line("a", "One."), line("b", "Two."), line("c", "Three.")]);
+  readTheStory(story);
+  await until("stopped");
+  assert.deepEqual([asked.length, state().error, state().ready, state().failed], [2, "The audio model changed.", 1, {}]);
+  failing = () => null;
+  readTheStory(story);
+  await until("done");
+  assert.deepEqual(asked.map(({ text }) => text), ["One.", "Two.", "Two.", "Three."]);
 });
 
 test("makes way for another model once its line is read, and goes on from there", async () => {

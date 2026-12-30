@@ -2695,12 +2695,14 @@ def _moe_post_hook(module, args, output):
 # Uneven E is padded with zero experts the router never selects; inexact blocks keep the replicated path.
 _MOE_SHARD_ENV = "UNSLOTH_TP_MOE_SHARD"
 _EXPERT_CALL = ("hidden_states", "top_k_index", "top_k_weights")
-# gpt-oss uses router_indices / routing_weights, Mxfp4StackedExperts topk_idx / topk_weight.
+# gpt-oss: router_indices / routing_weights, Mxfp4StackedExperts: topk_idx / topk_weight, NemoChonk: x / weights.
 _EXPERT_CALL_ALIASES = {
     "router_indices": "top_k_index",
     "routing_weights": "top_k_weights",
     "topk_idx": "top_k_index",
     "topk_weight": "top_k_weights",
+    "x": "hidden_states",
+    "weights": "top_k_weights",
 }
 _EXPERT_DTYPES = (torch.float16, torch.bfloat16, torch.float32, torch.float64)
 # Frozen block-FP8 expert codes and e8m0 scale grids: sliced by expert, never computed on here.
@@ -7795,14 +7797,14 @@ def _cut_expert_stacks(
     size = None,
 ):
     """Cuts every stack of a block or none: one cut stack would leave it unshardable."""
+    if any(p is not None and p.is_meta for p in module._parameters.values()):
+        return 0, 0
     finalize = getattr(module, "finalize_packed", None)
     if experts_only and callable(finalize):
-        # no-op until the last raw tensor is set; the cut needs the packed stacks.
+        # Only once every raw tensor is set: PEFT nests the expert LoRAs in the order of the packed stacks.
         finalize()
     params = {n: p for n, p in module._parameters.items() if p is not None}
-    if not params or any(
-        p.is_meta or getattr(p, _EXPERT_PRELOAD, None) is not None for p in params.values()
-    ):
+    if not params or any(getattr(p, _EXPERT_PRELOAD, None) is not None for p in params.values()):
         return 0, 0
     # Tensor parallel cannot regather packed stacks: only expert parallel accepts them.
     if expert_shard_problem(block, tp, packed = experts_only) is not None:

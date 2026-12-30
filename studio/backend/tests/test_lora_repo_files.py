@@ -289,3 +289,11 @@ def test_every_h3_lora_lookup_of_a_load_says_the_task():
             if task is None or not (is_task(task) or getattr(task, "id", "") in names):
                 without.append(call.lineno)
     assert lookups >= 5 and not without, f"video.py lines without the task of the load: {without}"
+
+
+def test_the_menu_offers_no_lora_of_the_other_h3_model(monkeypatch):
+    own = dl.LoraCatalogEntry("mine", "Mine", "local", "safetensors", ("minimax-h3",))
+    monkeypatch.setattr(dl, "_scan_local", lambda: [own])
+    listed = lambda task: {e.id for e in dl.list_loras(family = "minimax-h3", task = task)}  # noqa: E731
+    assert len(listed(None)) == 3 and listed("fl2va") == listed(None)
+    assert listed("ref2va") == {"mine"}
