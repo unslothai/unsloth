@@ -39,6 +39,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 from pydantic import ConfigDict, Field, ValidationError, model_validator
 from starlette.datastructures import UploadFile
+from starlette.responses import StreamingResponse
 
 from auth.authentication import (
     authenticated_via_api_key,
@@ -46,7 +47,7 @@ from auth.authentication import (
     request_admitted_without_credential,
 )
 from core.inference import hub_replay
-from core.inference.model_ids import public_model_id
+from core.inference.model_ids import model_changed_msg, public_model_id
 from hub.dependencies import get_hf_token
 from hub.services.models import account_access
 from hub.services.models.account_access import media_link_account, media_link_target
@@ -317,6 +318,7 @@ async def video_download_plan(
             base_repo = request.base_repo,
             family_override = request.family_override,
             display_repo_id = request.display_repo_id,
+            **({"pinned_path": request.pinned_path} if request.pinned_path else {}),
             model_kind = kind,
             hf_token = request.hf_token,
             text_encoder_quant = request.text_encoder_quant,
@@ -335,6 +337,10 @@ async def video_download_plan(
 
             if not training and not is_h3_native(fam, kind):  # the native engine needs no diffusers
                 warm_media_imports_on_page_open(to_download = plan["total_bytes"])
+            from core.inference.diffusion_precision_offers import (
+                text_encoder_options_on_card,
+                transformer_refusal,
+            )
             from core.inference.diffusion_transformer_quant import plan_precision_options
 
             plan_target = None
@@ -347,6 +353,7 @@ async def video_download_plan(
                 except Exception:  # noqa: BLE001 -- no target, no probe verdicts
                     plan_target = None
 
+            plan_base = request.model_path if kind == "pipeline" else request.base_repo
             plan = {
                 **plan,
                 "precision_options": plan_precision_options(
@@ -359,6 +366,22 @@ async def video_download_plan(
                     # Video's native INT8 offload follows the memory request too; unknown here, so counted as possible.
                     offload = None,
                     modular = bool(getattr(fam, "modular_workflow", None)),
+                    refusal = lambda scheme: transformer_refusal(
+                        fam,
+                        scheme,
+                        model_kind = kind,
+                        base = plan_base,
+                        task = request.h3_task,
+                        target = plan_target,
+                    ),
+                ),
+                "text_encoder_options": await asyncio.to_thread(
+                    text_encoder_options_on_card,
+                    fam,
+                    gpu_ordinal,
+                    model_kind = kind,
+                    base = plan_base,
+                    target = plan_target,
                 ),
             }
         return DiffusionDownloadPlanResponse(**plan)
@@ -911,6 +934,7 @@ def _refuse_page_request_for(request: VideoGenerateRequest, fam, h3_task, engine
     )
     if request.first_frame:
         assert_first_frame_pipeline_available(fam)
+        _check_ltx25_switch_frame(fam, request.first_frame, request.width is None)
     validate_video_reference_conditioning(
         fam,
         h3_task,
@@ -1180,6 +1204,7 @@ async def _generate_with_connection(
         connect = _cloud_connect(account, request.generator),
         folder = storage_roots.workspace_root(),
         request_id = request.request_id,
+        continued_from = request.continued_from,
     )
     if request.request_id:
         from core.inference import video_gallery
@@ -1201,6 +1226,7 @@ async def generate_video(
     hf_token: Optional[str] = Depends(get_hf_token),
     *,
     http_request: Request = None,
+    expect_model: Annotated[Optional[str], Query(max_length = 1024)] = None,
 ):
     """Start a generation job and return at once (the begin_load pattern): a clip
     takes minutes, and secure mode's tunnel caps the origin response window near
@@ -1216,8 +1242,10 @@ async def generate_video(
     when it is not the resident one.
 
     ``generator`` names a saved connection's model instead: its provider makes the clip beside any
-    local render, and the same routes follow and stop it by its ``video_id``."""
-    from core.inference import hosted_video_jobs
+    local render, and the same routes follow and stop it by its ``video_id``.
+
+    ``expect_model`` (``model_ref`` of GET /video/status) refuses the clip when another model is loaded."""
+    from core.inference import hosted_video_jobs, video_gallery
 
     if request.generator:
         from auth.authentication import security
@@ -1243,24 +1271,58 @@ async def generate_video(
                 else uuid.uuid4().hex
             )
             return await _generate_with_connection(request, video_id)
-        return await _generate_here(request, current_subject, hf_token, uuid.uuid4().hex)
+        pinned = None
+        if expect_model is not None:
+            pinned = await asyncio.to_thread(_require_expected_video_model, expect_model)
+        video_id = uuid.uuid4().hex
+        video_gallery.note_continued(video_id, request.continued_from)
+        return await _generate_here(request, current_subject, hf_token, video_id, pinned)
 
     if request.request_id:
         return await _answered_once(request.request_id, start, hosted = bool(request.generator))
     return await start()
 
 
+def _model_ref(status: dict) -> str:
+    """One MiniMax-H3 repo holds a model for start and end pictures and one for references."""
+    from core.inference.remote_unsloth_images import model_id
+    return ":".join(filter(None, (model_id(status), status.get("h3_task"))))
+
+
+def _require_expected_video_model(expect_model: str) -> Optional[tuple]:
+    """The checked model, for the start or the queue to pin; None when nothing is loaded."""
+    backend = _video_backend()
+    snapshot, state = backend.generation_snapshot()
+    status = backend.status()
+    # While another model loads nothing is resident, and the clip would wait for that one.
+    changed = (
+        _model_ref(status) != expect_model if status.get("loaded") else backend.loading_repo_ids()
+    )
+    if changed:
+        raise HTTPException(status_code = 409, detail = model_changed_msg("video"))
+    return _resident_identity(snapshot, state) if state is not None else None
+
+
 async def _generate_here(
-    request: VideoGenerateRequest, current_subject: str, hf_token: Optional[str], video_id: str
+    request: VideoGenerateRequest,
+    current_subject: str,
+    hf_token: Optional[str],
+    video_id: str,
+    pinned_model: Optional[tuple] = None,
 ) -> VideoGenerateResponse:
     arrival = next(_arrivals)
     started, _ = await _start_now(
-        lambda: _start_page_video(request, current_subject, hf_token, video_id), arrival
+        lambda: _start_page_video(
+            request, current_subject, hf_token, video_id, pinned_model = pinned_model
+        ),
+        arrival,
     )
     if started:
         return VideoGenerateResponse(video_id = video_id)
     try:
-        return await _queue_page_video(request, current_subject, hf_token, video_id, arrival)
+        return await _queue_page_video(
+            request, current_subject, hf_token, video_id, arrival, pinned_model
+        )
     finally:
         _end_admission(arrival)
 
@@ -1271,6 +1333,7 @@ async def _queue_page_video(
     hf_token: Optional[str],
     video_id: str,
     arrival: int,
+    pinned_model: Optional[tuple] = None,
 ) -> VideoGenerateResponse:
     display = await asyncio.to_thread(_page_queue_display, request)
     entry = _QueuedVideo(
@@ -1294,7 +1357,7 @@ async def _queue_page_video(
         batch_guidance = display.batch_guidance,
         batch_fps = display.batch_fps,
         arrival = arrival,
-        pinned_model = display.pinned_model,
+        pinned_model = pinned_model or display.pinned_model,
         batch_shifts = display.batch_shifts,
         payload_bytes = _payload_bytes(request.model_dump()),
     )
@@ -1398,7 +1461,6 @@ async def _start_page_video(
         kind = resolve_video_model_kind(pick.gguf_filename, pick.model_kind)
         engine = "sd_cpp" if is_h3_native(fam, kind) else None
         _refuse_page_request_for(request, fam, expected_partition(pick), engine)
-        _check_ltx25_switch_frame(fam, request.first_frame, request.width is None)
 
     # Before the backend is resolved: the requested model may be the one this brings up.
     try:
@@ -1718,7 +1780,12 @@ async def video_status(
     if status_dict.get("loaded") and status_dict.get("resident_mib") is None:
         from core.inference.gpu_residency import media_owner_held_mib
         status_dict = {**status_dict, "resident_mib": media_owner_held_mib("video")}
-    status_dict = {**status_dict, "load_id": load_id, "resident_load_id": resident_load_id}
+    status_dict = {
+        **status_dict,
+        "load_id": load_id,
+        "resident_load_id": resident_load_id,
+        "model_ref": _model_ref(status_dict) if status_dict.get("loaded") else None,
+    }
     # This route answers after the resolving request ended, so there is no handle to restore.
     return redact_host_paths(VideoStatusResponse(**status_dict), via_api_key = via_api_key)
 
@@ -2063,6 +2130,85 @@ async def read_video_settings(
     return VideoFileSettings(settings = settings, source = source)
 
 
+class VideoJoinRequest(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    clip_ids: list[Annotated[str, Field(pattern = r"^[A-Za-z0-9_-]{1,128}$")]] = Field(
+        ..., min_length = 1, max_length = 200, description = "Saved clips in the order they play"
+    )
+    with_previous: bool = Field(
+        False,
+        description = "Put the clips that the first one was continued from in front of it",
+    )
+    check: bool = Field(
+        False, description = "Only say what the joined clip would be; nothing is written"
+    )
+    progress: bool = Field(
+        False,
+        description = "Answer with one JSON object per line: progress from 0 to 1, then the video or "
+        "an error. Closing the connection stops the join.",
+    )
+
+
+@router.post("/video/gallery/join")
+async def join_gallery_videos(
+    body: VideoJoinRequest, current_subject: str = Depends(get_current_subject)
+):
+    """One new clip from many, in order; the parts stay. Clips that differ are fitted to the first."""
+    try:
+        from core.inference import video_join
+        await asyncio.to_thread(__import__, "av")
+    except ImportError:
+        raise HTTPException(
+            status_code = 501, detail = "Joining clips needs the 'av' package (PyAV)."
+        ) from None
+
+    def _clips() -> list:
+        ids = body.clip_ids
+        return video_join.read_clips(
+            [*video_join.chain(ids[0]), *ids[1:]] if body.with_previous else ids
+        )
+
+    try:
+        clips = await asyncio.to_thread(_clips)
+        if body.check:
+            return await asyncio.to_thread(video_join.plan, clips)
+        if not body.progress:
+            return GalleryVideo(**await asyncio.to_thread(video_join.join, clips))
+    except video_join.JoinError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from None
+
+    stop, done = threading.Event(), [0.0]
+    # Started here: the answer's body runs after this request's account is gone.
+    task = asyncio.create_task(
+        asyncio.to_thread(
+            video_join.join, clips, lambda part: done.__setitem__(0, part), stop.is_set
+        )
+    )
+
+    # A stopped join ends with an error that nobody reads.
+    task.add_done_callback(lambda ended: ended.cancelled() or ended.exception())
+
+    async def _lines():
+        try:
+            while not task.done():
+                yield json.dumps({"progress": round(done[0], 3)}) + "\n"
+                await asyncio.wait({task}, timeout = 0.5)
+            record = GalleryVideo(**task.result())
+            yield json.dumps({"video": jsonable_encoder(record)}) + "\n"
+        except video_join.JoinError as exc:
+            yield json.dumps({"error": str(exc)}) + "\n"
+        except Exception as exc:  # noqa: BLE001 -- the answer has begun, so no status is left
+            logger.error("video_gallery.join_failed: %s", exc)
+            yield json.dumps({"error": "The clips could not be joined."}) + "\n"
+        finally:
+            stop.set()
+
+    return StreamingResponse(
+        _lines(), media_type = "application/x-ndjson", headers = {"X-Accel-Buffering": "no"}
+    )
+
+
 def _forget_terminal_video(video_id: Optional[str]) -> None:
     """Stops a reload showing a card for a deleted file; best-effort."""
     from core.inference import hosted_video_jobs
@@ -2144,16 +2290,22 @@ async def update_gallery_video_flags(
 
 
 @router.delete("/video/gallery/{video_id}")
-async def delete_gallery_video(video_id: str, current_subject: str = Depends(get_current_subject)):
+async def delete_gallery_video(
+    video_id: str,
+    current_subject: str = Depends(get_current_subject),
+    archived_only: bool = False,
+):
     from core.inference import video_gallery
+    from routes.gallery_delete import delete_gallery_item
 
-    deleted = await asyncio.to_thread(video_gallery.delete, video_id)
-    if not deleted:
-        raise HTTPException(status_code = 404, detail = "Video not found.")
-    _forget_terminal_video(video_id)
-    if not await asyncio.to_thread(_forget_openai_job, video_id):
-        raise HTTPException(status_code = 500, detail = "Could not delete the video job.")
-    return {"deleted": True}
+    deleted = await asyncio.to_thread(
+        delete_gallery_item, video_gallery, video_id, archived_only, "Video not found."
+    )
+    if deleted:
+        _forget_terminal_video(video_id)
+        if not await asyncio.to_thread(_forget_openai_job, video_id):
+            raise HTTPException(status_code = 500, detail = "Could not delete the video job.")
+    return {"deleted": deleted}
 
 
 @router.delete("/video/gallery")
@@ -3269,6 +3421,8 @@ async def _start_openai_video(
                 generate_kwargs["decoded_reference_images"] = inputs.decoded_images
             if expected_state is not None:
                 generate_kwargs["expected_state"] = expected_state
+            # Read before the start: a clip can finish before the start call returns.
+            started_at = int(_time.time())
             resolved = await asyncio.to_thread(
                 _begin_video_generate, backend, queued_account, generate_kwargs
             )
@@ -3317,7 +3471,7 @@ async def _start_openai_video(
         seconds_text = body.seconds or "auto"
     job = _VideoJob(
         id = video_id,
-        created_at = created_at if created_at is not None else int(_time.time()),
+        created_at = created_at if created_at is not None else started_at,
         prompt = body.prompt,
         model = public_model_id(
             str(reserved.get("model") or status.get("repo_id") or body.model or "video")

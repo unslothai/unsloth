@@ -546,6 +546,11 @@ def _quants_from_state(
 
 def _variant_dependency_key(repo_id: str, filename: str) -> Optional[str]:
     try:
+        from core.inference.video_gguf_default import _h3_task_of
+
+        if _h3_task_of(filename):
+            from core.inference.video_minimax_h3 import h3_text_encoder_filename
+            return f"minimax-h3:{h3_text_encoder_filename(filename)}"
         from core.inference.diffusion_families import (
             detect_family_for_pick,
             sd_cpp_text_encoders_for,
@@ -2225,6 +2230,16 @@ def _in_active_cache(repo_id: str, local_path: str) -> bool:
     )
 
 
+def _mark_task_defaults(repo_id: str, variants) -> None:
+    from core.inference.video_gguf_default import h3_default_file
+
+    names = [v.filename for v in variants]
+    ready = [v.filename for v in variants if v.downloaded and not v.partial]
+    picks = {h3_default_file(names, task, repo_id, ready) for task in ("fl2va", "ref2va")}
+    for v in variants:
+        v.task_default = v.filename in picks
+
+
 async def get_gguf_variants_answer(
     repo_id: str,
     prefer_local_cache: bool = False,
@@ -2267,7 +2282,15 @@ async def get_gguf_variants_answer(
     )
 
 
-async def _listed_variants_answer(
+async def _listed_variants_answer(repo_id: str, *request) -> VariantsAnswer:
+    answer = await _scanned_variants_answer(repo_id, *request)
+    rows = answer.response.variants
+    if any("minimax_h3_" in str(v.filename).lower() for v in rows):
+        await listing_thread(True, _mark_task_defaults, repo_id, rows)
+    return answer
+
+
+async def _scanned_variants_answer(
     repo_id: str,
     prefer_local_cache: bool = False,
     offline: bool = False,

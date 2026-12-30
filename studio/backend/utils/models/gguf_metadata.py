@@ -497,7 +497,9 @@ def iter_gguf_kv(f, kv_count: int) -> Iterator[Tuple[str, int]]:
             raise ValueError(f"cannot skip GGUF value type {vtype}")
 
 
-def iter_gguf_tensors(f, tensor_count: int) -> Iterator[Tuple[bytes, Tuple[int, ...], int]]:
+def iter_gguf_tensor_offsets(
+    f, tensor_count: int
+) -> Iterator[Tuple[bytes, Tuple[int, ...], int, int]]:
     if tensor_count > _MAX_COUNT:
         raise ValueError(f"GGUF with {tensor_count} tensors")
     for _ in range(tensor_count):
@@ -505,8 +507,13 @@ def iter_gguf_tensors(f, tensor_count: int) -> Iterator[Tuple[bytes, Tuple[int, 
         (n_dims,) = _unpack(f, "<I")
         if n_dims > 16:
             raise ValueError(f"GGUF tensor with {n_dims} dimensions")
-        *dims, ggml_type, _offset = _unpack(f, f"<{n_dims}QIQ")
-        yield name, tuple(dims), ggml_type
+        *dims, ggml_type, offset = _unpack(f, f"<{n_dims}QIQ")
+        yield name, tuple(dims), ggml_type, offset
+
+
+def iter_gguf_tensors(f, tensor_count: int) -> Iterator[Tuple[bytes, Tuple[int, ...], int]]:
+    for name, dims, ggml_type, _offset in iter_gguf_tensor_offsets(f, tensor_count):
+        yield name, dims, ggml_type
 
 
 def _parse_gguf_has_tensor(path: str, matches: Callable[[bytes], bool]) -> Optional[bool]:

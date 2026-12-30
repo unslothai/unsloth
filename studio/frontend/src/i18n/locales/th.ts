@@ -168,7 +168,7 @@ export const th = {
     sizeUnknown: "ไม่สามารถตรวจสอบการดาวน์โหลดได้ ตรวจสอบการเชื่อมต่อแล้วเปิดอีกครั้ง",
     downloaded: "ดาวน์โหลดแล้ว",
     fits: "เหมาะกับคอมพิวเตอร์เครื่องนี้",
-    fitsWithMemory: "ทำงานที่นี่ได้ โดยใช้หน่วยความจำระบบด้วย",
+    fitsWithMemory: "ใช้ได้ แต่ช้ากว่าเล็กน้อย",
     download: "ดาวน์โหลด",
     load: "โหลด",
     downloading: "กำลังดาวน์โหลด {model}",
@@ -862,6 +862,7 @@ export const th = {
     ask: "{tool} ต้องการเชื่อมต่อกับ {host}",
     upload: "{tool} ส่ง {size} ไปยัง {host} แล้ว และต้องการส่งเพิ่ม",
     page: "โมเดลต้องการเปิด {host}",
+    pickSites: "อนุญาตสำหรับข้อความนี้:",
     allow: "อนุญาตในแชตนี้",
     always: "อนุญาตเสมอ",
     deny: "ปฏิเสธ",
@@ -1192,6 +1193,10 @@ export const th = {
     title: "โมเดลทำงานช้าลง",
     description:
       "โปรแกรมอื่นกำลังใช้หน่วยความจำของการ์ดจอ ปิดโปรแกรมนั้นเพื่อให้กลับมาเร็วเต็มที่",
+    ownDescription:
+      "โมเดลอื่นของ Unsloth เช่น โมเดลเสียง กำลังใช้หน่วยความจำของการ์ดจอ ให้นำโมเดลนั้นออกจากหน่วยความจำหรือรันบน CPU แล้วโหลดโมเดลแชตใหม่อีกครั้ง",
+    reloadDescription:
+      "หน่วยความจำของการ์ดจอว่างแล้ว แต่บางส่วนของโมเดลยังอยู่ใน RAM ของระบบ โหลดโมเดลใหม่อีกครั้งเพื่อให้กลับมาเร็วเต็มที่",
   },
   chatMenu: {
     more: "ตัวเลือกแชท",
@@ -1447,6 +1452,8 @@ export const th = {
       translate: "แปลภาษา",
       characters: "ตัวละคร",
       monitor: "มอนิเตอร์",
+      usage: "การใช้งาน",
+      usageDetails: "ดูรายละเอียดการใช้งาน",
       assistants: "ผู้ช่วย",
       imagesDescription: "สร้างรูปภาพ",
       videoDescription: "สร้างวิดีโอ",
@@ -2378,6 +2385,10 @@ export const th = {
           label: "ค้นหาแชท",
           description: "เปิดหน้าต่างค้นหาแชท",
         },
+        openAudioTools: {
+          label: "เครื่องมือเสียง",
+          description: "เปิดรายการเครื่องมือเสียงทั้งหมด",
+        },
         openMcpServers: {
           label: "เซิร์ฟเวอร์ MCP",
           description: "กำหนดค่าเซิร์ฟเวอร์ MCP สำหรับแชทนี้",
@@ -2859,8 +2870,16 @@ export const th = {
           "ขีดจำกัดที่เล็กลงจะใช้หน่วยความจำน้อยลง การบันทึกที่ใส่ไม่พอต้องใช้ขีดจำกัดที่สูงขึ้นหรืออัตโนมัติ ใช้กับ Qwen3-ASR ในเสียงพูดและถอดเสียง",
         sttContextTokens: "{count} โทเค็น",
         sttDeviceAuto: "GPU เมื่อพร้อมใช้งาน",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "RAM ของ CPU",
-        sttDeviceAutoDescription: "ใช้ GPU เมื่อมี หากไม่มีให้ใช้ CPU",
+        sttDeviceAutoDescription:
+          "ใช้ GPU เมื่อมีที่ว่างเหลือจากโมเดลแชต หากไม่มีให้ใช้ CPU",
+        sttDeviceGpuDescription:
+          "ใช้ GPU เสมอ หากโมเดลแชตใช้หน่วยความจำจนเต็มแล้ว แชตจะช้าลงมาก",
+        sttDeviceBesideChat:
+          "ตอนนี้ทำงานบน CPU เพราะโมเดลแชตใช้หน่วยความจำ GPU อยู่ เลือก GPU เพื่อเปลี่ยน",
+        sttDeviceSlowOnCpu:
+          "โมเดลนี้ทำงานช้าบน CPU และอาจใช้เวลานานกว่าความยาวของเสียงหลายเท่า โมเดลที่เล็กกว่าเร็วกว่ามาก",
         sttDeviceCpuDescription:
           "เก็บโมเดลไว้ใน RAM ของระบบ การถอดเสียงจะช้ากว่า แต่ไม่ใช้หน่วยความจำ GPU",
         sttModelSearchPlaceholder: "ค้นหาโมเดลใดก็ได้บน HF",
@@ -3272,6 +3291,7 @@ export const th = {
         datasetsDescription: "เตรียม Datasets และไลบรารีที่จำเป็นสำหรับการแสดงตัวอย่างและการประมวลผล",
         mediaLabel: "โมเดลรูปภาพและวิดีโอ",
         mediaDescription: "เตรียม Diffusers และไลบรารีที่โมเดลใช้ร่วมกัน",
+        mediaAutomatic: "เปิดโดยอัตโนมัติเนื่องจากมีการโหลดโมเดลรูปภาพหรือวิดีโอในช่วง 14 วันที่ผ่านมา",
         advanced: "ขั้นสูง",
         quantizationLabel: "การตรวจสอบเบื้องต้นสำหรับการควอนไทซ์รูปภาพ",
         quantizationDescription: "ตรวจสอบการรองรับก่อนโหลดโมเดลรูปภาพที่ผ่านการควอนไทซ์เป็นครั้งแรก อาจเพิ่มการใช้ RAM ชั่วครู่",
@@ -3671,15 +3691,18 @@ export const th = {
         descriptionCpu:
           "การติดตั้งแบบเบา (GGUF) ไม่พบ GPU ที่รองรับ การติดตั้งแบบเต็มจึงเพิ่มการเทรนบน CPU",
         action: "อัปเกรดเป็นการติดตั้งแบบเต็ม",
-        confirmTitle: "อัปเกรดเป็นการติดตั้งแบบเต็มหรือไม่",
+        confirmTitle: "ต้องติดตั้ง PyTorch",
         confirmDescription:
-          "การติดตั้งแบบเบานี้รันโมเดล GGUF การติดตั้งแบบเต็มจะเพิ่ม PyTorch สำหรับ GPU ของเครื่องนี้ ซึ่งเปิดใช้การเทรน การส่งออก วิดีโอ โมเดล safetensors และฟีเจอร์การสร้างรูปภาพเพิ่มเติม โดยจะดาวน์โหลดหลายกิกะไบต์ (ใช้พื้นที่ดิสก์อย่างน้อย 5 GB) และรีสตาร์ทเซิร์ฟเวอร์ แชท โมเดล และการตั้งค่าจะยังคงอยู่ ขั้นตอนนี้อาจใช้เวลาหลายนาที",
-        confirmDescriptionMlx:
-          "การติดตั้งแบบเบานี้รันโมเดล GGUF/MLX การติดตั้งแบบเต็มจะเพิ่ม PyTorch สำหรับ GPU ของเครื่องนี้ ซึ่งเปิดใช้การเทรน การส่งออก วิดีโอ โมเดล safetensors และฟีเจอร์การสร้างรูปภาพเพิ่มเติม โดยจะดาวน์โหลดหลายกิกะไบต์ (ใช้พื้นที่ดิสก์อย่างน้อย 5 GB) และรีสตาร์ทเซิร์ฟเวอร์ แชท โมเดล และการตั้งค่าจะยังคงอยู่ ขั้นตอนนี้อาจใช้เวลาหลายนาที",
+          "การฝึก การส่งออก วิดีโอ และการสร้างภาพแบบเร็วต้องใช้ PyTorch ซึ่งต้องใช้พื้นที่ดิสก์ 5 GB",
         confirmDescriptionCpu:
-          "การติดตั้งแบบเบานี้รันโมเดล GGUF ไม่พบ GPU ที่รองรับในเครื่องนี้ การติดตั้งแบบเต็มจึงเพิ่ม PyTorch สำหรับ CPU ซึ่งเปิดใช้การเทรนบน CPU การเทรนบน CPU ช้ากว่าบน GPU มาก ต้องใช้พื้นที่ดิสก์อย่างน้อย 5 GB และจะรีสตาร์ทเซิร์ฟเวอร์ แชท โมเดล และการตั้งค่าจะยังคงอยู่ อาจใช้เวลาหลายนาที",
+          "การฝึกบน CPU ของคอมพิวเตอร์เครื่องนี้ต้องใช้ PyTorch ซึ่งต้องใช้พื้นที่ดิสก์ 5 GB และช้ากว่าบนการ์ดจอมาก",
         runCommand: "ปิด Unsloth แล้วรันคำสั่งนี้บนคอมพิวเตอร์ที่ติดตั้งไว้:",
-        confirmAction: "อัปเกรด",
+        modelTitle: "โมเดลนี้ต้องใช้ PyTorch",
+        modelDescription:
+          "PyTorch ใช้พื้นที่ดิสก์ 5 GB ส่วนเวอร์ชัน GGUF ทำงานได้โดยไม่ต้องใช้",
+        modelDescriptionNoGguf: "PyTorch ใช้พื้นที่ดิสก์ 5 GB โมเดลนี้ไม่มีเวอร์ชัน GGUF",
+        useGguf: "ใช้ GGUF",
+        installPyTorch: "ติดตั้ง PyTorch",
         keywords:
           "ติดตั้งแบบเต็ม อัปเกรด ประเภทการติดตั้ง แชทเท่านั้น เทรน ปรับแต่งโมเดล ส่งออก วิดีโอ สร้างรูปภาพ full install upgrade install type chat only gguf add training train training fine-tune pytorch torch export video image generation safetensors",
       },
@@ -4119,6 +4142,15 @@ export const th = {
       monitorWindowOff: "ปิด",
       monitorRefresh: "อัตรารีเฟรช",
       monitorRefreshDescription: "อัตราที่ช้ากว่าจะใช้ CPU และเครือข่ายน้อยลงเมื่อเชื่อมต่อจากระยะไกล",
+      monitorHistoryShort: "บันทึกประวัติ",
+      monitorHistory: "บันทึกประวัติในเบื้องหลัง",
+      monitorHistoryDescription: "อ่านค่าทุก {seconds} วินาทีขณะที่ Unsloth ทำงาน แม้ไม่ได้เปิดจอมอนิเตอร์ และเก็บไว้ {days} วัน ใช้ CPU เล็กน้อย และอาจทำให้ GPU ของแล็ปท็อปบางรุ่นไม่เข้าสู่โหมดสลีป",
+      monitorHistorySaved: "ประวัติที่บันทึกไว้",
+      monitorHistorySavedDescription: "{size} ตั้งแต่ {date}",
+      monitorHistoryClear: "ล้าง",
+      monitorHistoryClearTitle: "ล้างประวัติที่บันทึกไว้หรือไม่",
+      monitorHistoryClearDescription: "ค่าที่บันทึกไว้ทั้งหมดจะถูกลบ และไม่สามารถย้อนกลับได้",
+      monitorHistoryError: "อัปเดตประวัติมอนิเตอร์ไม่สำเร็จ",
       monitorWindowUnit: "นาที",
       showFloatingWindow: "แสดงหน้าต่างลอย",
       showFloatingWindowDescription:
@@ -4182,6 +4214,8 @@ export const th = {
         title: "อุปกรณ์ GPU",
         memory: "หน่วยความจำ GPU",
         sharedWithSystemRam: "ใช้ร่วมกับ RAM ของระบบ",
+        noGgufKernels:
+          "โมเดล GGUF ไม่ใช้การ์ดนี้ เพราะเอนจิน llama.cpp ที่ติดตั้งไว้ไม่มีโค้ดสำหรับการ์ดนี้",
         estimatedAvailable: "พร้อมใช้งานโดยประมาณ: {value}",
         alsoSystemRam: "ยืม RAM ของระบบเพิ่มได้สูงสุด {value}",
         llamaCppBuild: "Unsloth optimized llama.cpp รุ่น {backend}",
@@ -7637,6 +7671,7 @@ export const th = {
     selectItem: "เลือก {name}",
     selection: {
       startChat: "เริ่มแชท",
+      joinClips: "รวมคลิป",
       move: "ย้าย",
       selectAll: "เลือกทั้งหมด",
       countOfTotal: "เลือกแล้ว {count} จาก {total}",
@@ -7648,6 +7683,7 @@ export const th = {
       chatWithModel: "แชทกับโมเดลนี้",
       editImage: "แก้ไขรูปภาพ",
       makeVideo: "สร้างวิดีโอ",
+      joinBefore: "รวมกับคลิปก่อนหน้า",
       addToFavorites: "เพิ่มในรายการโปรด",
       regenerateTitle: "สร้างชื่อใหม่",
       removeFromFavorites: "นำออกจากรายการโปรด",
@@ -8164,6 +8200,11 @@ export const th = {
     notOnModelScopeBody: "{model} ไม่มีใน ModelScope จึงไม่สามารถตรวจสอบความปลอดภัยและโหลดจากแหล่งนั้นได้ เปลี่ยนแหล่งโมเดลเป็น Hugging Face ในการตั้งค่าเพื่อใช้งาน",
     checksFailedTitle: "ไม่สามารถตรวจสอบความปลอดภัยได้",
     checksFailedBody: "อ่าน {model} จาก {source} ไม่ได้ จึงตรวจสอบความปลอดภัยไม่เสร็จและไม่สามารถโหลดได้ โปรดตรวจสอบการเชื่อมต่อและโทเค็น แล้วลองอีกครั้ง {note}",
+    ggufTitle: "ไฟล์โมเดลนี้ถูกทำเครื่องหมายเตือน",
+    ggufBlockedTitle: "บล็อกไฟล์โมเดลแล้ว",
+    ggufBody: "{model} มีบางอย่างที่ไฟล์โมเดลปกติไม่มี {note}",
+    ggufBlockedNote: "อาจทำให้โมเดลให้คำสั่งที่ดาวน์โหลดหรือเปิดโปรแกรมอันตราย จึงโหลดไม่ได้ หากต้องการใช้โมเดลนี้ ให้ตั้งเทมเพลตแชทของคุณเอง",
+    loadAnyway: "โหลดต่อไป",
     enableAndContinue: "เปิดใช้และดำเนินการต่อ",
   },
   tour: {
@@ -8652,6 +8693,8 @@ export const th = {
       queueStoppedDescription: "ขั้นตอนเปรียบเทียบล้มเหลว จึงไม่ได้ส่งพรอมต์ที่เหลือ",
       queueProgress: "พรอมต์ {current} / {total}",
       queuePausedDescription: "ส่งพรอมต์ถัดไปไม่ได้ ดำเนินการคิวต่อเพื่อลองอีกครั้ง",
+      messageNotSent: "ยังไม่ได้ส่งข้อความ",
+      documentFailedDescription: "ประมวลผล {name} ไม่สำเร็จ คุณยังส่งโดยไม่มีไฟล์นี้ได้",
       messageNotQueued: "ข้อความไม่ได้ถูกเพิ่มลงในคิว",
       messageNotQueuedDescription: "แชทหรือการตั้งค่ามีการเปลี่ยนแปลง โปรดส่งอีกครั้ง",
       queueStartFailed: "ไม่สามารถเริ่มคิวพรอมต์ได้",
@@ -9866,7 +9909,7 @@ export const th = {
     },
     announcement: {
       title: "พบกับแผงด้านข้างใหม่",
-      createTitle: "รูปภาพ เสียง และวิดีโอ โฉมใหม่",
+      createTitle: "พบกับ Unsloth Creative Studio",
       learnMore: "ดูข้อมูลเพิ่มเติม",
       description: "ท่องเว็บ เปิดไฟล์ และติดตามทุกขั้นตอนได้ข้างแชตของคุณ",
       editsTitle: "ตรวจทาน คอมมิต และพุช",
@@ -9903,6 +9946,9 @@ export const th = {
       updating: "กำลังอัปเดต…",
     },
     deleteImpact: {
+      localCounting: "กำลังตรวจสอบว่าไฟล์ใดเป็นของโมเดลนี้…",
+      localFiles: "ไฟล์ที่จะถูกลบ: {count} ({size})",
+      localKept: "ไม่ใช่ส่วนของโมเดลนี้ จะยังอยู่ในโฟลเดอร์: {names}",
       namesPair: "{first} และ {second}",
       namesMore: "{first}, {second} และอีก {count} รายการ",
       blocked: "รายการเหล่านี้เป็นไฟล์ที่ใช้ร่วมกันซึ่ง {models} ยังต้องใช้ จึงยังลบไม่ได้ ให้ลบโมเดลเหล่านั้นก่อน",
@@ -10535,6 +10581,8 @@ export const th = {
       memoryOffHint: "การเปิดจะมีผลกับแชททั้งหมดของคุณ",
       apps: "แอปและเซิร์ฟเวอร์ MCP",
       appsHint: "เลือกสิ่งที่แชทในโปรเจกต์นี้ใช้ได้",
+      appsOwn: "ใช้แอปเฉพาะของโปรเจกต์นี้",
+      appsOwnHint: "แชทใหม่ที่นี่จะเริ่มด้วยแอปที่เลือกไว้ด้านล่าง แชทอื่นไม่ได้รับผลกระทบ",
       appsNone: "ยังไม่มีแอปหรือเซิร์ฟเวอร์ MCP ที่เปิดอยู่",
       useMemory: "ใช้หน่วยความจำ",
       useMemoryHint: "แชทที่นี่จะจำรายละเอียดที่มีประโยชน์ไว้ใช้ครั้งต่อไป",

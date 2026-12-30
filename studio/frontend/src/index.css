@@ -2420,6 +2420,22 @@ html[data-chat-font] .aui-root {
 			pointer-events: none;
 		}
 	}
+	/* The Library holds thousands of cards: inheriting the lock would restyle them all, so a cover blocks them. */
+	:where(.modal-lock-apart) {
+		pointer-events: auto;
+	}
+	.modal-lock-cover {
+		position: fixed;
+		inset: 0;
+		z-index: 39;
+		pointer-events: none;
+		/* Else a press that moves a little selects the whole rest of the page in Firefox. */
+		user-select: none;
+	}
+	[data-modal-lock-region] .modal-lock-cover,
+	.modal-lock-cover[data-modal-lock-region] {
+		pointer-events: auto;
+	}
 	/* Side pane sets pointer-events: auto, so this own-layer cover blocks wheel and touch under modals. */
 	[data-modal-lock-region] .chat-artifact-pop-surface .side-pane-lock-cover::after,
 	[data-modal-lock-region].chat-artifact-pop-surface .side-pane-lock-cover::after {
@@ -3470,7 +3486,7 @@ html[data-chat-font] .aui-root {
 		width: calc(100% + 0.375rem * var(--ui-space-scale, 1));
 	}
 
-	.unsloth-composer-input:not(:placeholder-shown) {
+	:is(.unsloth-composer-input, .composer-text-fade):not(:placeholder-shown) {
 		mask-image:
 			linear-gradient(
 				to bottom,
@@ -3485,11 +3501,11 @@ html[data-chat-font] .aui-root {
 		mask-repeat: no-repeat;
 	}
 
-	.unsloth-composer-input[data-fade-top] {
+	:is(.unsloth-composer-input, .composer-text-fade)[data-fade-top] {
 		--composer-fade-top: calc(1.5rem * var(--ui-space-scale, 1));
 	}
 
-	.unsloth-composer-input[data-fade-bottom] {
+	:is(.unsloth-composer-input, .composer-text-fade)[data-fade-bottom] {
 		--composer-fade-bottom: calc(1rem * var(--ui-space-scale, 1));
 	}
 
@@ -6448,6 +6464,12 @@ body[data-edit-bar-open] [data-overlay-rail] {
 .sidebar-scroll-fade::-webkit-scrollbar-thumb {
 	border-inline: 2px solid transparent;
 	border-inline-end-width: 1px;
+	background-clip: padding-box;
+}
+
+/* Inset, not narrower: --classic-scrollbar-width measures the lane. */
+:root.client-windows [data-media-rail-root] :not(.image-prompt-box)::-webkit-scrollbar-thumb {
+	border: 1px solid transparent;
 	background-clip: padding-box;
 }
 

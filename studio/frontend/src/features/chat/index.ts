@@ -288,6 +288,7 @@ export {
   SECTION_ATTR,
   type SectionLanding,
 } from "./hooks/use-section-drag";
+export { SIDEBAR_SECTIONS_IMPORTED_EVENT } from "./sidebar-layout";
 export { usePinnedChatsStore } from "./stores/pinned-chats-store";
 export { usePinnedChatsSync } from "./hooks/use-pinned-chats-sync";
 export { usePinnedProjectsStore } from "./stores/pinned-projects-store";
@@ -694,6 +695,7 @@ export {
   archiveAllChatItems,
   archiveChatItem,
   archiveChatItems,
+  deleteArchivedChatItems,
   deleteChatItem,
   deleteChatItems,
   renameChatItem,

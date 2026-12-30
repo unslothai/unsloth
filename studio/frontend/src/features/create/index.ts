@@ -55,9 +55,11 @@ export {
   useToolRailPane,
 } from "./create-tools";
 export { keptExamples, useLoadedExampleMarks } from "./example-marks";
-export type { ExampleUse, WallExample } from "./example-viewer";
+export { type ExampleUse, ExampleViewer, type WallExample, exampleKeyOf } from "./example-viewer";
+export { ViewerPlace } from "./viewer-place";
 export { IdeasButton, IdeasLine, usePromptIdeas } from "./ideas";
 export { useOverPictures } from "./over-pictures";
+export { WallDownload } from "./wall-download";
 export { promptKindOf } from "./saved-prompts";
 export { SortByMenu } from "./sort-by";
 export { TRAIN_TOOL, useTrainBlocked, useTrainNeedsPyTorch } from "./create-tools";

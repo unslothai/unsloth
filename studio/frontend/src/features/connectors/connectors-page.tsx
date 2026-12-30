@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { SETTINGS_PAGE_HEADER } from "@/features/settings/components/settings-page-header";
 import "@/i18n/en/surfaces";
 import { useT } from "@/i18n";
 import {
@@ -1523,7 +1524,7 @@ export function ConnectorsPage() {
     >
       <header
         data-settings-label={t("settings.tabs.connectors")}
-        className="flex items-center justify-between gap-4 @max-[640px]:pe-8 group-data-stacked/settings:pe-0"
+        className={SETTINGS_PAGE_HEADER}
       >
         <div className="flex min-w-0 flex-col gap-1.5">
           <h1 className="truncate font-heading text-[calc(1.5rem*var(--ui-font-scale,1))] leading-tight font-medium tracking-[-0.02em]">

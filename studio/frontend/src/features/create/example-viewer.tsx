@@ -35,9 +35,19 @@ export interface WallExample {
 
 export type ExampleUse = "prompt" | "style" | "edit" | "video";
 
+const FIRST =
+  "h-9 rounded-full bg-foreground px-4 text-ui-13 font-medium text-background hover:bg-foreground hover:opacity-90";
+const SECOND =
+  "h-9 rounded-full bg-wash-8 px-4 text-ui-13 font-medium hover:bg-wash-10";
+
 const PREFIX = "example:";
 export const exampleKey = (example: WallExample, version = 0) =>
   `${PREFIX}${example.id}:${version}`;
+export const exampleKeyOf = (example: WallExample) =>
+  exampleKey(
+    example,
+    1 + (example.versions ?? []).findIndex(({ src }) => src === example.src),
+  );
 export const isExampleKey = (key: string | null) =>
   key?.startsWith(PREFIX) ?? false;
 
@@ -123,12 +133,20 @@ export function ExampleEntries({
   );
 }
 
+export interface ToolStart {
+  label: string;
+  icon: IconSvgElement;
+  onPick: (example: WallExample) => void;
+}
+
 export function ExampleViewer({
   examples,
   onUse,
+  toolStart,
 }: {
   examples: readonly WallExample[];
   onUse: (example: WallExample, use: ExampleUse) => void;
+  toolStart?: ToolStart;
 }) {
   const viewing = useCreateView((s) => s.viewing);
   const setViewing = useCreateView((s) => s.setViewing);
@@ -210,17 +228,30 @@ export function ExampleViewer({
               variant="ghost"
               title="Its look, for a subject of your own"
               onClick={() => use("style")}
-              className="h-9 rounded-full bg-wash-8 px-4 text-ui-13 font-medium hover:bg-wash-10"
+              className={SECOND}
             >
               Use style
             </Button>
             <Button
               type="button"
+              variant={toolStart ? "ghost" : undefined}
               onClick={() => use("prompt")}
-              className="h-9 rounded-full bg-foreground px-4 text-ui-13 font-medium text-background hover:bg-foreground hover:opacity-90"
+              className={toolStart ? SECOND : FIRST}
             >
               Use prompt
             </Button>
+            {toolStart && (
+              <Button
+                type="button"
+                onClick={() => {
+                  setViewing(null);
+                  toolStart.onPick(picture);
+                }}
+                className={FIRST}
+              >
+                {toolStart.label}
+              </Button>
+            )}
           </div>
         </>
       }

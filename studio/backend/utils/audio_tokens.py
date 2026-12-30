@@ -68,6 +68,7 @@ AUDIO_TOKEN_MARKERS = (
     "<|AUDIO|>",
     "<|startoftranscript|>",
     "WhisperProcessor",
+    "VoxtralProcessor",
     "<|bicodec_",
     "<|audio_start|>",
     "<custom_token_",
@@ -99,11 +100,16 @@ def declares_audio_token(tok_config: dict) -> bool:
 def _reset_english_only_whisper_prefix(processor):
     """English-only Whisper (eos 50256) must get no language or task token, or transcripts shift."""
     tokenizer = getattr(processor, "tokenizer", None)
-    if getattr(tokenizer, "eos_token_id", None) != 50256:
-        return False
-    tokenizer.language = tokenizer.task = None
-    tokenizer.set_prefix_tokens()
-    return True
+    english_only = getattr(tokenizer, "eos_token_id", None) == 50256
+    if english_only:
+        tokenizer.language = tokenizer.task = None
+    if not hasattr(tokenizer, "set_prefix_tokens"):
+        return english_only
+    # CrisperWhisper's vocab has holes: 4.57 looks up wrong ids, so its loaded prefix is kept.
+    loaded = tokenizer("").input_ids[:1]
+    if not loaded or loaded == [tokenizer.convert_tokens_to_ids("<|startoftranscript|>")]:
+        tokenizer.set_prefix_tokens()
+    return english_only
 
 
 def _whisper_vocab_size(folder: Path) -> Optional[int]:

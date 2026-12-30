@@ -5,7 +5,14 @@ import "@/i18n/en/surfaces";
 import { useEffect, useState } from "react";
 import { formatBytes } from "@/features/hub/lib/format";
 import { translate, useT } from "@/i18n";
-import { type CachedCopyInfo, type DeleteImpact, fetchDeleteImpact } from "../inventory";
+import {
+  type CachedCopyInfo,
+  type DeleteImpact,
+  type LocalDeletePlan,
+  type LocalDeleteResult,
+  fetchDeleteImpact,
+  fetchLocalDeletePlan,
+} from "../inventory";
 import { useHfTokenStore } from "../stores/hf-token-store";
 
 /** Returns null on failure so confirmation stays available. */
@@ -36,6 +43,88 @@ export function useDeleteImpact(
     };
   }, [open, repoId, variant, cachePath, hfToken]);
   return impact;
+}
+
+export interface LocalDeleteQuestion {
+  /** Null while the folder is read, or when there is nothing to ask. */
+  plan: LocalDeletePlan | null;
+  /** Delete stays off until the plan is there, and when it refuses. */
+  blocked: boolean;
+}
+
+/** Like `useDeleteImpact`, for a model outside the Hugging Face cache; no `path` asks nothing. */
+export function useLocalDeletePlan(
+  open: boolean,
+  path: string | null | undefined,
+  id?: string,
+): LocalDeleteQuestion {
+  const asked = open && Boolean(path);
+  const [plan, setPlan] = useState<LocalDeletePlan | null>(null);
+  useEffect(() => {
+    setPlan(null);
+    if (!asked || !path) return;
+    let cancelled = false;
+    fetchLocalDeletePlan(path, id)
+      .catch((err: unknown) => ({
+        file_count: 0,
+        size_bytes: 0,
+        kept: [],
+        kept_count: 0,
+        refusal:
+          err instanceof Error
+            ? err.message
+            : translate("composerModelPicker.rowMenu.deleteFailed"),
+      }))
+      .then((result) => {
+        if (!cancelled) setPlan(result);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [asked, path, id]);
+  return { plan, blocked: asked && (!plan || Boolean(plan.refusal)) };
+}
+
+/** Names what a delete left in the folder, for the line in the question and the toast after it. */
+export function localKeptLine({ kept = [], kept_count = 0 }: LocalDeleteResult): string | undefined {
+  if (kept_count === 0) return undefined;
+  const names = [...kept, ...Array<string>(Math.max(0, kept_count - kept.length)).fill("")];
+  return translate("composerModelPicker.deleteImpact.localKept", { names: joinNames(names) });
+}
+
+export function LocalDeletePlanSummary({ plan, blocked }: LocalDeleteQuestion) {
+  const t = useT();
+  if (!plan) {
+    return blocked ? (
+      <span className="mt-2 block text-ui-12p5" data-testid="local-delete-counting">
+        {t("composerModelPicker.deleteImpact.localCounting")}
+      </span>
+    ) : null;
+  }
+  if (plan.refusal) {
+    return (
+      <span className="mt-2 block text-ui-12p5 text-destructive" data-testid="local-delete-refusal">
+        {plan.refusal.replace(/\.?$/, ".")}
+      </span>
+    );
+  }
+  if (plan.file_count === 0) return null;
+  const kept = localKeptLine(plan);
+  return (
+    <span className="mt-2 block space-y-1 text-ui-12p5">
+      <span className="block text-foreground" data-testid="local-delete-files">
+        {t("composerModelPicker.deleteImpact.localFiles", {
+          count: plan.file_count,
+          size: formatBytes(plan.size_bytes),
+        })}
+      </span>
+      {kept && (
+        <span className="block break-words" data-testid="local-delete-kept">
+          {kept}
+        </span>
+      )}
+    </span>
+  );
 }
 
 function joinNames(names: string[]): string {

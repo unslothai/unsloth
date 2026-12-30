@@ -448,7 +448,7 @@ export const ResultCard = memo(function ResultCard({
               {part.node}
             </span>
           ))}
-          <span className="hub-meta-tag" hidden={row.result.statsUnknown}>
+          <span className="hub-meta-tag" hidden={row.result.statsUnknown || !row.result.downloads}>
             <HugeiconsIcon
               icon={Download01Icon}
               strokeWidth={1.75}
@@ -560,7 +560,7 @@ export const ResultSplitRow = memo(function ResultSplitRow({
             />
             {formatCompact(row.result.likes)}
           </span>
-          <span className="inline-flex items-center gap-1">
+          <span className="inline-flex items-center gap-1" hidden={!row.result.downloads}>
             <HugeiconsIcon
               icon={Download01Icon}
               strokeWidth={1.75}

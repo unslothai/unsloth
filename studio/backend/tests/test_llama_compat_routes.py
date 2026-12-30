@@ -78,7 +78,7 @@ def _inference_double(
     inference._orchestrator_public_model_id = lambda b: b.active_model_name
     inference._active_mlx_backend = lambda: mlx
 
-    async def _objects(quant_pins = False):
+    async def _objects(quant_pins = False, stale_ok = False):
         return catalog
 
     inference._openai_catalog_objects = _objects
@@ -1062,12 +1062,13 @@ def _management(
     async def _tunnel_safe_json(coro, *, label):
         return await coro
 
-    from routes.inference import _with_saved_settings
+    from routes.inference import _resolve_unnamed_quant, _with_saved_settings
 
     double.load_model_gated = _load_gated
     double._unload_model_impl = _unload_impl
     double._tunnel_safe_json = _tunnel_safe_json
     double._with_saved_settings = _with_saved_settings
+    double._resolve_unnamed_quant = _resolve_unnamed_quant
     return mod, calls
 
 
@@ -1236,8 +1237,51 @@ def test_management_load_keeps_the_matched_saved_row_key(
     double.load_model_gated = _capture
     with _client(mod) as c:
         assert c.post("/models/load", json = {"model": QWEN}).status_code == 200
-    assert asked == [(SNAPSHOT, QWEN, "UD-Q4_K_XL")]
+    assert set(asked) == {(SNAPSHOT, QWEN, "UD-Q4_K_XL")}
     assert seen == [(expected, QWEN, "q8_0" if row_key else None)]
+
+
+@pytest.mark.parametrize(
+    "suffix, stash, expected",
+    [
+        ("", None, ("Q4_K_M", "q8_0")),
+        ("", (SNAPSHOT, "Q8_0", QWEN), ("Q8_0", None)),
+        (":UD-Q4_K_XL", None, ("UD-Q4_K_XL", None)),
+    ],
+)
+def test_management_load_without_a_quant_picks_what_a_chat_request_would(
+    monkeypatch, suffix, stash, expected
+):
+    import core.inference.llama_keepwarm as keepwarm
+    import core.inference.local_model_resolver as resolver
+    import utils.openai_auto_switch_settings as overrides
+
+    entry = resolver._LocalGgufEntry(QWEN, SNAPSHOT, ("UD-Q4_K_XL", "Q4_K_M", "Q8_0"))
+    monkeypatch.setattr(resolver, "_build_index", lambda: {QWEN.lower(): entry})
+    resolver.invalidate_index()
+    monkeypatch.setattr(resolver, "local_target_is_gguf", lambda *a, **k: True)
+    monkeypatch.setattr(keepwarm, "get_last_unloaded_model", lambda: stash)
+    monkeypatch.setattr(keepwarm, "loaded_identity", lambda: None)
+    monkeypatch.setattr(
+        overrides,
+        "resolve_override_for_load",
+        lambda load_id, alias_id = None, variant = None: (
+            (f"{QWEN}:Q4_K_M", {"kv_cache_dtype": "q8_0"}) if variant == "Q4_K_M" else (None, {})
+        ),
+    )
+    mod, _ = _management()
+    seen = []
+    double = mod._inference()
+    original = double.load_model_gated
+
+    async def _capture(request, *args, **kwargs):
+        seen.append((request.gguf_variant, request.cache_type_kv))
+        return await original(request, *args, **kwargs)
+
+    double.load_model_gated = _capture
+    with _client(mod) as c:
+        assert c.post("/models/load", json = {"model": QWEN + suffix}).status_code == 200
+    assert seen == [expected]
 
 
 def test_management_unload_maps_the_advertised_alias_to_the_resident(_no_local_gguf):

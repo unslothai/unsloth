@@ -31,7 +31,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { Folder01Icon } from "@/lib/folder-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type ReactNode, type RefObject, memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import { hostOf } from "./address";
 import {
   type Bookmark,
@@ -348,7 +348,7 @@ export function BookmarkStar({
   );
 }
 
-function BookmarkItem({
+const BookmarkItem = memo(function BookmarkItem({
   bookmark,
   tabId,
   hidden,
@@ -372,9 +372,11 @@ function BookmarkItem({
         url={bookmark.url}
         tabId={tabId}
         onCloseAutoFocus={(event) => {
+          // Opened only now: the closing menu takes the focus back, which would close the editor.
           if (!editChosen.current) return;
           editChosen.current = false;
           event.preventDefault();
+          setEditing(true);
         }}
         extra={
           <>
@@ -382,7 +384,6 @@ function BookmarkItem({
               icon={Edit03Icon}
               onSelect={() => {
                 editChosen.current = true;
-                setEditing(true);
               }}
             >
               {t("browser.bookmarks.edit")}
@@ -422,7 +423,7 @@ function BookmarkItem({
       </LinkContextMenu>
     </BookmarkEditPopover>
   );
-}
+});
 
 function BookmarkMenu({
   label,

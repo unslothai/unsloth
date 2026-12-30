@@ -19,7 +19,7 @@ import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Any, NamedTuple, Optional, Sequence
+from typing import Any, Callable, NamedTuple, Optional, Sequence
 
 if __package__:
     from . import prebuilt_core as _core
@@ -67,6 +67,9 @@ PINNED_RELEASE_ASSETS: dict[str, dict[str, str]] = {
         "sd-prebuilt-sha256.json": "37b9778171feaad38328f9991c7990a5010752f3d33cf36f8f0597601e68fcff",
     },
 }
+
+# The oldest compute capability each CUDA line of DEFAULT_TAG has code for (GTX 900 / 10 are 5.2 / 6.1).
+PINNED_CUDA_MIN_SM: dict[str, int] = {"12": 70, "13": 75}
 
 REPO = DEFAULT_REPO
 
@@ -574,6 +577,15 @@ def host_cuda_sms() -> tuple[list[str], list[str]]:
     return _HOST_SMS_CACHE[0]
 
 
+def pinned_cuda_lacks_host(cuda_major: Optional[str] = None) -> bool:
+    """True when no usable NVIDIA GPU here can run the pinned CUDA build; unknown GPUs and other pins are False."""
+    if _repo() != DEFAULT_REPO or _pinned_tag() != DEFAULT_TAG:
+        return False
+    floor = PINNED_CUDA_MIN_SM.get(cuda_major or "12")
+    _physical, visible = host_cuda_sms()
+    return bool(floor and visible) and all(int(sm) < floor for sm in visible)
+
+
 def _fetch_manifest(release: dict, *, timeout: float = 30.0) -> Optional[dict]:
     asset = next(
         (a for a in (release.get("assets") or []) if a.get("name") == SD_MANIFEST_ASSET), None
@@ -916,6 +928,7 @@ def _download(
     dest: Path,
     *,
     timeout: float = 300.0,
+    check_cancelled: Optional[Callable[[], None]] = None,
 ) -> None:
     import shutil
     import time
@@ -927,10 +940,18 @@ def _download(
             if time.monotonic() - start >= timeout:
                 break
             time.sleep(_DOWNLOAD_BACKOFF_S * (2 ** (attempt - 1)))
+        if check_cancelled is not None:
+            check_cancelled()
         req = urllib.request.Request(url, headers = {"User-Agent": "unsloth-sd-cpp-installer"})
         try:
             with urllib.request.urlopen(req, timeout = timeout) as resp, open(dest, "wb") as f:  # noqa: S310
-                shutil.copyfileobj(resp, f)
+                if check_cancelled is None:
+                    shutil.copyfileobj(resp, f)
+                else:
+                    # read1 returns what has arrived, so a slow line does not delay the check.
+                    while chunk := resp.read1(256 * 1024):
+                        f.write(chunk)
+                        check_cancelled()
             return
         except urllib.error.HTTPError as exc:
             if exc.code != 429 and exc.code < 500:
@@ -1546,6 +1567,7 @@ def install(
     accelerator: str = "auto",
     token: Optional[str] = None,
     cuda_major: Optional[str] = None,
+    check_cancelled: Optional[Callable[[], None]] = None,
 ) -> Path:
     target = install_dir or default_install_dir()
     # Own target only if created, empty or marked, else uninstall could wipe user files.
@@ -1591,8 +1613,10 @@ def install(
     print(f"downloading {chosen} -> {archive}", flush = True)
     try:
         try:
-            _download(url, archive)
+            _download(url, archive, check_cancelled = check_cancelled)
         except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
+            if check_cancelled is not None:
+                check_cancelled()
             if not release.get(_SHIPPED_KEY):
                 raise
             print(
@@ -1616,7 +1640,7 @@ def install(
             archive = target / chosen
             repacked = target / (chosen + ".zip") if chosen.endswith(".tar.gz") else None
             print(f"downloading {chosen} -> {archive}", flush = True)
-            _download(url, archive)
+            _download(url, archive, check_cancelled = check_cancelled)
         _verify_sha256(archive, asset.get("digest"))
         if repacked is not None:
             _tar_gz_to_zip(archive, repacked)
@@ -1631,6 +1655,9 @@ def install(
                 chosen = chosen,
                 tag = release.get("tag_name"),
             )
+        # The last point: a tree replacement that has begun is finished.
+        if check_cancelled is not None:
+            check_cancelled()
         print("extracting ...", flush = True)
         with zipfile.ZipFile(archive) as zf:
             supplied = _archive_binary_paths(zf, target)

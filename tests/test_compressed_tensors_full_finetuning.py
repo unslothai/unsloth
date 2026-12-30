@@ -5,11 +5,14 @@
 """decompress_model keeps int64 `weight_shape` as a parameter, breaking requires_grad_(True)."""
 
 import ast
+import inspect
 import os
+import sys
 import types
 
 import pytest
 import torch
+from tests._card_errors import the_test_itself
 
 
 def _load_functions(*names):
@@ -21,7 +24,7 @@ def _load_functions(*names):
     )
     tree = ast.parse(open(path, encoding = "utf-8").read())
     nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
-    namespace = {"torch": torch, "os": os}
+    namespace = {"torch": torch, "os": os, "sys": sys, "inspect": inspect, **the_test_itself()}
     exec(compile(ast.Module(body = nodes, type_ignores = []), path, "exec"), namespace)
     namespace.setdefault("_tag_compressed_tensors_modules", lambda model: None)
     namespace.setdefault("_route_compressed_tensors_nvfp4_to_unsloth", lambda model: False)
@@ -30,6 +33,7 @@ def _load_functions(*names):
 
 
 _NS = _load_functions(
+    "_freeze_layers_on_disk",
     "_prepare_compressed_tensors_model",
     "_prepare_compressed_tensors_full_finetuning",
     "_compressed_tensors_format",
@@ -38,6 +42,10 @@ _NS = _load_functions(
     "_note_fp8_decompressed_for_lora",
     "_is_packed_int8_embedding",
     "_raise_out_of_memory",
+    "_accelerate_offload_hook",
+    "_is_compressed",
+    "_unpack_offloaded_compressed_tensors",
+    "_read_packed_layers_in_their_own_dtype",
 )
 _prepare_compressed_tensors_model = _NS["_prepare_compressed_tensors_model"]
 
@@ -52,7 +60,7 @@ class _Compressor:
 
     def decompress_model(self, model):
         if self.fails:
-            raise RuntimeError("CUDA out of memory")
+            raise RuntimeError("cannot decode this layer")
         lin = model.lin
         del lin.weight_packed
         lin.weight = torch.nn.Parameter(torch.ones(4, 8, dtype = torch.bfloat16), requires_grad = False)

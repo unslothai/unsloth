@@ -12,6 +12,7 @@ import * as text from "../src/features/translate/translate-text.ts";
 import * as settings from "../src/features/translate/translate-settings.ts";
 import * as accountTransition from "../src/lib/account-transition.ts";
 import { installLocalStorageFake } from "./helpers/kit.ts";
+import { keepUnchanged } from "../src/lib/keep-unchanged.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const { store: storage, storage: storageFake, fireWindowEvent } = installLocalStorageFake();
@@ -72,7 +73,8 @@ const historyApi = {
   importTranslateHistory: (added: Entry[]) =>
     server.answer("import", (e) => [...e.filter((i) => !added.some((a) => a.id === i.id)), ...added]),
   removeTranslateHistory: (id: string) => server.answer("remove", (e) => e.filter((i) => i.id !== id)),
-  clearTranslateHistory: () => server.answer("clear", () => []),
+  clearTranslateHistory: (ids: string[]) =>
+    server.answer("clear", (e) => e.filter((i) => !ids.includes(i.id))),
   loadTranslateModel: async () => {
     const translate = structuredClone(shared.translate);
     await shared.hook?.();
@@ -106,6 +108,7 @@ const loadStore = () => loadWithStubs<{
   "./translate-settings": settings,
   "@/lib/api-base": { isTauri: false },
   "@/lib/copy-to-clipboard": { copyToClipboard: async () => false },
+  "@/lib/keep-unchanged": { keepUnchanged },
   "./translate-runner": {
     TranslateRunError,
     runTranslation: (options: RunOptions) => runner(options),
@@ -429,15 +432,40 @@ test("History comes from Unsloth Studio, so every browser shows the same list", 
   await state().syncHistory();
   assert.deepEqual(sources(), ["Bye", "Hi"]);
   assert.equal(storage.has("unsloth_translate_history"), false);
+  const shown = state().history;
+  server.entries = structuredClone(server.entries);
+  await state().syncHistory();
+  assert.equal(state().history, shown);
+  const now = Date.now;
+  Date.now = () => now() + 900_000;
+  try {
+    await state().syncHistory();
+  } finally {
+    Date.now = now;
+  }
+  assert.notEqual(state().history, shown);
+  assert.deepEqual(state().history, shown);
   state().removeHistory("pc");
   await settle();
   await state().syncHistory();
   assert.deepEqual(sources(), ["Bye"]);
   storage.set("unsloth_translate_history", JSON.stringify([makeEntry("unsent", 1)]));
-  state().clearHistory();
+  state().clearHistory(state().history.map(({ id }: { id: string }) => id));
   await settle();
   assert.deepEqual(server.entries, []);
   assert.equal(storage.has("unsloth_translate_history"), false, "unsent entries go too");
+});
+
+test("Delete all keeps a translation that arrived after the question was asked", async () => {
+  server.entries = [makeEntry("pc", 5)];
+  await state().syncHistory();
+  const asked = state().history.map(({ id }: { id: string }) => id);
+  server.entries = [makeEntry("phone", 9, "Bye"), ...server.entries];
+  await state().syncHistory();
+  state().clearHistory(asked);
+  assert.deepEqual(sources(), ["Bye"]);
+  await settle();
+  assert.deepEqual([server.entries.map(({ id }: { id: string }) => id), sources()], [["phone"], ["Bye"]]);
 });
 
 test("with History off, a translation is never sent to Unsloth Studio", async () => {
@@ -484,7 +512,7 @@ test("a failed delete reloads from the server before a queued save runs", async 
   assert.deepEqual(ops, ["remove", "load", "add"]);
   assert.deepEqual([server.lastRemoves, sources()], [[id], ["Hello"]]);
   Object.assign(server, { hook: null, fail: true });
-  state().clearHistory();
+  state().clearHistory(state().history.map(({ id }: { id: string }) => id));
   await settle();
   assert.deepEqual(sources(), ["Hello"], "an unreachable server puts the list back");
 });
@@ -508,7 +536,7 @@ test("a failed legacy import loads server history, and account switches block re
   assert.deepEqual(sources(), ["Bye", "Hi"]);
   server.calls = 0;
   storage.set(accountTransition.BROWSER_ACCOUNT_FENCE_KEY, "account:b2:bob");
-  state().clearHistory();
+  state().clearHistory(state().history.map(({ id }: { id: string }) => id));
   state().setSource("After fence");
   await state().translate();
   storage.delete(accountTransition.BROWSER_ACCOUNT_FENCE_KEY);

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import sys
 import types
 
@@ -15,6 +16,11 @@ from core.inference.diffusion_memory import DeviceMemory, UnifiedMemoryShortfall
 from .test_diffusion_apu_pool_offload import OVERRIDE, SWITCH, _busy_gpu, _pc
 from .test_diffusion_apu_pool_windows import _windows_pc
 from .test_video_backend import fake_runtime  # noqa: F401 - fixture
+
+try:
+    from ._whole_model_files import write_whole
+except ImportError:
+    from _whole_model_files import write_whole
 
 GIB = 1024
 GB = 1000**3
@@ -53,7 +59,7 @@ def _load(
 ):
     _target(monkeypatch)
     ckpt = tmp_path / "wan2.2-ti2v-5b-Q8_0.gguf"
-    ckpt.write_bytes(b"gguf")
+    write_whole(ckpt)
     monkeypatch.setattr(V, "estimate_gguf_resident_mib", lambda _mib: int(denoiser_gib * GIB))
     monkeypatch.setattr(V.VideoBackend, "_resolve_checkpoint_path", lambda self, *a, **k: ckpt)
     plans = []
@@ -144,7 +150,7 @@ def _early(
     **kw,
 ):
     fam = V._detect_load_family(base, None, fam_name)
-    te, _ = V.video_te_quant_request(fam, None, base = base, speed_mode = None)
+    te, _ = V.video_te_quant_request(fam, kw.get("te_quant"), base = base, speed_mode = None)
     return V.VideoBackend()._shortfall_before_download(
         fam,
         kind = kind,
@@ -369,6 +375,71 @@ def test_the_answer_before_a_download_is_never_stricter_than_the_load(
     assert (True, False) not in answers
     assert (False, False) in answers and (True, True) in answers
     assert answers.count((False, True)) <= 1  # the allowance of 1 GB
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "asked on Linux only")
+def test_what_another_program_keeps_on_the_gpu_is_not_freed(monkeypatch):
+    import utils.hardware as hardware
+
+    monkeypatch.setattr(dm, "_cgroup_memory_limit_mib", lambda: None)
+    memory = DeviceMemory("rocm", "cuda", "unified_memory", 20 * GIB, 32 * GIB)
+    asked = []
+
+    def staying(loaded_servers):
+        asked.append(loaded_servers())
+        return (12 * GIB) << 20
+
+    monkeypatch.setattr(hardware, "linux_staying_bytes", lambda _servers: None)
+    all_of_it = dm.replaceable_ram_mib(memory)
+    monkeypatch.setattr(hardware, "linux_staying_bytes", staying)
+    assert abs(all_of_it - dm.replaceable_ram_mib(memory) - 12 * GIB) < 64
+    assert asked == [()]  # a chat model of Studio does leave
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "asked on Linux only")
+@pytest.mark.parametrize(
+    "pool_gib, free_gib, refused",
+    [(32, 32, True), (32, 20, True), (48, 20, False), (62, 62, False), (0, 0, False)],
+)
+def test_a_64_gb_ryzen_hears_before_the_download_that_h3_does_not_fit(
+    fake_runtime, monkeypatch, pool_gib, free_gib, refused
+):
+    """Linux gives the GPU half of the RAM: 29,492 of the 30,181 MiB that the smallest plan needs."""
+    memory = DeviceMemory(
+        "rocm", "cuda", "unified_memory" if pool_gib else "discrete_vram", free_gib * GIB, 32 * GIB
+    )
+    if pool_gib:
+        memory = dataclasses.replace(memory, total_mib = pool_gib * GIB)
+    monkeypatch.setattr(V, "snapshot_device_memory", lambda *_a, **_k: memory)
+    monkeypatch.setattr(V, "_h3_auto_precision_ok", lambda _target: True)
+    monkeypatch.setattr(V, "_evictable_before_video_load_mib", lambda _target: 0)
+    monkeypatch.setattr(dm, "_cgroup_memory_limit_mib", lambda: None)
+    H3 = "MiniMaxAI/MiniMax-H3"
+    said = _early("minimax-h3", H3, scheme = "int8")
+    assert (said is not None) is refused, said
+    assert not refused or "unified memory" in said
+    assert _early("minimax-h3", H3, scheme = None) is None  # the file is not known: the load decides
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "asked on Linux only")
+@pytest.mark.parametrize(
+    "pool_gib, free_gib, ram_gib, held_gib, te_quant",
+    [
+        (100, 100, 118, 0, "none"),  # the load builds only the encoder layers that are read
+        (34, 26, 37, 8, None),  # Studio's chat model leaves the pool and the RAM
+    ],
+)
+def test_h3_before_the_download_is_never_stricter_than_the_load(
+    fake_runtime, monkeypatch, pool_gib, free_gib, ram_gib, held_gib, te_quant
+):
+    now = DeviceMemory("rocm", "cuda", "unified_memory", free_gib * GIB, pool_gib * GIB)
+    monkeypatch.setattr(V, "snapshot_device_memory", lambda *_a, **_k: now)
+    monkeypatch.setattr(V, "_h3_auto_precision_ok", lambda _target: True)
+    monkeypatch.setattr(V.VideoBackend, "_outgoing_device_mib", lambda *_a: held_gib * GIB)
+    monkeypatch.setattr(dm, "_torch_is_rocm", lambda _torch: True)
+    monkeypatch.setattr(dm, "_cgroup_memory_limit_mib", lambda: None)
+    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: ram_gib * GIB)
+    assert _early("minimax-h3", "MiniMaxAI/MiniMax-H3", scheme = "int8", te_quant = te_quant) is None
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "asked on Linux only")

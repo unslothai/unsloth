@@ -352,6 +352,21 @@ PROFILES = {
             "Total Committed": 3100,
         },
     },
+    "commit_none": {
+        "load_mode": "none",
+        "total_mib": 8176,
+        "free_mib": 8026,
+        "ram_mib": 65143,
+        "avail_mib": 49007,
+        "commit_mib": (20000, 65143),
+        "pagefile_growth": 0,
+        "wddm": {
+            "own": 8176,
+            "Dedicated Usage": 3100,
+            "Shared Usage": 0,
+            "Total Committed": 3100,
+        },
+    },
     "xtx_filled": {
         "total_mib": 24560,
         "free_mib": 24410,
@@ -727,6 +742,14 @@ for _vram, _first, _second in TWO_CARDS:
         "total_mib": _total,
         **({"second_gpu": _IDLE_CARDS[_second]} if _second else {}),
     }
+PROFILES["rtx3080ti_few_cores"] = {**PROFILES["rtx3080ti"], "cpus": 8, "phys": 4}
+PROFILES["rtx3070_few_cores"] = {
+    "cuda_card": ("NVIDIA GeForce RTX 3070", "8.6"),
+    "free_mib": 7700,
+    "total_mib": 8192,
+    "cpus": 8,
+    "phys": 4,
+}
 
 HELP_EXTRA = {
     "kv_resident": (
@@ -1057,6 +1080,8 @@ def cells(full = None):
         for vram in (8, 12, 16):
             add(group, "muse_glimmer_q4kxl", vram, 4, 64, "fit_draft")
     add("cuda-linux", "muse_glimmer_q4kxl", 12, 4, 64, "fit_draft_off")
+    add("cuda-linux", "muse_glimmer_q4kxl", 12, 4, 64, "rtx3080ti_few_cores")
+    add("cuda-linux", "muse_glimmer_q4kxl", 8, 4, 64, "rtx3070_few_cores")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 24, 4, 64, "mtp_q8proj")
     for vram in (12, 16, 24, 32, 48):
         for profile in ("px_lib", "px_lib_off", "px_lib_user", "px_lib_txt"):
@@ -1116,6 +1141,8 @@ def cells(full = None):
     add("rocm-win", "qwen4_35b_a3b_q4kxl", 24, 4, 64, "xtx_filled")
     for group in ("rocm-win", "vulkan-win"):
         add(group, "qwen38_27b_q4kxl", 8, 4, 64, "radeon_commit")
+        add(group, "qwen4_35b_a3b_q4kxl", 8, 4, 64, "commit_none")
+    add("rocm-win", "nemochonk_95b_a7b_q4kxl", 8, 4, 64, "commit_none")
     for model in (
         "nemochonk_95b_a7b_q4kxl",
         "qwen4_35b_a3b_q4kxl",
@@ -2137,19 +2164,26 @@ def _hide_sidecars(
     def _hidden(name):
         return any(fnmatch.fnmatchcase(name, pat) for pat in hide)
 
+    stem = re.sub(r"(-00001-of-\d+)?\.gguf$", "", rel.rsplit("/", 1)[1])
+
+    def _renamed(name):
+        own = prof.get("rename")
+        return own + name[len(stem) :] if own and name.startswith(stem) else name
+
     for here, dirs, files in os.walk(src):
         dirs[:] = [d for d in dirs if not _hidden(d)]
         target = os.path.join(dst, os.path.relpath(here, src))
         os.makedirs(target, exist_ok = True)
         for name in files:
-            if not _hidden(name) and not os.path.exists(os.path.join(target, name)):
-                os.link(os.path.join(here, name), os.path.join(target, name))
+            as_name = _renamed(name)
+            if not _hidden(name) and not os.path.exists(os.path.join(target, as_name)):
+                os.link(os.path.join(here, name), os.path.join(target, as_name))
     q8 = os.path.join(dst, "mmproj-Q8_0.gguf")
     if prof.get("q8_mmproj") and not os.path.exists(q8):
         from _sparse_file import extend_sparse
         with open(q8, "wb") as f:
             extend_sparse(f, 640 * MIB)
-    return os.path.join(os.path.dirname(dst), rel)
+    return os.path.join(os.path.dirname(dst), os.path.dirname(rel), _renamed(os.path.basename(rel)))
 
 
 def _torch_device():
@@ -2284,6 +2318,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         # (available, limit) MiB of Windows commit.
         HM.windows_commit_mib = lambda *x, **k: tuple(commit)
         L._windows_host_commit_headroom_mib = lambda *x, **k: commit[0]
+    if "commit_over_mib" in PROFILES[cell["profile"]]:
+        L._WINDOWS_COMMIT_CLEARLY_OVER_MIB = PROFILES[cell["profile"]]["commit_over_mib"]
     NV._nvidia_smi_executable = lambda: "nvidia-smi"
     if vendor == "cuda":
         integrated = bool(PROFILES[cell["profile"]].get("integrated"))
@@ -2852,6 +2888,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         req_kw["speculative_type"] = prof["spec"]
     if "depth" in prof:
         req_kw["spec_draft_n_max"] = prof["depth"]
+    if "open_chat_tokens" in prof:
+        req_kw["open_chat_tokens"] = prof["open_chat_tokens"]
     request = LoadRequest(**req_kw)
     cfg_kw = dict(model_id = model_path, hf_token = None, owner_session = True, require_llama_server = True)
     csig = inspect.signature(ModelConfig.from_identifier).parameters
@@ -2921,6 +2959,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             reused = backend.adopt_load_intent_if_matched(intent),
             requested_n_ctx = backend.requested_n_ctx,
             cache_type_kv = backend.cache_type_kv,
+            effective_cache_type_kv = backend.effective_cache_type_kv,
+            cache_type_kv_auto_stepped = backend.cache_type_kv_auto_stepped,
             context_length = backend.context_length,
             max_context_length = backend.max_context_length,
             warning = backend.last_load_warning,

@@ -79,11 +79,13 @@ from utils.datasets.audio_decode import ensure_audio_decoding
 from utils.datasets.audio_rows import (
     ArrowRows,
     audio_transcription_messages,
+    has_speaker_besides_zero,
     image_slot_count,
     prepare_audio_vlm_image_column,
     require_audio_columns,
     resolve_audio_columns,
     resolve_audio_vlm_image_column,
+    text_with_speaker,
 )
 from utils.datasets.tokenizer_fingerprint import install_tokenizer_fingerprint
 from utils.datasets.cache_safe import load_dataset_cache_safe as load_dataset
@@ -96,7 +98,12 @@ from utils.third_party_source import (
     import_sparktts_module,
 )
 
-from utils.models import is_vision_model, audio_vlm_multimodal_lm_checked, detect_audio_type_checked
+from utils.models import (
+    audio_vlm_multimodal_lm_checked,
+    detect_audio_type_checked,
+    is_vision_model,
+    is_voxtral_model,
+)
 from utils.models.diffusion_lm import (
     diffusion_lm_profile_for_model,
     loaded_diffusion_profile,
@@ -834,6 +841,7 @@ class UnslothTrainer:
         self.is_audio_vlm = False
         self._model_accepts_audio_input = False
         self._audio_type = None
+        self._name_speaker_zero = False
         self.diffusion_lm_profile = None
         self.gguf_file = None
         self.gguf_lora_outtype = None
@@ -1075,6 +1083,13 @@ class UnslothTrainer:
             self.is_vlm,
             self.diffusion_lm_profile,
         )
+
+        if self.is_audio_vlm and is_voxtral_model(
+            lookup_name, hf_token, local_files_only, model_revision
+        ):
+            from utils.datasets.audio_chat import voxtral_problem
+            if problem := voxtral_problem():
+                raise RuntimeError(problem)
 
         # CPU-only load: Whisper needs AutoProcessor, others AutoTokenizer (CSM loads its own inline).
         def _load_tokenizer_for_detected_type():
@@ -1829,7 +1844,7 @@ class UnslothTrainer:
             row = None
             try:
                 example = dataset[idx]
-                text, audio = example.get(text_col), example.get(audio_col)
+                text, audio = cell_text(example.get(text_col)), example.get(audio_col)
                 # Read once: torchcodec 0.11 returns a resampled clip 1 ms late on every later read.
                 audio_array = audio["array"] if text and audio is not None else None
                 if audio_array is not None:
@@ -2896,10 +2911,20 @@ class UnslothTrainer:
             "input_values_cutoffs",
         ]
 
+        not_numbered = 0
+
         def encode_row(example, text, audio_array):
+            nonlocal not_numbered
+            speaker = example.get(speaker_key)
+            # A number column with gaps is read as floats, and the chat template takes only digits.
+            if isinstance(speaker, float) and speaker.is_integer():
+                speaker = int(speaker)
+            # A row without a speaker is speaker 0, as in a dataset without speakers.
+            role = cell_text(speaker).strip() or "0"
+            not_numbered += not role.isdigit()
             conversation = [
                 {
-                    "role": str(example[speaker_key]),
+                    "role": role,
                     "content": [
                         {"type": "text", "text": text},
                         {"type": "audio", "path": audio_array},
@@ -2935,7 +2960,7 @@ class UnslothTrainer:
                 return None
             return out
 
-        return self._encode_audio_rows(
+        rows = self._encode_audio_rows(
             dataset,
             "CSM",
             "Preprocessing CSM",
@@ -2944,6 +2969,12 @@ class UnslothTrainer:
             encode_row,
             writer_batch_size = 8,
         )
+        if not_numbered:
+            self._record_warning(
+                f"{not_numbered} of {len(dataset)} rows were skipped: CSM knows speakers only by number, "
+                f"and their '{speaker_key}' is not one. Number the speakers to train on these rows."
+            )
+        return rows
 
     _resolve_audio_vlm_image_column = staticmethod(resolve_audio_vlm_image_column)
 
@@ -3093,11 +3124,7 @@ class UnslothTrainer:
                     deduped.extend(all_codes[i : i + 7])
             all_codes = deduped
 
-            text_prompt = (
-                f"{example[speaker_col]}: {text}"
-                if has_source and example.get(speaker_col)
-                else text
-            )
+            text_prompt = text_with_speaker(text, example.get(speaker_col), self._name_speaker_zero)
             text_ids = tokenizer.encode(text_prompt, add_special_tokens = True)
             text_ids.append(END_OF_TEXT)
 
@@ -3238,10 +3265,8 @@ class UnslothTrainer:
                 [f"<|bicodec_semantic_{i}|>" for i in semantic_token_ids.squeeze().cpu().numpy()]
             )
 
-            text_content = (
-                f"{example[speaker_col]}: {text}"
-                if has_source and example.get(speaker_col)
-                else text
+            text_content = text_with_speaker(
+                text, example.get(speaker_col), self._name_speaker_zero
             )
 
             formatted = "".join(
@@ -3345,8 +3370,6 @@ class UnslothTrainer:
         logger.info(f"DAC preprocessing: audio_col='{audio_col}', text_col='{text_col}'\n")
 
         def encode_row(example, text, audio_array):
-            if not isinstance(text, str):
-                return None
             audio_array = np.array(audio_array, dtype = np.float32)
             buf = io.BytesIO()
             sf.write(buf, audio_array, 24000, format = "WAV", subtype = "FLOAT")
@@ -4174,6 +4197,8 @@ class UnslothTrainer:
                         "FFmpeg libraries, and the soundfile fallback needs soundfile and "
                         "PyAV. Install an FFmpeg full-shared build, or install both."
                     )
+            if self._audio_type in ("snac", "bicodec"):
+                self._name_speaker_zero = has_speaker_besides_zero(dataset, custom_format_mapping)
             if self._audio_type == "csm":
                 processed = self._preprocess_csm_dataset(dataset, custom_format_mapping)
                 return (
@@ -5072,15 +5097,23 @@ class UnslothTrainer:
                 processor = self.tokenizer
 
                 audio_col_name = getattr(self, "_audio_vlm_audio_col", "audio")
+                from utils.datasets.audio_chat import (
+                    audio_token_ids,
+                    is_voxtral,
+                    prompt_answer_batch,
+                    require_audio_tokens,
+                    takes_plain_turns,
+                )
                 from utils.datasets.data_collators import mask_padding_labels
                 from utils.datasets.training_pictures import training_rgb
 
                 image_col_name = getattr(self, "_audio_vlm_image_col", None)
+                audio_ids = audio_token_ids(processor)
+                own_prompts = is_voxtral(processor) or takes_plain_turns(processor)
                 # Placeholder ids stay out of the loss; LFM3-Audio keeps them on the processor, Gemma 3n on its tokenizer.
-                placeholder_ids = set()
+                placeholder_ids = set(audio_ids)
                 for holder in (processor, getattr(processor, "tokenizer", None)):
                     for attr in (
-                        "audio_token_id",
                         "audio_out_token_id",
                         "image_token_id",
                         "boi_token_id",
@@ -5089,9 +5122,10 @@ class UnslothTrainer:
                         token_id = getattr(holder, attr, None)
                         if type(token_id) is int:
                             placeholder_ids.add(token_id)
-                if training_args.get("train_on_completions", False) and not training_args.get(
-                    "is_cpt", False
-                ):
+                completions_only = training_args.get(
+                    "train_on_completions", False
+                ) and not training_args.get("is_cpt", False)
+                if completions_only and not own_prompts:
                     from unsloth.chat_templates import train_on_responses_only
 
                     def _build_response_masker(holder, **kwargs):
@@ -5117,6 +5151,17 @@ class UnslothTrainer:
                     )
                     if audio_masking_applied:
                         audio_response_masker = holder.masker
+
+                def prompt_answer_collate_fn(examples):
+                    clips = [example[audio_col_name]["array"] for example in examples]
+                    batch = prompt_answer_batch(
+                        processor,
+                        [example["messages"] for example in examples],
+                        clips,
+                        completions_only,
+                    )
+                    require_audio_tokens(batch, audio_ids, clips)
+                    return batch
 
                 def audio_vlm_collate_fn(examples):
                     texts = []
@@ -5155,6 +5200,7 @@ class UnslothTrainer:
                         padding = True,
                         **processor_kwargs,
                     )
+                    require_audio_tokens(batch, audio_ids, audios)
 
                     batch["labels"] = mask_padding_labels(
                         batch,
@@ -5168,6 +5214,8 @@ class UnslothTrainer:
                     return batch
 
                 data_collator = audio_vlm_collate_fn
+                if own_prompts:
+                    data_collator = prompt_answer_collate_fn
                 logger.info("Audio VLM data collator configured\n")
 
             elif self.is_vlm and not raw_text_mode:
@@ -5412,6 +5460,9 @@ class UnslothTrainer:
                 if eval_dataset is not None:
                     trainer_kwargs["eval_dataset"] = eval_dataset
                 self.trainer = SFTTrainer(**trainer_kwargs)
+                # Checkpoints keep the audio and image processors; a full one has no base model to take them from.
+                if processing_class is not self.tokenizer:
+                    self.trainer.processing_class = self.tokenizer
             elif self.is_vlm and not raw_text_mode:
                 train_dataset = dataset["dataset"] if isinstance(dataset, dict) else dataset
                 trainer_kwargs = {

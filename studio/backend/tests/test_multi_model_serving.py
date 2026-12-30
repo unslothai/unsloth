@@ -265,6 +265,25 @@ def test_a_load_picks_its_slot(backends):
     assert _selected(alongside) is None
 
 
+def test_dropped_files_with_the_same_name_pick_their_own_slot(backends, monkeypatch):
+    primary, extra = backends
+    primary.model_identifier = "/a/model.gguf"
+    extra.llama.model_identifier = "/b/model.gguf"
+    primary._native_display_label = extra.llama._native_display_label = "model.gguf"
+
+    def verify(path, **kwargs):
+        assert kwargs["operation"] == "load-model" and not kwargs["consume"]
+        return SimpleNamespace(canonical_path = path, display_label = "model.gguf")
+
+    monkeypatch.setattr(inf, "verify_native_path_lease", verify)
+    request = LoadRequest(
+        model_path = "model.gguf", native_path_lease = "/c/model.gguf", alongside = True
+    )
+    assert _selected(request) not in (None, extra)
+    assert _selected(request.model_copy(update = {"native_path_lease": "/b/model.gguf"})) is extra
+    assert request.model_path == "model.gguf"
+
+
 def test_alongside_is_off_until_settings_turns_it_on(backends, monkeypatch, kept_saves):
     _, extra = backends
     monkeypatch.setattr(multi_model_settings, "get_multi_model_enabled", lambda: False)
@@ -427,13 +446,19 @@ def test_the_status_tells_a_memory_squeeze_of_any_loaded_model(
     async def slot_status(subject):
         llama = inf.get_llama_cpp_backend()
         return InferenceStatusResponse(
-            active_model = llama.model_identifier, gpu_memory_squeezed = llama.gpu_memory_squeezed
+            active_model = llama.model_identifier,
+            gpu_memory_squeezed = llama.gpu_memory_squeezed,
+            gpu_memory_squeeze_cause = llama.gpu_memory_squeeze_cause,
         )
 
     monkeypatch.setattr(inf, "_slot_status", slot_status)
     backends[0].gpu_memory_squeezed = primary
     backends[1].llama.gpu_memory_squeezed = extra
-    assert asyncio.run(inf.get_status("s")).gpu_memory_squeezed is shown
+    backends[0].gpu_memory_squeeze_cause = "other" if primary else None
+    backends[1].llama.gpu_memory_squeeze_cause = "own" if extra else None
+    status = asyncio.run(inf.get_status("s"))
+    assert status.gpu_memory_squeezed is shown
+    assert status.gpu_memory_squeeze_cause == ("own" if extra else "other" if primary else None)
     named = asyncio.run(inf.get_status("s", model = "org/B-GGUF"))
     assert named.gpu_memory_squeezed is extra
 
@@ -867,7 +892,7 @@ def test_a_short_windows_commit_frees_the_other_model_before_the_kv_cache_shrink
             7 << 30,
         )
         cmd, limit = argv, 18 if beside else 58
-        refused = lambda cmd: None if (13 if "q8_0" in cmd else 32) <= limit else "short"
+        refused = lambda cmd, env = None: None if (13 if "q8_0" in cmd else 32) <= limit else "short"
         backend._kv_key_length = backend._kv_value_length = 128
         if refused(cmd):
             cmd, _ = backend._windows_commit_way_out(cmd, [(0, 8192)], {}, refused, avail_mib = 65536)
@@ -2823,6 +2848,75 @@ def test_status_round_trips_local_build_keys_with_nested_variants(backends, monk
         assert _routed(key)[0] is slot
         assert _selected(LoadRequest(model_path = folder, gguf_variant = variant)) is slot
     assert _routed(f"{folder}:unknown/model-Q4_K_M")[0] is None
+
+
+@pytest.mark.parametrize("dropped_first", [True, False])
+def test_a_dropped_file_keeps_one_name_beside_another_model(backends, monkeypatch, dropped_first):
+    primary, extra = backends
+    dropped, other = (primary, extra.llama) if dropped_first else (extra.llama, primary)
+    dropped.model_identifier = "/home/bob/models/my-model.Q4_K_M.gguf"
+    dropped.hf_variant = "Q4_K_M"
+    dropped._native_grant_backed = True
+    label = "my-model.Q4_K_M.gguf"
+    dropped._native_display_label = label
+    dropped._native_load_id = "load-1"
+
+    async def slot_status(subject):
+        llama = inf.get_llama_cpp_backend()
+        active, identifier = inf._llama_status_model_ids(llama)
+        return InferenceStatusResponse(
+            active_model = active,
+            model_identifier = identifier,
+            native_load_id = getattr(llama, "_native_load_id", None),
+            is_gguf = True,
+            gguf_variant = llama.hf_variant,
+        )
+
+    monkeypatch.setattr(inf, "_slot_status", slot_status)
+    away = asyncio.run(inf.get_status("s", model = other.model_identifier))
+    back = asyncio.run(inf.get_status("s", model = label))
+    assert away.native_load_id is None
+    assert back.native_load_id == "load-1"
+    assert away.serving_checkpoints == [other.model_identifier, label]
+    assert back.serving_checkpoints == [label, other.model_identifier]
+
+    monkeypatch.setattr(inf, "_native_model_labels", {})
+    assert inf._native_model_label(dropped.model_identifier, label) == label
+    other.model_identifier = f"/other/{label}"
+    other.hf_variant = dropped.hf_variant
+    other._native_grant_backed = True
+    other._native_display_label = inf._native_model_label(other.model_identifier, label)
+    other._native_load_id = "load-2"
+    twins = asyncio.run(inf.get_status("s"))
+    assert len(twins.serving) == len(twins.serving_checkpoints) == 2
+    assert asyncio.run(inf.get_status("s", model = "load-1")).serving_checkpoints[0] == label
+    assert other._native_display_label == "my-model.Q4_K_M (2).gguf"
+    for key, llama in zip(twins.serving_checkpoints, (primary, extra.llama)):
+        assert key == llama._native_display_label
+        assert asyncio.run(inf.get_status("s", model = key)).native_load_id == llama._native_load_id
+        assert inf._names_the_resident_gguf(llama, key)
+    dropped.unload_model()
+    remaining = asyncio.run(inf.get_status("s", model = "load-2"))
+    assert remaining.serving_checkpoints == [other._native_display_label]
+    assert inf._native_model_label(other.model_identifier, label) == other._native_display_label
+    assert not inf._names_the_resident_gguf(other, label)
+    assert model_slots.in_slot(extra if dropped_first else None, inf._monitor_active_model) == (
+        "my-model.Q4_K_M (2):Q4_K_M"
+    )
+
+
+def test_a_picked_hub_cache_file_still_answers_to_its_repo(backends):
+    _, extra = backends
+    llama = extra.llama
+    llama.model_identifier = "/hub/models--org--C-GGUF/snapshots/abc/C-Q4_K_M.gguf"
+    llama.hf_variant = "Q4_K_M"
+    llama._native_grant_backed = True
+    llama._native_display_label = "C-Q4_K_M.gguf"
+    for name in ("org/C-GGUF", "org/C-GGUF:Q4_K_M", "C-Q4_K_M.gguf"):
+        assert _routed(name)[0] is extra
+        assert inf._names_the_resident_gguf(llama, name)
+    _, checkpoints, _ = model_slots.in_slot(extra, inf._slot_entries_and_checkpoints)
+    assert checkpoints == {"org/C-GGUF": "C-Q4_K_M.gguf"}
 
 
 def test_status_reads_embedding_detection_once_per_file():

@@ -15,6 +15,9 @@ WORKER = Path(__file__).with_name("_adapter_names_worker.py")
 FAMILIES = ["Llama", "Mistral", "Qwen2", "Qwen3", "Gemma", "Granite"]
 
 
+pytestmark = pytest.mark.xdist_group("test_adapter_names_per_row")
+
+
 @pytest.fixture(scope = "module")
 def result(tmp_path_factory):
     for name in ("torch", "peft", "triton", "unsloth_zoo"):

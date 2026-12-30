@@ -644,7 +644,8 @@ def test_download_plan_refuses_a_pick_native_cannot_serve():
         )
 
 
-def test_asset_specs_flux2_klein_selects_encoder_by_variant():
+def test_asset_specs_flux2_klein_selects_encoder_by_variant(monkeypatch):
+    monkeypatch.setattr("core.inference.sd_cpp_args.apple_silicon_machine", lambda: False)
     b = SdCppDiffusionBackend(engine = _FakeEngine())
     fam = detect_family("flux.2-klein")
 
@@ -2674,6 +2675,28 @@ def test_native_strength_runs_the_steps_that_diffusers_runs(steps):
 
 def _start(shift, share):
     return shift * share / (1 + (shift - 1) * share)
+
+
+def test_the_prompt_enhancer_makes_room_for_the_size_that_is_drawn(monkeypatch):
+    from core.inference import diffusion_hires, flux3_prompt_upsampler as pup
+
+    asked = []
+    monkeypatch.setattr(pup, "make_room_for_render", lambda pixels, _cancel: asked.append(pixels))
+    b, server = _redraw_backend("flux.3-klein")
+    b.generate(prompt = "x", steps = 4, seed = 1, init_image = _RED, upscale = 2.0)
+    sent = server.payloads[-1]
+    assert asked == [sent["width"] * sent["height"]]
+    # Hires fix draws the target, not the requested base.
+    plan = types.SimpleNamespace(target = (1536, 1536), refine_steps = 4)
+    monkeypatch.setattr(diffusion_hires, "plan_sd_cpp", lambda *_a, **_k: plan)
+
+    def _drawn(*_a, **_k):
+        raise RuntimeError("drawn")
+
+    monkeypatch.setattr(b, "_generate_server", _drawn)
+    with pytest.raises(RuntimeError, match = "drawn"):
+        b.generate(prompt = "x", steps = 4, seed = 1, width = 1024, height = 1024, hires = object())
+    assert asked[1:] == [1536 * 1536]
 
 
 @pytest.mark.parametrize("steps", [1, 4, 8, 16, 28, 50])

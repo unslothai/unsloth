@@ -14,7 +14,8 @@ tauri = { version = "~2.12.0", features = ["tray-icon", "unstable"] }
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 tauri-plugin-autostart = "2"
 # Used directly to pin the Windows Run entry to HKCU.
-auto-launch = "0.6"
+# 0.6.1 quotes Exec itself, so hardened_autostart_entry would quote it twice.
+auto-launch = "=0.6.0"
 tauri-plugin-deep-link = "2"
 tauri-plugin-process = "2"
 serde = { version = "1", features = ["derive"] }
@@ -25,7 +26,8 @@ semver = "1"
 hmac = "0.13"
 sha2 = "0.11"
 reqwest = { version = "0.13", features = ["json"] }
-hyper-util = { version = "0.1.20", features = ["client-proxy", "client-proxy-system"] }
+# 0.1.22 speaks TLS to a plain proxy set per protocol in Windows, which breaks the updater.
+hyper-util = { version = "=0.1.21", features = ["client-proxy", "client-proxy-system"] }
 http = "1"
 tokio = { version = "1", features = ["full"] }
 log = "0.4"

@@ -28,6 +28,7 @@ _REFUSED = 4551
 _REFUSED_ENGLISH = "Application Control policy has blocked this file"
 _MARK = "_unsloth_tries_refused_libraries_again"
 _SEM_FAILCRITICALERRORS = 0x0001
+_DONT_RESOLVE_DLL_REFERENCES = 0x0001
 
 # Refused for good, these count as not installed (scikit-learn needs scipy, torchvision needs Pillow).
 _GO_ON_WITHOUT = {
@@ -416,9 +417,33 @@ def _sign_torch(module, refused = None):
                 if name.lower().endswith(".dll"):
                     _signed_copy(os.path.join(folder, name))
             return False
-        return _signed_copy(refused, refused = True)
+        if _signed_copy(refused, refused = True):
+            return True
+        # torch names the DLL it asked for, which can be signed already while one it imports is refused.
+        return any([_signed_copy(file, refused = True) for file in _refused_alone(folder)])
     except Exception:
         return False
+
+
+def _refused_alone(folder):
+    """The DLLs that Windows refuses themselves: each is mapped without the ones it imports."""
+    import ctypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error = True)
+    kernel32.LoadLibraryExW.argtypes = ctypes.c_wchar_p, ctypes.c_void_p, ctypes.c_uint32
+    kernel32.LoadLibraryExW.restype = ctypes.c_void_p
+    kernel32.FreeLibrary.argtypes = (ctypes.c_void_p,)
+    refused = []
+    for name in sorted(os.listdir(folder)):
+        file = os.path.join(folder, name)
+        if not name.lower().endswith(".dll") or not _signed_files.is_unsigned(file):
+            continue
+        handle = kernel32.LoadLibraryExW(file, None, _DONT_RESOLVE_DLL_REFERENCES)
+        if handle:
+            kernel32.FreeLibrary(handle)
+        elif ctypes.get_last_error() == _REFUSED:
+            refused.append(file)
+    return refused
 
 
 def _run_torch(run, module):

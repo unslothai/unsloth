@@ -33,6 +33,7 @@ import { SavePromptMenuItem } from "./save-prompt";
 import { useWallStacks } from "./use-wall-stacks";
 import { ViewerPlace } from "./viewer-place";
 import { archiveFromWall, deleteFromWall } from "./wall-actions";
+import { WallDownload } from "./wall-download";
 import { type WallMedia, beside, leaving, wallMedia } from "./wall-items";
 
 function ToolsMenu({
@@ -119,6 +120,7 @@ export function WallViewer({
   more?: (item: LibraryItem) => ReactNode;
 }) {
   const t = useT();
+  const download = useContext(WallDownload);
   const viewing = useCreateView((s) =>
     active && !isExampleKey(s.viewing) ? s.viewing : null,
   );
@@ -176,8 +178,9 @@ export function WallViewer({
   const media = item && wallMedia(item.id);
   const own = media === kind;
   return (
-    <ViewerPlace open={viewing !== null}>
+    <ViewerPlace>
       <LibraryItemViewer
+        onDownload={download && ((shown) => download([shown]))}
         onArchive={(shown) =>
           void archiveFromWall(
             leave(shown),

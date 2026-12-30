@@ -140,6 +140,11 @@ __all__ = [
     "_raise_if_no_lora_targets_left",
     "_resolve_ensure_weight_tying",
     "_vllm_unmovable_embedding_modules",
+    "_own_embedding_names",
+    "_modules_for_new_tokens",
+    "_save_new_tokens",
+    "_keep_embedding_output_dtype",
+    "_train_embedding_in_float32",
     "_drop_tied_output_module",
     "_cover_untied_new_token_rows",
     "_raise_if_fast_inference_modules_to_save",
@@ -216,6 +221,7 @@ from unsloth_zoo.patching_utils import (
 )
 from ._uma_safetensors import is_integrated_unified_memory_gpu
 from ..rocm_build import is_rocm_torch
+from ..out_of_memory import is_out_of_memory, out_of_memory_errors
 
 try:
     from unsloth_zoo.block_swap import BlockSwap, find_decoder_layers
@@ -900,10 +906,7 @@ def triton_runs_on_device(index = 0):
         try:
             ok = _triton_probe(index)
         except Exception as error:
-            oom = getattr(torch, "OutOfMemoryError", None)
-            if (isinstance(oom, type) and isinstance(error, oom)) or "out of memory" in str(
-                error
-            ).lower():
+            if is_out_of_memory(error):
                 # A full card says nothing about the toolchain, so do not cache this result.
                 return False
             ok = False
@@ -3911,6 +3914,33 @@ def _trusted_remote_code_commit(
     return resolved or ""
 
 
+# Transformers 5.4.0 to 5.5.4 nested Qwen3.5 / 3.6 parts under language_model; unrenamed, the vision tower is random.
+_NESTED_QWEN3_5_KEY_MAPPING = {
+    r"^model\.(?:language_model\.)+visual\.": "model.visual.",
+    r"^model\.language_model\.(?:language_model\.)+": "model.language_model.",
+}
+
+
+def _nested_qwen3_5_key_mapping(
+    config,
+    model_name,
+    key_mapping = None,
+    **where,
+):
+    if getattr(config, "model_type", None) not in ("qwen3_5", "qwen3_5_moe"):
+        return None
+    # Older Unsloth merges kept the names under a newer version, so a local folder is always read.
+    version = str(getattr(config, "transformers_version", None) or "")
+    if not os.path.isdir(str(model_name)) and not version.startswith(("5.4.", "5.5.")):
+        return None
+    names = _checkpoint_weight_names(model_name, **where) or ()
+    nested = [n for n in names if any(re.match(p, n) for p in _NESTED_QWEN3_5_KEY_MAPPING)]
+    # Renames run in turn: after ours, a caller's own fix would strip one level too many.
+    if not nested or any(re.search(p, n) for p in key_mapping or () for n in nested):
+        return None
+    return dict(_NESTED_QWEN3_5_KEY_MAPPING)
+
+
 def _merge_key_mapping(kwargs, mapping):
     user_mapping = kwargs.get("key_mapping", None)
     kwargs["key_mapping"] = {**mapping, **user_mapping} if user_mapping else mapping
@@ -6353,6 +6383,19 @@ def _as_torch_device(value):
     return device
 
 
+def _default_layer_device(module, default):
+    """(device, may be memoised) for a layer with no usable published card."""
+    device = _as_torch_device(default)
+    if default != 0 or device is None or device.type != "cuda" or torch.cuda.device_count() < 2:
+        return device, True
+    for parameter in module.parameters():
+        if parameter.device.type == "cuda":
+            return parameter.device, False
+    if torch.cuda.is_initialized():
+        device = torch.device("cuda", torch.cuda.current_device())
+    return device, False
+
+
 @functools.lru_cache(maxsize = None)
 def _resolved_published_index(index, default):
     """None means "needs the module": the caller falls through to the unmemoised routes."""
@@ -6456,16 +6499,17 @@ def per_layer_device(module, default = 0):
     from_default = False
     if device is None:
         # `torch.device(default)` may not be constructible, and a device is still owed.
-        device = _as_torch_device(default)
+        device, from_default = _default_layer_device(module, default)
         if device is None:
             device = _non_meta_device_of_parameters(module) or torch.device("cpu")
-        else:
-            from_default = True
+            from_default = False
 
     buffer_index = device.index
     if buffer_index is None and device.type == "meta":
         device = (
-            _accelerate_execution_device(module) or _as_torch_device(default) or torch.device("cpu")
+            _accelerate_execution_device(module)
+            or _default_layer_device(module, default)[0]
+            or torch.device("cpu")
         )
         # Module-derived however it was spelled, so it must not be memoised.
         from_default = False
@@ -6580,7 +6624,7 @@ def offload_to_disk(
     os.makedirs(file_location, exist_ok = True)
 
     filename = os.path.join(file_location, f"{name}.pt")
-    W = W.weight if hasattr(W, "weight") else W
+    W = getattr(W, "weight", W)  # read once: a packed GGUF head decodes all of it on every read
     offloaded_W, filename = map_through_disk(W, filename)
     offloaded_W._offloaded_file_location = filename
     return offloaded_W
@@ -6603,7 +6647,12 @@ def offload_output_embeddings(model, temporary_location: str = "_unsloth_tempora
 
     new_output_embeddings = torch.nn.Linear(1, 1, bias = None)
     del new_output_embeddings.weight
-    new_output_embeddings.weight = offloaded_W
+    # A packed GGUF head gives a plain tensor, and PEFT trains, moves and saves only registered weights.
+    new_output_embeddings.weight = (
+        offloaded_W
+        if isinstance(offloaded_W, torch.nn.Parameter)
+        else torch.nn.Parameter(offloaded_W, requires_grad = False)
+    )
     new_output_embeddings.in_features = offloaded_W.shape[1]
     new_output_embeddings.out_features = offloaded_W.shape[0]
 
@@ -8178,7 +8227,7 @@ def patch_gradient_accumulation_fix(Trainer):
                         packed.settle_tight_gguf_int8(
                             getattr(self, "model", None), not _step_runs_once(self)
                         )
-                except torch.cuda.OutOfMemoryError:
+                except out_of_memory_errors():
                     # Not swallowed: training must not continue on a half-switched base.
                     raise
                 except Exception as error:
@@ -8625,6 +8674,10 @@ def _kept_outputs_step(trainer, inputs):
 
         swap = _live_swap(getattr(trainer, "model", None))
         swap = swap if getattr(swap, "blocks", None) else None
+        packed = swap is None and _trains_packed_gguf(trainer.model)
+        if packed:
+            # With every layer on the card the copies of a packed model's outputs have the link for themselves.
+            swap = trainer.model
         if swap is not _KEPT_OUTPUTS_SWAP[0]():
             kept.reset_kept_outputs()
             _KEPT_OUTPUTS_KIND.update(windows = False, others = [])
@@ -8649,9 +8702,26 @@ def _kept_outputs_step(trainer, inputs):
                 "sized_for": state.sized_for,
             },
         )
+        if packed:
+            # Once the trial has rejected it, replays reuse their decoded weights for the backward again.
+            return state.phase != "off" and kept._setting() != "off"
         return kept.LINEARS[0]
     except Exception:
         return False
+
+
+def _trains_packed_gguf(model):
+    if model is None:
+        return False
+    known = model.__dict__.get("_unsloth_trains_packed_gguf")
+    if known is None:
+        from .gguf_packed import UnslothGGUFLinear
+        known = model.__dict__["_unsloth_trains_packed_gguf"] = any(
+            isinstance(m, UnslothGGUFLinear)
+            or any(getattr(p, "packed_format", None) == "gguf" for p in m._parameters.values())
+            for m in model.modules()
+        )
+    return known
 
 
 def _unsloth_model_parallel_marker(model, flag):
@@ -8954,6 +9024,16 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
 
     layout = env_layout()
     training_args = _trainer_init_args(trainer, init, args, kwargs)
+    if (
+        getattr(layout, "tp", 1) > 1
+        and getattr(training_args, "teacher_model_kind", None) == "ema"
+        and hasattr(model, "peft_config")
+    ):
+        raise NotImplementedError(
+            f"Unsloth: tp x teacher: {type(trainer).__name__} with teacher_model_kind = 'ema' keeps an averaged copy of "
+            "the adapter, which cannot be built from tensor parallel shards. Instead: set teacher_model_kind = 'live' "
+            "or 'base', or use pipeline parallel (pp) or DDP."
+        )
     if layout is None:
         from .ep_native import ep_env_size
 
@@ -9182,10 +9262,11 @@ def _unsloth_tp_skip_ref_adapter(model, trainer = "DPOTrainer"):
     if not (_is_unsloth_tensor_parallel(model) or _unsloth_env_size("UNSLOTH_TP_SIZE") > 1):
         return _unsloth_fresh_adapter_is_reference(model, trainer)
     if any("lora_magnitude_vector" in name for name, _ in model.named_parameters()):
-        # Whatever the adapter holds: apply_tensor_parallel refuses DoRA right after this.
+        # A fresh DoRA adapter is not checked against the base model.
         raise ValueError(
-            f"Unsloth: tensor parallelism does not support DoRA ({trainer}, use_dora = True). Use plain LoRA "
-            "(use_dora = False), or train DoRA with DDP or FSDP2 (unset UNSLOTH_TP_SIZE, or tp in UNSLOTH_PARALLEL)."
+            f"Unsloth: {trainer} under tensor parallelism does not support DoRA (use_dora = True): its frozen "
+            "reference cannot be copied from the shards. Use plain LoRA (use_dora = False), or train DoRA with DDP "
+            "or FSDP2 (unset UNSLOTH_TP_SIZE, or tp in UNSLOTH_PARALLEL)."
         )
     nonzero = _unsloth_adapter_departures(model)
     if nonzero:
@@ -13536,12 +13617,18 @@ def _new_block_swap(layers, n, *args, placement, **kwargs):
 
     save_swapped_int4_in_checkpoint_order(layers)
     try:
-        return BlockSwap(layers, n, *args, placement = placement, **kwargs)
+        swapper = BlockSwap(layers, n, *args, placement = placement, **kwargs)
     except TypeError as e:
         if "placement" not in str(e):
             raise
         # unsloth_zoo before placement support always swaps the last n.
-        return BlockSwap(layers, n, *args, **kwargs)
+        swapper = BlockSwap(layers, n, *args, **kwargs)
+    # Layers built or held in host RAM publish no card, or "cpu"; they run on their block's card.
+    for i, block in zip(getattr(swapper, "indices", ()), getattr(swapper, "blocks", ())):
+        home = getattr(block, "home", None)
+        if isinstance(home, torch.device) and home.type == "cuda" and home.index is not None:
+            layers[i]._per_layer_device, layers[i]._per_layer_device_index = home, home.index
+    return swapper
 
 
 def legacy_offload_layers(kwargs, offload_layers = None):
@@ -15240,6 +15327,9 @@ class _AutoCheckpointSkip:
 
     @property
     def can_give_back(self):
+        # In the backward the marks already show the longest batch's plan, so ask what this forward kept.
+        if self.sizing is not None and getattr(self, "last_forward", (None, 0))[1]:
+            return True
         return bool(self.kept) or (self.kept is None and self.non_reentrant)
 
     def grad_marks(self):
@@ -15277,7 +15367,7 @@ class _AutoCheckpointSkip:
             self._apply(0)
             self.forward_count = 0
             self._recount_offload()
-        return self.sizing is not None and self.planned > 0
+        return self.sizing is not None and (self.planned > 0 or self.count_for(*last[0]) > 0)
 
     def _eligible(self):
         swapper = getattr(self.model, "_unsloth_block_swap", None)
@@ -16020,7 +16110,7 @@ def _retry_step_on_oom(training_step):
                     loss = training_step(self, *args, **kwargs)
                     finished = True
                     return loss
-                except torch.cuda.OutOfMemoryError:
+                except out_of_memory_errors():
                     if varlen_pack is not None:
                         marks = varlen_pack.restore_held_grads(self, marks)
                     if freed == "rows":
@@ -17926,31 +18016,55 @@ def set_processor_padding_side(tokenizer, side):
         inner.padding_side = side
 
 
+def padding_sides(model, processors_only = False):
+    found, m = {}, model
+    while m is not None and id(m) not in found:
+        found[id(m)] = m.__dict__.get("_saved_temp_tokenizer")
+        m = getattr(m, "model", None)
+    tokenizers = [getattr(t, "tokenizer", None) for t in found.values()]
+    if not processors_only:
+        tokenizers.extend(found.values())
+    return [
+        (t, t.padding_side, vars(t).get(_TRAINING_SIDE))
+        for t in {id(t): t for t in tokenizers if hasattr(t, "padding_side")}.values()
+    ]
+
+
+def put_back_padding_sides(sides):
+    for t, side, training_side in sides:
+        t.padding_side = side
+        vars(t).pop(_TRAINING_SIDE, None)
+        if training_side is not None:
+            setattr(t, _TRAINING_SIDE, training_side)
+
+
 def keep_processor_padding_side(generate):
     """generate() runs for_inference, but the batches after it (a callback inside of training) keep their side."""
 
     @functools.wraps(generate)
     def keeping(self, *args, **kwargs):
-        found, m = {}, self
-        while m is not None and id(m) not in found:
-            inner = getattr(m.__dict__.get("_saved_temp_tokenizer"), "tokenizer", None)
-            found[id(m)] = inner if hasattr(inner, "padding_side") else None
-            m = getattr(m, "model", None)
-        before = [
-            (t, t.padding_side, vars(t).get(_TRAINING_SIDE))
-            for t in found.values()
-            if t is not None
-        ]
+        sides = padding_sides(self, processors_only = True)
         try:
             return generate(self, *args, **kwargs)
         finally:
-            for t, side, training_side in before:
-                t.padding_side = side
-                vars(t).pop(_TRAINING_SIDE, None)
-                if training_side is not None:
-                    setattr(t, _TRAINING_SIDE, training_side)
+            put_back_padding_sides(sides)
 
     return keeping
+
+
+_TRAINING_WRAPPERS = {
+    "DataParallel": "module",
+    "DeepSpeedEngine": "module",
+    "DistributedDataParallel": "module",
+    "FullyShardedDataParallel": "module",
+    "OptimizedModule": "_orig_mod",
+}
+
+
+def without_training_wrappers(model):
+    while type(model).__name__ in _TRAINING_WRAPPERS:
+        model = getattr(model, _TRAINING_WRAPPERS[type(model).__name__])
+    return model
 
 
 def eval_generate_state(model):
@@ -18422,6 +18536,27 @@ def record_checkpoint_files(saved, model_name):
     return files, undo
 
 
+def _holds_a_module(value):
+    """A callable tied to one module through its arguments, closure or __self__: on another layer it runs that module."""
+    todo, seen = [value], set()
+    while todo:
+        value = todo.pop()
+        if isinstance(value, torch.nn.Module):
+            return True
+        if id(value) in seen or not callable(value):
+            continue
+        seen.add(id(value))
+        if isinstance(value, functools.partial):
+            todo += (value.func, *value.args, *value.keywords.values())
+        for cell in getattr(value, "__closure__", None) or ():
+            try:
+                todo.append(cell.cell_contents)
+            except ValueError:  # a cell not filled yet
+                pass
+        todo += (getattr(value, "__self__", None), getattr(value, "__wrapped__", None))
+    return False
+
+
 def attach_offload_layers(
     model,
     saved,
@@ -18447,7 +18582,9 @@ def attach_offload_layers(
     weight = getattr(head, "weight", None)
     device = weight.device if weight is not None else next(layers[first - 1].parameters()).device
     if device.type != "cuda":
-        device = torch.device("cuda", torch.cuda.current_device())
+        device = next(
+            (p.device for p in layers[first - 1].parameters() if p.device.type == "cuda"), None
+        ) or torch.device("cuda", torch.cuda.current_device())
     tensors, handles = _checkpoint_tensors(model_name, **hub_kwargs)
     try:
         new = build_host_layers(
@@ -18475,6 +18612,11 @@ def attach_offload_layers(
             for key, value in vars(ref).items():
                 if key.startswith("_") or key in vars(module):
                     continue
+                if not isinstance(value, types.MethodType) and _holds_a_module(value):
+                    # accelerate's hooks wrap forward around layers[0]'s module: carry over only what they wrapped.
+                    value = vars(ref).get("_old_forward") if key == "forward" else None
+                    if getattr(value, "__func__", None) in (None, type(ref).forward):
+                        continue
                 if isinstance(value, types.MethodType):
                     # A forward bound to layers[0]'s module runs its weights: rebind it, or skip it if the classes differ.
                     if value.__self__ is not ref or type(module) is not type(ref):
@@ -18486,6 +18628,14 @@ def attach_offload_layers(
     swapper = _new_block_swap(layers, count, prefetch_depth, device = device, placement = "tail")
     layers._unsloth_block_swap = swapper
     model._unsloth_block_swap = swapper
+    if len({p.device for p in model.parameters() if p.device.type == "cuda"}) > 1:
+        # On a split model the RoPE tables and the mask arrive from another card, which dispatch hooks move.
+        from accelerate.hooks import AlignDevicesHook, add_hook_to_module
+        skip_keys = getattr(model, "_skip_keys_device_placement", None)
+        for layer in new:
+            add_hook_to_module(
+                layer, AlignDevicesHook(execution_device = device, skip_keys = skip_keys)
+            )
     if auto and swapper is not None:
         model._unsloth_offload_layers_load_auto = prefetch_depth
     return swapper
@@ -18514,7 +18664,8 @@ def _moe_parameter_names(model) -> Optional[List[str]]:
     if not hasattr(model, "named_parameters"):
         return None
     try:
-        return [name for name, _ in model.named_parameters()]
+        # A second get_peft_model call sees expert weights under PEFT's base_layer.
+        return [name.replace(".base_layer", "") for name, _ in model.named_parameters()]
     except Exception:
         return None
 
@@ -18649,6 +18800,9 @@ _MOE_FALLBACK_EXPERT_PATHS = tuple(
 _MOE_EXPERT_PATH = re.compile(r"^(.*?layers\.)(\d+)\.((?:[^.]+\.)*?experts\.)")
 
 
+_MOE_NAMES_EXPERTS = re.compile(r"(?<!shared_)expert")
+
+
 def _moe_expert_paths(model, path_prefix: str = "") -> tuple:
     """Routed expert paths of the stack with most expert layers, so an MTP head or vision tower does not decide."""
     stacks = {}
@@ -18676,8 +18830,28 @@ def _moe_regex_matched_mlp_leaves(target_modules: str, expert_paths: tuple) -> f
     )
 
 
+def _moe_regex_blocks(
+    target_modules: str,
+    path: str,
+    other_names: tuple = (),
+) -> list:
+    """Paths by which a regex may mean the experts under `path`, which ends in "experts."."""
+    bare = path[: -len("experts.")]
+    blocks = [path, path + "0."]
+    if not bare.endswith("mlp."):
+        blocks += [bare + "mlp.experts.", bare + "mlp.experts.0."]
+    # A dense mlp.down_proj stands for the experts unless the regex names experts itself.
+    if _MOE_NAMES_EXPERTS.search(target_modules) is None:
+        blocks += [bare, bare + "mlp."] + [f"{bare}{name}." for name in other_names]
+    return blocks
+
+
 @functools.lru_cache(maxsize = 64)
-def _moe_regex_reachable_mlp_leaves(target_modules: str, expert_paths: tuple):
+def _moe_regex_reachable_mlp_leaves(
+    target_modules: str,
+    expert_paths: tuple,
+    other_names: tuple = (),
+):
     """MLP leaves the regex fullmatches on any expert path; None if it does not compile."""
     try:
         pattern = re.compile(target_modules)
@@ -18685,10 +18859,7 @@ def _moe_regex_reachable_mlp_leaves(target_modules: str, expert_paths: tuple):
         return None
     reachable = set()
     for path in expert_paths:
-        bare = path[: -len("experts.")]
-        blocks = [path, path + "0.", bare]
-        if not bare.endswith("mlp."):
-            blocks += [bare + "mlp.", bare + "mlp.experts.", bare + "mlp.experts.0."]
+        blocks = _moe_regex_blocks(target_modules, path, other_names)
         for leaf in _MOE_BROAD_MLP_TARGETS - reachable:
             if any(pattern.fullmatch(block + leaf) for block in blocks):
                 reachable.add(leaf)
@@ -18729,12 +18900,16 @@ def _moe_target_set_from_string(
             target_modules, _moe_expert_paths(model, path_prefix)
         )
         return named & reachable if reachable is not None else named
-    # A generic projection under an mlp path (".*mlp.*proj"): any proj that is not an attention leaf name.
-    if re.search(r"(?<![qkvo]_)(?<!out_)(?<!in_)proj", target_modules):
-        return set(_MOE_BROAD_MLP_TARGETS)
     # The auto regex on fused-expert models lists only attention Linears: its mlp tag block signals MLP intent.
     if "mlp|feed_forward|ffn|dense" in target_modules:
         return set(_MOE_BROAD_MLP_TARGETS)
+    if re.search(r"(?<![qkvo]_)(?<!out_)(?<!in_)proj", target_modules):
+        reachable = _moe_regex_reachable_mlp_leaves(
+            target_modules,
+            _moe_expert_paths(model, path_prefix),
+            tuple(tag for tag in ("ffn", "feed_forward") if tag in target_modules),
+        )
+        return set(_MOE_BROAD_MLP_TARGETS if reachable is None else reachable)
 
     return set()
 
@@ -18818,18 +18993,19 @@ def get_moe_target_parameters(
             moe_params.append(down_name)
 
     if moe_params:
-        if isinstance(target_modules, str) and parameter_names and "experts" in target_modules:
+        if isinstance(target_modules, str) and parameter_names:
             from ..import_fixes import _scope_moe_regex_parameters
 
-            # Explicit expert regexes can select different projections in different layers.
-            aliases = {
-                target: [
-                    target.rpartition(".")[0] + "." + leaf for leaf in ("gate_proj", "up_proj")
-                ]
-                if target.endswith(".gate_up_proj")
-                else []
-                for target in moe_params
-            }
+            # A regex can select different projections in different layers; a short name reaches every layer.
+            other_names = tuple(tag for tag in ("ffn", "feed_forward") if tag in target_modules)
+            aliases = {}
+            for target in moe_params:
+                bank, _, leaf = target.rpartition(".")
+                leaves = (
+                    ("gate_up_proj", "gate_proj", "up_proj") if leaf == "gate_up_proj" else (leaf,)
+                )
+                blocks = _moe_regex_blocks(target_modules, bank + ".", other_names)
+                aliases[target] = [block + leaf for block in blocks for leaf in leaves]
             moe_params = _scope_moe_regex_parameters(
                 target_modules,
                 moe_params,
@@ -19243,6 +19419,105 @@ def _embedding_leaf(name):
 
 def _embedding_leaves(names):
     return {leaf for leaf in map(_embedding_leaf, names or ()) if leaf is not None}
+
+
+def _own_embedding_names(model):
+    """Paths of the embedding and the head if not called embed_tokens and lm_head (else None), and whether lm_head exists."""
+    names, leaves = {}, set()
+    # T5 also has its `shared` table as encoder.embed_tokens.
+    for name, module in model.named_modules(remove_duplicate = False):
+        names.setdefault(id(module), name)
+        leaves.add(name.rsplit(".", 1)[-1])
+
+    def path(getter, usual):
+        if usual in leaves:
+            return None
+        try:
+            return names.get(id(getattr(model, getter)())) or None
+        except Exception:
+            return None
+
+    return (
+        path("get_input_embeddings", "embed_tokens"),
+        path("get_output_embeddings", "lm_head"),
+        "lm_head" in leaves,
+    )
+
+
+def _modules_for_new_tokens(
+    model,
+    modules_to_save,
+    ensure_weight_tying = None,
+):
+    """`modules_to_save` with what new tokens need, and whether PEFT must tie the head to the embedding."""
+    if modules_to_save is None:
+        modules_to_save = []
+    elif isinstance(modules_to_save, str):
+        modules_to_save = [modules_to_save]
+    saved = _embedding_leaves(modules_to_save)
+    embedding, head, usual_head = _own_embedding_names(model)
+    heads = ["lm_head"] if usual_head else [head] if head else []
+    tie = None
+    if embedding is None:
+        names = ["embed_tokens", *(heads or ["lm_head"])]
+    elif heads and ensure_weight_tying is not False and _model_ties_embeddings(model):
+        # PEFT rebuilds the head from the embedding, but only if the list has the usual name too.
+        names, tie = [embedding, "embed_tokens"], "lm_head" not in saved or None
+    else:
+        names = [embedding, *heads]
+    missing = [
+        name
+        for name in names
+        if name not in saved
+        and not any(name == str(x) or name.endswith("." + str(x)) for x in modules_to_save)
+    ]
+    if missing:
+        print(
+            "Unsloth: You added new tokens but did not specify if you wanted to "
+            f"train {' and '.join(reversed(missing))}.\nWe must turn it on for you."
+        )
+    return [*modules_to_save, *missing], tie
+
+
+def _save_new_tokens(
+    model,
+    modules_to_save,
+    trainable_token_indices = None,
+):
+    """For models that get their LoRA from PEFT directly: `modules_to_save` that also trains the added tokens."""
+    if trainable_token_indices or not getattr(model, "_need_to_train_embeddings", False):
+        return modules_to_save
+    return _modules_for_new_tokens(model, modules_to_save)[0]
+
+
+def _cast_to_frozen_dtype(module, args, output):
+    return output.to(module.original_module.weight.dtype)
+
+
+def _keep_embedding_output_dtype(model):
+    """Without autocast, the 16-bit layers behind a table trained in float32 refuse its rows."""
+    from peft.utils.other import ModulesToSaveWrapper
+
+    embedding = model.get_input_embeddings()
+    if (
+        isinstance(embedding, ModulesToSaveWrapper)
+        and embedding.original_module.weight.dtype in (torch.float16, torch.bfloat16)
+        and any(copy.weight.dtype == torch.float32 for copy in embedding.modules_to_save.values())
+        and _cast_to_frozen_dtype not in embedding._forward_hooks.values()
+    ):
+        embedding.register_forward_hook(_cast_to_frozen_dtype)
+
+
+def _train_embedding_in_float32(model):
+    """Small updates of new tokens vanish in a 16-bit table."""
+    from peft.utils.other import ModulesToSaveWrapper
+
+    embedding = model.get_input_embeddings()
+    if isinstance(embedding, ModulesToSaveWrapper) and getattr(
+        model.get_base_model(), "_need_to_train_embeddings", False
+    ):
+        embedding.modules_to_save.to(torch.float32)
+    _keep_embedding_output_dtype(model)
 
 
 def _vllm_unmovable_embedding_modules(model, target_modules):

@@ -69,6 +69,7 @@ function loadCard(
       "./use-gguf-variant-fetch-state": {
         useGgufVariantFetchState: () => ({
           variants,
+          defaultVariant: "Q4_K_M",
           loading: false,
           error: null,
           refreshError: null,
@@ -312,4 +313,22 @@ test("the Hub offers a Strata table for download and hides Run once cached", () 
     );
     assert.equal(hasRun, !companion);
   }
+});
+
+test("until the memory of this computer is known, the card picks the recommended file, not the smallest", () => {
+  const smallest = { quant: "Q2_K", filename: "Qwen3-8B-Q2_K.gguf", size_bytes: 3.06 * GiB };
+  const card = loadCard(undefined, [smallest, ...VARIANTS] as GgufVariantDetail[]);
+  const pick = (memory: object) =>
+    elements(
+      card.GgufDownloadCard({
+        repoId: "unsloth/Qwen3-8B-GGUF",
+        isActive: false,
+        activeQuant: null,
+        isLoadingThisModel: false,
+        ...memory,
+      }),
+    ).find((node) => "fit" in node.props && "lookupTableBytes" in node.props)?.props.quant;
+  assert.equal(pick({}), "Q4_K_M");
+  assert.equal(pick({ gpuGb: 24, systemRamGb: 64 }), "BF16");
+  assert.equal(pick({ gpuGb: 2, systemRamGb: 1 }), "Q2_K");
 });

@@ -169,7 +169,7 @@ export const hi = {
     sizeUnknown: "डाउनलोड की जाँच नहीं हो सकी। अपना कनेक्शन जाँचें, फिर इसे दोबारा खोलें।",
     downloaded: "पहले से डाउनलोड है",
     fits: "इस कंप्यूटर के लिए उपयुक्त",
-    fitsWithMemory: "यहाँ चलता है, सिस्टम मेमोरी का भी उपयोग करके",
+    fitsWithMemory: "चलता है, पर थोड़ा धीमा",
     download: "डाउनलोड करें",
     load: "लोड करें",
     downloading: "{model} डाउनलोड हो रहा है",
@@ -826,6 +826,7 @@ export const hi = {
     ask: "{tool} {host} से कनेक्ट होना चाहता है।",
     upload: "{tool} ने {host} को {size} भेजा है और और भेजना चाहता है।",
     page: "मॉडल {host} खोलना चाहता है।",
+    pickSites: "इस संदेश के लिए अनुमति दें:",
     allow: "इस चैट में अनुमति दें",
     always: "हमेशा अनुमति दें",
     deny: "अस्वीकार करें",
@@ -1142,6 +1143,10 @@ export const hi = {
     title: "मॉडल धीमा हो गया है",
     description:
       "कोई दूसरा प्रोग्राम ग्राफ़िक्स कार्ड की मेमोरी इस्तेमाल कर रहा है। पूरी गति वापस पाने के लिए उसे बंद करें।",
+    ownDescription:
+      "Unsloth का कोई दूसरा मॉडल, जैसे वॉइस मॉडल, ग्राफ़िक्स कार्ड की मेमोरी इस्तेमाल कर रहा है। उसे मेमोरी से हटाएँ या CPU पर चलाएँ, फिर चैट मॉडल दोबारा लोड करें।",
+    reloadDescription:
+      "ग्राफ़िक्स कार्ड की मेमोरी फिर से खाली है, लेकिन मॉडल का एक हिस्सा अब भी सिस्टम RAM में है। पूरी गति वापस पाने के लिए मॉडल दोबारा लोड करें।",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -1402,6 +1407,8 @@ export const hi = {
       translate: "अनुवाद",
       characters: "किरदार",
       monitor: "मॉनिटर",
+      usage: "उपयोग",
+      usageDetails: "उपयोग का विवरण देखें",
       assistants: "सहायक",
       imagesDescription: "इमेज बनाएँ",
       videoDescription: "वीडियो बनाएँ",
@@ -2322,6 +2329,10 @@ export const hi = {
           label: "चैट खोजें",
           description: "चैट खोज संवाद खोलें",
         },
+        openAudioTools: {
+          label: "ऑडियो टूल",
+          description: "सभी ऑडियो टूल की सूची खोलें",
+        },
         openMcpServers: {
           label: "MCP सर्वर",
           description: "इस चैट के लिए MCP सर्वर कॉन्फ़िगर करें",
@@ -2786,9 +2797,16 @@ export const hi = {
           "छट सम कम ममर इसमल करत ह। सम म न समन वल रकरग क लए सम बढए य “सचलत” चन। “आवज” और “टसकइब” म Qwen3-ASR पर लग हत ह।",
         sttContextTokens: "{count} टकन",
         sttDeviceAuto: "उपलब्ध होने पर GPU",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "CPU RAM",
         sttDeviceAutoDescription:
-          "GPU उपलब्ध हो तो उसका उपयोग करें, अन्यथा CPU का।",
+          "चैट मॉडल के साथ जगह हो तो GPU का उपयोग करें, अन्यथा CPU का।",
+        sttDeviceGpuDescription:
+          "हमेशा GPU का उपयोग करें। अगर चैट मॉडल उसे पहले से भर चुका है, तो चैट बहुत धीमी हो जाती है।",
+        sttDeviceBesideChat:
+          "फ़िलहाल CPU पर चल रहा है, क्योंकि चैट मॉडल GPU मेमोरी का उपयोग कर रहा है। इसे बदलने के लिए GPU चुनें।",
+        sttDeviceSlowOnCpu:
+          "यह मॉडल CPU पर धीमा है और रिकॉर्डिंग की लंबाई से कई गुना समय ले सकता है। छोटा मॉडल काफ़ी तेज़ है।",
         sttDeviceCpuDescription:
           "मॉडल को सिस्टम RAM में रखें। ट्रांसक्रिप्शन धीमा होगा, पर GPU मेमोरी नहीं लगेगी।",
         sttModelSearchPlaceholder: "मॉडल खोजें",
@@ -3219,6 +3237,7 @@ export const hi = {
         datasetsDescription: "प्रीव्यू और प्रोसेसिंग के लिए Datasets और उसकी डिपेंडेंसी तैयार करें।",
         mediaLabel: "इमेज और वीडियो मॉडल",
         mediaDescription: "Diffusers और मॉडलों की साझा डिपेंडेंसी तैयार करें।",
+        mediaAutomatic: "अपने आप चालू है, क्योंकि पिछले 14 दिनों में कोई इमेज या वीडियो मॉडल लोड किया गया था।",
         advanced: "उन्नत",
         quantizationLabel: "इमेज क्वांटाइज़ेशन की पूर्व-जाँच",
         quantizationDescription: "क्वांटाइज़्ड इमेज मॉडल को पहली बार लोड करने से पहले समर्थन की जाँच करें। इससे RAM का उपयोग थोड़ी देर के लिए बढ़ सकता है।",
@@ -3591,15 +3610,18 @@ export const hi = {
         descriptionCpu:
           "हल्का इंस्टॉल (GGUF)। कोई समर्थित GPU नहीं मिला, इसलिए पूरा इंस्टॉल CPU पर ट्रेनिंग जोड़ता है।",
         action: "पूरे इंस्टॉल में अपग्रेड करें",
-        confirmTitle: "क्या पूरे इंस्टॉल में अपग्रेड करना है?",
+        confirmTitle: "PyTorch इंस्टॉल करना ज़रूरी है",
         confirmDescription:
-          "यह हल्का इंस्टॉल GGUF मॉडल चलाता है। पूरा इंस्टॉल इस मशीन के GPU के लिए PyTorch जोड़ता है, जिससे ट्रेनिंग, एक्सपोर्ट, वीडियो, safetensors मॉडल और इमेज जनरेशन की अतिरिक्त सुविधाएं उपलब्ध हो जाते हैं। यह कई गीगाबाइट (कम से कम 5 GB डिस्क स्पेस) डाउनलोड करता है और सर्वर को रीस्टार्ट करता है। चैट, मॉडल और सेटिंग्स सुरक्षित रहती हैं। इसमें कई मिनट लग सकते हैं।",
-        confirmDescriptionMlx:
-          "यह हल्का इंस्टॉल GGUF/MLX मॉडल चलाता है। पूरा इंस्टॉल इस मशीन के GPU के लिए PyTorch जोड़ता है, जिससे ट्रेनिंग, एक्सपोर्ट, वीडियो, safetensors मॉडल और इमेज जनरेशन की अतिरिक्त सुविधाएं उपलब्ध हो जाते हैं। यह कई गीगाबाइट (कम से कम 5 GB डिस्क स्पेस) डाउनलोड करता है और सर्वर को रीस्टार्ट करता है। चैट, मॉडल और सेटिंग्स सुरक्षित रहती हैं। इसमें कई मिनट लग सकते हैं।",
+          "ट्रेनिंग, एक्सपोर्ट, वीडियो और तेज़ इमेज जनरेशन के लिए PyTorch चाहिए, जिसे 5 GB डिस्क स्पेस चाहिए।",
         confirmDescriptionCpu:
-          "यह हल्का इंस्टॉल GGUF मॉडल चलाता है। इस मशीन पर कोई समर्थित GPU नहीं मिला, इसलिए पूरा इंस्टॉल CPU के लिए PyTorch जोड़ता है, जिससे CPU पर ट्रेनिंग उपलब्ध हो जाती है। CPU पर ट्रेनिंग GPU की तुलना में बहुत धीमी होती है। इसके लिए कम से कम 5 GB डिस्क स्पेस चाहिए और यह सर्वर को रीस्टार्ट करता है। चैट, मॉडल और सेटिंग्स बने रहते हैं। इसमें कुछ मिनट लग सकते हैं।",
+          "इस कंप्यूटर के CPU पर ट्रेनिंग के लिए PyTorch चाहिए, जिसे 5 GB डिस्क स्पेस चाहिए। यह ग्राफ़िक्स कार्ड की तुलना में बहुत धीमी है।",
         runCommand: "Unsloth बंद करें, फिर जिस कंप्यूटर पर यह इंस्टॉल है उस पर यह कमांड चलाएँ:",
-        confirmAction: "अपग्रेड करें",
+        modelTitle: "इस मॉडल के लिए PyTorch चाहिए",
+        modelDescription: "PyTorch 5 GB डिस्क स्पेस लेता है। GGUF संस्करण इसके बिना चलता है।",
+        modelDescriptionNoGguf:
+          "PyTorch 5 GB डिस्क स्पेस लेता है। इस मॉडल का GGUF संस्करण नहीं है।",
+        useGguf: "GGUF इस्तेमाल करें",
+        installPyTorch: "PyTorch इंस्टॉल करें",
         keywords:
           "full install upgrade इंस्टॉल का प्रकार पूरा इंस्टॉल अपग्रेड केवल चैट chat only gguf add training ट्रेनिंग प्रशिक्षण train fine-tune pytorch torch एक्सपोर्ट वीडियो इमेज जनरेशन safetensors",
       },
@@ -4058,6 +4080,15 @@ export const hi = {
       monitorWindowOff: "बंद",
       monitorRefresh: "रिफ़्रेश दर",
       monitorRefreshDescription: "धीमी दरें रिमोट कनेक्शन पर कम CPU और नेटवर्क इस्तेमाल करती हैं।",
+      monitorHistoryShort: "इतिहास रिकॉर्ड करें",
+      monitorHistory: "बैकग्राउंड में इतिहास रिकॉर्ड करें",
+      monitorHistoryDescription: "जब तक Unsloth चल रहा है, कोई मॉनिटर खुला न होने पर भी हर {seconds} सेकंड में एक रीडिंग लेता है और उसे {days} दिन रखता है। थोड़ा CPU इस्तेमाल करता है और कुछ लैपटॉप GPU को जगाए रख सकता है।",
+      monitorHistorySaved: "सहेजा गया इतिहास",
+      monitorHistorySavedDescription: "{date} से {size}",
+      monitorHistoryClear: "साफ़ करें",
+      monitorHistoryClearTitle: "सहेजा गया इतिहास साफ़ करें?",
+      monitorHistoryClearDescription: "रिकॉर्ड की गई हर रीडिंग हटा दी जाएगी। इसे वापस नहीं लाया जा सकता।",
+      monitorHistoryError: "मॉनिटर इतिहास अपडेट नहीं हो सका",
       monitorWindowUnit: "मि.",
       showFloatingWindow: "फ्लोटिंग विंडो दिखाएँ",
       showFloatingWindowDescription: "CPU, RAM और GPU का उपयोग Unsloth के ऊपर दिखता रहे।",
@@ -4120,6 +4151,8 @@ export const hi = {
         title: "GPU डिवाइस",
         memory: "GPU मेमोरी",
         sharedWithSystemRam: "सिस्टम RAM के साथ साझा",
+        noGgufKernels:
+          "GGUF मॉडल इस कार्ड का उपयोग नहीं करते: इंस्टॉल किए गए llama.cpp इंजन में इसके लिए कोड नहीं है।",
         estimatedAvailable: "अनुमानित उपलब्ध: {value}",
         alsoSystemRam: "सिस्टम RAM से {value} तक और भी उधार ले सकता है",
         llamaCppBuild: "Unsloth optimized llama.cpp का {backend} बिल्ड",
@@ -7550,6 +7583,7 @@ export const hi = {
     selectItem: "{name} चुनें",
     selection: {
       startChat: "चैट शुरू करें",
+      joinClips: "क्लिप जोड़ें",
       move: "ले जाएँ",
       selectAll: "सभी चुनें",
       countOfTotal: "{total} में से {count} चुने गए",
@@ -7561,6 +7595,7 @@ export const hi = {
       chatWithModel: "इस मॉडल से चैट करें",
       editImage: "छवि संपादित करें",
       makeVideo: "वीडियो बनाएँ",
+      joinBefore: "पिछली क्लिप के साथ जोड़ें",
       addToFavorites: "पसंदीदा में जोड़ें",
       regenerateTitle: "शीर्षक फिर से बनाएं",
       removeFromFavorites: "पसंदीदा से हटाएँ",
@@ -8071,6 +8106,11 @@ export const hi = {
     notOnModelScopeBody: "{model} ModelScope पर उपलब्ध नहीं है, इसलिए उसकी सुरक्षा जाँच नहीं चल सकी और उसे वहाँ से लोड नहीं किया जा सकता। इसे उपयोग करने के लिए सेटिंग्स में मॉडल स्रोत को Hugging Face पर बदलें।",
     checksFailedTitle: "सुरक्षा जाँच नहीं चल सकी",
     checksFailedBody: "{model} को {source} से पढ़ा नहीं जा सका, इसलिए सुरक्षा जाँच पूरी नहीं हो सकी और इसे लोड नहीं किया जा सकता। अपना कनेक्शन और टोकन जाँचकर दोबारा कोशिश करें। {note}",
+    ggufTitle: "इस मॉडल फ़ाइल को चिह्नित किया गया है",
+    ggufBlockedTitle: "मॉडल फ़ाइल ब्लॉक की गई",
+    ggufBody: "{model} में कुछ ऐसा है जो सामान्य मॉडल फ़ाइल में नहीं होता। {note}",
+    ggufBlockedNote: "इससे मॉडल आपको ऐसे कमांड दे सकता है जो हानिकारक प्रोग्राम डाउनलोड या शुरू करते हैं, इसलिए इसे लोड नहीं किया जा सकता। इस मॉडल का उपयोग करने के लिए अपना चैट टेम्पलेट सेट करें।",
+    loadAnyway: "फिर भी लोड करें",
     enableAndContinue: "चालू करें और जारी रखें",
   },
   tour: {
@@ -8563,6 +8603,8 @@ export const hi = {
       queueStoppedDescription: "तुलना का एक चरण विफल रहा; बाकी संदेश नहीं भेजे गए।",
       queueProgress: "संदेश {current} / {total}",
       queuePausedDescription: "अगला संदेश नहीं भेजा जा सका। फिर से कोशिश करने के लिए कतार फिर से शुरू करें।",
+      messageNotSent: "संदेश नहीं भेजा गया",
+      documentFailedDescription: "{name} को प्रोसेस नहीं किया जा सका। आप इसके बिना भी भेज सकते हैं।",
       messageNotQueued: "संदेश कतार में नहीं जोड़ा गया",
       messageNotQueuedDescription: "चैट या सेटिंग्स बदल गई हैं। इसे फिर से भेजें।",
       queueStartFailed: "संदेश कतार शुरू नहीं हो सकी",
@@ -9785,7 +9827,7 @@ export const hi = {
     },
     announcement: {
       title: "नए साइड पैनल से मिलिए",
-      createTitle: "इमेज, ऑडियो और वीडियो, नए अंदाज़ में",
+      createTitle: "Unsloth Creative Studio से मिलिए",
       learnMore: "और जानें",
       description: "अपनी चैट के ठीक बगल में वेब ब्राउज़ करें, फ़ाइलें खोलें और हर चरण देखें।",
       editsTitle: "देखें, कमिट करें और पुश करें",
@@ -9822,6 +9864,9 @@ export const hi = {
       updating: "अपडेट हो रहा है…",
     },
     deleteImpact: {
+      localCounting: "जाँच हो रही है कि कौन सी फ़ाइलें इस मॉडल की हैं…",
+      localFiles: "हटाई जाने वाली फ़ाइलें: {count} ({size})",
+      localKept: "इस मॉडल का हिस्सा नहीं, फ़ोल्डर में रहेगा: {names}",
       namesPair: "{first} और {second}",
       namesMore: "{first}, {second} और {count} अन्य",
       blocked: "ये साझा एसेट हैं जिनकी {models} को अब भी ज़रूरत है, इसलिए इन्हें अभी हटाया नहीं जा सकता। पहले उन मॉडल को हटाएँ।",
@@ -10454,6 +10499,8 @@ export const hi = {
       memoryOffHint: "इसे चालू करना आपकी सभी चैट पर लागू होता है।",
       apps: "ऐप्स और MCP सर्वर",
       appsHint: "चुनें कि इस प्रोजेक्ट की चैट क्या उपयोग कर सकती हैं।",
+      appsOwn: "इस प्रोजेक्ट के अपने ऐप उपयोग करें",
+      appsOwnHint: "यहाँ नई चैट नीचे चुने गए ऐप के साथ शुरू होती हैं। दूसरी चैट पर असर नहीं पड़ता।",
       appsNone: "अभी कोई ऐप या MCP सर्वर चालू नहीं है।",
       useMemory: "मेमोरी का उपयोग करें",
       useMemoryHint: "यहाँ की चैट अगली बार के लिए उपयोगी बातें याद रखती हैं।",

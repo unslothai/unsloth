@@ -172,6 +172,7 @@ export function StoryStage({
   host,
   way,
   text,
+  intent,
   onText,
   onClose,
   onMade,
@@ -179,6 +180,7 @@ export function StoryStage({
   host: StoryHost;
   way: StoryWay;
   text: string;
+  intent?: ReactNode;
   onText: (text: string) => void;
   onClose: () => void;
   onMade: (clipId: string) => void;
@@ -213,8 +215,13 @@ export function StoryStage({
   const [opening, setOpening] = useState<string | null>(null);
   const [pane, setPane] = useState<HTMLElement | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
+  const returnFocusRef = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     if (!pane) return;
+    if (returnFocusRef.current === null) {
+      const active = document.activeElement as HTMLElement | null;
+      if (!pane.contains(active)) returnFocusRef.current = active;
+    }
     const measure = () => setSize({ width: pane.clientWidth, height: pane.clientHeight });
     measure();
     const observer = new ResizeObserver(measure);
@@ -223,8 +230,8 @@ export function StoryStage({
   }, [pane]);
   useEffect(() => {
     if (!pane) return;
-    const from = document.activeElement as HTMLElement | null;
-    pane.focus({ preventScroll: true });
+    const from = returnFocusRef.current;
+    if (!pane.contains(document.activeElement)) pane.focus({ preventScroll: true });
     return () => {
       requestAnimationFrame(() => document.activeElement === document.body && from?.focus({ preventScroll: true }));
     };
@@ -557,20 +564,28 @@ export function StoryStage({
         />
         {size.width > 0 && (
           <>
-            <div
-              className={cn(
-                "flex shrink-0 items-center justify-between",
-                narrow ? "sticky top-0 z-10 bg-[var(--ground)] py-2.5 pl-5 pr-3" : "py-3 pl-8 pr-6 low:py-1 low:pl-6",
-              )}
-            >
-              <p className="font-heading text-ui-21 font-medium">{says.name}</p>
-              <SmallButton icon={Cancel01Icon} label="Close" onClick={onClose} className="size-10 [&_svg]:size-5" />
-            </div>
+            {(narrow || !intent) && (
+              <div
+                className={cn(
+                  "flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2",
+                  narrow ? "sticky top-0 z-10 bg-[var(--ground)] py-2.5 ps-5 pe-3" : "py-3 ps-8 pe-6 low:py-1 low:ps-6",
+                )}
+              >
+                <p className="font-heading text-ui-21 font-medium">{says.name}</p>
+                <SmallButton icon={Cancel01Icon} label="Close" onClick={onClose} className="size-10 [&_svg]:size-5" />
+                {intent && narrow && (
+                  <div className="@container/list w-full min-w-0 pe-2">{intent}</div>
+                )}
+              </div>
+            )}
             <div
               className={cn(
                 narrow
                   ? "flex flex-auto flex-col"
-                  : "mx-auto grid min-h-0 w-full max-w-[calc(76rem*var(--ui-space-scale,1))] flex-1 grid-cols-[minmax(15rem,20rem)_minmax(0,1fr)] low:grid-cols-[minmax(12rem,15rem)_minmax(0,1fr)] low:px-6 low:pb-4 low:pt-0 grid-rows-[minmax(0,1fr)] gap-[clamp(1.5rem,3.5vw,3.5rem)] px-8 pb-8 pt-[clamp(0.25rem,3vh,2rem)]",
+                  : cn(
+                      "mx-auto grid min-h-0 w-full max-w-[calc(76rem*var(--ui-space-scale,1))] flex-1 grid-cols-[minmax(15rem,20rem)_minmax(0,1fr)] low:grid-cols-[minmax(12rem,15rem)_minmax(0,1fr)] low:px-6 low:pb-4 low:pt-0 grid-rows-[minmax(0,1fr)] gap-[clamp(1.5rem,3.5vw,3.5rem)] px-8 pb-8",
+                      intent ? "pt-[clamp(1.25rem,5vh,3.25rem)]" : "pt-[clamp(0.25rem,3vh,2rem)]",
+                    ),
               )}
             >
             <section aria-label="Who speaks" className="min-h-0 shrink-0">
@@ -586,7 +601,10 @@ export function StoryStage({
             </section>
             <section
               aria-label={title}
-              className={cn("relative flex min-h-0 flex-col", narrow && "flex-auto")}
+              className={cn(
+                "relative flex min-h-0 flex-col",
+                narrow ? "flex-auto" : "gap-3.5",
+              )}
             >
               <div className={cn("relative flex min-h-0 flex-col", narrow ? "flex-auto" : "flex-[0_1_auto]")}>
             <div
@@ -703,6 +721,9 @@ export function StoryStage({
               </footer>
             </div>
             </div>
+            {intent && !narrow && (
+              <div className="@container/list shrink-0">{intent}</div>
+            )}
             </section>
             </div>
           </>

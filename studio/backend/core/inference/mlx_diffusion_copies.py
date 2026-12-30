@@ -127,6 +127,21 @@ def copy_bytes(copies: Iterable[Path]) -> int:
     return ledger.freeable_bytes()
 
 
+def link_from_another_copy(path: Path) -> bool:
+    dtype = path.parent.name.rpartition("-")[2]
+    for copy in list_copies(path.parent.parent.parent):
+        found = copy / path.name
+        if copy == path.parent or copy.name.rpartition("-")[2] != dtype:
+            continue
+        try:
+            if found.is_file() and not _is_link(found):
+                os.link(found, path)
+                return True
+        except OSError as exc:
+            logger.debug("mlx_diffusion.copy_link_failed: %s", exc)
+    return path.exists()
+
+
 def _is_open_at(fd: int, path: Path) -> bool:
     try:
         return os.path.samestat(os.fstat(fd), os.stat(path))

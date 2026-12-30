@@ -90,7 +90,7 @@ const { StoryStage } = loadWithStubs<{ StoryStage: (props: any) => unknown }>(
     "@hugeicons/core-free-icons": looks,
     "@hugeicons/react": { HugeiconsIcon: "Icon" },
     "@/components/ui/popover": { Popover: "Popover", PopoverContent: "PopoverContent", PopoverTrigger: "PopoverTrigger" },
-    "@/features/library/audio-playback": { usePlayback: () => ({ playing: false, track: null }) },
+    "@/features/library/audio-playback": { usePlayback: () => ({ playing: false, track: null }), usePlaybackOf: () => "off" },
     "@/features/native-intents/use-native-file-drop": { useNativeFileDrop: () => ({ ref: () => undefined, dragging: false, dragHandlers: {} }) },
     "@/lib/toast": { toast },
     "@/lib/utils": { cn: () => "" },
@@ -159,7 +159,7 @@ async function page(text: string) {
     onMade: () => undefined,
   }));
   await view.settle();
-  view.find("section")[0].props.ref({ clientWidth: 1200, clientHeight: 900, querySelector: () => null, focus: () => undefined });
+  view.find("section")[0].props.ref({ clientWidth: 1200, clientHeight: 900, querySelector: () => null, focus: () => undefined, contains: () => false });
   await view.settle();
   const buttons = (label: string) => view.find("button").filter(({ props }) => [props.children].flat().join("") === label);
   const press = async (label: string) => {
