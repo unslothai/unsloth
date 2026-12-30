@@ -201,7 +201,6 @@ test("new inventories only build file groups and rows while the popover content 
   files = Array.from({ length: 60 }, (_, i) => prompted(i, "p"));
   assert.deepEqual(skipped("li"), [60, 60]);
 
-  // Orders run on across sections, so only the first rows of the list are built with their buttons.
   files = Array.from({ length: 100 }, (_, i) => prompted(i, `p${i >> 1}`));
   const html = renderToStaticMarkup(
     React.createElement(ActivityPages, { page: "files", docked: true }),

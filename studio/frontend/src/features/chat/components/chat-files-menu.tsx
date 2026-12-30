@@ -760,10 +760,7 @@ function RowSize({ file }: { file: ChatFile }) {
   );
 }
 
-/**
- * Rows not near get only their name in idle time, for find in page and screen readers.
- * The name stays the same element once the row is built, or a found name would lose its mark.
- */
+/** Far rows keep their name for find in page and screen readers; once built, the name must stay the same element or a found match loses its mark. */
 const ChatFileRow = memo(function ChatFileRow({
   file,
   order,
