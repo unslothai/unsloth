@@ -1100,6 +1100,12 @@ except Exception:
     pass
 
 try:
+    from ._frame_block import install_frame_block
+    install_frame_block()
+except Exception:
+    pass
+
+try:
     from .models._batch_prefetch import install as _install_batch_prefetch
     _install_batch_prefetch()
 except Exception:
