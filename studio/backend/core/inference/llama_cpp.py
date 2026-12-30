@@ -38886,7 +38886,7 @@ class LlamaCppBackend:
         shared_gpu_ids: Iterable[int] = (),
         integrated_gpu_ids: Iterable[int] = (),
     ) -> tuple[list[str], list[str]]:
-        """Gives up a lookup table in RAM, then locked weights, then saved chats, before the page file leaves its drive nearly full. Saved chats beyond one never make it larger, whatever the drive has."""
+        """Gives up saved chats, a lookup table in RAM and locked weights, in this order, before the page file leaves its drive nearly full. Saved chats beyond one never make it larger, whatever the drive has."""
         if sys.platform != "win32" or _moe_switch(_WINDOWS_COMMIT_PLAN_ENV, env = env) == "off":
             return cmd, []
         pagefile, room = _windows_pagefile_state(), self._windows_commit_room_mib()
