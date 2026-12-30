@@ -8661,10 +8661,11 @@ def _kept_outputs_step(trainer, inputs):
                 "sized_for": state.sized_for,
             },
         )
-        if packed:
-            # Once the trial has rejected it, replays reuse their decoded weights for the backward again.
-            return state.phase != "off" and kept._setting() != "off"
-        return kept.LINEARS[0]
+        if state.phase == "off" and not _KEPT_OUTPUTS_KIND["windows"]:
+            # The trial has rejected it: replays reuse their decoded weights for the backward again. The decoded
+            # weights of layer-major windows need the switch on.
+            return False
+        return kept._setting() != "off" if packed else kept.LINEARS[0]
     except Exception:
         return False
 

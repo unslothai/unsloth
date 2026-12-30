@@ -247,15 +247,22 @@ def test_only_training_steps_of_offloaded_or_packed_models_keep(fresh_state, mon
     assert train(_Swap()) == {False}
 
 
+@pytest.mark.parametrize("offloaded", [False, True])
 @pytest.mark.parametrize("faster", [True, False])
-def test_the_trial_decides_for_a_chain_of_packed_layers(monkeypatch, faster):
+def test_the_trial_decides_for_a_chain_of_packed_layers(monkeypatch, faster, offloaded):
     if not dequant_cache.GGUF_OPS_SYMBOLIC:
         pytest.skip("needs the packed product as an op")
     from unsloth.kernels import gguf_reference as ref
 
     monkeypatch.setattr(KO, "_DEVICE", _Host())
     monkeypatch.setattr(KO, "LINEAR_MIN_INPUTS", 1)
-    monkeypatch.setattr(KO, "LINEARS", [False])
+    monkeypatch.setattr(KO, "LINEARS", [offloaded])
+    if offloaded:
+        from unsloth.models import _decode_promote
+
+        swap = _Swap()
+        monkeypatch.setattr(_decode_promote, "_live_swap", lambda model: swap)
+    monkeypatch.setattr(_utils, "_KEPT_OUTPUTS_KIND", {"windows": False, "others": []})
     monkeypatch.setattr(KO, "_swap_used", lambda: 0)
     monkeypatch.setattr(KO, "measured_platform", lambda: True)
     monkeypatch.setenv("UNSLOTH_GC_KEEP_OUTPUTS", "auto")
