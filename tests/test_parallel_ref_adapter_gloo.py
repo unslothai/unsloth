@@ -64,11 +64,11 @@ def _case(rank, world, tmp, layout, trainer_kind, trained):
     if layout == "ep" and int(transformers.__version__.split(".")[0]) < 5:
         return {"skip": "expert parallel shards the fused expert stacks of transformers 5.x"}
 
+    # What `import unsloth` installs: the Trainer wraps a tp or ep model as Unsloth needs it.
+    patch_gradient_accumulation_fix(transformers.Trainer)
     if layout == "tp":
         from unsloth.models import tp_native
 
-        # What `import unsloth` installs under UNSLOTH_TP_SIZE: the Trainer runs a tp model without DDP.
-        patch_gradient_accumulation_fix(transformers.Trainer)
         repo = LLAMA
         model = build(LLAMA, init_lora_weights = not trained)
         tp_native.apply_tensor_parallel(
