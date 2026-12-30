@@ -253,8 +253,8 @@ function givesAnotherNumber(
     const plain = text.normalize("NFKC").toLowerCase();
     return phrases(plain.slice(0, plain.indexOf(number!)));
   };
-  // "Basic plan" in "The cost of the Basic plan is $45" and "The Basic plan has a cost of $45".
-  const owner = before(claim.split(/\sha(?:s|d|ve)\s/)[0] + number!).at(-1) ?? [];
+  // "Basic plan" in "The cost of the Basic plan is", "The Basic plan has a cost of" and "The Basic plan's cost is".
+  const owner = before(claim.split(/\sha(?:s|d|ve)\s|['’]s\s/)[0] + number!).at(-1) ?? [];
   return !sentences.some(({ sentence, found }) => {
     if (!found.has(number!)) return false;
     if (found.has(owner[0]!) || REFERS_BACK.test(sentence)) return true;
