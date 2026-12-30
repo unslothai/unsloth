@@ -18517,7 +18517,8 @@ def _moe_parameter_names(model) -> Optional[List[str]]:
     if not hasattr(model, "named_parameters"):
         return None
     try:
-        return [name for name, _ in model.named_parameters()]
+        # A second get_peft_model call sees expert weights under PEFT's base_layer.
+        return [name.replace(".base_layer", "") for name, _ in model.named_parameters()]
     except Exception:
         return None
 
