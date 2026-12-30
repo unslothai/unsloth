@@ -4853,10 +4853,15 @@ def _drop_kept_upload(repo_id):
     import glob
 
     parent = glob.escape(_temporary_merge_parent())
-    for note in glob.glob(os.path.join(parent, f"{_KEPT_UPLOAD}*", ".repo_id")):
+    for kept in glob.glob(os.path.join(parent, f"{_KEPT_UPLOAD}*")):
         with suppress(OSError, ValueError):
-            if Path(note).read_text(encoding = "utf-8") == repo_id:
-                shutil.rmtree(os.path.dirname(note))
+            # The note names its own folder, so a copy made by the user stays.
+            note = Path(kept, ".repo_id").read_text(encoding = "utf-8")
+            if note == f"{repo_id}\n{os.path.basename(kept)}":
+                folder = os.path.join(kept, gguf_folder_name(repo_id))
+                if os.path.isdir(folder):  # before the note: Windows may refuse an open file
+                    shutil.rmtree(folder)
+                shutil.rmtree(kept)
                 print(f"Unsloth: Removed the files kept from the last failed upload to {repo_id}.")
 
 
@@ -4869,21 +4874,31 @@ def _keep_failed_upload(
     **where,
 ):
     """Moves finished `files` (name: path or bytes) out of `temporary` before it is deleted; returns what to say."""
-    kept, inside = None, os.path.join(os.path.abspath(temporary), "")
+    kept, inside = None, os.path.join(os.path.realpath(temporary), "")
+    parent = os.path.dirname(os.path.abspath(temporary))
+    if _in_ram(parent):
+        return (
+            f"Unsloth: The finished files were not kept, because {parent} is in RAM. To keep them next time, "
+            "set the environment variable TMPDIR to a folder on a disk."
+        )
     try:
         # Beside `temporary`: a rename needs no room for a second copy.
-        kept = tempfile.mkdtemp(prefix = _KEPT_UPLOAD, dir = os.path.dirname(inside[:-1]))
-        Path(kept, ".repo_id").write_text(repo_id, encoding = "utf-8")
+        kept = tempfile.mkdtemp(prefix = _KEPT_UPLOAD, dir = parent)
+        note = f"{repo_id}\n{os.path.basename(kept)}"
+        Path(kept, ".repo_id").write_text(note, encoding = "utf-8")
         folder = os.path.join(kept, gguf_folder_name(repo_id))
         os.mkdir(folder)
         for name, source in files.items():
             target = os.path.join(folder, name)
             if isinstance(source, bytes):
                 Path(target).write_bytes(source)
-            elif os.path.abspath(source).startswith(inside):
-                os.replace(source, target)
-            else:  # the user's own checkpoint
-                shutil.copyfile(source, target)
+                continue
+            source = os.path.realpath(source)
+            if source.startswith(inside):
+                with suppress(OSError):  # Windows cannot move an open file, but can copy it
+                    os.replace(source, target)
+            if not os.path.exists(target):
+                (shutil.copytree if os.path.isdir(source) else shutil.copyfile)(source, target)
     except OSError as error:
         if kept is not None:
             shutil.rmtree(kept, ignore_errors = True)
@@ -4913,12 +4928,15 @@ def _upload_folder_or_keep(
     create_pr = False,
     **kwargs,
 ):
-    where = dict(revision = revision, create_pr = create_pr)
+    where, refused = dict(revision = revision, create_pr = create_pr), bool(private)
     try:
+        # Again right before the upload: the repo may have been made public during the export.
+        _refuse_private_push_to_public_repo(repo_id, private, api = api)
+        refused = False
         return api.upload_folder(folder_path = folder_path, repo_id = repo_id, **where, **kwargs)
     except Exception:
         files = {name: os.path.join(folder_path, name) for name in os.listdir(folder_path)}
-        print(_keep_failed_upload(repo_id, files, temporary, private, **where))
+        print(_keep_failed_upload(repo_id, files, temporary, private, refused, **where))
         raise
 
 
@@ -7449,7 +7467,14 @@ class _AskedOnce:
         self.api, self.revision, self.files = api, revision, None
 
     def repo_info(self, **kwargs):
-        info = self.api.repo_info(revision = self.revision, **kwargs)
+        try:
+            info = self.api.repo_info(revision = self.revision, **kwargs)
+        except Exception:
+            if self.revision is None:
+                raise
+            return self.api.repo_info(
+                **kwargs
+            )  # whether it is private does not depend on the revision
         self.files = getattr(info, "siblings", None)
         return info
 

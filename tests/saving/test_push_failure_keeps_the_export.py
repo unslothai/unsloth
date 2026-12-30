@@ -5,6 +5,7 @@
 
 import os
 import re
+import shutil
 import tempfile
 from types import SimpleNamespace
 
@@ -31,6 +32,7 @@ class _Hub:
 
     def __init__(self):
         self.calls, self.fails, self.public, self.published = [], {}, False, None
+        self.exists = False
         self.files = [".gitattributes"]
         hub = self
 
@@ -54,6 +56,8 @@ class _Hub:
             return SimpleNamespace(private = not self.public, siblings = files)
         if name == "file_exists":
             return args[1] in self.files
+        if name == "repo_exists":
+            return self.exists
         if name == "create_commit":
             self.published = {
                 item.path_in_repo: _bytes(item.path_or_fileobj) for item in kwargs["operations"]
@@ -266,18 +270,64 @@ def test_a_config_from_the_checkpoint_of_the_user_is_copied(hub, monkeypatch, tm
     assert (tmp_path / "config.json").read_text() == "mine"
 
 
-def test_files_that_cannot_be_moved_do_not_hide_the_reason(hub, monkeypatch):
+@pytest.mark.parametrize("copy", [True, False])
+def test_files_that_cannot_be_moved_are_copied_or_named(hub, monkeypatch, copy):
     def refuse(*args):
         raise PermissionError("open in another program")
 
     monkeypatch.setattr(S.os, "replace", refuse)
+    if not copy:
+        monkeypatch.setattr(S.shutil, "copyfile", refuse)
     hub.fails["create_commit"] = ConnectionError("the line dropped")
-    with pytest.raises(RuntimeError, match = "(?s)the line dropped.*could not be kept") as error:
+    with pytest.raises(RuntimeError, match = "the line dropped") as error:
         _push()
-    assert isinstance(error.value.__cause__, ConnectionError) and os.listdir(hub.temp) == []
+    assert isinstance(error.value.__cause__, ConnectionError)
+    if copy:
+        assert _read(_kept(hub, str(error.value)))["base.Q8_0.gguf"] == b"GGUF q8"
+    else:
+        assert "could not be kept" in str(error.value) and os.listdir(hub.temp) == []
 
 
-@pytest.mark.parametrize("fails", [False, True])
+def test_nothing_is_kept_in_ram(hub, monkeypatch):
+    monkeypatch.setattr(S, "_in_ram", lambda path: True)
+    hub.fails["create_commit"] = ConnectionError("the line dropped")
+    with pytest.raises(RuntimeError, match = "(?s)the line dropped.*is in RAM.*TMPDIR"):
+        _push()
+    assert os.listdir(hub.temp) == []
+
+
+def test_only_the_folder_of_a_failed_push_is_removed(hub):
+    hub.fails["create_commit"] = ConnectionError("the line dropped")
+    with pytest.raises(RuntimeError) as error:
+        _push()
+    ours = os.path.dirname(_kept(hub, str(error.value)))
+    shutil.copytree(ours, hub.temp / "unsloth_kept_upload_my_copy")
+    (hub.temp / "unsloth_kept_upload_notes").mkdir()
+    (hub.temp / "unsloth_kept_upload_file").write_text("mine")
+    os.rename(_kept(hub, str(error.value)), hub.temp / "moved")
+    S._drop_kept_upload(REPO)
+    left = {"unsloth_kept_upload_my_copy", "unsloth_kept_upload_notes", "unsloth_kept_upload_file"}
+    assert set(os.listdir(hub.temp)) == left | {"moved"}
+
+
+@pytest.mark.parametrize("public", [False, True])
+def test_a_revision_the_hub_cannot_show_still_tells_whether_the_repo_is_private(hub, public):
+    def repo_info(revision = None, **kwargs):
+        if revision is not None:
+            raise _refusal(404)
+        return SimpleNamespace(private = not public, siblings = [])
+
+    api = SimpleNamespace(repo_info = repo_info, file_exists = lambda *args, **kwargs: True)
+    asked = S._AskedOnce(api, "refs/pr/3")
+    if public:
+        with pytest.raises(RuntimeError, match = "already exists and is public"):
+            S._refuse_private_push_to_public_repo(REPO, True, api = asked)
+    else:
+        S._refuse_private_push_to_public_repo(REPO, True, api = asked)
+    assert asked.file_exists(REPO, "README.md", revision = "refs/pr/3")
+
+
+@pytest.mark.parametrize("fails", [False, True, "public"])
 def test_an_openvino_push_keeps_its_files_too(hub, monkeypatch, capsys, fails):
     import unsloth.models.quantized_base_export as Q
 
@@ -286,6 +336,7 @@ def test_an_openvino_push_keeps_its_files_too(hub, monkeypatch, capsys, fails):
         for name in ("openvino_model.xml", "openvino_tokenizer.xml"):
             with open(os.path.join(cmd[-1], name), "wb") as file:
                 file.write(b"ir")
+        hub.public = fails == "public"
 
     monkeypatch.setattr(S, "unsloth_generic_save", lambda **kwargs: None)
     monkeypatch.setattr(S.subprocess, "check_call", export)
@@ -295,13 +346,17 @@ def test_an_openvino_push_keeps_its_files_too(hub, monkeypatch, capsys, fails):
     monkeypatch.setattr(Q, "refuse_packed_merge", lambda *args: None)
     monkeypatch.setitem(__import__("sys").modules, "openvino", SimpleNamespace())
     model = SimpleNamespace(config = SimpleNamespace(model_type = None))
-    if fails:
+    if fails is True:
         hub.fails["upload_folder"] = ConnectionError("the line dropped")
     try:
-        S._unsloth_save_openvino(model, REPO, None, push_to_hub = True, token = "x", task = "t")
-    except ConnectionError:
-        assert fails
-        folder = _kept(hub, capsys.readouterr().out)
+        S._unsloth_save_openvino(
+            model, REPO, None, push_to_hub = True, private = True, token = "x", task = "t"
+        )
+    except (ConnectionError, RuntimeError) as error:
+        assert fails and ("is public" in str(error)) == (fails == "public")
+        said = capsys.readouterr().out
+        assert ("upload_folder(" in said) == (fails is True) and hub.published is None
+        folder = _kept(hub, said)
         assert sorted(_read(folder)) == ["openvino_model.xml", "openvino_tokenizer.xml"]
         S._drop_kept_upload(REPO)
     else:
@@ -310,11 +365,14 @@ def test_an_openvino_push_keeps_its_files_too(hub, monkeypatch, capsys, fails):
 
 
 @pytest.mark.parametrize("entry", ["_push_to_hub_gguf", "_upload_sentence_model"])
-@pytest.mark.parametrize("error", [_refusal(401), _refusal(403), ConnectionError("a short break")])
-def test_an_embedding_push_stops_when_the_hub_refuses_it(hub, monkeypatch, entry, error):
+@pytest.mark.parametrize("exists", [False, True])
+@pytest.mark.parametrize(
+    "error", [_refusal(401), _refusal(403), _refusal(404), ConnectionError("a short break")]
+)
+def test_an_embedding_push_stops_when_the_hub_refuses_it(hub, monkeypatch, entry, error, exists):
     st = pytest.importorskip("unsloth.models.sentence_transformer")
     monkeypatch.setattr(st, "HfApi", hub.Api)
-    hub.fails["create_repo"] = error
+    hub.fails["create_repo"], hub.exists = error, exists
     converted = []
 
     def convert(self, **kwargs):
@@ -326,8 +384,9 @@ def test_an_embedding_push_stops_when_the_hub_refuses_it(hub, monkeypatch, entry
     model = [SimpleNamespace(auto_model = object())]
     monkeypatch.setattr(st, "_encoder_dir", lambda *args: "", raising = False)
     push = lambda: getattr(st, entry)(model, REPO, *write, token = "x")
-    if isinstance(error, ConnectionError):
-        push()  # the repo may exist, and the Hub may be back after the export
+    status = getattr(getattr(error, "response", None), "status_code", None)
+    if status is None or (status == 404 and exists):
+        push()  # the Hub may be back after the export, and a mirror may not know create_repo
         assert converted
     else:
         with pytest.raises(type(error)):

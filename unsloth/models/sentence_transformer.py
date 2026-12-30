@@ -507,11 +507,12 @@ def _one_process_writes(fn):
 
 
 def _create_repo_before_export(api, repo_id, private):
-    """What the Hub refuses here it also refuses after the export; another failure may be over by then."""
+    """A refusal stops the push now; another failure may be over after the export, and a mirror may lack this call."""
     try:
         api.create_repo(repo_id = repo_id, private = private, exist_ok = True, repo_type = "model")
     except Exception as e:
-        if getattr(getattr(e, "response", None), "status_code", None) in (401, 403, 404):
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        if status in (401, 403) or (status == 404 and not api.repo_exists(repo_id)):
             raise
         print(f"Unsloth Warning: Could not create repo: {e}")
 
