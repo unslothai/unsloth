@@ -34,6 +34,7 @@ ALL = (
     "LLAMA_MOE_CACHE_INGRAPH_MAPPED",
     "LLAMA_DEV_TOPK_NUCLEUS",
     "GGML_ALLOC_PLANS_COPIES",
+    "GGML_ALLOC_PLANS_COPIES",
     "LLAMA_LOGITS_BSUM",
     "LLAMA_LM_HOST_FAST",
     "GGML_SCHED_PREFETCH_HEADROOM_MIB",
@@ -1310,7 +1311,7 @@ def test_qwen4_keeps_its_memory_plans_when_split_over_two_cards(tmp_path, monkey
     assert _run(binary, whole + ["--split-mode", "layer"], **two) == on
     for change in (
         {"n_gpus": 1}, {"n_gpus": None}, {"n_gpus": 3}, {"arch": "qwen35"},
-        {"backend": "rocm"}, {"backend": "vulkan"}, {"backend": "cpu"},
+        {"backend": "vulkan"}, {"backend": "cpu"},
     ):  # fmt: skip
         assert _run(binary, whole, **{**two, **change}) == off, change
     for extra in (
@@ -1379,6 +1380,92 @@ def test_only_timed_pairs_keep_their_memory_plans(tmp_path, monkeypatch, linux, 
     assert value((0, 2)) is None
     monkeypatch.setenv("UNSLOTH_MULTI_GPU_PLANS", "on")
     assert value() == "1"
+
+
+def test_qwen4_keeps_its_memory_plans_on_two_or_three_radeon_cards(tmp_path, monkeypatch, linux):
+    key = "GGML_ALLOC_PLANS_COPIES"
+    binary = _build(tmp_path, {"libggml-base.so": (key,)})
+    whole = ["-m", "Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf", "-ngl", "-1", "--fit", "off"]
+    two = {"arch": "qwen4exp", "backend": "rocm", "n_gpus": 2}
+    on, off = ([key], {key: "1"}), ([], {})
+    for change in ({}, {"n_gpus": 3}):
+        assert _run(binary, whole, **{**two, **change}) == on, change
+        assert _run(binary, whole + MTP, **{**two, **change}) == on, change
+    for change in (
+        {"n_gpus": 1}, {"n_gpus": None}, {"n_gpus": 4}, {"arch": "qwen35"},
+        {"backend": "cuda"}, {"backend": "vulkan"}, {"backend": "cpu"},
+    ):  # fmt: skip
+        assert _run(binary, whole, **{**two, **change}) == off, change
+    for extra in (
+        ["--split-mode", "tensor"], ["--split-mode", "none"], ["--fit", "on"], ["-ngl", "20"],
+        ["-ot", "exps=CPU"], ["--no-kv-offload"], CACHE, ["-m", "Qwen3.8-Flash-Next-UD-IQ3_S.gguf"],
+    ):  # fmt: skip
+        assert _run(binary, whole + extra, **two) == off, extra
+    for value in ("0", "1"):
+        assert _run(binary, whole, env = {key: value}, **two) == ([], {key: value})
+    old = tmp_path / "old"
+    old.mkdir()
+    assert _run(_build(old, {"libggml-base.so": ("GGML_ALLOC_PLANS",)}), whole, **two) == off
+    with monkeypatch.context() as m:
+        m.setattr(lc, "_is_wsl", lambda: True)
+        assert _run(binary, whole, **two) == off
+    with monkeypatch.context() as m:
+        m.setattr(sys, "platform", "win32")
+        assert _run(binary, whole, **two) == off
+    monkeypatch.setenv("UNSLOTH_MULTI_GPU_PLANS", "off")
+    assert _run(binary, whole, **two) == off
+
+
+@pytest.mark.parametrize("torch_sees_them", [True, False])
+@pytest.mark.parametrize(
+    "archs, ids, on",
+    [
+        (["gfx1100", "gfx1100"], (0, 1), True),
+        (["gfx1100", "gfx1101"], (0, 1), True),
+        (["gfx1100"] * 3, (0, 1, 2), True),
+        (["gfx1100", "gfx1100", "gfx1036"], (0, 1), True),
+        (["gfx1036", "gfx1100", "gfx1100"], (1, 2), True),
+        (["gfx1100", "gfx1036"], (0, 1), False),
+        (["gfx1100"] * 4, (0, 1, 2, 3), False),
+        (["gfx1100"] * 2, (0,), False),
+        (["gfx1100"] * 2, None, False),
+        (["gfx1100"] * 2, (0, 2), False),
+        (["gfx1201", "gfx1201"], (0, 1), False),
+        (["gfx1100", "gfx1201"], (0, 1), False),
+        (["gfx1030", "gfx1030"], (0, 1), False),
+        ([], (0, 1), False),
+    ],
+)
+def test_only_rx_7000_cards_keep_their_memory_plans(
+    tmp_path, monkeypatch, linux, archs, ids, on, torch_sees_them
+):
+    from utils.hardware import amd
+
+    key = "GGML_ALLOC_PLANS_COPIES"
+    b = lc.LlamaCppBackend.__new__(lc.LlamaCppBackend)
+    b._architecture = "qwen4exp"
+    monkeypatch.setattr(b, "_mtp_draft_gpu_backend", lambda _binary: "rocm", raising = False)
+    monkeypatch.setattr(
+        lc.LlamaCppBackend,
+        "_rocm_arch_by_physical_id",
+        staticmethod(lambda: dict(enumerate(archs)) if torch_sees_them else {}),
+    )
+    monkeypatch.setattr(
+        amd, "amd_kfd_gpu_gfx_targets", lambda *a: [] if torch_sees_them else list(archs)
+    )
+    cmd = [
+        _build(tmp_path, {"libggml-base.so": (key,)}),
+        *("-m", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", "-ngl", "-1", "--fit", "off", *MTP),
+    ]
+
+    def value(env = {}):
+        return (b._pin_opt_in_spawn_env(cmd, env, ids, no_gpu = False) or {}).get(key)
+
+    assert value() == ("1" if on else None)
+    monkeypatch.setenv("UNSLOTH_MULTI_GPU_PLANS", "0")
+    assert value() is None
+    monkeypatch.setenv("UNSLOTH_MULTI_GPU_PLANS", "on")
+    assert value() == ("1" if len(ids or ()) > 1 else None)
 
 
 def test_nucleus_gates(tmp_path, monkeypatch):

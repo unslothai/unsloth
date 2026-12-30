@@ -3776,9 +3776,13 @@ def build_chat_history_export(
         conn.close()
 
 
-def _archive_chat_usage(conn: sqlite3.Connection, thread_ids: set[str]) -> None:
+def _archive_chat_usage(
+    conn: sqlite3.Connection,
+    thread_ids: set[str],
+    pruned: Optional[set[str]] = None,
+) -> None:
     from storage.profile_stats_db import archive_chat_usage
-    archive_chat_usage(conn, thread_ids)
+    archive_chat_usage(conn, thread_ids, pruned)
 
 
 def _reparent_surviving_forks(conn: sqlite3.Connection, deleted_ids: set[str]) -> None:
@@ -5961,6 +5965,18 @@ def sync_chat_messages(
             if pruned
             else {}
         )
+        # Before the upsert reparents survivors: old forks find their originals by ancestry.
+        if pruned and explicitly_deleted_ids:
+            _archive_chat_usage(conn, {thread_id}, pruned)
+        elif (
+            pruned
+            and conn.execute(
+                "SELECT 1 FROM chat_threads WHERE forked_from_thread_id = ? LIMIT 1",
+                (thread_id,),
+            ).fetchone()
+        ):
+            from storage.profile_stats_db import _fork_clones
+            _fork_clones(conn, {thread_id}, pruned)
         conn.executemany(
             """
             INSERT INTO chat_messages
@@ -5987,15 +6003,6 @@ def sync_chat_messages(
             )
         if prune_missing:
             missing_ids = sorted(pruned)
-            if (
-                pruned
-                and conn.execute(
-                    "SELECT 1 FROM chat_threads WHERE forked_from_thread_id = ? LIMIT 1",
-                    (thread_id,),
-                ).fetchone()
-            ):
-                from storage.profile_stats_db import _fork_clones
-                _fork_clones(conn, {thread_id}, pruned)
             if explicitly_deleted_ids:
                 shown_parents = _displayed_parent_ids(stored_rows)
                 conn.executemany(
