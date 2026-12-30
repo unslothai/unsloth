@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { sha256Hex } from "./utils/chat-attachment-events.ts";
+
 type Block = { type?: unknown; id?: unknown; text?: string };
 
 type Nudge = { blocks: Block[]; text: string; prompt: string };
@@ -29,21 +31,32 @@ export function withClaudeStep(
 
 export function claudeStepFor(metadata: unknown, callIds: string[]): ClaudeStep | undefined {
   const steps = (metadata as { custom?: { claudeSteps?: ClaudeSteps } } | undefined)?.custom?.claudeSteps;
-  if (!steps) return;
   const ids = callIds.map((id) => id.split(":", 1)[0]);
-  for (const id of ids) {
-    const step = steps[id];
-    if (Array.isArray(step) || Array.isArray(step?.blocks)) return step;
-  }
-  // A stopped parallel step may have a result only for a later call.
-  return Object.values(steps).find((step) =>
-    (Array.isArray(step) ? step : step.blocks).some(
-      (block) => isCall(block) && ids.includes(block.id as string),
-    ),
-  );
+  const step = steps?.[ids[0]];
+  const blocks = Array.isArray(step) ? step : step?.blocks;
+  if (!Array.isArray(blocks)) return;
+  const calls = blocks.filter(isCall);
+  if (calls.length === ids.length && calls.every((block, i) => block.id === ids[i])) return step;
 }
 
 export function withoutClaudeSteps<T>(metadata: T): T {
   const custom = (metadata as { custom?: { claudeSteps?: ClaudeSteps } } | undefined)?.custom;
-  return custom?.claudeSteps ? { ...metadata, custom: { ...custom, claudeSteps: undefined } } : metadata;
+  return custom?.claudeSteps ? { ...metadata, custom: { ...custom, claudeSteps: undefined, claudeParent: undefined } } : metadata;
+}
+
+// Live and recovered cards add different suffixes to a call's id; Claude sees neither.
+const withoutIdSuffix = (key: string, value: unknown): unknown =>
+  (key === "id" || key === "tool_call_id") && typeof value === "string" ? value.split(":", 1)[0] : value;
+
+/** Hash of all that is sent before each turn, and last of the whole history. Empty when hashing fails: no steps replay. */
+export async function claudeParents(turns: readonly unknown[], connection: string, model: string): Promise<string[]> {
+  try {
+    const parents = [await sha256Hex(JSON.stringify([connection, model]))];
+    for (const turn of turns) {
+      parents.push(await sha256Hex(parents[parents.length - 1] + JSON.stringify(turn, withoutIdSuffix)));
+    }
+    return parents;
+  } catch {
+    return [];
+  }
 }

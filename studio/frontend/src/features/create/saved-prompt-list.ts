@@ -5,6 +5,8 @@ import type { PromptEntry, PromptKind } from "@/features/chat/api/prompts-api";
 import type { LibraryItem } from "@/features/library";
 import { matchesSearch, searchTerms } from "@/lib/search-match";
 
+import { promptIdentity } from "./wall-items";
+
 const NAME_LENGTH = 60;
 
 export function nameFor(text: string): string {
@@ -15,19 +17,12 @@ export function nameFor(text: string): string {
   return `${space > NAME_LENGTH / 2 ? cut.slice(0, space) : cut}…`;
 }
 
-const TILE_LENGTH = 500;
 const inOneLine = (text: string) => text.trim().split(/\s+/).join(" ");
-const asListed = (text: string) =>
-  [...inOneLine(text)].slice(0, TILE_LENGTH).join("").trimEnd();
 
-export const savedAs = (entries: readonly PromptEntry[], text: string) => {
-  const wanted = inOneLine(text);
+export const savedAs = (entries: readonly PromptEntry[], text: string, item?: LibraryItem) => {
+  const wanted = item ? promptIdentity(item) : inOneLine(text);
   if (!wanted) return undefined;
-  const same = entries.find((entry) => inOneLine(entry.text) === wanted);
-  // Only a text as long as a tile's (one less where the cut fell on a space) may be a shortened one.
-  const length = [...wanted].length;
-  if (same || length < TILE_LENGTH - 1 || length > TILE_LENGTH) return same;
-  return entries.find((entry) => asListed(entry.text) === wanted);
+  return entries.find((entry) => entry.promptKey === wanted || inOneLine(entry.text) === wanted);
 };
 
 export function savedFor(
@@ -51,8 +46,8 @@ export function pictureOf(
 ): LibraryItem | undefined {
   const own = items.find(({ id }) => id === entry.itemId);
   if (own) return own;
-  const text = asListed(entry.text);
+  const wanted = entry.promptKey ?? inOneLine(entry.text);
   return items
-    .filter((item) => !item.archived && item.media?.prompt?.trim() === text)
+    .filter((item) => !item.archived && promptIdentity(item) === wanted)
     .sort((a, b) => b.createdAt - a.createdAt)[0];
 }

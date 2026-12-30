@@ -20,6 +20,7 @@ from itertools import accumulate, chain, groupby, islice, takewhile, zip_longest
 from typing import NamedTuple, Optional
 
 from core.inference import instruction_pin, task_list
+from core.inference._html_to_md import METADATA_RECORD
 from core.inference.checkpoint import _followup_index, _text_of
 from core.inference.context_window import (
     _ARG_COMPACTION_TOTAL_FLOOR_CHARS,
@@ -509,7 +510,7 @@ def _blocks(body: str):
                 heading = line.strip()
             elif line.strip():
                 lead = lines[0].strip() if table and index else heading
-                if len(line) <= _UNIT_CHARS:
+                if len(line) <= _UNIT_CHARS or METADATA_RECORD.match(line):
                     yield offset, lead, line
                 else:
                     for part in _SENTENCE.finditer(line):
