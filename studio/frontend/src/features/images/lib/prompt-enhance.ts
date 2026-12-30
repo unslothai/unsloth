@@ -57,7 +57,6 @@ export interface PromptUpsamplerStatus {
   current_missing_bytes: number;
   current_filename: string;
   override: boolean;
-  /** Whether it can run in the GPU memory that is free right now; null when unknown. */
   memory: PromptUpsamplerMemory | null;
   download: PromptUpsamplerDownload;
 }
