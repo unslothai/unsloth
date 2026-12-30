@@ -251,6 +251,11 @@ def _doc_view(row: dict) -> dict:
         "linkedFolderId": row.get("linked_folder_id"),
         "managed": bool(row.get("linked_folder_id")),
         "createdAt": row.get("created_at"),
+        **(
+            {"job": {"stage": row["job_stage"], "progress": row["job_progress"]}}
+            if "job_progress" in row
+            else {}
+        ),
     }
 
 

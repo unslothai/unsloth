@@ -906,6 +906,7 @@ export interface RestorableRecipe {
   provider_id?: string;
   provider_type?: string;
   connection_options?: Record<string, string>;
+  edit_match_source?: boolean;
   snapback?: boolean;
   sampler?: string;
   schedule_type?: string;
@@ -955,6 +956,7 @@ export const APPLIED_RECIPE_KEYS = [
   "localized_edit",
   "connection_options",
   "provider_id",
+  "edit_match_source",
   "snapback",
   "sampler",
   "schedule_type",
@@ -1262,6 +1264,7 @@ export function recipeSettings(
     provider_id: str(r.provider_id),
     provider_type: str(r.provider_type),
     connection_options: optionsOf(r.connection_options),
+    edit_match_source: r.edit_match_source === true ? true : undefined,
     snapback: typeof r.snapback === "boolean" ? r.snapback : undefined,
     sampler: str(r.sampler),
     schedule_type: str(r.schedule_type),

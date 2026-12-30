@@ -39,6 +39,7 @@ def pc(monkeypatch):
     ):
         monkeypatch.delenv(name, raising = False)
     monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+    monkeypatch.setenv("UNSLOTH_SD_CPP_KEEP_ON_CARD", "0")
     monkeypatch.setattr(hw, "IS_ROCM", False)
     monkeypatch.setattr(diffusion_device, "smi_free_total_mib", lambda *a, **k: (None, None))
     monkeypatch.setattr(diffusion_memory, "_user_budget_reserve_mib", lambda *a, **k: 0)
@@ -170,3 +171,17 @@ def test_cards_that_cannot_be_told_apart_stay_as_before(pc, monkeypatch, unsure)
         monkeypatch.setattr(hw, "_physical_gpu_count_from_smi", True)
     flags = pc(CHAT_12, EMPTY_12, mig = "Enabled" if unsure == "mig" else "[N/A]")
     assert _on_processor(flags) and _pin(flags) is None
+
+
+def test_a_large_second_card_holds_the_whole_model(pc, monkeypatch):
+    from test_sd_cpp_vulkan_card_reading import serve_through_sd_server
+    from utils import multi_model_settings
+
+    monkeypatch.setattr(multi_model_settings, "get_multi_model_mode", lambda: "off")
+    serve_through_sd_server(monkeypatch)
+    monkeypatch.setenv("UNSLOTH_SD_CPP_KEEP_ON_CARD", "1")
+    monkeypatch.setattr(args_mod, "vae_attn_chunked", lambda _binary: True)
+    flags = pc(CHAT_12, (24576, 600))
+    assert "--offload-to-cpu" not in flags
+    assert flags[flags.index("--backend") + 1].startswith("diffusion=CUDA1")
+    assert "--offload-to-cpu" in pc((24576, 600), CHAT_12)

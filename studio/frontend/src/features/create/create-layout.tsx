@@ -715,16 +715,18 @@ export function CreateDock({
       const grown = box
         ? box.offsetHeight - Number.parseFloat(getComputedStyle(box).minHeight)
         : 0;
-      stage.style.setProperty(
-        "--create-dock-height",
-        `${dock.offsetHeight - Math.max(0, grown || 0)}px`,
-      );
-      stage.style.setProperty("--create-dock-top", `${dock.offsetHeight}px`);
+      const height = dock.offsetHeight;
       const meets =
         (stage.clientWidth - dock.offsetWidth) / 2 < STRIP_ROOM * uiSpaceScale;
+      // Written last: a read after a write lays the whole page out again.
+      stage.style.setProperty(
+        "--create-dock-height",
+        `${height - Math.max(0, grown || 0)}px`,
+      );
+      stage.style.setProperty("--create-dock-top", `${height}px`);
       stage.style.setProperty(
         "--create-strip-bottom",
-        meets ? `${dock.offsetHeight + 8}px` : "0px",
+        meets ? `${height + 8}px` : "0px",
       );
     };
     paint();
@@ -926,7 +928,7 @@ export function CreatePanel({
           data-scrim=""
           aria-label="Close settings"
           onClick={() => setOpen(false)}
-          className="absolute inset-x-0 -top-(--create-top) bottom-0 z-50 hidden cursor-default bg-black/40 @max-[56rem]:block"
+          className="absolute inset-x-0 -top-(--create-top) bottom-0 z-[44] hidden cursor-default bg-black/40 @max-[56rem]:block"
         />
       )}
       <aside
@@ -948,7 +950,8 @@ export function CreatePanel({
           marginTop: "calc(-1*var(--create-top))",
         }}
         className={cn(
-          "run-settings-neutral hint-on-hover relative z-50 outline-none w-[var(--media-rail-width,336px)] shrink-0 border-l border-panel-edge bg-panel-surface font-heading text-panel-surface-fg",
+          // Below the titlebar line (z-45).
+          "run-settings-neutral hint-on-hover relative z-[44] outline-none w-[var(--media-rail-width,336px)] shrink-0 border-l border-panel-edge bg-panel-surface font-heading text-panel-surface-fg",
           "@max-[56rem]:absolute @max-[56rem]:inset-y-0 @max-[56rem]:right-0 @max-[56rem]:shadow-2xl",
           "@max-[44rem]:w-[min(calc(24rem*var(--ui-space-scale,1)),90%)] @max-[44rem]:!max-w-none",
           open ? "flex flex-col" : "hidden",

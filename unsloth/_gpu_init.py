@@ -622,6 +622,9 @@ fix_rocm_windows_fused_sdpa()
 fix_rocm_wide_head_sdpa()
 raise_open_file_limit()
 fix_triton_compiled_kernel_missing_attrs()
+from .out_of_memory import load_triton_kernels_on_a_full_card
+
+load_triton_kernels_on_a_full_card()
 from .torch_native_fallback import fix_torch_native_triton_fallback
 
 fix_torch_native_triton_fallback()
@@ -714,6 +717,7 @@ del fix_rocm_windows_fused_sdpa
 del fix_rocm_wide_head_sdpa
 del raise_open_file_limit
 del fix_triton_compiled_kernel_missing_attrs
+del load_triton_kernels_on_a_full_card
 del fix_dynamo_config_thread_visibility
 del fix_inductor_reduction_readback_race
 del fix_inductor_triton_wrapper_eager_vals
