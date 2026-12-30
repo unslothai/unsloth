@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Krea 2 LoRA training drops the masked text padding rows: the transformer output is unchanged (fp64) while the
-joint sequence shrinks from 512 text rows to the valid ones."""
-
 from __future__ import annotations
 
 import pytest
@@ -22,7 +19,7 @@ def _entry(
     pe = torch.randn(1, total, layers, dim)
     mask = torch.zeros(1, total, dtype = torch.bool)
     if hole:
-        # The pipeline's template puts the prompt's own padding between the prompt and a suffix.
+        # The pipeline's template puts the prompt's padding between the prompt and a suffix.
         mask[0, : valid - 2] = True
         mask[0, total - 2 :] = True
     else:
@@ -85,7 +82,6 @@ def test_trimmed_forward_matches_the_padded_masked_forward():
     noisy = torch.randn(1, 4, 1, 8, 8, dtype = torch.float64)
     t = torch.tensor([400.0], dtype = torch.float64)
     with torch.no_grad():
-        # main's path: the full padded sequence with its mask.
         ref = spec.forward(model, noisy, t, None, (pe, mask), None, "cpu", torch.float64)
         got = spec.forward(
             model,
@@ -102,8 +98,7 @@ def test_trimmed_forward_matches_the_padded_masked_forward():
 
 
 def test_cached_text_keeps_the_512_row_form_an_older_build_can_read(monkeypatch):
-    """The persistent caption cache is shared across Studio builds: entries stay in the padded 512-row form, which an
-    older build's collate concatenates at batch 2 as-is; this build trims at collate time."""
+    """The caption cache is shared across Studio builds, so entries stay padded to 512 rows."""
     lengths = iter([40, 17])
 
     class _Pipe:
@@ -115,9 +110,30 @@ def test_cached_text_keeps_the_512_row_form_an_older_build_can_read(monkeypatch)
     entries = dit._krea2_encode_prompts(_Pipe(), ["a long caption", "short"], "cpu")
     assert [pe.shape[1] for pe, _ in entries] == [512, 512]
     assert [m.shape[1] for _, m in entries] == [512, 512]
-    # The older collate: a plain cat of the cached tensors, which needs one row count across the batch.
+    # Older builds cat cached tensors, so row counts must match.
     old_pe = torch.cat([pe for pe, _ in entries])
     old_mask = torch.cat([m for _, m in entries])
     assert old_pe.shape[:2] == (2, 512) and old_mask.shape == (2, 512)
     pe_b, mask_b = dit._krea2_collate(entries, "cpu", torch.float32)
     assert pe_b.shape[1] == 40 and mask_b[1].sum() == 17
+
+
+def test_compiled_pad_pins_krea2_only_when_a_batch_can_mix_lengths():
+    embeds = {"long": _entry(20), "short": _entry(6), "": _entry(3)}
+    assert dit._compiled_text_pad_to("krea-2", True, embeds, 1) is None
+    assert dit._compiled_text_pad_to("krea-2", True, embeds, 2) == 20
+    assert dit._compiled_text_pad_to("krea-2", False, embeds, 2) is None
+    assert (
+        dit._compiled_text_pad_to("qwen-image", True, {"a": (torch.zeros(1, 9, 4), None)}, 1) == 9
+    )
+    assert (
+        dit._compiled_text_pad_to("qwen-image", False, {"a": (torch.zeros(1, 9, 4), None)}, 1)
+        is None
+    )
+    assert dit._compiled_text_pad_to("flux.1", True, embeds, 1) is None
+
+
+def test_batch_one_krea2_steps_stay_unmasked_at_every_caption_length():
+    for valid in (6, 10, 20):
+        pe_b, mask_b = dit._krea2_collate([_entry(valid)], "cpu", torch.float32, pad_to = None)
+        assert pe_b.shape[1] == valid and mask_b is None

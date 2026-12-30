@@ -23,15 +23,23 @@ from pathlib import Path
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
-from pydantic import BaseModel, ConfigDict
+from pydantic import ConfigDict
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
+from auth.policy import permission_granted, require_permission
 from hub.services.datasets import local as local_datasets
 from hub.utils.host_paths import host_paths_visible, redact_host_paths, redact_paths_in_text
 from loggers import get_logger
 from models.training import TrainingStartRequest
 from storage.studio_db import get_connection, get_run, list_runs
-from utils.account_context import AccountContext, arun_as, current_account, current_account_id
+from utils.account_context import (
+    AccountContext,
+    arun_as,
+    current_account,
+    current_account_id,
+    run_as,
+)
+from utils.lazy_model import BaseModel
 from utils.training_runs import drop_non_finite
 
 logger = get_logger(__name__)
@@ -501,7 +509,15 @@ _BATCH_MEMBER_FIELDS = frozenset(
         "packing",
     }
 )
-_BATCH_OPTIMIZERS = ("adamw_8bit", "adamw_torch")
+# Optimizers multi_lora_trainer.create_optimizer builds with one parameter group per member.
+_BATCH_OPTIMIZERS = (
+    "adamw_8bit",
+    "adamw_bnb_8bit",
+    "adamw_torch",
+    "adamw_torch_fused",
+    "adamw_4bit_unsloth",
+    "muon",
+)
 _BATCH_MAX_DEFAULT = 4
 
 
@@ -699,12 +715,28 @@ def _batchable(request: TrainingStartRequest) -> bool:
         and not (request.resume_from_checkpoint or request.start_request_id)
         and not (request.local_eval_datasets or evaluation_enabled(request.eval_steps))
         and request.lora_dropout == 0
-        and not (request.use_dora or request.use_loftq)
+        and not (request.use_dora or request.use_loftq or request.use_pissa)
+        # The shared multi-LoRA trainer builds one optimizer at learning_rate for every adapter.
+        and request.loraplus_lr_ratio is None
+        # The shared multi-LoRA trainer is supervised; a GRPO run trains on its own.
+        and request.rl_method is None
+        and request.lora_base_precision == "default"
+        and request.qat_scheme is None
+        and request.full_finetuning_precision == "default"
         and not (
             request.enable_wandb or request.enable_tensorboard or request.early_stopping_patience
         )
         and request.lr_scheduler_type != "reduce_lr_on_plateau"
         and not request.offload_layers
+        and not (
+            request.offload_optimizer_state
+            or request.async_checkpoint
+            or request.nvtx_ranges
+            or request.fp8_experts_keep_sm80
+        )
+        # The shared multi-LoRA trainer has no label smoothing, NEFTune or CUDA graph switch.
+        and not (request.label_smoothing_factor or request.neftune_noise_alpha)
+        and request.block_cuda_graphs == "auto"
         and not (
             request.is_dataset_image
             or request.is_dataset_audio
@@ -729,8 +761,6 @@ def _batch_key(entry: _Queued) -> Optional[tuple]:
         json.dumps(shared, sort_keys = True),
     )
 
-
-_MOE_COUNT_KEYS = ("num_experts", "n_routed_experts", "num_local_experts")
 
 _BATCHED_MOE_TYPES = frozenset({"qwen3_moe", "qwen3_5_moe", "qwen3_5_moe_text"})
 # Recurrent / conv state is not checked batched; Gated DeltaNet ("linear_attention") is, and is not matched here.
@@ -765,16 +795,22 @@ _SSM_KEYS = (
 )
 
 
+# transformers Conv1D projections; the multi-LoRA layers wrap nn.Linear only.
+_CONV1D_MODEL_TYPES = frozenset({"gpt2", "openai-gpt", "imagegpt", "decision_transformer"})
+
+
+def _conv1d_config(config: dict) -> bool:
+    return any(c.get("model_type") in _CONV1D_MODEL_TYPES for c in _configs(config))
+
+
 def _configs(config: dict) -> list[dict]:
     return [c for c in (config, config.get("text_config") or {}) if isinstance(c, dict) and c]
 
 
 def _moe_config(config: dict) -> bool:
-    for cfg in _configs(config):
-        count = next((cfg[k] for k in _MOE_COUNT_KEYS if cfg.get(k) is not None), None)
-        if count is not None:
-            return isinstance(count, int) and count > 0
-    return False
+    # The worker's own refusal reads the loaded config with this predicate.
+    from core.training.multi_lora_trainer import moe_config
+    return moe_config(config)
 
 
 def _moe_batches(config: dict, request: TrainingStartRequest) -> bool:
@@ -829,7 +865,7 @@ async def _trains_alone(request: TrainingStartRequest) -> bool:
             config = _read_raw_config_json(request.model_name, request.hf_token)
         except Exception:
             return True
-        if config is None or _ssm_config(config):
+        if config is None or _ssm_config(config) or _conv1d_config(config):
             return True
         return _moe_config(config) and not _moe_batches(config, request)
 
@@ -871,7 +907,10 @@ def _finish(
 
 def _account_still_active(account: AccountContext) -> bool:
     from core.training.account_jobs import job_accounts
-    return account.is_owner or any(live.account_id == account.account_id for live in job_accounts())
+    return account.is_owner or (
+        any(live.account_id == account.account_id for live in job_accounts())
+        and run_as(account, permission_granted, "training")
+    )
 
 
 async def _start_queued(entry: _Queued) -> bool:
@@ -966,12 +1005,11 @@ async def _start_batch(group: list[_Queued]) -> Optional[bool]:
     if started is None or any(r.status == "error" or not r.job_id for r in started):
         for member in group:
             member.status = "queued"
-            if member.cancel_requested and member is not head:
+            if member.cancel_requested:
                 _finish(member, "cancelled")
+        if head.status != "queued":
+            return True
         if started is not None and (started[0].error in _BUSY_ERRORS or _training_busy()):
-            if head.cancel_requested:
-                _finish(head, "cancelled")
-                return True
             return False
         return None
     run_ids = [r.job_id for r in started]
@@ -1106,7 +1144,7 @@ async def _cancel_run(run_id: str, current_subject: str) -> Any:
     return stopped
 
 
-@router.post("/fine_tuning/jobs")
+@router.post("/fine_tuning/jobs", dependencies = [Depends(require_permission("training"))])
 async def create_fine_tuning_job(
     body: FineTuningJobCreate,
     current_subject: str = Depends(get_current_subject),
@@ -1189,9 +1227,7 @@ def _run_created(run: dict[str, Any]) -> int:
 def _ordered_jobs(
     pending: list[dict[str, Any]], live: dict[str, dict[str, Any]]
 ) -> Iterator[tuple[dict[str, Any], bool]]:
-    # Newest created first, ties by persisted ns stamp then public id, so places hold across
-    # restarts; history is newest start first and no job starts before it is created, so a buffered
-    # row created after the current start is final.
+    # Newest first; history is by start time, so a buffered row created after the current run's start is final.
     def item(created_at: int, public_id: str, seq: int, row: dict[str, Any], is_run: bool):
         return (-created_at, -_ALIAS_CREATED_NS.get(public_id, 0), public_id, seq), row, is_run
 

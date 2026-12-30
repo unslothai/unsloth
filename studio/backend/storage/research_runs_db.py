@@ -13,7 +13,9 @@ import threading
 import time
 from typing import Any
 
-from core.inference.web_access_policy import check_url_access, normalize_website_policy
+from core.inference.message_content import content_to_text
+from core.inference.web_access_policy import check_url_access, named_sites, normalize_website_policy
+from storage.chat_generation_runs_db import API_MONITOR_ORIGIN_FIELD
 from storage.studio_db import get_connection as _studio_connection, insert_server_chat_message
 
 ACTIVE_STATUSES = frozenset(
@@ -136,6 +138,24 @@ def append_worker_event(
         conn.close()
 
 
+def _has_research_handoff(conn: sqlite3.Connection, generation_id: str) -> bool:
+    for row in conn.execute(
+        """SELECT payload_json FROM chat_generation_events
+           WHERE run_id=? AND event_type='chunk' AND payload_json LIKE '%deep_research%'""",
+        (generation_id,),
+    ):
+        payload = _loads(row["payload_json"], {})
+        event = payload.get("_toolEvent", payload)
+        if (
+            isinstance(event, dict)
+            and event.get("type") == "tool_end"
+            and event.get("tool_name") == "deep_research"
+            and str(event.get("result")).startswith("Deep Research has started")
+        ):
+            return True
+    return False
+
+
 def _bind_assistant_locked(
     conn: sqlite3.Connection,
     *,
@@ -145,9 +165,10 @@ def _bind_assistant_locked(
     assistant_message_id: str | None,
     plan_revision: int,
     created: int,
-) -> None:
+    recovered_generation_id: str | None = None,
+) -> bool:
     if not assistant_message_id:
-        return
+        return False
     message = conn.execute(
         "SELECT * FROM chat_messages WHERE id=?", (assistant_message_id,)
     ).fetchone()
@@ -157,6 +178,36 @@ def _bind_assistant_locked(
         "researchPlanRevision": plan_revision,
         "serverManaged": True,
     }
+    if (
+        recovered_generation_id is None
+        and conn.execute(
+            """SELECT 1 FROM chat_generation_runs
+           WHERE thread_id=? AND user_message_id=? AND assistant_message_id=? AND cancel_requested=1""",
+            (thread_id, user_message_id, assistant_message_id),
+        ).fetchone()
+    ):
+        raise ResearchConflictError("The research handoff was stopped")
+    stored = _loads(message["metadata_json"], {}) if message else {}
+    stored_id = stored.get("generationRunId") if isinstance(stored, dict) else None
+    generation = None
+    if isinstance(stored_id, str) and stored_id:
+        generation = conn.execute(
+            """SELECT last_event_seq, status, request_json FROM chat_generation_runs
+               WHERE id=? AND thread_id=? AND user_message_id=? AND assistant_message_id=?
+                 AND status IN ('completed','failed') AND cancel_requested=0""",
+            (stored_id, thread_id, user_message_id, assistant_message_id),
+        ).fetchone()
+    verified = generation is not None and _has_research_handoff(conn, stored_id)
+    if recovered_generation_id is not None and (
+        stored_id != recovered_generation_id or not verified
+    ):
+        raise ResearchConflictError("No matching successful research handoff")
+    if verified:
+        metadata.update(
+            generationSettled = True,
+            generationStatus = generation["status"],
+            generationSeq = generation["last_event_seq"],
+        )
     if message is None:
         insert_server_chat_message(
             conn,
@@ -171,15 +222,14 @@ def _bind_assistant_locked(
             "UPDATE chat_threads SET updated_at=MAX(COALESCE(updated_at, created_at), ?) WHERE id=?",
             (created, thread_id),
         )
-        return
+        return False
     existing_metadata = _loads(message["metadata_json"], {})
     existing_run_id = (
         existing_metadata.get("researchRunId") if isinstance(existing_metadata, dict) else None
     )
     # Bind only to an empty placeholder or this run's message, or an existing answer is overwritten.
     parts = _loads(message["content_json"], [])
-    # A preamble beside the deep_research call is not a prior answer; only text without the handoff refuses the bind, but source parts still do.
-    has_research_handoff = any(
+    has_research_handoff = verified or any(
         isinstance(part, dict)
         and part.get("type") == "tool-call"
         and part.get("toolName") == "deep_research"
@@ -193,7 +243,7 @@ def _bind_assistant_locked(
                 and (part.get("text") or "").strip()
                 and not has_research_handoff
             )
-            or part.get("type") == "source"
+            or (part.get("type") == "source" and not verified)
         )
         and part.get("researchRunId") is None
         for part in parts
@@ -207,15 +257,47 @@ def _bind_assistant_locked(
     ):
         raise ResearchConflictError("Assistant message does not match this research run")
     merged_metadata = dict(existing_metadata) if isinstance(existing_metadata, dict) else {}
+    if verified:
+        merged_metadata.pop("incomplete", None)
     merged_metadata.update(metadata)
     conn.execute(
         "UPDATE chat_messages SET metadata_json=? WHERE id=?",
         (json.dumps(merged_metadata, ensure_ascii = False), assistant_message_id),
     )
+    return verified and bool(_loads(generation["request_json"], {}).get(API_MONITOR_ORIGIN_FIELD))
+
+
+def _initial_config(conn, thread_id, user_message_id, config, handoff_via_api_key):
+    if handoff_via_api_key:
+        config = {**config, "viaApiKey": True}
+    # Freeze consent with the run: earlier turns can be edited while the plan waits.
+    if not config.get("viaApiKey"):
+        rows = conn.execute(
+            """WITH RECURSIVE branch(id) AS (
+                   SELECT ? UNION
+                   SELECT m.parent_id FROM chat_messages m JOIN branch b ON m.id=b.id
+                   WHERE m.thread_id=?
+               )
+               SELECT content_json, metadata_json FROM chat_messages JOIN branch USING(id)
+               WHERE thread_id=? AND role='user'""",
+            (user_message_id, thread_id, thread_id),
+        )
+        sites = set()
+        for content, metadata in rows:
+            named = named_sites(content_to_text(_loads(content, [])).strip())
+            if named:
+                typed = (_loads(metadata, {}) or {}).get("typedSites")
+                if typed is None:
+                    sites.update(named)
+                elif isinstance(typed, list):
+                    sites.update(site for site in named if site in typed)
+        config = {**config, "namedSites": sorted(sites)}
+    return json.dumps(config, ensure_ascii = False)
 
 
 def create_run(
     *,
+    recovered_generation_id: str | None = None,
     run_id: str,
     owner_subject: str,
     thread_id: str,
@@ -242,8 +324,9 @@ def create_run(
             if claim is not None:
                 raise ResearchConflictError("This thread already has a Deep Research run") from exc
             raise
-        _bind_assistant_locked(
+        handoff_via_api_key = _bind_assistant_locked(
             conn,
+            recovered_generation_id = recovered_generation_id,
             run_id = run_id,
             thread_id = thread_id,
             user_message_id = user_message_id,
@@ -264,7 +347,7 @@ def create_run(
                 thread_id,
                 user_message_id,
                 assistant_message_id,
-                json.dumps(config, ensure_ascii = False),
+                _initial_config(conn, thread_id, user_message_id, config, handoff_via_api_key),
                 created,
                 created,
             ),
@@ -286,7 +369,7 @@ def _unbind_assistant_locked(
     if not previous_id or previous_id == next_id:
         return
     row = conn.execute(
-        "SELECT metadata_json FROM chat_messages WHERE id=?", (previous_id,)
+        "SELECT metadata_json, content_json FROM chat_messages WHERE id=?", (previous_id,)
     ).fetchone()
     if row is None:
         return
@@ -295,6 +378,8 @@ def _unbind_assistant_locked(
         return
     for key in ("researchRunId", "researchStatus", "researchPlanRevision", "serverManaged"):
         metadata.pop(key, None)
+    if not _loads(row["content_json"], []):
+        metadata["incomplete"] = {"reason": "cancelled"}
     conn.execute(
         "UPDATE chat_messages SET metadata_json=? WHERE id=?",
         (json.dumps(metadata, ensure_ascii = False), previous_id),
@@ -304,7 +389,7 @@ def _unbind_assistant_locked(
 def _stopped_run_locked(conn: sqlite3.Connection, thread_id: str) -> sqlite3.Row | None:
     """The claim owner's latest run, when stopped and available for a new question."""
     run = conn.execute(
-        """SELECT r.id, r.status, r.owner_subject, r.plan_revision, r.assistant_message_id
+        """SELECT r.id, r.status, r.owner_subject, r.plan_revision, r.assistant_message_id, r.completed_at
            FROM research_thread_claims AS c
            JOIN research_runs AS r
              ON r.thread_id=c.thread_id AND r.owner_subject=c.owner_subject
@@ -332,6 +417,7 @@ def research_spent(thread_id: str) -> bool:
 
 def rebind_cancelled(
     *,
+    recovered_generation_id: str | None = None,
     thread_id: str,
     user_message_id: str,
     assistant_message_id: str | None,
@@ -345,6 +431,27 @@ def rebind_cancelled(
         if run is None:
             conn.commit()
             return None
+        # A late follower cannot undo Stop; a recovered rebind needs a newer finished generation, checked under the same lock.
+        if assistant_message_id and run["assistant_message_id"] == assistant_message_id:
+            conn.commit()
+            return None
+        if (
+            recovered_generation_id is not None
+            and not conn.execute(
+                """SELECT 1 FROM chat_generation_runs
+                   WHERE id=? AND thread_id=? AND user_message_id=? AND assistant_message_id=?
+                     AND status IN ('completed','failed') AND cancel_requested=0 AND created_at > ?""",
+                (
+                    recovered_generation_id,
+                    thread_id,
+                    user_message_id,
+                    assistant_message_id,
+                    run["completed_at"],
+                ),
+            ).fetchone()
+        ):
+            conn.commit()
+            return None
         message = conn.execute(
             "SELECT role, thread_id FROM chat_messages WHERE id=?", (user_message_id,)
         ).fetchone()
@@ -355,8 +462,9 @@ def rebind_cancelled(
         revision = int(run["plan_revision"]) + 1
         now = now_ms()
         _unbind_assistant_locked(conn, run["assistant_message_id"], assistant_message_id)
-        _bind_assistant_locked(
+        handoff_via_api_key = _bind_assistant_locked(
             conn,
+            recovered_generation_id = recovered_generation_id,
             run_id = run_id,
             thread_id = thread_id,
             user_message_id = user_message_id,
@@ -364,8 +472,7 @@ def rebind_cancelled(
             plan_revision = revision,
             created = now,
         )
-        # retry_count is the event attempt epoch; bump it per question so old reasoning is not joined.
-        # The retry budget is counted per question, so this spends no retry.
+        # retry_count is the attempt epoch; bumping it per question keeps old reasoning out, spends no retry.
         conn.execute(
             "UPDATE research_runs SET user_message_id=?, assistant_message_id=?, "
             "status='planning', cancel_requested=0, plan_json=NULL, plan_hash=NULL, "
@@ -379,7 +486,7 @@ def rebind_cancelled(
                 revision,
                 now,
                 now,
-                json.dumps(config, ensure_ascii = False),
+                _initial_config(conn, thread_id, user_message_id, config, handoff_via_api_key),
                 now,
                 run_id,
             ),
@@ -751,10 +858,22 @@ def approve(run_id: str, revision: int, plan_hash: str) -> str:
         conn.close()
 
 
-def request_cancel(run_id: str, expected_attempt: int | None = None) -> str | None:
-    """Cancels run_id only if expected_attempt is still current, else None; the check shares the
-    cancel's transaction, so a newer retry or rebind is never cancelled on its predecessor's
-    behalf"""
+def _question_retries_locked(conn: sqlite3.Connection, run_id: str) -> int:
+    # Count retries since the last rebind; a raw retry_count would carry them into the next question.
+    return conn.execute(
+        "SELECT COUNT(*) FROM research_events WHERE run_id=? AND event_type='run.retried' "
+        "AND seq > COALESCE((SELECT MAX(seq) FROM research_events "
+        "WHERE run_id=? AND event_type='run.rebound'), 0)",
+        (run_id, run_id),
+    ).fetchone()[0]
+
+
+def request_cancel(
+    run_id: str,
+    expected_attempt: int | None = None,
+    *,
+    original_attempt_only: bool = False,
+) -> str | None:
     conn = get_connection()
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -764,6 +883,9 @@ def request_cancel(run_id: str, expected_attempt: int | None = None) -> str | No
         if row is None:
             raise KeyError(run_id)
         if expected_attempt is not None and int(row["retry_count"] or 0) != expected_attempt:
+            conn.commit()
+            return None
+        if original_attempt_only and _question_retries_locked(conn, run_id):
             conn.commit()
             return None
         status = row["status"]
@@ -796,6 +918,8 @@ def retry(
     *,
     model_timeout_seconds: int | None = None,
     website_policy: dict[str, list[str]] | None = None,
+    inference_request: dict | None = None,
+    via_api_key: bool = False,
 ) -> str:
     conn = get_connection()
     try:
@@ -809,13 +933,7 @@ def retry(
             raise KeyError(run_id)
         if row["status"] not in {"failed", "cancelled"}:
             raise ResearchConflictError("Only failed or cancelled runs can be retried")
-        # Counted per question, not per run row: a raw retry_count would give a fresh question leftover retries from the stopped one, or none once spent.
-        spent = conn.execute(
-            "SELECT COUNT(*) FROM research_events WHERE run_id=? AND event_type='run.retried' "
-            "AND seq > COALESCE((SELECT MAX(seq) FROM research_events "
-            "WHERE run_id=? AND event_type='run.rebound'), 0)",
-            (run_id, run_id),
-        ).fetchone()[0]
+        spent = _question_retries_locked(conn, run_id)
         if int(spent) >= max_retries:
             raise ResearchConflictError("Retry budget exhausted")
         claim = conn.execute(
@@ -856,6 +974,13 @@ def retry(
             config.setdefault("budgets", {})["modelTimeoutSeconds"] = int(model_timeout_seconds)
         if website_policy is not None:
             config["websitePolicy"] = website_policy
+            if not via_api_key and not config.get("viaApiKey"):
+                config.setdefault("namedSites", [])
+        if inference_request is not None:
+            config["model"] = inference_request["model"]
+            config["inferenceRequest"] = inference_request
+        if via_api_key:
+            config["viaApiKey"] = True
         conn.execute(
             "UPDATE research_runs SET status = ?, cancel_requested = 0, retry_count = retry_count + 1, "
             "error_message = NULL, report_text = NULL, completed_at = NULL, lease_owner = NULL, "
@@ -980,6 +1105,22 @@ def is_cancel_requested(run_id: str) -> bool:
         conn.close()
 
 
+def _save_report_usage_locked(
+    conn: sqlite3.Connection, message_id: str | None, usage: dict[str, Any]
+) -> None:
+    message = conn.execute(
+        "SELECT metadata_json FROM chat_messages WHERE id=?", (message_id,)
+    ).fetchone()
+    if message is None:
+        return
+    # Not contextUsage: the report prompt is not the chat context.
+    metadata = {**_loads(message["metadata_json"], {}), "researchUsage": usage}
+    conn.execute(
+        "UPDATE chat_messages SET metadata_json=? WHERE id=?",
+        (json.dumps(metadata, ensure_ascii = False), message_id),
+    )
+
+
 def finish(
     run_id: str,
     worker_id: str,
@@ -987,6 +1128,7 @@ def finish(
     error: str | None = None,
     event_payload: dict[str, Any] | None = None,
     allow_expired: bool = False,
+    report_usage: dict[str, Any] | None = None,
 ) -> str | None:
     if status not in TERMINAL_STATUSES:
         raise ValueError(status)
@@ -995,7 +1137,7 @@ def finish(
         conn.execute("BEGIN IMMEDIATE")
         now = now_ms()
         row = conn.execute(
-            "SELECT status, cancel_requested, lease_expires_at "
+            "SELECT status, cancel_requested, lease_expires_at, assistant_message_id "
             "FROM research_runs WHERE id=? AND lease_owner=?",
             (run_id, worker_id),
         ).fetchone()
@@ -1026,6 +1168,8 @@ def finish(
             "lease_owner=NULL, lease_expires_at=NULL WHERE id=? AND lease_owner=?",
             (actual_status, actual_error, report_text, now, now, run_id, worker_id),
         )
+        if actual_status == "completed" and report_usage:
+            _save_report_usage_locked(conn, row["assistant_message_id"], report_usage)
         payload = {"status": actual_status, "error": actual_error}
         if event_payload and actual_status == status:
             payload.update(event_payload)

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""/api/models/local keeps each repo's partial verdict across requests, keyed on the stats of the
-directories and files the verdict reads. The listing must equal an uncached one after every
-download-shaped mutation, and a repeat request must not rerun the partial checks."""
-
 from __future__ import annotations
 
 import asyncio
@@ -20,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-import routes.models as models_route
+from hub.services.models import local_inventory
 from hub.utils import download_manifest, inventory_scan, partial_verdict_cache
 
 pytestmark = pytest.mark.skipif(
@@ -34,16 +30,15 @@ _CONFIG = json.dumps({"architectures": ["LlamaForCausalLM"], "model_type": "llam
 @pytest.fixture(autouse = True)
 def _fresh_cache(monkeypatch):
     partial_verdict_cache.invalidate()
-    # Fixture files are seconds old at most; production refuses to vouch for those.
+    # Production refuses to cache verdicts for files this fresh.
     monkeypatch.setattr(partial_verdict_cache, "_RACY_NS", 0)
-    # Whatever filesystem the test tmp dir sits on.
     monkeypatch.setattr(partial_verdict_cache, "_trusted_devices", lambda devices: True)
     yield
     partial_verdict_cache.invalidate()
 
 
 def _settle() -> None:
-    """Let the next write land on a later timestamp than the last stored signature."""
+    """Give the next write a later timestamp than the stored signature."""
     time.sleep(0.03)
 
 
@@ -79,15 +74,19 @@ _REV2 = "b" * 40
 def hub(monkeypatch, tmp_path):
     active = tmp_path / "hub"
     active.mkdir()
-    monkeypatch.setattr(models_route, "_resolve_hf_cache_dir", lambda: active)
-    monkeypatch.setattr("utils.paths.legacy_hf_cache_dir", lambda: tmp_path / "legacy")
-    monkeypatch.setattr("utils.paths.hf_default_cache_dir", lambda: tmp_path / "default")
-    monkeypatch.setattr("utils.paths.lmstudio_model_dirs", lambda: [])
-    monkeypatch.setattr("utils.paths.hermes_model_dirs", lambda: [])
-    monkeypatch.setattr("utils.paths.ollama_model_dirs", lambda: [])
-    monkeypatch.setattr("utils.paths.omlx_model_dirs", lambda: [])
-    monkeypatch.setattr("utils.hf_cache_settings.known_hf_hub_caches", lambda: [active])
-    monkeypatch.setattr("storage.studio_db.list_scan_folders", lambda: [])
+    sources = local_inventory._LocalInventorySources(
+        hf_cache_dir = active,
+        legacy_hf = tmp_path / "legacy",
+        hf_default = tmp_path / "default",
+        lm_dirs = (),
+        ollama_dirs = (),
+        hermes_dirs = (),
+        known_hf_caches = (active,),
+    )
+    monkeypatch.setattr(local_inventory, "_local_inventory_sources", lambda: sources)
+    monkeypatch.setattr(local_inventory, "list_scan_folders", lambda: [])
+    # The listing scans a models dir only under its allowed roots.
+    monkeypatch.setattr(local_inventory, "studio_root", lambda: tmp_path)
     _hf_repo(
         active,
         "org/chat",
@@ -105,8 +104,10 @@ def hub(monkeypatch, tmp_path):
 
 
 def _scan(models_root: Path) -> list[dict]:
-    rows = asyncio.run(models_route._shared_compat_local_inventory_scan(models_root))
-    return [row.model_dump(mode = "json") for row in rows]
+    listing = asyncio.run(
+        local_inventory.list_local_models_response(str(models_root), materialize_ollama_links = True)
+    )
+    return [row.model_dump(mode = "json") for row in listing.models]
 
 
 def _uncached_scan(models_root: Path, monkeypatch) -> list[dict]:
@@ -120,7 +121,6 @@ def _partial(rows: list[dict], model_id: str) -> bool:
 
 
 def _check(models_root: Path, monkeypatch) -> list[dict]:
-    """A cached listing (filled by a first scan, then served) equals an uncached one."""
     first = _scan(models_root)
     second = _scan(models_root)
     reference = _uncached_scan(models_root, monkeypatch)
@@ -141,28 +141,24 @@ def test_listing_matches_an_uncached_listing_through_a_download(hub, tmp_path, m
         flips.append(expect)
 
     step(False)
-    # A download starts: its partial blob appears.
     body = b"\2" * 128
     digest = hashlib.sha256(body).hexdigest()
     partial = repo / "blobs" / f"{digest}.incomplete"
     partial.write_bytes(body[:16])
     step(True)
-    # It grows in place (no directory entry changes).
+    # Growing in place changes no directory entry.
     with partial.open("ab") as handle:
         handle.write(body[16:64])
     step(True)
-    # It completes: renamed into place and linked from the snapshot.
     with partial.open("ab") as handle:
         handle.write(body[64:])
     os.replace(partial, repo / "blobs" / digest)
     _link(repo, _REV1, "extra.safetensors", digest)
     step(False)
-    # Cancel marker written, then cleared.
     assert download_manifest.write_cancel_marker("model", "org/chat", None, hub_cache = hub)
     step(True)
     download_manifest.clear_cancel_marker("model", "org/chat", None, hub_cache = hub)
     step(False)
-    # A link repointed at a blob that is not there.
     link = repo / "snapshots" / _REV1 / "model.safetensors"
     link.unlink()
     link.symlink_to(Path("..", "..", "blobs", "0" * 64))
@@ -170,7 +166,6 @@ def test_listing_matches_an_uncached_listing_through_a_download(hub, tmp_path, m
     link.unlink()
     _link(repo, _REV1, "model.safetensors", _blob(repo, b"\0" * 64))
     step(False)
-    # A repo manifest whose shard is short on disk, then satisfied.
     expected = [
         download_manifest.ExpectedFile(path = "config.json", size = len(_CONFIG)),
         download_manifest.ExpectedFile(path = "model-2.safetensors", size = 32),
@@ -181,16 +176,14 @@ def test_listing_matches_an_uncached_listing_through_a_download(hub, tmp_path, m
     step(True)
     _link(repo, _REV1, "model-2.safetensors", _blob(repo, b"\3" * 32))
     step(False)
-    assert download_manifest.delete_manifest("model", "org/chat", None, hub_cache = hub) is not False
+    assert download_manifest.purge_state("model", "org/chat", None, hub_cache = hub)
     step(False)
-    # refs/main rewritten in place (same size) to a commit with no snapshot yet.
+    # Rewriting refs/main in place keeps its size.
     (repo / "refs" / "main").write_text(_REV2, encoding = "utf-8")
     _check(models, monkeypatch)
-    # The new snapshot lands.
     _link(repo, _REV2, "config.json", _blob(repo, _CONFIG.encode()))
     _link(repo, _REV2, "model.safetensors", _blob(repo, b"\0" * 64))
     step(False)
-    # The repo is removed.
     _settle()
     shutil.rmtree(repo)
     rows = _check(models, monkeypatch)
@@ -203,7 +196,6 @@ def test_gguf_variant_partial_then_complete(hub, tmp_path, monkeypatch):
     repo = hub / "models--org--tiny-GGUF"
     _settle()
     assert _partial(_check(models, monkeypatch), "org/tiny-GGUF") is False
-    # Studio starts a second quant and is cancelled before its file lands.
     expected = [download_manifest.ExpectedFile(path = "tiny-Q4_K_M.gguf", size = 40)]
     assert download_manifest.write_manifest(
         "model", "org/tiny-GGUF", "Q4_K_M", expected, "xet", hub_cache = hub
@@ -213,11 +205,9 @@ def test_gguf_variant_partial_then_complete(hub, tmp_path, monkeypatch):
     rows = _check(models, monkeypatch)
     # Q8_0 is whole, so the row stays chattable.
     assert _partial(rows, "org/tiny-GGUF") is False
-    # The whole quant goes away: only the broken one is left.
     (repo / "snapshots" / _REV1 / "tiny-Q8_0.gguf").unlink()
     _settle()
     assert _partial(_check(models, monkeypatch), "org/tiny-GGUF") is True
-    # The quant completes.
     download_manifest.clear_cancel_marker("model", "org/tiny-GGUF", "Q4_K_M", hub_cache = hub)
     _link(repo, _REV1, "tiny-Q4_K_M.gguf", _blob(repo, b"GGUF" + b"\4" * 36))
     _settle()
@@ -245,7 +235,6 @@ def test_repeat_scan_does_not_rerun_the_partial_checks(hub, tmp_path, monkeypatc
     calls.clear()
     assert _scan(tmp_path / "models") == first
     assert calls == []
-    # One repo changes: only it is judged again.
     _settle()
     (hub / "models--org--chat" / "blobs" / "f.incomplete").write_bytes(b"x")
     third = _scan(tmp_path / "models")
@@ -340,7 +329,7 @@ def test_a_failed_stat_is_never_cached_or_served(hub, tmp_path, monkeypatch):
     monkeypatch.setattr(inventory_scan, "is_snapshot_partial", snapshot)
     partial_verdict_cache.invalidate()
     _scan(tmp_path / "models")
-    # The unreadable repo is judged and not stored; the others are stored.
+    # The unreadable repo is judged but not stored.
     assert "org/chat" in calls
     assert len(partial_verdict_cache._entries) == 2
     calls.clear()
@@ -402,7 +391,6 @@ def test_a_linked_snapshots_dir_tracks_the_blobs_its_links_reach(hub, tmp_path, 
     _settle()
     rows = _check(models, monkeypatch)
     assert _partial(rows, "org/moved") is False
-    # The blob the links really reach goes away; nothing under the repo dir itself changes.
     _settle()
     (elsewhere / "blobs" / hashlib.sha256(b"\5" * 64).hexdigest()).unlink()
     rows = _check(models, monkeypatch)
@@ -410,7 +398,6 @@ def test_a_linked_snapshots_dir_tracks_the_blobs_its_links_reach(hub, tmp_path, 
 
 
 def _share_blobs(hub: Path, repo: Path) -> list[Path]:
-    """huggingface_hub's shared store: each repo blob becomes a relative link to <hub>/blobs/<xx>/<hash>."""
     stored = []
     for blob in sorted((repo / "blobs").iterdir()):
         target = hub / "blobs" / blob.name[:2] / blob.name
@@ -429,13 +416,11 @@ def test_shared_store_blobs_are_cached_and_tracked(hub, tmp_path, monkeypatch):
     assert _partial(rows, "org/chat") is False
     keys = {key[1] for key in partial_verdict_cache._entries}
     assert os.fspath(hub / "models--org--chat") in keys
-    # Another repo's delete sweeps a store file: the link chain now dangles.
     _settle()
     weight = next(p for p in stored if p.name == hashlib.sha256(b"\0" * 64).hexdigest())
     weight.unlink()
     rows = _check(models, monkeypatch)
     assert _partial(rows, "org/chat") is True
-    # Published again in place.
     _settle()
     weight.write_bytes(b"\0" * 64)
     rows = _check(models, monkeypatch)
@@ -443,7 +428,7 @@ def test_shared_store_blobs_are_cached_and_tracked(hub, tmp_path, monkeypatch):
 
 
 def test_shared_store_blobs_resolve_from_the_real_repo_dir(hub, tmp_path, monkeypatch):
-    """A repo dir linked in from another disk: its blob links reach that disk's store, not the hub's."""
+    """A repo linked in from another disk has blob links reaching that disk's store, not the hub's."""
     models = tmp_path / "models"
     disk = tmp_path / "disk2"
     disk.mkdir()
@@ -451,7 +436,7 @@ def test_shared_store_blobs_resolve_from_the_real_repo_dir(hub, tmp_path, monkey
     os.replace(hub / "models--org--chat", real_repo)
     (hub / "models--org--chat").symlink_to(real_repo, target_is_directory = True)
     stored = _share_blobs(disk, real_repo)
-    # A same-named decoy in the hub's own store, which the links do not reach.
+    # Same-named decoys in the hub's store, which the links do not reach.
     for path in stored:
         decoy = hub / "blobs" / path.parent.name / path.name
         decoy.parent.mkdir(parents = True, exist_ok = True)

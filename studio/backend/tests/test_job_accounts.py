@@ -161,7 +161,8 @@ def test_finished_training_results_remain_private_and_successor_clears_them(trai
     backend.loss_history.append(4.0)
     jobs.refresh_job_owner(backend)
     assert backend.job_account is None
-    assert run_as(BOB, backend.get_training_status)[1].loss != 4.0
+    assert run_as(BOB, lambda: backend.trainer.training_progress).loss != 4.0
+    assert run_as(ALICE, lambda: backend.trainer.training_progress).loss == 4.0
     run_as(BOB, backend.reserve_start_request, "bob", "b")
     assert backend.loss_history == []
     assert backend._progress.status_message != "Alice done"
@@ -269,10 +270,12 @@ def test_export_busy_status_hides_checkpoint(export, monkeypatch):
     backend._result_account = ALICE
     backend.current_checkpoint = "alice-private-model"
     backend._export_active = True
+    backend._last_op = {"seq": 1, "id": "alice-op", "status": "success"}
     monkeypatch.setattr(route, "get_export_backend", lambda: backend)
     result = asyncio.run(arun_as(BOB, route.get_export_status("bob")))
     assert result.active_op_kind == "busy"
     assert result.current_checkpoint is None and result.is_peft is False
+    assert result.last_op_id is None
 
 
 def test_export_owner_single_mode_preserves_operation_and_status_bytes(export, monkeypatch):
@@ -281,7 +284,10 @@ def test_export_owner_single_mode_preserves_operation_and_status_bytes(export, m
     backend, _ = export
     monkeypatch.setattr(policy, "installation_is_multi_user", lambda: False)
     monkeypatch.setattr(route, "get_export_backend", lambda: backend)
-    assert run_as(OWNER, backend.load_checkpoint, "/arbitrary/checkpoint") == (True, "done")
+    assert run_as(OWNER, backend.load_checkpoint, "/arbitrary/checkpoint", op_id = "load-1") == (
+        True,
+        "done",
+    )
     result = asyncio.run(route.get_export_status("unsloth"))
     expected = {
         "current_checkpoint": "/arbitrary/checkpoint",
@@ -290,12 +296,14 @@ def test_export_owner_single_mode_preserves_operation_and_status_bytes(export, m
         "is_export_active": False,
         "active_op_kind": None,
         "last_op_seq": 1,
+        "last_op_id": "load-1",
         "last_op_kind": "load_checkpoint",
         "last_op_status": "success",
         "last_op_output_path": None,
         "last_op_error": None,
         # Not a decision model checkpoint, so the decision export details stay null.
         "decision": None,
+        "run": None,
     }
     assert result.model_dump_json() == json.dumps(expected, separators = (",", ":"))
     exported = backend.export_lora_adapter("/arbitrary/export")
@@ -1673,8 +1681,6 @@ def test_a_late_finalizer_cannot_recreate_a_deleted_accounts_workspace(monkeypat
 
 
 def test_retirement_reaps_stt_downloads_and_fences_a_parked_start(tmp_path, monkeypatch):
-    """A dictation download of a deleted account is cancelled, its engine is freed for other
-    accounts, and a start parked on remote validation cannot spawn a worker afterwards."""
     import subprocess
     import sys
 
@@ -1800,8 +1806,7 @@ def test_retirement_reaps_stt_downloads_and_fences_a_parked_start(tmp_path, monk
 def test_a_creation_in_flight_cannot_outlive_the_rename_that_retires_the_roots(
     monkeypatch, tmp_path
 ):
-    """The tombstone is only consulted once the roots are gone, so the check and the mkdir must
-    share the retirement lock: otherwise a finalizer that passed the check recreates the account."""
+    """The tombstone check and mkdir must share the retirement lock, or the account is recreated."""
     from routes.accounts import retire_account_roots
     from state import active_generations
     from utils.paths import storage_roots
@@ -1872,8 +1877,7 @@ def test_a_creation_in_flight_cannot_outlive_the_rename_that_retires_the_roots(
 def test_deleting_an_account_cancels_its_image_generation_and_keeps_its_roots(
     monkeypatch, tmp_path, engine
 ):
-    """An image render holds the GPU and the account's uploads, and its gallery write would hit the
-    retired root as a 500; retirement must stop it and refuse until it has drained, like video."""
+    """Retirement must stop an image render and refuse until it has drained."""
     from core.inference import diffusion, sd_cpp_backend
     from hub.services.models import account_access as access
     from routes.accounts import retire_account_roots

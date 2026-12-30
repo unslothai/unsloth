@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The VLM URL probe's downloads are reused by the conversion; a failed probe download is still retried."""
-
 import sys
 import threading
 from collections import Counter
@@ -61,14 +59,13 @@ def test_probe_downloads_are_not_fetched_again(fetches, total):
         _dataset(total), instruction = "Describe.", text_column = "caption"
     )
 
-    # Every URL is fetched once, except one whose probe download failed, which the conversion retries.
+    # A URL whose probe download failed is fetched twice: the conversion retries it.
     probe_failures = {i for i in range(200) if i % 9 == 0 or i % 13 == 0}
     expected = Counter(
         {f"https://example.com/{i}.png": 2 if i in probe_failures else 1 for i in range(total)}
     )
     assert fetches == expected
 
-    # Rows that only failed transiently in the probe still train; permanent 404s are skipped.
     kept = [i for i in range(total) if i % 9 != 0]
     assert [row["messages"][1]["content"][0]["text"] for row in converted] == [
         f"caption {i}" for i in kept

@@ -3,13 +3,14 @@
 
 import type forge from "node-forge";
 import { authFetch } from "@/features/auth/api";
-import { formatFastApiDetail } from "@/lib/format-fastapi-error";
+import { formatApiErrorBody, readFastApiError } from "@/lib/format-fastapi-error";
 import type { ModelCatalogSnapshotEntry } from "../model-catalog-snapshot";
 import type { CustomReasoningConfig } from "../custom-reasoning";
+import type { ServerModels } from "../server-models";
 import type { ProviderCompactionMode } from "../utils/auto-compaction";
 
 
-export type ProviderAuthKind = "api_key" | "chatgpt_oauth";
+export type ProviderAuthKind = "api_key" | "chatgpt_oauth" | "github_oauth";
 export type ProviderAuthStatus =
   | "disconnected"
   | "connected"
@@ -25,17 +26,19 @@ export interface ProviderRegistryEntry {
   supports_streaming: boolean;
   supports_vision: boolean;
   supports_tool_calling: boolean;
-  /** Unsloth runs its own tool loop (search/code/MCP/RAG) against this provider. */
   supports_studio_tools?: boolean;
-  /** Backend-only entry, surfaced through a custom preset rather than the dropdown. */
+  /** Shown via a custom preset, not the dropdown. */
   hidden?: boolean;
-  /** remote = fetch /models; curated = huge catalogs — UI uses defaults + manual IDs only */
+  /** curated: huge catalog, so UI uses only defaults and manual IDs. */
   model_list_mode?: "remote" | "curated";
 
   auth_kind?: ProviderAuthKind;
   api_key_url?: string | null;
   base_url_editable?: boolean;
   model_ids_editable?: boolean;
+  /** Listed while Claude Agent is off, so the owner can enable it. */
+  // biome-ignore lint/style/useNamingConvention: API schema
+  available_but_off?: boolean;
 }
 
 export type ProviderApiType = "chat_completions" | "responses";
@@ -55,14 +58,19 @@ export interface ProviderConfig {
   auth_status?: ProviderAuthStatus;
   models?: string[];
   available_models?: string[];
+  manual_models?: string[];
   max_output_tokens?: number | null;
   auto_compact_tokens?: number | null;
+  first_token_timeout_minutes?: number | null;
   auto_compact_percent?: number | null;
   auto_compact_percent_by_model?: Record<string, number>;
   compaction_mode?: ProviderCompactionMode | null;
   reasoning_config?: CustomReasoningConfig | null;
   extra_headers?: Record<string, string>;
   shared?: boolean;
+  request_usage?: boolean;
+  remote_tools_only?: boolean;
+  hold_mcp_tools?: boolean;
   shared_by_owner?: boolean;
   created_at: string;
   updated_at: string;
@@ -73,8 +81,9 @@ export interface ProviderModelInfo {
   display_name: string;
   context_length?: number | null;
   owned_by?: string | null;
-  /** Only the ChatGPT plan catalog reports this; the registry describes the rest. */
+  /** Only the ChatGPT plan catalog reports this. */
   vision?: boolean | null;
+  fast?: boolean;
   /** Only Ollama's /api/tags reports these; absent is not the same as none. */
   capabilities?: string[] | null;
 }
@@ -84,6 +93,7 @@ export interface ProviderModelReasoningInfo {
   mandatory?: boolean | null;
   default_effort?: string | null;
   default_enabled?: boolean | null;
+  preserve_thinking_default?: boolean | null;
 }
 
 export interface ProviderModelCapabilityInfo {
@@ -113,25 +123,13 @@ export interface ProviderTestResult {
   success: boolean;
   message: string;
   models_count?: number | null;
-  /** Absent on older backends. */
   error_kind?: ProviderTestErrorKind | null;
-}
-
-function parseErrorText(status: number, body: unknown): string {
-  if (body && typeof body === "object") {
-    const detail = (body as { detail?: unknown }).detail;
-    const formatted = formatFastApiDetail(detail);
-    if (formatted) return formatted;
-    const message = (body as { message?: unknown }).message;
-    if (typeof message === "string" && message) return message;
-  }
-  return `Request failed (${status})`;
 }
 
 async function parseJsonOrThrow<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => null);
   if (!response.ok) {
-    throw new Error(parseErrorText(response.status, body));
+    throw new Error(formatApiErrorBody(body) ?? `Request failed (${response.status})`);
   }
   return body as T;
 }
@@ -145,7 +143,7 @@ export function isProviderKeyRotationError(error: unknown): boolean {
   );
 }
 
-// node-forge (~270 KB) loads with the first key encryption, not with the app.
+// node-forge loads with the first key encryption, not with the app.
 function loadForge(): Promise<typeof forge> {
   return import("node-forge").then((module) => module.default);
 }
@@ -191,7 +189,7 @@ function randomBinaryString(byteLength: number): string {
   return String.fromCharCode(...bytes);
 }
 
-/** RSA-OAEP wraps only the 32-byte content key: wrapping the API key itself caps it at 190 bytes. */
+/** RSA-OAEP wraps only the content key; wrapping the API key caps it at 190 bytes. */
 export async function encryptProviderApiKey(
   plaintextApiKey: string,
   forceRefresh = false,
@@ -203,7 +201,7 @@ export async function encryptProviderApiKey(
 
   const cipher = forge.cipher.createCipher("AES-GCM", aesKey);
   cipher.start({ iv: nonce, additionalData: ENVELOPE_AAD, tagLength: 128 });
-  // forge ciphers take bytes: without encodeUtf8 a non-ASCII key loses all but each low byte.
+  // Without encodeUtf8, forge keeps only the low byte of non-ASCII characters.
   cipher.update(forge.util.createBuffer(forge.util.encodeUtf8(plaintextApiKey)));
   if (!cipher.finish()) {
     throw new Error("Failed to encrypt API key.");
@@ -224,10 +222,8 @@ export async function encryptProviderApiKey(
 let registryRequest: Promise<ProviderRegistryEntry[]> | null = null;
 
 export async function listProviderRegistry(): Promise<ProviderRegistryEntry[]> {
-  // The settings page and the sync it starts both ask in the same tick: share that one request.
   registryRequest ??= (async () => {
-    // include_hidden returns the self-hosted presets carrying the studio-tools capability; older
-    // backends ignore it, leaving the capability unknown.
+    // Older backends ignore include_hidden; studio-tools support stays unknown.
     const response = await authFetch(
       "/api/providers/registry?include_hidden=true&include_oauth=true",
     );
@@ -250,14 +246,19 @@ export async function createProviderConfig(payload: {
   apiType?: ConnectionApiType;
   models?: string[];
   availableModels?: string[];
+  manualModels?: string[];
   maxOutputTokens?: number | null;
   autoCompactTokens?: number | null;
+  firstTokenTimeoutMinutes?: number | null;
   autoCompactPercent?: number | null;
   autoCompactPercentByModel?: Record<string, number>;
   compactionMode?: ProviderCompactionMode | null;
   reasoningConfig?: CustomReasoningConfig | null;
   extraHeaders?: Record<string, string>;
   shared?: boolean;
+  requestUsage?: boolean;
+  remoteToolsOnly?: boolean;
+  holdMcpTools?: boolean;
   apiKey?: string;
 }): Promise<ProviderConfig> {
   return withApiKeyEncryptionRetry(payload.apiKey ?? "", async (encryptedApiKey) => {
@@ -271,12 +272,18 @@ export async function createProviderConfig(payload: {
         ...(payload.apiType === undefined ? {} : { api_type: payload.apiType }),
         models: payload.models ?? [],
         available_models: payload.availableModels ?? [],
+        ...(payload.manualModels === undefined
+          ? {}
+          : { manual_models: payload.manualModels }),
         ...(payload.maxOutputTokens === undefined
           ? {}
           : { max_output_tokens: payload.maxOutputTokens }),
         ...(payload.autoCompactTokens === undefined
           ? {}
           : { auto_compact_tokens: payload.autoCompactTokens }),
+        ...(payload.firstTokenTimeoutMinutes === undefined
+          ? {}
+          : { first_token_timeout_minutes: payload.firstTokenTimeoutMinutes }),
         ...(payload.autoCompactPercent === undefined
           ? {}
           : { auto_compact_percent: payload.autoCompactPercent }),
@@ -293,6 +300,15 @@ export async function createProviderConfig(payload: {
           ? {}
           : { extra_headers: payload.extraHeaders }),
         ...(payload.shared === undefined ? {} : { shared: payload.shared }),
+        ...(payload.requestUsage === undefined
+          ? {}
+          : { request_usage: payload.requestUsage }),
+        ...(payload.remoteToolsOnly === undefined
+          ? {}
+          : { remote_tools_only: payload.remoteToolsOnly }),
+        ...(payload.holdMcpTools === undefined
+          ? {}
+          : { hold_mcp_tools: payload.holdMcpTools }),
         encrypted_api_key: encryptedApiKey,
       }),
     });
@@ -304,13 +320,11 @@ export async function deleteProviderConfig(providerId: string): Promise<void> {
   const response = await authFetch(`/api/providers/${providerId}`, {
     method: "DELETE",
   });
-  // 404 means another tab deleted it; prune the cache instead of throwing.
   if (response.status === 404) {
     return;
   }
   if (!response.ok) {
-    const body = await response.json().catch(() => null);
-    throw new Error(parseErrorText(response.status, body));
+    throw new Error(await readFastApiError(response));
   }
 }
 
@@ -323,14 +337,19 @@ export async function updateProviderConfig(
     isEnabled?: boolean;
     models?: string[];
     availableModels?: string[];
+    manualModels?: string[];
     maxOutputTokens?: number | null;
     autoCompactTokens?: number | null;
+    firstTokenTimeoutMinutes?: number | null;
     autoCompactPercent?: number | null;
     autoCompactPercentByModel?: Record<string, number>;
     compactionMode?: ProviderCompactionMode | null;
     reasoningConfig?: CustomReasoningConfig | null;
     extraHeaders?: Record<string, string>;
     shared?: boolean;
+    requestUsage?: boolean;
+    remoteToolsOnly?: boolean;
+    holdMcpTools?: boolean;
     apiKey?: string;
     clearApiKey?: boolean;
   },
@@ -348,12 +367,18 @@ export async function updateProviderConfig(
         ...(payload.availableModels === undefined
           ? {}
           : { available_models: payload.availableModels }),
+        ...(payload.manualModels === undefined
+          ? {}
+          : { manual_models: payload.manualModels }),
         ...(payload.maxOutputTokens === undefined
           ? {}
           : { max_output_tokens: payload.maxOutputTokens }),
         ...(payload.autoCompactTokens === undefined
           ? {}
           : { auto_compact_tokens: payload.autoCompactTokens }),
+        ...(payload.firstTokenTimeoutMinutes === undefined
+          ? {}
+          : { first_token_timeout_minutes: payload.firstTokenTimeoutMinutes }),
         ...(payload.autoCompactPercent === undefined
           ? {}
           : { auto_compact_percent: payload.autoCompactPercent }),
@@ -370,6 +395,15 @@ export async function updateProviderConfig(
           ? {}
           : { extra_headers: payload.extraHeaders }),
         ...(payload.shared === undefined ? {} : { shared: payload.shared }),
+        ...(payload.requestUsage === undefined
+          ? {}
+          : { request_usage: payload.requestUsage }),
+        ...(payload.remoteToolsOnly === undefined
+          ? {}
+          : { remote_tools_only: payload.remoteToolsOnly }),
+        ...(payload.holdMcpTools === undefined
+          ? {}
+          : { hold_mcp_tools: payload.holdMcpTools }),
         ...(payload.apiKey === undefined ? {} : { encrypted_api_key: encryptedApiKey }),
         ...(payload.clearApiKey === undefined ? {} : { clear_api_key: payload.clearApiKey }),
       }),
@@ -397,7 +431,6 @@ async function withApiKeyEncryptionRetry<T>(
   plaintextApiKey: string,
   call: (encryptedApiKey: string | null) => Promise<T>,
 ): Promise<T> {
-  // Empty key (local providers): skip RSA round-trip and let the backend omit auth.
   if (!plaintextApiKey) {
     return await call(null);
   }
@@ -443,6 +476,43 @@ export async function testProviderConnection(payload: {
     });
     return parseJsonOrThrow<ProviderTestResult>(response);
   });
+}
+
+export interface ClaudeAgentModel {
+  id: string;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  display_name?: string | null;
+  alias?: boolean;
+  efforts?: string[];
+  // biome-ignore lint/style/useNamingConvention: API schema
+  thinking_off?: boolean;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  context_window?: number | null;
+}
+
+export interface ClaudeAgentStatus {
+  ready: boolean;
+  version: string | null;
+  account: string | null;
+  models: Array<ClaudeAgentModel | string>;
+  message: string | null;
+  problem?: "sdk_missing" | "cli_missing" | "signed_out" | "failed" | null;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  sdk_missing?: boolean;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  host_os?: "windows" | "unix";
+}
+
+export async function getClaudeAgentStatus(): Promise<ClaudeAgentStatus> {
+  const response = await authFetch("/api/providers/claude-agent/status");
+  return parseJsonOrThrow<ClaudeAgentStatus>(response);
+}
+
+export async function installClaudeAgentSdk(): Promise<ClaudeAgentStatus> {
+  const response = await authFetch("/api/providers/claude-agent/install-sdk", {
+    method: "POST",
+  });
+  return parseJsonOrThrow<ClaudeAgentStatus>(response);
 }
 
 export async function listProviderModels(payload: {
@@ -503,13 +573,47 @@ export async function listProviderModelCapabilities(payload: {
 }
 
 
+export async function listServerModels(
+  providerId: string,
+): Promise<ServerModels> {
+  const response = await authFetch(
+    `/api/providers/${encodeURIComponent(providerId)}/server-models`,
+  );
+  return parseJsonOrThrow<ServerModels>(response);
+}
+
+export async function changeServerModel(
+  providerId: string,
+  action: "load" | "unload",
+  model: string,
+): Promise<ServerModels> {
+  const response = await authFetch(
+    `/api/providers/${encodeURIComponent(providerId)}/server-models/${action}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model }),
+    },
+  );
+  return parseJsonOrThrow<ServerModels>(response);
+}
+
+export interface CodexUsageWindow {
+  used_percent: number;
+  seconds: number | null;
+  reset_at: number | null;
+}
+
+export async function fetchCodexUsage(providerId: string): Promise<CodexUsageWindow[]> {
+  const response = await authFetch(`/api/providers/${providerId}/codex/usage`);
+  return (await parseJsonOrThrow<{ windows: CodexUsageWindow[] }>(response)).windows;
+}
+
 export interface CodexSubscriptionModels {
   models: ProviderModelInfo[];
-  /** Every model the plan returned, offered or not: absent from this means the account cannot reach
-   *  it, while present-but-unoffered only means it is no longer shown. */
+  /** Every model the plan returned, offered or not; others are unreachable for this account. */
   known?: ProviderModelInfo[];
-  /** "reauthorization_required" is a curated answer that also says the connection has to be
-   *  reconnected: the picker must not treat it as the plan's catalog. */
+  /** reauthorization_required means reconnect; its curated list is not the plan's catalog. */
   source: "subscription" | "curated" | "reauthorization_required";
 }
 
@@ -517,7 +621,6 @@ export async function fetchCodexSubscriptionModels(
   providerId: string,
   options?: { refresh?: boolean },
 ): Promise<CodexSubscriptionModels> {
-  // An explicit reload asks about plan changes, so it must not be served from cache.
   const query = options?.refresh ? "?refresh=true" : "";
   const response = await authFetch(`/api/providers/${providerId}/codex/models${query}`);
   return parseJsonOrThrow<CodexSubscriptionModels>(response);
@@ -574,8 +677,7 @@ export async function cancelCodexOAuthFlow(
     { method: "DELETE" },
   );
   if (!response.ok) {
-    const body = await response.json().catch(() => null);
-    throw new Error(parseErrorText(response.status, body));
+    throw new Error(await readFastApiError(response));
   }
 }
 
@@ -584,7 +686,40 @@ export async function cancelCodexOAuthFlow(
 export async function disconnectCodexOAuth(providerId: string): Promise<void> {
   const response = await authFetch(`/api/providers/${providerId}/oauth`, { method: "DELETE" });
   if (!response.ok) {
-    const body = await response.json().catch(() => null);
-    throw new Error(parseErrorText(response.status, body));
+    throw new Error(await readFastApiError(response));
   }
+}
+
+
+export interface GitHubCopilotFlow {
+  flow_id: string;
+  user_code: string;
+  verification_uri: string;
+  expires_in: number;
+  interval: number;
+}
+
+export async function startGitHubCopilot(providerId: string | null): Promise<GitHubCopilotFlow> {
+  return parseJsonOrThrow(await authFetch(`/api/providers/${providerId ?? "new"}/github/start`, { method: "POST" }));
+}
+
+export async function pollGitHubCopilot(providerId: string | null, flowId: string): Promise<{
+  status: "pending" | "connected" | "expired" | "denied";
+  interval?: number;
+  provider_id?: string;
+}> {
+  return parseJsonOrThrow(await authFetch(`/api/providers/${providerId ?? "new"}/github/flows/${flowId}/poll`, { method: "POST" }));
+}
+
+export async function cancelGitHubCopilot(
+  providerId: string | null,
+  flowId: string,
+): Promise<{ provider_id: string } | null> {
+  const response = await authFetch(`/api/providers/${providerId ?? "new"}/github/flows/${flowId}`, { method: "DELETE" });
+  return response.status === 204 ? null : parseJsonOrThrow(response);
+}
+
+export async function disconnectGitHubCopilot(providerId: string): Promise<void> {
+  const response = await authFetch(`/api/providers/${providerId}/github`, { method: "DELETE" });
+  if (!response.ok) await parseJsonOrThrow(response);
 }

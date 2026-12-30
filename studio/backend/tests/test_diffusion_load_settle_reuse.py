@@ -4,6 +4,7 @@
 import types
 
 import pytest
+from own_thread_sleep import own_thread_sleep
 
 from core.inference import diffusion as dmod
 from core.inference import diffusion_memory as mem
@@ -40,7 +41,7 @@ def card(monkeypatch):
 
     _mock_cleanup(monkeypatch)
     monkeypatch.setattr(mem, "snapshot_device_memory", snapshot)
-    monkeypatch.setattr("time.sleep", sleep)
+    monkeypatch.setattr("time.sleep", own_thread_sleep(sleep))
     monkeypatch.setattr(dmod, "_calibrated_activation", lambda *a, **k: None)
     monkeypatch.setattr(dmod, "estimate_image_runtime_mib", lambda **k: 1000)
     monkeypatch.setenv("UNSLOTH_SETTLE_DELAY_S", "1")
@@ -160,7 +161,9 @@ def test_unknown_memory_keeps_settling(card, field):
 
 
 @pytest.mark.parametrize("backend,kind", [("rocm", "discrete_vram"), ("cuda", "unified_memory")])
-def test_other_cuda_memory_kinds_keep_settling(card, backend, kind):
+def test_other_cuda_memory_kinds_keep_settling(card, backend, kind, monkeypatch):
+    # The unified stable stop (test_diffusion_settle_unified_stable.py) would end this constant card after 2 reads.
+    monkeypatch.setenv(mem.SETTLE_STABLE_ENV, "0")
     card.kind = kind
     target = types.SimpleNamespace(device = "cuda", backend = backend, supports_model_cpu_offload = True)
     _replan(target = target)
@@ -199,7 +202,7 @@ def test_flat_residency_does_not_override_calibrated_demotion(card, monkeypatch)
         card.sleeps += 1
         card.free = 18_000
 
-    monkeypatch.setattr("time.sleep", sleep)
+    monkeypatch.setattr("time.sleep", own_thread_sleep(sleep))
     result = _replan(
         family = family,
         transformer_resident_override_mib = 2000,
@@ -219,7 +222,7 @@ def test_constrained_replan_observes_delayed_release(card, monkeypatch):
         card.sleeps += 1
         card.free = 20_000
 
-    monkeypatch.setattr("time.sleep", sleep)
+    monkeypatch.setattr("time.sleep", own_thread_sleep(sleep))
     result = _replan(
         transformer_resident_override_mib = 3000,
         companion_override_mib = 8000,
@@ -323,7 +326,7 @@ def test_delayed_release_preserves_resident_denoiser(fake_runtime, tmp_path, mon
         plans.append(result)
         return result
 
-    monkeypatch.setattr("time.sleep", sleep)
+    monkeypatch.setattr("time.sleep", own_thread_sleep(sleep))
     monkeypatch.setattr(mem, "snapshot_device_memory", snapshot)
     monkeypatch.setattr(dmod.DiffusionBackend, "_plan_memory", plan)
     monkeypatch.setattr(

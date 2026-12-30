@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Two-card Wan VAE tiled decode on CPU: bitwise the stock tiled decode, gated off for anything it cannot mirror."""
-
 from __future__ import annotations
 
 import math
@@ -77,13 +75,40 @@ def test_split_tiles_match_the_stock_tiled_decode_bitwise(patch_size):
     assert torch.equal(out, ref) and torch.equal(built, ref)
 
 
+@pytest.mark.parametrize("patch_size", [None, 2])
+@torch.no_grad()
+def test_split_canvas_avoids_output_joins(monkeypatch, patch_size):
+    import sys
+
+    vae = _vae(patch_size)
+    z = _latents(vae)
+    ref = vae.tiled_decode(z, return_dict = False)[0]
+    joins = []
+    cat = torch.cat
+
+    def spy(tensors, *args, **kwargs):
+        if sys._getframe(1).f_code is vm.split_tiled_decode.__code__:
+            joins.append(kwargs.get("dim"))
+        return cat(tensors, *args, **kwargs)
+
+    monkeypatch.setattr(torch, "cat", spy)
+    monkeypatch.delenv("UNSLOTH_WAN_SPLIT_CANVAS", raising = False)
+    for _ in range(2):
+        got = vm.split_tiled_decode(vae, z, torch.device("cpu"), replica = _copy(vae))
+        assert torch.equal(got, ref) and got.stride() == ref.stride()
+    assert not joins
+    monkeypatch.setenv("UNSLOTH_WAN_SPLIT_CANVAS", "0")
+    assert torch.equal(vm.split_tiled_decode(vae, z, torch.device("cpu"), replica = _copy(vae)), ref)
+    assert joins
+
+
 def _copy(vae):
     import copy
     return copy.deepcopy(vae)
 
 
 def test_the_mirrored_body_is_the_installed_diffusers_one():
-    # A diffusers that changes tiled_decode turns the split off (fingerprint mismatch) instead of drifting from it.
+    # A diffusers that changes tiled_decode turns the split off by fingerprint mismatch.
     assert vm.eligible(_vae()) is None
     assert vm.body_fingerprint(wan.AutoencoderKLWan.tiled_decode) in vm._KNOWN_BODIES
 
@@ -165,7 +190,6 @@ def test_a_copy_holding_tensors_on_another_card_is_detected():
 
 @pytest.mark.parametrize("failing", ["load", "partner"])
 def test_a_failing_card_still_releases_the_copy(monkeypatch, failing):
-    # A raising card must still free the partner copy before the stock retry.
     import gc
     import weakref
 
@@ -283,7 +307,7 @@ def test_split_tiles_with_the_fused_wan_forwards_on_two_cards(monkeypatch):
         threads.clear()
         out = vm.split_tiled_decode(vae, z, torch.device("cuda:1"))
     assert "unsloth-vae-split" in threads and any(t != "unsloth-vae-split" for t in threads)
-    # the partner card can differ by an ulp (Kaggle 2x T4: 4.5e-7 at scale 0.85 in fp32)
+    # The partner card can differ by an ulp.
     torch.testing.assert_close(out, ref, rtol = 1e-5, atol = 2e-6)
 
 
@@ -439,7 +463,6 @@ def test_mutually_recursive_forwards_are_rebound_together():
 
 
 def test_an_unusable_copy_never_starts_the_source_tiles(monkeypatch):
-    # A refused copy must fail the split before the load card decodes any tile.
     vae = _vae()
     z = _latents(vae)
     import time
@@ -477,7 +500,7 @@ def _fake_cuda_split(monkeypatch, free_mib, total_mib, need):
 
 
 def test_the_decode_time_gate_keeps_the_partner_cards_reserve(monkeypatch):
-    # 80% Budget on 24 GiB keeps 4915 MiB free: 6144 free leaves 1229 usable, short of a 4600 MiB copy.
+    # An 80% budget on 24 GiB keeps 4915 MiB free, so 6144 free cannot fit a 4600 MiB copy.
     import core.inference.diffusion_memory as dm
 
     monkeypatch.setattr(dm, "_user_budget_reserve_mib", lambda base: int(base * 0.2))
@@ -547,7 +570,7 @@ def test_cleanup_runs_every_step_when_the_load_stream_wait_raises(monkeypatch):
 
 
 def test_a_lost_context_in_the_cleanup_replaces_an_ordinary_split_failure(monkeypatch):
-    # Partner OOM then a sticky illegal address on the load stream: re-raised, no one-card retry.
+    # A sticky illegal address found in cleanup must re-raise, with no one-card retry.
     lost = RuntimeError("CUDA error: an illegal memory access was encountered")
     monkeypatch.setattr(vm, "_cleanup", lambda *a, **k: lost)
     vae = _vae()
@@ -570,8 +593,7 @@ def test_a_lost_context_in_the_cleanup_replaces_an_ordinary_split_failure(monkey
         vm.split_tiled_decode(vae, z, torch.device("cpu"))
 
 
-# Kaggle 2x T4, Wan 2.2 TI2V 5B (1629 MiB of VAE weights), 1280x704x49: the partner's measured peak above the split's
-# start per tile size, (reserved, allocated) MiB; 704x704's reserved peak was not separable (render 1 had cache).
+# Measured partner peaks per tile, (reserved, allocated) MiB.
 _WAN_WEIGHTS_MIB = 1629
 _MEASURED_PEAKS = {(256, 256): (2656, 2422), (704, 496): (6370, 5307), (704, 704): (None, 6371)}
 
@@ -592,7 +614,6 @@ def test_the_split_estimate_covers_every_measured_partner_peak(monkeypatch, tile
 
 
 def test_a_12_gib_partner_admits_the_704x496_split_and_a_smaller_one_does_not(monkeypatch):
-    # The 12 GiB-capped T4 partner read 11664 - 11696 MiB free at the decode (1024 MiB kept free).
     import core.inference.diffusion_memory as dm
 
     monkeypatch.setattr(dm, "_user_budget_reserve_mib", lambda base: 0)
@@ -616,7 +637,7 @@ def test_the_split_estimate_adds_the_partner_tiles_frames_beyond_the_fitted_clip
     vae.tile_sample_stride_height, vae.tile_sample_stride_width = 576, 368
     vae.parameters = lambda: iter([torch.empty(1, dtype = torch.float16)])
     fitted = vm.need_mib(vae)
-    # 1280x704 latents at 16x: 44 x 80; 49 frames = 13 latent frames is the fitted clip
+    # 1280x704 latents at 16x are 44x80; the fitted 49-frame clip is 13 latent frames.
     assert vm.need_mib(vae, torch.empty(1, 48, 13, 44, 80)) == fitted
     longer = vm.need_mib(vae, torch.empty(1, 48, 31, 44, 80))  # 121 frames
     partner_tiles = (len(range(0, 44, 36)) * len(range(0, 80, 23))) // 2
@@ -625,3 +646,345 @@ def test_the_split_estimate_adds_the_partner_tiles_frames_beyond_the_fitted_clip
         math.ceil(1.25 * (_WAN_WEIGHTS_MIB + 169 + 3714 / 283648 * 704 * 496 + extra))
     )
     assert vm.need_mib(vae, object()) == fitted
+
+
+def test_partner_sized_tiles_fit_the_partner_and_leave_the_vae_as_it_was(monkeypatch):
+    vae = _wan_sized(monkeypatch, 704, 704)
+    vae.tile_sample_stride_height, vae.tile_sample_stride_width = 704, 640
+    before = tuple(getattr(vae, a) for a in vm._TILE_ATTRS)
+    usable = 5185 - 1024
+    tiles = vm.partner_sized_tiles(vae, None, usable)
+    assert tuple(getattr(vae, a) for a in vm._TILE_ATTRS) == before
+    h, sh, w, sw = tiles
+    assert (h - sh, w - sw) == (64, 64) and min(h, w) >= 256
+    sized = _wan_sized(monkeypatch, h, w)
+    assert vm.need_mib(sized) <= usable
+    bigger = _wan_sized(monkeypatch, h + 32, w + 32)
+    assert vm.need_mib(bigger) > usable
+    assert vm.partner_sized_tiles(vae, None, 1000) is None  # nothing at the 256 px floor fits
+
+
+def test_partner_sized_split_matches_the_stock_decode_at_those_tiles(monkeypatch):
+    vae = _vae()
+    z = _latents(vae)
+    tiles = (32, 16, 32, 16)
+    with torch.no_grad():
+        vae.clear_cache()
+        with vm._tiles(vae, tiles):
+            ref = vae.tiled_decode(z, return_dict = False)[0]
+        before = tuple(getattr(vae, a) for a in vm._TILE_ATTRS)
+        with vm._tiles(vae, tiles):
+            out = vm.split_tiled_decode(vae, z, torch.device("cpu"))
+    assert tuple(getattr(vae, a) for a in vm._TILE_ATTRS) == before
+    assert torch.equal(out, ref)
+
+
+def _automatic_wan_split(
+    monkeypatch,
+    free_mib,
+    total_mib,
+    automatic = True,
+):
+    import core.inference.diffusion_memory as dmem
+    import core.inference.diffusion_multigpu as dmg
+
+    monkeypatch.setattr(dmem, "_user_budget_reserve_mib", lambda base: 0)
+    monkeypatch.setattr(
+        dmg, "current_selection", lambda: types.SimpleNamespace(automatic = automatic)
+    )
+    monkeypatch.delenv(vm.PARTNER_TILES_ENV, raising = False)
+    vae = types.SimpleNamespace(
+        post_quant_conv = types.SimpleNamespace(parameters = lambda: []),
+        named_modules = lambda: [],
+        tile_sample_min_height = 704,
+        tile_sample_stride_height = 704,
+        tile_sample_min_width = 704,
+        tile_sample_stride_width = 640,
+    )
+    monkeypatch.setattr(vm, "_module_mib", lambda module: _WAN_WEIGHTS_MIB)
+    z = types.SimpleNamespace(device = torch.device("cuda", 0))
+    monkeypatch.setattr(vm, "_partner_free_mib", lambda torch_, partner: free_mib)
+    monkeypatch.setattr(
+        torch.cuda, "mem_get_info", lambda d = None: (free_mib << 20, total_mib << 20)
+    )
+    seen = []
+
+    def split(v, z_, partner):
+        seen.append(tuple(getattr(v, a) for a in vm._TILE_ATTRS))
+        return "decoded"
+
+    monkeypatch.setattr(vm, "split_tiled_decode", split)
+    return vae, z, {"partner": 1, "automatic": automatic}, seen
+
+
+_STOCK_WIDE = (704, 704, 704, 640)
+
+
+def test_partner_sized_tiles_engage_under_automatic_when_the_stock_split_does_not_fit(monkeypatch):
+    vae, z, state, seen = _automatic_wan_split(monkeypatch, 5185, 15360)
+    out, why = vm._try_split(vae, z, state, None)
+    assert out == "decoded" and "partner-sized tiles" in why
+    (tiles,) = seen
+    assert tiles != _STOCK_WIDE and tiles[0] - tiles[1] == tiles[2] - tiles[3] == 64
+    sized = _wan_sized(monkeypatch, tiles[0], tiles[2])
+    assert vm.need_mib(sized) <= 5185 - 1024
+    assert tuple(getattr(vae, a) for a in vm._TILE_ATTRS) == _STOCK_WIDE
+
+
+def test_the_stock_split_keeps_its_tiles_when_it_fits(monkeypatch):
+    vae, z, state, seen = _automatic_wan_split(monkeypatch, 11692, 12288)
+    assert vm._try_split(vae, z, state, None) == ("decoded", "split")
+    assert seen == [_STOCK_WIDE]
+
+
+def test_partner_sized_tiles_decline_when_even_the_floor_does_not_fit(monkeypatch):
+    vae, z, state, seen = _automatic_wan_split(monkeypatch, 3000, 15360)
+    out, why = vm._try_split(vae, z, state, None)
+    assert out is None and "kept free" in why and seen == []
+
+
+def test_partner_sized_tiles_opt_out_and_explicit_selection(monkeypatch):
+    vae, z, state, seen = _automatic_wan_split(monkeypatch, 5185, 15360)
+    monkeypatch.setenv(vm.PARTNER_TILES_ENV, "0")
+    assert vm._try_split(vae, z, state, None)[0] is None and seen == []
+    # an explicit card pick keeps the stock tiles unless forced
+    vae, z, state, seen = _automatic_wan_split(monkeypatch, 5185, 15360, automatic = False)
+    assert vm._try_split(vae, z, state, None)[0] is None and seen == []
+    monkeypatch.setenv(vm.PARTNER_TILES_ENV, "1")
+    assert vm._try_split(vae, z, state, None)[0] == "decoded" and len(seen) == 1
+
+
+def test_the_load_time_selection_decides_partner_tiles_on_the_render_thread(monkeypatch):
+    # The load's selection is unset on the render thread, so install records whether it was Automatic.
+    import core.inference.diffusion_multigpu as dmg
+
+    vae = _vae()
+    pipe = types.SimpleNamespace(vae = vae)
+    monkeypatch.setattr(vm, "eligible", lambda v: None)
+    monkeypatch.setattr(vm, "_automatic_partner", lambda v, p: (int(p), "selected"))
+    monkeypatch.setattr(dmg, "current_selection", lambda: types.SimpleNamespace(automatic = True))
+    assert vm.install(pipe, 1)
+    assert vae.__dict__[vm._ATTR]["automatic"] is True
+    vm.uninstall(pipe)
+    monkeypatch.setattr(dmg, "current_selection", lambda: types.SimpleNamespace(automatic = False))
+    assert vm.install(pipe, 1)
+    assert vae.__dict__[vm._ATTR]["automatic"] is False
+    vm.uninstall(pipe)
+    w, z, state, seen = _automatic_wan_split(monkeypatch, 5185, 15360)
+    monkeypatch.setattr(dmg, "current_selection", lambda: None)
+    out, why = vm._try_split(w, z, state, None)
+    assert out == "decoded" and "partner-sized tiles" in why
+
+
+def _installed_wan_behind_a_real_load(monkeypatch):
+    # Only CUDA memory, device discovery and the decode math are simulated.
+    import threading
+
+    import core.inference.diffusion_memory as dmem
+    import core.inference.diffusion_multigpu as dmg
+
+    attrs = vm._TILE_ATTRS
+    stock_calls, split_calls = [], []
+
+    class Vae:
+        spatial_compression_ratio = 16
+        config = types.SimpleNamespace(scale_factor_temporal = 4)
+        post_quant_conv = types.SimpleNamespace(parameters = lambda: ())
+
+        def parameters(self):
+            return iter((torch.empty(0, dtype = torch.float16),))
+
+        def named_modules(self):
+            return ()
+
+        def tiled_decode(
+            self,
+            latents,
+            return_dict = True,
+        ):
+            stock_calls.append(tuple(getattr(self, a) for a in attrs))
+            return ("stock",)
+
+    vae = Vae()
+    for attr, value in zip(attrs, _STOCK_WIDE):
+        setattr(vae, attr, value)
+    pipe = types.SimpleNamespace(vae = vae)
+    z = types.SimpleNamespace(device = torch.device("cuda", 0), shape = (1, 48, 13, 44, 80))
+    automatic = dmg.MultiGpuSelection(0, (1,), automatic = True)
+    cards = {i: dmg.DeviceProbe(i, "Tesla T4", 15360, 15360, 0) for i in (0, 1)}
+    monkeypatch.setenv(vm.ENV, "1")
+    monkeypatch.setenv(dmg.MULTIGPU_ENV, "1")
+    monkeypatch.delenv(vm.PARTNER_TILES_ENV, raising = False)
+    monkeypatch.setattr(dmg, "automatic_selection", lambda *a, **k: automatic)
+    monkeypatch.setattr(dmg, "install_compile_recorder", lambda *a, **k: None)
+    monkeypatch.setattr(dmg, "probe_devices", lambda *a, **k: cards)
+    monkeypatch.setattr(vm, "eligible", lambda v: None)
+    monkeypatch.setattr(vm, "_module_mib", lambda m: _WAN_WEIGHTS_MIB)
+    monkeypatch.setattr(vm, "_partner_free_mib", lambda t, p: 5185)
+    monkeypatch.setattr(dmem, "_user_budget_reserve_mib", lambda base: 0)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda d = None: (5185 << 20, 15360 << 20))
+
+    def split(model, latents, partner):
+        split_calls.append(tuple(getattr(model, a) for a in attrs))
+        return "split"
+
+    monkeypatch.setattr(vm, "split_tiled_decode", split)
+
+    @dmg.with_load_selection
+    def load(_backend, **kwargs):
+        assert dmg.current_selection() == automatic
+        assert vm.install(pipe, 1)
+
+    load(None, _gpu_ordinals = dmg.AUTOMATIC_ORDINALS, gpu_ordinal = 0)
+    assert dmg.current_selection() is None
+
+    def render():
+        out = []
+        worker = threading.Thread(
+            target = lambda: out.append(vae.tiled_decode(z, return_dict = False)[0])
+        )
+        worker.start()
+        worker.join()
+        return out[0]
+
+    return vae, pipe, render, stock_calls, split_calls
+
+
+def test_partner_sized_tiles_engage_on_a_render_after_an_automatic_load(monkeypatch):
+    vae, pipe, render, stock_calls, split_calls = _installed_wan_behind_a_real_load(monkeypatch)
+    assert render() == "split"
+    (tiles,) = split_calls
+    assert tiles != _STOCK_WIDE and stock_calls == []
+    st = vm.stats(pipe)
+    assert st["plan"] == "resized split" and st["tiles"] == tiles and st["split"] == 1
+    assert tuple(getattr(vae, a) for a in vm._TILE_ATTRS) == _STOCK_WIDE
+    # the opt-out is still read at decode time
+    monkeypatch.setenv(vm.PARTNER_TILES_ENV, "0")
+    assert render() == "stock"
+    st = vm.stats(pipe)
+    assert st["plan"] == "one card" and st["tiles"] == _STOCK_WIDE and "kept free" in st["last"]
+
+
+def test_an_oom_in_the_partner_sized_split_falls_back_to_one_card_and_is_recorded(monkeypatch):
+    # #19220: a partner OOM decodes on one card at the stock tiles.
+    vae, pipe, render, stock_calls, split_calls = _installed_wan_behind_a_real_load(monkeypatch)
+
+    def oom(model, latents, partner):
+        split_calls.append(tuple(getattr(model, a) for a in vm._TILE_ATTRS))
+        raise torch.OutOfMemoryError("CUDA out of memory on the partner")
+
+    monkeypatch.setattr(vm, "split_tiled_decode", oom)
+    assert render() == "stock"
+    assert stock_calls == [_STOCK_WIDE] and len(split_calls) == 1
+    st = vm.stats(pipe)
+    assert st["plan"] == "one card" and st["resized_failures"] == 1
+    assert "partner-sized split" in st["last"] and "OutOfMemoryError" in st["last"]
+    assert render() == "stock" and len(split_calls) == 1
+
+
+def test_stats_record_the_stock_split_plan(monkeypatch):
+    vae, pipe, render, stock_calls, split_calls = _installed_wan_behind_a_real_load(monkeypatch)
+    monkeypatch.setattr(vm, "_partner_free_mib", lambda t, p: 11692)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda d = None: (11692 << 20, 12288 << 20))
+    assert render() == "split" and split_calls == [_STOCK_WIDE]
+    st = vm.stats(pipe)
+    assert st["plan"] == "split" and st["tiles"] == _STOCK_WIDE and st["last"] == "split"
+
+
+@pytest.mark.parametrize("free_mib", [5185, 11692], ids = ["partner-sized-tiles", "stock-tiles"])
+def test_a_stop_in_the_split_is_not_retried_on_one_card(monkeypatch, free_mib):
+    from core.inference.stop_pacing import StopRequested
+
+    vae, pipe, _render, stock_calls, split_calls = _installed_wan_behind_a_real_load(monkeypatch)
+    monkeypatch.setattr(vm, "_partner_free_mib", lambda t, p: free_mib)
+    monkeypatch.setattr(
+        torch.cuda, "mem_get_info", lambda d = None: (free_mib << 20, max(12288, free_mib) << 20)
+    )
+    z = types.SimpleNamespace(device = torch.device("cuda", 0), shape = (1, 48, 13, 44, 80))
+
+    def stopped(model, latents, partner):
+        split_calls.append(tuple(getattr(model, a) for a in vm._TILE_ATTRS))
+        raise StopRequested("stopped")
+
+    monkeypatch.setattr(vm, "split_tiled_decode", stopped)
+    with pytest.raises(StopRequested):
+        vae.tiled_decode(z, return_dict = False)
+    assert len(split_calls) == 1 and stock_calls == []
+    st = vm.stats(pipe)
+    assert st["one_card"] == 0 and st["resized_failures"] == 0
+    assert tuple(getattr(vae, a) for a in vm._TILE_ATTRS) == _STOCK_WIDE
+
+
+def test_a_partner_failure_under_a_stop_scope_is_still_an_ordinary_failure():
+    from core.inference.stop_pacing import StopRequested
+
+    vae = _vae()
+    z = _latents(vae)
+    pipe = types.SimpleNamespace(vae = vae)
+    ref = vae.tiled_decode(z, return_dict = False)[0]
+    assert vm.install(pipe, 1)
+    replica = _copy(vae)
+    good = replica.decoder.forward
+    replica.decoder.forward = lambda *a, **k: (_ for _ in ()).throw(
+        RuntimeError("the partner broke")
+    )
+    with torch.no_grad(), vm.stop_scope(vae, lambda: None):
+        with pytest.raises(RuntimeError, match = "the partner broke") as error:
+            vm.split_tiled_decode(vae, z, torch.device("cpu"), replica = replica)
+        assert not isinstance(error.value, StopRequested)
+        replica.decoder.forward = good
+        out = vm.split_tiled_decode(vae, z, torch.device("cpu"), replica = replica)
+    assert torch.equal(out, ref)
+    assert not replica.decoder._forward_pre_hooks
+
+
+def test_a_nested_stop_scope_gives_the_outer_check_back():
+    vae = _vae()
+    assert vm.install(types.SimpleNamespace(vae = vae), 1)
+    state = getattr(vae, vm._ATTR)
+    outer, inner = object(), object()
+    with vm.stop_scope(vae, outer):
+        with pytest.raises(ValueError), vm.stop_scope(vae, inner):
+            assert state["check_cancel"] is inner
+            raise ValueError
+        assert state["check_cancel"] is outer
+    assert state["check_cancel"] is None
+
+
+def test_a_stop_frees_the_copy_and_both_frame_caches_at_once(monkeypatch):
+    # The request's error still holds the Stop when the partner card is given back.
+    import gc
+    import threading
+    import weakref
+
+    from core.inference import diffusion_multigpu as dm
+    from core.inference.stop_pacing import StopRequested, stop_before_calls
+
+    vae = _vae()
+    z = _latents(vae)
+    assert vm.install(types.SimpleNamespace(vae = vae), 1)
+    copies, decoders, caches, calls = [], [], {}, []
+
+    def fake_build(src, device):
+        copies.append(_copy(src))
+        decoders.append(weakref.ref(copies[0].decoder))
+        return copies[0]
+
+    def check():
+        card = threading.current_thread().name == "unsloth-vae-split"
+        calls.append(card)
+        if calls.count(card) > 4:
+            maps = (copies[0] if card else vae)._feat_map
+            caches[card] = [weakref.ref(t) for t in maps if torch.is_tensor(t)]
+            raise StopRequested("stopped")
+
+    monkeypatch.setattr(dm, "build_replica", fake_build)
+    with torch.no_grad(), stop_before_calls([vae.decoder], check), vm.stop_scope(vae, check):
+        with pytest.raises(StopRequested) as info:
+            vm.split_tiled_decode(vae, z, torch.device("cpu"))
+    copies.clear()
+    gc.collect()
+    assert info.tb is not None
+    assert caches[True] and caches[False]
+    assert not [t for refs in caches.values() for t in refs if t() is not None]
+    assert decoders[0]() is None

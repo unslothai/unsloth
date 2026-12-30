@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Backend CI runs one leg on the ceiling; the declared floor is checked statically by a lint."""
-
 import ast
 import re
 from pathlib import Path
@@ -15,13 +13,12 @@ FLOOR_CHECK = REPO / "tests" / "test_python39_compatibility.py"
 BACKEND = REPO / "studio" / "backend"
 
 
-# Written down, not derived, so moving to 3.14 is a deliberate decision; the single leg is the
-# newest for removals-and-deprecations coverage.
+# CEILING is written down, not derived, so moving to 3.14 is a deliberate decision.
 CEILING = "3.13"
 
 
 def _legs() -> dict[str, str]:
-    """Maps each matrix scope to its interpreter; counts are not asserted, since shards add entries."""
+    """Leg counts are not asserted, since shards add entries."""
     document = yaml.safe_load(WORKFLOW.read_text(encoding = "utf-8"))
     matrix = document["jobs"]["pytest"]["strategy"]["matrix"]
     entries = matrix.get("include")
@@ -37,7 +34,6 @@ def _legs() -> dict[str, str]:
 
 
 def _declared_floor() -> tuple[int, ...]:
-    """The floor the workflow declares, which is what the lint aims at."""
     document = yaml.safe_load(WORKFLOW.read_text(encoding = "utf-8"))
     floor = (document.get("env") or {}).get("PYTHON_FLOOR")
     assert floor, (
@@ -53,7 +49,6 @@ def _version(text: str) -> tuple[int, ...]:
 
 
 def test_the_full_suite_runs_on_the_ceiling():
-    """The full suite runs on `CEILING`, since removed stdlib APIs break on the newest interpreter first."""
     legs = _legs()
     assert legs.get("full") == CEILING, (
         f"the full suite runs on {legs.get('full')!r}, not {CEILING!r}. Moving it is a "
@@ -63,9 +58,7 @@ def test_the_full_suite_runs_on_the_ceiling():
 
 
 def test_the_pre_312_branches_are_still_executed_somewhere():
-    """Seven backend files carry sys.version_info branches; the 3.10 ones were never straddled, and
-    a 3.13-only matrix stops running the pre-3.12 side, so the floor-spot-check leg runs those
-    files alone."""
+    """The floor-spot-check leg is what still runs the pre-3.12 side of sys.version_info branches."""
     legs = _legs()
     spot = legs.get("floor-spot-check")
     assert spot, (
@@ -89,7 +82,6 @@ def _floor_lint() -> Path:
 
 
 def test_the_floor_is_linted_on_every_pull_request():
-    """The floor lint must run on every pull request, so the oldest interpreter is checked before merge."""
     lint = _floor_lint()
     assert lint.is_file(), (
         f"{lint.name} is gone. It is the only thing checking the backend against the "
@@ -108,8 +100,7 @@ def test_the_floor_is_linted_on_every_pull_request():
         f"install line rather than the file, because the first version of this check "
         f"looked for 'vermin' anywhere and was satisfied by a comment mentioning it."
     )
-    # vermin's answer is the gate's verdict, so a release that changes it must not move the gate
-    # on its own: 1.9.0 failed 79 unchanged files on every pull request the morning it shipped.
+    # Exact pin required: vermin 1.9.0 failed 79 unchanged files the morning it shipped.
     unpinned = [
         line for line in installs if not re.search(r"\bvermin==\d+(?:\.\d+)*(?=\s|$)", line)
     ]
@@ -121,7 +112,7 @@ def test_the_floor_is_linted_on_every_pull_request():
 
 
 def test_the_floor_lint_reads_stdlib_availability_not_just_syntax():
-    """Floor lint must check stdlib availability, not just syntax: `anext` parses but fails when run."""
+    """`anext` parses on an old floor but fails when run, so syntax checks are not enough."""
     text = _floor_lint().read_text(encoding = "utf-8")
     assert "vermin" in text, (
         "the floor lint no longer uses vermin. Whatever replaces it has to read stdlib "
@@ -136,7 +127,6 @@ def test_the_floor_lint_reads_stdlib_availability_not_just_syntax():
 
 
 def _boundaries() -> dict[str, Path]:
-    """Finds every sys.version_info comparison in backend source and tests; a parse runs neither side."""
     found: dict[str, Path] = {}
     for path in sorted(BACKEND.rglob("*.py")):
         if "vendor" in path.parts:
@@ -153,7 +143,6 @@ def _straddles(legs: list[str], boundary: tuple[int, ...]) -> bool:
 
 
 def test_every_version_boundary_lives_in_a_file_the_floor_lint_covers():
-    """Each file with a version branch must be covered by the floor lint, as its old side is never run."""
     import importlib.util
 
     lint = REPO / "scripts" / "lint_backend_python_floor.py"
@@ -173,7 +162,6 @@ def test_every_version_boundary_lives_in_a_file_the_floor_lint_covers():
 
 
 def test_the_declared_floor_is_still_checked_statically():
-    """The static floor check must pass the pyproject.toml floor to ast.parse as feature_version."""
     assert FLOOR_CHECK.is_file(), (
         f"{FLOOR_CHECK.name} is gone. It is what covers the declared floor, which is below "
         f"every leg this matrix runs, so removing it leaves that floor untested."
@@ -187,8 +175,6 @@ def test_the_declared_floor_is_still_checked_statically():
 
 
 def test_the_parsed_floor_is_at_or_below_the_declared_floor():
-    """The parsed floor must be at or below the declared floor, or the versions between them go
-    unchecked."""
     text = (REPO / "pyproject.toml").read_text(encoding = "utf-8")
     declared = re.search(r"^requires-python\s*=\s*[\"'][^\"']*>=\s*(\d+)\.(\d+)", text, re.M)
     assert declared, "no >= lower bound in requires-python"
@@ -201,7 +187,7 @@ def test_the_parsed_floor_is_at_or_below_the_declared_floor():
 
 
 def test_backend_ci_still_runs_on_push_to_main():
-    """Backend CI must still run on push to main: a pull request never tests the merged result."""
+    """A pull request never tests the merged result of two green PRs."""
     document = yaml.safe_load(WORKFLOW.read_text(encoding = "utf-8"))
     triggers = document.get(True) or document.get("on") or {}
     push = triggers.get("push") or {}
@@ -212,7 +198,7 @@ def test_backend_ci_still_runs_on_push_to_main():
 
 
 def test_the_floor_lint_scans_the_tree_rather_than_a_list_of_packages():
-    """The floor lint must scan the whole tree; a named package list silently missed shipped files."""
+    """A named package list silently missed shipped files."""
     import importlib.util
 
     lint = REPO / "scripts" / "lint_backend_python_floor.py"
@@ -245,7 +231,7 @@ def test_the_floor_lint_scans_the_tree_rather_than_a_list_of_packages():
 
 
 def test_the_floor_lint_covers_every_tree_the_matrix_legs_run():
-    """The floor lint must cover unsloth_cli too, which the dropped legs ran on the floor interpreter."""
+    """The dropped legs also ran unsloth_cli on the floor interpreter."""
     import importlib.util
 
     lint = REPO / "scripts" / "lint_backend_python_floor.py"
@@ -267,7 +253,6 @@ def test_the_floor_lint_covers_every_tree_the_matrix_legs_run():
 
 
 def test_the_floor_lint_covers_test_code_the_matrix_executes():
-    """The floor lint must scan test code too, since the matrix executes tests/ on every leg."""
     import importlib.util
 
     lint = REPO / "scripts" / "lint_backend_python_floor.py"

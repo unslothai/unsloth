@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_PP_SIZE alone must install the Trainer wrapper (it refuses PP) so a non-Fast* encoder is not trained as plain DDP."""
-
 import ast
 import importlib.util
 import os
@@ -12,7 +10,19 @@ import types
 import pytest
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_ENV = ("UNSLOTH_TP_SIZE", "UNSLOTH_PP_SIZE", "UNSLOTH_FSDP2", "WORLD_SIZE")
+# Clear rendezvous variables so a leftover value cannot reach the PP path's process group.
+_ENV = (
+    "UNSLOTH_TP_SIZE",
+    "UNSLOTH_PP_SIZE",
+    "UNSLOTH_CP_SIZE",
+    "UNSLOTH_EP_SIZE",
+    "UNSLOTH_FSDP2",
+    "WORLD_SIZE",
+    "RANK",
+    "LOCAL_RANK",
+    "MASTER_ADDR",
+    "MASTER_PORT",
+)
 
 
 def _load_tp_env(monkeypatch, calls):
@@ -98,5 +108,18 @@ def test_wrapper_refuses_pp_size_alone(monkeypatch):
     )
     ns = {"__name__": "unsloth.models._utils", "__package__": "unsloth.models", "os": os}
     exec(compile(ast.Module(body = [fn], type_ignores = []), "_utils.py", "exec"), ns)
-    with pytest.raises(ValueError, match = "UNSLOTH_PP_SIZE=2"):
+    # Stub the rendezvous: with RANK / MASTER_* set, rank 0 would hang waiting for a second rank.
+    import torch.distributed as dist
+
+    groups = []
+
+    def no_rendezvous(*args, **kwargs):
+        groups.append(args[0] if args else kwargs.get("backend"))
+        raise ValueError("process group creation stubbed by the test")
+
+    monkeypatch.setattr(dist, "is_initialized", lambda: False)
+    monkeypatch.setattr(dist, "init_process_group", no_rendezvous)
+    with pytest.raises(ValueError, match = "UNSLOTH_PP_SIZE=2") as caught:
         ns["_tensor_parallel_env_trainer_pre"](torch.nn.Linear(2, 2))
+    assert len(groups) == 1, groups
+    assert "process group creation stubbed by the test" in str(caught.value)

@@ -15,9 +15,58 @@ export function parseTrustedFolders(text: string): string[] {
     .filter((line) => line.length > 0);
 }
 
+function normalizeFolderForCompare(folder: string): string {
+  const trimmed = folder.trim();
+  const isWindows = /^[a-zA-Z]:[\\/]/.test(trimmed) || trimmed.startsWith("\\\\");
+  if (isWindows) {
+    const slashed = trimmed.replace(/\//g, "\\");
+    if (/^[a-zA-Z]:\\+$/.test(slashed)) return `${slashed.slice(0, 2)}\\`;
+    return slashed.replace(/\\+$/, "");
+  }
+  if (/^\/+$/.test(trimmed)) return "/";
+  return trimmed.replace(/\/+$/, "");
+}
+
+function isStrippedWhitespace(char: string): boolean {
+  if (char.trim().length === 0) return true;
+  const code = char.charCodeAt(0);
+  // Python str.strip() also removes U+001C-U+001F and U+0085.
+  return (code >= 0x1c && code <= 0x1f) || code === 0x85;
+}
+
+function hasOuterStrippedWhitespace(value: string): boolean {
+  if (value.length === 0) return false;
+  return (
+    isStrippedWhitespace(value[0]) ||
+    isStrippedWhitespace(value[value.length - 1])
+  );
+}
+
+export function appendTrustedFolder(
+  draft: string,
+  folder: string,
+): { draft: string; folders: string[]; added: boolean; rejected?: boolean } {
+  const existing = parseTrustedFolders(draft);
+  if (/[\r\n]/.test(folder)) {
+    return { draft, folders: existing, added: false, rejected: true };
+  }
+  if (folder.trim().length === 0) {
+    return { draft, folders: existing, added: false };
+  }
+  // JS trim and Python strip would silently save a different folder.
+  if (hasOuterStrippedWhitespace(folder)) {
+    return { draft, folders: existing, added: false, rejected: true };
+  }
+  const target = normalizeFolderForCompare(folder);
+  if (existing.some((entry) => normalizeFolderForCompare(entry) === target)) {
+    return { draft, folders: existing, added: false };
+  }
+  const folders = [...existing, folder];
+  return { draft: folders.join("\n"), folders, added: true };
+}
+
 export async function loadTrustedToolFolders(fallbackMessage: string): Promise<string[]> {
   const res = await authFetch(ROUTE);
-  // An older backend: hide the row instead of showing an unactionable error.
   if (res.status === 404) throw new SettingsRouteAbsentError(ROUTE);
   if (!res.ok) throw new Error(await readFastApiError(res, fallbackMessage));
   return ((await res.json()) as { folders: string[] }).folders;

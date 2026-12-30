@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The GRPO trainer's `triton.enable_persistent_tma_matmul` follows unsloth_zoo's torch < 2.12
-gate (unslothai/unsloth-zoo#2043), so torch 2.10 / 2.11 emit exactly the previous options."""
+"""Persistent TMA follows unsloth_zoo's torch < 2.12 gate (unslothai/unsloth-zoo#2043)."""
 
 import ast
 import sys
@@ -65,7 +64,6 @@ def _fake_zoo(monkeypatch, version, with_helper):
 
 
 def _emit(gate_value):
-    # The CUDA options text the GRPO patch builds, run from the live rl.py source.
     start = SOURCE.index("            tma_matmul = ")
     end = SOURCE.index("            new_options = base_options + cuda_options", start)
     block = "if True:\n" + SOURCE[start:end]
@@ -102,7 +100,6 @@ def test_gate_matches_real_zoo(monkeypatch, version, ok):
 
 
 def test_options_keep_sm90_expression_below_2_12():
-    # torch 2.10 / 2.11: the emitted option is unchanged, still the every-card sm90+ check.
     assert f"{KEY}: {SM90}," in _emit(True)
 
 
@@ -110,3 +107,30 @@ def test_options_disable_tma_from_2_12():
     out = _emit(False)
     assert f"{KEY}: False," in out
     assert SM90 not in out.split(KEY, 1)[1].split("\n", 1)[0]
+
+
+def test_options_skip_cutlass_build_knobs():
+    # CUTLASS build flags only; deprecated cuda.* aliases on torch 2.16.
+    out = _emit(True)
+    assert "cuda.compile_opt_level" not in out and "cuda.enable_cuda_lto" not in out
+
+
+def test_grpo_options_keep_cudagraphs_off_like_the_template():
+    # The GRPO patch must keep the template's cudagraphs key.
+    start = SOURCE.index('        base_options = """torch_compile_options = {')
+    end = SOURCE.index('        if DEVICE_TYPE == "cuda":', start)
+    ns = {}
+    exec("if True:\n" + SOURCE[start:end], ns)
+    emitted = {}
+    exec(ns["base_options"] + "\n}", {}, emitted)
+    template = {}
+    tree = ast.parse(SOURCE)
+    for node in tree.body:
+        if (
+            isinstance(node, ast.Assign)
+            and getattr(node.targets[0], "id", None) == "torch_compile_options"
+        ):
+            template = ast.literal_eval(node.value)
+            break
+    assert template.get("triton.cudagraphs") is False
+    assert emitted["torch_compile_options"]["triton.cudagraphs"] is False

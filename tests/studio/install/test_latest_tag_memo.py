@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One HEAD on github.com/<repo>/releases/latest per process per update.
-
-The "already current" check and the release resolve that follows it ask the same
-redirect; llama.cpp and whisper.cpp share prebuilt_core's lookup, so the second ask
-must come from the per-process memo, and only a resolved tag may be kept.
-"""
+"""llama.cpp and whisper.cpp share prebuilt_core's per-process latest-tag memo."""
 
 import importlib.util
 import sys
@@ -52,8 +47,6 @@ class _Response:
 
 
 class _CountingOpener:
-    """Answers /releases/latest HEADs from *tags*; *failures* raise first."""
-
     def __init__(
         self,
         tags,
@@ -106,9 +99,7 @@ def _tags_asked(monkeypatch, module, attr):
 def test_llama_update_sends_one_latest_head(monkeypatch, opener):
     monkeypatch.setattr(ILP, "_fetch_download_host_json", _no_checksum_asset)
     asked = _tags_asked(monkeypatch, ILP, "_release_asset_download_url")
-    # The currency check (existing_install_current_without_plan) ...
     expected = ILP._expected_release_tag_without_plan({}, "latest", LLAMA_REPO, "")
-    # ... then _select -> iter_resolved_published_releases -> the download-host resolve.
     assert ILP._download_host_resolved_release(LLAMA_REPO) is None
     assert expected == LLAMA_TAG
     assert asked and set(asked) == {LLAMA_TAG}
@@ -118,9 +109,9 @@ def test_llama_update_sends_one_latest_head(monkeypatch, opener):
 def test_whisper_update_sends_one_latest_head(monkeypatch, opener):
     monkeypatch.setattr(WSP, "_download_host_json", _no_checksum_asset)
     asked = _tags_asked(monkeypatch, WSP, "release_asset_download_url")
-    # The whisper currency check asks through install_llama_prebuilt ...
+    # The whisper currency check asks through install_llama_prebuilt.
     latest = WSP.llama._download_host_latest_release_tag(WHISPER_REPO)
-    # ... and the resolve asks through whisper's own namespace.
+    # The resolve asks through whisper's own namespace.
     assert WSP._resolve_release_via_download_host(WHISPER_REPO, "") is None
     assert latest == WHISPER_TAG
     assert asked and set(asked) == {WHISPER_TAG}

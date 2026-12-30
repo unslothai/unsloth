@@ -5,17 +5,22 @@
 
 import asyncio
 import hashlib
+import importlib.util
+import inspect
 import ipaddress
 import json
 import re
+import sys
 import time
 import uuid
-from typing import Optional
+from contextlib import closing, suppress
+from datetime import date, datetime, timezone
+from typing import Optional, get_args
 from urllib.parse import urlsplit
 
 import httpx
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from auth.authentication import (
     authenticated_via_api_key,
@@ -25,6 +30,7 @@ from auth.authentication import (
 
 from routes.provider_credentials import (
     current_credential_write,
+    provider_config_guard,
     require_ui_session,
     resolve_provider_api_key_or_400,
     serialize_provider_config,
@@ -33,12 +39,23 @@ from core.inference.key_exchange import (
     get_public_key_fingerprint,
     get_public_key_pem,
 )
+from core.inference.openai_realtime_speech import (
+    OPENAI_SPEECH_MODEL_MAX_SPEEDS,
+    is_direct_openai_speech_provider,
+    openai_speech_voices,
+)
 from core.inference.providers import (
+    _canonical_host,
+    _transport_host,
+    CLAUDE_AGENT_OFF,
     answers_decisions_only,
+    claude_agent_available,
+    claude_agent_enabled,
     get_base_url,
     get_connectable_provider_info,
     get_provider_info,
     list_available_providers,
+    provider_base_url_for_key,
     provider_default_models,
     provider_probes_with_chat,
     validate_provider_base_url,
@@ -48,10 +65,20 @@ from core.inference.external_provider import (
     _CATALOG_WINDOW_PROVIDERS,
     _SERVED_WINDOW_PROVIDERS,
     ExternalProviderClient,
+    reported_listing_window,
 )
 
 from core.inference import openai_codex_auth, openai_codex_client
+from core.inference.server_models import (
+    SERVER_MODEL_PROVIDERS,
+    ServerModels,
+    UnknownServerModel,
+)
+from core.inference.claude_agent import claude_agent_status
+from routes import github_copilot_auth
+from core.inference.model_catalog_snapshot import MODEL_CATALOG_CONTEXTS
 from core.inference.provider_model_capabilities import (
+    catalog_lookup_ids,
     MODEL_CAPABILITY_PROVIDERS,
     MODELS_DEV_URL,
     models_dev_chat_models,
@@ -60,6 +87,7 @@ from core.inference.provider_model_capabilities import (
 )
 from models.providers import (
     ModelCatalogResponse,
+    ProviderCompactionMode,
     ProviderCreate,
     ProviderCredentialMigration,
     ProviderModelsRequest,
@@ -67,7 +95,11 @@ from models.providers import (
     ProviderModelInfo,
     ProviderResponse,
     ProviderRegistryEntry,
+    ProviderServerModelRequest,
+    ProviderServerModels,
+    ProviderSpeechModelInfo,
     ProviderTestRequest,
+    ProviderVoiceInfo,
     ProviderTestResult,
     ProviderUpdate,
     normalize_provider_extra_headers,
@@ -75,6 +107,9 @@ from models.providers import (
 )
 from storage import credential_secrets, providers_db
 from hub.services.models import account_access
+from utils.encryption_support import EncryptionUnavailable
+from utils.log_redaction import redact_url_logins
+from utils.origin_policy import origin_of
 from utils.paths.storage_roots import cache_root
 from utils.utils import safe_curated_detail, log_and_http_error
 
@@ -92,11 +127,10 @@ _RATE_LIMITED = "The server is rate limiting this key right now. Try again in a 
 _TIMED_OUT = "The server took too long to answer."
 # Their /models answers without auth, so only a second request can tell a bad key apart.
 _KEY_CHECKED_PROVIDERS = frozenset({"openrouter", "huggingface", "vercel"})
-_URL_USERINFO = re.compile(r"(\b[a-z][a-z0-9+.-]*://)[^/\s@'\"]+@", re.IGNORECASE)
 
 
 def _redact_url_userinfo(text: str) -> str:
-    return _URL_USERINFO.sub(r"\1", text)
+    return redact_url_logins(text)
 
 
 def _unreachable_detail(base_url: str) -> str:
@@ -175,7 +209,25 @@ def _log_provider_failure(event: str, exc: Exception, **fields) -> None:
     logger.error(event, error = error, exc_info = error == str(exc), **fields)
 
 
+_OTHER_SERVER = (
+    "This address is another server. Enter the API key for it, or remove the saved key, then save."
+)
+_OTHER_SERVER_HEADERS = (
+    "This address is another server, and this connection has saved extra headers. "
+    "Reload the page, check the headers, then save."
+)
 _SHARED_READ_ONLY = "This connection is shared by the installation owner. Only they can change it."
+
+
+def _server_of(url: str | None) -> tuple[str, str, int] | None:
+    origin = origin_of(url)
+    if origin is None:
+        return None
+    scheme, host, port = origin
+    host = _transport_host(_canonical_host(host))
+    with suppress(ValueError):
+        host = str(ipaddress.ip_address(host))
+    return scheme, host, port
 
 
 def _request_extra_headers(payload, via_api_key: bool) -> dict[str, str]:
@@ -198,8 +250,22 @@ def _request_extra_headers(payload, via_api_key: bool) -> dict[str, str]:
     return normalize_provider_extra_headers(row.get("extra_headers"))
 
 
+def _typed_model_ids(typed: list[str], models: list[str]) -> list[str]:
+    enabled = {model.strip() for model in models}
+    return [model for model in typed if model.strip() in enabled]
+
+
 def _provider_response(row: dict, *, hide_headers: bool = False) -> ProviderResponse:
-    has_api_key = credential_secrets.provider_api_key_saved(row["id"])
+    if row["provider_type"] == "github_copilot":
+        auth_status = github_copilot_auth.auth_status(row["id"])
+        has_api_key = auth_status == "connected"
+    else:
+        has_api_key = credential_secrets.provider_api_key_saved(row["id"])
+        auth_status = (
+            openai_codex_auth.auth_status(row["id"])
+            if row["provider_type"] == "openai_codex"
+            else ("connected" if has_api_key else "disconnected")
+        )
     return ProviderResponse(
         id = row["id"],
         provider_type = row["provider_type"],
@@ -215,24 +281,25 @@ def _provider_response(row: dict, *, hide_headers: bool = False) -> ProviderResp
         ),
         is_enabled = bool(row["is_enabled"]),
         has_api_key = has_api_key,
-        auth_kind = ("chatgpt_oauth" if row["provider_type"] == "openai_codex" else "api_key"),
-        auth_status = (
-            openai_codex_auth.auth_status(row["id"])
-            if row["provider_type"] == "openai_codex"
-            else ("connected" if has_api_key else "disconnected")
-        ),
+        auth_kind = (get_provider_info(row["provider_type"]) or {}).get("auth_kind", "api_key"),
+        auth_status = auth_status,
         models = row.get("models") or [],
         available_models = row.get("available_models") or [],
+        manual_models = row.get("manual_models") or [],
         max_output_tokens = row.get("max_output_tokens"),
         auto_compact_tokens = row.get("auto_compact_tokens"),
+        first_token_timeout_minutes = row.get("first_token_timeout_minutes"),
         auto_compact_percent = row.get("auto_compact_percent"),
         auto_compact_percent_by_model = row.get("auto_compact_percent_by_model") or {},
         compaction_mode = (
             row.get("compaction_mode")
-            if row.get("compaction_mode") in ("summary", "rolling", "checkpoint")
+            if row.get("compaction_mode") in get_args(ProviderCompactionMode)
             else None
         ),
         shared = bool(row.get("shared")),
+        request_usage = bool(row.get("request_usage")),
+        remote_tools_only = bool(row.get("remote_tools_only")),
+        hold_mcp_tools = bool(row.get("hold_mcp_tools")),
         shared_by_owner = bool(row.get("shared_by_owner")),
         created_at = row["created_at"],
         updated_at = row["updated_at"],
@@ -248,12 +315,19 @@ def _validate_share_request(
         return
     if account_access.managed_account():
         raise HTTPException(
-            status_code = 403, detail = "Only the installation owner can share connections."
+            status_code = 403, detail = "Only the installation owner can share providers."
         )
-    if provider_type == "openai_codex":
+    if provider_type in ("openai_codex", "github_copilot"):
         raise HTTPException(
-            status_code = 400, detail = "A ChatGPT subscription connection cannot be shared."
+            status_code = 400,
+            detail = (
+                "A ChatGPT subscription connection cannot be shared."
+                if provider_type == "openai_codex"
+                else "A Copilot subscription connection cannot be shared."
+            ),
         )
+    if provider_type == "claude_agent":
+        raise HTTPException(status_code = 400, detail = "A Claude Agent provider cannot be shared.")
     if providers_db.base_url_carries_credential(base_url):
         # Other accounts are shown the base URL, so a credential inside it would be shared too.
         raise HTTPException(
@@ -283,6 +357,12 @@ def _validate_provider_auth_contract(
     persisted_models: list[str] | None = None,
     validated_account: str | None = None,
 ) -> None:
+    if info.get("auth_kind") == "github_oauth":
+        if encrypted_api_key or clear_api_key:
+            raise HTTPException(400, "Use GitHub sign-in to manage this subscription credential.")
+        if base_url is not None and base_url.rstrip("/") != info["base_url"]:
+            raise HTTPException(400, "GitHub Copilot subscription routing is fixed.")
+        return
     if info.get("auth_kind") != "chatgpt_oauth":
         return
     if encrypted_api_key or clear_api_key:
@@ -320,10 +400,14 @@ def _validate_max_output_tokens_contract(
     value: Optional[int] = None,
 ) -> None:
     """Rejects a non-null override on ChatGPT subscriptions, where the output cap is fixed."""
-    if field_was_set and value is not None and provider_type == "openai_codex":
+    if field_was_set and value is not None and provider_type in ("openai_codex", "github_copilot"):
         raise HTTPException(
             status_code = 400,
-            detail = "ChatGPT subscriptions use a fixed Max Tokens limit.",
+            detail = (
+                "ChatGPT subscriptions use a fixed Max Tokens limit."
+                if provider_type == "openai_codex"
+                else "Copilot subscriptions do not support a Max Tokens override."
+            ),
         )
 
 
@@ -355,11 +439,16 @@ async def list_registry(
     it saw before and cannot render them as duplicate dropdown options.
     OAuth rows need ``include_hidden`` or ``include_oauth``.
     """
-    return list_available_providers(
+    entries = list_available_providers(
         include_hidden = include_hidden,
         include_oauth = include_oauth,
         catalog_models = cached_catalog_models(),
     )
+    if not github_copilot_auth._client_id() and not any(
+        row["provider_type"] == "github_copilot" for row in providers_db.list_providers()
+    ):
+        entries = [e for e in entries if e["provider_type"] != "github_copilot"]
+    return entries
 
 
 @router.get("/pricing")
@@ -367,6 +456,53 @@ async def get_pricing_snapshot(current_subject: str = Depends(get_current_subjec
     """Static per-MTok pricing table the frontend uses to convert upstream
     usage into per-turn USD cost. See ``core/inference/pricing.py`` for sourcing."""
     return pricing_snapshot()
+
+
+def _require_claude_agent_access(via_api_key: bool) -> None:
+    require_ui_session(via_api_key)
+    if account_access.managed_account():
+        raise HTTPException(
+            status_code = 403, detail = "Claude Agent is available only to the installation owner."
+        )
+    if not claude_agent_enabled():
+        raise HTTPException(status_code = 403, detail = CLAUDE_AGENT_OFF)
+
+
+async def _claude_agent_status_with_sdk() -> dict:
+    status = await claude_agent_status()
+    return {
+        **status,
+        "sdk_missing": importlib.util.find_spec("claude_agent_sdk") is None,
+        "host_os": "windows" if sys.platform == "win32" else "unix",
+    }
+
+
+async def _owner_claude_agent_status(via_api_key: bool) -> dict:
+    _require_claude_agent_access(via_api_key)
+    return await _claude_agent_status_with_sdk()
+
+
+@router.get("/claude-agent/status")
+async def get_claude_agent_status(
+    _current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    return await _owner_claude_agent_status(via_api_key)
+
+
+@router.post("/claude-agent/install-sdk")
+async def install_claude_agent_sdk(
+    _current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    _require_claude_agent_access(via_api_key)
+    from utils import claude_agent_runtime
+
+    try:
+        await asyncio.to_thread(claude_agent_runtime.ensure_claude_agent_sdk)
+    except claude_agent_runtime.ClaudeAgentSdkUnavailable as exc:
+        raise HTTPException(status_code = 503, detail = str(exc)) from None
+    return await _claude_agent_status_with_sdk()
 
 
 # FastAPI offloads sync reads; mutations stay on-loop to preserve atomic sequences.
@@ -377,7 +513,19 @@ def list_provider_configs(
 ):
     """List all saved provider configurations."""
     rows = providers_db.list_providers()
-    return [_provider_response(row, hide_headers = via_api_key) for row in rows]
+    responses = [_provider_response(row, hide_headers = via_api_key) for row in rows]
+    hide_claude_agent = not claude_agent_available()
+    return [
+        response
+        for response in responses
+        if not (hide_claude_agent and response.provider_type == "claude_agent")
+        and not (
+            response.provider_type == "github_copilot"
+            and response.auth_status == "disconnected"
+            and not response.models
+            and not response.available_models
+        )
+    ]
 
 
 @router.post("/", response_model = ProviderResponse, status_code = 201)
@@ -389,6 +537,11 @@ async def create_provider_config(
     """Create a saved provider configuration and optional encrypted API key."""
 
     require_ui_session(via_api_key)
+    if payload.provider_type == "claude_agent":
+        _require_claude_agent_access(via_api_key)
+        payload = payload.model_copy(
+            update = {"base_url": None, "encrypted_api_key": None, "extra_headers": {}}
+        )
     info = get_connectable_provider_info(payload.provider_type)
     if info is None:
         raise HTTPException(
@@ -420,8 +573,7 @@ async def create_provider_config(
 
     base_url = payload.base_url or info["base_url"]
     _validate_share_request(payload.shared, payload.provider_type, base_url)
-    # An empty base URL stays allowed (custom/vLLM entries carry none until the
-    # user fills one in); anything present is checked before a key is decrypted.
+    # An empty base URL is allowed; any other is validated before a key is decrypted.
     if base_url:
         try:
             base_url = await asyncio.to_thread(validate_provider_base_url, base_url)
@@ -441,12 +593,17 @@ async def create_provider_config(
             base_url = base_url,
             models = payload.models,
             available_models = payload.available_models,
+            manual_models = _typed_model_ids(payload.manual_models, payload.models),
             max_output_tokens = payload.max_output_tokens,
             api_type = payload.api_type,
             reasoning_config = payload.reasoning_config,
             extra_headers = payload.extra_headers,
             shared = payload.shared,
+            request_usage = payload.request_usage,
+            remote_tools_only = payload.remote_tools_only,
+            hold_mcp_tools = payload.hold_mcp_tools,
             auto_compact_tokens = payload.auto_compact_tokens,
+            first_token_timeout_minutes = payload.first_token_timeout_minutes,
             compaction_mode = payload.compaction_mode,
             auto_compact_percent = payload.auto_compact_percent,
             auto_compact_percent_by_model = payload.auto_compact_percent_by_model,
@@ -474,6 +631,18 @@ async def update_provider_config(
 
     require_ui_session(via_api_key)
     existing = _own_provider_or_error(provider_id)
+    if existing["provider_type"] == "claude_agent":
+        _require_claude_agent_access(via_api_key)
+        ignored = {"base_url", "encrypted_api_key", "clear_api_key", "extra_headers"}
+        payload = payload.model_copy(
+            update = {
+                "base_url": None,
+                "encrypted_api_key": None,
+                "clear_api_key": False,
+                "extra_headers": None,
+            }
+        )
+        payload.model_fields_set.difference_update(ignored)
     _validate_share_request(
         payload.shared if payload.shared is not None else existing.get("shared"),
         existing["provider_type"],
@@ -549,8 +718,10 @@ async def update_provider_config(
         "is_enabled",
         "models",
         "available_models",
+        "manual_models",
         "max_output_tokens",
         "auto_compact_tokens",
+        "first_token_timeout_minutes",
         "auto_compact_percent",
         "auto_compact_percent_by_model",
         "compaction_mode",
@@ -558,6 +729,9 @@ async def update_provider_config(
         "reasoning_config",
         "extra_headers",
         "shared",
+        "request_usage",
+        "remote_tools_only",
+        "hold_mcp_tools",
     }
     metadata_requested = bool(payload.model_fields_set & metadata_fields)
 
@@ -569,6 +743,19 @@ async def update_provider_config(
         except ValueError as exc:
             raise HTTPException(status_code = 400, detail = str(exc)) from None
 
+    if base_url and _server_of(base_url) != _server_of(
+        existing["base_url"] or existing_info.get("base_url")
+    ):
+        # Otherwise the next request sends the old server's key, or a key in the headers, to the new one.
+        if (
+            not payload.encrypted_api_key
+            and not payload.clear_api_key
+            and credential_secrets.provider_api_key_saved(provider_id)
+        ):
+            raise HTTPException(status_code = 400, detail = _OTHER_SERVER)
+        if existing.get("extra_headers") and "extra_headers" not in payload.model_fields_set:
+            raise HTTPException(status_code = 400, detail = _OTHER_SERVER_HEADERS)
+
     replacement_api_key = None
     if payload.encrypted_api_key:
         credential_secrets.get_or_create_credential_encryption_key()
@@ -577,6 +764,15 @@ async def update_provider_config(
         )
         if not replacement_api_key:
             raise HTTPException(status_code = 400, detail = "API key cannot be empty")
+
+    manual_models = None
+    if payload.manual_models is not None or payload.models is not None:
+        manual_models = _typed_model_ids(
+            payload.manual_models
+            if payload.manual_models is not None
+            else existing.get("manual_models") or [],
+            payload.models if payload.models is not None else existing.get("models") or [],
+        )
 
     metadata_updates: dict = {}
     if metadata_requested:
@@ -587,13 +783,19 @@ async def update_provider_config(
             is_enabled = payload.is_enabled,
             models = payload.models,
             available_models = payload.available_models,
+            manual_models = manual_models,
             api_type = payload.api_type,
             shared = payload.shared,
+            request_usage = payload.request_usage,
+            remote_tools_only = payload.remote_tools_only,
+            hold_mcp_tools = payload.hold_mcp_tools,
         )
         if max_output_tokens_requested:
             metadata_updates["max_output_tokens"] = payload.max_output_tokens
         if "auto_compact_tokens" in payload.model_fields_set:
             metadata_updates["auto_compact_tokens"] = payload.auto_compact_tokens
+        if "first_token_timeout_minutes" in payload.model_fields_set:
+            metadata_updates["first_token_timeout_minutes"] = payload.first_token_timeout_minutes
         if "compaction_mode" in payload.model_fields_set:
             metadata_updates["compaction_mode"] = payload.compaction_mode
         if "auto_compact_percent" in payload.model_fields_set:
@@ -618,8 +820,10 @@ async def update_provider_config(
         is_enabled = bool(existing["is_enabled"]),
         models = existing.get("models") or [],
         available_models = existing.get("available_models") or [],
+        manual_models = existing.get("manual_models") or [],
         max_output_tokens = existing.get("max_output_tokens"),
         auto_compact_tokens = existing.get("auto_compact_tokens"),
+        first_token_timeout_minutes = existing.get("first_token_timeout_minutes"),
         auto_compact_percent = existing.get("auto_compact_percent"),
         auto_compact_percent_by_model = existing.get("auto_compact_percent_by_model") or {},
         compaction_mode = existing.get("compaction_mode"),
@@ -627,11 +831,20 @@ async def update_provider_config(
         reasoning_config = existing.get("reasoning_config"),
         extra_headers = existing.get("extra_headers") or {},
         shared = bool(existing.get("shared")),
+        request_usage = bool(existing.get("request_usage")),
+        remote_tools_only = bool(existing.get("remote_tools_only")),
+        hold_mcp_tools = bool(existing.get("hold_mcp_tools")),
     )
 
     def _current_matches(current: dict, field: str, written) -> bool:
         """Does the row still hold what this request wrote into that column?"""
-        if field in ("is_enabled", "shared"):
+        if field in (
+            "is_enabled",
+            "shared",
+            "request_usage",
+            "remote_tools_only",
+            "hold_mcp_tools",
+        ):
             return bool(current.get(field)) == bool(written)
         return current.get(field) == written
 
@@ -650,6 +863,7 @@ async def update_provider_config(
             if written is None and field not in {
                 "max_output_tokens",
                 "auto_compact_tokens",
+                "first_token_timeout_minutes",
                 "auto_compact_percent",
                 "auto_compact_percent_by_model",
                 "compaction_mode",
@@ -717,7 +931,9 @@ async def migrate_provider_api_key(
 ):
     """Insert a browser legacy key only when this provider has no saved key."""
     require_ui_session(via_api_key)
-    _own_provider_or_error(provider_id)
+    row = _own_provider_or_error(provider_id)
+    if row["provider_type"] == "github_copilot":
+        raise HTTPException(400, "Use GitHub sign-in to manage this subscription credential.")
     api_key = resolve_provider_api_key_or_400(
         None, payload.encrypted_api_key, allow_saved_key = False
     )
@@ -737,12 +953,21 @@ async def delete_provider_config(
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
     """Idempotently delete a saved provider and its installation credential."""
-    if providers_db.get_own_provider(provider_id) is None:
+    own_provider = providers_db.get_own_provider(provider_id)
+    if own_provider is None:
         if providers_db.is_owner_shared_provider(provider_id):
             raise HTTPException(status_code = 403, detail = _SHARED_READ_ONLY)
         if account_access.managed_account():
             raise HTTPException(status_code = 404, detail = "Provider config not found")
     require_ui_session(via_api_key)
+    if own_provider is not None and own_provider["provider_type"] == "github_copilot":
+        async with github_copilot_auth.provider_write_guard(provider_id):
+            with current_credential_write(credential):
+                with closing(credential_secrets.get_connection()) as conn, conn:
+                    github_copilot_auth.delete_credentials(provider_id, connection = conn)
+                    providers_db.delete_provider(provider_id, connection = conn)
+        return
+
     await openai_codex_auth.cancel_provider_flows(provider_id)
     credential_secrets.get_or_create_credential_encryption_key()
 
@@ -825,13 +1050,17 @@ def _bind_saved_provider_target(payload):
         "provider_type": config["provider_type"],
         "api_type": config.get("api_type", "chat_completions"),
     }
-    # Pinning the saved endpoint keeps a saved credential off other hosts; a keyless row has none to protect, so an
-    # edited base URL is used as sent.
-    # Another account's row is always pinned: whether its key is saved is itself a read that can fail.
+    if (
+        own is not None
+        and config["provider_type"] == "custom"
+        and "api_type" in payload.model_fields_set
+    ):
+        update["api_type"] = payload.api_type
+    # Pin the saved endpoint so a saved or another account's key never reaches another host.
     if (
         not payload.base_url
         or own is None
-        or config["provider_type"] == "openai_codex"
+        or config["provider_type"] in ("openai_codex", "github_copilot")
         or credential_secrets.provider_api_key_saved(config["id"])
     ):
         update["base_url"] = config["base_url"]
@@ -856,9 +1085,7 @@ async def _test_custom_provider_connectivity(
     api_type: str = "chat_completions",
     base_url: str = "",
 ) -> ProviderTestResult:
-    """Probe a custom OpenAI-compatible endpoint without assuming /chat/completions. TTS-only gateways such as
-    Kokoro expose ``/models`` and ``/audio/speech`` but not ``/chat/completions``. Try those first, then fall
-    back to a chat probe."""
+    """Try /models first: TTS-only gateways such as Kokoro lack /chat/completions."""
     model_id = (model_id or "").strip()
     models_error: Exception | None = None
     models = None
@@ -1146,13 +1373,31 @@ async def test_provider(
             detail = f"Unknown provider type: {payload.provider_type}",
         )
 
-    api_key = resolve_provider_api_key_or_400(
-        payload.provider_id,
-        payload.encrypted_api_key,
-        allow_saved_key = not via_api_key,
-    )
+    if payload.provider_type == "claude_agent":
+        status = await _owner_claude_agent_status(via_api_key)
+        if not status["ready"]:
+            return ProviderTestResult(success = False, message = status["message"])
+        return ProviderTestResult(
+            success = True,
+            message = f"Signed in ({status['account']}), Claude Code {status['version']}.",
+        )
 
-    base_url = payload.base_url or info["base_url"]
+    if payload.provider_type == "github_copilot":
+        api_key = await github_copilot_auth.resolve_access(
+            payload.provider_id,
+            payload.encrypted_api_key,
+            allow_saved_key = not via_api_key,
+        )
+    else:
+        api_key = resolve_provider_api_key_or_400(
+            payload.provider_id,
+            payload.encrypted_api_key,
+            allow_saved_key = not via_api_key,
+        )
+
+    base_url = provider_base_url_for_key(
+        payload.provider_type, payload.base_url or info["base_url"], api_key
+    )
     if payload.provider_type == "custom":
         if not base_url:
             return ProviderTestResult(
@@ -1199,7 +1444,7 @@ async def test_provider(
         except Exception:
             return ProviderTestResult(
                 success = False,
-                message = "Connection failed. Ask the owner to check this connection.",
+                message = "Connection failed. Ask the owner to check this provider.",
                 models_count = None,
             )
         finally:
@@ -1316,14 +1561,94 @@ def cached_catalog_model_context(namespace: str, model: str) -> int | None:
     return min(limits, default = None)
 
 
+_NAME_INDEX_NAMESPACES = (
+    "openrouter",
+    "huggingface",
+    "lmstudio",
+    "ollama",
+    "openai",
+    "deepseek",
+    "qwen",
+    "kimi",
+    "mistral",
+    "gemini",
+    "anthropic",
+)
+
+
+def _chat_catalog_contexts(namespace: str) -> dict[str, int | None]:
+    # Mirrors snapshotNamespace in model-catalog.ts.
+    bundled = MODEL_CATALOG_CONTEXTS.get(namespace) or {}
+    served = ((_model_catalog_cache or {}).get("providers") or {}).get(namespace)
+    if not isinstance(served, dict):
+        return bundled
+    merged = dict(bundled)
+    for model_id, entry in served.items():
+        context = entry.get("context") if isinstance(entry, dict) else None
+        valid = isinstance(context, int) and not isinstance(context, bool) and context > 0
+        merged[model_id] = context if valid else bundled.get(model_id)
+    return merged
+
+
+def _bare_model_name(model: str) -> str:
+    name = model.strip().lower().split("/")[-1].removesuffix(".gguf")
+    if name.find(":") > 0:
+        name = name.split(":", 1)[0]
+    return re.sub(r"-(?:ud-)?(?:i?q\d[a-z0-9_]*|f16|bf16|fp16|fp8)$", "", name)
+
+
+def _model_family(name: str) -> str:
+    return "-".join(
+        part for part in name.split("-") if not re.fullmatch(r"\d+(?:\.\d+)?[bm]|a\d+b", part)
+    )
+
+
+def _context_by_name(model: str) -> int | None:
+    names: dict[str, int | None] = {}
+    families: dict[str, int | None] = {}
+    for namespace in _NAME_INDEX_NAMESPACES:
+        for model_id, context in _chat_catalog_contexts(namespace).items():
+            name = _bare_model_name(model_id)
+            names.setdefault(name, context)
+            if (family := _model_family(name)) != name:
+                families.setdefault(family, context)
+    name = _bare_model_name(model)
+    return names[name] if name in names else families.get(_model_family(name))
+
+
+def cached_catalog_chat_context(provider_type: str, model: str) -> int | None:
+    # Mirrors resolveModelCatalogEntry in model-catalog.ts.
+    global _model_catalog_cache
+    if _model_catalog_cache is None:
+        _model_catalog_cache = _read_model_catalog_file()
+    namespace = {"openai_codex": "openai", "qwencloud": "qwen"}.get(provider_type, provider_type)
+    contexts = _chat_catalog_contexts(namespace)
+    candidates = catalog_lookup_ids(provider_type, model)
+    if provider_type == "ollama" and candidates and candidates[0].find(":") > 0:
+        candidates.append(candidates[0].split(":", 1)[0])
+    for candidate in candidates:
+        if candidate in contexts:
+            return contexts[candidate]
+    if provider_type != "ollama" or not candidates or "instruct" in model.lower():
+        return None
+    base = candidates[-1]
+    for model_id, context in contexts.items():
+        if (model_id.split(":", 1)[0] if model_id.find(":") > 0 else model_id) == base:
+            return context
+    return _context_by_name(model)
+
+
 def cached_catalog_model_inputs(namespace: str, model: str) -> list[str] | None:
     global _model_catalog_cache
     if _model_catalog_cache is None:
         _model_catalog_cache = _read_model_catalog_file()
     bucket = ((_model_catalog_cache or {}).get("providers") or {}).get(namespace) or {}
-    entry = bucket.get(model.strip().lower())
-    inputs = entry.get("input") if isinstance(entry, dict) else None
-    return inputs if isinstance(inputs, list) else None
+    for candidate in catalog_lookup_ids(namespace, model):
+        entry = bucket.get(candidate)
+        inputs = entry.get("input") if isinstance(entry, dict) else None
+        if isinstance(inputs, list):
+            return inputs
+    return None
 
 
 async def _fetch_models_dev_catalog() -> dict:
@@ -1420,6 +1745,8 @@ async def _list_model_capabilities(payload: ProviderModelsRequest, via_api_key: 
         timeout = 15.0,
     )
     try:
+        if payload.provider_type in ("llama_cpp", "vllm", "unsloth_studio"):
+            return await client.served_model_capabilities()
         models = await client.list_models()
     except Exception as exc:
         raise log_and_http_error(
@@ -1432,7 +1759,8 @@ async def _list_model_capabilities(payload: ProviderModelsRequest, via_api_key: 
     finally:
         await client.close()
     capabilities = provider_model_capabilities(payload.provider_type, models)
-    if capabilities:
+    # A self-hosted server can restart with other levels, so a Custom answer is not kept.
+    if capabilities and payload.provider_type != "custom":
         now = time.monotonic()
         for key in [
             key
@@ -1450,6 +1778,42 @@ def _model_capability_names(model: dict) -> Optional[list[str]]:
     if not isinstance(values, list):
         return None
     return [name for name in values if isinstance(name, str) and name]
+
+
+def _model_field(model, key: str):
+    return model.get(key) if isinstance(model, dict) else getattr(model, key, None)
+
+
+async def _claude_agent_model_infos() -> list[ProviderModelInfo]:
+    from core.inference import claude_agent
+
+    lister = getattr(claude_agent, "claude_agent_models", None)
+    if lister is None:
+        return []
+    models = lister()
+    if inspect.isawaitable(models):
+        models = await models
+    infos = []
+    for model in models or []:
+        model_id = model if isinstance(model, str) else _model_field(model, "id")
+        if not isinstance(model_id, str) or not model_id:
+            continue
+        display_name = None if isinstance(model, str) else _model_field(model, "display_name")
+        context_window = None if isinstance(model, str) else _model_field(model, "context_window")
+        infos.append(
+            ProviderModelInfo(
+                id = model_id,
+                display_name = display_name or model_id,
+                context_length = context_window if isinstance(context_window, int) else None,
+                owned_by = "anthropic",
+            )
+        )
+    return infos
+
+
+def _ollama_embedding_only(model: dict) -> bool:
+    names = _model_capability_names(model) or []
+    return "embedding" in names and "completion" not in names
 
 
 async def _catalog_window(row: dict, model: str, request: Optional[Request]) -> Optional[int]:
@@ -1515,6 +1879,43 @@ async def load_served_window(
         return {"context_length": None}
 
 
+async def chat_served_window(provider_id: str, model: str, thread_id: str, request: Request):
+    from routes.inference import _request_may_use_saved_provider_key
+
+    row = await asyncio.to_thread(providers_db.get_provider, provider_id)
+    if row is None or row["provider_type"] not in _SERVED_WINDOW_PROVIDERS:
+        return None
+    api_key, headers = "", None
+    if _request_may_use_saved_provider_key(request):
+        async with provider_config_guard(
+            row["id"], shared_by_owner = bool(row.get("shared_by_owner"))
+        ):
+            row = await asyncio.to_thread(providers_db.get_provider, provider_id)
+            if row is None or row["provider_type"] not in _SERVED_WINDOW_PROVIDERS:
+                return None
+            try:
+                api_key = await asyncio.to_thread(
+                    credential_secrets.get_provider_api_key, row["id"], strict = True
+                )
+            except EncryptionUnavailable:
+                return None
+        headers = row.get("extra_headers")
+    try:
+        client = await asyncio.to_thread(
+            ExternalProviderClient,
+            provider_type = row["provider_type"],
+            base_url = row["base_url"],
+            api_key = api_key or "",
+            api_type = row.get("api_type", "chat_completions"),
+            **({"extra_headers": headers} if headers else {}),
+        )
+    except ValueError:
+        return None
+    if headers:
+        client.set_header_context(thread_id, model)
+    return await client.served_context_window(model)
+
+
 def _listed_display_name(model: dict) -> str:
     """The provider's own name (Anthropic ``display_name``, Gemini ``displayName``), else the id."""
     name = model.get("display_name")
@@ -1542,11 +1943,24 @@ async def list_provider_models(
             detail = f"Unknown provider type: {payload.provider_type}",
         )
 
-    api_key = resolve_provider_api_key_or_400(
-        payload.provider_id,
-        payload.encrypted_api_key,
-        allow_saved_key = not via_api_key,
-    )
+    if payload.provider_type == "claude_agent":
+        _require_claude_agent_access(via_api_key)
+        listed = await _claude_agent_model_infos()
+        if listed:
+            return [m for m in listed if shared_models is None or m.id in shared_models]
+
+    if payload.provider_type == "github_copilot":
+        api_key = await github_copilot_auth.resolve_access(
+            payload.provider_id,
+            payload.encrypted_api_key,
+            allow_saved_key = not via_api_key,
+        )
+    else:
+        api_key = resolve_provider_api_key_or_400(
+            payload.provider_id,
+            payload.encrypted_api_key,
+            allow_saved_key = not via_api_key,
+        )
 
     if info.get("model_list_mode") == "curated":
         return [
@@ -1560,7 +1974,9 @@ async def list_provider_models(
             if shared_models is None or m in shared_models
         ]
 
-    base_url = payload.base_url or info["base_url"]
+    base_url = provider_base_url_for_key(
+        payload.provider_type, payload.base_url or info["base_url"], api_key
+    )
     try:
         base_url = await asyncio.to_thread(validate_provider_base_url, base_url)
     except ValueError as exc:
@@ -1637,6 +2053,8 @@ async def list_provider_models(
             denylist = info.get("model_id_denylist")
             if denylist is not None:
                 models = [m for m in models if not denylist.search(m.get("id", ""))]
+        if payload.provider_type == "ollama":
+            models = [m for m in models if not _ollama_embedding_only(m)]
         if shared_models is not None:
             models = [m for m in models if m.get("id", "") in shared_models]
         limit = info.get("model_id_limit")
@@ -1654,7 +2072,9 @@ async def list_provider_models(
             ProviderModelInfo(
                 id = m.get("id", ""),
                 display_name = _listed_display_name(m),
-                context_length = m.get("context_length") or m.get("context_window"),
+                context_length = reported_listing_window(m, models)
+                or m.get("context_length")
+                or m.get("context_window"),
                 owned_by = m.get("owned_by"),
                 capabilities = _model_capability_names(m),
             )
@@ -1671,3 +2091,211 @@ async def list_provider_models(
         ) from None
     finally:
         await client.close()
+
+
+@router.get("/{provider_id}/speech-models", response_model = list[ProviderSpeechModelInfo])
+async def list_openai_speech_models(
+    provider_id: str, via_api_key: bool = Depends(authenticated_via_api_key)
+):
+    """List supported, active speech models from the saved OpenAI project's live catalog."""
+    require_ui_session(via_api_key)
+    config = await asyncio.to_thread(providers_db.get_provider, provider_id)
+    if config is None:
+        raise HTTPException(status_code = 404, detail = "Connection not found.")
+    if not config["is_enabled"]:
+        raise HTTPException(status_code = 400, detail = "Connection is disabled.")
+    base_url = config["base_url"] or get_base_url("openai") or ""
+    if not is_direct_openai_speech_provider(config["provider_type"], base_url):
+        raise HTTPException(status_code = 400, detail = "This requires a direct OpenAI connection.")
+    try:
+        base_url = await asyncio.to_thread(validate_provider_base_url, base_url)
+    except ValueError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from None
+
+    shared = bool(config.get("shared_by_owner"))
+    allowed = set(config.get("models") or []) if shared else None
+    if allowed is not None and allowed.isdisjoint(OPENAI_SPEECH_MODEL_MAX_SPEEDS):
+        return []
+    async with provider_config_guard(provider_id, shared_by_owner = shared):
+        # Keep the saved key and extra headers bound to the checked endpoint across edits.
+        api_key = await asyncio.to_thread(resolve_provider_api_key_or_400, provider_id, None)
+        if await asyncio.to_thread(providers_db.get_provider, provider_id) != config:
+            raise HTTPException(status_code = 409, detail = "Connection changed. Try again.")
+    if not api_key:
+        raise HTTPException(status_code = 400, detail = "Save an OpenAI API key on the connection.")
+
+    client = await asyncio.to_thread(
+        ExternalProviderClient,
+        provider_type = "openai",
+        base_url = base_url,
+        api_key = api_key,
+        extra_headers = config.get("extra_headers"),
+        timeout = _PROVIDER_CONNECTIVITY_TIMEOUT_SECONDS,
+    )
+    try:
+        models = await client.list_models()
+    except (httpx.HTTPError, ValueError) as exc:
+        detail = _known_provider_error(exc, base_url, listing_models = True)
+        raise HTTPException(
+            status_code = 502, detail = detail or "Failed to list OpenAI speech models."
+        ) from None
+    finally:
+        await client.close()
+
+    if await asyncio.to_thread(providers_db.get_provider, provider_id) != config:
+        raise HTTPException(status_code = 409, detail = "Connection changed. Try again.")
+    today = datetime.now(timezone.utc).date()
+    speech = {}
+    for entry in models:
+        model = entry.get("id")
+        if not isinstance(model, str) or model not in OPENAI_SPEECH_MODEL_MAX_SPEEDS:
+            continue
+        if allowed is not None and model not in allowed:
+            continue
+        raw_shutdown_date = entry.get("shutdown_date")
+        shutdown_date = None
+        if isinstance(raw_shutdown_date, str):
+            try:
+                shutdown_date = date.fromisoformat(raw_shutdown_date)
+            except ValueError:
+                pass
+        if shutdown_date is not None and shutdown_date <= today:
+            continue
+        speech[model] = ProviderSpeechModelInfo(
+            id = model,
+            max_speed = OPENAI_SPEECH_MODEL_MAX_SPEEDS[model],
+            shutdown_date = shutdown_date.isoformat() if shutdown_date else None,
+        )
+    return list(speech.values())
+
+
+@router.get("/{provider_id}/voices", response_model = list[ProviderVoiceInfo])
+async def list_connection_voices(
+    provider_id: str,
+    model: Optional[str] = Query(None, max_length = 1000),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    require_ui_session(via_api_key)
+    config = await asyncio.to_thread(providers_db.get_provider, provider_id)
+    if config is None:
+        raise HTTPException(status_code = 404, detail = "Connection not found.")
+    if not config["is_enabled"]:
+        raise HTTPException(status_code = 400, detail = "Connection is disabled.")
+    base_url = config["base_url"] or get_base_url(config["provider_type"]) or ""
+    if is_direct_openai_speech_provider(config["provider_type"], base_url):
+        voices = openai_speech_voices((model or "").strip())
+        return [ProviderVoiceInfo(id = voice, name = voice) for voice in voices]
+    if not base_url:
+        return []
+    try:
+        base_url = await asyncio.to_thread(validate_provider_base_url, base_url)
+    except ValueError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from None
+
+    model = (model or "").strip() or None
+    account_access.require_connection_model_allowed(config, model)
+    shared = bool(config.get("shared_by_owner"))
+    async with provider_config_guard(provider_id, shared_by_owner = shared):
+        # Keep the saved key and extra headers bound to the checked endpoint across edits.
+        api_key = await asyncio.to_thread(resolve_provider_api_key_or_400, provider_id, None)
+        if await asyncio.to_thread(providers_db.get_provider, provider_id) != config:
+            raise HTTPException(status_code = 409, detail = "Connection changed. Try again.")
+    client = await asyncio.to_thread(
+        ExternalProviderClient,
+        provider_type = config["provider_type"],
+        base_url = base_url,
+        api_key = api_key,
+        extra_headers = config.get("extra_headers"),
+        timeout = _PROVIDER_CONNECTIVITY_TIMEOUT_SECONDS,
+    )
+    try:
+        voices = await client.list_voices(model, require_clone = shared)
+    finally:
+        await client.close()
+    if await asyncio.to_thread(providers_db.get_provider, provider_id) != config:
+        raise HTTPException(status_code = 409, detail = "Connection changed. Try again.")
+    return [ProviderVoiceInfo(**voice) for voice in voices]
+
+
+async def _server_models(
+    provider_id: str,
+    via_api_key: bool,
+    action: str | None = None,
+    model: str = "",
+) -> dict:
+    require_ui_session(via_api_key)
+    if account_access.managed_account():
+        raise HTTPException(
+            status_code = 403, detail = "Only the installation owner can manage a server's models."
+        )
+    config = await asyncio.to_thread(_own_provider_or_error, provider_id)
+    if not config["is_enabled"]:
+        raise HTTPException(status_code = 400, detail = "Connection is disabled.")
+    if config["provider_type"] not in SERVER_MODEL_PROVIDERS or not config["base_url"]:
+        return {}
+    async with provider_config_guard(provider_id):
+        # Keep the key and extra headers bound to the saved endpoint across edits.
+        api_key = await asyncio.to_thread(resolve_provider_api_key_or_400, provider_id, None)
+        if await asyncio.to_thread(providers_db.get_provider, provider_id) != config:
+            raise HTTPException(status_code = 409, detail = "Connection changed. Try again.")
+    base_url = config["base_url"]
+    try:
+        client = await asyncio.to_thread(
+            ExternalProviderClient,
+            provider_type = config["provider_type"],
+            base_url = base_url,
+            api_key = api_key,
+            api_type = config.get("api_type", "chat_completions"),
+            extra_headers = config.get("extra_headers"),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from None
+    server = ServerModels(client)
+    try:
+        if action == "load":
+            return await server.load(model)
+        if action == "unload":
+            return await server.unload(model)
+        return await server.state()
+    except UnknownServerModel:
+        raise HTTPException(
+            status_code = 404, detail = "The server does not list this model."
+        ) from None
+    except httpx.HTTPError as exc:
+        detail = _known_provider_error(exc, base_url)
+        if detail is None and isinstance(exc, httpx.HTTPStatusError):
+            detail = f"The server answered HTTP {exc.response.status_code}."
+        logger.warning(
+            "providers.server_models_failed", action = action, error_type = type(exc).__name__
+        )
+        raise HTTPException(
+            status_code = 502, detail = detail or "Couldn't reach the server."
+        ) from None
+
+
+@router.get("/{provider_id}/server-models", response_model = ProviderServerModels)
+async def list_server_models(
+    provider_id: str, via_api_key: bool = Depends(authenticated_via_api_key)
+):
+    return await _server_models(provider_id, via_api_key)
+
+
+@router.post("/{provider_id}/server-models/load", response_model = ProviderServerModels)
+async def load_server_model(
+    provider_id: str,
+    payload: ProviderServerModelRequest,
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    return await _server_models(provider_id, via_api_key, "load", payload.model)
+
+
+@router.post("/{provider_id}/server-models/unload", response_model = ProviderServerModels)
+async def unload_server_model(
+    provider_id: str,
+    payload: ProviderServerModelRequest,
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    return await _server_models(provider_id, via_api_key, "unload", payload.model)
+
+
+router.include_router(github_copilot_auth.router)

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The PowerShell install.sh writes for the WSL shortcut must parse; bash -n does not check it."""
-
 from __future__ import annotations
 
 import re
@@ -22,14 +20,13 @@ INSTALL_SH = REPO / "install.sh"
 
 needs_pwsh = pytest.mark.skipif(shutil.which("pwsh") is None, reason = "needs PowerShell")
 
-# `_render` is a pure function of install.sh's bytes, so Linux and macOS cover it; on Windows
-# `bash` is Git Bash or the WSL stub, neither of which ever runs install.sh.
+# On Windows, `bash` is Git Bash or the WSL stub, neither of which runs install.sh.
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32",
     reason = "renders install.sh with bash; POSIX shell installer test",
 )
 
-# Awkward on purpose: a distro name with a space, and an apostrophe PowerShell must double.
+# Deliberately awkward: a space, and an apostrophe PowerShell must double.
 _RENDER_VARS = {
     "_css_sc_target": "wt.exe",
     "_css_sc_args_ps": 'wsl.exe -d "O\'\'Brien 24.04" -- bash -l -c "exec /home/u/launch.sh"',
@@ -39,7 +36,6 @@ _RENDER_VARS = {
 
 
 def _render() -> str:
-    """Extracted from the shipped install.sh and expanded by a real shell, so a copy cannot drift."""
     text = INSTALL_SH.read_text(encoding = "utf-8")
     body = re.search(
         r"(?ms)^            _css_ps1_body=\$\(cat << WSLPS1_EOF\n(.*?)^WSLPS1_EOF$",
@@ -50,10 +46,10 @@ def _render() -> str:
         "moved or it is no longer generated, and until this locates it again nothing checks that "
         "what install.sh writes is PowerShell at all."
     )
-    # shlex.quote, not repr: the values contain shell quotes and repr quotes for Python.
+    # Use shlex.quote, since repr quotes for Python, not the shell.
     assigns = "".join(f"{k}={shlex.quote(v)}\n" for k, v in _RENDER_VARS.items())
     script = assigns + "cat << WSLPS1_EOF\n" + body.group(1) + "WSLPS1_EOF\n"
-    # check = False then assert: CalledProcessError drops the shell's own diagnostic.
+    # check=False then assert: CalledProcessError drops the shell's own diagnostic.
     done = subprocess.run(["bash", "-c", script], capture_output = True, text = True)
     assert done.returncode == 0, (
         f"bash could not render the here-string (exit {done.returncode}):\n"
@@ -122,7 +118,6 @@ _EXPECTED_CALLS = [[0x2000, 0x1005, link, None] for link in _LINKS] + [
 
 
 def test_the_icon_refresh_python_notifies_each_shortcut_then_the_shell() -> None:
-    """Per-item SHCNE_UPDATEITEM for every shortcut, then SHCNE_ASSOCCHANGED, all flushed."""
     import json
 
     done = subprocess.run(
@@ -138,8 +133,6 @@ def test_the_icon_refresh_python_notifies_each_shortcut_then_the_shell() -> None
 
 @needs_pwsh
 def test_the_icon_refresh_launch_runs_one_interpreter_with_every_shortcut(tmp_path: Path) -> None:
-    """The PowerShell half checks candidate order, the WindowsApps skip, argv quoting and stop on
-    success; only the elevation probe is pinned to not elevated off Windows."""
     import json
 
     rendered = _render()
@@ -197,7 +190,6 @@ def test_the_icon_refresh_launch_runs_one_interpreter_with_every_shortcut(tmp_pa
 
 
 def test_the_generated_script_defines_no_native_type() -> None:
-    """install.sh held the last reflection-emit P/Invoke in the tree; it must not come back."""
     rendered = _render()
     for token in (
         "Add-Type",
@@ -215,7 +207,7 @@ if __name__ == "__main__":
 
 
 def test_the_wsl_install_is_watched_live_for_a_compiler() -> None:
-    """The install must run inside the watcher; CodeDom deletes its temp dir once the assembly loads."""
+    """CodeDom deletes its temp dir once the assembly loads, so the install must be watched live."""
     import yaml
 
     workflow = yaml.safe_load(
@@ -227,7 +219,7 @@ def test_the_wsl_install_is_watched_live_for_a_compiler() -> None:
         step
         for job in workflow["jobs"].values()
         for step in (job.get("steps") or [])
-        # The WSL leg only: Linux container legs run the same piped install with no Windows side.
+        # The WSL leg only: Linux container legs have no Windows side.
         if "cat install.sh | sh" in str(step.get("run", ""))
         and "wsl -d unsloth-ci" in str(step.get("run", ""))
     ]
@@ -246,7 +238,6 @@ def test_the_wsl_install_is_watched_live_for_a_compiler() -> None:
 
 
 def test_the_wsl_lane_arms_the_4688_half_of_the_watch() -> None:
-    """The 4688 process audit must be enabled and verified, or the watcher's process half sees nothing."""
     import yaml
 
     workflow = yaml.safe_load(
@@ -265,7 +256,7 @@ def test_the_wsl_lane_arms_the_4688_half_of_the_watch() -> None:
     )
     runs = [str(step.get("run", "")) for step in (job.get("steps") or [])]
     index = next(i for i, run in enumerate(runs) if "cat install.sh | sh" in run)
-    # Only steps before the install count: auditing turned on afterwards measures nothing.
+    # Auditing enabled after the install measures nothing.
     earlier = "\n".join(runs[:index])
     assert 'auditpol /set /subcategory:"Process Creation" /success:enable' in earlier, (
         "the WSL lane never enables process creation auditing, so the 4688 half of the watch is "

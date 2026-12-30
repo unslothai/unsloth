@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// target="_blank" has nowhere to go in the Tauri webview, so every update-notes anchor goes through openLink().
-// Read from source: the node suite has no DOM.
+// The node suite has no DOM.
 
 import assert from "node:assert/strict";
 import test from "node:test";

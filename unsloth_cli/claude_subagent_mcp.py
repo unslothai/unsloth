@@ -28,15 +28,20 @@ from unsloth_cli.commands.start import (
     _SUBAGENT_INSTRUCTIONS,
     _SUBAGENT_PLAN_DESCRIPTION,
     _SUBAGENT_PLAN_INSTRUCTIONS,
+    _SUBAGENT_READ_ONLY_NOTE,
+    _SUBAGENT_REFUSED_NOTE,
     _agent_config_path,
     _claude_flags,
     _claude_local_env,
+    _merge_wslenv,
     _prefer_windows_cmd_sibling,
     _resolved_launch_command,
     _wsl_shim_env,
 )
 
 _MAX_RESULT_CHARACTERS = 100_000
+# Claude Code measures the JSON, where escapes lengthen a full answer, and swaps anything longer for a file path. 500,000 is its ceiling.
+_MAX_CLAUDE_JSON_CHARACTERS = 500_000
 _CANCEL_POLL_SECONDS = 0.1
 _CANCEL_GRACE_SECONDS = 2.0
 # A server that accepts and never answers would block the child and the parent forever; 0 restores the unbounded wait.
@@ -50,9 +55,8 @@ def _required_env(name: str) -> str:
     return value
 
 
-def _timeout_seconds() -> float:
-    """Wall-clock cap on one child run; 0 or unparsable means wait forever."""
-    raw = os.environ.get("UNSLOTH_CLAUDE_SUBAGENT_TIMEOUT")
+def _timeout_seconds(agent: str = "Claude") -> float:
+    raw = os.environ.get(f"UNSLOTH_{agent.upper()}_SUBAGENT_TIMEOUT")
     if raw is None or not raw.strip():
         return _DEFAULT_TIMEOUT_SECONDS
     try:
@@ -65,7 +69,8 @@ def _timeout_seconds() -> float:
 def _bounded(text: str) -> str:
     if len(text) <= _MAX_RESULT_CHARACTERS:
         return text
-    return text[:_MAX_RESULT_CHARACTERS] + "\n\n[Local agent output truncated]"
+    suffix = "\n\n[Local agent output truncated]"
+    return text[: _MAX_RESULT_CHARACTERS - len(suffix)] + suffix
 
 
 def _result_payload(stdout: str) -> dict:
@@ -83,8 +88,39 @@ def _result_payload(stdout: str) -> dict:
     return {}
 
 
-class _DeniedResult(str):
+class _WorkerResult(str):
     unblock_parent = False
+
+    def __new__(
+        cls,
+        text,
+        *,
+        usage = None,
+        **evidence,
+    ):
+        value = super().__new__(cls, text)
+        # Claude Code and Codex show structuredContent instead of the text, so it needs the whole answer.
+        value.evidence = {"status": "completed", **evidence, "answer": _bounded(text)}
+        if isinstance(usage, dict):
+            value.evidence["usage"] = {
+                k: usage[k]
+                for k in (
+                    "input_tokens",
+                    "output_tokens",
+                    "cached_input_tokens",
+                    "cache_read_input_tokens",
+                )
+                if isinstance(usage.get(k), int)
+            }
+        return value
+
+
+_WORKER_ENV = frozenset(
+    "PATH HOME USER LOGNAME SHELL LANG LC_ALL LC_CTYPE TEMP TMP TMPDIR TERM TZ USERPROFILE "
+    "APPDATA LOCALAPPDATA PROGRAMFILES SYSTEMROOT COMSPEC PATHEXT WINDIR WSL_DISTRO_NAME "
+    "SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS NO_PROXY XDG_CONFIG_HOME XDG_CACHE_HOME "
+    "XDG_DATA_HOME CLAUDE_CONFIG_DIR CUDA_VISIBLE_DEVICES".split()
+)
 
 
 def _denials(payload: dict) -> list[tuple[str, str]]:
@@ -109,22 +145,65 @@ def _denials(payload: dict) -> list[tuple[str, str]]:
     return list(dict.fromkeys(found))
 
 
+def _tool_evidence(stdout: str) -> dict:
+    calls, failed, reads, writes = {}, set(), [], []
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or event.get("type") not in ("assistant", "user"):
+            continue
+        for block in event["message"]["content"]:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "tool_use":
+                calls[block["id"]] = block
+            elif block.get("type") == "tool_result":
+                tool_id = block.get("tool_use_id")
+                if block.get("is_error"):
+                    failed.add(tool_id)
+                    continue
+                call = calls.get(tool_id, {})
+                path = call.get("input", {}).get("file_path")
+                if path:
+                    (reads if call["name"] == "Read" else writes).append(path[:500])
+    return {
+        "calls": len(calls),
+        "failed_calls": len(failed),
+        "reads": reads[:8],
+        "writes": writes[:8],
+    }
+
+
 def _result_text(stdout: str) -> str:
     payload = _result_payload(stdout)
     result = payload.get("result")
-    if payload.get("is_error"):
-        raise RuntimeError(str(result or "The local Claude agent failed."))
+    if payload.get("is_error") or str(payload.get("subtype", "")).startswith("error"):
+        raise RuntimeError(_bounded(str(result or "The local Claude agent failed.")))
     if isinstance(result, str) and result.strip():
         text = _bounded(result.strip())
         denied = _denials(payload)
+        evidence = _tool_evidence(stdout)
+        evidence.update(usage = payload.get("usage"), turns = payload.get("num_turns"))
         if not denied:
-            return text
+            if evidence["failed_calls"] and evidence["failed_calls"] == evidence["calls"]:
+                raise RuntimeError(
+                    "All local tool calls failed. The worker's answer is unverified."
+                )
+            return _WorkerResult(text, **evidence)
         listed = "\n".join(
-            f"- {tool}: {detail}" if detail else f"- {tool}" for tool, detail in denied
+            f"- {tool}: {detail}" if detail else f"- {tool}" for tool, detail in denied[:8]
         )
-        text = _DeniedResult(
-            f"{text}\n\nThe local agent was not allowed to run these tool calls, so they did "
+        note = (
+            "\n\nThe local agent was not allowed to run these tool calls, so they did "
             f"not happen:\n{listed}\nRun them yourself."
+        )
+        text = _WorkerResult(
+            text[: _MAX_RESULT_CHARACTERS - len(note)] + note,
+            status = "denied",
+            denied = denied[:8],
+            **evidence,
         )
         # Only tools the --auto-route gate blocks in the parent; it can run a denied Edit or Write itself.
         gated = _CLAUDE_ROUTE_GATE_MATCHER.split("|")
@@ -184,6 +263,51 @@ def _stop_child(process: subprocess.Popen) -> None:
                 pass
 
 
+def _run_worker(executable, command, env, unset, prompt, cancel_event, cwd):
+    agent = command[0].title()
+    bridged, names = _wsl_shim_env(command, env, unset)
+    child = {k: v for k, v in os.environ.items() if k.upper() in _WORKER_ENV}
+    if names:
+        child.update(dict.fromkeys(unset, ""))
+        child.update(PWD = cwd, WSLENV = _merge_wslenv("", names))
+    child.update(bridged)
+    flags = (
+        {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+        if os.name == "nt"
+        else {"start_new_session": True}
+    )
+    # Keep the task off argv, including when Windows launches through cmd.exe.
+    process = subprocess.Popen(
+        _resolved_launch_command(executable, command[1:], child),
+        cwd = cwd,
+        env = child,
+        stdin = subprocess.PIPE,
+        stdout = subprocess.PIPE,
+        stderr = subprocess.PIPE,
+        text = True,
+        encoding = "utf-8",
+        errors = "replace",
+        **flags,
+    )
+    timeout = _timeout_seconds(agent)
+    start = time.monotonic()
+    try:
+        while True:
+            try:
+                return process, *process.communicate(input = prompt, timeout = _CANCEL_POLL_SECONDS)
+            except subprocess.TimeoutExpired:
+                prompt = None
+                if cancel_event.is_set():
+                    raise RuntimeError(f"The local {agent} agent was cancelled.")
+                if timeout and time.monotonic() - start >= timeout:
+                    raise RuntimeError(
+                        f"The local {agent} agent produced nothing after {timeout:g}s."
+                    )
+    except BaseException:
+        _stop_child(process)
+        raise
+
+
 def run_local_agent(
     task: str,
     cancel_event: threading.Event | None = None,
@@ -195,7 +319,6 @@ def run_local_agent(
     window = int(os.environ.get("UNSLOTH_CLAUDE_SUBAGENT_CONTEXT_WINDOW", "0") or 0)
     entry = {"id": model, "context_length": window}
     local_env = _claude_local_env(base, key, entry)
-    child_env = dict(os.environ)
     settings = os.environ.get(_CLAUDE_SUBAGENT_SETTINGS_ENV)
     settings = _agent_config_path(Path(settings), ["claude"]) if settings else None
 
@@ -205,94 +328,49 @@ def run_local_agent(
     cancel_event = cancel_event or threading.Event()
     if cancel_event.is_set():
         raise RuntimeError("The local Claude agent was cancelled.")
+    bypass = os.environ.get("UNSLOTH_CLAUDE_SUBAGENT_BYPASS_PERMISSIONS") == "1"
+    read_only = read_only or (
+        not bypass and os.environ.get("UNSLOTH_CLAUDE_SUBAGENT_SANDBOX") != "workspace-write"
+    )
+    tools = "Read,Grep,Glob" if read_only else "Bash,Read,Edit,Write,Grep,Glob,NotebookEdit"
+    allowed = os.environ.get("UNSLOTH_CLAUDE_SUBAGENT_TOOLS", "default").split(",")
+    if "default" not in allowed:
+        tools = ",".join(t for t in tools.split(",") if t in allowed)
+    note = _SUBAGENT_READ_ONLY_NOTE if read_only else "" if bypass else _SUBAGENT_REFUSED_NOTE
     command = [
         "claude",
         "--model",
         model,
         *_claude_flags(model, settings),
         "--permission-mode",
-        (
-            "plan"
-            if read_only
-            else (
-                "bypassPermissions"
-                if os.environ.get("UNSLOTH_CLAUDE_SUBAGENT_BYPASS_PERMISSIONS") == "1"
-                else "acceptEdits"
-            )
-        ),
+        # Not plan: it asks for a plan file these tools cannot write, and small models retry it for minutes.
+        "default" if read_only else "bypassPermissions" if bypass else "acceptEdits",
         "--print",
+        "--verbose",
         "--output-format",
-        "json",
+        "stream-json",
         "--no-session-persistence",
-        # The full tool set (~16k tokens) fills a small window; plan mode is no write barrier, so read-only gets no writer.
+        "--strict-mcp-config",
         "--tools",
-        "Read,Grep,Glob,ExitPlanMode"
-        if read_only
-        else "Bash,Read,Edit,Write,Grep,Glob,NotebookEdit",
+        tools,
+        # As in plan mode, reads outside the project need no approval; the user's deny rules still win.
+        *([f"--allowedTools={tools}"] if read_only and tools else []),
         "--append-system-prompt",
         _SUBAGENT_PLAN_INSTRUCTIONS if read_only else _SUBAGENT_INSTRUCTIONS,
     ]
-    # The task goes over stdin: a non-npm .cmd shim runs argv through cmd.exe, where a quote and & in it run a command.
-    prompt: str | None = f"Task: {task}"
-    bridged, wsl_names = _wsl_shim_env(command, local_env, _CLAUDE_ENV_UNSET)
-    if wsl_names:
-        from unsloth_cli.commands.start import _merge_wslenv
-
-        bridged = {**bridged, "PWD": os.getcwd()}
-        child_env["WSLENV"] = _merge_wslenv(child_env.get("WSLENV", ""), wsl_names)
-        for name in _CLAUDE_ENV_UNSET:
-            child_env[name] = ""
-    else:
-        for name in _CLAUDE_ENV_UNSET:
-            child_env.pop(name, None)
-    child_env.update(bridged)
-    popen_kwargs: dict[str, Any] = {
-        "cwd": os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd(),
-        "env": child_env,
-        "stdin": subprocess.PIPE,
-        "stdout": subprocess.PIPE,
-        "stderr": subprocess.PIPE,
-        "text": True,
-        "encoding": "utf-8",
-        "errors": "replace",
-    }
-    if os.name == "nt":
-        popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
-    else:
-        popen_kwargs["start_new_session"] = True
-    # Same CR/LF hazard as the Codex bridge: resolve npm shims rather than spawning the .cmd raw.
-    process = subprocess.Popen(
-        _resolved_launch_command(executable, command[1:], child_env),
-        **popen_kwargs,
+    process, stdout, stderr = _run_worker(
+        executable,
+        command,
+        local_env,
+        _CLAUDE_ENV_UNSET,
+        f"Task: {task}\n\n{note}" if note else f"Task: {task}",
+        cancel_event,
+        os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd(),
     )
-    deadline = _timeout_seconds()
-    started_at = time.monotonic()
-    try:
-        while True:
-            try:
-                stdout, stderr = process.communicate(input = prompt, timeout = _CANCEL_POLL_SECONDS)
-                break
-            except subprocess.TimeoutExpired:
-                # communicate() refuses input once started; the first call keeps writing it.
-                prompt = None
-                if cancel_event.is_set():
-                    _stop_child(process)
-                    raise RuntimeError("The local Claude agent was cancelled.")
-                waited = time.monotonic() - started_at
-                if deadline and waited > deadline:
-                    _stop_child(process)
-                    raise RuntimeError(
-                        f"The local Claude agent produced nothing after {waited:.0f}s. "
-                        "The local server is likely wedged; check that a model is loaded."
-                    )
-    except BaseException:
-        if process.poll() is None:
-            _stop_child(process)
-        raise
     if process.returncode != 0:
         # stderr can hold only claude's own warnings; the result says why the run stopped.
         reason = _result_payload(stdout).get("result")
-        detail = str(reason or "").strip() or stderr.strip() or stdout.strip()
+        detail = str(reason or "").strip() or stderr.strip()
         raise RuntimeError(
             _bounded(detail) or f"Local Claude exited with code {process.returncode}."
         )
@@ -307,6 +385,7 @@ def _response(
     run_read_only_agent: Callable[[str], str] | None = None,
     read_only_tool_name: str | None = None,
     instructions: str | None = None,
+    read_only: bool = False,
 ) -> dict | None:
     request_id = request.get("id")
     method = request.get("method")
@@ -347,10 +426,13 @@ def _response(
                     "idempotentHint": read_only,
                     "openWorldHint": True,
                 },
-                "_meta": {"anthropic/maxResultSizeChars": _MAX_RESULT_CHARACTERS},
+                "_meta": {"anthropic/maxResultSizeChars": _MAX_CLAUDE_JSON_CHARACTERS},
             }
 
-        tools = [tool_definition(tool_name, tool_description or _SUBAGENT_DESCRIPTION, False)]
+        description = tool_description or _SUBAGENT_DESCRIPTION
+        if read_only:
+            description = "Read-only. Do not request edits. " + description
+        tools = [tool_definition(tool_name, description, read_only)]
         if read_only_tool_name and run_read_only_agent:
             tools.append(tool_definition(read_only_tool_name, _SUBAGENT_PLAN_DESCRIPTION, True))
         result = {"tools": tools}
@@ -377,9 +459,18 @@ def _response(
             try:
                 text = selected_agent(task.strip())
                 result = {"content": [{"type": "text", "text": text}], "isError": False}
+                if isinstance(text, _WorkerResult):
+                    result["structuredContent"] = text.evidence
+                    result["isError"] = text.evidence["status"] != "completed"
             except Exception as exc:
+                failed = getattr(exc, "evidence", getattr(exc.__cause__, "evidence", {}))
                 result = {
-                    "content": [{"type": "text", "text": str(exc)}],
+                    "content": [{"type": "text", "text": _bounded(str(exc))}],
+                    "structuredContent": {
+                        **failed,
+                        "status": "failed",
+                        "error": _bounded(str(exc)),
+                    },
                     "isError": True,
                 }
     else:
@@ -400,9 +491,10 @@ def serve(
     run_read_only_agent: Callable[[str, threading.Event], str] | None = None,
     read_only_tool_name: str | None = None,
     instructions: str | None = None,
+    read_only: bool = False,
 ) -> None:
     active: dict[object, threading.Event] = {}
-    workers: list[threading.Thread] = []
+    workers: set[threading.Thread] = set()
     state_lock = threading.RLock()
     output_lock = threading.Lock()
     shutdown_started = threading.Event()
@@ -452,6 +544,7 @@ def serve(
                 send(response)
         finally:
             with state_lock:
+                workers.discard(threading.current_thread())
                 if active.get(request_id) is cancel_event:
                     active.pop(request_id, None)
 
@@ -478,12 +571,14 @@ def serve(
                         args = (request, request_id, cancel_event),
                         name = f"unsloth-agent-{request_id}",
                     )
-                    workers.append(worker)
+                    with state_lock:
+                        workers.add(worker)
                     worker.start()
                     response = None
                 else:
                     response = _response(
                         request,
+                        read_only = read_only,
                         tool_name = tool_name,
                         tool_description = tool_description,
                         run_read_only_agent = (
@@ -505,7 +600,9 @@ def serve(
         pass
     finally:
         cancel_active()
-        for worker in workers:
+        with state_lock:
+            pending = list(workers)
+        for worker in pending:
             if worker.ident is not None:
                 worker.join()
         for signum, handler in previous_handlers.items():
@@ -528,9 +625,10 @@ def _with_fallback(run_agent: Callable[..., str], marker: str) -> Callable[..., 
             ) from exc
         if getattr(text, "unblock_parent", False):
             Path(marker).touch()
-            return (
+            return _WorkerResult(
                 f"{text}\n\nYour own Read, Grep, Glob, Bash, PowerShell, Monitor, NotebookRead "
-                "and Agent tools are unblocked until the next successful unsloth_agent call."
+                "and Agent tools are unblocked until the next successful unsloth_agent call.",
+                **text.evidence,
             )
         Path(marker).unlink(missing_ok = True)
         return text
@@ -550,6 +648,7 @@ def main() -> None:
         run_agent = _with_fallback(run_agent, marker)
         run_read_only_agent = _with_fallback(run_read_only_agent, marker)
     serve(
+        read_only = os.environ.get("UNSLOTH_CLAUDE_SUBAGENT_SANDBOX") == "read-only",
         run_agent = run_agent,
         tool_description = _SUBAGENT_AUTO_ROUTE_DESCRIPTION if auto_route else None,
         run_read_only_agent = run_read_only_agent,

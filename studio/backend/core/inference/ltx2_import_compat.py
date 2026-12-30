@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Binds an inert Gemma4UnifiedForConditionalGeneration placeholder only while LTX-2 diffusers
-modules import, then removes it; for transformers below 5.10."""
-
 from __future__ import annotations
 
 import importlib
@@ -26,7 +23,6 @@ _done = False
 
 
 def is_ltx2_pipeline_class(name: Optional[str]) -> bool:
-    """Whether ``name`` is a diffusers class that lives in the LTX-2 pipeline package."""
     return isinstance(name, str) and name.startswith("LTX2") and name.endswith("Pipeline")
 
 
@@ -55,7 +51,6 @@ def _make_placeholder(name: str, min_version: str) -> type:
 
 
 def _transformers_has(transformers: Any, name: str) -> bool:
-    # Lazy getattr imports the real module; a name that fails to import counts as missing, as diffusers would see it.
     try:
         value = getattr(transformers, name)
     except Exception:  # noqa: BLE001 -- AttributeError on an old release, RuntimeError on a broken lazy import
@@ -64,7 +59,6 @@ def _transformers_has(transformers: Any, name: str) -> bool:
 
 
 def _modules_naming(package: Any, names: list[str]) -> list[str]:
-    """Submodules of ``package`` whose source mentions any of ``names``, in a stable order."""
     found = []
     for info in sorted(pkgutil.iter_modules(package.__path__), key = lambda i: i.name):
         full = f"{package.__name__}.{info.name}"
@@ -83,7 +77,6 @@ def _modules_naming(package: Any, names: list[str]) -> list[str]:
 
 
 def ensure_ltx2_pipelines_importable(logger: Any = None) -> bool:
-    """Idempotent, never raises. False = could not help; the caller's own import then reports the real error."""
     global _done
     if _done:
         return True
@@ -103,7 +96,7 @@ def ensure_ltx2_pipelines_importable(logger: Any = None) -> bool:
             _done = True
             return True
         try:
-            # First processing_utils import replaces the transformers entry in sys.modules and drops names bound on the old object: settle the swap first.
+            # The first processing_utils import replaces sys.modules["transformers"] and drops bound names; do it first.
             importlib.import_module("transformers.processing_utils")
         except Exception:  # noqa: BLE001 -- the pipeline import below reports whatever this was
             pass
@@ -136,11 +129,10 @@ def ensure_ltx2_pipelines_importable(logger: Any = None) -> bool:
 
         failed: list[tuple[str, str]] = []
         try:
-            # DIFFUSERS_SLOW_IMPORT makes the package import load the pipeline modules eagerly.
             error = _import(_LTX2_PACKAGE)
             package = sys.modules.get(_LTX2_PACKAGE)
             if error is not None or package is None:
-                return False  # no diffusers, or one without LTX-2: nothing to shim
+                return False
             targets = [m for m in _modules_naming(package, missing) if m not in sys.modules]
             for module_name in targets:
                 error = _import(module_name)

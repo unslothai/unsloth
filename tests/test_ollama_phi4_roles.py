@@ -15,7 +15,6 @@ OLLAMA_TEMPLATES = runpy.run_path(MAPPERS_PATH)["OLLAMA_TEMPLATES"]
 
 def test_phi4_roles_are_plain_text():
     body = re.search(r'TEMPLATE """(.*?)"""', OLLAMA_TEMPLATES["phi-4"], re.S).group(1)
-    # Phi-4's vocab has no <|user|>-style role tokens; they would tokenize as plain text.
     for role in ("system", "user", "assistant"):
         assert f"<|{role}|>" not in body
         assert f"<|im_start|>{role}<|im_sep|>" in body

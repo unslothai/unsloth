@@ -402,6 +402,8 @@ def test_a_missing_llama_server_fails_before_the_cached_copy_is_returned(monkeyp
     )
     with pytest.raises(llama_cpp.LlamaServerNotFoundError):
         _load(gguf_variant = VARIANT, owner_session = True)
+    config, _ = _load(gguf_variant = VARIANT, owner_session = True, require_llama_server = False)
+    assert config.gguf_cache_repo == REPO and Path(config.gguf_file).name == GGUF
 
 
 @pytest.mark.parametrize("listed", ["root_first", "subdir_first"])

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Any site can send a signed-in tab to /audio?model=<repo> (or /images, /video). A model that arrived
-// with the document itself waits for a click; an in-app pick still loads at once.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { register } from "node:module";
@@ -33,7 +31,7 @@ test("a pick handed over inside the app loads as before", () => {
   assert.equal(arrival.modelLinkedFromOutside("unsloth/csm-1b"), false);
   openedAt("http://127.0.0.1:8888/images");
   assert.equal(arrival.modelLinkedFromOutside("black-forest-labs/FLUX.1-dev"), false);
-  // A Hub page opened with ?model= hands the same model to the media page with Run.
+  // A Hub page with ?model= hands the model on to the media page.
   openedAt("http://127.0.0.1:8888/hub?model=unsloth%2Fcsm-1b", "http://127.0.0.1:8888/audio?model=unsloth%2Fcsm-1b");
   assert.equal(arrival.modelLinkedFromOutside("unsloth/csm-1b"), false);
 });
@@ -65,8 +63,6 @@ test("Audio, Images and Video ask before a linked model downloads or loads", () 
 });
 
 test("a confirmed linked model replaces the stripped entry instead of stacking one", () => {
-  // The page first replaces the linked URL with one that loads nothing; the confirmed pick puts the link
-  // back in that same entry, so Back does not land on the stripped copy of the page.
   for (const file of [
     "features/audio/hooks/use-audio-handoff.ts",
     "features/images/images-page.tsx",

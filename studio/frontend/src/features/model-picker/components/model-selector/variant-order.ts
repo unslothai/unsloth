@@ -6,7 +6,10 @@ import {
   type GgufVariantSizes,
   classifyVariantFitOnCard,
 } from "../../../../lib/gguf-fit.ts";
-import { recommendedQuantForDevice } from "./model-catalog.ts";
+import {
+  hostImageQuantPick,
+  recommendedQuantForDevice,
+} from "./model-catalog.ts";
 import {
   type GgufVariantPresentationGroup,
   groupGgufVariantsForPicker,
@@ -28,17 +31,33 @@ export function recommendedQuantByGroup<T extends OrderableVariant>(
     anyBudget,
     budgetKnown,
     cardGb,
+    hostQuantLadder = false,
+    vulkanCardGb,
+    largestGb,
+    ladderFitOf = fitOf,
+    repoId = null,
+    tablesStream = false,
   }: {
     fitOf: (sizeBytes: number) => GgufFitClass;
     anyBudget: boolean;
     budgetKnown: boolean;
     cardGb: number;
+    /** CPU-only or Mac image GGUFs start from the accuracy-first ladder. */
+    hostQuantLadder?: boolean;
+    vulkanCardGb?: number;
+    largestGb?: number;
+    ladderFitOf?: (sizeBytes: number) => GgufFitClass;
+    repoId?: string | null;
+    tablesStream?: boolean;
   },
 ): Map<string, string> {
   const preferredByGroup = preferredGgufVariantByGroup(groups, defaultVariant);
   const recommended = new Map<string, string>();
   for (const group of groups) {
-    const preferred = preferredByGroup.get(group.key) ?? null;
+    if (largestGb !== undefined && group.variants.every((v) => classifyVariantFitOnCard(fitOf, v, cardGb) === "oom")) continue;
+    const ladderPick =
+      hostQuantLadder && anyBudget ? hostImageQuantPick(group.variants, ladderFitOf, repoId, vulkanCardGb, largestGb) : null;
+    const preferred = ladderPick ?? preferredByGroup.get(group.key) ?? null;
     const pick =
       !anyBudget && !budgetKnown
         ? preferred
@@ -47,6 +66,7 @@ export function recommendedQuantByGroup<T extends OrderableVariant>(
             fitOf,
             preferred,
             cardGb,
+            tablesStream,
           ) ?? preferred);
     if (pick) {
       recommended.set(group.key, pick.quant);
@@ -55,7 +75,7 @@ export function recommendedQuantByGroup<T extends OrderableVariant>(
   return recommended;
 }
 
-/** Downloaded first, then fits / tight / OOM; recommended leads its tier; fits largest first, else smallest. */
+/** Downloaded first, then by fit; recommended leads its tier; fits largest first, else smallest. */
 export function orderGgufVariantsForPicker<T extends OrderableVariant>(
   groups: readonly GgufVariantPresentationGroup<T>[],
   fitOfVariant: (variant: T) => GgufFitClass,
@@ -98,6 +118,12 @@ export function pickerOrderedGgufVariants<T extends OrderableVariant>(
     anyBudget: boolean;
     budgetKnown: boolean;
     cardGb: number;
+    hostQuantLadder?: boolean;
+    vulkanCardGb?: number;
+    largestGb?: number;
+    ladderFitOf?: (sizeBytes: number) => GgufFitClass;
+    repoId?: string | null;
+    tablesStream?: boolean;
   },
 ): { ordered: T[]; recommended: ReadonlySet<string> } {
   const groups = groupGgufVariantsForPicker(variants);

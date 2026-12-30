@@ -1,16 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A load refused because "Keep multiple models loaded" is set to Always: the model it would
-// have to unload stays, so this one does not load. Chat, Images and Video all surface it, so it
-// lives here rather than beside the image memory refusal.
-
 import { readFastApiError } from "@/lib/format-fastapi-error";
 
-/** The same header as MEMORY_REFUSAL_HEADER; the two refusals are told apart by its value. */
 export const REFUSAL_HEADER = "x-unsloth-refusal";
 export const MULTI_MODEL_REFUSAL_KIND = "multi-model-always";
-/** Mirrors gpu_arbiter.MULTI_MODEL_REFUSAL_MARKERS: the owner copy, then the managed copy. */
+/** Mirrors gpu_arbiter.MULTI_MODEL_REFUSAL_MARKERS. */
 export const MULTI_MODEL_REFUSAL_MARKERS = [
   "is set to Always",
   "is set to keep loaded",
@@ -19,7 +14,6 @@ export const MULTI_MODEL_REFUSAL_TITLE = "Model not loaded";
 
 type HeaderBag = Headers | Record<string, string> | null | undefined;
 
-/** A failed load POST that keeps what the toast needs: the status and the refusal headers. */
 export class LoadRequestError extends Error {
   status: number;
   headers: Record<string, string>;
@@ -36,7 +30,6 @@ export class LoadRequestError extends Error {
   }
 }
 
-/** The thrown message is exactly readFastApiError's, so a load that was not refused reads as before. */
 export async function loadRequestError(
   response: Response,
 ): Promise<LoadRequestError> {
@@ -57,7 +50,14 @@ export async function parseLoadJson<T>(response: Response): Promise<T> {
   return (await response.json()) as T;
 }
 
-/** The refusal headers a failure carries, when it carries any. */
+export function isLoadCancelled(failure: unknown): boolean {
+  return (
+    failure instanceof LoadRequestError &&
+    failure.status === 409 &&
+    /^(Diffusion|Video) load was cancelled\.$/.test(failure.message)
+  );
+}
+
 export function refusalHeadersOf(failure: unknown): HeaderBag {
   if (!failure || typeof failure !== "object") return undefined;
   const headers = (failure as { headers?: unknown }).headers;
@@ -83,11 +83,7 @@ function refusalHeaderValue(headers: HeaderBag): string | null {
   return null;
 }
 
-/**
- * The header decides when it is there: response headers, or the plain dict a padded body
- * carries in `_deferred_error.headers`. Without one, the backend's wording does. The status is
- * accepted but never required, since a padded body answers 200.
- */
+/** The status is never checked, since a padded body answers 200. */
 export function isMultiModelRefusal(
   _status: number | null | undefined,
   headers: HeaderBag,

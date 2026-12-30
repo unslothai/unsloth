@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""CPU pipeline step must arm zoo's chunked CE itself: the schedule never calls compute_loss."""
-
 import pytest
 import torch
 
@@ -116,7 +114,6 @@ def test_pp_step_disarms_when_the_stage_raises(plain_helpers):
 def test_pp_step_leaves_chunked_ce_off_where_compute_loss_would(
     plain_helpers, zoo_wrapped, loss_type
 ):
-    # Unwrapped compute_loss or non-nll loss keeps the model's own forward, as zoo does.
     peft, inner = _models()
     stage = _Stage(inner)
     _step(_trainer(peft, stage, zoo_wrapped = zoo_wrapped, loss_type = loss_type), peft)

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FSDP2 merged_4bit with PEFT `lora_bias = True` on a biased 4-bit layer: PEFT's bnb merge adds
-lora_B's bias into the base bias, so the offload filter must keep that base bias on the GPU too."""
+"""PEFT's merge adds lora_B's bias to the base bias: keep it on GPU."""
 
 import importlib.util
 import json

@@ -17,7 +17,6 @@ import type {
 } from "../execution-types";
 import {
   DATASET_PAGE_SIZE,
-  delay,
   mapJobStatus,
   normalizeAnalysis,
   normalizeDatasetRows,
@@ -89,7 +88,25 @@ function normalizeCompletedProgress(input: {
   return { progress, columnProgress };
 }
 
-export async function trackRecipeExecution({
+// One tracker per job, even if its recipe is reopened.
+const trackedJobs = new Map<string, Promise<TrackRecipeExecutionResult>>();
+
+export function trackRecipeExecution(
+  params: TrackRecipeExecutionParams,
+): Promise<TrackRecipeExecutionResult> {
+  const { jobId } = params;
+  const running = trackedJobs.get(jobId);
+  if (running) {
+    return running;
+  }
+  const tracked = followRecipeJob(params).finally(() => {
+    trackedJobs.delete(jobId);
+  });
+  trackedJobs.set(jobId, tracked);
+  return tracked;
+}
+
+async function followRecipeJob({
   label,
   kind,
   rows,
@@ -105,6 +122,17 @@ export async function trackRecipeExecution({
   let completedEventPayload: Record<string, unknown> | null = null;
   let latestExecution: RecipeExecutionRecord = initialExecution;
   let lastDatasetPollAt = 0;
+  let wakePollSleep: (() => void) | null = null;
+  const sleepUntilNextPoll = (ms: number): Promise<void> =>
+    new Promise((resolve) => {
+      const finish = () => {
+        window.clearTimeout(timer);
+        wakePollSleep = null;
+        resolve();
+      };
+      const timer = window.setTimeout(finish, ms);
+      wakePollSleep = finish;
+    });
 
   const eventsAbortController = new AbortController();
   void streamRecipeJobEvents({
@@ -157,9 +185,11 @@ export async function trackRecipeExecution({
             typeof event.payload.artifact_path === "string"
               ? event.payload.artifact_path
               : latestExecution.artifact_path,
-          error: null,
+          error:
+            typeof event.payload.error === "string" ? event.payload.error : null,
         };
         onUpsert(latestExecution);
+        wakePollSleep?.();
         return;
       }
 
@@ -176,6 +206,7 @@ export async function trackRecipeExecution({
               : (latestExecution.error ?? `${label} failed.`),
         };
         onUpsert(latestExecution);
+        wakePollSleep?.();
         return;
       }
 
@@ -198,6 +229,7 @@ export async function trackRecipeExecution({
           error: latestExecution.error ?? "Run cancelled.",
         };
         onUpsert(latestExecution);
+        wakePollSleep?.();
         return;
       }
 
@@ -239,7 +271,12 @@ export async function trackRecipeExecution({
           if (dataset.length > 0 || datasetTotal > 0) {
             latestExecution = {
               ...latestExecution,
-              dataset,
+              // The same rows keep their reference, or the open table is rebuilt at every poll.
+              dataset:
+                JSON.stringify(dataset) ===
+                JSON.stringify(latestExecution.dataset)
+                  ? latestExecution.dataset
+                  : dataset,
               datasetTotal,
               datasetPage,
               datasetPageSize,
@@ -251,7 +288,7 @@ export async function trackRecipeExecution({
         }
       }
       if (!done) {
-        await delay(1200);
+        await sleepUntilNextPoll(1200);
       }
     }
   } catch (error) {
@@ -273,19 +310,15 @@ export async function trackRecipeExecution({
   }
 
   if (lastStatus === "completed") {
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      try {
-        const finalStatus = await getRecipeJobStatus(jobId);
-        latestExecution = applyExecutionStatusSnapshot(
-          latestExecution,
-          finalStatus,
-        );
-      } catch {
-        break;
-      }
-      if (attempt < 2) {
-        await delay(250);
-      }
+    // One read is final: usage precedes job.completed on one queue, applied under the lock this read takes.
+    try {
+      const finalStatus = await getRecipeJobStatus(jobId);
+      latestExecution = applyExecutionStatusSnapshot(
+        latestExecution,
+        finalStatus,
+      );
+    } catch {
+      // The event and the results below are enough.
     }
 
     const completedPayload = completedEventPayload as Record<

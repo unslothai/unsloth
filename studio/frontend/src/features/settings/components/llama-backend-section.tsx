@@ -12,10 +12,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { formatBytes } from "@/features/hub";
-import {
-  FolderBrowser,
-  invalidateLlamaFlagCatalog,
-} from "@/features/model-picker";
+import { FolderBrowser } from "@/features/model-picker";
+import { afterLlamaFolderChanged } from "@/hooks/use-llama-update-check";
 import { type TranslationKey, useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { useEffect, useState } from "react";
@@ -330,8 +328,7 @@ export function LlamaBackendSection() {
           <Button
             size="sm"
             onClick={apply}
-            // Same blockers as the Select: an env pin can leave the row dirty while the server
-            // would refuse it.
+            // An env pin can leave the row dirty while the server would refuse to apply it.
             disabled={!dirty || !status?.supported || envLocked}
             data-testid="llama-backend-apply"
           >
@@ -344,7 +341,7 @@ export function LlamaBackendSection() {
 
       <LlamaCppPathRow
         onChanged={() => {
-          invalidateLlamaFlagCatalog();
+          afterLlamaFolderChanged();
           void refresh(true);
         }}
       />

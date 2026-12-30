@@ -68,6 +68,7 @@ type UseRecipeEditorGraphArgs = {
   addSamplerNode: (type: SamplerType, position?: XYPosition, openDialog?: boolean) => void;
   addSeedNode: (type: SeedBlockType, position?: XYPosition, openDialog?: boolean) => void;
   addLlmNode: (type: LlmType, position?: XYPosition, openDialog?: boolean) => void;
+  addImageNode: (position?: XYPosition, openDialog?: boolean) => void;
   addModelProviderNode: (position?: XYPosition, openDialog?: boolean) => void;
   addModelConfigNode: (position?: XYPosition, openDialog?: boolean) => void;
   addToolProfileNode: (position?: XYPosition, openDialog?: boolean) => void;
@@ -91,7 +92,7 @@ type UseRecipeEditorGraphResult = {
   handleDrop: (event: ReactDragEvent<HTMLDivElement>) => void;
   handleAddSamplerFromSheet: (type: SamplerType) => void;
   handleAddSeedFromSheet: (type: SeedBlockType) => void;
-  handleAddLlmFromSheet: (type: LlmType) => void;
+  handleAddLlmFromSheet: (type: LlmType | "image") => void;
   handleAddModelProviderFromSheet: () => void;
   handleAddModelConfigFromSheet: () => void;
   handleAddToolProfileFromSheet: () => void;
@@ -116,6 +117,7 @@ export function useRecipeEditorGraph({
   addSamplerNode,
   addSeedNode,
   addLlmNode,
+  addImageNode,
   addModelProviderNode,
   addModelConfigNode,
   addToolProfileNode,
@@ -123,7 +125,12 @@ export function useRecipeEditorGraph({
   addValidatorNode,
   addMarkdownNoteNode,
 }: UseRecipeEditorGraphArgs): UseRecipeEditorGraphResult {
-  const baseNodeIds = useMemo(() => new Set(nodes.map((node) => node.id)), [nodes]);
+  // A drag replaces the nodes but not their ids: the change handler stays the same.
+  const nodeIdList = JSON.stringify(nodes.map((node) => node.id));
+  const baseNodeIds = useMemo(
+    () => new Set(JSON.parse(nodeIdList) as string[]),
+    [nodeIdList],
+  );
   const baseEdgeIds = useMemo(() => new Set(edges.map((edge) => edge.id)), [edges]);
 
   const handleNodeClick = useCallback(
@@ -241,10 +248,15 @@ export function useRecipeEditorGraph({
         addToolProfileNode(position, false);
         return;
       }
+      if (payload.type === "image") {
+        addImageNode(position, false);
+        return;
+      }
       addLlmNode(payload.type as LlmType, position, false);
     },
     [
       addExpressionNode,
+      addImageNode,
       addLlmNode,
       addMarkdownNoteNode,
       addModelConfigNode,
@@ -283,10 +295,14 @@ export function useRecipeEditorGraph({
   );
 
   const handleAddLlmFromSheet = useCallback(
-    (type: LlmType) => {
+    (type: LlmType | "image") => {
+      if (type === "image") {
+        addImageNode(getViewportCenterPosition());
+        return;
+      }
       addLlmNode(type, getViewportCenterPosition());
     },
-    [addLlmNode, getViewportCenterPosition],
+    [addImageNode, addLlmNode, getViewportCenterPosition],
   );
 
   const handleAddModelProviderFromSheet = useCallback(() => {

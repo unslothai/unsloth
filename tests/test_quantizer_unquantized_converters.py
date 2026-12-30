@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A model converter over a tensor a pre-quantized checkpoint keeps in 16 bit must still load it."""
-
 import inspect
 
 import pytest
@@ -42,7 +40,7 @@ def _quantizer(preset, fmt):
     )
     quantizer = CompressedTensorsHfQuantizer(config)
     quantizer.pre_quantized = True
-    # Set during validate_environment in a real load; the packed formats here never take the FP8 kernel path.
+    # validate_environment sets this in a real load.
     if not hasattr(quantizer, "use_fp8_kernel"):
         quantizer.use_fp8_kernel = False
     return quantizer
@@ -57,7 +55,7 @@ def _sources(converters):
 
 
 def _call_update(method, quantizer, converters):
-    # transformers 5.21+ passes the model; 5.18 - 5.20 call update_weight_conversions(weight_conversions).
+    # transformers 5.21+ passes the model; 5.18 - 5.20 do not.
     if "model" in inspect.signature(method).parameters:
         return method(quantizer, converters, _Model())
     return method(quantizer, converters)
@@ -92,13 +90,11 @@ def test_the_unquantized_table_converter_survives_a_packed_checkpoint(preset, fm
     fixed = _call_update(HfQuantizer.update_weight_conversions, quantizer, [_table_converter()])
     sources = _sources(fixed)
     assert _loads_plain_shards(fixed), sources
-    # The rewritten copy stays, so a checkpoint that does quantize the shards still loads.
     assert any(s and s[0].startswith("ngram_embedding.shard_*.weight_") for s in sources), sources
     assert len(fixed) == len(stock) + 1
 
 
 def test_no_duplicate_when_the_serialized_names_keep_the_bare_name(stock_method):
-    # An FP8-style scheme serializes `weight` itself: the rewritten converter already loads plain shards.
     quantizer = _quantizer("MXFP8A16", "mxfp8-quantized")
     HfQuantizer.update_weight_conversions = stock_method
     stock = _call_update(stock_method, quantizer, [_table_converter()])
@@ -127,8 +123,6 @@ def _dequantize_op():
 
 @pytest.mark.parametrize("model_dtype", [torch.bfloat16, torch.float16, torch.float32])
 def test_the_dequantize_op_passes_unquantized_sources_through(model_dtype):
-    # transformers 5.23 hands the plain shards to the dequantize op, whose packed branch dropped them; they land in
-    # the parameter's dtype, as the rest of the load casts them.
     shards = [torch.randn(4, 4, dtype = torch.bfloat16) for _ in range(2)]
     out = _dequantize_op().convert(
         {SHARDS[0]: list(shards)},
@@ -159,8 +153,7 @@ def test_one_pattern_mixing_unquantized_and_packed_shards_is_refused():
 
 
 def test_an_unanchored_matcher_gets_an_anchored_converter_back(stock_method):
-    # transformers <= 5.20 searches source patterns unanchored: a restored `.weight` would also take a quantized
-    # tensor's `.weight_global_scale`. The restored copy is anchored instead.
+    # transformers <= 5.20 searches source patterns unanchored.
     import re
 
     class _SearchConverter(WeightConverter):
@@ -210,7 +203,7 @@ def test_the_cpu_route_installs_the_fix():
 
 
 def test_the_fix_keeps_the_stock_arity(stock_method):
-    # Development builds of transformers 5.18 call update_weight_conversions(weight_conversions) without the model.
+    # Development builds of transformers 5.18 call it without the model.
     calls = []
 
     def one_argument(self, weight_conversions):
@@ -250,8 +243,7 @@ def _expert_converter():
 def test_a_compressed_tensors_override_gets_the_replaced_converter_back_last(
     suffixes, restored, ct_override
 ):
-    # Earlier 5.x builds override update_weight_conversions on the compressed-tensors quantizer and rewrite every
-    # expert converter: packed formats to `weight_packed` only (bf16 experts were lost), FP8 keeping `weight$`.
+    # Earlier 5.x builds override this on the compressed-tensors quantizer.
     def port_style(self, weight_conversions):
         return [
             WeightConverter(
@@ -270,7 +262,6 @@ def test_a_compressed_tensors_override_gets_the_replaced_converter_back_last(
     )
     assert len(out) == 1 + restored
     if restored:
-        # The original, or on transformers <= 5.20 (unanchored matching) a copy anchored at the bare name.
         back = out[-1]
         assert [p.rstrip("$") for p in back._original_source_patterns] == list(
             original._original_source_patterns

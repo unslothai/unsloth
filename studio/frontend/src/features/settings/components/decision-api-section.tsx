@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -81,7 +82,7 @@ import {
 import { DecisionTryDialog } from "./decision-try-dialog";
 import { SettingsRow } from "./settings-row";
 import { UrlPill } from "./url-pill";
-import { PlayIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 
 const DOWNLOAD_SCOPE = "systemone";
 const DOCS_URL = "https://unsloth.ai/docs/models/decision-laya";
@@ -796,6 +797,30 @@ export function DecisionApiSection({
               </Select>
             </SettingsRow>
           )}
+
+          {isRemote && remote ? (
+            <SettingsRow
+              label={t("settings.apiKeys.decisionApi.connectionImages")}
+              description={t(
+                "settings.apiKeys.decisionApi.connectionImagesDescription",
+              )}
+            >
+              <Switch
+                checked={settings.inputModalities.includes("image")}
+                disabled={busy}
+                aria-label={t("settings.apiKeys.decisionApi.connectionImages")}
+                onCheckedChange={(on) =>
+                  void apply(
+                    {
+                      inputModalities: on ? ["text", "image"] : ["text"],
+                      expectedModel: settings.model,
+                    },
+                    false,
+                  )
+                }
+              />
+            </SettingsRow>
+          ) : null}
 
           {connections?.length === 0 && !settings.modelLocked ? (
             <p className="pb-3 text-xs text-muted-foreground">

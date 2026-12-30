@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A managed account's export load is authorized with whatever adapter_config.json the folder holds at
-check time. One written after the check (no base pinned) named another account's model, which the worker
-then loaded and merged. The worker must refuse an adapter config that appeared after the check."""
-
 import ast
 import inspect
 import json
@@ -21,7 +17,6 @@ def test_an_adapter_config_written_after_the_check_is_refused(tmp_path):
         json.dumps({"base_model_name_or_path": "/home/owner/outputs/run"})
     )
     assert export_mod._checkpoint_load_refusal(str(folder), None, adapter_free = True)
-    # The owner, and a check that already saw the adapter config, are unchanged.
     assert export_mod._checkpoint_load_refusal(str(folder), None) is None
 
 
@@ -41,8 +36,7 @@ def test_the_check_time_state_reaches_the_worker_load():
 
 
 def test_a_merged_decision_checkpoint_still_loads_when_no_adapter_was_seen(tmp_path, monkeypatch):
-    # Merged Clef / Laya runs carry their own weights and load no adapter base, so "no adapter at
-    # check time" is true for them and must not refuse them; an adapter-only Clef run still is.
+    # Merged Clef/Laya runs are not refused for an unseen adapter; adapter-only Clef still is.
     merged = tmp_path / "clef-merged"
     merged.mkdir()
     for name in ("joint_head.safetensors", "joint_head_config.json", "config.json"):

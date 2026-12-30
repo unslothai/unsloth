@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// "ask" is the system's own prompt and "block" refuses: the app never grants a page a device, so there is no "allow".
+// No "allow": the app never grants a page a device.
 
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
@@ -13,7 +13,7 @@ export type CaptureKind = "camera" | "microphone";
 export type CaptureSiteRule = Record<CaptureKind, CaptureRule>;
 export type CaptureRules = CaptureSiteRule & { sites: Record<string, CaptureSiteRule> };
 
-// Mirror browser_webview.rs, which refuses the whole set past either.
+// Mirrors browser_webview.rs limits.
 export const MAX_CAPTURE_SITES = 500;
 const MAX_ORIGIN_LENGTH = 300;
 
@@ -64,7 +64,7 @@ syncAcrossWindows(useCaptureSitesStore);
 
 const ruleOf = (value: unknown): CaptureRule => (value === "block" ? "block" : "ask");
 
-/** Cleaned, not trusted: one bad stored entry would make the app refuse the whole set. */
+/** One bad stored entry would make the app refuse the whole set. */
 export function captureRules(state: CaptureRules): CaptureRules {
   const sites: Record<string, CaptureSiteRule> = {};
   for (const [site, rule] of Object.entries(state.sites ?? {}).slice(0, MAX_CAPTURE_SITES)) {

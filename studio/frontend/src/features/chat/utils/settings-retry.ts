@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// /api/chat/settings is extra="forbid" and rejects the whole body on one bad field, so a
-// permanently rejected value must be dropped, not requeued forever.
+// /api/chat/settings forbids extras: drop a rejected field, never requeue.
 
 export class ChatSettingsRequestError extends Error {
   readonly status: number;
@@ -23,7 +22,6 @@ export function isAbortOrTimeout(error: unknown): boolean {
   );
 }
 
-/** A body that broke off mid-read (TypeError) is a transport failure; invalid JSON (SyntaxError) is not. */
 export function asBodyTransportFailure(error: unknown): unknown {
   if (!(error instanceof TypeError)) return error;
   return Object.assign(
@@ -34,7 +32,6 @@ export function asBodyTransportFailure(error: unknown): unknown {
   );
 }
 
-/** 4xx is terminal except 408 and 429; network errors, 5xx and timeouts are transient. */
 export function isTerminalSettingsRejection(error: unknown): boolean {
   if (!(error instanceof ChatSettingsRequestError)) return false;
   const { status } = error;
@@ -42,7 +39,7 @@ export function isTerminalSettingsRejection(error: unknown): boolean {
   return status >= 400 && status < 500;
 }
 
-/** A 401 may be a transient token-refresh failure; sign-out discards the pin queue itself. */
+/** A 401 may be a transient token-refresh failure. */
 export function isRetryablePinError(error: unknown): boolean {
   return (
     !isTerminalSettingsRejection(error) ||
@@ -50,7 +47,6 @@ export function isRetryablePinError(error: unknown): boolean {
   );
 }
 
-/** Top-level fields from FastAPI detail[].loc[0]; empty means drop the whole patch. */
 export function rejectedSettingKeys(detail: unknown): string[] {
   if (!Array.isArray(detail)) return [];
   const keys = new Set<string>();
@@ -64,7 +60,6 @@ export function rejectedSettingKeys(detail: unknown): string[] {
   return [...keys];
 }
 
-/** On terminal rejection drop the named fields; `progressed` bounds the retry loop. */
 export function retryablePatchAfterFailure<T extends object>(
   patch: T,
   error: unknown,
@@ -87,13 +82,4 @@ export function retryablePatchAfterFailure<T extends object>(
     dropped: rejected,
     progressed: Object.keys(kept).length > 0,
   };
-}
-
-// Fetch caps total in-flight keepalive bodies at 64 KiB; larger patches go without keepalive.
-const KEEPALIVE_BODY_BUDGET_BYTES = 60 * 1024;
-
-export function isUnderKeepaliveBudget(body: string): boolean {
-  // JSON is at least one byte per UTF-16 unit, so short bodies skip encoding.
-  if (body.length <= KEEPALIVE_BODY_BUDGET_BYTES / 3) return true;
-  return new TextEncoder().encode(body).byteLength <= KEEPALIVE_BODY_BUDGET_BYTES;
 }

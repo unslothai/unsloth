@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Inkling 2 under the parallel axes: tensor parallel with a tp size that does not divide the attention head
-counts, and pipeline parallel composed with tensor / data parallel, are refused from the config (before any
-weight loads) and by the capability table, with the reason and the alternatives; DDP / FSDP2 / tensor parallel /
-pipeline parallel alone stay allowed."""
 
 import ast
 import importlib.util
@@ -29,7 +25,7 @@ def _inkling2(monkeypatch):
 
 
 def _capabilities(monkeypatch):
-    # By path, as a submodule of a bare `unsloth` namespace (importing unsloth itself needs a GPU).
+    # Loaded by path under a bare `unsloth` namespace: importing unsloth needs a GPU.
     if "unsloth" not in sys.modules:
         pkg = types.ModuleType("unsloth")
         pkg.__path__ = [str(_ROOT / "unsloth")]
@@ -69,7 +65,7 @@ def test_pp_x_tp_refused_from_the_config(monkeypatch, model_type, env, words):
         'device_map = "balanced"',
     ]:
         assert word in message, (word, message)
-    # Known only by model type (an adapter load resolves the base's types, not its config).
+    # An adapter load resolves the base's model types, not its config.
     with pytest.raises(NotImplementedError):
         ink.raise_if_inkling2_parallel_unsupported(None, [model_type])
 
@@ -117,15 +113,11 @@ def test_data_parallel_and_other_models_pass(monkeypatch):
     ink = _inkling2(monkeypatch)
     for key in ("UNSLOTH_TP_SIZE", "UNSLOTH_PP_SIZE"):
         monkeypatch.delenv(key, raising = False)
-    ink.raise_if_inkling2_parallel_unsupported(
-        _config("inkling2_loop")
-    )  # DDP / FSDP2 / one process
+    ink.raise_if_inkling2_parallel_unsupported(_config("inkling2_loop"))
     monkeypatch.setenv("UNSLOTH_TP_SIZE", "1")
     monkeypatch.setenv("UNSLOTH_PP_SIZE", "1")
     ink.raise_if_inkling2_parallel_unsupported(_config("inkling2"))
-    monkeypatch.setenv(
-        "UNSLOTH_PP_SIZE", "2"
-    )  # pipeline parallel: models/inkling2.py Inkling2PipelineAdapter
+    monkeypatch.setenv("UNSLOTH_PP_SIZE", "2")
     ink.raise_if_inkling2_parallel_unsupported(_config("inkling2_loop"))
     monkeypatch.setenv("UNSLOTH_PP_SIZE", "1")
     monkeypatch.setenv("UNSLOTH_TP_SIZE", "2")
@@ -133,8 +125,6 @@ def test_data_parallel_and_other_models_pass(monkeypatch):
 
 
 def test_loader_refuses_in_the_inkling2_branch_before_loading():
-    """FastModel.from_pretrained's model-type branch for Inkling 2 calls the refusal (config time, before the
-    transformers load the tensor parallel sharded loader wraps)."""
     tree = ast.parse((_ROOT / "unsloth" / "models" / "loader.py").read_text(encoding = "utf-8"))
     found = False
     for node in ast.walk(tree):
@@ -160,7 +150,6 @@ def test_capability_table_inkling2_rules(monkeypatch, family):
         with pytest.raises(Exception) as info:
             cap.check(cap.Query(family = family, moe = True, expert_lora = True, **layout))
         assert "Inkling 2" in str(info.value) and "fsdp=1" in str(info.value)
-    # pipeline parallel alone has its cell (tests/test_pp_inkling2_gloo.py)
     for schedule in ("gpipe", "1f1b"):
         for mode in ("lora", "qlora"):
             query = cap.Query(
@@ -176,7 +165,6 @@ def test_capability_table_inkling2_rules(monkeypatch, family):
             )
             cap.check(query)
             assert cap.cell_status(query)[0] == "supported", cap.cell_status(query)
-    # data parallel (DDP / FSDP2), tensor parallel and pipeline parallel alone are not refused by the rule
     for layout in (dict(dp = 2), dict(dp = 2, fsdp2 = True), dict(tp = 2), dict(pp = 2)):
         rules = [r for r in cap.RULES if r.applies(cap.Query(family = family, **layout))]
         assert not rules, [r.when for r in rules]

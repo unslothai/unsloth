@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Compiled W8A8 linear: gates, fallback, and bit-equality with the eager kernels."""
-
 from __future__ import annotations
 
 import sys
@@ -75,7 +73,6 @@ def test_no_inductor_runtime_or_rocm_keeps_eager(monkeypatch):
 
 @pytest.mark.parametrize("arch", ["gfx1151", "gfx1100", "gfx1103", "gfx1201"])
 def test_rdna3_and_rdna4_rocm_get_the_compiled_linear(monkeypatch, arch):
-    # gfx1151: compiled == eager bit for bit, 1.03-1.36x bf16; eager int8 is 0.93x bf16.
     import core.inference.diffusion_speed as sp
     import core.inference.rocm_bf16 as rb
 
@@ -304,7 +301,7 @@ def test_fused_maths_tracks_the_eager_kernels(rot, bias):
 
 
 def _require_the_compiled_linear():
-    # has_real_cuda() is also true on ROCm, and a host may lack the inductor runtime: production stays eager there.
+    # has_real_cuda() is true on ROCm too, and a host may lack the inductor runtime.
     if nq._fused_w8a8() is None:
         pytest.skip(f"compiled linear off on this host: {nq.fused_w8a8_state()['failed']}")
 
@@ -313,6 +310,9 @@ def _require_the_compiled_linear():
 @pytest.mark.parametrize("rot", [256, 0])
 def test_cuda_compiled_linear_is_bit_identical_to_eager(monkeypatch, rot):
     _require_the_compiled_linear()
+    monkeypatch.setenv(
+        "UNSLOTH_NATIVE_INT8_EAGER", "0"
+    )  # these time the compiled rows, not the eager route
     torch.manual_seed(0)
     cls = nq.native_linear_class()
     layers = [
@@ -343,7 +343,10 @@ def test_cuda_compiled_linear_is_bit_identical_to_eager(monkeypatch, rot):
 @pytest.mark.parametrize("rot", [256, 0])
 def test_cuda_compiled_linear_peak_stays_at_or_below_eager(monkeypatch, rot):
     _require_the_compiled_linear()
-    # 8192 rows x 16384 outputs: eager takes four chunks, the old 4x budget one call (768 vs 576 MiB).
+    monkeypatch.setenv(
+        "UNSLOTH_NATIVE_INT8_EAGER", "0"
+    )  # these time the compiled rows, not the eager route
+    # Eager takes four chunks here; a 4x compiled chunk budget would take one call.
     torch.manual_seed(0)
     layer = nq.native_linear_class()(
         torch.nn.Linear(512, 16384).to("cuda", torch.bfloat16), "int8", act_int8 = True, rot_group = rot
@@ -389,7 +392,7 @@ def test_cuda_engagement_tests_skip_where_production_stays_eager(monkeypatch, te
 
 
 def test_chunked_output_keeps_the_compiled_dtype(monkeypatch):
-    # Under autocast the compiled function can return another dtype than the input; chunking must not recast it.
+    # Under autocast the compiled output dtype can differ from the input; chunking must not recast it.
     layer = _layer()
     monkeypatch.setattr(nq, "_INT_MM_FUSED_CHUNK_ELEMS", 512 * 40)
     nq._FUSED_STATE["fn"] = lambda x2, *_a: (x2[:, :128] * 2).to(torch.float16)
@@ -481,7 +484,10 @@ def test_factory_creates_every_state_key_before_the_first_trace(monkeypatch):
     not has_real_cuda() or torch.cuda.device_count() < 2, reason = "needs two CUDA / HIP devices"
 )
 def test_each_real_card_runs_the_compiled_linear_bit_identical_to_eager(monkeypatch):
-    # Mixed ROCm host: each card judged on its own arch; CUDA never refuses by arch.
+    monkeypatch.setenv(
+        "UNSLOTH_NATIVE_INT8_EAGER", "0"
+    )  # these time the compiled rows, not the eager route
+    # Each ROCm card is judged on its own arch; CUDA never refuses by arch.
     from core.inference.rocm_bf16 import is_rocm_torch
 
     torch._dynamo.reset()

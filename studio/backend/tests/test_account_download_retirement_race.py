@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pre-claim downloads have no registry entry for retirement to cancel, so they must not reach spawn."""
+"""Pre-claim downloads have no registry entry to cancel, so they must not reach spawn."""
 
 from __future__ import annotations
 
@@ -48,7 +48,6 @@ def isolated(monkeypatch, tmp_path):
 
 
 def _retire_while_blocked(blocked, release, start_request):
-    """Run *start_request* until it parks on *blocked*, retire ALICE, then let it finish."""
     result = {}
 
     def request_thread():
@@ -137,8 +136,7 @@ def test_dataset_download_cannot_launch_after_retirement_reported_success(monkey
 
 
 def test_dataset_retirement_cancels_a_job_claimed_but_not_yet_launched(monkeypatch):
-    """Ownership must be recorded with the claim: retirement scans the per-account registry, and an
-    unattributed job makes its cancel raise "Download not found" and abort the whole deletion."""
+    """Record ownership with the claim, or retirement's cancel raises and aborts the account deletion."""
     blocked, release, spawned = threading.Event(), threading.Event(), []
     monkeypatch.setattr(downloads, "retire_account_downloads", lambda: None)
     monkeypatch.setattr(dataset_downloads, "_registry", download_registry.DownloadRegistry())

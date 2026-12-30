@@ -308,6 +308,7 @@ def test_idempotent_load_neither_refuses_nor_cancels_running_chats(monkeypatch):
     from models.inference import LoadRequest
 
     inf_mod = _stub_load_route(monkeypatch, active_model_name = "org/A")
+    inf_mod.get_inference_backend().models["org/A"] = {"gguf_variant": "sr-48k/F16"}
 
     for force in (False, True):
         ev = threading.Event()
@@ -320,6 +321,7 @@ def test_idempotent_load_neither_refuses_nor_cancels_running_chats(monkeypatch):
                 )
             )
         assert response.status == "already_loaded"
+        assert response.gguf_variant == "sr-48k/F16"
         assert not ev.is_set()
 
 
@@ -610,8 +612,7 @@ def test_unload_finds_a_gguf_loaded_from_a_pinned_snapshot(monkeypatch):
 
 
 def test_stop_loading_cancels_an_in_flight_pinned_load(monkeypatch):
-    """Cancel sends the id the picker shows. A pinned row loads under a snapshot path, so a raw
-    compare let Stop loading report success while the multi minute load kept running."""
+    """Pinned loads use a snapshot path; a raw id compare misses them."""
     _route_gate()
     import asyncio
     from types import SimpleNamespace
@@ -644,8 +645,7 @@ def test_stop_loading_cancels_an_in_flight_pinned_load(monkeypatch):
 
 
 def test_unload_evicts_a_pinned_standard_model_under_its_registered_name(monkeypatch):
-    """The standard backend refuses a name it never loaded, so a pinned load has to be evicted
-    under the path it was registered with rather than the id the picker shows."""
+    """The standard backend refuses names it never loaded."""
     _route_gate()
     import asyncio
     from types import SimpleNamespace
@@ -980,6 +980,7 @@ def _install_responses_stream_mock(monkeypatch, chunks):
             _request_reasoning_kwargs = (
                 lambda enable_thinking = None, reasoning_effort = None, preserve_thinking = None: None
             ),
+            _window_thinking_budget = lambda *_args, **_kwargs: None,
         ),
     )
     return inf_mod
@@ -1407,6 +1408,47 @@ def test_legacy_generate_stream_is_visible_to_the_swap_gate(monkeypatch):
     assert seen["snapshot"][0]["model"] == "org/M"
     assert seen["cancelled"] == 1
     assert active_generations.count() == 0
+
+
+@pytest.mark.parametrize("llama_loaded", [True, False], ids = ["gguf_loaded", "nothing_loaded"])
+def test_legacy_generate_stream_without_an_orchestrator_model(monkeypatch, llama_loaded):
+    _route_gate()
+    import asyncio
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    import routes.inference as inf_mod
+    from models.inference import GenerateRequest
+
+    secret_path = "/home/somebody/models/private-model.gguf"
+    empty_backend = SimpleNamespace(active_model_name = None)
+    monkeypatch.setattr(inf_mod, "get_inference_backend", lambda: empty_backend)
+    monkeypatch.setattr(inf_mod, "_peek_inference_backend", lambda: empty_backend)
+    monkeypatch.setattr(inf_mod, "_resident_npu_model", lambda: None)
+    monkeypatch.setattr(
+        inf_mod,
+        "get_llama_cpp_backend",
+        lambda: SimpleNamespace(is_loaded = llama_loaded, model_identifier = secret_path),
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            inf_mod.generate_stream(
+                GenerateRequest(messages = [{"role": "user", "content": "hi"}]),
+                _NeverDisconnectedRequest(),
+                current_subject = "tester",
+            )
+        )
+
+    assert exc.value.status_code == 400
+    if llama_loaded:
+        assert "/v1/chat/completions" in exc.value.detail
+        assert secret_path not in exc.value.detail
+        assert not exc.value.headers
+    else:
+        assert "No model loaded" in exc.value.detail
+        assert exc.value.headers == inf_mod.problem_headers("not_loaded", kind = "llm")
 
 
 def _anthropic_stream_args(chunks):

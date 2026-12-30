@@ -11,6 +11,7 @@ import {
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const created: { engine: string; options: Record<string, unknown> }[] = [];
+const calls: string[] = [];
 let dictationEngine = "browser";
 
 function fakeAdapter(engine: string) {
@@ -22,7 +23,13 @@ function fakeAdapter(engine: string) {
       created.push({ engine, options });
     }
     listen() {
-      return { onSpeechEnd() {}, onEnd() {}, cancel() {} };
+      const id = created.length;
+      return {
+        onSpeechEnd() {},
+        onEnd() {},
+        cancel: () => calls.push(`cancel ${id}`),
+        resume: () => calls.push(`resume ${id}`),
+      };
     }
   };
 }
@@ -30,9 +37,10 @@ function fakeAdapter(engine: string) {
 const { StudioDictationAdapter } = loadWithStubs<{
   StudioDictationAdapter: new (options?: {
     chatId?: string | null;
+    unlinkHistory?: boolean;
     language?: string;
     detectLanguage?: boolean;
-  }) => { listen(): unknown };
+  }) => { listen(): { resume(): void } };
 }>(
   new URL(
     "../src/features/chat/adapters/studio-dictation-adapter.tsx",
@@ -56,7 +64,7 @@ const { StudioDictationAdapter } = loadWithStubs<{
     },
     "../stores/external-providers-store": {
       useExternalProvidersStore: {
-        getState: () => ({ connectionsEnabled: false, providers: [] }),
+        getState: () => ({ providers: [] }),
       },
     },
     "@/lib/audio-utils": { maxAudioFilesFor: () => 0 },
@@ -74,9 +82,9 @@ const { StudioDictationAdapter } = loadWithStubs<{
       sttEngineStatusFor: () => null,
       sttQuantDownloaded: () => false,
     },
+    "../voice/active-speech": { stopActiveSpeech() {} },
     "./pcm-recorder": { PcmRecorder: { isSupported: () => true } },
     "./studio-audio-clip-adapter": {
-      discardClipOnRelease() {},
       discardClipWhenModelChanges() {},
       listenForAudioClip() {},
     },
@@ -87,6 +95,18 @@ const { StudioDictationAdapter } = loadWithStubs<{
 );
 
 for (const engine of ["browser", "model"]) {
+  test(`Side chat omits the ${engine} history link without disabling the recording bar`, () => {
+    created.length = 0;
+    dictationEngine = engine;
+    new StudioDictationAdapter({ unlinkHistory: true }).listen();
+    new StudioDictationAdapter().listen();
+    new StudioDictationAdapter({ chatId: null }).listen();
+    assert.deepEqual(created.map(({ options }) => options.chatId), [null, undefined, null]);
+    if (engine === "model") {
+      assert.deepEqual(created.map(({ options }) => options.hasRecordingBar), [true, true, false]);
+    }
+  });
+
   test(`a session language reaches the ${engine} dictation engine`, () => {
     created.length = 0;
     dictationEngine = engine;
@@ -113,6 +133,17 @@ test("asked to detect the language, only a recording engine is told to", () => {
   dictationEngine = "browser";
   new StudioDictationAdapter({ chatId: null, detectLanguage: true }).listen();
   assert.equal(created[0].options.detectLanguage, undefined);
+});
+
+test("a resumed recording is the live one, so only one microphone records", () => {
+  const paused = new StudioDictationAdapter().listen();
+  new StudioDictationAdapter().listen();
+  calls.length = 0;
+  paused.resume();
+  assert.deepEqual(calls, [`cancel ${created.length}`, `resume ${created.length - 1}`]);
+  calls.length = 0;
+  new StudioDictationAdapter().listen();
+  assert.deepEqual(calls, [`cancel ${created.length - 2}`]);
 });
 
 registerBundlerResolver();

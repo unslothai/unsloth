@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 const MARKDOWN_TEXT_PATH = new URL(
   "../src/components/assistant-ui/markdown-text.tsx",
@@ -141,6 +141,16 @@ test("stream updates are paint-coalesced with a cost-aware cadence and no length
   );
   assert.match(
     hook,
+    /const shown = useChatActive\(\);[\s\S]*\(!shown && performance\.now\(\) - renderedAtRef\.current < HIDDEN_RENDER_MS\)[\s\S]*\[cancelScheduledRender, messageId, text, isStreaming, shown\]/,
+    "behind another page the reply is drawn once a second",
+  );
+  assert.match(
+    hook,
+    /if \(shown !== wasShown\) \{\s*setWasShown\(shown\);[^}]*if \(shown\) setDisplayed\(\{ messageId, text \}\);\s*\}/,
+    "the first frame on the way back holds the newest text",
+  );
+  assert.match(
+    hook,
     /afterFrame\(\(\) => \{\s*const startedAt = performance\.now\(\);\s*flushSync\(\(\) => setDisplayed\(pendingRef\.current\)\);\s*costRef\.current = performance\.now\(\) - startedAt;\s*\}\);/,
     "the cost is the render alone, in the task after the frame, so an unrelated long task is not charged to the stream and the text resumes as soon as it ends",
   );
@@ -172,11 +182,13 @@ test("streaming reparses only the active Markdown tail", () => {
   assert.equal(
     jsxAttribute(streamdown, "remend")?.initializer?.getText(source),
     "{\n" +
-      "              !cut\n" +
-      "                ? FINISHED_TEXT_REMEND\n" +
-      "                : hasIncompleteLinkRepair(processedText)\n" +
-      "                  ? LITERAL_LINK_REMEND\n" +
-      "                  : undefined\n" +
+      "              settledFragment\n" +
+      "                ? SETTLED_FRAGMENT_REMEND\n" +
+      "                : !cut\n" +
+      "                  ? FINISHED_TEXT_STREAMDOWN_REMEND\n" +
+      "                  : hasIncompleteLinkRepair(processedText)\n" +
+      "                    ? LITERAL_LINK_STREAMDOWN_REMEND\n" +
+      "                    : DEFAULT_STREAMDOWN_REMEND\n" +
       "            }",
   );
   assert.equal(
@@ -196,10 +208,10 @@ test("retained block and sandbox changes move Streamdown's render identity", () 
   assert.ok(streamdown, "chat <Streamdown> is missing");
   assert.equal(
     jsxAttribute(streamdown, "key")?.initializer?.getText(source),
-    "{`${messageId}:${incrementalCache.renderGeneration}:${renderKey}:${sandboxScopeKey}:${cut}`}",
+    "{`${messageId}:${incrementalCache.renderGeneration}:${renderKey}:${sandboxSession}:${citations?.numbers.join() ?? \"\"}:${cut}`}",
   );
   assert.match(
     source.getText(),
-    /const sandboxScopeKey = JSON.stringify\(\[threadId, projectId\]\)/,
+    /const sandboxSession = useSideSession\(\s*repliedIn \?\? sandboxSessionIdFor\(remoteId \?\? activeThreadId \?\? undefined, projectId\),\s*\);/,
   );
 });

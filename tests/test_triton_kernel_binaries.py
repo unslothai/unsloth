@@ -1,13 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Mid-generate recompiles, counted on real Triton binaries: once the first decode / prefill shapes are
-built, other batch sizes (GEMV rows up to the default cap of 4) and prompt lengths, multiples of 16
-included, build nothing new; outputs still match a reference."""
-
 import pytest
 import torch
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 if not has_real_cuda():
     pytest.skip(reason = "needs a CUDA device", allow_module_level = True)
@@ -27,7 +23,7 @@ def _binaries(*kernels):
 
 
 @pytest.mark.gpu
-def test_gemv_rows_no_new_binary_per_batch_size():
+def test_gemv_rows_binaries_are_one_per_rows_per_program():
     F = pytest.importorskip("bitsandbytes.functional")
     from unsloth.kernels import nf4_gemv as G
 
@@ -44,12 +40,23 @@ def test_gemv_rows_no_new_binary_per_batch_size():
         err = (out.float().view(m, -1) - ref).abs().max() / ref.abs().max()
         assert err < 1e-2, (m, err.item())
 
-    run(1)
-    run(2)
+    # M_ROWS is a constexpr: one binary per row count, up to the default cap of 4.
+    before = _binaries(*G._KERNELS)
+    for m in (1, 2, 3, 4):
+        run(m)
     built = _binaries(*G._KERNELS)
-    for m in (3, 4):
+    assert built - before <= 4
+    for m in (2, 3, 4, 1):
         run(m)
     assert _binaries(*G._KERNELS) == built
+    # Above UNSLOTH_GEMV_MAX_ROWS, M_GROUPS != 1 adds one binary per M_ROWS, then reuses it.
+    for m in (5, 6, 8, 10):
+        run(m)
+    grouped = _binaries(*G._KERNELS)
+    assert grouped - built <= 4
+    for m in (7, 9, 5, 6, 8, 10):
+        run(m)
+    assert _binaries(*G._KERNELS) == grouped
 
 
 def _rope_ref(x, cos, sin):

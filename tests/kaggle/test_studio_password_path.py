@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A --password login must not fall back to the bootstrap password, or the flag proves nothing."""
-
 from __future__ import annotations
 
 import ast
@@ -22,8 +20,6 @@ def test_login_uses_the_password_that_was_passed():
 
 
 def test_there_is_no_fallback_to_the_bootstrap_password():
-    """If --password were ignored, Studio would seed a bootstrap password and login would fail; a
-    fallback would quietly pass for a flag that did nothing."""
     tree = ast.parse(SRC)
     func = next(
         node
@@ -35,7 +31,6 @@ def test_there_is_no_fallback_to_the_bootstrap_password():
         for node in func.body
         if isinstance(node, ast.If) and "studio_password" in ast.dump(node.test)
     )
-    # The branch must end in a Return: `if not failures: return` still falls through on failure.
     assert isinstance(branch.body[-1], ast.Return), (
         "the --password branch must END in an unconditional return; a "
         "conditional one falls through to the bootstrap path on failure and "
@@ -46,8 +41,6 @@ def test_there_is_no_fallback_to_the_bootstrap_password():
 
 
 def test_the_generated_password_is_registered_as_a_secret_before_use():
-    """Register the generated password in __init__, before the server starts and any log is written;
-    registering later would scrub later logs but not the banner."""
     tree = ast.parse(SRC)
     init = next(
         node
@@ -60,7 +53,6 @@ def test_the_generated_password_is_registered_as_a_secret_before_use():
 
 
 def test_no_constant_password_is_committed():
-    """A constant in a repo is a credential whether or not it is reachable."""
     tree = ast.parse(SRC)
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "add_argument":
@@ -77,6 +69,4 @@ def test_no_constant_password_is_committed():
 
 
 def test_the_default_keeps_the_previous_bootstrap_behaviour():
-    """Empty means "use the bootstrap", so a caller that does not opt in is
-    unaffected and the existing Studio leg does not change shape."""
     assert '"--studio-password",\n        default = "",' in SRC

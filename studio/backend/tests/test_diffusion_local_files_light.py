@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Model listing and catalog classification must not import core.inference.diffusion."""
-
 from __future__ import annotations
 
 import json
@@ -39,9 +37,10 @@ def _probe(tmp_path, call: str) -> list:
 def test_scanning_a_models_folder_does_not_import_the_diffusion_stack(tmp_path):
     found, loaded = _probe(
         tmp_path,
-        "[m.path for m in __import__('routes.models', fromlist = ['_'])._scan_models_dir(d)]",
+        "[m.path for m in __import__('hub.services.models.local_inventory', fromlist = ['_'])"
+        "._scan_models_dir(d)]",
     )
-    assert found == [str(tmp_path)]
+    assert found == []
     assert loaded is False
 
 

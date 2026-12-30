@@ -5,8 +5,6 @@ import type { ThreadRecord } from "../types";
 
 const claimed = new Set<string>();
 
-/** assistant-ui titles only threads it created ("new"); a fork opens as "regular", so an untitled
- *  chat's fork, left "New Chat" by the backend, would never be named. True once per fork per page. */
 export function claimUntitledForkTitle(
   record:
     | Pick<ThreadRecord, "id" | "title" | "forkedFromThreadId">
@@ -22,4 +20,37 @@ export function claimUntitledForkTitle(
   }
   claimed.add(record.id);
   return true;
+}
+
+interface ThreadItemTitleState {
+  status?: string;
+  remoteId?: string;
+  title?: string;
+}
+
+const untitledAtRunStart = new Set<string>();
+
+function isUntitled(title: string | undefined): boolean {
+  return !title || title === "New Chat";
+}
+
+/** assistant-ui never names a chat opened as "regular". */
+export function noteRunStartTitle(
+  threadId: string,
+  item: ThreadItemTitleState,
+): void {
+  if (item.remoteId && isUntitled(item.title)) untitledAtRunStart.add(threadId);
+  else untitledAtRunStart.delete(threadId);
+}
+
+export function claimUntitledRunTitle(
+  threadId: string,
+  item: ThreadItemTitleState,
+): boolean {
+  return (
+    untitledAtRunStart.delete(threadId) &&
+    item.status === "regular" &&
+    Boolean(item.remoteId) &&
+    isUntitled(item.title)
+  );
 }

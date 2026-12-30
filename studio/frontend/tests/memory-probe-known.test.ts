@@ -58,6 +58,30 @@ test("GPU and RAM probes distinguish zero from missing or invalid readings", () 
   }
 });
 
+test("picker uses measured free bytes for discrete cards and preserves the current PCIe link", () => {
+  snapshot = {
+    status: "ready",
+    device_backend: "cuda",
+    gpu: {
+      devices: [
+        {
+          index: 4,
+          index_kind: "physical",
+          vram_free_gb: 1.25,
+          vram_free_bytes: 0,
+          pcie_link_width: 8,
+          pcie_link_gen: 4,
+        },
+      ],
+    },
+  };
+  const [card] = hooks.useGpuDevices();
+  assert.equal(card.memoryFreeGb, 0);
+  assert.equal(card.memoryFreeKnown, true);
+  assert.equal(card.pcieLinkWidth, 8);
+  assert.equal(card.pcieLinkGen, 4);
+});
+
 test("the dense quant schemes are read off the route, and default to none", () => {
   const withSchemes = (schemes?: unknown) => {
     snapshot = {
@@ -104,7 +128,7 @@ test("resident refresh bypasses cached and in-flight pre-load memory", async () 
   requests[0].resolve(Response.json({ memory: { available_gb: 20 } }));
   const idle = await initial;
   await Promise.resolve();
-  assert.equal(requests[1].url, "/api/system?refresh_memory=true");
+  assert.equal(requests[1].url, "/api/system?refresh_memory=true&probe_lora_precision=false");
   requests[1].resolve(
     Response.json({
       memory_refreshed: true,
@@ -143,7 +167,7 @@ test("a fast monitor poll does not join a pending fetch on the 10 s GPU cache", 
   requests[0].resolve(Response.json({ memory: { available_gb: 20 } }));
   await settings;
   await Promise.resolve();
-  assert.equal(requests[1].url, "/api/system?gpu_max_age=2");
+  assert.equal(requests[1].url, "/api/system?gpu_max_age=2&probe_lora_precision=false");
   // A pending fetch at least as fresh is shared.
   const sharer = system.fetchSystemInfo({ force: true, gpuMaxAgeMs: 5000 });
   assert.equal(requests.length, 2);

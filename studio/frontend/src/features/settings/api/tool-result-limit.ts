@@ -8,7 +8,6 @@ const ROUTE = "/api/settings/tool-result-limit";
 
 export const DEFAULT_TOOL_RESULT_MAX_CHARS = 16000;
 
-// Offered in Settings > Chat; a value saved through the API or set by the env var is shown beside them.
 export const TOOL_RESULT_LIMIT_CHOICES = [
   4000, 8000, 16000, 32000, 64000, 128000, 200000,
 ] as const;
@@ -22,15 +21,10 @@ export type ToolResultLimitSettings = {
 };
 
 type ApiToolResultLimitSettings = {
-  // biome-ignore lint/style/useNamingConvention: API schema
   max_chars: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   default_chars?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   min_chars?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   max_allowed_chars?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   locked_by_environment?: boolean;
 };
 
@@ -46,7 +40,6 @@ export function toolResultLimitFromApi(
   };
 }
 
-/** The presets inside the server's range, plus the current value when it is not one of them. */
 export function toolResultLimitChoices(
   settings: ToolResultLimitSettings,
 ): number[] {
@@ -75,7 +68,6 @@ export async function updateToolResultLimit(
   const res = await authFetch(ROUTE, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    // biome-ignore lint/style/useNamingConvention: API schema
     body: JSON.stringify({ max_chars: maxChars }),
   });
   if (!res.ok) {

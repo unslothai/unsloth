@@ -1,8 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# The reroute is TOP-LEVEL code (get_torch_index_url returns */cpu and defers), so it is
-# spliced out and run, along with the code after it: Strix gfx115x and gfx906 still rewrite it.
+# The reroute is top-level code, so it is spliced out and run.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -13,12 +12,12 @@ INSTALL_SH="$SCRIPT_DIR/../../install.sh"
 _ROOT=$(mktemp -d)
 cleanup() { rm -rf "$_ROOT"; }
 trap cleanup EXIT
-# The spliced block runs its own mktemp -d with no cleanup trap, so keep it under $_ROOT.
+# The spliced block never removes its mktemp -d, so keep TMPDIR under $_ROOT.
 TMPDIR="$_ROOT/tmp"
 export TMPDIR
 mkdir -p "$TMPDIR"
 
-# Host paths are redirected into $_FAKE, or a real GPU on this box gets measured.
+# Host paths go into $_FAKE, or a real GPU on this box gets measured.
 _FAKE="$_ROOT/fake"
 _F_ROCM="$_FAKE/opt-rocm"
 _F_PROCNV="$_FAKE/proc-driver-nvidia"
@@ -59,7 +58,6 @@ _BLOCK="$_ROOT/block.sh"
 for _fn in $(grep -oE '^[A-Za-z_][A-Za-z0-9_]*\(\)[[:space:]]*\{[[:space:]]*$' "$INSTALL_SH" \
              | sed 's/().*//' | sort -u); do
     sed -n "/^$_fn()[[:space:]]*{[[:space:]]*\$/,/^}\$/p" "$INSTALL_SH" > "$_ROOT/.one"
-    # A heredoc with a bare `}` truncates this extraction; the check below catches it.
     if bash -n "$_ROOT/.one" 2>/dev/null; then
         cat "$_ROOT/.one" >> "$_ROOT/funcs.raw"
         echo "" >> "$_ROOT/funcs.raw"
@@ -197,7 +195,7 @@ MOCK
     chmod +x "$_MOCK/rpm"
 }
 
-mock_dpkg() {   # $1 = version of an installed rocm-core
+mock_dpkg() {
     printf '%s\n' "${1:-}" > "$_MOCK/.dpkg-ver"
     cat > "$_MOCK/dpkg-query" <<'MOCK'
 #!/bin/sh
@@ -208,7 +206,7 @@ MOCK
     chmod +x "$_MOCK/dpkg-query"
 }
 
-mock_nvidia_smi() {   # $1 = CUDA version, $2 = compute capability
+mock_nvidia_smi() {
     printf '%s\n' "$1" > "$_MOCK/.cuda-ver"
     printf '%s\n' "$2" > "$_MOCK/.compute-cap"
     cat > "$_MOCK/nvidia-smi" <<'MOCK'
@@ -227,7 +225,7 @@ MOCK
     mkdir -p "$_F_PROCNV/gpus/0000:01:00.0"
 }
 
-mock_kfd() {   # AMD GPU visible through the KFD topology
+mock_kfd() {
     : > "$_F_KFD"
     mkdir -p "$_F_SYSKFD/kfd/topology/nodes/1"
     printf 'cpu_cores_count 0\nsimd_count 128\nvendor_id 4098\ndevice_id 29824\n' \
@@ -240,7 +238,7 @@ mock_pci_amd_display() {
     echo 0x030000 > "$_F_PCI/0000:03:00.0/class"
 }
 
-mock_lspci() {   # $1 = the display-controller name lspci reports
+mock_lspci() {
     printf '03:00.0 VGA compatible controller [0300]: Advanced Micro Devices, Inc. [AMD/ATI] %s [1002:7550]\n' \
         "$1" > "$_MOCK/.lspci.out"
     cat > "$_MOCK/lspci" <<'MOCK'
@@ -251,7 +249,7 @@ MOCK
 }
 
 _RUN_SHELL=bash
-run_installer() {   # $1 = _ARCH
+run_installer() {
     cat > "$_ROOT/run.sh" <<EOF
 set -e
 unset CUDA_VISIBLE_DEVICES UNSLOTH_ROCM_GFX_ARCH UNSLOTH_TORCH_INDEX_URL \\
@@ -274,8 +272,7 @@ EOF
         printf 'INDEX=<installer exited %s>\n' "$?"
 }
 
-# run_installer unsets UNSLOTH_ROCM_GFX_ARCH, so this re-applies it after that unset.
-run_installer_env() {   # $1 = "VAR=value", $2 = _ARCH
+run_installer_env() {
     run_installer "${2:-x86_64}" >/dev/null 2>&1 || true
     sed -i "s|^_ARCH=|export $1\n_ARCH=|" "$_ROOT/run.sh"
     PATH="$_MOCK:$_TOOLS" "$_RUN_SHELL" "$_ROOT/run.sh" 2>"$_ROOT/stderr.txt" || \
@@ -316,7 +313,7 @@ mock_kfd; mock_pci_amd_display
 assert_eq "and a faked KFD topology is seen" "SEEN" \
     "$(PATH="$_MOCK:$_TOOLS" bash "$_ROOT/amdcheck.sh" 2>/dev/null)"
 
-fedora_no_version_host() {   # $@ = gfx arches
+fedora_no_version_host() {
     reset_host
     mock_rocminfo "$@"
     mock_amdsmi "N/A" "$@"
@@ -348,7 +345,7 @@ fedora_no_version_host gfx1201 gfx1036
 mock_lspci "Navi 48 [Radeon RX 9070 XT]"
 assert_eq "gfx1201 beside gfx1036 stays on cpu" "$_BASE/cpu" "$(run_index)"
 
-# UNSLOTH_ROCM_GFX_ARCH must stay unset: naming a card overrules setup.sh's visibility-aware pick.
+# UNSLOTH_ROCM_GFX_ARCH stays unset: naming a card overrules setup.sh's visibility-aware pick.
 fedora_no_version_host gfx1200 gfx1201
 mock_lspci "Navi 48 [Radeon RX 9070 XT]"
 assert_eq "a same-family pair routes to the shared family" \
@@ -357,16 +354,14 @@ fedora_no_version_host gfx1200 gfx1201
 mock_lspci "Navi 48 [Radeon RX 9070 XT]"
 assert_eq "a same-family pair names no single card" "" "$(run_gfx)"
 
-# rocminfo calls every consumer card "Radeon" and the AMD mirror path is gfx120X-all, so
-# branding off the whole URL would wrongly take the repo.radeon.com branch.
+# The "Radeon" card name and gfx120X-all mirror path must not mean a repo.radeon.com install.
 fedora_no_version_host gfx1201
 mock_lspci "Navi 48 [Radeon RX 9070 XT]"
 assert_eq "a per-arch reroute is not branded a Radeon repo install" "false" "$(run_radeon)"
 fedora_no_version_host gfx1200 gfx1201
 assert_eq "nor is the same-family reroute" "false" "$(run_radeon)"
 
-# ROCm 7.x lists a second ISA "gfx12-generic" (ROCm/ROCm#6110): one card must not read as
-# two, and gfx12-generic is not an arch.
+# ROCm 7.x also lists ISA gfx12-generic (ROCm/ROCm#6110), which is not a second card or arch.
 fedora_no_version_host gfx1201
 {
     echo "ROCk module is loaded"
@@ -405,7 +400,7 @@ assert_eq "a GPU-less host with stale ROCm packages stays on cpu" \
 fedora_no_version_host gfx1201
 assert_eq "the same host on aarch64 does not reroute" "$_BASE/cpu" "$(run_index aarch64)"
 
-# install.sh is #!/bin/sh but CI runs these with bash, so bashisms only surface on dash.
+# install.sh is #!/bin/sh, so bashisms only surface under dash.
 _SH_REAL=$(command -v sh 2>/dev/null || true)
 if [ -n "$_SH_REAL" ]; then
     _RUN_SHELL="$_SH_REAL"
@@ -420,8 +415,7 @@ else
     echo "  SKIP: no /bin/sh to cross-check"
 fi
 
-# HSA_OVERRIDE_GFX_VERSION=11.0.0 (the Strix Halo workaround) makes ROCr report gfx1100 on a
-# physical gfx1151; the reroute must correct both the wheel family and the exported arch.
+# HSA_OVERRIDE_GFX_VERSION=11.0.0 makes ROCr report gfx1100 on a physical gfx1151.
 mock_strix_cpuinfo() { printf 'model name\t: AMD Ryzen AI Max+ 395 w/ Radeon 8060S\n' > "$_F_CPUINFO"; }
 mock_kfd_gfx() {   # $1 = gfx_target_version, which the override cannot reach
     : > "$_F_KFD"
@@ -439,7 +433,6 @@ mock_strix_cpuinfo; mock_kfd_gfx 110501
 assert_eq "and hands setup.sh the physical arch, not the spoof" \
     "gfx1151" "$(HSA_OVERRIDE_GFX_VERSION=11.0.0 run_gfx)"
 
-# The correction must not fire on a real gfx1100 in a Ryzen AI Max chassis.
 fedora_no_version_host gfx1100
 mock_strix_cpuinfo; mock_kfd_gfx 110501
 assert_eq "with no override the probed arch is taken at face value" \
@@ -449,8 +442,7 @@ mock_strix_cpuinfo; mock_kfd_gfx 110000
 assert_eq "a real gfx1100 corroborated by the kernel keeps its own family" \
     "$_AMD/gfx110X-all/" "$(HSA_OVERRIDE_GFX_VERSION=11.0.0 run_index)"
 
-# gfx1033 shares gfx103X-all with gfx1030-1036: the family agrees while the sole-arch check
-# declines, and the shared-family arm must not undo the gate's cpu choice.
+# gfx1033 shares gfx103X-all; the shared-family arm must not undo the gate's cpu choice.
 fedora_no_version_host gfx1033 gfx1030
 assert_eq "a mixed gfx1033 + gfx1030 host does not reroute to the shared family" \
     "$_BASE/cpu" "$(run_index)"
@@ -463,9 +455,7 @@ assert_eq "gfx1030 + gfx1032 still take the shared gfx103X-all index" \
 fedora_no_version_host gfx1033
 assert_eq "a lone gfx1033 does not reroute" "$_BASE/cpu" "$(run_index)"
 
-# A stale UNSLOTH_ROCM_GFX_ARCH=gfx1030 on a real Deck must not walk the gate's cpu index
-# back to gfx103X-all.
-readable_version_host() {   # $@ = gfx arches
+readable_version_host() {
     reset_host
     mock_rocminfo "$@"
     mock_amdsmi "N/A" "$@"
@@ -480,16 +470,14 @@ assert_eq "a stale gfx1030 override on a real Deck does not reroute" \
 readable_version_host gfx1033
 assert_eq "and the rejected override is not forwarded to setup.sh" \
     "" "$(run_gfx_env UNSLOTH_ROCM_GFX_ARCH=gfx1030)"
-# A gfx1033 veto, not a blanket distrust of the override.
 readable_version_host gfx1030
-# A readable version returns the version-keyed index and never reaches the */cpu reroute.
 assert_eq "a gfx1030 override on real gfx1030 keeps the version index" \
     "$_BASE/rocm7.2" "$(run_index_env UNSLOTH_ROCM_GFX_ARCH=gfx1030)"
 fedora_no_version_host gfx1033
 assert_eq "a stale override on a no-version Deck does not reroute either" \
     "$_BASE/cpu" "$(run_index_env UNSLOTH_ROCM_GFX_ARCH=gfx1030)"
 
-mock_kfd_two() {   # $1 $2 = gfx_target_version per KFD node
+mock_kfd_two() {
     : > "$_F_KFD"
     for _i in 1 2; do
         mkdir -p "$_F_SYSKFD/kfd/topology/nodes/$_i"
@@ -500,7 +488,7 @@ mock_kfd_two() {   # $1 $2 = gfx_target_version per KFD node
         "$2" > "$_F_SYSKFD/kfd/topology/nodes/2/properties"
 }
 
-# The override can collapse a mixed host into one arch; an empty correction is not "no spoof".
+# The override can collapse a mixed host into one arch.
 fedora_no_version_host gfx1100
 mock_strix_cpuinfo; mock_kfd_two 110501 120001
 assert_eq "a spoof-collapsed mixed host does not reroute" \
@@ -510,13 +498,12 @@ mock_strix_cpuinfo; mock_kfd_two 110501 120001
 assert_eq "and names no arch for setup.sh to build" \
     "" "$(HSA_OVERRIDE_GFX_VERSION=11.0.0 run_gfx)"
 
-# The shipped helper declines on any multi-node KFD; this pins the conservative outcome.
+# The shipped helper declines on any multi-node KFD.
 fedora_no_version_host gfx1100
 mock_strix_cpuinfo; mock_kfd_two 110501 110501
 assert_eq "two nodes the helper will not vouch for do not reroute either" \
     "$_BASE/cpu" "$(HSA_OVERRIDE_GFX_VERSION=11.0.0 run_index)"
 
-# Native gfx* wheels must also clear a live override, as the rocm* leaf does.
 fedora_no_version_host gfx1100
 mock_strix_cpuinfo; mock_kfd_gfx 110501
 assert_eq "a corroborated spoof is cleared once native wheels are chosen" \
@@ -525,9 +512,8 @@ fedora_no_version_host gfx1201
 assert_eq "an override that corroborated nothing is left alone" \
     "11.0.0" "$(HSA_OVERRIDE_GFX_VERSION=11.0.0 run_hsa)"
 
-# lspci is read once per install: every caller runs in a command substitution, so the
-# answer is shared through a file, not a variable.
-mock_lspci_counting() {   # $1 = the display-controller name lspci reports
+# lspci callers run in command substitutions, so its answer is shared through a file.
+mock_lspci_counting() {
     mock_lspci "$1"
     : > "$_MOCK/.lspci.calls"
     cat > "$_MOCK/lspci" <<'MOCK'
@@ -547,7 +533,6 @@ for _probe_host in "gfx1201 gfx1036" "gfx1200 gfx1201"; do
     assert_eq "lspci runs at most once for $_probe_host (index $_probe_index)" \
         "yes" "$([ "$_probe_calls" -le 1 ] && echo yes || echo "no ($_probe_calls)")"
 done
-# A failing lspci (output printed, non-zero exit) is used but not kept, so each reader asks again.
 fedora_no_version_host gfx1200 gfx1201
 mock_lspci_counting "Navi 48 [Radeon RX 9070 XT]"
 printf '#!/bin/sh\necho x >> "$(dirname "$0")/.lspci.calls"\ncat "$(dirname "$0")/.lspci.out"\nexit 1\n' > "$_MOCK/lspci"
@@ -556,8 +541,7 @@ _fail_calls=$(lspci_calls)
 assert_eq "a failing lspci is asked again (index $_fail_index)" \
     "yes" "$([ "$_fail_calls" -ge 2 ] && echo yes || echo "no ($_fail_calls)")"
 
-# No rocminfo/amd-smi and lspci prints "Device": only KFD names the arch (RX 9060 XT, Linux Mint 22.1).
-runtime_less_kfd_host() {   # $1 = gfx_target_version
+runtime_less_kfd_host() {
     reset_host
     mock_kfd_gfx "$1"
     mock_pci_amd_display

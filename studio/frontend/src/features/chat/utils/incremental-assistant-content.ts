@@ -13,7 +13,6 @@ type ContentPart = NonNullable<ChatModelRunResult["content"]>[number];
 const THINK_OPEN_TAG = "<think>";
 const THINK_CLOSE_TAG = "</think>";
 
-/** Trailing chars that may start `tag` are held back until the next arrival settles them. */
 function heldBackLength(text: string, tag: string): number {
   const most = Math.min(tag.length - 1, text.length);
   for (let size = most; size > 0; size -= 1) {
@@ -24,7 +23,7 @@ function heldBackLength(text: string, tag: string): number {
   return 0;
 }
 
-/** Must reproduce `parseAssistantContent` over the run exactly. */
+/** Must match `parseAssistantContent` over the run exactly. */
 class ParsedRun {
   readonly parts: ContentPart[] = [];
   private insideThink = false;
@@ -70,7 +69,7 @@ class ParsedRun {
   }
 
   view(): ContentPart[] {
-    // Copy: the retained parts are state the next arrival extends.
+    // Copy: the next arrival extends the retained parts.
     const out = this.parts.slice();
     if (!this.held) {
       return out;
@@ -112,7 +111,7 @@ function sameBoundaries(
   return true;
 }
 
-/** Incremental parse to avoid O(reply) per arrival; non-append changes rebuild from `rawText`. */
+/** Incremental to avoid O(reply) per arrival; non-appends rebuild from `rawText`. */
 export function createSegmentedAssistantText({
   trustAppends = true,
   parseThink = true,

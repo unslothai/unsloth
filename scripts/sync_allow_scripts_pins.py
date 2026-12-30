@@ -1,22 +1,13 @@
 #!/usr/bin/env python3
-"""Keep `allowScripts` pins in studio/frontend/package.json in sync with
-package-lock.json.
-
-`npm approve-scripts` writes version-pinned entries ("pkg@1.2.3": true).
-A dependency bump strands the pin, so the approval (or denial) silently
-stops matching and the package's install scripts fall back to
-"unreviewed". This tool re-pins existing entries to the versions the
-lockfile actually resolves; it never adds or removes entries, so
-approving a brand-new script-bearing package stays a human decision.
+"""Re-pin the `allowScripts` entries of studio/frontend/package.json to the versions in
+package-lock.json. A stale pin makes npm treat the install scripts as "unreviewed".
+Never adds or removes entries.
 
 Usage:
   python scripts/sync_allow_scripts_pins.py --check   # CI: exit 1 on drift
   python scripts/sync_allow_scripts_pins.py --fix     # rewrite package.json
 
-Pinned keys follow npm's allowScripts grammar: "name@1.2.3" or
-"name@1.2.3 || 1.2.4". Bare names (no version) match every version and
-are left alone. Entries whose range is not an exact-version disjunction
-(wildcards, tags) are left alone too.
+Pins are "name@1.2.3" or "name@1.2.3 || 1.2.4"; bare names, wildcards and tags stay.
 """
 
 from __future__ import annotations
@@ -34,7 +25,6 @@ EXACT_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$")
 
 
 def split_spec(key: str) -> tuple[str, str | None]:
-    """'@scope/name@1.2.3' -> ('@scope/name', '1.2.3'); bare names -> (key, None)."""
     if key.startswith("@"):
         rest = key[1:]
         if "@" not in rest:
@@ -58,7 +48,6 @@ def version_sort_key(version: str) -> tuple:
 
 
 def script_versions_from_lock(lock: dict) -> dict[str, list[str]]:
-    """Map package name -> sorted versions that carry install scripts."""
     out: dict[str, set[str]] = {}
     for path, meta in (lock.get("packages") or {}).items():
         if not path or not meta.get("hasInstallScript"):
@@ -79,10 +68,10 @@ def compute_renames(policy: dict, lock_versions: dict[str, list[str]]) -> dict[s
     for key in policy:
         name, rng = split_spec(key)
         if rng is None or not is_exact_disjunction(rng):
-            continue  # bare name or non-exact spec: matches by name, never stale
+            continue
         versions = lock_versions.get(name)
         if not versions:
-            continue  # package gone or script-free now: stale pin is inert
+            continue
         want = desired_key(name, versions)
         if key != want:
             renames[key] = want
@@ -132,7 +121,6 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     pkg["allowScripts"] = {renames.get(k, k): v for k, v in policy.items()}
-    # newline="\n" keeps package.json LF on Windows; write_text(newline=) needs Python 3.10.
     with open(pkg_path, "w", encoding = "utf-8", newline = "\n") as handle:
         handle.write(json.dumps(pkg, indent = 2, ensure_ascii = False) + "\n")
     print(

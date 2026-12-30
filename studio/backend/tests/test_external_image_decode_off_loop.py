@@ -79,8 +79,8 @@ def test_decode_helper_loads_every_image_in_order():
         None,
     ],
 )
-def test_an_unusable_image_is_still_a_502_and_saves_nothing(client, monkeypatch, bad):
-    _serve(monkeypatch, [_png((8, 8), (1, 1, 1)), bad])
+def test_only_unusable_images_are_a_502_and_save_nothing(client, monkeypatch, bad):
+    _serve(monkeypatch, [bad, bad])
     resp = _generate(client, 2)
     assert resp.status_code == 502
     assert resp.json()["detail"] == "The image endpoint did not return a usable image."

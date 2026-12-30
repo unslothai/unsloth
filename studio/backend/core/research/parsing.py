@@ -9,6 +9,7 @@ import json
 import re
 from typing import Any
 
+from core.inference.tools import _web_search_start
 from core.inference.web_access_policy import check_url_access
 from core.research.redaction import _sanitize_public_query
 
@@ -46,10 +47,12 @@ def _validate_agent_action(
         allowed, reason, _hostname = check_url_access(url, website_policy)
         if not allowed:
             raise ValueError(reason)
+        start = _web_search_start(value)
         return {
             "action": action,
             "title": title,
             "url": url,
+            **({"start": start} if start else {}),
             **({"researchState": research_state} if research_state else {}),
         }
     if action == "finish":
@@ -156,20 +159,24 @@ def _streamed_titles(streamed: str) -> list[str]:
     return titles
 
 
-def _next_unused_seed_action(plan: dict, used_queries: set[str]) -> dict[str, str] | None:
+def _unused_seed_actions(plan: dict, used_queries: set[str]) -> list[dict[str, str]]:
+    actions: dict[str, dict[str, str]] = {}
     for seed in plan.get("steps") or []:
         try:
             query = _sanitize_public_query(str(seed.get("query") or seed.get("title") or ""))
         except ValueError:
             continue
-        if query in used_queries:
-            continue
-        return {
-            "action": "search",
-            "title": str(seed.get("title") or "Plan follow-up")[:200],
-            "query": query,
-        }
-    return None
+        if query not in used_queries and query not in actions:
+            actions[query] = {
+                "action": "search",
+                "title": str(seed.get("title") or "Plan follow-up")[:200],
+                "query": query,
+            }
+    return list(actions.values())
+
+
+def _next_unused_seed_action(plan: dict, used_queries: set[str]) -> dict[str, str] | None:
+    return next(iter(_unused_seed_actions(plan, used_queries)), None)
 
 
 def _parse_and_validate_action(
@@ -298,3 +305,21 @@ def _report_after_boundary(text: str, boundary: str) -> str | None:
     if boundary_line is None:
         return None
     return "".join(lines[boundary_line + 1 :]).strip()
+
+
+def _closing_fence(text: str) -> str:
+    """The line that closes the code block the text ends in, if it ends in one."""
+    closing = ""
+    for line in text.splitlines():
+        fence = _MARKDOWN_FENCE.match(line)
+        if fence is None:
+            continue
+        token, rest = fence.group(1), line[fence.end() :]
+        if closing:
+            opened = closing.lstrip(" \t>")
+            if token[0] == opened[0] and len(token) >= len(opened) and not rest.strip():
+                closing = ""
+        elif token[0] != "`" or "`" not in rest:
+            # A list marker becomes its indent, or the closing line would open a block of its own.
+            closing = re.sub(r"[^>\s]", " ", line[: fence.start(1)]) + token
+    return closing

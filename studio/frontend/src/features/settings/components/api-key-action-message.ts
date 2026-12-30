@@ -3,7 +3,6 @@
 
 import { ApiKeyActionError } from "../api/api-keys";
 
-/** The translated failure, plus the server's reason (e.g. a reserved name) when it gave one. */
 export function apiKeyActionMessage(failure: string, cause: unknown): string {
   return cause instanceof ApiKeyActionError && cause.message
     ? `${failure} ${cause.message}`

@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Kept out of kit.ts so only tests that need it load the TypeScript compiler.
-
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import ts from "@typescript/typescript6";
+import ts from "./typescript.mjs";
 
 export type StubElement = {
   type: unknown;
@@ -22,7 +20,25 @@ function resolveSibling(fromPath: string, specifier: string): URL {
   throw new Error(`cannot resolve import "${specifier}" from ${fromPath}`);
 }
 
-/** Run a shipped src module with every import replaced by a stub. */
+const transpiled = new Map<string, { source: string; outputText: string }>();
+
+function transpileCommonJs(path: string, source: string): string {
+  const known = transpiled.get(path);
+  if (known?.source === source) return known.outputText;
+  const { outputText } = ts.transpileModule(source, {
+    fileName: path,
+    compilerOptions: {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.CommonJS,
+      jsx: ts.JsxEmit.ReactJSX,
+      // TypeScript 6 defaults this on, which would wrap the stubs in __importDefault.
+      esModuleInterop: false,
+    },
+  });
+  transpiled.set(path, { source, outputText });
+  return outputText;
+}
+
 export function loadWithStubs<T>(
   moduleUrl: URL,
   stubs: Record<string, unknown>,
@@ -32,20 +48,12 @@ export function loadWithStubs<T>(
   const source = readFileSync(path, "utf8")
     .replaceAll("import.meta.url", JSON.stringify(pathToFileURL(path).href))
     .replaceAll("import.meta.env", "({})");
-  const { outputText } = ts.transpileModule(source, {
-    fileName: path,
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.CommonJS,
-      jsx: ts.JsxEmit.ReactJSX,
-      // TypeScript 6 turns this on by default, which would wrap the stubs in __importDefault.
-      esModuleInterop: false,
-    },
-  });
+  const outputText = transpileCommonJs(path, source);
   const loaded = { exports: {} as T };
   const requireStub = (specifier: string): unknown => {
     if (specifier in stubs) return stubs[specifier];
-    // Opt-in so unrelated new imports do not break tests; off by default to keep the throw.
+    if (/(^|\/)i18n\/en\/surfaces(\.ts)?$/.test(specifier)) return {};
+    // Opt-in, as unknown imports must throw.
     if (options.relativePassthrough && specifier.startsWith(".")) {
       return loadWithStubs(resolveSibling(path, specifier), stubs, options);
     }

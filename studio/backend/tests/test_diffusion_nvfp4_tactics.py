@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Bucketed, persisted mm_fp4 tactics: a new prompt length never retunes, a warm disk never tunes."""
-
 from __future__ import annotations
 
 import contextlib
@@ -56,7 +54,7 @@ def _pow2_buckets(m: int) -> tuple:
     return tuple(out)
 
 
-# FlashInfer 0.6.6's mm_fp4 config shape: all powers of two up to M, keyed by the floor power of two.
+# FlashInfer 0.6.6's mm_fp4 config shape: powers of two up to M, keyed by the floor power of two.
 _BASE_CONFIG = _Config(dynamic_tensor_specs = (_Spec((0,), (0,), _pow2_buckets, _pow2_floor),))
 
 _GPUS = {
@@ -77,8 +75,6 @@ class _Device:
 
 
 class _T:
-    """Just enough tensor for the plan: a shape and a device."""
-
     def __init__(self, shape, device):
         self.shape = tuple(shape)
         self.device = device
@@ -102,8 +98,6 @@ class _Runner:
 
 
 class _Fake:
-    """Records every profiling request FlashInfer would see."""
-
     def __init__(
         self,
         *,
@@ -219,7 +213,6 @@ def fake(monkeypatch, tmp_path):
 
 
 def _fresh_process() -> None:
-    """Everything a restart forgets; only the cache directory survives."""
     dispatch.reset()
     tactics.forget_memory()
     nl.reset_tuned_shapes()
@@ -245,7 +238,6 @@ def _gemm(
     )
 
 
-# A FLUX-like DiT: joint img / txt streams, a fused single stream on the packed sequence, modulation.
 _STREAM = ((3072, 9216), (3072, 3072), (3072, 12288), (12288, 3072))
 _SINGLE = ((3072, 21504), (15360, 3072))
 _MOD = ((3072, 18432),)
@@ -286,7 +278,7 @@ def test_the_bucket_ladder_is_a_floor_with_bounded_spacing():
     for m in range(1, 70000):
         b = tactics.m_bucket(m)
         assert 1 <= b <= m
-        assert b >= last  # monotone
+        assert b >= last
         last = b
         assert m < 2 * b
         if m >= 512:
@@ -307,7 +299,6 @@ def test_the_bucket_ladder_is_a_floor_with_bounded_spacing():
         4096,
         8192,
     ]
-    # 1..128k tokens (up to long video) is 26 buckets in all.
     assert len({tactics.m_bucket(m) for m in range(1, 131073)}) == 26
 
 
@@ -318,13 +309,12 @@ def test_many_renders_with_many_lengths_tune_only_the_bucket_set(fake):
     expected = {(k, n, tactics.m_bucket(m)) for (m, k, n) in exact}
     got = [(t["k"], t["n"], t["profiled"][0]) for t in fake.tunes]
 
-    assert sorted(got) == sorted(expected)  # one tune per (shape, bucket), never a repeat
+    assert sorted(got) == sorted(expected)
     assert len(got) == len(set(got))
-    assert all(len(t["profiled"]) == 1 for t in fake.tunes)  # one M profiled per tune, not a ladder
+    assert all(len(t["profiled"]) == 1 for t in fake.tunes)
     assert all(t["profiled"][0] == t["key_m"] == tactics.m_bucket(t["m"]) for t in fake.tunes)
     assert all(t["op"] == dispatch.BUCKET_OP for t in fake.tunes)
     assert fake.public_tunes == []
-    # The old path tuned once per exact length; this workload has far more lengths than buckets.
     assert len(exact) > 3 * len(expected)
 
 
@@ -332,7 +322,6 @@ def test_a_new_prompt_length_in_a_tuned_bucket_is_never_a_new_tune(fake):
     _render(1024, 1024, 77)
     before = len(fake.tunes)
     for text in range(78, 512):
-        # img + text stays in [4096, 6144) and the text stream in its bucket's range.
         if tactics.m_bucket(text) == tactics.m_bucket(77):
             _render(1024, 1024, text)
     assert len(fake.tunes) == before
@@ -441,7 +430,7 @@ def test_concurrent_callers_on_one_bucket_tune_it_exactly_once(fake):
     for t in threads:
         t.join()
     assert not errors
-    # Devices 0 and 1 are the same card model, so they share the one tuned entry.
+    # Devices 0 and 1 are the same card model, so they share one tuned entry.
     assert len(fake.tunes) == 1
     assert len({plan[1] for plan in plans}) == 1
 
@@ -484,12 +473,12 @@ def test_a_cold_bucket_under_capture_neither_builds_nor_tunes(fake, monkeypatch)
 
 
 def test_a_bucket_tuned_on_disk_serves_a_capture_without_any_tune(fake, monkeypatch):
-    _gemm(4608, 3072, 3072)  # tunes + persists
+    _gemm(4608, 3072, 3072)
     _fresh_process()
     _gemm(1024, 3072, 3072)  # another bucket: builds the runner, tunes 1024
     assert len(fake.tunes) == 2
     monkeypatch.setattr(ops, "_is_capturing", lambda: True)
-    plan = _gemm(5000, 3072, 3072)  # 4096 bucket: on disk, plan from cached parts
+    plan = _gemm(5000, 3072, 3072)  # 4096 bucket is on disk
     assert plan is not None and plan[1] == fake.result(3072, 3072, 4096)
     assert len(fake.tunes) == 2
 
@@ -512,12 +501,12 @@ def test_the_kill_switch_restores_the_exact_length_plans(fake, monkeypatch):
 
 
 def test_a_failed_tune_is_never_persisted(fake, tmp_path):
-    fake.result = lambda k, n, bucket: -1  # every tactic failed (or an OOM) inside FlashInfer
+    fake.result = lambda k, n, bucket: -1  # every tactic failed (or OOM) inside FlashInfer
     plan = _gemm(4608, 3072, 3072)
     assert plan[1] == -1
     assert not list((tmp_path / "tactics").glob("mm_fp4_*.json"))
     _gemm(4700, 3072, 3072)
-    assert len(fake.tunes) == 1  # not retried in this process either
+    assert len(fake.tunes) == 1
 
 
 def test_a_tune_that_raises_falls_back_once_and_is_not_persisted(fake, tmp_path):
@@ -550,7 +539,7 @@ def test_the_bucket_config_profiles_one_m_and_keys_every_m_to_it():
     assert (
         config.use_cuda_graph is True and config.constraint_specs == _BASE_CONFIG.constraint_specs
     )
-    assert _BASE_CONFIG.dynamic_tensor_specs[0].gen_tuning_buckets is _pow2_buckets  # untouched
+    assert _BASE_CONFIG.dynamic_tensor_specs[0].gen_tuning_buckets is _pow2_buckets
 
 
 def _mm_through_the_op(monkeypatch, m: int, k: int, n: int):
@@ -588,7 +577,7 @@ def test_the_public_path_claims_flashinfers_own_bucket_not_the_exact_length(fake
     monkeypatch.setattr(dispatch, "enabled", lambda device: False)
     for m in (4100, 4608, 5000, 8191, 8192, 9000):
         _mm_through_the_op(monkeypatch, m, 64, 64)
-    # 0.6.6-shaped config: floor power of two, so 4100..8191 share one tune and 8192.. the next.
+    # 0.6.6-shaped config keys by floor power of two: 4100..8191 share one tune.
     assert fake.public_tunes == [4100, 8192]
 
 

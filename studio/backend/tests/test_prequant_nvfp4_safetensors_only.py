@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""NVFP4 diffusion checkpoints load from .safetensors only: no .pt / .pth is resolved, preferred from the
-cache, accepted as a local override or unpickled. int8 / fp8 keep their pickle containers and fallbacks."""
-
 from __future__ import annotations
 
 import json
@@ -90,7 +87,6 @@ def test_nvfp4_derives_only_the_safetensors_name():
 
 
 def test_a_family_still_declaring_an_nvfp4_pickle_resolves_only_its_twin():
-    """A stale or third-party table row naming a .pt: the twin is requested, never the pickle."""
     fam = _family("video", "Wan-AI/Wan2.2-T2V-A14B-Diffusers")
     stale = type(fam).__new__(type(fam))
     stale.__dict__.update(fam.__dict__)
@@ -169,10 +165,8 @@ def _pickle(path: Path, scheme: str) -> Path:
 
 def test_the_loader_refuses_an_nvfp4_pickle(tmp_path):
     path = _pickle(tmp_path / "Model-NVFP4.pt", "nvfp4")
-    # asked for nvfp4: refused on the extension, before any unpickling
     with pytest.raises(ValueError, match = "safetensors only"):
         pq._load_prequant_checkpoint(str(path), scheme = "nvfp4", map_location = "cpu")
-    # not told the scheme: the recorded nvfp4 metadata refuses it
     with pytest.raises(ValueError, match = "safetensors only"):
         pq._load_prequant_checkpoint(str(path), map_location = "cpu")
     with pytest.raises(ValueError, match = "safetensors only"):
@@ -215,7 +209,6 @@ def test_a_local_nvfp4_pickle_override_is_refused(tmp_path, monkeypatch):
     assert pq.resolve_prequant_source(fam, "nvfp4", path_override = str(path)) is None
     monkeypatch.setenv(pq.ALLOW_LOCAL_PREQUANT_PATH_ENV, str(tmp_path))
     assert pq.usable_prequant_source(fam, "nvfp4", path_override = str(path)) is None
-    # a hand-built source still never reaches the unpickler
     src = pq.PrequantSource(kind = "path", location = str(path))
     with pytest.raises(ValueError, match = "safetensors only"):
         pq._resolve_checkpoint_path(src, None, scheme = "nvfp4")

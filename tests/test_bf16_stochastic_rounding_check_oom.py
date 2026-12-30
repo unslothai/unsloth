@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
+
+import contextlib
+import importlib.util
+from pathlib import Path
+
+import pytest
+import torch
+
+pytest.importorskip("triton")
+
+_ROOT = Path(__file__).resolve().parents[1] / "unsloth"
+
+
+def _load(relative, name):
+    spec = importlib.util.spec_from_file_location(name, _ROOT / relative)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert Path(module.__file__).resolve().is_relative_to(_ROOT)
+    return module
+
+
+def _oom():
+    return torch.cuda.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 MiB")
+
+
+def test_bf16_sr_triton_check_oom_is_not_cached(monkeypatch):
+    sr = _load("optimizers/bf16_stochastic_rounding.py", "_sr_oom_test")
+    calls = []
+
+    class _Kernel:
+        def __getitem__(self, grid):
+            def run(p, *args, **kwargs):
+                calls.append(1)
+                if len(calls) == 1:
+                    raise _oom()
+                p.fill_(1)
+
+            return run
+
+    monkeypatch.setattr(sr, "_adamw_kernel", _Kernel())
+    monkeypatch.setattr(sr, "_round_kernel", _Kernel())
+    monkeypatch.setattr(torch.cuda, "device", lambda device: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda device = None: None)
+    device = torch.device("cpu")
+    assert sr._triton_ok(device) is False
+    assert str(device) not in sr._TRITON_OK
+    assert sr._triton_ok(device) is True
+    assert sr._TRITON_OK[str(device)] is True

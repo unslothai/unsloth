@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""torch 2.12+rocm7.14.1 on gfx942 returns contiguous SDPA gradients where PyTorch's fake kernel
-promises the query's layout, so a compiled backward fails Inductor's stride assert (#17548). The
-probe compares one real backward with the fake one; only backends that disagree are turned off."""
+"""torch 2.7 - 2.11 ROCm gives flash attention's dv the key's layout; the fake kernel promised the value's (#17548)."""
+
+import itertools
 
 import pytest
 
@@ -11,180 +11,163 @@ torch = pytest.importorskip("torch")
 
 import unsloth.import_fixes as fixes
 from real_accelerator import has_real_cuda
+from torch._subclasses.fake_impls import op_implementations_dict
+from torch._subclasses.fake_tensor import FakeTensor, FakeTensorMode
 
-
-DEVICE = torch.device("cuda" if has_real_cuda() else "cpu")
-DTYPE = torch.float16 if DEVICE.type == "cuda" else torch.float32
-
-# Custom ops with PyTorch's fake kernel for the flash backward (empty_like(query): the query's
-# strides). layout_blind's real kernel answers like the ROCm one, with contiguous gradients.
-_LIB = torch.library.Library("unsloth_sdpa_probe_test", "DEF")
-_LIB.define("layout_blind(Tensor q, Tensor k, Tensor v) -> (Tensor, Tensor, Tensor)")
-_LIB.define("layout_true(Tensor q, Tensor k, Tensor v) -> (Tensor, Tensor, Tensor)")
-
-
-def _contiguous_grads(q, k, v):
-    return tuple(torch.ones(t.shape, dtype = t.dtype, device = t.device) for t in (q, k, v))
-
-
-def _grads_like_inputs(q, k, v):
-    return tuple(torch.ones_like(t) for t in (q, k, v))
-
-
-for _name, _real in (("layout_blind", _contiguous_grads), ("layout_true", _grads_like_inputs)):
-    for _key in ("CPU", "CUDA"):
-        _LIB.impl(_name, _real, _key)
-    torch.library.register_fake(f"unsloth_sdpa_probe_test::{_name}", _grads_like_inputs, lib = _LIB)
-
-
-def _blind(q, k, v):
-    return torch.ops.unsloth_sdpa_probe_test.layout_blind(q, k, v)
-
-
-def _true(q, k, v):
-    return torch.ops.unsloth_sdpa_probe_test.layout_true(q, k, v)
-
-
-def _missing(q, k, v):
-    raise RuntimeError("USE_FLASH_ATTENTION was not enabled for build.")
-
-
-def _mismatches(probes):
-    return fixes._sdpa_backward_layout_mismatches(DEVICE, DTYPE, probes)
-
-
-def test_a_kernel_that_ignores_the_query_layout_is_reported():
-    assert _mismatches({"flash": _blind, "mem_efficient": _true}) == ["flash"]
-    assert _mismatches({"flash": _blind, "mem_efficient": _blind}) == ["flash", "mem_efficient"]
-
-
-def _by_head_dim(at_256, otherwise):
-    return lambda q, k, v: (at_256 if q.shape[-1] == 256 else otherwise)(q, k, v)
-
-
-@pytest.mark.parametrize(
-    "probe",
-    [_by_head_dim(_blind, _true), _by_head_dim(_missing, _blind), _by_head_dim(_blind, _missing)],
-    ids = ["blind-only-at-the-issue-shape", "refuses-256", "refuses-64"],
+OP = torch.ops.aten._scaled_dot_product_flash_attention_backward.default
+LAYOUTS = list(itertools.product(("transposed", "contiguous"), repeat = 3))
+needs_rocm = pytest.mark.skipif(
+    not (has_real_cuda() and fixes._is_rocm_torch(torch)), reason = "needs an AMD GPU"
 )
-def test_each_probe_shape_counts_on_its_own(probe):
-    assert _mismatches({"flash": probe}) == ["flash"]
-
-
-def test_a_backend_missing_from_the_build_is_left_alone():
-    assert _mismatches({"flash": _missing, "mem_efficient": _true}) == []
-
-
-def test_an_import_under_inference_mode_still_probes():
-    with torch.inference_mode():
-        assert _mismatches({"flash": _blind}) == ["flash"]
-
-
-@pytest.mark.skipif(not has_real_cuda(), reason = "needs a GPU for the real SDPA kernels")
-def test_the_real_sdpa_backwards_here_match_their_fake_kernels():
-    """The real flash / efficient aten ops. A healthy CUDA or ROCm build reports nothing, so nothing
-    is turned off; a backend this build lacks (flash on Windows CUDA wheels) is skipped."""
-    dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
-    assert fixes._sdpa_backward_layout_mismatches(DEVICE, dtype) == []
-
-
-@pytest.mark.skipif(not has_real_cuda(), reason = "Inductor's GPU path needs a GPU")
-def test_inductor_rejects_exactly_what_the_probe_reports():
-    """The probe's criterion is the one that stops training: a compiled graph asserts the fake
-    strides on the real output and raises the issue's "incorrect fake (aka meta) kernel" error."""
-    pytest.importorskip("triton")
-    q, k, v = (
-        torch.randn(1, 16, 2, 64, device = DEVICE, dtype = DTYPE).transpose(1, 2) for _ in range(3)
-    )
-    torch._dynamo.reset()
-    with pytest.raises(Exception, match = "stride"):
-        torch.compile(lambda q, k, v: [g * 2 for g in _blind(q, k, v)])(q, k, v)
-    torch._dynamo.reset()
-    out = torch.compile(lambda q, k, v: [g * 2 for g in _true(q, k, v)])(q, k, v)
-    assert all(torch.equal(g, torch.full_like(g, 2)) for g in out)
 
 
 @pytest.fixture
-def sdpa_flags():
-    cuda = torch.backends.cuda
-    saved = (cuda.flash_sdp_enabled(), cuda.mem_efficient_sdp_enabled())
-    cuda.enable_flash_sdp(True)
-    cuda.enable_mem_efficient_sdp(True)
-    yield cuda
-    cuda.enable_flash_sdp(saved[0])
-    cuda.enable_mem_efficient_sdp(saved[1])
+def registry():
+    probe = fixes._flash_backward_dv_follows_key
+    saved = op_implementations_dict.pop(OP, None)
+    probe.cache_clear()
+    FakeTensorMode.cache_clear()
+    yield op_implementations_dict
+    op_implementations_dict.pop(OP, None)
+    probe.cache_clear()
+    FakeTensorMode.cache_clear()
+    if saved is not None:
+        op_implementations_dict[OP] = saved
+
+
+def _install(
+    monkeypatch,
+    version = "2.11.0+rocm7.2",
+    rocm = True,
+):
+    monkeypatch.setattr(fixes, "_is_rocm_torch", lambda torch: rocm)
+    monkeypatch.setattr(torch, "__version__", version)
+    fixes.fix_rocm_flash_backward_layout()
+
+
+def _shaped(
+    make,
+    heads,
+    layout,
+    length = 93,
+    dim = 256,
+):
+    if layout == "transposed":
+        return make(2, length, heads, dim).transpose(1, 2)
+    return make(2, heads, length, dim)
+
+
+def _planned_strides(layouts, device = "cuda:0"):
+    FakeTensorMode.cache_clear()  # shared by every mode in the process
+    mode = FakeTensorMode()
+
+    def make(*shape):
+        return torch.empty(shape, device = "meta", dtype = torch.bfloat16)
+
+    q, k, v = (
+        FakeTensor(mode, _shaped(make, h, layout), torch.device(device))
+        for h, layout in zip((24, 4, 4), layouts)
+    )
+    with mode:
+        lse = torch.empty(2, 24, 93, device = device)
+        seed = torch.empty((), dtype = torch.long)
+        grads = OP(q, q, k, v, q, lse, None, None, 93, 93, 0.0, True, seed, seed)
+    return [g.stride() for g in grads], [t.stride() for t in (q, k, v)]
+
+
+@pytest.mark.parametrize("layouts", LAYOUTS, ids = "-".join)
+@pytest.mark.parametrize("follows_key", [True, False])
+def test_planned_dv_matches_what_the_kernel_returns(monkeypatch, registry, layouts, follows_key):
+    _install(monkeypatch)
+    monkeypatch.setattr(fixes, "_flash_backward_dv_follows_key", lambda device: follows_key)
+    grads, (q, k, v) = _planned_strides(layouts)
+    assert grads == [q, k, k if follows_key else v]
+
+
+def test_the_issue_strides(monkeypatch, registry):
+    """ "stride 23808==256 at dim=1 ... stride 256==1024 at dim=2" is a contiguous dv planned as transposed."""
+    layouts = ("contiguous", "contiguous", "transposed")
+    assert _planned_strides(layouts)[0][2] == (95232, 256, 1024, 1)
+    _install(monkeypatch)
+    monkeypatch.setattr(fixes, "_flash_backward_dv_follows_key", lambda device: True)
+    assert _planned_strides(layouts)[0][2] == (95232, 23808, 256, 1)
 
 
 @pytest.mark.parametrize(
-    "mismatched, expected",
+    "version, rocm, installed",
     [
-        ([], [True, True, True]),
-        (["flash"], [False, True, True]),
-        (["mem_efficient"], [True, False, True]),
-        (["flash", "mem_efficient"], [False, False, True]),
+        ("2.6.0+rocm6.2.4", True, False),
+        ("2.7.0+rocm6.3", True, True),
+        ("2.11.0+rocm7.14.1", True, True),
+        ("2.12.0+rocm7.14.1", True, False),
+        ("2.11.0+cu128", False, False),
     ],
 )
-def test_only_mismatching_backends_are_turned_off(monkeypatch, sdpa_flags, mismatched, expected):
-    monkeypatch.delenv("UNSLOTH_ALLOW_ROCM_SDPA_BACKWARD_LAYOUT", raising = False)
-    monkeypatch.setattr(fixes, "_rocm_sdpa_backward_layout_mismatches", lambda: list(mismatched))
-    fixes.fix_rocm_sdpa_backward_layout()
-    cuda = sdpa_flags
-    assert [
-        cuda.flash_sdp_enabled(),
-        cuda.mem_efficient_sdp_enabled(),
-        cuda.math_sdp_enabled(),
-    ] == expected
+def test_only_affected_rocm_builds_are_patched(monkeypatch, registry, version, rocm, installed):
+    for _ in range(2):
+        _install(monkeypatch, version, rocm)
+    assert (registry.get(OP) is fixes._fake_flash_backward) is installed
 
 
-def test_opt_out_skips_the_probe(monkeypatch):
-    monkeypatch.setenv("UNSLOTH_ALLOW_ROCM_SDPA_BACKWARD_LAYOUT", "1")
+def test_a_failed_probe_keeps_torchs_plan(monkeypatch, registry):
+    _install(monkeypatch)
     monkeypatch.setattr(
-        fixes,
-        "_rocm_sdpa_backward_layout_mismatches",
-        lambda: pytest.fail("probed despite the opt-out"),
+        torch, "zeros", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no GPU"))
     )
-    fixes.fix_rocm_sdpa_backward_layout()
+    grads, (q, k, v) = _planned_strides(("contiguous", "contiguous", "transposed"))
+    assert grads == [q, k, v]
 
 
-@pytest.mark.parametrize(
-    "key", ["TORCHDYNAMO_DISABLE", "TORCH_COMPILE_DISABLE", "UNSLOTH_COMPILE_DISABLE"]
-)
-def test_nothing_is_probed_without_torch_compile(monkeypatch, key):
-    """Eager backward never checks fake strides, so there is nothing to fix."""
-    monkeypatch.setenv(key, "1")
-    monkeypatch.setattr(
-        fixes,
-        "_sdpa_backward_layout_mismatches",
-        lambda *a, **k: pytest.fail("probed with torch.compile off"),
+@needs_rocm
+@pytest.mark.parametrize("layouts", LAYOUTS, ids = "-".join)
+def test_real_and_planned_layouts_agree(registry, layouts):
+    fixes.fix_rocm_flash_backward_layout()
+
+    def make(*shape):
+        return torch.randn(shape, device = "cuda", dtype = torch.float16)
+
+    q, k, v = (_shaped(make, h, layout) for h, layout in zip((24, 4, 4), layouts))
+    out, lse, cq, ck, mq, mk, seed, offset, _ = torch.ops.aten._scaled_dot_product_flash_attention(
+        q, k, v, 0.0, True
     )
-    assert fixes._rocm_sdpa_backward_layout_mismatches() == []
+    args = (q, k, v, out, lse, cq, ck, mq, mk, 0.0, True, seed, offset)
+    real = OP(torch.ones_like(out), *args)
+    mode = FakeTensorMode()
+    fake = [mode.from_tensor(a) if isinstance(a, torch.Tensor) else a for a in args]
+    with mode:
+        planned = OP(torch.empty_like(fake[3]), *fake)
+    assert [t.stride() for t in real] == [t.stride() for t in planned]
 
 
-def test_the_probe_is_rocm_only():
-    if getattr(torch.version, "hip", None) or fixes._is_rocm_torch_build():
-        pytest.skip("this host is a ROCm one the probe targets")
-    assert fixes._rocm_sdpa_backward_layout_mismatches() == []
+@needs_rocm
+def test_compiled_attention_with_rope_trains(registry):
+    """RoPE leaves the key contiguous and the value transposed, the layouts that stopped the reporter."""
+    from torch.nn.attention import SDPBackend, sdpa_kernel
 
+    fixes.fix_rocm_flash_backward_layout()
+    torch.manual_seed(0)
+    weights = [
+        torch.randn(128, heads * 256, device = "cuda", dtype = torch.bfloat16).div_(12)
+        for heads in (24, 4, 4)
+    ]
+    x = torch.randn(2, 93, 128, device = "cuda", dtype = torch.bfloat16)
+    angle = torch.randn(1, 1, 93, 256, device = "cuda", dtype = torch.bfloat16)
 
-def test_a_backend_already_turned_off_is_not_launched(monkeypatch, sdpa_flags):
-    """fix_rocm_windows_fused_sdpa may have turned a failing backend off; launching it anyway
-    would surface its error on a later, unrelated call."""
-    seen = {}
-    monkeypatch.setattr(fixes, "_is_rocm_torch_build", lambda: True)
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
-    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
-    monkeypatch.setattr(
-        torch.cuda,
-        "get_device_properties",
-        lambda device: type("P", (), {"gcnArchName": "gfx942"})(),
-    )
-    monkeypatch.setattr(
-        fixes,
-        "_sdpa_backward_layout_mismatches",
-        lambda device, dtype, probes: seen.setdefault("probes", sorted(probes)) and [],
-    )
-    for key in ("TORCHDYNAMO_DISABLE", "TORCH_COMPILE_DISABLE", "UNSLOTH_COMPILE_DISABLE"):
-        monkeypatch.delenv(key, raising = False)
-    sdpa_flags.enable_flash_sdp(False)
-    assert fixes._rocm_sdpa_backward_layout_mismatches() == []
-    assert seen["probes"] == ["mem_efficient"]
+    def attend(x, angle, *weights):
+        q, k, v = ((x @ w).view(2, 93, -1, 256).transpose(1, 2) for w in weights)
+        q, k = (t * angle.cos() + t.roll(1, -1) * angle.sin() for t in (q, k))
+        with sdpa_kernel(SDPBackend.FLASH_ATTENTION):
+            out = torch.nn.functional.scaled_dot_product_attention(
+                q, k, v, is_causal = True, enable_gqa = True
+            )
+        return out.transpose(1, 2).float().square().mean()
+
+    def grads(fn):
+        leaves = [w.clone().requires_grad_() for w in weights]
+        fn(x, angle, *leaves).backward()
+        return [w.grad.float() for w in leaves]
+
+    eager = grads(attend)
+    torch._dynamo.reset()
+    for want, got in zip(eager, grads(torch.compile(attend))):
+        assert (want - got).norm() <= 0.05 * want.norm()

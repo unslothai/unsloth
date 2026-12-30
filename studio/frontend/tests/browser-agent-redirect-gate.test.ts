@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A search engine's redirect link opens its target (the store unwraps it), so the new-site
-// question has to be about the target, not about the search engine the link starts on.
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import { test } from "node:test";
@@ -34,7 +32,7 @@ const snapshot = (id: string, context: Run) =>
   runBrowserAction({ id, sessionId: "s", op: "snapshot", direction: "down", policy }, context);
 const opened = () => useBrowserStore.getState().tabs.map((tab) => tab.history.map((entry) => ("url" in entry ? entry.url : "")).join(" ")).join(" ");
 
-/** The host the action asks about (denied), and whether the target was already open when it asked; null when it doesn't ask. */
+/** The host the action asks about (denied), and if the target was already open; null if no ask. */
 async function askedBy(action: Promise<void>, target: string) {
   let finished = false;
   const done = action.then(() => {

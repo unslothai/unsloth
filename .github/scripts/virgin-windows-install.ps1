@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Runs inside a Windows container after virgin-windows-probe.ps1: install.ps1 then the hosted leg's assertions.
-
 [CmdletBinding()]
 param(
     [string] $Installer = 'C:\ci\install.ps1',
@@ -15,7 +13,6 @@ New-Item -ItemType Directory -Force -Path (Split-Path -Parent $LogPath) | Out-Nu
 
 function Section($t) { Write-Host ""; Write-Host "=== $t ===" }
 
-# ── Environment the installer needs to be non-interactive ─────────────────────
 Section 'install environment'
 # Without this install.ps1 blocks forever on its autostart Read-Host under `docker exec`.
 $env:UNSLOTH_SKIP_AUTOSTART = '1'
@@ -37,7 +34,6 @@ foreach ($v in 'UNSLOTH_STUDIO_HOME', 'UNSLOTH_SKIP_AUTOSTART', 'UNSLOTH_VERBOSE
 
 # SecurityProtocol is deliberately not set: install.ps1 does not set it either.
 
-# ── Run the installer exactly as the desktop launches it ──────────────────────
 Section 'install'
 if (-not (Test-Path -LiteralPath $Installer)) {
     Write-Host "::error::installer not found at $Installer"
@@ -54,7 +50,6 @@ $sw.Stop()
 Write-Host ""
 Write-Host "installer exit code: $rc  (after $([int]$sw.Elapsed.TotalSeconds)s)"
 
-# ── Assertions ────────────────────────────────────────────────────────────────
 $failures = @()
 $venv = Join-Path $env:UNSLOTH_STUDIO_HOME 'unsloth_studio'
 $venvPy = Join-Path $venv 'Scripts\python.exe'
@@ -73,7 +68,6 @@ if ($rc -ne 0) {
     foreach ($cli in (Join-Path $venv 'Scripts\unsloth.exe'), (Join-Path $env:UNSLOTH_STUDIO_HOME 'bin\unsloth.exe')) {
         if (Test-Path -LiteralPath $cli) {
             Write-Host "unsloth CLI: $cli"
-            # The console script imports the whole command tree, so missing deps surface here.
             & $cli --version
             if ($LASTEXITCODE -ne 0) {
                 $failures += "unsloth CLI at $cli is on disk but does not run (exit $LASTEXITCODE)"
@@ -106,7 +100,6 @@ if (Test-Path -LiteralPath $venvPy) {
 
 Section "assert: the installer took the no-winget path"
 if (Test-Path -LiteralPath $LogPath) {
-    # The no-winget branch: containers have no App Installer.
     $noWinget = 'will require Python + uv to be already installed'
     if (Select-String -Path $LogPath -Pattern $noWinget -SimpleMatch -Quiet) {
         Write-Host "confirmed: installer reported winget as unavailable and used the fallback path"
@@ -133,7 +126,6 @@ if (-not (Test-Path -LiteralPath $nobuild)) {
     if ($LASTEXITCODE -ne 0) { $failures += "a non-allowlisted source build appears in the install log" }
 }
 
-# ── Verdict ───────────────────────────────────────────────────────────────────
 Section 'verdict'
 if ($failures.Count -gt 0) {
     Write-Host "---- last 60 lines of the install log ----"

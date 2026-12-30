@@ -1,19 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Inkling 2 Ulysses context parallelism over native FSDP2 on the same two ranks
-(UNSLOTH_PARALLEL="cp=2,cp_backend=ulysses,fsdp=1": the parameters are sharded over the cp group, each rank holds its
-own sequence shard), through the Unsloth-patched SFTTrainer on two gloo CPU ranks against the same trainer in one
-process, in float32: losses of two SGD steps and every step-0 gradient.
-
-This is the layout that lets a model whose weights do not fit one GPU train under cp (Inkling-2-Mini QLoRA on
-2x T4): the FSDP2 sharded load and shard_model cut the weights over the same ranks that split the sequence. The
-tiny models are the ones of tests/test_ulysses_inkling2_gloo.py (sliding window and relative bias across the shard
-seam, kernel 4 short convolutions with a halo, the Mini's looped layers, the MoE).
-
-Every training run (the one-process reference too) runs in its own spawned interpreter, so the pytest process keeps
-its environment, sys.path and module state."""
-
 import dataclasses
 import math
 import multiprocessing
@@ -28,8 +15,7 @@ import torch
 
 SEQ = 22  # 11 tokens per rank, not a multiple of the convolution kernel
 INKLING2_MODULE = "transformers.models.inkling2_loop.modeling_inkling2_loop"
-# Launch settings a child must not inherit from the caller: an inherited alias (UNSLOTH_CP_SIZE=4) would change the
-# layout, and the one-process reference must see none of them.
+# An inherited launch alias would change the layout or leak into the one-process reference.
 _LAUNCH_ENV = (
     "UNSLOTH_PARALLEL",
     "UNSLOTH_TP_SIZE",
@@ -59,7 +45,6 @@ def _canon(name):
 
 
 def _train(loop, lora, gc, flex, patch, output_dir):
-    """SFTTrainer, 2 steps of 2 rows (cp peers share them). Returns losses, step-0 grads and engagement."""
     import datasets
     import transformers
     import trl
@@ -87,8 +72,7 @@ def _train(loop, lora, gc, flex, patch, output_dir):
         flex_stats = fx._STATS
     if lora:
         model = T._lora(model)
-    # Full finetuning keeps the vision tower trainable: a text batch gives it no gradient on either side, which
-    # native FSDP2 (unlike DDP) reduces without it.
+    # Text batches give a trainable vision tower no grads; native FSDP2 copes, DDP does not.
     forwards = []
     model.register_forward_pre_hook(lambda module, args: forwards.append(1))
     ids = torch.randint(3, T.VOCAB, (4, SEQ), generator = torch.Generator().manual_seed(1))
@@ -172,7 +156,6 @@ def _train(loop, lora, gc, flex, patch, output_dir):
     trainer.train()
     from torch.distributed.tensor import DTensor
 
-    # The decoder's own weights: frozen bases under LoRA, the trained weights under full finetuning.
     decoder = [
         (p.to_local().numel(), p.numel())
         for n, p in trainer.model.named_parameters()
@@ -212,7 +195,6 @@ def _worker(rank, world, out, loop, lora, gc, flex):
     dist = torch.distributed
     try:
         if world > 1:
-            # A private file rendezvous: no TCP listener, no free-port race.
             dist.init_process_group(
                 "gloo",
                 store = dist.FileStore(os.path.join(out, "rendezvous"), world),
@@ -220,7 +202,7 @@ def _worker(rank, world, out, loop, lora, gc, flex):
                 world_size = world,
                 timeout = timedelta(seconds = 120),
             )
-        # conftest's device spoof first (a GPU-less host), then `import unsloth`, which parses UNSLOTH_PARALLEL.
+        # conftest's device spoof must run before `import unsloth`, which parses UNSLOTH_PARALLEL.
         import importlib.util
 
         spec = importlib.util.spec_from_file_location(
@@ -231,8 +213,6 @@ def _worker(rank, world, out, loop, lora, gc, flex):
         import unsloth  # noqa: F401
         from unsloth.models import fsdp2_load
 
-        # Which load this launch selects: a QLoRA load takes the FSDP2 sharded quantize-on-load over the world, the
-        # shard mesh (the dense fakes below are built from config, so this is the launcher's choice, not a load).
         auto_sharded = bool(fsdp2_load._auto_sharded_load())
         output_dir = os.path.join(out, f"trainer-{world}-{rank}")
         os.makedirs(output_dir, exist_ok = True)
@@ -258,7 +238,7 @@ def _spawn(loop, lora, gc, flex, world):
             ctx.Process(target = _worker, args = (r, world, out, loop, lora, gc, flex))
             for r in range(world)
         ]
-        # The children inherit the mask from their first instruction on, before they import anything.
+        # Children must inherit the mask before they import anything.
         with pytest.MonkeyPatch.context() as env:
             env.setenv("CUDA_VISIBLE_DEVICES", "")
             for p in procs:
@@ -325,14 +305,11 @@ def test_inkling2_ulysses_fsdp2_matches_one_process(loop, lora, gc, flex):
             f"{sum(a for a, _ in shards)} / {sum(b for _, b in shards)} trainable tower {res['trainable_tower']}"
         )
         assert worst[0] < 1e-4, worst
-        # FSDP2 shards over the cp group: each rank holds about half of the decoder's weights.
         assert len(shards) > 10, shards
         assert 0.45 < sum(a for a, _ in shards) / sum(b for _, b in shards) < 0.55, shards
         if not lora:
-            # The text batch leaves the trainable tower without gradients on both sides.
             assert res["trainable_tower"] > 0 and not any("vision_tower" in n for n in ref["grads"])
-        # Per model forward (recomputed once more under gradient checkpointing): one Ulysses attention and four
-        # halo convolutions per layer call, on 11 local tokens.
+        # Per layer call: one attention, four halo convolutions; gradient checkpointing doubles it.
         assert res["forwards"] == ref["forwards"] > 0
         calls = res["forwards"] * layers * (2 if gc else 1)
         assert res["calls"]["attention"] == calls and res["calls"]["conv"] == 4 * calls, (
@@ -340,7 +317,6 @@ def test_inkling2_ulysses_fsdp2_matches_one_process(loop, lora, gc, flex):
             calls,
         )
         assert res["calls"]["lengths"] == [SEQ // 2]
-        # Inkling 2 flex runs inside the Ulysses attention (and in the reference), not eager.
         assert (
             (res["flex_calls"] == calls and ref["flex_calls"] > 0)
             if flex
@@ -349,7 +325,6 @@ def test_inkling2_ulysses_fsdp2_matches_one_process(loop, lora, gc, flex):
 
 
 def test_inkling2_cp_fsdp2_capability():
-    """The registry has a cell for Ulysses cp x native FSDP2 on Inkling 2; ring and packing stay refused."""
     from unsloth import parallel_capabilities as pc
 
     q = pc.Query(
@@ -397,8 +372,6 @@ def _fake_inkling2(text_attention):
 
 @pytest.mark.parametrize("fsdp2", [True, False], ids = ["fsdp2", "ddp"])
 def test_inkling2_cp_capability_reads_the_text_attention(fsdp2):
-    """enable_inkling2_flex switches only the text config to Inkling 2's flex: the registry classifies the query as
-    flex (not the outer config's eager), and both Inkling cp cells cover it (the mini-flex parity cases)."""
     from unsloth import parallel_capabilities as pc
 
     layout = types.SimpleNamespace(dp = 1, tp = 1, pp = 1, cp = 2, cp_backend = "ulysses", fsdp2 = fsdp2)
@@ -410,7 +383,6 @@ def test_inkling2_cp_capability_reads_the_text_attention(fsdp2):
     pc.check(q)
     assert pc.cell_status(q)[0] == "supported"
     assert pc.query_from(layout, model = _fake_inkling2("eager")).attention == "eager"
-    # The generic cp x flex refusal still holds for other families and for ring.
     with pytest.raises(NotImplementedError, match = "flex"):
         pc.check(dataclasses.replace(q, family = "llama", hybrid = False, moe = False))
     with pytest.raises(NotImplementedError):
@@ -419,9 +391,6 @@ def test_inkling2_cp_capability_reads_the_text_attention(fsdp2):
 
 @pytest.mark.parametrize("native", [True, False], ids = ["native-fsdp2", "ddp"])
 def test_cp_trainable_tower_refusal_is_ddp_only(monkeypatch, native):
-    """A trainable vision tower that a text batch leaves without gradients breaks DDP at the second step, so the cp
-    trainer refuses it there. Native FSDP2 reports MULTI_* to accelerate too but reduces only the gradients that
-    exist (the small-full parity case trains through it), so it is not refused."""
     from unsloth import context_parallel as cpm
     from unsloth.models import fsdp2_native
 
@@ -446,6 +415,6 @@ def test_cp_trainable_tower_refusal_is_ddp_only(monkeypatch, native):
     else:
         with pytest.raises(NotImplementedError, match = "vision / audio tower"):
             check()
-    # DPO / GRPO (allow_fsdp2 = False) keep the refusal either way.
+    # DPO / GRPO (allow_fsdp2 = False) keep the refusal.
     with pytest.raises(NotImplementedError, match = "vision / audio tower"):
         cpm._check_cp_trainer(trainer, 2, "ulysses", [model])

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Reentrant checkpointing drops the MoE router aux loss gradient. The RL config pins use_reentrant = True; with
-the aux loss on, the trainer undoes a pin the user did not ask for, offline."""
+"""Reentrant checkpointing drops the MoE router aux loss gradient."""
 
 from __future__ import annotations
 
@@ -76,7 +75,7 @@ def test_without_the_aux_loss_the_pin_stays():
 
 
 def test_gemma_keeps_reentrant():
-    # vision.py keeps Gemma 3n / 4 on reentrant checkpointing (AOT backward strides).
+    # vision.py keeps Gemma 3n / 4 reentrant (AOT backward strides).
     for model_type in ("gemma3n", "gemma4", "gemma4_text"):
         args = _trainer(None, model_type = model_type)
         assert args.gradient_checkpointing_kwargs == {"use_reentrant": True}, model_type
@@ -98,7 +97,7 @@ def _fake_deepspeed(monkeypatch, ds_version):
 
 
 def test_zero3_on_old_deepspeed_keeps_trls_reentrant(monkeypatch):
-    # TRL forces use_reentrant = True for PEFT + ZeRO-3 on DeepSpeed < 0.19.3 (deepspeedai/DeepSpeed#8148).
+    # TRL forces reentrant for PEFT + ZeRO-3 on DeepSpeed < 0.19.3 (deepspeedai/DeepSpeed#8148).
     _fake_deepspeed(monkeypatch, "0.19.2")
     assert _trainer(None, zero_stage = 3).gradient_checkpointing_kwargs == {"use_reentrant": True}
 
@@ -128,3 +127,21 @@ def test_rl_py_appends_it_after_trl_init():
     assert src.index("RLTrainer_post += _DENSE_ROUTER_AUX_LOSS_OFF") < src.index(
         "RLTrainer_post += _ROUTER_AUX_LOSS_NON_REENTRANT_GC"
     )
+
+
+def test_aux_loss_switches_an_armed_fastmodel(monkeypatch):
+    import sys
+
+    seen, kept = [], []
+    fake = types.ModuleType("unsloth.models.vision")
+    fake.ensure_router_aux_non_reentrant = seen.append
+    fake.keep_router_aux_reentrant = kept.append
+    monkeypatch.setitem(sys.modules, "unsloth.models.vision", fake)
+    for aux, zero_stage in ((False, None), (True, None), (True, 3)):
+        args = types.SimpleNamespace(gradient_checkpointing = False)
+        if zero_stage is not None:
+            args.deepspeed_plugin = types.SimpleNamespace(zero_stage = zero_stage)
+        self = types.SimpleNamespace(aux_loss_enabled = aux, args = args, model = f"model{zero_stage}")
+        exec(_rl_py_constant("_ROUTER_AUX_LOSS_NON_REENTRANT_GC"), {"self": self})
+    assert seen == ["modelNone"]
+    assert kept == ["model3"]

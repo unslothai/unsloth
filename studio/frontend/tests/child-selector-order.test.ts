@@ -153,9 +153,10 @@ function topLevel(selector: string, split: (char: string) => boolean): string[] 
 
 function complexSelectors(css: string): string[] {
   const preludes =
-    css.replace(/\/\*[\s\S]*?\*\//g, "").match(/[^{};]+(?=\{)/g) ?? [];
+    css.replace(/\/\*[\s\S]*?\*\//g, "").match(/[^{};]+[{};]?/g) ?? [];
   return preludes
-    .map((prelude) => prelude.trim())
+    .filter((prelude) => prelude.endsWith("{"))
+    .map((prelude) => prelude.slice(0, -1).trim())
     .filter((prelude) => prelude && !prelude.startsWith("@"))
     .flatMap((prelude) =>
       topLevel(prelude, (char) => char === ",")

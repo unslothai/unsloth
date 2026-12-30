@@ -10,12 +10,14 @@ import {
   conditionedRequestFields,
   maxAdditionalImages,
   presetsWithin,
+  processorEditNote,
   raiseToEditResolution,
   resolveEditSize,
   restoreInputsNote,
   seedMatchResolution,
   seedReferenceResolution,
   sizeAfterReference,
+  smallEditStart,
   withLocalizedHint,
   withTransparencyPrompt,
 } from "../src/features/images/edit-conditioning.ts";
@@ -30,6 +32,9 @@ import {
 } from "../src/features/images/image-size.ts";
 
 import { readSrc } from "./helpers/kit.ts";
+import { seedServerRecipes } from "./helpers/media-recipes.ts";
+
+seedServerRecipes();
 
 const QWEN21: DiffusionConditioning = {
   max_condition_images: 10,
@@ -132,6 +137,24 @@ test("the unified edit sends the size it shows", () => {
   );
 });
 
+test("Qwen-Image-Edit matches a photo at its makers' size, or takes a custom one", () => {
+  const limits = sizeLimitsFrom({
+    max_condition_images: 3,
+    alpha: false,
+    dimension_multiple: 32,
+    max_output_side: 2048,
+    max_output_pixels: 2048 * 2048,
+    reference_resolutions: [],
+    unified_edit: true,
+    localized_edit_modes: [],
+  });
+  const size = (sizing: "source" | "custom", w: number, h: number) =>
+    resolveEditSize(sizing, { width: w, height: h }, 1024, { width: 1920, height: 1088 }, limits, "qwen-image-edit");
+  assert.deepEqual(size("source", 4032, 3024), { width: 1184, height: 896 });
+  assert.deepEqual(size("source", 1920, 1080), { width: 1376, height: 768 });
+  assert.deepEqual(size("custom", 1920, 1080), { width: 1920, height: 1088 });
+});
+
 test("slots count the mask, and additional images are numbered after it", () => {
   assert.equal(maxAdditionalImages(QWEN21, null), 9);
   assert.equal(maxAdditionalImages(QWEN21, "mask"), 8);
@@ -155,6 +178,41 @@ test("an edit's Match Image 1 size seeds from the family's edit resolution, not 
   assert.equal(seedMatchResolution(512, undefined, 2048), 512);
 });
 
+type EditingStatus = NonNullable<Parameters<typeof smallEditStart>[0]>;
+const onProcessor = (family: string, editResolution: number | null = 512, small = true): EditingStatus => ({
+  loaded: true,
+  device: "cpu",
+  family,
+  default_size: small ? { width: 512, height: 512 } : null,
+  conditioning: { edit_output_resolution: editResolution } as EditingStatus["conditioning"],
+});
+
+test("on the processor an edit starts at 512, on a card at the model's own edit size", () => {
+  const start = (status: EditingStatus) =>
+    seedMatchResolution(smallEditStart(status) ?? 1024, status.conditioning?.edit_output_resolution, 2752);
+  const onCard = (family: string, editResolution: number | null) => ({
+    ...onProcessor(family, editResolution, false),
+    device: "cuda",
+  });
+  assert.equal(start(onProcessor("flux.3-klein")), 512);
+  assert.equal(start(onProcessor("qwen-image-2.1")), 512);
+  assert.equal(start(onProcessor("qwen-image-edit", null, false)), 1024);
+  assert.equal(start(onCard("flux.3-klein", null)), 1024);
+  assert.equal(start(onCard("qwen-image-2.1", 2048)), 2048);
+  assert.equal(smallEditStart(onProcessor("minimax-h3-image", null)), null);
+});
+
+test("the page says before the run how long an edit takes, only on the processor", () => {
+  const note = (status: EditingStatus, width: number, height: number) => processorEditNote(status, { width, height });
+  assert.match(note(onProcessor("flux.3-klein"), 448, 576)?.title ?? "", /start small, at about 512 px/);
+  assert.match(note(onProcessor("flux.3-klein"), 1024, 1024)?.description ?? "", /At 1024x1024 an edit takes roughly 6 times/);
+  assert.match(note(onProcessor("qwen-image-2.1"), 2048, 2048)?.description ?? "", /roughly 37 times .* more memory/);
+  assert.match(note(onProcessor("minimax-h3-image", null), 2048, 2048)?.description ?? "", /always edits at a large size/);
+  assert.match(note(onProcessor("qwen-image-edit", null, false), 1024, 1024)?.description ?? "", /smaller picture is much quicker/);
+  assert.equal(note({ ...onProcessor("flux.3-klein"), device: "cuda" }, 1024, 1024), null);
+  assert.equal(note({ ...onProcessor("flux.3-klein"), loaded: false }, 512, 512), null);
+});
+
 test("Reference raises a size below the family's edit resolution once, keeping the aspect", () => {
   const limits = { multiple: 32, maxSide: 2752, maxPixels: 2400 * 1792 };
   assert.deepEqual(raiseToEditResolution(1024, 1024, 2048, limits), { width: 2048, height: 2048 });
@@ -163,6 +221,7 @@ test("Reference raises a size below the family's edit resolution once, keeping t
   assert.equal(raiseToEditResolution(2048, 2048, 2048, limits), null);
   assert.equal(raiseToEditResolution(2400, 1792, 2048, limits), null);
   assert.equal(raiseToEditResolution(1024, 1024, null, limits), null);
+  assert.equal(raiseToEditResolution(512, 512, 512, limits), null);
 });
 
 test("leaving Reference puts back the Create size the raise replaced, unless it was changed", () => {
@@ -261,9 +320,9 @@ test("restoreSettings reopens Edit and Reference instead of Create", () => {
   const body = src.slice(src.indexOf("const restoreSettings = useCallback"));
   assert.match(
     body,
-    /image\.workflow === "edit" \? "edit" : image\.workflow === "reference" \? "reference" : "create"/,
+    /const reopened = recipeWorkflowTab\(image\.workflow\)/,
   );
-  assert.match(body, /setInitImage\(null\)/);
+  assert.match(body, /handleInitChange\(null\)/);
   assert.match(body, /setReferenceImages\(/);
   assert.match(src, /usesInit && !initImage/);
   assert.match(src, /is empty\. Add it, or remove that slot\./);

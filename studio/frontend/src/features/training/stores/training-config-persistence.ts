@@ -27,7 +27,7 @@ import {
 } from "./training-config-policy";
 
 export const TRAINING_CONFIG_PERSISTENCE_NAME = "unsloth_training_config_v1";
-export const TRAINING_CONFIG_PERSISTENCE_VERSION = 24;
+export const TRAINING_CONFIG_PERSISTENCE_VERSION = 25;
 
 const NON_PERSISTED_STATE_KEYS: ReadonlySet<keyof TrainingConfigState> =
   new Set([
@@ -37,11 +37,14 @@ const NON_PERSISTED_STATE_KEYS: ReadonlySet<keyof TrainingConfigState> =
     "modelDefaultsError",
     "isCheckingDataset",
     "isDatasetImage",
+    "datasetTotalRows",
     "isDatasetAudio",
     "datasetCheckFailed",
     "manualDatasetOptionsValid",
     "trainOnCompletionsDefaultPendingFor",
     "maxPositionEmbeddings",
+    "trainingGguf",
+    "modelLoadRepos",
     "decisionCheckpoints",
     "decisionLayout",
     "s3Config",
@@ -242,12 +245,10 @@ function migrateThroughVersion21(
   version: number,
 ): void {
   if (version < 21) {
-    // currentStep belonged to the removed onboarding wizard and would otherwise persist forever.
     Reflect.deleteProperty(state, "currentStep");
   }
 }
 
-// Recover the pre-CPT slots from the defaults advancedSettingsBaseline froze.
 function migrateThroughVersion22(
   state: PersistedTrainingConfig,
   version: number,
@@ -292,8 +293,7 @@ function migrateThroughVersion22(
   }
 }
 
-// Drafter training arrived in 23: older state has no drafter keys, and a hand-edited or
-// partially written one must never turn the phase on.
+// A hand-edited or partial pre-23 state must never turn drafter training on.
 function migrateThroughVersion23(
   state: PersistedTrainingConfig,
   version: number,
@@ -313,6 +313,15 @@ function migrateThroughVersion23(
   );
 }
 
+// A pre-25 saved 0 was usually the default, so it moves to Auto once, explicit Off included.
+function migrateThroughVersion25(
+  state: PersistedTrainingConfig,
+  version: number,
+): void {
+  if (version >= 25) return;
+  if (state.offloadLayers === 0) state.offloadLayers = "auto";
+}
+
 function isDatasetFormat(value: unknown): value is DatasetFormat {
   return (
     value === "auto" ||
@@ -328,7 +337,8 @@ function isLoraVariant(value: unknown): value is LoraVariant {
     value === "lora" ||
     value === "rslora" ||
     value === "loftq" ||
-    value === "dora"
+    value === "dora" ||
+    value === "pissa"
   );
 }
 
@@ -414,6 +424,7 @@ export function migrateTrainingConfig(
   migrateThroughVersion21(state, version);
   migrateThroughVersion22(state, version);
   migrateThroughVersion23(state, version);
+  migrateThroughVersion25(state, version);
   return state as unknown as TrainingConfigStore;
 }
 
@@ -455,7 +466,7 @@ export function mergeTrainingConfig(
   for (const key of ["packing", "trainOnCompletions"] as const) {
     const explicit = choices?.[key];
     if (typeof explicit === "boolean") trainingToggleChoices[key] = explicit;
-    // Older drafts did not record provenance. Preserve saved booleans instead of guessing away an opt-out.
+    // Without recorded choices, keep saved booleans rather than guess away an opt-out.
     else if (choices === undefined && typeof persistedState[key] === "boolean") {
       trainingToggleChoices[key] = persistedState[key];
     }

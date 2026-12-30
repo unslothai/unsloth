@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every video family refuses a NaN / inf decode with NonFiniteFramesError, before a PIL / uint8 cast or a clamp hides
-it; a finite clip is untouched."""
-
 import contextlib
 import types
 from pathlib import Path
@@ -23,7 +20,7 @@ from core.inference.video_frames import (  # noqa: E402
     uint8_video_frames,
 )
 
-# Absent before this change: a null context, so the tests fail on behaviour rather than on import.
+# The getattr fallback makes tests fail on behaviour, not on import, without finite_video_decode.
 _finite_video_decode = getattr(VF, "finite_video_decode", lambda pipe: contextlib.nullcontext())
 _ENV = "UNSLOTH_VIDEO_NONFINITE_CHECK"
 
@@ -63,15 +60,15 @@ def _pixels(
 
 
 def _render(pipe, family):
-    if family == "wan":  # WanPipeline / HunyuanVideo15Pipeline: output_type="np"
+    if family == "wan":
         return pipe.video_processor.postprocess_video(
             pipe.vae.decode(None, return_dict = False)[0], output_type = "np"
         )
-    if family == "ltx2":  # LTX2Pipeline (LTX-2, LTX-2.3, LTX-2.5 stage 2): output_type="pil"
+    if family == "ltx2":
         return pipe.video_processor.postprocess_video(
             pipe.vae.decode(None, None, return_dict = False)[0], output_type = "pil"
         )
-    if family == "cosmos3":  # Cosmos3OmniPipeline: output_type="pil"
+    if family == "cosmos3":
         decoded = pipe.vae.decode(None).sample
         return pipe.video_processor.postprocess_video(decoded, output_type = "pil")[0]
     if (
@@ -109,7 +106,6 @@ def test_every_family_refuses_a_non_finite_decode(family, bad):
 @pytest.mark.parametrize("output_type", ["pil", "np"])
 @pytest.mark.parametrize("bad", [float("nan"), float("inf")])
 def test_postprocess_refuses_before_the_cast(output_type, bad):
-    # PIL: NaN became uint8 0 (a black pixel); np: +inf was clamped to 255. Both used to pass silently.
     vp = VideoProcessor(vae_scale_factor = 8)
     with uint8_video_frames(types.SimpleNamespace(video_processor = vp)):
         with pytest.raises(NonFiniteFramesError):
@@ -180,8 +176,6 @@ def test_the_render_stack_enters_the_decode_check():
 
 
 class _ScopedVAE(torch.nn.Module):
-    """A VAE whose public decode calls ``_decode`` (stock diffusers shape), so the OOM ladder and scope install."""
-
     def __init__(self, pixels):
         super().__init__()
         self.pixels = pixels
@@ -217,7 +211,7 @@ def test_the_oom_scope_stays_intact_and_is_put_back(bad):
     assert O._scope_intact(vae)
     with _finite_video_decode(types.SimpleNamespace(vae = vae)):
         assert vars(vae)["decode"] is not scope
-        assert O._scope_intact(vae)  # the finiteness layer sits over the scope without breaking it
+        assert O._scope_intact(vae)
         assert decode_layers.find(vae, "decode", "video_finite_decode") is not None
         if bad is None:
             assert vae.decode(None)[0] is pixels

@@ -1,13 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
 import os, importlib.util, platform, sys
 
@@ -23,7 +15,70 @@ from ._import_metadata_cache import install as _install_metadata_cache
 _metadata_cache_token = _install_metadata_cache(sys.modules.get(__name__))
 del _install_metadata_cache
 
+from ._import_transformers_index import install as _install_transformers_index
+
+_install_transformers_index()
+del _install_transformers_index
+
+_trl_modules_loaded_before = frozenset(x for x in sys.modules if x.startswith("trl."))
+_import_runs = True  # until all is imported; read by models._lazy_trainers
+
+from ._windows_refused_libraries import install as _survive_refused_libraries
+
+_survive_refused_libraries()
+del _survive_refused_libraries
+
+from ._windows_without_scipy import install as _install_scipy_stand_ins
+
+_install_scipy_stand_ins()
+del _install_scipy_stand_ins
+
 os.environ["UNSLOTH_IS_PRESENT"] = "1"
+
+# Before anything asks for a GPU: NVIDIA's driver reads CUDA_VISIBLE_DEVICES once, at the first question.
+from ._windows_empty_cuda_mask import install as _hide_gpus_for_an_empty_mask
+
+_hide_gpus_for_an_empty_mask()
+del _hide_gpus_for_an_empty_mask
+
+# Windows: before torch loads, since its CPU allocator (mimalloc) reads its options once, at load. Freed step buffers
+# stay committed for the next step instead of coming back as fresh zero-filled pages. UNSLOTH_CPU_HEAP_REUSE=0 opts out.
+from ._cpu_allocator_env import keep_freed_cpu_memory_committed as _keep_freed_cpu_memory_committed
+
+_keep_freed_cpu_memory_committed()
+del _keep_freed_cpu_memory_committed
+
+from ._onednn_amx_env import install as _keep_onednn_off_broken_amx
+
+_keep_onednn_off_broken_amx()
+del _keep_onednn_off_broken_amx
+
+# Before torch loads: HIP reads it at its first call. Ryzen AI under Linux: copies between RAM and GPU memory stay right
+# when the PC is short of memory. UNSLOTH_ROCM_PIN_COPIES=1 opts out.
+from ._rocm_shared_ram_copies import install as _do_not_pin_copies_on_shared_ram
+
+_do_not_pin_copies_on_shared_ram()
+del _do_not_pin_copies_on_shared_ram
+
+from ._windows_clean_exit import install as _close_python_cleanly
+
+_close_python_cleanly()
+del _close_python_cleanly
+
+from ._fsspec_reference_guard import install as _guard_fsspec_references
+
+_guard_fsspec_references()
+del _guard_fsspec_references
+
+from ._windows_hub_refs import install as _let_hub_refs_be_replaced
+
+_let_hub_refs_be_replaced()
+del _let_hub_refs_be_replaced
+
+from ._windows_full_speed import install as _ask_for_the_fast_cores
+
+_ask_for_the_fast_cores()
+del _ask_for_the_fast_cores
 
 # Opt into ROCm AOTriton kernels torch still gates as experimental; setdefault keeps an explicit "0".
 os.environ.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
@@ -34,12 +89,40 @@ if os.environ.get("UNSLOTH_DEBUG_DISTRIBUTED"):
     _apply_debug_distributed_env()
     del _apply_debug_distributed_env
 
+# Also before any process group (torchrun, accelerate, the Trainer): NCCL reads it at the first communicator.
+from .nccl_env import apply_nccl_default_env as _apply_nccl_default_env
+
+_apply_nccl_default_env()
+del _apply_nccl_default_env
+
+# Before CUDA starts, when NVIDIA's driver reads it.
+from ._cuda_build_threads import (
+    build_gpu_code_on_several_threads as _build_gpu_code_on_several_threads,
+)
+
+_build_gpu_code_on_several_threads()
+del _build_gpu_code_on_several_threads
+
 # UNSLOTH_PARALLEL="dp=..,tp=..,pp=..,cp=.." -> UNSLOTH_TP_SIZE / UNSLOTH_PP_SIZE / UNSLOTH_CP_SIZE / UNSLOTH_FSDP2,
 # before anything below reads those. A conflict with a variable set by hand raises here, on every rank.
 from .parallel_env import apply_parallel_env as _apply_parallel_env, parallelize
 
 _apply_parallel_env()
 del _apply_parallel_env
+
+# Before the first `import torch` (the NCCL version read below, the device binding): ROCm's libdrm reads
+# AMDGPU_ASIC_ID_TABLE_PATH when torch loads. _gpu_init calls it again; it keeps a value already set.
+from .import_fixes import configure_amdgpu_asic_id_table_path as _configure_amdgpu_ids
+
+_configure_amdgpu_ids()
+del _configure_amdgpu_ids
+
+# After the layout variables exist: Ulysses context parallelism on NCCL < 2.32.3 turns off graph buffer
+# registration before any process group starts (see unsloth/nccl_env.py).
+from .nccl_env import apply_ulysses_graph_register_env as _apply_ulysses_graph_register_env
+
+_apply_ulysses_graph_register_env()
+del _apply_ulysses_graph_register_env
 
 # UNSLOTH_FSDP2=1 under plain torchrun: export accelerate's FSDP2 launch env before transformers or
 # accelerate read it. A conflicting launch (DeepSpeed, FSDP_VERSION=1) raises here, on every rank.
@@ -53,6 +136,15 @@ from .parallel_env import bind_local_cuda_device as _bind_local_cuda_device
 _bind_local_cuda_device()
 del _bind_local_cuda_device
 
+# After device binding, before transformers / PEFT check for bitsandbytes. UNSLOTH_BNB_SHIM=0 opts out.
+try:
+    from .bnb_shim import install as _install_bnb_shim
+    _install_bnb_shim()
+    del _install_bnb_shim
+except Exception as _bnb_shim_error:
+    print(f"Unsloth: could not set up the bitsandbytes stand-in ({_bnb_shim_error}).")
+    del _bnb_shim_error
+
 # Before transformers, which reads sentencepiece availability during its own import. On Windows
 # the extension is never imported at all: a code integrity policy can refuse it by reputation,
 # and any probe to find out whether this machine will is itself the refusal the user sees. See
@@ -63,6 +155,12 @@ try:
     del _no_sentencepiece
 except Exception:
     pass
+
+# Must run before any gloo process group exists.
+from ._gloo_worker_threads import limit_gloo_worker_threads as _limit_gloo_worker_threads
+
+_limit_gloo_worker_threads()
+del _limit_gloo_worker_threads
 
 # Transformers 4.x imports TF/Flax if installed and reads these vars once at import, so set them first; explicit opt-ins still win.
 if "transformers" not in sys.modules:
@@ -123,8 +221,6 @@ else:
 if platform.system() == "Darwin" and platform.machine() == "arm64":
     os.environ.setdefault("AGX_RELAX_CDM_CTXSTORE_TIMEOUT", "1")
 
-# Legacy cp1252 consoles cannot encode Unsloth's glyphs; errors="replace" avoids UnicodeEncodeError.
-# ── Windows console UTF-8 safety ─────────────────────────────────────────────
 if platform.system() == "Windows":
     import sys as _sys
     for _name in ("stdout", "stderr"):
@@ -151,6 +247,9 @@ class _UnslothDeviceStats:
         self.major = 0
         self.minor = 0
         self.multi_processor_count = 0
+        # MLX hosts return this from torch.cuda.get_device_properties. Inductor's cache key reads gcnArchName when
+        # torch.version.cuda is None (CacheBase.get_system), so every CPU torch.compile raised AttributeError there.
+        self.gcnArchName = name
 
 
 class _CPUBackendSelected(Exception):
@@ -218,6 +317,12 @@ if _IS_MLX:
     except Exception:
         pass
     try:
+        from .import_fixes import fix_torch_jit_script_removed as _fix_jit_script
+        _fix_jit_script()
+        del _fix_jit_script
+    except Exception:
+        pass
+    try:
         from .import_fixes import fix_transformers_is_torch_fx_available as _fix_torch_fx
         _fix_torch_fx()
         del _fix_torch_fx
@@ -277,6 +382,14 @@ if _IS_MLX:
     except Exception:
         pass
     try:
+        from ._tokenizer_conversion import (
+            fix_transformers_repeated_tokenizer_conversion as _fix_tokenizer_conversion,
+        )
+        _fix_tokenizer_conversion()
+        del _fix_tokenizer_conversion
+    except Exception:
+        pass
+    try:
         from .import_fixes import fix_gemma4_string_tool_arguments as _fix_gemma4_tool_args
         _fix_gemma4_tool_args()
         del _fix_gemma4_tool_args
@@ -286,9 +399,26 @@ if _IS_MLX:
         # MLX can load hub checkpoints through transformers too; a no-op where its quantizers are absent.
         from .import_fixes import (
             fix_transformers_quantizer_unquantized_converters as _fix_unquantized_converters,
+            fix_transformers_awq_gptqmodel_meta_import as _fix_awq_import,
         )
+
         _fix_unquantized_converters()
-        del _fix_unquantized_converters
+        _fix_awq_import()
+        del _fix_unquantized_converters, _fix_awq_import
+    except Exception:
+        pass
+    try:
+        # A torchcodec without FFmpeg breaks every datasets Audio column; few Macs have FFmpeg, so hide that warning.
+        # Not patch_torchcodec_audio_decoder, as elsewhere: it loads trl and peft, 0.8 s.
+        import warnings as _warnings
+        from .import_fixes import disable_torchcodec_if_broken as _disable_torchcodec
+
+        with _warnings.catch_warnings():
+            _warnings.filterwarnings(
+                "ignore", message = ".*cannot load its FFmpeg libraries.*decode through soundfile"
+            )
+            _disable_torchcodec()
+        del _warnings, _disable_torchcodec
     except Exception:
         pass
     try:
@@ -406,14 +536,23 @@ if _IS_MLX:
     _ebook_spec.loader.exec_module(_ebook)
     load_ebook_dataset = _ebook.load_ebook_dataset
     del _ebook, _ebook_spec, _ebook_path
+    _pretok_path = _Path(__file__).resolve().parent / "dataprep" / "pretokenized.py"
+    _pretok_spec = importlib.util.spec_from_file_location("unsloth._mlx_pretokenized", _pretok_path)
+    _pretok = importlib.util.module_from_spec(_pretok_spec)
+    _pretok_spec.loader.exec_module(_pretok)
+    load_pretokenized_dataset = _pretok.load_pretokenized_dataset
+    del _pretok, _pretok_spec, _pretok_path
     del _raw_text, _raw_text_spec, _raw_text_path, _Path
 
     def _mlx_from_pretrained(*args, **kwargs):
+        # mlx-lm reads safetensors only: a GGUF request fails loudly here instead of loading something else.
+        from ._gguf_load import refuse_gguf_on_mlx
+
+        refuse_gguf_on_mlx(args[0] if args else kwargs.get("model_name"), kwargs.get("gguf_file"))
         # CUDA's vLLM options and defaults; zoo's loader takes none of them.
         fast_inference = kwargs.pop("fast_inference", False)
         gpu_memory_utilization = kwargs.pop("gpu_memory_utilization", 0.5)
         max_lora_rank = kwargs.pop("max_lora_rank", 64)
-        # zoo's loader picks the default dtype by device name only; fill it from the GPU family.
         # Not for full finetuning: zoo trains any non-bf16 target in float32, doubling weight memory.
         try:
             bound = _inspect.signature(FastMLXModel.from_pretrained).bind_partial(*args, **kwargs)
@@ -447,6 +586,10 @@ if _IS_MLX:
             vllm_utils.attach_vllm_engine(model, engine)
             model.load_lora = _types.MethodType(vllm_utils.load_lora, model)
         return model, tokenizer
+
+    from ._no_network import loads_without_network
+
+    _mlx_from_pretrained = loads_without_network(_mlx_from_pretrained)
 
     class FastLanguageModel:
         @staticmethod
@@ -507,7 +650,8 @@ if _IS_MLX:
             import re
             import mlx.core as mx
 
-            info = mx.device_info() if hasattr(mx, "device_info") else mx.metal.device_info()
+            # Name the GPU: with a CPU default device a bare call describes the CPU.
+            info = mx.device_info(mx.gpu) if hasattr(mx, "device_info") else mx.metal.device_info()
             # Family over name (VMs report "Apple Paravirtual device"); matches zoo's _apple_bf16_supported.
             match = re.fullmatch(r"applegpu_g(\d+)[a-z]", str(info.get("architecture", "") or ""))
             if match:
@@ -539,7 +683,7 @@ if _IS_MLX:
         """Return MLX device stats, peak memory, and total memory in GiB."""
         import mlx.core as mx
 
-        info = mx.device_info()
+        info = mx.device_info(mx.gpu)
         total = info.get("memory_size") or info.get("max_recommended_working_set_size") or 0
         stats = _UnslothDeviceStats(info.get("device_name", "Apple GPU"), total)
         max_memory = _bytes_to_gb(total) or 1.0
@@ -618,9 +762,13 @@ if _IS_MLX:
 
             def reset_peak_memory_stats(device = None):
                 """Scope later max_* calls to the run, not earlier model-load peaks."""
+                import mlx.core as mx
+
                 reset = _mlx_memory_fn("reset_peak_memory")
                 if reset is not None:
                     reset()
+                    # mlx zeroes the peak; this allocation re-raises it to current usage, like torch.
+                    mx.array(0)
 
             def synchronize(device = None):
                 """Wait for queued MLX work when torch.cuda.synchronize() is called."""
@@ -793,6 +941,8 @@ if _IS_MLX:
     def _normalize_mlx_training_value(key, value):
         if key == "eval_steps" and value is None:
             return 0
+        if key == "max_steps" and value is None:
+            return -1
         if key == "lora_plus_ratio" and value is None:
             return 0.0
         if key == "num_train_epochs" and value is not None and not isinstance(value, bool):
@@ -1050,6 +1200,9 @@ if _IS_MLX:
                 and _positive_mlx_context_length(kwargs.get("max_seq_length", None)) is not None
             ):
                 max_length_value = kwargs["max_seq_length"]
+            if "max_steps" in kwargs and kwargs["max_steps"] is None:
+                kwargs["max_steps"] = -1
+                kwargs.setdefault("num_train_epochs", 3)
             if "num_train_epochs" in kwargs and "max_steps" not in kwargs:
                 kwargs["max_steps"] = -1
 
@@ -1117,8 +1270,7 @@ if _IS_MLX:
             self._unsloth_mlx_logging_steps_explicit = "logging_steps" in kwargs
             self._unsloth_mlx_initial_logging_steps = self.logging_steps
             self._unsloth_mlx_initial_warmup_steps = self.warmup_steps
-            # Like TrainingArguments: zoo's eval_steps=0 would silently never evaluate. That fallback
-            # means TRL's logging_steps default of 10, not zoo's 1.
+            # zoo's eval_steps=0 would silently never evaluate.
             eval_strategy = getattr(self, "eval_strategy", None)
             if getattr(eval_strategy, "value", eval_strategy) == "steps" and not self.eval_steps:
                 self.eval_steps = kwargs.get("logging_steps") or 10
@@ -1195,6 +1347,7 @@ if _IS_MLX:
         if (
             not getattr(args, "streaming", False)
             and not getattr(args, "preserve_dataset_order", False)
+            and not getattr(args, "group_by_length", False)
             and not getattr(args, "_unsloth_mlx_dataset_order_explicit", False)
             and not _mlx_dataset_order_edited(args)
         ):
@@ -1218,17 +1371,33 @@ if _IS_MLX:
             if max_grad_norm is None and max_grad_value is None and max_grad_leaf_norm is None:
                 args.max_grad_norm = 1.0
 
+    def _mlx_has_text_completions(args, dataset):
+        """True for plain string prompt / completion rows, which no chat template ends."""
+        # A one-shot iterator would lose the row read here.
+        if dataset is None or iter(dataset) is dataset:
+            return False
+        row = next(iter(dataset), None)
+        if not isinstance(row, dict) or not all(
+            isinstance(row.get(key), str) for key in ("prompt", "completion")
+        ):
+            return False
+        # Full-sequence loss renders a text or chat column first, and that already ends its turns.
+        other_text = (args.dataset_text_field, "text", "messages", "conversations")
+        return args.completion_only_loss is not False or not any(row.get(key) for key in other_text)
+
     def _apply_unsloth_trainer_mlx_defaults(
         args,
         model = None,
         max_seq_length_explicit = False,
+        train_dataset = None,
     ):
         _default_mlx_dataset_order(args)
 
         if isinstance(args, UnslothTrainingArguments) and not getattr(
             args, "_unsloth_mlx_append_eos_explicit", False
         ):
-            args.append_eos = False
+            # Templated text already ends its turns; plain completions need the EOS TRL appends.
+            args.append_eos = _mlx_has_text_completions(args, train_dataset)
 
         _default_mlx_grad_clip(args)
 
@@ -1319,8 +1488,7 @@ if _IS_MLX:
                 "logging_steps"
             ) == getattr(args, "_unsloth_mlx_initial_logging_steps", None):
                 values.pop("logging_steps", None)
-            # An untouched default norm must not outvote a clip the trainer sets below, and an SFT
-            # config with no clip set takes the TRL config's default norm, as SFT itself would.
+            # An untouched default norm must not outvote a clip the trainer sets below.
             if (
                 not grad_clip_explicit
                 and values.get("max_grad_norm") == getattr(config_class, "max_grad_norm", None)
@@ -1439,6 +1607,10 @@ if _IS_MLX:
             if name == "DataCollatorForLanguageModeling":
                 # Plain causal padding is fine; MLM masking changes semantics.
                 return not bool(getattr(collator, "mlm", False))
+            if not klass.__module__.startswith("transformers.") and (
+                {"__call__", "torch_call", "numpy_call"} & set(vars(klass))
+            ):
+                return False
         return False
 
     _MLX_VISION_COLLATOR_FORWARDED_KWARGS = frozenset(
@@ -1542,9 +1714,7 @@ if _IS_MLX:
             return value
 
     def _mlx_row_formatting_func(formatting_func):
-        # Unsloth's CUDA SFT path calls formatting_func on batches for a list of texts; TRL calls it
-        # per row for one text. MLX formats per row, so a function that returns a list of texts for
-        # a row is batched and gets each row as a one-row batch. Decided on the first row formatted.
+        # Unsloth's CUDA SFT path calls formatting_func on batches, TRL per row.
         batched = None
 
         def one_row_batch(example):
@@ -1560,7 +1730,6 @@ if _IS_MLX:
                 try:
                     texts = formatting_func(example)
                 except (IndexError, TypeError):
-                    # A batched function can fail on a row, e.g. indexing past a short string.
                     # Other errors are the function's own validation and must surface.
                     try:
                         texts = formatting_func(batch)
@@ -1594,11 +1763,12 @@ if _IS_MLX:
         def _unsloth_mlx_coerce_args(self, args, overrides):
             return _coerce_mlx_training_args(args, overrides)
 
-        def _unsloth_mlx_apply_defaults(self, args, model, max_seq_length_explicit):
+        def _unsloth_mlx_apply_defaults(self, args, model, max_seq_length_explicit, train_dataset):
             return _apply_unsloth_trainer_mlx_defaults(
                 args,
                 model = model,
                 max_seq_length_explicit = max_seq_length_explicit,
+                train_dataset = train_dataset,
             )
 
         def __init__(self, *args, **kwargs):
@@ -1712,6 +1882,10 @@ if _IS_MLX:
                 trainer_kwargs["args"],
                 trainer_kwargs.get("model"),
                 trainer_kwargs.get("max_seq_length") is not None,
+                # A formatting_func renders its own text.
+                None
+                if trainer_kwargs.get("formatting_func") is not None
+                else trainer_kwargs.get("train_dataset"),
             )
 
             super().__init__(**trainer_kwargs)
@@ -1855,14 +2029,7 @@ if _IS_MLX:
         return type(name, (), {"__init__": __init__, "_unsloth_mlx_unsupported": True})
 
     class _MLXSFTConfig(UnslothTrainingArguments):
-        """`trl.SFTConfig` alias that keeps TRL's default training length.
-
-        TRL/HF SFTConfig defaults to num_train_epochs=3 (max_steps=-1); the
-        native MLX config defaults to max_steps=60. An unmigrated notebook that
-        builds SFTConfig without an explicit length would otherwise silently run
-        60 MLX steps under this alias, so seed the TRL epoch default when neither
-        max_steps nor num_train_epochs is given (epoch mode is MLX-supported).
-        """
+        """Keeps TRL's 3 epoch default; the native MLX config would silently stop at 60 steps."""
 
         def __init__(self, *args, **kwargs):
             keys = set(kwargs)
@@ -1938,8 +2105,7 @@ if _IS_MLX:
                 args = ()
             fields = _dataclasses.fields(type(self))
             config_fields = {field.name for field in fields}
-            # HfArgumentParser and dataclasses.replace pass every field: neither an untouched default
-            # nor a value filled in below is the caller's choice.
+            # HfArgumentParser and dataclasses.replace pass every field, untouched defaults included.
             if not kwargs.pop("_unsloth_mlx_config_copy", False) and config_fields <= set(kwargs):
                 for field in fields:
                     value = kwargs[field.name]
@@ -1961,8 +2127,7 @@ if _IS_MLX:
                     if getattr(kwargs[key], "value", kwargs[key]) in (value, None):
                         del kwargs[key]
             super().__init__(*args, **kwargs)
-            # None on the field shows HfArgumentParser's caller left these unset; zoo's default stands,
-            # typed so a dataclasses.replace clone can tell it from an explicit equal value.
+            # Typed so a dataclasses.replace clone can tell zoo's default from an explicit equal value.
             for key, implicit in (
                 ("dataset_order", _MLXImplicitStr),
                 ("max_seq_length", _MLXImplicitInt),
@@ -2025,7 +2190,7 @@ if _IS_MLX:
                 overrides = {**overrides, "max_grad_leaf_norm": 1.0}
             return _coerce_mlx_training_args(args, overrides, self._unsloth_mlx_config_class)
 
-        def _unsloth_mlx_apply_defaults(self, args, model, max_seq_length_explicit):
+        def _unsloth_mlx_apply_defaults(self, args, model, max_seq_length_explicit, train_dataset):
             # args may be the caller's config, which another trainer can reuse.
             args = _copy.copy(args)
             if not self._unsloth_mlx_keep_dataset_order:
@@ -2133,7 +2298,7 @@ if _IS_MLX:
                 "optimizers",
                 "peft_config",
             ),
-            ("reward_funcs", "reward_processing_classes"),
+            ("reward_funcs", "reward_processing_classes", "teacher_model"),
             True,
         ),
         (
@@ -2181,8 +2346,7 @@ if _IS_MLX:
             fields.append(
                 ("loss_type", list[str], _dataclasses.field(default_factory = lambda: ["sigmoid"]))
             )
-        # Fields are collected along the reversed MRO, so UnslothTrainingArguments' copy of each
-        # MLXTrainingConfig field would hide the zoo config's own default (e.g. GRPO's loss_type).
+        # UnslothTrainingArguments' copy of each field would hide the zoo config's own default.
         declared = {name for name, *_ in fields}
         base_fields = {field.name: field for field in _dataclasses.fields(MLXTrainingConfig)}
         for name, field in zoo_fields.items():
@@ -2305,6 +2469,12 @@ if _IS_MLX:
 
 else:
     try:
+        from .import_fixes import snapshot_cudnn_sdpa_before_import as _snapshot_cudnn_sdpa
+        _snapshot_cudnn_sdpa()
+        del _snapshot_cudnn_sdpa
+    except Exception:
+        pass
+    try:
         # GPU path: load everything from _gpu_init
         from ._gpu_init import *
         from ._gpu_init import __version__
@@ -2316,11 +2486,86 @@ else:
         del _sys_mod
         from ._cpu_init import *  # __all__ carries __version__
 
+    # UNSLOTH_OOM_SNAPSHOT=1 / <dir>: dump CUDA allocator history on out of memory.
+    if not _IS_CPU_BACKEND and __import__("os").environ.get("UNSLOTH_OOM_SNAPSHOT"):
+        try:
+            from .oom_snapshot import (
+                enable_oom_snapshot as _enable_oom_snapshot,
+                oom_snapshot_dir as _oom_dir,
+            )
+            if _oom_dir() is not None:
+                _enable_oom_snapshot()
+            del _enable_oom_snapshot, _oom_dir
+        except Exception:
+            pass
+
     # Both backends: the CPU path never runs _gpu_init.
+    try:
+        from ._tokenizer_conversion import (
+            fix_transformers_repeated_tokenizer_conversion as _fix_tokenizer_conversion,
+        )
+        _fix_tokenizer_conversion()
+        del _fix_tokenizer_conversion
+    except Exception:
+        pass
     try:
         from .import_fixes import fix_transformers_deepseek_v41_native as _fix_dsv41
         _fix_dsv41()
         del _fix_dsv41
+    except Exception:
+        pass
+    try:
+        from .import_fixes import fix_transformers_nemochonk_native as _fix_nemochonk
+        _fix_nemochonk()
+        del _fix_nemochonk
+    except Exception:
+        pass
+    try:
+        from .import_fixes import (
+            fix_transformers_mistral_tokenizer_choice as _fix_mistral_tokenizer,
+        )
+        _fix_mistral_tokenizer()
+        del _fix_mistral_tokenizer
+    except Exception:
+        pass
+    try:
+        from .import_fixes import patch_trainer_max_steps_none as _patch_max_steps_none
+        _patch_max_steps_none()
+        del _patch_max_steps_none
+    except Exception:
+        pass
+    try:
+        from .import_fixes import patch_trainer_zero_steps as _patch_zero_steps
+        _patch_zero_steps()
+        del _patch_zero_steps
+    except Exception:
+        pass
+    try:
+        from .import_fixes import patch_align_special_tokens_baked_eos as _patch_baked_eos
+        _patch_baked_eos()
+        del _patch_baked_eos
+    except Exception:
+        pass
+    try:
+        from .import_fixes import patch_trainer_torchao_block_size as _patch_torchao_block_size
+        _patch_torchao_block_size()
+        del _patch_torchao_block_size
+    except Exception:
+        pass
+    try:
+        from .import_fixes import (
+            patch_trainer_resume_converted_weights as _patch_resume_converted,
+        )
+        _patch_resume_converted()
+        del _patch_resume_converted
+    except Exception:
+        pass
+    try:
+        from .import_fixes import (
+            patch_trainer_resume_without_grad_scaler as _patch_resume_scaler,
+        )
+        _patch_resume_scaler()
+        del _patch_resume_scaler
     except Exception:
         pass
     try:
@@ -2330,8 +2575,7 @@ else:
     except Exception:
         pass
 
-    # Raw `Accelerator.prepare()` loops never reach the Trainer init that also installs these, and
-    # `Accelerator(fsdp_plugin = ...)` leaves no launcher env to gate on. Inert unless FSDP2 wraps.
+    # Raw Accelerator.prepare() loops never reach the Trainer init that also installs these.
     try:
         if not _IS_CPU_BACKEND:
             from .models.fsdp2 import install_fsdp2_hooks as _install_fsdp2_hooks
@@ -2340,8 +2584,7 @@ else:
     except Exception:
         pass
 
-    # UNSLOTH_FSDP2=1 shards natively inside the Trainer; a custom loop's own Accelerator keeps
-    # accelerate's FSDP2 (fsdp2_launch.install_raw_accelerator_fsdp2_fallback). Env reads only.
+    # With UNSLOTH_FSDP2=1 only the Trainer shards natively; a custom loop's Accelerator keeps accelerate's FSDP2.
     try:
         from .fsdp2_launch import (
             install_raw_accelerator_fsdp2_fallback as _install_raw_accelerator_fallback,
@@ -2351,9 +2594,7 @@ else:
     except Exception:
         pass
 
-    # Native FSDP2 shards inside the Trainer.__init__ wrapper that FastLanguageModel / FastModel loads
-    # install. A FastSentenceTransformer encoder never loads through them, so under UNSLOTH_FSDP2=1 its
-    # Trainer trained with DDP instead, silently. Install the wrapper up front under the flag.
+    # FastSentenceTransformer never runs the loaders that wrap Trainer.__init__, so UNSLOTH_FSDP2=1 would use DDP.
     from .fsdp2_launch import install_native_fsdp2_trainer_init as _install_native_trainer_init
 
     _install_native_trainer_init()
@@ -2361,7 +2602,7 @@ else:
 
     if any(
         os.environ.get(_name, "").strip() not in ("", "1")
-        for _name in ("UNSLOTH_TP_SIZE", "UNSLOTH_PP_SIZE", "UNSLOTH_CP_SIZE")
+        for _name in ("UNSLOTH_TP_SIZE", "UNSLOTH_PP_SIZE", "UNSLOTH_CP_SIZE", "UNSLOTH_EP_SIZE")
     ):
         from .models.tp_env import (
             install_tensor_parallel_env_trainer_init as _install_tp_trainer_init,
@@ -2427,10 +2668,12 @@ try:
 except Exception:
     pass
 
-from ._import_metadata_cache import uninstall as _uninstall_metadata_cache
-
-_uninstall_metadata_cache(_metadata_cache_token)
-del _uninstall_metadata_cache, _metadata_cache_token
+try:
+    from .import_fixes import fix_slow_tokenizer_pickling as _fix_tokenizer_pickling
+    _fix_tokenizer_pickling()
+    del _fix_tokenizer_pickling
+except Exception:
+    pass
 
 # GPU backend only: the CPU backend (and MLX) never loads unsloth.kernels, and sets no compile cache tag.
 if not globals().get("_IS_CPU_BACKEND", True):
@@ -2440,6 +2683,29 @@ if not globals().get("_IS_CPU_BACKEND", True):
         del _sync_tag
     except Exception:
         pass
+
+# Last, after every import that may pull in vLLM (import_fixes.restore_cudnn_sdpa_after_import).
+if not globals().get("_IS_CPU_BACKEND", True):
+    try:
+        from .import_fixes import restore_cudnn_sdpa_after_import as _restore_cudnn_sdpa
+        _restore_cudnn_sdpa()
+        del _restore_cudnn_sdpa
+    except Exception:
+        pass
+    # Zoo's fused forward and mask patch only for models Unsloth loads or trains.
+    try:
+        from unsloth_zoo.fused_losses.forward_install import require_model_marker as _require_marker
+        _require_marker()
+        del _require_marker
+    except Exception:
+        pass
+
+from ._import_metadata_cache import uninstall as _uninstall_metadata_cache
+
+_uninstall_metadata_cache(_metadata_cache_token)
+del _uninstall_metadata_cache, _metadata_cache_token
+
+_import_runs = False
 
 from ._import_gc import restore_gc_threshold as _restore_gc_threshold
 

@@ -1,4 +1,4 @@
-"""Width contract for voice settings selects."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from pathlib import Path
 

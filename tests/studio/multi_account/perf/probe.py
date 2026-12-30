@@ -47,7 +47,7 @@ def measure_cost(operation, warm = None) -> dict:
         counters["directories_created"] += 1
         return result
 
-    # Warm right before the call: the settings cache revalidates after one second idle.
+    # Warm right before the call: the settings cache expires after one second.
     if warm is not None:
         warm()
     with (
@@ -63,16 +63,7 @@ def steady_cost(
     warm = None,
     repeats = 5,
 ) -> dict:
-    """The per-counter minimum of `repeats` warm measurements of the same operation.
-
-    One warm reading is not steady state. The keyless-access settings cache holds its
-    answer for one second from when it was filled, not from its last hit, so now and then
-    the warm-up hits it just before it expires and the measured request refills it,
-    opening a second sqlite connection: about 3 readings in 1500 with eight probes running
-    at once, and a full backend run under xdist read authenticated_get at 2 connections
-    where 1 is pinned. Noise like that only ever adds work, so the minimum of each counter
-    is the cost with nothing refilling, while a cost that really grew grew in every repeat.
-    """
+    """Take the minimum: cache refills only add work, real cost recurs."""
     readings = [measure_cost(operation, warm = warm) for _ in range(repeats)]
     return {key: min(reading[key] for reading in readings) for key in readings[0]}
 

@@ -63,7 +63,7 @@ def test_profile_resolves(model):
 
 
 def test_canvas_reaches_the_decoder(model):
-    # The notebook passed canvas_ids, which forward() silently swallows; decoder_input_ids must change the logits.
+    # forward() silently swallows canvas_ids; decoder_input_ids must change the logits.
     cfg = model.config
     ids = torch.randint(10, 1000, (1, 8))
     a = torch.randint(10, 1000, (1, cfg.canvas_length))
@@ -93,8 +93,7 @@ def test_parity_with_trl_reference(model, prediction_type):
         "import contextlib\nmaybe_gather_lm_head_ctx = lambda *a: contextlib.nullcontext()",
     )
     if prediction_type == "mean_loo":
-        # mean_loo lifts one logit by ~log(K / (1 - alpha)); fp32 F.cross_entropy over the 262k vocab is then
-        # ~6e-7 off the fp64 logit gradient (our chunked CE ~1e-8). Score the reference in fp64 instead.
+        # fp32 CE over the 262k vocab is too imprecise for mean_loo's lifted logit, so score in fp64.
         source = source.replace(
             "import torch.nn.functional as F",
             "import torch.nn.functional as _F\n"
@@ -140,7 +139,7 @@ def test_parity_with_trl_reference(model, prediction_type):
         if a is None or b is None:
             assert a is None and b is None
         else:
-            # Right-aligned prefix cache slots reorder the attention sums: ~1.5e-7 apart on near-zero grads.
+            # Right-aligned prefix cache slots reorder attention sums, so near-zero grads differ slightly.
             torch.testing.assert_close(a, b, rtol = 1e-5, atol = 1e-6)
 
 
@@ -197,7 +196,7 @@ def test_loss_through_distributed_wrapper(model):
 
 
 class _ScatteringDataParallel(torch.nn.DataParallel):
-    """nn.DataParallel's contract without GPUs: tensors split on dim 0, every other object shared by all replicas."""
+    """nn.DataParallel without GPUs: tensors split on dim 0, other objects are shared by replicas."""
 
     def __init__(
         self,
@@ -243,8 +242,7 @@ def test_loss_through_data_parallel_scatter(model):
 
 @pytest.mark.parametrize("attn", ["eager", "sdpa"])
 def test_decoder_sees_the_prefix_window_inference_sees(attn):
-    # The encoder runs on the whole sequence, but sliding decoder layers must keep the window ending at the
-    # sampled block, as inference does after encoding only the prefix.
+    # Sliding decoder layers must keep the window ending at the sampled block, as inference does.
     cfg = transformers.AutoConfig.from_pretrained(TINY)
     cfg.text_config.sliding_window = 8
     m = transformers.DiffusionGemmaForBlockDiffusion.from_pretrained(
@@ -289,12 +287,29 @@ def test_row_without_supervised_tokens_adds_no_canvas_loss(model):
 
 @pytest.mark.parametrize("rows", [[(1, 0)], [(1, 0), (0, 0)]])
 def test_batch_without_encoder_ar_targets_is_finite(model, rows):
-    # A one-token or all-padding batch has no next-token pair: the AR co-loss is 0, not a NaN mean.
+    # A one-token or all-padding batch has no next-token pair: AR co-loss is 0, not NaN.
     batch = _batch(model.config.text_config.vocab_size, model.config.canvas_length, rows = rows)
     torch.manual_seed(0)
     loss, _, metrics = DIFFUSION_GEMMA_PROFILE.compute_loss(model, batch, _args())
     assert torch.isfinite(loss) and loss.requires_grad
     assert float(metrics["encoder_ar_loss"]) == 0.0 and float(metrics["diffusion_loss"]) == 0.0
+
+
+class _ZeroWeight(torch.nn.Module):
+    def forward(self, w):
+        return w * 0
+
+
+def test_encoder_ar_loss_uses_the_fake_quantized_head():
+    m = transformers.DiffusionGemmaForBlockDiffusion.from_pretrained(TINY, dtype = torch.float32)
+    m._unsloth_diffusion_eos_token_id = 1
+    m.train()
+    m.get_output_embeddings().weight_fake_quantizer = _ZeroWeight()
+    batch = _batch(m.config.text_config.vocab_size, m.config.canvas_length)
+    torch.manual_seed(0)
+    _, _, metrics = DIFFUSION_GEMMA_PROFILE.compute_loss(m, batch, _args())
+    expected = torch.log(torch.tensor(float(m.config.text_config.vocab_size)))
+    torch.testing.assert_close(metrics["encoder_ar_loss"], expected)
 
 
 def test_reloaded_adapter_still_refuses_merge(tmp_path):
@@ -367,6 +382,60 @@ def test_self_conditioning_off_skips_the_conditioning_pass(model):
     assert len(calls) == 1
 
 
+def _loss_grads_and_encoder_calls(
+    model,
+    batch,
+    monkeypatch = None,
+    **kw,
+):
+    from unsloth.models import diffusion_gemma_objective as objective
+
+    if monkeypatch is not None:
+        monkeypatch.setattr(objective, "_encoder_has_dropout", lambda encoder: True)
+    calls = []
+    hook = model.model.encoder.register_forward_pre_hook(lambda *a: calls.append(1))
+    try:
+        model.zero_grad(set_to_none = True)
+        torch.manual_seed(0)
+        loss = DIFFUSION_GEMMA_PROFILE.compute_loss(model, batch, _args(**kw))[0]
+        loss.backward()
+    finally:
+        hook.remove()
+        if monkeypatch is not None:
+            monkeypatch.undo()
+    grads = [None if p.grad is None else p.grad.clone() for p in model.parameters()]
+    model.zero_grad(set_to_none = True)
+    return loss.detach(), grads, len(calls)
+
+
+@pytest.mark.parametrize("sc_p", [0.5, 1.0])
+def test_self_conditioning_encodes_the_prefix_once(model, monkeypatch, sc_p):
+    batch = _batch(model.config.text_config.vocab_size, model.config.canvas_length)
+    loss, grads, calls = _loss_grads_and_encoder_calls(
+        model, batch, diffusion_self_conditioning_p = sc_p
+    )
+    ref_loss, ref_grads, ref_calls = _loss_grads_and_encoder_calls(
+        model, batch, monkeypatch, diffusion_self_conditioning_p = sc_p
+    )
+    assert (calls, ref_calls) == (1, 2)
+    assert torch.equal(loss, ref_loss)
+    for a, b in zip(grads, ref_grads):
+        assert (a is None and b is None) or torch.equal(a, b)
+    assert not model.model.decoder._forward_pre_hooks
+
+
+def test_self_conditioning_with_encoder_dropout_encodes_twice(model):
+    batch = _batch(model.config.text_config.vocab_size, model.config.canvas_length)
+    attention = [m for m in model.model.encoder.modules() if hasattr(m, "attention_dropout")]
+    try:
+        for m in attention:
+            m.attention_dropout = 0.1
+        assert _loss_grads_and_encoder_calls(model, batch)[2] == 2
+    finally:
+        for m in attention:
+            m.attention_dropout = 0.0
+
+
 def test_full_finetuning_skips_lora():
     from unsloth import FastModel
 
@@ -375,6 +444,19 @@ def test_full_finetuning_skips_lora():
     )
     assert FastModel.get_peft_model(m, r = 4) is m
     assert not any("lora_" in name for name, _ in m.named_parameters())
+
+
+@pytest.mark.skipif(not has_real_cuda(), reason = "the CPU backend refuses qat_scheme")
+def test_full_finetuning_applies_qat():
+    pytest.importorskip("torchao")
+    from torchao.quantization.qat import FakeQuantizedLinear
+
+    from unsloth import FastModel
+
+    m, _ = FastModel.from_pretrained(
+        TINY, dtype = torch.float32, full_finetuning = True, qat_scheme = "int8-int4"
+    )
+    assert any(isinstance(x, FakeQuantizedLinear) for x in m.modules())
 
 
 def test_caller_config_is_the_one_loaded():

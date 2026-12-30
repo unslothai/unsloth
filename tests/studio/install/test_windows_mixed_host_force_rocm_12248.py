@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Windows parity for mixed NVIDIA + AMD hosts (#12248): install.ps1 / setup.ps1 read
-UNSLOTH_FORCE_ROCM_TORCH and treat a CUDA_VISIBLE_DEVICES that hides every NVIDIA device the
-way install.sh does, and install.ps1 prints install.sh's mixed-host notice otherwise."""
+"""Windows parity with install.sh for mixed NVIDIA + AMD hosts (#12248)."""
 
 from __future__ import annotations
 
@@ -36,6 +34,7 @@ _spec.loader.exec_module(stack_mod)
 
 _MASK_ENV = (
     "UNSLOTH_FORCE_ROCM_TORCH",
+    "UNSLOTH_ROCM_GFX_ARCH",
     "CUDA_VISIBLE_DEVICES",
     "HIP_VISIBLE_DEVICES",
     "ROCR_VISIBLE_DEVICES",
@@ -70,7 +69,7 @@ COLLECT = _script(
 )
 
 INSTALL_DECISION = slice_between(
-    INSTALL_SRC, '    # "rocm": from here on this is an AMD host', "    # ── Intel GPU detection"
+    INSTALL_SRC, '    # "rocm": from here on this is an AMD host', "    # -- Intel GPU detection"
 )
 INSTALL_NOTICE = slice_between(
     INSTALL_SRC,
@@ -94,6 +93,7 @@ def _install_decision(
     arch,
     wheels,
     hip_arches = (),
+    previous = "",
     **env,
 ):
     """The install.ps1 decision on an NVIDIA host whose AMD probe found `arch` (hipinfo listed `hip_arches`)."""
@@ -104,6 +104,7 @@ def _install_decision(
             INSTALL_HELPERS,
             INSTALL_WHEEL_MAPS,
             f"$_hipAllArches = @({listed})",
+            f"$script:PrevTorchVer = '{previous}'",
             _env(**env),
             "$nvMaskHidesAll = Test-CudaMaskHidesNvidia",
             "$HasNvidiaSmi = $true; $ProbeAmdBesideNvidia = $true",
@@ -284,12 +285,15 @@ def _setup_decision(
     arch,
     wheels,
     card = True,
+    previous = "",
     **env,
 ):
     return _ps_kv(
         _script(
             COLLECT,
             SETUP_HELPERS,
+            slice_between(SETUP_SRC, "$script:ShadowingIntegratedGfx = @(", ")", include_end = True),
+            "function Test-VenvTorchIsRocm { return $" + str("rocm" in previous).lower() + " }",
             _env(**env),
             "$script:ROCmGpuLabels = @()",
             "$nvMaskHidesAll = Test-CudaMaskHidesNvidia",
@@ -304,6 +308,24 @@ def _setup_decision(
             "Write-Output (\"SAID=\" + ($script:Said -join ' | '))",
         )
     )
+
+
+@requires_pwsh
+@pytest.mark.parametrize("decide", [_install_decision, _setup_decision])
+@pytest.mark.parametrize(
+    "env, previous, keep_cuda",
+    [
+        ({}, "2.13.0+cu130", True),
+        ({"CUDA_VISIBLE_DEVICES": "0"}, "", True),
+        ({"HIP_VISIBLE_DEVICES": "0"}, "", False),
+        ({"UNSLOTH_ROCM_GFX_ARCH": "gfx1036"}, "", False),
+        ({}, "2.11.0+rocm7.14.0", False),
+    ],
+)
+def test_unnamed_igpu_beside_nvidia(decide, env, previous, keep_cuda):
+    result = decide("gfx1036", True, previous = previous, UNSLOTH_FORCE_ROCM_TORCH = "1", **env)
+    assert result["NVIDIA"] == str(keep_cuda)
+    assert ("integrated GPU gfx1036" in result["SAID"]) is keep_cuda
 
 
 @requires_pwsh
@@ -428,8 +450,7 @@ def test_the_flag_parses_like_install_python_stack(value):
 
 
 class TestStackWindowsForce:
-    """install_python_stack.py's Windows ROCm repair used to return on any usable NVIDIA GPU, since
-    install.ps1 / setup.ps1 would have put CUDA back. Now they honour the flag, so the stack does too."""
+    """install.ps1 / setup.ps1 honour the force flag, so the stack must too."""
 
     def _run(self, force: bool):
         detect = MagicMock(return_value = None)
@@ -494,9 +515,7 @@ def test_install_ps1_shadowing_list_matches_setup_ps1():
     import re
 
     setup = slice_between(SETUP_SRC, "$script:ShadowingIntegratedGfx = @(", ")")
-    install = slice_between(
-        _function_source(INSTALL_SRC, "Resolve-MixedHostShadowingArch"), "$shadowing = @(", ")"
-    )
+    install = slice_between(INSTALL_SRC, "$shadowing = @(", ")")
     assert re.findall(r"gfx\w+", install) == re.findall(r"gfx\w+", setup)
 
 
@@ -531,8 +550,7 @@ def test_the_amd_probe_is_silent_only_where_cuda_always_wins(beside, env, heard)
 
 
 class TestStackWindowsForcedFlavor:
-    """A forced ROCm swap must survive the rest of a direct run: the flavor invariant and setup.ps1's
-    device-pack fast path read the flag like _ensure_rocm_torch, not the NVIDIA probe alone."""
+    """A forced ROCm swap must survive the rest of a direct run."""
 
     def _patches(
         self,
@@ -575,8 +593,17 @@ class TestStackWindowsForcedFlavor:
             (False, {}, "cu128"),
             (True, {"gfx": None}, "cu128"),
             (True, {"gfx": "gfx803"}, "cu128"),
+            (
+                True,
+                {
+                    "gfx": "gfx1036",
+                    "_installed_torch_version_label": "2.13.0+cu130",
+                    "_torch_hip_version_on_disk": "",
+                },
+                "cu128",
+            ),
         ],
-        ids = ["forced", "unforced", "no-amd-card", "no-wheel-route"],
+        ids = ["forced", "unforced", "no-amd-card", "no-wheel-route", "unnamed-igpu"],
     )
     def test_the_flavor_invariant_keeps_a_forced_swap(self, force, kw, expected):
         assert self._run(stack_mod._expected_torch_flavor_tag, force, **kw) == expected
@@ -620,24 +647,6 @@ class TestStackWindowsForcedFlavor:
         assert not install.called
 
 
-AMD_SMI_GATE = slice_between(INSTALL_SRC, "        $amdSmiAllowed = ", "\n")
-
-
-@requires_pwsh
-@pytest.mark.parametrize("muted, expected", [(True, "False"), (False, "True")])
-def test_the_notice_only_probe_never_runs_amd_smi(muted, expected):
-    kv = _ps_kv(
-        _script(
-            "Remove-Item Env:UNSLOTH_ENABLE_AMD_SMI -ErrorAction SilentlyContinue",
-            "$amdSmiOptOut = $false; $HipSdkInstalled = $true",
-            f"$script:StudioMuteLines = ${str(muted).lower()}",
-            AMD_SMI_GATE,
-            'Write-Output "ALLOWED=$amdSmiAllowed"',
-        )
-    )
-    assert kv["ALLOWED"] == expected
-
-
 NAME_ARCH_TABLE = slice_between(
     INSTALL_SRC,
     "                $nameArchTable = @(",
@@ -662,7 +671,7 @@ NAME_ARCH_TABLE = slice_between(
             "gfx1103",
             "",
         ),
-        (["AMD Radeon 780M Graphics"], {"UNSLOTH_FORCE_ROCM_TORCH": "1"}, "gfx1103", ""),
+        (["AMD Radeon 780M Graphics"], {"UNSLOTH_FORCE_ROCM_TORCH": "1"}, "", ""),
     ],
     ids = ["forced-picks-discrete", "notice-names-discrete", "declared-arch-wins", "igpu-only"],
 )
@@ -676,6 +685,7 @@ def test_a_wmi_only_mixed_host_weighs_every_amd_adapter(names, env, arch, notice
             NAME_ARCH_TABLE,
             "$_hipAllArches = @()",
             f"$wmiAmdNames = @({listed})",
+            "$amdAdapters = $wmiAmdNames",
             _env(**env),
             "$nvMaskHidesAll = Test-CudaMaskHidesNvidia",
             "$HasNvidiaSmi = $true; $ProbeAmdBesideNvidia = $true",
@@ -692,13 +702,13 @@ def test_a_wmi_only_mixed_host_weighs_every_amd_adapter(names, env, arch, notice
 
 
 @requires_pwsh
-def test_a_forced_mixed_host_weighs_the_amd_smi_arches():
+def test_a_forced_mixed_host_weighs_the_hipinfo_arches():
     kv = _ps_kv(
         _script(
             COLLECT,
             INSTALL_HELPERS,
             INSTALL_WHEEL_MAPS,
-            "$_hipAllArches = @(); $_asicGfxTokens = @(); $_smiGfxTokens = @('gfx90c', 'gfx1100')",
+            "$_hipAllArches = @('gfx90c', 'gfx1100')",
             _env(UNSLOTH_FORCE_ROCM_TORCH = "1"),
             "$nvMaskHidesAll = Test-CudaMaskHidesNvidia",
             "$HasNvidiaSmi = $true; $ProbeAmdBesideNvidia = $true",
@@ -711,31 +721,6 @@ def test_a_forced_mixed_host_weighs_the_amd_smi_arches():
         )
     )
     assert kv["ROUTE"] == "rocm" and kv["ARCH"] == "gfx1100"
-
-
-SMI_VIS_IDX = slice_between(INSTALL_SRC, "                        $_smiVisIdx = ", "\n")
-
-
-@requires_pwsh
-@pytest.mark.parametrize(
-    "beside, env, idx",
-    [
-        (True, {"CUDA_VISIBLE_DEVICES": "1"}, "1"),
-        (False, {"CUDA_VISIBLE_DEVICES": "1"}, "0"),
-        (True, {"CUDA_VISIBLE_DEVICES": "1", "HIP_VISIBLE_DEVICES": "0"}, "0"),
-    ],
-    ids = ["forced-route-reads-cuda-mask", "amd-only-host-unchanged", "hip-mask-wins"],
-)
-def test_the_amd_smi_pick_applies_a_cuda_mask_beside_nvidia(beside, env, idx):
-    kv = _ps_kv(
-        _script(
-            _env(**env),
-            f"$ProbeAmdBesideNvidia = ${str(beside).lower()}",
-            SMI_VIS_IDX,
-            'Write-Output "IDX=$_smiVisIdx"',
-        )
-    )
-    assert kv["IDX"] == idx
 
 
 @requires_pwsh
@@ -786,7 +771,7 @@ def test_a_forced_mixed_host_falls_back_to_a_mapped_peer_when_adapter_0_is_unkno
             INSTALL_HELPERS,
             INSTALL_WHEEL_MAPS,
             NAME_ARCH_TABLE,
-            "$_hipAllArches = @(); $_smiGfxTokens = @(); $_asicGfxTokens = @()",
+            "$_hipAllArches = @()",
             "$wmiAmdNames = @('AMD Radeon(TM) Graphics', 'AMD Radeon RX 9070 XT')",
             _env(UNSLOTH_FORCE_ROCM_TORCH = "1"),
             "$nvMaskHidesAll = Test-CudaMaskHidesNvidia",
@@ -825,7 +810,7 @@ def test_a_wmi_only_mixed_host_applies_the_mask_to_every_adapter(env, route, arc
             INSTALL_HELPERS,
             INSTALL_WHEEL_MAPS,
             NAME_ARCH_TABLE,
-            "$_hipAllArches = @(); $_smiGfxTokens = @(); $_asicGfxTokens = @()",
+            "$_hipAllArches = @()",
             "$wmiAmdNames = @('AMD Radeon(TM) Graphics', 'AMD Radeon RX 9070 XT')",
             _env(**env),
             "$nvMaskHidesAll = Test-CudaMaskHidesNvidia",
@@ -856,7 +841,7 @@ def test_install_ps1_needs_a_card_behind_a_declared_arch(evidence, route):
             COLLECT,
             INSTALL_HELPERS,
             INSTALL_WHEEL_MAPS,
-            "$_hipAllArches = @(); $_smiGfxTokens = @(); $_asicGfxTokens = @(); $amdAdapters = @()",
+            "$_hipAllArches = @(); $amdAdapters = @()",
             evidence,
             _env(UNSLOTH_FORCE_ROCM_TORCH = "1", UNSLOTH_ROCM_GFX_ARCH = "gfx1201"),
             "$nvMaskHidesAll = Test-CudaMaskHidesNvidia",
@@ -928,7 +913,7 @@ def test_the_notice_needs_a_card_behind_a_declared_arch(evidence, route):
             COLLECT,
             INSTALL_HELPERS,
             INSTALL_WHEEL_MAPS,
-            "$_hipAllArches = @(); $_smiGfxTokens = @(); $_asicGfxTokens = @(); $amdAdapters = @()",
+            "$_hipAllArches = @(); $amdAdapters = @()",
             evidence,
             _env(UNSLOTH_ROCM_GFX_ARCH = "gfx1201"),
             "$nvMaskHidesAll = Test-CudaMaskHidesNvidia",
