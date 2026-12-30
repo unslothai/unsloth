@@ -175,12 +175,10 @@ def test_hf_varlen_inputs_replace_the_flash_kwargs(monkeypatch):
     # Flash-only kwargs leave a static sdpa / flex row: they would otherwise refuse its graphs.
     assert not set(flash) & set(out)
     assert bc._packed_graphable(out) if bc._PACKED_MODULE in sys.modules else True
-    # So do they leave a row without the static layout: dynamo would compile the block again for them.
     stub.result = exact = (torch.zeros(3, dtype = torch.int32), varlen[1])
     out = bc._hf_static_varlen(_Layer(), hidden, {**kwargs, **flash})
     assert not set(flash) & set(out) and out[bc._HF_VARLEN_KWARG] is exact
     assert not bc._packed_graphable(out)
-    # Hybrid layers and rows for the eager wrapper keep every kwarg; the prepared inputs join once.
     stub.result = varlen
     hybrid = _Layer()
     hybrid.linear_attn = torch.nn.Identity()
@@ -738,7 +736,6 @@ def test_collator_flash_kwargs_do_not_compile_a_row_again(monkeypatch, first_sta
     _flex_row(layer, [60, 40, 28], **_trl_flash_kwargs([60, 40, 28]))
     first = len(graphs)
     assert first
-    # Auto mode declined CUDA graphs: later rows are not static, and each has another longest document.
     static[0] = False
     for lengths in ([50, 30], [70, 20, 6], [100]):
         _flex_row(layer, lengths, **_trl_flash_kwargs(lengths))
