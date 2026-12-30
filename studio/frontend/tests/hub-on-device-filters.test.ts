@@ -206,7 +206,7 @@ test("the picker and chat auto-load read a local oMLX folder as MLX, as the Hub 
 
 test("each Hub visit rescans Studio's trained and exported models", () => {
   const inventory = readSrc("features/hub/inventory/use-hub-inventory.ts");
-  assert.match(inventory, /if \(unslothModelsEnabled\) \{\s*rescanUnslothModels\(0\)/);
+  assert.match(inventory, /if \(unslothModelsEnabled\) \{\s*refreshUnslothModelInventory\(\)/);
 });
 
 test("a measured Chat only Mac searches GGUF, plus checkpoints only where it serves MLX", () => {

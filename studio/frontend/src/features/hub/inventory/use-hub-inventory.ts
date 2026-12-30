@@ -350,16 +350,14 @@ export function useHubInventory(
   const refreshLocalModelInventory = localModelInventory.refresh;
   const refreshLocalDatasetInventory = localDatasetInventory.refresh;
   const refreshUnslothModelInventory = unslothModelInventory.refresh;
-  const rescanUnslothModels = unslothModelInventory.refreshIfOlderThan;
   // Training and export finish elsewhere without bumping the inventory version, so each visit rescans.
   const unslothModelsEnabled =
     enabled && !isDatasetMode && includeLocal && includeUnslothModels;
-  // The first visit joins the scan it has just started.
   useEffect(() => {
     if (unslothModelsEnabled) {
-      rescanUnslothModels(0).catch(() => undefined);
+      refreshUnslothModelInventory().catch(() => undefined);
     }
-  }, [unslothModelsEnabled, rescanUnslothModels]);
+  }, [unslothModelsEnabled, refreshUnslothModelInventory]);
   const refreshModelInventoryIfOlderThan = modelInventory.refreshIfOlderThan;
   const refreshDatasetInventoryIfOlderThan =
     datasetInventory.refreshIfOlderThan;
