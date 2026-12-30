@@ -17959,8 +17959,6 @@ class DiffusionBackend:
                     }
                 ),
             }
-            # This loader bypasses both step-cache installers. Report an explicit miss
-            # like the modular video loader so Model settings can show what ran.
             if normalize_transformer_cache(transformer_cache) in (TC_FBCACHE, TC_STATIC):
                 resolved.update(
                     build_resolved_record(

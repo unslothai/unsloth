@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 in 16 bits on a card that can never draw with it: refused before the download, the loaded model stays."""
-
 import types
 
 import pytest
@@ -131,7 +129,6 @@ _NONE = {"transformer_quant": None, "text_encoder_quant": None}
 @pytest.mark.parametrize("te_dense", [False, True])
 @pytest.mark.parametrize("dit_dense", [False, True])
 def test_generate_refuses_every_clip_of_a_refused_load(dit_dense, te_dense):
-    """The price of the check is the least that Generate asks for, over every size, length and placement."""
     te_gb = v.h3_te_resident_gb(
         None if te_dense else "int8",
         bf16_gb = h3_te_read_layers_gb(h3.H3_TEXT_ENCODER_BF16_GB),
@@ -234,7 +231,6 @@ class _Planned(Exception):
 
 @pytest.mark.parametrize("unread", [False, True])
 def test_a_lora_that_needs_the_16_bit_model_is_refused_in_the_plan(card, monkeypatch, unread):
-    """Unread: the plan does not know the LoRA, so it refuses nothing."""
     from core.inference import diffusion_lora, hub_reachability
 
     monkeypatch.setattr(hub_reachability, "offline_mode", lambda: False)

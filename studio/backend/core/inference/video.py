@@ -837,7 +837,6 @@ def _h3_card_shortfall(
     lora_dense: bool = False,
     **request: Any,
 ) -> Optional[str]:
-    """What the 16-bit weights of this load need at any clip size, by the price Generate refuses with, against the whole card."""
     try:
         from .video_minimax_h3 import H3_TEXT_ENCODER_BF16_GB, estimate_h3_diffusers_vram_gb
         from .video_minimax_h3_te import h3_te_read_layers_gb
@@ -848,7 +847,6 @@ def _h3_card_shortfall(
         card = int(memory.total_mib) << 20
 
         def dense_parts(**change: Any) -> tuple[int, bool, bool]:
-            """(bytes, 16-bit denoiser, 16-bit encoder); no price when both are quantised: those stream."""
             asked = {**request, **change}
             te_scheme, scheme = _h3_load_schemes(fam, target, **asked)
             if asked["model_kind"] != "pipeline" and not _h3_precision_pinned_dense(
@@ -921,9 +919,7 @@ def _h3_refuse_host_short_load(
     lora_dense: Optional[bool] = False,
     **request: Any,
 ) -> None:
-    """Refuse before the eviction and the pull what would refuse every render: a card or a host below the floor.
-
-    ``lora_dense``: a LoRA made the denoiser 16-bit; None when its file could not be read."""
+    """Refuse before the eviction and the pull; ``lora_dense`` None means the LoRA file could not be read."""
     if getattr(fam, "name", None) != "minimax-h3" or request["model_kind"] not in (
         "pipeline",
         "single_file",
