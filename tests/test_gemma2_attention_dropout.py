@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-from types import SimpleNamespace
+import copy
+from types import MethodType, SimpleNamespace
 
 import pytest
 import torch
@@ -9,12 +10,16 @@ import torch
 import unsloth  # noqa: F401
 import unsloth.kernels.flex_attention as flex_module
 import unsloth.models.gemma2 as gemma2_module
+import unsloth.models.llama as llama_module
 import unsloth.utils.attention_dispatch as ad
 from transformers import Gemma2Config
 from transformers.models.gemma2.modeling_gemma2 import (
     Gemma2Attention,
     Gemma2DecoderLayer,
+    Gemma2Model,
+    Gemma2RMSNorm,
     Gemma2RotaryEmbedding,
+    apply_rotary_pos_emb,
 )
 from unsloth.models.gemma2 import Gemma2Attention_fast_forward
 
@@ -28,7 +33,6 @@ def _rope(
     sin,
     position_ids = None,
 ):
-    from transformers.models.gemma2.modeling_gemma2 import apply_rotary_pos_emb
     return apply_rotary_pos_emb(Q, K, cos, sin)
 
 
@@ -117,31 +121,113 @@ def test_without_dropout_the_compiled_attention_is_called_as_before(
     assert calls == [7]
 
 
-@pytest.mark.parametrize("dropout", [0.0, 0.25])
-def test_flash_attention_gets_the_dropout_and_a_replay_takes_its_route(
-    attention, monkeypatch, dropout
-):
-    attn, x, _ = attention(dropout)
-    monkeypatch.setattr(gemma2_module, "HAS_FLASH_ATTENTION_SOFTCAPPING", True)
-    monkeypatch.setattr(torch.Tensor, "is_cpu", property(lambda self: False))
-    asked, seen = [], []
-
-    def select(use_varlen, dropout_p):
-        asked.append(dropout_p)
-        return ad.FLASH_DENSE
+def _flash(monkeypatch):
+    """flash-attn refuses softcapping with dropout, so no call may carry a rate."""
+    calls = []
 
     def run(*, config, context, Q, K, V):
-        kwargs = config.flash_dense_kwargs, config.flash_varlen_kwargs
-        seen.append(([k.get("dropout_p", 0.0) for k in kwargs], context.requires_grad))
+        assert not config.flash_dense_kwargs.get("dropout_p")
+        assert not config.flash_varlen_kwargs.get("dropout_p")
+        calls.append(context.requires_grad)
         return Q.transpose(1, 2)
 
-    monkeypatch.setattr(gemma2_module, "select_attention_backend", select)
+    for module in (gemma2_module, llama_module):
+        monkeypatch.setattr(module, "HAS_FLASH_ATTENTION_SOFTCAPPING", True)
+    monkeypatch.setattr(torch.Tensor, "is_cpu", property(lambda self: False))
+    monkeypatch.setattr(gemma2_module, "select_attention_backend", lambda *_: ad.FLASH_DENSE)
     monkeypatch.setattr(gemma2_module, "run_attention", run)
-    for grad in (False, True):
-        with torch.set_grad_enabled(grad):
-            Gemma2Attention_fast_forward(attn, x.clone().requires_grad_(grad))
-    assert asked == [dropout] * 2
-    assert seen == [([dropout] * 2, bool(dropout)), ([dropout] * 2, True)]
+    return calls
+
+
+def _model(monkeypatch, dropout):
+    config = Gemma2Config(
+        hidden_size = 32,
+        intermediate_size = 64,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        head_dim = 8,
+        query_pre_attn_scalar = 8,
+        num_hidden_layers = 4,
+        sliding_window = 3,
+        attn_logit_softcapping = 5.0,
+        vocab_size = 64,
+        attention_dropout = dropout,
+    )
+    config._attn_implementation = "eager"
+    torch.manual_seed(0)
+    model = Gemma2Model(config).train()
+    stock = copy.deepcopy(model)
+    fast = {
+        Gemma2Attention: Gemma2Attention_fast_forward,
+        Gemma2DecoderLayer: gemma2_module.Gemma2DecoderLayer_fast_forward,
+        Gemma2Model: llama_module.LlamaModel_fast_forward,
+    }
+    norm = Gemma2RMSNorm.forward
+    for module in (gemma2_module, llama_module):
+        monkeypatch.setattr(module, "fast_rms_layernorm", lambda layer, X, **_: norm(layer, X))
+
+    def rope(
+        Q,
+        K,
+        cos,
+        sin,
+        position_ids = None,
+    ):
+        if position_ids is None:
+            position_ids = torch.arange(Q.shape[2])[None]
+        return apply_rotary_pos_emb(Q, K, cos[position_ids], sin[position_ids])
+
+    monkeypatch.setattr(gemma2_module, "fast_rope_embedding", rope)
+    model.max_seq_length = 32
+    tables = model.rotary_emb(torch.zeros(1, 32, 32), torch.arange(32)[None])
+    tables = tuple(table[0] for table in tables)
+    del model.rotary_emb
+    model.rotary_emb = SimpleNamespace(
+        get_cached = lambda *_: tables, extend_rope_embedding = lambda *_, **__: None
+    )
+    for module in model.modules():
+        if type(module) in fast:
+            module.forward = MethodType(fast[type(module)], module)
+        if isinstance(module, Gemma2Attention):
+            module.num_key_value_groups = 2
+            module.rotary_emb = model.rotary_emb
+    return model, stock
+
+
+def test_dropout_stays_off_flash_attention_also_after_an_evaluation_on_it(monkeypatch):
+    model, stock = _model(monkeypatch, 0.25)
+    ids = torch.randint(1, 64, (2, TOKENS))
+    torch.manual_seed(1)
+    want = stock(input_ids = ids, use_cache = False).last_hidden_state
+    calls = _flash(monkeypatch)
+    for mask in (None, torch.ones_like(ids)):
+        model.eval()(input_ids = ids, attention_mask = mask, use_cache = False)
+        assert len(calls) == 4
+        calls.clear()
+        model.train()
+        torch.manual_seed(1)
+        got = model(input_ids = ids, attention_mask = mask, use_cache = False).last_hidden_state
+        assert not calls
+        torch.testing.assert_close(got, want)
+    for layer in model.layers:
+        layer.self_attn.attention_dropout = 0.0
+    model(input_ids = ids, use_cache = False)
+    assert len(calls) == 4
+
+
+def test_packed_documents_stay_apart_with_dropout(monkeypatch):
+    model, _ = _model(monkeypatch, 1e-9)
+    _flash(monkeypatch)
+    ids = torch.randint(1, 64, (1, TOKENS + 5))
+    documents = ids.split([5, TOKENS], dim = 1)
+    alone = [model(input_ids = d, use_cache = False).last_hidden_state for d in documents]
+    packed = model(
+        input_ids = ids,
+        position_ids = torch.cat([torch.arange(5), torch.arange(TOKENS)])[None],
+        packed_seq_lengths = torch.tensor([5, TOKENS], dtype = torch.int32),
+        use_cache = False,
+    ).last_hidden_state
+    torch.testing.assert_close(packed, torch.cat(alone, dim = 1))
 
 
 @pytest.mark.parametrize("dropout", [0.0, 0.25])

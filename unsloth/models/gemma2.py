@@ -197,8 +197,14 @@ def Gemma2Attention_fast_forward(
         else isinstance(causal_mask, bool) and causal_mask is True
     )
 
-    use_flash = HAS_FLASH_ATTENTION_SOFTCAPPING and attention_mask is None and not Q.is_cpu
     dropout_p = training_dropout(self)
+    # flash-attn refuses softcapping with dropout.
+    use_flash = (
+        HAS_FLASH_ATTENTION_SOFTCAPPING
+        and attention_mask is None
+        and not Q.is_cpu
+        and not dropout_p
+    )
 
     if use_flash:
         window = (-1, -1)
@@ -213,7 +219,7 @@ def Gemma2Attention_fast_forward(
         use_varlen = seq_info is not None and not had_cache
 
         attention_config = AttentionConfig(
-            backend = select_attention_backend(use_varlen, dropout_p),
+            backend = select_attention_backend(use_varlen),
             n_kv_heads = n_kv_heads,
             n_groups = n_groups,
             flash_dense_kwargs = {
@@ -229,7 +235,7 @@ def Gemma2Attention_fast_forward(
                 "softcap": self.config.attn_logit_softcapping,
                 "window_size": window,
             },
-        ).with_dropout(dropout_p)
+        )
 
         # PrefixGrouper seg table rides in kwargs; None is the default path, and KV cache or padding mask misuse raises
         _pg_seg = resolve_prefix_seg_info(kwargs, past_key_value, attention_mask)
@@ -239,7 +245,7 @@ def Gemma2Attention_fast_forward(
             kv_seq_len = kv_seq_len,
             n_heads = n_heads,
             head_dim = head_dim,
-            requires_grad = hidden_states.requires_grad or bool(dropout_p),
+            requires_grad = hidden_states.requires_grad,
             seq_info = seq_info,
             training = self.training,
             attention_mask = attention_mask,
