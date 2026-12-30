@@ -234,6 +234,13 @@ def test_the_cancel_event_stops_the_job(tmp_path, backend, keepwarm):
     assert not (tmp_path / "work").exists()
 
 
+def test_a_stop_before_the_clip_starts_no_job(tmp_path, backend, keepwarm):
+    stop = threading.Event()
+    stop.set()
+    assert _run(tmp_path, {"prompt": "never"}, cancel_event = stop) == tool.STOPPED_MSG
+    assert keepwarm == [] and video_routes._VIDEO_QUEUE == []
+
+
 def test_a_clip_that_completes_inside_the_stop_window_is_still_returned(
     tmp_path, backend, keepwarm, monkeypatch
 ):
@@ -247,9 +254,15 @@ def test_a_clip_that_completes_inside_the_stop_window_is_still_returned(
     assert [p.name for p in (tmp_path / "work").iterdir() if p.suffix == ".mp4"]
 
 
-def _slow_create(monkeypatch, keepwarm, delay):
+def _slow_create(
+    monkeypatch,
+    keepwarm,
+    delay,
+    started = lambda: None,
+):
     async def _begin(owner):
         keepwarm.append(("begin", owner))
+        started()
         await asyncio.sleep(delay)
 
     monkeypatch.setattr(media_keepwarm, "begin_request", _begin)
@@ -273,10 +286,9 @@ def test_stop_during_a_slow_create_stops_the_job_it_starts(
     tmp_path, backend, keepwarm, monkeypatch
 ):
     backend.gate.clear()
-    _slow_create(monkeypatch, keepwarm, 0.6)
-    monkeypatch.setattr(tool, "_STOP_WAIT_S", 0.05)
     stop = threading.Event()
-    stop.set()
+    _slow_create(monkeypatch, keepwarm, 0.6, started = stop.set)
+    monkeypatch.setattr(tool, "_STOP_WAIT_S", 0.05)
     assert _run(tmp_path, {"prompt": "stop early"}, cancel_event = stop) == tool.STOPPED_MSG
     deadline = time.monotonic() + 5
     while not (video_routes._jobs or video_routes._managed_jobs) and time.monotonic() < deadline:
