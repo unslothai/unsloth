@@ -6859,6 +6859,11 @@ class _AsAutoTry(NamedTuple):
     keep_batch: int = 0
     keep_depth: int = 0
     keep_kv_type: str = ""
+    # Fewer chats than Auto starts, and the context that all of Auto's together have.
+    keep_slots: int = 0
+    floor_ctx: int = 0
+    # The share of the experts on the card that Auto's launch has.
+    floor_experts: float = 0.0
 
 
 class _AsAutoPlan(Exception):
@@ -6910,12 +6915,13 @@ class _AsAutoPlan(Exception):
             )
         )
 
-    def _keeps_beside(self, auto: _LaunchFacts) -> Optional[_AsAutoTry]:
+    def _keeps_beside(self, auto: _LaunchFacts, ctx: int) -> Optional[_AsAutoTry]:
         now, own = self.now, self.own
         if (
             now.keep_batch
             or now.keep_depth
             or now.keep_kv_type
+            or now.keep_slots
             or _env_switch_off(_AS_AUTO_KEEP_ENV)
         ):
             return None
@@ -6927,6 +6933,17 @@ class _AsAutoPlan(Exception):
             and (now.blank_ubatch or auto.ubatch == own.ubatch)
         ):
             kept["batch"] = "2048"
+        # One chat ended at the shortest context, for a larger expert cache, although two would share a longer one.
+        if (
+            now.auto_slots
+            and ctx <= 0
+            and own.ctx == _REASONING_SLOT_CTX_FLOOR * own.slots < auto.ctx
+            and own.slots < auto.slots
+            and not own.resident
+        ):
+            kept["slots"] = str(own.slots)
+            if auto.kv_types == ("q8_0", "q8_0") and own.kv_types == ("f16", "f16"):
+                kept["kv"] = "q8_0"
         return (
             now._replace(
                 keep_batch = int(kept.get("batch", 0)),
@@ -6934,6 +6951,9 @@ class _AsAutoPlan(Exception):
                 keep_kv_type = kept.get("kv", ""),
                 # RTX 3060, Qwen4 at 131,072: the 2048 that Studio picks for q8_0 takes 200 MiB more than Auto's 1536.
                 ubatch_cap = auto.ubatch if "kv" in kept else now.ubatch_cap,
+                keep_slots = int(kept.get("slots", 0)),
+                floor_ctx = auto.ctx if "slots" in kept else 0,
+                floor_experts = auto.experts if "slots" in kept else 0.0,
             )
             if kept
             else None
@@ -6988,11 +7008,18 @@ class _AsAutoPlan(Exception):
         same = ctx <= 0 or auto.ctx == ctx
         same_kv = not kv_type or auto.kv_types == (kv_type, kv_type)
         rest = self.tries[1:]
-        beside = self._keeps_beside(auto)
+        beside = self._keeps_beside(auto, ctx)
         if beside is not None:
             raise self.again(tries = (beside, *rest))
+        if self.now.keep_slots and _AS_AUTO_MORE_EXPERTS * auto.experts < self.now.floor_experts:
+            raise self.again(tries = rest)
         keeps = self.now.keep_batch or self.now.keep_depth or self.now.keep_kv_type
-        if keeps and not self.now.own_settings and auto.same_server(own):
+        if (
+            keeps
+            and not self.now.keep_slots
+            and not self.now.own_settings
+            and auto.same_server(own)
+        ):
             raise self.again(tries = rest)
         # A batch size alone names no micro-batch, although it can cap one.
         named_ubatch = (self.now.auto_batch and not self.now.blank_ubatch) or _named_batch_sizes(
@@ -49203,6 +49230,8 @@ class LlamaCppBackend:
                 cache_type_kv = None
             if _as_auto_try.slots:
                 n_parallel, _slots_from_default = _as_auto_try.slots, False
+            elif _as_auto_try.keep_slots:
+                n_parallel, _slots_from_default = _as_auto_try.keep_slots, False
             elif _as_auto_try.auto_slots:
                 n_parallel, _slots_from_default = _AS_AUTO_DEFAULT_SLOTS, True
         if _as_auto_trial and _as_auto_try.keep_kv_type:
@@ -55532,8 +55561,11 @@ class LlamaCppBackend:
                                                 self._spilled_moe_cache_ctx,
                                                 model_path,
                                                 # Per slot, so the cap never costs a serving slot.
-                                                floor = _REASONING_SLOT_CTX_FLOOR
-                                                * max(1, n_parallel),
+                                                # Fewer chats than Auto's keep the context that Auto's share.
+                                                floor = max(
+                                                    _REASONING_SLOT_CTX_FLOOR * max(1, n_parallel),
+                                                    _as_auto_try.floor_ctx if _as_auto_trial else 0,
+                                                ),
                                                 n_gpus = len(ranked),
                                                 subset = ranked,
                                                 min_share = _cache_share,
@@ -63289,7 +63321,21 @@ class LlamaCppBackend:
                     # Store the requested type, not a stepped or extras one: saving that back would pin Auto.
                     self._cache_type_kv = _kv_asked if _kv_asked in _valid_cache_types else None
                     self._effective_cache_type_kv = cache_type_kv
-                    self._cache_type_kv_auto_stepped = _kv_step_chosen is not None and not _kv_asked
+                    # Fewer chats than Auto starts can take Auto's stepped type with Auto's context.
+                    _kv_kept_from_auto = bool(
+                        _as_auto_trial
+                        and _as_auto_try.keep_slots
+                        and _as_auto_try.keep_kv_type
+                        and not _extra_args_set_any_flag(
+                            _as_auto_try.extra_args, _CACHE_TYPE_K_FLAGS
+                        )
+                        and not _extra_args_set_any_flag(
+                            _as_auto_try.extra_args, _CACHE_TYPE_V_FLAGS
+                        )
+                    )
+                    self._cache_type_kv_auto_stepped = not _kv_asked and (
+                        _kv_step_chosen is not None or _kv_kept_from_auto
+                    )
                     if _kv_step_for_slots or _typed_kv:
                         _kv_step_note = None
                     elif _kv_step_chosen is not None and explicit_ctx:
