@@ -245,7 +245,11 @@ test("the full editor takes ordered references, clears stale ones and guards Und
   assert.deepEqual(pictures, ["blue", "yellow"]);
   undo.pop()?.();
   assert.deepEqual(pictures, ["green"]);
+  const waiting = undo.length;
   apply("red", undefined, undefined, "", []);
+  assert.deepEqual(pictures, ["green"]);
+  assert.equal(undo.length, waiting);
+  apply("red", undefined, undefined, "Make it darker", []);
   assert.deepEqual(pictures, []);
   pictures = ["added later"];
   undo.pop()?.();

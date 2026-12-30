@@ -12,7 +12,7 @@ interface ImageEditSource {
   galleryId?: string;
   tool?: ImageEditTool;
   prompt?: string;
-  // No viewer draft leaves the editor alone. An empty list clears stale pictures.
+  // Undefined, or an empty list without new words, leaves the editor's pictures alone.
   references?: string[];
 }
 

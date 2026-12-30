@@ -4677,7 +4677,7 @@ export function ImagesPage({
       const before = latestPrompts.current[next];
       const replaceText = instruction.trim() !== "" && before !== instruction;
       const previous = latestReferences.current;
-      const replacePictures = references && (!tool || tool === "reference") &&
+      const replacePictures = references && (instruction.trim() !== "" || references.length > 0) && (!tool || tool === "reference") &&
         (previous.length !== references.length || references.some((url, i) => url !== previous[i]));
       if (replaceText) setPromptFor(next, instruction);
       if (replacePictures) setReferenceImages(references);
