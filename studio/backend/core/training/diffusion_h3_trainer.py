@@ -603,6 +603,7 @@ def _reading_key(path) -> tuple[str, ...]:
     aspect = _pixel_aspect_key(path)
     try:
         with open_clip(av, path) as container:
+            # some HEVC clips carry the HLG tag only in the frame data
             frame = next(container.decode(video = 0), None)
             stream = container.streams.video[0]
             transfer = hdr_transfer(stream)
@@ -611,6 +612,7 @@ def _reading_key(path) -> tuple[str, ...]:
             if aspect or frame is None:
                 return aspect  # entries with an aspect are newer than the repairs below
             mirrored = only_mirrored(frame, stream)
+            # Before the repairs every clip was read as BT.601, limited range unless its format is yuvj.
             full = int(frame.color_range) == 2 and not frame.format.name.startswith("yuvj")
             recoloured = bool(tagged_rgb_kwargs(frame)) and (
                 full or int(frame.colorspace) in (1, 7, 9, 10)
