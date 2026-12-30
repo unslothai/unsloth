@@ -36,7 +36,7 @@ export interface PerModelConfig {
   engineMtp?: "auto" | "on" | "off";
   engineParallelRequests?: number | null;
   engine?: InferenceEngineId;
-  /** Default engine only. Absent or anything but false means 4-bit. */
+  /** Default engine only; 4-bit unless false. */
   loadIn4bit?: boolean;
   customContextLength: number | null;
   maxSeqLength: number | null;
@@ -174,7 +174,7 @@ export const N_BATCH_LLAMA_DEFAULT = 2048;
 export const MAX_SEQ_LENGTH_MIN = 128;
 export const MAX_SEQ_LENGTH_MAX = 1048576;
 export const MAX_SEQ_LENGTH_STEP = 128;
-// Never fall back to the active model's value: unconfigured panes inherit it and OOM.
+// No active-model fallback: unconfigured panes would inherit it and OOM.
 export const DEFAULT_MAX_SEQ_LENGTH = 4096;
 export const CONTEXT_LENGTH_MIN = 128;
 
@@ -449,7 +449,7 @@ export function npuLoadFields(
   };
 }
 
-// "auto" is stored as null; never send it verbatim, as builds like b10360 reject it.
+// Never send "auto": builds like b10360 reject it; it is stored as null.
 export const LOAD_MODES = [
   "auto",
   "none",
@@ -660,7 +660,7 @@ function canonicalizeSpeculativeType(value: string): string | null {
   if (s === "auto" || s === "default") {
     return "auto";
   }
-  // Return "off", not null: null follows the global preference, which would enable a drafter under Auto.
+  // Not null: that follows the global preference, where Auto enables a drafter.
   if (s === "off" || s === "none" || s === "disable" || s === "disabled") {
     return "off";
   }
@@ -682,7 +682,6 @@ function canonicalizeSpeculativeType(value: string): string | null {
   return null;
 }
 
-/** GGUF stores Auto as null; MLX stores "auto". */
 export function storedSpeculativeAuto<T extends Pick<PerModelConfig, "speculativeType">>(
   config: T,
   isMlx: boolean,
@@ -1539,7 +1538,6 @@ export function savePerModelConfig(
   modelId: string,
   ggufVariant: string | null | undefined,
   config: PerModelConfig,
-  /** Eviction is silent; report it so server overrides can be forgotten. */
   evicted?: { modelId: string; ggufVariant: string | null }[],
 ): boolean {
   if (
@@ -1721,7 +1719,7 @@ function restoreStamps(previous: string | null): void {
       localStorage.setItem(WRITE_STAMPS_KEY, previous);
     }
   } catch {
-    // Best-effort, as in stampWrite.
+    // Best-effort.
   }
 }
 
@@ -1868,13 +1866,12 @@ export function resolveResidentInitialConfig(
   if (repoId) {
     return resolveInitialConfig(repoId, null);
   }
-  // A standalone file's settings are saved without a variant.
   const standalone = isStandaloneGgufPath(modelId);
   const direct = resolveInitialConfig(modelId, standalone ? null : ggufVariant);
   if (direct.remembered) {
     return direct;
   }
-  // Older pickers keyed loose .gguf settings by the quant label.
+  // Old pickers keyed loose .gguf settings by quant label.
   if (standalone && ggufVariant) {
     const labelled = resolveInitialConfig(modelId, ggufVariant);
     if (labelled.remembered) {

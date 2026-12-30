@@ -215,6 +215,10 @@ def _add_gguf_picks(
     except (OSError, RuntimeError, ValueError, KeyError):
         pass
     best = best or preferred_quant(scope) or scope[0]
+    from core.inference.video_gguf_default import default_for_this_pc
+
+    quant_of = {variant.filename: quant for quant, variant in openable.items()}
+    best = quant_of[default_for_this_pc(openable[best].filename, quant_of, load_path)]
     _register(
         index,
         keys,
@@ -590,7 +594,17 @@ def resident_is_pick(status: dict[str, Any], name: str, pick: MediaModelPick) ->
     if not status.get("loaded"):
         return False
     resident = str(status.get("repo_id") or "")
-    if not any(same_identity(resident, alias) for alias in (name, pick.model_id, pick.model_path)):
+    names = [name, pick.model_id, pick.model_path]
+    single_file = status.get("model_kind") == "single_file"
+    if single_file and pick.model_kind == "pipeline":
+        return False
+    named_by_repo = pick.model_kind == "single_file" if single_file else not pick.gguf_filename
+    if named_by_repo and not resident_is_gguf(status):
+        from core.inference.diffusion_families import canonical_base
+
+        # A page loads the vendor's name while the files on disk carry the mirror's.
+        resident, names = canonical_base(resident), [canonical_base(alias) for alias in names]
+    if not any(same_identity(resident, alias) for alias in names):
         return False
     if not partition_matches(status, pick):
         return False

@@ -3,7 +3,7 @@
 
 export type DisplacedChatModel = { checkpoint: string; variant: string | null };
 
-// Chat model evicted by a character.
+// Chat model a character evicted.
 let displaced: DisplacedChatModel | null = null;
 
 export function markChatModelDisplaced(model: DisplacedChatModel): void {

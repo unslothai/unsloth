@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import launch  # noqa: E402
 from gate import GONE_MARKERS, _as_naive_utc  # noqa: E402
 
-# Our own ceiling, because Kaggle's timeout has been seen not to stop a wedged kernel.
+# Our own ceiling: Kaggle's timeout has failed to stop a wedged kernel.
 DEFAULT_MAX_AGE_HOURS = 3.0
 
 # The account is shared and human kernels persist, so a fixed page cap could miss ours forever.
@@ -76,7 +76,7 @@ def find_ours(
     horizon_hours: float = LISTING_HORIZON_HOURS,
     deadline: float | None = None,
 ) -> list[dict]:
-    """Only kernels launch.parse_slug recognises are ours to read or delete; max_age_hours is applied later, not here."""
+    """Only kernels launch.parse_slug recognises are ours to read or delete; max_age_hours applies later."""
     now = now or datetime.now(timezone.utc).replace(tzinfo = None)
     found: list[dict] = []
     for page in range(1, max_pages + 1):
@@ -153,7 +153,7 @@ def verdict_of(reports: list[dict], expect: int) -> tuple[str, str]:
 
 
 def _gone(exc: BaseException) -> bool:
-    """True when the kernel is gone, perhaps deleted by another collector; that is not an infra failure."""
+    """True when the kernel is gone, perhaps deleted by another collector: not an infra failure."""
     text = f"{exc}".lower()
     return any(m in text for m in GONE_MARKERS)
 
@@ -547,7 +547,7 @@ def main() -> int:
                 "the token is repaired."
             )
             return finish(1)
-        # Fork pull requests do not get the secret, so skip.
+        # Fork PRs do not get the secret, so skip.
         _log(f"kaggle auth failed ({type(exc).__name__}); nothing collected")
         return finish()
 

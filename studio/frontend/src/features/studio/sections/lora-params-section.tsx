@@ -24,7 +24,11 @@ import { isAdapterMethod } from "@/types/training";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { ParamsRow, ParamsSliderRow } from "./params-section-controls";
+import {
+  HYPERPARAMETERS_GUIDE_URL,
+  ParamsRow,
+  ParamsSliderRow,
+} from "./params-section-controls";
 import { selectableOptionStateClassName } from "./params-section-styles";
 
 export function LoraParamsSection(): ReactElement | null {
@@ -84,19 +88,8 @@ export function LoraParamsSection(): ReactElement | null {
         <div className="pt-1.5 flex flex-col gap-4">
           <ParamsSliderRow
             label={t("studio.params.rank")}
-            tooltip={
-              <>
-                {t("studio.params.rankTooltip")}{" "}
-                <a
-                  href="https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-primary underline"
-                >
-                  {t("studio.params.readMore")}
-                </a>
-              </>
-            }
+            tooltip={t("studio.params.rankTooltip")}
+            docsHref={HYPERPARAMETERS_GUIDE_URL}
             value={store.loraRank}
             onChange={store.setLoraRank}
             min={4}
@@ -105,19 +98,8 @@ export function LoraParamsSection(): ReactElement | null {
           />
           <ParamsSliderRow
             label={t("studio.params.alpha")}
-            tooltip={
-              <>
-                {t("studio.params.alphaTooltip")}{" "}
-                <a
-                  href="https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-primary underline"
-                >
-                  {t("studio.params.readMore")}
-                </a>
-              </>
-            }
+            tooltip={t("studio.params.alphaTooltip")}
+            docsHref={HYPERPARAMETERS_GUIDE_URL}
             value={store.loraAlpha}
             onChange={store.setLoraAlpha}
             min={4}
@@ -126,19 +108,8 @@ export function LoraParamsSection(): ReactElement | null {
           />
           <ParamsSliderRow
             label={t("studio.params.dropout")}
-            tooltip={
-              <>
-                {t("studio.params.dropoutTooltip")}{" "}
-                <a
-                  href="https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-primary underline"
-                >
-                  {t("studio.params.readMore")}
-                </a>
-              </>
-            }
+            tooltip={t("studio.params.dropoutTooltip")}
+            docsHref={HYPERPARAMETERS_GUIDE_URL}
             value={store.loraDropout}
             onChange={store.setLoraDropout}
             min={0}

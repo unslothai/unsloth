@@ -52,6 +52,63 @@ def test_npu_exclusion_keeps_real_gpus_with_unknown_memory_and_physical_ids(monk
     assert rows[1]["memory_total_gb"] == 80
 
 
+@pytest.mark.parametrize("ids, mask", [([0, 1], None), (None, "GPU-aa")])
+def test_the_npu_does_not_hide_the_free_memory_of_the_card(monkeypatch, ids, mask):
+    from core.inference.orchestrator import InferenceOrchestrator
+
+    cards = [
+        {"index": "0", "uuid": "GPU-aa", "memory.total": "61440", "memory.used": "9216"}
+        | {"memory.free": "52224", "name": "NVIDIA RTX Spark N1X"},
+        {"index": "1", "uuid": "GPU-bb", "name": "NVIDIA NPU"},
+    ]
+
+    def smi(argv, **kwargs):
+        fields = next(a for a in argv if a.startswith("--query-gpu=")).split("=", 1)[1].split(",")
+        rows = [", ".join(card.get(field, "[N/A]") for field in fields) for card in cards]
+        return types.SimpleNamespace(returncode = 0, stdout = "\n".join(rows))
+
+    monkeypatch.setattr(nvidia.gpu_query, "run_nvidia_smi", smi)
+    used = nvidia.get_visible_gpu_utilization(ids, mask)
+    assert [(d["index"], d["vram_total_gb"]) for d in used["devices"]] == [(0, 60.0)]
+    monkeypatch.setattr("utils.hardware.get_visible_gpu_utilization", lambda: used)
+    assert InferenceOrchestrator._free_vram_mib() == {0: 52224}
+
+
+@pytest.mark.parametrize(
+    "names, count",
+    [
+        (["NVIDIA RTX Spark N1X", "NVIDIA NPU"], 1),
+        (["NVIDIA NPU", "NVIDIA GB10"], 2),
+        (["NVIDIA GB10", "NVIDIA GB10"], 2),
+    ],
+)
+def test_the_npu_is_not_counted_as_a_second_card(monkeypatch, names, count):
+    listing = "".join(f"GPU {i}: {name} (UUID: GPU-{i})\n" for i, name in enumerate(names))
+    monkeypatch.setattr(
+        nvidia.gpu_query,
+        "run_nvidia_smi",
+        lambda argv, **kwargs: types.SimpleNamespace(returncode = 0, stdout = listing),
+    )
+    assert nvidia.get_physical_gpu_count(gpu_rows_only = True) == count
+
+
+def test_the_npu_does_not_hide_the_sole_card_from_the_image_engine(monkeypatch):
+    from core.inference import sd_cpp_backend
+
+    cards = [
+        {"memory.total": "61440", "memory.used": "9216", "name": "NVIDIA RTX Spark N1X"},
+        {"name": "NVIDIA NPU"},
+    ]
+    monkeypatch.setattr(
+        nvidia,
+        "query_rows",
+        lambda fields, timeout = 5: [
+            [card.get(field, "[N/A]") for field in fields.split(",")] for card in cards
+        ],
+    )
+    assert sd_cpp_backend._sole_nvidia_card_mib() == (52224, 61440)
+
+
 class _SparkProps:
     name = "NVIDIA GB10"
     total_memory = SPARK_TOTAL_BYTES

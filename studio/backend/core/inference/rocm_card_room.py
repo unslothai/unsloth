@@ -21,12 +21,14 @@ _LOCK = threading.Lock()
 # card -> [renders inside, limit still set, lifted for a clip's decode, the limit]
 _LIMITED: dict[int, list] = {}
 _RAM_LIMITED: list = []
-# The driver briefly counts memory PyTorch gave back as used, so a jump is read again until it falls.
+# The driver briefly counts memory PyTorch gave back as used, so jumps are reread.
 _OUTSIDE: dict[int, int] = {}  # card -> bytes in use outside this PyTorch, last settled reading
 _JUMP = 128 << 20
 _SETTLE_S = 0.2
 _GIVEN_BACK_S = 1.0
 DECODE_ROOM_MIB = 192
+_ROCBLAS_HIPBLASLT_ARCHS = frozenset({"gfx1200", "gfx1201"})  # RX 9000
+_THREAD = threading.local()  # .cards: where this thread has its library handles
 
 
 def _off() -> bool:
@@ -165,12 +167,11 @@ def over_limit_bytes(device: Any = None) -> int:
 
 
 def mem_get_info(device: Any = None) -> tuple[int, int]:
-    """Free is capped by the limit here and by a Windows APU's own memory."""
-    import torch
-
     from utils.hardware import rocm_windows_apu_own_memory
 
-    free, total = torch.cuda.mem_get_info(device)
+    from .diffusion_memory import cuda_mem_get_info
+
+    free, total = cuda_mem_get_info(device)
     free -= over_limit_bytes(device)
     own = rocm_windows_apu_own_memory(device)
     return (free, total) if own is None else (min(free, own[0]), own[1])
@@ -188,7 +189,7 @@ def _follow(index: int, entry: list) -> None:
 
 
 def lift_for_decode(state: Any) -> bool:
-    """Lets a decode use the whole card, as over the limit MIOpen runs slower; a load's first clip keeps a limit."""
+    """Lets a decode use the whole card (over the limit MIOpen is slower); a load's first clip keeps a limit."""
     if not _LIMITED:
         return False
     first = not _done(state)["renders"]
@@ -229,12 +230,61 @@ def card_room(
                 _leave(index)
 
 
+def _make_handles(index: int, logger: Any = None) -> None:
+    """hipBLASLt and rocBLAS each take 25 MiB at a thread's first use, and a card without them ends the process."""
+    cards = _THREAD.__dict__.setdefault("cards", set())
+    if index in cards:
+        return
+    cards.add(index)
+    try:
+        import torch
+
+        from .rocm_bf16 import _device_gfx_arch
+
+        if _device_gfx_arch(torch, index) not in _ROCBLAS_HIPBLASLT_ARCHS:
+            return
+        with card_room(index, logger = logger), torch.no_grad():
+            for dtype in (torch.bfloat16, torch.float64):  # hipBLASLt has no float64: rocBLAS
+                one = torch.ones((8, 8), device = f"cuda:{index}", dtype = dtype)
+                torch.mm(one, one)
+    except Exception as exc:  # noqa: BLE001 - the render makes them, as before
+        (logger or logging.getLogger(__name__)).debug("diffusion.rocm_room: no handles (%s)", exc)
+
+
+def stream_more(
+    state: Any,
+    mib: int,
+    logger: Any = None,
+) -> bool:
+    """After running out on the whole card too: some layers kept on it stream for the rest of the load."""
+    index = _state_card(state)
+    if index is None:
+        return False
+    entry = _LIMITED.get(index)
+    if entry is not None and (entry[1] or entry[2]):
+        return False
+    from .diffusion_memory import release_resident_groups, resident_group_mib
+
+    pipe = getattr(state, "pipe", None)
+    before = resident_group_mib(pipe)
+    if before <= 0:
+        return False
+    release_resident_groups(pipe, mib, logger, reason = "a picture that ran out of memory")
+    return resident_group_mib(pipe) < before
+
+
 def _done(state: Any) -> dict:
     new = {"renders": 0, "loras": (), "whole": False}
     try:
         return state.pipe.__dict__.setdefault(_DONE_ATTR, new)
     except Exception:  # noqa: BLE001 - not kept: as if first
         return new
+
+
+def new_kernels_ahead(pipe: Any) -> None:
+    done = getattr(pipe, "__dict__", {}).get(_DONE_ATTR)
+    if done is not None:
+        done["loras"] = None
 
 
 def _state_device(state: Any) -> Any:
@@ -252,12 +302,14 @@ def _state_card(state: Any) -> Optional[int]:
 
 
 def _offloaded_parts_mib(state: Any) -> tuple[int, int]:
+    from .diffusion_memory import _storage_nbytes
+
     pipe = getattr(state, "pipe", None)
     held = largest = 0
     for name in ("transformer", "text_encoder", "text_encoder_2", "vae"):
         module = getattr(pipe, name, None)
         if callable(getattr(module, "parameters", None)):
-            sizes = [(p.numel() * p.element_size(), p.device.type) for p in module.parameters()]
+            sizes = [(sum(_storage_nbytes(p)), p.device.type) for p in module.parameters()]
             held += sum(size for size, device in sizes if device == "cpu")
             largest = max(largest, sum(size for size, _device in sizes))
     return held >> 20, largest >> 20
@@ -305,7 +357,6 @@ def ram_is_limited() -> bool:
 
 @contextlib.contextmanager
 def shared_ram_room(state: Any) -> Iterator[None]:
-    """Limits a render on an integrated GPU so PyTorch frees its cache before swapping or exceeding GPU memory."""
     before = index = None
     try:
         from utils.hardware import rocm_windows_apu_own_memory
@@ -361,6 +412,7 @@ def render_room(
         with shared_ram_room(state):
             yield
         return
+    _make_handles(index, logger)
     done = _done(state)
     names = tuple(str(entry[0]) for entry in loras or ())
     new = not done["whole"] and (done["renders"] < _FIRST_RENDERS or names != done["loras"])

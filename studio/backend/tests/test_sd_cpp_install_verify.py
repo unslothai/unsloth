@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import os
 import re
+import subprocess
 import sys
 import time
 import types
@@ -343,6 +344,7 @@ def windows_host(monkeypatch, backend, tmp_path):
     # The Adrenalin driver puts amdhip64 in System32; hipblas only comes with the HIP SDK.
     (system32 / "amdhip64_7.dll").write_bytes(b"")
     monkeypatch.delenv("UNSLOTH_SD_CPP_WINDOWS_ROCM", raising = False)
+    monkeypatch.setattr("core.inference.host_pinning.device_integrated_status", lambda *_a: False)
     monkeypatch.setattr(backend, "_on_windows", lambda: True, raising = False)
     monkeypatch.setattr(
         backend, "_windows_dll_search_dirs", lambda: [str(system32), str(sdk)], raising = False
@@ -515,6 +517,7 @@ def windows_path_only(tmp_path, monkeypatch, backend):
     monkeypatch.setenv("SystemRoot", str(system_root))
     monkeypatch.setenv("PATH", str(_dll_dir(tmp_path / "on-path")))
     monkeypatch.delenv("UNSLOTH_SD_CPP_WINDOWS_ROCM", raising = False)
+    monkeypatch.setattr("core.inference.host_pinning.device_integrated_status", lambda *_a: False)
     monkeypatch.setattr(backend, "_on_windows", lambda: True, raising = False)
     return backend
 
@@ -641,6 +644,43 @@ def test_a_vulkan_module_that_loads_installs(tmp_path, monkeypatch):
     assert cli == root / _CLI
     assert (root / _VK_MODULE).is_file()
     assert sdmod.read_install_record(root).get("accelerator") == "vulkan"
+
+
+def _pe(machine: int) -> bytes:
+    return (
+        b"MZ".ljust(60, b"\0")
+        + (64).to_bytes(4, "little")
+        + b"PE\0\0"
+        + machine.to_bytes(2, "little")
+    )
+
+
+@pytest.mark.parametrize(
+    "winerror, module, refused",
+    [
+        (193, _pe(0xAA64), False),
+        (193, _pe(0x8664), True),
+        (193, b"MZ cut short", True),
+        (126, _pe(0xAA64), True),
+    ],
+)
+def test_the_module_probe_does_not_judge_another_architecture(
+    tmp_path, monkeypatch, winerror, module, refused
+):
+    # Windows ARM64 with an x64 Python: its loader answers 193 for the ARM64 module sd-cli loads fine.
+    fake = tmp_path / "ctypes.py"
+    fake.write_text(
+        f"def CDLL(*a, **k):\n    e = OSError('refused'); e.winerror = {winerror}; raise e\n"
+    )
+    (tmp_path / _VK_MODULE).write_bytes(module)
+    real = subprocess.run
+
+    def run(cmd, **kw):
+        code = f"import sys; sys.path.insert(0, {str(tmp_path)!r})\n{cmd[3]}"
+        return real([*cmd[:3], code, *cmd[4:]], **kw)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert bool(sdmod.probe_module_loads(tmp_path / _VK_MODULE)) is refused
 
 
 def test_the_module_probe_reads_the_loader_error(tmp_path):

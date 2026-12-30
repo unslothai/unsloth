@@ -7,6 +7,8 @@ import os
 import uuid
 from typing import Any
 
+from utils.datasets.cells import cell_text
+
 
 class ArrowRows:
     """Writes rows to Arrow in batches to save RAM; dataset() equals Dataset.from_list(rows)."""
@@ -61,31 +63,51 @@ def resolve_audio_columns(dataset, custom_format_mapping: dict = None) -> dict:
                 "speaker_col": speaker_col,
             }
 
-    audio_col = next((c for c in cols if c.lower() in ("audio", "speech")), None)
-    text_col = next(
-        (c for c in cols if c.lower() in ("text", "sentence", "transcript", "transcription")),
-        None,
+    from utils.datasets.format_detection import (
+        AUDIO_TEXT_COLUMNS,
+        SPEAKER_COLUMNS,
+        detect_multimodal_dataset,
+        first_column_named,
     )
 
-    speaker_col = None
-    if "source" in cols:
-        speaker_col = "source"
-    elif "speaker_id" in cols:
-        speaker_col = "speaker_id"
-
-    if audio_col is None or text_col is None or speaker_col is None:
-        from utils.datasets.format_detection import detect_multimodal_dataset
-
-        detected = detect_multimodal_dataset(dataset)
-        audio_col = audio_col or detected["detected_audio_column"]
-        text_col = text_col or detected["detected_text_column"]
-        speaker_col = speaker_col or detected["detected_speaker_column"]
+    text_col = first_column_named(
+        cols, ("text", "sentence", "transcript", "transcription"), *AUDIO_TEXT_COLUMNS
+    )
+    speaker_col = next((c for c in ("source", "speaker_id") if c in cols), None)
+    speaker_col = speaker_col or first_column_named(cols, SPEAKER_COLUMNS)
+    audio_col = first_column_named(cols, ("audio", "speech"))
+    if audio_col is None:
+        # Detection decodes the first row, which raises when that clip is damaged.
+        audio_col = detect_multimodal_dataset(dataset)["detected_audio_column"]
 
     return {
         "audio_col": audio_col,
         "text_col": text_col,
         "speaker_col": speaker_col,
     }
+
+
+def require_audio_columns(dataset, custom_format_mapping, label: str) -> tuple:
+    resolved = resolve_audio_columns(dataset, custom_format_mapping)
+    audio_col, text_col = resolved["audio_col"], resolved["text_col"]
+    if not audio_col or not text_col:
+        raise ValueError(
+            f"{label} dataset needs 'audio' and 'text' columns, got: {dataset.column_names}"
+        )
+    return audio_col, text_col, resolved["speaker_col"]
+
+
+def has_speaker_besides_zero(dataset, custom_format_mapping = None) -> bool:
+    """A column of only 0 is a single-speaker placeholder; naming it would not match the plain text Studio speaks."""
+    speaker_col = resolve_audio_columns(dataset, custom_format_mapping)["speaker_col"]
+    return speaker_col in dataset.column_names and any(
+        speaker and cell_text(speaker) for speaker in dataset[speaker_col]
+    )
+
+
+def text_with_speaker(text, speaker, name_zero: bool):
+    named = cell_text(speaker) and (speaker or name_zero)
+    return f"{speaker}: {text}" if named else text
 
 
 def image_slot_count(row_images: Any) -> int:

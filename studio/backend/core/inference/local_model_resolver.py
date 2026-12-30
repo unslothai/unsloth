@@ -171,22 +171,29 @@ def _resolve_gguf_load_snapshot(p):
     return selected
 
 
-def local_gguf_companion_roots(load_path: str, *, repo_level: bool = False) -> tuple[str, ...]:
+def local_gguf_snapshot(load_path: str):
     from pathlib import Path
+    try:
+        selected = Path(load_path)
+        if (
+            selected.parent.name == "snapshots"
+            and selected.parent.parent.name.startswith("models--")
+            and selected.is_dir()
+        ):
+            return selected
+    except (OSError, TypeError, ValueError):
+        return None
+    return None
+
+
+def local_gguf_companion_roots(load_path: str, *, repo_level: bool = False) -> tuple[str, ...]:
     from hub.utils.hf_cache_state import snapshot_selection_key
 
-    if not repo_level:
+    selected = local_gguf_snapshot(load_path) if repo_level else None
+    if selected is None:
         return ()
-    selected = Path(load_path)
     snapshots = selected.parent
     repo = snapshots.parent
-    if snapshots.name != "snapshots" or not repo.name.startswith("models--"):
-        return ()
-    try:
-        if not selected.is_dir():
-            return ()
-    except OSError:
-        return ()
     # Siblings must resolve inside this repo dir: is_dir() follows symlinks.
     try:
         repo_resolved = repo.resolve()
@@ -219,28 +226,16 @@ def local_gguf_companion_roots(load_path: str, *, repo_level: bool = False) -> t
 
 
 def local_path_gguf_companion_roots(load_path: str) -> tuple[str, ...]:
-    from pathlib import Path
     from hub.utils.gguf import select_gguf_cache_snapshot_for_repo_dir
     from hub.utils.hf_cache_state import same_existing_path
 
-    try:
-        selected = Path(load_path)
-    except (TypeError, ValueError):
-        return ()
-    snapshots = selected.parent
-    repo = snapshots.parent
-    # Must match the predicate in local_gguf_companion_roots.
-    if snapshots.name != "snapshots" or not repo.name.startswith("models--"):
+    selected = local_gguf_snapshot(load_path)
+    if selected is None:
         return ()
     try:
-        if not selected.is_dir():
-            return ()
-    except OSError:
-        return ()
-    try:
-        chosen = select_gguf_cache_snapshot_for_repo_dir(repo)
+        chosen = select_gguf_cache_snapshot_for_repo_dir(selected.parent.parent)
     except OSError as exc:
-        logger.debug("Stopping at unreadable repo dir %s: %s", repo, exc)
+        logger.debug("Stopping at unreadable repo dir %s: %s", selected.parent.parent, exc)
         return ()
     # samefile, not string equality: spellings differ by symlink, or by case on Windows.
     if chosen is None or not same_existing_path(chosen[3], selected):
@@ -285,7 +280,6 @@ def _legacy_variant_aliases(variants) -> tuple[tuple[str, str], ...]:
             key = str(legacy).lower()
             if not key or key in current:
                 continue
-            # None = ambiguous: a second file claimed it.
             seen[key] = None if key in seen else str(quant)
         return tuple((legacy, quant) for legacy, quant in seen.items() if quant is not None)
     except Exception:
@@ -403,7 +397,7 @@ def _local_gguf_entry(
         # A bare id must mean what a plain load takes; the largest quant can OOM.
         from core.inference.openai_auto_download import preferred_quant
 
-        # preferred_quant is order-sensitive: rank only default_gguf_scope, or a sibling checkpoint can win.
+        # Rank only default_gguf_scope, or a sibling checkpoint can win.
         from hub.utils.gguf import default_gguf_scope
 
         scope = default_gguf_scope(
@@ -685,7 +679,18 @@ def _native_audio_pipeline_is_servable_here(load_dir) -> bool:
     return not any((load_dir / name).is_file() for name in (*_ADAPTER_MARKERS, "modules.json"))
 
 
-def _local_weights_entry(loader_id: str, info) -> Optional[_LocalGgufEntry]:
+def chat_weights_need_a_backend(info) -> bool:
+    """A checkpoint this server would list if its host could load anything but GGUF."""
+    return not _host_has_a_non_gguf_backend() and (
+        _local_weights_entry(getattr(info, "id", "") or "", info, any_host = True) is not None
+    )
+
+
+def _local_weights_entry(
+    loader_id: str,
+    info,
+    any_host: bool = False,
+) -> Optional[_LocalGgufEntry]:
     from pathlib import Path
 
     from utils.checkpoint_config import read_checkpoint_config
@@ -693,7 +698,7 @@ def _local_weights_entry(loader_id: str, info) -> Optional[_LocalGgufEntry]:
     path = getattr(info, "path", None)
     if not isinstance(path, str) or getattr(info, "partial", False):
         return None
-    if not _host_has_a_non_gguf_backend():
+    if not (any_host or _host_has_a_non_gguf_backend()):
         return None
     try:
         p = Path(path)
@@ -772,7 +777,6 @@ def local_servable_model(info) -> Optional[tuple[bool, tuple[str, ...]]]:
         return None
     if not _advertises_this_ollama_row(info):
         return None
-    # Read the file the bare id loads, never a cloud placeholder.
     if entry.is_gguf and hasattr(info, "_scan_native_context_length"):
         from utils.models.gguf_metadata import read_gguf_context_length
         from utils.paths.path_utils import file_contents_available_locally
@@ -818,6 +822,11 @@ def _advertises_this_ollama_row(info) -> bool:
     model_id = getattr(info, "model_id", None)
     if not model_id:
         return False
+    # /v1/models asks this per request, so rebuild only for a row the index does not hold.
+    entry = _snapshot()[1].get(model_id.strip().lower()) if index_is_built() else None
+    if entry is not None and entry.load_path == raw_id:
+        warm_index_soon()
+        return True
     resolved = resolve_local_gguf(model_id)
     return bool(resolved and resolved[0] == raw_id)
 
@@ -956,6 +965,20 @@ def _sibling_revision_entries(raw_id: str, loader_id: str):
         entry = _local_gguf_entry(loader_id, SimpleNamespace(path = str(sibling)))
         if entry is not None:
             yield sibling.name, entry
+
+
+def snapshot_holding_quant(snapshots, quant: str) -> Optional[tuple[str, str]]:
+    from types import SimpleNamespace
+
+    wanted = quant.casefold()
+    for snapshot in snapshots:
+        entry = _local_gguf_entry(snapshot, SimpleNamespace(path = snapshot), exact_snapshot = True)
+        if entry is None:
+            continue
+        for variant in entry.variants:
+            if variant.casefold() == wanted:
+                return entry.load_path, variant
+    return None
 
 
 def note_downloaded(repo_id: Optional[str]) -> None:
@@ -1205,7 +1228,6 @@ def resolve_local_gguf(
             include_companion_scope = include_companion_scope,
         )
     except Exception:
-        # A resolver failure falls through to the loaded model, never a 500.
         return None
 
 
@@ -1251,8 +1273,33 @@ def _resolve_from_index(
         return None
 
 
+def local_gguf_variants(base: str, load_path: str) -> tuple[str, ...]:
+    """Reads the built index, never a scan."""
+    entry = _snapshot()[1].get(base.strip().lower())
+    return entry.variants if entry is not None and entry.load_path == load_path else ()
+
+
+def local_gguf_files(repo_id: str) -> list[tuple[str, str, str]]:
+    from pathlib import Path
+
+    if index_is_built():
+        index = _snapshot()[1]
+        warm_index_soon()
+    else:
+        index = _index()
+    entry = index.get(repo_id.lower())
+    if entry is None:
+        return []
+    root = Path(entry.load_path)
+    return [
+        (variant, Path(path).relative_to(root).as_posix(), path)
+        for variant, path in entry.variant_files
+        if Path(path).is_relative_to(root)
+    ]
+
+
 def local_gguf_pinned_variant(requested: str, allow_scan: bool = True) -> Optional[str]:
-    """The on-disk quant repo:VARIANT pins, else None, with no preferred-quant fallback; allow_scan=False never rebuilds."""
+    """The on-disk quant repo:VARIANT pins, else None, no preferred-quant fallback; allow_scan=False never rebuilds."""
     base, sep, wanted = requested.rpartition(":")
     if not sep:
         return None
@@ -1318,7 +1365,7 @@ def local_gguf_withheld(requested: str) -> bool:
 
 
 def local_target_is_gguf(load_path: Optional[str], loader_id: Optional[str] = None) -> bool:
-    """Reads the weights the load opens so a rebuild cannot flip it, else the index, else True; call off event loop."""
+    """Reads the load's weights so a rebuild cannot flip it, else the index, else True; call off event loop."""
     from pathlib import Path
     from types import SimpleNamespace
 

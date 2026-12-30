@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -32,13 +33,33 @@ def _server() -> tuple[str, str]:
     return os.environ["BASE_URL"], os.environ["TOKEN"]
 
 
-def _read_backend_status() -> dict:
+def _studio(path: str, body: dict | None = None) -> dict:
+    """GET, or PUT when there is a body."""
     base, token = _server()
     request = urllib.request.Request(
-        f"{base}/api/inference/status", headers = {"Authorization": f"Bearer {token}"}
+        f"{base}{path}",
+        data = None if body is None else json.dumps(body).encode(),
+        headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        method = "GET" if body is None else "PUT",
     )
     with urllib.request.urlopen(request, timeout = 30) as response:
         return json.load(response)
+
+
+def _read_backend_status() -> dict:
+    return _studio("/api/inference/status")
+
+
+@contextlib.contextmanager
+def without_the_date():
+    """Studio tells the model today's date, so the prompt, and a 270M model's answers, change daily."""
+    path = "/api/settings/current-date-prompt"
+    before = _studio(path)["enabled"]
+    assert _studio(path, {"enabled": False})["enabled"] is False, "the date setting stayed on"
+    try:
+        yield
+    finally:
+        _studio(path, {"enabled": before})
 
 
 def assert_reproducible_backend() -> None:
@@ -131,19 +152,20 @@ def check(label: str, first: list[str], second: list[str]) -> None:
 
 def main() -> int:
     assert_reproducible_backend()
-    for label, runner in (("openai", run_openai), ("anthropic", run_anthropic)):
-        for attempt in range(1, ATTEMPTS + 1):
-            try:
-                check(label, runner(), runner())
-                break
-            except Nondeterministic as divergence:
-                if attempt == ATTEMPTS:
-                    print(f"[{label}] divergent on all {ATTEMPTS} attempts", file = sys.stderr)
-                    raise
-                print(
-                    f"[{label}] attempt {attempt}/{ATTEMPTS} disagreed between replays, "
-                    f"retrying:\n{divergence}"
-                )
+    with without_the_date():
+        for label, runner in (("openai", run_openai), ("anthropic", run_anthropic)):
+            for attempt in range(1, ATTEMPTS + 1):
+                try:
+                    check(label, runner(), runner())
+                    break
+                except Nondeterministic as divergence:
+                    if attempt == ATTEMPTS:
+                        print(f"[{label}] divergent on all {ATTEMPTS} attempts", file = sys.stderr)
+                        raise
+                    print(
+                        f"[{label}] attempt {attempt}/{ATTEMPTS} disagreed between replays, "
+                        f"retrying:\n{divergence}"
+                    )
     return 0
 
 

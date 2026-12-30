@@ -42,7 +42,7 @@ export function countReasoningGroups(
   return getReasoningGroupIndex(parts, parts.length - 1) + 1;
 }
 
-/** Compared across chunks so atomically-closed reasoning blocks do not freeze the timer. */
+/** Compared across chunks so atomically-closed reasoning blocks don't freeze the timer. */
 export function lastReasoningGroupTextLength(
   parts: readonly MessagePartLike[],
 ): number {
@@ -146,7 +146,6 @@ export function createReasoningDurationTracker(
       groupCount = Math.max(groupCount, index + 1);
       serverSummaryTargetIndex = index;
     },
-    /** Reopen only while text grows. */
     resumeGroup(index: number, currentReasoningLength: number) {
       const seen = reasoningLength[index] ?? 0;
       if (currentReasoningLength <= seen) {
@@ -162,7 +161,6 @@ export function createReasoningDurationTracker(
     finishGroup() {
       finishGroupAt(now());
     },
-    /** Groups an earlier pass already finished; this pass numbers its own after them. */
     seedFinishedGroups(count: number, known: readonly unknown[]) {
       for (let index = 0; index < count; index += 1) {
         const duration = asDuration(known[index]);

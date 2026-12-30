@@ -24,7 +24,9 @@ if importlib.util.find_spec("trl") is None or importlib.util.find_spec("unsloth"
     pytest.skip("trl or unsloth not installed", allow_module_level = True)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "_shared"))
 import _zoo_aggressive_cuda_spoof as _spoof  # noqa: E402
+from hub_once import from_hub  # noqa: E402
 
 _spoof.apply()
 
@@ -91,8 +93,8 @@ def _build(tmp_path):
 
     assert SFTTrainer.__name__ == "UnslothSFTTrainer", "SFT patch did not apply"
     try:
-        tok = AutoTokenizer.from_pretrained(_MODEL)
-        model = AutoModelForCausalLM.from_pretrained(_MODEL).to(torch.float32)
+        tok = from_hub(AutoTokenizer, _MODEL)
+        model = from_hub(AutoModelForCausalLM, _MODEL).to(torch.float32)
     except OSError as error:
         pytest.skip(f"could not fetch {_MODEL}: {str(error)[:150]}")
     if tok.pad_token is None:

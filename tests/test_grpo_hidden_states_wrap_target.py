@@ -19,6 +19,8 @@ from unsloth.models.rl import (  # noqa: E402
     _module_returns_logits,
 )
 
+from tests._flag_blind import flag_blind  # noqa: E402
+
 
 def _tiny_causal_lm():
     from transformers.models.qwen2.modeling_qwen2 import Qwen2ForCausalLM
@@ -35,7 +37,7 @@ def _tiny_causal_lm():
         tie_word_embeddings = False,
     )
     torch.manual_seed(0)
-    return Qwen2ForCausalLM(config).eval(), config
+    return flag_blind(Qwen2ForCausalLM(config).eval()), config
 
 
 @contextlib.contextmanager

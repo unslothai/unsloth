@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 import threading
 import time
@@ -13,7 +14,7 @@ import weakref
 from typing import Any, Callable, Optional
 
 GGUF_INT8_ENV = "UNSLOTH_DIFFUSION_GGUF_INT8"
-# INT8 adds little error to a GGUF of at most 4 bits; wider files lose more.
+# INT8 adds little error up to 4 bits; wider files lose more.
 MAX_GGUF_BITS = 4
 # Add a family only after comparing its pictures with bf16.
 FAMILIES = frozenset(
@@ -25,26 +26,23 @@ FAMILIES = frozenset(
         "z-image",
         "qwen-image",
         "qwen-image-edit",
+        "flux.1",
+        "flux.1-kontext",
     }
 )
-# These families' INT8 builds have no rotation table; ``diffusion_gguf_w8a8.mark`` rotates the layers it takes.
-ROTATED_BY_THE_ROUTE = frozenset({"qwen-image", "qwen-image-edit"})
-NOT_COMPARED = frozenset(
-    {
-        "black-forest-labs/FLUX.2-klein-base-9B",
-        "black-forest-labs/FLUX.2-klein-base-4B",
-    }
-)
-# Of these families only this release was compared; others run as stored.
-COMPARED_RELEASE = {
-    "qwen-image": "qwen-image-2512",
-    "qwen-image-edit": "qwen-image-edit-2511",
-}
+# Their INT8 builds have no rotation table; ``diffusion_gguf_w8a8.mark`` rotates.
+ROTATED_BY_THE_ROUTE = frozenset({"qwen-image", "qwen-image-edit", "flux.1", "flux.1-kontext"})
+NOT_COMPARED = frozenset({"nvidia/Qwen-Image-Flash"})
+# Krea-dev: pictures not compared. schnell: 4 steps save less than each start's kernel checks cost.
+NOT_COMPARED_NAMES = {"flux.1": ("krea", "schnell")}
+# Family's only compared release; others run as stored.
+COMPARED_RELEASE = {"qwen-image-edit": "qwen-image-edit-2511"}
 STORED_FOR_LORA_REASON = "a LoRA is on, so the GGUF file runs as stored"
 FIRST_START_REASON = (
     "the first load with this card, driver and PyTorch runs the GGUF file as stored. Studio checks its INT8 kernels "
     "after the first picture and then uses them"
 )
+REFUSED_REASON = "this card has no INT8 kernels for it, so the GGUF file runs as stored"
 ALLOWED_ATTR = "_unsloth_gguf_int8_allowed"
 
 
@@ -68,7 +66,7 @@ def takes(
     base_repo: Optional[str],
     *names: Optional[str],
 ) -> bool:
-    """A klein 9B KV file has the stock 9B as base_repo, so names must carry its own repo and base."""
+    """A klein 9B KV or Krea-dev file can have the stock base_repo: names must carry its own repo and base."""
     import torch
 
     from .diffusion_families import family_pipeline_class, named_variant_base
@@ -81,26 +79,44 @@ def takes(
         and getattr(target, "dtype", None) == torch.bfloat16
         and not getattr(fam, "single_file_is_pipeline", False)
         and family in FAMILIES
-        and not any(named_variant_base(fam, n) in NOT_COMPARED for n in (base_repo, gguf_filename))
+        and not any(
+            named_variant_base(fam, n) in NOT_COMPARED for n in (base_repo, gguf_filename, *names)
+        )
+        and not _kept_out_by_name(fam, base_repo, gguf_filename, *names)
         and family_pipeline_class(fam, base_repo, gguf_filename, *names)
         == getattr(fam, "pipeline_class", None)
-        and _compared_release(family, gguf_filename, base_repo)
+        and _compared_release(family, gguf_filename, *filter(_names_a_release, names), base_repo)
         and _rotated(family)
         and narrow_enough(gguf_filename)
     )
+
+
+def _kept_out_by_name(fam: Any, *names: Optional[str]) -> bool:
+    from .diffusion_families import _first_variant, canonical_base
+    from .family_name_match import model_identity
+
+    keys = NOT_COMPARED_NAMES.get(fam.name, ())
+    # A dev file with an unreadable model card gets the default base, schnell.
+    own = tuple(n for n in names if canonical_base(n) != fam.base_repo)
+    if _first_variant(fam.transformer_config_variants, own):
+        names = own
+    return any(key in model_identity(name).lower() for name in names for key in keys)
+
+
+def _fold(text: Optional[str]) -> str:
+    return "".join(c for c in (text or "").lower() if c.isalnum())
+
+
+def _names_a_release(name: Optional[str]) -> bool:
+    return re.search(r"qwenimage[a-z]*2[5-9]\d\d", _fold(name)) is not None
 
 
 def _compared_release(family: Optional[str], *names: Optional[str]) -> bool:
     release = COMPARED_RELEASE.get(family)
     if release is None:
         return True
-
-    def fold(text: Optional[str]) -> str:
-        return "".join(c for c in (text or "").lower() if c.isalnum())
-
-    model = fold("qwen-image")
-    named = next((fold(n) for n in names if model in fold(n)), "")
-    return fold(release) in named
+    named = next((_fold(n) for n in names if "qwenimage" in _fold(n)), "")
+    return _fold(release) in named
 
 
 def _rotated(family: Optional[str]) -> bool:
@@ -202,7 +218,7 @@ def waits_for_check(pipe: Any) -> bool:
 
 
 IDLE_CHECK_S = 3.0
-# A kernel compiling when Generate is clicked finishes beside the picture, so few at a time.
+# A kernel compiling at Generate finishes beside the picture, so few at a time.
 IDLE_BUILD_THREADS = 2
 
 
@@ -228,9 +244,10 @@ def check_on_idle(
     *,
     renders: Callable[[], int],
     engaged: Callable[[], None],
+    refused: Callable[[], None] = lambda: None,
     logger: Any = None,
 ) -> Any:
-    """Runs the kernel checks on a thread once idle: builds run without the render lock, the checks hold it."""
+    """Once idle, on a thread: builds run without the render lock, checks hold it."""
     from core.rag.conversation_archive import inference_holders
 
     from .diffusion_vae_fold_race import _last_request, _lower_thread_priority, studio_busy
@@ -238,13 +255,15 @@ def check_on_idle(
     held = weakref.ref(pipe)
     del pipe
     # a chat run goes on after its request ended
-    stopped = lambda: held() is None or inference_holders() > 0 or studio_busy()  # noqa: E731
+    stopped = lambda: (  # noqa: E731
+        held() is None or inference_holders() > 0 or studio_busy() or _training()
+    )
 
     def idle() -> bool:
         quiet = time.monotonic()
         while held() is not None:
             time.sleep(0.25)
-            if stopped() or renders() < 1 or _training():
+            if stopped() or renders() < 1:
                 quiet = time.monotonic()
             elif time.monotonic() - max(quiet, _last_request()) >= IDLE_CHECK_S:
                 return True
@@ -256,7 +275,7 @@ def check_on_idle(
         try:
             while idle():
                 start = time.perf_counter()
-                done = _check(held, target, lock, stopped, engaged, spent, logger)
+                done = _check(held, target, lock, stopped, engaged, refused, spent, logger)
                 spent[0] += time.perf_counter() - start
                 if done:
                     return
@@ -275,6 +294,7 @@ def _check(
     lock: Any,
     stopped: Callable[[], bool],
     engaged: Callable[[], None],
+    refused: Callable[[], None],
     spent: list,
     logger: Any,
 ) -> bool:
@@ -320,7 +340,7 @@ def _check(
         if why is None:
             gguf_rotq.prepare([module for module, _mark in marks()], index)
         _note_checked(index)
-        stop_point()  # a request that came meanwhile renders all its pictures on the model as found
+        stop_point()  # a request that came meanwhile renders on the model as found
         pipe = held()
         if pipe is not None:
             waiting = pipe.__dict__.pop(_HELD_ATTR, None) or ()
@@ -328,6 +348,8 @@ def _check(
                 for module, mark in waiting:
                     setattr(module, w8a8._MARK, mark)
                 engaged()
+            else:
+                refused()
         return why
 
     try:

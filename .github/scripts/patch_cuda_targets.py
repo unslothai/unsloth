@@ -4,22 +4,8 @@
 
 """Trim the device code each package's setup.py compiles to what a GPU can actually run.
 
-Device code is almost all of every wheel, and part of it is dead weight:
-
-- causal-conv1d and mamba-ssm pass -lineinfo, which only feeds profilers and sanitizers a source
-  line table. The generated SASS is identical without it (checked with cuobjdump -sass), and it is
-  more than half of every cubin.
-- They also hardcode SASS for sm_87 (Jetson Orin), sm_110 (Jetson Thor) and sm_121 (GB10 / DGX
-  Spark, N1X). Those are integrated Arm GPUs, so the x86 wheels drop them; the Arm wheels keep the
-  full list. Whatever a platform can reach keeps SASS compiled for its own arch.
-- flash-attn's setup.py (at our pin) embeds compute_<newest> PTX next to the SASS so an unlisted
-  future GPU can JIT. Upstream's 2.8.1 wheels ship SASS only, every GPU flash-attn targets has
-  SASS here, and compute_120 PTX cannot JIT for anything older than sm_120, so it is a second copy
-  of every kernel for hardware that does not exist yet.
-
-Like patch_mamba_cxx20.py this asserts on text rather than applying a diff: every line it touches
-must be in one of two known states, an already-trimmed file is a success, and anything else fails
-loudly so a pin bump is re-read by a human instead of building something nobody chose.
+Drops -lineinfo (same SASS), SASS for Arm GPUs (sm_87, sm_110, sm_121) on x86 and flash-attn's
+compute_<newest> PTX. A line in no known state fails.
 
 Usage: patch_cuda_targets.py --package NAME --archs "75;80;90;100;103;120" [--ptx 80] <setup.py>
 """

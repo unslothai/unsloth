@@ -365,7 +365,6 @@ export const GUIDE_STEPS = [
 ];
 
 
-/** null means unverified. */
 export interface AdapterFeatures {
   dora?: boolean | null;
   full_state?: boolean | null;
@@ -423,7 +422,7 @@ export function adapterCompatibilityTip(
   );
 }
 
-// Image LoRA paths are relative to exports/ unless the user typed an absolute one.
+// Image LoRA paths are relative to exports/ unless absolute.
 export function savedLabel(path: string): string {
   return /^([a-zA-Z]:[\\/]|[\\/])/.test(path) ? path : `exports/${path}`;
 }

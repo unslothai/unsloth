@@ -39,7 +39,7 @@ _TINY = dict(
 
 @pytest.fixture(autouse = True)
 def _clean(monkeypatch):
-    monkeypatch.delenv(tv.ENV, raising = False)
+    monkeypatch.setenv(tv.ENV, "1")
     monkeypatch.delenv(_FOLD_ENV, raising = False)
     monkeypatch.setattr(tv.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(tv.platform, "system", lambda: "Linux")
@@ -240,36 +240,12 @@ def test_applies_only_to_cpu_flux2_renders(tmp_path, monkeypatch):
     assert not tv.applies(_state(tmp_path))
 
 
-def test_other_cpu_architectures_need_the_switch(tmp_path, monkeypatch):
-    monkeypatch.setattr(tv.platform, "machine", lambda: "aarch64")
-    assert not tv.applies(_state(tmp_path))
-    monkeypatch.setenv(tv.ENV, "1")
-    assert tv.applies(_state(tmp_path))
-
-
 @pytest.mark.parametrize(
-    "system, machine, native, on",
-    [
-        ("Linux", "x86_64", None, True),
-        ("Windows", "AMD64", "x86_64", True),
-        ("Windows", "AMD64", "arm64", False),
-        ("Windows", "ARM64", "arm64", False),
-        ("Linux", "aarch64", None, False),
-        ("Darwin", "x86_64", None, False),
-        ("Darwin", "arm64", None, False),
-    ],
+    "value, on", [(None, False), ("", False), ("0", False), ("1", True), ("on", True)]
 )
-def test_the_default_is_x86_64_linux_and_windows(monkeypatch, system, machine, native, on):
-    from core.inference import wsl_host
-
-    monkeypatch.setattr(tv.platform, "system", lambda: system)
-    monkeypatch.setattr(tv.platform, "machine", lambda: machine)
-    monkeypatch.setattr(wsl_host, "native_machine", lambda: native)
-    assert tv.enabled() is on
-    monkeypatch.setenv(tv.ENV, "1")
-    assert tv.enabled()
-    monkeypatch.setenv(tv.ENV, "0")
-    assert not tv.enabled()
+def test_the_torch_decode_runs_only_on_request(tmp_path, monkeypatch, value, on):
+    monkeypatch.delenv(tv.ENV) if value is None else monkeypatch.setenv(tv.ENV, value)
+    assert tv.applies(_state(tmp_path)) is on
 
 
 def test_server_client_parses_and_checks_latents():
@@ -354,8 +330,7 @@ def _backend(
 ):
     _vae, path = _tiny_vae_file(tmp_path)
     fam = detect_family(family)
-    b = bk.SdCppDiffusionBackend.__new__(bk.SdCppDiffusionBackend)
-    b._on_log = lambda *_a, **_k: None
+    b = bk.SdCppDiffusionBackend()
     state = bk._SdState(
         repo_id = "unsloth/FLUX.2-klein-4B-GGUF",
         base_repo = fam.base_repo,
@@ -567,6 +542,7 @@ def test_a_host_without_room_for_the_decode_keeps_the_server_decode(tmp_path, mo
     need = tv.decode_bytes(16, 16) + tv._DECODE_RESERVE_BYTES
     # Windows also reads its own commit headroom, which would answer for the unknown case below.
     monkeypatch.setattr(diffusion_memory, "_windows_commit_headroom_mib", lambda: None)
+    monkeypatch.setattr(diffusion_memory, "_cgroup_memory_limit_mib", lambda: None)
     monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: (need >> 20) - 1)
     server = _Server([_as_wire(torch.zeros(1, 32, 2, 2))])
     b, state = _backend(tmp_path, server)
@@ -622,6 +598,7 @@ def test_windows_commit_headroom_caps_the_host_ram_reading(monkeypatch):
     from core.inference import diffusion_memory
 
     need_mib = (tv.decode_bytes(64, 64) + tv._DECODE_RESERVE_BYTES) >> 20
+    monkeypatch.setattr(diffusion_memory, "_cgroup_memory_limit_mib", lambda: None)
     monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: need_mib + 64)
     monkeypatch.setattr(diffusion_memory, "_windows_commit_headroom_mib", lambda: None)
     assert tv.fits_host_ram(64, 64)

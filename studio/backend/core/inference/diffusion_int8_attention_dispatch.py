@@ -55,14 +55,28 @@ AUTO_DITS = frozenset(
 )
 # Auto routes these only when quantized (measured against INT8-ConvRot); a bf16 load keeps its attention.
 AUTO_QUANTIZED_ONLY = frozenset({"MOSSImageTransformer"})
+# Krea-2 pictures from 16-bit weights changed more than INT8 weights change them.
+ROCM_QUANTIZED_ONLY = frozenset({("Krea2Transformer2DModel", "gfx1151")})
 # On an fp16-only card INT8 was less accurate and barely faster for these.
 FP16_CARD_NATIVE_DITS = frozenset({"Krea2Transformer2DModel"})
-# Wan 2.2 A14B (two experts) drifts to another clip under INT8 attention.
+# Wan 2.2 A14B (two experts) drifts to another clip under the CUDA kernel, which rounds P and V to 8 bits.
 AUTO_SINGLE_EXPERT_ONLY = frozenset({"WanTransformer3DModel"})
+# The ROCm kernel keeps P and V in 16 bits: here A14B clips stay as close to the 16-bit model's as before.
+TWO_EXPERT_ROCM_CARDS = frozenset({("gfx1151", "linux")})
 
 
 def two_expert_pipeline(pipe: Any) -> bool:
     return getattr(pipe, "transformer_2", None) is not None
+
+
+def two_expert_skip_reason(dit: Any, pipe: Any, rocm: bool, index: int) -> Optional[str]:
+    if type(dit).__name__ not in AUTO_SINGLE_EXPERT_ONLY or not two_expert_pipeline(pipe):
+        return None
+    if not rocm or (_I8._gfx_arch(index), sys.platform) not in TWO_EXPERT_ROCM_CARDS:
+        return "a second expert denoises too"
+    if not quantized_weights(dit):
+        return "with a second expert it was measured on quantized weights only"
+    return None
 
 
 SPEED_UNSET_DITS = frozenset(
@@ -212,8 +226,6 @@ def _race_name(
 
 
 class Int8Route(str):
-    """cards maps each passing CUDA index to its token floor."""
-
     def __new__(
         cls,
         incumbent: Any,
@@ -451,7 +463,7 @@ def original_dispatch() -> Any:
 
 
 def install_dispatch_route() -> int:
-    """Processors read dispatch_attention_fn from module globals at call time: patch loaded diffusers/Studio modules."""
+    """Processors read dispatch_attention_fn from module globals, so each loaded module is patched."""
     original = original_dispatch()
     if original is None:
         return 0
@@ -827,7 +839,9 @@ def settles_without_flash(
         dits, geometries = _dits(pipe), set()
         for dit in dits:
             half = fp16_attention_wanted(dit, device)
-            if _auto_skip_reason(dit, pipe, rocm_auto_dits(index), True, half, speed_unset_only):
+            if _auto_skip_reason(
+                dit, pipe, rocm_auto_dits(index), True, half, speed_unset_only, index
+            ):
                 return False
             for m in routable_modules(dit):
                 head_dim = I8._head_dim(m)
@@ -947,18 +961,24 @@ def _auto_skip_reason(
     if speed_unset_only and name not in SPEED_UNSET_DITS and not half:
         return "Speed is unset and this load gives it no speed profile"
     if (
-        name in AUTO_QUANTIZED_ONLY
+        (
+            name in AUTO_QUANTIZED_ONLY
+            or (rocm and (name, _I8._gfx_arch(index)) in ROCM_QUANTIZED_ONLY)
+        )
         and not quantized_weights(dit)
         and not (half and is_native_quantised(dit))
         and not (rocm and _native_int8(dit))
     ):
         return "it was measured on INT8 weights only and these are not"
-    if name in AUTO_SINGLE_EXPERT_ONLY and two_expert_pipeline(pipe):
-        return "a second expert denoises too"
+    experts = two_expert_skip_reason(dit, pipe, rocm, index)
+    if experts:
+        return experts
     if name == LTX2_DIT:
         if not ltx2_rocm_enabled():
             return f"{LTX2_ROCM_ENV}=0"
-        if getattr(pipe, "_unsloth_ltx25_upsampler", None) is None:
+        if getattr(pipe, "_unsloth_ltx25_upsampler", None) is None or getattr(
+            pipe, "_unsloth_ltx25_dev", False
+        ):
             return "only the full-size stage of the two-stage recipe takes it, and this load has one stage"
         if not _ltx2_int8(dit, index):
             return "no measurement switched it on for these weights on this card"
@@ -1025,6 +1045,7 @@ def _install(
     candidates = []
     cuda_only = set()
     family: dict = {}
+    ltx2: dict = {}
     skipped: dict = {}
     for dit in _dits(pipe):
         half = fp16_attention_wanted(dit, dev)
@@ -1058,6 +1079,8 @@ def _install(
                 )
         candidates.extend(mods)
         family.update((id(m), type(dit).__name__) for m in mods)
+        if type(dit).__name__ == LTX2_DIT:
+            ltx2.update((id(m), dit) for m in mods)
         if not forced and not rocm and type(dit).__name__ in AUTO_CUDA_ONLY:
             cuda_only.update(id(m) for m in mods)
     _log_skips(skipped, logger)
@@ -1067,6 +1090,8 @@ def _install(
     original = original_dispatch()
     env_force = setting == "force" and I8.env_forced(policy)
     cards = [index] + [c for c in _secondary_cards(index, _dits(pipe)) if c != index]
+    dits = {id(dit): dit for dit in ltx2.values()}.values() if rocm and not forced else ()
+    closed = {(id(dit), card) for dit in dits for card in cards if not _ltx2_int8(dit, card)}
     report: dict = {}
     routed = 0
     for m in candidates:
@@ -1080,6 +1105,8 @@ def _install(
         impl = None
         for card in cards:
             if rocm and not forced and family.get(id(m)) not in _rocm_dispatch_dits(card):
+                continue
+            if (id(ltx2.get(id(m))), card) in closed:
                 continue
             impl_here = I8.implementation(card, head_dim)
             if impl_here is None or (id(m) in cuda_only and impl_here != "cuda"):

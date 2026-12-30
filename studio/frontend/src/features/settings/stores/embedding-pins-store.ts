@@ -7,7 +7,7 @@ import { mirrorPins, onPinsRestored } from "../../../lib/pins-mirror.ts";
 
 export const EMBEDDING_PINS_STORAGE_KEY = "unsloth_embedding_pins";
 
-/** Mirrored to the account to survive an account switch's purge. */
+/** Mirrored to the account: survives switch purges. */
 interface EmbeddingPinsState {
   pinned: string[];
   togglePin: (model: string) => void;
@@ -22,15 +22,6 @@ function readPins(): string[] {
   }
 }
 
-function writePins(pinned: string[]): void {
-  mirrorPins("embedding", pinned);
-  try {
-    localStorage.setItem(EMBEDDING_PINS_STORAGE_KEY, JSON.stringify(pinned));
-  } catch {
-    // Storage unavailable; the account copy still has them.
-  }
-}
-
 export const useEmbeddingPinsStore = create<EmbeddingPinsState>()((set, get) => ({
   pinned: readPins(),
   togglePin: (model) => {
@@ -40,7 +31,7 @@ export const useEmbeddingPinsStore = create<EmbeddingPinsState>()((set, get) => 
     const pinned = current.includes(id)
       ? current.filter((pin) => pin !== id)
       : [...current, id];
-    writePins(pinned);
+    mirrorPins("embedding", pinned);
     set({ pinned });
   },
 }));

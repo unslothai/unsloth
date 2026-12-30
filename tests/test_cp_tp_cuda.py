@@ -27,7 +27,7 @@ _LAUNCH_ENV = re.compile(
 
 
 def _share_cards():
-    """Two or more ranks per card: NCCL refuses that, gloo has no all_to_all for CUDA tensors, so stage it on the host."""
+    """Gloo stages all_to_all on the host: NCCL refuses two or more ranks per card."""
     import torch.distributed as dist
 
     dist.init_process_group("gloo")
@@ -49,8 +49,7 @@ def _share_cards():
 
 
 def _completions(trainer):
-    """GRPO: the real generation runs, then its prompt and its place in the group decide each completion, because
-    samples depend on how the rows are split over processes."""
+    """GRPO samples depend on the row split, so prompt and place in group decide each completion."""
     generate = trainer._generate_single_turn
     # TRL 1.x takes prompt token ids and returns the completions first; older versions put them after the prompts.
     place = 0 if "prompt_ids" in inspect.signature(generate).parameters else 1

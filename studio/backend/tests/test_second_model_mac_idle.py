@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""macOS stops counting a model that was idle for 3 minutes, so a further model has to count it itself.
-The readings are those of an M5 Max with 128 GB (Gemma 4 26B UD-Q4_K_XL, 32K context)."""
+"""macOS stops counting a model idle for 3 minutes; readings: M5 Max 128 GB, Gemma 4 26B UD-Q4_K_XL, 32K."""
 
 from __future__ import annotations
 

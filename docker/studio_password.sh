@@ -1,17 +1,5 @@
 #!/usr/bin/env bash
-# One-shot supervisord program (studio-password): prints how to sign in to Studio,
-# then a ready summary once Studio and JupyterLab answer. Studio itself only writes
-# the generated first-boot password to a file, so without this the log names the
-# file and nothing else, and nothing marks the point where the container is usable.
-#
-# Environment:
-#   UNSLOTH_STUDIO_PASSWORD_STATE    from the launcher: initial | stored | generated
-#   UNSLOTH_STUDIO_HOME              where Studio keeps auth/ (default /opt/unsloth-studio)
-#   UNSLOTH_STUDIO_BOOTSTRAP_TIMEOUT Studio's own change-it-or-shut-down window, seconds
-#   UNSLOTH_STUDIO_PASSWORD_WAIT     how long to wait for the file, seconds (default 600)
-#   UNSLOTH_STUDIO_READY_WAIT        how long to wait for both services, seconds (default 900)
-#   JUPYTER_PORT                     from the launcher, for the summary
-#   UNSLOTH_JUPYTER_NOTE_FILE        the launcher's JupyterLab password note (default /run/unsloth/jupyter-note)
+# UNSLOTH_STUDIO_PASSWORD_STATE: initial | stored | generated. Waits are in seconds.
 set -euo pipefail
 
 STUDIO_HOME="${UNSLOTH_STUDIO_HOME:-/opt/unsloth-studio}"

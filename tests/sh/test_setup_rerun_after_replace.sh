@@ -1,12 +1,9 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Tests that setup.sh finishes with the copy the update installed. The dependency pass upgrades the
-# package that ships setup.sh, and bash keeps reading the old file through its open descriptor, so
-# without the handoff every phase a release adds after that pass (the audio.cpp prebuilt, first) was
-# skipped by the update that installed it. The real start block and _setup_rerun_if_replaced are
-# sliced out of setup.sh into fake old/new/third scripts whose "dependency step" replaces the file
-# the way uv does.
+# setup.sh must finish with the copy that the update installed. The dependency pass replaces setup.sh, and
+# bash keeps reading the old file, so without the handoff phases that a release adds were skipped.
+# The real start block runs in fake old/new/third scripts.
 
 set -euo pipefail
 

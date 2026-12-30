@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""run_speed_layer, the one image/video speed-layer entry: runs patch stages, family hooks and
-apply_speed_optims per pipe or view, recording each step in the load Audit; failures caught from
-logged warnings; audit surfaces in status as resolved[speed_mode][steps]."""
+"""The one image/video speed-layer entry; the load Audit surfaces in status as resolved[speed_mode][steps]."""
 
 from __future__ import annotations
 
@@ -175,7 +173,6 @@ def install_patches(
     logger: Any = None,
     explicit_off: Optional[bool] = None,
 ) -> dict:
-    """Run one load-time patch stage (``load_eager`` / ``load``) for ``pipe``."""
     ctx = patches.PatchContext(
         pipe = pipe,
         target = target,
@@ -355,8 +352,7 @@ def record_load_steps(
     compile_cache_reason: Optional[str] = None,
     speed_deferred: bool = False,
 ) -> None:
-    """Record the load-path steps that run outside ``run_speed_layer`` (attention backend, step cache, compile
-    cache)."""
+    """Record the load-path steps that run outside ``run_speed_layer``."""
     if audit is None:
         return
     audit.record(

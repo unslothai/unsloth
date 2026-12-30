@@ -124,13 +124,13 @@ _VALUE_FLAGS = {
 }
 _REQ_FILE_FLAGS = {"-r", "--requirement", "--requirements"}
 _CONSTRAINT_FILE_FLAGS = {"-c", "--constraint", "--constraints"}
-# a protected editable must drop BOTH flag and value, or a dangling -e eats the next
+# a protected editable must drop BOTH flag and value, or a stray -e eats the next
 _EDITABLE_FLAGS = {"-e", "--editable"}
 _UPGRADE_PKG_FLAGS = {"-P", "--upgrade-package", "--reinstall-package"}
 _ATTACHED_SHORT_FLAGS = {"-r", "-c", "-e", "-P"}
-# these rebuild baked deps; the kept target still installs once they are dropped
+# these rebuild baked deps; dropping them still installs the kept target
 _REINSTALL_FLAGS = {"--force-reinstall", "--ignore-installed", "-I", "--reinstall", "--exact"}
-# Hidden aliases absent from --help; --python-preference is an undocumented uv global.
+# Aliases hidden from --help; --python-preference is an undocumented uv global.
 _ALIAS_VALUE_FLAGS = {
     "--default-timeout",
     "--local-log",
@@ -145,7 +145,7 @@ _VALUE_FLAGS |= _ALIAS_VALUE_FLAGS
 
 _DROP_VALUE_FLAGS = {"--upgrade-strategy"}
 
-# These are install targets; without them the shim sees none, no-ops and prints "ok".
+# Install targets: without them the shim sees none, no-ops and prints "ok".
 _TARGET_VALUE_FLAGS = {"--group", "--upgrade-group", "--requirements-from-script"}
 
 
@@ -163,12 +163,12 @@ def _restore_install_privileges():
 
 
 def _norm_name(name):
-    """PEP 503 normalised name; every _KEEP / _KEEP_PREFIX comparison goes through here."""
+    """PEP 503 normalised name; all _KEEP / _KEEP_PREFIX comparisons use this."""
     return re.sub(r"[-_.]+", "-", name.strip()).lower() or None
 
 
 def _base_site_packages():
-    """Scans must use this, not sys.path, where an active sidecar would report its own transformers."""
+    """Scans must use this, not sys.path, where an active sidecar reports its own transformers."""
     import glob
 
     venv = os.path.dirname(os.path.dirname(REAL["pip"]))
@@ -195,7 +195,7 @@ def _installed_names():
 
             scope = _base_site_packages()
             if not scope:
-                # Unknown base: _is_installed then assumes baked, the stricter answer.
+                # Unknown base: _is_installed then assumes baked, which is stricter.
                 raise RuntimeError("base site-packages not found")
             found = set()
             for dist in distributions(path = scope):
@@ -212,7 +212,7 @@ def _installed_names():
 
 
 def _is_protected(name):
-    """Protected if installed or if metadata is unreadable; dropping an absent package would report a false success."""
+    """Protected if installed or metadata is unreadable; dropping an absent package would fake success."""
     if name is None:
         return False
     if not (name in _KEEP or name.startswith(_KEEP_PREFIX)):
@@ -221,7 +221,7 @@ def _is_protected(name):
 
 
 def _is_installed(name):
-    """A failed scan counts as installed, since assuming baked is the safe answer."""
+    """A failed scan counts as installed: assuming baked is safe."""
     present = _installed_names()
     return present is None or name in present
 
@@ -243,7 +243,7 @@ def _sdist_name(basename):
 def _canon(token):
     if token.startswith("-"):
         return None
-    # IGNORECASE: URL schemes are case insensitive and pip normalises them.
+    # IGNORECASE: URL schemes are case insensitive; pip normalises them.
     _dref = re.match(
         r"^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*@(?:\s|git\+|hg\+|bzr\+|svn\+|[a-z]+://)",
         token,
@@ -302,7 +302,7 @@ def _canon(token):
 
 
 def _local_project_name(token):
-    # Resolve from uv's --directory, not our cwd, or the project is misclassified as unknown.
+    # Resolve from uv's --directory, not our cwd, or the project reads as unknown.
     path = _resolve_read_path(token.split("#", 1)[0])
     if not os.path.isdir(path):
         return None
@@ -410,7 +410,7 @@ def _parse_flag_line(stripped, flags):
 
 
 def _rewrite_include(line, stripped, src_dir, depth):
-    """Absolutise relative paths: pip resolves them from the file being read, not our /tmp copy."""
+    """Absolutise relative paths: pip resolves them from the file read, not our /tmp copy."""
     flag, raw_target, comment = _parse_flag_line(
         stripped, ("-r", "--requirement", "-c", "--constraint")
     )
@@ -481,7 +481,7 @@ def _uv_working_dir(tool, argv):
 
 
 def _resolve_read_path(path):
-    """Resolve against the real tool's working dir; using our cwd could forward an unfiltered file."""
+    """Resolve against the real tool's working dir; our cwd could forward an unfiltered file."""
     if not _WORKING_DIR or os.path.isabs(path):
         return path
     return os.path.join(_WORKING_DIR, path)
@@ -579,7 +579,7 @@ def _filter_requirements_file(path, _depth = 0):
 
 
 def _protected_constraints_file():
-    """None means nothing to pin; a failed scan aborts, but a single unreadable dist is only skipped."""
+    """None means nothing to pin; a failed scan aborts, one unreadable dist is only skipped."""
     try:
         from importlib.metadata import distributions
 
@@ -620,7 +620,7 @@ def _protected_constraints_file():
 
 
 def _selfcheck_value_flags():
-    """Build-time check: an unclassified value flag would make the scanner take its value as a target."""
+    """Build-time check: the scanner would take an unclassified value flag's value as a target."""
     import subprocess
 
     known = _VALUE_FLAGS | _DROP_VALUE_FLAGS
@@ -677,7 +677,7 @@ def _selfcheck_value_flags():
         print("[unsloth-nb] could not run uv to check its flags", file = sys.stderr)
         sys.exit(1)
 
-    # Undocumented uv global aliases; verify each still takes a value so the list rots loudly.
+    # Undocumented uv global aliases: check each still takes a value so the list rots loudly.
     for flag in sorted(_ALIAS_VALUE_FLAGS):
         if flag == "--python-preference":
             r = subprocess.run(
@@ -701,7 +701,7 @@ def _selfcheck_value_flags():
 
 
 def _expand_short_clusters(argv):
-    """Split `-qr reqs.txt` into `-q -r reqs.txt`; an unsplit cluster would bypass filtering."""
+    """Split `-qr reqs.txt` into `-q -r reqs.txt`; unsplit, it would bypass filtering."""
     shorts = {f for f in _VALUE_FLAGS if len(f) == 2 and f[0] == "-" and f[1] != "-"}
     shorts |= _ATTACHED_SHORT_FLAGS
     out = []
@@ -724,7 +724,7 @@ def _expand_short_clusters(argv):
 
 
 def _install_index(tool, argv):
-    """Match the command path by position: `uv tool install`/`uv python install` must not be filtered."""
+    """Match command path by position: never filter `uv tool install`/`uv python install`."""
     return _subcommand_index(tool, argv, "install")
 
 
@@ -872,7 +872,7 @@ def _base_venv_root():
 
 
 def _relocated_under_root(root, path):
-    """pip keeps the whole absolute path beneath --root, so `--root /` yields `path` itself."""
+    """pip keeps the full absolute path under --root: `--root /` yields `path` itself."""
     _drive, rest = os.path.splitdrive(path)
     return os.path.join(root, rest.lstrip(os.sep))
 
@@ -884,7 +884,7 @@ def _inside_base_venv(path):
 
 
 def _installs_elsewhere(tool, argv):
-    """True only for a destination resolved outside the baked venv; a bare `--python 3.12` stays protected."""
+    """True only for a destination resolved outside the baked venv; bare `--python 3.12` stays protected."""
     # pip uninstall lacks --target/--prefix/--root; their env vars leave it on the baked venv.
     dest_env = not (tool == "pip" and _subcommand_index(tool, argv, "uninstall") is not None)
     dirs = _flag_values(argv, _DEST_DIR_FLAGS)
@@ -912,7 +912,7 @@ def main():
         os.execv(REAL[tool], [REAL[tool]] + argv)
         return
 
-    # Runs before the sync refusal: syncing another environment cannot strip the baked stack.
+    # Precedes the sync refusal: syncing another environment cannot strip the baked stack.
     if _installs_elsewhere(tool, argv):
         os.execv(REAL[tool], [REAL[tool]] + argv)
         return
@@ -952,7 +952,7 @@ def main():
             "same requirements with `-r <file>`, which IS filtered."
         )
 
-    # Fold PIP_REQUIREMENT etc. into argv so they are filtered, and clear them from the child's environment.
+    # Move PIP_REQUIREMENT etc. into argv for filtering and out of the child's environment.
     env_tail = []
     child_env = None
     if tool == "pip":

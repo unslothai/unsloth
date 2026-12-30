@@ -107,7 +107,8 @@ print("RESULT " + json.dumps(out))
 
 
 def _run():
-    pytest.importorskip("bitsandbytes")
+    if getattr(pytest.importorskip("bitsandbytes"), "__unsloth_shim__", False):
+        pytest.skip("needs the bitsandbytes package")
     env = dict(
         os.environ,
         UNSLOTH_BNB_SHIM = "0",
@@ -128,6 +129,9 @@ def _run():
     import json
 
     return json.loads(lines[-1][len("RESULT ") :])
+
+
+pytestmark = pytest.mark.xdist_group("test_bnb_paged_fresh_state_step")
 
 
 @pytest.fixture(scope = "module")

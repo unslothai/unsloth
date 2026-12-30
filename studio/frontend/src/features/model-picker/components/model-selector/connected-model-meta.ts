@@ -2,9 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { ProviderApiType } from "@/features/chat/api/providers-api";
-// eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
 import { providerModelSupportsVision } from "@/features/chat/external-providers";
-// eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
 import { providerSupportsBuiltinImageGeneration } from "@/features/chat/provider-capabilities";
 import type { ModelCapabilities } from "./model-capabilities";
 

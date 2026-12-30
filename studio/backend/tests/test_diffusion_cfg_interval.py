@@ -293,4 +293,4 @@ def test_external_connection_refuses_cfg_interval_end(client, monkeypatch):
         response.json()["detail"]
         == "An external image connection only supports text to image and image edits."
     )
-    assert looked_up == []
+    assert looked_up == ["openai-1"]

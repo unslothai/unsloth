@@ -12,6 +12,7 @@ browser.store.set("unsloth_chat_settings_imported_to_studio_db", "true");
 register("./thread-sampling-resolver.mjs", import.meta.url);
 const { settingsHttp } = await import("./helpers/store-stubs/settings-http.ts");
 const { threadRows } = await import("./helpers/store-stubs/chat-history-storage.ts");
+const { createChatModelSelectionPersistence } = await import("../src/features/chat/utils/chat-model-selection-persistence.ts");
 const STORE = new URL("../src/features/chat/stores/chat-runtime-store.ts", import.meta.url).href;
 
 const PRIVATE = "private words";
@@ -303,11 +304,14 @@ const persistSource = stripTypeScriptTypes(
 
 function persistWith(mod: Record<string, unknown>, ensureThreadRecord: (record: Record<string, unknown>) => Promise<void>) {
   const events: string[] = [];
+  const persistChatModelSelection = createChatModelSelectionPersistence(async () => undefined, async () => undefined);
+  const temporaryThreadCreation = new Map<string, Record<string, unknown>>();
   const scope = {
     ensureThreadRecord,
     unmarkThreadIncognito: () => events.push("saved"),
     markThreadIncognito: () => events.push("temporary"),
-    temporaryThreadCreation: new Map(),
+    temporaryThreadCreation,
+    persistChatModelSelection,
     keepTemporaryChat: () => {},
     temporaryCharacterChatRecord: () => null,
     threadScopedSettingsSnapshot: mod.threadScopedSettingsSnapshot,
@@ -321,7 +325,8 @@ function persistWith(mod: Record<string, unknown>, ensureThreadRecord: (record: 
   const persist = new Function(...Object.keys(scope), `${persistSource}\nreturn persistTemporaryThread;`)(
     ...Object.values(scope),
   ) as (args: object) => Promise<unknown>;
-  return { events, save: (threadId: string) => persist({ threadId, modelType: "base", messages: [] }) };
+  const save = (threadId: string) => persist({ threadId, modelType: "base", messages: [] });
+  return { events, save, persistChatModelSelection, temporaryThreadCreation };
 }
 
 test("a temporary chat is created with its settings, and stays temporary to retry when that fails", async () => {
@@ -349,6 +354,25 @@ test("a temporary chat is created with its settings, and stays temporary to retr
   );
 });
 
+test("a saved temporary chat belongs to the model it last used, not to the one it started on", async () => {
+  const cloud = "external::openai::gpt-6-luna";
+  const chat = await open("temporary-save-model");
+  chat.send("t8");
+  const records: Record<string, unknown>[] = [];
+  const { save, persistChatModelSelection, temporaryThreadCreation } = persistWith(chat.mod, async (record) => {
+    records.push(record);
+  });
+  temporaryThreadCreation.set("t8", { modelId: cloud, modelGgufVariant: null, createdAt: 1 });
+  await save("t8");
+  temporaryThreadCreation.set("t8", { modelId: cloud, modelGgufVariant: null, createdAt: 1 });
+  await persistChatModelSelection("t8", "unsloth/Qwen3-0.6B-GGUF", "Q4_K_M");
+  await save("t8");
+  assert.deepEqual(
+    records.map((record) => [record.modelId, record.modelGgufVariant]),
+    [[cloud, null], ["unsloth/Qwen3-0.6B-GGUF", "Q4_K_M"]],
+  );
+});
+
 const switchFrom = provider.indexOf("function ThreadNewChatSwitch({");
 const switchSource = stripTypeScriptTypes(provider.slice(switchFrom, provider.indexOf("\n}\n", switchFrom) + 2));
 
@@ -363,6 +387,7 @@ function newChatSwitch(
   const scope = {
     useAui: () => ({
       composer: () => ({ clearAttachments: async () => undefined }),
+      threadListItem: () => ({ getState: () => ({}) }),
       threads: () => ({
         getState: () => threads,
         switchToNewThread: arrives,
@@ -374,11 +399,19 @@ function newChatSwitch(
     }),
     useAuiState: (select: (state: object) => unknown) => select({ threads }),
     useChatRuntimeStore: store,
+    useChatActive: () => true,
     useEffect: (effect: () => void) => effect(),
     requestTemporaryPromptQueueStop: () => {},
     endTemporaryChat: (id: unknown) => ended.push(id),
     isChatThreadDeleted: () => false,
     takeCarriedDraft: () => false,
+    takeServerForNewChat: () => null,
+    isCarriedDraftChat: () => false,
+    isQueryDraftId: () => false,
+    awaitsTemporaryCharacterChat: () => false,
+    NEW_CHAT_DRAFT_ID: "__new__",
+    composerDraftKey: String,
+    keepDraftFiles: async () => {},
     openTemporaryCharacterChat: async () => {},
     refreshContextUsage: async () => {},
     MAX_PENDING_SAVED_THREAD_SWITCHES: 8,
@@ -401,17 +434,27 @@ for (const from of ["n1", null]) {
     const store = Object.assign(() => undefined, { getState: chat.state });
     const show = newChatSwitch(store, from);
     chat.edit();
+    const { temporaryChatDraft, takeTemporaryChatDraft } = await import("../src/features/chat/utils/temporary-chat-draft.ts");
+    const epoch = chat.state().draftEpoch;
+    const first = temporaryChatDraft(epoch);
     if (from) {
       show(from);
       chat.state().setActiveThreadId(null);
       chat.state().setIncognito(true);
       show(from);
       await settle();
+      assert.equal(temporaryChatDraft(chat.state().draftEpoch), first);
       assert.deepEqual(chat.shown(), OWN, "a re-render or a visit to another page is not a new draft");
     }
     chat.state().setActiveThreadId(null);
     chat.state().setIncognito(true);
     show("n2");
+    const next = chat.state().draftEpoch;
+    assert.deepEqual(takeTemporaryChatDraft(next), {});
+    const second = temporaryChatDraft(next);
+    assert.notEqual(second, first);
+    assert.deepEqual(takeTemporaryChatDraft(epoch), {});
+    assert.deepEqual(takeTemporaryChatDraft(next), { temporary_chat_draft: second });
     assert.deepEqual(chat.shown(), DEFAULTS);
     chat.send("t9");
     await settle();

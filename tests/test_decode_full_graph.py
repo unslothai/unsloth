@@ -109,7 +109,7 @@ def test_full_graph_generate_and_lora(monkeypatch):
     stats = G.stats(_causal(model))
     assert stats["disabled"] is None, stats
     assert stats["replays"] - before.get("replays", 0) == 40 - 2
-    # Greedy tokens may part on a near-tie, so compare logits only.
+    # Greedy tokens may split on near-ties: compare logits.
     assert _kl(eager[:5], full[:5]) < 1e-3
 
 

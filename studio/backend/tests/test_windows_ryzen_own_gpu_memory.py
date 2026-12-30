@@ -74,7 +74,7 @@ def _weights(monkeypatch, gib):
     [
         (96, 0.2, True, True),
         (96, 90, True, False),
-        (0.5, 0.2, True, False),  # the usual setting: GPU memory is RAM
+        (0.5, 0.2, True, False),
         (96, 0.2, False, False),
     ],
 )

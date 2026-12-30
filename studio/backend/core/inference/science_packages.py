@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Adds packages that Studio is installed without when something needs them."""
-
 from __future__ import annotations
 
 import ast
@@ -110,13 +108,12 @@ def _installed(name: str) -> bool:
 
 
 def _found(name: str) -> bool:
-    """A folder without __init__.py, which an install that was cut off can leave for good, has no origin."""
+    """A folder without __init__.py, which a cut-off install can leave for good, has no origin."""
     spec = importlib.machinery.PathFinder.find_spec(name)
     return spec is not None and spec.origin is not None
 
 
 def _unfinished() -> set[str]:
-    """An install that was cut off may leave half a package behind."""
     try:
         return set((Path(sys.prefix) / _UNFINISHED).read_text(encoding = "utf-8").split())
     except OSError:
@@ -176,7 +173,7 @@ def _install_alone(names: list[str]) -> str:
         (root / _UNFINISHED).write_text("\n".join(sorted(halves | absent)), encoding = "utf-8")
         logger.info("science_packages: installing %s", ", ".join(names))
         finished, problem = _run_installer(names, sorted(halves))
-        # Without this, a package that the user installs after a network failure would stay "unfinished".
+        # Otherwise a package the user installs after a network failure would stay "unfinished".
         left = set() if finished else halves | absent & _begun()
         if left:
             (root / _UNFINISHED).write_text("\n".join(sorted(left)), encoding = "utf-8")
@@ -248,7 +245,7 @@ def _run_installer(names: list[str], again: list[str] | tuple = ()) -> tuple[boo
 
 
 def _forget(packages) -> None:
-    """pip leaves a package alone whose metadata is there, also when half of its files are missing."""
+    """pip skips a package whose metadata is there, even when half of its files are missing."""
     import shutil
     from importlib.metadata import distributions
 
@@ -330,7 +327,6 @@ def fetch(name: str) -> str | None:
 
 
 def add_what_a_run_lacked(output: str, cancel_event = None) -> str:
-    """A hint for the result of failed code, which may need a package without naming it (pandas, a helper file)."""
     if sys.platform == "win32":
         return ""
     found = {next(filter(None, match.groups())) for match in _LACKS.finditer(output[-20_000:])}
@@ -459,7 +455,7 @@ def add_what_model_types_import(
     hf_token,
     status = None,
 ) -> str | None:
-    """The same for models of transformers itself, such as Parakeet, whose features come from librosa."""
+    """For models of transformers itself, such as Parakeet, whose features come from librosa."""
     if sys.platform == "win32":
         return None
     try:

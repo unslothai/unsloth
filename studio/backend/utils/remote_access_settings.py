@@ -333,6 +333,7 @@ def remote_access_status(app_state) -> dict:
         "local_origin": _local_origin(app_state),
         # Quick tunnels buffer streamed GETs until close (no header fixes it); Unsloth streams use POST.
         "streaming_supported": status["url"] is None or (owner == "settings" and mode == "named"),
+        "waiting_for_address": state == "starting" and bool(status.get("waiting_for_address")),
     }
 
 
@@ -392,12 +393,13 @@ def _start_remote_access(app_state) -> dict:
         named_kwargs["named_tunnel"] = bundle
 
     def _start() -> None:
-        from cloudflare_tunnel import start_studio_tunnel
+        from cloudflare_tunnel import ADDRESS_WAIT, start_studio_tunnel
         url = start_studio_tunnel(
             port,
             managed_by = owner,
             admission = admission,
             origin_host = origin_host,
+            address_wait = ADDRESS_WAIT,
             **named_kwargs,
         )
         if url:

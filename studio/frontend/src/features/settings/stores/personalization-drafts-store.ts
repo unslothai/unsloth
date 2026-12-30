@@ -9,19 +9,24 @@ import type { SystemPromptEditorValue } from "@/features/chat";
 
 export type MemoryDraft = { kind: "new" | "edit"; key: string; value: string };
 
-// `base`: the saved text this started from, null once a newer one is shown beside it.
 export type InstructionsDraft = { text: string; base: string | null };
 
 interface PersonalizationDrafts {
   instructions: InstructionsDraft | null;
+  promptBase: SystemPromptEditorValue | null;
+  promptSaving: SystemPromptEditorValue | null;
+  promptConflict: boolean;
   systemPrompt: string | null;
   systemPromptEditor: Partial<SystemPromptEditorValue> | null;
-  // Key "" is Personal; last draft is shown.
+  // Key "" is Personal; last draft shown.
   memories: Record<string, MemoryDraft[]>;
 }
 
 const NO_DRAFTS: PersonalizationDrafts = {
   instructions: null,
+  promptBase: null,
+  promptSaving: null,
+  promptConflict: false,
   systemPrompt: null,
   systemPromptEditor: null,
   memories: {},

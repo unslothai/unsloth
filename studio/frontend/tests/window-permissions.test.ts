@@ -16,7 +16,7 @@ const SOURCE_FILE = /\.tsx?$/;
 const toPermission = (method: string) =>
   `core:window:allow-${method.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`;
 
-// A denied call rejects, sending setup to its resizable fallback.
+// A denied call rejects, so setup falls back to resizable.
 test("every window setter the frontend calls is granted", async () => {
   const granted = JSON.parse(await readFile(CAPABILITIES, "utf8")).permissions;
   const files = await readdir(SRC, { recursive: true });

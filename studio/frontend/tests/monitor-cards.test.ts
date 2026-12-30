@@ -5,7 +5,15 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 
-import { holdsModelsInVram, npuActive, npuCard, shortCardName, vramCards } from "../src/components/monitor-cards.ts";
+import {
+  holdsModelsInVram,
+  monitorGpus,
+  npuActive,
+  npuCard,
+  shortCardName,
+  unusableGpuNames,
+  vramCards,
+} from "../src/components/monitor-cards.ts";
 import type { LoadedModelEntry } from "../src/features/loaded-models/loaded-models-sources.ts";
 import type { NpuStatus } from "../src/features/npu/api.ts";
 import type { GpuDevice } from "../src/hooks/use-system.ts";
@@ -158,4 +166,71 @@ test("every locale labels the NPU card", () => {
       assert.match(source, new RegExp(String.raw`\n\s+${key}: "`), `${name} lacks liveMonitor.${key}`);
     }
   }
+});
+
+const gpuInfo = (backend: string, devices: GpuDevice[], extra = {}) => ({
+  available: devices.length > 0,
+  backend,
+  devices,
+  ...extra,
+});
+const rtx = { index: 0, index_kind: "physical", name: "NVIDIA GeForce RTX 4090", memory_total_gb: 24, vram_used_gb: 1.2 } as GpuDevice;
+const radeon = { index: 1, index_kind: "vulkan", name: "AMD Radeon RX 7900 XTX (RADV NAVI31)", memory_total_gb: 24, vram_used_gb: 22.6 } as GpuDevice;
+
+test("a card only llama.cpp can use gets its own entry, once", () => {
+  const gpus = monitorGpus({
+    gpu: gpuInfo("cuda", [rtx]),
+    inference_gpu: gpuInfo("cuda+vulkan", [rtx, radeon]),
+  });
+  assert.deepEqual(
+    gpus.map(({ key, name, ggufOnly, vramTotalGb }) => ({ key, name, ggufOnly, vramTotalGb })),
+    [
+      { key: "0", name: "RTX 4090", ggufOnly: false, vramTotalGb: 24 },
+      { key: "gguf-1", name: "RX 7900 XTX", ggufOnly: true, vramTotalGb: 24 },
+    ],
+  );
+  const vulkan = (displayed: boolean | null) =>
+    monitorGpus({
+      gpu: gpuInfo("cuda", [rtx]),
+      inference_gpu: gpuInfo("vulkan", [{ ...radeon, is_displayed_gpu: displayed }]),
+    }).length;
+  assert.deepEqual([vulkan(true), vulkan(null), vulkan(false)], [1, 1, 2]);
+});
+
+test("beside ROCm training the CUDA card is the extra one, and the Radeon shows once", () => {
+  const trained = { ...radeon, index: 0, index_kind: "physical", name: "AMD Radeon RX 7900 XTX" } as GpuDevice;
+  const gpus = monitorGpus({
+    gpu: gpuInfo("rocm", [trained]),
+    inference_gpu: gpuInfo("cuda+vulkan", [rtx, radeon]),
+  });
+  assert.deepEqual(gpus.map(({ name, ggufOnly }) => [name, ggufOnly]), [
+    ["RX 7900 XTX", false],
+    ["RTX 4090", true],
+  ]);
+});
+
+test("memory an iGPU borrows from the system is never called VRAM", () => {
+  const vram = (total: number, borrowed: number) =>
+    monitorGpus({
+      gpu: gpuInfo("rocm", [
+        { ...igpu, memory_total_gb: total, shared_memory_host_backed_gb: borrowed },
+      ]),
+    })[0].vramTotalGb;
+  assert.deepEqual([vram(36.23, 36.23), vram(36.23, 34.26), vram(112, 16)], [null, null, 96]);
+  const gpus = monitorGpus({ gpu: gpuInfo("rocm", [r9700(0, 14.6), igpu]) });
+  assert.deepEqual(
+    gpus.map((gpu) => [gpu.label, gpu.vramTotalGb]),
+    [
+      ["GPU 0", 31.86],
+      ["GPU 2", null],
+    ],
+  );
+});
+
+test("a card PyTorch cannot use is named, not reported as missing", () => {
+  const mismatch = { reason: "torch_cpu_build" };
+  const gpu = gpuInfo("cpu", [], { mismatch, physical_devices: [{ name: "NVIDIA GeForce RTX 4090" }] });
+  assert.deepEqual(unusableGpuNames({ gpu }), ["NVIDIA GeForce RTX 4090"]);
+  assert.deepEqual(unusableGpuNames({ gpu, inference_gpu: gpuInfo("vulkan", [radeon]) }), []);
+  assert.deepEqual(unusableGpuNames({ gpu: gpuInfo("cpu", []) }), []);
 });

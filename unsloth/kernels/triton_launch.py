@@ -37,7 +37,7 @@ _INT32 = 1 << 31
 
 
 def _launcher_known():
-    # The ROCm launchers of Triton 3.6 and newer take the arguments used here.
+    # ROCm launchers of Triton 3.6+ take the arguments used here.
     try:
         return tuple(int(part) for part in triton.__version__.split(".")[:2]) >= (3, 6)
     except Exception:
@@ -50,13 +50,13 @@ _ENABLED = (
     and os.environ.get("UNSLOTH_TRITON_FAST_LAUNCH", "1") != "0"
 )
 _CACHE = {}
-# The kernel is kept alive here because _CACHE keys hold its id.
+# Keeps kernels alive: _CACHE keys hold their id.
 _KERNELS = {}
 _knobs = getattr(triton, "knobs", None)
 
 
 def _active(hook):
-    # Triton 3.5+ always installs a HookChain, empty unless something registered a hook.
+    # Triton 3.5+ always installs a HookChain, empty if no hook is registered.
     return hook is not None and getattr(hook, "calls", True) != []
 
 
@@ -144,14 +144,13 @@ def launch(kernel, grid, args, n_tensors, constexprs, device_index, **options):
                 )
                 return None if _HIP else entry
             except Exception:
-                # The launcher of this Triton build takes different arguments than we pass.
                 _ENABLED = False
                 _CACHE.clear()
         compiled = kernel[grid](*args, **constexprs, **options)
         if _ENABLED and hasattr(compiled, "packed_metadata"):
             names = kernel.arg_names[len(args) :]
             if len(names) == len(constexprs):
-                compiled.run  # loads the module now, so the fast path never does
+                compiled.run  # loads the module now, not in the fast path
                 entry = _CACHE[key] = (compiled, tuple(constexprs[name] for name in names))
                 return None if _HIP else entry
         return None
@@ -160,8 +159,7 @@ def launch(kernel, grid, args, n_tensors, constexprs, device_index, **options):
 
 
 def _zoo_torch_config():
-    """unsloth_zoo/torch_config.py. Studio's image processes read only that file: importing unsloth_zoo patches
-    transformers and takes seconds."""
+    """Avoids importing unsloth_zoo: that patches transformers and takes seconds."""
     import importlib.util
 
     if "unsloth_zoo" in sys.modules:
@@ -235,6 +233,6 @@ def tag_compile_cache(path):
     tags = [t for t in config.cache_key_tag.split(",") if t]
     new_tags = [t for t in (_WORKER_TAG, _version_tag(), tag) if t and t not in tags]
     if new_tags:
-        # Set on every thread: a reentrant checkpoint recompiles its grad graph on autograd's device thread.
+        # Every thread: a reentrant checkpoint recompiles on autograd's device thread.
         set_torch_config(config, "cache_key_tag", ",".join(tags + new_tags))
     sync_compile_cache_tag_to_workers()

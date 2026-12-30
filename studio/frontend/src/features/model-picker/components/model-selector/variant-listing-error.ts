@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// DOMException may not extend Error.
+// DOMException may not extend Error
 function propString(err: unknown, key: "name" | "message"): string {
   if (typeof err !== "object" || err === null) return "";
   const value = (err as Record<string, unknown>)[key];

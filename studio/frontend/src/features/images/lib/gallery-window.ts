@@ -3,7 +3,7 @@
 
 import type { GalleryImage, GalleryPage } from "../api.ts";
 
-/** Null once stillFresh fails; a held selection adds a page. */
+/** Null if stale; a held selection adds a page. */
 export async function collectGalleryWindow(
   fetchPage: (offset: number, limit: number) => Promise<GalleryPage>,
   loaded: readonly GalleryImage[],

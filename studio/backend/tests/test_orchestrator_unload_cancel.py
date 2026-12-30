@@ -3214,7 +3214,7 @@ def test_the_primary_llama_launch_rechecks_after_recording_the_pid():
     health = [
         n.lineno
         for n in ast.walk(fn)
-        if isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "_wait_for_health"
+        if isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "_starts_with_checked_files"
     ]
     assert record and stale and health, "the spawn path no longer looks like itself"
     assert any(max(record) < s < min(health) for s in stale), (

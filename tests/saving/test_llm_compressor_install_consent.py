@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FP8/FP4 export auto-installs a missing llm-compressor unless install_missing_dependencies=False or the env opt-out is set (#8904)."""
+"""FP8/FP4 export auto-installs a missing llm-compressor unless the user opts out (#8904)."""
 
 import importlib.abc
 import inspect

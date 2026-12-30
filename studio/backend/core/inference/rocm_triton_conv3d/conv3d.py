@@ -4,7 +4,7 @@
 # Vendored from ROCm/aiter (https://github.com/ROCm/aiter), commit 9e5e03626fa119f2429fa1c1578d5a715a6c2401,
 # aiter/ops/triton/conv/conv3d.py; gfx1151 conv3d configs from ROCm/aiter PR #6973 (065f9f99c9d8a412bd63935c2a89b196d3f110d7).
 # Changes: NCDHW, zeros padding, no activation (NDHWC / logger dropped); conv3d() is the upstream entry with layout fixed to ncdhw;
-# H/W Winograd only when ALLOW_WINOGRAD (off: bf16 error 1.45-1.48x MIOpen's); every entry runs check_launch first.
+# H/W Winograd only when ALLOW_WINOGRAD and from WINOGRAD_MIN_TILES up, its input never packed; every entry runs check_launch first.
 # The vendored portions remain under the MIT License below:
 #
 # SPDX-License-Identifier: MIT
@@ -29,6 +29,8 @@
 # LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
+import contextlib
+import threading
 from enum import Enum
 
 import torch
@@ -45,6 +47,7 @@ from ._prepack import (
     get_or_make_weight_pack_3x3x3,
     get_or_make_winograd_hw_filter_f4x3,
     prepack_ncdhw_to_cblocked,
+    prepack_winograd_hw_filter_f4x3,
 )
 from ._utils import (
     BLOCK_K,
@@ -65,14 +68,27 @@ from ._utils import (
 )
 
 
-# Winograd is opt-in for its higher bf16 error; when False an eligible 3x3x3 runs the cblocked kernel.
 ALLOW_WINOGRAD = False
+# Below this the direct kernel stays: Wan 2.2 5B's 1024-channel layers do 3% of the multiplications; their filters take 2.1 GiB.
+WINOGRAD_MIN_TILES = 512
+# False for a decoder that runs each layer once per clip: LTX-2.3's transformed filters are 2.6 GiB.
+KEEP_WINOGRAD_FILTERS = True
+_DIRECT = threading.local()
+
+
+@contextlib.contextmanager
+def direct_only():
+    before = getattr(_DIRECT, "on", False)
+    _DIRECT.on = True
+    try:
+        yield
+    finally:
+        _DIRECT.on = before
 
 
 class Route3D(Enum):
     ONE_X_ONE_X_ONE = "_conv3d_1x1x1_kernel"
     WINOGRAD_HW = "_winograd_hw_f4x3_* (3 kernels)"
-    WINOGRAD_HW_CBLOCKED = "_winograd_hw_f4x3_cblocked_* (3 kernels)"
     CBLOCKED_NCDHW = "_conv3d_3x3x3_cblocked_kernel"
     NDHWC_3X3X3 = "_conv3d_3x3x3_ndhwc_kernel"
     GENERAL = "_conv3d_general_kernel"
@@ -89,12 +105,16 @@ def _select_3x3x3_ncdhw_method(
     padding,
     dilation,
     block_c = BLOCK_K,
+    T = 3,
 ):
     """Wave32 thresholds were fitted on gfx1201, including packing; wave64 keeps a conservative fallback."""
-    if not _is_winograd_hw_3d_eligible(3, 3, 3, stride, dilation, C):
+    if not _is_winograd_hw_3d_eligible(T, 3, 3, stride, dilation, C):
         return "general" if C < block_c else "cblocked"
 
-    OD, P, Q = _out_dhw(D, H, W, 3, 3, 3, stride, padding, dilation)
+    if padding[0]:  # the video decoders pad in time themselves
+        return "general" if C < block_c else "cblocked"
+
+    OD, P, Q = _out_dhw(D, H, W, T, 3, 3, stride, padding, dilation)
     tile_h = (P + 3) // 4
     tile_w = (Q + 3) // 4
     tiles = N * OD * tile_h * tile_w
@@ -111,11 +131,11 @@ def _select_3x3x3_ncdhw_method(
         return "general"
 
     # Transform/padded-GEMM-bound; the 8x cap also avoids a large Winograd output temporary.
-    if C < 160 or K_out < 96 or K_out >= 8 * C or tiles < 98:
+    if C < 160 or K_out < 96 or K_out >= 8 * C or tiles < WINOGRAD_MIN_TILES:
         return "cblocked"
 
     # OD=1: Winograd transforms 3 input planes per output plane; require a measured high-reuse shape.
-    if OD == 1:
+    if OD == 1 and T == 3:
         expands_channels = K_out >= 2 * C
         balanced_channels = C >= 320 and K_out >= 320 and tiles >= 220
         compresses_channels = C >= 4 * K_out and K_out >= 96
@@ -126,10 +146,6 @@ def _select_3x3x3_ncdhw_method(
     small_input = input_elements <= 64 * 1024 * 1024
     if C >= 1024 and K_out <= 128 and not small_input:
         return "cblocked"
-    if (C >= 1024 and small_input) or (
-        C >= 512 and small_input and (tiles <= 220 or padding != (0, 0, 0))
-    ):
-        return "winograd_hw_cblocked"
     return "winograd_hw"
 
 
@@ -154,15 +170,22 @@ def _resolve_route(
         if layout == "ndhwc":
             return Route3D.NDHWC_3X3X3
         method = _select_3x3x3_ncdhw_method(N, C, D, H, W, K_out, stride, padding, dilation)
-        if method.startswith("winograd") and not ALLOW_WINOGRAD:
+        if method.startswith("winograd") and (not ALLOW_WINOGRAD or getattr(_DIRECT, "on", False)):
             method = "cblocked"
         if method == "general":
             return Route3D.GENERAL
-        if method == "winograd_hw_cblocked":
-            return Route3D.WINOGRAD_HW_CBLOCKED
         if method == "winograd_hw":
             return Route3D.WINOGRAD_HW
         return Route3D.CBLOCKED_NCDHW
+    if (
+        (T, R, S) == (1, 3, 3)
+        and layout == "ncdhw"
+        and ALLOW_WINOGRAD
+        and not getattr(_DIRECT, "on", False)
+        and _select_3x3x3_ncdhw_method(N, C, D, H, W, K_out, stride, padding, dilation, T = 1)
+        == "winograd_hw"
+    ):
+        return Route3D.WINOGRAD_HW
     return Route3D.GENERAL
 
 
@@ -344,18 +367,24 @@ def conv3d_winograd_hw_f4x3(
     block_k = BLOCK_K,
     padding_mode = "zeros",
 ):
-    """2.5D Winograd: F(4x4,3x3) on H,W plus direct depth; needs 3x3x3, stride 1, dilation 1, C>=4."""
     stride, padding, dilation = _normalize_conv3d_params(stride, padding, dilation)
     _validate_conv_devices(x, w_oidhw, bias, op = "conv3d")
     x, padding = _prepare_conv_padding(x, padding, padding_mode, layout = "ncdhw")
     x = _ensure_layout(x, "ncdhw")
-    N, C, D, H, W_in, K_out, T, R, S, OD, P, Q = _conv3d_dims(x, w_oidhw, stride, padding, dilation)
+    N, C, D, H, W_in, K_out, T, R, S, OD, P, Q = _conv3d_dims(
+        x, w_oidhw.unsqueeze(2) if w_oidhw.ndim == 4 else w_oidhw, stride, padding, dilation
+    )
     _require_winograd_hw_3d_eligible("conv3d_winograd_hw_f4x3", T, R, S, stride, dilation, C)
     check_launch("WINOGRAD_HW", N, C, D, H, W_in, K_out, T, R, S, OD, P, Q, block_k)
 
     y = _alloc_output_3d(N, K_out, OD, P, Q, x, "ncdhw")
     bias_fp32 = _prep_bias(bias)
-    U, C_pad = get_or_make_winograd_hw_filter_f4x3(w_oidhw, block_k)
+    make = (
+        get_or_make_winograd_hw_filter_f4x3
+        if KEEP_WINOGRAD_FILTERS
+        else prepack_winograd_hw_filter_f4x3
+    )
+    U, C_pad = make(w_oidhw, block_k)
     _launch_winograd_hw_f4x3(
         x,
         U,
@@ -373,68 +402,6 @@ def conv3d_winograd_hw_f4x3(
         C_pad,
         padding,
         activation,
-        block_k = block_k,
-    )
-    return y
-
-
-def conv3d_winograd_hw_f4x3_cblocked(
-    x,
-    w_oidhw,
-    bias = None,
-    stride = (1, 1, 1),
-    padding = (0, 0, 0),
-    dilation = (1, 1, 1),
-    activation = "none",
-    block_k = BLOCK_K,
-    x_blocked = None,
-    padding_mode = "zeros",
-):
-    """2.5D Winograd with a channel-blocked (NCDHWc) input read; ``x_blocked`` is optional pre-packed input."""
-    stride, padding, dilation = _normalize_conv3d_params(stride, padding, dilation)
-    _validate_conv_devices(x, w_oidhw, bias, op = "conv3d")
-    x, padding = _prepare_conv_padding(
-        x, padding, padding_mode, layout = "ncdhw", x_blocked = x_blocked
-    )
-    x = _ensure_layout(x, "ncdhw")
-    N, C, D, H, W_in, K_out, T, R, S, OD, P, Q = _conv3d_dims(x, w_oidhw, stride, padding, dilation)
-    _require_winograd_hw_3d_eligible(
-        "conv3d_winograd_hw_f4x3_cblocked", T, R, S, stride, dilation, C
-    )
-    check_launch("WINOGRAD_HW_CBLOCKED", N, C, D, H, W_in, K_out, T, R, S, OD, P, Q, block_k)
-
-    y = _alloc_output_3d(N, K_out, OD, P, Q, x, "ncdhw")
-    bias_fp32 = _prep_bias(bias)
-    U, C_pad = get_or_make_winograd_hw_filter_f4x3(w_oidhw, block_k)
-    if x_blocked is None:
-        x_blocked, C_pad_x = prepack_ncdhw_to_cblocked(x, block_k)
-    else:
-        if x_blocked.ndim != 6:
-            raise ValueError(
-                "conv3d_winograd_hw_f4x3_cblocked requires a 6-D NCDHWc "
-                f"x_blocked tensor, got {x_blocked.ndim}-D"
-            )
-        C_pad_x = x_blocked.shape[-1] * x_blocked.shape[1]
-    assert C_pad_x == C_pad, f"Channel padding mismatch: input {C_pad_x} vs weight {C_pad}"
-    _launch_winograd_hw_f4x3(
-        x,
-        U,
-        bias_fp32,
-        y,
-        N,
-        C,
-        D,
-        H,
-        W_in,
-        K_out,
-        OD,
-        P,
-        Q,
-        C_pad,
-        padding,
-        activation,
-        block_k = block_k,
-        x_blocked = x_blocked,
     )
     return y
 
@@ -488,10 +455,6 @@ def _route_and_run(
         return conv3d_winograd_hw_f4x3(
             x, w_oidhw, bias, stride, padding, dilation, activation, block_k
         )
-    if route == Route3D.WINOGRAD_HW_CBLOCKED:
-        return conv3d_winograd_hw_f4x3_cblocked(
-            x, w_oidhw, bias, stride, padding, dilation, activation, block_k
-        )
     if route == Route3D.CBLOCKED_NCDHW:
         return conv3d_ncdhw_cblocked(
             x, w_oidhw, bias, stride, padding, dilation, activation, block_k
@@ -537,6 +500,12 @@ def conv3d_ncdhw(
             layout = "ncdhw",
             padding_mode = padding_mode,
         )
+
+
+def conv2d_planes(x, w_oihw, bias, padding):
+    """A Conv2d by Winograd; ``x`` is NCDHW with one frame per batch entry."""
+    with torch.cuda.device(x.device):
+        return conv3d_winograd_hw_f4x3(x, w_oihw, bias, padding = padding)
 
 
 def conv3d(

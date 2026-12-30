@@ -41,7 +41,7 @@ class AccountContext:
 
     @property
     def is_signed_in_owner(self) -> bool:
-        """No credential_gen means keyless access or background work, not a UI session."""
+        """No credential_gen: keyless or background, not a UI session."""
         return self.is_owner and self.credential_gen is not None and not self.via_api_key
 
 

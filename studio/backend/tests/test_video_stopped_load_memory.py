@@ -27,7 +27,7 @@ from test_video_backend import (  # noqa: E402, F401 - fixtures by name
 
 
 class _Weights:
-    """Stands for the weights of the pipeline."""
+    """Fake pipeline weights."""
 
 
 class _Encoder:
@@ -44,7 +44,7 @@ class _Encoder:
 
 
 def _swallowed_error():
-    """A self-referencing error that only gc can free."""
+    """A self-referencing error only gc frees."""
     try:
         raise OSError("404: no such file")
     except OSError as exc:
@@ -54,7 +54,7 @@ def _swallowed_error():
 @pytest.fixture
 def load(fake_runtime, monkeypatch):  # noqa: F811
     _stub_apply_memory_plan(monkeypatch, video_mod, policy = "group")
-    # The pin asks torch.compiler, which the stand-in torch lacks.
+    # The pin asks torch.compiler; the stand-in lacks it.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_SDPA_PIN", "0")
     placed = video_mod.apply_memory_plan
     weights, cleared = [], []

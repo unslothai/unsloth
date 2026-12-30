@@ -62,12 +62,14 @@ def card_index(target: Any) -> Optional[int]:
     try:
         import torch
 
+        from .rocm_bf16 import is_rocm_torch
+
         if (
             not enabled()
             or getattr(target, "device", None) != "cuda"
             or getattr(target, "dtype", None) is not torch.bfloat16
             or not torch.version.cuda
-            or getattr(torch.version, "hip", None)
+            or is_rocm_torch(torch)
             # a second card may hold a replica or half of the blocks: not covered yet
             or torch.cuda.device_count() != 1
             or tuple(torch.cuda.get_device_capability(0)) not in _CAPS
@@ -799,7 +801,9 @@ def verify(index: int) -> Optional[dict]:
         info: dict = {"ok": False}
         device = f"cuda:{index}"
         try:
-            free = torch.cuda.mem_get_info(index)[0]
+            from .diffusion_memory import cuda_mem_get_info
+
+            free = cuda_mem_get_info(index)[0]
             free += torch.cuda.memory_reserved(index) - torch.cuda.memory_allocated(index)
             if free < _CHECK_FREE_BYTES:
                 return None
@@ -854,7 +858,7 @@ def serve_when_idle(
 ) -> Optional[threading.Thread]:
     """Thread that rewrites the weights only while nobody renders; ``renders`` gives None once the load is gone."""
     index = card_index(target)
-    if index is None or verdict(index) is False:
+    if index is None or verdict(index) is False or not denoisers(pipe):
         return None
     held = weakref.ref(pipe)
     del pipe

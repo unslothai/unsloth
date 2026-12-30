@@ -34,6 +34,12 @@ CATALOG = {
         },
         {"name": "d3:edge", "label": ["decision"], "footprint": 0.58, "installed": False},
         {
+            "name": "qwen3-reranker:8b",
+            "label": ["reranking"],
+            "footprint": 5.98,
+            "installed": False,
+        },
+        {
             "name": "embed-gemma:300m",
             "label": ["embeddings"],
             "footprint": 0.62,
@@ -119,6 +125,7 @@ def test_catalog_rows_use_lemonades_ids_and_chat_labels():
     }  # fmt: skip
     assert rows["d3-edge-FLM"]["labels"] == ["decision", "chat"]
     assert rows["embed-gemma-300m-FLM"]["labels"] == ["embeddings"]
+    assert rows["qwen3-reranker-8b-FLM"]["labels"] == ["reranking"]
 
 
 def test_context_window_is_the_downloaded_configs_like_lemond(tmp_path):
@@ -172,6 +179,7 @@ def test_a_load_never_adopts_another_process_on_flms_port(host, monkeypatch):
 def test_a_load_refuses_a_port_flm_shares_with_another_process(host, monkeypatch):
     """Windows shares it through SO_REUSEADDR, which flm serve sets; SO_REUSEPORT does the same here."""
     client, _, serving = host
+    monkeypatch.setattr(fh, "_PORTS_CAN_BE_SHARED", True)
 
     class Squatter(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -215,13 +223,16 @@ def test_the_ownership_check_imports_when_run_as_a_script(tmp_path):
         "p = subprocess.Popen([sys.executable, '-c', 'input()'], stdin = subprocess.PIPE)\n"
         "print('ours', m['_is_ours'](p, s.getsockname()[1]))\n"
         "p.kill()\n"
+        "print('heavy', 'core.inference.llama_cpp' in sys.modules)\n"
     )
     env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
     done = subprocess.run(
         [sys.executable, str(script)], capture_output = True, text = True, env = env, timeout = 120
     )
     assert "ours False" in done.stdout, done.stdout + done.stderr
-    assert "Could not check" not in done.stdout
+    # That module is slow to import and large, and every NPU runtime would pay for it.
+    assert "heavy False" in done.stdout
+    assert "Could not load" not in done.stdout
 
 
 def test_the_key_is_required_except_for_live(host):
@@ -237,6 +248,7 @@ def test_models_install_and_options(host):
     assert [r["id"] for r in client.get("/v1/models?show_all=true").json()["data"]] == [
         "qwen3-0.6b-FLM",
         "d3-edge-FLM",
+        "qwen3-reranker-8b-FLM",
         "embed-gemma-300m-FLM",
     ]
     downloaded = [r["id"] for r in client.get("/v1/models").json()["data"]]

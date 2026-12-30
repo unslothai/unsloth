@@ -24,13 +24,16 @@ if str(_STUDIO_DIR) not in sys.path:
     sys.path.insert(0, str(_STUDIO_DIR))
 
 from backend.core.inference import mxc_runtime  # noqa: E402
+import prebuilt_core  # noqa: E402
 from prebuilt_core import (  # noqa: E402
     BusyInstallConflict,
     install_lock,
     install_lock_path,
     make_staging_dir,
-    swap_into_place,
 )
+
+# _put_in_place retries by itself, checking the files again each time.
+swap_into_place = functools.partial(prebuilt_core.swap_into_place, attempts = 1)
 
 
 class MxcInstallError(RuntimeError):

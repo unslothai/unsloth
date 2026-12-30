@@ -28,7 +28,6 @@ type PersistRecipeFn = (input: {
   name: string;
   payload: RecipePayloadResult["payload"];
   keepalive?: boolean;
-  // Exit saves get no later chance, so they may retry a write whose answer was lost.
   recover?: boolean;
 }) => Promise<{
   id: string;
@@ -49,6 +48,7 @@ type UseRecipePersistenceParams = {
 
 type UseRecipePersistenceResult = {
   initialRecipeReady: boolean;
+  loadError: string | null;
   workflowName: string;
   setWorkflowName: (value: string) => void;
   saveLoading: boolean;
@@ -63,10 +63,10 @@ type UseRecipePersistenceResult = {
   importRecipe: (value: string) => string | null;
 };
 
-// Delete queued upload dirs only once the saved recipe no longer references them.
+// Delete upload dirs only after the saved recipe drops them.
 function drainQueuedUploadCleanups(
   savedPayload: RecipePayloadResult["payload"],
-  // A save settling after close may drain only what was queued before it closed.
+  // A late save drains only what was queued before close.
   pending: readonly string[] = useRecipeStudioStore.getState().pendingUploadCleanups,
 ): void {
   if (pending.length === 0) {
@@ -111,6 +111,7 @@ export function useRecipePersistence({
   getCurrentPayloadFromStore,
 }: UseRecipePersistenceParams): UseRecipePersistenceResult {
   const [initialRecipeReady, setInitialRecipeReady] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [workflowName, setWorkflowName] = useState("Unnamed");
   const [lastSavedAt, setLastSavedAt] = useState<number | null>(null);
   const [savedSignature, setSavedSignature] = useState("");
@@ -146,11 +147,17 @@ export function useRecipePersistence({
       preserveUnstructuredUploads: true,
       saved: true,
     });
-    if (parsed.snapshot) {
-      loadRecipe(parsed.snapshot);
-    } else {
+    if (!parsed.snapshot) {
+      // Not ready, so nothing is saved over a recipe that did not open.
+      const message = parsed.errors[0] ?? "Invalid payload.";
       console.error("Failed to load recipe payload.", parsed.errors);
+      setSavedSignature("");
+      setLoadError(message);
+      toastError("Could not open recipe", message);
+      return;
     }
+    setLoadError(null);
+    loadRecipe(parsed.snapshot);
 
     const payload = getCurrentPayloadFromStore();
     setSavedSignature(buildSignature(nextName, payload));
@@ -225,7 +232,7 @@ export function useRecipePersistence({
             setFailedSignature(null);
             savedRef.current.saved = signature;
             setSavedSignature(signature);
-            // A newer unsettled save may reference uploads this older payload dropped.
+            // A newer pending save may still reference these uploads.
             if (seq === savedRef.current.seq) {
               drainQueuedUploadCleanups(payload, closedQueue.current ?? undefined);
             }
@@ -258,7 +265,7 @@ export function useRecipePersistence({
   );
 
   const persistRecipe = useCallback(async (): Promise<void> => {
-    if (inFlight.current) {
+    if (!initialRecipeReady || inFlight.current) {
       return;
     }
     const nextName = normalizeNonEmptyName(workflowName, "Unnamed");
@@ -271,7 +278,7 @@ export function useRecipePersistence({
       buildSignature(nextName, currentPayload),
       false,
     );
-  }, [currentPayload, runSave, workflowName]);
+  }, [currentPayload, initialRecipeReady, runSave, workflowName]);
 
   useEffect(() => {
     if (!isDirty || saveLoading || failedSignature === currentSignature) {
@@ -322,7 +329,7 @@ export function useRecipePersistence({
     };
   }, [runSave]);
 
-  // Drain even when not dirty, else a net-zero edit inside the debounce leaks the upload dir.
+  // Drain even when clean, or a net-zero edit leaks the upload dir.
   useEffect(() => {
     if (!initialRecipeReady || isDirty || saveLoading) {
       return;
@@ -359,6 +366,7 @@ export function useRecipePersistence({
 
   return {
     initialRecipeReady,
+    loadError,
     workflowName,
     setWorkflowName,
     saveLoading,

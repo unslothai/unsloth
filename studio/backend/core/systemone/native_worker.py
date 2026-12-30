@@ -327,7 +327,11 @@ class NativeClefAgent:
         cancelled: Callable[[], bool] | None = None,
         clef_answers: bool = True,
     ):
-        from core.inference.llama_cpp import LlamaCppBackend, _llama_server_key_via_env
+        from core.inference.llama_cpp import (
+            LlamaCppBackend,
+            _llama_server_key_via_env,
+            keep_vulkan_kernels,
+        )
         from utils.process_lifetime import (
             adopt_pid,
             child_popen_kwargs,
@@ -350,7 +354,9 @@ class NativeClefAgent:
         env = LlamaCppBackend._llama_server_env_for_binary(binary)
         LlamaCppBackend._clear_device_placement_env(env)
         if gpu:
+            LlamaCppBackend._leave_out_old_cuda_cards(env, binary)
             self.device = _pick_device(binary, env)
+            keep_vulkan_kernels(env, binary)
             placement = ["-ngl", "-1", "--device", self.device]
         else:
             self.device = "cpu"

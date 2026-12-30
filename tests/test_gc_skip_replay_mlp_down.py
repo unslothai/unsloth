@@ -247,10 +247,38 @@ def test_forward_hook_turns_skip_off():
     _assert_bitwise(base, head)
 
 
-def test_lora_dropout_runs_down_projection():
-    model, inner = _model("llama", lora_dropout = 0.1)
-    _run(model, inner, _hf_checkpoint, _unsloth_checkpoint, skip = True)
-    assert fast_lora.MLP_DOWN_SKIP_STATS["skipped"] == 0
+@pytest.mark.skipif(
+    not hasattr(zoo_gc, "forward_hooks_read_output"),
+    reason = "this unsloth_zoo does not mark the hooks of offload_layers",
+)
+@pytest.mark.parametrize("arch", ["llama", "qwen3"])
+def test_offloaded_layers_skip_too(arch):
+    from unsloth_zoo.block_swap import _reads_no_output
+
+    model, inner = _model(arch)
+    handles = [
+        layer.register_forward_hook(_reads_no_output(lambda module, args, output: output))
+        for layer in inner.layers
+    ]
+    try:
+        base = _run(model, inner, _hf_checkpoint, _unsloth_checkpoint, skip = False)
+        head = _run(model, inner, _hf_checkpoint, _unsloth_checkpoint, skip = True)
+    finally:
+        for handle in handles:
+            handle.remove()
+    assert fast_lora.MLP_DOWN_SKIP_STATS["skipped"] == N_LAYERS
+    _assert_bitwise(base, head)
+
+
+@pytest.mark.parametrize("arch", ["llama", "qwen3"])
+def test_replay_keeps_lora_dropout_masks_but_skips_down_projection(arch):
+    model, inner = _model(arch, lora_dropout = 0.1)
+    base = _run(model, inner, _hf_checkpoint, _unsloth_checkpoint, skip = False)
+    rng = torch.get_rng_state()
+    head = _run(model, inner, _hf_checkpoint, _unsloth_checkpoint, skip = True)
+    assert fast_lora.MLP_DOWN_SKIP_STATS["skipped"] == N_LAYERS
+    assert torch.equal(rng, torch.get_rng_state())
+    _assert_bitwise(base, head)
 
 
 def test_no_skip_outside_a_replay():

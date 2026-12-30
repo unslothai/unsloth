@@ -6,6 +6,7 @@ hooks stay eager; static inputs shared since replays never overlap"""
 
 from __future__ import annotations
 
+import functools
 import os
 import threading
 import traceback
@@ -1744,6 +1745,67 @@ def compile_below_offload_hooks(transformer: Any, logger: Any = None) -> int:
             type(transformer).__name__,
         )
     return moved
+
+
+def keep_compiled_below_late_hooks(transformer: Any) -> int:
+    """For hooks put on after the compile: they run eagerly around the code each block already compiled."""
+    if not compile_below_hooks_enabled():
+        return 0
+    kept = 0
+    for block in repeated_blocks(transformer):
+        compiled = getattr(block, "_compiled_call_impl", None)
+        ref = getattr(_group_offload_hook(block), "fn_ref", None)
+        if compiled is None or ref is None or "forward" not in vars(block):
+            continue
+        own = ref.forward
+        below, call = _below_late_hook(block, compiled, own), _through_hooks(block, compiled)
+        ref.forward = below
+        block._compiled_call_impl = call
+        block._unsloth_late_hook = (below, call, own, compiled)
+        kept += 1
+    return kept
+
+
+def drop_late_hook_layers(transformer: Any) -> None:
+    """Once the hooks are off: a leftover layer would nest at the next hooking and tie a deep copy to this block."""
+    for block in repeated_blocks(transformer):
+        state = getattr(block, "_unsloth_late_hook", None)
+        if state is None:
+            continue
+        below, call, own, compiled = state
+        if vars(block).get("forward") is not below:
+            continue
+        if _is_original_forward(own, block):
+            del block.__dict__["forward"]
+        else:
+            block.__dict__["forward"] = own
+        if block._compiled_call_impl is call:  # None: a compile failed while the hooks were on
+            block._compiled_call_impl = compiled
+        del block._unsloth_late_hook
+
+
+def _below_late_hook(block: Any, compiled: Any, own: Any) -> Any:
+    stock = _is_original_forward(own, block)
+
+    def below(*args: Any, **kwargs: Any) -> Any:
+        # the compiled code guards on the forward it traced, so the hook's stays out of sight
+        hooked = block.__dict__.pop("forward")
+        if not stock:
+            block.__dict__["forward"] = own
+        try:
+            return compiled(*args, **kwargs)
+        finally:
+            block.__dict__["forward"] = hooked
+
+    return below
+
+
+def _through_hooks(block: Any, compiled: Any) -> Any:
+    @functools.wraps(compiled)
+    def call(*args: Any, **kwargs: Any) -> Any:
+        return block.forward(*args, **kwargs)
+
+    return call
 
 
 def compile_pipe_below_offload_hooks(pipe: Any, logger: Any = None) -> int:

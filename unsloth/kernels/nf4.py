@@ -419,7 +419,7 @@ def dequantize_nf4(
 
 
 def dequantize_nf4_planned(W, absmax, code2, absmax2, offset, code, blocksize, blocksize2, out):
-    """Dequantizes into out now; returns a function repeating it into a buffer like out, or None if unavailable."""
+    """Dequantizes into out now; returns a function repeating it into a buffer like out, or None."""
     return _launch(
         _nf4_dequant_kernel,
         W,

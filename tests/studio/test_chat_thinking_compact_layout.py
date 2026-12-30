@@ -39,5 +39,4 @@ def test_narrow_composer_collapses_thinking_to_the_bulb():
     assert "@apply size-8" in compact_rule
     assert ".unsloth-thinking-label" in compact_rule
     assert "display: none;" in compact_rule
-    # An empty chip keeps "Select model" readable.
     assert ".composer-model-chip-empty .unsloth-thinking-label" in compact_rule

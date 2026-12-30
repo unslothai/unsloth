@@ -33,8 +33,11 @@ export function newAttachmentId(): string {
 
 const AUDIO_ADD_TOAST_ID = "audio-attachment-limit";
 
-function refuseWithTranscript(reason: string, file: File): never {
-  const open = recordingTranscriptTarget();
+function refuseWithTranscript(
+  reason: string,
+  file: File,
+  open: ReturnType<typeof recordingTranscriptTarget>,
+): never {
   toast.error(reason, {
     id: AUDIO_ADD_TOAST_ID,
     ...(open && {
@@ -49,11 +52,18 @@ function refuseWithTranscript(reason: string, file: File): never {
 }
 
 export class AudioAttachmentAdapter implements AttachmentAdapter {
-  // No .webm/.mp4/.m4v: that would claim video.
+  private readonly getThreadId: () => string;
+
+  constructor(getThreadId: () => string) {
+    this.getThreadId = getThreadId;
+  }
+
+  // No .webm/.mp4/.m4v: those claim video.
   accept = AUDIO_ATTACHMENT_ACCEPT;
   private readonly attachmentSizes = new Map<string, number>();
 
   async add({ file }: { file: File }): Promise<PendingAttachment> {
+    const open = recordingTranscriptTarget(this.getThreadId());
     const state = useChatRuntimeStore.getState();
     const checkpoint = state.params.checkpoint;
     const activeModel = state.models.find((m) => m.id === checkpoint);
@@ -68,7 +78,7 @@ export class AudioAttachmentAdapter implements AttachmentAdapter {
       unavailableReason = `${label} cannot accept audio. Load an audio-input model before attaching audio files.`;
     }
     if (unavailableReason) {
-      refuseWithTranscript(unavailableReason, file);
+      refuseWithTranscript(unavailableReason, file, open);
     }
     if (state.pendingAudioBase64) {
       const stagedReason =
@@ -90,7 +100,7 @@ export class AudioAttachmentAdapter implements AttachmentAdapter {
       maxAudioFilesFor(modelLoaded ? activeModel : undefined),
     );
     if (addReason && addReason === getAudioSizeError(file.size)) {
-      refuseWithTranscript(addReason, file);
+      refuseWithTranscript(addReason, file, open);
     }
     if (addReason) {
       toast.error(addReason, { id: AUDIO_ADD_TOAST_ID });
@@ -103,7 +113,7 @@ export class AudioAttachmentAdapter implements AttachmentAdapter {
     const lengthReason = await getAudioLengthError(file);
     if (lengthReason) {
       this.attachmentSizes.delete(id);
-      refuseWithTranscript(lengthReason, file);
+      refuseWithTranscript(lengthReason, file, open);
     }
     return {
       id,

@@ -19,7 +19,7 @@ async function readTauriAppVersion(): Promise<string> {
   return getVersion();
 }
 
-// null means the desktop version is unreadable.
+// null: the desktop version is unreadable.
 export async function loadDesktopAppVersion(
   readVersion: VersionReader = readTauriAppVersion,
 ): Promise<string | null> {

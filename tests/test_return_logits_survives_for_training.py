@@ -119,6 +119,7 @@ def _fast_base_model():
         "_pipeline_keeps_replica": lambda model: False,
         "enable_fp8_lora_for_training": lambda model: [],
         "restore_fp8_lora_for_inference": lambda model, **kwargs: None,
+        "invalidate_lora_casts": lambda: None,
         "_decode_graphs": types.SimpleNamespace(release_for_training = lambda model: None),
         "demote_for_training": lambda model: (0, 0),
     }
@@ -224,6 +225,7 @@ def _fast_llama_for_training():
         enable_fp8_lora_for_training = lambda model: [],
         _decode_graphs = types.SimpleNamespace(release_for_training = lambda model: None),
         demote_for_training = lambda model: (0, 0),
+        _embeddings_or_none = lambda model, getter: None,
     )
     module = ast.fix_missing_locations(ast.Module(body = [fn], type_ignores = []))
     exec(compile(module, str(MODELS / "llama.py"), "exec"), namespace)

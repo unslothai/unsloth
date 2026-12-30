@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A process multiprocessing spawns from a test has the same bitsandbytes as the test: the package or the stand-in."""
+"""Spawns get the same bnb"""
 
 import multiprocessing
 

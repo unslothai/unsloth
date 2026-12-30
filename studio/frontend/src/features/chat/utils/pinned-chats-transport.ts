@@ -244,7 +244,7 @@ export function createPinnedChatsTransport(options: PinnedChatsTransportOptions)
           (error instanceof Error && ["AbortError", "TimeoutError"].includes(error.name)) ||
           (error instanceof ChatSettingsRequestError &&
             (error.status >= 500 || error.status === 429 || error.status === 408));
-        // A refused replay keeps the saved view, so a later unpin can compact the refused pin away.
+        // A refused replay keeps the saved view so a later unpin can compact that pin.
         if (state && (transient || error instanceof ReplayConflictError)) return state.pinnedIds;
         return fallback(error, epoch).pinnedIds;
       }

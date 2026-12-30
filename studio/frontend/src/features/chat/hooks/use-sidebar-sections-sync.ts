@@ -18,7 +18,14 @@ import {
 } from "@/lib/account-transition";
 import { isBackendDownForDesktopUpdate } from "@/lib/desktop-update-activity";
 import { createNavigationNonce } from "@/lib/navigation-nonce";
-import { applySidebarLayout, compactSidebarEdit, observeSidebarLayout, sidebarLayout, type SidebarLayout } from "../sidebar-layout";
+import {
+  applySidebarLayout,
+  compactSidebarEdit,
+  observeSidebarLayout,
+  SIDEBAR_SECTIONS_IMPORTED_EVENT,
+  sidebarLayout,
+  type SidebarLayout,
+} from "../sidebar-layout";
 import {
   reconcilePersistedSidebarOrganization,
   useSidebarOrganizationStore as store,
@@ -146,7 +153,7 @@ export function useSidebarSectionsSync(): void {
             store.setState({ syncedLayout: sent, pendingLayoutEdit: undefined });
             rememberSidebarSyncBaseline(sent);
           } else if (peerEditedAt === undefined && base === undefined) {
-            // The first GET predates this edit, so use the pre-edit view as the next base.
+            // The first GET predates this edit: base on the pre-edit view.
             store.setState({ syncedLayout: sent });
           }
           schedule();
@@ -181,6 +188,7 @@ export function useSidebarSectionsSync(): void {
     });
     const visible = () => { if (document.visibilityState === "visible") void refresh(); };
     const poll = window.setInterval(visible, SIDEBAR_POLL_INTERVAL_MS);
+    window.addEventListener(SIDEBAR_SECTIONS_IMPORTED_EVENT, visible);
     window.addEventListener("focus", visible);
     window.addEventListener("online", visible);
     window.addEventListener(AUTH_SESSION_STORED_EVENT, visible);
@@ -191,6 +199,7 @@ export function useSidebarSectionsSync(): void {
       request?.abort();
       unsubscribe();
       window.clearInterval(poll);
+      window.removeEventListener(SIDEBAR_SECTIONS_IMPORTED_EVENT, visible);
       window.removeEventListener("focus", visible);
       window.removeEventListener("online", visible);
       window.removeEventListener(AUTH_SESSION_STORED_EVENT, visible);

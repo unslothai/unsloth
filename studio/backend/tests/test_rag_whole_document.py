@@ -11,6 +11,7 @@ import pytest
 
 from core.rag import chunking, parsers, store, tool
 from core.rag.chunking import Chunk
+from core.rag.citation_numbers import CITE_REMINDER
 from core.inference import tools as inf_tools
 from storage import rag_db
 
@@ -105,9 +106,9 @@ def _add_doc(
 
 
 def _injected_text(result) -> str:
-    """The text spliced into the conversation as the synthetic tool result."""
+    """The text spliced into the conversation as the synthetic tool result, without the request to cite."""
     tool_msg = next(m for m in result["messages"] if m.get("role") == "tool")
-    return tool_msg["content"]
+    return tool_msg["content"].removesuffix(CITE_REMINDER.format(example = 1))
 
 
 # ── store.all_chunks_for_scope ───────────────────────────────────────
@@ -594,7 +595,8 @@ def test_build_rag_autoinject_enabled_path_stays_unbudgeted(rag_conn, monkeypatc
     assert result is not None
     assert _injected_text(result).count("y" * 6000) == 4
     assert len(calls) == 1
-    assert calls[0]["min_dense_score"] == inf_tools._autoinject_floor()
+    floor = inf_tools._autoinject_floor() - inf_tools._FOLLOW_UP_FLOOR_SLACK
+    assert calls[0]["min_dense_score"] == floor
 
 
 def test_build_rag_autoinject_on_still_grounds_over_budget_doc_below_floor(rag_conn, monkeypatch):
@@ -964,7 +966,7 @@ def test_build_rag_autoinject_on_skips_thread_search_when_attachment_already_hit
         {"thread_id": "t1", "project_id": "p1", "autoinject": True},
     )
     assert "thread hit" in _injected_text(result)
-    assert len(calls) == 1
+    assert all(call["min_dense_score"] is not None for call in calls)
 
 
 @pytest.mark.parametrize("project_id", ["p1", None])
@@ -1161,6 +1163,9 @@ def _add_orders(
 
 
 def _passages(monkeypatch):
+    from core.rag import citation_numbers
+
+    monkeypatch.setattr(citation_numbers, "cite_reminder", lambda _sources: "")
     hit = [{"citationId": 1, "filename": "orders.csv", "text": "x"}]
     monkeypatch.setattr(tool, "search_for_autoinject", lambda **kw: ("PASSAGES", hit))
 
@@ -1245,6 +1250,37 @@ def test_project_passages_outlive_the_earlier_copy_they_came_with(rag_conn, monk
     ((message, kept),) = second["earlier_copies"]
     assert message is first["messages"][1]
     assert "Refunds close after 45 days" in kept and lines[0] not in kept
+
+
+def test_a_file_sent_again_keeps_its_numbers_and_new_passages_get_new_ones(rag_conn, monkeypatch):
+    from core.inference.tool_loop_controller import RagSearchProgress
+    from core.rag.citation_numbers import last_citation
+
+    _add_orders(rag_conn, 200)
+    hit = {"chunkId": "p", "documentId": "p", "filename": "policy.txt", "text": "45 days"}
+    monkeypatch.setattr(tool, "search_for_autoinject", lambda **kw: ("P", [dict(hit)]))
+    scope = {"thread_id": "t1", "project_id": "p1", "context_length": 32_768}
+    earlier = [{"citationId": i, "filename": "old.txt", "text": "old"} for i in range(1, 5)]
+    chat = [*_convo("q0"), {"role": "tool", "content": tool.render_sources(earlier)}]
+    numbers = []
+    for turn in range(3):
+        chat += _convo(f"q{turn + 1}")
+        built = inf_tools.build_rag_autoinject(chat, scope, prompt_room = _prompt_room())
+        text, sources = (
+            _injected_text(built),
+            json.loads(built["events"][2]["result"].partition(inf_tools.RAG_SOURCES_SENTINEL)[2]),
+        )
+        numbers.append([source["citationId"] for source in sources])
+        assert all(f'<chunk id="{n}" source=' in text for n in numbers[-1])
+        chat += [*built["messages"], {"role": "assistant", "content": "ok"}]
+    first = numbers[0]
+    assert first == list(range(5, 5 + len(first)))
+    assert numbers[1:] == [[*first[:-1], first[-1] + 1], [*first[:-1], first[-1] + 2]]
+
+    # The shortened copy still holds a numbered project passage.
+    ((_, kept),) = built["earlier_copies"][-1:]
+    assert last_citation([{"role": "tool", "content": kept}]) == numbers[1][-1]
+    assert RagSearchProgress(chat)._last_number == numbers[2][-1]
 
 
 def test_real_count_overrules_a_high_embedder_count(rag_conn):

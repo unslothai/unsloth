@@ -1,13 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO and generate() on tensor parallel x native FSDP2 (gloo CPU ranks) against one process: greedy answers,
-losses, the first step's gradients and the trained adapter."""
-
 import pytest
 import torch
 
-from tests.test_cp_tp_rl_gloo import _close, _run
+from tests._cp_tp_rl_runs import close as _close
+from tests._cp_tp_rl_runs import run_worker as _run
 
 pytestmark = pytest.mark.timeout(900)
 

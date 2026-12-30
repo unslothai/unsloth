@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# The container later runs a LOG_DIR script as root.
+# The container runs a LOG_DIR script as root.
 set -u
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
 STUB="$(mktemp -d)"; trap 'rm -rf "${STUB:?}"' EXIT

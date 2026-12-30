@@ -136,3 +136,34 @@ def test_clearing_tokens_forgets_the_endpoint(tmp_path, monkeypatch):
         return auth.context.oauth_metadata
 
     assert asyncio.run(loaded()) is None
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_a_token_is_only_renewed_where_it_came_from(tmp_path, monkeypatch, moved):
+    """fastmcp>=4.2.12 saves the token endpoint with the token; the saved metadata may name another server."""
+    _studio(tmp_path, monkeypatch)
+
+    async def next_connection():
+        auth = mcp_client._oauth(URL)
+        if not hasattr(auth.context, "token_client_id"):
+            pytest.skip("this fastmcp does not save where a token came from")
+        store = mcp_client._oauth_store()
+        raw = await store.get(key = auth.mcp_url, collection = mcp_client._OAUTH_METADATA_COLLECTION)
+        if moved:
+            raw["token_endpoint"] = "https://elsewhere.example.com/token"
+            await store.put(
+                key = auth.mcp_url, value = raw, collection = mcp_client._OAUTH_METADATA_COLLECTION
+            )
+        adapter = auth.token_storage_adapter
+        key = adapter._get_token_cache_key()
+        token = await adapter._storage_oauth_token.get(key = key)
+        await adapter._storage_oauth_token.put(
+            key = key, value = token.model_copy(update = {"token_endpoint": TOKEN_ENDPOINT})
+        )
+        await auth._initialize()
+        return auth.context
+
+    asyncio.run(_sign_in())
+    context = asyncio.run(next_connection())
+    assert context.can_refresh_token() is not moved
+    assert (context.oauth_metadata is None) is moved

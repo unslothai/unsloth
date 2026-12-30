@@ -520,6 +520,7 @@ def test_the_copy_and_its_prompt_cache_share_one_ram_reading(
     _copy_kept_within(backend, cmd, _rocm_cache_env, avail_mib)
 
 
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_an_unread_ram_budget_keeps_the_planned_prompt_cache(
     tmp_path, _rocm_cache_env, monkeypatch
 ):
@@ -715,6 +716,9 @@ def _stub_windows_commit(
     monkeypatch.setattr(lc, "_windows_host_commit_headroom_mib", lambda: commit_mib)
     monkeypatch.setattr(lc, "_windows_pagefile_state", lambda: None)
     monkeypatch.setattr(LlamaCppBackend, "_windows_launch_commit_bytes", launch_commit)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_spare_page_file_drive", lambda self, cmd, *a, **k: (cmd, [])
+    )
     return priced_argv
 
 

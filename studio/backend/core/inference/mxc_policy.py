@@ -240,7 +240,6 @@ def _runtime_read_roots(executable: str, extra: list[str] = ()) -> list[str]:
     for root in roots:
         if not root:
             continue
-        # sys.prefix is also site.getsitepackages()[0] on Windows.
         if root in seen:
             continue
         seen.add(root)
@@ -297,7 +296,6 @@ def _model_read_roots(workdir: str, granted: list[str]) -> list[str]:
 
 
 def _approved_grant_problem(folder: str) -> str | None:
-    """MXC grants are inherited folder grants."""
     from storage.studio_db import is_denied_system_path
 
     if is_denied_system_path(folder):
@@ -366,7 +364,7 @@ def host_spawn_args(argv):
     try:
         return cmd_command_line(_system_cmd(), argv[-1])
     except MxcPolicyError:
-        return argv  # a multi-line or oversized command keeps argv on the host
+        return argv
 
 
 def _system_cmd() -> str:

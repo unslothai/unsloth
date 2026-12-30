@@ -30,8 +30,16 @@ export function linkedFolderDocumentsSummary(
   name: string,
   total: number,
   indexing: number,
+  uploaded = false,
 ): { label: string; title: string } {
   const files = (n: number) => `${n} file${n === 1 ? "" : "s"}`;
+  if (uploaded) {
+    const label =
+      indexing > 0
+        ? `${total - indexing} ready · ${indexing} indexing`
+        : files(total);
+    return { label, title: `${name}: ${label}, uploaded as a folder` };
+  }
   if (indexing <= 0) {
     return {
       label: files(total),
@@ -58,3 +66,15 @@ export function embeddedSummary(kb: { indexedCount?: number; indexingCount?: num
   const total = kb.indexedCount + indexing;
   return ` · ${kb.indexedCount} of ${total} embedded (${Math.floor((kb.indexedCount * 100) / total)}%)`;
 }
+
+export function unreadPagesNote(pages: readonly number[]): string {
+  if (pages.length === 1) return `Page ${pages[0]} is only a picture and was not read`;
+  const which =
+    pages.length > 4
+      ? `${pages.length} pages`
+      : `Pages ${pages.slice(0, -1).join(", ")} and ${pages.at(-1)}`;
+  return `${which} are only pictures and were not read`;
+}
+
+export const UNREAD_PAGES_HELP =
+  "Load a model that can see images in Chat, or install Tesseract OCR, then read the file again.";

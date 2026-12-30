@@ -136,6 +136,79 @@ def test_the_mlx_worker_resolves_a_studio_dataset_name_before_the_saved_probe(
     ]
 
 
+@pytest.mark.parametrize("with_validation", [False, True])
+def test_eval_saved_dict_uses_validation_then_test(trainer, tmp_path, with_validation):
+    from datasets import Dataset, DatasetDict
+
+    saved = tmp_path / "saved"
+    data = DatasetDict(train = Dataset.from_list(_ROWS), test = Dataset.from_list(_ROWS[:1]))
+    if with_validation:
+        data["validation"] = Dataset.from_list(_ROWS[:2])
+    data.save_to_disk(str(saved))
+
+    train, held = trainer.load_and_format_dataset(
+        None, local_datasets = [str(saved)], local_eval_datasets = [str(saved)], eval_steps = 0.5
+    )
+
+    assert len(train["dataset"]) == 3
+    assert len(held) == (2 if with_validation else 1)
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        ("train", "valid"),
+        ("train", "val"),
+        ("train", "dev"),
+        ("train", "eval"),
+        ("test", "train", "val"),
+        ("train_sft", "test_sft"),
+        ("train", "retrieval"),
+        ("train",),
+        ("only",),
+    ],
+)
+def test_eval_split_names_match_a_folder_of_data_files(tmp_path, names):
+    from datasets import Dataset, DatasetDict
+    from utils.datasets.saved import load_saved_dataset
+    from utils.paths import EVAL_SPLITS, dataset_files_in_dir
+
+    saved, files = tmp_path / "saved", tmp_path / "files"
+    files.mkdir()
+    DatasetDict({name: Dataset.from_list([{"text": name}]) for name in names}).save_to_disk(
+        str(saved)
+    )
+    for name in names:
+        (files / f"{name}.jsonl").write_text(json.dumps({"text": name}))
+
+    picked = [path.stem for path in dataset_files_in_dir(files, EVAL_SPLITS)]
+    expected = picked[0] if len(picked) == 1 else "train"
+    assert load_saved_dataset(saved, EVAL_SPLITS)["text"] == [expected]
+    assert load_saved_dataset(saved)["text"] == ["train" if "train" in names else names[0]]
+
+
+def test_the_mlx_worker_evaluates_on_the_held_out_split(tmp_path):
+    import ast
+    import inspect
+
+    from core.training import worker
+    from datasets import Dataset, DatasetDict
+    from utils.paths import EVAL_SPLITS
+
+    # The function around _load_local only runs on Apple Silicon.
+    tree = ast.parse(inspect.getsource(worker._run_mlx_training))
+    load_local = next(n for n in ast.walk(tree) if getattr(n, "name", None) == "_load_local")
+    namespace = dict(vars(worker))
+    exec(compile(ast.Module([load_local], []), "<mlx>", "exec"), namespace)
+
+    saved = str(tmp_path / "saved")
+    DatasetDict(train = Dataset.from_list(_ROWS), val = Dataset.from_list(_ROWS[:1])).save_to_disk(
+        saved
+    )
+    assert len(namespace["_load_local"]([saved])) == 3
+    assert len(namespace["_load_local"]([saved], EVAL_SPLITS)) == 1
+
+
 def test_a_saved_to_disk_eval_folder_loads_as_saved(trainer, tmp_path):
     from datasets import Dataset
 

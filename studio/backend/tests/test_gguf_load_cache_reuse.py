@@ -1055,6 +1055,40 @@ class TestLoadHubDownloadExclusion:
 
         assert result is response
 
+    @pytest.mark.parametrize("budget, replayed", [(64, None), (32, 32)])
+    def test_a_reload_after_idling_keeps_a_budget_changed_in_place(self, budget, replayed):
+        from models.inference import LoadRequest
+
+        route = _load_route_module(
+            "inference_route_module_for_changed_budget_test",
+            "routes/inference.py",
+        )
+        response = object()
+
+        def adopt(intent):
+            backend._requested_reasoning_budget = intent.reasoning_budget
+            return True
+
+        backend = SimpleNamespace(
+            is_loaded = True,
+            model_identifier = REPO,
+            adopt_load_intent_if_matched = adopt,
+            _requested_reasoning_budget = 64,
+            _audio_probed = True,
+            holds_no_vram = False,
+            replay_launch = {"llama_extra_args": ["--top-k", "20"]},
+        )
+        intent = GgufLoadIntent(model_identifier = REPO, reasoning_budget = budget)
+        with (
+            _reuse_route(route, backend, response),
+            patch.object(route, "_active_gguf_intent", return_value = intent),
+        ):
+            request = LoadRequest(model_path = REPO, gguf_variant = VARIANT, reasoning_budget = budget)
+            assert _run_route_load(route, request) is response
+
+        assert backend.replay_launch.get("reasoning_budget") == replayed
+        assert backend.replay_launch["llama_extra_args"] == ["--top-k", "20"]
+
     def test_post_config_reuse_preserves_resolved_display_name(self):
         from models.inference import LoadRequest
 
@@ -1179,6 +1213,7 @@ class TestLoadHubDownloadExclusion:
             "npu_power_mode",
             "npu_prefill_chunk_len",
             "npu_img_pre_resize",
+            "vision_needs_gpu",
             "speaks",
             "chat_audio",
             "mlx_kv_quant",
@@ -1210,6 +1245,7 @@ class TestLoadHubDownloadExclusion:
             "audio_family",
             "audio_options",
             "audio_workflows",
+            "audio_tools",
             "audio_reference_text",
             "audio_required_inputs",
             "audio_request_inputs",

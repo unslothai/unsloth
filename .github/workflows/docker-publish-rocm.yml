@@ -38,9 +38,11 @@ on:
         default: ''
 
 env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
   REGISTRY: docker.io
   IMAGE_NAME: unsloth/unsloth-rocm
-  # The org name: Docker Hub authenticates an org access token as the organization.
+  # The org name: Docker Hub authenticates org access tokens as the org.
   REGISTRY_USERNAME: unsloth
   DEFAULT_ROCM_VERSION: '7.2.4'
   DEFAULT_TORCH_INDEX_URL: 'https://download.pytorch.org/whl/rocm7.2'
@@ -52,7 +54,7 @@ concurrency:
   group: docker-publish-rocm-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.run_id || '' }}
   cancel-in-progress: false
 
-# Pushes use Docker Hub registry creds, not GITHUB_TOKEN, so read is enough.
+# Pushes use Docker Hub creds, not GITHUB_TOKEN, so read suffices.
 permissions:
   contents: read
 
@@ -85,13 +87,18 @@ jobs:
           if printf '%s' "$REF" | grep -Eq '^[0-9a-f]{40}$'; then
               SHA="$REF"
           else
-              # Prefer the peeled ^{} line: an annotated tag's own sha is not a commit.
-              if ! LS_OUT="$(git ls-remote https://github.com/unslothai/unsloth "$REF" "${REF}^{}")"; then
+              # Full names: ls-remote matches by suffix, so "v1" also lists refs/heads/release/v1.
+              TAG="refs/tags/$REF" HEAD="refs/heads/$REF"
+              case "$REF" in refs/*) TAG="$REF" HEAD="$REF" ;; esac
+              if ! LS_OUT="$(git ls-remote https://github.com/unslothai/unsloth "$TAG" "${TAG}^{}" "$HEAD")"; then
                   echo "::error::unslothai/unsloth unreachable; cannot freeze ref '${REF}' to a sha"
                   exit 1
               fi
-              SHA="$(printf '%s\n' "$LS_OUT" | awk 'NR==1{s=$1; r=$2} $2==r"^{}"{s=$1} END{print s}')"
-              [ -n "$SHA" ] || SHA="$REF"
+              SHA="$(printf '%s\n' "$LS_OUT" | awk -v t="$TAG" -v h="$HEAD" '{s[$2]=$1} END{p=t "^{}"; print s[p] ? s[p] : s[t] ? s[t] : s[h]}')"
+              if [ -z "$SHA" ]; then
+                  echo "::error::unslothai/unsloth has no tag or branch named '${REF}'; give a tag, a branch or a full 40-character sha"
+                  exit 1
+              fi
           fi
           echo "ref=${SHA}" >> "$GITHUB_OUTPUT"
           echo "unsloth ref: ${SHA}"
@@ -121,12 +128,17 @@ jobs:
           if printf '%s' "$REF" | grep -Eq '^[0-9a-f]{40}$'; then
               SHA="$REF"
           else
-              if ! LS_OUT="$(git ls-remote https://github.com/unslothai/unsloth-zoo "$REF" "${REF}^{}")"; then
+              TAG="refs/tags/$REF" HEAD="refs/heads/$REF"
+              case "$REF" in refs/*) TAG="$REF" HEAD="$REF" ;; esac
+              if ! LS_OUT="$(git ls-remote https://github.com/unslothai/unsloth-zoo "$TAG" "${TAG}^{}" "$HEAD")"; then
                   echo "::error::unslothai/unsloth-zoo unreachable; cannot freeze ref '${REF}' to a sha"
                   exit 1
               fi
-              SHA="$(printf '%s\n' "$LS_OUT" | awk 'NR==1{s=$1; r=$2} $2==r"^{}"{s=$1} END{print s}')"
-              [ -n "$SHA" ] || SHA="$REF"
+              SHA="$(printf '%s\n' "$LS_OUT" | awk -v t="$TAG" -v h="$HEAD" '{s[$2]=$1} END{p=t "^{}"; print s[p] ? s[p] : s[t] ? s[t] : s[h]}')"
+              if [ -z "$SHA" ]; then
+                  echo "::error::unslothai/unsloth-zoo has no tag or branch named '${REF}'; give a tag, a branch or a full 40-character sha"
+                  exit 1
+              fi
           fi
           echo "ref=${SHA}" >> "$GITHUB_OUTPUT"
           echo "unsloth-zoo ref: ${SHA}"
@@ -141,12 +153,17 @@ jobs:
           if printf '%s' "$REF" | grep -Eq '^[0-9a-f]{40}$'; then
               SHA="$REF"
           else
-              if ! LS_OUT="$(git ls-remote https://github.com/unslothai/notebooks "$REF" "${REF}^{}")"; then
+              TAG="refs/tags/$REF" HEAD="refs/heads/$REF"
+              case "$REF" in refs/*) TAG="$REF" HEAD="$REF" ;; esac
+              if ! LS_OUT="$(git ls-remote https://github.com/unslothai/notebooks "$TAG" "${TAG}^{}" "$HEAD")"; then
                   echo "::error::unslothai/notebooks unreachable; cannot freeze ref '${REF}' to a sha"
                   exit 1
               fi
-              SHA="$(printf '%s\n' "$LS_OUT" | awk 'NR==1{s=$1; r=$2} $2==r"^{}"{s=$1} END{print s}')"
-              [ -n "$SHA" ] || SHA="$REF"
+              SHA="$(printf '%s\n' "$LS_OUT" | awk -v t="$TAG" -v h="$HEAD" '{s[$2]=$1} END{p=t "^{}"; print s[p] ? s[p] : s[t] ? s[t] : s[h]}')"
+              if [ -z "$SHA" ]; then
+                  echo "::error::unslothai/notebooks has no tag or branch named '${REF}'; give a tag, a branch or a full 40-character sha"
+                  exit 1
+              fi
           fi
           echo "commit=${SHA}" >> "$GITHUB_OUTPUT"
           echo "notebooks commit: ${SHA}"
@@ -461,9 +478,8 @@ jobs:
               docker buildx imagetools inspect "$tag"
           done
 
-  # Syncs docker/DOCKERHUB-ROCM.md to Hub via the namespace-scoped route; the legacy one 403s org tokens.
+  # Syncs docker/DOCKERHUB-ROCM.md by the namespace-scoped route; the legacy one 403s org tokens.
   hub-readme:
-    # prepare is listed because the `if` reads its outputs.
     needs: [prepare, tag, tag-studio]
     if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && needs.prepare.outputs.stable == 'true' }}
     runs-on: ubuntu-latest

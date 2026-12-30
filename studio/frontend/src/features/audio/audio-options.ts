@@ -1,11 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// No app imports, so node tests load this.
+/** What a model can call its ready-made voice, the name that Studio shows first. */
+export const VOICE_OPTION_NAMES = ["voice", "voice_id", "speaker"] as const;
 
 export type AudioOptionType = "bool" | "int" | "float" | "string" | "enum";
 export type AudioOptionValue = boolean | number | string;
 export type AudioOptionValues = Record<string, AudioOptionValue>;
+
+export interface AudioVoiceFacts {
+  id: string;
+  name: string;
+  gender?: string | null;
+  language?: string | null;
+}
 
 export interface AudioOptionSpec {
   name: string;
@@ -15,6 +23,7 @@ export interface AudioOptionSpec {
   min?: number | null;
   max?: number | null;
   values?: readonly string[] | null;
+  voices?: readonly AudioVoiceFacts[] | null;
   required?: boolean | null;
 }
 
@@ -28,6 +37,11 @@ const OPTION_TYPES: ReadonlySet<string> = new Set([
 
 const finite = (value: unknown): number | null =>
   typeof value === "number" && Number.isFinite(value) ? value : null;
+
+const isVoiceFacts = (value: unknown): value is AudioVoiceFacts => {
+  const { id, name } = (value ?? {}) as Partial<AudioVoiceFacts>;
+  return typeof id === "string" && typeof name === "string" && name !== "";
+};
 
 export function parseAudioOptions(raw: unknown): AudioOptionSpec[] {
   if (!Array.isArray(raw)) return [];
@@ -53,6 +67,7 @@ export function parseAudioOptions(raw: unknown): AudioOptionSpec[] {
       values,
       required: item.required === true,
     };
+    if (Array.isArray(item.voices)) spec.voices = item.voices.filter(isVoiceFacts);
     spec.default = coerceAudioOptionValue(spec, item.default) ?? null;
     specs.push(spec);
   }
@@ -75,7 +90,39 @@ export function audioOptionSpecsFor(
   );
 }
 
-/** Without a default a slider would rest at the minimum and look set. */
+const EVERYDAY_OPTIONS: ReadonlySet<string> = new Set([
+  "speed",
+  "speaking_rate",
+  "variation",
+  "emotion",
+  "exaggeration",
+  "bpm",
+  "keyscale",
+  "timesignature",
+  "duration",
+  "duration_sec",
+  "temperature",
+  "num_inference_steps",
+  "guidance_scale",
+  "negative_prompt",
+  "seed",
+]);
+
+export function splitAudioOptions(specs: readonly AudioOptionSpec[]): {
+  everyday: AudioOptionSpec[];
+  advanced: AudioOptionSpec[];
+} {
+  const first = (spec: AudioOptionSpec) =>
+    spec.required === true ||
+    EVERYDAY_OPTIONS.has(spec.name.split(".").pop() ?? spec.name);
+  if (!specs.some(first)) return { everyday: [...specs], advanced: [] };
+  return {
+    everyday: specs.filter(first),
+    advanced: specs.filter((spec) => !first(spec)),
+  };
+}
+
+/** Without a default a slider rests at the minimum and looks set, so such an option gets a number box. */
 export function audioOptionUsesSlider(spec: AudioOptionSpec): boolean {
   return (
     (spec.type === "int" || spec.type === "float") &&
@@ -145,8 +192,15 @@ export function missingRequiredAudioOptions(
   });
 }
 
+const SAID_SIMPLY: Record<string, string> = {
+  num_inference_steps: "Steps",
+  guidance_scale: "Guidance",
+  negative_prompt: "Keep out",
+};
+
 export function audioOptionLabel(name: string): string {
   const leaf = name.split(".").pop() ?? name;
+  if (SAID_SIMPLY[leaf]) return SAID_SIMPLY[leaf];
   const words = leaf.replace(/[_-]+/g, " ").trim();
   return words ? words[0].toUpperCase() + words.slice(1) : name;
 }
@@ -177,6 +231,22 @@ const KOKORO_LANGUAGES: Record<string, string> = {
   z: "Mandarin Chinese",
 };
 
+const POCKET_WOMEN = new Set(
+  "alba anna azelma caro_davy cosette eponine estelle eve fantine jane lola mary vera".split(" "),
+);
+const POCKET_MEN = new Set(
+  "bill_boerst charles george giovanni javert jean juergen marius michael paul peter_yearsley rafael stuart_bell".split(
+    " ",
+  ),
+);
+
+const MING_VOICES: Record<string, string> = {
+  Emma: "female",
+  Charlotte: "female",
+  James: "male",
+  George: "male",
+};
+
 function titleWords(text: string): string {
   return text
     .split(/[_\s-]+/)
@@ -193,7 +263,26 @@ export function audioVoiceLabel(voice: string, family?: string | null): string {
       return `${titleWords(match[3])} (${language}, ${match[2] === "f" ? "female" : "male"})`;
     }
   }
-  return /^[a-z0-9]+(?:[_-][a-z0-9]+)*$/.test(voice) ? titleWords(voice) : voice;
+  if (family === "ming3_tts") {
+    const [from, who] = voice.split("_");
+    if (who && MING_VOICES[who])
+      return `${who} (${from === "UK" ? "British" : "American"}, ${MING_VOICES[who]})`;
+  }
+  const name = /^[a-z0-9]+(?:[_-][a-z0-9]+)*$/.test(voice) ? titleWords(voice) : voice;
+  if (family === "pocket_tts" && (POCKET_WOMEN.has(voice) || POCKET_MEN.has(voice)))
+    return `${name} (${POCKET_WOMEN.has(voice) ? "female" : "male"})`;
+  return name;
+}
+
+export function optionVoiceLabel(
+  spec: AudioOptionSpec | undefined,
+  voice: string,
+  family?: string | null,
+): string {
+  const facts = spec?.voices?.find(({ id }) => id === voice);
+  if (!facts) return audioVoiceLabel(voice, family);
+  const about = [facts.language, facts.gender].filter(Boolean).join(", ");
+  return about ? `${facts.name} (${about})` : facts.name;
 }
 
 export function audioOptionFloatStep(min: number, max: number): number {
@@ -224,7 +313,7 @@ function readAll(): StoredAudioOptions {
   }
 }
 
-/** Saved values are unvalidated and the schema can change, so read them via the helpers above. */
+/** Saved values are unvalidated, schema can change; read via helpers above. */
 export function readAudioOptionValues(modelId: string | null | undefined): AudioOptionValues {
   if (!modelId?.trim()) return {};
   const entry = readAll()[storageKey(modelId)];

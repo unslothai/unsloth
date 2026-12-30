@@ -79,7 +79,7 @@ def test_a_swap_needing_more_than_the_early_warm_up_compiles_the_rest(monkeypatc
     )
     assert (
         gemm._prewarm_probes(0, object(), True, None) == 7
-    )  # rotated Linears: rotq kernels still to compile
+    )  # rotated Linears: rotq kernels uncompiled
     assert [c[1] for c in calls] == [False, True]
 
 
@@ -113,7 +113,7 @@ def _rdna(monkeypatch, gate = None):
 
 
 def test_rocm_runs_the_rdna_parity_probe_early_on_its_own_thread(monkeypatch):
-    # The RDNA parity probe (cold Triton compiles) runs beside the reads, joined before timing.
+    # RDNA parity probe (cold Triton compiles) runs beside reads, joined before timing.
     calls = _record(monkeypatch)
     gate = threading.Event()
     seen = _rdna(monkeypatch, gate)
@@ -149,7 +149,7 @@ def test_rocm_first_start_builds_the_attention_check_beside_the_parity_probe(mon
         built.append((index, heads, head_dim, threading.current_thread().name))
         gate.set()
 
-    seen = _rdna(monkeypatch, gate)  # the parity probe waits for the build: both must run at once
+    seen = _rdna(monkeypatch, gate)  # parity probe waits for the build: both must run at once
     monkeypatch.setattr(attention, "prebuild_check_kernels", prebuild)
     monkeypatch.setattr(rdna, "first_start", lambda device: True)
     assert gemm.start_early_probe_prewarm(0, rotated = True, producer = False, attention = (32, 128))
@@ -165,7 +165,7 @@ def test_rocm_first_start_builds_the_attention_check_beside_the_parity_probe(mon
 
 
 def test_no_thread_uses_the_card_before_the_bitsandbytes_library_is_loaded(monkeypatch, tmp_path):
-    """Loaded beside the first launches, bitsandbytes' library and those launches waited for each other for good."""
+    """bitsandbytes' library, loaded beside the first launches, deadlocked with them."""
     import core.inference.diffusion_int8_attention as attention
     import core.inference.diffusion_native_w8a8_rdna as rdna
 
@@ -180,7 +180,7 @@ def test_no_thread_uses_the_card_before_the_bitsandbytes_library_is_loaded(monke
     monkeypatch.syspath_prepend(str(tmp_path))
     for name in [n for n in sys.modules if n.split(".")[0] == "bitsandbytes"]:
         monkeypatch.delitem(sys.modules, name)
-    # Windows: Unsloth's stand-in answers for bitsandbytes before any folder is searched.
+    # Windows: Unsloth's bitsandbytes stand-in answers before any folder search.
     finders = [f for f in sys.meta_path if not getattr(f, "_unsloth_bnb_shim", False)]
     monkeypatch.setattr(sys, "meta_path", finders)
     _rdna(monkeypatch)
@@ -293,7 +293,7 @@ def test_the_attention_shapes_match_the_models(monkeypatch):
 
 
 def test_a_card_with_saved_verdicts_compiles_nothing_early(monkeypatch):
-    # A saved verdict file, not the (too early) pending checks, decides on a returning card.
+    # On a returning card a saved verdict file decides, not (too early) pending checks.
     calls = _record(monkeypatch)
     monkeypatch.setattr(cq, "verdict_file_present", lambda: True)
     assert not gemm.start_early_probe_prewarm(0, rotated = True, producer = True)

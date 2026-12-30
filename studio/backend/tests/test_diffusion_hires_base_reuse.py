@@ -233,6 +233,33 @@ def test_an_embedding_file_change_or_another_account_renders_the_base_again(monk
     assert _run(b, gen, params, _kw())["hires"]["base_reused"] and len(calls) == 4
 
 
+def test_a_replaced_lora_file_renders_the_base_again(monkeypatch, tmp_path):
+    from core.inference.diffusion_lora import file_stamp
+
+    monkeypatch.delenv("UNSLOTH_HIRES_BASE_CACHE", raising = False)
+    on, off = tmp_path / "style.safetensors", tmp_path / "off.safetensors"
+    on.write_bytes(b"v1")
+    off.write_bytes(b"v1")
+    calls = []
+    draw = _generate(calls)
+    b = _Backend()
+    b._state.pipe = types.SimpleNamespace()
+
+    def gen(backend, **kw):
+        b._state.pipe._unsloth_loras = (("style", str(on), 1.0), ("off", str(off), 0.0))
+        b._state.pipe._unsloth_lora_file_sigs = {str(p): file_stamp(p) for p in (on, off)}
+        return draw(backend, **kw)
+
+    params = hires.HiresParams(denoise = 0.4, steps = 3, upscaler = "lanczos")
+    kw = _kw(loras = [("style", 1.0)])
+    _run(b, gen, params, kw)
+    off.write_bytes(b"version2")
+    assert _run(b, gen, params, kw)["hires"]["base_reused"] and len(calls) == 1
+    on.write_bytes(b"version2")
+    assert not _run(b, gen, params, kw)["hires"]["base_reused"] and len(calls) == 2
+    assert _run(b, gen, params, kw)["hires"]["base_reused"] and len(calls) == 2
+
+
 def test_a_base_cache_hit_still_honours_the_queued_checkpoint_pin(monkeypatch):
     from core.inference.diffusion_families import DiffusionModelReplacedError, pin_checkpoint
 

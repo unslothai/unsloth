@@ -40,6 +40,8 @@ export interface ChatPreferencesState {
   setFollowUpBehavior: (value: ComposerFollowUpBehavior) => void;
   confirmDeleteChats: boolean;
   setConfirmDeleteChats: (value: boolean) => void;
+  confirmDeleteMessages: boolean;
+  setConfirmDeleteMessages: (value: boolean) => void;
   alwaysDeleteChatFiles: boolean;
   setAlwaysDeleteChatFiles: (value: boolean) => void;
   showResponseModel: boolean;
@@ -70,7 +72,7 @@ export interface ChatPreferencesState {
   setNotifyWhenReplyFinishes: (value: boolean) => void;
   filesPanelCollapsed: boolean;
   setFilesPanelCollapsed: (value: boolean) => void;
-  /** New chat composer height, 0 (top) to 100 (docked at the bottom). */
+  /** New chat composer height, 0 (top) to 100 (bottom). */
   newChatComposerPosition: number;
   setNewChatComposerPosition: (value: number) => void;
   showTurnNavigation: boolean;
@@ -118,6 +120,9 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
       confirmDeleteChats: true,
       setConfirmDeleteChats: (confirmDeleteChats) =>
         set({ confirmDeleteChats }),
+      confirmDeleteMessages: true,
+      setConfirmDeleteMessages: (confirmDeleteMessages) =>
+        set({ confirmDeleteMessages }),
       alwaysDeleteChatFiles: false,
       setAlwaysDeleteChatFiles: (alwaysDeleteChatFiles) =>
         set({ alwaysDeleteChatFiles }),
@@ -190,6 +195,7 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
           ...normalizeComposerPreferences(saved),
           shareComposerDraft: saved?.shareComposerDraft === true,
           confirmDeleteChats: saved?.confirmDeleteChats ?? true,
+          confirmDeleteMessages: saved?.confirmDeleteMessages ?? true,
           alwaysDeleteChatFiles: saved?.alwaysDeleteChatFiles ?? false,
           showResponseModel: saved?.showResponseModel ?? false,
           showLinkPreviews: saved?.showLinkPreviews !== false,

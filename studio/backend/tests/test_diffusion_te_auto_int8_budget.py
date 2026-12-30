@@ -81,7 +81,7 @@ def test_auto_fp8_pick_is_unchanged(cuda_env):
         fam, te_quant_mode = mode, target = cuda_env, base = fam.base_repo
     )
     assert explicit == tpq.TE_PREQUANT_BUDGET_SCALE
-    # Only CLIP-L stays dense; hosted T5 is priced at the fp8 ceiling.
+    # Only CLIP-L stays dense; T5 is priced at the fp8 ceiling.
     assert tpq.TE_PREQUANT_BUDGET_SCALE < scale < 1.0
 
 

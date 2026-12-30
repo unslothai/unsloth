@@ -44,7 +44,7 @@ def pinned_ruff_version(config_text: str) -> str | None:
 
 
 def installed_ruff_version(python: str = sys.executable) -> str | None:
-    """Read the distribution, not --version (base ruff 0.6.9 never changes); None when unknown."""
+    """--version stays at base ruff 0.6.9, so read the distribution."""
     probe = f"from importlib.metadata import version; print(version({DISTRIBUTION!r}))"
     try:
         out = subprocess.run([python, "-c", probe], capture_output = True, text = True, timeout = 60)

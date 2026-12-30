@@ -268,12 +268,40 @@ def test_a_failing_second_card_finishes_the_image_on_one(pipe, monkeypatch):
     monkeypatch.setattr(split.BlockFeeder, "take", broken)
     recorded = []
     monkeypatch.setattr(cards, "record", lambda p, _plan: recorded.append(p._unsloth_h3_split_card))
+    forgotten = []
+    monkeypatch.setattr("core.inference.media_load_ids.forget_key", forgotten.append)
     got = _render(pipe)
-    assert torch.equal(got[0], want[0])
+    assert torch.equal(got[0], want[0]) and forgotten == ["diffusion"]
     assert pipe._unsloth_h3_split_card is None and pipe._unsloth_h3_split is None
     assert recorded == [None]
     failures = split.STATS["failures"]
     assert torch.equal(_render(pipe)[0], want[0]) and split.STATS["failures"] == failures
+
+
+@pytest.mark.parametrize("where", ["build", "hand over"])
+def test_a_second_card_that_is_full_finishes_the_image_on_one(pipe, monkeypatch, where):
+    want = _render(pipe)
+    _arm(pipe, monkeypatch)
+    to = torch.Tensor.to
+
+    def full(self, *args, **kw):
+        here = sys._getframe(1).f_locals
+        if isinstance(here.get("self"), split.StepSplit) and "halves" in here:
+            raise torch.OutOfMemoryError("CUDA out of memory on the second card")
+        return to(self, *args, **kw)
+
+    def no_room(*_args, **_kw):
+        raise torch.OutOfMemoryError("CUDA out of memory on the second card")
+
+    if where == "build":
+        monkeypatch.setattr(split, "StepSplit", no_room)
+    else:
+        monkeypatch.setattr(torch.Tensor, "to", full)
+    forgotten = []
+    monkeypatch.setattr("core.inference.media_load_ids.forget_key", forgotten.append)
+    assert torch.equal(_render(pipe)[0], want[0])
+    assert forgotten == ["diffusion"]
+    assert pipe._unsloth_h3_split_card is None and pipe._unsloth_h3_split is None
 
 
 def test_stop_ends_a_split_render_between_steps(pipe, monkeypatch):

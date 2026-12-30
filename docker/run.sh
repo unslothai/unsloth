@@ -1,64 +1,29 @@
 #!/usr/bin/env bash
-# Convenience wrapper for `docker run unsloth/unsloth`. Sets the easily-forgotten
-# flags behind the most confusing failures:
-#   --gpus all           attach a GPU (entrypoint refuses to start without one)
-#   --ipc=host           ample /dev/shm; the default 64MB crashes DataLoader workers
-#   --ulimit memlock=-1  unlimited pinned memory (else multi-GPU training stalls)
-#   --ulimit stack=64MB  larger libtorch thread stack (some kernels OOM the 8MB default)
-# Plus mounts the host HF + Triton caches so downloads and kernels persist, and the
-# LM Studio, Ollama and Hermes model folders it finds, read-only, so Studio lists them.
+# `docker run unsloth/unsloth` with --gpus all, --ipc=host (64MB /dev/shm crashes DataLoader workers),
+# --ulimit memlock=-1 (multi-GPU training stalls) and --ulimit stack=64MB. Mounts the HF and Triton
+# caches and, read-only, the LM Studio, Ollama and Hermes model folders it finds.
 #
-# With no command the image's own CMD runs, which on unsloth/unsloth:latest is the
-# Studio (8000) + JupyterLab (8888) launcher, not a REPL. $PWD is at /workspace/host.
-#   bash docker/run.sh                                  # start Studio + JupyterLab
-#   bash docker/run.sh bash                             # shell in the container
-#   bash docker/run.sh python /workspace/host/train.py  # run your training script
+#   bash docker/run.sh                                  # start Studio (8000) + JupyterLab (8888)
+#   bash docker/run.sh bash                             # shell; $PWD is /workspace/host
+#   bash docker/run.sh python /workspace/host/train.py
 #   bash docker/run.sh unsloth-run <notebook URL>       # notebook and saves stay in $PWD
 #   UNSLOTH_PORTS="-p 8000:8000 -p 8888:8888" bash docker/run.sh   # publish the ports
-#
-# JupyterLab on the lean core image (unsloth/unsloth:core):
-#   UNSLOTH_PORTS="-p 8888:8888" UNSLOTH_IMAGE=unsloth/unsloth:core \
-#       bash docker/run.sh jupyter lab --ip 0.0.0.0 --port 8888 --allow-root
-# CPU-only hosts: no --gpus and UNSLOTH_ALLOW_CPU=1. No training, but Studio chat,
-# Jupyter and GGUF tooling work:
-#   UNSLOTH_GPUS=none UNSLOTH_ALLOW_CPU=1 \
-#       UNSLOTH_PORTS="-p 8000:8000 -p 8888:8888" bash docker/run.sh
-#
-# AMD hosts: a leading --rocm (or UNSLOTH_ROCM=1) runs the ROCm image and passes
-# the AMD device nodes instead of --gpus, which is NVIDIA-only.
+#   UNSLOTH_GPUS=none UNSLOTH_ALLOW_CPU=1 bash docker/run.sh       # CPU only: no training
 #   UNSLOTH_WORKSPACE_VOLUME= bash docker/run.sh --rocm python /workspace/smoke_test_rocm.py
-# (no /workspace volume: it would keep the first image's copy of the smoke test)
 #
-# Overridable env:
-#   UNSLOTH_IMAGE=unsloth/unsloth:latest    image and tag to pull/run
+#   UNSLOTH_IMAGE=unsloth/unsloth:latest    image and tag (:core has no Studio)
 #   UNSLOTH_GPUS=all                        "all" | "0" | "0,1" | "none"
-#   UNSLOTH_ALLOW_CPU=                      set to 1 to allow GPU-less runs
-#   UNSLOTH_PORTS=                          extra -p publish flags
-#   HF_HOME=$XDG_CACHE_HOME/huggingface     host HF cache dir to mount (XDG default ~/.cache)
-#   HF_HUB_CACHE=$HF_HOME/hub               host HF hub cache dir to mount
-#   TRITON_CACHE_DIR=...unsloth-triton      host Triton cache dir to mount
+#   HF_HOME, HF_HUB_CACHE, TRITON_CACHE_DIR host cache dirs to mount
 #   UNSLOTH_WORKDIR=$PWD                    host dir mounted at /workspace/host
-#   UNSLOTH_LMSTUDIO_DIR=<detected>         host LM Studio models dir, "none" to skip
-#   UNSLOTH_OLLAMA_DIR=<detected>           host Ollama models dir, "none" to skip
-#   UNSLOTH_HERMES_DIR=<detected>           host Hermes models dir, "none" to skip
+#   UNSLOTH_{LMSTUDIO,OLLAMA,HERMES}_DIR    host models dir, "none" to skip
 #   UNSLOTH_MODELS_DIR=                     host dir of GGUFs/model folders for Studio
-#   UNSLOTH_RAG_SOURCE_FOLDERS=             JSON array of container folders Studio may link,
-#                                           e.g. '["/workspace/host/docs"]'
-#   UNSLOTH_STUDIO_VOLUME=unsloth-studio    named volume for Studio's data (accounts,
-#                                           chats, outputs) at /opt/unsloth-studio;
-#                                           set it empty to run without one
-#   UNSLOTH_WORKSPACE_VOLUME=unsloth-workspace  named volume for /workspace (unsloth-workspace-rocm
-#                                           under --rocm); empty to skip it
-#   UNSLOTH_STUDIO_SHUTDOWN_STOP_TIMEOUT_S=120  how long a training run gets to save a
-#                                           checkpoint on docker stop; --stop-timeout is
-#                                           set 30s above it
-#   UNSLOTH_STUDIO_TRAINING_STOP_TIMEOUT_S=600  when the training stop watchdog gives up
-#                                           on a saving worker; raise it alongside the
-#                                           budget above, which it caps
-# --rocm only:
+#   UNSLOTH_RAG_SOURCE_FOLDERS=             JSON array, e.g. '["/workspace/host/docs"]'
+#   UNSLOTH_STUDIO_VOLUME=unsloth-studio    Studio's data; empty to run without
+#   UNSLOTH_WORKSPACE_VOLUME=unsloth-workspace  /workspace (-rocm under --rocm); empty to skip
+#   UNSLOTH_STUDIO_SHUTDOWN_STOP_TIMEOUT_S=120  time to save a checkpoint on docker stop
+#   UNSLOTH_STUDIO_TRAINING_STOP_TIMEOUT_S=600  caps the budget above: raise both
 #   UNSLOTH_ROCM=1                          same as a leading --rocm
-#   HSA_OVERRIDE_GFX_VERSION                force a gfx target (e.g. 10.3.0)
-#   UNSLOTH_ROCM_GFX_ARCH                   gfx arch override (e.g. gfx1151)
+#   HSA_OVERRIDE_GFX_VERSION, UNSLOTH_ROCM_GFX_ARCH  --rocm only, e.g. 10.3.0, gfx1151
 set -euo pipefail
 
 ROCM=0

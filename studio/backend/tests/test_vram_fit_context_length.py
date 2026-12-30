@@ -163,6 +163,8 @@ def test_a_zero_layer_metal_load_claims_no_fit(tmp_path, monkeypatch):
     assert manual.vram_fit_context_length is None
 
 
+# Auto's plan does not use the search that fails here, and would start instead.
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_a_placement_that_raises_claims_no_fit(tmp_path, monkeypatch):
     accelerator = next(a for a in _matrix.ACCELERATORS if a.label == "nvidia-single")
     backend, gguf = _matrix.cell_backend(

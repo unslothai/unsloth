@@ -9,7 +9,7 @@ import functools
 import os
 import threading
 from typing import Any, Optional
-from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_compiling import is_compiling as _thread_compiling, one_wrapper
 
 ZIMAGE_FUSED_ENV = "UNSLOTH_DIFFUSION_ZIMAGE_FUSED"
 _MODULE = "diffusers.models.transformers.transformer_z_image"
@@ -88,6 +88,9 @@ def _qkv_intact(attn: Any) -> Any:
 
 def _swapped_rotated(lin: Any) -> bool:
     from . import diffusion_int8_gemm as gemm
+
+    if gemm.rdna_native_rotated(lin):
+        return True  # Radeon: its INT8 Linears are not swapped
     rec = gemm._swapped_rec(lin)
     return rec is not None and bool(rec[2])
 
@@ -234,7 +237,7 @@ def _patch_ff(logger: Any = None) -> bool:
                 )
             return False
         _STATE["ff_stock"] = current
-        cls.forward = _make_ff_forward(current)
+        cls.forward = one_wrapper(_make_ff_forward, current)
     return True
 
 
@@ -433,7 +436,7 @@ def _patch_class(logger: Any = None) -> bool:
                 )
             return False
         _STATE["stock"] = current
-        cls.__call__ = _make_call(current)
+        cls.__call__ = one_wrapper(_make_call, current)
     return True
 
 
@@ -450,12 +453,13 @@ def install_modules(
 
     import torch
 
-    from .diffusion_int8_fused import resident_cuda_cards
+    from .diffusion_int8_fused import resident_cuda_cards, weights_may_be_replaced
 
     cls = importlib.import_module(_MODULE).ZSingleStreamAttnProcessor
     cards = resident_cuda_cards(root)  # one card, or each card of a layer split
     if not cards:
         return result
+    fuse_qkv = fuse_qkv and weights_may_be_replaced(root)
     with _LOCK:
         for index in cards:
             if index in _FUSION:

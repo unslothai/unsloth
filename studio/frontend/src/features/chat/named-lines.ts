@@ -9,12 +9,11 @@ const MAX_CHARS = 8000;
 const GAP = " ?";
 const NUMBER = "\\d{1,6}(?!\\d)";
 const DASH = "[-–—−~〜～]";
-// "line 1,234" is one number: a comma before three digits does not separate.
 const COMMA = "[&،、，]|,(?!\\d{3}(?!\\d))";
 const LEAD_IN =
   "from|between|von|od|с|з|(?:no|nr|n|č)\\.|no|nr|n?[°º]|#|№|numbers?|num[eé]ro|n[uú]mero|nummer|nomor|numer|numara(?:sı)?|číslo|номер|số|thứ|ke|رقم|شماره|מספר|ה|संख्या|नंबर|ที่|หมายเลข|번호";
 const LABEL = `${GAP}(?:(?:${LEAD_IN})-?)?${GAP}[:(]?${GAP}`;
-// Unspaced scripts are excluded: "app.pyの3行目" still names app.py.
+// Unspaced scripts excluded: "app.pyの3行目" names app.py.
 const NAME_CHAR = "(?![\\p{sc=Han}\\p{sc=Hira}\\p{sc=Kana}\\p{sc=Hang}\\p{sc=Thai}])[\\p{L}\\p{N}_]";
 const WORD_START = "(?<![\\p{L}\\p{N}_./-])";
 
@@ -29,7 +28,6 @@ const language = (line: string, start: string, before: string, between: string, 
   const join = `(?:${GAP}(?:${COMMA}|${DASH}|${to}|${and})){1,2}${GAP}`;
   return {
     any: lazy(() => new RegExp(`${line}|${after}`, "u")),
-    // "line 12 to line 40" sets group 1, "12th to 40th line" does not.
     numbers: lazy(() => {
       const wordFirst = `(${start}(?:${line}))${LABEL}${NUMBER}(?:${join}(?:${line})?${LABEL}${NUMBER})*`;
       const numberFirst = `${before}(?<!\\d[.,]?)${NUMBER}(?:${GAP}(?:${between})?${join}(?:${before})?${NUMBER})*`;
@@ -41,7 +39,7 @@ const language = (line: string, start: string, before: string, between: string, 
   };
 };
 
-// [line, ordinal ending, to, and]: "line 90", "90th line", "lines 12 to 40", "lines 12 and 40".
+// [line, ordinal ending, to, and]
 const LANGUAGES = [
   ...[
     ["lines?", "st|nd|rd|th", "to|through|thru|until|till", "and|or"],
@@ -66,7 +64,7 @@ const LANGUAGES = [
     const [toWord, andWord] = [to, and].map((word) => `(?<!\\p{L})(?:${word})(?!\\p{L})`);
     return language(line, WORD_START, WORD_START, ordinal, after, toWord, andWord);
   }),
-  // [line, what stands before it, before each number, after each but the last, after the last, to, and]
+  // [line, before it, before numbers, after all but last, after last, to, and]
   ...[
     ["บรรทัด", "", "", "", NEVER, "ถึง", "และ|หรือ"],
     ["行番号", "", "第? ?", "行目", "行目", "から", "と|及び|および"],
@@ -124,7 +122,6 @@ function mentionsIn(line: string, languages: typeof LANGUAGES): Mention[] {
 const isDocumentName = (name: string) =>
   /.\.(?:pdf|docx|xlsx|pptx|html?|od[st]|rtf|ipynb)$/i.test(name) || isServerDocumentAttachmentName(name);
 
-// `path` tells apart same-named project files.
 type TextFile = { name: string; path?: string; pasted: boolean; lines: () => string[]; mention: () => RegExp };
 
 const sameFile = (a: TextFile, b: TextFile) => a.name === b.name && (!a.path || !b.path || a.path === b.path);
@@ -167,10 +164,8 @@ const isFileName = (text: string) => {
   );
 };
 
-// "In the file x.py, what does ..."
 const FILE_AHEAD = /(?<!\p{L})(\p{L}+) (?:\p{L}+ ){0,3}["'`(]*([^\s"'`()<>,;:?!]+)["'`)]*(?: \p{L}+)?, [^.?!;]*$/u;
 const NEXT_NAME = /^(["'`)\s:,]*)((?:\p{L}+ )?)(["'`(]*)((?:[a-z]:(?=[\\/]))?[^\s"'`()<>,;:?!]+)/u;
-// "x.sh: line 12:", "x.php on line 12", `File "x.py", line 12`
 const LAST_NAME = /$(?<=([^\s"'`()<>]+)(["'`)]*[,:]?(?: (?:on|at))? ?))/;
 const QUOTED_NAME = /$(?<=["']([^"']+)(["'], ?))/;
 
@@ -184,7 +179,6 @@ function fileBeside(line: string, { start, end }: Mention, attached: Placed[]): 
   if (IN_FILE.test(next.word.trim()) && !/[,:]/.test(next.gap)) {
     if (next.place) return { place: next.place, of: true };
     if (isFileName(next.name) || /\w\.[a-z]\w+$/.test(trimName(next.name))) return { other: true };
-    // "of the file x.py", "in my other x.py"
     for (let [later, words] = [nameAfter(next.wordEnd), 1]; later.word && words <= 3; later = nameAfter(later.wordEnd), words += 1) {
       if (later.gap || later.place) break;
       if (isFileName(later.name)) return { other: true };
@@ -227,7 +221,7 @@ const filesIn = (places: Placed[]) => [...new Set(places.map(({ file }) => file)
 
 const LIST_GAP = lazy(() => new RegExp(`^["'\`)\\s,&]*(?:${LANGUAGES.map(({ and }) => and().source).join("|")})?["'\`(\\s]*$`, "u"));
 
-// With "of", a mention means the file beside it and those listed with it; else alternating files and mentions pair up, or mean all.
+// With "of", a mention means the file beside it and its list; else alternating ones pair up or mean all.
 function filesOf(line: string, mentions: Map<Mention, Beside>, places: Placed[], files: TextFile[]): Map<Mention, TextFile[]> {
   const besides = [...mentions.values()];
   if (besides.some(({ of }) => of)) {
@@ -252,7 +246,7 @@ function filesOf(line: string, mentions: Map<Mention, Beside>, places: Placed[],
   return new Map(runs.flatMap((run, i) => run.flatMap((item) => ("file" in item ? [] : [[item, near(i)] as const]))));
 }
 
-// Undefined when only other files are meant. `elsewhere`: lines of the longest later snippet, which unnamed lines may mean.
+// Undefined if only other files are meant. `elsewhere`: longest later snippet's lines, for unnamed lines.
 function namedLines(text: string, places: Placed[], current: TextFile[], elsewhere: number) {
   const wanted = new Map<TextFile, Range[]>();
   const want = (targets: TextFile[], ranges: Range[]) => {
@@ -326,7 +320,6 @@ const longestCodeBlock = (text: string) =>
 const textsOf = (parts: readonly unknown[] | undefined) =>
   (parts ?? []).map((part) => (part as { text?: string }).text ?? "");
 
-// Results of edit_file and browser_edit_file after a change.
 const EDITED = /^(?:(?:Edited|Created) ([^\n]+) \(\d+ (?:replacement|line)s?\)|<untrusted_web_content>\nFile: ([^\n]+)\nEdited from line )/;
 
 function editedFiles(parts: readonly unknown[]): string[] {
@@ -356,7 +349,7 @@ export function addNamedLines<M extends MessageWithFiles>(messages: M[], earlier
     if (sent.length > 0) {
       files = [...files.filter((file) => !own.some((newer) => sameFile(newer, file))), ...own];
       const attached = own.filter((file) => !file.pasted);
-      // "line 90" right after a notebook or PDF is about that, not an earlier file.
+      // "line 90" after a notebook or PDF is not about an earlier file.
       latest = current = attached.length > 0 || sent.includes(null) ? attached : own;
       elsewhere = 0;
     }
@@ -364,7 +357,6 @@ export function addNamedLines<M extends MessageWithFiles>(messages: M[], earlier
     const typed = textsOf(message.content).join("\n");
     if (!isUser) {
       elsewhere = Math.max(elsewhere, longestCodeBlock(typed));
-      // An edited file's attached text is stale.
       const edited = editedFiles(message.content).map((path) => /^(.*[\\/])?(.*)$/.exec(path)!);
       const stale = files.filter((file) => edited.some(([, folder = "", name]) => name === file.name && isAtPath(file, folder, name)));
       if (current.some((file) => stale.includes(file))) current = [];
@@ -376,7 +368,7 @@ export function addNamedLines<M extends MessageWithFiles>(messages: M[], earlier
     const text = plainText(typed);
     const places = placesOf(text, files);
     const named = filesIn(places);
-    // "the same file" means the file just named, or one sent with that question.
+    // "the same file": the one just named, or sent with that question.
     if (named.length > 0) current = latest.some((file) => named.includes(file)) ? named : [...latest, ...named];
     if (!/\d/.test(text)) return;
     const wanted = namedLines(text, places, current, elsewhere);
@@ -386,11 +378,11 @@ export function addNamedLines<M extends MessageWithFiles>(messages: M[], earlier
   let next = 0;
   let ownTarget = false;
   for (const [index, message] of messages.entries()) {
-    // A file sent later must not change what an answered question was about.
+    // Later files must not change what an answered question meant.
     while (message.role === "user" && next < earlier.length && !(earlier[next].createdAt! > message.createdAt!)) {
       const [target, snippet] = [current, elsewhere];
       read(earlier[next++]);
-      // The file this chat is about stays, in its newest version.
+      // Keep the chat's file, newest version.
       if (ownTarget) [current, elsewhere] = [files.filter((file) => target.some((own) => sameFile(own, file))), snippet];
     }
     const before = current;

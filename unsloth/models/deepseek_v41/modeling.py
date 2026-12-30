@@ -8,6 +8,7 @@ import functools
 import json
 import math
 import os
+import re
 import sys
 from copy import deepcopy
 from functools import lru_cache
@@ -23,6 +24,7 @@ from .packed_experts import (
     converted_experts_format,
     packed_experts_load_pre_hook,
     packed_experts_state_dict_hook,
+    stack_put_on_disk,
     zoo_saves_mxfp4_dense,
 )
 
@@ -53,6 +55,7 @@ except Exception:
 from .._cache_kwarg import output_cache, pop_cache_kwarg
 from .._host_inputs import _inputs_to_model_card
 from .configuration import DeepseekV41Config, DeepseekV41TextConfig
+from ...out_of_memory import out_of_memory_errors
 
 __all__ = [
     "DeepseekV41PreTrainedModel",
@@ -140,8 +143,14 @@ def lora_linear(proj, x):
     """Plain single LoRA uses LoRA_W if UNSLOTH_DSV41_FAST_LORA=1; not for o_a_proj, compressor, routed experts"""
     if not _FAST_LORA or _LoRA_W is None or not hasattr(proj, "lora_A"):
         return proj(x)
+    from unsloth.kernels.input_rounding import shared_input_rounding
+
     # Several active adapters or QAT activation / forward-only fake quantization: PEFT's forward handles them.
-    if _has_multiple_active_adapters(proj) or _has_activation_fake_quantizer(proj):
+    if (
+        _has_multiple_active_adapters(proj)
+        or _has_activation_fake_quantizer(proj)
+        or shared_input_rounding((proj,)) is not None
+    ):
         return proj(x)
     extras = _fast_lora_extras((proj,), x)
     if extras is None or extras[0] is not None or extras[1][0] is not None:
@@ -490,7 +499,7 @@ def _token_mixing(hc, x):
             _MIXING_ROUNDS["kernel"] = mixing_rounds
         with torch.cuda.device(x.device):
             return _mixing_in_one_kernel(hc, x, _MIXING_ROUNDS["kernel"])
-    except torch.OutOfMemoryError:
+    except out_of_memory_errors():
         raise
     except Exception:
         _MIXING_ROUNDS["failed"] = True
@@ -626,8 +635,7 @@ def _register_sorted_topk():
         return None
 
 
-# Imported, not defined here: Unsloth's compiler would swap a helper in this module for a compiled copy.
-# Lowest index among equal scores, so the selection is width invariant.
+# Imported so Unsloth doesn't compile it. Ties take the lowest index, so selection is width invariant.
 def _sorted_topk_op(
     score: torch.Tensor,
     k: int,
@@ -887,17 +895,43 @@ class DeepseekV41TopKRouter(nn.Module):
         return logits, weights * self.route_scale, indices
 
 
+def _mxfp4_grouped_linear(
+    x,
+    param,
+    counts,
+    _transpose_b = True,
+):
+    from unsloth_zoo.mxfp4_stacked_experts import mxfp4_grouped_linear
+    return mxfp4_grouped_linear(x, param, counts)
+
+
 def _packed_grouped_linear(*params):
-    if not all(getattr(p, "packed_format", None) == "gguf" for p in params):
+    if not params:
         return None
-    try:
-        from unsloth_zoo.packed_experts import (
-            PACKED_EXPERT_OWN_GROUPED_LINEAR,
-            packed_expert_grouped_linear,
-        )
-    except Exception:
+    if os.environ.get("UNSLOTH_DSV41_PACKED_GROUPED", "1") == "0" and not all(
+        getattr(p, "packed_format", None) == "gguf" for p in params
+    ):
         return None
-    return packed_expert_grouped_linear if PACKED_EXPERT_OWN_GROUPED_LINEAR else None
+    if all(getattr(p, "packed_format", None) for p in params):
+        try:
+            from unsloth_zoo.packed_experts import (
+                PACKED_EXPERT_OWN_GROUPED_LINEAR,
+                packed_expert_grouped_linear,
+            )
+        except Exception:
+            return None
+        if PACKED_EXPERT_OWN_GROUPED_LINEAR or all(
+            getattr(p, "packed_format", None) in ("nvfp4", "mxfp8", "fp8_block") for p in params
+        ):
+            return packed_expert_grouped_linear
+        return None
+    if all(getattr(p, "mxfp4_scales", None) is not None for p in params):
+        try:
+            from unsloth_zoo.mxfp4_stacked_experts import mxfp4_grouped_linear  # noqa: F401
+        except Exception:
+            return None
+        return _mxfp4_grouped_linear
+    return None
 
 
 def _take_expert_lora(module, name):
@@ -992,15 +1026,24 @@ class _DeepseekV41Experts(nn.Module):
             return self
         from unsloth_zoo.mxfp4_dequant import Mxfp4ExpertParam
 
+        stacks = []
         for name in ("gate_up", "down"):
-            blocks = self._parameters.pop(f"{name}_blocks")
-            scales = self._parameters.pop(f"{name}_scales")
+            blocks, scales = (self._parameters[f"{name}_{kind}"] for kind in ("blocks", "scales"))
+            stacks.append((name, blocks, *stack_put_on_disk(blocks, scales)))
+        # Nothing above changed the module, so a failed disk read leaves it whole.
+        for name, blocks, disk_ref, scales in stacks:
+            for kind in ("blocks", "scales"):
+                del self._parameters[f"{name}_{kind}"]
             param = Mxfp4ExpertParam(
                 blocks.data,
-                mxfp4_scales = scales.data,
+                mxfp4_scales = scales,
                 mxfp4_transposed = False,
                 mxfp4_dtype = torch.bfloat16,
             )
+            if disk_ref is not None:
+                param._unsloth_disk = disk_ref
+            # PEFT sizes expert LoRAs from ds_shape, not the packed bytes.
+            param.ds_shape = param._original_shape
             # built mid-load by the EP cut: transformers must not re-initialize it
             if hasattr(blocks, "_is_hf_initialized"):
                 param._is_hf_initialized = blocks._is_hf_initialized
@@ -1072,20 +1115,29 @@ class _DeepseekV41Experts(nn.Module):
             )
             final.index_add_(0, token_idx, out * weights)
             return final.to(hidden_states.dtype)
-        outs = []
-        for expert_idx, chunk in enumerate(torch.split(x, counts.tolist())):
-            gate_up = F.linear(
-                chunk, self._expert_weight(self.gate_up_proj, expert_idx, chunk.dtype)
-            ).float()
-            act = self._apply_gate(gate_up).to(chunk.dtype)
-            outs.append(
-                F.linear(act, self._expert_weight(self.down_proj, expert_idx, chunk.dtype)).float()
-            )
+        gate_up_lora = _take_expert_lora(self, "gate_up_proj")
+        down_lora = _take_expert_lora(self, "down_proj")
         final = torch.zeros(
             n_tok, hidden_states.shape[-1], dtype = torch.float32, device = hidden_states.device
         )
-        if outs:
-            final.index_add_(0, token_idx, torch.cat(outs) * weights)
+        if x.shape[0]:
+            sizes = counts.tolist()
+            gate_ups = [
+                F.linear(
+                    chunk, self._expert_weight(self.gate_up_proj, expert_idx, chunk.dtype)
+                ).float()
+                for expert_idx, chunk in enumerate(torch.split(x, sizes))
+            ]
+            gate_up = _add_expert_lora(torch.cat(gate_ups), x, gate_up_lora, counts, sizes)
+            act = self._apply_gate(gate_up).to(x.dtype)
+            outs = [
+                F.linear(
+                    chunk, self._expert_weight(self.down_proj, expert_idx, chunk.dtype)
+                ).float()
+                for expert_idx, chunk in enumerate(torch.split(act, sizes))
+            ]
+            out = _add_expert_lora(torch.cat(outs), act, down_lora, counts, sizes)
+            final.index_add_(0, token_idx, out * weights)
         return final.to(hidden_states.dtype)
 
 
@@ -1677,6 +1729,9 @@ def _attach_release_quantization_config(cls, path, kwargs, hub):
     kwargs["config"] = config
 
 
+_ENGRAM_ROWS = re.compile(r"(^|\.)engram_tables\.\d+\.weight$")
+
+
 def _released_layout(names):
     return bool(names) and ("embed.weight" in names or any(n.startswith("layers.") for n in names))
 
@@ -2047,23 +2102,34 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
                     elif getattr(c, "unsloth_experts_format", None) is not None:
                         del c.unsloth_experts_format
         caller_wants_info = bool(kwargs.get("output_loading_info", False))
-        if released:
-            kwargs["output_loading_info"] = True
-        model = super().from_pretrained(pretrained_model_name_or_path, *args, **kwargs)
-        if released:
-            model, info = model
-            # Never a silent random-weights load.
-            missing = sorted(info.get("missing_keys") or [])
-            if missing:
+        kwargs["output_loading_info"] = True
+        model, info = super().from_pretrained(pretrained_model_name_or_path, *args, **kwargs)
+        # Never a silent random-weights load.
+        missing = sorted(info.get("missing_keys") or [])
+        tables = [k for k in missing if _ENGRAM_ROWS.search(k)]
+        if tables and not released:
+            folder = str(pretrained_model_name_or_path)
+            single = os.path.join(folder, "model.safetensors")
+            try:
+                from unsloth_zoo.frozen_table_store import missing_tables_error
+            except ImportError:  # an older one, without the lines that repair the folder
                 raise RuntimeError(
-                    f"Unsloth: {len(missing)} weights of {type(model).__name__} were not found in the DeepSeek-V4.1 "
-                    f"checkpoint at {pretrained_model_name_or_path} (e.g. {missing[:3]}); "
-                    f"{len(info.get('unexpected_keys') or [])} checkpoint tensors did not map onto the model. "
-                    "Load it with AutoModelForCausalLM / DeepseekV41ForCausalLM.from_pretrained(path) and the "
-                    "checkpoint's own config, or pass that config (DeepseekV41Config.from_pretrained(path))."
-                )
-            if caller_wants_info:
-                model = (model, info)
+                    f"Unsloth: could not find frozen tables {', '.join(tables)} in {folder}. Loading stops here, or "
+                    "they would start with random rows. These tables are not trained: copy these tensors into the "
+                    "folder's safetensors files from the checkpoint this model was trained from, then load again. A "
+                    "later unsloth_zoo has unsloth_zoo.frozen_table_store.copy_missing_tables() for this."
+                ) from None
+            raise missing_tables_error(tables, folder, [single] if os.path.isfile(single) else ())
+        if released and missing:
+            raise RuntimeError(
+                f"Unsloth: {len(missing)} weights of {type(model).__name__} were not found in the DeepSeek-V4.1 "
+                f"checkpoint at {pretrained_model_name_or_path} (e.g. {missing[:3]}); "
+                f"{len(info.get('unexpected_keys') or [])} checkpoint tensors did not map onto the model. "
+                "Load it with AutoModelForCausalLM / DeepseekV41ForCausalLM.from_pretrained(path) and the "
+                "checkpoint's own config, or pass that config (DeepseekV41Config.from_pretrained(path))."
+            )
+        if caller_wants_info:
+            model = (model, info)
         target = model[0] if isinstance(model, tuple) else model
         for module in target.modules():
             # duck-typed: unsloth_zoo's compiler re-creates these classes
@@ -2177,6 +2243,8 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
     def _init_weights(self, module):
         std = getattr(self.config.get_text_config(), "initializer_range", 0.02)
         if isinstance(module, nn.Linear):
+            if getattr(module, "weight", None) is None:  # packed: an FP4 export
+                return
             nn.init.normal_(module.weight, mean = 0.0, std = std)
             if module.bias is not None:
                 nn.init.zeros_(module.bias)
@@ -2430,7 +2498,7 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
                 try:
                     with uncompiled():
                         h = through_the_layers(inputs_embeds, engram_rows)
-                except torch.OutOfMemoryError:
+                except out_of_memory_errors():
                     # Compiled, a large prompt needs less memory (16 x 1,024 tokens: 19.7 instead of 23.9 GB).
                     if not compile_prompts_from_now_on(self, bsz, seqlen):
                         raise
@@ -2590,9 +2658,7 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
             ):
                 segments = [segment for segment in segments if segment[1] < total]
         dsts, lasts, layers = [], [], None
-        # Never more padded tokens per forward than the input holds, or mixed lengths multiply the memory.
-        # Absolute import: Unsloth's compiler would make a helper defined here a fullgraph compiled copy, which cannot
-        # sort Python ints it traces as symbolic.
+        # Padded tokens <= input's (memory). Absolute import: a local helper is fullgraph compiled and can't sort.
         from unsloth.utils.packing import relayout_groups, report_relayout
 
         # SFT dataset packing sets 1 (its rows are already full); padding-free keeps up to 8 full-width documents.

@@ -37,7 +37,7 @@ export function RecipeCommandDialog(): ReactElement {
             {t("recipeCommand.body")}
           </AlertDialogDescription>
         </AlertDialogHeader>
-        {/* No inner scroll box: Run stays below every command it starts. */}
+        {/* No inner scroll: Run stays below every command it starts. */}
         <div className="min-w-0 space-y-3">
           {prompt?.commands.map((item) => (
             <div key={item.approval} className="space-y-1">

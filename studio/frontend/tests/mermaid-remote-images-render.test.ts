@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { DOMImplementation } from "@xmldom/xmldom";
 
-// Import before the stand-in document: mermaid reaches for `window` on load if one exists.
+// Import first: mermaid reaches for an existing `window` on load.
 const { mermaid: stock } = await import("@streamdown/mermaid");
 const { mermaid: guarded } = await import("../src/components/assistant-ui/mermaid-plugin.ts");
 
@@ -50,7 +50,7 @@ async function imagesRequestedBy(plugin: typeof stock, source: string, id: strin
   try {
     await plugin.getMermaid().render(id, source);
   } catch {
-    // The image is requested before the render fails for lack of layout.
+    // Images load before layout fails.
   }
   return [...requested];
 }
@@ -76,7 +76,7 @@ test("an init directive cannot write a url() into the diagram's CSS", async () =
     try {
       await plugin.getMermaid({}).render("m4", source);
     } catch {
-      // Directives are applied before layout, where the stand-in stops.
+      // Directives apply before layout fails.
     }
     const { themeCSS, fontFamily } = library.mermaidAPI.getConfig();
     return { themeCSS, fontFamily };

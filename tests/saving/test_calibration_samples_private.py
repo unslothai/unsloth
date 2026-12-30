@@ -20,7 +20,7 @@ def test_calibration_samples_stay_in_a_private_folder(monkeypatch, tmp_path):
     monkeypatch.setattr(S, "_transformers_exceeds_llm_compressor_ceiling", lambda: (False, "5.0.0"))
     monkeypatch.setattr(S, "unsloth_generic_save", lambda **kwargs: None)
     monkeypatch.setattr(S, "_report_lora_quant_survival", lambda *args: None)
-    monkeypatch.setattr(S, "_compressed_ignore_patterns", lambda model: [])
+    monkeypatch.setattr(S, "_compressed_ignore_patterns", lambda *_: [])
     monkeypatch.setattr(S, "_lora_factors_for_rounding", lambda *args: None)
     monkeypatch.setattr(S, "_offload_model_for_quantize_subprocess", lambda model: None)
     monkeypatch.setattr(S, "_restore_model_after_quantize_subprocess", lambda *args: None)

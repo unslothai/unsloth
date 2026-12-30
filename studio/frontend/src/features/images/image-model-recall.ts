@@ -5,6 +5,7 @@ import { explicitFamily } from "../model-picker/components/model-selector/family
 
 export interface RememberedImageModel {
   repoId: string;
+  displayRepoId?: string;
   kind: "gguf" | "single_file" | "pipeline";
   filename?: string;
   familyOverride?: string;
@@ -97,6 +98,9 @@ export function readImageModel(): RememberedImageModel | null {
     return {
       repoId: value.repoId,
       kind: value.kind,
+      ...(typeof value.displayRepoId === "string" && value.displayRepoId
+        ? { displayRepoId: value.displayRepoId }
+        : {}),
       ...(typeof value.filename === "string"
         ? { filename: value.filename }
         : {}),
@@ -398,6 +402,11 @@ function readPendingImageLoad(): PendingImageLoad | null {
   } catch {
     return null;
   }
+}
+
+/** Another window or device loaded the model the status names now; `own`: this page did. */
+export function loadedElsewhere(seen: string | null, now: string | null | undefined, own: boolean): boolean {
+  return Boolean(seen && now && seen !== now && !own);
 }
 
 export function finishedLoadTarget<T extends ImageModelKey & { fieldFiles?: ImageComponentFiles }>(

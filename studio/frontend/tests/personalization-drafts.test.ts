@@ -6,6 +6,7 @@ import { beforeEach, test } from "node:test";
 
 import { type Element, jsxRuntime, open, type Props, react, zustandCreate } from "./helpers/component-view.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
+import * as repeatedClick from "../src/lib/repeated-click.ts";
 
 const SETTINGS = new URL("../src/features/settings/", import.meta.url);
 const SIGNED_OUT = "unsloth:auth-session-cleared";
@@ -39,7 +40,9 @@ const memoryState = (query: string) => {
   return { scope, body: { enabled: true, thread_enabled: true, revision: 1, used_bytes: 0, max_bytes: 100, entries: Object.fromEntries(entries) } };
 };
 
+let recounts = 0;
 beforeEach(() => {
+  recounts = 0;
   saved = { text: "saved text", prompt: "saved prompt", memories: { "": { a: "memory a", b: "memory b" }, p1: {} } };
   writes = [];
   listeners = {};
@@ -61,31 +64,42 @@ beforeEach(() => {
       select({
         systemPrompt: saved.prompt,
         systemVariables: "",
-        setGlobalSystemPrompt: (value: { systemPrompt: string }) => {
-          writes.push(value);
-          saved.prompt = value.systemPrompt;
-        },
       }),
     {},
   );
   const chat: Props = {
+    getPromptVariablesError: () => null,
     forgetAgentsMd: () => {},
-    refreshContextUsage: async () => {},
+    refreshContextUsage: async () => void recounts++,
     useGlobalSystemPromptStore: promptStore,
     SystemPromptEditorDialog: "SystemPromptEditorDialog",
     useChatRuntimeStore: (select: any) => select({ activeThreadId: null, incognito: false, loadedContextLength: 4096 }),
   };
   const known: Props = {
+    "../hooks/use-device-settings-sync": {
+      refreshGlobalPrompt: async () => {},
+      saveGlobalPrompt: async (value: {systemPrompt?: string}, base: {systemPrompt: string}) => {
+        writes.push(value);
+        await inFlight;
+        if (value.systemPrompt !== undefined) {
+          if (base.systemPrompt !== saved.prompt) return { systemPrompt: saved.prompt, systemVariables: "" };
+          saved.prompt = value.systemPrompt;
+        }
+        return null;
+      },
+    },
     react,
     zustand: { create: zustandCreate },
     "react/jsx-runtime": jsxRuntime,
     "@/i18n": { useT: () => t },
     "@/lib/utils": { cn: () => "" },
+    "@/lib/repeated-click": repeatedClick,
     "@/lib/toast": { toast: { success: (text: string) => toasts.push(text) } },
     "@/lib/navigation-nonce": { createNavigationNonce: () => String(Math.random()) },
     "@/features/auth": { AUTH_SESSION_CLEARED_EVENT: SIGNED_OUT, AUTH_SESSION_MARK_KEY: SESSION_MARK },
     "@/features/chat": chat,
     "@/features/chat/api/chat-api": { listChatProjects: async () => projects },
+    "../hooks/use-server-setting": loadWithStubs(new URL("hooks/use-server-setting.ts", SETTINGS), { react }),
     "./learned-memory-section": { LearnedMemorySection: "LearnedMemorySection" },
     "../lib/chat-memory-size": { chatMemoryBytes: (s: string) => s.length, normaliseChatMemory: (s: string) => s.trim() },
     "../stores/settings-dialog-store": {
@@ -206,6 +220,31 @@ test("a value saved elsewhere does not replace the unsaved text, and shows after
   }
 });
 
+test("editing a draft that now matches the saved prompt uses the synchronized base", async () => {
+  const view = await reopen(sections.prompt);
+  await view.type("matching");
+  saved.prompt = "matching";
+  await view.settle();
+  assert.equal(view.enabled("save"), false);
+  await view.type("further edit");
+  await view.click("save");
+  assert.equal(saved.prompt, "further edit");
+});
+
+test("editing a refreshed prompt back to its previous text with a variables draft", async () => {
+  let view = await reopen(sections.prompt);
+  view.find("SystemPromptEditorDialog")[0].props.onDraftChange({ systemVariables: "{}" });
+  await view.settle();
+  view.close();
+  saved.prompt = "new text";
+  view = await reopen(sections.prompt);
+  assert.equal(view.text(), "new text");
+  await view.type("saved prompt");
+  await view.click("save");
+  assert.equal(saved.prompt, "saved prompt");
+  assert.equal(view.has("cancel"), false);
+});
+
 test("Cancel in the prompt's own window brings back what the text box held", async () => {
   const view = await reopen(sections.prompt);
   const editor = () => view.find("SystemPromptEditorDialog")[0].props;
@@ -288,6 +327,45 @@ function holdSave() {
   inFlight = new Promise((done) => (finish = done));
   return finish;
 }
+
+test("editing variables in the reopened dialog keeps the submitted inline prompt", async () => {
+  const first = await reopen(sections.prompt);
+  await first.type("submitted");
+  const finish = holdSave();
+  await first.click("save");
+  first.close();
+  const next = await reopen(sections.prompt);
+  const editor = () => next.find("SystemPromptEditorDialog")[0].props;
+  const over = { systemPrompt: editor().systemPrompt, systemVariables: "" };
+  assert.equal(over.systemPrompt, "submitted");
+  editor().onDraftChange({ over, systemVariables: "{}" });
+  await next.settle();
+  finish();
+  await next.settle();
+  editor().onOpenChange(false);
+  await next.settle();
+  await next.click("save");
+  assert.equal(saved.prompt, "submitted");
+  assert.deepEqual(writes.at(-1), { systemVariables: "{}" });
+});
+
+test("a reopened prompt draft can revert a completed save", async () => {
+  const first = await reopen(sections.prompt);
+  await first.type("submitted");
+  const finish = holdSave();
+  await first.click("save");
+  first.close();
+  const next = await reopen(sections.prompt);
+  await next.type("new draft");
+  finish();
+  await next.settle();
+  assert.equal(saved.prompt, "submitted");
+  assert.equal(recounts, 1);
+  await next.type("saved prompt");
+  await next.click("save");
+  assert.equal(saved.prompt, "saved prompt");
+  assert.equal(next.has("cancel"), false);
+});
 
 test("instructions: typing back to the old text during a save is kept", async () => {
   const view = await reopen(sections.instructions);
@@ -434,3 +512,18 @@ for (const [label, startEdit] of [["Delete memories", false], ["Delete", true]] 
     assert.equal(view.text(), "");
   });
 }
+
+test("a conflicting global prompt save keeps the draft and shows the other saved text", async () => {
+  let view = await reopen(sections.prompt);
+  await view.type("Mine");
+  view.close();
+  saved.prompt = "Newer";
+  view = await reopen(sections.prompt);
+  await view.click("save");
+  assert.equal(saved.prompt, "Newer");
+  assert.equal(view.text(), "Mine");
+  assert.equal(view.find("Textarea")[1].props.value, "Newer");
+  assert.equal(recounts, 1);
+  await view.click("save");
+  assert.equal(saved.prompt, "Mine");
+});

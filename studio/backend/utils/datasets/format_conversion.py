@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import contextlib
 import contextvars
 import functools
 import os
@@ -11,13 +12,14 @@ from numbers import Number
 
 from .cells import _SHAREGPT_ROLES, cell_text, content_text, system_cells
 from .iterable import is_streaming_dataset
-from .vision_rows import PictureKeeper, VisionRows, cell_reader
+from .vision_rows import THREADS_FROM, PictureKeeper, VisionRows, cell_reader
 from .remote_images import (
     fetch_opted_in_image_bytes,
     fetch_untrusted_image_bytes,
     is_network_share,
     private_sources_allowed,
 )
+from .training_pictures import open_training_picture
 from loggers import get_logger
 
 logger = get_logger(__name__)
@@ -604,38 +606,131 @@ _MAX_ROW_FETCH_WORKERS = 8
 
 def _fetch_row_image(url):
     from io import BytesIO
-
-    from PIL import Image
-
     fetch = fetch_opted_in_image_bytes if private_sources_allowed() else fetch_untrusted_image_bytes
-    return Image.open(BytesIO(fetch(url))).convert("RGB")
+    return open_training_picture(BytesIO(fetch(url)))
 
 
-def _settle_in_order(rows, task, record, num_workers):
+def _settle_in_order(
+    rows,
+    task,
+    record,
+    num_workers,
+    keeper = None,
+    size = None,
+):
     """record(row, future) runs in row order; future is None if serial or task(row) gives None."""
     if num_workers <= 1:
         for row in rows:
             record(row, None)
         return
+    with contextlib.closing(_in_order(rows, task, num_workers, keeper, size)) as settled:
+        for row, future in settled:
+            record(row, future)
+
+
+def _in_order(
+    rows,
+    task,
+    num_workers,
+    keeper = None,
+    size = None,
+):
+    """With a keeper, only rows large enough to gain and small enough for its RAM go to a thread."""
     from collections import deque
     from concurrent.futures import ThreadPoolExecutor
 
     # Settling here keeps output and first-failure log as serial; 2x workers bounds images held.
     pending = deque()
+
+    def settled():
+        row, future, ahead = pending.popleft()
+        if keeper is not None:
+            keeper.waiting -= ahead
+        return row, future
+
     with ThreadPoolExecutor(max_workers = num_workers) as executor:
         try:
             for row in rows:
-                fn = task(row)
+                ahead = 0
+                if keeper is not None:
+                    ahead = size(row) if keeper.has_large else 0
+                    if not THREADS_FROM <= ahead <= keeper.left:
+                        ahead = 0
+                    # Counted first, or the rows settled here would take the room for good.
+                    keeper.waiting += ahead
+                    while pending and keeper.waiting > keeper.left:
+                        yield settled()
+                fn = task(row) if keeper is None or ahead else None
                 # A fresh context copy per task: it sees the caller's account / HF cache settings.
                 future = None if fn is None else executor.submit(contextvars.copy_context().run, fn)
-                pending.append((row, future))
-                if len(pending) > 2 * num_workers:
-                    record(*pending.popleft())
+                pending.append((row, future, ahead))
+                while len(pending) > (2 * num_workers if keeper is None or keeper.has_large else 0):
+                    yield settled()
             while pending:
-                record(*pending.popleft())
+                yield settled()
         except BaseException:
             executor.shutdown(wait = False, cancel_futures = True)
             raise
+
+
+def _decode_threads():
+    from utils.cpu_threads import _cpu_quota_cpus, _usable_cpus
+    return min(8, _usable_cpus(), _cpu_quota_cpus() or 8)
+
+
+def _decoded_bytes(cell, account):
+    """From the headers alone; 0 if one cannot be read, so that the usual path reports it."""
+    from io import BytesIO
+    from PIL import Image
+
+    total = 0
+    for value in cell if isinstance(cell, list) else [cell]:
+        if isinstance(value, dict):
+            value = value.get("bytes") or value.get("path")
+        try:
+            source = _own_image_path(value, account) if isinstance(value, str) else BytesIO(value)
+            with Image.open(source) as image:
+                total += image.width * image.height * 4
+        except Exception:  # noqa: BLE001
+            return 0
+    return total
+
+
+def _read_ahead(dataset, first_image, keeper, account):
+    """The same rows and errors as iterating, but embedded pictures are decoded on several threads."""
+    from datasets import Dataset
+    from datasets import Image as ImageFeature
+    from PIL import Image
+
+    num_workers = _decode_threads()
+    if (
+        num_workers <= 1
+        or not isinstance(first_image, Image.Image)
+        or first_image.width * first_image.height * 4 < THREADS_FROM
+        or not isinstance(dataset, Dataset)
+        or dataset.format["type"] is not None  # a transform may be unsafe on several threads
+    ):
+        return dataset
+
+    def _is_picture(feature):
+        feature = feature[0] if isinstance(feature, list) else getattr(feature, "feature", feature)
+        return isinstance(feature, ImageFeature)
+
+    pictures = [name for name, feature in dataset.features.items() if _is_picture(feature)]
+    stored = dataset.select_columns(pictures).with_format("arrow")
+
+    def _size(index):
+        cells = [column[0].as_py() for column in stored[index].columns]
+        return sum(_decoded_bytes(cell, account) for cell in cells)
+
+    def _rows():
+        task = lambda index: functools.partial(dataset.__getitem__, index)
+        ahead = _in_order(range(len(dataset)), task, num_workers, keeper, _size)
+        with contextlib.closing(ahead) as settled:
+            for index, future in settled:
+                yield dataset[index] if future is None else future.result()
+
+    return _rows()
 
 
 def _non_null_rows(dataset, column):
@@ -756,7 +851,6 @@ def convert_to_vlm_format(
     system_column = None,
 ):
     """Returns a list, not a Dataset, so PIL Images are preserved."""
-    from PIL import Image
     from utils.account_context import current_account
     from .format_detection import first_cell
     from .vlm_processing import generate_smart_vlm_instruction
@@ -793,7 +887,7 @@ def convert_to_vlm_format(
 
     def _fetch_repo_image(name):
         if name in _repo_files:
-            return Image.open(_repo_files[name]).convert("RGB")
+            return open_training_picture(_repo_files[name])
         from huggingface_hub import hf_hub_download
         from utils.hf_cache_settings import active_hf_hub_cache
 
@@ -805,15 +899,15 @@ def convert_to_vlm_format(
             cache_dir = active_hf_hub_cache(),
         )
         _repo_files[name] = local_path
-        return Image.open(local_path).convert("RGB")
+        return open_training_picture(local_path)
 
-    def _load_image(image_data, fetched = None):
+    def _load_image(image_data):
         if isinstance(image_data, str):
             if image_data.startswith(("http://", "https://")):
-                return fetched if fetched is not None else _fetch_row_image(image_data)
+                return _fetch_row_image(image_data)
             if _image_lookup is not None and image_data in _image_lookup:
-                return fetched if fetched is not None else _fetch_repo_image(image_data)
-            return Image.open(_own_image_path(image_data, account)).convert("RGB")
+                return _fetch_repo_image(image_data)
+            return open_training_picture(_own_image_path(image_data, account))
         if image_data is None:
             raise ValueError("Row has no image")
         return image_data
@@ -833,7 +927,7 @@ def convert_to_vlm_format(
             if not images:
                 raise ValueError("Row has no image")
         else:
-            images = [_load_image(image_data, fetched)]
+            images = [fetched if fetched is not None else _load_image(image_data)]
         if not has_urls:
             for k, image in enumerate(images):
                 _reader.mark(image, index, k, image_data)
@@ -1047,7 +1141,7 @@ def convert_to_vlm_format(
             _notify(progress_msg)
     else:
         pbar = tqdm(
-            dataset,
+            _read_ahead(dataset, first_image, converted_list, account),
             total = total,
             desc = "Converting VLM samples",
             unit = "sample",
@@ -1067,22 +1161,30 @@ def convert_to_vlm_format(
                     logger.info(f"First VLM conversion failure: {type(e).__name__}: {e}")
             pbar.set_postfix(ok = len(converted_list), failed = failed_count, refresh = False)
 
-        from utils.hardware import safe_thread_num_proc
+        num_workers, keeper = 1, None
+        if _image_lookup is not None:
+            from utils.hardware import safe_thread_num_proc
+            num_workers = min(safe_thread_num_proc(), _MAX_ROW_FETCH_WORKERS)
+        elif isinstance(first_image, str):
+            num_workers, keeper = _decode_threads(), converted_list
 
-        num_workers = (
-            min(safe_thread_num_proc(), _MAX_ROW_FETCH_WORKERS) if _image_lookup is not None else 1
-        )
-
-        def _repo_fetch(row):
+        def _load(row):
             name = row[1][image_column]
             if isinstance(name, list):
                 return functools.partial(_load_images, name)
-            if isinstance(name, str) and name in _image_lookup:
-                return functools.partial(_fetch_repo_image, name)
+            if isinstance(name, str):
+                return functools.partial(_load_image, name)
             return None
 
         try:
-            _settle_in_order(enumerate(pbar), _repo_fetch, _record, num_workers)
+            _settle_in_order(
+                enumerate(pbar),
+                _load,
+                _record,
+                num_workers,
+                keeper,
+                lambda row: _decoded_bytes(row[1][image_column], account),
+            )
         finally:
             pbar.close()
 
@@ -1356,8 +1458,12 @@ def _opened_paths(text, audio = False):
         _refuse_media(text)
     yield path
     # ffmpeg opens the rest of the URI undecoded.
-    if audio and path != text and not re.match(r"/+[A-Za-z][:|]", text[7:]):
-        yield text[7:]
+    if audio and path != text:
+        if not re.match(r"/+[A-Za-z][:|]", text[7:]):
+            yield text[7:]
+        # Windows folds the text as written, so it can open another file.
+        elif re.search(r"[\\/]\.\.[. ]*[\\/]", text):
+            _refuse_media(text)
 
 
 def _refuse_inline_playlist(uri):
@@ -1582,10 +1688,10 @@ def convert_sharegpt_with_images_to_vlm_format(
     system_column = None,
     tokenizer = None,
 ):
-    from PIL import Image
     from tqdm import tqdm
     from utils.account_context import current_account
     from .chat_templates import _row_tools, accepted_tool_turns
+    from .format_detection import is_text_chat
 
     account = current_account()
     own_tokens = [getattr(tokenizer, name, None) for name in ("image_token", "boi_token")]
@@ -1639,15 +1745,15 @@ def convert_sharegpt_with_images_to_vlm_format(
                     cache_dir = active_hf_hub_cache(),
                 )
                 _repo_files[image_data] = local_path
-                return Image.open(local_path).convert("RGB")
+                return open_training_picture(local_path)
             else:
-                return Image.open(_own_image_path(image_data, account)).convert("RGB")
+                return open_training_picture(_own_image_path(image_data, account))
         if isinstance(image_data, dict) and ("bytes" in image_data or "path" in image_data):
             if image_data.get("bytes"):
                 from io import BytesIO
-                return Image.open(BytesIO(image_data["bytes"])).convert("RGB")
+                return open_training_picture(BytesIO(image_data["bytes"]))
             if image_data.get("path"):
-                return Image.open(_own_image_path(image_data["path"], account)).convert("RGB")
+                return open_training_picture(_own_image_path(image_data["path"], account))
         raise ValueError(f"Cannot resolve image: {type(image_data)}")
 
     _reader = cell_reader(dataset, image_column, _resolve_image)
@@ -1659,7 +1765,15 @@ def convert_sharegpt_with_images_to_vlm_format(
         marker_count = sum(text.count("<image>") for text in texts if isinstance(text, str))
         is_image_list = isinstance(image_data, list)
         if is_image_list:
-            if marker_count not in (0, len(image_data)) or not (image_data or first_image is None):
+            missing = not image_data and first_image is not None
+            if missing and (messages_column, image_column) == ("messages", "images"):
+                # In TRL's columns an empty list is a chat without pictures, not a missing one.
+                missing = not is_text_chat(conversation) or not any(
+                    _chatml_role(turn.get("from") or turn.get("role")) == "assistant"
+                    and str(text or "").strip()
+                    for turn, text in zip(conversation, texts)
+                )
+            if missing or marker_count not in (0, len(image_data)):
                 raise ValueError(
                     f"Image list has {len(image_data)} images but conversation has "
                     f"{marker_count} <image> placeholders"
@@ -1720,15 +1834,16 @@ def convert_sharegpt_with_images_to_vlm_format(
 
     logger.info(f"🔄 Converting {total} samples from ShareGPT+image format...")
     converted_list = PictureKeeper()
-    failed_count = 0
+    failed_count = text_count = 0
     first_failure = ""
 
     def _record(row, future):
-        nonlocal failed_count, first_failure
+        nonlocal failed_count, first_failure, text_count
         try:
             converted_list.add(
                 future.result() if future is not None else _convert_single_sample(*row)
             )
+            text_count += first_image is not None and row[1][image_column] == []
         except Exception as e:
             failed_count += 1
             if failed_count == 1:
@@ -1736,15 +1851,17 @@ def convert_sharegpt_with_images_to_vlm_format(
                 logger.info(f"⚠️ First conversion failure: {type(e).__name__}: {e}")
         pbar.set_postfix(ok = len(converted_list), failed = failed_count, refresh = False)
 
-    num_workers = 1
+    num_workers, keeper = 1, None
     if _image_lookup is not None or (
         isinstance(first_image, str) and first_image.startswith(("http://", "https://"))
     ):
         from utils.hardware import safe_thread_num_proc
         num_workers = min(safe_thread_num_proc(), _MAX_ROW_FETCH_WORKERS)
+    elif isinstance(first_image, (str, bytes, dict)):
+        num_workers, keeper = _decode_threads(), converted_list
 
     pbar = tqdm(
-        dataset,
+        _read_ahead(dataset, first_image, converted_list, account),
         total = total,
         desc = "Converting ShareGPT+image",
         unit = "sample",
@@ -1756,6 +1873,8 @@ def convert_sharegpt_with_images_to_vlm_format(
             lambda row: functools.partial(_convert_single_sample, *row),
             _record,
             num_workers,
+            keeper,
+            lambda row: _decoded_bytes(row[1][image_column], account),
         )
     finally:
         pbar.close()
@@ -1763,10 +1882,19 @@ def convert_sharegpt_with_images_to_vlm_format(
     if failed_count > 0:
         logger.info(f"⚠️ Skipped {failed_count}/{total} ({failed_count*100//total}%) samples")
 
+    if text_count > 0:
+        logger.info(f"{text_count}/{total} samples have an empty image list and train as text only")
+
     if len(converted_list) == 0:
         raise ValueError(
             f"All {total} samples failed during ShareGPT+image conversion — "
             f"no usable samples found.{first_failure}"
+        )
+
+    if first_image is not None and text_count == len(converted_list):
+        raise ValueError(
+            f"None of the {failed_count} samples with an image could be used, "
+            f"only text chats are left.{first_failure}"
         )
 
     logger.info(f"✅ Converted {len(converted_list)}/{total} samples")
@@ -1791,7 +1919,7 @@ def convert_llava_to_vlm_format(dataset, system_column = None):
 
     def _own_picture(image):
         if isinstance(image, str):
-            return Image.open(_own_image_path(image, account)).convert("RGB")
+            return open_training_picture(_own_image_path(image, account))
         return image
 
     def _convert_single_sample(sample, index = None):
@@ -1873,7 +2001,19 @@ def convert_llava_to_vlm_format(dataset, system_column = None):
 
     keeper = PictureKeeper()
     reader = cell_reader(dataset, "images", _own_picture)
-    for index, sample in enumerate(dataset):
-        keeper.add(_convert_single_sample(sample, index))
+
+    first_image = next(
+        (image for row in dataset for image in row.get("images") or () if image is not None), None
+    )
+    _settle_in_order(
+        enumerate(_read_ahead(dataset, first_image, keeper, account)),
+        lambda row: functools.partial(_convert_single_sample, row[1], row[0]),
+        lambda row, future: keeper.add(
+            _convert_single_sample(row[1], row[0]) if future is None else future.result()
+        ),
+        _decode_threads() if isinstance(first_image, str) else 1,
+        keeper,
+        lambda row: _decoded_bytes(row[1].get("images"), account),
+    )
     logger.info(f"✅ Converted {len(keeper)} samples")
     return keeper.finish()

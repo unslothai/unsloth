@@ -41,6 +41,7 @@ if sys.platform.startswith("linux") and "HSA_ENABLE_DXG_DETECTION" not in os.env
 
 logger = get_logger(__name__)
 from utils.child_stdio import utf8_child_env
+from utils.code_integrity import failed_import_message
 
 # A spawned interpreter does not inherit these process-wide patches.
 from utils.cpu_threads import install_openblas_runtime_cap
@@ -979,6 +980,16 @@ def _requests_all_linear(config: dict) -> bool:
     if isinstance(target_modules, (list, tuple)):
         return list(target_modules) == ["all-linear"]
     return False
+
+
+def _embedding_target_modules(config: dict):
+    """PEFT expands only the string "all-linear"; beside other names the names win, as for text models."""
+    if _requests_all_linear(config):
+        return "all-linear"
+    targets = config.get("target_modules")
+    if not isinstance(targets, str):
+        targets = [module for module in targets or () if module != "all-linear"]
+    return targets or ["q_proj", "k_proj", "v_proj", "o_proj"]
 
 
 def _check_finetune_targets_after_detect(trainer, config: dict) -> None:
@@ -2589,7 +2600,7 @@ def _mlx_audio_rows(
     from utils.datasets.audio_rows import (
         audio_transcription_messages,
         prepare_audio_vlm_image_column,
-        resolve_audio_columns,
+        require_audio_columns,
         resolve_audio_vlm_image_column,
     )
     from utils.datasets.cells import cell_text
@@ -2598,16 +2609,13 @@ def _mlx_audio_rows(
         raise RuntimeError(
             "No audio decoder is available: install the audio runtime (soundfile and PyAV)."
         )
-    columns = resolve_audio_columns(dataset, custom_format_mapping)
-    audio_col, text_col = columns["audio_col"], columns["text_col"]
-    if not audio_col or not text_col:
-        raise ValueError(
-            f"Audio dataset needs 'audio' and 'text' columns, got: {dataset.column_names}"
-        )
+    audio_col, text_col, speaker_col = require_audio_columns(
+        dataset, custom_format_mapping, "Audio"
+    )
     train_split = image_col is _RESOLVE_IMAGE_COLUMN
     if train_split:
         image_col = resolve_audio_vlm_image_column(
-            dataset, custom_format_mapping, audio_col, text_col, columns["speaker_col"]
+            dataset, custom_format_mapping, audio_col, text_col, speaker_col
         )
     elif image_col not in dataset.column_names:
         image_col = None
@@ -3106,7 +3114,9 @@ def _setup_mlx_tracking(trainer, config, send):
                 # Keep the authenticated subject out of W&B run config (mirrors _sanitize_db_config).
                 _wandb_sensitive = {"hf_token", "wandb_token", "s3_config", "subject"}
                 return _wandb.init(
-                    project = config.get("wandb_project") or "unsloth-mlx",
+                    project = config.get("wandb_project")
+                    or os.environ.get("WANDB_PROJECT")
+                    or "unsloth-mlx",
                     config = {k: v for k, v in config.items() if k not in _wandb_sensitive},
                     reinit = True,
                 )
@@ -3423,7 +3433,7 @@ def _run_mlx_training(
         from utils.datasets.saved import load_saved_dataset
 
         if len(file_paths) == 1:
-            saved = load_saved_dataset(_resolve_mlx_local_dataset_path(file_paths[0]))
+            saved = load_saved_dataset(_resolve_mlx_local_dataset_path(file_paths[0]), splits)
             if saved is not None:
                 return saved
         all_files = _resolve_mlx_local_dataset_files(file_paths, splits)
@@ -4535,6 +4545,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
 
     from utils.security.hub_data_files import install as guard_hub_data_files
     from utils.security.dataset_media import allow_dataset_repos, install as guard_dataset_media
+    from utils.security.dataset_media import restore_after_unsloth_import
 
     guard_hub_data_files()
     guard_dataset_media()
@@ -4661,9 +4672,10 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     from utils.hardware import hardware as _hw
 
     _hw.detect_hardware()
-    if _hw.trains_on_cpu(_hw.CHAT_ONLY_REASON):
-        # Studio's verdict wins over the inherited UNSLOTH_DISABLE_CPU_FALLBACK=1 and zoo's own CPU refusals.
-        os.environ["UNSLOTH_FORCE_CPU"] = "1"
+    # The CPU backend has no decision or embedding trainer; in Docker they run through UNSLOTH_ALLOW_CPU.
+    _hw.use_cpu_backend_without_a_gpu(
+        keep_allow_cpu = bool(config.get("is_decision") or config.get("is_embedding"))
+    )
     if mlx_backend_requested or should_use_mlx_training_backend(device = _hw.DEVICE):
         diffusion_error = _mlx_diffusion_lm_error(config, model_load_target)
         if diffusion_error:
@@ -5190,6 +5202,8 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
             sys.path.insert(0, backend_path)
 
         from core.training.trainer import UnslothTrainer
+
+        restore_after_unsloth_import()
         from utils.paths import (
             ensure_dir,
             resolve_output_dir,
@@ -5214,7 +5228,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
         event_queue.put(
             {
                 "type": "error",
-                "error": str(exc) if layout_refusal else f"Failed to import ML libraries: {exc}",
+                "error": str(exc) if layout_refusal else failed_import_message(exc, "Training"),
                 "stack": traceback.format_exc(limit = 20),
                 "ts": time.time(),
             }
@@ -5786,6 +5800,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
             success = trainer.prepare_model_for_training(
                 use_lora = True,
                 target_modules = cpt_target_modules,
+                auto_vision_targets = config.get("auto_vision_targets", False),
                 modules_to_save = _wants or None,
                 lora_r = config.get("lora_r", 128),
                 lora_alpha = config.get("lora_alpha", 32),
@@ -5806,6 +5821,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 finetune_attention_modules = config.get("finetune_attention_modules", True),
                 finetune_mlp_modules = config.get("finetune_mlp_modules", True),
                 target_modules = config.get("target_modules"),
+                auto_vision_targets = config.get("auto_vision_targets", False),
                 lora_r = config.get("lora_r", 16),
                 lora_alpha = config.get("lora_alpha", 16),
                 lora_dropout = config.get("lora_dropout", 0.0),
@@ -6339,7 +6355,7 @@ def _create_embedding_progress_callback(
                     "eta_seconds": eta,
                     "session_start_step": self._start_step,
                     "grad_norm": logs.get("grad_norm"),
-                    "num_tokens": getattr(state, "num_input_tokens_seen", None),
+                    "num_tokens": getattr(state, "num_input_tokens_seen", None) or None,
                     "eval_loss": logs.get("eval_loss"),
                     "status_message": "" if should_stop() else startup.log(logs) or "",
                     "ts": time.time(),
@@ -6383,8 +6399,11 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         from core.import_guards import ensure_real_packages
 
         ensure_real_packages("unsloth_zoo", "unsloth")
-        from unsloth import FastSentenceTransformer, is_bfloat16_supported
+        from unsloth import FastSentenceTransformer
         from unsloth.optimizers.muon import build_training_args
+        from utils.security.dataset_media import restore_after_unsloth_import
+
+        restore_after_unsloth_import()
         from sentence_transformers import (
             SentenceTransformerTrainer,
             SentenceTransformerTrainingArguments,
@@ -6398,8 +6417,12 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         event_queue.put(
             {
                 "type": "error",
-                "error": f"Failed to import embedding libraries: {e}. "
-                "Ensure 'sentence_transformers' and 'unsloth' are installed.",
+                "error": failed_import_message(
+                    e,
+                    "Training",
+                    f"Failed to import embedding libraries: {e}. "
+                    "Ensure 'sentence_transformers' and 'unsloth' are installed.",
+                ),
                 "stack": traceback.format_exc(limit = 20),
                 "ts": time.time(),
             }
@@ -6530,8 +6553,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
             model = FastSentenceTransformer.get_peft_model(
                 model,
                 r = config.get("lora_r", 32),
-                target_modules = config.get("target_modules")
-                or ["q_proj", "k_proj", "v_proj", "o_proj"],
+                target_modules = _embedding_target_modules(config),
                 lora_alpha = config.get("lora_alpha", 64),
                 lora_dropout = config.get("lora_dropout", 0.0),
                 bias = "none",
@@ -6568,6 +6590,13 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
             from utils.paths import dataset_files_in_dir
 
             csv_text_columns.clear()
+            if len(dataset_paths) == 1:
+                from utils.datasets.saved import load_saved_dataset
+                saved = load_saved_dataset(
+                    os.path.join(str(datasets_root()), dataset_paths[0]), splits
+                )
+                if saved is not None:
+                    return saved
             all_files: list[str] = []
             for dataset_file in dataset_paths:
                 file_path = (
@@ -6792,48 +6821,34 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
     _emit_output_dir(event_queue, output_dir)
 
     num_epochs = config.get("num_epochs", 2)
+    num_epochs = num_epochs if num_epochs > 0 else 2
     batch_size = config.get("batch_size", 256)
     gradient_accumulation_steps = config.get("gradient_accumulation_steps", 1)
     max_steps_val = config.get("max_steps", 0)
-    save_steps_val = config.get("save_steps", 0)
-    warmup_ratio = config.get("warmup_ratio", 0.03)
-    warmup_steps_val = config.get("warmup_steps")
     log_frequency = config.get("log_frequency", 50)
 
     from core.training.early_stopping import attach_early_stopping, early_stopping_summary
-    from core.training.trainer import _drop_hf_stdout_callbacks, _hf_stdout_progress_disabled
-    from core.training.training import _optimizer_overrides, apply_save_strategy
+    from core.training.trainer import (
+        _base_training_args,
+        _drop_hf_stdout_callbacks,
+        _set_wandb_env,
+        _warmup_args,
+    )
 
-    training_args_kwargs = {
-        "output_dir": output_dir,
-        "per_device_train_batch_size": batch_size,
+    settings = {
+        **config,
+        "num_epochs": num_epochs,
+        "batch_size": batch_size,
         "gradient_accumulation_steps": gradient_accumulation_steps,
         "learning_rate": lr_value,
-        "fp16": not is_bfloat16_supported(),
-        "bf16": is_bfloat16_supported(),
-        "logging_steps": 1,
-        "report_to": ["wandb"] if config.get("enable_wandb") else "none",
-        "lr_scheduler_type": config.get("lr_scheduler_type", "linear"),
-        "batch_sampler": BatchSamplers.NO_DUPLICATES,
-        "optim": config.get("optim", "adamw_8bit"),
-        "weight_decay": config.get("weight_decay", 0.001),
-        "seed": config.get("random_seed", 3407),
-        # stdout goes to the server log, and the embedding progress callback already publishes the bar.
-        "disable_tqdm": _hf_stdout_progress_disabled(),
     }
-    training_args_kwargs.update(_optimizer_overrides(config))
-
-    if max_steps_val and max_steps_val > 0:
-        training_args_kwargs["max_steps"] = max_steps_val
-    else:
-        training_args_kwargs["num_train_epochs"] = num_epochs if num_epochs > 0 else 2
-
-    if warmup_ratio is not None and warmup_ratio > 0:
-        training_args_kwargs["warmup_ratio"] = warmup_ratio
-    elif warmup_steps_val is not None and warmup_steps_val > 0:
-        training_args_kwargs["warmup_steps"] = warmup_steps_val
-
-    apply_save_strategy(training_args_kwargs, save_steps_val, config.get("save_total_limit", 2))
+    training_args_kwargs = {
+        **_base_training_args(settings, output_dir),
+        **_warmup_args(
+            config.get("warmup_steps") or None, config.get("warmup_ratio", 0.03) or None
+        ),
+        "batch_sampler": BatchSamplers.NO_DUPLICATES,
+    }
 
     if eval_dataset is not None:
         training_args_kwargs["eval_strategy"] = "steps"
@@ -6845,14 +6860,13 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
     if max_steps_val and max_steps_val > 0:
         total_steps = max_steps_val
     else:
-        effective_epochs = num_epochs if num_epochs > 0 else 2
         len_dataloader = math.ceil(len(dataset) / batch_size)
         steps_per_epoch = max(
             len_dataloader // gradient_accumulation_steps
             + int(len_dataloader % gradient_accumulation_steps > 0),
             1,
         )
-        total_steps = steps_per_epoch * effective_epochs
+        total_steps = steps_per_epoch * num_epochs
 
     progress_callback = _create_embedding_progress_callback(
         event_queue,
@@ -6864,6 +6878,8 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
     _send_status(event_queue, "Starting embedding training...")
     early_stopping = None
     try:
+        # Before the trainer is built: it sets an unset WANDB_PROJECT to its own name.
+        _set_wandb_env(config, keep_variable = True)
         trainer = SentenceTransformerTrainer(
             model = model,
             train_dataset = dataset,

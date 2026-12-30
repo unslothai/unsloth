@@ -79,7 +79,7 @@ def _live_step_frames(frame):
 
 
 def _inside_optimizer_step():
-    """True while an optimizer step's frame is live; else the count is stale (a step raised before its post hook)."""
+    """True while a step's frame is live; a step that raised leaves the count stale."""
     live = _live_step_frames(sys._getframe(1))
     if live is None or live:
         return True

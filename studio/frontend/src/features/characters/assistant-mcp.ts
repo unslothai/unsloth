@@ -3,7 +3,6 @@
 
 import { useCharactersStore } from "./store";
 
-/** Read live for open chats. */
 export function assistantMcpServerIds(threadId: string | null | undefined): string[] | undefined {
   if (!threadId) return undefined;
   const state = useCharactersStore.getState();

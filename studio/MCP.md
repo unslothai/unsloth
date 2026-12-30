@@ -6,22 +6,30 @@ Everything a chat can use is in **Settings → Apps, MCP & Skills**, on three ta
 **MCP servers** and **Skills**. The MCP servers tab also lists the servers Unsloth sets up for
 you, such as Blender, Roblox Studio, Unreal Engine, Unity, Godot and Figma.
 
-**Add** opens one short step for each kind: connect an app, add an MCP server, write a new
-skill, import skills from GitHub (a link or `owner/repo`), or import a file. **Add MCP server**
-takes whatever a guide gives you:
+Pick an app on the **Apps** tab to connect it. The **MCP servers** and **Skills** tabs each have a
+button to add your own, and so does the **Add** menu.
 
-- an app's address, such as `https://mcp.notion.com/mcp`;
-- a command, such as `npx -y @modelcontextprotocol/server-github`, or a whole
-  `claude mcp add …` line;
-- JSON or TOML from Claude Desktop, Cursor, VS Code, Zed, opencode, Windsurf, Gemini or Codex;
-- a GitHub link, a `SKILL.md` or a ZIP file for skills.
+**Add MCP** opens a form with a paste box on top. To fill it in yourself, for a server on this
+computer, give it a name and the program that starts it, such as `python3 /path/to/server.py`: a
+whole command line is split into the program and its arguments. The folder and environment variables
+are optional. For a remote server, choose **Remote address** and enter its address and sign-in.
+**Add** connects once and says why if it cannot.
 
-Pasting saves and runs nothing. A local command shows what it will run and waits for
-**Add**. Unsloth Studio then connects once and asks for whatever the app needs: a sign-in, an
-access token, or a value the guide left as a placeholder. Adding an app you already
-have, under the same name and address, replaces its saved key. **Fill in the
-details instead** opens the full form: the program, arguments, folder and environment variables of
-a server on this computer, or the address and sign-in of a remote one.
+The paste box reads what a guide gives you, and **Open a config file** reads a file:
+
+- JSON or TOML from Claude Desktop, Cursor, VS Code, Zed, opencode, Windsurf, Gemini or Codex
+- a command, such as `npx -y @playwright/mcp@latest`, or an app's address
+- a GitHub, npm or PyPI link, whose README is read for the setup. It is never filled in from this
+  computer's environment variables
+
+Pasting saves and runs nothing. A card shows the command and the full name of the package it
+downloads, and waits for **Connect**: check the name, since a lookalike can use a familiar one. If a
+command has a gap such as `/path/to/folder` or `YOUR_API_KEY`, Studio asks for it. A config with
+several servers opens as a list. A setup read from GitHub also has to be trusted with a tick first.
+Adding an app you already have, under the same name and address, replaces its saved key.
+
+**New skill** opens a form with a name, when to use it, and the instructions. **From GitHub** (a link
+or `owner/repo`) and **From a file** bring in skills that already exist.
 
 You can also ask in a chat: "connect Linear" or a pasted config shows a card with what will
 be added. Nothing is saved or started until you press the button on the card, and a key typed
@@ -134,7 +142,9 @@ need another redirect URL. Wait for Studio to exchange the code and list the too
 
 A custom connector left on **OAuth 2.0** whose server asks for no sign-in is saved without
 one. When a provider does not register apps automatically, Studio opens **Advanced** so you
-can enter the client ID and secret of an OAuth app you created with that provider.
+can enter the client ID and secret of an OAuth app you created with that provider. Servers
+that identify apps by their address, such as Home Assistant, need neither. Enter Home
+Assistant's address as its own network settings show it.
 
 Each connector's web sign-in is stored separately on the backend, even when two servers
 share a URL. Cancelling an account switch keeps the previous sign-in. A migrated legacy
@@ -463,6 +473,19 @@ one ("show me my open issues"), and the chat shows it as **Unsloth found tools**
 ordinary reply ("give me more details") adds nothing, and the model can always run
 `mcp_tool_search` itself.
 
+On llama.cpp and Strata connections the tool list stays the same for the whole
+chat, so the server can reuse its prompt cache: new matches go after the message.
+For a custom, vLLM, SGLang or Ollama connection, turn on **Keep the MCP tool list
+fixed** in its **Advanced settings**. It is off by default, because servers treat a
+call to a tool missing from the request's own list differently:
+
+- oMLX and vLLM accept it.
+- SGLang drops it unless started with `SGLANG_FORWARD_UNKNOWN_TOOLS=true`, and so do
+  some Ollama models. If the reply comes back empty, Studio asks again with the tools
+  listed, so the server reads the whole chat.
+- llama.cpp can call a different tool instead. Use the **llama.cpp** connection type,
+  which handles this.
+
 To help a local model reuse its prompt cache when a follow-up mentions a new
 topic, start Studio with `UNSLOTH_STUDIO_MCP_SEARCH_ONLY=1`. For oversized
 catalogs, Studio advertises only `mcp_tool_search`, forced tools and tools
@@ -746,6 +769,8 @@ token in chat.
 | `start_training` | Start LLM, text-to-speech or image LoRA training. A config with no dataset or an unknown setting is refused. Follow it with `get_job`. |
 | `list_training_runs` | Past runs and their checkpoints, by name. |
 | `export_model` | Export a checkpoint to GGUF, merged weights, a LoRA adapter or the base model. An upload to the Hub is private unless `private` is false. |
+| `find_app_tools` | What the apps shared with agents can do. Listed only while an app is shared. |
+| `use_app_tool` | Run one tool of a shared app. |
 | `cancel` | Stop running work of a given kind; the kinds are listed in the tool's schema. |
 
 Long work keeps running in Unsloth Studio when a tool call times out.
@@ -769,6 +794,22 @@ choices.
 Agents read the tool list when they connect, so an agent that is already
 connected keeps showing a tool you turned off until it reconnects. Its calls to
 that tool are refused at once.
+
+### Connected apps
+
+An agent can use an app connected in **Settings → Apps, MCP & Skills** without a
+second setup. Open the app there and turn on **Share with agents**. The agent then
+gets `find_app_tools` and `use_app_tool`; reconnect it if it was already connected.
+Unsloth Studio makes each call with the saved sign-in, and the agent never sees it.
+
+- Only tools that run without asking work, because an agent's call cannot show an
+  approval card. Any other call is refused and names the tool to set to **Allow** on
+  the app's page. The app's [permission](#permissions) applies as usual.
+- An app or tool that is turned off is off for agents too.
+- Sharing is off by default, is set per account, and cannot be turned on with an API
+  key. Moving the app to another address turns it off.
+- Apps that run as a local command, the editors above and Unsloth's own tools cannot
+  be shared.
 
 ### Kind inference
 

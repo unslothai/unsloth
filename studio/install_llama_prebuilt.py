@@ -181,7 +181,7 @@ if platform.system() == "Windows":
 
 
 def _hip_sdk_hipinfo() -> str | None:
-    """AMD torch wheels ship an unsigned hipinfo.exe that Smart App Control blocks; skip our own."""
+    """AMD torch wheels' unsigned hipinfo.exe trips Smart App Control; skip ours."""
     _own = [
         os.path.normcase(os.path.abspath(d)) + os.sep
         for d in (sys.prefix, os.path.dirname(sys.executable or ""))
@@ -312,6 +312,8 @@ _MAX_PROBE_CUDA_MAJOR = 19
 
 # CUDA 13 dropped every target below sm_75.
 _TURING_MIN_SM = 75
+# No published build has code for these cards (GTX 900 / 10) and for newer ones.
+_LEGACY_CUDA_MAX_SM = 61
 # Mirrors _CU126_SM_RANGE in install_python_stack.py.
 _CU126_SM_RANGE = (50, 90)
 
@@ -1827,6 +1829,30 @@ _blackwell_capable_linux_runtime_lines = _core.blackwell_capable_linux_runtime_l
 _UNCOVERED_CUDA_HOST_WARNINGS: set[tuple[tuple[str, ...], ...]] = set()
 
 
+_CU126_ADVICE = (
+    ". CUDA 13 dropped pre-Turing GPUs, so the venv needs a CUDA 12 runtime:"
+    " re-run the Unsloth installer with UNSLOTH_TORCH_INDEX_FAMILY=cu126"
+)
+
+
+def _cu126_serves_all_cards(
+    host_sms: list[str],
+    detected_runtime_lines: list[str],
+    driver_runtime_lines: list[str],
+    artifacts: list[PublishedLlamaArtifact],
+) -> bool:
+    return (
+        any(int(sm) < _TURING_MIN_SM for sm in host_sms)
+        and all(_CU126_SM_RANGE[0] <= int(sm) <= _CU126_SM_RANGE[1] for sm in host_sms)
+        and "cuda12" in driver_runtime_lines
+        and "cuda12" not in detected_runtime_lines
+        and any(
+            artifact.runtime_line == "cuda12" and _artifact_covers_sms(artifact, host_sms)
+            for artifact in artifacts
+        )
+    )
+
+
 def _warn_uncovered_cuda_host(
     host_sms: list[str],
     detected_runtime_lines: list[str],
@@ -1835,16 +1861,8 @@ def _warn_uncovered_cuda_host(
     is_arm64: bool = False,
 ) -> None:
     # Decided before the dedupe so an unhelpful release cannot swallow the remedy.
-    advise_cu126 = (
-        not is_arm64
-        and any(int(sm) < _TURING_MIN_SM for sm in host_sms)
-        and all(_CU126_SM_RANGE[0] <= int(sm) <= _CU126_SM_RANGE[1] for sm in host_sms)
-        and "cuda12" in driver_runtime_lines
-        and "cuda12" not in detected_runtime_lines
-        and any(
-            artifact.runtime_line == "cuda12" and _artifact_covers_sms(artifact, host_sms)
-            for artifact in artifacts
-        )
+    advise_cu126 = not is_arm64 and _cu126_serves_all_cards(
+        host_sms, detected_runtime_lines, driver_runtime_lines, artifacts
     )
     reason = (
         tuple(host_sms),
@@ -1863,10 +1881,7 @@ def _warn_uncovered_cuda_host(
         " -- GGUF inference will fall back to a source build or the CPU"
     )
     if advise_cu126:
-        message += (
-            ". CUDA 13 dropped pre-Turing GPUs, so the venv needs a CUDA 12 runtime:"
-            " re-run the Unsloth installer with UNSLOTH_TORCH_INDEX_FAMILY=cu126"
-        )
+        message += _CU126_ADVICE
     log(message)
 
 
@@ -1877,6 +1892,31 @@ def _mask_widened_sms(host: HostInfo) -> list[str] | None:
     if not visible or not physical or set(physical) <= set(visible):
         return None
     return normalize_compute_caps(physical + visible)
+
+
+def _newest_sms_first_cut(sms: Iterable[str]) -> list[list[str]]:
+    """All cards, then without the oldest generation, and so on: ["61", "86"] -> [["61", "86"], ["86"]]."""
+    ordered = normalize_compute_caps(sms)
+    return [ordered[i:] for i in range(len(ordered))]
+
+
+_LEFT_OUT_CARDS_LOGGED: set[tuple[str, ...]] = set()
+
+
+def _note_cards_left_out(
+    host_sms: Iterable[str],
+    kept: Iterable[str],
+    advice: str = "",
+) -> str:
+    left_out = tuple(sm for sm in normalize_compute_caps(host_sms) if sm not in set(kept))
+    names = ",".join(f"sm_{sm}" for sm in left_out)
+    if left_out not in _LEFT_OUT_CARDS_LOGGED:
+        _LEFT_OUT_CARDS_LOGGED.add(left_out)
+        log(
+            "no CUDA build covers all NVIDIA cards of this PC: installing the one for "
+            f"{','.join(f'sm_{sm}' for sm in kept)}; {names} stays unused for GGUF models{advice}"
+        )
+    return f"cards_left_out={names}"
 
 
 _TEGRA_FALLBACK_LOGGED: list[bool] = []
@@ -1973,6 +2013,24 @@ def linux_cuda_choice_from_release(
                 f"{','.join(widened_sms)}; selecting for the visible GPUs"
             )
         host_sms = normalize_compute_caps(host.compute_caps)
+        for kept in _newest_sms_first_cut(host_sms) if len(host_sms) > 1 else ():
+            newest = linux_cuda_choice_from_release(
+                host, release, preferred_runtime_line, selection_preamble, host_sms = kept
+            )
+            if newest is None:
+                continue
+            if kept != host_sms:
+                serves_all = not host.is_arm64 and _cu126_serves_all_cards(
+                    host_sms,
+                    detected_linux_runtime_lines()[0],
+                    compatible_linux_runtime_lines(host),
+                    [a for a in release.artifacts if a.install_kind == "linux-cuda"],
+                )
+                advice = _CU126_ADVICE if serves_all else ""
+                note = f"linux_cuda_selection: {_note_cards_left_out(host_sms, kept, advice)}"
+                for item in (newest, *newest.attempts):
+                    item.selection_log = [*item.selection_log, note]
+            return newest
     detected_runtime_lines, runtime_dirs = detected_linux_runtime_lines()
     driver_runtime_lines = compatible_linux_runtime_lines(host)
     runtime_lines = [
@@ -3541,6 +3599,22 @@ def published_windows_cuda_attempts(
                 f"{','.join(widened_sms)}; selecting for the visible GPUs"
             )
         host_sms = normalize_compute_caps(host.compute_caps)
+        for kept in _newest_sms_first_cut(host_sms) if len(host_sms) > 1 else ():
+            newest = published_windows_cuda_attempts(
+                host,
+                release,
+                preferred_runtime_line,
+                selection_preamble,
+                arch = arch,
+                host_sms = kept,
+            )
+            if not newest:
+                continue
+            if kept != host_sms:
+                note = f"windows_cuda_selection: {_note_cards_left_out(host_sms, kept)}"
+                for item in newest:
+                    item.selection_log = [*item.selection_log, note]
+            return newest
     if arch is None:
         arch = windows_cuda_arch_for_host(host)
     install_kind = windows_cuda_install_kind_for_arch(arch)
@@ -6927,6 +7001,29 @@ def _uncovered_rocm_gpu_takes_vulkan(host: HostInfo) -> bool:
     )
 
 
+def _nvcc_available() -> bool:
+    return bool(
+        shutil.which("nvcc")
+        or os.access("/usr/local/cuda/bin/nvcc", os.X_OK)
+        or glob.glob("/usr/local/cuda-*/bin/nvcc")
+    )
+
+
+_NVIDIA_PCI_VENDOR = 0x10DE
+
+
+def _old_nvidia_driver_takes_vulkan(host: HostInfo) -> bool:
+    """With nvcc the source build still gives CUDA."""
+    return (
+        host.is_linux
+        and host.is_x86_64
+        and driver_below_cuda_prebuilt_floor(host)
+        and not _vulkan_visible_device_mask_set()
+        and not _nvcc_available()
+        and any(getattr(d, "vendor", None) == _NVIDIA_PCI_VENDOR for d in _vulkan_gpu_devices())
+    )
+
+
 def _linux_published_attempts(host: HostInfo, bundle: PublishedReleaseBundle) -> list[AssetChoice]:
     attempts: list[AssetChoice] = []
     if host.has_usable_nvidia:
@@ -6940,6 +7037,12 @@ def _linux_published_attempts(host: HostInfo, bundle: PublishedReleaseBundle) ->
         )
         if selection is not None:
             attempts.extend(selection.attempts)
+        elif _old_nvidia_driver_takes_vulkan(host):
+            # As on Windows (#13129): the source build would end on the CPU without a CUDA toolkit.
+            vulkan_choice = published_asset_choice_for_kind(bundle, "linux-vulkan", host = host)
+            if vulkan_choice is not None:
+                log(f"{cuda_driver_floor_message(host)} Installing the Vulkan bundle for now.")
+                attempts.append(vulkan_choice)
     elif host.has_rocm:
         # No CPU asset for ROCm-only hosts: an uncovered GPU must trigger the HIP source build.
         published_rocm = published_rocm_choice_for_host(bundle, host, "linux-rocm")
@@ -7600,11 +7703,14 @@ def load_prebuilt_metadata(install_dir: Path) -> dict[str, Any] | None:
 
 def default_managed_llama_dir() -> Path:
     """The managed llama.cpp install root, mirroring setup.sh and the updater:
-    the UNSLOTH_LLAMA_CPP_PATH override, else <custom studio home>/llama.cpp,
-    else the legacy ~/.unsloth/llama.cpp."""
+    the UNSLOTH_LLAMA_CPP_PATH override, else $UNSLOTH_HOME/llama.cpp, else
+    <custom studio home>/llama.cpp, else the legacy ~/.unsloth/llama.cpp."""
     override = (os.environ.get("UNSLOTH_LLAMA_CPP_PATH") or "").strip()
     if override:
         return Path(override).expanduser()
+    master = (os.environ.get("UNSLOTH_HOME") or "").strip()
+    if master:
+        return Path(master).expanduser() / "llama.cpp"
     home = (os.environ.get("UNSLOTH_STUDIO_HOME") or os.environ.get("STUDIO_HOME") or "").strip()
     if home:
         root = Path(home).expanduser()
@@ -8710,7 +8816,8 @@ def _kept_install_covers_host(marker: "dict[str, Any] | None", host: HostInfo) -
                 return False
         supported = set(normalize_compute_caps(marker.get("supported_sms") or []))
         host_sms = normalize_compute_caps(host.compute_caps or host.physical_compute_caps or [])
-        return not supported or not host_sms or all(sm in supported for sm in host_sms)
+        # The newest card decides: an older one that no build covers beside it stays unused.
+        return not supported or not host_sms or host_sms[-1] in supported
     if backend == "rocm":
         mapped = {
             str(t).strip().lower() for t in marker.get("mapped_targets") or [] if str(t).strip()
@@ -10451,14 +10558,15 @@ def _host_with_kernel_rocm(host: HostInfo) -> HostInfo:
 
 
 def _rocm_torch_preferred() -> bool:
-    if (os.environ.get("UNSLOTH_FORCE_ROCM_TORCH") or "").strip().lower() in (
+    installed = _installed_torch_is_rocm()
+    if installed is not None:
+        return installed
+    return (os.environ.get("UNSLOTH_FORCE_ROCM_TORCH") or "").strip().lower() in (
         "1",
         "true",
         "yes",
         "on",
-    ):
-        return True
-    return _installed_torch_is_rocm() is True
+    )
 
 
 def _auto_host_following_rocm_torch(host: HostInfo) -> HostInfo:
@@ -10629,6 +10737,14 @@ def select_backend_install(
         raise BackendUnavailable(
             "no CUDA prebuilt runs on a Jetson before CUDA 13; source-building instead"
         )
+    if (
+        route.backend == "cuda"
+        and route.host.is_linux
+        and driver_below_cuda_prebuilt_floor(route.host)
+        and (route.published_repo or DEFAULT_PUBLISHED_REPO) == DEFAULT_PUBLISHED_REPO
+    ):
+        # Else each release's Vulkan plan is resolved, then dropped without naming the driver.
+        raise BackendUnavailable(cuda_driver_floor_message(route.host))
     try:
         requested_tag, release_plans = resolve_simple_install_release_plans(
             llama_tag, route.host, route.published_repo, route.published_release_tag
@@ -11021,6 +11137,15 @@ def install_prebuilt(
             if preserve_backend
             else "prebuilt install path failed; falling back to source build"
         )
+        if (
+            no_cuda is None
+            and backend in (None, "auto", "cuda")
+            and host is not None
+            # With a working Vulkan the driver is not what failed.
+            and (backend == "cuda" or not _old_nvidia_driver_takes_vulkan(host))
+            and (old_driver := _old_driver_hint(host))
+        ):
+            log(NO_CUDA_PREBUILT_NOTICE + old_driver)
         log_lines(f"prebuilt fallback reason: {exc}".splitlines())
         # Diagnostics must never change the verdict.
         try:
@@ -11174,8 +11299,8 @@ def parse_args() -> argparse.Namespace:
         action = "store_true",
         help = (
             "Exit 0 when Automatic selection follows ROCm torch on a mixed NVIDIA+AMD "
-            "host (UNSLOTH_FORCE_ROCM_TORCH set or the installed torch is a ROCm build, "
-            "and no backend named), else 1. Lets setup.sh build llama.cpp by the same rule."
+            "host: no explicit backend and a ROCm build of torch, or "
+            "UNSLOTH_FORCE_ROCM_TORCH if torch is absent. Otherwise exit 1."
         ),
     )
     resolve_group.add_argument(
@@ -11317,7 +11442,7 @@ def resolve_backends_payload(
                 if backend == "cuda":
                     entry["hint"] = _no_cuda_prebuilt_reason(
                         host, requested_tag, args.published_repo, pinned_to, str(exc)
-                    )
+                    ) or _old_driver_hint(host)
             except Exception as exc:  # noqa: BLE001 - one backend must not sink the list
                 entry.update(available = False, reason = "error", detail = str(exc))
             else:
@@ -11445,7 +11570,7 @@ def _published_arm64_cuda_lines(
 ) -> set[str]:
     if _tegra_blocks_arm64_cuda(host):
         return set()
-    host_sms = normalize_compute_caps(host.compute_caps)
+    host_sms = normalize_compute_caps(host.compute_caps)[-1:]
     release = next(
         iter(iter_resolved_published_releases(llama_tag, published_repo, published_release_tag)),
         None,
@@ -11465,6 +11590,46 @@ def _published_arm64_cuda_lines(
 
 # setup.sh reads the sentence after this marker into its summary.
 NO_CUDA_PREBUILT_NOTICE = "no CUDA prebuilt for the NVIDIA card: "
+
+
+_NVIDIA_VULKAN_LIBRARY_DIRS = ("/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib")
+
+
+def _packages_nvidia_vulkan_lacks() -> list[str]:
+    """NVIDIA's Vulkan driver finds no card without these; servers and containers often lack them."""
+    if not any(
+        os.path.exists(f"{folder}/libGLX_nvidia.so.0") for folder in _NVIDIA_VULKAN_LIBRARY_DIRS
+    ):
+        return []
+    import ctypes
+
+    missing = []
+    for library, package in (
+        ("libvulkan.so.1", "libvulkan1"),
+        ("libEGL.so.1", "libegl1"),
+        ("libXext.so.6", "libxext6"),
+    ):
+        try:
+            ctypes.CDLL(library)
+        except OSError:
+            missing.append(package)
+    return missing
+
+
+def _old_driver_hint(host: HostInfo) -> str | None:
+    if not host.has_usable_nvidia or not driver_below_cuda_prebuilt_floor(host):
+        return None
+    version = ".".join(map(str, host.driver_cuda_version[:2]))
+    packages = _packages_nvidia_vulkan_lacks() if host.is_linux and host.is_x86_64 else []
+    vulkan = (
+        f", or install {' '.join(packages)} (names on Ubuntu / Debian) to use the card through Vulkan"
+        if packages
+        else ""
+    )
+    return (
+        f"the NVIDIA driver on this computer supports CUDA {version}, and the CUDA build needs "
+        f"12.4: update the driver to version 550 or newer{vulkan}, then run 'unsloth studio update'"
+    )
 
 
 def _no_cuda_prebuilt_reason(
@@ -11519,7 +11684,12 @@ def _linux_cuda_runtime_wheels_to_supply(
 ) -> tuple[str, ...]:
     if not (host.is_linux and (host.is_x86_64 or host.is_arm64) and host.has_usable_nvidia):
         return ()
-    pre_turing = any(int(sm) < _TURING_MIN_SM for sm in normalize_compute_caps(host.compute_caps))
+    # A GTX 900 / 10 counts only without a newer card: linux_cuda_choice_from_release leaves it out.
+    sms = [int(sm) for sm in normalize_compute_caps(host.compute_caps)]
+    pre_turing = any(
+        sm < _TURING_MIN_SM and (sm > _LEGACY_CUDA_MAX_SM or sms[-1] <= _LEGACY_CUDA_MAX_SM)
+        for sm in sms
+    )
     # A CUDA 13 runtime cannot serve a pre-Turing GPU, so it does not count.
     driver_lines = [
         line

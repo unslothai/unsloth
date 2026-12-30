@@ -192,6 +192,39 @@ def test_an_approval_somebody_was_asked_for_is_not_counted(reason):
     assert not controller.force_final_answer and not controller.refused_unasked
 
 
+@pytest.mark.parametrize("reason", [DECISION_ANSWERED, DECISION_EXPIRED])
+def test_the_same_call_declined_ten_times_ends_a_run(reason):
+    controller = ToolLoopController(tools = None)
+    for i in range(9):
+        controller.record_refusal(reason, "terminal:same")
+        for n in range(3):
+            controller.record_refusal(reason, f"terminal:{i}-{n}")
+    assert not controller.force_final_answer
+    controller.record_refusal(reason, "terminal:same")
+    assert controller.force_final_answer
+
+
+def test_a_declined_call_that_is_allowed_starts_its_count_again():
+    controller = ToolLoopController(tools = None)
+    call = {"id": "c", "function": {"name": "terminal", "arguments": {"command": "make"}}}
+    decision = controller.prepare_call(call)
+    for _ in range(3):
+        for _ in range(9):
+            controller.record_refusal(DECISION_ANSWERED, decision.key)
+        controller.record_result(decision, "built")
+    assert not controller.force_final_answer
+
+
+def test_one_refused_call_does_not_end_an_unattended_run_that_goes_on_working():
+    controller = ToolLoopController(tools = None)
+    for i in range(30):
+        controller.begin_batch()
+        controller.record_refusal(DECISION_UNATTENDED, "terminal:same")
+        call = {"id": f"c{i}", "function": {"name": "web_search", "arguments": {"query": f"{i}"}}}
+        controller.record_result(controller.prepare_call(call), f"page {i}")
+    assert not controller.force_final_answer
+
+
 def test_an_error_now_and_then_does_not_end_a_run():
     controller = ToolLoopController(tools = None)
     for i in range(90):

@@ -1637,6 +1637,25 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
                 )
             if provider is not None:
                 vote["provider"] = provider
+            elif (
+                ddp is None
+                and mode == "auto"
+                and getattr(inner, "_unsloth_gguf_packed", False)
+                and _engine_provider()
+            ):
+                from ..kernels import dequant_cache
+                peak = _auto_state(trainer)["peak"]
+                if (
+                    peak
+                    and len(peak) == 1
+                    and (dequant_cache.KEEPING[0] or dequant_cache.WINDOWS_MAY_KEEP[0])
+                    and dequant_cache._WINDOW_GGUF_ENABLED
+                ):
+                    device, transient = next(iter(peak.items()))
+                    room = int(0.9 * _usable_cuda_bytes(device)) - transient - need - (256 << 20)
+                    if room > 0:
+                        vote["provider"] = dequant_cache._WindowGGUF(device, room)
+                        dequant_cache.KEEPING[0] = True  # until this training step ends
             part, why = run_layer_major(
                 layers, fns[start:end], swapper = swapper, model = inner, **vote
             )
@@ -1652,7 +1671,7 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
         trainer.__dict__.update(counters)
         _restore_buffers(buffers)
         _after_rollback(trainer, why, samples[start:end], ddp, fsdp, local_veto[0])
-    if losses and len(losses) < len(fns):
+    if losses and rolled_back:
         timing = trainer.__dict__.get("_unsloth_layer_major_timing")
         if timing is not None:
             timing["full"] = False
@@ -1701,7 +1720,8 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
     timing = trainer.__dict__.get("_unsloth_layer_major_timing")
     if timing is not None:
         timing["kind"] = "win"
-    trainer._unsloth_layer_major_window = (samples, losses, 1)
+    # A last micro-batch without a group runs as a standard one; auto still times the step as a layer-major one.
+    trainer._unsloth_layer_major_window = (samples[: len(losses)], losses, 1)
     return losses[0]
 
 

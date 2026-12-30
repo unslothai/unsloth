@@ -17,17 +17,22 @@ from models.auth import (
     AccountActiveRequest,
     AccountListResponse,
     AccountModelAccessRequest,
+    AccountPermissionsRequest,
     AccountResponse,
     AccountSetupResponse,
     CreateAccountRequest,
     OwnerLoginAliasRequest,
 )
 from hub.services.models import account_access
+from loggers import get_logger
 from state import active_generations
 from storage import sqlite_gate
+from storage.api_usage_db import rename_usage_subject
 from utils.account_context import OWNER, AccountContext, run_as
 from utils.personalization_settings import PERSONALIZATION_SETTING_KEY
 from utils.paths import storage_roots
+
+logger = get_logger(__name__)
 
 
 def _require_ui_session(via_api_key: bool = Depends(authenticated_via_api_key)) -> None:
@@ -63,9 +68,11 @@ def retire_account_roots(account: AccountContext):
         raise ValueError("The installation owner cannot be retired")
     active_generations.fence(account.account_id)
     active_generations.cancel_all(account.account_id)
+    from core.inference import hosted_video_jobs
     from core.inference.tool_tasks import stop_account
 
     stop_account(account.account_id)
+    cloud_active = hosted_video_jobs.stop_account(account.account_id)
     account_access.retire_resident_shares(account.account_id)
     from core.inference.external_provider import retire_account_clients
 
@@ -103,7 +110,7 @@ def retire_account_roots(account: AccountContext):
     from core.inference import video_restyle
 
     restyle_active = video_restyle.runner.retire(account.account_id)
-    if video_active or image_active or restyle_active:
+    if video_active or image_active or restyle_active or cloud_active:
         raise AccountRetirementError("Media generation is still active; retry deletion")
     from core.inference import video as video_module
     from core.inference.diffusion_engine_router import retire_load_for_account
@@ -115,6 +122,16 @@ def retire_account_roots(account: AccountContext):
     from core.inference import page_read_ahead
 
     page_read_ahead.forget(account.account_id)
+    from core.inference.llama_cpp import forget_chats
+
+    # None: replies without a chat id. Each one still ending would put its prompt back.
+    running = [None, *active_generations.active_thread_ids(account.account_id)]
+    run_as(
+        account,
+        active_generations.when_idle,
+        running,
+        lambda _ids: forget_chats(account.account_id),
+    )
     run_as(account, close_mcp_sessions)
     run_as(account, invalidate_tool_cache)
     from storage.studio_db import close_wal_keeper_for
@@ -238,9 +255,11 @@ def set_account_active(account_id: str, payload: AccountActiveRequest):
             # Fence first, so a request registering after the sweep is cancelled too.
             active_generations.fence(account_id)
             active_generations.cancel_all(account_id)
+            from core.inference import hosted_video_jobs
             from core.inference.tool_tasks import stop_account
 
             stop_account(account_id)
+            hosted_video_jobs.stop_account(account_id, keep = True)
             from routes.inference import retire_account_image_jobs
 
             retire_account_image_jobs(account_id)
@@ -254,7 +273,13 @@ def set_account_active(account_id: str, payload: AccountActiveRequest):
 @router.put("/{account_id}/username", response_model = AccountResponse)
 def rename_account(account_id: str, payload: CreateAccountRequest):
     with _account_errors():
-        return storage.rename_account(account_id, payload.username)
+        result = storage.rename_account(account_id, payload.username)
+    account = AccountContext(result["account_id"], result["username"], result["role"])
+    try:
+        run_as(account, rename_usage_subject, result["username"])
+    except sqlite3.Error as exc:
+        logger.warning("usage of a renamed account keeps its old name: %s", exc)
+    return result
 
 
 @router.put("/{account_id}/model-access", response_model = AccountResponse)
@@ -263,6 +288,19 @@ def set_account_model_access(account_id: str, payload: AccountModelAccessRequest
         result = storage.set_account_model_allowlist(account_id, payload.model_allowlist)
     # A shared resident it may no longer use needs a fresh, gated load to join again.
     account_access.retire_resident_shares(account_id)
+    return result
+
+
+@router.put("/{account_id}/permissions", response_model = AccountResponse)
+def set_account_permissions(account_id: str, payload: AccountPermissionsRequest):
+    with _account_errors():
+        result = storage.set_account_permissions(account_id, payload.permissions)
+    if payload.permissions.get("mcp") is False:
+        from core.inference.mcp_client import close_mcp_sessions, invalidate_tool_cache
+
+        account = AccountContext(result["account_id"], result["username"], result["role"])
+        run_as(account, close_mcp_sessions)
+        run_as(account, invalidate_tool_cache)
     return result
 
 

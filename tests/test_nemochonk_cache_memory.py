@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""NemoChonk's cache holds only what it needs: no tensor in it keeps the storage of the whole prompt alive."""
+"""NemoChonk's cache: no tensor keeps the whole prompt's storage alive."""
 
 import pytest
 import torch

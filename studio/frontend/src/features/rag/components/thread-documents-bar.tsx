@@ -54,6 +54,7 @@ import {
   useChatRuntimeStore,
 } from "@/features/chat/stores/chat-runtime-store";
 import { useRagToolDisabled } from "@/features/chat/hooks/use-rag-tool-disabled";
+import { pickedKbIds } from "@/features/chat/utils/rag-source";
 import type { ProjectAttachmentTarget } from "@/features/chat/utils/project-attachment-target";
 import {
   chatHistoryClearBoundary,
@@ -115,6 +116,7 @@ import { RagDocumentTrigger } from "./rag-document-trigger";
 import { fetchSourceFile } from "./source-file";
 import { EXPIRY_GRACE_MS } from "./staged-source";
 import {
+  type DocumentFailureHandler,
   type RagUploadItem,
   type TrackedDocument,
   uploadItemFromIntent,
@@ -122,16 +124,20 @@ import {
 } from "./use-rag-documents";
 import { useSourceDrop } from "./use-source-drop";
 import { useUploadQueue } from "./use-upload-queue";
-import { groupByLinkedFolder, useLinkedFolderNames } from "./linked-folder-groups";
-import { linkedFolderDocumentsSummary } from "./source-folder-copy";
+import {
+  groupForCards,
+  uploadedFolderName,
+  useLinkedFolderNames,
+} from "./linked-folder-groups";
+import { linkedFolderDocumentsSummary, unreadPagesNote } from "./source-folder-copy";
 
-function useKnowledgeBaseName(kbId: string | null): string | null {
+function useKnowledgeBaseNames(kbIds: string): string[] {
   // Keyed by id: a drop during a switch must not name one KB and add to another.
-  const [known, setKnown] = useState<{ kbId: string; name: string | null } | null>(
+  const [known, setKnown] = useState<{ kbIds: string; names: string[] } | null>(
     null,
   );
   useEffect(() => {
-    if (!kbId) return;
+    if (!kbIds) return;
     let cancelled = false;
     let latest = 0;
     const load = () => {
@@ -139,7 +145,10 @@ function useKnowledgeBaseName(kbId: string | null): string | null {
       listKnowledgeBases()
         .then((rows) => {
           if (cancelled || request !== latest) return;
-          setKnown({ kbId, name: rows.find((kb) => kb.id === kbId)?.name ?? null });
+          const names = kbIds
+            .split(" ")
+            .flatMap((id) => rows.find((kb) => kb.id === id)?.name ?? []);
+          setKnown({ kbIds, names });
         })
         .catch(() => {
           // A failed refetch says nothing about the KB.
@@ -151,8 +160,28 @@ function useKnowledgeBaseName(kbId: string | null): string | null {
       cancelled = true;
       unsubscribe();
     };
-  }, [kbId]);
-  return known !== null && known.kbId === kbId ? known.name : null;
+  }, [kbIds]);
+  return known?.kbIds === kbIds ? known.names : NO_NAMES;
+}
+const NO_NAMES: string[] = [];
+
+function KnowledgeBaseIndexingWatch({
+  kbId,
+  onChange,
+  onFailed,
+}: {
+  kbId: string;
+  onChange: (kbId: string, active: boolean) => void;
+  onFailed?: DocumentFailureHandler;
+}) {
+  const lister = useCallback(() => listKnowledgeBaseDocuments(kbId), [kbId]);
+  const { hasIndexing, loading } = useRagDocuments({ type: "kb", kbId }, lister, { onFailed });
+  const active = hasIndexing || loading;
+  useEffect(() => {
+    onChange(kbId, active);
+  }, [kbId, active, onChange]);
+  useEffect(() => () => onChange(kbId, false), [kbId, onChange]);
+  return null;
 }
 
 /** The thread id can precede its row write, and upload_thread_document does not check the thread. */
@@ -285,65 +314,124 @@ const PILL =
 function LinkedFolderCard({
   name,
   docs,
+  uploaded = false,
+  shared = true,
+  onRemove,
+  renderFile,
 }: {
   name: string | undefined;
   docs: TrackedDocument[];
+  uploaded?: boolean;
+  shared?: boolean;
+  onRemove?: () => void;
+  renderFile?: (doc: TrackedDocument, path: string) => ReactNode;
 }) {
   const compact = useContext(CompactCardsContext);
+  const [open, setOpen] = useState(false);
   const indexing = docs.filter(isProcessing).length;
   const label = name ?? "Linked folder";
-  const summary = linkedFolderDocumentsSummary(label, docs.length, indexing);
+  const summary = linkedFolderDocumentsSummary(label, docs.length, indexing, uploaded);
   const title = summary.title;
+  const spoken = `${uploaded ? "uploaded" : "linked"} folder${shared ? ", shared with the project" : ""}`;
+  const removeButton =
+    onRemove && indexing === 0 ? (
+      <button
+        type="button"
+        onClick={onRemove}
+        aria-label={`Remove folder ${label}`}
+        className={cn(
+          "relative flex size-5 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+          !compact && "absolute top-1.5 right-1.5",
+        )}
+      >
+        <HugeiconsIcon icon={Cancel01Icon} className="size-3" />
+      </button>
+    ) : null;
+  const toggle = renderFile ? (
+    <button
+      type="button"
+      aria-expanded={open}
+      aria-label={`${open ? "Hide" : "Show"} files in ${label}`}
+      onClick={() => setOpen((value) => !value)}
+      className="absolute inset-0 cursor-pointer rounded-[inherit] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+    />
+  ) : null;
+  const chevron = renderFile ? (
+    <HugeiconsIcon
+      icon={open ? ChevronUpStandardIcon : ChevronDownStandardIcon}
+      className="size-3 shrink-0"
+    />
+  ) : null;
+  const files =
+    open && renderFile
+      ? [...docs]
+          .sort((a, b) => a.filename.localeCompare(b.filename))
+          .map((doc) => renderFile(doc, doc.filename.slice(label.length + 1)))
+      : null;
   if (compact) {
     return (
-      <div
-        title={title}
-        className={cn("unsloth-files-item unsloth-files-pill shrink-0 cursor-default", PILL, CARD_EDGE)}
-      >
-        {indexing > 0 ? (
-          <Spinner className="size-3.5 shrink-0" />
-        ) : (
-          <HugeiconsIcon icon={Folder02Icon} strokeWidth={1.75} className="size-4 shrink-0" />
-        )}
-        <span className="truncate">{label}</span>
-        <span className="shrink-0 text-muted-foreground tabular-nums">
-          {indexing > 0 ? `${docs.length - indexing}/${docs.length}` : docs.length}
-        </span>
-        <span className="sr-only">linked folder, shared with the project</span>
-      </div>
+      <>
+        <div
+          title={title}
+          className={cn("unsloth-files-item unsloth-files-pill relative shrink-0 cursor-default", PILL, CARD_EDGE)}
+        >
+          {toggle}
+          {indexing > 0 ? (
+            <Spinner className="size-3.5 shrink-0" />
+          ) : (
+            <HugeiconsIcon icon={Folder02Icon} strokeWidth={1.75} className="size-4 shrink-0" />
+          )}
+          <span className="truncate">{label}</span>
+          <span className="shrink-0 text-muted-foreground tabular-nums">
+            {indexing > 0 ? `${docs.length - indexing}/${docs.length}` : docs.length}
+          </span>
+          {chevron}
+          <span className="sr-only">{spoken}</span>
+          {removeButton}
+        </div>
+        {files}
+      </>
     );
   }
   return (
-    <div className={cn("unsloth-files-item relative", CARD_SLOT)}>
-      <ProjectBadge />
-      <div
-        title={title}
-        className={cn("flex overflow-hidden rounded-[14px]", CARD_SIZE, CARD_EDGE)}
-      >
-        <FileCardBody
-          name={label}
-          kind="document"
-          icon={
-            <HugeiconsIcon
-              icon={Folder02Icon}
-              strokeWidth={1.75}
-              className="size-3.25 shrink-0 text-muted-foreground"
-            />
-          }
-          center={
-            <span className="flex flex-col items-center gap-1.5 text-center text-ui-11">
-              {indexing > 0 ? (
-                <Spinner className="size-4" />
-              ) : (
-                <HugeiconsIcon icon={Folder02Icon} strokeWidth={1.5} className="size-6" />
-              )}
-              <span>{summary.label}</span>
-              <span className="sr-only">linked folder, shared with the project</span>
-            </span>
-          }
-        />
+    <>
+      <div className={cn("unsloth-files-item relative", CARD_SLOT)}>
+        {shared ? <ProjectBadge /> : null}
+        <div
+          title={title}
+          className={cn("relative flex overflow-hidden rounded-[14px]", CARD_SIZE, CARD_EDGE)}
+        >
+          <FileCardBody
+            name={label}
+            kind="document"
+            icon={
+              <HugeiconsIcon
+                icon={Folder02Icon}
+                strokeWidth={1.75}
+                className="size-3.25 shrink-0 text-muted-foreground"
+              />
+            }
+            center={
+              <span className="flex flex-col items-center gap-1.5 text-center text-ui-11">
+                {indexing > 0 ? (
+                  <Spinner className="size-4" />
+                ) : (
+                  <HugeiconsIcon icon={Folder02Icon} strokeWidth={1.5} className="size-6" />
+                )}
+                <span className="flex items-center gap-1">
+                  {summary.label}
+                  {chevron}
+                </span>
+                <span className="sr-only">{spoken}</span>
+              </span>
+            }
+          />
+          {toggle}
+        </div>
+        {removeButton}
       </div>
-    </div>
+      {files}
+    </>
   );
 }
 
@@ -442,11 +530,13 @@ function useDocumentThumbnail(
 
 function DocumentCard({
   doc,
+  label = doc.filename,
   shared,
   onRemove,
   onRetry,
 }: {
   doc: TrackedDocument;
+  label?: string;
   shared: boolean;
   onRemove?: () => void;
   onRetry?: () => void;
@@ -504,6 +594,9 @@ function DocumentCard({
     disabled: !canOpen,
     title:
       doc.error ??
+      (doc.unreadPages?.length
+        ? `${doc.filename}: ${unreadPagesNote(doc.unreadPages)}`
+        : null) ??
       (shared
         ? `${doc.filename}: shared with every chat in this project`
         : doc.filename),
@@ -566,7 +659,7 @@ function DocumentCard({
                     "group-hover/attachment-card:[mask-image:linear-gradient(to_left,transparent_1.25rem,black_2.5rem)] group-focus-within/attachment-card:[mask-image:linear-gradient(to_left,transparent_1.25rem,black_2.5rem)]",
                 )}
               >
-                {doc.filename}
+                {label}
               </span>
               {processing && percent != null ? (
                 <span className="shrink-0 text-muted-foreground tabular-nums">{percent}%</span>
@@ -609,7 +702,7 @@ function DocumentCard({
         )}
       >
         <FileCardBody
-          name={doc.filename}
+          name={label}
           kind={kind}
           center={center}
           preview={preview}
@@ -946,11 +1039,15 @@ function AttachmentTargetMenu({
 export function ThreadDocumentsBar({
   threadId,
   besideProjectId,
+  besideThreadId = null,
   onIndexingChange,
+  onDocumentFailed,
 }: {
   threadId: string | null;
   besideProjectId?: string | null;
+  besideThreadId?: string | null;
   onIndexingChange?: (active: boolean) => void;
+  onDocumentFailed?: DocumentFailureHandler;
 }) {
   const ragEnabled = useChatRuntimeStore((s) => s.ragEnabled);
   const ragSource = useChatRuntimeStore((s) => s.ragSource);
@@ -1025,6 +1122,7 @@ export function ThreadDocumentsBar({
     loading: threadListLoading,
     upload,
     remove,
+    removeMany,
     retry,
     canRetry,
   } = useRagDocuments(
@@ -1037,6 +1135,23 @@ export function ThreadDocumentsBar({
         }
       : null,
     lister,
+    { onFailed: onDocumentFailed },
+  );
+
+  const besideLister = useCallback(
+    () => (besideThreadId ? listThreadDocuments(besideThreadId) : Promise.resolve([])),
+    [besideThreadId],
+  );
+  const {
+    documents: besideDocuments,
+    hasIndexing: besideIndexing,
+    loading: besideListLoading,
+  } = useRagDocuments(
+    besideThreadId && ragEnabled && ragSource.type === "thread"
+      ? { type: "thread", threadId: besideThreadId }
+      : null,
+    besideLister,
+    { onFailed: onDocumentFailed },
   );
 
   const projectLister = useCallback(
@@ -1058,12 +1173,24 @@ export function ThreadDocumentsBar({
   } = useRagDocuments(
     watchedProjectId ? { type: "project", projectId: watchedProjectId } : null,
     projectLister,
+    { onFailed: onDocumentFailed },
   );
 
-  const watchedKbId =
-    !ragUnavailable && ragEnabled && ragSource.type === "kb"
-      ? ragSource.kbId
-      : null;
+  const kbIds = useMemo(
+    () => (ragEnabled ? pickedKbIds(ragSource) : []),
+    [ragEnabled, ragSource],
+  );
+  const watchedKbId = ragUnavailable ? null : (kbIds[0] ?? null);
+  const [busyKbs, setBusyKbs] = useState<string[]>([]);
+  const noteKbIndexing = useCallback((kbId: string, active: boolean) => {
+    setBusyKbs((busy) =>
+      busy.includes(kbId) === active
+        ? busy
+        : active
+          ? [...busy, kbId]
+          : busy.filter((id) => id !== kbId),
+    );
+  }, []);
   const kbLister = useCallback(
     () =>
       watchedKbId
@@ -1074,6 +1201,7 @@ export function ThreadDocumentsBar({
   const { hasIndexing: kbIndexing, loading: kbListLoading } = useRagDocuments(
     watchedKbId ? { type: "kb", kbId: watchedKbId } : null,
     kbLister,
+    { onFailed: onDocumentFailed },
   );
 
   // Hold queued sends while any scope is indexing or on its first list.
@@ -1083,7 +1211,10 @@ export function ThreadDocumentsBar({
     projectIndexing ||
     projectListLoading ||
     kbIndexing ||
-    kbListLoading;
+    kbListLoading ||
+    busyKbs.length > 0 ||
+    besideIndexing ||
+    besideListLoading;
   useEffect(() => {
     onIndexingChange?.(hasIndexing);
   }, [hasIndexing, onIndexingChange]);
@@ -1211,9 +1342,7 @@ export function ThreadDocumentsBar({
       offers.clear();
     };
   }, []);
-  const activeKbName = useKnowledgeBaseName(
-    ragEnabled && ragSource.type === "kb" ? ragSource.kbId : null,
-  );
+  const kbNames = useKnowledgeBaseNames(kbIds.join(" "));
   const hasPendingAttachments = useNativeIntentStore((s) =>
     Boolean(
       nativeAttachmentTargetKey &&
@@ -1232,19 +1361,21 @@ export function ThreadDocumentsBar({
     if (intents.length === 0) {
       return;
     }
-    if (ragEnabled && ragSource.type === "kb") {
-      const kbId = ragSource.kbId;
+    if (kbIds.length > 0) {
+      const kbId = kbIds.length === 1 ? (kbIds[0] ?? null) : null;
       const files =
         intents.length === 1
           ? `"${intents[0].displayLabel}"`
           : `${intents.length} files`;
-      const target = activeKbName
-        ? `"${activeKbName}"`
-        : "this chat's knowledge base";
+      const target = !kbId
+        ? "one of this chat's knowledge bases"
+        : kbNames.length
+          ? `"${kbNames[0]}"`
+          : "this chat's knowledge base";
       const expiresAt = Math.min(...intents.map((intent) => intent.path.expiresAtMs));
       const offer = toast(`Add ${files} to ${target}?`, {
         description:
-          "This chat retrieves from that knowledge base, not from files dropped in the chat.",
+          "This chat retrieves from its knowledge bases, not from files dropped in the chat.",
         duration: Number.isFinite(expiresAt)
           ? Math.max(8_000, expiresAt - EXPIRY_GRACE_MS - Date.now())
           : Infinity,
@@ -1271,8 +1402,8 @@ export function ThreadDocumentsBar({
     nativeAttachmentTargetKey,
     attach,
     ragEnabled,
-    ragSource,
-    activeKbName,
+    kbIds,
+    kbNames,
     setRagSource,
     setRagEnabled,
   ]);
@@ -1280,22 +1411,38 @@ export function ThreadDocumentsBar({
   const [removingShared, setRemovingShared] = useState<RagDocument | null>(null);
 
   const projectGroups = useMemo(
-    () => groupByLinkedFolder(projectDocuments),
+    () => groupForCards(projectDocuments),
     [projectDocuments],
   );
   const folderNames = useLinkedFolderNames(
     projectId,
-    projectGroups.folders.map(([id]) => id).join(","),
+    projectGroups.folders
+      .map(([id]) => id)
+      .filter((id) => uploadedFolderName(id) === null)
+      .join(","),
   );
-  const folderCards = projectGroups.folders.map(([folderId, docs]) => (
-    <div
-      key={`folder:${folderId}`}
-      className={cn("contents", ragToolDisabled && "[&>*]:opacity-50")}
-    >
-      <LinkedFolderCard name={folderNames.get(folderId)} docs={docs} />
-    </div>
-  ));
-  const fileCount = documents.length + (projectId ? projectDocuments.length : 0);
+  const projectFolderCards = (
+    renderFile: (doc: TrackedDocument, path: string) => ReactNode,
+  ) =>
+    projectGroups.folders.map(([folderId, docs]) => {
+      const uploadedName = uploadedFolderName(folderId);
+      return (
+        <div
+          key={`folder:${folderId}`}
+          className={cn("contents", ragToolDisabled && "[&>*]:opacity-50")}
+        >
+          <LinkedFolderCard
+            name={uploadedName ?? folderNames.get(folderId)}
+            docs={docs}
+            uploaded={uploadedName !== null}
+            renderFile={uploadedName !== null ? renderFile : undefined}
+          />
+        </div>
+      );
+    });
+  const chatGroups = useMemo(() => groupForCards(documents), [documents]);
+  const fileCount =
+    documents.length + besideDocuments.length + (projectId ? projectDocuments.length : 0);
   useEffect(() => {
     useChatRuntimeStore.getState().setRagPanelFileCount(fileCount);
   }, [fileCount]);
@@ -1318,26 +1465,46 @@ export function ThreadDocumentsBar({
     />
   );
 
-  if (ragEnabled && ragSource.type === "kb") {
-    const kbId = ragSource.kbId;
+  if (kbIds.length > 0) {
+    const watchers = (ragUnavailable ? [] : kbIds.slice(1)).map((id) => (
+      <KnowledgeBaseIndexingWatch
+        key={id}
+        kbId={id}
+        onChange={noteKbIndexing}
+        onFailed={onDocumentFailed}
+      />
+    ));
     if (ragPanelHidden) {
-      return kbDialog;
+      return (
+        <>
+          {kbDialog}
+          {watchers}
+        </>
+      );
     }
     return (
       <>
         {kbDialog}
+        {watchers}
         {/* Keyed per mode: the strip's observers attach on mount, and this one has no strip. */}
         <ChatFilesPanel
           key="kb"
           icon={FileSearchIcon}
-          title={activeKbName ? `Knowledge base: ${activeKbName}` : "Knowledge base"}
+          title={[
+            kbIds.length > 1 ? `${kbIds.length} knowledge bases` : "Knowledge base",
+            kbNames.join(", "),
+          ]
+            .filter(Boolean)
+            .join(": ")}
           onClose={() => setRagPanelHidden(true)}
           closeLabel="Hide files"
           headerControls={
             <button
               ref={kbChipRef}
               type="button"
-              onClick={() => setKbDialogFocus({ kbId })}
+              onClick={() =>
+                setKbDialogFocus({ kbId: kbIds.length === 1 ? (kbIds[0] ?? null) : null })
+              }
               className="unsloth-files-panel-action"
             >
               Manage files
@@ -1348,6 +1515,14 @@ export function ThreadDocumentsBar({
     );
   }
   if (!ragEnabled) {
+    const inheritedFile = (doc: TrackedDocument, path?: string) => (
+      <div
+        key={`inherited:${doc.id}`}
+        className={cn("contents", ragToolDisabled && "[&>*]:opacity-50")}
+      >
+        <DocumentCard doc={doc} label={path} shared={true} />
+      </div>
+    );
     return (
       <>
         {kbDialog}
@@ -1374,21 +1549,63 @@ export function ThreadDocumentsBar({
               </span>
             }
           >
-            {folderCards}
-            {projectGroups.loose.map((doc) => (
-              <div
-                key={`inherited:${doc.id}`}
-                className={cn("contents", ragToolDisabled && "[&>*]:opacity-50")}
-              >
-                <DocumentCard doc={doc} shared={true} />
-              </div>
-            ))}
+            {projectFolderCards(inheritedFile)}
+            {projectGroups.loose.map((doc) => inheritedFile(doc))}
           </ChatFilesPanel>
         ) : null}
       </>
     );
   }
 
+  const projectFile = (doc: TrackedDocument, path?: string) => (
+    <div
+      key={`project:${doc.id}`}
+      className={cn("contents", ragToolDisabled && "[&>*]:opacity-50")}
+    >
+      <DocumentCard
+        doc={doc}
+        label={path}
+        shared={true}
+        onRemove={
+          isLinkedFolderManaged(doc) ||
+          (doc.id.startsWith("pending_") && doc.status !== "failed")
+            ? undefined
+            : doc.status === "failed"
+              ? // Never indexed, so no confirmation is needed.
+                () => void removeFromProject(doc.id)
+              : () => setRemovingShared(doc)
+        }
+        onRetry={
+          canRetryProject(doc.id)
+            ? () => {
+                if (projectId) invalidateProjectSources(projectId);
+                void retryProject(doc.id).finally(() => {
+                  if (projectId) announceProjectSourcesUpdated(projectId);
+                });
+              }
+            : undefined
+        }
+      />
+    </div>
+  );
+  const chatFile = (doc: TrackedDocument, path?: string) => (
+    <div
+      key={doc.id}
+      className={cn("contents", ragToolDisabled && "[&>*]:opacity-50")}
+    >
+      <DocumentCard
+        doc={doc}
+        label={path}
+        shared={false}
+        onRemove={
+          doc.id.startsWith("pending_") && doc.status !== "failed"
+            ? undefined
+            : () => void remove(doc.id)
+        }
+        onRetry={canRetry(doc.id) ? () => void retry(doc.id) : undefined}
+      />
+    </div>
+  );
   const busy = projectUnresolved;
   const scopeLocked = busy || uploading || projectUploading || queued > 0;
   // Claim drops while busy, or they fall through and attach to the message.
@@ -1454,54 +1671,32 @@ export function ThreadDocumentsBar({
           </>
         }
       >
-        {folderCards}
-        {projectGroups.loose.map((doc) => (
+        {projectFolderCards(projectFile)}
+        {projectGroups.loose.map((doc) => projectFile(doc))}
+        {besideDocuments.map((doc) => (
           <div
-            key={`project:${doc.id}`}
+            key={`beside:${doc.id}`}
             className={cn("contents", ragToolDisabled && "[&>*]:opacity-50")}
           >
-            <DocumentCard
-              doc={doc}
-              shared={true}
-              onRemove={
-                isLinkedFolderManaged(doc) ||
-                (doc.id.startsWith("pending_") && doc.status !== "failed")
-                  ? undefined
-                  : doc.status === "failed"
-                    ? // Never indexed, so no confirmation is needed.
-                      () => void removeFromProject(doc.id)
-                    : () => setRemovingShared(doc)
-              }
-              onRetry={
-                canRetryProject(doc.id)
-                  ? () => {
-                      if (projectId) invalidateProjectSources(projectId);
-                      void retryProject(doc.id).finally(() => {
-                        if (projectId) announceProjectSourcesUpdated(projectId);
-                      });
-                    }
-                  : undefined
-              }
-            />
+            <DocumentCard doc={doc} shared={false} />
           </div>
         ))}
-        {documents.map((doc) => (
+        {chatGroups.folders.map(([folderId, docs]) => (
           <div
-            key={doc.id}
+            key={`chat-folder:${folderId}`}
             className={cn("contents", ragToolDisabled && "[&>*]:opacity-50")}
           >
-            <DocumentCard
-              doc={doc}
+            <LinkedFolderCard
+              name={uploadedFolderName(folderId) ?? undefined}
+              docs={docs}
+              uploaded={true}
               shared={false}
-              onRemove={
-                doc.id.startsWith("pending_") && doc.status !== "failed"
-                  ? undefined
-                  : () => void remove(doc.id)
-              }
-              onRetry={canRetry(doc.id) ? () => void retry(doc.id) : undefined}
+              onRemove={() => void removeMany(docs.map((doc) => doc.id))}
+              renderFile={chatFile}
             />
           </div>
         ))}
+        {chatGroups.loose.map((doc) => chatFile(doc))}
         <AddFilesCard disabled={busy} onClick={pickFiles} />
       </ChatFilesPanel>
       <AlertDialog

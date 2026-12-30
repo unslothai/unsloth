@@ -77,7 +77,7 @@ def _worker(rank, world, tmp, scenario):
         model = _tiny_moe()
         epn.apply_expert_parallel(model, mesh)
         if scenario == "trainer_optimizer" and rank == 1:
-            model = _tiny_moe()  # only this rank rebuilt its model, then built an optimizer over it
+            model = _tiny_moe()  # only this rank rebuilds its model and optimizer
         dist.barrier()
         res["was_ep"] = epn.is_expert_parallel(model)
         start = time.monotonic()

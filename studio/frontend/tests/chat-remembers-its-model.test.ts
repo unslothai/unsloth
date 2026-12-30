@@ -246,15 +246,8 @@ test("a first send's model correction writes a pick made after queueing", async 
 });
 
 test("adopting a connected model takes the chat's saved Thinking", () => {
-  assert.match(
-    page,
-    /const adoptedThinking = adopted\s*\? \(threadScopedOverride\("reasoningEnabled"\) \?\? state\.reasoningEnabled\)\s*: state\.reasoningEnabled;/,
-  );
-  assert.match(
-    page,
-    /const adoptedThinking = meta\?\.adoptOnly\s*\? \(threadScopedOverride\("reasoningEnabled"\) \?\? liveThinking\)\s*: liveThinking;/,
-  );
-  assert.equal(page.match(/: adoptedThinking\s*: true\s*: adoptedThinking,/g)?.length, 2);
+  assert.match(page, /keepsChoices: adopted,/);
+  assert.match(page, /store\.setCheckpoint\(value, null\);[\s\S]*?externalModelCapabilities\(\{[\s\S]*?keepsChoices,/);
 });
 
 test("a model pick does not overwrite compare or a known variant with an unknown one", async () => {
@@ -373,8 +366,9 @@ test("the automatic switch runs once per chat open", () => {
     active: true,
     resident: false,
     writePending: false,
-    loadedTarget: modelA as typeof modelA | null,
+    loadedTarget: modelA as { modelId: string; ggufVariant: string | null } | null,
     modelLoading: false,
+    loadsEnded: 0,
   });
   let step = stepChatModelAutoSwitch({ settled: false }, open("a"));
   assert.deepEqual(step.switchTo, modelA);
@@ -414,8 +408,16 @@ test("the automatic switch runs once per chat open", () => {
 
   step = stepChatModelAutoSwitch({ settled: false }, { ...open("a"), modelLoading: true });
   assert.equal(step.switchTo, null);
-  step = stepChatModelAutoSwitch(step.state, open("a"));
+  step = stepChatModelAutoSwitch(step.state, { ...open("a"), loadsEnded: 1 });
+  assert.deepEqual(step.switchTo, modelA);
+
+  const cloud = { modelId: "external::openai::gpt", ggufVariant: null };
+  step = stepChatModelAutoSwitch({ settled: false }, { ...open("a"), loadedTarget: cloud, modelLoading: true });
+  assert.deepEqual(step.switchTo, cloud);
+  step = stepChatModelAutoSwitch(step.state, { ...open("a"), loadedTarget: cloud });
   assert.equal(step.switchTo, null);
+  step = stepChatModelAutoSwitch(step.state, { ...open("a"), loadedTarget: cloud, loadsEnded: 1 });
+  assert.deepEqual(step.switchTo, cloud);
 
   step = stepChatModelAutoSwitch({ settled: false }, open("a"));
   step = stepChatModelAutoSwitch(step.state, { ...open("a"), active: false });
@@ -456,35 +458,33 @@ test("the automatic switch runs once per chat open", () => {
 });
 
 test("adopting a chat's connected Kimi model keeps its restored Search and Thinking pills", () => {
-  assert.match(page, /const isKimi =\s*!meta\?\.adoptOnly &&\s*kimiSearchExcludesThinking\(/);
   assert.match(page, /adoptedExternalCheckpointRef\.current = meta\?\.adoptOnly \? value : null;/);
   assert.match(
     page,
     /const adopted = adoptedExternalCheckpointRef\.current === inferenceCheckpoint;\s*if \(adopted\) adoptedExternalCheckpointRef\.current = null;/,
   );
-  assert.match(page, /const isKimi =\s*!adopted &&\s*kimiSearchExcludesThinking\(provider\?\.providerType, selection\.modelId\);/);
 });
 
 test("the automatic switch only adopts a slot, it never reaches /load", () => {
   const auto = slice(page, "const handleAutoSwitchToChatModel", "\n  );\n");
-  assert.match(auto, /isDownloaded: true,\s*adoptOnly: true,/);
+  assert.match(auto, /isDownloaded: true,\s*adoptOnly: true,\s*stillWanted: wanted,/);
   assert.match(
     auto,
-    /if \(openThreadId && persistChatModelSelection\.isPending\(openThreadId\)\) \{\s*return persistChatModelSelection\.whenSettled\(openThreadId\);\s*\}\s*handleCheckpointChange\(/,
+    /if \(openThreadId && persistChatModelSelection\.isPending\(openThreadId\)\) \{\s*return persistChatModelSelection\.whenSettled\(openThreadId\);\s*\}\s*const wanted = /,
   );
   assert.match(
     notice,
     /if \(deferred\) \{\s*const retry = \{ threadId, settled: false \};\s*autoSwitchRef\.current = retry;\s*void deferred\.then\(\(\) => \{\s*if \(autoSwitchRef\.current === retry\) setRetryTick\(\(tick\) => tick \+ 1\);/,
   );
-  assert.match(notice, /\[active, threadId, resident, loadedTarget, onAutoSwitch, retryTick\]/);
+  assert.match(notice, /\[active, threadId, resident, loadedTarget, onAutoSwitch, retryTick, loadsEnded\]/);
   assert.match(page, /const userPick = !meta\?\.adoptOnly;\s*if \(userPick\) localPicksInFlightRef\.current \+= 1;/);
   assert.match(
     page,
-    /await stageOrLoad\(selection\);\s*\}\)\(\)\.finally\(\(\) => \{\s*if \(userPick\) localPicksInFlightRef\.current -= 1;\s*\}\);/,
+    /await stageOrLoad\(selection\);\s*\}\)\(\)\.finally\(\(\) => \{\s*if \(userPick\) localPicksInFlightRef\.current -= 1;\s*endPick\(\);\s*\}\);/,
   );
   assert.match(
     auto,
-    /stillWanted: \(\) =>\s*stillWanted\(\) &&\s*userPickCountRef\.current === picks &&\s*localPicksInFlightRef\.current === 0 &&\s*!\(openThreadId && persistChatModelSelection\.isPending\(openThreadId\)\),/,
+    /const wanted = \(\) =>\s*stillWanted\(\) &&\s*userPickCountRef\.current === picks &&\s*\(isExternalModelId\(target\.modelId\) \|\| localPicksInFlightRef\.current === 0\) &&\s*!\(openThreadId && persistChatModelSelection\.isPending\(openThreadId\)\);\s*const adopted = handleCheckpointChange\(/,
   );
   assert.match(auto, /const picks = picksAtOpenRef\.current;/);
   assert.match(
@@ -493,14 +493,15 @@ test("the automatic switch only adopts a slot, it never reaches /load", () => {
   );
   assert.match(
     page,
-    /useLayoutEffect\(\(\) => \{\s*picksAtOpenRef\.current = userPickCountRef\.current;\s*\}, \[noticeOpenKey\]\);/,
+    /useLayoutEffect\(\(\) => \{[^}]*picksAtOpenRef\.current = userPickCountRef\.current;\s*\}, \[noticeOpenKey\]\);/,
   );
   assert.match(page, /if \(!meta\?\.adoptOnly\) userPickCountRef\.current \+= 1;\s*if \(!value\) return;/);
   assert.match(
     page,
     /adoptOnly: meta\?\.adoptOnly,\s*stillWanted: meta\?\.stillWanted,\s*\};\s*(?:\/\/[^\n]*\s*)?if \(\s*userPick &&\s*\(userPickCountRef\.current !== picksAtStart \|\|\s*readModelLoadEpochs\(\)\.intent !== intentAtStart\)\s*\) \{\s*return;\s*\}\s*await stageOrLoad\(selection\);/,
   );
-  assert.match(page, /pinned: pinnedEffort,\s*restore: meta\?\.adoptOnly === true,/);
+  assert.match(page, /const keepsChoices =\s*meta\?\.adoptOnly === true \|\|/);
+  assert.match(page, /pinned: pinnedEffort,\s*restore: keepsChoices,/);
   assert.match(page, /pinned: pinnedEffort,\s*restore: pinnedEffort === null,/);
   const select = slice(runtimeHook, "const selectModel = useCallback", "let lifecycleLease");
   const adopted = select.lastIndexOf("void refreshContextUsage({ afterModelLoad: true });");
@@ -519,8 +520,10 @@ test("the automatic switch only adopts a slot, it never reaches /load", () => {
   assert.match(select, /const mayReachHub =\s*!adoptOnly &&/);
   assert.match(
     page,
-    /meta\?\.adoptOnly &&\s*\(isNpuModelId\(value\) \|\|\s*\(isExternalModelId\(value\) &&\s*\(modelOperationInProgress \|\|\s*loadingModel \|\|\s*meta\.stillWanted\?\.\(\) === false\)\)\)\s*\) \{\s*return;\s*\}/,
+    /meta\?\.adoptOnly &&\s*\(isNpuModelId\(value\) \|\| \(isExternalModelId\(value\) && meta\.stillWanted\?\.\(\) === false\)\)\s*\) \{\s*return;\s*\}/,
   );
+  assert.match(page, /const externalIntentId = besideLoad \? null : invalidatePendingModelSelection\(\);/);
+  assert.match(page, /if \(isActiveModelLoad && externalIntentId !== null\) \{\s*void cancelLoadingForReplacement\(externalIntentId\)/);
   assert.ok(
     page.indexOf("(isNpuModelId(value) ||") < page.indexOf("void loadNpuModel(value"),
   );
@@ -709,6 +712,7 @@ test("the original-model control sits in the chat header", () => {
     /const createdModel = useChatCreatedModel\(threadId\);[\s\S]*?if \(!active\) return null;/,
   );
   assert.match(notice, /<Popover key=\{threadId\}>/);
+  assert.match(notice, /useNpuDisplayName\(active \? createdModel\?\.modelId : null\)/);
 });
 
 test("the conversation and research panel reserve only the chat header", () => {

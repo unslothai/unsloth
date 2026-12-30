@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+import sys
 import types
 
 import pytest
@@ -11,14 +13,20 @@ import core.inference.diffusion_memory as dm
 import core.inference.video as V
 from core.inference.diffusion_device import DiffusionDeviceTarget
 from core.inference.diffusion_memory import DeviceMemory, UnifiedMemoryShortfallError
-from .test_diffusion_apu_pool_offload import OVERRIDE, SWITCH, _pc
+from .test_diffusion_apu_pool_offload import OVERRIDE, SWITCH, _busy_gpu, _pc
 from .test_diffusion_apu_pool_windows import _windows_pc
 from .test_video_backend import fake_runtime  # noqa: F401 - fixture
+
+try:
+    from ._whole_model_files import write_whole
+except ImportError:
+    from _whole_model_files import write_whole
 
 GIB = 1024
 GB = 1000**3
 WAN_5B = "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
 LTX_25 = "Lightricks/LTX-2.5-Diffusers"
+LTX_23 = "unsloth/LTX-2.3-GGUF"
 
 
 def _target(
@@ -51,7 +59,7 @@ def _load(
 ):
     _target(monkeypatch)
     ckpt = tmp_path / "wan2.2-ti2v-5b-Q8_0.gguf"
-    ckpt.write_bytes(b"gguf")
+    write_whole(ckpt)
     monkeypatch.setattr(V, "estimate_gguf_resident_mib", lambda _mib: int(denoiser_gib * GIB))
     monkeypatch.setattr(V.VideoBackend, "_resolve_checkpoint_path", lambda self, *a, **k: ckpt)
     plans = []
@@ -142,7 +150,7 @@ def _early(
     **kw,
 ):
     fam = V._detect_load_family(base, None, fam_name)
-    te, _ = V.video_te_quant_request(fam, None, base = base, speed_mode = None)
+    te, _ = V.video_te_quant_request(fam, kw.get("te_quant"), base = base, speed_mode = None)
     return V.VideoBackend()._shortfall_before_download(
         fam,
         kind = kind,
@@ -248,7 +256,7 @@ def test_the_model_a_load_replaces_does_not_send_it_beside_the_pool(
     """The app's own last load is freed before the next; another program's memory is not."""
     import utils.hardware as hardware
 
-    _pc(monkeypatch, ram_gib = 96, ram_free_gib = 53)
+    _pc(monkeypatch, ram_gib = 96, ram_free_gib = 56)
     monkeypatch.setattr(
         hardware, "trusted_mem_get_info", lambda *_a: ((8 * GIB) << 20, (48 * GIB) << 20)
     )
@@ -258,6 +266,210 @@ def test_the_model_a_load_replaces_does_not_send_it_beside_the_pool(
         lambda: (_early("ltx-2.5", LTX_25, kind = "gguf", file_gb = 19.0), dm.apu_pool_is_card())
     )
     assert ask() == (None, second_run)
+
+
+def _before_download(*args, **kw):
+    """What fits beside the GPU's half plans again and has no message."""
+    return V.replans_on_linux_apu_pool(lambda: _early(*args, **kw))()
+
+
+@pytest.mark.parametrize(
+    "free_gib, frees_gib, refused",
+    [
+        (60, 0, False),
+        (38, 0, True),
+        (38, 20, False),
+        (38, 1, True),
+        (38, None, False),
+    ],
+    ids = [
+        "enough free",
+        "other programs hold it",
+        "the model it replaces holds it",
+        "that model is small",
+        "that model cannot be sized",
+    ],
+)
+def test_a_linux_pc_with_little_free_ram_hears_before_the_download(
+    monkeypatch, sizes, free_gib, frees_gib, refused
+):
+    _pc(monkeypatch, ram_gib = 64, pool_gib = 24, ram_free_gib = free_gib)
+    _target(monkeypatch)
+    monkeypatch.setattr(V, "replaceable_ram_mib", lambda _now: frees_gib and frees_gib * GIB)
+    message = _before_download("ltx-2.5", LTX_25, kind = "gguf", file_gb = 16.0)
+    assert (message is not None) is refused
+
+
+@pytest.mark.parametrize(
+    "ram_gib, free_gib, refused", [(48, 16, False), (32, 28, False), (32, 16, True)]
+)
+def test_auto_is_judged_by_the_lighter_file_it_can_take(
+    monkeypatch, sizes, ram_gib, free_gib, refused
+):
+    """Wan 2.2 5B: 19 GB in bf16, 15 GB with an int8 denoiser: fits half of 48 GB, not of 32 GB."""
+    _pc(monkeypatch, ram_gib = ram_gib, pool_gib = ram_gib * 5 / 12, ram_free_gib = free_gib)
+    _target(monkeypatch)
+    monkeypatch.setattr(V, "replaceable_ram_mib", lambda _now: 0)
+    message = _before_download("wan2.2-ti2v-5b", WAN_5B, hub_gb = 20.0)
+    assert (message is not None) is refused
+
+
+def test_ram_the_app_holds_counts_with_no_model_listed(monkeypatch, sizes):
+    """The next load frees a mask helper, idle video server or stopped load; no list has them."""
+    from core.inference import gpu_arbiter
+
+    _pc(monkeypatch, ram_gib = 64, pool_gib = 24, ram_free_gib = 38)
+    _target(monkeypatch)
+    monkeypatch.setattr(gpu_arbiter, "residents", dict)
+    monkeypatch.setattr(V, "replaceable_ram_mib", lambda _now: 20 * GIB)
+    assert _before_download("ltx-2.5", LTX_25, kind = "gguf", file_gb = 16.0) is None
+
+
+@pytest.mark.parametrize("ram_free_gib, refused", [(54, False), (48, True)])
+def test_a_container_with_a_busy_gpu_is_asked_what_the_load_asks(
+    monkeypatch, sizes, ram_free_gib, refused
+):
+    _pc(monkeypatch, ram_gib = 56, pool_gib = 47, ram_free_gib = ram_free_gib)
+    _busy_gpu(monkeypatch, 34, 47)
+    _target(monkeypatch)
+    monkeypatch.setattr(V, "replaceable_ram_mib", lambda _now: 0)
+    message = _before_download("ltx-2", LTX_23, kind = "gguf", file_gb = 22.0)
+    assert (message is not None) is refused
+
+
+def test_room_the_outgoing_model_leaves_on_the_gpu_is_not_room_beside_it(monkeypatch, sizes):
+    from core.inference import gpu_residency
+
+    _pc(monkeypatch, ram_gib = 56, pool_gib = 47, ram_free_gib = 54)
+    _busy_gpu(monkeypatch, 34, 47)
+    _target(monkeypatch)
+    monkeypatch.setattr(V, "replaceable_ram_mib", lambda _now: 0)
+    monkeypatch.setattr(gpu_residency, "media_load_frees_vram_mib", lambda: {0: 13 * GIB})
+    assert _before_download("ltx-2", LTX_23, kind = "gguf", file_gb = 22.0) is not None
+
+
+def test_memory_the_outgoing_model_holds_on_the_gpu_is_not_free_ram(monkeypatch, sizes):
+    _pc(monkeypatch, ram_gib = 56, pool_gib = 47, ram_free_gib = 48)
+    _busy_gpu(monkeypatch, 34, 47)
+    _target(monkeypatch)
+    monkeypatch.setattr(V, "replaceable_ram_mib", lambda _now: 0)
+    monkeypatch.setattr(V.VideoBackend, "_outgoing_device_mib", lambda *_a: 6 * GIB)
+    assert _before_download("ltx-2", LTX_23, kind = "gguf", file_gb = 22.0) is not None
+
+
+def test_the_answer_before_a_download_is_never_stricter_than_the_load(
+    fake_runtime, monkeypatch, tmp_path
+):
+    answers = []
+    for free_gib in range(14, 32):
+        with monkeypatch.context() as patch:
+            _pc(patch, ram_gib = 32, ram_free_gib = free_gib)
+            patch.setattr(V, "replaceable_ram_mib", lambda _now: 0)
+            try:
+                _load(patch, tmp_path)
+                loads = True
+            except UnifiedMemoryShortfallError:
+                loads = False
+            early = _before_download("wan2.2-ti2v-5b", WAN_5B, kind = "gguf", file_gb = 2.0)
+        answers.append((loads, early is None))
+    assert (True, False) not in answers
+    assert (False, False) in answers and (True, True) in answers
+    assert answers.count((False, True)) <= 1  # the allowance of 1 GB
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "asked on Linux only")
+def test_what_another_program_keeps_on_the_gpu_is_not_freed(monkeypatch):
+    import utils.hardware as hardware
+
+    monkeypatch.setattr(dm, "_cgroup_memory_limit_mib", lambda: None)
+    memory = DeviceMemory("rocm", "cuda", "unified_memory", 20 * GIB, 32 * GIB)
+    asked = []
+
+    def staying(loaded_servers):
+        asked.append(loaded_servers())
+        return (12 * GIB) << 20
+
+    monkeypatch.setattr(hardware, "linux_staying_bytes", lambda _servers: None)
+    all_of_it = dm.replaceable_ram_mib(memory)
+    monkeypatch.setattr(hardware, "linux_staying_bytes", staying)
+    assert abs(all_of_it - dm.replaceable_ram_mib(memory) - 12 * GIB) < 64
+    assert asked == [()]  # a chat model of Studio does leave
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "asked on Linux only")
+@pytest.mark.parametrize(
+    "pool_gib, free_gib, refused",
+    [(32, 32, True), (32, 20, True), (48, 20, False), (62, 62, False), (0, 0, False)],
+)
+def test_a_64_gb_ryzen_hears_before_the_download_that_h3_does_not_fit(
+    fake_runtime, monkeypatch, pool_gib, free_gib, refused
+):
+    """Linux gives the GPU half of the RAM: 29,492 of the 30,181 MiB that the smallest plan needs."""
+    memory = DeviceMemory(
+        "rocm", "cuda", "unified_memory" if pool_gib else "discrete_vram", free_gib * GIB, 32 * GIB
+    )
+    if pool_gib:
+        memory = dataclasses.replace(memory, total_mib = pool_gib * GIB)
+    monkeypatch.setattr(V, "snapshot_device_memory", lambda *_a, **_k: memory)
+    monkeypatch.setattr(V, "_h3_auto_precision_ok", lambda _target: True)
+    monkeypatch.setattr(V, "_evictable_before_video_load_mib", lambda _target: 0)
+    monkeypatch.setattr(dm, "_cgroup_memory_limit_mib", lambda: None)
+    H3 = "MiniMaxAI/MiniMax-H3"
+    said = _early("minimax-h3", H3, scheme = "int8")
+    assert (said is not None) is refused, said
+    assert not refused or "unified memory" in said
+    assert _early("minimax-h3", H3, scheme = None) is None  # the file is not known: the load decides
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "asked on Linux only")
+@pytest.mark.parametrize(
+    "pool_gib, free_gib, ram_gib, held_gib, te_quant",
+    [
+        (100, 100, 118, 0, "none"),  # the load builds only the encoder layers that are read
+        (34, 26, 37, 8, None),  # Studio's chat model leaves the pool and the RAM
+    ],
+)
+def test_h3_before_the_download_is_never_stricter_than_the_load(
+    fake_runtime, monkeypatch, pool_gib, free_gib, ram_gib, held_gib, te_quant
+):
+    now = DeviceMemory("rocm", "cuda", "unified_memory", free_gib * GIB, pool_gib * GIB)
+    monkeypatch.setattr(V, "snapshot_device_memory", lambda *_a, **_k: now)
+    monkeypatch.setattr(V, "_h3_auto_precision_ok", lambda _target: True)
+    monkeypatch.setattr(V.VideoBackend, "_outgoing_device_mib", lambda *_a: held_gib * GIB)
+    monkeypatch.setattr(dm, "_torch_is_rocm", lambda _torch: True)
+    monkeypatch.setattr(dm, "_cgroup_memory_limit_mib", lambda: None)
+    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: ram_gib * GIB)
+    assert _early("minimax-h3", "MiniMaxAI/MiniMax-H3", scheme = "int8", te_quant = te_quant) is None
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "asked on Linux only")
+def test_what_a_load_can_free_is_read_from_the_app_and_its_pool(monkeypatch):
+    monkeypatch.setattr(dm, "_cgroup_memory_limit_mib", lambda: None)
+    memory = DeviceMemory("rocm", "cuda", "unified_memory", 10 * GIB, 24 * GIB)
+    used = dm.replaceable_ram_mib(memory)
+    assert 14 * GIB < used < 14 * GIB + 64 * GIB
+    held = bytearray(300 << 20)
+    held[::4096] = b"x" * len(held[::4096])
+    assert dm.replaceable_ram_mib(memory) >= used + 200
+    del held
+    monkeypatch.setattr("psutil.Process", lambda *_a: (_ for _ in ()).throw(OSError()))
+    assert dm.replaceable_ram_mib(memory) is None
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "asked on Linux only")
+def test_a_container_counts_the_mapped_weights_a_load_unmaps(monkeypatch, tmp_path):
+    """Under a memory limit the mapped file of a loaded model reads as used until it is unmapped."""
+    import mmap
+
+    memory = DeviceMemory("rocm", "cuda", "unified_memory", 24 * GIB, 24 * GIB)
+    weights = tmp_path / "weights"
+    weights.write_bytes(b"x" * (200 << 20))
+    with open(weights, "rb") as f, mmap.mmap(f.fileno(), 0, access = mmap.ACCESS_READ) as mapped:
+        assert mapped[::4096]
+        monkeypatch.setattr(dm, "_cgroup_memory_limit_mib", lambda: None)
+        bare = dm.replaceable_ram_mib(memory)
+        monkeypatch.setattr(dm, "_cgroup_memory_limit_mib", lambda: 48 * GIB)
+        assert dm.replaceable_ram_mib(memory) >= bare + 190
 
 
 def _mac(

@@ -2,8 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { enText } from "./helpers/en-text.ts";
-import ts from "./helpers/typescript.mjs";
-import { readSrc } from "./helpers/kit.ts";
+import { composerCallbackJs, composerEffectJs, createCallback } from "./helpers/composer-callbacks.ts";
 import { productionFunctions } from "./helpers/tsx-ast.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 import { awaitsUserAnswer } from "../src/features/chat/utils/ask-user.ts";
@@ -14,7 +13,8 @@ import {
 } from "../src/features/chat/utils/prompt-queue-model-boundary.ts";
 import type { Attachment, PendingAttachment } from "@assistant-ui/react";
 import * as draftAttachments from "../src/features/chat/draft-attachment-adapter.ts";
-import { isPastedTextFile } from "../src/features/chat/utils/pasted-text.ts";
+import { createPastedTextFile, isPastedTextFile, pastedTextOf } from "../src/features/chat/utils/pasted-text.ts";
+import * as typedSites from "../src/features/chat/utils/typed-sites.ts";
 import * as queuedAttachments from "../src/features/chat/utils/queued-text-attachments.ts";
 import { isMcpToolOnly } from "../src/features/chat/api/mcp-image.ts";
 import {
@@ -30,14 +30,6 @@ import {
   userStopTargetCancelMode,
 } from "../src/features/chat/utils/prompt-queue-user-stop.ts";
 
-// runs the production queue engine with controlled stores and transport.
-const source = ts.createSourceFile(
-  "thread.tsx",
-  readSrc("components/assistant-ui/thread.tsx"),
-  ts.ScriptTarget.Latest,
-  true,
-  ts.ScriptKind.TSX,
-);
 const { normalizeQueuedPrompt, queuedPromptHasContent, queuedPromptUnread } = queuedAttachments;
 const names = [
   "startPromptQueue",
@@ -68,6 +60,8 @@ const names = [
   "handlePromptQueueRunFailed",
   "retainPendingPromptQueueItemsAfterFailure",
   "holdPromptQueueRun",
+  "noteFailedDocument",
+  "holdForFailedDocument",
   "reclaimUnacceptedPrompt",
   "unpausePromptQueueRun",
   "restorePromptQueue",
@@ -86,6 +80,8 @@ const names = [
   "handleQueuedPromptAppendFailure",
 ];
 const js = productionFunctions("components/assistant-ui/thread.tsx", names);
+const probeJs = productionFunctions("components/assistant-ui/thread.tsx", ["learnAwaitedDocuments"]);
+const checkJs = productionFunctions("components/assistant-ui/thread.tsx", ["targetHasIndexingDocuments"]);
 
 type Target = ReturnType<typeof makeTarget>;
 type Item = {
@@ -109,6 +105,10 @@ function makeTarget(id: string, running = true) {
   return {
     getRunningThreadIds: () => (id ? [id] : []),
     getDocumentThreadId: () => id || null,
+    knowledgeBaseIds: ["reports"],
+    usesThreadDocuments: false,
+    getQueueProjectId: () => null,
+    isIndexing: () => false,
     running,
     awaitingAnswer: () => false,
     usesLocalModel: true,
@@ -131,7 +131,7 @@ function makeTarget(id: string, running = true) {
     },
   };
 }
-function world() {
+function world(trackDocuments = false, listKnowledgeBaseDocuments?: () => Promise<unknown[]>) {
   const runs = new Map<string, Run>();
   const appended: string[] = [];
   const scopedCancels: string[][] = [];
@@ -180,6 +180,11 @@ function world() {
     translate: enText,
     discardQueuedChatRunSettingsForThread: noop,
     targetHasIndexingDocuments: () => indexing(),
+    learnAwaitedDocuments: noop,
+    listKnowledgeBaseDocuments,
+    knowledgeBaseUploadCount: () => 0,
+    indexingDocument: (doc: { status: string }) => doc.status === "running",
+    resolveProjectId: async () => null,
     groupRoundPending: () => false,
     isPromptQueueTakenOver: () => takenOver,
     appendQueuedPrompt: (_run: Run, item: Item) => {
@@ -190,7 +195,7 @@ function world() {
   };
   const engine = new Function(
     ...Object.keys(deps),
-    `${js}\nreturn {startPromptQueue, steerPromptQueueItem, dispatchQueuedPrompt, isPromptQueueRunReadyToDispatch, handlePromptQueueRunState, handlePromptQueueRunFailed, resumePromptQueueRun, pausePromptQueueRun, restorePromptQueue, promptQueueRunIsHeld, setPromptQueueItemEditDraft, editPromptQueueItem, handleQueuedPromptAppendFailure, clearPromptQueue};`,
+    `${trackDocuments ? probeJs : ""}\n${listKnowledgeBaseDocuments ? checkJs : ""}\n${js}\nreturn {startPromptQueue, steerPromptQueueItem, dispatchQueuedPrompt, isPromptQueueRunReadyToDispatch, handlePromptQueueRunState, handlePromptQueueRunFailed, resumePromptQueueRun, pausePromptQueueRun, restorePromptQueue, promptQueueRunIsHeld, setPromptQueueItemEditDraft, editPromptQueueItem, handleQueuedPromptAppendFailure, clearPromptQueue, noteFailedDocument};`,
   )(...Object.values(deps)) as {
     handlePromptQueueRunFailed: (
       threadId?: string,
@@ -205,6 +210,7 @@ function world() {
     ) => void;
     promptQueueRunIsHeld: (run: Run) => boolean;
     clearPromptQueue: (runId: string) => void;
+    noteFailedDocument: (threadIds: string[], filename: string, scope: { type: "kb"; kbId: string }, id: string) => void;
     setPromptQueueItemEditDraft: (id: string, draft: string | null) => boolean;
     editPromptQueueItem: (id: string, prompt: string) => boolean;
     handleQueuedPromptAppendFailure: (
@@ -268,6 +274,73 @@ test("a pending question holds the next prompt without polling", async () => {
   assert.equal(w.isPromptQueueRunReadyToDispatch(run), true);
   await w.dispatchQueuedPrompt(run, run.items[0]);
   assert.deepEqual(w.appended, ["later"]);
+});
+
+test("queued prompts pause when their document fails, and Resume sends them", async () => {
+  const w = world();
+  const target = makeTarget("chat", false);
+  w.startPromptQueue(["answering", "about the file", "more"], target);
+  const run = w.run();
+  run.items[0].dispatched = true;
+  w.noteFailedDocument(["chat"], "report.pdf", { type: "kb", kbId: "reports" }, "doc");
+  assert.equal(run.paused, false, "the reply under way is left alone");
+  assert.equal(target.cancels, 0);
+  run.index = 1;
+  await w.dispatchQueuedPrompt(run, run.items[1]);
+  assert.deepEqual([w.appended, run.paused], [[], true]);
+  assert.deepEqual(w.errors, [enText("shell.navigation.chatQueuePaused")]);
+  w.resumePromptQueueRun(["chat"]);
+  await w.dispatchQueuedPrompt(run, run.items[1]);
+  assert.deepEqual(w.appended, ["about the file"]);
+});
+
+test("switching knowledge bases does not pause an unrelated queue", async () => {
+  const w = world();
+  w.startPromptQueue(["first"], makeTarget("chat", false));
+  w.noteFailedDocument(["chat"], "other.pdf", { type: "kb", kbId: "other" }, "other-doc");
+  await w.dispatchQueuedPrompt(w.run(), w.run().items[0]);
+  assert.deepEqual(w.appended, ["first"]);
+});
+
+for (const lateNotice of [false, true]) {
+  test(`one Resume covers separate sends waiting on the same file, late notice: ${lateNotice}`, async () => {
+    let status = "running";
+    const w = world(true, async () => [{ id: "doc", filename: "report.pdf", status }]);
+    const target = makeTarget("chat", false);
+    w.startPromptQueue(["one"], target);
+    w.startPromptQueue(["two"], target);
+    const run = w.run();
+    status = "failed";
+    await w.dispatchQueuedPrompt(run, run.items[0]);
+    assert.equal(run.paused, true);
+    w.resumePromptQueueRun(["chat"]);
+    if (lateNotice) w.noteFailedDocument(["chat"], "report.pdf", { type: "kb", kbId: "reports" }, "doc");
+    await w.dispatchQueuedPrompt(run, run.items[0]);
+    run.index = 1;
+    await w.dispatchQueuedPrompt(run, run.items[1]);
+    assert.deepEqual(w.appended, ["one", "two"]);
+    assert.equal(w.errors.length, 1);
+  });
+}
+
+test("a batch shares one initial document check and waits for it before dispatch", async () => {
+  const w = world(true);
+  let checks = 0;
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  w.setIndexing(async () => {
+    if (++checks === 1) await pending;
+    return false;
+  });
+  w.startPromptQueue(["one", "two", "three"], makeTarget("chat", false));
+  const sending = w.dispatchQueuedPrompt(w.run(), w.run().items[0]);
+  await Promise.resolve();
+  assert.equal(checks, 1);
+  assert.deepEqual(w.appended, []);
+  release();
+  await sending;
+  assert.equal(checks, 2);
+  assert.deepEqual(w.appended, ["one"]);
 });
 
 test("prompts another tab took over are dropped, not sent twice", async () => {
@@ -580,28 +653,6 @@ test("a new steering queue waits for cancellation and rejects an unidentified ta
   assert.deepEqual(w.scopedCancels, [["chat"]]);
 });
 
-function composerCallbackJs(name: string) {
-  let factory: ts.Expression | undefined;
-  function visit(node: ts.Node) {
-    if (
-      ts.isVariableDeclaration(node) &&
-      node.name.getText(source) === name &&
-      node.initializer &&
-      ts.isCallExpression(node.initializer)
-    ) {
-      factory = node.initializer.arguments[0];
-    }
-    ts.forEachChild(node, visit);
-  }
-  visit(source);
-  assert.ok(factory, `Missing production callback ${name}`);
-  return ts.transpileModule(`return (${factory.getText(source)});`, {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.None,
-    },
-  }).outputText;
-}
 const factoryJs = composerCallbackJs("startHydratedPromptQueue");
 const targetFactoryJs = composerCallbackJs("createPromptQueueTarget");
 
@@ -612,6 +663,48 @@ test("queued files use resolved model capabilities before append", () => {
   );
 });
 
+type Sender = {
+  append: (prompt: object, automatic: boolean, onAccepted: () => void) => Promise<void>;
+  recapture?: () => Promise<Sender>;
+};
+
+function targetFactory<T = Sender>(deps: object): () => Promise<T> {
+  return createCallback(targetFactoryJs, deps);
+}
+
+function queueTargetDeps(settings: object, append: (message: { attachments: object[] }) => void = () => {}) {
+  const item = { id: "chat", remoteId: "chat" };
+  const thread = { getState: () => ({ messages: [] }), append };
+  const threads = {
+    getItemById: () => ({ getState: () => item, initialize: async () => item }),
+    getById: () => thread,
+  };
+  return {
+    aui: {
+      threads: () => ({ __internal_getAssistantRuntime: () => ({ threads }) }),
+      threadListItem: () => ({ getState: () => item }),
+    },
+    detached: false,
+    referenceThreadId: "chat",
+    chatHistoryClearBoundary: { capture: () => 0 },
+    promptQueueTargetMountedRef: { current: true },
+    useChatRuntimeStore: { getState: () => ({ ...settings, hydratePersistedSettings: async () => undefined }) },
+    compactIds: (ids: unknown[]) => [...new Set(ids.filter(Boolean))],
+    withChatMaxTokens: (chat: unknown) => chat,
+    snapshotQueuedChatRunSettings: () => settings,
+    chatOwnedSamplingKeys: () => [],
+    withChatOwnedSettings: (state: unknown) => state,
+    persistChatModelSelection: { intent: () => 1 },
+    parseExternalModelId,
+    registerQueuedChatRunSettings: () => 1,
+    addQueuedChatRunSettingsThreadIds: () => undefined,
+    discardQueuedChatRunSettings: () => undefined,
+    syncPromptQueueUI: () => undefined,
+    isPromptQueueTakenOver: () => false,
+    getAuthSessionEpoch: () => 0,
+  };
+}
+
 for (const researched of [true, false]) {
   test(`a file queued during Deep research ${researched ? "is" : "is not"} kept for Python ${researched ? "after the run" : "while it is still to run"}`, async () => {
     const settings: Record<string, unknown> = {
@@ -619,41 +712,15 @@ for (const researched of [true, false]) {
       codeToolsEnabled: false, pillsUnderResearch: { codeToolsEnabled: true },
       draftMemoryOff: [],
     };
-    const item = { id: "chat", remoteId: "chat" };
     const kept: boolean[] = [];
     let registered: Record<string, unknown> = {};
-    const thread = { getState: () => ({ messages: [] }), append: () => undefined };
-    const threads = {
-      getItemById: () => ({ getState: () => item, initialize: async () => item }),
-      getById: () => thread,
-    };
     const deps = {
-      aui: {
-        threads: () => ({ __internal_getAssistantRuntime: () => ({ threads }) }),
-        threadListItem: () => ({ getState: () => item }),
-      },
-      detached: false,
-      referenceThreadId: "chat",
-      chatHistoryClearBoundary: { capture: () => 0 },
-      promptQueueTargetMountedRef: { current: true },
-      useChatRuntimeStore: { getState: () => ({ ...settings, hydratePersistedSettings: async () => undefined }) },
+      ...queueTargetDeps(settings),
       useResearchRunStore: { getState: () => ({ claimedThreadIds: { chat: researched } }) },
-      compactIds: (ids: unknown[]) => [...new Set(ids.filter(Boolean))],
-      withChatMaxTokens: (chat: unknown) => chat,
-      snapshotQueuedChatRunSettings: () => settings,
-      chatOwnedSamplingKeys: () => [],
-      withChatOwnedSettings: (state: unknown) => state,
-      persistChatModelSelection: { intent: () => 1 },
-      parseExternalModelId,
       registerQueuedChatRunSettings: (_ids: unknown, run: Record<string, unknown>) => {
         registered = run;
         return 1;
       },
-      addQueuedChatRunSettingsThreadIds: () => undefined,
-      discardQueuedChatRunSettings: () => undefined,
-      syncPromptQueueUI: () => undefined,
-      isPromptQueueTakenOver: () => false,
-      getAuthSessionEpoch: () => 0,
       withDeepResearchSpent: (run: typeof settings) =>
         ({ ...run, ...(run.pillsUnderResearch as object), deepResearchEnabled: false, pillsUnderResearch: null }),
       pythonToolRunsInStudio: (run: typeof settings) => run.codeToolsEnabled === true,
@@ -665,9 +732,7 @@ for (const researched of [true, false]) {
       lacksPythonCopy: () => false,
       queuedPromptMessage: (prompt: unknown) => prompt,
     };
-    const create = new Function(...Object.keys(deps), targetFactoryJs)(...Object.values(deps)) as () => Promise<{
-      append: (prompt: object, automatic: boolean, onAccepted: () => void) => Promise<void>;
-    }>;
+    const create = targetFactory(deps);
     await (await create()).append({ prompt: "read it" }, false, () => undefined);
     assert.deepEqual(kept, [researched]);
     assert.deepEqual([registered.codeToolsEnabled, registered.deepResearchEnabled], [researched, !researched]);
@@ -675,40 +740,19 @@ for (const researched of [true, false]) {
 }
 
 function mountCapture(captures: Map<string, unknown>, composerIdentity: string, createPromptQueueTarget: unknown): () => void {
-  let effect: ts.Node | undefined;
-  (function visit(node: ts.Node) {
-    if (ts.isCallExpression(node) && node.expression.getText(source) === "useEffect" && node.getText(source).includes("promptQueueCaptures.set(")) {
-      effect = node.arguments[0];
-    }
-    ts.forEachChild(node, visit);
-  })(source);
-  assert.ok(effect);
-  const js = ts.transpileModule(`return (${effect.getText(source)});`, {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
-  }).outputText;
   const deps = { promptQueueCaptures: captures, composerIdentity, createPromptQueueTarget };
-  return new Function(...Object.keys(deps), js)(...Object.values(deps))();
+  return createCallback<() => () => void>(composerEffectJs("promptQueueCaptures.set("), deps)();
 }
 
 for (const upload of ["fails", "works", "waits for Tools", "scan without Tools", "MCP turned off"] as const) {
   test(`a queued attachment waits for the right tools: ${upload}`, async () => {
-    type Sender = {
-      append: (prompt: object, automatic: boolean, onAccepted: () => void) => Promise<void>;
-      recapture?: () => Promise<Sender>;
-    };
     const photo = upload === "MCP turned off";
     const name = photo ? "photo.png" : upload === "scan without Tools" ? "scan.pdf" : "data.zip";
     let tools = upload === "fails" || upload === "works";
     const notes: string[] = [];
     const captures = new Map<string, () => Promise<Sender>>();
     const settings = { params: { checkpoint: "local" }, draftMemoryOff: [] };
-    const item = { id: "chat", remoteId: "chat" };
     const sent: { attachments: object[] }[] = [];
-    const thread = { getState: () => ({ messages: [] }), append: (message: { attachments: object[] }) => void sent.push(message) };
-    const threads = {
-      getItemById: () => ({ getState: () => item, initialize: async () => item }),
-      getById: () => thread,
-    };
     const original = { sha256: "ab".repeat(32), sizeBytes: 3 };
     const originals = loadWithStubs<typeof import("../src/features/chat/attachment-originals.ts")>(
       new URL("../src/features/chat/attachment-originals.ts", import.meta.url),
@@ -721,31 +765,11 @@ for (const upload of ["fails", "works", "waits for Tools", "scan without Tools",
     );
     const sandbox = loadWithStubs<typeof import("../src/features/chat/sandbox-attachments.ts")>(
       new URL("../src/features/chat/sandbox-attachments.ts", import.meta.url),
-      { "./attachment-originals": originals, "./open-document-accept": {}, "./text-attachment-accept": {} },
+      { "./attachment-originals": originals, "./open-document-accept": {}, "./text-attachment-accept": {}, "./utils/document-annotations": {}, "./utils/project-files": {} },
     );
     const deps = {
       ...queuedAttachments,
-      aui: {
-        threads: () => ({ __internal_getAssistantRuntime: () => ({ threads }) }),
-        threadListItem: () => ({ getState: () => item }),
-      },
-      detached: false,
-      referenceThreadId: "chat",
-      chatHistoryClearBoundary: { capture: () => 0 },
-      promptQueueTargetMountedRef: { current: true },
-      useChatRuntimeStore: { getState: () => ({ ...settings, hydratePersistedSettings: async () => undefined }) },
-      compactIds: (ids: unknown[]) => [...new Set(ids.filter(Boolean))],
-      withChatMaxTokens: (chat: unknown) => chat,
-      snapshotQueuedChatRunSettings: () => settings,
-      chatOwnedSamplingKeys: () => [],
-      persistChatModelSelection: { intent: () => 1 },
-      parseExternalModelId,
-      registerQueuedChatRunSettings: () => 1,
-      addQueuedChatRunSettingsThreadIds: () => undefined,
-      discardQueuedChatRunSettings: () => undefined,
-      syncPromptQueueUI: () => undefined,
-      isPromptQueueTakenOver: () => false,
-      getAuthSessionEpoch: () => 0,
+      ...queueTargetDeps(settings, (message) => sent.push(message)),
       pythonToolRunsInStudio: () => tools,
       toast: { error: (note: string) => notes.push(note) },
       withAttachmentOriginal: originals.withAttachmentOriginal,
@@ -754,7 +778,7 @@ for (const upload of ["fails", "works", "waits for Tools", "scan without Tools",
       lacksPythonCopy: sandbox.lacksPythonCopy,
       promptQueueCaptures: captures,
     };
-    const create = new Function(...Object.keys(deps), targetFactoryJs)(...Object.values(deps)) as () => Promise<Sender>;
+    const create = targetFactory(deps);
     const prompt = {
       prompt: "What is in it?",
       attachments: [photo
@@ -767,7 +791,7 @@ for (const upload of ["fails", "works", "waits for Tools", "scan without Tools",
     if (!tools) {
       deps.promptQueueTargetMountedRef.current = false;
       const reopened = { ...deps, promptQueueTargetMountedRef: { current: true } };
-      const captureAgain = new Function(...Object.keys(reopened), targetFactoryJs)(...Object.values(reopened)) as () => Promise<Sender>;
+      const captureAgain = targetFactory(reopened);
       const leave = mountCapture(captures, "chat", create);
       leave();
       const reason = photo ? /MCP image settings/ : /Turn on Tools/;
@@ -840,9 +864,7 @@ async function targetForSelection(
     getAuthSessionEpoch: () => 0,
     hasPreStreamRunReservation: () => false,
   };
-  const create = new Function(...Object.keys(deps), targetFactoryJs)(
-    ...Object.values(deps),
-  ) as () => Promise<Target>;
+  const create = targetFactory<Target>(deps);
   return {
     target: Object.assign(makeTarget("chat", false), await create()),
     settings,
@@ -875,9 +897,7 @@ function hydratedFactory(
     startPromptQueue: w.startPromptQueue,
     toast: { error: (message: string) => assert.fail(message) },
   };
-  return new Function(...Object.keys(deps), factoryJs)(
-    ...Object.values(deps),
-  ) as (
+  return createCallback(factoryJs, deps) as (
     prompts: string[],
     wait: boolean,
     onStarted?: () => void,
@@ -1729,7 +1749,9 @@ test("Send now on a restored prompt recaptures, and still sends if that fails", 
   assert.deepEqual(w.appended, ["B", "A"]);
 });
 
-async function composerWith(type: Attachment["type"], file: File, read: () => Promise<object[]>) {
+async function composerWith(
+  type: Attachment["type"], file: File, read: () => Promise<object[]>, text = "What is this?", sites: string[] = [],
+) {
   const w = world();
   const target = makeTarget("chat");
   const pending = {
@@ -1747,7 +1769,7 @@ async function composerWith(type: Attachment["type"], file: File, read: () => Pr
       } as never,
       () => () => true,
     );
-  const draft = { text: "What is this?", attachments: [] as Attachment[] };
+  const draft = { text, attachments: [] as Attachment[] };
   for await (const added of adapterOf(read).add({ file })) draft.attachments = [added];
   for await (const _added of adapterOf(async () => []).add({ file })) continue;
   const notes: string[] = [];
@@ -1756,7 +1778,10 @@ async function composerWith(type: Attachment["type"], file: File, read: () => Pr
   const deps = {
     ...queuedAttachments,
     ...draftAttachments,
+    ...typedSites,
+    siteChoice: { current: { key: "chat", text, sites } },
     isPastedTextFile,
+    pastedTextOf,
     aui: {
       composer: () => ({
         getState: () => ({ ...draft }),
@@ -1779,9 +1804,13 @@ async function composerWith(type: Attachment["type"], file: File, read: () => Pr
     toast: { info: (note: string) => notes.push(note) },
     translate: enText,
   };
-  const callback = (name: string) => new Function(...Object.keys(deps), composerCallbackJs(name))(...Object.values(deps));
-  const submit = callback("queueTextAttachmentsPrompt") as (wait: boolean, behavior: "queue" | "steer") => boolean;
-  const queues = () => callback("attachmentsAreQueueableText")({ composer: draft }) as boolean;
+  const submit = createCallback<(wait: boolean, behavior: "queue" | "steer") => boolean>(
+    composerCallbackJs("queueTextAttachmentsPrompt"), deps,
+  );
+  const queueable = createCallback<(state: { composer: typeof draft }) => boolean>(
+    composerCallbackJs("attachmentsAreQueueableText"), deps,
+  );
+  const queues = () => queueable({ composer: draft });
   const replyEnds = () => {
     target.running = false;
     w.handlePromptQueueRunState(w.run(), {});
@@ -1811,6 +1840,21 @@ for (const [type, file] of [
     assert.deepEqual([w.appended, w.runs.size], [["What is this?"], 0]);
   });
 }
+
+test("a site selected with pasted text attached is approved when the queued message runs, one in the paste is not", async () => {
+  const typed = "Compare this with iana.org";
+  const paste = createPastedTextFile("Times are on https://example.com/times\n");
+  const { w, submit } = await composerWith("document", paste, async () => [], typed, ["iana.org"]);
+  assert.equal(submit(true, "queue"), true);
+  await settle();
+  const [item] = w.run().items as unknown as queuedAttachments.QueuedPrompt[];
+  const message = queuedAttachments.queuedPromptMessage(item);
+  assert.match(item.prompt, /example\.com/);
+  assert.equal(typedSites.messageAllowing("iana.org", [message]), message);
+  assert.equal(typedSites.messageAllowing("example.com", [message]), undefined);
+  const edited = { ...item, prompt: `${item.prompt} more` };
+  assert.equal(typedSites.messageAllowing("iana.org", [queuedAttachments.queuedPromptMessage(edited)]), undefined);
+});
 
 for (const [how, read] of [
   ["fails to read", async () => assert.fail("MCP settings changed")],
@@ -1918,17 +1962,6 @@ test("a file that fails to read behind another queued prompt does not hold that 
 });
 
 test("photos whose read a reload cut short come back to the composer in order, not as empty queued prompts", async () => {
-  let effect: ts.Node | undefined;
-  (function visit(node: ts.Node) {
-    if (ts.isCallExpression(node) && node.expression.getText(source) === "useEffect" && node.getText(source).includes("claimPromptQueue(")) {
-      effect = node.arguments[0];
-    }
-    ts.forEachChild(node, visit);
-  })(source);
-  assert.ok(effect);
-  const { outputText } = ts.transpileModule(`return (${effect.getText(source)});`, {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
-  });
   const [file, second] = [new File(["pixels"], "cat.jpg"), new File(["pixels"], "dog.jpg")];
   const saved = [
     { prompt: "What is this?", attachments: [{ content: [] }], attachmentFiles: [file] },
@@ -1950,20 +1983,14 @@ test("photos whose read a reload cut short come back to the composer in order, n
     restorePromptQueue: (prompts: { prompt: string }[]) => (queued = prompts),
     dropSavedPromptQueueMarks: () => undefined,
   };
-  new Function(...Object.keys(deps), outputText)(...Object.values(deps))();
+  createCallback(composerEffectJs("claimPromptQueue("), deps)();
   await settle();
   assert.deepEqual(back, [{ text: "What is this?\n\nAnd that?", attachments: [{ file }, { file: second }] }]);
   assert.deepEqual(queued.map(({ prompt }) => prompt), ["And this?"]);
 });
 
 test("a queue in a temporary or side chat is not stored", () => {
-  const save = source.statements.find(
-    (node) => ts.isFunctionDeclaration(node) && node.name?.text === "saveUnsentPromptQueues",
-  );
-  assert.ok(save);
-  const { outputText } = ts.transpileModule(save.getText(source), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
-  });
+  const outputText = productionFunctions("components/assistant-ui/thread.tsx", ["saveUnsentPromptQueues"]);
   const run = (id: string, kind: object) => [
     id,
     { index: -1, items: [{ prompt: id, target: { temporary: false, detached: false, ...kind, getDocumentThreadId: () => id } }] },

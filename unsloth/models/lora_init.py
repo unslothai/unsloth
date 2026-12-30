@@ -4,6 +4,7 @@
 import contextlib
 import copy
 import functools
+import inspect
 import json
 import os
 import threading
@@ -293,8 +294,38 @@ def _rewrites_base(init):
     )
 
 
+def _below_float32(model, adapter_name):
+    from peft.tuners.tuners_utils import BaseTunerLayer
+    for module in model.modules():
+        if not isinstance(module, BaseTunerLayer):
+            continue
+        for name in module.adapter_layer_names:
+            layer = getattr(module, name, None)
+            if not isinstance(layer, torch.nn.Module) or adapter_name not in layer:
+                continue
+            item = layer[adapter_name]
+            params = item.parameters() if isinstance(item, torch.nn.Module) else (item,)
+            if any(p.is_floating_point() and p.element_size() < 4 for p in params):
+                return True
+    return False
+
+
+def _is_copied_peft_config(peft_config, existing):
+    if peft_config is existing:
+        return True
+    if type(peft_config) is not type(existing):
+        return False
+    new, old = vars(peft_config), vars(existing)
+    # Identity, not ==: a user's config can share some containers, so every field must match.
+    return (
+        new.get("init_lora_weights") is True
+        and new.keys() == old.keys()
+        and all(new[name] is old[name] for name in new if name != "init_lora_weights")
+    )
+
+
 def guard_copied_adapter_init():
-    """Zero-init a copied-config adapter (TRL "ref") so its init does not rewrite the base again."""
+    """Init a copied config without rewriting the base; a copied "ref" replaces the last copy (PEFT refuses duplicates)."""
     try:
         from peft import PeftModel
     except ImportError:
@@ -303,18 +334,55 @@ def guard_copied_adapter_init():
     if getattr(original, "_unsloth_copied_init", False):
         return
 
+    casts = "autocast_adapter_dtype" in inspect.signature(original).parameters
+
     @functools.wraps(original)
     def add_adapter(self, adapter_name, peft_config, *args, **kwargs):
         configs = getattr(self, "peft_config", None) or {}
-        if _rewrites_base(getattr(peft_config, "init_lora_weights", None)) and any(
-            peft_config is existing for existing in configs.values()
-        ):
+        copied = any(_is_copied_peft_config(peft_config, existing) for existing in configs.values())
+        if copied and _rewrites_base(getattr(peft_config, "init_lora_weights", None)):
             peft_config = copy.copy(peft_config)
             peft_config.init_lora_weights = True
-        return original(self, adapter_name, peft_config, *args, **kwargs)
+        # Only a "ref" that was itself such a copy: one the user added has its own config and stays.
+        is_reference = copied and adapter_name == "ref"
+        if is_reference and "ref" in configs and getattr(self, "_unsloth_copied_ref", False):
+            self.delete_adapter("ref")
+        # PEFT below 0.19 casts only the first adapter; one kept below float32 keeps the next ones there.
+        cast = not casts and hasattr(self.base_model, "_cast_adapter_dtype")
+        if cast:
+            cast = getattr(self, "_unsloth_load_autocast", None)
+            if cast is None:
+                first = next(iter(getattr(self, "peft_config", None) or ()), None)
+                cast = first is None or not _below_float32(self, first)
+        result = original(self, adapter_name, peft_config, *args, **kwargs)
+        if cast:
+            self.base_model._cast_adapter_dtype(adapter_name)
+        if adapter_name == "ref":
+            self._unsloth_copied_ref = is_reference
+            self._unsloth_trainer_ref = False
+        return result
+
+    load = PeftModel.load_adapter
+    load_signature = inspect.signature(load)
+
+    @functools.wraps(load)
+    def load_adapter(self, model_id, adapter_name, *args, **kwargs):
+        if casts:
+            result = load(self, model_id, adapter_name, *args, **kwargs)
+        else:
+            # PEFT below 0.19 does not pass this setting on to add_adapter.
+            bound = load_signature.bind(self, model_id, adapter_name, *args, **kwargs)
+            self._unsloth_load_autocast = bound.arguments.get("autocast_adapter_dtype", True)
+            try:
+                result = load(self, model_id, adapter_name, *args, **kwargs)
+            finally:
+                del self._unsloth_load_autocast
+        if adapter_name == "ref":
+            self._unsloth_trainer_ref = False
+        return result
 
     add_adapter._unsloth_copied_init = True
-    PeftModel.add_adapter = add_adapter
+    PeftModel.add_adapter, PeftModel.load_adapter = add_adapter, load_adapter
 
 
 @contextlib.contextmanager

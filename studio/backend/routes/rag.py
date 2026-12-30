@@ -18,18 +18,19 @@ import time
 import unicodedata
 import uuid
 from contextlib import contextmanager
-from typing import Annotated, Iterator
+from typing import Annotated, Iterator, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from auth.authentication import (
     authenticated_via_api_key,
     get_current_subject,
     request_admitted_without_credential,
 )
-from core.rag import config, folder_sync, ingestion, reembed, retrieval, store
+from core.rag import config, embeddings, folder_sync, ingestion, reembed, retrieval, store
+from core.rag.page_text import merge_page_text
 from storage import rag_db
 from utils.account_context import (
     OWNER,
@@ -38,6 +39,7 @@ from utils.account_context import (
     current_account,
     reset_account,
 )
+from utils.lazy_model import BaseModel
 from utils.paths import ensure_dir, rag_uploads_root
 
 logger = logging.getLogger(__name__)
@@ -93,6 +95,8 @@ def _document_label(name: str) -> str:
     return stem[: 200 - len(ext)] + ext
 
 
+_MAX_FOLDER_LABEL = 1024
+
 # Kept narrow (splitting a real name loses part of it); multipart parsing unescapes "\\" to "\".
 _LOOKS_LIKE_WINDOWS_PATH = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\?|\.{1,2}\\)")
 
@@ -102,6 +106,12 @@ def _sanitize_filename(name: str) -> str:
     raw = name or ""
     parts = re.split(r"[\\/]", raw) if _LOOKS_LIKE_WINDOWS_PATH.match(raw) else raw.split("/")
     return _document_label(parts[-1])
+
+
+def _folder_label(relative_path: str | None, filename: str) -> str:
+    parts = (_document_label(part) for part in (relative_path or "").split("/")[:-1] if part)
+    label = "/".join([*(part for part in parts if part not in (".", "..")), filename])
+    return label if len(label) <= _MAX_FOLDER_LABEL else filename
 
 
 def _persist_upload_stream(
@@ -196,12 +206,14 @@ def _resolve_document_upload(
     file: UploadFile | None,
     native_path_lease: str | None,
     extra_exts: frozenset[str] = frozenset(),
+    relative_path: str | None = None,
 ) -> tuple[str, str, str]:
     if native_path_lease:
         return _save_native_path_upload(native_path_lease, extra_exts)
     if file is None:
         raise HTTPException(status_code = 400, detail = "No file was provided.")
-    return _save_upload(file, extra_exts)
+    stored_path, filename, content_hash = _save_upload(file, extra_exts)
+    return stored_path, _folder_label(relative_path, filename), content_hash
 
 
 def _remove_stored_upload(stored_path: str | None) -> None:
@@ -231,6 +243,7 @@ def _doc_view(row: dict) -> dict:
         "filename": row["filename"],
         "status": row["status"],
         "error": row.get("error"),
+        "unreadPages": store.unread_pages(row),
         "numChunks": row.get("num_chunks") or 0,
         "kbId": row.get("kb_id"),
         "threadId": row.get("thread_id"),
@@ -238,6 +251,11 @@ def _doc_view(row: dict) -> dict:
         "linkedFolderId": row.get("linked_folder_id"),
         "managed": bool(row.get("linked_folder_id")),
         "createdAt": row.get("created_at"),
+        **(
+            {"job": {"stage": row["job_stage"], "progress": row["job_progress"]}}
+            if "job_progress" in row
+            else {}
+        ),
     }
 
 
@@ -452,6 +470,7 @@ def list_knowledge_bases(subject: str = Depends(get_current_subject)) -> dict:
                     "indexingCount": sum(
                         1 for doc in docs if doc.get("status") in ("pending", "running")
                     ),
+                    "failedCount": sum(1 for doc in docs if doc.get("status") == "failed"),
                 }
             )
         return {"knowledgeBases": out, **_availability(True)}
@@ -529,6 +548,7 @@ def upload_kb_document(
     kb_id: str,
     file: UploadFile | None = File(None),
     native_path_lease: str | None = Form(None, alias = "nativePathLease"),
+    relative_path: str | None = Form(None, alias = "relativePath"),
     ocr: bool | None = Form(None),
     caption: bool | None = Form(None),
     subject: str = Depends(get_current_subject),
@@ -543,7 +563,7 @@ def upload_kb_document(
     scope = store.kb_scope(kb_id)
     _raise_if_scope_retired(scope)
     stored_path, filename, content_hash = _resolve_document_upload(
-        file, native_path_lease, config.MEDIA_SOURCE_EXTS
+        file, native_path_lease, config.MEDIA_SOURCE_EXTS, relative_path
     )
     try:
         with folder_sync.scope_lock(scope):
@@ -594,6 +614,7 @@ def upload_thread_document(
     thread_id: str,
     file: UploadFile | None = File(None),
     native_path_lease: str | None = Form(None, alias = "nativePathLease"),
+    relative_path: str | None = Form(None, alias = "relativePath"),
     ocr: bool | None = Form(None),
     caption: bool | None = Form(None),
     subject: str = Depends(get_current_subject),
@@ -604,7 +625,7 @@ def upload_thread_document(
     if chat_thread_deleted(thread_id):
         raise HTTPException(status_code = 404, detail = "Chat not found")
     stored_path, filename, content_hash = _resolve_document_upload(
-        file, native_path_lease, config.MEDIA_SOURCE_EXTS
+        file, native_path_lease, config.MEDIA_SOURCE_EXTS, relative_path
     )
     with _rag_unavailable_as_503(stored_path):
         document_id, job_id = ingestion.start_ingestion(
@@ -652,6 +673,7 @@ def upload_project_document(
     project_id: str,
     file: UploadFile | None = File(None),
     native_path_lease: str | None = Form(None, alias = "nativePathLease"),
+    relative_path: str | None = Form(None, alias = "relativePath"),
     ocr: bool | None = Form(None),
     caption: bool | None = Form(None),
     subject: str = Depends(get_current_subject),
@@ -664,7 +686,7 @@ def upload_project_document(
     scope = store.project_scope(project_id)
     _raise_if_scope_retired(scope, "Project is being deleted")
     stored_path, filename, content_hash = _resolve_document_upload(
-        file, native_path_lease, config.MEDIA_SOURCE_EXTS
+        file, native_path_lease, config.MEDIA_SOURCE_EXTS, relative_path
     )
     try:
         with folder_sync.scope_lock(scope):
@@ -885,10 +907,23 @@ def list_all_uploaded_documents(subject: str = Depends(get_current_subject)) -> 
             except OSError:
                 size = None
         view["sizeBytes"] = size
+        view["sha256"] = doc["sha256"]
         view["kbName"] = kb_names.get(doc.get("kb_id"))
         view["projectName"] = project_names.get(doc.get("project_id"))
         out.append(view)
     return {"documents": out}
+
+
+def _deletable_document(conn: sqlite3.Connection, document_id: str) -> dict:
+    doc = store.get_visible_document(conn, document_id)
+    if doc is None:
+        raise HTTPException(status_code = 404, detail = "Document not found")
+    if doc.get("linked_folder_id"):
+        raise HTTPException(
+            status_code = 409,
+            detail = "Linked-folder documents are managed by folder synchronization",
+        )
+    return doc
 
 
 @router.delete("/documents/{document_id}")
@@ -896,17 +931,53 @@ def delete_document(document_id: str, subject: str = Depends(get_current_subject
     _require_rag()
     conn = _rag_connection()
     try:
-        doc = store.get_visible_document(conn, document_id)
-        if doc is None:
-            raise HTTPException(status_code = 404, detail = "Document not found")
-        if doc.get("linked_folder_id"):
-            raise HTTPException(
-                status_code = 409,
-                detail = "Linked-folder documents are managed by folder synchronization",
-            )
+        doc = _deletable_document(conn, document_id)
         store.delete_document(conn, document_id)
         _remove_stored_upload(doc.get("stored_path"))
         return {"ok": True}
+    finally:
+        conn.close()
+
+
+class DeleteDocumentsRequest(BaseModel):
+    ids: list[str]
+    project_id: str | None = None
+
+
+# Other writers wait at most 5 s for the lock, so a large folder is committed in parts.
+_DELETE_CHUNKS_PER_COMMIT = 10_000
+
+
+@router.post("/documents/delete")
+def delete_documents(
+    payload: DeleteDocumentsRequest, subject: str = Depends(get_current_subject)
+) -> dict:
+    _require_rag()
+    conn = _rag_connection()
+    try:
+        failed = []
+        parts: list[list[dict]] = [[]]
+        chunks = 0
+        for document_id in dict.fromkeys(payload.ids):
+            try:
+                doc = _deletable_document(conn, document_id)
+                if payload.project_id and doc["scope"] != store.project_scope(payload.project_id):
+                    raise HTTPException(
+                        status_code = 409, detail = "This file does not belong to the project"
+                    )
+            except HTTPException as exc:
+                failed.append({"id": document_id, "status": exc.status_code, "detail": exc.detail})
+                continue
+            if chunks >= _DELETE_CHUNKS_PER_COMMIT:
+                parts.append([])
+                chunks = 0
+            parts[-1].append(doc)
+            chunks += doc["num_chunks"] or 0
+        for docs in parts:
+            store.delete_documents(conn, [doc["id"] for doc in docs])
+            for doc in docs:
+                _remove_stored_upload(doc.get("stored_path"))
+        return {"failed": failed}
     finally:
         conn.close()
 
@@ -924,6 +995,138 @@ def _reembed_view(job: dict | None) -> dict | None:
         "progress": job["progress"],
         "error": job["error"],
     }
+
+
+class ExplainSearchRequest(BaseModel):
+    query: str = Field(min_length = 1, max_length = 4000)
+    kb_id: str | None = None
+    project_id: str | None = None
+    top_k: int = Field(default = 10, ge = 1, le = 50)
+    chat_top_k: int = Field(default = 5, ge = 1, le = 50)
+    min_score: float = Field(default = 0.7, ge = 0.0, le = 1.0)
+    mode: Literal["hybrid", "dense", "lexical"] = "hybrid"
+
+
+def _owned_scopes(conn, kb_id: str | None, project_id: str | None) -> list[str]:
+    if kb_id:
+        _require_scope_owner("knowledge_base", kb_id, conn)
+    if project_id:
+        _require_scope_owner("project", project_id, conn)
+    if not kb_id and not project_id:
+        raise HTTPException(status_code = 400, detail = "Provide kb_id or project_id")
+    return [
+        *([store.kb_scope(kb_id)] if kb_id else []),
+        *([store.project_scope(project_id)] if project_id else []),
+    ]
+
+
+@router.post("/search/explain")
+def explain_search(
+    payload: ExplainSearchRequest, subject: str = Depends(get_current_subject)
+) -> dict:
+    """Runs chat's automatic search for a question and says which passages chat would use."""
+    from core.inference.tools import _autoinject_top_k
+    from core.rag import tool
+
+    _require_rag()
+    conn = _rag_connection()
+    try:
+        _owned_scopes(conn, payload.kb_id, payload.project_id)
+    finally:
+        conn.close()
+    try:
+        return tool.explain_search(
+            query = payload.query,
+            top_k = payload.top_k,
+            used_k = min(payload.chat_top_k, _autoinject_top_k()),
+            min_dense_score = payload.min_score,
+            scope_kb_id = payload.kb_id,
+            scope_project_id = payload.project_id,
+            mode = payload.mode,
+        )
+    except embeddings.EmbeddingModelDownloadRequiredError as exc:
+        raise HTTPException(status_code = 409, detail = str(exc)) from exc
+
+
+@router.get("/language-check")
+def language_check(
+    kb_id: str | None = Query(default = None),
+    project_id: str | None = Query(default = None),
+    subject: str = Depends(get_current_subject),
+) -> dict:
+    """Whether files here are in a language the current search model cannot tell apart."""
+    from core.rag import language
+
+    _require_rag()
+    conn = _rag_connection()
+    try:
+        scopes = _owned_scopes(conn, kb_id, project_id)
+        needed = language.needs_multilingual_model(conn, scopes)
+    finally:
+        conn.close()
+    return {"needsMultilingualModel": needed, "suggestedModel": language.MULTILINGUAL_MODEL}
+
+
+class RetryDocumentRequest(BaseModel):
+    ocr: bool | None = None
+    caption: bool | None = None
+
+
+@router.post("/documents/{document_id}/retry")
+def retry_document(
+    document_id: str,
+    payload: RetryDocumentRequest,
+    subject: str = Depends(get_current_subject),
+) -> dict:
+    """Index a failed or partly read upload again from the copy Studio kept."""
+    _require_rag()
+    conn = _rag_connection()
+    try:
+        document = store.get_visible_document(conn, document_id)
+        if document is None:
+            raise HTTPException(status_code = 404, detail = "Document not found")
+        _require_document_owner(conn, document)
+    finally:
+        conn.close()
+    if document.get("linked_folder_id"):
+        raise HTTPException(status_code = 409, detail = "This file is kept in sync by its folder")
+    if document["status"] != "failed" and not ingestion.can_reread(
+        document, payload.ocr, payload.caption
+    ):
+        raise HTTPException(
+            status_code = 409,
+            detail = "Nothing more can be read. Reading scanned pages needs a vision model loaded in "
+            "Chat, or Tesseract OCR installed."
+            if document.get("unread_pages")
+            else "This file is already indexed",
+        )
+    stored_path = document.get("stored_path")
+    if not stored_path or not os.path.isfile(stored_path):
+        raise HTTPException(
+            status_code = 410, detail = "The uploaded copy is gone. Upload the file again."
+        )
+    # Its own copy: a failed retry is listed beside the original, and removing either deletes its file.
+    ext = os.path.splitext(document["filename"])[1].lower()
+    with open(stored_path, "rb") as source:
+        copy, filename, content_hash = _persist_upload_stream(
+            source,
+            document["filename"],
+            empty_detail = "The uploaded copy is empty. Upload the file again.",
+            extra_exts = frozenset({ext}),
+        )
+    with _rag_unavailable_as_503(copy):
+        new_id, job_id = ingestion.start_ingestion(
+            document["scope"],
+            document.get("kb_id"),
+            document.get("thread_id"),
+            filename,
+            copy,
+            project_id = document.get("project_id"),
+            ocr = payload.ocr,
+            caption = payload.caption,
+            content_hash = content_hash,
+        )
+    return {"documentId": new_id, "jobId": job_id, "filename": document["filename"]}
 
 
 @router.get("/reembed")
@@ -971,6 +1174,7 @@ def job_status(job_id: str, subject: str = Depends(get_current_subject)) -> dict
         "stage": row.get("stage"),
         "progress": row.get("progress") or 0.0,
         "error": row.get("error"),
+        "unreadPages": store.unread_pages(row),
         "numChunks": row.get("num_chunks") or 0,
     }
 
@@ -1007,6 +1211,7 @@ def _folder_job_view(row: dict) -> dict:
         "id": row["id"],
         "linkedFolderId": row["folder_id"],
         "mode": row["kind"],
+        "background": bool(row.get("periodic")),
         "status": row["status"],
         "stage": row.get("stage"),
         "progress": row.get("progress") or 0.0,
@@ -1189,8 +1394,7 @@ def _page_text(
 ) -> str:
     # raw: leading whitespace is content (an empty TSV cell, a code block).
     original = page.text if raw else page.text.strip()
-    scanned = scanned_text.get(page.page_number, "")
-    return scanned if original in scanned else "\n\n".join(filter(None, [original, scanned]))
+    return merge_page_text(original, scanned_text.get(page.page_number, ""))
 
 
 def _length_before(pages: list, texts: dict[int, str], page_number: int) -> int:
@@ -1364,14 +1568,14 @@ def search(payload: SearchRequest, subject: str = Depends(get_current_subject)) 
                 )
             scope = scopes[0] if len(scopes) == 1 else scopes
 
-        if payload.mode == "lexical":
-            hits = retrieval.retrieve_lexical(conn, scope, payload.query, payload.top_k)
-        elif payload.mode == "dense":
-            hits = retrieval.retrieve_dense(conn, scope, payload.query, payload.top_k)
-        else:
-            hits = retrieval.retrieve_hybrid(
-                conn, scope, payload.query, k = payload.top_k, min_score = payload.min_score
-            )
+        hits = retrieval.retrieve_documents(
+            conn,
+            scope,
+            payload.query,
+            k = payload.top_k,
+            mode = payload.mode,
+            min_score = payload.min_score,
+        )
         hits = retrieval.filter_min_score(hits, payload.min_score)
         rows = store.chunks_by_id(conn, [h.chunk_id for h in hits])
         results = []

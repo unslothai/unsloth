@@ -88,7 +88,7 @@ def test_rocm_gfx1151_linux_keeps_grouped_mode(stubbed):
 @pytest.mark.parametrize("cap", [(12, 0), (12, 1)])
 def test_rocm_gfx12_linux_follows_zoo(stubbed, cap):
     stubbed(rocm = True, cap = cap)
-    # Zoo routes LoRA products to its kernel on gfx12 since 2026-12-25; an older one has no route there.
+    # Zoo routes gfx12 LoRA to its kernel since 2026-12-25; older zoo has no route.
     routed = moe_utils._triton_grouped_mm_max_rows(0, "lora") != 0
     assert ml._grouped_supported(DEV, torch.bfloat16) is routed
 

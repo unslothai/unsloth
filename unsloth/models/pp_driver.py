@@ -24,6 +24,7 @@ _MIRRORED = (
     "_stored_metrics",
     "_logs",
     "_textual_logs",
+    "stats",  # online DPO
     "_total_train_tokens",
     "_step",
     "_current_train_step_time",
@@ -33,6 +34,7 @@ _DECODER_ATTRS = (
     "_has_no_labels",
     "_unsloth_keep_padding_mask",
     "_unsloth_allow_packed_overlength",
+    "_unsloth_rows_rounded_to",
 )
 # Restate the document bounds that packed_seq_lengths already gives.
 _PACKED_AGAIN = (
@@ -696,6 +698,8 @@ class PipelineDriver:
             cuts = cache.cuts
         else:
             cuts = plan_cuts(kwargs, rows, seq, parts)
+            if self.stage.shared_experts and not use_cache:
+                cuts = self._agree_on_cuts(cuts, kwargs, rows, seq)
             if cache is not None:
                 cache.cuts = cuts = cuts if cuts is None or cuts[0] == "rows" else None
         decoder = self.parts.decoder
@@ -712,7 +716,9 @@ class PipelineDriver:
             "training": self.model.training,
             "adapters": self._adapters(),
             "autocast": self._autocast(),
-            "attrs": {k: getattr(decoder, k) for k in _DECODER_ATTRS if hasattr(decoder, k)},
+            # Always sent: a scoring scope takes this flag back, and a serving stage would keep it.
+            "attrs": {"_unsloth_allow_packed_overlength": False}
+            | {k: getattr(decoder, k) for k in _DECODER_ATTRS if hasattr(decoder, k)},
             "cache": None if cache is None else (cache.number, cache.length),
             "routers": routers,
         }
@@ -748,6 +754,18 @@ class PipelineDriver:
             want_dict,
             tuple(joined[1:]) if routers else None,
         )
+
+    def _agree_on_cuts(self, cuts, kwargs, rows, seq):
+        """Every replica cuts alike: the smallest micro-batch count wins; a batch that cannot take it lowers it."""
+        dist = _dist()
+        while True:
+            count = 1 if cuts is None else len(cuts[1])
+            both = torch.tensor([count, -count], dtype = torch.int64, device = self.stage.device)
+            dist.all_reduce(both, op = dist.ReduceOp.MIN, group = self.drivers)
+            least, most = int(both[0]), -int(both[1])
+            if least == most:
+                return cuts
+            cuts = plan_cuts(kwargs, rows, seq, least)
 
     def _parts(self, tokens):
         """The best micro-batch count grows with the square root of the work in one layer."""
@@ -1227,10 +1245,14 @@ class PipelineDriver:
 
     def generate(self, *args, **kwargs):
         from transformers import GenerationMixin
+        from ..utils.packing import allow_overlength
 
         inner, model = self.parts.inner, self.model
         fast = self.fast_decoder
         plan_len = self._graph_plan(args, kwargs) if fast else None
+        if self.stage.shared_experts:
+            # A replica that finished first keeps running: the other ranks of its stages need its passes.
+            kwargs["synced_gpus"] = True
         self._tell_generation(fast, plan_len)
         if self.tp_group is not None:
             from .tp_replica import sync_generation_rng
@@ -1247,6 +1269,7 @@ class PipelineDriver:
         kind, dtype = self.stage.device.type, self.stage.activation_dtype
         try:
             with (
+                allow_overlength(inner),
                 torch.no_grad(),
                 torch.autocast(
                     kind,

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Links app code into the home; entries in the way move to .unsloth-studio-legacy (UNSLOTH_STUDIO_KEEP_LEGACY=0 deletes them).
+# Links app code into home; blockers move to .unsloth-studio-legacy (UNSLOTH_STUDIO_KEEP_LEGACY=0 deletes).
 set -euo pipefail
 
 APP="${UNSLOTH_STUDIO_APP:-/opt/unsloth-studio-app}"
@@ -10,7 +10,7 @@ LEGACY_NAME=".unsloth-studio-legacy"
 log() { echo "[unsloth-studio] $*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
 
-# Refuse a link at the legacy name: mkdir, rm and mv would otherwise write through it.
+# mkdir, rm and mv would write through a link at the legacy name.
 check_legacy() {
     if [ -L "$1" ] || { [ -e "$1" ] && [ ! -d "$1" ]; }; then
         die "$1 must be a directory, not a link or a file; move or remove it, then start the container again"
@@ -143,7 +143,7 @@ for target in "$HOME_DIR"/*; do
     [ -L "$target" ] || continue
     link="$(readlink "$target")"
     case "$link" in
-        # -L too: llama.cpp is a link in the app dir, and points outside the Studio home
+        # -L too: llama.cpp in the app dir is a link pointing outside the home
         "$APP"/*) [ -e "$link" ] || [ -L "$link" ] || rm -f -- "$target";;
     esac
 done

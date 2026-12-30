@@ -3,6 +3,7 @@
 
 """Builds the next batches on a background thread; accelerate, devices and collectives stay on the main thread."""
 
+import contextvars
 import functools
 import os
 import random
@@ -245,8 +246,12 @@ class BatchesAhead:
         if self._thread is None:
             # A new thread would start on device 0 and open a context there: pin it to this rank's device.
             device = torch.cuda.current_device() if torch.cuda.is_initialized() else None
+            # Studio keeps the account a run belongs to in a context variable.
             self._thread = threading.Thread(
-                target = self._produce, args = (device,), name = "unsloth-batch-prefetch", daemon = True
+                target = contextvars.copy_context().run,
+                args = (self._produce, device),
+                name = "unsloth-batch-prefetch",
+                daemon = True,
             )
             STATS["threads"] += 1
             self._thread.start()

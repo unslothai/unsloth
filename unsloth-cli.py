@@ -115,6 +115,45 @@ def _iter_quantization_methods(quantization):
     return [quantization]
 
 
+# Written by convert_hf_to_gguf.py alone; with another type, llama-quantize gives other bytes.
+_DIRECT_GGUF_TYPES = {"f32", "f16", "bf16", "q8_0", "not_quantized", "fast_quantized"}
+
+
+def _group_quantization_methods(quantization, model):
+    methods = _iter_quantization_methods(quantization)
+    # A packed GGUF base merges one type at a time; a list would go through a 16-bit merge.
+    if getattr(getattr(model, "config", None), "unsloth_gguf_packed", False):
+        return methods
+    shared = [m for m in methods if m.lower() not in _DIRECT_GGUF_TYPES]
+    if len(shared) < 2:
+        return methods
+    # The group runs where its last type stood: the Modelfile names the last file written.
+    last = len(methods) - 1 - methods[::-1].index(shared[-1])
+    return [
+        shared if i == last else m for i, m in enumerate(methods) if i == last or m not in shared
+    ]
+
+
+def _push_gguf(model, tokenizer, args, quantization_method):
+    try:
+        model.push_to_hub_gguf(
+            args.hub_path,
+            tokenizer,
+            quantization_method = quantization_method,
+            token = args.hub_token,
+        )
+    except RuntimeError as error:
+        methods = _iter_quantization_methods(quantization_method)
+        if len(methods) == 1 or "Not enough disk space" not in str(error):
+            raise
+        # One push at a time needs less disk: each deletes its files before the next.
+        print(
+            "Warning: not enough disk space for these types together, pushing them one at a time."
+        )
+        for method in methods:
+            _push_gguf(model, tokenizer, args, method)
+
+
 def _save_or_push_model(model, tokenizer, args, is_mlx):
     if not (args.save_model or args.save_gguf or args.push_model or args.push_gguf):
         print("Warning: The model is not saved!")
@@ -124,21 +163,17 @@ def _save_or_push_model(model, tokenizer, args, is_mlx):
     if args.save_gguf or args.push_gguf:
         if not args.save_gguf:
             print("Warning: --save_gguf not set, pushing GGUF to hub without saving locally.")
-        for quantization_method in _iter_quantization_methods(args.quantization):
+        for quantization_method in _group_quantization_methods(args.quantization, model):
             if args.save_gguf:
-                print(f"Saving model with quantization method: {quantization_method}")
+                names = ", ".join(_iter_quantization_methods(quantization_method))
+                print(f"Saving model with quantization method: {names}")
                 model.save_pretrained_gguf(
                     args.save_path,
                     tokenizer,
                     quantization_method = quantization_method,
                 )
             if args.push_model or args.push_gguf:
-                model.push_to_hub_gguf(
-                    args.hub_path,
-                    tokenizer,
-                    quantization_method = quantization_method,
-                    token = args.hub_token,
-                )
+                _push_gguf(model, tokenizer, args, quantization_method)
         return
 
     if is_mlx:

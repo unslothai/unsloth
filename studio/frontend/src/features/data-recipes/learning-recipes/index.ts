@@ -67,17 +67,12 @@ function coerceRecipePayload(value: unknown): RecipePayload {
   }
 
   const recipe: RecipePayload["recipe"] = {
-    // biome-ignore lint/style/useNamingConvention: api schema
     model_providers: toRecordArray(recipeSource.model_providers),
-    // biome-ignore lint/style/useNamingConvention: api schema
     mcp_providers: toRecordArray(recipeSource.mcp_providers),
-    // biome-ignore lint/style/useNamingConvention: api schema
     model_configs: toRecordArray(recipeSource.model_configs),
-    // biome-ignore lint/style/useNamingConvention: api schema
     seed_config: isRecord(recipeSource.seed_config)
       ? recipeSource.seed_config
       : undefined,
-    // biome-ignore lint/style/useNamingConvention: api schema
     tool_configs: toRecordArray(recipeSource.tool_configs),
     columns: toRecordArray(recipeSource.columns),
     processors: toRecordArray(recipeSource.processors),
@@ -88,7 +83,6 @@ function coerceRecipePayload(value: unknown): RecipePayload {
     run: {
       rows: 5,
       preview: true,
-      // biome-ignore lint/style/useNamingConvention: api schema
       output_formats: ["jsonl"],
     },
     ui: {

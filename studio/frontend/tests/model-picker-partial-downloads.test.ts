@@ -131,8 +131,8 @@ test("the mark promises a resume only when the transport can give one", () => {
   );
   assert.equal(
     PICKERS.split("partialResumable={partialResumableSet.has(").length - 1,
-    3,
-    "all three Hub row renderers",
+    1,
+    "the one Hub row renderer",
   );
 });
 
@@ -426,7 +426,7 @@ test("a partial pick carries no load identity", () => {
     /isDownloaded: routeSearch\.loadId\n?\s*\? true/,
     "a routed loadId is still read as downloaded",
   );
-  assert.ok(PICKERS.includes("audioPickSearch(id, { ...meta, task: pickedTask })"));
+  assert.match(PICKERS, /audioPickSearch\(id, \{\s*\.\.\.meta,\s*task: pickedTask,/);
   assert.match(
     read("../src/features/audio/route-search.ts"),
     /loadId: pick\.loadId \?\? undefined,/,
@@ -504,8 +504,8 @@ test("Hub rows can still tell a partial apart from an absent model", () => {
   assert.ok(PICKERS.includes("const partialSet = useMemo("));
   assert.equal(
     PICKERS.split("partial={isPartialRow(id)}").length - 1,
-    3,
-    "Recommended, its filtered twin, and the typed search list alike",
+    1,
+    "the row Recommended, its filtered twin, and the typed search list share",
   );
   // The mark yields to a complete alias, which is what the click loads.
   const partialRow = PICKERS.slice(PICKERS.indexOf("const isPartialRow = useCallback("));
@@ -513,11 +513,8 @@ test("Hub rows can still tell a partial apart from an absent model", () => {
     partialRow.slice(0, partialRow.indexOf("[cachedIdFor, partialSet]")),
     /cachedIdFor\(id\) === null && partialSet\.has\(id\.toLowerCase\(\)\)/,
   );
-  const search = PICKERS.slice(PICKERS.indexOf("searchRowIds.map((id) => {"));
   assert.ok(
-    search
-      .slice(0, search.indexOf("</ModelRow>") + 1 || 4000)
-      .includes("partial={isPartialRow(id)}"),
+    PICKERS.includes('searchRowIds.map((id) => renderHubListRow(id, "search-hf"))'),
     "the live search row marks one too",
   );
   assert.ok(
@@ -539,10 +536,10 @@ test("an id with a complete copy is never also marked partial", () => {
   const start = dedupe.indexOf("export function partialSetFromRows");
   assert.ok(start > 0, "the helper exists");
   const body = dedupe.slice(start, dedupe.indexOf("\n}", start));
-  assert.match(body, /if \(repoId && !row\.partial\) complete\.add/);
+  assert.match(body, /if \(repoId && !isUnfinishedRow\(row\)\) complete\.add/);
   assert.match(
     body,
-    /if \(row\.partial && !complete\.has\(key\)\) partial\.add\(key\)/,
+    /if \(isUnfinishedRow\(row\) && !complete\.has\(key\)\) partial\.add\(key\)/,
   );
   assert.ok(
     read("../src/features/hub/inventory/index.ts").includes(

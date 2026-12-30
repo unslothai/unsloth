@@ -57,6 +57,7 @@ from core.inference.stt_sidecar import (
     _claim_stt_repository,
     _close_connection_on_cancel,
     _decode_audio_bounded,
+    plain_wav,
     _fallback_revisions,
     _known_whisper_languages,
     _prepare_stt_cache_for_http,
@@ -68,6 +69,7 @@ from core.inference.stt_sidecar import (
     normalize_whisper_language,
 )
 from utils import gpu_stop
+from utils.native_parts import is_installed
 from utils.prebuilt.child_env import isolate_home, scrub_env, wsl_system_rocm_lib_dirs
 from utils.prebuilt.runtime_libs import dedupe_existing_dirs, oneapi_lib_dirs
 from utils.prebuilt.whisper_layout import lookup_marker
@@ -296,9 +298,7 @@ def unavailable_reason() -> Optional[str]:
         return "incomplete"
     if runtime_inference_failure() is not None:
         return "failed"
-    try:
-        import av  # noqa: F401
-    except Exception:
+    if not is_installed("av"):
         # No PyAV means every transcription 501s on decode.
         return "incomplete"
     return None
@@ -345,6 +345,7 @@ def _whisper_server_child_env(binary: str) -> dict[str, str]:
         for path in bundle_dir.glob(pattern)
     )
     vendored_cuda_dirs: list[str] = []
+    cuda_sms: list[int] = []
     if has_cuda_module:
         try:
             from utils.prebuilt.runtime_libs import python_runtime_dirs
@@ -364,6 +365,9 @@ def _whisper_server_child_env(binary: str) -> dict[str, str]:
                 else None
             )
             vendored_cuda_dirs = vendored_cuda_runtime_dirs(paired_marker or marker)
+            cuda_sms = [
+                int(sm) for sm in (paired_marker or marker or {}).get("supported_sms") or []
+            ]
         except Exception:
             vendored_cuda_dirs = []
     if sys.platform == "win32":
@@ -378,7 +382,11 @@ def _whisper_server_child_env(binary: str) -> dict[str, str]:
             env.setdefault("HSA_ENABLE_DXG_DETECTION", "1")
     existing = [p for p in env.get(var, "").split(os.pathsep) if p]
     env[var] = os.pathsep.join(_dedupe_existing_dirs([*lead, *existing, *vendored_cuda_dirs]))
-    return env
+    from core.inference.llama_cpp import LlamaCppBackend, keep_vulkan_kernels
+
+    if cuda_sms:
+        LlamaCppBackend._leave_out_old_cuda_cards(env, sms = cuda_sms)
+    return keep_vulkan_kernels(env, binary)
 
 
 def is_model_downloaded(model: Optional[str]) -> bool:
@@ -522,10 +530,12 @@ def _supports_request_path(binary: str) -> bool:
 
 
 def _pcm_to_wav_bytes(decoded_audio) -> bytes:
-    import numpy as np
-
-    clipped = np.clip(decoded_audio, -1.0, 1.0)
-    pcm16 = (clipped * 32767.0).astype("<i2")
+    if isinstance(decoded_audio, memoryview):
+        pcm16 = decoded_audio
+    else:
+        import numpy as np
+        clipped = np.clip(decoded_audio, -1.0, 1.0)
+        pcm16 = (clipped * 32767.0).astype("<i2")
     buf = io.BytesIO()
     with wave.open(buf, "wb") as w:
         w.setnchannels(1)
@@ -545,6 +555,8 @@ class GgmlSttSidecar:
         self._route = ""
         self._model_id: Optional[str] = None
         self._forced_cpu = False
+        self._gpu_disabled: Optional[bool] = None
+        self.yielded_gpu = False
         self._idle_timer: Optional[threading.Timer] = None
         self._idle_generation = 0
         self._keep_alive_seconds = keep_alive_seconds
@@ -610,6 +622,8 @@ class GgmlSttSidecar:
         self._route = ""
         self._model_id = None
         self._forced_cpu = False
+        self._gpu_disabled = None
+        self.yielded_gpu = False
         if process is not None and process.poll() is None:
             process.terminate()
             try:
@@ -622,7 +636,7 @@ class GgmlSttSidecar:
             gpu_stop.wake_card_if_it_worked(process.pid)
 
     def _holds_expected_model(self, expected: Optional[str]) -> bool:
-        """Compared under the lock: another surface may switch the resident model before the release arrives."""
+        """Compared under the lock: another surface may switch the model before the release arrives."""
         if expected is None:
             return True
         current = self._model_id
@@ -723,7 +737,11 @@ class GgmlSttSidecar:
         request_cancel_event: Optional[threading.Event] = None,
         device: Optional[str] = None,
     ) -> None:
-        from core.inference.audio_device import stt_device_forces_cpu
+        from core.inference.audio_device import (
+            stt_auto_yields_gpu,
+            stt_device_asks_for_gpu,
+            stt_device_forces_cpu,
+        )
 
         if request_cancel_event is not None and request_cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
@@ -743,6 +761,7 @@ class GgmlSttSidecar:
                 self._process_alive()
                 and self._model_id == model_id
                 and self._forced_cpu == force_cpu
+                and not (self.yielded_gpu and device and stt_device_asks_for_gpu(device))
             ):
                 self._schedule_idle_unload_locked()
                 return
@@ -769,7 +788,9 @@ class GgmlSttSidecar:
             try:
                 if cancel_event.is_set():
                     raise SttLoadCancelledError("GGUF STT model loading was cancelled.")
+                self._release_locked()
                 # Decided under the loading flag: training reads is_loading() without this lock.
+                yields = False
                 if force_cpu:
                     command.append("--no-gpu")
                 elif _training_active():
@@ -778,12 +799,13 @@ class GgmlSttSidecar:
                 elif marker is not None and marker.get("backend") == "cpu":
                     # Slim wiring links every ggml backend, so a cpu install still grabs the GPU without this.
                     command.append("--no-gpu")
+                elif (yields := stt_auto_yields_gpu(device, model_path)) or _training_active():
+                    command.append("--no-gpu")
                 logger.info(
                     "Starting whisper-server for STT model %s on 127.0.0.1:%s",
                     model_id,
                     port,
                 )
-                self._release_locked()
                 reservation.close()
                 # No shutdown step stops this sidecar, so refuse to spawn once shutdown has begun.
                 if is_process_shutting_down():
@@ -822,6 +844,8 @@ class GgmlSttSidecar:
                 self._route = route
                 self._model_id = model_id
                 self._forced_cpu = force_cpu
+                self._gpu_disabled = "--no-gpu" in command
+                self.yielded_gpu = yields
                 self._schedule_idle_unload_locked()
             finally:
                 reservation.close()
@@ -849,7 +873,7 @@ class GgmlSttSidecar:
                     "The local transcription runtime exited before becoming "
                     "ready; the model file may be corrupt or unsupported."
                 )
-            # Probe twice: a process that won the bind race would otherwise receive the user's microphone audio.
+            # Probe twice: a process that won the bind race would receive the user's microphone audio.
             if GgmlSttSidecar._probe_is_whisper_server(process, port, route) and (
                 GgmlSttSidecar._probe_is_whisper_server(process, port, route)
             ):
@@ -907,7 +931,7 @@ class GgmlSttSidecar:
                     f"Language '{language}' is not supported by STT model '{model_id}'."
                 )
         self._ensure_model_downloaded(model_id)
-        decoded_audio = _decode_audio_bounded(audio, cancel_event)
+        decoded_audio = plain_wav(audio) or _decode_audio_bounded(audio, cancel_event)
         if cancel_event is not None and cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
         wav_bytes = _pcm_to_wav_bytes(decoded_audio)

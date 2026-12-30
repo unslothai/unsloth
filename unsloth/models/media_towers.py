@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Text-only runs of a vision or audio model keep the frozen weights of its towers in host RAM instead of on the GPU:
-after a `text_only = True` load whose family has no text model of its own (Qwen2.5-VL, Qwen3-VL, Mistral 3, ...), and
-from the start of training on a dataset without images or audio. The model stays whole, so LoRA files and exports are the
-same, and the first image or audio that reaches a tower moves the weights back. UNSLOTH_MEDIA_TOWERS_IN_RAM=0 turns it
-off."""
+"""Text-only runs keep frozen media towers in host RAM until an image/audio; UNSLOTH_MEDIA_TOWERS_IN_RAM=0 off."""
 
 from __future__ import annotations
 
@@ -178,7 +174,6 @@ def _enough_ram(size):
 
 
 def keep_media_towers_in_ram(model, at_load = True):
-    """Move the frozen weights of the vision / audio towers to host RAM. Returns the bytes moved, 0 when kept."""
     if os.environ.get("UNSLOTH_MEDIA_TOWERS_IN_RAM", "1").strip().lower() in ("0", "false", "off"):
         return 0
     from .loader_utils import is_distributed

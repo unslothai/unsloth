@@ -248,3 +248,17 @@ test("local server arguments lose credentials and still paste as a command", () 
     assert.deepEqual(item.env, { TOKEN: "" });
   }
 });
+
+test("a long unbroken value is read once, so Copy recipe stays quick", () => {
+  const payload = {
+    recipe: {
+      model_providers: [
+        { name: "g", endpoint: "https://llm.example/v1", extra_body: { image: "a".repeat(100_000) } },
+      ],
+    },
+  };
+  const started = performance.now();
+  assert.deepEqual(recipeForSharing(payload), payload);
+  // Reading it again from every letter took over 20 s.
+  assert.ok(performance.now() - started < 2_000);
+});

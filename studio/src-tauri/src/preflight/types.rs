@@ -33,7 +33,7 @@ pub(super) enum ManagedProbe {
     Missing,
     Ready { bin: PathBuf },
     Stale { bin: PathBuf, reason: String },
-    /// Uninspectable install: nothing to repair until profile returns.
+    /// Uninspectable install: no repair until profile returns.
     Unavailable { reason: String },
 }
 

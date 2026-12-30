@@ -108,8 +108,14 @@ _REFUSED_EP_LOAD_FLAGS = (
 _REFUSED_PIPELINE_LOAD_FLAGS = (
     # Refused again at Trainer init ("pp x precision"); here before any shard is read.
     ("float8_training", "fp8 training (float8_training; UNSLOTH_FSDP2=1 trains it data parallel)"),
-    ("full_finetuning", "full finetuning (full_finetuning = True; use UNSLOTH_FSDP2=1 instead)"),
     ("qat_scheme", "QAT (qat_scheme)"),
+)
+_REFUSED_SHARDED_PIPELINE_LOAD_FLAGS = (
+    (
+        "full_finetuning",
+        "full finetuning over FSDP2 replicas of a stage (full_finetuning = True; run pp alone, with tp or with DDP "
+        "replicas, or UNSLOTH_FSDP2=1 without pp)",
+    ),
 )
 
 
@@ -235,6 +241,19 @@ def tensor_parallel_env_load(fn):
         if layout is None or _DEPTH["load"]:
             return fn(*args, **kwargs)
         values = _bound(fn, args, kwargs)
+        int8_stages = False
+        other = ("full_finetuning", "qat_scheme", "fast_inference")
+        if layout.pp > 1 and _int8_lora(values) and not any(values.get(k) for k in other):
+            from . import int8_lora_stage
+            int8_stages = int8_lora_stage.plain_pipeline_launch()
+            if int8_stages:  # a 16-bit load; each stage converts its own layers at the first step
+                from .float8_training import refuse_int8_lora_of_quantized
+
+                refuse_int8_lora_of_quantized(
+                    _four_bit(values, fn), values.get("load_in_8bit"), values.get("load_in_fp8")
+                )
+                kwargs = {**kwargs, "float8_training": None}
+                values = _bound(fn, args, kwargs)
         what = (
             "tensor parallel"
             if layout.pp == 1
@@ -261,10 +280,11 @@ def tensor_parallel_env_load(fn):
             refused.append(
                 "INT8 full finetuning (float8_training = 'int8'; use float8_training = True, or INT8 with LoRA)"
             )
-        if (
-            layout.pp > 1
-        ):  # tensor parallel alone trains these; pipeline parallel v1 trains LoRA adapters
-            refused += _refused_flags(_REFUSED_PIPELINE_LOAD_FLAGS, values)
+        if layout.pp > 1:
+            flags = _REFUSED_PIPELINE_LOAD_FLAGS
+            if layout.fsdp2 and layout.dp > 1:
+                flags += _REFUSED_SHARDED_PIPELINE_LOAD_FLAGS
+            refused += _refused_flags(flags, values)
         if refused:
             raise NotImplementedError(
                 f"Unsloth: {layout.env_vars} ({what}) does not support "
@@ -311,6 +331,8 @@ def tensor_parallel_env_load(fn):
                         out = fn(*args, **kwargs)
             finally:
                 _DEPTH["load"] -= 1
+            if int8_stages:
+                int8_lora_stage.ask(out[0] if isinstance(out, tuple) else out)
             return _check_pipeline_model(out, layout)
         mesh = layout.tp_mesh
         from .ep_native import ep_env_size
@@ -606,8 +628,7 @@ def tensor_parallel_env_trainer_pre(model):
 
 
 def split_before_forward(model, arguments):
-    """Collective: every rank must call it. Not for a LoRA or optimizer the trainer brings: they hold or replace the
-    weights as loaded."""
+    """Collective: all ranks call it. Skips a brought LoRA or optimizer: they hold or replace the weights as loaded."""
     if (
         not isinstance(model, torch.nn.Module)
         or arguments.get("peft_config") is not None

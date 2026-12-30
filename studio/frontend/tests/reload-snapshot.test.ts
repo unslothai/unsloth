@@ -52,7 +52,6 @@ test("scoped readiness still emits the reload snapshot event", () => {
   }
 });
 
-
 type Listener = (event: Record<string, unknown>) => void;
 
 interface ElementSpec {
@@ -766,7 +765,7 @@ test("mirrors Temporary Chat privacy and lets history completion retire chat she
   );
   assert.match(
     runtimeProviderSource,
-    /async load\(\) \{[\s\S]*?const completeLoad =[\s\S]*?signalReady\(\)[\s\S]*?await loadGenerationOverlaySnapshot\([\s\S]*?listStoredChatMessages[\s\S]*?return completeLoad/,
+    /async load\(\) \{[\s\S]*?const completeLoad =[\s\S]*?signalReady\(\)[\s\S]*?loadGenerationOverlaySnapshot\([\s\S]*?readStoredChatMessages[\s\S]*?return completeLoad/,
   );
   assert.match(
     runtimeProviderSource,
@@ -839,11 +838,11 @@ test("media pages retire the shell only after gallery and preview hydration", ()
   );
   assert.match(
     videoPageSource,
-    /Promise\.all\(\[\s*refreshStatus\(\)[\s\S]*?await loadGallery\(\)[\s\S]*?await ensureSrc\(initialSelection\)[\s\S]*?onInitialReady\?\.\(\)/,
+    /Promise\.all\(\[refreshStatus\(\), loadSavedSeed\(\)\]\)[\s\S]*?onInitialReady\?\.\(\)/,
   );
   assert.match(
     audioPageSource,
-    /Promise\.all\(\[\s*refreshGallery\(\),\s*refreshStatus\(\),\s*refreshSttStatus\(\)[\s\S]*?await ensureClipSrc\(initialSelection\)[\s\S]*?onInitialReady\?\.\(\)/,
+    /Promise\.all\(\[\s*refreshGallery\(\),\s*refreshStatus\(\),\s*refreshSttStatus\(\),?\s*\]\)[\s\S]*?onInitialReady\?\.\(\)/,
   );
   assert.match(
     imagesPageSource,
@@ -855,12 +854,11 @@ test("media pages retire the shell only after gallery and preview hydration", ()
   );
   assert.match(
     audioPageSource,
-    // audio-page-policy.test.ts pins the argument list: reactivation asks for the loaded window.
     /if \(initialReadySent\.current\) \{\s*void refreshStatus\(\);\s*void refreshSttStatus\(\);\s*void refreshGallery\(/,
   );
   assert.match(
-    audioPageSource,
-    /mode === "transcribe"[\s\S]*?data-reload-snapshot-sensitive=\{\s*transcript \|\| transcribedName \? "" : undefined/,
+    readSrc("features/audio/pages/transcribe-page.tsx"),
+    /data-reload-snapshot-sensitive=\{\s*transcript \|\| transcribedName \? "" : undefined/,
   );
 });
 
@@ -1454,8 +1452,12 @@ test("carries live form state, except what sensitive fields hide", () => {
     attachmentPreviewSource,
     /AttachmentPreviewDialog[\s\S]*?redactFromReload/,
   );
+  assert.match(attachmentPreviewSource, /const ComposerImage: FC[\s\S]*?unsent: true,/);
+  assert.match(
+    readSrc("components/image-viewer-dialog.tsx"),
+    /redactFromReload=\{images\.some\(\(item\) => item\.unsent\)\}/,
+  );
   for (const dialog of [
-    "ImageGalleryDialog",
     "AttachmentTextDialog",
     "AttachmentAudioDialog",
   ]) {

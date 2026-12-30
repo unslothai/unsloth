@@ -426,6 +426,13 @@ def test_translate_history_import_merges_by_id_and_deletes_stay_deleted(client):
     assert _ids(client.delete(_HISTORY)) == _ids(client.get(_HISTORY)) == []
 
 
+def test_translate_history_clear_keeps_what_another_window_added(client):
+    _add(client, "seen", 1)
+    _add(client, "new", 2)
+    kept = client.request("DELETE", _HISTORY, json = {"ids": ["seen", "gone"]})
+    assert _ids(kept) == _ids(client.get(_HISTORY)) == ["new"]
+
+
 def test_translate_history_keeps_the_newest_entries_within_its_caps(client):
     entries = [_translation(f"e{at}", at, source = str(at)) for at in range(sync_history.MAX_ENTRIES)]
     _add(client, "new", 1000)
@@ -493,3 +500,87 @@ def test_the_plus_menu_width_keeps_its_40_percent_floor(client):
 def test_a_plus_menu_heading_name_is_capped(client):
     long_name = {"plusMenu": {"headingLabels": {"heading:add": "x" * 41}}}
     assert client.put("/api/settings/client-preferences", json = long_name).status_code == 422
+
+
+def test_stale_global_prompt_save_keeps_the_other_edit(client):
+    url = "/api/settings/client-preferences"
+    newer = {"systemPrompt": "Newer", "systemVariables": "{}"}
+    client.put(url, json = {"globalSystemPrompt": newer})
+    patch = {
+        "globalSystemPrompt": {"systemPrompt": "Mine"},
+        "baseGlobalSystemPrompt": {"systemPrompt": ""},
+    }
+    assert client.put(url, json = patch).status_code == 409
+    assert client.get(url).json()["globalSystemPrompt"] == newer
+    patch["baseGlobalSystemPrompt"] = {"systemPrompt": "Newer", "systemVariables": ""}
+    for _ in range(2):
+        response = client.put(url, json = patch)
+        assert response.status_code == 200
+        assert response.json()["globalSystemPrompt"] == {**newer, "systemPrompt": "Mine"}
+    assert "baseGlobalSystemPrompt" not in sync.get_client_preferences()
+
+
+def test_prompt_migration_only_fills_missing_fields(client):
+    url = "/api/settings/client-preferences"
+    client.put(url, json = {"globalSystemPrompt": {"systemPrompt": "Newer"}})
+    patch = {
+        "globalSystemPrompt": {},
+        "baseGlobalSystemPrompt": {"systemPrompt": "Old", "systemVariables": "{}"},
+    }
+    assert client.put(url, json = patch).json()["globalSystemPrompt"] == {
+        "systemPrompt": "Newer",
+        "systemVariables": "{}",
+    }
+
+
+@pytest.mark.parametrize("restored", [False, True])
+def test_first_partial_prompt_save_keeps_local_text_unless_restored(client, restored):
+    if restored:
+        sync.update_client_preferences({"restoreId": "restored"})
+    patch = {
+        "globalSystemPrompt": {"systemVariables": "{}"},
+        "baseGlobalSystemPrompt": {"systemPrompt": "Local only"},
+    }
+    response = client.put("/api/settings/client-preferences", json = patch)
+    assert response.status_code == 200
+    prompt = response.json()["globalSystemPrompt"]
+    assert prompt["systemPrompt"] == (None if restored else "Local only")
+    assert prompt["systemVariables"] == "{}"
+
+
+@pytest.mark.parametrize(
+    "damaged, kept",
+    [
+        ({"interfaceScale": "huge", "spellcheck": False}, {"spellcheck": False}),
+        (
+            {"chat": {"showReplyTimes": True, "followUpBehavior": "?"}},
+            {"chat": {"showReplyTimes": True}},
+        ),
+        ({"globalSystemPrompt": ["x"]}, {}),
+        (
+            {"material": {"menus": False, "strength": {"light": 101, "dark": 101}}},
+            {"material": {"menus": False}},
+        ),
+        ({"globalSystemPrompt": {"systemPrompt": 5}}, {"globalSystemPrompt": {}}),
+        ({"translate": {"modelId": 5}, "timeFormat": "24h"}, {"timeFormat": "24h"}),
+    ],
+)
+def test_damaged_preferences_read_as_unset_and_keep_the_rest(client, damaged, kept):
+    url = "/api/settings/client-preferences"
+    sync.update_client_preferences({**damaged, "restoreId": "restored"})
+    shown = client.get(url)
+    assert shown.status_code == 200
+    values = _without_none(shown.json())
+    assert values.pop("restoreId") == "restored" and values.pop("saved") and values.pop("updatedAt")
+    assert values == kept
+    patch = {
+        "globalSystemPrompt": {"systemPrompt": "Mine"},
+        "baseGlobalSystemPrompt": {"systemPrompt": ""},
+    }
+    assert client.put(url, json = patch).json()["globalSystemPrompt"]["systemPrompt"] == "Mine"
+
+
+def _without_none(value):
+    if not isinstance(value, dict):
+        return value
+    return {k: _without_none(v) for k, v in value.items() if v is not None}

@@ -203,7 +203,8 @@ def _host_has_prebuilt(
 def _update_size_bytes(
     assets: Optional[dict], record: dict, installed_tag: str, latest_tag: str
 ) -> Optional[int]:
-    if not assets:
+    # A slim install usually takes the slim release's 40 MB, not the bundle listed here.
+    if not assets or record.get("install_kind") == "slim":
         return None
     installer = _installer()
     names = list(assets)

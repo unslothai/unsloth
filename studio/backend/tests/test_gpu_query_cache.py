@@ -193,6 +193,7 @@ def test_nvidia_queries_negotiated_width_and_max_generation(monkeypatch):
         "pcie.link.width.current": "8",
         "pcie.link.gen.max": "5",
         "pcie.link.gen.current": "1",
+        "name": "NVIDIA GeForce RTX 5080",
     }
 
     def run(argv, **kwargs):

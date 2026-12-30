@@ -504,3 +504,16 @@ def test_every_custom_assembler_call_is_scoped():
                 bare.append(None)
     assert [n for n in bare if n is not None] == [], "unscoped custom assembler calls"
     assert len(bare) == 14
+
+
+@pytest.mark.parametrize("own_gib, pread", [(90, False), (50, True), (None, True)])
+def test_weights_that_the_gpus_own_memory_takes_stay_in_their_file(
+    monkeypatch, tmp_path, own_gib, pread
+):
+    _gpu(monkeypatch, "rocm", True, (20 * GiB, 32 * GiB), platform = "win32")
+    monkeypatch.setattr(sp, "checkpoint_bytes", lambda shard: 60 * GiB)
+    monkeypatch.setattr(
+        "utils.hardware.rocm_windows_apu_own_free_bytes",
+        lambda *_a: None if own_gib is None else own_gib * GiB,
+    )
+    assert sp._PressureGate().decide(tmp_path / "a.safetensors") is pread

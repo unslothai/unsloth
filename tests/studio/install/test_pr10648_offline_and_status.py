@@ -560,7 +560,7 @@ function substep { param($a, $b) Write-Output "substep|$a" }
 function Write-LlamaFailureLog { param($Output) }
 function Mark-StudioOwned { param($Path) }
 function Get-InstalledLlamaPrebuiltRelease { param($InstallDir) return $null }
-function Test-PathQuiet { param($p, $t) return $false }
+function Test-PathQuiet { param($p, $t) return (Test-Path -LiteralPath $p) }
 function Exit-SetupFailure {
     param($Message, $Code = 1)
     Write-Output "setup_fail|$Code"
@@ -809,6 +809,9 @@ def test_the_two_shells_differ_on_token_case(tmp_path):
 
 @requires_bash
 def test_setup_sh_routes_the_remaining_whisper_exit_codes(tmp_path):
+    first = _run_bash(_sh_whisper_script(tmp_path, 3, "[whisper-prebuilt] install busy"))
+    assert _steps(first.stdout)["whisper.cpp"].startswith("another install is still running")
+    (tmp_path / "whisper.cpp").mkdir()
     busy = _run_bash(_sh_whisper_script(tmp_path, 3, "[whisper-prebuilt] install busy"))
     assert _steps(busy.stdout)["whisper.cpp"] == "install busy; keeping existing runtime"
 
@@ -823,6 +826,9 @@ def test_setup_sh_routes_the_remaining_whisper_exit_codes(tmp_path):
 
 @requires_pwsh
 def test_setup_ps1_routes_the_remaining_whisper_exit_codes(tmp_path):
+    first = _run_ps1(tmp_path, _ps1_whisper_script(tmp_path, 3, "[whisper-prebuilt] install busy"))
+    assert _steps(first.stdout)["whisper.cpp"].startswith("another install is still running")
+    (tmp_path / "whisper.cpp").mkdir()
     busy = _run_ps1(tmp_path, _ps1_whisper_script(tmp_path, 3, "[whisper-prebuilt] install busy"))
     assert _steps(busy.stdout)["whisper.cpp"] == "install busy; keeping existing runtime"
 
@@ -951,3 +957,47 @@ def test_an_unavailable_lookup_still_keeps_the_install(tmp_path, monkeypatch, ca
 
     assert code == M.EXIT_SUCCESS, f"an unavailable lookup should keep the install\n{log}"
     assert KEEP_TOKEN in log, log
+
+
+AUDIO_CASES = [
+    (3, "error: another audio.cpp install is running", False, "another install is still running"),
+    (3, "error: the audio.cpp runtime is in use", True, "install busy; keeping existing runtime"),
+    (1, "audio.cpp: update failed; keeping the installed runtime", True, "update failed, existing"),
+    (1, "error: the audio.cpp runtime could not be installed", False, "prebuilt install failed"),
+]
+
+
+@requires_bash
+@pytest.mark.parametrize("status, output, installed, label", AUDIO_CASES)
+def test_setup_sh_audio_labels(tmp_path, status, output, installed, label):
+    if installed:
+        (tmp_path / "audio.cpp").mkdir()
+    log_path = tmp_path / "audio.log"
+    log_path.write_text(output, encoding = "utf-8")
+    setup_sh = (PACKAGE_ROOT / "studio" / "setup.sh").read_text(encoding = "utf-8")
+    script = [
+        _SH_HARNESS,
+        f'AUDIO_CPP_DIR="{tmp_path / "audio.cpp"}"',
+        f'_AUDIO_CPP_LOG="{log_path}"',
+        f"_AUDIO_CPP_STATUS={status}",
+        _extract_block(setup_sh, '    if [ "$_AUDIO_CPP_STATUS" -eq 0 ]; then', "\n    fi\n"),
+    ]
+    result = _run_bash("\n".join(script))
+    assert _steps(result.stdout)["audio.cpp"].startswith(label), (result.stdout, result.stderr)
+
+
+@requires_pwsh
+@pytest.mark.parametrize("status, output, installed, label", AUDIO_CASES)
+def test_setup_ps1_audio_labels(tmp_path, status, output, installed, label):
+    if installed:
+        (tmp_path / "audio.cpp").mkdir()
+    setup_ps1 = (PACKAGE_ROOT / "studio" / "setup.ps1").read_text(encoding = "utf-8")
+    script = [
+        _PS1_HARNESS,
+        f'$AudioCppDir = "{tmp_path / "audio.cpp"}"',
+        f"$audioCppExit = {status}",
+        f'$audioCppOutput = "{output}"',
+        _extract_block(setup_ps1, "    if ($audioCppExit -eq 0) {", "\n    }\n"),
+    ]
+    result = _run_ps1(tmp_path, "\n".join(script))
+    assert _steps(result.stdout)["audio.cpp"].startswith(label), (result.stdout, result.stderr)

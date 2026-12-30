@@ -6,6 +6,7 @@ import ast, collections, contextlib, os, re, types
 import numpy as np
 import pytest
 import torch
+from source_segments import top_level_code
 
 transformers = pytest.importorskip("transformers")
 peft = pytest.importorskip("peft")
@@ -14,6 +15,8 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UTILS = os.path.join(HERE, "unsloth", "models", "_utils.py")
 SRC = open(UTILS, encoding = "utf-8").read()
 NAMES = (
+    "_kept_decoded_bytes",
+    "_within_host_ram",
     "_training_reserve_bytes",
     "_outgrows_load_plan",
     "_drop_layer_int8",
@@ -122,22 +125,7 @@ def _trainable_bytes(model, state_bytes):
 
 def _harness(layer_bytes, free_after_load):
     """The reserve is the trainable bytes: what the LoRA targets change."""
-    mod = ast.parse(SRC)
-    nodes = {
-        n.name: n
-        for n in mod.body
-        if isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in NAMES
-    }
-    nodes.update(
-        {
-            n.targets[0].id: n
-            for n in mod.body
-            if isinstance(n, ast.Assign)
-            and len(n.targets) == 1
-            and isinstance(n.targets[0], ast.Name)
-            and n.targets[0].id in NAMES
-        }
-    )
+    nodes = dict(top_level_code(SRC, NAMES))
     # Missing helpers stay out, so a checkout without the re-plan fails on behaviour, not on a name.
     ns_names = [name for name in NAMES if name in nodes]
     state = types.SimpleNamespace(
@@ -232,6 +220,8 @@ def _harness(layer_bytes, free_after_load):
         "find_decoder_layers": _layers,
         "auto_swap_indices": auto,
         "training_step_bytes": None,
+        "decoded_layer_bytes": None,
+        "plan_margin": lambda device = None: 0,
         "_STEP_SURELY_TAKES": 0.85,
         "_MEDIA_COLUMN": re.compile("image|pixel|video|audio|input_features"),
         "np": np,
@@ -265,7 +255,7 @@ def _harness(layer_bytes, free_after_load):
         ),
     }
     for name in ns_names:
-        exec(ast.get_source_segment(SRC, nodes[name]), ns)
+        exec(nodes[name], ns)
     ns["_REPLAN_FAILED_PRINTED"] = False
     return ns, state
 

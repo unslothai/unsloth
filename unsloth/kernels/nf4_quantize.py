@@ -70,7 +70,7 @@ def _t_fp4(x, T_ptr):
     return code + sign
 
 
-# n, n_bytes and n_blocks only bound masks: no specialization needed.
+# The sizes only bound masks: no specialization needed.
 @triton.jit(do_not_specialize = ["n", "n_bytes", "n_blocks"])
 def _quant4_kernel(
     A,

@@ -475,8 +475,25 @@ def joins_resident_runtime(modality: str, reference: str | None = None) -> bool:
     return _resident_loader(modality) != current_account_id()
 
 
-def hidden_resident_response():
-    return JSONResponse(content = {"loaded": True, "yours": False})
+HIDDEN_RESIDENT = {"loaded": True, "yours": False}
+
+
+def hidden_resident_response(own_load_id: str | None = None):
+    """``own_load_id``: the caller's own load in flight, which it can still unload by id."""
+    own = {"load_id": own_load_id} if own_load_id else {}
+    return JSONResponse(content = {**HIDDEN_RESIDENT, **own})
+
+
+def hidden_load_response(answer):
+    """The hidden answer, with what the load unloaded, or None where the load describes this account's own model."""
+    if not (managed_account() and answer.loaded and answer.repo_id is None):
+        return None
+    return JSONResponse(
+        content = {
+            **HIDDEN_RESIDENT,
+            **answer.model_dump(mode = "json", include = {"evicted", "evicted_slots"}),
+        }
+    )
 
 
 def hidden_chat_status_response():
@@ -1165,6 +1182,9 @@ def _grant_with_token(reference, repo_type: str, hf_token) -> bool:
 
 def require_media_model_access(request) -> None:
     require_model_access(request.model_path, hf_token = request.hf_token)
+    pinned_path = getattr(request, "pinned_path", None)
+    if pinned_path:
+        require_model_access(pinned_path, hf_token = request.hf_token)
     if request.base_repo:
         require_model_access(request.base_repo, hf_token = request.hf_token)
 
@@ -1252,6 +1272,7 @@ def require_media_references(request) -> None:
     # Before resolve()/is_dir(): touching a share path is already an outbound SMB sign-in.
     fields = (
         "model_path",
+        "pinned_path",
         "gguf_filename",
         "transformer_prequant_path",
         "text_encoder_file",

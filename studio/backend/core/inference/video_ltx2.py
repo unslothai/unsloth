@@ -11,13 +11,14 @@ import functools
 import os
 import threading
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Iterable, Iterator, Optional
 
 from loggers import get_logger
 
 from .diffusion_batched import host_memory_load_error, raise_if_host_memory_error
 from .diffusion_bg_compile import eager_forced as _bg_eager_forced, yield_point as _bg_yield_point
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_load_stop import raise_if_load_stopped
 
 logger = get_logger(__name__)
 
@@ -25,7 +26,7 @@ LTX23_EXTRAS_REPO = "unsloth/LTX-2.3-GGUF"
 
 
 def _live_cache_dir() -> str:
-    """Read from utils: importing diffusion.hub_cache_dir would be circular."""
+    """Importing diffusion.hub_cache_dir would be circular."""
     from utils.hf_cache_settings import active_hf_hub_cache
     return active_hf_hub_cache()
 
@@ -330,6 +331,7 @@ def _to_plain_dtype(state: dict[str, Any], torch_dtype: Any) -> dict[str, Any]:
 
     out: dict[str, Any] = {}
     for key, value in state.items():
+        raise_if_load_stopped()
         if dequantize_gguf_tensor is not None and isinstance(value, GGUFParameter):
             value = dequantize_gguf_tensor(value)
         out[key] = value.to(torch_dtype) if isinstance(value, torch.Tensor) else value
@@ -497,6 +499,7 @@ def _copy_file_chunks(
     if torch.device(device).type != "cuda":
         with open(path, "rb", buffering = 0) as handle:
             for offset, size, flat, at in jobs:
+                raise_if_load_stopped()
                 read_exactly(handle, offset, memoryview(flat.numpy())[at : at + size])
         return
     buffers = max(1, min(buffers, len(jobs)))
@@ -536,6 +539,7 @@ def _copy_file_chunks(
                 pending[index] = pool.submit(_read, index % buffers, offset, size)
             with torch.cuda.stream(stream):
                 for index, (offset, size, flat, at) in enumerate(jobs):
+                    raise_if_load_stopped()
                     slot = index % buffers
                     pending.pop(index).result()
                     flat[at : at + size].copy_(staging[slot][:size], non_blocking = True)
@@ -575,6 +579,7 @@ def _load_checkpoint_without_dit_to_device(
             checkpoint_path, device, keep = lambda key: _checkpoint_group(key)[0] != "dit"
         )
     except Exception as exc:  # noqa: BLE001 - a failed direct read degrades to the host load
+        raise_if_load_stopped()
         logger.warning("video.ltx23_direct_load: falling back to the host load (%s)", exc)
         _release_device_cache()
         return None
@@ -594,6 +599,7 @@ def load_checkpoint_to_device(checkpoint_path: Path | str, device: Any) -> Optio
     try:
         return read_safetensors_to_device(checkpoint_path, device)
     except Exception as exc:  # noqa: BLE001 - a failed direct read degrades to the host load
+        raise_if_load_stopped()
         logger.warning("video.ltx23_direct_load: falling back to the host load (%s)", exc)
         _release_device_cache()
         return None
@@ -725,12 +731,30 @@ def checkpoint_variant(checkpoint_path: Path | str) -> str:
     return "dev" if "dev" in Path(checkpoint_path).name.lower() else "distilled"
 
 
-def ltx23_extras_files(checkpoint_path: Path | str) -> tuple[str, ...]:
+def ltx23_extras_files(
+    checkpoint_path: Path | str, tensor_names: Optional[Iterable[str]] = None
+) -> tuple[str, ...]:
+    """The companions the load opens: a full checkpoint brings its own. ``tensor_names``: for a file not on this disk."""
     variant = checkpoint_variant(checkpoint_path)
-    return tuple(
-        template.format(variant = variant)
-        for template in (_EXTRAS_TEXT_PROJ, _EXTRAS_VIDEO_VAE, _EXTRAS_AUDIO_VAE)
+    if tensor_names is None:
+        from .diffusion_component_sizes import read_safetensors_header, tensor_entries
+
+        header = None
+        if str(checkpoint_path).lower().endswith(".safetensors"):
+            header = read_safetensors_header(checkpoint_path)
+        tensor_names = [name for name, _meta in tensor_entries(header)]
+    held = {
+        "text_embedding_projection"
+        if group == "connectors" and name.startswith("text_embedding_projection")
+        else group
+        for group, name in map(_checkpoint_group, tensor_names)
+    }
+    needs = (
+        (_EXTRAS_TEXT_PROJ, {"text_embedding_projection"}),
+        (_EXTRAS_VIDEO_VAE, {"vae"}),
+        (_EXTRAS_AUDIO_VAE, {"audio_vae", "vocoder"}),
     )
+    return tuple(template.format(variant = variant) for template, parts in needs if not parts <= held)
 
 
 # Upstream ltx_core DISTILLED_SIGMA_VALUES: pass verbatim, the distilled DiT expects this curve.
@@ -1079,6 +1103,7 @@ def load_ltx23_prequant_transformer(
         )
         return None if module is None else (module, source)
     except Exception as exc:  # noqa: BLE001 -- a hosted checkpoint is an optimisation, never a blocker
+        raise_if_load_stopped()
         raise_if_host_memory_error(exc, "LTX-2.3", "denoiser")
         if logger is not None:
             logger.warning(
@@ -1117,15 +1142,6 @@ def ensure_recompile_limit(limit: int = LTX2_RECOMPILE_LIMIT) -> None:
             pass
 
 
-def _recompile_limit_hit(exc: BaseException) -> bool:
-    try:
-        import torch
-        kind = getattr(torch._dynamo.exc, "FailOnRecompileLimitHit", None)
-    except Exception:  # noqa: BLE001
-        return False
-    return isinstance(kind, type) and isinstance(exc, kind)
-
-
 LTX2_KEEP_GRAPHS_ENV = "UNSLOTH_LTX2_KEEP_GRAPHS_PAST_LIMIT"
 
 
@@ -1150,6 +1166,8 @@ def _run_only(inner: Any, torch: Any) -> Any:
 
 
 def _stg_adapted(inner: Any, guard: Any, transformer: Any, torch: Any) -> Any:
+    from .diffusion_speed import recompile_limit_hit
+
     run_only: list = [None]
 
     def adapted(*args: Any, **kwargs: Any) -> Any:
@@ -1162,7 +1180,7 @@ def _stg_adapted(inner: Any, guard: Any, transformer: Any, torch: Any) -> Any:
         try:
             return inner(*args, **kwargs)
         except Exception as exc:  # noqa: BLE001 -- reraised unless the recompile limit was hit
-            if guard is None or guard.error is not None or not _recompile_limit_hit(exc):
+            if guard is None or guard.error is not None or not recompile_limit_hit(exc):
                 raise
             exc.__traceback__ = None
             keep = _run_only(inner, torch) if _keep_graphs_past_limit() else None
@@ -1184,6 +1202,8 @@ def _stg_adapted(inner: Any, guard: Any, transformer: Any, torch: Any) -> Any:
     adapted._unsloth_stg_adapter = True
     if guard is not None:
         adapted._unsloth_compile_guard = guard
+        if hasattr(guard, "passes_limit"):
+            guard.passes_limit = True
     # A compile moved below an offload hook rebuilds the callable, so re-apply the adapter around it.
     adapted._unsloth_rewrap = lambda new_inner: _stg_adapted(new_inner, guard, transformer, torch)
     return adapted
@@ -1508,7 +1528,7 @@ def _module_device(module: Any) -> Any:
 
 
 def _module_devices(module: Any) -> set:
-    """All devices the submodules are on; a move that failed partway leaves more than one."""
+    """Submodule devices; a move that failed partway leaves more than one."""
     devices = set()
     for sub in module.modules():
         own = next(iter(sub.parameters(recurse = False)), None)
@@ -1764,18 +1784,20 @@ def load_ltx23_transformer(
     for old, new in _TRANSFORMER_PRERENAME:
         for key in [k for k in dit_state if k.startswith(old)]:
             dit_state[new + key[len(old) :]] = dit_state.pop(key)
+    from .diffusion_families import pinned_revision_kwargs
+    from .diffusion_offline_source import offline_config_source
+
+    pinned = pinned_revision_kwargs(base_repo)
     kwargs: dict[str, Any] = {
-        "config": base_repo,
+        "config": offline_config_source(base_repo, local_files_only = local_files_only, **pinned),
         "subfolder": "transformer",
         "torch_dtype": torch_dtype,
         "token": hf_token,
         # config is the base repo, so this is a hub read.
         "local_files_only": local_files_only,
         **LTX_2_3_TRANSFORMER_CONFIG_OVERRIDES,
+        **pinned,
     }
-    from .diffusion_families import pinned_revision_kwargs
-
-    kwargs.update(pinned_revision_kwargs(base_repo))
     if is_gguf:
         from .diffusion_gguf_exact import install_exact_dequant
         from .diffusion_gguf_lowbit import install_lowbit_iq
@@ -2080,7 +2102,9 @@ def vocoder_fp32_extra_bytes(mel_spec: Any) -> int:
 def _cuda_room(device: Any) -> Optional[int]:
     try:
         import torch
-        free, _ = torch.cuda.mem_get_info(device)
+        from .diffusion_memory import cuda_mem_get_info
+
+        free, _ = cuda_mem_get_info(device)
         return (
             int(free)
             + int(torch.cuda.memory_reserved(device))

@@ -47,7 +47,7 @@ function pushComposer(out: unknown[], composer: unknown): void {
   }
 }
 
-// These states embed the composer, so compare their fields, not the container.
+// These states embed the composer, so compare fields, not the container.
 function pushState(
   out: unknown[],
   state: unknown,
@@ -163,7 +163,7 @@ export function rowsToNotify(
       return Math.max(0, index - 1);
     }
   }
-  // A hidden branch changed; selectors keyed on the array must hear it.
+  // A hidden branch changed; array-keyed selectors must hear it.
   return last.repository !== UNKNOWN_REPOSITORY &&
     last.repository === next.repository
     ? "none"

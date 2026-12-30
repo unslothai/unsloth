@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Gating, RAM sizing and stream timers for llama-server KV parking (--preempt-ram)."""
-
 from __future__ import annotations
 
 import os
@@ -55,6 +53,8 @@ PARK_GRACE_CAP_S = 1800.0
 # Per parked slot on top of its KV: sampler, draft and recurrent bookkeeping (#10301 sizing).
 PREEMPT_RAM_SLOT_MARGIN_MIB = 64
 PREEMPT_RAM_HOST_SHARE = 0.25
+# Where the usual share would just miss a full context for every parked chat.
+PREEMPT_RAM_WIDE_SHARE = 0.275
 PREEMPT_RAM_RESERVE_FLOOR_MIB = 4096
 PREEMPT_RAM_RESERVE_SHARE = 0.15
 
@@ -119,7 +119,7 @@ def preempt_switch_on(env: Optional[Mapping[str, str]] = None) -> bool:
 
 
 def preempt_switch_forced(env: Optional[Mapping[str, str]] = None) -> bool:
-    """``UNSLOTH_LLAMA_SERVER_PREEMPT=1``: park even on a build without the resident-window pins."""
+    """``UNSLOTH_LLAMA_SERVER_PREEMPT=1``: park even without the resident-window pins."""
     value = (os.environ if env is None else env).get(PREEMPT_ENV)
     return value is not None and value.strip().lower() in _ON_VALUES
 
@@ -203,7 +203,6 @@ def parse_props_preempt(props: Optional[Mapping]) -> Optional[ServerPreempt]:
 
 
 def server_instance_key(backend) -> Optional[tuple]:
-    """A relaunch or a model swap changes this key."""
     process = getattr(backend, "_process", None)
     if process is None:
         return None
@@ -344,7 +343,7 @@ def resident_cap_possible(
     extra_args = None,
     env: Optional[Mapping[str, str]] = None,
 ) -> bool:
-    """hybrid_unfixed needs a user- or env-named count, since fewer rows stall; DeepSeek-V4 cannot be capped."""
+    """hybrid_unfixed needs a user or env count, as fewer rows stall; DeepSeek-V4 cannot be capped."""
     if (
         hybrid_unfixed
         and user_kv_resident_seqs(extra_args, env) is None
@@ -370,7 +369,7 @@ def throughput_safe_resident(
     *,
     recurrent_rows: bool = False,
 ) -> int:
-    """Smallest R whose padded SWA pool (W*R + U cells) holds all slot windows; hybrids need 2+ rows if multi-slot."""
+    """Smallest R whose padded SWA pool (W*R + U cells) holds all slot windows; multi-slot hybrids need 2+ rows."""
     n = max(1, int(n_parallel or 1))
     w = max(0, int(window or 0))
     u = max(0, int(ubatch or 0))
@@ -436,8 +435,9 @@ def preempt_ram_mib(
     unsized_mib: int = 8192,
     draft_kv_bytes: Optional[int] = None,
     every_slot: bool = False,
+    wide: bool = False,
 ) -> int:
-    """Each slot may park the whole pool, target plus draft, so the need scales with slots (#10301)."""
+    """Each slot may park the whole pool, target plus draft (#10301)."""
     slots = max(0, int(slots or 0))
     if slots < 2:
         return 0
@@ -455,6 +455,8 @@ def preempt_ram_mib(
     total = int(total_mib or available_mib)
     reserve = max(PREEMPT_RAM_RESERVE_FLOOR_MIB, int(total * PREEMPT_RAM_RESERVE_SHARE))
     bound = min(int(avail * PREEMPT_RAM_HOST_SHARE), avail - reserve)
+    if wide and pool_mib and bound < least:
+        bound = min(least, int(avail * PREEMPT_RAM_WIDE_SHARE), avail - reserve)
     if bound <= 0 or (pool_mib and bound < least):
         return 0
     return int(min(need, bound)) if pool_mib else int(bound)
@@ -667,7 +669,6 @@ class ParkGrace:
             chunk = bytes(chunk).decode("utf-8", "replace")
         if ":" not in chunk and not self._buffer:
             if not chunk.strip():
-                # Blank keep-alive line of a parked stream still is not output.
                 return self.parked
             self._saw_line(chunk, self._clock())
             return False

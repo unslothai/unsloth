@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import struct
 import sys
 
 import pytest
@@ -58,6 +60,52 @@ def test_other_launches_stay(cmd, env, arch):
 LEND = {"LLAMA_KV_LEND": "20480"}
 
 
+def test_a_lend_of_0_keeps_the_target_of_a_launch_that_does_not_lend():
+    small = ("--spec-draft-n-ubatch", str(L._QWEN4_SMALL_CACHE_DRAFT_UBATCH))
+    for quant in L._QWEN4_LONG_CTX_QUANTS:
+        cmd = [*_cmd(), *small, "-m", f"{quant}.gguf"]
+        none, zero, lent = (
+            L._cache_fit_target_argv(cmd, env, "qwen4exp")
+            for env in ({}, {"LLAMA_KV_LEND": "0"}, LEND)
+        )
+        assert zero == none, quant
+        assert (lent == none) == (quant != L._QWEN4_LONG_CTX_QUANTS[1]), quant
+
+
+def test_nemochonk_on_24gb_keeps_more_free(monkeypatch):
+    monkeypatch.setattr(L, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(L, "_is_wsl", lambda: False)
+    raised = L._nemochonk_card24_fit_target_argv
+    ub, small = ("--ubatch-size", "1024"), ("--spec-draft-n-ubatch", "256")
+    cmd = [*_cmd("736"), *ub]
+    base = {"cmd": cmd, "env": LEND, "arch": "nemochonk", "free_mib": (24100,)}
+    assert raised(**base) == [*_cmd("1815"), *ub, *small]
+    assert raised(**{**base, "cmd": [*_cmd("1024"), *ub]}) == [*_cmd("1815"), *ub, *small]
+    for retry, want in (("1760", "2839"), ("2784", "3863")):
+        assert raised(**{**base, "cmd": [*_cmd(retry), *ub]}) == [*_cmd(want), *ub, *small]
+    for other in (
+        {"cmd": raised(**base)},
+        {"cmd": [*cmd, "--spec-draft-n-ubatch", "512"]},
+        {"cmd": [*cmd, "--ubatch-size", "512"]},
+        {"cmd": [*_cmd("736", spec = ()), *ub]},
+        {"cmd": [*_cmd("736", cache = ()), *ub]},
+        {"cmd": [*_cmd("736", fit = "off"), *ub]},
+        {"env": {}},
+        {"env": {**LEND, "LLAMA_ARG_SPEC_DRAFT_N_UBATCH": "512"}},
+        {"arch": "qwen4exp"},
+        {"free_mib": (15750,)},
+        {"free_mib": (32000,)},
+        {"free_mib": (24100, 24100)},
+        {"free_mib": None},
+    ):
+        assert raised(**{**base, **other}) is None, other
+    monkeypatch.setenv("UNSLOTH_MEASURED_RESERVE", "0")
+    assert raised(**base) is None
+    monkeypatch.delenv("UNSLOTH_MEASURED_RESERVE")
+    monkeypatch.setattr(L, "_is_wsl", lambda: True)
+    assert raised(**base) is None
+
+
 @pytest.mark.parametrize("have", ["512", "992"])
 def test_lending_on_rocm_raises_the_target_once(have):
     assert L._rocm_lend_fit_target_argv(_cmd(have), LEND, "qwen4exp") == _cmd("1120")
@@ -84,6 +132,34 @@ def test_gemma_on_rocm_raises_the_target_once(have):
     want = str(L._GEMMA_ROCM_FIT_TARGET_MIB)
     assert L._gemma_rocm_fit_target_argv(_cmd(have), {}, "gemma4") == _cmd(want)
     assert L._gemma_rocm_fit_target_argv(_cmd(want), {}, "gemma4") is None
+
+
+@pytest.mark.parametrize(
+    "free, want",
+    [
+        ((11891,), "880"),
+        ((13312,), "880"),
+        ((10240,), "944"),
+        ((13313,), "944"),
+        ((15900,), "944"),
+        (None, "768"),
+    ],
+)
+def test_gemma_on_a_12gb_radeon_card_leaves_room_for_pictures(monkeypatch, free, want):
+    monkeypatch.setattr(L, "_x86_64_linux", lambda: True)
+    assert L._gemma_rocm_fit_target_argv(_cmd(), {}, "gemma4", 0, free) == _cmd(want)
+    assert L._gemma_rocm_fit_target_argv(_cmd(want), {}, "gemma4", 0, free) is None
+    monkeypatch.setattr(L, "_x86_64_linux", lambda: False)
+    assert L._gemma_rocm_fit_target_argv(_cmd(), {}, "gemma4", 0, free) == _cmd("768")
+
+
+def test_rocm_reserves_sit_on_top_of_memory_the_driver_hides():
+    assert L._rocm_lend_fit_target_argv(_cmd("2012"), LEND, "qwen4exp", 1500) == _cmd("2620")
+    steps = {**LEND, "LLAMA_KV_LEND_STEP": "16384"}
+    assert L._rocm_lend_fit_target_argv(_cmd("2012"), steps, "qwen4exp", 1500) == _cmd("2812")
+    assert L._rocm_lend_fit_target_argv(_cmd("2012"), steps, "qwen4exp") is None
+    assert L._gemma_rocm_fit_target_argv(_cmd("2012"), {}, "gemma4", 1500) == _cmd("2268")
+    assert L._gemma_rocm_fit_target_argv(_cmd("2268"), {}, "gemma4", 1500) is None
 
 
 @pytest.mark.parametrize(
@@ -278,6 +354,14 @@ def test_gemma_on_16gb_that_lends_nothing_gets_the_floor_alone(linux):
     assert L._measured_reserve(q8[:-2], {}, "gemma4", CARD16) is None
 
 
+def test_gemma_on_a_tesla_t4_gets_the_same_floor(linux):
+    q8 = [*_g16(ctx = "178176"), "--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+    row = L._measured_reserve(q8, {}, "gemma4", (15360,))
+    assert (row.fit_target, row.grow_floor) == (512, 288)
+    assert L._measured_reserve(q8, {}, "gemma4", (14336,)) is None
+    assert L._measured_reserve(_g16(), KEEP, "gemma4", (15360,)) is None
+
+
 def test_the_measured_reserve_stays_off_on_windows(monkeypatch):
     monkeypatch.setattr(L, "_x86_64_linux", lambda: False)
     assert L._measured_reserve(_g16(), KEEP, "gemma4", CARD16) is None
@@ -305,6 +389,95 @@ def test_other_launches_keep_the_planned_reserve(linux, cmd, env, arch, card):
     assert L._measured_reserve(cmd, env, arch, card) is None
 
 
+Q16 = "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"
+KV8_MAIN = ("--cache-type-k", "q8_0", "--cache-type-v", "q8_0")
+
+
+def _q16(
+    ft = "992",
+    kv = KV8_MAIN,
+    slots = "2",
+    **kw,
+):
+    launch = {"model": Q16, "ctx": "167680", "ubatch": "1024", "load": "mmap", **kw}
+    return [*_g16(ft = ft, **launch), *kv, "--parallel", slots]
+
+
+def test_two_long_qwen4_chats_on_16gb_keep_256_mib_free(monkeypatch, linux):
+    monkeypatch.setattr(L, "_is_wsl", lambda: False)
+
+    def raised(
+        cmd = None,
+        arch = "qwen4exp",
+        free = (15827,),
+        sm = 120,
+    ):
+        return L._qwen4_long_chats_argv(cmd or _q16(), {}, arch, free, lambda: sm)
+
+    assert raised() == _q16("1120")
+    assert raised(_q16("1120")) is None
+    for cmd in (
+        _q16("512"),
+        _q16("1024"),
+        _q16(kv = ()),
+        _q16(slots = "1"),
+        _q16(slots = "4"),
+        _q16(ctx = "65536"),
+        _q16(ctx = "262144"),
+        _q16(ubatch = "2048"),
+        _q16(spec = ()),
+        _q16(spec = DFLASH),
+        _q16(cache = ()),
+        _q16(model = Q16.replace("Q4_K_M", "Q4_K_XL")),
+    ):
+        assert raised(cmd) is None, cmd
+    assert raised(arch = "gemma4") is None
+    for sm in (86, 89, None):
+        assert raised(sm = sm) is None, sm
+    for free in ((15360,), (17409,), (15827, 15827), None):
+        assert raised(free = free) is None, free
+    with monkeypatch.context() as m:
+        m.setattr(L, "_is_wsl", lambda: True)
+        assert raised() is None
+    with monkeypatch.context() as m:
+        m.setattr(L, "_x86_64_linux", lambda: False)
+        assert raised() is None
+    monkeypatch.setenv("UNSLOTH_MEASURED_RESERVE", "0")
+    assert raised() is None
+
+
+def test_long_qwen4_chats_spawn_keeps_a_typed_fit_target_and_probes_no_other_launch(
+    monkeypatch, linux
+):
+    monkeypatch.setattr(L, "_is_wsl", lambda: False)
+    monkeypatch.delenv("LLAMA_ARG_FIT_TARGET", raising = False)
+    probes = []
+    b = object.__new__(L.LlamaCppBackend)
+    b._architecture = "qwen4exp"
+    b._mtp_draft_gpu_backend = lambda binary: "cuda"
+    b._single_cuda_gpu_sm = lambda gpu: probes.append(gpu) or 120
+    b._detected_gpu_free_mib = (15827,)
+    b._detected_gpu_total_mib = (16311,)
+
+    def target(
+        cmd,
+        user = (),
+        typed = None,
+    ):
+        b._as_auto_fit_target = typed
+        out = b._cache_fit_target_spawn_argv(cmd, {}, (0,), user)
+        assert b._cache_fit_target_spawn_argv(out, {}, (0,), user) == out
+        return out[out.index("--fit-target") + 1]
+
+    assert target(_q16()) == "1120"
+    assert probes == [0]
+    assert target(_q16(), typed = 992) == "992"
+    assert target(_q16(), user = ("--fit-target", "992")) == "992"
+    target(_q16(ctx = "65536"))
+    target(_q16(model = Q16.replace("Q4_K_M", "Q4_K_XL")))
+    assert probes == [0]
+
+
 # Qwen4 UD-Q4_K_XL without a drafter on an RTX 2080 Ti, or on a 12 GB card with as little free memory.
 Q11 = "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
 KV8 = ("--cache-type-k", "q8_0", "--cache-type-v", "q8_0")
@@ -314,7 +487,7 @@ def _q11(kv = KV8, **kw):
     return [*_g16(**{**dict(model = Q11, ctx = "131072", ubatch = "1024", spec = ()), **kw}), *kv]
 
 
-@pytest.mark.parametrize("card", [11019, 11264, 12288])
+@pytest.mark.parametrize("card", [8188, 10240, 11019, 11264, 12288])
 def test_qwen4_on_11gb_gets_the_measured_reserve(linux, card):
     row = L._measured_reserve(_q11(), LEND, "qwen4exp", (card,))
     assert (row.fit_target, row.grow_floor) == (768, 344)
@@ -327,18 +500,18 @@ def test_qwen4_on_11gb_gets_the_measured_reserve(linux, card):
 @pytest.mark.parametrize(
     "cmd, env, arch, card",
     [
-        (_q11(), LEND, "qwen4exp", (10240,)),
+        (_q11(), LEND, "qwen4exp", (6144,)),
         (_q11(), LEND, "qwen4exp", (16311,)),
         (_q11(), LEND, "nemochonk", (11264,)),
-        (_q11(), {}, "qwen4exp", (11264,)),
-        (_q11(ctx = "65536"), LEND, "qwen4exp", (11264,)),
+        (_q11(ctx = "32767"), {}, "qwen4exp", (11264,)),
+        (_q11(ctx = "32768"), LEND, "qwen4exp", (8188,)),
+        (_q11(ctx = "65535"), LEND, "qwen4exp", (8188,)),
         (_q11(ubatch = "1536"), LEND, "qwen4exp", (11264,)),
         (_q11(ft = "1024"), LEND, "qwen4exp", (12288,)),
         (_q11(spec = MTP), LEND, "qwen4exp", (12288,)),
         (_q11(spec = ("--spec-type", "draft-dflash")), LEND, "qwen4exp", (12288,)),
         (_q11(load = "mmap"), LEND, "qwen4exp", (11264,)),
-        (_q11(kv = ()), LEND, "qwen4exp", (11264,)),
-        (_q11(model = Q11.replace("Q4_K_XL", "IQ3_XXS")), LEND, "qwen4exp", (11264,)),
+        (_q11(model = Q11.replace("Q4_K_XL", "Q3_K_XL")), LEND, "qwen4exp", (11264,)),
     ],
 )
 def test_other_qwen4_launches_keep_the_planned_reserve(linux, cmd, env, arch, card):
@@ -383,6 +556,19 @@ def test_qwen4_on_24gb_groups_prompts_with_the_measured_floor(
     assert out.get(FLOOR) == floor
     monkeypatch.setenv(L._MEASURED_RESERVE_SWITCH, "0")
     assert (b._pin_opt_in_spawn_env(cmd, env, (0,)) or env).get(FLOOR) == env.get(FLOOR)
+
+
+def test_the_longer_qwen4_context_on_24gb_groups_prompts_with_its_own_floor(monkeypatch, linux):
+    b = object.__new__(L.LlamaCppBackend)
+    b._architecture, b._detected_gpu_free_mib = "qwen4exp", (24163,)
+    b._detected_gpu_total_mib = (24576,)
+    b._qsa_pool_inplace = True
+    monkeypatch.setattr(L, "_pin_opt_in_env", lambda *a, **kw: [])
+    monkeypatch.setattr(b, "_mtp_draft_gpu_backend", lambda binary: "cuda", raising = False)
+    monkeypatch.setattr(L, "_lib_reads_env", lambda *a: True)
+    env = b._pin_opt_in_spawn_env(_card24(ctx = "167168"), {}, (0,))
+    assert (env.get(FLOOR), env.get("LLAMA_QSA_COMPACT_INDEXER")) == ("320", "1")
+    assert not b._pin_opt_in_spawn_env(_card24(ctx = "167168", spec = ()), {}, (0,))
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
@@ -493,6 +679,591 @@ def test_qwen4_q4_on_16_gb_moves_the_fit_target_and_both_limits_together(tmp_pat
     want = ["608" if f == "--fit-target" else x for f, x in zip(flags, off["argv"])]
     assert H.normalize(on["argv"], None) == H.normalize(want, None)
     today = {k: v for k, v in off["env_added"].items() if k != switch}
-    assert on["env_added"] == {**today, pool: "288", graphs: "224"}
+    prompts = {
+        "LLAMA_MOE_PROMPT_CHAIN": "1",
+        "LLAMA_MOE_EXPERTS_AT": "1",
+        "LLAMA_MOE_PROMPT_CHAIN_LAYER": "1",
+        "GGML_CUDA_HC_UPMIX": "3",
+    }
+    assert on["env_added"] == {**today, **prompts, pool: "288", graphs: "224"}
     assert H.flag(user["argv"], "--fit-target") != "608"
     assert user["env_added"].get(pool) == "192" and graphs not in user["env_added"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_qwen4_without_a_drafter_on_8_gb_keeps_416_mib_free(tmp_path):
+    room = {"LLAMA_MOE_LAYER_MAJOR_POOL_MIB": "416", "GGML_CUDA_GRAPH_RESERVE_MIB": "416"}
+    thin = {"cuda_card": ("NVIDIA GeForce RTX 4060", "8.9"), "total_mib": 8188, "width": 8}
+    profiles = {
+        **H.PROFILES,
+        "x8": thin,
+        "x8_off": {**thin, "env": {"UNSLOTH_MOE_PROMPT_FREE_FLOOR": "0"}},
+        "x8_512": {**thin, "extra_args": ["--fit-target", "512"]},
+        "x8_864": {**thin, "extra_args": ["--fit-target", "864"]},
+    }
+    cell = "cuda-linux|qwen4_35b_a3b_q4kxl|v08|g4|r64|"
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    ids = [cell + p for p in ("x8", "x8_off", "x8_512", "x8_864")]
+    plans = H.plan_variants(tmp_path, [(ids, {}, release)], profiles)[0]
+    auto, off, old, new = (
+        (
+            H.normalize(plans[i][0]["argv"], None),
+            {k: v for k, v in plans[i][0]["env_added"].items() if not k.startswith("UNSLOTH_")},
+        )
+        for i in ids
+    )
+    assert H.flag(off[0], "--fit-target") == "512" and not room.keys() & off[1].keys()
+    want = ["864" if f == "--fit-target" else x for f, x in zip(["", *off[0]], off[0])]
+    assert auto == (want, {**off[1], **room})
+    assert new == auto and old == off
+    assert "--moe-cache-cpu-share" in old[0]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_a_typed_reserve_on_rocm_never_drafts_without_the_room(tmp_path):
+    profiles = {**H.PROFILES, "t512": {**H.PROFILES["auto"], "extra_args": ["--fit-target", "512"]}}
+    cells = [
+        f"rocm-linux|qwen4_35b_a3b_{c}|g4|r32|" for c in ("iq3xxs|v08", "q4kxl|v10", "q4kxl|v12")
+    ]
+    ids = [c + p for c in cells for p in ("auto", "t512")]
+    plans = H.plan_variants(tmp_path, [(ids, {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles)[0]
+    for cell in cells:
+        auto, typed = (plans[cell + p][0] for p in ("auto", "t512"))
+        assert H.flag(auto["argv"], "--spec-type") == "draft-mtp"
+        assert "LLAMA_MOE_LAYER_MAJOR_POOL_MIB" in auto["env_added"]
+        assert H.flag(typed["argv"], "--fit-target") == "512"
+        assert H.flag(typed["argv"], "--spec-type") == "none", cell
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_qwen36_moves_the_fit_target_and_both_limits_together(tmp_path):
+    limit, switch = "LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "UNSLOTH_MOE_PROMPT_FREE_FLOOR"
+    lib = {"pin_oi_lib": True}
+    cards = {
+        "10": ("v10|g4|r64", {}, "704", "320"),
+        "11": ("v12|g4|r64", {"total_mib": 11264, "free_mib": 10900}, "704", "320"),
+        "12": ("v12|g4|r64", {}, "640", "256"),
+        "16": ("v16|g4|r32", {}, "704", "320"),
+        "16desktop": ("v16|g4|r64", {"free_mib": 15053}, "640", "256"),
+        "16busy": ("v16|g4|r64", {"free_mib": 13400}, "640", "256"),
+        "mapped12": ("v12|g4|r32", {"avail_mib": 22 * 1024}, "640", "256"),
+        "mapped10": ("v10|g4|r32", {"avail_mib": 22 * 1024}, "704", "320"),
+        "24": ("v24|g4|r64", {}, None, None),
+    }
+    profiles = {**H.PROFILES}
+    for name, (_, card, *_rest) in cards.items():
+        profiles |= {
+            f"on{name}": {**lib, **card},
+            f"off{name}": {**lib, **card, "env": {switch: "0"}},
+        }
+    cell = "cuda-linux|qwen36_35b_a3b_q4kxl|{}|{}{}".format
+    ids = [cell(v, p, name) for name, (v, *_) in cards.items() for p in ("on", "off")]
+    plans = H.plan_variants(tmp_path, [(ids, {}, {})], profiles)[0]
+    for name, (v, _, target, room) in cards.items():
+        on, today = (plans[cell(v, p, name)][0] for p in ("on", "off"))
+        if target is None:
+            assert H.normalize(on["argv"], None) == H.normalize(today["argv"], None)
+            assert limit not in on["env_added"]
+            continue
+        assert H.flag(today["argv"], "--fit-target") == "512"
+        want = [
+            target if before == "--fit-target" else x
+            for before, x in zip(["", *today["argv"]], today["argv"])
+        ]
+        assert H.normalize(on["argv"], None) == H.normalize(want, None)
+        before = {k: x for k, x in today["env_added"].items() if k != switch}
+        assert limit not in before
+        assert on["env_added"] == {**before, limit: room, "GGML_CUDA_GRAPH_RESERVE_MIB": room}
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_qwen36_keeps_a_users_fit_target(tmp_path):
+    cell = "cuda-linux|qwen36_35b_a3b_q4kxl|v16|g4|r64|{}".format
+    profiles = {**H.PROFILES}
+    for ft in ("512", "1024"):
+        profiles["user" + ft] = {"pin_oi_lib": True, "env": {"LLAMA_ARG_FIT_TARGET": ft}}
+    ids = [cell("user512"), cell("user1024")]
+    for id_, (row, *_) in H.plan_variants(tmp_path, [(ids, {}, {})], profiles)[0].items():
+        assert H.flag(row["argv"], "--fit-target") != "704", id_
+        assert "LLAMA_MOE_LAYER_MAJOR_POOL_MIB" not in row["env_added"], id_
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_qwen4_q4_on_radeon_needs_a_build_that_waits_for_freed_memory(tmp_path):
+    switch = "UNSLOTH_MOE_PROMPT_FREE_FLOOR"
+    r9700 = {"card": "AMD Radeon AI PRO R9700"}
+    small = {**r9700, "free_mib": 11704, "total_mib": 12272}
+    want = {
+        "v12|g4|r64|small": (small, "512", "864", "416", "416"),
+        "v16|g4|r64|r9700": (r9700, "1120", "1184", "544", "384"),
+        "v16|g4|r32|rx9060": ({"card": "AMD Radeon RX 9060 XT"}, "1120", "1184", "544", "384"),
+        "v16|g4|r64|rx7800": ({"card": "AMD Radeon RX 7800 XT"}, "1120", "1184", "544", "384"),
+    }
+    profiles, ids = {**H.PROFILES}, {}
+    for key, (card, *_) in want.items():
+        name = key.split("|")[-1]
+        arms = {
+            "new": card,
+            "off": {**card, "env": {switch: "0"}},
+            "env": {**card, "env": {"LLAMA_ARG_FIT_TARGET": "512"}},
+            "user": {**card, "extra_args": ["--fit-target", "512"]},
+        }
+        for arm, profile in arms.items():
+            profiles[name + arm] = profile
+            ids[key, arm] = f"rocm-linux|qwen4_35b_a3b_q4kxl|{key}{arm}"
+    no_wait = json.loads(json.dumps(H.load_release()))
+    for group in no_wait["strings"]:
+        group["has"] = [name for name in group["has"] if name != "GGML_HIP_FREE_WAIT_MS"]
+    assert no_wait != H.load_release()
+    old = tmp_path / "older_release.json"
+    old.write_text(json.dumps(no_wait), encoding = "utf-8")
+    runs = [(list(ids.values()), {}, {"LAUNCH_PLAN_RELEASE": path}) for path in ("1", str(old))]
+    plans, older = H.plan_variants(tmp_path / "plans", runs, profiles)
+    limits = ("LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "GGML_CUDA_GRAPH_RESERVE_MIB")
+    for key, (_, today, target, *room) in want.items():
+        rows = {arm: plans[ids[key, arm]][0] for arm in ("new", "env", "off", "user")}
+        rows["old"] = older[ids[key, "new"]][0]
+        got = {arm: H.flag(row["argv"], "--fit-target") for arm, row in rows.items()}
+        assert (got["new"], got["off"], got["old"]) == (target, today, today), key
+        assert (got["env"], got["user"]) == (target, "512"), key
+        for arm in ("new", "env"):
+            assert [rows[arm]["env_added"].get(x) for x in limits] == room, (key, arm)
+        assert not any(
+            x in rows[arm]["env_added"] for x in limits for arm in ("off", "user", "old")
+        ), key
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_qwen4_iq3_on_a_16_gb_radeon_keeps_room_in_a_full_context(tmp_path):
+    r9700 = {"card": "AMD Radeon AI PRO R9700"}
+    arms = {"iq3new": r9700, "iq3off": {**r9700, "env": {"UNSLOTH_MOE_PROMPT_FREE_FLOOR": "0"}}}
+    cell = "rocm-linux|qwen4_35b_a3b_iq3xxs|v16|g4|r{}|{}".format
+    ids = [cell(ram, arm) for ram in (32, 64) for arm in arms]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    plans = H.plan_variants(tmp_path, [(ids, {}, release)], {**H.PROFILES, **arms})[0]
+    room = {"LLAMA_MOE_LAYER_MAJOR_POOL_MIB": "544", "GGML_CUDA_GRAPH_RESERVE_MIB": "384"}
+    for ram in (32, 64):
+        new, off = (plans[cell(ram, arm)][0] for arm in arms)
+        assert H.flag(new["argv"], "--fit-target") == "992"
+        assert H.normalize(new["argv"], None) == H.normalize(off["argv"], None), ram
+        before = {k: v for k, v in off["env_added"].items() if k != "UNSLOTH_MOE_PROMPT_FREE_FLOOR"}
+        assert not set(room) & set(before), ram
+        assert new["env_added"] == {**before, **room}, ram
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_qwen4_q4_on_a_16_gb_r9700_uploads_beside_the_kernels_with_its_limits_only(tmp_path):
+    switches = tuple(f"LLAMA_MOE_PROMPT_{x}" for x in ("CHAIN", "IDS_ONCE", "CHAIN_LAYER"))
+    build = {"lib_names": ("GGML_HIP_FREE_WAIT_MS", *switches)}
+    r9700 = {"card": "AMD Radeon AI PRO R9700", **build}
+    cards = {
+        "new": r9700,
+        "off": {**r9700, "env": {"UNSLOTH_MOE_PROMPT_CHAIN": "0"}},
+        "nofloor": {**r9700, "env": {"UNSLOTH_MOE_PROMPT_FREE_FLOOR": "0"}},
+        "rx9060": {"card": "AMD Radeon RX 9060 XT", **build},
+    }
+    cell = "rocm-linux|qwen4_35b_a3b_{}|v16|g4|r{}|{}".format
+    ids = [cell("q4kxl", 64, card) for card in cards]
+    ids += [cell("q4kxl", 32, "new"), cell("iq3xxs", 64, "new")]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    plans = H.plan_variants(tmp_path, [(ids, {}, release)], {**H.PROFILES, **cards})[0]
+    rows = {id_: plans[id_][0] for id_ in ids}
+    got = {id_: [row["env_added"].get(x) for x in switches] for id_, row in rows.items()}
+    assert got == {id_: ["1"] * 3 if id_ == ids[0] else [None] * 3 for id_ in ids}
+    new, off = rows[ids[0]], rows[ids[1]]
+    assert H.normalize(new["argv"], None) == H.normalize(off["argv"], None)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_qwen4_on_small_vulkan_cards_drafts_with_room_and_kept_buffer_plans(tmp_path):
+    plans_env, switch = "GGML_ALLOC_PLANS", "UNSLOTH_ALLOC_PLANS"
+    want = {
+        ("q4kxl", "v08"): ("512", "960", "none", "draft-mtp"),
+        ("q4kxl", "v10"): ("512", "1024", "none", "draft-mtp"),
+        ("iq3xxs", "v08"): ("512", "960", "none", "draft-mtp"),
+        ("q4kxl", "v12"): ("992", "992", "draft-mtp", "draft-mtp"),
+        ("iq3xxs", "v10"): ("992", "992", "draft-mtp", "draft-mtp"),
+    }
+    plain = {("q4kxl", "v08"): "896", ("q4kxl", "v10"): "896", ("iq3xxs", "v08"): "896"}
+    arms = {
+        "vkroom": {},
+        "vkoff": {"env": {switch: "0"}},
+        "vknodraft": {"spec": "off"},
+        "vkuser": {"env": {"LLAMA_ARG_FIT_TARGET": "600"}},
+        "vkf16": {"kv": "f16"},
+        "vkcache": {"extra_args": ("--moe-cache-mib", "auto")},
+        "vkown": {"env": {plans_env: "1"}},
+        "vkneutral": {"extra_args": ("--verbose",)},
+        "vkownoff": {"env": {plans_env: "1", switch: "0"}},
+        "vkbesideigpu": {"vk_igpu": (0, "AMD Radeon(TM) Graphics", 16000)},
+        "vkapu": {"rocm_torch": "gfx1200", "rocm_igpu": "gfx1036"},
+        "vkbusy": {"card": "AMD Radeon RX 6900 XT", "total_mib": 32752, "n_parallel": 1},
+        "vknv": {"card": "NVIDIA GeForce RTX 3080"},
+        "vknvoff": {"card": "NVIDIA GeForce RTX 3080", "env": {switch: "0"}},
+        "vkintel": {"card": "Intel(R) Arc(TM) A750 Graphics"},
+        "vkinteloff": {"card": "Intel(R) Arc(TM) A750 Graphics", "env": {switch: "0"}},
+    }
+    cell = "vulkan-linux|qwen4_35b_a3b_{}|{}|g4|r32|{}".format
+    ids = [cell(quant, card, arm) for quant, card in want for arm in arms]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    plans = H.plan_variants(tmp_path, [(ids, {}, release)], {**H.PROFILES, **arms})[0]
+    drop = ("--fit-target", "--spec-type", "--spec-draft-n-max", "--spec-draft-sampling")
+
+    def rest(argv):
+        argv = H.normalize(argv, None)
+        return [a for i, a in enumerate(argv) if a not in drop and argv[i - 1] not in drop]
+
+    for (quant, card), (today, target, spec, drafter) in want.items():
+        rows = {arm: plans[cell(quant, card, arm)][0] for arm in arms}
+        on, off, none = rows["vkroom"], rows["vkoff"], rows["vknodraft"]
+        flags = {
+            arm: (H.flag(row["argv"], "--fit-target"), H.flag(row["argv"], "--spec-type"))
+            for arm, row in rows.items()
+        }
+        assert flags["vkoff"] == (today, spec), (quant, card)
+        assert flags["vkroom"] == (target, drafter), (quant, card)
+        assert on["env_added"].get(plans_env) == ("1" if target != today else None), (quant, card)
+        assert rest(on["argv"]) == rest(off["argv"]), (quant, card)
+        if (quant, card) in plain:
+            assert flags["vknodraft"][0] == plain[quant, card], (quant, card)
+            assert none["env_added"].get(plans_env) == "1", (quant, card)
+            assert flags["vkapu"] == (None, drafter), (quant, card)
+        for arm in ("vkown", "vkneutral"):
+            assert flags[arm] == flags["vkroom"], (quant, card, arm)
+        assert flags["vkownoff"] == flags["vkoff"], (quant, card)
+        assert flags["vkbesideigpu"] == flags["vkroom"], (quant, card)
+        if target != today:
+            assert int(flags["vkbusy"][0]) == max(982, int(target)), (quant, card)
+        for maker in ("vknv", "vkintel"):
+            assert flags[maker] == flags[maker + "off"], (quant, card, maker)
+            assert plans_env not in rows[maker]["env_added"], (quant, card, maker)
+        for arm in ("vkoff", "vkf16", "vkcache"):
+            assert plans_env not in rows[arm]["env_added"], (quant, card, arm)
+        for arm in ("vkuser", "vkf16", "vkcache"):
+            assert flags[arm][0] not in ("896", "960", "1024"), (quant, card, arm)
+
+
+SMALL_RADEONS = {
+    ("iq3xxs", "v08", 32): ("864", "416", "416", "2"),
+    ("iq3xxs", "v08", 64): ("864", "416", "416", "2"),
+    ("iq3xxs", "v10", 32): ("832", "416", "416", "1"),
+    ("iq3xxs", "v12", 32): ("864", "512", "416", "2"),
+    ("q4kxl", "v08", 32): ("912", "240", "416", None),
+    ("q4kxl", "v10", 32): ("928", "416", "416", "2"),
+    ("q4kxl", "v12", 32): ("864", "544", "416", "2"),
+    ("q4kxl", "v08", 64): ("864", "416", "416", "2"),
+    ("q4kxl", "v10", 64): ("864", "416", "416", "2"),
+}
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_qwen4_on_small_radeons_keeps_room_and_drafts(tmp_path):
+    wait = {"card": "AMD Radeon AI PRO R9700"}
+    arms = {
+        "small": wait,
+        "smallchat": {**wait, "chat_only": True},
+        "smallx8": {**wait, "amd_link_gbps": 15.752},
+        "smallnodraft": {**wait, "env": {"UNSLOTH_QWEN4_MTP_ROCM": "0"}},
+        "smalloff": {**wait, "env": {"UNSLOTH_MOE_PROMPT_FREE_FLOOR": "0"}},
+        "smalloldlib": {**wait, "lib_without": ("GGML_HIP_FREE_WAIT_MS",)},
+        "smallrx6000": {**wait, "card": "AMD Radeon RX 6700 XT", "chat_only": True},
+        "smallrx7000": {**wait, "card": "AMD Radeon RX 7700 XT", "chat_only": True},
+        "smallother": {**wait, "card": "AMD Radeon RX 7700S", "chat_only": True},
+    }
+    free = {"v08": 7842, "v10": 9872, "v12": 11891}
+    for name, mib in free.items():
+        busy = {**wait, "total_mib": 32752, "free_mib": mib, "n_parallel": 1}
+        arms["busy" + name] = busy
+        arms["busyoff" + name] = {**busy, "env": {"UNSLOTH_QWEN4_MTP_ROCM": "0"}}
+    cell = "rocm-linux|qwen4_35b_a3b_{}|{}|g4|r{}|{}".format
+    ids = [cell(*key, arm) for key in SMALL_RADEONS for arm in arms]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    plans = H.plan_variants(tmp_path, [(ids, {}, release)], {**H.PROFILES, **arms})[0]
+
+    def drafts(row):
+        assert (H.flag(row["argv"], "--spec-type") == "draft-mtp") == (
+            "--spec-draft-n-max" in row["argv"]
+        )
+        return H.flag(row["argv"], "--spec-draft-n-max")
+
+    for key, (target, floor, graphs, n_max) in SMALL_RADEONS.items():
+        row = {arm: plans[cell(*key, arm)][0] for arm in arms}
+        new, env = row["small"], row["small"]["env_added"]
+        assert H.flag(new["argv"], "--fit-target") == target, key
+        room = ("LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "GGML_CUDA_GRAPH_RESERVE_MIB")
+        assert [env.get(x) for x in room] == [floor, graphs], key
+        assert drafts(new) == n_max, key
+        assert H.normalize(row["smallchat"]["argv"], None) == H.normalize(new["argv"], None), key
+        assert [row["smallchat"]["env_added"].get(x) for x in room] == [floor, graphs], key
+        before = drafts(row["smalloff"])
+        for arm in ("smallx8", "smallnodraft"):
+            assert drafts(row[arm]) == before and room[0] in row[arm]["env_added"], (key, arm)
+        for arm in ("smallrx6000", "smallrx7000"):
+            assert H.flag(row[arm]["argv"], "--fit-target") == target, (key, arm)
+            assert [row[arm]["env_added"].get(x) for x in room] == [floor, graphs], (key, arm)
+            assert drafts(row[arm]) == n_max, (key, arm)
+        for arm in ("smalloff", "smalloldlib", "smallother"):
+            assert drafts(row[arm]) == before, (key, arm)
+            assert H.flag(row[arm]["argv"], "--fit-target") == "512", (key, arm)
+            assert not any(x in row[arm]["env_added"] for x in room), (key, arm)
+        busy, plain = row["busy" + key[1]], row["busyoff" + key[1]]
+        assert H.flag(busy["argv"], "--fit-target") == "982", key
+        assert H.normalize(busy["argv"], None) == H.normalize(plain["argv"], None), key
+        assert busy["env_added"].items() ^ plain["env_added"].items() <= {
+            ("UNSLOTH_QWEN4_MTP_ROCM", "0")
+        }, key
+        for flag in ("-c", "--parallel", "--ubatch-size", "--cache-type-k", "--cache-ram"):
+            assert H.flag(new["argv"], flag) == H.flag(row["smalloff"]["argv"], flag), (key, flag)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_qwen4_on_small_radeons_drafts_only_with_the_room(tmp_path):
+    card = {"card": "AMD Radeon AI PRO R9700"}
+    floor, grow = "LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB"
+    arms = {
+        "own": card,
+        "ownnone": {**card, "load_mode": "none"},
+        **{"own" + mode: {**card, "load_mode": mode} for mode in ("mmap", "mlock", "dio")},
+        "owngrow": {**card, "env": {grow: "256"}},
+        "ownfloor": {**card, "env": {floor: "128"}},
+        "owngraphs": {**card, "env": {"GGML_CUDA_GRAPH_RESERVE_MIB": "64"}},
+    }
+    cell = "rocm-linux|qwen4_35b_a3b_q4kxl|v10|g4|r64|{}".format
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    ids = [cell(arm) for arm in arms]
+    plans = H.plan_variants(tmp_path, [(ids, {}, release)], {**H.PROFILES, **arms})[0]
+    for arm in arms:
+        argv = plans[cell(arm)][0]["argv"]
+        drafts = H.flag(argv, "--spec-type") == "draft-mtp"
+        assert drafts == (arm in ("own", "ownnone")), arm
+        if drafts:
+            assert H.flag(argv, "--fit-target") == "864", arm
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_a_radeon_card_keeps_room_whatever_is_free_on_it(tmp_path):
+    base = {
+        "card": "AMD Radeon AI PRO R9700",
+        "rocm_torch": "gfx1201",
+        "rocm_answered": True,
+        "lib_names": ("GGML_HIP_FREE_WAIT_MS",),
+        "ram_mib": 32268,
+        "avail_mib": 28600,
+    }
+    cards = {8: 8176, 10: 10224, 12: 12272, 16: 16304, 20: 20464, 24: 24560}
+    off = {"UNSLOTH_MOE_PROMPT_FREE_FLOOR": "0", "UNSLOTH_GEMMA_HIP_GROUP_GROWTH": "0"}
+    models = ("qwen4_35b_a3b_q4kxl", "qwen4_35b_a3b_iq3xxs", "gemma4_26b_a4b_q4kxl")
+    arms, ids, plain = {}, [], []
+    for free in range(4200, 24001, 100):
+        vram = next(gb for gb, total in cards.items() if total - 150 >= free)
+        arms[f"f{free}"] = {**base, "total_mib": cards[vram], "free_mib": free}
+        arms[f"p{free}"] = {**arms[f"f{free}"], "env": off}
+        for model in models:
+            cell = f"rocm-linux|{model}|v{vram}|g4|r32|"
+            ids.append(f"{cell}f{free}")
+            if free % 500 == 200:
+                plain.append((f"{cell}f{free}", f"{cell}p{free}"))
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    todo = [*ids, *(p for _, p in plain)]
+    plans = H.plan_variants(tmp_path, [(todo, {}, release)], {**H.PROFILES, **arms})[0]
+    pool, grow = "LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "LLAMA_MOE_LAYER_MAJOR_GROW_MIB"
+    cached = 0
+    for cid in ids:
+        row = plans[cid][0]
+        argv, env = row["argv"], row["env_added"]
+        if H.flag(argv, "--moe-cache-mib") != "auto":
+            continue
+        cached += 1
+        target = int(H.flag(argv, "--fit-target"))
+        if "gemma4" in cid:
+            assert target >= 880 and grow in env, (cid, target)
+        else:
+            assert target >= 832 and (pool in env or target >= 1093), (cid, target)
+            bare = env.get("LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX") == "0"
+            groups = 320 if H.flag(argv, "--ubatch-size") in (None, "512") else 384
+            least = (240 if env.get(grow) == "32" else groups) if bare else 416
+            assert int(env.get(pool, 416)) >= least, cid
+    assert cached > 300
+    for new, old in plain:
+        for flag in ("-c", "--parallel", "--cache-type-k", "--ubatch-size", "--cache-ram"):
+            have, want = (H.flag(plans[x][0]["argv"], flag) for x in (new, old))
+            assert have == want, (new, flag)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_qwen4_with_a_typed_context_keeps_more_room_on_a_free_16gb_radeon_card(tmp_path):
+    card = {
+        "rocm_torch": "gfx1200",
+        "rocm_answered": True,
+        "lib_names": ("GGML_HIP_FREE_WAIT_MS",),
+        "ram_mib": 32268,
+        "avail_mib": 28600,
+        "total_mib": 16304,
+        "free_mib": 15900,
+        "card": "AMD Radeon RX 9060 XT",
+    }
+    arms = {f"typed{ctx}": {**card, "ctx": ctx} for ctx in (32768, 65536)}
+    arms["small"] = {**card, "total_mib": 8176, "free_mib": 5000}
+    arms |= {
+        f"env{n}{arm}": {**arms[arm], "env": {"LLAMA_ARG_FIT_TARGET": n}}
+        for n in ("864", "2048")
+        for arm in arms
+    }
+    typed768 = {**arms["env2048typed32768"], "extra_args": ["--fit-target", "768"]}
+    ids = [
+        f"rocm-linux|qwen4_35b_a3b_{quant}|v16|g4|r32|{arm}"
+        for quant in ("q4kxl", "iq3xxs")
+        for arm in arms
+    ]
+    own = [f"rocm-linux|qwen4_35b_a3b_{quant}|v16|g4|r32|own" for quant in ("q4kxl", "iq3xxs")]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    profiles = {**H.PROFILES, **arms, "own": typed768}
+    plans = H.plan_variants(tmp_path, [([*ids, *own], {}, release)], profiles)[0]
+    for cid in own:
+        assert H.flag(plans[cid][0]["argv"], "--fit-target") == "768", cid
+    for cid in ids:
+        row = plans[cid][0]
+        env = row["env_added"]
+        have = (
+            H.flag(row["argv"], "--fit-target"),
+            env.get("LLAMA_MOE_LAYER_MAJOR_POOL_MIB"),
+            env.get("LLAMA_MOE_CACHE_DEVICE"),
+        )
+        small = ("864", "320", "1") if "iq3" in cid else ("912", "240", "1")
+        typed = ("1120" if "LLAMA_KV_LEND" in env else "1152", "384", "1")
+        assert have == (small if cid.endswith("small") else typed), cid
+
+
+def test_a_renamed_qwen4_file_keeps_its_room_on_a_radeon_card(tmp_path, monkeypatch, linux):
+    def text(value):
+        return struct.pack("<Q", len(value)) + value.encode()
+
+    def model(file, **names):
+        path = tmp_path / file
+        path.write_bytes(
+            struct.pack("<4sIQQ", b"GGUF", 3, 0, len(names))
+            + b"".join(
+                text("general." + k) + struct.pack("<I", 8) + text(v) for k, v in names.items()
+            )
+        )
+        return str(path)
+
+    def target(
+        path,
+        free = 11200,
+        have = "512",
+        kv = "q8_0",
+        rocm = True,
+    ):
+        cmd = [*_cmd(have, spec = ("--spec-type", "none")), "-m", path, "--ubatch-size", "1024"]
+        cmd += ["--cache-type-k", kv, "--cache-type-v", kv]
+        for floor in ("240", "384"):
+            env = {FLOOR.replace("GROW_FLOOR", "POOL"): floor}
+            out = L._prompt_free_floor_argv(cmd, env, "qwen4exp", [free], rocm = rocm)
+            if out:
+                return H.flag(out, "--fit-target")
+        return None
+
+    monkeypatch.setattr(L, "_lib_reads_env", lambda *args: True)
+    plain = model("Qwen4-35B-A3B-UD-Q4_K_XL.gguf")
+    renamed = [
+        model("unsloth-Qwen4-35B-A3B-UD-Q4_K_XL.gguf", name = "Qwen4-35B-A3B"),
+        model("mine.gguf", name = "My finetune", basename = "Qwen4 35B A3B"),
+    ]
+    for launch in ({}, {"free": 6500}, {"free": 15900, "kv": "f16"}, {"free": 9000, "kv": "f16"}):
+        want = target(plain, **launch)
+        assert want in ("912", "848", "1152", "1024"), launch
+        assert [target(path, **launch) for path in renamed] == [want] * 2, launch
+    for path in (
+        model("Flash.gguf", name = "Qwen4-Flash-Next"),
+        model("big.gguf", name = "Qwen4-350B-A3B"),
+        model("none.gguf"),
+        str(tmp_path / "missing.gguf"),
+    ):
+        assert target(path) is None, path
+    assert target(renamed[0], have = "768") is None
+    assert target(renamed[0], rocm = False) is None
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_gemma_with_a_desktop_on_a_16gb_radeon_card_takes_the_settings_of_the_free_card(tmp_path):
+    card = {
+        "card": "AMD Radeon RX 9060 XT",
+        "rocm_torch": "gfx1200",
+        "rocm_answered": True,
+        "lib_names": ("GGML_HIP_FREE_WAIT_MS",),
+        "ram_mib": 32268,
+        "avail_mib": 28600,
+        "total_mib": 16304,
+    }
+    off = {"env": {"UNSLOTH_GEMMA_HIP_AUTO": "0"}}
+    arms = {f"free{n}": {**card, "free_mib": n} for n in (13300, 14300, 15000, 15900)}
+    arms |= {f"{arm}off": {**arms[arm], **off} for arm in ("free14300", "free15000")}
+    arms |= {f"free{n}": {**card, "free_mib": n} for n in (15394, 15395)}
+    arms |= {f"ram{n}": {**arms["free15900"], "avail_mib": n} for n in (27752, 27753)}
+    cell = "rocm-linux|gemma4_26b_a4b_q4kxl|v16|g4|r32|{}".format
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    ids = [cell(arm) for arm in arms]
+    plans = H.plan_variants(tmp_path, [(ids, {}, release)], {**H.PROFILES, **arms})[0]
+    row = {arm: plans[cell(arm)][0] for arm in arms}
+    grow = {arm: r["env_added"].get("LLAMA_MOE_LAYER_MAJOR_GROW_MIB") for arm, r in row.items()}
+    assert grow["free13300"] == "32" and grow["free15900"] == "352"
+    for arm in ("free14300", "free15000"):
+        new, old = row[arm]["argv"], row[arm + "off"]["argv"]
+        assert H.flag(new, "--fit-target") == "1200" and grow[arm] == "352", arm
+        assert H.flag(old, "--fit-target") == "944" and grow[arm + "off"] == "32", arm
+        for flag in ("-c", "--parallel", "--cache-type-k", "--ubatch-size", "--cache-ram"):
+            assert H.flag(new, flag) == H.flag(old, flag), (arm, flag)
+        assert H.flag(new, "--cache-type-k") == "q8_0", arm
+    edges = {
+        "free15394": ("1200", "352", "q8_0", "none"),
+        "free15395": ("1200", "352", None, "none"),
+        "ram27752": ("944", "32", None, None),
+        "ram27753": ("1200", "352", None, "none"),
+    }
+    for arm, want in edges.items():
+        argv = row[arm]["argv"]
+        mode = H.flag(argv, "--load-mode")
+        have = (H.flag(argv, "--fit-target"), grow[arm], H.flag(argv, "--cache-type-k"), mode)
+        assert have == want, arm
+
+
+def test_radeon_link_counts_the_slowest_bridge(tmp_path):
+    def device(path, **files):
+        path.mkdir(parents = True, exist_ok = True)
+        for name, text in files.items():
+            (path / name).write_text(text + "\n")
+        return path
+
+    def link(speed, width):
+        return {"max_link_speed": f"{speed} GT/s PCIe", "current_link_width": str(width)}
+
+    def host(
+        name,
+        root_port,
+        gib = 16,
+        root = None,
+    ):
+        base = tmp_path / name
+        port = device(base / "pci" / (root or "port"), **link(*root_port))
+        card = device(
+            port / "switch" / "card",
+            vendor = "0x1002",
+            mem_info_vram_total = str(gib << 30),
+            **link("32.0", 16),
+        )
+        device(card.parent, **link("32.0", 16))
+        entry = base / "drm" / f"card{len(list((base / 'drm').glob('*')))}"
+        entry.mkdir(parents = True)
+        (entry / "device").symlink_to(card)
+        return str(base / "drm")
+
+    read = L.LlamaCppBackend._amd_host_link_gbps
+    assert read(host("x16", ("16.0", 16))) == pytest.approx(31.5, abs = 0.1)
+    assert read(host("x8", ("16.0", 8))) == pytest.approx(15.75, abs = 0.1)
+    assert read(host("odd", ("Unknown", 16))) is None
+    assert read(str(tmp_path / "none")) is None
+    host("igpu", ("16.0", 16))
+    assert read(host("igpu", ("8.0", 1), gib = 1, root = "b")) == pytest.approx(31.5, abs = 0.1)
+    host("two", ("16.0", 16))
+    assert read(host("two", ("8.0", 1), root = "b")) is None

@@ -130,6 +130,19 @@ def test_a_pulled_arrow_const_is_kept_like_a_function(tmp_path):
     assert "create(" not in resolved
 
 
+def test_a_let_without_a_value_is_copied_with_the_function_that_reads_it(tmp_path):
+    module = tmp_path / "src" / "m.ts"
+    module.parent.mkdir(parents = True)
+    module.write_text(
+        "let cached: string | undefined;\nlet onDone: (() => void) | null;\n"
+        "export function read() {\n  onDone = null;\n  return cached;\n}\n",
+        encoding = "utf-8",
+    )
+    resolved = resolve_dependencies("read();\n", (module,), root = tmp_path / "src")
+    assert "let cached: string | undefined;" in resolved
+    assert "let onDone: (() => void) | null;" in resolved
+
+
 def test_an_eager_const_naming_a_half_resolved_helper_is_dropped(tmp_path):
     module = tmp_path / "src" / "m.ts"
     module.parent.mkdir(parents = True)

@@ -1265,7 +1265,7 @@ class TestSplitRateRecheckAfterSelection:
         for expression in wired:
             assert re.fullmatch(
                 r"_cc_split_extra\(\w+\)|lambda s: _cc_split_extra\(\w+, s\)"
-                r"|_cc_split_extra\(\w+, cache_type='q8_0'\)",
+                r"|_cc_split_extra\(\w+, cache_type=(?:'q8_0'|kv_type)\)",
                 expression,
             ), expression
         assert "returnself._select_gpus_split_aware(" in load

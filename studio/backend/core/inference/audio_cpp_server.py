@@ -6,6 +6,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import platform
 import re
 import shutil
 import socket
@@ -18,13 +19,15 @@ import uuid
 from pathlib import Path
 from typing import Any, BinaryIO, Optional
 
+from core.inference import audio_cpp_full_runtime
 from core.inference.audio_cpp_models import AudioCppModel
-from core.inference.audio_cpp_failures import classify_audio_cpp_failure
+from core.inference.audio_cpp_failures import classify_audio_cpp_failure, failure_of
 from core.inference.audio_errors import sanitize_runtime_tail
 from loggers import get_logger
 from utils import binary_scan, gpu_stop
 from utils.prebuilt.child_env import isolate_home, scrub_env
 from utils.rocm_blas_env import strip_torch_blas_env
+from utils.scan_memo import memoized
 from utils.prebuilt.runtime_libs import dedupe_existing_dirs
 from utils.process_lifetime import (
     adopt_pid,
@@ -39,7 +42,6 @@ logger = get_logger(__name__)
 BINARY_NAME = "audiocpp_server.exe" if sys.platform == "win32" else "audiocpp_server"
 INSTALL_RECORD = "UNSLOTH_AUDIO_CPP_PREBUILT_INFO.json"
 
-# Covers model load: a multi-GB music model can take a while from a cold disk.
 _SERVER_START_TIMEOUT_SECONDS = 600.0
 _PROBE_TIMEOUT_SECONDS = 2.0
 _SINK_CHUNK_BYTES = 1 << 20
@@ -109,7 +111,6 @@ def _is_runnable(p: Path) -> bool:
     try:
         return p.is_file() and (sys.platform == "win32" or os.access(p, os.X_OK))
     except OSError:
-        # An unreadable install dir reads as engine-unavailable, never a 500.
         return False
 
 
@@ -132,6 +133,10 @@ def _layout_candidates(d: Path) -> list[Path]:
 
 
 def find_audio_cpp_server_binary() -> Optional[str]:
+    return memoized(("audio_cpp_server_binary",), _find_audio_cpp_server_binary)
+
+
+def _find_audio_cpp_server_binary() -> Optional[str]:
     env_path = os.environ.get("AUDIOCPP_SERVER_PATH")
     if env_path and _is_runnable(Path(env_path)):
         return str(Path(env_path))
@@ -171,7 +176,12 @@ def runtime_release_key(binary: Optional[str] = None) -> Optional[tuple[int, int
             return None
         from utils.audio_cpp_freshness import parse_release_version
 
-        key = parse_release_version(read_install_record(binary).get("release_tag"))
+        key = parse_release_version(
+            memoized(
+                ("audio_cpp_release_tag", binary),
+                lambda: read_install_record(binary).get("release_tag"),
+            )
+        )
     except Exception:  # noqa: BLE001 - an unknown runtime is not an old one
         return None
     return tuple(key[:3]) if key else None
@@ -202,7 +212,6 @@ def binary_has_espeak(binary: Optional[str]) -> bool:
     return any((bin_dir / name).exists() for name in _ESPEAK_DATA_NAMES)
 
 
-# Set by utils.audio_cpp_update while it replaces the managed tree.
 UPDATE_IN_PROGRESS = threading.Event()
 
 
@@ -220,7 +229,6 @@ def stale_runtime_download_problem(
     from core.inference.audio_cpp_files import missing_files
 
     try:
-        # Only a GGUF carries the spec an old runtime may misread.
         missing = [] if assume_fetched else missing_files(model, hub_cache = hub_cache)
         if not assume_fetched and not any(path.lower().endswith(".gguf") for path, _ in missing):
             return None
@@ -296,7 +304,10 @@ def select_backend(binary: str, force_cpu: bool) -> str:
     built = compiled_backends(binary)
     if sys.platform == "darwin":
         return "metal" if built is None or "metal" in built else "cpu"
-    if shutil.which("nvidia-smi") and (built is None or "cuda" in built):
+    from utils.hardware.nvidia import _nvidia_smi_executable
+
+    smi = shutil.which("nvidia-smi") or shutil.which(_nvidia_smi_executable())
+    if smi and (built is None or "cuda" in built):
         return _reachable("cuda")
     if built and "vulkan" in built:
         return "vulkan"
@@ -331,7 +342,7 @@ def compiled_backends(binary: str) -> Optional[frozenset[str]]:
                 found = frozenset(b.strip().lower() for b in value.split(",") if b.strip()) or None
                 break
     except (OSError, subprocess.SubprocessError):
-        return None  # a failed probe is retried, never kept
+        return None
     if proc.returncode != 0 and found is None:
         return None
     _compiled_cache[key] = found
@@ -443,6 +454,18 @@ def child_env(binary: str) -> dict[str, str]:
     return env
 
 
+# The oldest compute capability the CUDA package has code for, as in install_audio_cpp_prebuilt.py.
+_CUDA_MIN_CAPABILITY = (7, 5)
+
+
+def _leave_out_old_cards(env: dict[str, str]) -> None:
+    """The server takes the first card, which can be a GTX 10 beside an RTX one."""
+    from utils.hardware import nvidia
+    if kept := nvidia.cards_with_capability(_CUDA_MIN_CAPABILITY):
+        env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
+        env["CUDA_VISIBLE_DEVICES"] = ",".join(str(i) for i in kept)
+
+
 # eSpeak-ng's data dir buffer is 160 bytes on POSIX, 230 on Windows; audio.cpp adds ~65.
 _MAX_CHILD_HOME_LEN = 150 if sys.platform == "win32" else 85
 
@@ -487,6 +510,20 @@ def _cpu_backend_threads() -> int:
 
 # The port is reserved, released, then bound by the server; another process can bind it in between.
 _START_ATTEMPTS = 3
+# SIGILL: -4 from Popen, 132 from a shell; Windows' 0xC000001D, unsigned or signed.
+_ILLEGAL_INSTRUCTION = frozenset((-4, 132, 0xC000001D, 0xC000001D - (1 << 32)))
+
+
+def _missing_instructions_message() -> str:
+    if platform.machine().lower() in ("x86_64", "amd64", "x64"):
+        return (
+            "This computer's processor is too old for the audio runtime: it lacks instructions the "
+            "runtime uses (AVX2, in Intel processors since 2013). The model file is fine, and chat "
+            "models are not affected."
+        )
+    return "The audio runtime uses instructions this computer's processor lacks."
+
+
 # The same pattern as lemonade_server._PORT_TAKEN (a test keeps the two equal).
 _PORT_TAKEN = re.compile(
     r"address already in use|eaddrinuse|only one usage of each socket address|errno 98\b|errno 48\b"
@@ -521,6 +558,17 @@ def _abort_connection(connection: http.client.HTTPConnection) -> None:
         pass
 
 
+class _SlimRuntimeFailedError(Exception):
+    def __init__(
+        self,
+        failure: AudioCppUnavailableError,
+        refused: bool = False,
+    ) -> None:
+        super().__init__(str(failure))
+        self.failure = failure
+        self.refused = refused
+
+
 class AudioCppServer:
     """Not thread-safe; owners serialise."""
 
@@ -532,6 +580,7 @@ class AudioCppServer:
         model_id: str,
         backend: str,
         config_dir: Path,
+        binary: str = "",
     ) -> None:
         self.process = process
         self.port = port
@@ -539,6 +588,10 @@ class AudioCppServer:
         self.model_id = model_id
         self.backend = backend
         self._config_dir = config_dir
+        self.binary = binary
+        self.model_path = ""
+        self._restart: dict = {}
+        self._stopped = False
 
     @classmethod
     def start(
@@ -555,9 +608,38 @@ class AudioCppServer:
         problem = model_runtime_problem(model, binary)
         if problem:
             raise AudioCppUnavailableError(problem)
+        options = dict(force_cpu = force_cpu, cancel_event = cancel_event, on_process = on_process)
+        if audio_cpp_full_runtime.needs_full(binary, model):
+            binary = audio_cpp_full_runtime.full_binary(binary, cancel_event)
+        try:
+            return cls._start_on(binary, model, model_path, **options)
+        except _SlimRuntimeFailedError as slim:
+            try:
+                full = audio_cpp_full_runtime.full_binary(binary, cancel_event)
+            except AudioCppUnavailableError:
+                # Not refused, only failed: its own error says more than a failed download.
+                if slim.refused:
+                    raise
+                raise slim.failure from None
+            server = cls._start_on(full, model, model_path, **options)
+            audio_cpp_full_runtime.remember(binary, model)
+            return server
+
+    @classmethod
+    def _start_on(
+        cls,
+        binary: str,
+        model: AudioCppModel,
+        model_path: str,
+        *,
+        force_cpu: bool,
+        cancel_event: Optional[threading.Event],
+        on_process: Optional[Any],
+        model_id: Optional[str] = None,
+    ) -> "AudioCppServer":
         # A CPU-only package aborts the server on a GPU backend.
         backend = select_backend(binary, force_cpu or getattr(model, "cpu_only", False))
-        model_id = f"studio-{uuid.uuid4().hex[:12]}"
+        model_id = model_id or f"studio-{uuid.uuid4().hex[:12]}"
         entry: dict[str, Any] = {
             "id": model_id,
             "family": model.family,
@@ -636,8 +718,15 @@ class AudioCppServer:
                 "Unsloth is shutting down; not starting audiocpp_server."
             )
         env = child_env(binary)
+        if backend == "cuda":
+            _leave_out_old_cards(env)
         if model.family in _NO_CUDA_GRAPH_FAMILIES:
             env.setdefault("GGML_CUDA_DISABLE_GRAPHS", "1")
+        if backend == "vulkan" and audio_cpp_full_runtime.is_slim(binary):
+            # llama.cpp's Vulkan library else translates its shaders in each start: Kokoro's first request took 4 s, not
+            # 1.1 (Radeon 8060S). Imported here: the audio worker needs that large module for nothing else.
+            from core.inference.llama_cpp import keep_vulkan_kernels
+            keep_vulkan_kernels(env, binary)
         # Released as late as possible: the server binds the port moments after this close.
         reservation.close()
         try:
@@ -653,14 +742,17 @@ class AudioCppServer:
                 )
         except OSError as exc:
             shutil.rmtree(config_dir, ignore_errors = True)
-            raise AudioCppUnavailableError(
-                f"The audio runtime could not be started: {exc}"
-            ) from exc
+            failure = AudioCppUnavailableError(f"The audio runtime could not be started: {exc}")
+            if audio_cpp_full_runtime.is_slim(binary):
+                raise _SlimRuntimeFailedError(failure) from exc
+            raise failure from exc
         full_speed_without_window(process)
         adopt_pid(process.pid)
         if on_process is not None:
             on_process(process)
-        server = cls(process, port, model, model_id, backend, config_dir)
+        server = cls(process, port, model, model_id, backend, config_dir, binary)
+        server.model_path = entry["path"]
+        server._restart = dict(model_path = entry["path"], force_cpu = backend == "cpu")
         try:
             if is_process_shutting_down():
                 raise AudioCppStartCancelledError(
@@ -670,9 +762,13 @@ class AudioCppServer:
         except AudioCppUnavailableError as exc:
             # Only an exit that names the collision; read before stop() removes the log.
             lost = not server.alive() and bool(_PORT_TAKEN.search(server.log_tail()))
+            slim_failed = not lost and server._slim_failed(failure = failure_of(exc), starting = True)
+            refused = slim_failed and audio_cpp_full_runtime.refused(server.log_tail())
             server.stop()
             if lost:
                 raise _LostPortError(port, exc) from exc
+            if slim_failed:
+                raise _SlimRuntimeFailedError(exc, refused) from exc
             raise
         except BaseException:
             server.stop()
@@ -694,6 +790,51 @@ class AudioCppServer:
     def alive(self) -> bool:
         return self.process.poll() is None
 
+    def _slim_failed(
+        self,
+        text: str = "",
+        failure = None,
+        starting: bool = False,
+    ) -> bool:
+        if not audio_cpp_full_runtime.is_slim(self.binary):
+            return False
+        if not text:
+            try:
+                # The connection of a crashing server closes a moment before the process is gone.
+                self.process.wait(timeout = 2)
+            except subprocess.TimeoutExpired:
+                return False
+            text = self.log_tail()
+        failure = failure or classify_audio_cpp_failure(
+            text, backend = self.backend, model = self.model
+        )
+        return audio_cpp_full_runtime.slim_failed(
+            self.binary, text, self.process.poll(), failure, starting = starting
+        )
+
+    def _move_to_full_package(self, cancel_event: Optional[threading.Event]) -> None:
+        slim = self.binary
+        # Before the stop: without the full package, a slim server that refused one request serves the others.
+        full = audio_cpp_full_runtime.full_binary(slim, cancel_event)
+        if self._stopped:
+            raise AudioCppUnavailableError("The audio runtime stopped while serving the request.")
+        self._stop_process()
+        server = self._start_on(
+            full,
+            self.model,
+            model_id = self.model_id,
+            cancel_event = cancel_event,
+            on_process = None,
+            **self._restart,
+        )
+        if self._stopped:
+            # Unloaded meanwhile: nobody would ever stop the new process.
+            server.stop()
+            raise AudioCppUnavailableError("The audio runtime stopped while serving the request.")
+        self.process, self.port, self.backend = server.process, server.port, server.backend
+        self._config_dir, self.binary = server._config_dir, server.binary
+        audio_cpp_full_runtime.remember(slim, self.model)
+
     def _wait_until_ready(self, cancel_event: Optional[threading.Event]) -> None:
         deadline = time.monotonic() + _SERVER_START_TIMEOUT_SECONDS
         while time.monotonic() < deadline:
@@ -712,6 +853,8 @@ class AudioCppServer:
                         "Unsloth Studio, or set UNSLOTH_AUDIO_CPP_BACKEND=cpu." + last,
                         failure,
                     )
+                if self.process.poll() in _ILLEGAL_INSTRUCTION:
+                    raise AudioCppUnavailableError(_missing_instructions_message() + last, failure)
                 raise AudioCppUnavailableError(
                     "The audio runtime exited before becoming ready; the model file may be "
                     "incomplete or unsupported by this build." + last,
@@ -752,13 +895,36 @@ class AudioCppServer:
         method: str,
         path: str,
         *,
+        cancel_event: Optional[threading.Event] = None,
+        sink: Optional[BinaryIO] = None,
+        **kwargs,
+    ) -> tuple[int, str, bytes]:
+        """A sink takes 2xx bodies (returned as b''); separation answers run to hundreds of MB."""
+        kwargs.update(cancel_event = cancel_event, sink = sink)
+        try:
+            answer = self._request_once(method, path, **kwargs)
+            if answer[0] < 400 or not self._slim_failed(_error_detail(answer[2])):
+                return answer
+        except AudioCppUnavailableError as exc:
+            if not self._slim_failed(failure = failure_of(exc)):
+                raise
+        if sink is not None:
+            sink.seek(0)
+            sink.truncate()
+        self._move_to_full_package(cancel_event)
+        return self._request_once(method, path, **kwargs)
+
+    def _request_once(
+        self,
+        method: str,
+        path: str,
+        *,
         body: bytes = b"",
         content_type: str = "application/json",
         timeout: float = 3600.0,
         cancel_event: Optional[threading.Event] = None,
         sink: Optional[BinaryIO] = None,
     ) -> tuple[int, str, bytes]:
-        """A sink takes 2xx bodies (returned as b''); separation answers run to hundreds of MB."""
         if cancel_event is not None and cancel_event.is_set():
             raise AudioCppRequestCancelledError("Request cancelled.")
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout = timeout)
@@ -818,7 +984,9 @@ class AudioCppServer:
                 raise AudioCppUnavailableError(
                     "The audio runtime stopped while serving the request."
                     + (f" Last output: {sanitize_runtime_tail(tail)}" if tail else ""),
-                    classify_audio_cpp_failure(tail, backend = self.backend, model = self.model),
+                    classify_audio_cpp_failure(
+                        tail, backend = self.backend, model = self.model, serving = True
+                    ),
                 ) from exc
             raise AudioCppUnavailableError(f"The audio runtime did not answer: {exc}") from exc
         finally:
@@ -843,6 +1011,10 @@ class AudioCppServer:
         return ctype
 
     def stop(self) -> None:
+        self._stopped = True
+        self._stop_process()
+
+    def _stop_process(self) -> None:
         process = self.process
         if process.poll() is None:
             process.terminate()

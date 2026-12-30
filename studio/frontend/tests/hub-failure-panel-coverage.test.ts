@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { readText } from "./helpers/kit.ts";
 
-// Checked against the type so a new failure kind fails here.
+// Read from the type so new failure kinds fail here.
 
 const NOT_RENDERED = new Set(["aborted"]);
 

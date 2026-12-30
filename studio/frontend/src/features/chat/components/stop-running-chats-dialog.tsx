@@ -30,8 +30,6 @@ export function StopRunningChatsDialog() {
       ? "chat"
       : "chats";
   const sharer = hasNonChat ? "request" : "conversation";
-  // Ejecting leaves no model loaded. Saying it "reloads the model" and offering "Stop and reload"
-  // promised the opposite of what confirming does, for the destructive one.
   const unloads = effect !== "reload";
   // Model-neutral: a cached standard-backend unload also stops the active model's chats.
   const lead =

@@ -42,6 +42,7 @@ import { useEmbeddingPinsStore } from "../stores/embedding-pins-store";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 import { EmbeddingModelPicker } from "./embedding-model-picker";
 import { ReembedDocumentsRow } from "./reembed-documents-row";
+import { RerankerRow } from "./reranker-row";
 import { SettingsRow } from "./settings-row";
 import { SettingsSection } from "./settings-section";
 
@@ -399,7 +400,7 @@ export function DocumentsRagSection(): ReactElement {
         label={t("settings.general.rag.embeddingModel")}
         hint={`${t("settings.general.rag.embeddingModelDescription", {
           defaultModel: embeddingModel?.defaultEmbeddingModel ?? "",
-        })} ${t("settings.general.rag.reindexWarning")}`}
+        })} ${t("settings.general.rag.reindexWarning")} ${t("settings.general.rag.largeCollections")}`}
         description={
           <span className="flex flex-col gap-1">
             <span>{t("settings.general.rag.embeddingModelShort")}</span>
@@ -514,6 +515,7 @@ export function DocumentsRagSection(): ReactElement {
           </SelectContent>
         </Select>
       </SettingsRow>
+      <RerankerRow />
     </SettingsSection>
   );
 }

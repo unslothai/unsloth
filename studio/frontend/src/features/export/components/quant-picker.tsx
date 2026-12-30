@@ -1,14 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
+import { FieldHint } from "@/components/field-hint";
 import { cn } from "@/lib/utils";
 import {
-  InformationCircleIcon,
   LayersIcon,
   CheckmarkCircle02Icon,
 } from "@hugeicons/core-free-icons";
@@ -45,28 +40,11 @@ export function QuantPicker({
         <span className="text-xs font-medium text-muted-foreground">
           Quantization Levels
         </span>
-        <Tooltip disableHoverableContent={false}>
-          <TooltipTrigger asChild={true}>
-            <button
-              type="button"
-              className="text-foreground/70 hover:text-foreground"
-            >
-              <HugeiconsIcon icon={InformationCircleIcon} className="size-3" />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent className="max-w-xs">
-            Lower quantization (Q2, Q3) = smaller files but reduced quality.
-            Q4–Q5 is a good balance.{" "}
-            <a
-              href="https://unsloth.ai/docs/basics/inference-and-deployment/saving-to-gguf"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-primary underline"
-            >
-              Read more
-            </a>
-          </TooltipContent>
-        </Tooltip>
+        <FieldHint
+          text="Lower quantization (Q2, Q3) = smaller files but reduced quality. Q4–Q5 is a good balance."
+          label="Quantization Levels"
+          docsHref="https://unsloth.ai/docs/basics/inference-and-deployment/saving-to-gguf"
+        />
         <span className="text-ui-11 text-muted-foreground/70">
           — select one or more
         </span>

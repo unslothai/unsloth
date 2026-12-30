@@ -87,7 +87,9 @@ def wanted(
         weights = (getattr(plan, "estimates", None) or {}).get("model_dense_mib")
         if weights is None:
             return False
-        free, _total = torch.cuda.mem_get_info(torch.device(device))
+        from .diffusion_memory import cuda_mem_get_info
+
+        free, _total = cuda_mem_get_info(torch.device(device))
         # Blocks this process already holds idle serve the load too.
         idle = torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
         if int(weights) + _LOAD_RESERVE_MIB <= (int(free) + max(0, int(idle))) >> 20:

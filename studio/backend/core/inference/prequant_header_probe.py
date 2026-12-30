@@ -9,6 +9,8 @@ import threading
 import time
 from typing import Any, Callable, Optional
 
+from .hub_reachability import only_looks
+
 MAX_PROBE_BYTES = 64 * 1024 * 1024
 TIMEOUT_SECONDS = 20.0
 
@@ -24,7 +26,7 @@ MAX_JSON_STRUCTURE = 1_000_000
 
 
 def _json_within(raw: Any) -> bool:
-    """Whether raw is small enough for json.loads; counted on raw text, so nested JSON strings are counted too."""
+    """Whether raw is small enough for json.loads; counted on raw text, so nested JSON strings count too."""
     if isinstance(raw, str):
         raw = raw.encode("utf-8", "surrogatepass")
     if len(raw) > MAX_SAFETENSORS_HEADER_BYTES:
@@ -104,7 +106,6 @@ def read_local_checkpoint_header(path: str) -> Optional[dict]:
 
 
 def _hub_range_reader(url: str, headers: dict, deadline: float) -> ReadRange:
-    """Anything but a 206 of exactly the asked length raises."""
     from huggingface_hub.utils import get_session
 
     from .diffusion_compat import _interrupt_read, _iter_body, _ranged_stream
@@ -192,6 +193,7 @@ def read_hub_checkpoint_header(
     except Exception:  # noqa: BLE001
         return None, None
     deadline = time.monotonic() + timeout_seconds
+    looks = only_looks.set(True)
     try:
         meta = get_hf_file_metadata(
             hf_hub_url(repo_id, filename, revision = revision),
@@ -200,6 +202,8 @@ def read_hub_checkpoint_header(
         )
     except Exception as exc:  # noqa: BLE001
         return None, (False if _is_not_found(exc) else None)
+    finally:
+        only_looks.reset(looks)
     size = getattr(meta, "size", None)
     if not size:
         return None, True

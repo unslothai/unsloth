@@ -124,6 +124,6 @@ def test_the_real_sizes_on_an_rx_9060_xt(monkeypatch, backends, tokens, heads, c
     monkeypatch.setattr(da, "_rocm_gfx_arch", lambda target: "gfx1200")
     assert da.install_rocm_contiguous_kv(TARGET) is True
     da._ROCM_CONTIGUOUS_KV_BYTES[None] = da._ROCM_CONTIGUOUS_KV_BYTES[0]
-    # Layout: (batch, tokens, heads, dim).
+    # (batch, tokens, heads, dim).
     k = torch.empty(1, tokens, heads, 128, dtype = torch.bfloat16, device = "meta")
     assert da._rocm_contiguous_kv_wanted(k, k) is copied

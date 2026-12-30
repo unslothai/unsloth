@@ -4,11 +4,8 @@
 
 """Install a CUDA toolkit subset from NVIDIA's redistributable archives, every byte hash-checked.
 
-Windows ARM64 has no CUDA before 13.4, and its network installer's subpackage names are not the
-x64 ones. The redist archives are what NVIDIA itself lists per platform, each with a sha256 in a
-release manifest. The manifest's own sha256 is pinned by the caller, so the chain is: pinned
-manifest -> per-archive sha256 -> extracted tree. Each archive unpacks to one top-level directory
-holding bin/ include/ lib/ (and nvvm/); those are merged into DEST.
+For Windows ARM64. The caller pins the manifest's sha256, the manifest holds one per archive. The
+bin/ include/ lib/ (and nvvm/) of each archive are merged into DEST.
 
 Usage: prebuilt_wheels_cuda_redist.py MANIFEST_URL MANIFEST_SHA256 PLATFORM DEST COMPONENT...
 """

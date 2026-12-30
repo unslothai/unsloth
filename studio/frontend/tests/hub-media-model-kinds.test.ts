@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { hubRepoIsGguf } from "../src/features/hub/lib/model-identifiers.ts";
+import { readSrc } from "./helpers/kit.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
+
+test("a gguf tag on a full diffusers model does not make it a GGUF repo", () => {
+  const bnb = {
+    name: "unsloth/Qwen-Image-2512-unsloth-bnb-4bit",
+    library_name: "diffusers",
+    tags: ["diffusers", "safetensors", "gguf", "diffusers:QwenImagePipeline"],
+  };
+  assert.equal(hubRepoIsGguf(bnb), false);
+  assert.equal(hubRepoIsGguf({ name: "unsloth/Z-Image-GGUF", tags: ["diffusers:ZImagePipeline"] }), true);
+  assert.equal(hubRepoIsGguf({ name: "someone/quants", tags: ["gguf"] }), true);
+  for (const file of ["lib/view-models.ts", "hooks/use-hub-model-search.ts"])
+    assert.match(readSrc(`features/hub/${file}`), /const isGguf = hubRepoIsGguf\(/);
+});
+
+test("the memory line for chat models stays off picture, video and speech models", () => {
+  assert.match(
+    readSrc("features/hub/catalog/model-inspector.tsx"),
+    /vramInfo=\{runsOnMediaRuntime \? null : vramInfo\}/,
+  );
+});
+
+type Hook = { request: (fallback: () => void) => Promise<void>; hostNote: string | null; plan: unknown };
+
+async function askFor(reason: string) {
+  const states: unknown[] = [];
+  const effects: (() => void)[] = [];
+  const toasts: string[] = [];
+  let slot = 0;
+  let callback = 0;
+  const callbacks: unknown[] = [];
+  const { useRequiredAssetsDownload } = loadWithStubs<{ useRequiredAssetsDownload: (props: object) => Hook }>(
+    new URL("../src/features/hub/catalog/use-required-assets-download.tsx", import.meta.url),
+    {
+      "react/jsx-runtime": { jsx: () => null, jsxs: () => null },
+      react: {
+        useCallback: (fn: unknown) => {
+          const i = callback++;
+          callbacks[i] ??= fn;
+          return callbacks[i];
+        },
+        useEffect: (run: () => void) => effects.push(run),
+        useRef: (current: unknown) => ({ current }),
+        useState: (init: unknown) => {
+          const i = slot++;
+          if (!(i in states)) states[i] = init;
+          return [states[i], (value: unknown) => { states[i] = value; }];
+        },
+      },
+      "@/features/audio/api": {},
+      "@/lib/diffusion-route-pick": { diffusionFileKind: () => undefined },
+      "@/lib/toast": { toast: { error: (text: string) => toasts.push(text) } },
+      "../stores/inventory-events": { useInventoryVersion: () => 0 },
+      "../stores/hf-token-store": { useHfTokenStore: () => null },
+      "../lib/media-download-plan": { inFlightMediaDownloadPlan: () => Promise.reject(new Error(reason)) },
+      "../download-manager/required-assets": {},
+      "../download-manager/required-assets-dialog": {},
+      "../download-manager/use-hub-download-queue": {},
+      "../../images/lib/engine-choice": {},
+      "@/features/media-catalog": { useDownloadOffers: () => () => null },
+      "@/hooks/use-host-class": { useMediaHost: () => ({ mediaOffers: null }) },
+      "@/lib/diffusion-pipeline-load-target": {},
+      "@/lib/media-offers": { offersOf: () => null },
+    },
+  );
+  const Render = () => {
+    slot = 0;
+    callback = 0;
+    return useRequiredAssetsDownload({ repoId: "org/model", runtime: "images" });
+  };
+  const first = Render();
+  Object.assign(globalThis, { window: { setTimeout: (run: () => void) => run(), clearTimeout: () => undefined } });
+  effects[0]();
+  await new Promise((done) => setImmediate(done));
+  let whole = 0;
+  await first.request(() => whole++);
+  const { hostNote, plan } = Render();
+  return { hostNote, plan, whole, toasts };
+}
+
+test("a model Studio has no pipeline for says so, and Download takes its files", async () => {
+  for (const reason of [
+    "'unsloth/ERNIE-Image-Turbo-GGUF' is not a supported diffusion image model.",
+    "'unsloth/Wan2.2-I2V-A14B-FP8' is not a supported text-to-video model.",
+  ]) {
+    const seen = await askFor(reason);
+    assert.match(seen.hostNote ?? "", /cannot run this model yet/);
+    assert.deepEqual([seen.whole, seen.toasts], [1, []]);
+    assert.deepEqual(seen.plan, { entries: [], total_bytes: 0, required_bytes: 0 });
+  }
+});
+
+test("any other refusal is still shown and downloads nothing", async () => {
+  const seen = await askFor("Hugging Face cannot be reached");
+  assert.equal(seen.hostNote, null);
+  assert.deepEqual([seen.whole, seen.toasts], [0, ["Could not check required files"]]);
+  assert.equal(seen.plan, null);
+});
+
+test("the search of the Video list finds the Wan 2.2 5B GGUF by its name", () => {
+  const pickers = readSrc("features/model-picker/components/model-selector/pickers.tsx");
+  const search = pickers.slice(pickers.indexOf("const searchIdsFrom = "), pickers.indexOf("const hfIds = "));
+  assert.match(search, /curatedOfferable\(id\) \|\| Boolean\(catalog && groupForRepoId\(id, catalog\)\?\.torchFreeOnly\)/);
+});
+
+test("a repository the Hub counts no downloads for shows no number", () => {
+  const inspector = readSrc("features/hub/catalog/model-inspector.tsx");
+  assert.match(inspector, /\{model\.downloads !== 0 && \(\s*<StatRow\s*label="Downloads"/);
+  for (const file of ["model-card.tsx", "models-catalog-rows.tsx"]) {
+    assert.match(readSrc(`features/hub/catalog/${file}`), /\{row\.result\.downloads > 0 && \(\s*<StatChip\s*icon=\{Download01Icon\}/, file);
+  }
+  const table = readSrc("features/hub/catalog/models-table.tsx");
+  assert.equal(table.match(/hidden=\{(?:row\.result\.statsUnknown \|\| )?!row\.result\.downloads\}>\s*<HugeiconsIcon\s*icon=\{Download01Icon\}/g)?.length, 2);
+});

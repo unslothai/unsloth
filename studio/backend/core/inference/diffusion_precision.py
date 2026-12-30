@@ -11,12 +11,13 @@ from .diffusion_auto_policy import (
     RESOLVED_UNSUPPORTED,
 )
 
-# Stdlib-only: torch, diffusers and torchao stay lazily imported.
+# torch, diffusers and torchao stay lazily imported.
 from functools import lru_cache
 
 from core._torchao_stub import is_stubbed, torch_is_rocm
 
 from .diffusion_nvfp4_flag import nvfp4_blocked, nvfp4_disabled_message
+from .diffusion_load_stop import raise_if_load_stopped
 from .family_profile import profile_table as _profile_table
 from .diffusion_compiling import is_compiling as _thread_compiling
 
@@ -29,7 +30,7 @@ _TE_TORCHAO_MODES = frozenset({TE_QUANT_INT8, TE_QUANT_FP8_DYNAMIC, TE_QUANT_NVF
 
 _TEXT_ENCODER_ATTRS = ("text_encoder", "text_encoder_2", "text_encoder_3")
 
-# int8 TE needs some decoder blocks kept bf16; families without a schedule here fall back to fp8.
+# int8 needs some decoder blocks kept bf16; unlisted families fall back to fp8.
 _TE_INT8_SKIP: dict[str, tuple[int, int]] = _profile_table("te_int8_skip")
 
 
@@ -58,8 +59,6 @@ def te_quant_is_auto(value: Optional[str]) -> bool:
 
 
 class AutoTeQuant(str):
-    """Equals the plain string; the type marks it as automatic."""
-
     __slots__ = ()
 
 
@@ -76,12 +75,12 @@ def te_quant_picked_automatically(mode: Any) -> bool:
 def resolve_te_quant_request(
     value: Optional[str], auto_scheme: Optional[str]
 ) -> tuple[Optional[str], bool]:
-    """The bool marks an automatic pick, whose miss falls back to dense instead of refusing."""
+    """The bool marks an automatic pick: a miss falls back to dense instead of refusing."""
     if not te_quant_is_auto(value):
         return normalize_te_quant(value), False
     if auto_scheme is None or nvfp4_blocked(auto_scheme):
         return None, False
-    # A typo in the family field would otherwise reach quantize_text_encoders as an unknown mode.
+    # Otherwise a family field typo would reach quantize_text_encoders as an unknown mode.
     scheme = normalize_te_quant(auto_scheme)
     return (AutoTeQuant(scheme) if scheme is not None else None), True
 
@@ -156,6 +155,10 @@ def effective_te_quant(mode: Optional[str], family: Optional[str]) -> Optional[s
     return normalized
 
 
+def int8_te_becomes_fp8(family: Optional[str]) -> bool:
+    return _TE_INT8_SKIP.get((family or "").lower()) is None and not _family_hosts_te_int8(family)
+
+
 def preflight_te_quant(
     mode: Optional[str],
     fam: Any,
@@ -165,7 +168,7 @@ def preflight_te_quant(
     supplied: Any = (),
     local_files_only: Optional[bool] = None,
 ) -> Optional[str]:
-    """For explicit requests: the mode a pre-load gate must check; None if the hosted int8 file loads without torchao."""
+    """Mode to gate an explicit request on; None if the hosted int8 file loads without torchao."""
     normalized = normalize_te_quant(mode)
     family = getattr(fam, "name", None)
     if normalized != TE_QUANT_INT8:
@@ -218,6 +221,8 @@ def te_quant_needs_resident_weights(mode: Optional[str]) -> bool:
 def torchao_quantize_importable() -> bool:
     """Rejects the Windows ROCm stub, whose quantize_ is a no-op."""
     try:
+        from utils.torch_warmup import gate_torchao_import
+        gate_torchao_import()
         from torchao.quantization import quantize_  # noqa: F401
     except Exception:  # noqa: BLE001 -- absent, broken build, missing native symbol
         return False
@@ -242,20 +247,38 @@ def te_quant_unsupported_reason(mode: str) -> str:
 @lru_cache(maxsize = 1)
 def nvfp4_weight_only_importable() -> bool:
     try:
+        from utils.torch_warmup import gate_torchao_import
+
+        gate_torchao_import()
         from torchao.prototype.mx_formats import NVFP4WeightOnlyConfig
         from .diffusion_transformer_quant import _quiet_config
+
         _quiet_config(NVFP4WeightOnlyConfig)
     except Exception:  # noqa: BLE001
         return False
     return True
 
 
-def te_quant_supported(target: Any, mode: str) -> bool:
+def _torchao_missing(needed: Any, probe: bool) -> bool:
+    """Without ``probe`` nothing is imported: an install found broken earlier, or none at all, counts as missing."""
+    if probe or getattr(needed, "cache_info", lambda: (1,))()[-1]:
+        return not needed()
+    import importlib.util
+
+    return importlib.util.find_spec("torchao") is None
+
+
+def te_quant_supported(
+    target: Any,
+    mode: str,
+    *,
+    probe: bool = True,
+) -> bool:
     if getattr(target, "device", None) != "cuda":
         return False
     if nvfp4_blocked(mode):
         return False
-    # Torchao modes fail on the stub or ROCm (its capability numbers aren't CUDA SM); plain fp8 is only a dtype cast.
+    # Torchao modes fail on the stub or ROCm, whose capability numbers are not CUDA SM.
     if mode in _TE_TORCHAO_MODES and (is_stubbed("torchao") or torch_is_rocm()):
         return False
     try:
@@ -265,6 +288,8 @@ def te_quant_supported(target: Any, mode: str) -> bool:
             return False
         if mode == TE_QUANT_FP8:
             return hasattr(torch, "float8_e4m3fn")
+        if not probe and _torchao_missing(torchao_quantize_importable, probe):
+            return False
         if mode == TE_QUANT_FP8_DYNAMIC:
             # fp8 GEMM needs Ada sm_89+.
             return hasattr(torch, "float8_e4m3fn") and torch.cuda.get_device_capability() >= (8, 9)
@@ -272,7 +297,9 @@ def te_quant_supported(target: Any, mode: str) -> bool:
             return torch.cuda.get_device_capability()[0] >= 8  # int8 cores: Ampere sm_80+
         if mode == TE_QUANT_NVFP4:
             # Weight-only: dequantised to bf16 for a plain gemm, so no FP4 cores are needed.
-            return hasattr(torch, "float8_e4m3fn") and nvfp4_weight_only_importable()
+            return hasattr(torch, "float8_e4m3fn") and not _torchao_missing(
+                nvfp4_weight_only_importable, probe
+            )
     except Exception:
         return False
     return False
@@ -381,7 +408,7 @@ def _quantize_text_encoders(
     if picked_automatically and not any(
         _hosted_te_scheme(getattr(pipe, a)) == mode for a in present
     ):
-        # Auto uses only the hosted file: a runtime cast would still peak at dense bf16.
+        # Auto uses only the hosted file: a runtime cast would peak at dense bf16.
         label = "int8 ConvRot" if mode == TE_QUANT_INT8 else mode
         why = "is not available (not published yet, offline, or refused, see the server log)"
         if mode == TE_QUANT_INT8 and _family_hosts_te_int8(family):
@@ -487,6 +514,7 @@ def _quantize_text_encoders(
             caster(encoder, target)
             cast.append(attr)
         except Exception as exc:  # noqa: BLE001 - leave this encoder dense
+            raise_if_load_stopped()
             failed.append(attr)
             _warn(logger, f"{mode}:{attr}", exc)
     if not cast:
@@ -536,7 +564,7 @@ def _family_hosts_te_int8(family: Optional[str]) -> bool:
 
 
 def _te_exclude_tokens(encoder: Any) -> tuple[str, ...]:
-    """Module name tokens kept bf16, including the encoder's fp32-kept ones (T5 wo explodes in low precision)."""
+    """Name tokens kept bf16, including the encoder's fp32-kept ones (T5 wo explodes in low precision)."""
     tokens = ["visual", "vision_tower", "lm_head"]
     tokens += [str(m).lower() for m in (getattr(encoder, "_keep_in_fp32_modules", None) or ())]
     return tuple(dict.fromkeys(tokens))
@@ -596,7 +624,6 @@ def _weight_has_zero_output_row(module: Any) -> bool:
 
 
 def _cast_fp8_dynamic(encoder: Any, target: Any) -> None:
-    # Unlike layerwise fp8, the matmul itself runs in fp8 (torch._scaled_mm).
     from torchao.quantization import quantize_
     from .diffusion_transformer_quant import (
         TQ_FP8,
@@ -622,16 +649,23 @@ def _cast_fp8(encoder: Any, target: Any) -> None:
     from diffusers.hooks import apply_layerwise_casting
     from diffusers.hooks.layerwise_casting import DEFAULT_SKIP_MODULES_PATTERN
 
-    # Check the marker too: a pre-cast encoder already has hooks, and re-registering one raises.
+    # Check the marker too: a pre-cast encoder has hooks, and re-registering one raises.
     if getattr(encoder, "_unsloth_te_cast_complete", False) and _has_layerwise_hooks(encoder):
         return
+
+    class _AskPerLayer(tuple):
+        """diffusers reads patterns once per module: the only place to stop its walk."""
+
+        def __iter__(self):
+            raise_if_load_stopped()
+            return super().__iter__()
 
     skip = tuple(DEFAULT_SKIP_MODULES_PATTERN)
 
     # T5's gated FF casts activations to the wo weight dtype, racing the upcast hook.
     skip += tuple(re.escape(m) for m in (getattr(encoder, "_keep_in_fp32_modules", None) or ()))
 
-    # Casting an lm_head tied to embed_tokens drags the embedding to fp8 and the first RMSNorm crashes.
+    # Casting an lm_head tied to embed_tokens drags the embedding to fp8, crashing the first RMSNorm.
     get_out, get_in = (
         getattr(encoder, "get_output_embeddings", None),
         getattr(encoder, "get_input_embeddings", None),
@@ -647,20 +681,20 @@ def _cast_fp8(encoder: Any, target: Any) -> None:
         if tied_name:
             skip += (rf"^{re.escape(tied_name)}$",)
 
-    # Gated-delta layers read conv1d.weight without calling the module, so the upcast hook would not run.
+    # Gated-delta layers read conv1d.weight without calling the module, so no upcast hook runs.
     skip += (r"(^|\.)linear_attn\.conv1d$",)
 
     apply_layerwise_casting(
         encoder,
         storage_dtype = torch.float8_e4m3fn,
         compute_dtype = target.dtype,
-        skip_modules_pattern = skip,
+        skip_modules_pattern = _AskPerLayer(skip),
         # fp8 embeddings would put every prompt token on the coarse grid.
         skip_modules_classes = (torch.nn.Embedding,),
     )
     _install_storage_restore(encoder)
 
-    # randn_tensor cannot take fp8 from Module.dtype; a __class__ swap would break output recording.
+    # randn_tensor cannot take fp8 from Module.dtype; a __class__ swap breaks output recording.
     compute_dtype = getattr(target, "dtype", None)
     try:
         if compute_dtype is not None:
@@ -706,12 +740,12 @@ def _slot_version(value: Any) -> Any:
 
 
 def _restoring_hooks(hook: Any, stock_pre: Any, stock_post: Any) -> tuple:
-    """Restores kept fp8 tensors after forward; replaced or in-place-modified slots and traced forwards are downcast."""
+    """Restores kept fp8 tensors after forward; replaced or modified slots and traced forwards are downcast."""
     import torch
 
     kept: dict = {}
 
-    # Traced forwards inline diffusers' stock body: calling stock_pre would break the graph.
+    # Traced forwards inline diffusers' stock body: calling stock_pre breaks the graph.
     def pre_forward(module: Any, *args: Any, **kwargs: Any) -> Any:
         if _is_compiling():
             module.to(dtype = hook.compute_dtype, non_blocking = hook.non_blocking)
@@ -725,7 +759,7 @@ def _restoring_hooks(hook: Any, stock_pre: Any, stock_post: Any) -> tuple:
             for table, name, value in _floating_slots(module)
             if value.dtype == hook.storage_dtype
         ]
-        # Outside inference_mode so the compute copies keep a version counter for the in-place check.
+        # Outside inference_mode so compute copies keep a version counter for the in-place check.
         with torch.inference_mode(False), torch.no_grad():
             result = stock_pre(module, *args, **kwargs)
         entries = []
@@ -776,7 +810,7 @@ def _install_storage_restore(encoder: Any) -> int:
         return 0
     import torch
 
-    # The traced path inlines these bodies; any other hook body keeps the stock hooks.
+    # The traced path inlines these bodies; any other keeps the stock hooks.
     if LayerwiseCastingHook.pre_forward.__code__.co_names != (
         "to",
         "compute_dtype",

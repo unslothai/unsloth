@@ -7,7 +7,6 @@ import math
 import re
 from pathlib import Path, PureWindowsPath
 from pydantic import (
-    BaseModel,
     ConfigDict,
     Field,
     field_validator,
@@ -23,6 +22,7 @@ from utils.hf_dataset_options import (
     valid_hf_dataset_split_name,
     valid_hf_dataset_split_instruction,
 )
+from utils.lazy_model import BaseModel
 from utils.training_runs import normalize_project_name
 
 
@@ -237,7 +237,7 @@ class GRPOSettings(BaseModel):
         max_length = 256,
         description = "Dataset column holding the reference answer for exact_match / numeric_match. Unset picks "
         "answer / solution / final_answer / target / output / label, then ground_truth, also inside reward_model, "
-        "then completion next to prompt",
+        "or inside reward_spec for rule-based rewards, then completion next to prompt",
     )
     system_prompt: Optional[str] = Field(
         None, max_length = 8000, description = "System message put before every prompt"
@@ -1393,6 +1393,8 @@ class ParallelPlanRequest(BaseModel):
     model_local_path: Optional[str] = None
     gguf_variant: Optional[str] = Field(None, max_length = 512)
     training_type: Literal["LoRA/QLoRA", "Full Finetuning", "Continued Pretraining"] = "LoRA/QLoRA"
+    rl_method: Optional[Literal["grpo", "dpo", "orpo", "kto"]] = None
+    use_vllm: bool = Field(False, description = "The GRPO run generates with vLLM (grpo.use_vllm)")
     load_in_4bit: bool = TrainingStartRequest.model_fields["load_in_4bit"].default
     batch_size: int = Field(TrainingStartRequest.model_fields["batch_size"].default, ge = 1)
     max_seq_length: int = Field(TrainingStartRequest.model_fields["max_seq_length"].default, ge = 1)
@@ -1408,12 +1410,23 @@ class ParallelPlanRequest(BaseModel):
     ] = "auto"
     parallel_spec: Optional[str] = Field(None, max_length = 200)
     offload_layers: Optional[Union[int, str]] = None
+    offload_vram_gb: Optional[float] = None
+    offload_vram_gb_per_device: Optional[List[Optional[float]]] = None
     packing: bool = TrainingStartRequest.model_fields["packing"].default
     is_dataset_image: bool = False
     is_dataset_audio: bool = False
     is_embedding: bool = False
     is_decision: bool = False
     drafter: Optional[DrafterTrainingConfig] = None
+
+    @model_validator(mode = "before")
+    @classmethod
+    def _rl_training_type(cls, data: Any) -> Any:
+        data = TrainingStartRequest._grpo_training_type(data)
+        grpo = data.get("grpo") if isinstance(data, dict) else None
+        if isinstance(grpo, dict) and "use_vllm" in grpo:
+            data = {**data, "use_vllm": grpo["use_vllm"]}
+        return data
 
 
 class TrainingJobResponse(BaseModel):

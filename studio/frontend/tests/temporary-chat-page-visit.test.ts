@@ -7,7 +7,7 @@ import test from "node:test";
 
 import { readSrc } from "./helpers/kit.ts";
 
-type Search = { thread?: string; compare?: string; new?: string; project?: string; live?: true };
+type Search = { q?: string; thread?: string; compare?: string; new?: string; project?: string; live?: true };
 
 const page = readSrc("features/chat/chat-page.tsx");
 const between = (from: string, to: string, source = page) => {
@@ -196,6 +196,20 @@ test("a new chat opened from a temporary one is ordinary, also while the last id
   assert.equal(chat.read(), false);
 });
 
+test("a question from a link stays in a temporary chat, and Back finds the chat it was opened from", () => {
+  for (const temporary of [true, false]) {
+    const chat = openChat({ new: "n" }, []);
+    chat.set(temporary);
+    chat.render();
+    chat.show(null, { q: "question" });
+    assert.equal(chat.read(), temporary);
+    chat.show(null, { new: "query-1" });
+    assert.equal(chat.read(), temporary);
+    chat.show(null, { new: "n" });
+    assert.equal(chat.read(), temporary);
+  }
+});
+
 test("a chat Studio opens as temporary gets an address to come back to, and a saved chat keeps its own", () => {
   assert.ok(openChat({}, [], true).address().new);
   assert.equal(openChat({}, []).address().new, undefined);
@@ -221,6 +235,8 @@ function chatThreads() {
     activeThreadId: null,
     contextUsage: null,
     draftMemoryOff: [],
+    draftEpoch: 0,
+    giveUpDraft: () => void (store.draftEpoch += 1),
     setActiveThreadId() {},
     resetDraftChatSettings() {},
     adoptDefaultThreadRun() {},
@@ -242,7 +258,8 @@ function chatThreads() {
       },
     }),
   };
-  const aui = { threads: () => threads, composer: () => ({ clearAttachments: async () => {} }) };
+  const threadListItem = () => ({ getState: () => ({ remoteId: sent.has(main) ? main : undefined }) });
+  const aui = { threads: () => threads, threadListItem, composer: () => ({ clearAttachments: async () => {} }) };
   let deps: unknown[][] = [];
   let effect = 0;
   let stops = 0;
@@ -265,6 +282,13 @@ function chatThreads() {
     },
     isChatThreadDeleted: () => false,
     takeCarriedDraft: () => false,
+    isCarriedDraftChat: () => false,
+    awaitsTemporaryCharacterChat: () => false,
+    takeServerForNewChat: () => null,
+    isQueryDraftId: () => false,
+    composerDraftKey: String,
+    NEW_CHAT_DRAFT_ID: "new",
+    keepDraftFiles: async () => {},
     openTemporaryCharacterChat: async () => {},
     refreshContextUsage: async () => {},
     readThreadCreationClaim: () => undefined,
@@ -277,7 +301,7 @@ function chatThreads() {
   )(...Object.values(scope));
   const newThreadSwitchStateRef = {
     current: {
-      activeNonce: null, hasSwitched: false, attempt: 0, draftAttempt: 0,
+      activeNonce: null, hasSwitched: false, attempt: 0, draftAttempt: 0, plainDraft: null,
       pendingSavedThreadIds: [], nonceThread: null, landedAttempt: 0,
     },
   };

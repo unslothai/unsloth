@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Stand-ins for SciPy, scikit-learn and Numba where they are not installed, for _USERS only. Unsloth Studio installs
-them only when something needs more. Stdlib only: Studio loads this by path."""
+"""SciPy/scikit-learn/Numba stand-ins for _USERS where missing; stdlib only, as Studio loads this by path."""
 
 import builtins
 import copy

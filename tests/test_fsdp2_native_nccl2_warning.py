@@ -59,7 +59,7 @@ def test_warns_once_for_nccl2_on_a_small_gpu(gpus, capsys):
 
 
 def test_env_redirect_is_detected_from_the_backend_object(gpus, capsys):
-    # TORCH_DIST_USE_NCCL2=1 leaves get_backend() reporting "nccl".
+    # TORCH_DIST_USE_NCCL2=1: get_backend() still reports "nccl".
     native._warn_nccl2_memory(_dist(ProcessGroupNCCL2, name = "nccl"), DEV)
     assert "nccl2 backend" in capsys.readouterr().out
 
@@ -116,7 +116,7 @@ def test_no_warning_where_nccl2_is_the_default(gpus, capsys, monkeypatch, versio
         ("2.15.0", None, True),
         ("2.15.0", "1", True),
         ("2.15.0", "0", False),
-        # torch 2.16 OSS has no legacy ProcessGroupNCCL, so =0 cannot select it.
+        # torch 2.16 OSS lacks legacy ProcessGroupNCCL for =0 to select.
         ("2.16.0.dev20261126+cu132", None, True),
         ("2.16.0", "0", True),
     ],

@@ -42,6 +42,7 @@ import {
   remoteAccessPollDelay,
   remoteAccessSelfStopPoll,
   remoteAccessStopDisconnectsOrigin,
+  remoteAccessWaitMessage,
 } from "@/features/settings/api/remote-access-state";
 import { isTauri } from "@/lib/api-base";
 import { useT } from "@/i18n";
@@ -492,6 +493,7 @@ export function RemoteAccessSection({
         }
         destructive={true}
       />
+      <StatusMessage message={remoteAccessWaitMessage(status)} />
       <StatusMessage message={blockMessage} />
       <RemoteUrlPanel
         status={status}

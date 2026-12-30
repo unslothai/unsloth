@@ -34,7 +34,7 @@ def test_video_load_generate_and_status_reach_the_multi_gpu_layer(
     monkeypatch.setattr(
         V,
         "install_cfg_parallel",
-        lambda pipe, offload_policy = None, logger = None: calls.append("cfg"),
+        lambda pipe, offload_policy = None, logger = None, modality = None: calls.append(modality),
     )
     monkeypatch.setattr(V, "end_cfg_render", lambda pipe: calls.append(("end", pipe)))
     monkeypatch.setattr(V, "multigpu_placement_status", lambda pipe: report)
@@ -54,7 +54,7 @@ def test_video_load_generate_and_status_reach_the_multi_gpu_layer(
 
     backend = V.VideoBackend()
     status = _load_gguf(backend, tmp_path)
-    assert calls == ["refine", "cfg"]
+    assert calls == ["refine", "video"]
     assert sidecar_checked == ["ltx-2", "ltx-2"]
     assert status["multi_gpu"] == report
     assert backend._state.vram_split_cards == floors

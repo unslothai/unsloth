@@ -5,13 +5,13 @@ import { stringifyToolResult, stripAnsi } from "../../lib/strip-ansi";
 
 const TRUNCATION_FOOTER_MARKER = "\n\n... (truncated";
 
-// Marks what backend _truncate cut from the middle.
+// Backend _truncate's middle cut.
 const OMITTED_GAP = "\n... [output omitted] ...\n";
 
 const TIMEOUT_STATUS_TAIL = /\nExecution timed out after \d+ seconds\.$/;
 
-// Backend _defuse_sentinels indents these only in the result.
-const SENTINEL_LINE = /^(__FOLDER__:|__FILES__:|__IMAGES__:|__RAG_SOURCES__:)/gm;
+// Backend indents these only in result.
+const SENTINEL_LINE = /^(__TABLE__:|__FOLDER__:|__FILES__:|__IMAGES__:|__RAG_SOURCES__:)/gm;
 
 function defuseSentinels(text: string): string {
   return text.replace(SENTINEL_LINE, " $1");
@@ -46,10 +46,9 @@ export function preferFullToolOutput(rawFull: string, rawResult: string): string
     return status ? `${full.replace(/\s+$/, "")}\n\n${status.trimStart()}` : full;
   }
   const exitMatch = core.match(
-    /^(Exit code -?\d+:\n(?:(?:\[The program was killed|Stopped: this call )[^\n]*\n)*)([\s\S]*)$/,
+    /^((?:Exit code -?\d+|The [a-z ]+ \(exit code 1\)):\n(?:(?:\[The program was killed|Stopped: this call )[^\n]*\n)*)([\s\S]*)$/,
   );
   const [start, ...rest] = exitMatch?.[2].split(OMITTED_GAP) ?? [];
-  // The stream is capped, so the end of the output may be only in the result.
   if (exitMatch && full.startsWith(start) && rest.every((part) => full.includes(part))) {
     const hint = result.match(/\nHint:[\s\S]*$/)?.[0] ?? "";
     return `${exitMatch[1]}${full}${hint}`;
@@ -65,7 +64,7 @@ export function preferSanitizedFullToolOutput(
   full: string,
   result: string,
 ): string {
-  // Strip parts separately, or an open escape swallows the rest.
+  // Strip separately, or an open escape eats the rest.
   const status = result.match(TIMEOUT_STATUS_TAIL)?.[0] ?? "";
   const body = status ? result.slice(0, result.length - status.length) : result;
   const footer = body.lastIndexOf(TRUNCATION_FOOTER_MARKER);

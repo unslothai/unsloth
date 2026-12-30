@@ -32,7 +32,7 @@
     return style.display !== "none" && style.visibility !== "hidden";
   };
 
-  // The active route is keyed on `inert`, not the Tailwind `hidden` class.
+  // Key the active route on `inert`, not `hidden`.
   const routeContainer = () => {
     const inset = q('[data-slot="sidebar-inset"]');
     if (!inset) return null;
@@ -91,7 +91,7 @@
       return out;
     },
 
-    // A capture honouring the moved root returns a few dozen chars, else the whole page.
+    // Scoped captures return a few dozen chars, unscoped the whole page.
     probeScoping() {
       const dom = (window.__sb || {}).dom;
       const parity = (window.__sb || {}).parity;

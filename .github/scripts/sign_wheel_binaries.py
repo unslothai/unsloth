@@ -3,25 +3,15 @@
 
 """Authenticode-sign the native binaries inside a wheel and repack it.
 
-A .whl cannot itself be Authenticode signed: it is a zip, and Windows has no subject
-interface package for one. What CAN be signed are the PE images inside it -- the .pyd
-extension modules and the .dll files they link -- which is what Windows actually loads and
-what SmartScreen and an enterprise WDAC policy judge. So this unpacks the wheel, signs each
-PE we built, and packs it back under the same filename.
+A .whl is a zip and cannot be signed itself, so this signs each .pyd and .dll that we built and
+packs the wheel under the same filename. RECORD is regenerated, since signing changes the sha256
+and length of each member.
 
-RECORD is regenerated, because it has to be: signing appends a certificate table, so every
-signed member's sha256 and length change, and a wheel whose RECORD disagrees with its
-contents is one `pip check`, `uv pip install --strict` or reproducibility audit away from
-being called corrupt.
+Files that already carry a certificate are left alone: delvewheel vendors Microsoft's own
+redistributables (msvcp140.dll and friends) into pyarrow.
 
-Files that already carry a certificate are left alone. delvewheel vendors Microsoft's own
-redistributables (msvcp140.dll and friends) into pyarrow, already signed by Microsoft;
-re-signing those would replace their signature with ours and claim authorship of somebody
-else's binary.
-
-The signing itself is delegated, never reimplemented: --signer names the command, and CI
-passes studio/src-tauri/windows/sign-with-trusted-signing.ps1, the same helper the desktop
-release uses, so the endpoint, the identity and the Azure retry policy have one definition.
+--signer names the signing command. CI passes
+studio/src-tauri/windows/sign-with-trusted-signing.ps1, as the desktop release does.
 """
 
 from __future__ import annotations

@@ -141,6 +141,8 @@ def _peft(model):
     model = get_peft_model(model, LoraConfig(r = 4, lora_alpha = 8, target_modules = _PROJS))
     with torch.no_grad():
         for n, p in model.named_parameters():
+            if "lora_" in n and p.element_size() == 1:
+                p.data = p.data.float()
             if "lora_B" in n:
                 p.copy_(torch.randn_like(p) * 0.05)
     return model.train()

@@ -72,17 +72,40 @@ def _read_cores(psutil: Any) -> Optional[list[tuple[float, float]]]:
         return None
 
 
+def _linux_hardware_names(root: str, names: Any) -> list[str]:
+    if not sys.platform.startswith("linux"):
+        return list(names)
+    # The kernel writes "/" in a disk name as "!".
+    real = [n for n in names if os.path.exists(os.path.join(root, n.replace("/", "!"), "device"))]
+    return real or list(names)
+
+
 def _read_disk(psutil: Any) -> Optional[tuple[int, int]]:
     try:
-        counters = psutil.disk_io_counters()
+        if not sys.platform.startswith("linux"):
+            counters = psutil.disk_io_counters()
+            return None if counters is None else (counters.read_bytes, counters.write_bytes)
+        # psutil's total double-counts writes through LUKS, LVM and RAID layers.
+        disks = {
+            name: disk
+            for name, disk in (psutil.disk_io_counters(perdisk = True) or {}).items()
+            if os.path.exists(f"/sys/block/{name.replace('/', '!')}")
+        }
+        kept = [disks[name] for name in _linux_hardware_names("/sys/block", disks)]
     except Exception as e:
         logger.debug("Disk I/O counters unavailable: %s", e)
         return None
-    return None if counters is None else (counters.read_bytes, counters.write_bytes)
+    if not kept:
+        return None
+    return sum(disk.read_bytes for disk in kept), sum(disk.write_bytes for disk in kept)
 
 
 # lo (Linux), lo0 (macOS), "Loopback Pseudo-Interface 1" (Windows); not "Local Area Connection".
 _LOOPBACK = re.compile(r"^lo\d*$|loopback", re.IGNORECASE)
+_VIRTUAL_NIC = {
+    "darwin": re.compile(r"^(?:utun|ipsec|ppp|bridge|vmnet|feth|vmenet)\d+$"),
+    "win32": re.compile(r"^vEthernet \("),
+}
 
 
 def _read_network(psutil: Any) -> Optional[tuple[int, int]]:
@@ -94,10 +117,14 @@ def _read_network(psutil: Any) -> Optional[tuple[int, int]]:
         return None
     if not per_nic:
         return None
+    names = [name for name in per_nic if not _LOOPBACK.search(name)]
+    # The physical card already counts VPN and bridge traffic.
+    virtual = _VIRTUAL_NIC.get(sys.platform)
+    if virtual:
+        names = [name for name in names if not virtual.match(name)] or names
     received = sent = 0
-    for name, counters in per_nic.items():
-        if _LOOPBACK.search(name):
-            continue
+    for name in _linux_hardware_names("/sys/class/net", names):
+        counters = per_nic[name]
         received += counters.bytes_recv
         sent += counters.bytes_sent
     return received, sent
@@ -144,9 +171,9 @@ def _read_processes(psutil: Any) -> tuple[Optional[list[_Process]], Optional[flo
     return rows, started_at
 
 
-def _take_sample() -> _Sample:
+def read_counters(*, with_processes: bool = False) -> _Sample:
     import psutil
-    processes, started_at = _read_processes(psutil)
+    processes, started_at = _read_processes(psutil) if with_processes else (None, None)
     return _Sample(
         at = time.monotonic(),
         cores = _read_cores(psutil),
@@ -156,6 +183,10 @@ def _take_sample() -> _Sample:
         cpu_temperature_c = _cached_cpu_temperature(),
         started_at = started_at,
     )
+
+
+def _take_sample() -> _Sample:
+    return read_counters(with_processes = True)
 
 
 def _rate(now: Optional[int], before: Optional[int], seconds: float) -> Optional[float]:
@@ -176,6 +207,22 @@ def _core_percents(
         share = (busy - busy_before) / span * 100 if span > 0 else 0.0
         percents.append(round(max(0.0, min(100.0, share)), 1))
     return percents
+
+
+def _lscpu_name() -> str:
+    """ARM's /proc/cpuinfo has part numbers only."""
+    result = subprocess.run(
+        ["lscpu"],
+        capture_output = True,
+        text = True,
+        encoding = "utf-8",
+        errors = "replace",
+        timeout = 2,
+        env = {**os.environ, "LC_ALL": "C"},
+    )
+    rows = [line.partition(":") for line in result.stdout.splitlines()]
+    names = [value.strip() for key, _, value in rows if key.strip() == "Model name"]
+    return " + ".join(dict.fromkeys(name for name in names if name not in ("", "-")))
 
 
 @functools.cache
@@ -204,6 +251,7 @@ def cpu_name() -> Optional[str]:
                     if line.lower().startswith("model name"):
                         name = line.split(":", 1)[1].strip()
                         break
+            name = name or _lscpu_name()
     except Exception as e:
         logger.debug("CPU name unavailable: %s", e)
         return None
@@ -256,34 +304,6 @@ def _cached_cpu_temperature() -> Optional[float]:
 
 
 @functools.cache
-def _nvidia_versions() -> tuple[Optional[str], Optional[str]]:
-    try:
-        from utils.hardware import gpu_query
-        from utils.hardware.nvidia import _nvidia_smi_executable
-        from utils.subprocess_compat import windows_hidden_subprocess_kwargs
-
-        executable = _nvidia_smi_executable()
-        if not os.path.isfile(executable):
-            return None, None
-        result = gpu_query.run_nvidia_smi(
-            [executable],
-            timeout = 10,
-            kind = gpu_query.STATIC,
-            capture_output = True,
-            text = True,
-            encoding = "utf-8",
-            errors = "replace",
-            **windows_hidden_subprocess_kwargs(),
-        )
-    except Exception as e:
-        logger.debug("nvidia-smi versions unavailable: %s", e)
-        return None, None
-    driver = re.search(r"Driver Version:\s*([\d.]+)", result.stdout or "")
-    cuda = re.search(r"CUDA Version:\s*([\d.]+)", result.stdout or "")
-    return (driver.group(1) if driver else None, cuda.group(1) if cuda else None)
-
-
-@functools.cache
 def _rocm_version() -> Optional[str]:
     try:
         with open("/opt/rocm/.info/version", encoding = "utf-8") as handle:
@@ -318,7 +338,9 @@ def software_versions() -> dict[str, Optional[str]]:
     with _software_lock:
         if _software is not None and time.monotonic() - _software[0] < SOFTWARE_TTL_S:
             return _software[1]
-        driver, cuda = (None, None) if sys.platform == "darwin" else _nvidia_versions()
+        from utils.hardware.nvidia import driver_versions
+
+        driver, cuda = (None, None) if sys.platform == "darwin" else driver_versions()
         versions = {
             "studio": _studio_version(),
             "llama_cpp": _llama_cpp_version(),

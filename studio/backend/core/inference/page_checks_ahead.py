@@ -50,7 +50,7 @@ def _make_way(index: int, stop: Callable[[], bool]) -> None:
     from . import diffusion_int8_gemm as gemm
     while gemm.early_builds_running(index) and not stop():
         if _busy():
-            gemm.stop_early_probe_prewarm()  # joined, so a later load can start them again
+            gemm.stop_early_probe_prewarm()
             return
         time.sleep(_WATCH_S)
 
@@ -82,7 +82,7 @@ def _shares_the_pc_memory(index: int) -> bool:
 def start_checks(
     logger: Any = None, stop: Callable[[], bool] = lambda: False
 ) -> Optional[Callable]:
-    """Starts the checks that run beside the page's imports; returns the one that must wait for them, or None."""
+    """Starts checks that run beside the page's imports; returns the one that must wait for them, or None."""
     try:
         if not enabled() or not _is_radeon() or _busy():
             return None
@@ -105,7 +105,6 @@ def start_checks(
         index = int(ordinal) if ordinal is not None else torch.cuda.current_device()
         started = time.perf_counter()
         load_card_libraries()  # must not run beside the checks
-        # Child processes, so no import is shared.
         attention = threading.Thread(
             target = rocm_sdpa_answer_ahead,
             args = (f"cuda:{index}", getattr(target, "dtype", None) or torch.bfloat16),
@@ -114,7 +113,7 @@ def start_checks(
         )
         attention.start()
         # The other checks leave about 0.75 GB of the card in use, even when no model is loaded.
-        if not _shares_the_pc_memory(index):
+        if not _shares_the_pc_memory(index) or page_read_ahead.last_needed_no_checks():
             return None
         if stop():
             return None

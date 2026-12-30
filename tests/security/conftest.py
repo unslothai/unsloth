@@ -84,7 +84,7 @@ def _build_archive_fixtures() -> None:
     fixtures = Path(__file__).resolve().parent / "fixtures"
     if str(fixtures) not in sys.path:
         sys.path.insert(0, str(fixtures))
-    import _build  # noqa: PLC0415 -- fixtures/ is only importable once the path is set above
+    import _build  # importable once the path above is set
 
     try:
         _build.build_all()

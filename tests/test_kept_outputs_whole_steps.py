@@ -122,6 +122,22 @@ def test_micro_batches_without_windows_are_timed_one_by_one(run):
     assert not _utils._KEPT_OUTPUTS_KIND["windows"]
 
 
+@pytest.mark.parametrize("windows, want", [(False, GA), (True, 1)])
+def test_the_trial_times_all_micro_batches_of_an_update_together(monkeypatch, windows, want):
+    if not hasattr(KO, "MICRO_BATCHES"):
+        pytest.skip("older unsloth_zoo")
+    monkeypatch.setattr(KO, "MICRO_BATCHES", [7])
+    swap = types.SimpleNamespace(blocks = [object()])
+    monkeypatch.setattr(_decode_promote, "_live_swap", lambda model: swap)
+    monkeypatch.setattr(_utils, "_KEPT_OUTPUTS_SWAP", [lambda: swap])
+    monkeypatch.setattr(_utils, "_KEPT_OUTPUTS_KIND", {"windows": windows, "others": []})
+    trainer = _trainer(windows, 1)
+    trainer.model, trainer.args = None, types.SimpleNamespace(gradient_accumulation_steps = GA)
+    _utils._kept_outputs_step(trainer, {"input_ids": torch.zeros(2, 8)})
+    assert KO.MICRO_BATCHES == [want]
+    KO.reset_kept_outputs()
+
+
 def _trainer(window, step):
     out = types.SimpleNamespace(state = types.SimpleNamespace(global_step = step))
     if window:
@@ -180,7 +196,9 @@ def test_control_steps_do_not_use_up_the_trial(monkeypatch, ga, windows_first):
     assert (KO._STATE.steps, dict(KO._STATE.used), KO._STATE.limit) == before
     for step in range(200, 206):
         call(step, True, 1.0, 100 * ga)
-    assert KO._STATE.plain_s == pytest.approx([1.0 / 16] * 3)
+    # seconds per token, or (seconds, tokens, ...) with a newer unsloth_zoo
+    timed = [t[0] / t[1] if isinstance(t, tuple) else t for t in KO._STATE.plain_s]
+    assert timed == pytest.approx([1.0 / 16] * 3)
     assert KO._STATE.phase in ("fill", "kept")
     KO.reset_kept_outputs()
 

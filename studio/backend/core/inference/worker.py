@@ -30,6 +30,7 @@ from utils.hardware import apply_gpu_ids, is_apple_silicon
 
 # Fresh spawned interpreter: re-apply the process-wide network injections and CPU thread caps.
 from utils.cpu_threads import install_openblas_runtime_cap
+from utils.code_integrity import failed_import_message
 from utils.native_tls import activate_native_tls
 from utils.happy_eyeballs import activate_happy_eyeballs
 
@@ -936,8 +937,10 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
                         "audio_family",
                         "audio_options",
                         "gguf_variant",
+                        "gguf_file",
                         "precision_folder",
                         "audio_workflows",
+                        "audio_tools",
                         "counts_prompts",
                         "truncates_past_window",
                         "audio_reference_text",
@@ -960,7 +963,9 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
                 }
             )
             # MLX decides at load: an mlx-lm text build reads no images, an mlx-vlm-only tower does.
-            if model_info["is_mlx"] and isinstance(_entry.get("is_vision"), bool):
+            if (model_info["is_mlx"] or _entry.get("vision_needs_gpu")) and isinstance(
+                _entry.get("is_vision"), bool
+            ):
                 model_info["is_vision"] = _entry["is_vision"]
             # Only the backend knows which MLX runtime knobs it honored.
             model_info.update(
@@ -987,6 +992,7 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
                         "mlx_offload",
                         "disable_vision",
                         "vision_disabled_by_user",
+                        "vision_needs_gpu",
                         "reasoning_budget",
                         "reasoning_budget_message",
                         "n_ubatch",
@@ -1140,8 +1146,7 @@ class _Stops:
 
 
 class _RequestStop:
-    """Once stopped, stays stopped: the next request clears the shared event while this one may still prefill.
-    The parent sets that event only after a first token; before it, a stop is in the ledger alone."""
+    """Stays stopped: the next request clears the shared event. Before a first token, a stop is only in the ledger."""
 
     def __init__(
         self,
@@ -2817,8 +2822,13 @@ def run_inference_process(
             else:
                 from core.inference.native_audio import NativeAudioBackend as InferenceBackend
         else:
+            # First: the shadow recovery below may import Unsloth.
+            if not _hw.a_gpu_is_broken_or_hidden(config.get("device_backend")):
+                _hw.use_cpu_backend_without_a_gpu()
+
             # Recover from any namespace-package shadow before importing Unsloth.
             from core.import_guards import ensure_real_packages
+
             ensure_real_packages("unsloth_zoo", "unsloth")
 
             from core.inference.inference import InferenceBackend
@@ -2832,7 +2842,7 @@ def run_inference_process(
             resp_queue,
             {
                 "type": "error",
-                "error": f"Failed to import ML libraries: {exc}",
+                "error": failed_import_message(exc, "This model"),
                 "stack": traceback.format_exc(limit = 20),
             },
         )

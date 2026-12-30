@@ -34,6 +34,7 @@ def _planned(monkeypatch, pair, place, **kwargs):
     """What the backend plans to fetch and load, through its real memory planner."""
     total, arch = place
     card._card(monkeypatch, arch, total)
+    monkeypatch.setattr(D, "hosted_int8_takes_lora_files", lambda *a, **k: True)
     if arch == "gfx1151":
         from core.inference import diffusion_layer_split_plan as lsp
 
@@ -71,6 +72,7 @@ FAMILIES = [
     QWEN,
     ("krea/Krea-2-Turbo", "krea-2"),
     ("OpenMOSS-Team/MOSS-Image-SFT", "moss-image"),
+    ("black-forest-labs/FLUX.2-klein-4B", "flux.2-klein"),
 ]
 CARDS = [
     CARD,

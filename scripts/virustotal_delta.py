@@ -4,37 +4,29 @@
 
 """Compare a candidate installer against a known-flagged baseline on VirusTotal.
 
-Six antivirus-hardening passes shipped without a before-and-after number, because nobody had one.
-There is one now: `install.ps1` at commit `1ad44677d` -- the revision reported in
-unslothai/unsloth#10805 -- is `ec29980b...`, and VirusTotal holds its verdict. That gives this work a
-baseline for the first time, and this tool is the diff against it.
+The baseline is `install.ps1` at commit `1ad44677d`, reported in unslothai/unsloth#10805:
+`ec29980b...`.
 
 Three numbers, because they move independently and mean different things:
 
   engine verdicts   Which of ~60 engines flagged the file, and with what label. Exactly one flags the
                     baseline: Skyhigh (Trellix / McAfee Enterprise) with `BehavesLike.PS.Suspicious.gr`,
-                    a generic behavioural label. This is the number a user feels and the slowest to
-                    move, since a cloud behavioural verdict is not recomputed because we deleted some
-                    code.
+                    a generic behavioural label. The number a user feels and the slowest to move.
   Sigma rules       17 on the baseline (1 high, 11 medium, 5 low). Static, deterministic, and what
-                    drives the alarming scores third-party analysis sites report. This is the number
-                    shape work moves, and it should move immediately.
+                    drives the scores of third-party analysis sites. Shape work moves it at once.
   YARA rules        2 crowdsourced hits on the baseline. Also static.
 
-Reporting only the engine count would make every shape improvement look like it achieved nothing, and
-reporting only Sigma would overclaim. Both, separately, or the number is not worth having.
+Both are reported separately: the engine count alone hides shape improvements, Sigma alone overclaims.
 
 ## Hash lookup only. Never upload.
 
-This tool only ever issues `GET /files/{sha256}`. It has no upload path at all, and that is a
-deliberate omission rather than an oversight: a freshly uploaded file is a prevalence-zero, first-seen
-sample, which is precisely what `CloudBlockLevel HighPlus` and ASR rule `01443614` punish. Uploading a
-candidate can therefore *create* the detection it was meant to measure, under a hash no user will ever
-have. Released artefacts get uploaded by `virustotal_scan.py` at release time; branches do not.
+This tool only ever issues `GET /files/{sha256}`. It has no upload path on purpose: a freshly uploaded
+file is a prevalence-zero, first-seen sample, which is what `CloudBlockLevel HighPlus` and ASR rule
+`01443614` punish. Uploading a candidate can therefore *create* the detection it was meant to measure.
+Released artefacts get uploaded by `virustotal_scan.py` at release time; branches do not.
 
-The consequence is that an unknown hash is a **VOID** outcome, not a clean one. Current `main`'s
-`install.ps1` is unknown to VirusTotal today, and "0 engines flagged it" for a file nothing has ever
-scanned is the single most misleading sentence this tool could print.
+So an unknown hash is a **VOID** outcome, not a clean one: "0 engines flagged it" for a file nothing has
+ever scanned is the most misleading sentence this tool could print.
 """
 
 from __future__ import annotations

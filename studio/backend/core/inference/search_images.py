@@ -283,7 +283,6 @@ def _meta_path(image_id: str) -> Path:
 
 
 def _persist_entry(image_id: str, entry: dict[str, Any], generation: int) -> None:
-    """The registry dies on restart but saved chats keep ids, so the entry goes to disk."""
     try:
         payload = json.dumps(
             {
@@ -322,7 +321,7 @@ def _load_persisted_entry(image_id: str) -> dict[str, Any] | None:
     return {
         "thumbnail": thumbnail,
         "source": source,
-        # No TTL for disk entries (capped by file count): a previous process's time.monotonic() is meaningless.
+        # No TTL for disk entries (capped by file count): an old process's time.monotonic() is meaningless.
         "created": time.monotonic(),
         "policy": policy if isinstance(policy, dict) else None,
     }
@@ -377,6 +376,9 @@ def _encode_thumbnail(raw: bytes) -> bytes | None:
 def _fetch_thumbnail_bytes(url: str, website_policy: dict | None = None) -> bytes | None:
     from . import tools
 
+    settings = tools._saved_search_settings()
+    if settings is None:
+        return None
     error, body, _content_type = tools._fetch_url_raw(
         url,
         timeout = THUMBNAIL_FETCH_TIMEOUT_S,
@@ -384,6 +386,7 @@ def _fetch_thumbnail_bytes(url: str, website_policy: dict | None = None) -> byte
         deadline = time.monotonic() + THUMBNAIL_FETCH_TIMEOUT_S * 2,
         raw_bytes_max = MAX_THUMBNAIL_BYTES,
         website_policy = website_policy,
+        blocked_sites = settings.blocked_sites,
     )
     if error is not None or not isinstance(body, (bytes, bytearray)) or not body:
         if error is not None:

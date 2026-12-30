@@ -8,6 +8,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from own_thread_sleep import own_thread_sleep
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[3]
 MODULE_PATH = PACKAGE_ROOT / "studio" / "install_audio_cpp_prebuilt.py"
@@ -315,6 +316,7 @@ def _isolated_env(monkeypatch):
     monkeypatch.setattr(M.core, "sleep_backoff", lambda *a, **k: None)
     monkeypatch.setattr(M, "_LATEST_TAG_MEMO", {})
     monkeypatch.setattr(M, "_RELEASE_INDEX_MEMO", {})
+    monkeypatch.setattr(M._whisper(), "installed_llama_ggml_tree", lambda *a: None)
     monkeypatch.setattr(M, "_cuda_runtime_wheels_installable", lambda: False)
     monkeypatch.setattr(M, "_windows_runtime_from_wheels", lambda major, cufft = True: False)
     heads = []
@@ -1790,6 +1792,107 @@ def test_a_held_install_lock_reports_busy(monkeypatch, tmp_path, capsys):
     with M.core.install_lock(M.core.install_lock_path(target)):
         assert M.main(["--install-dir", str(target), "--accelerator", "cpu"]) == M.EXIT_BUSY
     assert "another audio.cpp install is running" in capsys.readouterr().err
+
+
+def _windows_refuses_the_new_tree(monkeypatch, times):
+    waits, left = [], [times]
+
+    class FakeOs:
+        name = "nt"
+
+        @staticmethod
+        def replace(src, dst):
+            if Path(src).name == "tree" and left[0]:
+                left[0] -= 1
+                refused = PermissionError(13, "Access is denied", str(src))
+                refused.winerror = 5
+                raise refused
+            return os.replace(src, dst)
+
+        def __getattr__(self, item):
+            return getattr(os, item)
+
+    for module in (M, M.core):
+        monkeypatch.setattr(module, "os", FakeOs())
+    monkeypatch.setattr(M.core.time, "sleep", own_thread_sleep(waits.append))
+    return waits
+
+
+def _main_install(monkeypatch, tmp_path, release, *args):
+    bundle = release["assets"][0]["name"]
+    monkeypatch.setattr(M, "resolve", lambda *a: (FORK, release, bundle))
+    _stub_install_io(monkeypatch)
+    root = tmp_path / "audio.cpp"
+    return M.main(["--install-dir", str(root), "--accelerator", "cpu", *args])
+
+
+def test_a_new_runtime_is_installed_although_windows_first_refuses_it(monkeypatch, tmp_path):
+    release = _release(tmp_path, CPU_ZIP)
+    waits = _windows_refuses_the_new_tree(monkeypatch, 2)
+    assert _main_install(monkeypatch, tmp_path, release) == M.EXIT_OK
+    root = tmp_path / "audio.cpp"
+    assert M._intact_install(root, M.read_install_record(root))
+    assert waits == [0.25, 0.5]
+
+
+def test_a_refused_first_install_is_a_failure_and_not_in_use(monkeypatch, tmp_path, capsys):
+    release = _release(tmp_path, CPU_ZIP)
+    waits = _windows_refuses_the_new_tree(monkeypatch, 99)
+    assert _main_install(monkeypatch, tmp_path, release) == M.EXIT_FAILED
+    said = capsys.readouterr()
+    assert "could not be installed" in said.err and "unsloth studio update" in said.err
+    assert "in use" not in said.err and "keeping" not in said.out
+    assert not (tmp_path / "audio.cpp").exists()
+    assert 0 < sum(waits) < 10
+
+
+@pytest.mark.parametrize("running", [False, True])
+def test_a_refused_update_keeps_the_runtime_and_names_a_running_server(
+    monkeypatch, tmp_path, capsys, running
+):
+    _install(monkeypatch, tmp_path, _release(tmp_path, OLDER_ZIP, tag = OLDER_TAG))
+    root = tmp_path / "audio.cpp"
+    before = _tree_digest(root)
+    capsys.readouterr()
+    _windows_refuses_the_new_tree(monkeypatch, 99)
+    monkeypatch.setattr(M, "_tree_in_use", lambda target: running)
+    code = _main_install(monkeypatch, tmp_path, _release(tmp_path, CPU_ZIP), "--force")
+    said = capsys.readouterr()
+    assert _tree_digest(root) == before
+    assert code == (M.EXIT_BUSY if running else M.EXIT_FAILED)
+    assert ("is in use" in said.err) is running
+    assert ("keeping the installed runtime" in said.out) is not running
+
+
+def test_ctrl_c_while_waiting_puts_the_old_runtime_back(monkeypatch, tmp_path):
+    _install(monkeypatch, tmp_path, _release(tmp_path, OLDER_ZIP, tag = OLDER_TAG))
+    root = tmp_path / "audio.cpp"
+    before = _tree_digest(root)
+    _windows_refuses_the_new_tree(monkeypatch, 99)
+
+    def ctrl_c(_delay):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(M.core.time, "sleep", own_thread_sleep(ctrl_c))
+    with pytest.raises(KeyboardInterrupt):
+        _main_install(monkeypatch, tmp_path, _release(tmp_path, CPU_ZIP), "--force")
+    assert _tree_digest(root) == before
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or getattr(os, "geteuid", lambda: 1)() == 0,
+    reason = "needs POSIX permissions and an account they bind",
+)
+def test_a_folder_that_cannot_be_entered_is_reported(tmp_path, capsys):
+    parent = tmp_path / "locked"
+    parent.mkdir()
+    parent.chmod(0)
+    try:
+        code = M.main(["--install-dir", str(parent / "audio.cpp"), "--accelerator", "cpu"])
+    finally:
+        parent.chmod(0o700)
+    assert code == M.EXIT_FAILED
+    assert "error: the audio.cpp runtime could not be installed" in capsys.readouterr().err
 
 
 def test_downloads_are_retried(monkeypatch, tmp_path):
@@ -3401,3 +3504,27 @@ def test_windows_wheels_without_cufft_install_only_llamas_wheels(monkeypatch, tm
     installs = _windows_chat_only_host(monkeypatch, tmp_path, (), pip_adds = LLAMA_CU13)
     assert M._windows_runtime_from_wheels(13, cufft = False) is True
     assert installs == [("nvidia-cuda-runtime", "nvidia-cublas")]
+
+
+@pytest.mark.parametrize(
+    "driver, repo, expected",
+    [
+        ((12, 2), M.DEFAULT_REPO, "cpu"),
+        ((12, 3), M.DEFAULT_REPO, "cpu"),
+        ((12, 4), M.DEFAULT_REPO, "cuda"),
+        ((13, 0), M.DEFAULT_REPO, "cuda"),
+        # Another publisher may build its kernels in the old format.
+        ((12, 2), "somebody/audio.cpp", "cuda"),
+    ],
+)
+def test_an_nvidia_driver_older_than_550_gets_the_cpu_build(monkeypatch, driver, repo, expected):
+    monkeypatch.setattr(M.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(M, "nvidia_driver_cuda_version", lambda: driver)
+    monkeypatch.setattr(M, "_nvidia_has_prebuilt_arch", lambda: True)
+    monkeypatch.setattr(M, "_nvidia_gpu_present", lambda: True)
+    monkeypatch.setattr(M, "_repo", lambda: repo)
+    assert M.detect_accelerator() == expected
+    if expected == "cpu":
+        hint = M._nvidia_driver_hint()
+        assert hint.startswith(M.CPU_FALLBACK_LINE)
+        assert f"CUDA {driver[0]}.{driver[1]}" in hint and "550 or newer" in hint

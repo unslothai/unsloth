@@ -14,15 +14,25 @@ import {
 
 registerBundlerResolver();
 
-const [ggufFit, variantSort, modelIdentity, ggufFilename, format] =
+const [ggufFit, variantSort, modelIdentity, ggufFilename, format, deleteBlocker] =
   await Promise.all([
     import("../src/lib/gguf-fit.ts"),
     import("../src/features/hub/lib/gguf-variant-sort.ts"),
     import("../src/features/hub/lib/model-identity.ts"),
     import("../src/features/hub/lib/gguf-filename.ts"),
     import("../src/features/hub/lib/format.ts"),
+    import("../src/features/hub/lib/delete-blocker.ts"),
   ]);
 
+const { leadingMediaGguf } = await import(
+  "../src/features/model-picker/components/model-selector/leading-gguf.ts"
+);
+const LISTED_PICKER = {
+  formatFootprintBytes: () => "",
+  pinCoversId: () => false,
+  pinKey: () => "",
+  usePinnedModelsStore: () => undefined,
+};
 const GiB = 1024 ** 3;
 const VARIANTS = [
   { quant: "Q4_K_M", filename: "Qwen3-8B-Q4_K_M.gguf", size_bytes: 4.68 * GiB },
@@ -37,6 +47,7 @@ type Card = {
 function loadCard(
   useState?: (initial: unknown) => [unknown, (next: unknown) => void],
   variants: GgufVariantDetail[] = VARIANTS,
+  cardGb = 0,
 ): Card {
   const noop = () => undefined;
   const anyExport = new Proxy({}, { get: () => noop });
@@ -60,6 +71,7 @@ function loadCard(
       },
       "react/jsx-runtime": stubJsxRuntime(),
       "@/lib/gguf-fit": ggufFit,
+      "../lib/delete-blocker": deleteBlocker,
       "../lib/gguf-variant-sort": variantSort,
       "../lib/model-identity": modelIdentity,
       "../lib/gguf-filename": ggufFilename,
@@ -67,6 +79,7 @@ function loadCard(
       "./use-gguf-variant-fetch-state": {
         useGgufVariantFetchState: () => ({
           variants,
+          defaultVariant: "Q4_K_M",
           loading: false,
           error: null,
           refreshError: null,
@@ -126,7 +139,16 @@ function loadCard(
       "@/config/env": anyExport,
       "@/i18n": { useT: () => (key: string) => key },
       "@/features/chat": anyExport,
-      "@/features/model-picker": anyExport,
+      "@/features/model-picker": { ...LISTED_PICKER, leadingMediaGguf },
+      "@/features/media-catalog": {
+        useMediaGgufHost: () => () => ({
+          gpuGb: cardGb,
+          systemRamGb: 24,
+          hostPooledMemory: false,
+          budgetKnown: true,
+          isMac: false,
+        }),
+      },
       "@/lib/chevron-icons": anyExport,
       "@/lib/copy-to-clipboard": anyExport,
       "@/lib/toast": anyExport,
@@ -188,6 +210,66 @@ function renderOnMac(unifiedLoadBudgetGb: number | null) {
       .filter((child) => typeof child === "string"),
   };
 }
+
+test("a downloaded Speak file only wins for the requested audio tool", () => {
+  const card = loadCard(undefined, [
+    { ...VARIANTS[0], downloaded: true, audio_tools: ["speak"] },
+    { ...VARIANTS[1], audio_tools: ["speak", "clone"] },
+  ]);
+  const pick = (startTool: string) =>
+    elements(card.GgufDownloadCard({
+      repoId: "community/voices",
+      startQuant: "Q8_0",
+      startTool,
+    })).find((node) => "lookupTableBytes" in node.props)?.props.quant;
+  assert.equal(pick("speak"), "Q4_K_M");
+  assert.equal(pick("clone"), "Q8_0");
+});
+
+test("a background Speak download cannot override Clone, but an explicit file can", () => {
+  const repoId = "community/voices";
+  for (const adopted of [true, false]) {
+    const card = loadCard((initial) => {
+      const value = typeof initial === "function" ? initial() : initial;
+      return [value?.repoId === repoId ? { repoId, quant: "Q4_K_M", adopted } : value, () => {}];
+    }, [
+      { ...VARIANTS[0], audio_tools: ["speak"] },
+      { ...VARIANTS[1], audio_tools: ["clone"] },
+    ]);
+    const tree = card.GgufDownloadCard({ repoId, startQuant: "Q8_0", startTool: "clone" });
+    const trigger = elements(tree).find((node) => "lookupTableBytes" in node.props);
+    assert.equal(trigger?.props.quant, adopted ? "Q8_0" : "Q4_K_M");
+  }
+});
+
+test("the Hub card of a picture model starts on the file the Images page offers", () => {
+  const files = (partial?: string) =>
+    [
+      { quant: "Q2_K", filename: "q-Q2_K.gguf", size_bytes: 7.2 * GiB },
+      { quant: "Q4_K_M", filename: "q-Q4_K_M.gguf", size_bytes: 12.4 * GiB },
+      { quant: "Q8_0", filename: "q-Q8_0.gguf", size_bytes: 20.8 * GiB },
+    ].map((file) => ({ ...file, partial: file.quant === partial }));
+  const pick = (gpuGb: number, mediaPage?: string, partial?: string) =>
+    elements(
+      loadCard(undefined, files(partial), gpuGb).GgufDownloadCard({
+        repoId: "unsloth/Qwen-Image-2512-GGUF",
+        gpuGb,
+        gpuCount: 1,
+        systemRamGb: 24,
+        mediaPage,
+      }),
+    ).find((node) => "lookupTableBytes" in node.props)?.props.quant;
+  for (const gpuGb of [8, 11, 12, 24]) assert.equal(pick(gpuGb, "images"), "Q4_K_M", `${gpuGb} GB`);
+  assert.equal(pick(12), "Q2_K", "a chat model keeps the largest file that fits on the card");
+  assert.equal(pick(12, "images", "Q8_0"), "Q8_0", "a stopped download goes on");
+  const h3 = ["fl2va_pruned-UD-Q3_K_XL", "ref2va_pruned-Q3_K"].map((name, i) => ({
+    quant: `minimax_h3_${name}`, filename: `minimax_h3_${name}.gguf`, size_bytes: 8 * GiB, downloaded: i === 1,
+  }));
+  const card = loadCard(undefined, h3, 12).GgufDownloadCard({
+    repoId: "unsloth/MiniMax-H3-GGUF", gpuGb: 12, gpuCount: 1, systemRamGb: 24, mediaPage: "video",
+  });
+  assert.equal(elements(card).find((node) => "lookupTableBytes" in node.props)?.props.quant, h3[1].quant, "the file on the disk");
+});
 
 test("the Hub GGUF card recommends a quant inside the Mac's Metal load budget", () => {
   const card = renderOnMac(7.5);
@@ -279,4 +361,22 @@ test("the Hub offers a Strata table for download and hides Run once cached", () 
     );
     assert.equal(hasRun, !companion);
   }
+});
+
+test("until the memory of this computer is known, the card picks the recommended file, not the smallest", () => {
+  const smallest = { quant: "Q2_K", filename: "Qwen3-8B-Q2_K.gguf", size_bytes: 3.06 * GiB };
+  const card = loadCard(undefined, [smallest, ...VARIANTS] as GgufVariantDetail[]);
+  const pick = (memory: object) =>
+    elements(
+      card.GgufDownloadCard({
+        repoId: "unsloth/Qwen3-8B-GGUF",
+        isActive: false,
+        activeQuant: null,
+        isLoadingThisModel: false,
+        ...memory,
+      }),
+    ).find((node) => "fit" in node.props && "lookupTableBytes" in node.props)?.props.quant;
+  assert.equal(pick({}), "Q4_K_M");
+  assert.equal(pick({ gpuGb: 24, systemRamGb: 64 }), "BF16");
+  assert.equal(pick({ gpuGb: 2, systemRamGb: 1 }), "Q2_K");
 });

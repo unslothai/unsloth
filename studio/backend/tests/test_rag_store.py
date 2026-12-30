@@ -769,3 +769,40 @@ def test_dense_packs_float32_rows_without_struct_and_the_query_once(rag_conn, mo
     as_list = store.search_dense(rag_conn, ["kb_a", "kb_b", "kb_c"], query.tolist(), 9)
     assert ranked == as_list and ranked[0][1] > 0.99
     assert len(packs) == 1
+
+
+def test_the_list_tells_how_far_a_file_being_read_is(rag_conn):
+    from routes.rag import _doc_view
+
+    for document_id, status, job_status in (
+        ("read", "running", "running"),
+        ("done", "completed", "completed"),
+        ("elsewhere", "running", "running"),
+    ):
+        scope = "kb_b" if document_id == "elsewhere" else "kb_a"
+        store.create_document(
+            rag_conn, scope = scope, filename = "f.txt", sha256 = document_id, document_id = document_id
+        )
+        store.set_document_status(rag_conn, document_id, status)
+        for job, state, progress in (("old", "failed", 0.1), ("new", job_status, 0.65)):
+            rag_conn.execute(
+                "INSERT INTO ingestion_jobs(id, document_id, scope, status, stage, progress, created_at) "
+                "VALUES(?,?,?,?,'embedding',?,'t')",
+                (f"{document_id}-{job}", document_id, scope, state, progress),
+            )
+    views = {d["id"]: _doc_view(d) for d in store.list_documents(rag_conn, "kb_a")}
+    assert views["read"]["job"] == {"stage": "embedding", "progress": 0.65}
+    assert set(views) == {"read", "done"} and "job" not in views["done"]
+
+
+def test_documents_added_at_the_same_time_are_listed_newest_first(rag_conn, monkeypatch):
+    monkeypatch.setattr(store, "_now", lambda: "2026-01-01T00:00:00+00:00")
+    ids = ["b", "c", "a"]
+    for document_id in ids:
+        store.create_document(
+            rag_conn, scope = "kb_a", filename = "f.txt", sha256 = "SHA", document_id = document_id
+        )
+    newest_first = ids[::-1]
+    assert [d["id"] for d in store.list_documents(rag_conn, "kb_a")] == newest_first
+    assert [d["id"] for d in store.list_all_documents(rag_conn)] == newest_first
+    assert store.document_by_hash(rag_conn, "kb_a", "SHA") == "a"

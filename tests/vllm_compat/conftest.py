@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "_shared"))
 
-from collection_effects import (  # noqa: E402, F401
+from collection_effects import (
     _what_the_file_changed_while_loading,
     pytest_make_collect_report,
 )

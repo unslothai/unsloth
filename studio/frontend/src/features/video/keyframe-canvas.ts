@@ -50,6 +50,48 @@ export function matchedCanvas(
   return snapCanvasWithinCap(width, height, multiple, maxPixels);
 }
 
+/** How much wider (or narrower) a picture gets when it is stretched onto a size; 1 = its own shape. */
+export function stretchFactor(
+  aspect: readonly [number, number],
+  size: readonly [number, number],
+): number {
+  const factor = size[0] / size[1] / (aspect[0] / aspect[1]);
+  return Math.max(factor, 1 / factor);
+}
+
+const KEPT_SHAPE = 1.03;
+
+/** The picture's shape at the pixel count of the chosen size, so the clip takes as long as before. */
+export function matchedCanvasAtSize(
+  aspectWidth: number,
+  aspectHeight: number,
+  defaults: VideoGenerationDefaults | null | undefined,
+  chosen: readonly [number, number],
+): [number, number] | null {
+  const full = matchedCanvas(aspectWidth, aspectHeight, defaults);
+  const pixels = chosen[0] * chosen[1];
+  const multiple = defaults?.resolution_multiple;
+  if (!full || !multiple || !defaults?.keyframe_keeps_canvas || full[0] * full[1] <= pixels) return full;
+  const aspect = [aspectWidth, aspectHeight] as const;
+  if (stretchFactor(aspect, chosen) <= KEPT_SHAPE) return [chosen[0], chosen[1]];
+  const width = Math.sqrt((pixels * aspectWidth) / aspectHeight);
+  const steps = (value: number) => [Math.floor(value / multiple), Math.ceil(value / multiple)].map((n) => n * multiple);
+  const min = defaults.custom_size_min_pixels ?? 0;
+  const max = defaults.custom_size_max_pixels ?? full[0] * full[1];
+  const maxAspect = defaults.custom_size_max_aspect ?? 4;
+  let best = full;
+  let bestStretch = Number.POSITIVE_INFINITY;
+  for (const w of steps(width)) {
+    for (const h of steps(pixels / width)) {
+      const stretch = stretchFactor(aspect, [w, h]);
+      if (w * h < min || w * h > max || Math.max(w / h, h / w) > maxAspect || stretch >= bestStretch) continue;
+      best = [w, h];
+      bestStretch = stretch;
+    }
+  }
+  return best;
+}
+
 /** Mirrors the backend's snap_canvas_within_cap. */
 export function snapCanvasWithinCap(
   width: number,
@@ -109,9 +151,20 @@ export function familyFirstRenderResolution(
 }
 
 export function keyframeSelectsMatchSource(
-  defaults: Pick<VideoGenerationDefaults, "keyframe_keeps_canvas"> | null | undefined,
+  defaults:
+    | Pick<VideoGenerationDefaults, "keyframe_keeps_canvas" | "keyframe_match_source">
+    | null
+    | undefined,
 ): boolean {
-  return defaults?.keyframe_keeps_canvas !== true;
+  return defaults?.keyframe_match_source ?? defaults?.keyframe_keeps_canvas !== true;
+}
+
+export function pictureShapeRefused(
+  aspect: readonly [number, number] | null | undefined,
+  defaults: VideoGenerationDefaults | null | undefined,
+): boolean {
+  if (!aspect || !defaults || defaults.canvas_from_presets || defaults.keyframe_keeps_canvas) return false;
+  return matchedCanvas(aspect[0], aspect[1], defaults) === null;
 }
 
 export function requestCanvas(
@@ -125,7 +178,7 @@ export function requestCanvas(
   return { width: undefined, height: undefined };
 }
 
-/** Older backends' supports_keyframes means first and last frame. */
+/** Older supports_keyframes means first and last frame. */
 export function keyframeSupport(
   status: Pick<VideoStatus, "supports_keyframes" | "supports_first_frame" | "supports_last_frame">
     | null

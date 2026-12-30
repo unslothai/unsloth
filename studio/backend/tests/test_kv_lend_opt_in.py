@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import sys
 from pathlib import Path
@@ -378,8 +379,7 @@ Q4KXL = ["-m", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"]
 @pytest.mark.parametrize(
     "args", [Q16, ["-c", "65536", *CACHE], ["-c", "131072", "-np", "1", *CACHE]]
 )
-def test_qwen4_on_cuda_never_lends(tmp_path, args, free):
-    # On CUDA, Qwen4 lending slows long prompts and gains no decode speed past them.
+def test_qwen4_on_cuda_lends_on_the_measured_rtx_30_launch_only(tmp_path, args, free):
     assert _run(_build(tmp_path), [*Q4KXL, *args], arch = "qwen4exp", free = free) == ([], {})
 
 
@@ -524,11 +524,32 @@ def test_every_lend_row_keeps_the_shared_conditions():
         (lc._GEMMA4_ARCHS, frozenset({"cuda"}), (8704, 10240)),
         (lc._GEMMA4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (15360, 17408)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (14336, 15360)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (22528, 24576)),
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (6656, 8192)),
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (6656, 8192)),
         (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
+        (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
+        (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
         (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (22528, 24576)),
     ]
+    windows, q4_k_m = rows.pop(12), rows.pop(12)
+    assert windows == dataclasses.replace(rows[11], when = lc._kv_lend_windows_q4_k_m_launch)
+    assert q4_k_m.when is lc._kv_lend_q4_k_m_launch and q4_k_m.hip_archs == {"gfx1200"}
+    assert q4_k_m == dataclasses.replace(rows[11], when = q4_k_m.when, hip_archs = q4_k_m.hip_archs)
+    q4_rtx50 = rows.pop(6)
+    assert q4_rtx50.switch == SWITCH and q4_rtx50.cuda_sms == {120} and q4_rtx50.value == "8192"
+    assert q4_rtx50.when is lc._qwen4_16gb_can_lend and q4_rtx50.single_gpu
+    assert q4_rtx50.drops == ((SHARE, "1"),) and q4_rtx50.sets == lc._QWEN4_16GB_LEND_SETS
+    held = rows.pop(6)
+    room = (("LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "288"), ("GGML_CUDA_GRAPH_RESERVE_MIB", "224"))
+    assert held.sets == (*q4_rtx50.sets, *room) and held.cuda_sms == {120}
+    assert (held.when, held.drops, held.value) == (q4_rtx50.when, q4_rtx50.drops, q4_rtx50.value)
+    rtx30 = rows.pop(6)
+    assert rtx30.switch == SWITCH and rtx30.cuda_sms == {86} and rtx30.value == "8192"
+    assert rtx30.single_gpu and rtx30.drops == ((SHARE, "1"),)
+    assert rtx30.sets == (*lc._KV_LEND_KEEP_SETS, ("LLAMA_KV_LEND_REPLY_ROOM", "1024"))
     when = {
         lc._KV_LEND_FREE_MIB_8: lc._kv_lend_keep_pinned_launch,
         lc._KV_LEND_FREE_MIB_10: lc._kv_lend_10gb_launch,

@@ -69,7 +69,7 @@ class DistContext:
     def batch_slice(self, batch_size: int) -> slice:
         return slice(self.rank * batch_size, (self.rank + 1) * batch_size)
 
-    # Rank 0 releases a stage once its cache or base is ready; other ranks wait before using it.
+    # Rank 0 releases a stage once its cache or base is ready; other ranks wait.
     def release(self, stage: str) -> None:
         if self.is_main and self.store is not None:
             self.store.set(f"{_GATE_PREFIX}{stage}", "1")
@@ -474,9 +474,11 @@ def worker_main() -> None:
     from utils.torch_native_fallback import install as _keep_torch_bmm_working
 
     _keep_torch_bmm_working()
+    from core._gtx10_attention import attend_in_float32_on_gtx10
     from core._triton_guard import ensure_triton_builds
 
     ensure_triton_builds()
+    attend_in_float32_on_gtx10()
     cfg = _config_from_dict(json.loads(payload))
     code = 0
     try:

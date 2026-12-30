@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Text-conditioning defaults following ComfyUI; FLUX.1 T5 runs unmasked, so padding changes embeddings."""
+"""ComfyUI's text-conditioning defaults; FLUX.1 T5 runs unmasked, so padding changes embeddings."""
 
 from __future__ import annotations
 
@@ -92,14 +92,14 @@ def flux_t5_sequence_length(
         longest = max(t5_token_count(tokenizer, t) for t in texts)
     except Exception:  # noqa: BLE001 - an odd tokenizer only keeps the pipeline default
         return None
-    # Bucketed because each new length recompiles or recaptures CUDA graphs.
+    # Bucketed: new lengths recompile or recapture CUDA graphs.
     return int(floor) if longest <= int(floor) else int(cap)
 
 
 def flux_t5_kwarg(
     family_name: str, pipe: Any, call_params: Any, chunk_kwargs: dict
 ) -> Optional[int]:
-    """Never overrides a caller-set value; the negative prompt counts only when true CFG encodes it."""
+    """Never overrides a caller's value; the negative prompt counts only if true CFG encodes it."""
     if family_name not in FLUX_T5_FAMILIES:
         return None
     if "max_sequence_length" not in call_params or "max_sequence_length" in chunk_kwargs:
@@ -118,7 +118,7 @@ def flux_t5_kwarg(
 ZIMAGE_LONG_PROMPTS_ENV = "UNSLOTH_ZIMAGE_LONG_PROMPTS"
 ZIMAGE_DEFAULT_TOKENS = 512
 ZIMAGE_MAX_TOKENS = 1024
-_ZIMAGE_TOKEN_STEP = 32  # the model pads its text to this multiple
+_ZIMAGE_TOKEN_STEP = 32  # the model pads text to this multiple
 
 
 def zimage_long_prompts() -> bool:
@@ -127,7 +127,7 @@ def zimage_long_prompts() -> bool:
 
 
 def zimage_sequence_length(tokenizer: Any, texts: list, positions: int) -> Optional[int]:
-    """positions is the model's first rotary axis, shared by the text and the image."""
+    """positions is the model's first rotary axis, shared by text and image."""
     if not zimage_long_prompts():
         return None
     try:

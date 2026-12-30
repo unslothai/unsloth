@@ -11,7 +11,7 @@ export function ggufCompactionRequestFields(options: {
   isTransformers?: boolean;
   autoCompactEnabled: boolean;
   compactNow?: boolean;
-  // Character chats roll: a checkpoint would turn old roleplay into standing instructions.
+  // Character chats roll: checkpoints turn old roleplay into standing instructions.
   rolling?: boolean;
   percent?: number;
 }): {
@@ -35,13 +35,13 @@ export function ggufCompactionRequestFields(options: {
     return { context_overflow: "truncate_oldest", compact_context: true, ...share };
   }
   if (!options.autoCompactEnabled) {
-    // explicit error avoids the UNSLOTH_CONTEXT_OVERFLOW fallback, which may compact
+    // "error" avoids the UNSLOTH_CONTEXT_OVERFLOW fallback, which may compact.
     return { context_overflow: "error" };
   }
   if (options.rolling) {
     return { context_overflow: "truncate_oldest", context_policy: "rolling", ...share };
   }
-  // omit context_policy so the server applies UNSLOTH_CONTEXT_POLICY
+  // Omit context_policy so UNSLOTH_CONTEXT_POLICY applies.
   return { context_overflow: "truncate_oldest", ...share };
 }
 
@@ -212,12 +212,26 @@ export function parseAutoCompactPercentByModel(
   return limits;
 }
 
-export type ProviderCompactionMode = "summary" | "rolling" | "checkpoint";
+export type ProviderCompactionMode =
+  | "summary"
+  | "provider"
+  | "rolling"
+  | "checkpoint";
+
+export function compactingProviderName(
+  providerType: string | null | undefined,
+): "Claude" | "OpenAI" | null {
+  if (providerType === "anthropic") return "Claude";
+  return providerType === "openai" || providerType === "openai_codex" ? "OpenAI" : null;
+}
 
 export function normalizeCompactionMode(
   value: unknown,
 ): ProviderCompactionMode | undefined {
-  return value === "summary" || value === "rolling" || value === "checkpoint"
+  return value === "summary" ||
+    value === "provider" ||
+    value === "rolling" ||
+    value === "checkpoint"
     ? value
     : undefined;
 }
@@ -245,7 +259,6 @@ function requestedCompactionThreshold(
   const window = contextLength && contextLength > 0 ? contextLength : null;
   const percent = normalizeAutoCompactPercent(autoCompactPercent);
   if (percent !== undefined) {
-    // No catalogued window: the backend applies compaction_percent to the served one.
     return window
       ? { threshold: promptTriggerTokens(window, percent), uncapped: true }
       : null;
@@ -292,14 +305,12 @@ export function apiCompactionRequestFields(options: {
   compaction_percent?: number;
   context_window?: number;
   compact_context?: true;
-  compaction_mode?: "rolling" | "checkpoint";
+  compaction_mode?: Exclude<ProviderCompactionMode, "summary">;
 } {
   const { autoCompactEnabled, contextLength, compactNow } = options;
   const mode = options.compactionMode;
-  const evict =
-    mode === "rolling" || mode === "checkpoint" ? { compaction_mode: mode } : {};
-  // Sent with auto-compact off: the backend replays a /compact epoch only for "checkpoint".
-  if (!autoCompactEnabled && !compactNow) return evict;
+  const chosen = mode && mode !== "summary" ? { compaction_mode: mode } : {};
+  if (!autoCompactEnabled && !compactNow) return chosen;
   const requested = requestedCompactionThreshold(
     contextLength,
     options.autoCompactTokens,
@@ -313,6 +324,6 @@ export function apiCompactionRequestFields(options: {
     ...(requested?.uncapped ? { compaction_uncapped: true as const } : {}),
     ...(contextLength && contextLength > 0 ? { context_window: contextLength } : {}),
     ...(compactNow ? { compact_context: true as const } : {}),
-    ...evict,
+    ...chosen,
   };
 }

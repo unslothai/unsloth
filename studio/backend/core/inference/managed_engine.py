@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import json
 import hashlib
@@ -17,6 +18,7 @@ import sys
 import threading
 import time
 from collections import deque
+from contextlib import aclosing
 from pathlib import Path
 
 import httpx
@@ -25,6 +27,7 @@ from utils.debug_log_sources import MANAGED_ENGINE_LOG_FAMILIES
 from utils.hardware.hardware import resolve_requested_gpu_ids
 from utils.rocm_blas_env import strip_torch_blas_env
 
+from . import usage_cap
 from .engine_install import (
     ENGINE_NAMES,
     built_for_this_gpu,
@@ -152,11 +155,11 @@ def _windows_amd_adapter_names() -> list[str] | None:
     return [line.strip() for line in done.stdout.splitlines() if line.strip()]
 
 
-def _windows_rows_matching_hip() -> dict[int, bool] | None:
-    """{GPU id: is discrete} where Windows and HIP name the same card; None unless only some do."""
+def _windows_amd_selection() -> tuple[dict[int, bool] | None, int | None]:
+    """Matching rows for multi-card picks, or the HIP id of a sole renumbered discrete card."""
     names = _windows_amd_adapter_names()
     if not names or len(names) < 2:
-        return None
+        return None, None
     from utils.hardware import hardware
 
     def key(name):
@@ -164,23 +167,23 @@ def _windows_rows_matching_hip() -> dict[int, bool] | None:
 
     try:
         devices = hardware.get_backend_visible_gpu_info().get("devices") or []
-        usable = {
-            int(device["index"])
-            for device in devices
-            if not 0 <= int(device["index"]) < len(names)
-            or key(names[int(device["index"])]) == key(device.get("name"))
+        rows = [key(name) for name in names]
+        hip = {int(d["index"]): key(d.get("name")) for d in devices}
+        discrete = {
+            int(d["index"])
+            for d in devices
+            if not d.get("unified_memory") and not d.get("shared_memory")
         }
     except Exception:
-        return None
-    discrete = {
-        int(d["index"])
-        for d in devices
-        if not d.get("unified_memory") and not d.get("shared_memory")
-    }
-    # Only integrated ids left (or none): steering there turns a discrete default into a failing load.
-    if not usable & discrete or len(usable) == len(devices):
-        return None
-    return {gpu_id: gpu_id in discrete for gpu_id in usable}
+        return None, None
+    usable = {i for i, name in hip.items() if not 0 <= i < len(rows) or rows[i] == name}
+    if usable & discrete and len(usable) < len(devices):
+        return {i: i in discrete for i in usable}, None
+    if len(discrete) == 1 and not hardware._rocm_visibility_mask_active():
+        gpu = next(iter(discrete))
+        if gpu not in usable and hip[gpu] and rows.count(hip[gpu]) == 1:
+            return None, gpu
+    return None, None
 
 
 def _card_numbers(name: str, platform: str, gpu_ids: list[int]) -> list[int]:
@@ -222,24 +225,23 @@ def validate_load(engine: str, request) -> list[int]:
         reason = support_reason(engine)
         if reason:
             raise ValueError(reason)
-    if gpu_ids:
-        gpu_ids = resolve_requested_gpu_ids(gpu_ids)
-    else:
-        gpu_ids = resolve_requested_gpu_ids(None)
-        if (
-            engine not in STACK_ENGINES
-            or getattr(request, "engine_parallelism", "tensor") == "tensor"
-        ):
-            gpu_ids = gpu_ids[:1]
+    gpu_ids = resolve_requested_gpu_ids(gpu_ids or None)
     if not gpu_ids:
         raise ValueError("Unsloth has no GPU it can assign to this engine.")
     server = SERVER_ENGINES.get(engine)
     if server is not None and server.sets_device_mask and profile(engine)["platform"] == "rocm":
         # Before the support checks below, so they read the card the engine will run on.
-        usable = _windows_rows_matching_hip()
-        if usable and not request.gpu_ids:
-            picks = [i for i in resolve_requested_gpu_ids(None) if i in usable]
-            gpu_ids = sorted(picks, key = lambda i: not usable[i])[:1] or gpu_ids
+        usable, sole = _windows_amd_selection()
+        if sole is not None and not request.gpu_ids and sole in gpu_ids:
+            gpu_ids = [sole]
+        elif not request.gpu_ids:
+            picks = gpu_ids
+            if usable:
+                picks = sorted((i for i in picks if i in usable), key = lambda i: not usable[i])
+            if len(picks) > 1:
+                gpu_ids = [next((i for i in picks if support_reason(engine, i) is None), picks[0])]
+            elif picks:
+                gpu_ids = picks
         elif usable and not usable.keys() >= set(gpu_ids):
             refused = next(gpu_id for gpu_id in gpu_ids if gpu_id not in usable)
             raise ValueError(
@@ -247,6 +249,10 @@ def validate_load(engine: str, request) -> list[int]:
                 f"GPUs in a different order than ROCm, and {server.name} would start on "
                 f"another one. Select GPU {', '.join(str(i) for i in sorted(usable))}."
             )
+    if not request.gpu_ids and (
+        engine not in STACK_ENGINES or getattr(request, "engine_parallelism", "tensor") == "tensor"
+    ):
+        gpu_ids = gpu_ids[:1]
     from . import wsl_host
 
     if len(gpu_ids) > 1 and wsl_host.active() and profile(engine)["platform"] == "rocm":
@@ -395,6 +401,11 @@ def _hub_gguf_filename(config, hf_token) -> str:
     raise ValueError("That quantization is not in this GGUF repository.")
 
 
+def _quant_method(quant) -> str:
+    method = quant.get("quant_method") if isinstance(quant, dict) else None
+    return method.strip().lower() if isinstance(method, str) else ""
+
+
 def _validate_server_model(server, config, hf_token) -> dict:
     local = Path(config.path) if getattr(config, "is_local", False) else None
     found = model_format(local, str(getattr(config, "path", None) or config.identifier))
@@ -414,8 +425,7 @@ def _validate_server_model(server, config, hf_token) -> dict:
             quant = metadata.get("quantization_config") or (
                 text_config.get("quantization_config") if isinstance(text_config, dict) else None
             )
-            method = quant.get("quant_method") if isinstance(quant, dict) else None
-            found = method if method in ("exl3", "gptq", "awq") else "safetensors"
+            found = _quant_method(quant) or "safetensors"
     if getattr(config, "is_gguf", False):
         found = "gguf"
     if found not in server.formats:
@@ -491,6 +501,10 @@ def validate_model(
         or metadata.get("text_config", {}).get("quantization_config")
         or {}
     )
+    if _quant_method(quant) == "exl3":
+        raise ValueError(
+            f"{ENGINE_NAMES[engine]} cannot load EXL3 checkpoints. Choose ExLlamaV3 for this model."
+        )
     if quant and precision != "auto":
         raise ValueError(
             "This checkpoint is already quantized. Choose Model default to use its stored precision."
@@ -928,6 +942,11 @@ def fold_reasoning_into_answer(part: dict) -> None:
         part["content"] = reasoning + (part.get("content") or "")
 
 
+def _local_client(timeout: float) -> httpx.Client:
+    from .llama_cpp import _local_ssl_context
+    return httpx.Client(trust_env = False, timeout = timeout, verify = _local_ssl_context())
+
+
 class ManagedEngine:
     def __init__(self, engine: str):
         self.engine = engine
@@ -1235,7 +1254,7 @@ class ManagedEngine:
         from core.inference.llama_cpp import LlamaCppBackend
 
         try:
-            with httpx.Client(trust_env = False, timeout = 2) as client:
+            with _local_client(2) as client:
                 while (
                     time.monotonic() - self._last_output < STARTUP_STALL_S
                     and time.monotonic() - started < STARTUP_LIMIT_S
@@ -1299,7 +1318,7 @@ class ManagedEngine:
 
         def get(path):
             try:
-                with httpx.Client(trust_env = False, timeout = 2) as client:
+                with _local_client(2) as client:
                     reply = client.get(self.base_url + path, headers = self.headers)
                 return reply.json() if reply.status_code == 200 else None
             except (httpx.HTTPError, ValueError):
@@ -1375,8 +1394,11 @@ class ManagedEngine:
         # Studio's mask renumbers the selection from zero.
         picked = list(gpu_ids or [0])
         launch_gpus = list(range(len(picked)))
+        by_hip_index = False
         if own_mask:
             launch_gpus = _card_numbers(self.server.name, info.get("platform"), picked)
+            if info.get("platform") == "rocm" and len(picked) == 1:
+                by_hip_index = _windows_amd_selection()[1] == picked[0]
         command = self.server.command(
             Launch(
                 env_path = Path(info["path"]),
@@ -1392,6 +1414,7 @@ class ManagedEngine:
                 model_data_dir = model_data_dir,
                 cancelled = lambda: self._cancel.is_set()
                 or bool(cancel_event and cancel_event.is_set()),
+                by_hip_index = by_hip_index,
             )
         )
         child_env.update(command.env)
@@ -1737,7 +1760,7 @@ class ManagedEngine:
             return limit
 
     def _tokenize(self, body):
-        with httpx.Client(trust_env = False, timeout = 30) as client:
+        with _local_client(30) as client:
             if self.server is not None:
 
                 def post(path, payload):
@@ -1797,13 +1820,11 @@ class ManagedEngine:
     def prompt_progress(self) -> bool:
         return self.server is not None and self.server.prompt_progress
 
-    def generate(
+    def _chat_payload(
         self,
         *,
         messages,
         system_prompt = "",
-        cancel_event = None,
-        stats_holder = None,
         perf_callback = None,
         **params,
     ):
@@ -1908,20 +1929,70 @@ class ManagedEngine:
                 params.get("preserve_thinking"),
             )
         )
-        continuing = bool(params.get("continue_final_message"))
-        if continuing:
+        if params.get("continue_final_message"):
             self.continue_final_message(payload)
+        return payload
+
+    def _cancelled(self, cancel_event):
+        return lambda: (
+            self._cancel.is_set() or (cancel_event is not None and cancel_event.is_set())
+        )
+
+    def generate(
+        self,
+        *,
+        messages,
+        system_prompt = "",
+        cancel_event = None,
+        stats_holder = None,
+        perf_callback = None,
+        **params,
+    ):
         from .engine_transport import stream_chat_events
+
+        payload = self._chat_payload(
+            messages = messages, system_prompt = system_prompt, perf_callback = perf_callback, **params
+        )
+        read = self._delta_reader(payload, params, stats_holder, perf_callback)
+        for event in stream_chat_events(
+            self.base_url, self.headers, payload, self._cancelled(cancel_event)
+        ):
+            yield from read(event)
+
+    async def stream(
+        self,
+        *,
+        cancel_event = None,
+        stats_holder = None,
+        perf_callback = None,
+        **params,
+    ):
+        from .engine_transport import chat_events
+
+        payload = await asyncio.to_thread(self._chat_payload, perf_callback = perf_callback, **params)
+        read = self._delta_reader(payload, params, stats_holder, perf_callback)
+        async with (
+            usage_cap.ModelCall(usage_cap.LOCAL, payload) as metered,
+            aclosing(
+                chat_events(self.base_url, self.headers, payload, self._cancelled(cancel_event))
+            ) as events,
+        ):
+            async for event in events:
+                metered.read(event)
+                for delta in read(event):
+                    yield delta
+
+    def _delta_reader(self, payload, params, stats_holder, perf_callback):
         from .external_provider import StudioTimingClock
         from .llama_cpp import _report_live_llama_timings
 
-        def cancelled():
-            return self._cancel.is_set() or (cancel_event is not None and cancel_event.is_set())
-
+        continuing = bool(params.get("continue_final_message"))
         thinking = False
         clock = StudioTimingClock()
         engine_timed = False
-        for event in stream_chat_events(self.base_url, self.headers, payload, cancelled):
+
+        def read(event):
+            nonlocal thinking, engine_timed
             if isinstance(event.get("prompt_progress"), dict):
                 _report_live_llama_timings(perf_callback, event)
             if stats_holder is not None:
@@ -1961,3 +2032,5 @@ class ManagedEngine:
                 if content:
                     yield "</think>" + content.lstrip("\n") if thinking else content
                     thinking = False
+
+        return read

@@ -7,6 +7,7 @@ import importlib.util
 import os
 import subprocess
 import sys
+import tempfile
 import types
 from pathlib import Path
 
@@ -140,10 +141,23 @@ def _clean_env(extra: "dict | None" = None) -> dict:
     return env
 
 
+def _run_bash(script: str, *, env: "dict | None" = None) -> subprocess.CompletedProcess[str]:
+    bash = Path(os.environ["ProgramFiles"]) / "Git/bin/bash.exe" if os.name == "nt" else "bash"
+    with tempfile.TemporaryFile() as source:
+        source.write(script.encode("utf-8"))
+        source.seek(0)
+        return subprocess.run(
+            [bash, "-s"],
+            stdin = source,
+            capture_output = True,
+            text = True,
+            encoding = "utf-8",
+            env = env or _clean_env(),
+        )
+
+
 def _bash(script: str, *, env: "dict | None" = None) -> str:
-    out = subprocess.run(
-        ["bash", "-c", script], capture_output = True, text = True, env = env or _clean_env()
-    )
+    out = _run_bash(script, env = env)
     assert out.returncode == 0, out.stderr
     return out.stdout.strip()
 
@@ -196,6 +210,10 @@ def _fake_rocminfo(devices: "list[str]") -> str:
 
 
 def _index_url(env: str, stubs: str) -> str:
+    return _index_url_run(env, stubs).stdout
+
+
+def _index_url_run(env: str, stubs: str) -> "subprocess.CompletedProcess[str]":
     script = "\n".join(
         [
             # Pin Linux x86_64: other `uname -m` values return the cpu index outright.
@@ -210,12 +228,7 @@ def _index_url(env: str, stubs: str) -> str:
             f"{env} get_torch_index_url",
         ]
     )
-    return subprocess.run(
-        ["bash", "-c", script],
-        capture_output = True,
-        text = True,
-        env = _clean_env(),
-    ).stdout
+    return _run_bash(script)
 
 
 _MIXED_HOST = "\n".join(
@@ -339,7 +352,7 @@ def _nvidia_wins(env: str, stubs: str) -> bool:
             f"{env} _nvidia_gpu_wins_over_amd && echo NVIDIA || echo AMD",
         ]
     )
-    out = subprocess.run(["bash", "-c", script], capture_output = True, text = True, env = _clean_env())
+    out = _run_bash(script)
     assert out.stdout.strip() in ("NVIDIA", "AMD"), out
     return out.stdout.strip() == "NVIDIA"
 
@@ -745,7 +758,7 @@ def _mixed_host(stack, monkeypatch, **over):
     monkeypatch.setattr(stack, "IS_MACOS", o["macos"])
     monkeypatch.setattr(stack, "NO_TORCH", False)
     monkeypatch.setattr(stack, "_TORCH_BACKEND", o["backend"])
-    monkeypatch.setattr(stack, "_has_usable_nvidia_gpu", lambda: o["nvidia"])
+    monkeypatch.setattr(stack, "_has_usable_nvidia_gpu", lambda **kw: o["nvidia"])
     monkeypatch.setattr(stack, "_has_rocm_gpu", lambda: o["rocm_gpu"])
     monkeypatch.setattr(stack, "_kfd_gfx_targets", lambda *a, **k: list(o["kfd"]))
     monkeypatch.setattr(stack, "_is_wsl", lambda: o["wsl"])
@@ -770,6 +783,8 @@ def _mixed_host(stack, monkeypatch, **over):
         "_probe_torch_runtime",
         lambda *a, **k: (True, True, o["torch"], "rocm" in o["torch"], ""),
     )
+    monkeypatch.setattr(stack, "_installed_torch_version_label", lambda: o["torch"])
+    monkeypatch.setattr(stack, "_torch_hip_version_on_disk", lambda: "")
     # Pin readers are deliberately not stubbed: env is cleared and pin cases need the real reader.
     return o
 
@@ -1891,7 +1906,7 @@ def _bad_arch_verdict(
     env = _clean_env({"UNSLOTH_FORCE_ROCM_TORCH": request})
     if declared:
         env["UNSLOTH_ROCM_GFX_ARCH"] = declared
-    out = subprocess.run(["bash", "-c", script], capture_output = True, text = True, env = env)
+    out = _run_bash(script, env = env)
     return (out.stdout.strip().splitlines() or [""])[-1]
 
 
@@ -1986,7 +2001,7 @@ def test_an_unreadable_version_is_judged_as_the_installer_judges_it(stack, monke
     assert stack._forced_rocm_route_is_viable() is False
 
 
-@pytest.mark.parametrize("gfx", ["gfx1151", "gfx1103", "gfx1200", "gfx1201"])
+@pytest.mark.parametrize("gfx", ["gfx1151", "gfx1032", "gfx1200", "gfx1201"])
 def test_an_unreadable_version_still_serves_the_arches_that_do_install(stack, monkeypatch, gfx):
     _unreadable_version_host(stack, monkeypatch, gfx)
     assert stack._forced_rocm_route_is_viable() is True
@@ -2195,39 +2210,18 @@ def test_the_host_that_did_ask_still_resolves_its_mask(stack, monkeypatch):
     assert _mask_probe_count(stack, monkeypatch, requested = True) > 0
 
 
-def test_an_escaped_mask_is_not_decoded_into_an_ordinal(stack):
-    """`awk -v vis=...` ESCAPE-PROCESSES its operand, so a literal four-character \061 arrived
-    inside awk as the ordinal 1 and the shell half selected the second card."""
-    script = "\n".join(
-        [_shell_function("_amd_mask_survivors"), 'printf "%s" "$(_amd_mask_survivors "$1" "$2")"']
+@pytest.mark.parametrize("mask, expected", [(r"\061", ""), ("1", "gfx1100")])
+def test_only_a_literal_ordinal_selects_the_second_device(stack, monkeypatch, mask, expected):
+    monkeypatch.setenv("HIP_VISIBLE_DEVICES", mask)
+    script = (
+        _shell_function("_amd_mask_survivors")
+        + """
+_amd_mask_survivors 'gfx1010
+gfx1100' "$HIP_VISIBLE_DEVICES"
+"""
     )
-    out = subprocess.run(
-        ["bash", "-c", script, "_", "gfx1010\ngfx1100", "\\061"],
-        capture_output = True,
-        text = True,
-        env = _clean_env(),
-    )
-    assert out.returncode == 0, out.stderr
-    assert out.stdout == "", f"an escaped ordinal resolved a device: {out.stdout!r}"
-    os.environ["HIP_VISIBLE_DEVICES"] = "\\061"
-    try:
-        assert stack._hip_layer_mask_names_a_device(2) is False
-    finally:
-        os.environ.pop("HIP_VISIBLE_DEVICES", None)
-
-
-def test_a_plain_ordinal_still_selects_its_device(stack):
-    script = "\n".join(
-        [_shell_function("_amd_mask_survivors"), 'printf "%s" "$(_amd_mask_survivors "$1" "$2")"']
-    )
-    out = subprocess.run(
-        ["bash", "-c", script, "_", "gfx1010\ngfx1100", "1"],
-        capture_output = True,
-        text = True,
-        env = _clean_env(),
-    )
-    assert out.returncode == 0, out.stderr
-    assert out.stdout == "gfx1100", out.stdout
+    assert _bash(script, env = _clean_env({"HIP_VISIBLE_DEVICES": mask})) == expected
+    assert stack._hip_layer_mask_names_a_device(2) is bool(expected)
 
 
 def test_the_index_selector_does_not_inherit_a_previous_target(stack):
@@ -2272,3 +2266,113 @@ def test_the_shell_probe_hides_the_amd_card_until_it_is_asked(request_set, sees_
         ]
     )
     assert _bash(script, env = _clean_env()) == ("yes" if sees_amd else "no")
+
+
+def _igpu_host(archs: "list[str]", *, nvidia: bool = True) -> str:
+    listed = " ".join(archs)
+    return "\n".join(
+        [
+            _MIXED_HOST,
+            '_run_bounded() { "$@"; }',
+            '_cap_cuda_family_for_pre_turing() { echo "$1"; }',
+            f"_has_usable_nvidia_gpu() {{ return {0 if nvidia else 1}; }}",
+            f"_probe_amd_gfx_arch() {{ printf '%s\\n' {listed}; }}",
+            _shell_function("_amd_arch_index_family_for_gfx"),
+            f"_kfd_gfx_targets() {{ printf '%s\\n' {listed}; }}",
+            "_infer_linux_amd_gfx_arch() { :; }",
+            "_amd_sole_index_arch() { :; }",
+            "_amd_agreed_index_family() { :; }",
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    "archs, env, torch, nvidia, refused",
+    [
+        (["gfx1036"], {}, "2.13.0+cu130", True, True),
+        (["gfx1103"], {}, "", True, True),
+        (["gfx1036", "gfx1201"], {"CUDA_VISIBLE_DEVICES": "0"}, "2.13.0+cu130", True, True),
+        (["gfx1036", "gfx1201"], {}, "2.13.0+cu130", True, False),
+        (["gfx1036", "gfx1201"], {"CUDA_VISIBLE_DEVICES": "1"}, "2.13.0+cu130", True, False),
+        (["gfx1036"], {"HIP_VISIBLE_DEVICES": "0"}, "2.13.0+cu130", True, False),
+        (["gfx1036"], {"ROCR_VISIBLE_DEVICES": "0"}, "2.13.0+cu130", True, False),
+        (["gfx1036"], {"UNSLOTH_ROCM_GFX_ARCH": "gfx1036"}, "2.13.0+cu130", True, False),
+        (["gfx1036"], {}, "2.11.0+rocm7.1", True, False),
+        (["gfx1036"], {}, "2.13.0+cpu", False, False),
+    ],
+    ids = [
+        "lone-igpu",
+        "fresh-install",
+        "cuda-mask-on-igpu",
+        "igpu-beside-dgpu",
+        "cuda-mask-on-dgpu",
+        "hip-mask",
+        "rocr-mask",
+        "declared-arch",
+        "already-rocm",
+        "apu-only",
+    ],
+)
+def test_a_forced_swap_is_refused_only_for_an_unnamed_igpu(
+    stack, monkeypatch, capsys, archs, env, torch, nvidia, refused
+):
+    exports = " ".join(f"{k}={v}" for k, v in {"UNSLOTH_FORCE_ROCM_TORCH": "1", **env}.items())
+    stubs = _igpu_host(archs, nvidia = nvidia)
+    setup = f"export {exports}; _PREV_TORCH_VER='{torch}';"
+    shell = _index_url_run(setup, stubs)
+    assert shell.returncode == 0, shell.stderr
+    assert "command not found" not in shell.stderr
+    assert shell.stdout.strip().endswith("/cu130" if refused else "/rocm7.0"), shell.stdout
+    assert shell.stderr.count(f"integrated GPU {archs[0]}") == int(refused), shell.stderr
+    assert _nvidia_wins(setup, stubs) is refused
+
+    monkeypatch.setattr(stack, "_FORCE_IGPU_NOTED", False, raising = False)
+    declared = env.get("UNSLOTH_ROCM_GFX_ARCH")
+    masks = {k: v for k, v in env.items() if k != "UNSLOTH_ROCM_GFX_ARCH"}
+    _mixed_host(
+        stack, monkeypatch, archs = archs, masks = masks, declared = declared, torch = torch, nvidia = nvidia
+    )
+    assert stack._forced_rocm_route_is_viable() is not refused
+    assert (f"integrated GPU {archs[0]}" in capsys.readouterr().out) is refused
+
+
+def test_update_does_not_start_the_unnamed_igpu_swap(stack, monkeypatch):
+    _mixed_host(stack, monkeypatch, archs = ["gfx1036"])
+    assert not _reaches_the_version_probe(stack, monkeypatch)
+    assert not stack._amd_torch_needs_dependency_pass()
+
+
+@pytest.mark.parametrize("driver", [False, True])
+def test_host_proc_inventory_alone_cannot_veto_container_amd(stack, monkeypatch, driver):
+    probe = stack._has_usable_nvidia_gpu
+    _mixed_host(stack, monkeypatch, archs = ["gfx1036"], torch = "")
+    monkeypatch.setattr(stack, "_has_usable_nvidia_gpu", probe)
+    monkeypatch.setattr(stack, "_nvidia_smi_candidates", lambda: [])
+    inventory = types.SimpleNamespace(source = "cuda", devices = [{}]) if driver else None
+    monkeypatch.setattr(stack, "_nvidia_library_inventory", lambda: inventory)
+    with monkeypatch.context() as proc:
+        proc.setattr(stack.sys, "platform", "linux")
+        proc.setattr(stack.os.path, "isdir", lambda path: path == "/proc/driver/nvidia/gpus")
+        proc.setattr(stack.os, "listdir", lambda path: ["0000:01:00.0"])
+        assert probe()
+        python_amd = stack._forced_rocm_route_is_viable()
+
+    stubs = "\n".join(
+        [
+            _igpu_host(["gfx1036"]),
+            _shell_function("_cvd_hides_nvidia"),
+            _shell_function("_has_usable_nvidia_gpu").replace("/proc/driver/nvidia/gpus", "."),
+            '_run_bounded() { [ "$2" != -L ] && "$@"; }',
+            f"_nvidia_library_inventory() {{ return {0 if driver else 1}; }}",
+        ]
+    )
+    setup = "export UNSLOTH_FORCE_ROCM_TORCH=1;"
+    shell_cuda = _nvidia_wins(setup, stubs)
+    index = _index_url(setup, stubs).strip().rsplit("/", 1)[-1]
+    assert (python_amd, shell_cuda, index) == (not driver, driver, "cu130" if driver else "rocm7.0")
+
+
+def test_an_update_repairs_a_rocm_torch_that_cannot_import(stack, monkeypatch):
+    _mixed_host(stack, monkeypatch, archs = ["gfx1036"], torch = "2.11.0+rocm7.1")
+    monkeypatch.setattr(stack, "_probe_torch_runtime", lambda: (True, False, None, "", ""))
+    assert stack._forced_rocm_route_is_viable() is True

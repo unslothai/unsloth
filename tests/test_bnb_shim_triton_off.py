@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Triton turned off by _triton_off.py: the stand-in still loads, trains and saves 4-bit and 8-bit models on plain
-PyTorch, with its 8-bit optimizers."""
+"""Triton off by _triton_off.py: the stand-in still loads, trains, saves 4-bit and 8-bit models on
+plain PyTorch, with its 8-bit optimizers.
+"""
 
 import json
 import os

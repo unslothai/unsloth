@@ -60,7 +60,23 @@ def layernorm_forward(
     # explicit float32 scalar ensures correct type promotion on HIP/ROCm.
     eps_f32 = tl.full((), eps, tl.float32)
     inv_var = tl.math.rsqrt(row_var + eps_f32)
-    tl.store(r, inv_var)
+    saved_inv_var = inv_var
+    # "not <=" also catches NaN: near the float32 max the row sum can hit +inf and -inf.
+    if not (row_var <= 3.4028234663852886e38):
+        # Squares overflowed: redo the row scaled to at most 16, where eps vanishes. Centering on one
+        # of its values first, exact under fma, keeps a constant row at 0; its inverse std is 0, not inf.
+        max_abs = tl.max(tl.abs(X_row), axis = 0)
+        scale = 8.0 / max_abs
+        half_shift = tl.max(tl.where(mask, X_row, -3.4028234663852886e38), axis = 0) * 0.5
+        XX = tl.where(mask, (X_row * 0.5 - half_shift) * (scale * 2.0), 0)
+        mean_scaled = tl.sum(XX, axis = 0) / n_cols
+        XX = tl.where(mask, XX - mean_scaled, 0)
+        row_var = tl.sum(XX * XX, axis = 0) / n_cols
+        inv_var = tl.where(row_var == 0, 0.0, tl.math.rsqrt(row_var))
+        # backward reads r and mu in input units
+        saved_inv_var = inv_var * scale
+        mean_X = (half_shift + mean_scaled * (max_abs * 0.0625)) * 2.0
+    tl.store(r, saved_inv_var)
     tl.store(mu, mean_X)
     output = (XX * inv_var) * W_row
     if HAS_BIAS:

@@ -11,7 +11,9 @@ from utils.datasets.format_detection import (
     detect_dataset_format,
     detect_multimodal_dataset,
     detect_vlm_dataset_structure,
+    hidden_option_columns,
     is_plain_text_dataset,
+    only_empty_image_lists,
 )
 from utils.datasets.pretokenized import PRETOKENIZED_FORMAT, is_pretokenized_dataset
 
@@ -31,7 +33,11 @@ def _column_names(dataset, sample: Optional[dict] = None) -> list[str]:
     return list((sample or {}).keys())
 
 
-def check_dataset_format(dataset, is_vlm: bool = False) -> dict:
+def check_dataset_format(
+    dataset,
+    is_vlm: bool = False,
+    more_rows: bool = False,
+) -> dict:
     sample = _first_row(dataset)
     columns = _column_names(dataset, sample)
     multimodal_info = detect_multimodal_dataset(dataset)
@@ -60,6 +66,13 @@ def check_dataset_format(dataset, is_vlm: bool = False) -> dict:
 
     if is_vlm:
         vlm_structure = detect_vlm_dataset_structure(dataset)
+        if (
+            more_rows
+            and vlm_structure["format"] == "unknown"
+            and only_empty_image_lists(list(dataset))
+        ):
+            # Training looks for the pictures in the later rows.
+            vlm_structure = {"format": "sharegpt_with_images", "image_column": "images"}
         requires_mapping = vlm_structure["format"] == "unknown"
         warning = None
         if requires_mapping:
@@ -105,11 +118,16 @@ def check_dataset_format(dataset, is_vlm: bool = False) -> dict:
     if detected["format"] == "unknown":
         heuristic_mapping = detect_custom_format_heuristic(dataset)
         if heuristic_mapping:
+            hidden = hidden_option_columns(sample, heuristic_mapping)
             return {
                 "requires_manual_mapping": False,
                 "detected_format": "custom_heuristic",
                 "columns": columns,
                 "suggested_mapping": heuristic_mapping,
+                "warning": hidden
+                and f"The answer names one of the options in {', '.join(hidden)}, but the model does not see them. "
+                "Write the options into the question column."
+                or None,
                 "detected_image_column": None,
                 "detected_text_column": None,
                 "is_image": multimodal_info["is_image"],

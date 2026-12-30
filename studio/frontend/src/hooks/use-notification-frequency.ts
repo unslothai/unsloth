@@ -3,6 +3,8 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 
+import { pageInPicture } from "../lib/page-picture.ts";
+
 export const NOTIFICATION_FREQUENCIES = [
   "always",
   "daily",
@@ -70,7 +72,7 @@ export function getNotificationFrequency(
     const legacy = LEGACY_SWITCH_KEYS[channel];
     if (legacy && localStorage.getItem(legacy) === "false") return "off";
   } catch {
-    // storage unavailable
+    // no storage
   }
   return DEFAULT_FREQUENCY[channel] ?? "always";
 }
@@ -84,7 +86,7 @@ export function setNotificationFrequency(
     const legacy = LEGACY_SWITCH_KEYS[channel];
     if (legacy) localStorage.removeItem(legacy);
   } catch {
-    // storage unavailable
+    // no storage
   }
   for (const listener of listeners) listener();
 }
@@ -105,7 +107,7 @@ export function markNotificationShown(
   try {
     localStorage.setItem(lastShownKey(channel), String(now));
   } catch {
-    // storage unavailable
+    // no storage
   }
   for (const listener of listeners) listener();
 }
@@ -117,7 +119,7 @@ export function notificationDue(
 ): boolean {
   if (frequency === "off") return false;
   const period = PERIOD_MS[frequency];
-  // A clock moved backwards reads as due, not silenced for good.
+  // A backwards clock reads as due, not muted forever.
   return (
     period == null ||
     lastShown == null ||
@@ -153,7 +155,7 @@ export function useNotificationDue(channel: NotificationChannel): boolean {
   );
   const [tick, setTick] = useState(0);
   const due = notificationDue(frequency, lastShown, Date.now());
-  // `tick` re-arms the timer after a capped wake-up.
+  // `tick` re-arms the timer after a capped wake.
   useEffect(() => {
     const period = PERIOD_MS[frequency];
     if (tick < 0 || due || period == null || lastShown == null) return;
@@ -167,18 +169,32 @@ export function useNotificationDue(channel: NotificationChannel): boolean {
   return due;
 }
 
-function subscribeVisibility(listener: () => void): () => void {
-  document.addEventListener("visibilitychange", listener);
-  return () => document.removeEventListener("visibilitychange", listener);
-}
+const GLIMPSE_MS = 500;
 
-/** A hidden tab must not use up the quiet period. */
+const pageVisible = () =>
+  typeof document === "undefined" || document.visibilityState !== "hidden";
+
+/** Hidden tabs must not use up quiet periods. */
 export function useDocumentVisible(): boolean {
-  return useSyncExternalStore(
-    subscribeVisibility,
-    () =>
-      typeof document === "undefined" || document.visibilityState !== "hidden",
-  );
+  const [visible, setVisible] = useState(pageVisible);
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const changed = () => {
+      clearTimeout(timer);
+      if (pageVisible()) timer = setTimeout(settled, GLIMPSE_MS);
+      else setVisible(false);
+    };
+    // A picture of a hidden window makes the page visible to nobody.
+    const settled = () => (pageInPicture() ? changed() : setVisible(true));
+    changed();
+    document.addEventListener("visibilitychange", changed);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", changed);
+    };
+  }, []);
+  return visible;
 }
 
 export function useNotificationGate(
@@ -196,7 +212,7 @@ export function useNotificationGate(
       markNotificationShown(channel);
       setHeldFor(channel);
     } else if ((!wanted || frequency === "off") && heldFor !== null) {
-      // Off releases the hold, so a later quiet period counts from the last showing.
+      // Off releases the hold: later quiet periods count from last showing.
       setHeldFor(null);
     }
   }, [open, held, visible, wanted, heldFor, channel, frequency]);

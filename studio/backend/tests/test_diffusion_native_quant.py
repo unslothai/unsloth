@@ -1223,6 +1223,7 @@ def test_stream_group_offload_puts_native_weight_buffers_back_on_the_host():
     group = object.__new__(go.ModuleGroup)
     group.modules, group.parameters, group.buffers = [layer], [], []
     group.stream, group.record_stream = object(), True
+    group.keep_cpu_copies = True
     group.cpu_param_dict = dict(host)
     for tensor in list(layer.buffers()) + list(layer.parameters()):
         tensor.data = tensor.data.clone()
@@ -1290,6 +1291,8 @@ def _torchao_int8_blocks(n = 3, features = 256):
             self.blocks = torch.nn.ModuleList(
                 [torch.nn.Linear(features, features, dtype = torch.bfloat16) for _ in range(n)]
             )
+            # A tensor outside the blocks: without one diffusers never waits for a streamed block.
+            self.register_buffer("outside", torch.ones(1))
 
         def forward(self, x):
             for block in self.blocks:

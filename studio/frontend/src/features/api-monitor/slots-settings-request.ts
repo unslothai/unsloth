@@ -85,10 +85,9 @@ export function keptRunSettingsRequest(
   model: { checkpoint: string; quant: string | null },
   requestId: string,
 ): ModelConfigHandoffRequest {
-  // A standalone .gguf's quant is only a filename label; saving settings with it would make a second record.
+  // Saving a standalone .gguf's filename quant would duplicate its record.
   const standalone = isStandaloneGgufPath(model.checkpoint);
   const ggufVariant = standalone ? undefined : (model.quant ?? undefined);
-  // HF cache settings live under the repo id.
   const repoId = cachedRepoConfigId(model.checkpoint, ggufVariant);
   return {
     requestId,
@@ -148,7 +147,7 @@ export function residentMatchesMonitor(
       selectedId,
       activeGgufVariant: monitor.ggufVariant,
     });
-  // An API auto-switch can rename the resident, so match the monitor's name through its served model.
+  // An API auto-switch can rename the resident.
   const named = (monitor.served ?? []).filter((served) => modelIdsMatch(served.id, monitor.id));
   return (
     isResident(monitor.id) ||

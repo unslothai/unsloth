@@ -15,6 +15,7 @@ from typing import List, Optional
 
 import torch
 
+from ..out_of_memory import is_out_of_memory
 from . import varlen_pack as _varlen_pack
 
 __all__ = [
@@ -84,11 +85,6 @@ _MATMUL_FLOPS = {}
 _PROBE_N = 4096
 
 
-def _is_oom(exc) -> bool:
-    oom = getattr(torch, "OutOfMemoryError", None)
-    return (isinstance(oom, type) and isinstance(exc, oom)) or "out of memory" in str(exc).lower()
-
-
 def _matmul_flops(device) -> Optional[float]:
     """Out of memory returns None uncached, so the next call probes again."""
     key = str(device)
@@ -117,7 +113,7 @@ def _matmul_flops(device) -> Optional[float]:
             flops = 5 * 2 * n**3 / seconds
     except Exception as exc:
         _log(f"matmul throughput probe failed ({exc!r})")
-        if _is_oom(exc):
+        if is_out_of_memory(exc):
             return None
     finally:
         del a, out
@@ -125,9 +121,16 @@ def _matmul_flops(device) -> Optional[float]:
     return flops
 
 
+def _text_config(causal_lm):
+    from ..utils.prefix_grouper_hf import _text_config_of
+    return _text_config_of(getattr(causal_lm, "config", None))
+
+
 def _layer_params(causal_lm) -> Optional[int]:
     """Weights one decoder layer multiplies each token by (attention + gated MLP), from the config."""
-    config = getattr(causal_lm, "config", None)
+    config = _text_config(causal_lm)
+    if config is None:
+        config = getattr(causal_lm, "config", None)
     try:
         hidden = int(config.hidden_size)
         heads = int(config.num_attention_heads)
@@ -397,19 +400,15 @@ def _model_eligible(causal_lm, device):
             from ..utils.prefix_grouper import prefix_seg_info_applied
             from ..utils.prefix_grouper_kernel import TORCH_SUPPORTS_PREFIX_GROUPER
 
-            config = getattr(causal_lm, "config", None)
-            text_config = config.get_text_config() if hasattr(config, "get_text_config") else config
+            config = _text_config(causal_lm)
             cached = bool(
                 TORCH_SUPPORTS_PREFIX_GROUPER
                 and config is not None
-                and text_config is config  # text-only decoders
-                and getattr(config, "vision_config", None) is None
-                and not getattr(config, "is_encoder_decoder", False)
                 and not getattr(config, "attn_logit_softcapping", None)
                 and not getattr(config, "attention_dropout", 0)
                 and not any(getattr(config, a, None) is not None for a in _SSM_MOE_ATTRS)
                 and not _length_dependent_rope(config)
-                and _backbone_of(causal_lm) is not None
+                and _rows_backbone_of(causal_lm) is not None
                 and not any(type(p).__name__ == "DTensor" for p in causal_lm.parameters())
                 and prefix_seg_info_applied(causal_lm)
             )
@@ -441,6 +440,19 @@ def _model_eligible(causal_lm, device):
 def _segment_cap(causal_lm):
     window = getattr(getattr(causal_lm, "config", None), "sliding_window", None)
     return window if isinstance(window, int) and window > 0 else None
+
+
+def _shared_segment_cap(causal_lm):
+    """The longest prompt plus answer that the shared forward reads like the plain one."""
+    config = _text_config(causal_lm)
+    window = getattr(config, "sliding_window", None)
+    caps = [window] if isinstance(window, int) and window > 0 else []
+    budget, ratio = (
+        getattr(config, f"indexer_{name}", None) for name in ("budget", "compress_ratio")
+    )
+    if budget and ratio:  # Qwen4 drops tokens past it
+        caps.append(budget // ratio * ratio + ratio - 1)
+    return min(caps, default = None)
 
 
 def _distributed_world():
@@ -496,6 +508,7 @@ _ALLOWED_KWARGS = frozenset(
         "return_dict",
         "output_attentions",
         "output_hidden_states",
+        "vision_feature_layer",  # Ministral 3 fills it in, also without an image
     )
     + _PASSTHROUGH_NONE
 )
@@ -635,7 +648,7 @@ def _pre_hook(module, args, kwargs):
             input_ids,
             attention_mask,
             min_saved = _min_saved(),
-            max_segment_cap = _segment_cap(state.causal_lm),
+            max_segment_cap = _shared_segment_cap(state.causal_lm),
             cost_min_saved = (
                 None
                 if os.environ.get("UNSLOTH_DPO_PREFIX_SHARE_MIN_SAVED") is not None
@@ -724,19 +737,62 @@ def _rows_alone_pre(
     return (), _varlen_pack.row_kwargs(kwargs, layout, len(layout.ids) - 1)
 
 
+def _before_sm80(device):
+    """Below sm80 (T4, RTX 20): an RTX 3090 (bf16) failed the check of the first batches."""
+    return device.type == "cuda" and torch.cuda.get_device_capability(device)[0] < 8
+
+
+def _gemma4_text_varlen(trainer, model, backbone, device):
+    if (
+        type(backbone).__name__ != "Gemma4Model"
+        or getattr(trainer, "_is_vision_dataset", None) is not False
+        or type(trainer).__name__ not in ("UnslothDPOTrainer", "DPOTrainer")
+        or not _before_sm80(device)
+        or not _varlen_pack.varlen_packing_on()
+        or getattr(backbone, _varlen_pack._UNSAFE, False)
+        or _distributed_world() > 1
+        or getattr(model, "_unsloth_pp_stage", None) is not None
+    ):
+        return False
+    config = model.config.get_text_config()
+    if (
+        not getattr(config, "num_kv_shared_layers", 0)
+        or getattr(config, "_attn_implementation", None) != "sdpa"
+        or getattr(config, "use_bidirectional_attention", None)
+        or getattr(config, "attention_dropout", 0)
+        or _length_dependent_rope(config)
+    ):
+        return False
+    from ..utils.hf_packed_attention import enable_hf_packed_attention
+
+    return enable_hf_packed_attention()
+
+
+def _masks_follow_positions(module, kwargs):
+    """Gemma 4 builds both masks from restarting positions only without a cache."""
+    return type(module).__name__ != "Gemma4Model" or (
+        kwargs.get("use_cache") is False and kwargs.get("causal_mask") is None
+    )
+
+
 def _varlen_pre(module, state, kwargs):
     input_ids, attention_mask = kwargs["input_ids"], kwargs["attention_mask"]
     key = (id(input_ids), id(attention_mask))
     layout = None
     if key in state.packed_layouts:
         layout = state.packed_layouts[key][0]
-    elif state.varlen and state.bucket is not None:
+    elif state.varlen and state.bucket is not None and _masks_follow_positions(module, kwargs):
         try:
+            limit = None
+            if type(module).__name__ == "Gemma4Model":
+                rows, width = input_ids.shape
+                limit = min(3 * rows * width // 4, 2048, math.isqrt(2 * rows * width**2))
             layout = _varlen_pack.build_varlen_layout(
                 input_ids,
                 attention_mask,
                 max_row_length = _segment_cap(state.causal_lm),
                 bucket = state.bucket,
+                max_flat_length = limit,
             )
         except Exception as exc:
             _log(f"varlen layout failed ({exc!r}); padded forward")
@@ -805,8 +861,7 @@ def _other_texts_move(
     keep,
     scope = contextlib.nullcontext,
 ) -> bool:
-    """The flat row twice, the second time with other tokens in its first text. Shapes and kernels are the same, so a
-    text that does not see the first one keeps every bit: this tells a leak from rounding."""
+    """If editing the first text moves another, it is a leak, not rounding."""
     at = layout.gather.view(layout.rows, layout.L)
     keep = keep.to(at.device)
     first = at[0][keep[0]]
@@ -839,8 +894,7 @@ def _rows_agree(
     seen,
     scope = contextlib.nullcontext,
 ) -> bool:
-    """One token far off in a row that agrees on average is rounding of another row length (RTX 3060, RTX 3090), unless
-    the texts see each other."""
+    """A far-off token in a row agreeing on average is rounding, unless the texts see each other."""
     if not seen["mean_rel"] <= _VERIFY_MEAN_TOL:
         return False
     if seen["max_rel"] <= _VERIFY_MAX_TOL:
@@ -1035,6 +1089,7 @@ def preference_prefix_share(
             rows_alone = _varlen_pack.rows_alone_eligible(
                 causal_lm, device
             ) and not _forwards_are_collective(causal_lm)
+            varlen = varlen or _gemma4_text_varlen(trainer, causal_lm, backbone, device)
             if not shared and not varlen and not rows_alone:
                 continue
             if _distributed_world() > 1 and _verify_on():

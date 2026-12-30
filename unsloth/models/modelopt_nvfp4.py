@@ -30,6 +30,11 @@ _NVFP4_NAMES_ATTR = "_unsloth_modelopt_nvfp4_names"
 _FP8_LINEARS_ATTR = "_unsloth_modelopt_fp8_linears"
 _MXFP8_NAMES_ATTR = "_unsloth_modelopt_mxfp8_names"
 _BLOCKS_ATTR = "_unsloth_modelopt_blocks"
+_INDEX_ATTR = "_unsloth_modelopt_scale_index"
+_DECODED_ATTR = "_unsloth_modelopt_decoded"
+_NOT_READ_ATTR = "_unsloth_modelopt_not_read"
+# The extra prediction layers, which transformers does not build, may be stored in any format.
+_NOT_READ = "not read"
 _MXFP8_BLOCK = 32
 # Serialized with the config: a saved base checkpoint (compressed-tensors) has no other record of its FP8 tables.
 FP8_TABLES_SAVED_ATTR = "unsloth_fp8_embedding_tables"
@@ -72,6 +77,8 @@ def _mixed_layers(quant) -> Optional[dict]:
         elif algo == "FP8" and not spec.get("group_size") and not spec.get("block_size"):
             # Per-tensor only: FP8Embedding applies one scalar weight_scale.
             out[str(name)] = "FP8"
+        elif "mtp" in str(name).split("."):
+            out[str(name)] = _NOT_READ
         else:
             return None
     return out if "NVFP4" in out.values() else None
@@ -98,6 +105,16 @@ def use_one_modelopt_name(config) -> str:
     quant["quant_method"] = "modelopt"
     config.quantization_config = quant
     return "modelopt"
+
+
+def name_modelopt_config(config) -> bool:
+    """Writes the "quant_method" that a ModelOpt checkpoint up to 0.33 leaves out, for all later readers."""
+    quant = getattr(config, "quantization_config", None)
+    named = _as_dict(quant)
+    if named is quant or named is None or named.get("quant_method") != "modelopt":
+        return False
+    config.quantization_config = named
+    return True
 
 
 def _group_ok(group, mixed: bool = False) -> bool:
@@ -233,6 +250,17 @@ def modelopt_nvfp4_plan(config) -> Optional[dict]:
     if mixed is None and int(block.get("group_size", 16) or 0) != 16:
         return None
     groups = quant.get("config_groups")
+    if isinstance(groups, dict) and mixed is not None:
+        unread = {name for name, algo in mixed.items() if algo == _NOT_READ}
+        groups = {
+            key: group
+            for key, group in groups.items()
+            if not (
+                isinstance(group, dict)
+                and group.get("targets")
+                and unread.issuperset(map(str, group["targets"]))
+            )
+        }
     if groups is not None:
         if (
             not isinstance(groups, dict)
@@ -290,7 +318,11 @@ def arm_modelopt_nvfp4_loading(config, verbose: bool = True) -> Optional[dict]:
         if fp8_tables:
             setattr(config, _FP8_TABLES_ATTR, fp8_tables)
         nvfp4 = _mixed_layers(_as_dict(plan_source) or {})
-        for attr, algo in ((_NVFP4_NAMES_ATTR, "NVFP4"), (_MXFP8_NAMES_ATTR, "MXFP8")):
+        for attr, algo in (
+            (_NVFP4_NAMES_ATTR, "NVFP4"),
+            (_MXFP8_NAMES_ATTR, "MXFP8"),
+            (_NOT_READ_ATTR, _NOT_READ),
+        ):
             names = sorted(n for n, a in (nvfp4 or {}).items() if a == algo)
             if names:
                 setattr(config, attr, names)
@@ -308,11 +340,12 @@ def arm_modelopt_nvfp4_loading(config, verbose: bool = True) -> Optional[dict]:
     return plan
 
 
-def _header_shapes(path):
+def _header_shapes(path, dtype = None):
     with open(path, "rb") as f:
         n = int.from_bytes(f.read(8), "little")
         header = json.loads(f.read(n))
-    return {k: tuple(v["shape"]) for k, v in header.items() if k != "__metadata__"}
+    header.pop("__metadata__", None)
+    return {k: tuple(v["shape"]) for k, v in header.items() if dtype in (None, v["dtype"])}
 
 
 def _files_from_name(config):
@@ -320,36 +353,46 @@ def _files_from_name(config):
     name = getattr(config, "_name_or_path", None) or getattr(config, "name_or_path", None)
     if not name:
         return []
-    if os.path.isdir(name):
-        index = os.path.join(name, "model.safetensors.index.json")
-        if os.path.isfile(index):
-            with open(index, encoding = "utf-8") as f:
-                shards = sorted(set(json.load(f)["weight_map"].values()))
-            return [os.path.join(name, s) for s in shards]
-        return sorted(glob.glob(os.path.join(name, "*.safetensors")))
-    try:
-        from huggingface_hub import try_to_load_from_cache
-    except Exception:
-        return []
-    rev = getattr(config, "_commit_hash", None)
-    index = try_to_load_from_cache(name, "model.safetensors.index.json", revision = rev)
-    if isinstance(index, str):
-        with open(index, encoding = "utf-8") as f:
+    local = os.path.isdir(name)
+    folder = name if local else None
+    if not local:
+        try:
+            from huggingface_hub import try_to_load_from_cache
+        except Exception:
+            return []
+        rev = getattr(config, "_commit_hash", None)
+        for file in ("config.json", "model.safetensors", "model.safetensors.index.json"):
+            hit = try_to_load_from_cache(name, file, revision = rev)
+            if isinstance(hit, str):
+                folder = os.path.dirname(hit)
+                break
+        else:
+            return []
+    from ._weight_file import checkpoint_file_taken
+
+    file = checkpoint_file_taken(folder, config)
+    if file is None:
+        return sorted(glob.glob(os.path.join(folder, "*.safetensors"))) if local else []
+    paths = [os.path.join(folder, file)]
+    if file.endswith(".index.json") and os.path.isfile(paths[0]):
+        with open(paths[0], encoding = "utf-8") as f:
             shards = sorted(set(json.load(f)["weight_map"].values()))
-        paths = [try_to_load_from_cache(name, s, revision = rev) for s in shards]
-        return paths if all(isinstance(p, str) for p in paths) else []
-    single = try_to_load_from_cache(name, "model.safetensors", revision = rev)
-    return [single] if isinstance(single, str) else []
+        paths = [os.path.join(folder, shard) for shard in shards]
+    return paths if all(map(os.path.isfile, paths)) else []
 
 
-def _global_scale_index(files, suffix = ".weight_scale_2") -> dict:
+def _global_scale_index(
+    files,
+    suffix = ".weight_scale_2",
+    dtype = None,
+) -> dict:
     """{checkpoint module prefix: (file, key, shape)} for every ModelOpt ``weight_scale_2`` (or another scale)."""
     out = {}
     for path in files:
         path = str(path)
         if not path.endswith(".safetensors"):
             return {}
-        for key, shape in _header_shapes(path).items():
+        for key, shape in _header_shapes(path, dtype).items():
             if key.endswith(suffix):
                 out[key[: -len(suffix)]] = (path, key, shape)
     return out
@@ -481,9 +524,27 @@ def _expect_fp8_scales(model, files) -> None:
     model.__dict__[_FP8_LINEARS_ATTR] = plan
 
 
-def _scale_fp8_linears(model) -> int:
+def _loaded(data):
+    param = torch.nn.Parameter(data, requires_grad = False)
+    # A layer finished mid-load: transformers must not take it for a weight the checkpoint lacks.
+    param._is_hf_initialized = True
+    return param
+
+
+def _take(model, attr, layer):
+    if layer is None:
+        return model.__dict__.pop(attr, None) or []
+    plan = model.__dict__.get(attr)
+    if not plan:
+        return []
+    inside = {id(m) for m in layer.modules()}
+    model.__dict__[attr] = [entry for entry in plan if id(entry[1]) not in inside]
+    return [entry for entry in plan if id(entry[1]) in inside]
+
+
+def _scale_fp8_linears(model, layer = None) -> int:
     """FP8 Linears of a MIXED_PRECISION export: their weight holds the bare e4m3 values, multiply by `weight_scale`."""
-    linears = model.__dict__.pop(_FP8_LINEARS_ATTR, None)
+    linears = _take(model, _FP8_LINEARS_ATTR, layer)
     if not linears:
         return 0
     from safetensors import safe_open
@@ -503,10 +564,9 @@ def _scale_fp8_linears(model) -> int:
                 handles[path] = safe_open(path, framework = "pt", device = "cpu")
             values = weight.data.float().mul_(handles[path].get_tensor(key).float().item())
             if weight.dtype == torch.float8_e4m3fn:
-                module.weight = torch.nn.Parameter(values.to(torch.bfloat16), requires_grad = False)
+                module.weight = _loaded(values.to(torch.bfloat16))
             else:
                 weight.data.copy_(values)
-    print(f"Unsloth: decoded {len(linears)} ModelOpt FP8 Linears to 16 bit.")
     return len(linears)
 
 
@@ -521,12 +581,21 @@ def _expect_blocks(model, nvfp4_names, mxfp8_names, files) -> None:
     scales = {}
     tails = {}
 
-    def scale_of(name, hit, suffix):
+    def scale_of(
+        name,
+        hit,
+        suffix,
+        dtype = None,
+    ):
         if suffix not in scales:
-            scales[suffix] = _global_scale_index(files, suffix)
+            scales[suffix] = _global_scale_index(files, suffix, dtype)
         return scales[suffix].get(hit) or _lookup(
             name, scales[suffix], tails.setdefault(suffix, {})
         )
+
+    def same_layer(name, where):
+        # `_lookup` matches the end of a name, which may be that of another layer.
+        return re.findall(r"\.(\d+)\.", name) == re.findall(r"\.(\d+)\.", where[1])
 
     def expect(module, name, dtype, shape):
         empty = torch.empty(shape, dtype = dtype, device = module.weight.device)
@@ -537,7 +606,14 @@ def _expect_blocks(model, nvfp4_names, mxfp8_names, files) -> None:
         hit = _name_hit(name, mxfp8) if mxfp8 else None
         if hit is not None:
             found.add(hit)
+            # Exports of ModelOpt write `weight_scale_inv`, others `weight_scale`: the same exponents.
+            scale_name = "weight_scale_inv"
             where = scale_of(name, hit, ".weight_scale_inv")
+            if where is None or not same_layer(name, where):
+                scale_name = "weight_scale"
+                where = scale_of(name, hit, ".weight_scale", "U8")
+                if where is not None and not same_layer(name, where):
+                    where = None
             if type(module) is not torch.nn.Linear:
                 raise RuntimeError(
                     f"Unsloth: the ModelOpt checkpoint stores `{hit}` ({type(module).__name__}) in MXFP8, which is "
@@ -550,7 +626,7 @@ def _expect_blocks(model, nvfp4_names, mxfp8_names, files) -> None:
                     f"Unsloth: the ModelOpt checkpoint stores `{hit}` in MXFP8 with scales of shape "
                     f"{where and where[2]} instead of {want}, so its weights cannot be read."
                 )
-            expect(module, "weight_scale_inv", torch.uint8, want)
+            expect(module, scale_name, torch.uint8, want)
             plan.append((name, module, None))
             continue
         table = type(module).__name__ == "UnslothFrozenTableEmbedding"
@@ -559,6 +635,8 @@ def _expect_blocks(model, nvfp4_names, mxfp8_names, files) -> None:
         hit = _name_hit(name, nvfp4) if nvfp4 else None
         if hit is None:
             continue
+        if table and getattr(module, "reads_block_scales", False):
+            continue  # kept on the disk or in RAM: rows are decoded as they are read
         where = scale_of(name, hit, ".weight_scale_2")
         rows, cols = (0, 0) if table else module.weight.shape
         if (
@@ -587,10 +665,14 @@ def _expect_blocks(model, nvfp4_names, mxfp8_names, files) -> None:
         model.__dict__[_BLOCKS_ATTR] = plan
 
 
-def _decode_blocks(model, rows = 8192) -> int:
-    plan = model.__dict__.pop(_BLOCKS_ATTR, None)
+def _decode_blocks(
+    model,
+    layer = None,
+    rows = 8192,
+) -> tuple:
+    plan = _take(model, _BLOCKS_ATTR, layer)
     if not plan:
-        return 0
+        return 0, 0
     from safetensors import safe_open
     from ..kernels.nvfp4 import nvfp4_dequantize
 
@@ -605,15 +687,14 @@ def _decode_blocks(model, rows = 8192) -> int:
                 )
             if table is None:
                 # E8M0: the code is the exponent of a power of two, 255 is NaN (no weight uses it).
-                scale = torch.exp2(params.pop("weight_scale_inv").float() - 127.0)
+                name = "weight_scale_inv" if "weight_scale_inv" in params else "weight_scale"
+                scale = torch.exp2(params.pop(name).float() - 127.0)
                 scale = scale.repeat_interleave(_MXFP8_BLOCK, 1)[:, : weight.shape[1]]
                 values = scale.mul_(weight.float())
                 if weight.dtype.is_floating_point and weight.element_size() > 1:
                     weight.data.copy_(values)
                 else:
-                    module.weight = torch.nn.Parameter(
-                        values.to(torch.bfloat16), requires_grad = False
-                    )
+                    module.weight = _loaded(values.to(torch.bfloat16))
                 continue
             (path, key, _), dtype = table
             scale = params.pop("weight_scale")
@@ -628,12 +709,9 @@ def _decode_blocks(model, rows = 8192) -> int:
             for i in range(0, len(out), rows):
                 part = weight.data[i : i + rows], scale[i : i + rows].float()
                 out[i : i + rows] = nvfp4_dequantize(*part, total, dtype = dtype)
-            module.weight = torch.nn.Parameter(out, requires_grad = False)
+            module.weight = _loaded(out)
     tables = sum(table is not None for *_, table in plan)
-    print(
-        f"Unsloth: decoded {len(plan) - tables} ModelOpt MXFP8 Linears and {tables} NVFP4 embedding tables to 16 bit."
-    )
-    return len(plan)
+    return len(plan) - tables, tables
 
 
 def arm_saved_fp8_tables(config) -> bool:
@@ -648,10 +726,39 @@ def arm_saved_fp8_tables(config) -> bool:
     return True
 
 
+def _refuse_compressed_scales(model, files):
+    """Only the joined experts of transformers 5 read compressed scales: a Linear would keep random ones."""
+
+    def tail(name):
+        return name[max(name.find("layers."), 0) :]
+
+    files = files or _files_from_name(model.config)
+    index = _global_scale_index(files, ".weight_scale.nvfp4_csf_fixed")
+    stored = {tail(name) for name in index if "mtp" not in name.split(".")}
+    for name, _ in _quantized_linears(model) if stored else ():
+        if tail(name) in stored:
+            raise RuntimeError(
+                f"Unsloth: the checkpoint stores the NVFP4 scales of `{name}` compressed, which is supported only "
+                "for experts that transformers 5 joins. Load a 16-bit version of the model."
+            )
+
+
 def _before_loading(model, checkpoint_files):
     config = getattr(model, "config", None)
     if config is None:
         return
+    not_read = config.__dict__.pop(_NOT_READ_ATTR, None)
+    if not_read:
+        wanted = {v: name for name in not_read for v in _variants(name, _rename_sets(config))}
+        for name, module in model.named_modules():
+            if "mtp" in name.split(".") and (
+                _name_hit(name, wanted) is not None
+                or (module._parameters and any(v.startswith(name + ".") for v in wanted))
+            ):
+                raise RuntimeError(
+                    f"Unsloth: this model loads `{name}`, which the ModelOpt checkpoint stores in a format that "
+                    "cannot be read. Load a 16-bit version of the model."
+                )
     nvfp4_names = config.__dict__.pop(_NVFP4_NAMES_ATTR, None)
     mxfp8_names = config.__dict__.pop(_MXFP8_NAMES_ATTR, None)
     if nvfp4_names or mxfp8_names:
@@ -669,6 +776,7 @@ def _before_loading(model, checkpoint_files):
     index = _global_scale_index(checkpoint_files) if checkpoint_files else None
     if checkpoint_files and not index:
         return
+    _refuse_compressed_scales(model, checkpoint_files)
     renamed = []
     tails = {}
     for name, module in _quantized_linears(model):
@@ -689,25 +797,41 @@ def _before_loading(model, checkpoint_files):
         )
         renamed.append((name, module))
     _ignore_unexpected(model, _DROPPED)
-    model.__dict__[_PLAN_ATTR] = {"modules": renamed, "index": index}
+    model.__dict__[_PLAN_ATTR], model.__dict__[_INDEX_ATTR] = renamed, index
 
 
-def _after_loading(model):
-    _scale_fp8_linears(model)
-    _decode_blocks(model)
-    plan = model.__dict__.pop(_PLAN_ATTR, None)
-    if not plan:
-        return 0
-    index = plan["index"]
-    if index is None:
+def _after_loading(model, layer = None):
+    done = model.__dict__.setdefault(_DECODED_ATTR, [0, 0, 0])
+    counts = (_scale_fp8_linears(model, layer), *_decode_blocks(model, layer))
+    done[:] = [a + b for a, b in zip(done, counts)]
+    _rename_packed(model, layer)
+    if layer is not None:
+        return
+    fp8, mxfp8, tables = model.__dict__.pop(_DECODED_ATTR)
+    if fp8:
+        print(f"Unsloth: decoded {fp8} ModelOpt FP8 Linears to 16 bit.")
+    if mxfp8 or tables:
+        print(
+            f"Unsloth: decoded {mxfp8} ModelOpt MXFP8 Linears and {tables} NVFP4 embedding tables to 16 bit."
+        )
+
+
+def _rename_packed(model, layer = None):
+    modules = _take(model, _PLAN_ATTR, layer)
+    index = model.__dict__.pop(_INDEX_ATTR, None)
+    if modules and index is None:
         files = _files_from_name(model.config)
         index = _global_scale_index(files) if files else {}
+    if layer is not None:
+        model.__dict__[_INDEX_ATTR] = index
+    if not modules:
+        return
     tails = {}
     handles = {}
     from safetensors import safe_open
 
     with torch.no_grad():
-        for name, module in plan["modules"]:
+        for name, module in modules:
             params = module._parameters
             packed = params.pop("weight")
             loaded = params.pop("weight_scale_2")
@@ -725,11 +849,8 @@ def _after_loading(model):
                     "checkpoint shards; refusing to load it with a rounded global scale."
                 )
             ws2 = ws2.to(device = packed.device, dtype = torch.float32).reshape(1)
-            params["weight_packed"] = torch.nn.Parameter(packed.data, requires_grad = False)
-            params["weight_global_scale"] = torch.nn.Parameter(
-                torch.reciprocal(ws2), requires_grad = False
-            )
-    return len(plan["modules"])
+            params["weight_packed"] = _loaded(packed.data)
+            params["weight_global_scale"] = _loaded(torch.reciprocal(ws2))
 
 
 _INSTALLED = False
@@ -746,6 +867,8 @@ def install_modelopt_nvfp4_loading() -> bool:
         )
     except Exception:
         return False
+    from .compressed_tensors_bnb import finish_layer_before_spill
+
     before = CompressedTensorsHfQuantizer._process_model_before_weight_loading
     after = CompressedTensorsHfQuantizer._process_model_after_weight_loading
 
@@ -753,10 +876,13 @@ def install_modelopt_nvfp4_loading() -> bool:
     def _process_model_before_weight_loading(self, model, **kwargs):
         result = before(self, model, **kwargs)
         _before_loading(model, kwargs.get("checkpoint_files"))
+        if any(attr in model.__dict__ for attr in (_PLAN_ATTR, _FP8_LINEARS_ATTR, _BLOCKS_ATTR)):
+            finish_layer_before_spill(model, "modelopt", functools.partial(_after_loading, model))
         return result
 
     @functools.wraps(after)
     def _process_model_after_weight_loading(self, model, **kwargs):
+        finish_layer_before_spill(model, "modelopt", None)
         _after_loading(model)
         return after(self, model, **kwargs)
 

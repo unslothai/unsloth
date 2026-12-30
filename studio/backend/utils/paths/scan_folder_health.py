@@ -49,7 +49,7 @@ def _probe_dir(path: str, *, depth: int, budget: list[int]) -> tuple[str, Option
     for name, subdir in subdirs:
         child_depth = depth - 1
         if child_depth <= 0 and name == _HF_SNAPSHOTS_DIR:
-            # One extra level only here: raising the depth everywhere would let diffusers components burn the budget.
+            # Deeper only here: raising depth everywhere lets diffusers components burn the budget.
             child_depth = 1
         elif depth == _PROBE_DEPTH and name == _HF_HOME_HUB_DIR:
             child_depth = depth
@@ -152,6 +152,11 @@ def scan_folder_status(path: str) -> str:
         return STATUS_OK
     entry = _failed.get(path)
     return STATUS_OK if entry is None else entry[0]
+
+
+def unread_scan_path(path: str) -> Optional[str]:
+    entry = _failed.get(path)
+    return None if entry is None else entry[1]
 
 
 def refresh_failed_scan_folders(folders: list[dict]) -> None:

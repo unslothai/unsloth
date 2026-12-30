@@ -1321,7 +1321,9 @@ def _native_stage_fits(card: int, weight_q: Any) -> bool:
     need = int(weight_q.numel()) * int(weight_q.element_size()) + _NATIVE_STAGE_HEADROOM_BYTES
     try:
         from utils.hardware import trusted_mem_get_info
-        free, _total = trusted_mem_get_info(torch.device("cuda", card))
+
+        from .diffusion_memory import credit_page_cache
+        free, _total = credit_page_cache(*trusted_mem_get_info(torch.device("cuda", card)), card)
     except Exception:  # noqa: BLE001
         try:
             free, _total = torch.cuda.mem_get_info(card)

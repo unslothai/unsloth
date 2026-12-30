@@ -7,15 +7,14 @@ from concurrent.futures import ThreadPoolExecutor
 import functools
 import json
 import os
-import shutil
 import sys
 import time
 import weakref
 from pathlib import Path
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request
-from pydantic import BaseModel
-from typing import List, Optional
+from typing import Annotated, Callable, List, Literal, Optional
 from loggers import get_logger
+from utils.lazy_model import BaseModel
 from utils.scan_memo import in_scan_memo
 
 # Dependency-light leaf (PEP 562 package init): no llama.cpp / torch import chain.
@@ -24,7 +23,7 @@ from core.inference.memory_contract import (
     build_memory_estimate,
     project_kv_cache_estimate,
 )
-from core.inference.diffusion_prequant import cached_prequant_stands_in
+from core.inference.diffusion_prequant import cached_hosted_files_are_the_model
 from core.inference.model_ids import display_model_name
 from hub.schemas.inventory import LocalArtifactKind, ScanFolderInfo
 from hub.services.models import account_access
@@ -100,7 +99,6 @@ class CachedModelRepo(BaseModel):
     companion: Optional[bool] = None
     # Snapshot path for a copy the bare repo id cannot reach (legacy cache while another is active).
     load_id: Optional[str] = None
-    # "adapter" means a cached LoRA/PEFT repo.
     model_format: Optional[str] = None
     artifact_kind: Optional[LocalArtifactKind] = None
     # False for an encoder-only repo (embedding/CLIP/ViT).
@@ -137,7 +135,6 @@ from utils.paths.scan_folder_health import (
     refresh_failed_scan_folders,
 )
 
-# _HF_REPO_ID_RE matches the "owner/name" shape; anything else is a path.
 from utils.hidden_models import (
     _HF_REPO_ID_RE,
     _existing_resolved_path,
@@ -161,7 +158,7 @@ def _cached_decision_repo_ids() -> set[str]:
 
 
 def hidden_model_matchers() -> tuple[list[str], list[str], list[str]]:
-    """A local-path embedder is hidden by exact path only, never by a generic basename substring."""
+    """Hide a local-path embedder by exact path only, never by basename substring."""
     from core.rag import config as rag_config
 
     needles = [
@@ -169,7 +166,9 @@ def hidden_model_matchers() -> tuple[list[str], list[str], list[str]]:
         "ggml-org/models",
         "stories260k.gguf",
     ]
-    exact_ids = sorted(decision_api_repo_ids() | _cached_decision_repo_ids())
+    exact_ids = sorted(
+        decision_api_repo_ids() | _cached_decision_repo_ids() | {rag_config.RERANK_REPO.lower()}
+    )
     exact_paths: list[str] = []
     for model in (
         rag_config.effective_embedding_model(),
@@ -237,7 +236,7 @@ def _resolve_hub_token(header_token: HfTokenArg, query_token: Optional[str]) -> 
         return header_explicit
     query_explicit = _normalize_hf_token(query_token)
     if query_explicit:
-        # normalize_token cannot create the UI-session marker; rebuild it from the header's caller class.
+        # normalize_token cannot create the UI-session marker, so use the header's caller class.
         return hf_token_arg(query_explicit, allow_ambient_token = not is_anonymous(header_token))
     return False if is_anonymous(header_token) else None
 
@@ -592,10 +591,15 @@ async def remove_scan_folder_endpoint(
     folder_id: int, current_subject: str = Depends(get_current_subject)
 ):
     """Remove a registered custom scan folder."""
-    from storage.studio_db import remove_scan_folder
+    from hub.utils.companion_assets import forget_local_folders
+    from storage.studio_db import list_scan_folders, remove_scan_folder
 
+    folders = await asyncio.to_thread(list_scan_folders)
     removed = await asyncio.to_thread(remove_scan_folder, folder_id)
     if removed:
+        for folder in folders:
+            if folder["id"] == folder_id:
+                await asyncio.to_thread(forget_local_folders, folder["path"])
         logger.info("Scan folder removed: id=%s", folder_id)
         from core.inference.local_model_resolver import invalidate_index, warm_index_soon
 
@@ -668,7 +672,7 @@ def _dir_has_downloaded_model(directory: Path, max_entries: int = 4000) -> bool:
                     low = entry.name.lower()
                     if is_appledouble_metadata(entry):
                         continue
-                    # Imatrix-only folders aren't surfaced, so counting one would advertise an empty chip.
+                    # Imatrix-only folders aren't listed, so counting one gives an empty chip.
                     if low.endswith(".gguf") and not _is_imatrix_path(entry.name):
                         return True
                     if low.endswith(".safetensors"):
@@ -899,11 +903,12 @@ def _build_browse_allowlist(
     return deduped
 
 
-def _normalize_browse_request_path(path: Optional[str]) -> str:
+def _normalize_browse_request_path(path: Optional[str], exact: bool = False) -> str:
     if path is None or not path.strip():
         return os.path.normpath(str(Path.home()))
 
-    expanded = os.path.expanduser(path.strip())
+    # A picked folder is exact: "sample " and "sample" can both exist.
+    expanded = os.path.expanduser(path if exact else path.strip())
     drive, tail = os.path.splitdrive(expanded)
     if drive.endswith(":") and not tail:
         # Windows reads a bare "C:" as the folder last used on that drive.
@@ -933,7 +938,11 @@ def _browse_relative_parts(requested_path: str, root: Path) -> Optional[list[str
     return parts
 
 
-def _match_browse_child(current: Path, name: str) -> Optional[Path]:
+def _match_browse_child(
+    current: Path,
+    name: str,
+    exact: bool = False,
+) -> Optional[Path]:
     folded = name.casefold()
     loose: list[Path] = []
     try:
@@ -953,16 +962,23 @@ def _match_browse_child(current: Path, name: str) -> Optional[Path]:
             status_code = 500,
             detail = f"Could not read {os.path.basename(str(current))}",
         ) from exc
+    # Where case matters, "app" is not the "App" that was picked.
+    if exact and not os.path.exists(current / name):
+        return None
     return loose[0] if len(loose) == 1 else None
 
 
-def _resolve_browse_target(path: Optional[str], allowed_roots: list[Path]) -> Path:
+def _resolve_browse_target(
+    path: Optional[str],
+    allowed_roots: list[Path],
+    exact: bool = False,
+) -> Path:
     from storage.studio_db import (
         contains_sensitive_path_component,
         is_denied_system_path,
     )
 
-    requested_path = _normalize_browse_request_path(path)
+    requested_path = _normalize_browse_request_path(path, exact)
     resolved_roots: list[Path] = []
     seen_roots: set[str] = set()
     for root in sorted(allowed_roots, key = lambda p: len(str(p)), reverse = True):
@@ -993,7 +1009,7 @@ def _resolve_browse_target(path: Optional[str], allowed_roots: list[Path]) -> Pa
 
         current = root
         for part in parts:
-            child = _match_browse_child(current, part)
+            child = _match_browse_child(current, part, exact)
             if child is None:
                 raise HTTPException(
                     status_code = 404,
@@ -2264,6 +2280,16 @@ def _scan_model_remote_code_sync(
         )
 
 
+@router.post("/gguf-review/approve")
+def approve_gguf_review(
+    fingerprint: str = Body(..., embed = True, pattern = r"^[0-9a-f]{64}$"),
+    current_subject: str = Depends(get_current_subject),
+):
+    from utils.security.gguf_scan import approve
+    approve(fingerprint)
+    return {"approved": True}
+
+
 @router.post("/discard-remote-code")
 async def discard_remote_code_download(
     model_name: str = Body(..., embed = True), current_subject: str = Depends(get_current_subject)
@@ -2527,6 +2553,10 @@ async def scan_diffusion_loras(
     family: Optional[str] = Query(
         default = None, description = "Filter to LoRAs compatible with this diffusion family"
     ),
+    h3_task: Annotated[
+        Optional[Literal["fl2va", "ref2va"]],
+        Query(description = "Leave out LoRAs made for the other of the two MiniMax-H3 models"),
+    ] = None,
     current_subject: str = Depends(get_current_subject),
 ):
     """List diffusion image LoRA adapters for the Images workflow.
@@ -2538,7 +2568,7 @@ async def scan_diffusion_loras(
     """
     from core.inference import diffusion_lora
 
-    entries = await asyncio.to_thread(diffusion_lora.list_loras, family = family)
+    entries = await asyncio.to_thread(diffusion_lora.list_loras, family = family, task = h3_task)
     # Two-expert video models take only high/low-noise pairs, others only single adapters.
     two_expert = diffusion_lora.two_expert_family(family)
     entries = [e for e in entries if bool(e.weight_name_2) == two_expert]
@@ -2557,7 +2587,6 @@ async def scan_diffusion_loras(
                 "fine_tuned": e.fine_tuned,
                 "recommended_steps": e.recommended_steps,
                 "recommended_guidance": e.recommended_guidance,
-                # A high/low-noise pair, baked one per expert.
                 "expert_pair": e.weight_name_2 is not None,
             }
             for e in entries
@@ -2765,13 +2794,7 @@ def _variant_names_same_checkpoint(a: Optional[str], b: Optional[str]) -> bool:
     return False
 
 
-def _delete_gguf_variant_files(root: Path, variant: str) -> tuple[int, int]:
-    deleted_count = 0
-    deleted_bytes = 0
-    from hub.utils.gguf import remove_appledouble_sidecar
-
-    from hub.utils.gguf import gguf_variant_keys_by_checkpoint
-
+def _gguf_weights_under(root: Path) -> list[tuple[Path, str]]:
     weights: list[tuple[Path, str]] = []
     for path in root.rglob("*"):
         if not path.is_file() or not _is_main_gguf_filename(path.name):
@@ -2783,7 +2806,28 @@ def _delete_gguf_variant_files(root: Path, variant: str) -> tuple[int, int]:
         except ValueError:
             relative = path.name
         weights.append((path, relative))
-    # checkpoint-qualified keys isolate sibling builds that share a quant.
+    return weights
+
+
+def _delete_gguf_variant_files(
+    root: Path,
+    variant: str,
+    *,
+    exported: bool = False,
+    weights: Optional[list[tuple[Path, str]]] = None,
+    remove: Callable[[Path], None] = Path.unlink,
+) -> tuple[int, int]:
+    deleted_count = 0
+    deleted_bytes = 0
+    from hub.utils.gguf import remove_appledouble_sidecar
+
+    from hub.utils.gguf import gguf_variant_keys_by_checkpoint
+
+    if weights is None:
+        weights = _gguf_weights_under(root)
+    else:
+        # Another delete may have taken some since.
+        weights = [weight for weight in weights if weight[0].is_file()]
     keys = gguf_variant_keys_by_checkpoint(relative for _path, relative in weights)
     for path, relative in weights:
         if keys[relative].lower() != variant.lower():
@@ -2792,10 +2836,89 @@ def _delete_gguf_variant_files(root: Path, variant: str) -> tuple[int, int]:
             deleted_bytes += path.stat().st_size
         except OSError:
             pass
-        path.unlink()
+        remove(path)
         deleted_bytes += remove_appledouble_sidecar(path)
         deleted_count += 1
+    if exported and deleted_count and deleted_count == len(weights):
+        deleted_bytes += _delete_orphaned_export_companions(root, weights[0][0], remove)
     return deleted_count, deleted_bytes
+
+
+def _delete_orphaned_export_companions(
+    root: Path,
+    weight: Path,
+    remove: Callable[[Path], None] = Path.unlink,
+) -> int:
+    from hub.utils.gguf import gguf_variant_family, remove_appledouble_sidecar
+
+    if weight.parent != root:
+        return 0
+    model, _, quant = gguf_variant_family(weight.name).rpartition(".")
+    projectors = {
+        stem
+        for precision in ("F16", "BF16", "F32")
+        for stem in (f"mmproj-{model}.{precision}", f"{model}.{precision}-mmproj")
+    }
+    deleted_bytes = 0
+    try:
+        files = list(root.iterdir())
+        if any(_is_main_gguf_filename(p.name) and not is_appledouble_metadata(p) for p in files):
+            return 0
+        for path in files:
+            if not model or not quant or not _is_gguf_filename(path.name):
+                continue
+            if gguf_variant_family(path.name) not in projectors:
+                continue
+            if path.is_symlink() or not path.is_file() or is_appledouble_metadata(path):
+                continue
+            size = path.stat().st_size
+            remove(path)
+            deleted_bytes += size + remove_appledouble_sidecar(path)
+        rest = list(root.iterdir())
+        if all(
+            p.name in ("export_metadata.json", "Modelfile") and not p.is_symlink() and p.is_file()
+            for p in rest
+        ):
+            for path in rest:
+                size = path.stat().st_size
+                remove(path)
+                deleted_bytes += size
+    except OSError as e:
+        logger.warning("Could not remove the files left beside a deleted GGUF in %s: %s", root, e)
+    return deleted_bytes
+
+
+def _check_delete_target(target_path: Path, allowed_root: Path, check_resolved: bool) -> None:
+    if check_resolved and not _is_path_under(target_path, allowed_root):
+        raise HTTPException(
+            status_code = 400,
+            detail = "Model path is outside Unsloth storage",
+        )
+    if target_path == allowed_root:
+        raise HTTPException(
+            status_code = 400,
+            detail = "Refusing to delete storage root",
+        )
+    if not target_path.exists() and not target_path.is_symlink():
+        raise HTTPException(status_code = 404, detail = "Model not found on disk")
+
+
+def _read_before_delete(target: Path, source: str, gguf: bool):
+    if target.is_symlink() and not gguf or not target.is_dir():
+        return None
+    if gguf:
+        return _gguf_weights_under(target)
+    return source == "exported" and has_nested_export(target)
+
+
+async def _purge_off_the_loop(doomed) -> None:
+    await _invalidate_local_scans()
+    try:
+        await asyncio.to_thread(doomed.purge)
+    except BaseException:
+        # The model is back.
+        await _invalidate_local_scans()
+        raise
 
 
 @router.delete("/delete-finetuned")
@@ -2859,18 +2982,19 @@ async def delete_finetuned_model(
     should_check_resolved_path = not delete_path_is_symlink or (
         export_type == "gguf" and gguf_variant
     )
-    if should_check_resolved_path and not _is_path_under(target_path, allowed_root):
-        raise HTTPException(
-            status_code = 400,
-            detail = "Model path is outside Unsloth storage",
-        )
-    if target_path == allowed_root:
-        raise HTTPException(
-            status_code = 400,
-            detail = "Refusing to delete storage root",
-        )
-    if not target_path.exists() and not target_path.is_symlink():
-        raise HTTPException(status_code = 404, detail = "Model not found on disk")
+    _check_delete_target(target_path, allowed_root, should_check_resolved_path)
+
+    [found] = await asyncio.gather(
+        asyncio.to_thread(
+            _read_before_delete, target_path, source, export_type == "gguf" and bool(gguf_variant)
+        ),
+        return_exceptions = True,
+    )
+    # The read ran off the loop: check again, and await nothing before the rename.
+    _check_delete_target(target_path, allowed_root, should_check_resolved_path)
+    from utils.deferred_delete import DeferredDelete
+
+    doomed = DeferredDelete(allowed_root)
 
     if source == "training":
         try:
@@ -2984,6 +3108,7 @@ async def delete_finetuned_model(
                 else []
             )
             held += list(getattr(backend, "loaded_repo_ids", tuple)())
+            held += list(getattr(backend, "loaded_files", tuple)())
             if any(h and _loaded_model_matches_deleted_path(str(h), target_path) for h in held):
                 raise HTTPException(
                     status_code = 400,
@@ -2991,7 +3116,10 @@ async def delete_finetuned_model(
                 )
             if any(
                 _loading_model_matches_deleted_path(lid, target_path)
-                for lid in getattr(backend, "loading_repo_ids", tuple)()
+                for lid in (
+                    *getattr(backend, "loading_repo_ids", tuple)(),
+                    *getattr(backend, "loading_files", tuple)(),
+                )
             ):
                 raise HTTPException(
                     status_code = 409,
@@ -3013,21 +3141,29 @@ async def delete_finetuned_model(
                     status_code = 400,
                     detail = "GGUF variant deletion requires an export directory",
                 )
-            deleted_count, deleted_bytes = _delete_gguf_variant_files(
-                target_path,
-                gguf_variant,
-            )
-            if deleted_count == 0:
-                raise HTTPException(
-                    status_code = 404,
-                    detail = f"Variant {gguf_variant} not found on disk",
-                )
+            if isinstance(found, BaseException):
+                raise found
             try:
-                if not any(target_path.iterdir()):
-                    target_path.rmdir()
-                    _prune_empty_parents(target_path, allowed_root)
-            except OSError:
-                pass
+                deleted_count, deleted_bytes = _delete_gguf_variant_files(
+                    target_path,
+                    gguf_variant,
+                    exported = source == "exported",
+                    weights = found,
+                    remove = doomed.take,
+                )
+                if deleted_count == 0:
+                    raise HTTPException(
+                        status_code = 404,
+                        detail = f"Variant {gguf_variant} not found on disk",
+                    )
+                try:
+                    if not any(target_path.iterdir()):
+                        target_path.rmdir()
+                        _prune_empty_parents(target_path, allowed_root)
+                except OSError:
+                    pass
+            finally:
+                await _purge_off_the_loop(doomed)
             _forget_gone_library_entries(source, target_path)
             await _invalidate_local_scans()
             logger.info(
@@ -3043,15 +3179,17 @@ async def delete_finetuned_model(
                 "gguf_variant": gguf_variant,
             }
 
-        if target_path.is_symlink() or target_path.is_file():
+        if target_path.is_symlink():
             target_path.unlink()
         else:
-            if source == "exported" and has_nested_export(target_path):
+            if isinstance(found, BaseException):
+                raise found
+            if found:
                 raise HTTPException(
                     status_code = 409,
                     detail = "This folder holds another exported model; delete that one first",
                 )
-            shutil.rmtree(target_path)
+            doomed.take(target_path)
 
         if target_path.exists() or target_path.is_symlink():
             raise HTTPException(
@@ -3060,6 +3198,7 @@ async def delete_finetuned_model(
             )
 
         _prune_empty_parents(target_path, allowed_root)
+        await _purge_off_the_loop(doomed)
         _forget_gone_library_entries(source, target_path)
 
         await _invalidate_local_scans()
@@ -3381,8 +3520,10 @@ def _resolve_mtp_drafter(
             _companion_snapshot_sibling,
             _pick_mtp,
             _pick_mtp_root_only,
+            _qwen35_mtp_head_on,
             _snapshot_dir_of,
         )
+        from core.inference.mtp_head_build import built_mtp_head
 
         if _snapshot_dir_of(main_gguf_path) is not None:
             pick = (
@@ -3391,6 +3532,8 @@ def _resolve_mtp_drafter(
                 else _pick_mtp_root_only
             )
             drafter = _companion_snapshot_sibling(main_gguf_path, pick)
+            if not drafter and _qwen35_mtp_head_on():
+                drafter = built_mtp_head(main_gguf_path)
         else:
             # No `accept` filter: native-lease boundary estimates don't cross the load path's guards.
             from utils.models.model_config import detect_mtp_file
@@ -3756,7 +3899,7 @@ async def get_kv_cache_estimate(
                 except Exception as e:
                     logger.debug(f"auto sidecar probe failed for '{repo_id}' {quant}: {e}")
 
-            projector = None
+            projector = mmproj = None
             if not disable_vision:
                 try:
                     from core.inference.llama_cpp import LlamaCppBackend as _Be
@@ -3805,12 +3948,14 @@ async def get_kv_cache_estimate(
                         _extract_model_size_b,
                         _is_mtp_model_name,
                         _mla_mtp_auto_enabled,
+                        _small_mtp_stands_down,
+                        _trained_drafter_sidecar,
                     )
+                    from routes.inference import _estimate_sees_a_gpu
 
                     drafter_path, drafter_bytes = _resolve_mtp_drafter(
                         path, search_root = repo_id if is_local else None
                     )
-                    # Auto declines MTP on a sub-3B embedded head (per-token cost regresses); separate drafter exempt
                     _mode = (speculative_type or "").lower()
 
                     _binary_lacks_mtp = not (be.probe_server_capabilities() or {}).get("mtp_token")
@@ -3836,7 +3981,22 @@ async def get_kv_cache_estimate(
                         or _auto_mode_drops_mtp(
                             _mode,
                             _extract_model_size_b(repo_id),
-                            has_separate_drafter = bool(drafter_path),
+                            # The launch keeps a head that the user trained at every size.
+                            has_separate_drafter = bool(drafter_path)
+                            or _trained_drafter_sidecar(path)[1],
+                            small_pays = not tensor_parallel
+                            and not _small_mtp_stands_down(None)
+                            and be._small_mtp_pays(repo_id, gpus = _estimate_sees_a_gpu())
+                            and be._small_mtp_fits(
+                                path,
+                                mmproj if projector else None,
+                                n_ctx,
+                                _effective_cache_type,
+                                n_parallel,
+                                n_ubatch,
+                                draft_n_max = spec_draft_n_max,
+                                draft_cache_type = spec_draft_cache_type,
+                            ),
                         )
                     ):
                         pass
@@ -4084,7 +4244,6 @@ async def get_gguf_variants(
                 variant_sources.get(v.quant.lower(), context_model)
             )
             v.download_size_bytes = v.download_size_bytes or v.size_bytes
-        # Re-redact the resolved host path on the way out.
         return redact_host_paths(response, via_api_key = via_api_key)
     except HTTPException:
         raise
@@ -4334,7 +4493,6 @@ def _iter_gguf_paths(root: Path, deadline: Optional[float] = None):
 
 
 def _repo_gguf_size_bytes(repo_info) -> int:
-    """Dedupe by blob: revisions share blobs."""
     unique_blobs: dict[str, int] = {}
     for revision in repo_info.revisions:
         rev_id = getattr(revision, "commit_hash", None) or str(id(revision))
@@ -4627,7 +4785,6 @@ def _repo_model_load_id(repo_info, active_root: Optional[Path]) -> Optional[str]
 
 
 def _repo_model_format(repo_info, selected: Optional[Path] = None) -> Optional[str]:
-    """An adapter ships adapter_config.json; a merged model does not."""
     for snapshot in [selected] if selected is not None else _repo_model_snapshots(repo_info):
         try:
             if (snapshot / "adapter_config.json").is_file():
@@ -4722,7 +4879,10 @@ def cached_model_rows(cache_scans = None) -> list[dict]:
                     not artifact_checkpoint
                     and _repo_pipeline_missing_denoiser(repo_info, selected)
                     # A cached prequant supplies the denoiser only for loads by repo id, not pinned snapshot paths.
-                    and not (model_load_id is None and cached_prequant_stands_in(repo_id))
+                    and not (
+                        model_load_id is None
+                        and cached_hosted_files_are_the_model(repo_id, selected)
+                    )
                 )
                 # A partial copy in one cache root must not shadow a complete copy in another.
                 if existing is None or (not is_partial, total_size) > (
@@ -4759,7 +4919,7 @@ def cached_model_rows(cache_scans = None) -> list[dict]:
                         row["diffusers"] = True
                     if is_partial:
                         row["partial"] = True
-                    # Companions stay listed so they can be deleted, but flagged so pickers never offer them as a load.
+                    # Companions are listed for deletion; the flag stops pickers loading them.
                     if _is_sd_cpp_companion_repo(repo_id) or cross_root_folders:
                         row["companion"] = True
                     # No pipeline index: loadable only via from_single_file.
@@ -4804,7 +4964,7 @@ async def delete_cached_model(
     from hub.services.models import deletion
 
     # API-key callers can only name a copy by reference; omitting it acts on the active root.
-    return await deletion.delete_cached_model_response(
+    return await deletion.delete_model_and_its_parts_response(
         repo_id, variant, hf_token, resolve_host_path_reference(cache_path) or cache_path
     )
 

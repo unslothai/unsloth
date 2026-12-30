@@ -74,7 +74,7 @@ def test_replica_need_adds_only_a_working_set_over_the_reserve(monkeypatch):
     assert mg.replica_need_mib(small) == weights
     monkeypatch.setattr(mg, "_module_mib", lambda m: 600)
     assert mg.replica_working_mib(small) == 1200
-    assert mg.replica_need_mib(small) == weights + 1200 - 1024
+    assert mg.replica_need_mib(small) == 600 + 1200 - 1024
 
 
 # Meta-device stand-ins with real configs and recorded weight sizes.
