@@ -66,6 +66,15 @@ def test_every_file_pins_one_exact_pymupdf_per_platform(platform):
     assert len(set(pins.values())) == 1, (platform, pins)
 
 
+@pytest.mark.parametrize("platform", sorted(PLATFORMS))
+def test_only_windows_x64_waits_for_pymupdf_1_28(platform):
+    # 1.28.2 has no signed copies for Windows x64 yet, and Smart App Control can refuse unsigned files.
+    for source, lines in _requirement_files():
+        (requirement,) = _pymupdf_for(lines, PLATFORMS[platform])
+        old = requirement.specifier.contains("1.27.2.3")
+        assert old is (platform == "win_amd64"), (source, str(requirement))
+
+
 def test_win_arm64_stays_on_the_release_that_has_its_wheel():
     # No 1.27.x or 2.0 win_arm64 wheel exists.
     for source, lines in _requirement_files():
