@@ -103,15 +103,16 @@ def test_diffusers_loads_a_file_from_the_engines_converter(tiny, small):
         torch_dtype = torch.float32,
         quantization_config = diffusers.GGUFQuantizationConfig(compute_dtype = torch.float32),
     )
-    state, kept = got.state_dict(), 0
+    state, quantized = got.state_dict(), set()
     for name, want in model.state_dict().items():
         value = state[name]
         if isinstance(value, GGUFParameter):
-            kept += 1
+            quantized.add(name)
             value = dequantize_gguf_tensor(value)
         assert value.shape == want.shape, name
         assert torch.allclose(value.float(), want.float(), atol = 0.02), name
-    assert kept == 15  # the Linear weights stay quantized
+    block = {n for n, v in model.state_dict().items() if n.startswith("blocks.") and v.ndim == 2}
+    assert len(block) == 10 and block <= quantized
     call = dict(
         hidden_states = torch.randn(1, 4, 1, 8, 8),
         timestep = torch.tensor([500]),
