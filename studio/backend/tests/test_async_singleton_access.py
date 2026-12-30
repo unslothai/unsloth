@@ -132,6 +132,42 @@ def _calls_inside_offloaded_lambdas(fn: ast.AST) -> set[int]:
     return inside
 
 
+# Async helpers that hand this argument to a worker thread, never to the loop.
+_ASYNC_HELPERS_THAT_OFFLOAD = {"model_slots.route": ("satisfies", 1)}
+
+
+def _calls_inside_offloaded_callbacks(fn: ast.AST) -> set[int]:
+    """Calls in a nested def that the handler only ever hands to a worker thread."""
+    handed = set()
+    for node in ast.walk(fn):
+        if not isinstance(node, ast.Call):
+            continue
+        name = ast.unparse(node.func)
+        if name == "asyncio.to_thread":
+            values = node.args[:1]
+        elif name in _ASYNC_HELPERS_THAT_OFFLOAD:
+            param, position = _ASYNC_HELPERS_THAT_OFFLOAD[name]
+            values = node.args[position : position + 1]
+            values += [kw.value for kw in node.keywords if kw.arg == param]
+        else:
+            continue
+        for value in values:
+            branches = [value.body, value.orelse] if isinstance(value, ast.IfExp) else [value]
+            handed.update(id(b) for b in branches if isinstance(b, ast.Name))
+    inside = set()
+    for nested in ast.walk(fn):
+        if not isinstance(nested, ast.FunctionDef):
+            continue
+        uses = [
+            n
+            for n in ast.walk(fn)
+            if isinstance(n, ast.Name) and n.id == nested.name and isinstance(n.ctx, ast.Load)
+        ]
+        if uses and all(id(n) in handed for n in uses):
+            inside.update(id(n) for n in _calls_run_in_scope(nested.body))
+    return inside
+
+
 def test_no_async_handler_reaches_the_singleton_through_a_sync_helper():
     offenders = []
     for rel in _ROUTE_FILES:
@@ -142,7 +178,7 @@ def test_no_async_handler_reaches_the_singleton_through_a_sync_helper():
         for fn in ast.walk(tree):
             if not isinstance(fn, ast.AsyncFunctionDef):
                 continue
-            off_loop = _calls_inside_offloaded_lambdas(fn)
+            off_loop = _calls_inside_offloaded_lambdas(fn) | _calls_inside_offloaded_callbacks(fn)
             for sub in ast.walk(fn):
                 if (
                     isinstance(sub, ast.Call)
@@ -254,6 +290,65 @@ def test_a_lambda_handed_to_to_thread_is_off_the_loop_but_an_inline_call_is_not(
         11,
         12,
     ]
+
+
+def test_a_nested_def_is_off_the_loop_only_when_every_use_is_handed_to_a_thread():
+    fn = ast.parse(
+        "async def handler(model):\n"
+        "    def offloaded(name):\n"
+        "        return helper(name)\n"
+        "    def routed(name):\n"
+        "        return helper(name)\n"
+        "    def also_called(name):\n"
+        "        return helper(name)\n"
+        "    def passed_on(name):\n"
+        "        return helper(name)\n"
+        "    def unused(name):\n"
+        "        return helper(name)\n"
+        "    await asyncio.to_thread(offloaded, model)\n"
+        "    await model_slots.route(model, routed if model else other, True)\n"
+        "    await asyncio.to_thread(also_called, model)\n"
+        "    also_called(model)\n"
+        "    await asyncio.to_thread(run, passed_on)\n"
+    ).body[0]
+    off_loop = _calls_inside_offloaded_callbacks(fn)
+    lines = [
+        n.lineno
+        for n in ast.walk(fn)
+        if isinstance(n, ast.Call) and id(n) in off_loop and ast.unparse(n.func) == "helper"
+    ]
+    assert sorted(lines) == [3, 5]
+
+
+@pytest.mark.parametrize("name", sorted(_ASYNC_HELPERS_THAT_OFFLOAD))
+def test_each_listed_async_helper_runs_its_callback_in_a_thread(name):
+    import asyncio
+    import importlib
+    import threading
+    from types import SimpleNamespace
+    from unittest import mock
+
+    module_name, function = name.split(".")
+    module = importlib.import_module(f"core.inference.{module_name}")
+    param, position = _ASYNC_HELPERS_THAT_OFFLOAD[name]
+    tree = ast.parse(Path(module.__file__).read_text(encoding = "utf-8"))
+    fn = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == function)
+    assert [a.arg for a in fn.args.args][position] == param, f"{name}'s callback moved"
+
+    slot = SimpleNamespace(last_used = 0.0)
+    threads = []
+
+    def callback(_requested):
+        threads.append(threading.current_thread())
+        return False
+
+    with (
+        mock.patch.object(module, "slots", [slot]),
+        mock.patch.object(module, "visible", lambda: [slot]),
+        mock.patch.object(module, "in_slot", lambda _slot, run: run()),
+    ):
+        asyncio.run(getattr(module, function)("some/model", callback))
+    assert threads and threading.main_thread() not in threads
 
 
 @pytest.mark.parametrize("worker", sorted(_WORKERS_THAT_RUN_THEIR_CALLBACK))

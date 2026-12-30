@@ -8343,6 +8343,8 @@ export const ar = {
       queueStoppedDescription: "فشلت إحدى خطوات المقارنة، فلم تُرسل الرسائل المتبقية.",
       queueProgress: "الرسالة {current} / {total}",
       queuePausedDescription: "تعذّر إرسال الرسالة التالية. استأنف الطابور للمحاولة مجددًا.",
+      messageNotSent: "لم تُرسل الرسالة",
+      documentFailedDescription: "تعذّرت معالجة {name}. لا يزال بإمكانك الإرسال بدونه.",
       messageNotQueued: "لم تُضَف الرسالة إلى الطابور",
       messageNotQueuedDescription: "تغيّرت المحادثة أو الإعدادات. أرسلها مرة أخرى.",
       queueStartFailed: "تعذّر بدء طابور الرسائل",

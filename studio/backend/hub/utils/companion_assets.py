@@ -150,6 +150,10 @@ _WEIGHT_SUFFIXES = (".safetensors", ".bin", ".ckpt", ".pt", ".pth", ".gguf")
 
 
 _HOSTED_DENOISER = "denoiser"
+_HOSTED_PIPELINE_ENCODER = "pipeline_encoder"
+# Read by a GGUF, and by the others while the released VAE is not on disk.
+_HOSTED_SPARE_VAE = "spare_vae"
+_HOSTED_GGUF_VAE = "gguf_vae"
 
 
 def _hosted_component_table() -> dict[str, dict[str, set[tuple[str, str, str]]]]:
@@ -252,10 +256,27 @@ def _hosted_component_table() -> dict[str, dict[str, set[tuple[str, str, str]]]]
             if h3_te_quant_source(scheme) == H3_TE_QUANT_REPO
             for n in (name, name.replace("/official/", "/"))
         ]
-        for owner in by_name.get("minimax-h3", ()):
-            add(H3_TE_QUANT_REPO, names, owner, "text_encoder")
+        for family, kind in (
+            ("minimax-h3", "text_encoder"),
+            ("minimax-h3-image", _HOSTED_PIPELINE_ENCODER),
+        ):
+            for owner in by_name.get(family, ()):
+                add(H3_TE_QUANT_REPO, names, owner, kind)
     except Exception as exc:  # noqa: BLE001
         logger.debug("H3 conditioner table unavailable: %s", exc)
+    try:
+        from core.inference.video_minimax_h3 import (
+            H3_AUDIO_VAE,
+            H3_VIDEO_VAE,
+            h3_component_source,
+        )
+        for name, kind in ((H3_VIDEO_VAE, _HOSTED_SPARE_VAE), (H3_AUDIO_VAE, _HOSTED_GGUF_VAE)):
+            repo = h3_component_source(name)
+            for owner in by_name.get("minimax-h3", ()):
+                add(repo, [name], owner, kind)
+            add(repo, [name.replace("/official/", "/")], ("video", ""), kind)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("H3 VAE table unavailable: %s", exc)
     try:
         from core.inference.video_ltx25 import LTX25_TE_HOSTED_FILE, LTX25_TE_HOSTED_REPO
         for owner in by_name.get("ltx-2.5", ()):
@@ -811,6 +832,16 @@ def repo_is_install(repo, cache_scans) -> bool:
         return True
 
 
+def _has_whole_vae(repo) -> bool:
+    """The loader's own check, or a VAE it rejects would free the hosted one."""
+    from core.inference.media_locality import _component_present
+    return any(
+        _component_present(Path(revision.snapshot_path) / "vae")
+        for revision in getattr(repo, "revisions", ()) or ()
+        if getattr(revision, "snapshot_path", None)
+    )
+
+
 def _add_hosted_dependents(required, cache_scans, checkpoints, pick_names, ignored) -> None:
     table = _hosted_component_table()
     if not table:
@@ -823,6 +854,7 @@ def _add_hosted_dependents(required, cache_scans, checkpoints, pick_names, ignor
     }
     bases = _base_families()
     dependents: dict[str, tuple[str, set[tuple[str, str]], bool]] = {}
+    whole_vaes: set[tuple[str, str]] = set()
 
     def depend(key: str, repo_id: str, families: set, reads_denoisers: bool) -> None:
         shown, known, reads = dependents.get(key, (repo_id, set(), False))
@@ -838,6 +870,8 @@ def _add_hosted_dependents(required, cache_scans, checkpoints, pick_names, ignor
                 if not key or key in ignored:
                     continue
                 families = bases.get(key) if key not in table else None
+                if families and _has_whole_vae(repo):
+                    whole_vaes |= families
                 if key in checkpoints:
                     names = [
                         *pick_names.get(key, []),
@@ -858,11 +892,17 @@ def _add_hosted_dependents(required, cache_scans, checkpoints, pick_names, ignor
             except Exception:  # noqa: BLE001
                 continue
     for own, (repo_id, families, reads_denoisers) in dependents.items():
+        gguf = any(name.lower().endswith(".gguf") for name in pick_names.get(own, ()))
+        unread = set() if gguf else {_HOSTED_GGUF_VAE}
+        if not reads_denoisers:
+            unread |= {_HOSTED_DENOISER, _HOSTED_PIPELINE_ENCODER}
         for repo_key, owners in listed.items():
             if repo_key == own:
                 continue
             if any(
-                (r, f) in families and (reads_denoisers or k != _HOSTED_DENOISER)
+                (r, f) in families
+                and k not in unread
+                and (gguf or k != _HOSTED_SPARE_VAE or (r, f) not in whole_vaes)
                 for r, f, k in (cached[repo_key] if repo_key in cached else owners)
             ):
                 required.setdefault(repo_key, set()).add(repo_id)
