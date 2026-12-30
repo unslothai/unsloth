@@ -1439,6 +1439,29 @@ def _h3_block_pinner_cls() -> Any:
     return _H3BlockPinner
 
 
+def finish_block_pins(
+    pinner: Any,
+    stop_check: Any,
+    logger: Any = None,
+) -> None:
+    """The load waits for the block pins. Where they would take minutes it ends them: the rest pins on each onload."""
+    import time
+
+    from . import pin_pace
+
+    began, limit = time.monotonic(), pin_pace.wait_limit_s()
+    while not pinner.join(0.25):
+        stop_check()
+        if limit is not None and pinner.pace.too_long(time.monotonic() - began, 4 * limit):
+            if logger is not None:
+                logger.info(
+                    "video.h3_block_pin: %.1f GB would page-lock for minutes; they stay in ordinary RAM",
+                    pinner.pace.left_bytes() / 1e9,
+                )
+            pinner.stop()
+            return
+
+
 def defer_streamed_block_pins(
     pipe: Any,
     transformer: Any,

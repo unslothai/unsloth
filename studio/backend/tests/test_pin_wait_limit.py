@@ -201,6 +201,30 @@ def test_paused_pins_still_count_against_the_free_ram(slow, monkeypatch):
     assert dm.paused_pin_mib(slow.pipe) == 3072
 
 
+def test_an_h3_load_ends_block_pins_that_would_take_minutes(slow, monkeypatch):
+    from core.inference.video_minimax_h3_residency import finish_block_pins
+
+    monkeypatch.setattr(pin_pace, "WAIT_S", 0.3)
+    slow.pinner.start()
+    checks = []
+    before = _copies(slow.groups)
+    began = time.monotonic()
+    finish_block_pins(slow.pinner, lambda: checks.append(1))
+    assert time.monotonic() - began < 1.6 and checks and slow.pinner.join(0)
+    assert any(a is b for a, b in zip(before, _copies(slow.groups)))
+    assert all(e.is_set() for e in slow.pinner._done.values())
+
+
+def test_an_h3_load_waits_for_quick_block_pins(slow):
+    from core.inference.video_minimax_h3_residency import finish_block_pins
+
+    slow.delay[0] = 0.05
+    slow.pinner.start()
+    before = _copies(slow.groups)
+    finish_block_pins(slow.pinner, lambda: None)
+    assert not any(a is b for a, b in zip(before, _copies(slow.groups)))
+
+
 def _kept(
     monkeypatch,
     seconds,
