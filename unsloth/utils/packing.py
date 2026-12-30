@@ -2558,6 +2558,7 @@ def _holds_fsdp2_shard(module):
 
 
 def _swap_sharded_linears(module, swapped):
+    """Whole random Linears for this rank's parts: whether kernels mix documents does not depend on the weights."""
     conv = _probe_conv_weight(module)
     # Seeded, so every rank probes with the same weights.
     generator = torch.Generator(conv.device).manual_seed(0)
@@ -2577,7 +2578,7 @@ def _swap_sharded_linears(module, swapped):
             bound = child.in_features**-0.5
             for p in whole.parameters():
                 p.uniform_(-bound, bound, generator = generator)
-            swapped.append((parent, name, child))
+            swapped.append((parent, name, child))  # before the swap, so an error here can be undone
             parent._modules[name] = whole
 
 
@@ -2651,7 +2652,10 @@ def _hybrid_exactness_probe(module) -> Optional[str]:
 
 
 def patch_hybrid_linear_attention_varlen(model) -> bool:
-    # Direct packed calls ask again before every forward: once installed, no probe and no vote.
+    """Feed seq_idx / cu_seqlens to hybrid mixers; True when packing is active. Fail-closed, idempotent.
+
+    After FSDP2 sharded loading every rank must call this."""
+    # Direct packed calls ask again before every forward: once installed, no scan and no vote.
     if getattr(model, "_unsloth_varlen_forward_wrapped", False) or not any(
         _holds_fsdp2_shard(m) for m in model.modules()
     ):
