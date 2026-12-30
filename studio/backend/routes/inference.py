@@ -1909,8 +1909,22 @@ def _rewrite_cmpl_id(raw: bytes) -> bytes:
     )
 
 
-def _cmpl_stream_event_out(event: bytes, include_usage: bool) -> Optional[bytes]:
-    if include_usage:
+def _intermediate_timings(data: dict) -> bool:
+    return (
+        isinstance(data.get("timings"), dict)
+        and not data.get("usage")
+        and bool(data.get("choices"))
+        and all(isinstance(c, dict) and not c.get("finish_reason") for c in data["choices"])
+    )
+
+
+def _cmpl_stream_event_out(
+    event: bytes,
+    include_usage: bool,
+    *,
+    hide_timings: bool = False,
+) -> Optional[bytes]:
+    if include_usage and not hide_timings:
         return _rewrite_cmpl_id(event)
     lines = event.split(b"\n")
     changed = False
@@ -1924,11 +1938,16 @@ def _cmpl_stream_event_out(event: bytes, include_usage: bool) -> Optional[bytes]
             obj = json.loads(payload)
         except Exception:
             continue
-        if not isinstance(obj, dict) or obj.get("usage") is None:
+        if not isinstance(obj, dict):
             continue
-        if obj.get("choices") == [] and not is_sse_error(obj.get("error")):
-            return None
-        obj.pop("usage", None)
+        if hide_timings and _intermediate_timings(obj):
+            obj.pop("timings")
+        elif not include_usage and obj.get("usage") is not None:
+            if obj.get("choices") == [] and not is_sse_error(obj.get("error")):
+                return None
+            obj.pop("usage", None)
+        else:
+            continue
         lines[i] = b"data: " + json.dumps(obj, separators = (",", ":")).encode("utf-8")
         changed = True
     return _rewrite_cmpl_id(b"\n".join(lines) if changed else event)
@@ -8969,7 +8988,7 @@ def _monitor_usage(
             total_tokens = usage.get("total_tokens"),
             context_length = context_length,
         )
-    tok_per_sec = prompt_tok_per_sec = prompt_ms = decode_ms = None
+    tok_per_sec = prompt_tok_per_sec = prompt_ms = decode_ms = predicted_n = None
     engine_prompt_tokens = engine_output_tokens = None
     if isinstance(timings, dict):
         if type(timings.get("prompt_n")) is int and type(timings.get("cache_n", 0)) is int:
@@ -8982,6 +9001,8 @@ def _monitor_usage(
         # Studio-measured spans omit bursts and hidden reasoning that usage still counts.
         if timings.get("source") != "studio":
             decode_ms = timings.get("predicted_ms")
+            if not usage and not timings.get("prompt_progress"):
+                predicted_n = timings.get("predicted_n")
         prompt_progress = timings.get("prompt_progress")
         if isinstance(prompt_progress, dict):
             api_monitor.set_prompt_progress(
@@ -8998,6 +9019,7 @@ def _monitor_usage(
         or prompt_tok_per_sec is not None
         or prompt_ms is not None
         or decode_ms is not None
+        or predicted_n is not None
         or stop_reason is not None
     ):
         api_monitor.set_perf(
@@ -9006,24 +9028,37 @@ def _monitor_usage(
             prompt_tok_per_sec = prompt_tok_per_sec,
             prompt_ms = prompt_ms,
             decode_ms = decode_ms,
+            predicted_n = predicted_n,
             stop_reason = stop_reason,
             engine_prompt_tokens = engine_prompt_tokens,
             engine_output_tokens = engine_output_tokens,
         )
 
 
+def _expect_terminal_usage(monitor_id: Optional[str]) -> None:
+    """No live counter: the rate is unknown until usage arrives. A wrapper hides the inner row, so mark its owner."""
+    api_monitor.expect_terminal_usage(
+        monitor_id or (_monitor_perf_sink.get() or {}).get("monitor_id")
+    )
+
+
 def _monitor_perf_callback(monitor_id: Optional[str], context_length):
-    if not monitor_id and _monitor_perf_sink.get() is None:
+    # Capture now: a streaming body can iterate after the wrapper resets its context var.
+    sink = _monitor_perf_sink.get() if not monitor_id else None
+    if not monitor_id and sink is None:
         return None
+    target = monitor_id or (sink or {}).get("monitor_id")
 
     def _callback(timings: dict) -> None:
+        if sink is not None:
+            sink["timings"] = timings
         # Report the decode phase once per prefill round, not on every token.
         if "prompt_progress" in timings:
             _callback.needs_phase = True
         elif timings.get("running_phase") == "token_generation":
             _callback.needs_phase = False
         _monitor_usage(
-            monitor_id,
+            target,
             None,
             context_length,
             timings = timings,
@@ -10018,6 +10053,7 @@ async def _monitored_media_request(
             model = model or "",
             prompt = prompt,
             subject = subject,
+            generates_text = False,
         )
     try:
         yield monitor_id
@@ -12977,6 +13013,7 @@ def _record_refused_request(
         prompt = "",
         subject = current_subject,
         via_api_key = _request_used_api_key(fastapi_request),
+        generates_text = False,
     )
     api_monitor.fail(entry_id, refusal.message)
 
@@ -26946,6 +26983,21 @@ async def _forward_remote_approval_call(
     return content
 
 
+def _monitor_serving_model() -> Optional[str]:
+    model = _monitor_active_model()
+    if routed_slot.get() is None and account_access.resident_hidden("chat", model):
+        return None
+    return model
+
+
+def _bind_monitor_owner() -> None:
+    """A wrapper opens its row before the model switch: name the server once it is known."""
+    sink = _monitor_perf_sink.get() or {}
+    if sink.get("monitor_id"):
+        sink["context_length"] = _monitor_context_length()
+        api_monitor.set_server(sink["monitor_id"], _monitor_serving_model(), sink["context_length"])
+
+
 def _monitor_additional_models() -> list[dict]:
     def describe() -> Optional[dict]:
         model = _monitor_active_model()
@@ -26962,7 +27014,11 @@ def _monitor_additional_models() -> list[dict]:
 
 
 @studio_router.get("/monitor")
-async def get_api_monitor(current_subject: str = Depends(get_current_subject)):
+async def get_api_monitor(
+    current_subject: str = Depends(get_current_subject),
+    window_seconds: int = 0,
+    since: Optional[float] = None,
+):
     """Return recent OpenAI-compatible API activity for Unsloth."""
     # Off-loop: first get_inference_backend() waits on hardware detection.
     active_model, context_length, queue, direct_busy, additional = await asyncio.to_thread(
@@ -27000,6 +27056,11 @@ async def get_api_monitor(current_subject: str = Depends(get_current_subject)):
         "additional_models": additional,
         "logging_enabled": api_monitor.enabled,
         "entries": api_monitor.snapshot(include_details = False, subject = current_subject),
+        **(
+            {"activity": api_monitor.activity(current_subject, window_seconds, since)}
+            if window_seconds > 0
+            else {}
+        ),
     }
 
 
@@ -37286,6 +37347,8 @@ async def _proxy_to_external_provider(
             await asyncio.sleep(0.1)
 
     async def _stream():
+        if not payload.stream:
+            _expect_terminal_usage(monitor_id)
         _provider_kwargs = dict(
             temperature = (
                 None
@@ -37852,6 +37915,8 @@ def _relay_to_remote_unsloth(
             subject = current_subject,
             provider_id = payload.provider_id,
         )
+    if not payload.stream:
+        _expect_terminal_usage(monitor_id)
     cancel_event = _external_cancel_event(request)
     account_id = current_account_id()
     approvals: list[str] = []
@@ -39712,6 +39777,7 @@ async def produce_openai_chat_completions(
         npu_request_check = _npu_switch_check,
         cancel_id = payload.cancel_id,
     )
+    _bind_monitor_owner()
     if _audio_preflight is not None:
         _predecoded_audio = _audio_preflight.get("decoded")
         _preprepared_audio = _audio_preflight.get("prepared")
@@ -39780,6 +39846,7 @@ async def produce_openai_chat_completions(
                 prompt = _monitor_prompt_from_messages(payload.messages),
                 context_length = context_length,
                 subject = current_subject,
+                generates_text = False,
             )
         try:
             response = await generate_audio(payload, request)
@@ -39959,6 +40026,7 @@ async def produce_openai_chat_completions(
                 prompt = _monitor_prompt_from_messages(payload.messages),
                 context_length = _monitor_context_length(),
                 subject = current_subject,
+                server_model = _monitor_serving_model(),
             )
 
         # With auto-switch off the capability check never ran.
@@ -40375,6 +40443,7 @@ async def produce_openai_chat_completions(
                             text_parts.append(chunk_text)
                         return "".join(text_parts)
 
+                    _expect_terminal_usage(monitor_id)
                     full_text = await _run_blocking_generation(
                         _drain_audio_input,
                         cancel_event,
@@ -40481,6 +40550,7 @@ async def produce_openai_chat_completions(
             prompt = _monitor_prompt_from_messages(payload.messages),
             context_length = _monitor_context_length(),
             subject = current_subject,
+            server_model = _monitor_serving_model(),
         )
 
     def _reject(status_code: int, detail: Any) -> "HTTPException":
@@ -43795,6 +43865,7 @@ async def produce_openai_chat_completions(
             disconnect_watcher = asyncio.create_task(
                 _await_disconnect_then_cancel(request, cancel_event)
             )
+            _expect_terminal_usage(monitor_id)
             try:
                 content_text, _sf_drain_prefilled = await asyncio.to_thread(_drain_to_text)
             finally:
@@ -44518,6 +44589,7 @@ async def produce_openai_chat_completions(
         )
 
     else:
+        _expect_terminal_usage(monitor_id)
         # Register so a swap returns 409 instead of cancelling (/unload runs no idle drain).
         _cancel_keys = (payload.cancel_id, payload.session_id, completion_id)
         _tracker = _TrackedCancel.for_payload(cancel_event, payload, *_cancel_keys)
@@ -46908,6 +46980,13 @@ def _llama_value(body: dict, name: str):
     return next((body[n] for n in names if body.get(n) is not None), None)
 
 
+def _one_completion(body: dict) -> bool:
+    """Per-token counters are per choice, so they measure a request only when it has one."""
+    prompt = body.get("prompt")
+    batched = isinstance(prompt, list) and len(prompt) > 1 and not all(map(_is_token_id, prompt))
+    return not batched and _llama_value(body, "n_cmpl") in (None, 1)
+
+
 # llama-server's defaults, so MLX samples unset fields as the GGUF route would.
 _LLAMA_SAMPLING_DEFAULTS = {
     "temperature": 0.8,
@@ -47234,6 +47313,7 @@ async def _mlx_completions(request, current_subject, backend, body: dict, refusa
         else "\n\n".join(f"Prompt {i + 1}:\n{r['text']}" for i, r in enumerate(resolved)),
         context_length = _monitor_context_length(),
         subject = current_subject,
+        server_model = _monitor_serving_model(),
     )
 
     n_probs = _llama_value(body, "n_probs") or 0
@@ -47359,6 +47439,7 @@ async def _mlx_completions(request, current_subject, backend, body: dict, refusa
 
         return _sse_streaming_response(stream_chunks(), unstarted_cleanup = unstarted_cleanup)
 
+    _expect_terminal_usage(monitor_id)
     # llama-server's order: each prompt's n choices in turn, choice j seeded as chat seeds it.
     rows = [
         {"prompt_ids": resolved[i // n]["ids"], "seed": _choice_seed(sampling["seed"], i % n)}
@@ -47619,6 +47700,7 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
         prompt = prompt_text,
         context_length = llama_backend.context_length,
         subject = current_subject,
+        server_model = _monitor_serving_model(),
     )
 
     if is_stream:
@@ -47630,6 +47712,13 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
             upstream_body = dict(body)
             _client_wants_progress = bool(body.get("return_progress"))
             upstream_body["return_progress"] = True
+            extra_timings = bool(
+                monitor_id and not body.get("timings_per_token") and _one_completion(body)
+            )
+            if extra_timings:
+                upstream_body["timings_per_token"] = True
+            if not _one_completion(body):
+                api_monitor.expect_many_outputs(monitor_id)
             upstream_stream_options = dict(body.get("stream_options") or {})
             upstream_stream_options["include_usage"] = True
             upstream_body["stream_options"] = upstream_stream_options
@@ -47713,7 +47802,9 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
                             if progress_keepalive.due():
                                 yield _OPENAI_PREFILL_PROGRESS_SSE.encode()
                             continue
-                        out = _cmpl_stream_event_out(event, _include_usage)
+                        out = _cmpl_stream_event_out(
+                            event, _include_usage, hide_timings = extra_timings
+                        )
                         if out is not None:
                             yield out + b"\n\n"
                 if not disconnect_event.is_set() and buffer:
@@ -47726,7 +47817,7 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
                         == "error"
                     ):
                         mark_response_failed(getattr(request, "scope", None))
-                    out = _cmpl_stream_event_out(buffer, _include_usage)
+                    out = _cmpl_stream_event_out(buffer, _include_usage, hide_timings = extra_timings)
                     if out is not None:
                         yield out + b"\n\n"
                 if disconnect_event.is_set():
@@ -47782,6 +47873,7 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
             model = monitor_model,
             kind = "completions",
         ) as upstream:
+            api_monitor.expect_terminal_usage(monitor_id)
             resp = await upstream.post(body, timeout = _llama_non_streaming_generation_timeout())
 
         if resp.status_code != 200:
@@ -48202,6 +48294,7 @@ async def _studio_embeddings(
             prompt = _flatten_monitor_prompt(body.get("input", "")),
             subject = current_subject,
             provider_id = provider_id,
+            generates_text = False,
         )
     # Release on the worker's lifetime: cancelling does not stop the to_thread worker.
     semaphore = _studio_embed_semaphore()
@@ -48548,6 +48641,7 @@ async def _resident_embeddings(request, current_subject, llama_backend, body, me
             prompt = prompt_text,
             context_length = llama_backend.context_length,
             subject = current_subject,
+            generates_text = False,
         )
 
     hf_repo = gguf_path = None
@@ -50836,6 +50930,8 @@ async def _responses_stream(
             chat_req, backend_ctx = llama_backend.context_length, llama_backend = llama_backend
         )
         body["stream_options"] = {"include_usage": True}
+        if monitor_id:
+            body["timings_per_token"] = True
         # Lets a non-forced /unload see this run; entered in the body so an unstarted response leaks nothing.
         cancel_event = threading.Event()
         _tracker = _TrackedCancel.for_payload(cancel_event, payload, resp_id)
@@ -51319,6 +51415,7 @@ async def openai_responses(
                 context_length = None if connection else _monitor_context_length(),
                 subject = current_subject,
                 provider_id = connection[0] if connection else None,
+                server_model = None if connection else _monitor_serving_model(),
             )
         try:
             response = await _responses_stream(
@@ -54372,6 +54469,7 @@ async def _anthropic_in_process_messages(
             prompt = _monitor_prompt_from_messages(fields["messages"]),
             context_length = context_length,
             subject = current_subject,
+            server_model = _monitor_serving_model(),
         )
     cancel_event = threading.Event()
     try:
@@ -54398,6 +54496,7 @@ async def _anthropic_in_process_messages(
                 server_tools = server_tools,
             )
         elif server_tools:
+            _expect_terminal_usage(monitor_id)
             response = await _anthropic_in_process_tool_message(
                 chat_req,
                 request,
@@ -54839,6 +54938,7 @@ async def anthropic_messages(
             prompt = _monitor_prompt_from_messages(openai_messages),
             context_length = monitor_context_length,
             subject = current_subject,
+            server_model = _monitor_serving_model(),
         )
 
     async def _monitored_anthropic(coro):
@@ -55161,6 +55261,7 @@ async def anthropic_messages(
                 context_overflow = _overflow_truncation_policy(payload),
                 payload = payload,
                 **_reasoning_args,
+                monitor_id = monitor_id,
             )
         )
 
@@ -56835,6 +56936,7 @@ async def _anthropic_passthrough_non_streaming(
     thinking_budget_tokens = None,
     context_overflow = None,
     payload = None,
+    monitor_id = None,
 ):
     body = _build_passthrough_payload(
         openai_messages,
@@ -56871,6 +56973,7 @@ async def _anthropic_passthrough_non_streaming(
         _uncut_messages, _cut_scope, _truncated_messages = await _prepare_passthrough_cut(
             llama_backend, body, context_overflow, payload, thinking_budget_tokens
         )
+        _expect_terminal_usage(monitor_id)
         resp = await upstream.post(body, timeout = _timeout, answer_stops = answer_stops)
         while (
             resp.status_code != 200
@@ -57909,6 +58012,15 @@ async def _openai_passthrough_stream_admitted(
         # The body builder is allowlisted, so the caller's opt-in lives in the extra fields.
         client_wants_progress = bool((payload.model_extra or {}).get("return_progress"))
         body["return_progress"] = True
+        extra_timings = bool(
+            monitor_id
+            and not body.get("timings_per_token")
+            and not _wants_multiple_choices(payload)
+        )
+        if extra_timings:
+            body["timings_per_token"] = True
+        if _wants_multiple_choices(payload):
+            api_monitor.expect_many_outputs(monitor_id)
         client_wants_usage = _wants_stream_usage(payload)
         upstream_stream_options = dict(body.get("stream_options") or {})
         upstream_stream_options["include_usage"] = True
@@ -58252,6 +58364,9 @@ async def _openai_passthrough_stream_admitted(
                         except json.JSONDecodeError:
                             chunk_data = None
                     if isinstance(chunk_data, dict):
+                        if extra_timings and _intermediate_timings(chunk_data):
+                            _monitor_usage(monitor_id, None, timings = chunk_data.pop("timings"))
+                            raw_line = "data: " + json.dumps(chunk_data, separators = (",", ":"))
                         if isinstance(chunk_data.get("id"), str):
                             last_chunk_id = chunk_data["id"]
                         if isinstance(chunk_data.get("model"), str):
@@ -58550,6 +58665,7 @@ async def _openai_passthrough_non_streaming(
             request = request,
             cancel_event = cancel_event,
         )
+        _expect_terminal_usage(monitor_id)
         return await _openai_passthrough_non_streaming_upstream(
             llama_backend,
             payload,

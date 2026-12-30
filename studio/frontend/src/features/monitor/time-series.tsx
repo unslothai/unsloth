@@ -284,7 +284,7 @@ export function TimeSeriesChart({
                           className="size-1.5 rounded-full"
                           style={{ backgroundColor: entry.color }}
                         />
-                        <span className="text-muted-foreground">
+                        <span className="max-w-40 truncate text-muted-foreground">
                           {entry.label}
                         </span>
                         <span className="ml-auto pl-2 font-medium tabular-nums text-foreground">

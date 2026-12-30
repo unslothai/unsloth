@@ -90,6 +90,7 @@ export function recordedSamples(
         : {}),
     })),
     decode: sample.decode,
+    onlyTotal: true,
     prefill: null,
     diskRead: sample.disk_read,
     diskWrite: sample.disk_write,

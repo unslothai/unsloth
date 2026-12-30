@@ -6,7 +6,11 @@ import test from "node:test";
 
 import type { MonitorGpu } from "../src/components/monitor-cards.ts";
 import { monitorGpus } from "../src/components/monitor-cards.ts";
-import type { MonitorSample } from "../src/features/monitor/live-history.ts";
+import {
+  type MonitorSample,
+  modelRate,
+  thinSamples,
+} from "../src/features/monitor/live-history.ts";
 import {
   type RecordedSample,
   endNow,
@@ -83,6 +87,22 @@ test("long ranges appear only with a recording", () => {
   const week = HISTORY_WINDOWS_MS[2];
   assert.equal(selectedWindowMs(week, null, true), week);
   assert.equal(selectedWindowMs(week, null), 300_000);
+});
+
+test("recorded speed is a total, never a model's own zero", () => {
+  const history = [10, 20, 30].map((t) => recorded(t));
+  const samples = recordedSamples(
+    { bucket_s: 10, samples: history },
+    new Map(),
+  );
+  assert.equal(modelRate(samples[0], null, "decode"), 30);
+  assert.equal(modelRate(samples[0], "m", "decode"), null);
+  const rates = new Map([["m", { decode: 5, prefill: 0 }]]);
+  const mixed = [...samples, { ...live(40_000), decode: 5, byModel: rates }];
+  assert.deepEqual(
+    thinSamples(mixed, 2).map((sample) => modelRate(sample, "m", "decode")),
+    [null, 5],
+  );
 });
 
 test("a recorded card is matched to the live one, whichever inventory lists it", () => {
