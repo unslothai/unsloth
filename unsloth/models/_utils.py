@@ -18679,7 +18679,7 @@ def _moe_regex_reachable_mlp_leaves(
         pattern = re.compile(target_modules)
     except re.error:
         return None
-    # The dense path (mlp.down_proj) stands for the experts, unless the regex speaks of them itself: "all but experts".
+    # A dense mlp.down_proj stands for the experts unless the regex names experts itself.
     dense = _MOE_NAMES_EXPERTS.search(target_modules) is None
     reachable = set()
     for path in expert_paths:
@@ -18732,7 +18732,6 @@ def _moe_target_set_from_string(
     # The auto regex on fused-expert models lists only attention Linears: its mlp tag block signals MLP intent.
     if "mlp|feed_forward|ffn|dense" in target_modules:
         return set(_MOE_BROAD_MLP_TARGETS)
-    # A generic projection under an mlp path (".*mlp.*proj"), not one that leaves the path out ("^(?!.*mlp).*_proj$").
     if re.search(r"(?<![qkvo]_)(?<!out_)(?<!in_)proj", target_modules):
         reachable = _moe_regex_reachable_mlp_leaves(
             target_modules,
