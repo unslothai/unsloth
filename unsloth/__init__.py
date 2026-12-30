@@ -1607,8 +1607,10 @@ if _IS_MLX:
             if name == "DataCollatorForLanguageModeling":
                 # Plain causal padding is fine; MLM masking changes semantics.
                 return not bool(getattr(collator, "mlm", False))
-            if {"__call__", "torch_call", "numpy_call"} & set(vars(klass)):
-                # A subclass with its own batches is not redundant.
+            if not klass.__module__.startswith("transformers.") and (
+                {"__call__", "torch_call", "numpy_call"} & set(vars(klass))
+            ):
+                # A user's subclass with its own batches is not redundant.
                 return False
         return False
 

@@ -3,8 +3,7 @@
 
 """Collators that a user derives from the Transformers ones: their batches must reach the trainer."""
 
-import copy
-import functools
+from collections.abc import Mapping
 
 
 def is_own_collator(collator, base):
@@ -17,41 +16,66 @@ def is_own_collator(collator, base):
     )
 
 
-@functools.lru_cache(maxsize = None)
-def _labelled(cls):
-    class Labelled(cls):
-        def __call__(self, *args, **kwargs):
-            batch = super().__call__(*args, **kwargs)
-            if "input_ids" in batch and batch.get("labels") is None:
-                labels = batch["input_ids"].clone()
-                pad = getattr(getattr(self, "tokenizer", None), "pad_token_id", None)
-                if pad is not None:
-                    labels[labels == pad] = -100
-                batch["labels"] = labels
-            return batch
+class _StandIn:
+    """Acts as the user's object instead of copying it, so state, later edits and `__slots__` are shared."""
 
-        def __reduce__(self):
-            return _restore, (cls, self.__dict__)
+    __slots__ = ("_own",)
 
-    Labelled.__name__, Labelled.__qualname__ = cls.__name__, cls.__qualname__
-    return Labelled
+    def __init__(self, own):
+        object.__setattr__(self, "_own", own)
+
+    __class__ = property(lambda self: type(self._own))
+
+    def __getattr__(self, name):
+        return getattr(self._own, name)
+
+    def __setattr__(self, name, value):
+        setattr(self._own, name, value)
+
+    def __call__(self, *args, **kwargs):
+        return self._own(*args, **kwargs)
+
+    def __repr__(self):
+        return repr(self._own)
+
+    def __reduce_ex__(self, protocol):
+        return type(self), (self._own,)
 
 
-def _restore(cls, attributes):
-    collator = object.__new__(_labelled(cls))
-    collator.__dict__.update(attributes)
-    return collator
+class _Labelled(_StandIn):
+    __slots__ = ()
+
+    def __call__(self, rows, *args, **kwargs):
+        batch = self._own(rows, *args, **kwargs)
+        if "input_ids" in batch and batch.get("labels") is None:
+            if any(isinstance(row, Mapping) and row.get("labels") is not None for row in rows):
+                raise ValueError(
+                    f"Unsloth: the rows have labels, but your {type(self._own).__name__} returns a "
+                    "batch without them. Return `labels` too, or masked tokens would be trained."
+                )
+            labels = batch["input_ids"].clone()
+            pad = getattr(getattr(self, "tokenizer", None), "pad_token_id", None)
+            if pad is not None:
+                labels[labels == pad] = -100
+            batch["labels"] = labels
+        return batch
+
+
+class _PaddingProcessor(_StandIn):
+    __slots__ = ()
+
+    def __getattr__(self, name):
+        own = self._own
+        return getattr(own if hasattr(own, name) else own.tokenizer, name)
 
 
 def labels_if_missing(collator):
     """The user's collator; a batch it leaves without labels trains on all tokens, as with the stock ones."""
-    return _restore(type(collator), collator.__dict__)
+    return collator if type(collator) is _Labelled else _Labelled(collator)
 
 
-def padding_with(collator, tokenizer):
-    """A processor cannot pad, so the collator gets the tokenizer inside it."""
-    if hasattr(getattr(collator, "tokenizer", tokenizer), "pad"):
-        return collator
-    collator = copy.copy(collator)
-    collator.tokenizer = tokenizer
-    return collator
+def let_processor_pad(collator):
+    """A processor cannot pad, so what it lacks comes from the tokenizer inside it."""
+    held = getattr(collator, "tokenizer", None)
+    if not hasattr(held, "pad") and hasattr(held, "tokenizer"):
+        collator.tokenizer = _PaddingProcessor(held)
