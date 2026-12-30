@@ -483,6 +483,23 @@ def test_an_ollama_pick_runs_its_blob_under_the_tag_name(monkeypatch, tmp_path):
     assert refused.value.status_code == 409
 
 
+def test_a_run_whose_thread_cannot_start_unloads_and_holds_nothing(bench, monkeypatch):
+    client, _, unloads = bench
+
+    class NoThread:
+        def __init__(self, **_):
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(llama_bench, "threading", SimpleNamespace(Thread = NoThread))
+    with pytest.raises(RuntimeError, match = "can't start new thread"):
+        client.post("/api/benchmarks/llama-bench/run", json = {})
+    assert unloads == [] and benchmarks_routes._lease is None
+    assert not gpu_arbiter._benchmark_running and llama_bench._job is None
+
+
 def test_a_run_waits_out_a_load_that_passed_the_fence_first(bench, monkeypatch):
     client, _, unloads = bench
     monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {None: 1})

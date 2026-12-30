@@ -8,6 +8,7 @@ saved beside the config sweeps as kind "llama-bench"."""
 import asyncio
 import json
 import os
+import queue
 import re
 import subprocess
 import sys
@@ -339,6 +340,11 @@ def _wait_for_chats_memory() -> None:
     )
 
 
+def _run_when_handed(work: queue.SimpleQueue) -> None:
+    if (args := work.get()) is not None:
+        _run(*args)
+
+
 def _run(job: _Job, cmd: list[str], placement: dict[str, Optional[str]], chat, had_model) -> None:
     from core.inference.llama_cpp import LlamaCppBackend
     from utils.process_lifetime import forget_pid
@@ -553,7 +559,10 @@ async def run(
     run_id = f"llama-bench-{uuid.uuid4().hex[:12]}"
     # First, and until the run ends: from here on no sweep, chat load or second run can start.
     await claim_lease(BenchmarkLease(holder = run_id, kind = KIND), ttl = float("inf"))
+    work: queue.SimpleQueue = queue.SimpleQueue()
     try:
+        # Before anything is unloaded: a thread that can't start would never give the GPU back.
+        threading.Thread(target = _run_when_handed, args = (work,), daemon = True).start()
         gguf, model, variant = await asyncio.to_thread(_target, backend, request)
         other = _peek_inference_backend()
         if other is not None and other.active_model_name:
@@ -561,6 +570,7 @@ async def run(
                 "Chat's model isn't a GGUF, so it can't be loaded back. Unload it first."
             )
         env, device = _placement(backend)
+        cmd = [*_command(binary, gguf, request), *device]
         await asyncio.to_thread(_take_gpu)
         set_reload_loop(asyncio.get_running_loop())
         chat = _capture_reload_snapshot(backend)
@@ -572,12 +582,12 @@ async def run(
                 UnloadRequest(model_path = backend.model_identifier), current_subject
             )
     except BaseException:
+        work.put(None)
         gpu_arbiter.end_benchmark()
         release_lease(run_id, current_subject)
         raise
     job = _job = _Job(run_id, request, model, variant)
-    cmd = [*_command(binary, gguf, request), *device]
-    threading.Thread(target = _run, args = (job, cmd, env, chat, had_model), daemon = True).start()
+    work.put((job, cmd, env, chat, had_model))
     return _public(job.snapshot(), via_api_key)
 
 
