@@ -8339,6 +8339,22 @@ def _windows_private_memory(pid: int) -> Optional[tuple[int, int]]:
         kernel32.CloseHandle(handle)
 
 
+def _own_private_mib() -> Optional[int]:
+    """RAM this process holds, without mapped files, untouched commit and its children (llama-server)."""
+    try:
+        if sys.platform == "win32":
+            counters = _windows_private_memory(os.getpid())
+        elif sys.platform == "darwin":
+            counters = LlamaCppBackend._darwin_rusage(os.getpid())
+        else:
+            import psutil
+            info = psutil.Process().memory_info()
+            return max(0, info.rss - info.shared) >> 20
+        return counters[1] >> 20 if counters else None
+    except Exception:  # noqa: BLE001 - only feeds a hint
+        return None
+
+
 def _vram_reserve_floor_mib(total_mib: float, *, sysmem_fallback: bool = False) -> float:
     """Capped at the default reserve to keep the budget monotonic; sysmem_fallback may override a 100% budget."""
     floor = min(_VRAM_FLOOR_RESERVE_MIB, (1.0 - _CTX_FIT_VRAM_FRACTION) * total_mib)
@@ -38537,7 +38553,7 @@ class LlamaCppBackend:
     @staticmethod
     def _own_ram_hint() -> str:
         """An ejected image model can leave RAM with this process, and then only a restart frees it (#28207)."""
-        held = _host_memory.own_private_mib()
+        held = _own_private_mib()
         if held is None or held < LlamaCppBackend._OWN_RAM_HINT_MIN_MIB:
             return ""
         return (
