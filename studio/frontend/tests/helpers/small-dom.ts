@@ -68,6 +68,7 @@ export class SmallNode {
   }
   addEventListener() {}
   removeEventListener() {}
+  blur() {}
 }
 
 const document = Object.assign(new SmallNode(9, "#document"), {

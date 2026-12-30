@@ -15,7 +15,7 @@ import { PauseIcon } from "@/lib/media-control-icons";
 import { PlayIcon } from "@/lib/play-icon";
 import { cn } from "@/lib/utils";
 import { useLibrarySettingsStore } from "@/features/library/settings-store";
-import { COLOURS, hashOf } from "../records/colours";
+import { COLOURS, colourFor, hashOf } from "../records/colours";
 
 export const SOFT =
   "inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full bg-wash-6 px-3.5 text-ui-14 font-medium outline-none transition-colors hover:bg-wash-10 focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-wash-10 disabled:cursor-default disabled:opacity-40 [&_svg]:size-4.5 [&_svg]:shrink-0";
@@ -54,8 +54,6 @@ export const ANY_WAY = "text-left [[dir=rtl]_&]:text-right";
 
 export const CARD_TITLE =
   "truncate font-heading text-ui-20 font-medium tracking-[-0.01em] max-sm:line-clamp-2 max-sm:whitespace-normal max-sm:text-ui-18 max-sm:leading-tight";
-
-const coloursOf = (seed: string) => COLOURS[hashOf(seed) % COLOURS.length];
 
 export const colourAt = (at: number) => COLOURS[at % COLOURS.length][1];
 export const usePlainArt = () =>
@@ -130,7 +128,7 @@ export function Voice({
     );
   const colours: Four = name
     ? colour === undefined
-      ? coloursOf(name)
+      ? COLOURS[colourFor(name)]
       : COLOURS[colour]
     : ["#eceef1", "#c3c9d2", "#b1b8c4", "#98a1af"];
   return (

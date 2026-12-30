@@ -141,6 +141,16 @@ test("stream updates are paint-coalesced with a cost-aware cadence and no length
   );
   assert.match(
     hook,
+    /const shown = useChatActive\(\);[\s\S]*\(!shown && performance\.now\(\) - renderedAtRef\.current < HIDDEN_RENDER_MS\)[\s\S]*\[cancelScheduledRender, messageId, text, isStreaming, shown\]/,
+    "behind another page the reply is drawn once a second",
+  );
+  assert.match(
+    hook,
+    /if \(shown !== wasShown\) \{\s*setWasShown\(shown\);[^}]*if \(shown\) setDisplayed\(\{ messageId, text \}\);\s*\}/,
+    "the first frame on the way back holds the newest text",
+  );
+  assert.match(
+    hook,
     /afterFrame\(\(\) => \{\s*const startedAt = performance\.now\(\);\s*flushSync\(\(\) => setDisplayed\(pendingRef\.current\)\);\s*costRef\.current = performance\.now\(\) - startedAt;\s*\}\);/,
     "the cost is the render alone, in the task after the frame, so an unrelated long task is not charged to the stream and the text resumes as soon as it ends",
   );

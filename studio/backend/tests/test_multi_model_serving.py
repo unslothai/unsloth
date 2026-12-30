@@ -886,7 +886,7 @@ def test_a_short_windows_commit_frees_the_other_model_before_the_kv_cache_shrink
             7 << 30,
         )
         cmd, limit = argv, 18 if beside else 58
-        refused = lambda cmd: None if (13 if "q8_0" in cmd else 32) <= limit else "short"
+        refused = lambda cmd, env = None: None if (13 if "q8_0" in cmd else 32) <= limit else "short"
         backend._kv_key_length = backend._kv_value_length = 128
         if refused(cmd):
             cmd, _ = backend._windows_commit_way_out(cmd, [(0, 8192)], {}, refused, avail_mib = 65536)

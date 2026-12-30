@@ -131,6 +131,26 @@ def test_search_view_keeps_what_the_index_reads_and_drops_the_rest(history):
     assert view_bytes < 5_000
 
 
+def test_only_annotation_comments_are_added_to_the_search_copy(history):
+    marks = (
+        '<document_annotations file="source">\nBoilerplate\n'
+        '[{"selection":"quote","request":"Aurora"}, {"selection":"quote","request":" "},'
+        ' {"selection":"","request":"Maple"}, {"request":"malformed"}]\n</document_annotations>'
+    )
+    message = history[0]
+    message["content"] = []
+    message["attachments"].append({"content": [{"type": "text", "text": marks}]})
+    studio_db.sync_chat_messages("t1", history)
+    view = _batch("search")["t1"][0]
+    assert view["content"] == [
+        {"type": "text", "text": "Aurora"},
+        {"type": "text", "text": "Maple"},
+    ]
+    assert view["attachments"] == [{"content": [{"type": "text", "text": PASTED}]}]
+    assert _batch()["t1"][0]["content"] == []
+    assert _batch()["t1"][0]["attachments"] == message["attachments"]
+
+
 def test_search_view_never_decodes_metadata(history, monkeypatch):
     full = _batch()
     expected = {

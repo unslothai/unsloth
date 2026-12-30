@@ -160,7 +160,7 @@ async function card(
     },
     "@/features/library/audio-playback": {
       SKIP_S: 10,
-      usePlayback: () => ({ playing: false }),
+      usePlayback: () => ({ playing: false }), usePlaybackOf: () => "off",
     },
     "@/features/library/favorites-store": {
       useLibraryFavoritesStore: store({ ids: new Set() }),

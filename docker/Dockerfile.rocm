@@ -101,13 +101,14 @@ RUN set -eu; \
 # So: resolve the stack, read its torch version, ask the ROCm index alone for
 # the torch family at or below it, resolve again under those constraints, and
 # install the lock. The build check below asserts torch.version.hip anyway.
+# numpy stays below 2.6 for the numba (0.68.1) that Dockerfile.studio-rocm adds with librosa.
 RUN --mount=type=cache,target=/root/.cache/uv \
     set -eu; . /etc/unsloth-rocm-build; \
     UV="${VENV}/bin/uv"; PY="${VENV}/bin/python"; \
     printf '%s\n' ${TORCH_SPEC} \
         "unsloth_zoo @ git+https://github.com/unslothai/unsloth-zoo@${UNSLOTH_ZOO_REF}" \
         "unsloth[huggingface] @ git+https://github.com/unslothai/unsloth@${UNSLOTH_REF}" \
-        "timm>=1.0.11" "addict" > /tmp/stack.in; \
+        "timm>=1.0.11" "addict" "numpy<2.6" > /tmp/stack.in; \
     $UV pip compile -q --python "$PY" --index-strategy unsafe-best-match \
         --extra-index-url "${TORCH_INDEX_URL}" -o /tmp/stack.lock /tmp/stack.in; \
     X="$(sed -nE 's/^torch==([0-9][^+ ]*).*/\1/p' /tmp/stack.lock)"; \

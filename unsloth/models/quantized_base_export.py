@@ -242,6 +242,7 @@ def refuse_packed_merge(
 
 
 def _unchanged_checkpoint_folder(model, token = None):
+    from unsloth._loaded_weights import names_other_weights
     from ..save import _attached_mtp_head, _vocab_resized_since_load
 
     if getattr(model, "_unsloth_full_finetuning", False) or getattr(
@@ -250,9 +251,7 @@ def _unchanged_checkpoint_folder(model, token = None):
         return None
     if getattr(model, "_unsloth_reap_report", None) or _attached_mtp_head(model) is not None:
         return None
-    if getattr(model, "_unsloth_hub_subfolder", None) or getattr(
-        model, "_unsloth_hub_variant", None
-    ):
+    if getattr(model, "_unsloth_hub_subfolder", None) or names_other_weights(model):
         return None
     name = getattr(model.config, "_name_or_path", None)
     if not name:
