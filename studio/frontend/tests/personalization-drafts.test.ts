@@ -40,7 +40,9 @@ const memoryState = (query: string) => {
   return { scope, body: { enabled: true, thread_enabled: true, revision: 1, used_bytes: 0, max_bytes: 100, entries: Object.fromEntries(entries) } };
 };
 
+let recounts = 0;
 beforeEach(() => {
+  recounts = 0;
   saved = { text: "saved text", prompt: "saved prompt", memories: { "": { a: "memory a", b: "memory b" }, p1: {} } };
   writes = [];
   listeners = {};
@@ -68,7 +70,7 @@ beforeEach(() => {
   const chat: Props = {
     getPromptVariablesError: () => null,
     forgetAgentsMd: () => {},
-    refreshContextUsage: async () => {},
+    refreshContextUsage: async () => void recounts++,
     useGlobalSystemPromptStore: promptStore,
     SystemPromptEditorDialog: "SystemPromptEditorDialog",
     useChatRuntimeStore: (select: any) => select({ activeThreadId: null, incognito: false, loadedContextLength: 4096 }),
@@ -358,6 +360,7 @@ test("a reopened prompt draft can revert a completed save", async () => {
   finish();
   await next.settle();
   assert.equal(saved.prompt, "submitted");
+  assert.equal(recounts, 1);
   await next.type("saved prompt");
   await next.click("save");
   assert.equal(saved.prompt, "saved prompt");
@@ -520,6 +523,7 @@ test("a conflicting global prompt save keeps the draft and shows the other saved
   assert.equal(saved.prompt, "Newer");
   assert.equal(view.text(), "Mine");
   assert.equal(view.find("Textarea")[1].props.value, "Newer");
+  assert.equal(recounts, 1);
   await view.click("save");
   assert.equal(saved.prompt, "Mine");
 });

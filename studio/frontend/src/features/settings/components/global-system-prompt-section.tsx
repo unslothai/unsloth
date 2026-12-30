@@ -82,6 +82,7 @@ export function GlobalSystemPromptSection() {
       const conflict = await saveGlobalPrompt(changes, original);
       const current = usePersonalizationDraftsStore.getState();
       if (current.promptSaving !== value) return;
+      void refreshContextUsage({ invalidate: true });
       if (
         submitted.systemPrompt !== current.systemPrompt ||
         submitted.systemPromptEditor !== current.systemPromptEditor
@@ -104,7 +105,6 @@ export function GlobalSystemPromptSection() {
         return;
       }
       discardDrafts();
-      void refreshContextUsage({ invalidate: true });
     } catch (error) {
       if (editorOpen) throw error;
       toast.error(error instanceof Error ? error.message : String(error));
