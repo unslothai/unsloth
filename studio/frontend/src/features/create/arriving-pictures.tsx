@@ -3,10 +3,12 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { readPicture } from "@/features/create";
 import type { LibraryItem } from "@/features/library";
 import { openLibraryImage } from "@/features/library/actions";
 import { MAX_UPLOAD_IMAGE_SIDE } from "@/lib/image-fit";
+
+import { COMPOSER_NOTE } from "./composer";
+import { readPicture } from "./composer-pictures";
 
 export type PictureSource = File | LibraryItem;
 
@@ -31,7 +33,7 @@ export function arrivingNote(slots: readonly string[]): string | null {
   return slots.length === 1 ? "Reading the picture…" : `Reading ${slots.length} pictures…`;
 }
 
-/** Pictures still being read, by slot: another Start replaces the first one, an End leaves it alone. Without a slot, none is replaced. */
+/** Pictures still being read, by slot: another Start replaces the first one, an End leaves it alone. Without a slot, none is replaced. `after` holds a picture back until an earlier one has landed. */
 export function useArrivingPictures() {
   const [slots, setSlots] = useState<readonly string[]>([]);
   const [noted, setNoted] = useState(false);
@@ -50,14 +52,18 @@ export function useArrivingPictures() {
     [show],
   );
   const pick = useCallback(
-    async (into: string | null, source: PictureSource, take: (dataUrl: string) => void) => {
+    async (into: string | null, source: PictureSource, take: (dataUrl: string) => void, after?: Promise<unknown>) => {
       const slot = into ?? `picture ${++count.current}`;
       const claim = Symbol(slot);
       claims.current.set(slot, claim);
       show();
       const current = () => claims.current.get(slot) === claim;
       try {
-        await openPicture(source, take, current);
+        let read: string | null = null;
+        await openPicture(source, (dataUrl) => (read = dataUrl), current);
+        if (read === null) return;
+        await after;
+        if (current()) take(read);
       } finally {
         if (current()) drop(slot);
       }
@@ -78,4 +84,16 @@ export function useArrivingPictures() {
     return () => held.clear();
   }, []);
   return { busy, slots, note: noted ? arrivingNote(slots) : null, pick, drop };
+}
+
+export function ArrivingNote({ note, onCancel }: { note: string | null; onCancel: () => void }) {
+  if (note === null) return null;
+  return (
+    <p className={COMPOSER_NOTE} role="status">
+      {note}{" "}
+      <button type="button" className="underline" onClick={onCancel}>
+        Cancel
+      </button>
+    </p>
+  );
 }

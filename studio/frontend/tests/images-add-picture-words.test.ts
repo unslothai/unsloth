@@ -26,7 +26,14 @@ const code = (name: string): Run => {
   return run;
 };
 const scope: Record<string, unknown> = {
-  workflow: "create",
+  get workflow() {
+    return now.tool;
+  },
+  initImage: null,
+  editRequest: { current: 0 },
+  addedLast: { current: 0 },
+  landing: { current: null },
+  flushSync: (draw: () => void) => draw(),
   usedPrompts: { current: { create: "a red fox", edit: OLD, reference: "", transform: "" } },
   get latestPrompts() {
     return { current: now.words };
@@ -35,8 +42,11 @@ const scope: Record<string, unknown> = {
   get withTypedWords() {
     return code("withTypedWords");
   },
-  get addSource() {
-    return code("addSource");
+  get latestAddSource() {
+    return { current: code("addSource") };
+  },
+  get addPicture() {
+    return code("addPicture");
   },
   useImageWorkflowStore: { getState: () => ({ workflow: now.tool }) },
   setWorkflow: (tool: string) => {
@@ -49,9 +59,11 @@ const scope: Record<string, unknown> = {
     now.words = next(now.words);
   },
   toast: (_said: string, { action }: { action: { onClick: () => void } }) => now.undo.push(action.onClick),
-  readFile: (_file: unknown, onRead: Run) => {
-    now.whileRead();
-    onRead("data:,x");
+  arriving: {
+    pick: (_slot: null, _file: unknown, take: Run) => {
+      now.whileRead();
+      take("data:,x");
+    },
   },
 };
 

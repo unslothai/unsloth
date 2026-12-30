@@ -5,8 +5,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { loadWithStubs } from "./helpers/module-stubs.ts";
+import { handler } from "./helpers/page-code.ts";
 
-type Pick = (slot: string | null, source: unknown, take: (url: string) => void) => Promise<void>;
+type Pick = (
+  slot: string | null,
+  source: unknown,
+  take: (url: string) => void,
+  after?: Promise<unknown>,
+) => Promise<void>;
 type Hook = { busy: boolean; slots: string[]; note: string | null; pick: Pick; drop: (slot?: string) => void };
 
 function arriving() {
@@ -17,7 +23,7 @@ function arriving() {
   const { useArrivingPictures, arrivingNote } = loadWithStubs<{
     useArrivingPictures: () => Hook;
     arrivingNote: (slots: string[]) => string | null;
-  }>(new URL("../src/features/video/arriving-pictures.ts", import.meta.url), {
+  }>(new URL("../src/features/create/arriving-pictures.tsx", import.meta.url), {
     react: {
       useState: (initial: unknown) => {
         const i = at++;
@@ -31,7 +37,9 @@ function arriving() {
       useCallback: (fn: unknown) => fn,
       useEffect: () => {},
     },
-    "@/features/create": { readPicture: (file: File) => read(file.name) },
+    "react/jsx-runtime": {},
+    "./composer": {},
+    "./composer-pictures": { readPicture: (file: File) => read(file.name) },
     "@/features/library/actions": {
       openLibraryImage: async (
         item: { name: string },
@@ -108,4 +116,85 @@ test("the note names what is still arriving", () => {
   assert.equal(arrivingNote(["end", "start"]), "Reading the start and end pictures…");
   assert.equal(arrivingNote(["picture 1"]), "Reading the picture…");
   assert.equal(arrivingNote(["picture 1", "picture 2"]), "Reading 2 pictures…");
+});
+
+// The Images page: what the pickers call, with the page's own code.
+function imagesPage(opens: "reference" | "create", extras = 9) {
+  const { view, answer } = arriving();
+  const page = {
+    workflow: opens as string,
+    initImage: null as string | null,
+    refs: [] as string[],
+  };
+  const PATH = "features/images/images-page.tsx";
+  const scope: Record<string, unknown> = {
+    get workflow() {
+      return page.workflow;
+    },
+    get initImage() {
+      return page.initImage;
+    },
+    get takesMoreImages() {
+      return page.workflow === "reference" && page.refs.length < extras;
+    },
+    get arriving() {
+      return view();
+    },
+    editRequest: { current: 0 },
+    addedLast: { current: 0 },
+    landing: { current: Promise.resolve() },
+    flushSync: (draw: () => void) => draw(),
+    pictureIdOf: () => undefined,
+    setReferenceImages: (next: (prev: string[]) => string[]) => (page.refs = next(page.refs)),
+    withTypedWords: (open: () => void) => open(),
+    setWorkflow: (tool: string) => (page.workflow = tool),
+    workOn: (url: string) => (page.initImage = url),
+    applyEditSource: (url: string) => Object.assign(page, { initImage: url, workflow: "reference" }),
+  };
+  scope.latestAddSource = { current: handler(PATH, "addSource", scope) };
+  type Add = (source: unknown, tool?: string) => void;
+  const add = handler<Add>(PATH, "addPicture", scope);
+  const workOnPicked = handler<(source: unknown, onRead: unknown) => void>(PATH, "readSource", scope);
+  return { page, answer, add, work: (source: unknown) => workOnPicked(source, scope.workOn), view };
+}
+
+test("Images: a second reference picked while the first still loads keeps both, in the order picked", async () => {
+  for (const [opens, tool] of [["reference"], ["create"], ["create", "reference"]] as const)
+    for (const picture of [file, (name: string) => ({ name })]) {
+      const { page, answer, add, view } = imagesPage(opens);
+      for (const name of ["a", "b", "c"]) add(picture(name), tool);
+      for (const name of ["c", "b"]) await answer(name);
+      assert.deepEqual([page.initImage, view().busy], [null, true]);
+      await answer("a");
+      assert.deepEqual([page.initImage, page.refs], ["a", ["b", "c"]], `${opens} ${tool}`);
+      assert.equal(view().busy, false);
+    }
+});
+
+test("Images: a picture added while the picture to work on still loads comes after it", async () => {
+  const { page, answer, add, work } = imagesPage("reference");
+  work({ name: "source" });
+  add({ name: "added" });
+  await answer("added");
+  await answer("source");
+  assert.deepEqual([page.initImage, page.refs], ["source", ["added"]]);
+  add(file("late"));
+  work({ name: "newer" });
+  await answer("newer");
+  await answer("late");
+  assert.deepEqual([page.initImage, page.refs], ["newer", ["added", "late"]]);
+});
+
+test("Images: a model that takes one picture works on the newest one", async () => {
+  const one = imagesPage("reference", 0);
+  one.add({ name: "a" });
+  one.add({ name: "b" });
+  await one.answer("b");
+  await one.answer("a");
+  assert.equal(one.page.initImage, "b");
+  one.add({ name: "slow" });
+  one.work({ name: "newer" });
+  await one.answer("newer");
+  await one.answer("slow");
+  assert.equal(one.page.initImage, "newer", "an older pick does not replace a newer one");
 });

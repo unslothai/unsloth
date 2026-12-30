@@ -109,7 +109,7 @@ import {
 } from "@/features/create";
 import type { LibraryItem } from "@/features/library";
 import { useLibraryStore } from "@/features/library/store";
-import { openPicture, useArrivingPictures, type PictureSource } from "./arriving-pictures";
+import { ArrivingNote, openPicture, useArrivingPictures, type PictureSource } from "@/features/create/arriving-pictures";
 import { referenceUploadSide } from "@/lib/image-fit";
 import { flushSync } from "react-dom";
 import {
@@ -5037,14 +5037,7 @@ function VideoGenerator({
                       onItem={(item) => void openPicture(item, describe)}
                     />
                   </div>
-                  {arriving.note && (
-                    <p className={COMPOSER_NOTE} role="status">
-                      {arriving.note}{" "}
-                      <button type="button" className="underline" onClick={() => arriving.drop()}>
-                        Cancel
-                      </button>
-                    </p>
-                  )}
+                  <ArrivingNote note={arriving.note} onCancel={() => arriving.drop()} />
                   {heldStart && !supportsFirstFrame && modelKnown && (
                     <p className={COMPOSER_NOTE}>This model cannot start from a picture.</p>
                   )}
