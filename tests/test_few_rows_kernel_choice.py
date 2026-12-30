@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Which kernel fast_linear_forward asks for 2 to 4 rows of a 4-bit layer. The kernels are stand-ins, so no card is needed."""
-
 import types
 
 import pytest
@@ -71,15 +69,12 @@ def test_rtx_30_takes_the_one_launch_in_every_layer_of_a_chain(ask, lora):
         assert [ask(86, rows, size, lora) for size in SIZES * 3] == [["one"]] * len(SIZES) * 3
 
 
-# One mark per layer in SIZES, for 2, 3 and 4 rows: x = the one launch.
 @pytest.mark.parametrize("card, table", [(75, ".x..x xxxxx xxxxx"), (120, "....x xx.xx xxxxx")])
 def test_t4_and_rtx_50_choose_by_layer_size(ask, card, table):
     for rows, marks in zip((2, 3, 4), table.split()):
         asked = [ask(card, rows, size) for size in SIZES]
         assert asked == [["one"] if mark == "x" else ["gemv"] for mark in marks]
-        assert asked == [
-            ask(card, rows, size) for size in SIZES
-        ]  # a recording sees what the plain step saw
+        assert asked == [ask(card, rows, size) for size in SIZES]
 
 
 @pytest.mark.parametrize("card", [80, 89, 90, 100])
@@ -105,13 +100,13 @@ def test_a_declined_one_launch_goes_on_to_the_rows_gemv(ask, card):
 
 @pytest.mark.parametrize("card", [75, 86, 120])
 def test_a_state_kept_as_a_list_asks_the_rows_gemv(ask, card):
-    ask(card, 2)  # installs the stand-ins
+    ask(card, 2)
     state = [None, (64, 64), torch.bfloat16, 64, None, "nf4", None]
     assert not U._one_launch_first(torch.zeros(2, 1, 64), state)
 
 
 def test_with_bitsandbytes_or_on_radeon_the_card_is_not_asked(ask, monkeypatch):
-    monkeypatch.setattr(U, "_SHIM_ROWS", False)  # both leave it off; gfx1200 also reports 12.0
+    monkeypatch.setattr(U, "_SHIM_ROWS", False)
     for card in (75, 86, 120):
         for rows in (2, 3, 4):
             assert all(ask(card, rows, size) == ["gemv"] for size in SIZES)

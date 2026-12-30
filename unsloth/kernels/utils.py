@@ -2483,11 +2483,10 @@ def _one_launch_first(X, quant_state):
     if getattr(_DRIVER.get("helper"), "IN_USE", False):
         return True
     card, rows = _SHIM_CARD.get(X.device.index), X.shape[0]
-    # T4, RTX 5060 Ti, RTX 5090: with few rows the largest layers are faster in _gemv_rows.
+    # T4, RTX 5060 Ti, RTX 5090: few rows keep the largest layers in _gemv_rows (5090, recorded steps: 1024 x 4096 takes 4.9 us there, 5.2 us in the one launch).
     if card in (75, 120):
         N, K = quant_state.shape
         if rows == 2:
-            # RTX 5090, recorded steps: 5.2 us against 4.9 us for 1024 x 4096 (k_proj, v_proj of Llama 8B).
             return min(N, K) < 4096 and not (card == 120 and K >= 4096 and N * K <= 1 << 22)
         return not (card == 120 and rows == 3 and K == 4096 and N >= 3 * K)
     return card == 86
@@ -3199,7 +3198,7 @@ def fast_linear_forward(
     ):
         out, bias = rows, None
     elif (
-        # The one launch was asked first and declined (fp4, bf16 on a T4, another autocast, switched off).
+        # Gemv after the one launch declined (fp4, bf16 on a T4, another autocast).
         few_rows
         and not unpack
         and _SHIM_ROWS
