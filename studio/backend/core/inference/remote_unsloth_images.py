@@ -264,8 +264,8 @@ _LOCAL_ONLY_FIELDS = frozenset(
 def peer_body(request: Any) -> dict[str, Any]:
     body = request.model_dump(mode = "json", exclude_none = True, exclude_unset = True)
     sent = {k: v for k, v in body.items() if k not in _LOCAL_ONLY_FIELDS}
-    if request.snapback is False:
-        # The other computer restores by its own model's default unless told not to.
+    if request.snapback is not None:
+        # Unset, the other computer's model decides. A choice is carried out here, so not there as well.
         sent["snapback"] = False
     return sent
 
@@ -305,6 +305,7 @@ _RECIPE_FIELDS = (
     "reference_image_count",
     "reference_resolution",
     "edit_match_source",
+    "snapback",
     "localized_edit",
     "sampler",
     "schedule_type",
