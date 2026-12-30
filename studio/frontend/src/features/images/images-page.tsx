@@ -1019,9 +1019,11 @@ function RunWall({
   waiting,
   ratio,
   preview,
+  run,
   ...wall
 }: {
   progress: RunProgress<DiffusionGenerateProgress>;
+  run?: string;
   waiting: number;
   ratio: number;
   preview: boolean;
@@ -1035,11 +1037,12 @@ function RunWall({
         ratio,
         label: step ? genStepLabel(step) : "Starting…",
         progress: step && step.fraction > 0 ? step.fraction : null,
+        run,
         steps: wallSteps(step),
         left: timeLeft(step) ?? undefined,
         preview: index === 0 && preview ? (step?.preview ?? undefined) : undefined,
       })),
-    [left, ratio, step, preview],
+    [left, ratio, step, preview, run],
   );
   return <MediaWall {...wall} pending={pending} />;
 }
@@ -7017,6 +7020,10 @@ export function ImagesPage({
           )}
         </>
       );
+  const runTitle =
+    genDone === null
+      ? undefined
+      : (compareRun?.title(genDone) ?? (count > 1 ? `Run ${Math.min(genDone + 1, count)}/${count}` : undefined));
   const stageShown = workflow !== "create";
   const wallShown = !stageShown || (!initImage && !selected && busy !== "generating");
   const showWall = () => setWorkflow("create");
@@ -7096,10 +7103,11 @@ export function ImagesPage({
     </ComposerModel>
   );
   const toolList: CreateTool[] = [
-    ...WORKFLOW_TABS.map(({ id, label, icon }) => ({
+    ...WORKFLOW_TABS.map(({ id, label, icon, hint }) => ({
     id,
     label,
     icon,
+    hint,
     blocked: isWorkflowEnabled(id, supported) ? undefined : "The loaded model cannot do this. Pick another model.",
   })),
   ];
@@ -7810,6 +7818,7 @@ export function ImagesPage({
                 progress={genProgress}
                 waiting={busy === "generating" ? batchSize : 0}
                 ratio={outputRatio}
+                run={runTitle}
                 preview={livePreview}
                 onEnhance={canEnhance ? (item) => withImage(item, enhanceDraft) : undefined}
                 examples={IMAGE_EXAMPLES}
@@ -7985,13 +7994,7 @@ export function ImagesPage({
                       <div className="w-72 max-w-full rounded-xl bg-background/85 p-3 shadow-lg ring-1 ring-border backdrop-blur">
                         <GenerateProgressStatus
                           progress={genProgress}
-                          title={
-                            compareRun && genDone != null
-                              ? compareRun.title(genDone)
-                              : genDone != null && count > 1
-                                ? `Run ${genDone + 1}/${count}`
-                                : null
-                          }
+                          title={runTitle ?? null}
                         />
                       </div>
                     </div>
@@ -8275,6 +8278,7 @@ export function ImagesPage({
               />
               {workflow !== "create" && (
                 <PanelGroup>
+              <p className="text-xs leading-snug text-muted-foreground">{activeWorkflowTab.hint}</p>
               {workflow === "transform" && (
                 <>
                   <SourceDropzone
