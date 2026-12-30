@@ -218,6 +218,17 @@ test("a value saved elsewhere does not replace the unsaved text, and shows after
   }
 });
 
+test("editing a draft that now matches the saved prompt uses the synchronized base", async () => {
+  const view = await reopen(sections.prompt);
+  await view.type("matching");
+  saved.prompt = "matching";
+  await view.settle();
+  assert.equal(view.enabled("save"), false);
+  await view.type("further edit");
+  await view.click("save");
+  assert.equal(saved.prompt, "further edit");
+});
+
 test("editing a refreshed prompt back to its previous text with a variables draft", async () => {
   let view = await reopen(sections.prompt);
   view.find("SystemPromptEditorDialog")[0].props.onDraftChange({ systemVariables: "{}" });

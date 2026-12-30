@@ -317,7 +317,8 @@ export function startClientPreferencesSync(): () => void {
   let applying = false;
   let cancelled = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const touched = readPending();
+  const initialPending = readPending();
+  const touched = { ...initialPending };
   let promptEdited = !!touched.globalSystemPrompt && !touched.promptMigration;
   const restoreKey = accountDatabaseName("unsloth_client_prefs_restore");
   const previousRestore = localStorage.getItem(restoreKey);
@@ -413,13 +414,24 @@ export function startClientPreferencesSync(): () => void {
       loaded = true;
       applying = true;
       const restored = remote.restoreId && previousRestore !== remote.restoreId;
+      const shared = readPending();
       if (restored) {
+        const first = localStorage.getItem(restoreKey) !== remote.restoreId;
         for (const section of PENDING_SECTIONS) {
           touched[section] = duringLoad[section] ?? false;
+          if (!first || !initialPending[section]) continue;
+          if (section === "globalSystemPrompt" && shared.promptMigration !== initialPending.promptMigration)
+            continue;
+          const old = initialPending[section];
+          const current = shared[section];
+          if (current === true && old === true) shared[section] = touched[section];
+          else if (Array.isArray(current) && Array.isArray(old)) {
+            const added = current.filter((key) => !old.includes(key));
+            shared[section] = added.length ? addPending(touched[section], added) : touched[section];
+          }
         }
-        if (localStorage.getItem(restoreKey) !== remote.restoreId) writePending(touched);
+        if (first) writePending(shared);
       }
-      const shared = readPending();
       const sectionsToLoad = initialPrompt.current()
         ? PENDING_SECTIONS
         : PENDING_SECTIONS.filter((section) => section !== "globalSystemPrompt");

@@ -48,22 +48,23 @@ export function GlobalSystemPromptSection() {
   const base = usePersonalizationDraftsStore((state) => state.promptBase);
   const inFlight = usePersonalizationDraftsStore((state) => state.promptSaving);
   const refused = usePersonalizationDraftsStore((state) => state.promptConflict);
-  const promptEdited = draft !== null || editorDraft?.systemPrompt !== undefined;
-  const variablesEdited = editorDraft?.systemVariables !== undefined;
-  const editBase = (opened = { systemPrompt, systemVariables: savedVariables }) => ({
-    systemPrompt: promptEdited && base ? base.systemPrompt : opened.systemPrompt,
-    systemVariables: variablesEdited && base ? base.systemVariables : opened.systemVariables,
-  });
-  const original = editBase();
   const text = editorDraft?.systemPrompt ?? draft ?? systemPrompt;
   const systemVariables = editorDraft?.systemVariables ?? savedVariables;
+  const promptEdited = text !== systemPrompt;
   const variablesDirty = systemVariables !== savedVariables;
-  const dirty = text !== systemPrompt || variablesDirty;
+  const dirty = promptEdited || variablesDirty;
+  const editBase = (opened = { systemPrompt, systemVariables: savedVariables }) => ({
+    systemPrompt: promptEdited && base ? base.systemPrompt :
+      draft !== null || editorDraft?.systemPrompt !== undefined ? systemPrompt : opened.systemPrompt,
+    systemVariables: variablesDirty && base ? base.systemVariables :
+      editorDraft?.systemVariables !== undefined ? savedVariables : opened.systemVariables,
+  });
+  const original = editBase();
 
   const save = async (input: SystemPromptEditorValue) => {
     const changes = {
-      ...(promptEdited && input.systemPrompt !== systemPrompt && { systemPrompt: input.systemPrompt }),
-      ...(variablesEdited && input.systemVariables !== savedVariables && { systemVariables: input.systemVariables }),
+      ...(promptEdited && { systemPrompt: input.systemPrompt }),
+      ...(variablesDirty && { systemVariables: input.systemVariables }),
     };
     const value = { ...original, ...changes };
     if (variablesDirty && getPromptVariablesError(value.systemVariables)) {

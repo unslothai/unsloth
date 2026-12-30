@@ -729,6 +729,23 @@ test("a restored backup resets missing synced preferences and drops stale pendin
   }
 });
 
+test("a reset in another window during the first restore read survives its reload", async () => {
+  freshBrowser();
+  useGlobalSystemPromptStore.setState({ systemPrompt: "Local" });
+  account = { ...empty, restoreId: "backup", globalSystemPrompt: { systemPrompt: "Restored" } };
+  const stop = startClientPreferencesSync();
+  store.delete(GLOBAL_SYSTEM_PROMPT_KEY);
+  markPending(["globalSystemPrompt"], true);
+  fireWindowEvent("storage", { key: GLOBAL_SYSTEM_PROMPT_KEY, newValue: null });
+  await settle();
+  stop();
+  assert.equal(readPending().globalSystemPrompt, true);
+  const reload = startClientPreferencesSync();
+  await settle();
+  reload();
+  assert.deepEqual(puts, [{ globalSystemPrompt: { systemPrompt: "", systemVariables: "" } }]);
+});
+
 test("an edit made while restored preferences load survives the restore", async () => {
   freshBrowser();
   account = { ...empty, restoreId: "restored" };
