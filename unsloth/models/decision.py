@@ -1301,7 +1301,7 @@ class DecisionTrainer(Trainer):
         output = Path(self.args.output_dir if output_dir is None else output_dir)
         tokenizer = self.processing_class or self.model._saved_temp_tokenizer
         if not clef:
-            # What push_to_hub uploads is the end product: a folder that from_pretrained and Laya open.
+            # The hub upload is the end product: a folder from_pretrained and Laya open.
             self.model.save_pretrained_merged(output, tokenizer)
             torch.save(self.args, str(output / "training_args.bin"))
             return

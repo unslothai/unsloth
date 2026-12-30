@@ -81,7 +81,7 @@ def _model(lora):
 
 
 class _MoveHead(TrainerCallback):
-    """Moves the head every step, so an earlier step's head would not match the current one."""
+    """Shifts the head each step, so a stale head would not match the current one."""
 
     def __init__(self, head):
         self.head = head
@@ -132,7 +132,6 @@ def test_hub_saves_hold_the_trained_mtp_head(tmp_path, monkeypatch, hub_strategy
     steps = [1, 1, 2, 2] if folders else [1, 2]
     for step, (path, upload) in zip([*steps[: len(during)], 2], uploads):
         saved = tmp_path / "run" / f"checkpoint-{step}"
-        # Full finetuning writes the head into the model's own weight files.
         names = {file.name for file in saved.glob("*.safetensors*")}
         assert set(HEAD_FILES[:1]) <= names if lora else "model.safetensors.index.json" in names
         for name in (*names, *(HEAD_FILES if lora else ())):
