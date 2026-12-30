@@ -226,11 +226,16 @@ const PREFS_KEYS: string[] = [
 let resetInProgress = false;
 
 async function resetAllPrefs() {
-  const [backgroundReset, resetRestoreId] = await Promise.all([
-    resetChatBackground(),
-    loadClientPreferences().then((prefs) => prefs.restoreId ?? undefined, () => undefined),
-  ]);
-  if (!backgroundReset) {
+  // A failed read cannot distinguish an unrestored account from a new restore.
+  const prefs = await loadClientPreferences()
+    .catch(() => loadClientPreferences())
+    .catch((error) => {
+      toast.error(error instanceof Error ? error.message : String(error));
+      return null;
+    });
+  if (!prefs) return;
+  const resetRestoreId = prefs.restoreId ?? undefined;
+  if (!(await resetChatBackground())) {
     toast.error(translate("chatBackground.storageError", {}, getLocale()));
     return;
   }

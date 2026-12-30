@@ -44,7 +44,8 @@ function nodes(node: unknown): StubElement[] {
   return [element, ...nodes(element.props.children)];
 }
 
-function generalTab(initialToken: string) {
+function generalTab(initialToken: string, failures = 0) {
+  const resetEvents: string[] = [];
   const states: unknown[] = [];
   const refs: Array<{ current: unknown }> = [];
   const effects: EffectSlot[] = [];
@@ -116,7 +117,12 @@ function generalTab(initialToken: string) {
         { getState: () => runtime },
       ),
     },
-    "@/features/chat-background": { resetChatBackground: async () => true },
+    "@/features/chat-background": {
+      resetChatBackground: async () => {
+        resetEvents.push("background");
+        return true;
+      },
+    },
     "@/features/chat/utils/always-allow-storage": { forgetAlwaysAllowed: noop },
     "@/features/chat/stores/sidebar-organization-keys": {
       SIDEBAR_ORGANIZATION_STORAGE_KEY: "sidebar-order",
@@ -165,7 +171,9 @@ function generalTab(initialToken: string) {
       setTimeFormat: noop,
       useTimeFormat: () => "system",
     },
-    "@/lib/toast": { toast: { success: noop, error: noop } },
+    "@/lib/toast": {
+      toast: { success: noop, error: () => resetEvents.push("error") },
+    },
     "@/lib/utils": {
       cn: (...values: unknown[]) => values.filter(Boolean).join(" "),
     },
@@ -217,10 +225,17 @@ function generalTab(initialToken: string) {
       LIBRARY_SETTINGS_STORAGE_KEY: "library-settings",
       LIBRARY_VIEW_STORAGE_KEY: "library-view",
     },
-    "../api/device-sync": { loadClientPreferences: async () => ({}) },
+    "../api/device-sync": {
+      loadClientPreferences: async () => {
+        resetEvents.push("read");
+        if (failures-- > 0) throw new Error("Unavailable");
+        return { restoreId: "backup" };
+      },
+    },
     "../lib/client-prefs-pending": {
       readPending: () => ({ scale: false, browser: false }),
-      writePending: () => undefined,
+      writePending: (pending: { resetRestoreId: string }) =>
+        resetEvents.push(pending.resetRestoreId),
     },
     "../components/network-section": componentStub,
     "../components/signed-in-devices-row": componentStub,
@@ -304,6 +319,7 @@ function generalTab(initialToken: string) {
   };
   return {
     render,
+    resetEvents,
     writes,
     setRemoteToken(token: string) {
       runtime.hfToken = token;
@@ -480,3 +496,37 @@ test("a remote update after failure cannot masquerade as the failed save", () =>
   tab.unmount();
   assert.deepEqual(tab.writes, ["hf_local", "hf_local"]);
 });
+
+for (const failures of [0, 1, 2]) {
+  test(`reset waits for the restore ID after ${failures} failed reads`, async () => {
+    const tab = generalTab("", failures);
+    const button = nodes(tab.render()).find(
+      (node) =>
+        node.props.children ===
+        "settings.general.resetPreferences.confirmAction",
+    );
+    assert.ok(button);
+    const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: { location: { reload: () => tab.resetEvents.push("reload") } },
+    });
+    try {
+      await (button.props.onClick as () => Promise<void>)();
+      assert.deepEqual(
+        tab.resetEvents,
+        failures === 2
+          ? ["read", "read", "error"]
+          : [
+              ...Array(failures + 1).fill("read"),
+              "background",
+              "backup",
+              "reload",
+            ],
+      );
+    } finally {
+      if (previous) Object.defineProperty(globalThis, "window", previous);
+      else Reflect.deleteProperty(globalThis, "window");
+    }
+  });
+}
