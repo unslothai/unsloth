@@ -185,8 +185,9 @@ def test_products_and_gradients(compiled):
 
     if compiled:
         run = torch.compile(run)
-    IL.INT8_LORA_STATS.clear() if hasattr(IL.INT8_LORA_STATS, "clear") else None
+    made = IL.INT8_LORA_STATS["quantize_at_use"]
     y, plain, delta, back = run(x, dy)
+    assert IL.INT8_LORA_STATS["quantize_at_use"] - made == 4
     X, D = x.float(), dy.float()
     for got, want in (
         (y, X @ dense.t() + 2.0 * (X @ A.float().t()) @ B.float().t()),

@@ -57,6 +57,7 @@ INT8_LORA_STATS = {
     "dgrad_16bit": 0,
     "quantize": 0,
     "quantize_streamed": 0,  # layers whose codes were made on arrival (offload_layers)
+    "quantize_at_use": 0,  # codes made from a 4-bit weight for one product (int8_at_use.py)
     "x_quant": 0,
     "x_quant_shared": 0,
     "x_quant_kernel": 0,
