@@ -5894,11 +5894,9 @@ def test_a_picture_of_muse_glimmer_may_leave_320_mib_free(tmp_path, linux, monke
     args = [*PICTURES, "--no-mmproj-offload"]
     card = dict(arch = "muse-glimmer", cuda_sm = 86)
     assert _run(binary, args, **card) == ([visit, keep], {visit: "1", keep: "320"})
-    # The user's own number and switch stay, and without the visit there is nothing to keep free.
     assert _run(binary, args, env = {keep: "700"}, **card) == ([visit], {visit: "1", keep: "700"})
     assert _run(binary, args, env = {visit: "0"}, **card) == ([], {visit: "0"})
     assert _run(binary, PICTURES, **card) == ([], {})
-    # Other models and cards keep the default of the build: its sum for the picture is too low there.
     alone = ([visit], {visit: "1"})
     for other in (
         dict(arch = "qwen35"),
