@@ -170,7 +170,6 @@ test("plain Q2_K of MiniMax-H3 is never marked, and its group says why", () => {
       budgetKnown: anyBudget,
       cardGb: 0,
     });
-  // Too large for the PC, and the only file already there.
   assert.equal(marked(files, "oom").get("reference-media"), "minimax_h3_ref2va_pruned-Q3_K");
   assert.equal(marked(files, "oom").get("text-frames"), "minimax_h3_fl2va_pruned-UD-Q2_K_XL");
   const onDisk = files.map((entry) => ({ ...entry, task_default: entry.quant.endsWith("-Q2_K") }));

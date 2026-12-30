@@ -632,7 +632,6 @@ def test_a_slow_mac_is_told_before_the_download_how_long_a_clip_takes(host, mac,
 @pytest.mark.parametrize(
     "place, held, want",
     [
-        # Plain Q2_K renders a broken picture, so it is no way out; UD-Q2_K_XL is, when nothing else on the PC loads.
         ("cache", ("Q8_0", "Q2_K"), "UD-Q3_K_XL"),
         ("folder", ("Q8_0", "Q2_K"), "Q8_0"),
         ("folder", ("Q2_K",), "Q2_K"),
@@ -683,7 +682,6 @@ def test_the_default_is_a_file_on_disk_that_this_pc_can_load(
         assert gd.h3_default_file(offered, "fl2va", repo) == name(want)
     refusal = v.h3_gguf_host_shortfall(repo, name(want), local_files_only = True)
     if want == "Q8_0":
-        # Nothing here both loads and renders: say so and name the file to get.
         assert "choose UD-Q2_K_XL" in refusal
     else:
         assert refusal is None

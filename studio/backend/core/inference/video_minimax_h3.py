@@ -2525,7 +2525,6 @@ H3_NATIVE_METAL_MIN_RAM_BYTES = 10 << 30
 H3_NATIVE_SHARED_CARD_MIN_BYTES = 6 << 30
 H3_NATIVE_SHARED_CARD_LAYER_BYTES = H3_NATIVE_SHARED_CARD_MIN_BYTES - H3_NATIVE_DIT_COMPUTE_BYTES_H1
 H3_NATIVE_FIT_ENV = "UNSLOTH_H3_NATIVE_FIT_CHECK"
-# Smallest pair with a usable picture: UD-Q2_K_XL (text and frames only) and its Q2_K_M encoder.
 # Exact file sizes: rounded ones let a refused UD-Q2_K_XL load suggest itself.
 H3_NATIVE_Q2_PAIR_BYTES = (8_063_029_344, 13_102_161_024)
 
@@ -2717,8 +2716,7 @@ def h3_native_memory_fit(
     references: bool = False,
     env: Optional[dict] = None,
 ) -> H3NativeFit:
-    """Pinned weights must fit RAM alone; swap cannot hold them. ``references``: that file has no
-    UD-Q2_K_XL, so nothing smaller is named."""
+    """Pinned weights must fit RAM alone; swap cannot hold them. ``references``: that file has no UD-Q2_K_XL to suggest."""
     flags = tuple(flags)
     if not h3_native_fit_check_enabled(env):
         return H3NativeFit(flags)

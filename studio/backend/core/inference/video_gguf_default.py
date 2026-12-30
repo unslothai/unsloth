@@ -150,7 +150,7 @@ def _h3_task_of(name: str) -> Optional[str]:
 
 
 def _h3_unusable(name: str) -> bool:
-    """Plain Q2_K broke the picture in every test clip, and the sound too with references. UD-Q2_K_XL is fine."""
+    """Plain Q2_K breaks the picture, and the sound with references; UD-Q2_K_XL is fine."""
     return name.lower().endswith("-q2_k.gguf")
 
 
@@ -181,7 +181,6 @@ def h3_default_file(
     names = _first_split_shard_only(n for n in names if _h3_task_of(n) == task)
     if not names:
         return None
-    # As the page marks it: a broken picture is no reason to save a download or to fit in memory.
     names = [n for n in names if not _h3_unusable(n)] or names
     if repo_id and Path(repo_id).expanduser().is_dir():
         held = list(names)

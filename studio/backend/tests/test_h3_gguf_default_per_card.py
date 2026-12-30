@@ -214,7 +214,6 @@ def test_a_plain_q2_k_on_the_disk_does_not_save_the_download(pc, monkeypatch):
     assert gd.resolve_default_video_gguf(REPO, h3_task = "ref2va") == REF_Q3
     ud_q2 = "minimax_h3_fl2va_pruned-UD-Q2_K_XL.gguf"
     assert gd.h3_default_file([*names, ud_q2], "fl2va", REPO, [ref_q2, text_q2, ud_q2]) == ud_q2
-    # The only file there is.
     assert gd.h3_default_file([ref_q2, text_q2], "ref2va", REPO) == ref_q2
 
 

@@ -53,7 +53,6 @@ function h3Presentation(
   return h3PresentationFor(variant.filename);
 }
 
-/** Plain Q2_K broke the picture in every test clip, and the sound too with references, so Studio never suggests it. */
 export function isUnusableH3Quant(filename: string): boolean {
   return h3PresentationFor(filename)?.quantLabel.toLowerCase() === "q2_k";
 }

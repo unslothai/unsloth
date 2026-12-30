@@ -110,7 +110,6 @@ def test_a_resident_render_is_not_judged():
 def test_a_host_without_room_for_the_weights_is_refused_naming_q2():
     fit = _fit(AUTO, "auto", accelerator = "cuda", host = 30 * GIB)
     assert "system RAM" in fit.refusal and "Q2_K" in fit.refusal
-    # Auto keeps the quality floor: it names UD-Q2_K_XL but does not step down to it.
     assert "choose UD-Q2_K_XL in the model's quant list" in fit.refusal
 
 
