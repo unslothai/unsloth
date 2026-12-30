@@ -186,6 +186,31 @@ async function page(text: string) {
 
 const SHOW = "Host 1: Welcome.\nHost 2: Hello.\nHost 1: Today, cats.\nHost 2: Good.";
 
+test("Enter adds a typed name, and in a search box picks the first row", () => {
+  class Input {
+    value = "Zoe";
+    form: object | null = null;
+  }
+  Object.assign(globalThis, { HTMLInputElement: Input });
+  const { popupKeys } = loadWithStubs<typeof import("../src/features/audio/simple/popup-list.tsx")>(
+    new URL("../src/features/audio/simple/popup-list.tsx", import.meta.url),
+    { react: { ...react, createContext: () => ({}) }, "react/jsx-runtime": jsxRuntime, "radix-ui": {}, "@/lib/utils": {} },
+  );
+  const press = (form: object | null) => {
+    const did: string[] = [];
+    popupKeys({
+      key: "Enter",
+      target: Object.assign(new Input(), { form }),
+      currentTarget: { querySelectorAll: () => [{ click: () => did.push("first row") }] },
+      nativeEvent: { isComposing: false },
+      preventDefault: () => did.push("form held back"),
+    } as any);
+    return did;
+  };
+  assert.deepEqual(press({}), []);
+  assert.deepEqual(press(null), ["form held back", "first row"]);
+});
+
 beforeEach(() => {
   run.startOver();
   run.useStoryDesk.setState({ text: "", choices: {}, picks: {}, skipped: [], added: [], voices: {} });
