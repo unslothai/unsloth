@@ -205,6 +205,23 @@ def test_the_model_default_leaves_restyles_other_sizes_and_references_alone():
         assert _snapback_edit(request, result, image) == (image, {})
 
 
+def test_a_small_picture_the_model_enlarged_is_restored_by_default():
+    from core.inference.diffusion_ideogram4_6 import enlarge_small_reference
+    from routes.inference import _snapback_edit
+
+    source = Image.new("RGB", (200, 200), (90, 140, 200))
+    ImageDraw.Draw(source).rectangle((120, 120, 180, 180), fill = (30, 90, 60))
+    enlarged = enlarge_small_reference(source)
+    edited = Image.eval(enlarged, lambda v: min(255, v + 6))
+    ImageDraw.Draw(edited).ellipse((20, 20, 70, 70), fill = (230, 40, 40))
+    request = SimpleNamespace(snapback = None, init_image = _png_url(source), init_has_marks = False)
+    out, recorded = _snapback_edit(
+        request, {"workflow": "edit", "restores_unchanged_areas": True}, edited
+    )
+    assert recorded == {"snapback": True} and out.size == (256, 256)
+    assert out.getpixel((190, 190)) == enlarged.getpixel((190, 190))
+
+
 def _png_url(image):
     raw = io.BytesIO()
     image.save(raw, "PNG")

@@ -61833,15 +61833,18 @@ def _snapback_edit(
         return image, {}
     from core.inference import image_snapback
     from core.inference.diffusion import decode_b64_image
+    from core.inference.diffusion_ideogram4_6 import enlarge_small_reference
     from core.inference.image_color import condition_srgb
 
     try:
         source = clean or condition_srgb(
             decode_b64_image(request.init_image, mode = "RGB"), in_place = True
         )
-        # Another output size was asked for its redrawn detail, which an enlarged source lacks.
         if by_default and source.size != image.size:
-            return image, {}
+            source = enlarge_small_reference(source)
+            # Any other size was asked for its redrawn detail, which an enlarged source lacks.
+            if source.size != image.size:
+                return image, {}
         restored = image_snapback.apply(image, source)
     except Exception as exc:  # noqa: BLE001 -- the finished edit is worth more than the clean-up
         logger.warning("images.snapback: skipped (%s)", exc)

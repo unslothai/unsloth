@@ -200,6 +200,11 @@ export function ideogram46OutputSize(width: number, height: number): { width: nu
   return { width: Math.round(width * scale), height: Math.round(height * scale) };
 }
 
+/** Omitted, the model decides; it restores only an edit that keeps the source's size. */
+export function snapbackRequest(wanted: boolean, shownDefault: boolean, modelRestores: boolean): boolean | undefined {
+  return wanted === shownDefault && wanted === modelRestores ? undefined : wanted;
+}
+
 export function editOutputSize(
   sizing: EditSizing,
   source: { width: number; height: number } | null,

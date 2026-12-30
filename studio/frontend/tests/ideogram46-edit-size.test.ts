@@ -6,6 +6,7 @@ import { test } from "node:test";
 
 import {
   editOutputSize,
+  snapbackRequest,
   ideogram46SourceSize,
   matchSizeChoosable,
   matchSizeOmitted,
@@ -39,4 +40,18 @@ test("the panel shows the size an Ideogram 4.6 edit comes back at, not the grid 
   assert.deepEqual(shown(100, 300), { width: 256, height: 768 });
   assert.deepEqual(shown(1000, 750, "flux.2-klein"), rendered);
   assert.deepEqual(editOutputSize("custom", { width: 1000, height: 750 }, rendered, "ideogram-4.6"), rendered);
+});
+
+test("an edit sends the switch whenever leaving it out would do something else", () => {
+  const sent = (sizing: "source" | "custom", restores: boolean, wanted: boolean) =>
+    snapbackRequest(wanted, restores && sizing === "source", restores);
+  assert.equal(sent("source", true, true), undefined);
+  assert.equal(sent("source", true, false), false);
+  // The model would restore a Custom size that equals the source's, and skip any other.
+  assert.equal(sent("custom", true, false), false);
+  assert.equal(sent("custom", true, true), true);
+  for (const sizing of ["source", "custom"] as const) {
+    assert.equal(sent(sizing, false, false), undefined);
+    assert.equal(sent(sizing, false, true), true);
+  }
 });
