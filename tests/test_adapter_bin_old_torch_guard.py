@@ -163,27 +163,32 @@ def _top_level_calls(filename):
     ]
 
 
-def test_peft_guard_installed_on_cpu_route():
-    calls = _top_level_calls("_cpu_init.py")
-    assert "patch_peft_bin_load_old_torch()" in calls
-    guard = calls.index("patch_peft_bin_load_old_torch()")
-    assert calls.index("fix_peft_torchao_missing_tensor_subclass()") < guard
+@pytest.mark.parametrize(
+    "guard",
+    [
+        "patch_peft_bin_load_old_torch()",
+        "patch_unsafe_trainer_rng_load()",
+        "patch_torch_export_pt2_unsafe_load()",
+    ],
+)
+def test_pickle_guards_installed_on_both_routes(guard):
+    assert guard in _top_level_calls("_gpu_init.py")
+    assert guard in _top_level_calls("_cpu_init.py")
 
 
 def test_peft_guard_installed_after_peft_import_shims():
     # PEFT shims must run first: the guard silently returns if save_and_load can't import.
-    import pathlib
-
-    calls = [
-        line.strip()
-        for line in (pathlib.Path(__file__).resolve().parents[1] / "unsloth" / "_gpu_init.py")
-        .read_text(encoding = "utf-8")
-        .splitlines()
-        if line.strip().endswith("()") and not line.startswith((" ", "\t", "#"))
-    ]
-    guard = calls.index("patch_peft_bin_load_old_torch()")
-    for shim in (
-        "fix_peft_transformers_tensor_parallel_import_compat()",
-        "fix_peft_transformers_weight_conversion_import()",
+    for filename, shims in (
+        (
+            "_gpu_init.py",
+            (
+                "fix_peft_transformers_tensor_parallel_import_compat()",
+                "fix_peft_transformers_weight_conversion_import()",
+            ),
+        ),
+        ("_cpu_init.py", ("fix_peft_torchao_missing_tensor_subclass()",)),
     ):
-        assert calls.index(shim) < guard, shim
+        calls = _top_level_calls(filename)
+        guard = calls.index("patch_peft_bin_load_old_torch()")
+        for shim in shims:
+            assert calls.index(shim) < guard, (filename, shim)

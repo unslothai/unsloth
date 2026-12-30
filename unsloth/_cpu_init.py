@@ -160,10 +160,17 @@ from .import_fixes import fix_peft_torchao_missing_tensor_subclass
 fix_peft_torchao_missing_tensor_subclass()
 del fix_peft_torchao_missing_tensor_subclass
 
-from .import_fixes import patch_peft_bin_load_old_torch
+# The GPU route's pickle guards; PEFT's needs the PEFT import fixes above.
+from .import_fixes import (
+    patch_peft_bin_load_old_torch,
+    patch_torch_export_pt2_unsafe_load,
+    patch_unsafe_trainer_rng_load,
+)
 
+patch_unsafe_trainer_rng_load()
+patch_torch_export_pt2_unsafe_load()
 patch_peft_bin_load_old_torch()
-del patch_peft_bin_load_old_torch
+del patch_peft_bin_load_old_torch, patch_torch_export_pt2_unsafe_load, patch_unsafe_trainer_rng_load
 
 from .import_fixes import fix_peft_seq2seq_generation_hook
 
