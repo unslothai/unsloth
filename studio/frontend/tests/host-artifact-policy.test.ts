@@ -14,6 +14,7 @@ import {
   hostIsGgufOnly,
   curatedArtifactIsOfferable,
   curatedArtifactNeedsPyTorch,
+  curatedGgufFor,
   densePerfSuffix,
   slowRowSuffix,
   h3PerfSuffix,
@@ -350,4 +351,11 @@ test("where PyTorch can be added, a light install lists every row and asks for t
   const nameOf = (id: string) => rows.find((row) => row.id === id)?.name;
   assert.equal(nameOf("black-forest-labs/flux-3-image-klein"), "FLUX.3 Image Klein (Fast)");
   assert.equal(nameOf("unsloth/flux-3-image-klein-GGUF"), "FLUX.3 Image Klein (GGUF)");
+  const ggufOf = (name: string, catalog: typeof IMAGE_CATALOG) => {
+    const group = catalog.find((g) => g.displayName === name && g.artifacts.some((a) => a.format !== "gguf"));
+    return curatedGgufFor(group!, catalog, "torch-free")?.repoId;
+  };
+  assert.equal(ggufOf("FLUX.3 Image Klein", IMAGE_CATALOG), "unsloth/flux-3-image-klein-GGUF");
+  assert.equal(ggufOf("Wan 2.2 TI2V 5B", VIDEO_CATALOG), "unsloth/Wan2.2-TI2V-5B-GGUF", "listed in a group of its own");
+  assert.equal(ggufOf("Krea 2 Turbo", IMAGE_CATALOG), undefined);
 });

@@ -233,7 +233,11 @@ import {
 } from "./connected-model-meta";
 import { ConnectedModelSettingsDialog } from "./connected-model-settings-dialog";
 import { FolderBrowser } from "./folder-browser";
-import { curatedArtifactIsOfferable, curatedArtifactNeedsPyTorch } from "./host-artifact-policy";
+import {
+  curatedArtifactIsOfferable,
+  curatedArtifactNeedsPyTorch,
+  curatedGgufFor,
+} from "./host-artifact-policy";
 import { localGgufKindFor } from "./local-gguf-policy";
 import {
   type ModelCapabilities,
@@ -5971,9 +5975,7 @@ export function HubModelPicker({
       }
       const hit = catalog && artifactForRepoId(id, catalog);
       if (hit && pyTorchCanBeAdded && curatedArtifactNeedsPyTorch(id, hostClass, hit.group)) {
-        const gguf = hit.group.artifacts.find(
-          (a) => a.format === "gguf" && curatedArtifactIsOfferable(a.repoId, hostClass, hit.group),
-        );
+        const gguf = curatedGgufFor(hit.group, catalog, hostClass);
         // As a click on the GGUF row's first quant: one on the device, else the recommended one.
         const useGguf = async (repoId: string) => {
           const listing = await listGgufVariants(repoId, hfToken || undefined).catch(() => null);

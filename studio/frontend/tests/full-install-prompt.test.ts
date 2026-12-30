@@ -61,7 +61,7 @@ test("a picked model that needs PyTorch asks before anything loads, and offers i
   const picker = readSrc("features/model-picker/components/model-selector/pickers.tsx");
   const asks = picker.indexOf("openFullInstall(hit.group.scope");
   assert.ok(asks > 0 && asks < picker.indexOf("onSelectProp(id, meta);"), "the pick loads before it asks");
-  assert.match(picker, /useGguf: gguf && \(\(\) => onSelectProp\(gguf\.repoId, \{ source: "hub", isLora: false, isGguf: true \}\)\)/);
+  assert.match(picker, /leadingGguf\(repoId, here\.length > 0[\s\S]*?ggufFilename: file\.filename[\s\S]*?useGguf: gguf && \(\(\) => void useGguf\(gguf\.repoId\)\)/);
   const dialog = readSrc("features/settings/components/full-install-dialog.tsx");
   assert.match(dialog, /fullInstall\.useGguf[\s\S]*?"common\.cancel"[\s\S]*?fullInstall\.installPyTorch/);
 });
