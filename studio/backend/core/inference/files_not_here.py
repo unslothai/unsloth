@@ -64,6 +64,61 @@ def weights_missing(repos: Iterable[Optional[str]], components: Iterable[str]) -
     )
 
 
+def _weights_here(repos: Iterable[Optional[str]], components: Iterable[str]) -> bool:
+    """Whether any cached copy of the model has the weights of every component."""
+    from .diffusion import _transformer_folder_complete
+    return any(
+        all(_has_weights(copy / name, _transformer_folder_complete) for name in components)
+        for copy in _copies(repos)
+    )
+
+
+def _copies(repos: Iterable[Optional[str]]) -> list[Path]:
+    from .diffusion import DiffusionBackend
+    return [
+        copy
+        for repo in dict.fromkeys(repo for repo in repos if repo)
+        for root in DiffusionBackend._hub_cache_repo_dirs(repo)
+        for copy in (root / "snapshots").glob("*")
+    ]
+
+
+def copy_is_whole(
+    repos: Iterable[Optional[str]],
+    skip: Iterable[str],
+    revision: Optional[str] = None,
+) -> Optional[bool]:
+    """Whether a cached copy has every component but ``skip``. None: one has no index to judge by."""
+    from .diffusion_families import local_pipeline_components_are_complete
+
+    copies = [copy for copy in _copies(repos) if revision in (None, copy.name)]
+    indexes = ("model_index.json", "modular_model_index.json")
+    if any(
+        local_pipeline_components_are_complete(copy, index, excluded_components = tuple(skip))
+        for copy in copies
+        for index in indexes
+    ):
+        return True
+    judged = all(any((copy / index).is_file() for index in indexes) for copy in copies)
+    return False if judged else None
+
+
+def fetch_denoiser_or_stop(
+    fetch: Callable[[], Optional[Exception]],
+    loaded: Callable[[], bool],
+    repos: Iterable[Optional[str]],
+    components: Iterable[str],
+) -> None:
+    """``fetch`` gives back its error. A load without that file takes the full weights and downloads them after the
+    unload, so while a model is loaded and they are not here: one more try, then the load stops."""
+    failed = fetch()
+    if failed is None or not loaded() or _weights_here(repos, components):
+        return
+    failed = fetch()
+    if failed is not None:
+        raise failed
+
+
 def _has_weights(folder: Path, complete: Callable[[Path], bool]) -> bool:
     if not folder.is_dir():
         return False

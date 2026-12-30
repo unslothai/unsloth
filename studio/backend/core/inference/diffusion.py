@@ -8362,9 +8362,9 @@ class DiffusionBackend:
         *,
         cancel_event: Optional[threading.Event] = None,
         local_files_only: bool = False,
-    ) -> None:
+    ) -> Optional[Exception]:
         if entry is None:
-            return
+            return None
         repo, filename, _size = entry
         cancel = cancel_event if cancel_event is not None else self._cancel_event
         try:
@@ -8385,6 +8385,8 @@ class DiffusionBackend:
             logger.warning(
                 "diffusion.denoiser_prequant_fetch_failed: %s/%s: %s", repo, filename, exc
             )
+            return exc
+        return None
 
     def _fetch_hosted_hub_file(
         self,
@@ -8430,6 +8432,7 @@ class DiffusionBackend:
         from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
 
         # Reuse fetch_base when set, so every later fetch agrees with what was staged.
+        copies = (repo_id, base, fetch_base)
         base = fetch_base or prefer_ungated_mirror(base, hf_token, files = base_files)
         cancel = cancel_event if cancel_event is not None else self._cancel_event
         fetch_gguf = bool(gguf_filename) and not Path(repo_id).expanduser().exists()
@@ -8460,14 +8463,24 @@ class DiffusionBackend:
         overlap_hosted = (dit_entry is not None or bool(te_entries)) and (
             not local_files_only and _hosted_fetch_overlap_enabled()
         )
-        if not overlap_hosted:
-            if dit_entry is not None:
-                self._fetch_denoiser_prequant(
+
+        def _fetch_dit(event: threading.Event) -> None:
+            from .files_not_here import fetch_denoiser_or_stop
+            fetch_denoiser_or_stop(
+                lambda: self._fetch_denoiser_prequant(
                     dit_entry,
                     hf_token,
-                    cancel_event = cancel,
+                    cancel_event = event,
                     local_files_only = local_files_only,
-                )
+                ),
+                lambda: self._state is not None,
+                (*copies, base),
+                ("transformer",),
+            )
+
+        if not overlap_hosted:
+            if dit_entry is not None:
+                _fetch_dit(cancel)
             for te_entry in te_entries:
                 self._fetch_hosted_hub_file(
                     te_entry,
@@ -8479,14 +8492,7 @@ class DiffusionBackend:
         hosted_tasks: list[Callable[[threading.Event], Any]] = []
         if overlap_hosted:
             if dit_entry is not None:
-                hosted_tasks.append(
-                    lambda event, entry = dit_entry: self._fetch_denoiser_prequant(
-                        entry,
-                        hf_token,
-                        cancel_event = event,
-                        local_files_only = local_files_only,
-                    )
-                )
+                hosted_tasks.append(_fetch_dit)
             for te_entry in te_entries:
                 hosted_tasks.append(
                     lambda event, entry = te_entry: self._fetch_hosted_hub_file(
