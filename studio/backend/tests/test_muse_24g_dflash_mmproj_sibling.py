@@ -31,6 +31,7 @@ WITH_DRAFTER = {
     "high": {"free_mib": HIGH},
     "open_chat": {"open_chat_tokens": 140_000},
     "fit_off": {"extra_args": ["--fit", "off"]},
+    "fa_auto": {"extra_args": ["-fa", "auto"]},
 }
 AS_BEFORE = {
     "below": {"free_mib": LOW - 1},

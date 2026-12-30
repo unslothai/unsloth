@@ -50806,7 +50806,7 @@ class LlamaCppBackend:
                                 hf_repo = hf_repo,
                                 hf_token = hf_token,
                                 # A user's launch that went without the drafter does not get it from Auto's plan,
-                                # except where only --fit off kept it away.
+                                # except where only --fit off or -fa auto kept it away.
                                 asked = None
                                 if _as_auto_trial
                                 and not _as_auto.own.drafter
@@ -50814,6 +50814,7 @@ class LlamaCppBackend:
                                     _user_fit_disabled(intent.extra_args)
                                     and parse_gpu_layers_override(intent.extra_args) is None
                                 )
+                                and _flash_attn_request(intent.extra_args, {}) != "auto"
                                 else intent,
                             )
                         )
